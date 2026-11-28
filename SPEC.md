@@ -31,6 +31,9 @@ fold of `routed-fabric-netif` into `routed-fabric`:
 - **Consumption by pool (design §3.11).** Members consume the others'
   loopbacks as host routes out of the loopback pools; a member that
   joins changes only its spines. Origination stays exact.
+- **One fabric suite.** `routed-fabric-netif` is folded into
+  `routed-fabric`, which now runs on the netif underlay with the phases
+  of both (`NETIF_UNDER_FRR_OK`, `ROUTED_FABRIC_OK`).
 - **Fabric origin (design §3.12; closes G32's open point).** A service
   publishes `fabric_origin.prefixes` for its machine (a router: its
   fabric zones' networks); the member originates them, its spines take

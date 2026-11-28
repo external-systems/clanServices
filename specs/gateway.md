@@ -2165,7 +2165,7 @@ the tunnel mode kept equal where the mode allows it.
 | A second node joins | covered inside `data-plane` | `join` |
 | Three servers, one dies | `ha-fabric` (added 2026-11-21; the dead server is a spine) | `ha` |
 | LoadBalancer pools, Node IPAM, firewall, a node dies | `data-plane` | `data-plane-tunnel` (added 2026-11-21): the same workload and pools, without BGP delivery |
-| netif renders the underlay | `data-plane-netif`, `routed-fabric-netif` | `join-netif` (added 2026-11-21) |
+| netif renders the underlay | `data-plane-netif`, `routed-fabric` (was `routed-fabric-netif`, round 69) | `join-netif` (added 2026-11-21) |
 | ClusterMesh | `clustermesh` | `clustermesh-tunnel` |
 | ClusterMesh, external and selective | `clustermesh-external-native`, `clustermesh-selective` | `clustermesh-external`, `clustermesh-selective-tunnel` |
 | A cluster inside a mode | `k3s-modes-fabric` (added 2026-11-21; the spine is a second, always-on machine) | `k3s-modes` |

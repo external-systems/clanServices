@@ -175,7 +175,7 @@ catch such cases. RKE2 passes the same test on netif
 (`rke2-data-plane-netif`) with no further fix.
 
 The second part, 2026-11-18: **netif under FRR alone**. The new test
-`routed-fabric-netif` runs the whole fabric test (two spines, three
+`routed-fabric-netif` (since round 69 the `routed-fabric` suite itself) runs the whole fabric test (two spines, three
 leaves, WireGuard, BGP, BFD, a spine failure and recovery) on links
 declared through netif, with no Kubernetes on the machines. It then
 reapplies the network on all five running machines: nothing changes,

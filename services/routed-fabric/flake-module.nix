@@ -34,11 +34,13 @@ in rec {
   };
 
   clanTests = {
+    # the fabric on a netif underlay (round 69 folded
+    # `routed-fabric-netif` in)
     routed-fabric = {
       imports = [./tests/vm/default.nix];
-      inherit clan;
+      clan = clan // {modules = clan.modules // {inherit (self.clan.modules) netif;};};
     };
-    # R7: external transit ends on its owner (SPEC.md D63, round 60)
+    # D77: transit tunnels, T00..T08 (owner O1)
     routed-fabric-transit = {
       imports = [./tests/vm/transit.nix];
       inherit clan;
@@ -53,10 +55,6 @@ in rec {
     routed-fabric-fail-closed = {
       imports = [./tests/vm/fail-closed.nix];
       inherit clan;
-    };
-    routed-fabric-netif = {
-      imports = [./tests/vm/netif.nix];
-      clan = clan // {modules = clan.modules // {inherit (self.clan.modules) netif;};};
     };
   };
 }

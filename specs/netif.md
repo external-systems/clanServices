@@ -288,8 +288,8 @@ loads; with it the owner definition of stable is VM-proven.
   P2-wifi).
 
 Round gate-3 (2026-11-18): **netif carries FRR alone.** Proven by the
-new suite `routed-fabric-netif` (`NETIF_UNDER_FRR_OK`,
-`ROUTED_FABRIC_NETIF_OK`): the whole `routed-fabric` suite (two spines,
+new suite `routed-fabric-netif` (`NETIF_UNDER_FRR_OK`; since round 69
+folded into `routed-fabric`, `ROUTED_FABRIC_OK`): the whole `routed-fabric` suite (two spines,
 three leaves, a WireGuard link, two BGP sessions and two BFD peers per
 adjacency, ECMP, source-return rules, an FRR reload, a spine failure
 and recovery) with every machine's underlay declared through netif, on
@@ -1256,7 +1256,7 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
     1. a Cilium Kubernetes node (k3s and RKE2 suites on the netif
        base);
     2. FRR on `routed-fabric` *(proven, round gate-3:
-       `routed-fabric-netif`)*;
+       `routed-fabric-netif`, now `routed-fabric`)*;
     3. desktop specialisations such as KDE: NetworkManager modes
        beside IfState modes on one machine (N3, N24) *(proven, round
        gate-4: `netif-desktop`)*.

@@ -1,24 +1,16 @@
-# The routed-fabric suite body. `default.nix` and `netif.nix` are thin
-# wrappers that pass `underlay`.
+# The routed-fabric suite body; `default.nix` adds the netif underlay
+# (specs/netif.md N14: netif proven under FRR alone, no Kubernetes). The
+# fixture-underlay variant was folded in here in round 69: netif renders
+# every machine's underlay, and the netif phase runs in the same boot.
 {
-  # "fixture": the bare IfState node fixture. "netif": every machine's
-  # underlay is declared through the netif service (specs/netif.md N14:
-  # netif proven under FRR alone, no Kubernetes); the wrapper adds the
-  # netif instance.
-  underlay ? "fixture",
-}: {
   lib,
-  inputs,
   nodes,
   ...
 }: let
-  netifUnderlay = underlay == "netif";
-  # Python for the netif variant only. Both are empty for the fixture
-  # variant, whose test script must stay exactly as it was.
   indent = prefix: text: lib.concatMapStringsSep "\n" (line: lib.optionalString (line != "") (prefix + line)) (lib.splitString "\n" text);
-  netifHelpers = lib.optionalString netifUnderlay ("\n\n" + import ../../../../tests/ifstate-noop.nix);
+  netifHelpers = "\n\n" + import ../../../../tests/ifstate-noop.nix;
   # one more phase inside the script's `try:` block
-  netifPhase = lib.optionalString netifUnderlay (
+  netifPhase =
     "\n"
     + indent "    " ''
       with subtest("netif under a live fabric: status, drift watch, a reapply that changes nothing (N14)"):
@@ -54,8 +46,7 @@
                       source.succeed(f"ping -c 2 -W 2 {stable[target.name]['ipv4']}")
                       source.succeed(f"ping -6 -c 2 -W 2 {stable[target.name]['ipv6']}")
           print("NETIF_UNDER_FRR_OK")
-    ''
-  );
+    '';
   spineABeta = nodes.spine-a.clan.networkFacts.fabric.fleet.adjacencies.beta.ipv4;
   spineBBeta = nodes.spine-b.clan.networkFacts.fabric.fleet.adjacencies.beta.ipv4;
   spineASpineB = nodes.spine-a.clan.networkFacts.fabric.fleet.adjacencies.spine-b.ipv4;
@@ -65,10 +56,10 @@
     inherit (node.clan.networkFacts.fabric.fleet) ipv4 ipv6;
   }) (lib.getAttrs ["spine-a" "spine-b" "alpha" "beta" "gamma"] nodes);
   loopback = nodes.alpha.clan.networkFacts.fabric.fleet.loopback;
-  # beta's underlay link and spine-a's underlay address (both variants)
+  # beta's underlay link and spine-a's underlay address
   underlayLink = "eth1";
 in {
-  name = "routed-fabric" + lib.optionalString netifUnderlay "-netif";
+  name = "routed-fabric";
 
   clan = {
     directory = ./.;
@@ -156,43 +147,23 @@ in {
     };
   };
 
-  nodes =
-    lib.mapAttrs
-    (_name: address: {pkgs, ...}: {
-      environment = {
-        systemPackages = [
-          pkgs.tcpdump
-          pkgs.socat
-          pkgs.nftables
-        ];
-        etc."frr-reload.py" = {
-          source = "${pkgs.frr}/libexec/frr/frr-reload.py";
-          mode = "0755";
-        };
+  nodes = lib.genAttrs ["spine-a" "spine-b" "alpha" "beta" "gamma"] (_: {pkgs, ...}: {
+    environment = {
+      systemPackages = [
+        pkgs.tcpdump
+        pkgs.socat
+        pkgs.nftables
+      ];
+      etc."frr-reload.py" = {
+        source = "${pkgs.frr}/libexec/frr/frr-reload.py";
+        mode = "0755";
       };
-      imports = lib.optional (!netifUnderlay) (
-        import ../../../../tests/ifstate-vm.nix {
-          ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
-          addresses = ["${address}/24"];
-        }
-      );
-      # the netif variant declares this default as the link's gateway
-      networking.ifstate.settings.routing.routes = lib.optional (_name == "spine-a" && !netifUnderlay) {
-        to = "0.0.0.0/0";
-        via = "192.168.1.254";
-      };
-      virtualisation = {
-        cores = 1;
-        memorySize = 1536;
-      };
-    })
-    {
-      spine-a = "192.168.1.4";
-      spine-b = "192.168.1.5";
-      alpha = "192.168.1.1";
-      beta = "192.168.1.2";
-      gamma = "192.168.1.3";
     };
+    virtualisation = {
+      cores = 1;
+      memorySize = 1536;
+    };
+  });
 
   testScript = ''
     import json${netifHelpers}
@@ -439,7 +410,7 @@ in {
             beta.succeed("diff -u /tmp/rib.before /tmp/rib.after")
             beta.succeed("diff -u /tmp/fib.before /tmp/fib.after")
             print("ROUTED_FABRIC_SPINE_HA_OK")${netifPhase}
-        print("ROUTED_FABRIC${lib.optionalString netifUnderlay "_NETIF"}_OK")
+        print("ROUTED_FABRIC_OK")
     except Exception:
         for machine in machines:
             try:

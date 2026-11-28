@@ -1257,7 +1257,7 @@ second edits them): `netif-guard.service` goes away (one transaction
 in `ifstate.service`) and `netif-dhcpcd-<if>.service` becomes
 `netif-dhcpcd@<if>.service`. `services/routed-fabric/tests/vm/suite.nix:41`
 asserts `systemctl is-active netif-guard.service` (suite
-`routed-fabric-netif`); `lib/kube-cluster/tests/vm/join.nix:121` and
+`routed-fabric`, which `routed-fabric-netif` was folded into in round 69); `lib/kube-cluster/tests/vm/join.nix:121` and
 `data-plane.nix:61` do the same. Replace each by a check of
 `ifstate.service`'s result.
 
@@ -1755,6 +1755,19 @@ it, with `hostile-fabric` F12..F16 (hijacks) unchanged.
 
 The plan: As 3.11. Needs step 3 (A5). `test_memberJoinTouchesSpinesOnly`;
 `hostile-fabric` (F12..F16 still safe); kube suites.
+
+### 8.7b Speed-up: one fabric suite (round 69)
+
+`routed-fabric` and `routed-fabric-netif` booted the same five
+machines and ran the same script; the second only rendered the
+underlay through netif and added the netif phase. They are one suite
+now, `routed-fabric`, on the netif underlay (the production path),
+with every phase of both: allocation, sessions, reachability, ECMP and
+readvertisement, path MTU, BGP exposure, no trust zone, the bogus
+route, the FRR reload, the spine failure and recovery, and netif under
+a live fabric (`NETIF_UNDER_FRR_OK`). The bare IfState fixture proved
+nothing the netif underlay does not. The source-return phase left in
+step 4 (T01 of `routed-fabric-transit` replaces it).
 
 ### 8.8 Step 9: remaining probes
 
