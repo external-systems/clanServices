@@ -481,6 +481,40 @@ in {
       };
     };
 
+    # Pod Security (SPEC.md D78, owner decision O4).
+    podSecurity = {
+      enforce = lib.mkOption {
+        type = lib.types.enum [
+          "privileged"
+          "baseline"
+          "restricted"
+        ];
+        default = "baseline";
+        description = ''
+          The Pod Security level every namespace enforces unless it sets
+          its own `pod-security.kubernetes.io/enforce` label (the opt-out,
+          for example `privileged`). `restricted` is always warned about
+          and audited. `kube-system` is exempt (the Cilium agent is
+          privileged and on the host network).
+        '';
+      };
+    };
+
+    # The API server's audit log (SPEC.md D78).
+    audit = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Write the API server's audit log on every server at the
+          `Metadata` level (who did what to which object; never a request
+          or response body), without the health probes, rotated: 100 MB a
+          file, 10 files, 30 days. Path:
+          `/var/lib/rancher/<distro>/server/logs/audit.log`.
+        '';
+      };
+    };
+
     # The node firewall (SPEC.md §6.12, D76; lib/kube-cluster/firewall.nix).
     firewall = {
       kubeletFromPods = lib.mkOption {

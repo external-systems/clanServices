@@ -273,12 +273,40 @@ and `node-interface.nix`): `cilium`, `pools`, `bootstrap.apply`,
 `distroDefaults`, `coredns.rewrites`, and
 the `packages.*` airgap escape hatches. The rke2 service adds:
 
-- `profile` — `"cis"` enables CIS hardening; other values are written to
-  `config.yaml`. The default is `null`: CIS by default is planned (D25).
+- `profile` — `null` (the default) or `"cis"`: the nixpkgs `cisHardening`
+  (`--profile=cis`, etcd as its own user, the kernel parameters the kubelet
+  then requires, the profile's own default NetworkPolicies in `default`,
+  `kube-public` and `kube-system`). Cluster-level. The suite `rke2-cis`
+  proves it with one server and one agent. The profile's NetworkPolicy in
+  `kube-system` admits that namespace's pods only, so a ClusterMesh peer
+  cannot reach the ClusterMesh API server under it; not tested.
 - `configOverrides` — extra keys merged into `/etc/rancher/rke2/config.yaml`
   (for example `kubelet-arg`). A key the service renders (and `profile`), or
   a token, is an eval error: an override would replace it silently, and a
   token would land in the Nix store.
+
+## Pod Security and the audit log
+
+Every namespace enforces the Pod Security level `baseline` unless its own
+label says otherwise, and warns and audits `restricted` (SPEC.md D78). A
+privileged or host-network pod is refused in a fresh namespace. To allow
+one, label its namespace:
+
+```bash
+kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=privileged
+```
+
+`kube-system` is exempt (the Cilium agent is privileged and on the host
+network). The level is `podSecurity.enforce` (`privileged`, `baseline`,
+`restricted`); the file is `/etc/rancher/rke2/pod-security.yaml`.
+
+Every server writes the API server's audit log at the `Metadata` level
+(who did what to which object, never a body), without the health probes,
+to `/var/lib/rancher/rke2/server/logs/audit.log`, rotated (100 MB a
+file, 10 files, 30 days). `audit.enable = false` turns it off.
+`configOverrides.kube-apiserver-arg` is appended after the service's own
+flags; an entry for the admission configuration or an `audit-` flag is an
+eval error.
 
 ## The init decider
 

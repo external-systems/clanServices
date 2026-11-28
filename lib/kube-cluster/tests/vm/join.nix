@@ -31,10 +31,65 @@
   distro,
   # "fixture": tests/ifstate-vm.nix. "netif": the netif service.
   underlay ? "fixture",
+  # rke2 only: "cis" is the suite rke2-cis (D78), the same cluster with
+  # `profile = "cis"` and the CIS phases instead of the netif ones
+  profile ? null,
 }: let
   k3s = distro == "k3s";
+  cis = profile == "cis";
   netifUnderlay = underlay == "netif";
-  suiteName = "${distro}-join" + lib.optionalString netifUnderlay "-netif";
+  suiteName =
+    if cis
+    then "${distro}-cis"
+    else "${distro}-join" + lib.optionalString netifUnderlay "-netif";
+  # The CIS phases (rke2-cis): the profile is in force, and the cluster
+  # works under it (Pod Security, pods across nodes, cluster DNS,
+  # kube-system, the audit log).
+  cisHelpers = lib.optionalString cis (import ../../../../tests/suite-lib.nix + "\nimport json\n\n");
+  cisPhase = lib.optionalString cis (
+    indent "    " ''
+      KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
+
+      with subtest("the CIS profile is in force: the runtime, etcd's user, the API server's files"):
+          with soft_checks("cis profile") as check:
+              for m, unit in [(alpha, "rke2-server"), (beta, "rke2-agent")]:
+                  args = m.succeed(f"systemctl show -p ExecStart --value {unit}.service")
+                  check("profile=cis" in args or "profile cis" in args, f"{m.name} runs {unit} with the cis profile", args[:300])
+              users = alpha.succeed("ps -o user= -C etcd || true").split()
+              check(users != [] and set(users) == {"etcd"}, "etcd runs as the user etcd", f"{users}")
+              manifest = alpha.succeed("cat /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml")
+              check("admission-control-config-file=" in manifest, "the API server reads a Pod Security configuration")
+              check("audit-policy-file=/etc/rancher/rke2/audit-policy.yaml" in manifest, "the API server reads the clan audit policy")
+              for namespace in ["default", "kube-system"]:
+                  code, _ = alpha.execute(f"{KUBECTL} -n {namespace} get networkpolicy default-network-policy")
+                  check(code == 0, f"the profile's default-network-policy is in {namespace}")
+
+      with subtest("under CIS: Pod Security, pods across nodes, cluster DNS, kube-system, the audit log"):
+          alpha.succeed(f"{KUBECTL} create namespace cis-check")
+          for node in ["alpha", "beta"]:
+              alpha.succeed(
+                  f"{KUBECTL} -n cis-check run probe-{node} --image=busybox:1.36.1 --restart=Always "
+                  f"--overrides='{{\"spec\":{{\"nodeName\":\"{node}\"}}}}' -- sleep infinity"
+              )
+          alpha.wait_until_succeeds(f"{KUBECTL} -n cis-check wait --for=condition=Ready pod/probe-alpha pod/probe-beta --timeout=120s", timeout=300)
+          with soft_checks("cis workload") as check:
+              privileged = json.dumps({"spec": {"containers": [{"name": "main", "image": "busybox:1.36.1", "command": ["sleep", "infinity"], "securityContext": {"privileged": True}}]}})
+              code, out = alpha.execute(f"{KUBECTL} -n cis-check run privileged --image=busybox:1.36.1 --overrides='{privileged}' 2>&1")
+              check(code != 0 and "PodSecurity" in out and "baseline" in out, "a privileged pod is refused (baseline)", out.strip()[:200])
+              ips = alpha.succeed(f"{KUBECTL} -n cis-check get pod probe-alpha -o jsonpath='{{.status.podIPs[*].ip}}'").split()
+              for ip in ips:
+                  flag = "-6" if ":" in ip else ""
+                  code, out = alpha.execute(f"{KUBECTL} -n cis-check exec probe-beta -- ping {flag} -c 2 -W 2 {ip} 2>&1")
+                  check(code == 0, f"the pod on beta reaches the pod on alpha at {ip}", out.strip()[-120:])
+              code, out = alpha.execute(f"{KUBECTL} -n cis-check exec probe-beta -- nslookup kubernetes.default.svc.cluster.local 2>&1")
+              check(code == 0, "cluster DNS answers a pod of a fresh namespace", out.strip()[-160:])
+              waiting = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -c -v -E 'Running|Completed' || true").strip()
+              check(waiting == "0", "every pod of kube-system runs", waiting)
+              log = "/var/lib/rancher/rke2/server/logs/audit.log"
+              code, _ = alpha.execute(f"grep -F 'cis-check' {log} | grep -F '\"level\":\"Metadata\"' >/dev/null")
+              check(code == 0, "the audit log holds the namespace's events at the Metadata level")
+    ''
+  );
   nodeAddress = {
     alpha = "192.168.1.1/24";
     beta = "192.168.1.2/24";
@@ -315,25 +370,29 @@ in {
           module.input = "self";
 
           roles.server = {
-            settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
+            settings =
+              lib.optionalAttrs cis {inherit profile;}
+              // {
+                network.fabric = {
+                  service = "routed-fabric";
+                  instance = "mesh";
+                };
+                # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
+                cilium.id = 1;
               };
-              # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
-              cilium.id = 1;
-            };
             machines.alpha.settings.clusterInit = true;
           };
 
           roles.agent = {
-            settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
+            settings =
+              lib.optionalAttrs cis {inherit profile;}
+              // {
+                network.fabric = {
+                  service = "routed-fabric";
+                  instance = "mesh";
+                };
+                cilium.id = 1;
               };
-              cilium.id = 1;
-            };
             machines.beta = {};
           };
         };
@@ -360,8 +419,8 @@ in {
       # The netif variant runs probe pods (airgap: preload their image).
       # RKE2: a top-level symlink plus the service's .cache.json marker
       # makes the airgap importer see the image.
-      services.${distro}.images = lib.mkIf netifUnderlay [busyboxImage];
-      systemd.tmpfiles.rules = lib.mkIf (netifUnderlay && !k3s) [
+      services.${distro}.images = lib.mkIf (netifUnderlay || cis) [busyboxImage];
+      systemd.tmpfiles.rules = lib.mkIf ((netifUnderlay || cis) && !k3s) [
         "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf busyboxImage)} - - - - ${busyboxImage}"
       ];
 
@@ -383,7 +442,7 @@ in {
   };
 
   testScript = ''
-    ${netifHelpers}def fail_dump(m):
+    ${netifHelpers}${cisHelpers}def fail_dump(m):
         for cmd in [
             "ip -br addr >&2",
             "journalctl -u ${serverUnit} --no-pager -l | tail -n 80 >&2",
@@ -502,7 +561,7 @@ in {
                 "KUBECONFIG=${kubeconfig} kubectl wait -n kube-system --for=condition=Ready pod -l k8s-app=cilium --timeout=120s",
                 timeout=180,
             )
-    ${netifPhase}    print("${lib.toUpper distro}_JOIN${lib.optionalString netifUnderlay "_NETIF"}_OK")
+    ${netifPhase}${cisPhase}    print("${lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName)}_OK")
     except Exception:
         fail_dump(alpha)
         fail_dump(beta)

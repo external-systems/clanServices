@@ -1116,6 +1116,25 @@ in {
     expected = true;
   };
 
+  # D78: `profile` is null or "cis" (the one hardening mode a suite runs,
+  # rke2-cis); "cis" maps to the module's cisHardening.
+  test_profileEnum = let
+    withProfile = profile:
+      (mkEvaled (lib.recursiveUpdate transportInventory {
+        instances.rke2.roles.server.settings.profile = profile;
+        instances.rke2.roles.agent.settings.profile = profile;
+      })).config.nixosConfigurations.alpha.config;
+  in {
+    expr = {
+      other = (builtins.tryEval (withProfile "hardened").services.rke2.cisHardening).success;
+      cis = (withProfile "cis").services.rke2.cisHardening;
+    };
+    expected = {
+      other = false;
+      cis = true;
+    };
+  };
+
   # D76: network.fabric is required (manual addresses are gone), and a
   # member outside the fabric instance is named by an assertion.
   test_fabricRequired = {
@@ -2179,6 +2198,62 @@ in {
     expected = {
       denied = true;
       allowed = ["max-pods=200"];
+    };
+  };
+
+  # D78 (owner decision O4): every namespace enforces `baseline` unless
+  # labelled; the API server writes a metadata audit log. The service's
+  # API server flags come first; an operator entry for what it owns is
+  # refused, another one is appended.
+  test_podSecurityAndAudit = let
+    config = alphaPair.clan.kubeClusters.rke2.renderedDistroConfig;
+    psa = builtins.fromJSON alphaPair.environment.etc."rancher/rke2/pod-security.yaml".text;
+    plugin = (builtins.head psa.plugins).configuration;
+    policy = builtins.fromJSON alphaPair.environment.etc."rancher/rke2/audit-policy.yaml".text;
+    withArgs = args:
+      mkEvaled (
+        lib.recursiveUpdate pairInventory {
+          instances.rke2.roles.server.settings.configOverrides.kube-apiserver-arg = args;
+        }
+      );
+    merge = withArgs ["request-timeout=2m"];
+    owned = withArgs ["audit-log-maxage=1"];
+  in {
+    expr = {
+      args = {
+        inherit (config) pod-security-admission-config-file audit-policy-file;
+      };
+      inherit (plugin) defaults exemptions;
+      mode = alphaPair.environment.etc."rancher/rke2/pod-security.yaml".mode;
+      auditRules = map (r: r.level) policy.rules;
+      merged = merge.config.nixosConfigurations.alpha.config.clan.kubeClusters.rke2.renderedDistroConfig.kube-apiserver-arg;
+      ownedRefused = failedAssertion owned.config.nixosConfigurations.alpha.config "kube-apiserver-arg may not set audit-log-maxage=1";
+    };
+    expected = {
+      args = {
+        pod-security-admission-config-file = "/etc/rancher/rke2/pod-security.yaml";
+        audit-policy-file = "/etc/rancher/rke2/audit-policy.yaml";
+      };
+      defaults = {
+        enforce = "baseline";
+        enforce-version = "latest";
+        warn = "restricted";
+        warn-version = "latest";
+        audit = "restricted";
+        audit-version = "latest";
+      };
+      exemptions = {
+        usernames = [];
+        runtimeClasses = [];
+        namespaces = ["kube-system"];
+      };
+      mode = "0644";
+      auditRules = [
+        "None"
+        "Metadata"
+      ];
+      merged = ["request-timeout=2m"];
+      ownedRefused = true;
     };
   };
 

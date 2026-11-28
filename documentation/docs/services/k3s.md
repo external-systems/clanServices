@@ -8,8 +8,10 @@ semantics are distro-specific here.
 
 - **CNCF distro path (D24).** k3s is a CNCF project, so a k3s cluster with
   all defaults is a fully-CNCF cluster.
-- **PSA defaults where supported (D25, planned).** k3s is to get equivalent
-  Pod Security Admission defaults; there is no CIS profile off RKE2.
+- **Pod Security `baseline` by default (D78).** Every namespace enforces
+  `baseline` unless labelled, as on rke2; `kube-system` is exempt; a
+  rotated `Metadata` audit log on every server. There is no CIS profile
+  off RKE2.
 - **Secrets encrypted at rest** (`secrets-encryption: true` on every
   server), as rke2 does by default.
 - **Init-only PKI seeding** plus native replication (SPEC.md §6.10).

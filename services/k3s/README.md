@@ -287,8 +287,32 @@ the `packages.*` airgap escape hatches. The k3s service adds `configOverrides`,
 extra keys merged into `/etc/rancher/k3s/config.yaml` (for example
 `kubelet-arg`). A key the service renders, or a token, is an eval error: an
 override would replace it silently, and a token would land in the Nix store.
-There is no rke2 `profile = "cis"` equivalent. Servers run with
+There is no rke2 `profile = "cis"` equivalent; Pod Security and the audit
+log are the same on both distros. Servers run with
 `secrets-encryption: true` (Secrets encrypted at rest in etcd).
+
+## Pod Security and the audit log
+
+Every namespace enforces the Pod Security level `baseline` unless its own
+label says otherwise, and warns and audits `restricted` (SPEC.md D78). A
+privileged or host-network pod is refused in a fresh namespace. To allow
+one, label its namespace:
+
+```bash
+kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=privileged
+```
+
+`kube-system` is exempt (the Cilium agent is privileged and on the host
+network). The level is `podSecurity.enforce` (`privileged`, `baseline`,
+`restricted`); the file is `/etc/rancher/k3s/pod-security.yaml`.
+
+Every server writes the API server's audit log at the `Metadata` level
+(who did what to which object, never a body), without the health probes,
+to `/var/lib/rancher/k3s/server/logs/audit.log`, rotated (100 MB a
+file, 10 files, 30 days). `audit.enable = false` turns it off.
+`configOverrides.kube-apiserver-arg` is appended after the service's own
+flags; an entry for the admission configuration or an `audit-` flag is an
+eval error.
 
 ## The init decider
 

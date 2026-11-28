@@ -63,6 +63,11 @@ in rec {
     };
     # The state beacon and the init decider (D78): the same three
     # servers as rke2-ha; a wiped init server refuses, then rejoins.
+    # The hardening profile (D78): the join cluster with profile = "cis".
+    rke2-cis = {
+      imports = [./tests/vm/cis.nix];
+      inherit clan;
+    };
     rke2-decider = {
       imports = [./tests/vm/decider.nix];
       inherit clan;

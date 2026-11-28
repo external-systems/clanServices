@@ -17,10 +17,10 @@
 >
 > **Implemented:** step 1 (round 63, SPEC.md D74); steps 3 and 4
 > (round 67, SPEC.md D76: no manual mode, typed options, the README
-> test, HAProxy on loopback, the firewall matrix); steps 5 to 8 (round 70,
+> test, HAProxy on loopback, the firewall matrix); steps 5 to 9 (round 70,
 > SPEC.md D78: the state beacon and the init decider, CA-pinned tokens,
 > the token stamp, the outside-to-pods policy, Service fronts by
-> source).
+> source, Pod Security, audit, `rke2-cis`).
 
 Base: main at `deeaba4`. Paths are relative to the repo root.
 Builds on `reviews/kube.md` (K-A1..K-A10), the hostile verdicts in `runs/`, and the probe runs in `probes/kube/runs/`.
@@ -766,7 +766,7 @@ Each step: SPEC and `documentation/` first (hard rule 3), then code, `fmt`, `che
    Files: `lib/kube-cluster/cilium.nix` (`extraConfig`, `contradictions`), `lib/kube-cluster/bundle.nix` (`profilePatches`, `knownProfilePaths`, `mkServiceSourceResources`, `serviceSources`, `expectedType`), `lib/kube-cluster/mesh.nix` (`sourceRanges`, the Service patch), `lib/kube-cluster/cluster-interface.nix` (`nodePorts.allowedSources`, `nodePorts.admission`), `lib/kube-cluster/service.nix`, `lib/kube-cluster/tests/vm/{hostile,clustermesh-nodeport}.nix`, both READMEs.
    Tests that change: every suite that creates a NodePort Service (§5); the bundle and mesh nix-unit tests on the Service type.
    Proof: K08, K10n, K13, K13m, K13p, K17, K18, then K11o, K13a, K13u, K13x; `<distro>-clustermesh`, `-clustermesh-nodeport`, `-clustermesh-external`, `-clustermesh-selective`, `-data-plane`.
-9. **Pod Security default, audit, the `rke2-cis` suite** (g, i).
+9. **Pod Security default, audit, the `rke2-cis` suite** (g, i). **Done in round 70 (SPEC.md D78).** `rke2-cis` is the join cluster with `profile = "cis"` (a `profile` argument of `lib/kube-cluster/tests/vm/join.nix`), not a new body; K54 checks the audit log in the hostile suite. Open: under the CIS profile's `default-network-policy` in `kube-system`, a ClusterMesh peer cannot reach the ClusterMesh API server (README note; no suite).
    Files: `lib/kube-cluster/cluster-interface.nix` (`podSecurity.enforce`, `audit.enable`), `lib/kube-cluster/service.nix` (the file, the list merge for `kube-apiserver-arg`), `services/{k3s,rke2}/default.nix` (`serverConfig`), `lib/kube-cluster/assertions.nix` (the refusal list, parity), a new `services/rke2/tests/vm/cis.nix`.
    Proof: K50–K53; `rke2-cis`; the audit log exists and rotates.
 

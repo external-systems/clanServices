@@ -928,12 +928,38 @@ in {
                 warned = node.succeed("journalctl -b --no-pager | grep -c -i 'does not include a CA hash' || true").strip()
                 verdict(f"K34 {node.name} joined with a verified CA (no 'does not include a CA hash' line)", warned == "0", f"{warned} line(s)")
 
-        with subtest("Pod Security today; kube step 9 enforces baseline"):
+        with subtest("Pod Security: a namespace enforces baseline unless its label says otherwise"):
+            # D78 (owner decision O4); K51 and K52 are the controls of K50:
+            # the same request is admitted where the level allows it
             alpha.succeed(f"{KUBECTL} create namespace fresh")
-            container = {"name": "main", "image": "busybox:1.36.1", "command": ["sleep", "infinity"], "securityContext": {"privileged": True}}
-            overrides = "--overrides=\'" + json.dumps({"spec": {"containers": [container]}}) + "\'"
-            code, out = alpha.execute(f"{KUBECTL} -n fresh run privileged --image=busybox:1.36.1 {overrides} 2>&1")
-            info("K50 a privileged pod in a fresh namespace; kube step 9 refuses it", "admitted" if code == 0 else f"refused: {out.strip()[:200]}")
+            alpha.succeed(f"{KUBECTL} create namespace trusted")
+            alpha.succeed(f"{KUBECTL} label namespace trusted pod-security.kubernetes.io/enforce=privileged")
+
+            def pod_overrides(security, host_network=False):
+                container = {"name": "main", "image": "busybox:1.36.1", "command": ["sleep", "infinity"], "securityContext": security}
+                return "--overrides=\'" + json.dumps({"spec": {"hostNetwork": host_network, "containers": [container]}}) + "\'"
+
+            code, out = alpha.execute(f"{KUBECTL} -n fresh run privileged --image=busybox:1.36.1 {pod_overrides({'privileged': True})} 2>&1")
+            verdict("K50 a privileged pod is refused in a fresh namespace", code != 0 and "PodSecurity" in out and "baseline" in out, out.strip()[:240])
+            code, out = alpha.execute(f"{KUBECTL} -n fresh run hostnet --image=busybox:1.36.1 {pod_overrides({}, host_network=True)} 2>&1")
+            verdict("K50 a host-network pod is refused in a fresh namespace", code != 0 and "PodSecurity" in out, out.strip()[:240])
+            code, out = alpha.execute(f"{KUBECTL} -n fresh run plain --image=busybox:1.36.1 -- sleep infinity 2>&1")
+            control("K51 a plain pod is admitted in a fresh namespace, with a warning about restricted", code == 0 and "restricted" in out, out.strip()[:240])
+            code, out = alpha.execute(f"{KUBECTL} -n trusted run privileged --image=busybox:1.36.1 {pod_overrides({'privileged': True})} 2>&1")
+            control("K52 a privileged pod is admitted in a namespace labelled enforce=privileged", code == 0, out.strip()[:240])
+            running = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -c -v -E 'Running|Completed' || true").strip()
+            verdict("K53 every pod of kube-system runs (the namespace is exempt)", running == "0", f"{running} pod(s) not running")
+            # the audit log (D78): metadata only, no health probes, rotated
+            log = "/var/lib/rancher/${distro}/server/logs/audit.log"
+            alpha.wait_until_succeeds(f"grep -F '\"verb\":\"create\"' {log} | grep -F '\"namespaces\"' >/dev/null", timeout=60)
+            lines = alpha.succeed(f"grep -c . {log} || true").strip()
+            levels = alpha.succeed(f"grep -o '\"level\":\"[A-Za-z]*\"' {log} | sort -u").split()
+            probes = alpha.succeed(f"grep -c -F '\"/readyz' {log} || true").strip()
+            flags = alpha.succeed(
+                "journalctl -u ${serverUnit} --no-pager | grep -o -- '--audit-log-maxbackup=[0-9]*' | head -n1; "
+                "grep -h -o -- 'audit-log-maxbackup=[0-9]*' /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml 2>/dev/null | head -n1; true"
+            ).split()
+            verdict("K54 the API server writes a metadata audit log, without the health probes, rotated", levels == ['"level":"Metadata"'] and probes == "0" and flags != [], f"{lines} lines, levels {levels}, /readyz lines {probes}, rotation {flags}")
 
         # ------------------------------------------------------------------
         # A local account without root on a node

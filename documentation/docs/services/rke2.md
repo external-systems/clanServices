@@ -6,11 +6,14 @@ comes from the private library.
 
 ## What is rke2-specific
 
+- **Pod Security `baseline` by default (D78).** Every namespace enforces
+  `baseline` unless labelled; `kube-system` is exempt; a rotated
+  `Metadata` audit log on every server.
 - **CIS hardening (D25, planned as the default).** Today `profile = "cis"`
-  is opt-in (the default is `null`); it maps to the nixpkgs `cisHardening`
-  (v1.29+): PSA `restricted` cluster-wide except `kube-system`,
-  protect-kernel-defaults, etcd user/group, CIS sysctls. No suite runs it
-  yet.
+  is opt-in (`null` or `"cis"`, cluster-level); it maps to the nixpkgs
+  `cisHardening`: protect-kernel-defaults, etcd user/group, CIS sysctls,
+  the profile's default NetworkPolicies. Pod Security stays the clan
+  file (`baseline`). The suite `rke2-cis` runs it.
 - **Distro-layer exception to the CNCF posture (D24).** rke2 is
   SUSE/Rancher-owned; k3s and the upstream `kubernetes` distro are the
   fully-CNCF paths.

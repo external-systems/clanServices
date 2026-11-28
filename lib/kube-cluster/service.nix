@@ -731,6 +731,58 @@
       # distroDefaults (D42): the distro's own list (services/<distro>).
       disabledAddons = distro.disabledAddons settings;
 
+      # D78 (owner decision O4): the Pod Security default of every
+      # namespace, and the audit policy. Real files (mode set), never
+      # links into /etc/static: rke2 mounts them into the API server's
+      # static pod.
+      podSecurityFile = "/etc/rancher/${name}/pod-security.yaml";
+      auditPolicyFile = "/etc/rancher/${name}/audit-policy.yaml";
+      auditLogPath = "${dataDir}/server/logs/audit.log";
+      podSecurityConfig = builtins.toJSON {
+        apiVersion = "apiserver.config.k8s.io/v1";
+        kind = "AdmissionConfiguration";
+        plugins = [
+          {
+            name = "PodSecurity";
+            configuration = {
+              apiVersion = "pod-security.admission.config.k8s.io/v1";
+              kind = "PodSecurityConfiguration";
+              defaults = {
+                inherit (settings.podSecurity) enforce;
+                enforce-version = "latest";
+                warn = "restricted";
+                warn-version = "latest";
+                audit = "restricted";
+                audit-version = "latest";
+              };
+              exemptions = {
+                usernames = [];
+                runtimeClasses = [];
+                namespaces = ["kube-system"];
+              };
+            };
+          }
+        ];
+      };
+      # who did what to which object, never a body; the health probes
+      # (HAProxy asks /readyz every 5 s) are not logged
+      auditPolicy = builtins.toJSON {
+        apiVersion = "audit.k8s.io/v1";
+        kind = "Policy";
+        omitStages = ["RequestReceived"];
+        rules = [
+          {
+            level = "None";
+            nonResourceURLs = [
+              "/healthz*"
+              "/readyz*"
+              "/livez*"
+            ];
+          }
+          {level = "Metadata";}
+        ];
+      };
+
       # The keys the service renders; configOverrides may not set them
       # (K14, kube.assertions.mkConfigOverrideAssertions). The distro
       # adds its own keys (CNI off, kube-proxy and the bundled charts).
@@ -767,7 +819,13 @@
         // lib.optionalAttrs (!isInit) {
           server = joinUrl;
         }
-        // distro.serverConfig {inherit settings resolvedCidrs kubeapiPort;};
+        // distro.serverConfig {
+          inherit settings resolvedCidrs kubeapiPort podSecurityFile;
+          audit = lib.optionalAttrs settings.audit.enable {
+            policyFile = auditPolicyFile;
+            logPath = auditLogPath;
+          };
+        };
 
       ownedAgentConfig =
         {
@@ -782,6 +840,12 @@
         // settings.configOverrides
         // lib.optionalAttrs (disabledAddons != [] || settings.configOverrides ? disable) {
           disable = (settings.configOverrides.disable or []) ++ disabledAddons;
+        }
+        # D78: the service's API server flags first, then the operator's
+        # (the assertions refuse an operator entry for what the service
+        # owns)
+        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.configOverrides ? kube-apiserver-arg) {
+          kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ lib.toList (settings.configOverrides.kube-apiserver-arg or []);
         };
 
       baseAgentConfig = ownedAgentConfig // settings.configOverrides;
@@ -982,12 +1046,15 @@
               distro = name;
               overrides = settings.configOverrides;
               # distro.extraOwnedKeys have their typed options
+              # kube-apiserver-arg is merged, not owned (D78)
               ownedKeys =
                 distro.extraOwnedKeys
-                ++ builtins.attrNames (
-                  if isServer
-                  then ownedServerConfig
-                  else ownedAgentConfig
+                ++ lib.filter (k: k != "kube-apiserver-arg") (
+                  builtins.attrNames (
+                    if isServer
+                    then ownedServerConfig
+                    else ownedAgentConfig
+                  )
                 );
             }
             ++ [
@@ -1049,6 +1116,23 @@
               "net.ipv6.conf.all.forwarding" = lib.mkForce true;
             };
           };
+
+          # D78: the Pod Security default and the audit policy, on the
+          # servers (the API server reads them)
+          environment.etc = lib.mkIf isServer (
+            {
+              "rancher/${name}/pod-security.yaml" = {
+                text = podSecurityConfig;
+                mode = "0644";
+              };
+            }
+            // lib.optionalAttrs settings.audit.enable {
+              "rancher/${name}/audit-policy.yaml" = {
+                text = auditPolicy;
+                mode = "0644";
+              };
+            }
+          );
 
           fileSystems."/sys/fs/bpf" = {
             device = "bpffs";

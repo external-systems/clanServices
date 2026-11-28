@@ -2,14 +2,15 @@
 
 ## Hardened by default
 
-The plan (D25, not yet the default): the `rke2` service defaults to
-`profile: cis` — Pod Security Admission `restricted` cluster-wide (except
-`kube-system`), `protect-kernel-defaults`, a dedicated etcd user/group, and
-CIS sysctls — with a namespace-exemption runbook for tenants, and k3s and
-the upstream `kubernetes` distro get equivalent PSA defaults where the
-distro supports them. Today `profile = "cis"` is opt-in (default `null`)
-and no suite runs it. Both distros encrypt Secrets at rest in etcd (rke2 by
-default, k3s with `secrets-encryption: true`).
+Every namespace enforces Pod Security `baseline` unless its own label says
+otherwise, and warns and audits `restricted` (owner decision O4, D78);
+`kube-system` is exempt. The API server writes a rotated audit log at the
+`Metadata` level on every server. RKE2's `profile = "cis"` is opt-in
+(default `null`): `--profile=cis`, etcd as its own user, the kernel
+parameters the kubelet then requires, the profile's default
+NetworkPolicies. The suite `rke2-cis` boots it with one server and one
+agent. Both distros encrypt Secrets at rest in etcd (rke2 by default, k3s
+with `secrets-encryption: true`).
 
 The firewall contract (SPEC.md §6.12): the API listens on the transport
 only, public ports open only where a Service exposes them, mesh and BGP

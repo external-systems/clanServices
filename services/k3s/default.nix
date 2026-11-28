@@ -49,8 +49,27 @@ import ../../lib/kube-cluster/service.nix {
         ]
       );
 
-    serverConfig = {kubeapiPort, ...}: {
+    serverConfig = {
+      kubeapiPort,
+      podSecurityFile,
+      audit,
+      ...
+    }: {
       https-listen-port = kubeapiPort;
+      # D78: the Pod Security default, and the audit log (rotated)
+      kube-apiserver-arg =
+        ["admission-control-config-file=${podSecurityFile}"]
+        ++ (
+          if audit != {}
+          then [
+            "audit-policy-file=${audit.policyFile}"
+            "audit-log-path=${audit.logPath}"
+            "audit-log-maxage=30"
+            "audit-log-maxbackup=10"
+            "audit-log-maxsize=100"
+          ]
+          else []
+        );
       disable-apiserver-lb = true;
       flannel-backend = "none";
       disable-network-policy = true;

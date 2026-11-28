@@ -48,12 +48,21 @@ the kube services (`specs/design-kube.md` §8 items 5 to 9):
   a one-server cluster that lost its disk is not founded again over its
   agents. Suite `<distro>-decider` (new; the `ha` suite was split).
 
+- **Pod Security, audit, `rke2-cis` (step 9, S15, O4).** Every namespace
+  enforces `baseline` unless labelled (warn and audit `restricted`,
+  `kube-system` exempt): one admission configuration file per server, k3s
+  `kube-apiserver-arg`, rke2 `pod-security-admission-config-file`. The API
+  server writes a rotated `Metadata` audit log (option `audit.enable`).
+  rke2 `profile` is `null` or `"cis"`, proven by the new suite `rke2-cis`.
+  `configOverrides.kube-apiserver-arg` is merged after the service's flags.
+
 | ID | Was | Now | Proof |
 |---|---|---|---|
 | D78 | Join tokens without a CA pin (a joiner trusted the first CA it was served); a changed token var failed every server later | Tokens with the root's pin; a token stamp | `k3s-hostile`, `rke2-hostile` K34 (control: the pin is the root that alpha serves on `/cacerts`); `<distro>-single` "a changed server token var is refused"; nix-unit `test_tokensCarryCaPin`, `test_tokenStamp` |
 | D78 | An outsider reached a pod through a link that is a Cilium device, and a fabric member outside the cluster reached a pod on a kube spine (nft never saw either) | `clan-outside-to-pods`; the label `clan.lol/outside=allow` opts in | `<distro>-hostile` K05d, K06d, K05v, K11f (controls K05o: the labelled pod and the labelled namespace answer on the same path; K11o); every clustermesh suite; nix-unit `test_outsidePolicy` |
 | D78 | A NodePort answered a fabric member outside the cluster (also the ClusterMesh API's); a Service could answer every source | Ranges on every front; admission refuses the rest and fills the default | `<distro>-hostile` K08, K10n, K13, K17, K18, K11u (controls K13m, K13p, K17m, K18: `web` admitted with the default ranges, K11o/K13a: mallory inside the ranges reaches the labelled backend); `<distro>-clustermesh-nodeport` (type LoadBalancer, the ranges, `cilium-dbg status`); `<distro>-data-plane` (the foreign router through ranges and labels); nix-unit `test_serviceSources`, `test_serviceSourcesFromMembers`, the mesh exposure tests |
 | D78 | The first-server guard took "connection refused" on every API port as "no cluster": a peer whose server was down looked empty (K-A3); agents were never asked; the only remedy was moving `clusterInit` | The state beacon and the decider; rejoin by marker | `<distro>-decider` (beacons, refusal with a peer's server stopped, silent members, empty members, the found marker, a real wipe that refuses and then rejoins with the first cluster's data); `<distro>-hostile` K28, K28a (control: alpha reads beta's `joined`); nix-unit `test_initDecider`, `test_clusterInitInConfigOnly` |
+| D78 | Any pod spec was admitted (privileged, host network); no audit log; rke2 `profile` took any string and no suite ran `cis` | Pod Security `baseline` by default; a metadata audit log; `profile` is `null` or `"cis"` with a suite | `<distro>-hostile` K50 (controls K51, K52), K53, K54; `rke2-cis`; nix-unit `test_podSecurityAndAudit`, `test_profileEnum` |
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
@@ -2930,6 +2939,27 @@ unless noted) — revoked entries keep one-line reasons for history.
     member's own `empty` lets it found. k3s renders `clusterInit = false`
     for the nixpkgs module and `cluster-init: true` in `config.yaml`. The
     rejoin drop-in carries the instance in its name (hard rule 5).
+  - **Pod Security and audit (step 9, O4).** Options
+    `podSecurity.enforce` (`privileged` | `baseline` | `restricted`,
+    default `baseline`) and `audit.enable` (default true), cluster-level.
+    Every server gets `/etc/rancher/<distro>/pod-security.yaml` (an
+    `AdmissionConfiguration`: enforce the option, warn and audit
+    `restricted`, `kube-system` exempt) and, with audit,
+    `/etc/rancher/<distro>/audit-policy.yaml` (`omitStages:
+    [RequestReceived]`; `None` for `/healthz*`, `/readyz*`, `/livez*`;
+    `Metadata` for the rest), both real files (mode 0644). k3s:
+    `kube-apiserver-arg` `admission-control-config-file`, `audit-policy-file`,
+    `audit-log-path=<dataDir>/server/logs/audit.log`, maxage 30, maxbackup
+    10, maxsize 100. rke2: `pod-security-admission-config-file`,
+    `audit-policy-file` (rke2 writes and rotates the log itself). A
+    namespace label `pod-security.kubernetes.io/enforce` opts out.
+    `configOverrides.kube-apiserver-arg` is appended after the service's
+    entries; an entry starting with `admission-control-config-file` or
+    `audit-` is refused, as are the keys
+    `pod-security-admission-config-file`, `audit-policy-file`, `profile`.
+    rke2 `profile` is `nullOr (enum ["cis"])`, cluster-level; `"cis"` sets
+    the module's `cisHardening`. Amends D25 (CIS by default stays
+    planned; Pod Security is the default now).
   - **Service fronts by source (step 8, O3, H22).** A Service front (a
     LoadBalancer address or a NodePort) answers the Service's
     `loadBalancerSourceRanges` only:

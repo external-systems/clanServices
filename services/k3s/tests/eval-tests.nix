@@ -2242,6 +2242,72 @@ in {
     };
   };
 
+  # D78 (owner decision O4): every namespace enforces `baseline` unless
+  # labelled; the API server writes a metadata audit log. The service's
+  # API server flags come first; an operator entry for what it owns is
+  # refused, another one is appended.
+  test_podSecurityAndAudit = let
+    config = alphaPair.clan.kubeClusters.k3s.renderedDistroConfig;
+    psa = builtins.fromJSON alphaPair.environment.etc."rancher/k3s/pod-security.yaml".text;
+    plugin = (builtins.head psa.plugins).configuration;
+    policy = builtins.fromJSON alphaPair.environment.etc."rancher/k3s/audit-policy.yaml".text;
+    withArgs = args:
+      mkEvaled (
+        lib.recursiveUpdate pairInventory {
+          instances.k3s.roles.server.settings.configOverrides.kube-apiserver-arg = args;
+        }
+      );
+    merge = withArgs ["request-timeout=2m"];
+    owned = withArgs ["audit-log-maxage=1"];
+  in {
+    expr = {
+      args = config.kube-apiserver-arg;
+      inherit (plugin) defaults exemptions;
+      mode = alphaPair.environment.etc."rancher/k3s/pod-security.yaml".mode;
+      auditRules = map (r: r.level) policy.rules;
+      merged = merge.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig.kube-apiserver-arg;
+      ownedRefused = failedAssertion owned.config.nixosConfigurations.alpha.config "kube-apiserver-arg may not set audit-log-maxage=1";
+    };
+    expected = {
+      args = [
+        "admission-control-config-file=/etc/rancher/k3s/pod-security.yaml"
+        "audit-policy-file=/etc/rancher/k3s/audit-policy.yaml"
+        "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
+        "audit-log-maxage=30"
+        "audit-log-maxbackup=10"
+        "audit-log-maxsize=100"
+      ];
+      defaults = {
+        enforce = "baseline";
+        enforce-version = "latest";
+        warn = "restricted";
+        warn-version = "latest";
+        audit = "restricted";
+        audit-version = "latest";
+      };
+      exemptions = {
+        usernames = [];
+        runtimeClasses = [];
+        namespaces = ["kube-system"];
+      };
+      mode = "0644";
+      auditRules = [
+        "None"
+        "Metadata"
+      ];
+      merged = [
+        "admission-control-config-file=/etc/rancher/k3s/pod-security.yaml"
+        "audit-policy-file=/etc/rancher/k3s/audit-policy.yaml"
+        "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
+        "audit-log-maxage=30"
+        "audit-log-maxbackup=10"
+        "audit-log-maxsize=100"
+        "request-timeout=2m"
+      ];
+      ownedRefused = true;
+    };
+  };
+
   # K15: the stats page is read-only on loopback; the health check
   # verifies the kubeapi FQDN.
   test_haproxyStatsLoopbackVerifyhost = {
