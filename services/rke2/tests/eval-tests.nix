@@ -1093,7 +1093,7 @@ in {
       instances.rke2.roles.server.settings.profile = "cis";
     });
   in {
-    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "bootstrap/firewall/network.fabric/profile uniformly";
+    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "/network.fabric/profile uniformly";
     expected = true;
   };
 

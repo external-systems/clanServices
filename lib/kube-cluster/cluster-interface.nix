@@ -427,6 +427,25 @@ in {
       };
     };
 
+    # Who reaches a pod from outside the cluster (SPEC.md D78,
+    # specs/design-kube.md §3.4).
+    outsideIngress = {
+      policy = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Render the CiliumClusterwideNetworkPolicy `clan-outside-to-pods`:
+          no pod takes a new connection from outside the cluster (Cilium's
+          `world`: no member, no pod of this cluster, no ClusterMesh peer)
+          unless the pod, or its namespace, carries the label
+          `clan.lol/outside=allow`. It holds on every link, also where a
+          Cilium device hands a packet to a local pod before netfilter
+          sees it. Turn it off only when day-2 network policy owns the
+          same guarantee.
+        '';
+      };
+    };
+
     # The node firewall (SPEC.md §6.12, D76; lib/kube-cluster/firewall.nix).
     firewall = {
       kubeletFromPods = lib.mkOption {

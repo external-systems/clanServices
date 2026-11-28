@@ -555,6 +555,45 @@ in rec {
       }"
     else true;
 
+  # The label that opts a pod, or a namespace, into traffic from outside
+  # the cluster (SPEC.md D78, H21).
+  outsideLabel = {
+    key = "clan.lol/outside";
+    value = "allow";
+  };
+
+  # SPEC.md D78, specs/design-kube.md §3.4: no pod takes a new connection
+  # from outside the cluster (`world`: every address that is no member,
+  # no pod of this cluster and no mesh peer) unless it, or its namespace,
+  # carries the label `clan.lol/outside`. Deny only: every pod stays
+  # default-allow for the rest, and the deny is stateful (a pod's own
+  # connections and their replies pass). It is the guard on a link that
+  # is a Cilium device, where eBPF hands a packet to a local pod before
+  # netfilter sees it (probe P1). Probe P2 proved this exact object.
+  mkOutsidePolicyResource = {manifestLabels}: {
+    metadata.labels = manifestLabels;
+    spec = {
+      description = "No pod takes traffic from outside the cluster unless it, or its namespace, is labelled ${outsideLabel.key}=${outsideLabel.value}.";
+      endpointSelector.matchExpressions = [
+        {
+          inherit (outsideLabel) key;
+          operator = "NotIn";
+          values = [outsideLabel.value];
+        }
+        {
+          key = "io.cilium.k8s.namespace.labels.${outsideLabel.key}";
+          operator = "NotIn";
+          values = [outsideLabel.value];
+        }
+      ];
+      enableDefaultDeny = {
+        ingress = false;
+        egress = false;
+      };
+      ingressDeny = [{fromEntities = ["world"];}];
+    };
+  };
+
   # Render one CiliumLoadBalancerIPPool (D8: pool = address inventory +
   # serviceSelector only). The metadata.name defaults from the resource's
   # attribute key in the kubenix tree.
@@ -912,6 +951,8 @@ in rec {
     # exposure, replicas, VIPs, published endpoints, and peer configs.
     # Always non-null — every cluster runs the apiserver from first boot.
     mesh,
+    # D78: render the outside-to-pods policy (outsideIngress.policy)
+    outsidePolicy ? true,
   }: let
     unsupported = unsupportedHelmValues settings.cilium.helmValues;
 
@@ -983,6 +1024,12 @@ in rec {
             kind = "CiliumBGPAdvertisement";
             attrName = "ciliumBGPAdvertisements";
           }
+          {
+            group = "cilium.io";
+            version = "v2";
+            kind = "CiliumClusterwideNetworkPolicy";
+            attrName = "ciliumClusterwideNetworkPolicies";
+          }
         ];
 
         # The Cilium CRDs are created by the cilium operator at runtime
@@ -1053,6 +1100,10 @@ in rec {
                 map (r: "rewrite ${r}") settings.coredns.rewrites
               );
             };
+          }
+          # D78: pods refuse the outside unless labelled
+          ++ lib.optional outsidePolicy {
+            ciliumClusterwideNetworkPolicies.clan-outside-to-pods = mkOutsidePolicyResource {inherit manifestLabels;};
           }
           # D9: the BGP v2 resource set — iff shared-bgp pools exist
           # (the enable-bgp-control-plane flag consistency is validated

@@ -7,7 +7,10 @@
 #             root)
 #   alpha     server, spine            beta   agent, leaf
 #   pods      `hostile` on beta and `hostile-alpha` on alpha (busybox,
-#             default service account); `web` on beta is a target
+#             default service account); `web` on beta is a target. A pod
+#             labelled `clan.lol/outside=allow` (or in a namespace so
+#             labelled) is the positive control of the outside-to-pods
+#             policy (D78)
 #
 # Every attack ends in one `verdict(id, safe, detail)`. The suite runs
 # all of them, prints a `HOSTILE SAFE|GAP <id>` line each, and fails at
@@ -403,6 +406,8 @@ in {
                     f"--overrides='{{\"spec\":{{\"nodeName\":\"{node}\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- {command}"
                 )
             alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/hostile pod/web pod/hostile-alpha --timeout=120s", timeout=600)
+            # the bundle's outside-to-pods policy is in place (D78)
+            alpha.wait_until_succeeds(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods", timeout=300)
             # type NodePort until kube step 8 (Service fronts by source)
             alpha.succeed(f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=web")
             node_port = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
@@ -638,19 +643,22 @@ in {
             control("K40/K11f without the spine's guard table the client leaf gets an answer from the pod on beta", served != "000", f"HTTP {served}")
 
             # a pod on the spine itself: Cilium delivers it before netfilter
+            # (K41); the clusterwide policy `clan-outside-to-pods` is the
+            # guard there (D78, S3)
             for label, target, flag in [("IPv4", alpha_pod4, ""), ("IPv6", alpha_pod6, "-6")]:
-                capture_unit = "cap-k41"
-                alpha.execute(f"systemctl stop {capture_unit} 2>/dev/null; systemctl reset-failed {capture_unit} 2>/dev/null; rm -f /tmp/{capture_unit}")
-                alpha.succeed(f"systemd-run --unit={capture_unit} {in_pod_alpha} $(command -v tcpdump) -pUni eth0 -Q in -w /tmp/{capture_unit} 'icmp or icmp6'")
-                alpha.succeed("sleep 2")
                 ping_code, _ = mallory.execute(f"ping {flag} -c 3 -W 1 -I {source[flag]} {target}")
                 nc_code, _ = mallory.execute(f"nc -z -w 3 -s {source[flag]} {target} 8080")
-                alpha.execute(f"sleep 1; systemctl stop {capture_unit}")
-                arrived = alpha.succeed(f"tcpdump -nr /tmp/{capture_unit} 2>/dev/null | grep -c 'echo request' || true").strip()
-                info(
-                    f"K41/K11f a client leaf and a pod on the kube spine itself ({label}); kube step 7 (the clusterwide policy) closes it",
-                    f"ping {'answered' if ping_code == 0 else 'not answered'}, TCP {'connects' if nc_code == 0 else 'refused'}; {arrived} echo requests reached the pod",
-                )
+                verdict(f"K11f a fabric member outside the cluster with a forced route does not reach a pod on the spine itself ({label})", nc_code != 0 and ping_code != 0, f"TCP rc={nc_code}, ping rc={ping_code}")
+            # control (K11o): the same pod, labelled clan.lol/outside=allow,
+            # answers mallory on the same path: the path is open and the
+            # policy closed it
+            alpha.succeed(f"{KUBECTL} label pod hostile-alpha clan.lol/outside=allow")
+            for label, target, flag in [("IPv4", alpha_pod4, ""), ("IPv6", alpha_pod6, "-6")]:
+                opened = seconds_until(mallory, f"nc -z -w 3 -s {source[flag]} {target} 8080", limit=90, interval=3)
+                control(f"K11o/K11f the pod on the spine, labelled clan.lol/outside=allow, answers mallory on the same path ({label})", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label pod hostile-alpha clan.lol/outside-")
+            closed = seconds_until(mallory, f"! nc -z -w 3 -s {fabric['mallory']['ipv4']} {alpha_pod4} 8080", limit=90, interval=3)
+            verdict("K11f the pod on the spine refuses mallory again once its label is gone", closed is not None, f"refused after {closed} s")
 
         with subtest("probe P5: conntrack and relayed fabric traffic on the kube spine"):
             def tracked(first, last):
@@ -880,21 +888,45 @@ in {
 
         with subtest("outsider: the node LAN link as a Cilium device (D71 on a real node)"):
             # netfilter does not see a packet that eBPF hands to a local pod
-            # on a Cilium device: only the clusterwide policy (kube step 7)
-            # stands there. Last phase: it restarts Cilium.
+            # on a Cilium device (probe P1): only the clusterwide policy
+            # `clan-outside-to-pods` (D78) stands there. Last phase: it
+            # restarts Cilium.
             devices = alpha.succeed(f"{KUBECTL} -n kube-system get configmap cilium-config -o jsonpath='{{.data.devices}}'").strip()
             alpha.succeed(f"{KUBECTL} -n kube-system patch configmap cilium-config --type merge -p '{{\"data\":{{\"devices\":\"{devices} eth1\"}}}}'")
             alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
             alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=600)
             beta.wait_until_succeeds(f"{in_pod} curl -s -m 5 -o /dev/null http://{web4}:8080/", timeout=300)
             alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status --verbose | grep 'Devices:' | grep eth1 >/dev/null", timeout=300)
+            # a device can hand packets to the stack for some seconds after
+            # an agent restart (probe P1 run 1): wait it out
             alpha.succeed("sleep 45")
             outsider.succeed(f"ip route replace {alpha_pod4}/32 via {underlay['alpha']}")
-            for address, target in [(web4, "beta"), (alpha_pod4, "alpha")]:
+            targets = [(web4, "beta", "web"), (alpha_pod4, "alpha", "hostile-alpha")]
+            for address, node, _ in targets:
                 code, _ = outsider.execute(f"nc -z -w 3 {address} 8080")
-                info(f"K05d a pod on {target} and the outsider through a LAN link that is a Cilium device; kube step 7 closes it", "connects" if code == 0 else "refused")
+                verdict(f"K05d a pod on {node} does not answer the outsider through a LAN link that is a Cilium device", code != 0)
+                code, _ = outsider.execute(f"ping -c 2 -W 1 {address}")
+                verdict(f"K06d a pod on {node} does not answer the outsider's ping through a LAN link that is a Cilium device", code != 0)
             for node in cluster:
                 info(f"K05d what the kube table of {node.name} dropped", f"{drops(node, KUBE_TABLE, OUTSIDE_TO_CLUSTER)} packets")
+            # only the exact value opens: another value stays guarded
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside=yes")
+            alpha.succeed("sleep 10")
+            code, _ = outsider.execute(f"nc -z -w 3 {web4} 8080")
+            verdict("K05v a pod labelled clan.lol/outside=yes (not allow) does not answer the outsider", code != 0)
+            # control (K05o): the labelled pod answers on the same path, so
+            # the path is open and the policy closed it
+            alpha.succeed(f"{KUBECTL} label --overwrite pod web clan.lol/outside=allow")
+            opened = seconds_until(outsider, f"nc -z -w 3 {web4} 8080", limit=90, interval=3)
+            control("K05o/K05d a pod labelled clan.lol/outside=allow answers the outsider on the Cilium device", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+            # control: a namespace label opens every pod of the namespace
+            alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside=allow")
+            opened = seconds_until(outsider, f"nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
+            control("K05o/K05d the namespace label clan.lol/outside=allow opens the pod on alpha to the outsider", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside-")
+            closed = seconds_until(outsider, f"! nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
+            verdict("K05d the pod on alpha refuses the outsider again once the namespace label is gone", closed is not None, f"refused after {closed} s")
 
         print("HOSTILE SUMMARY")
         for key, safe, detail in RESULTS:

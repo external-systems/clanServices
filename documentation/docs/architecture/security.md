@@ -30,6 +30,19 @@ port, a pod no other host port; `<distro>-hostile`: an outsider, a fabric
 leaf outside the cluster, a pod and a local user attack the cluster, and
 every verdict has a positive control).
 
+Pods refuse the outside (D78). One clusterwide Cilium policy,
+`clan-outside-to-pods`, drops every new connection from Cilium's `world`
+(no member, no pod of the cluster, no ClusterMesh peer) to a pod that is
+not labelled `clan.lol/outside=allow`, itself or through its namespace.
+nftables cannot be that guard: on a link that is a Cilium device, eBPF
+hands a packet to a local pod before netfilter sees it. A fabric member
+outside the cluster and a host of a router zone with `fabric = true` are
+`world` too.
+
+Both join tokens carry the CA pin (`K10<root hash>::…`, D78): a joining
+node verifies the servers' CA before it sends its secret. A server with
+data refuses a server token var that changed since its last start.
+
 A machine holds only the secrets its role reads: an agent has the agent
 token and the HAProxy health-check certificate, never the server token or
 the ClusterMesh keys (`<distro>-join`).

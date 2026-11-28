@@ -407,6 +407,11 @@ in rec {
         type = "RollingUpdate";
         inherit (mesh) rollingUpdate;
       };
+      # D78 (specs/design-kube.md §3.4): a peer's agents dial this pod
+      # before the mesh knows them, so they are `world` then; the label
+      # lets them past the outside-to-pods policy. mTLS guards the port,
+      # and the Service's source ranges guard its fronts.
+      template.metadata.labels."clan.lol/outside" = "allow";
       template.spec = {
         affinity = lib.mkForce (
           {

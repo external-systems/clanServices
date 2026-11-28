@@ -629,6 +629,7 @@
         k8sServicePort = haproxyKubeapiPort;
         bgp = dp.bgpBundle;
         mesh = meshResolved;
+        outsidePolicy = settings.outsideIngress.policy;
       };
 
       effectivePackage =

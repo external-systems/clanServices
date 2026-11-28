@@ -17,8 +17,9 @@
 >
 > **Implemented:** step 1 (round 63, SPEC.md D74); steps 3 and 4
 > (round 67, SPEC.md D76: no manual mode, typed options, the README
-> test, HAProxy on loopback, the firewall matrix); step 6 (round 70,
-> SPEC.md D78: CA-pinned tokens, the token stamp).
+> test, HAProxy on loopback, the firewall matrix); steps 6 and 7 (round 70,
+> SPEC.md D78: CA-pinned tokens, the token stamp, the outside-to-pods
+> policy).
 
 Base: main at `deeaba4`. Paths are relative to the repo root.
 Builds on `reviews/kube.md` (K-A1..K-A10), the hostile verdicts in `runs/`, and the probe runs in `probes/kube/runs/`.
@@ -235,6 +236,11 @@ spec:
   ingressDeny:
     - fromEntities: [world]
 ```
+
+As built (round 70, SPEC.md D78): both selector terms are
+`operator: NotIn, values: [allow]` instead of `DoesNotExist`. Only the
+exact contract value opens a pod; `clan.lol/outside=yes` stays guarded
+(verdict K05v).
 
 What the probes showed:
 - `world` is the right entity for both attackers. Cilium knows the members' node addresses as `remote-node` (identity 6) and everything else as `world` (identity 9 for IPv4): `cilium-dbg bpf ipcache get <mallory>` prints `identity=9`, `<beta>` prints `identity=6`. A fabric member that is no cluster member is `world`. No CIDR list is needed, and O2 needs no second rule.
@@ -752,7 +758,7 @@ Each step: SPEC and `documentation/` first (hard rule 3), then code, `fmt`, `che
    Files: `lib/kube-cluster/vars.nix` (both generators, the `ca-hash` comment), `lib/kube-cluster/nixos.nix` (the stamp unit), `lib/kube-cluster/service.nix`.
    Note for existing vars: a changed generator script does not regenerate a var. No deployment exists, so nothing migrates; the suites generate fresh vars.
    Proof: K34, `<distro>-join`, the stamp phase.
-7. **The outside-to-pods policy** (L2).
+7. **The outside-to-pods policy** (L2). **Done in round 70 (SPEC.md D78).** K05d, K06d, K05v, K11f (a pod on beta through the spine and a pod on the spine itself) are verdicts; K05o (the labelled pod, the labelled namespace) and K11o (the labelled pod on the spine answers mallory) are their controls.
    Files: `lib/kube-cluster/bundle.nix` (`mkOutsidePolicyResource`, the custom type, `outsidePolicy`), `lib/kube-cluster/mesh.nix` (the pod label), `lib/kube-cluster/cluster-interface.nix` (`outsideIngress.policy`), `lib/kube-cluster/service.nix`, both READMEs (the label).
    Proof: K05d, K06d, K05o, K11f in `<distro>-hostile`; every clustermesh suite.
 8. **Service fronts by source** (L3). No org-pkgs PR.

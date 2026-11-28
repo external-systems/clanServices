@@ -16,9 +16,22 @@ the kube services (`specs/design-kube.md` §8 items 5 to 9):
   good start and refuses the next start with data when the var changed
   (T4, unit `<distro>-<instance>-token-stamp`), naming `token rotate`.
 
+- **Pods refuse the outside (step 7, S3, O2, H21).** One
+  CiliumClusterwideNetworkPolicy, `clan-outside-to-pods`, in the
+  bootstrap bundle: `ingressDeny: fromEntities: [world]` for every pod
+  that is not labelled `clan.lol/outside=allow`, itself or through its
+  namespace. Everything else stays default-allow. It is the guard on a
+  link that is a Cilium device, where eBPF hands a packet to a local pod
+  before netfilter sees it; the kube table (D74) still guards the other
+  links. A fabric member outside the cluster and a host of a router zone
+  with `fabric = true` are `world`. The ClusterMesh API server's pods
+  carry the label (peers dial them before the mesh knows them; mTLS
+  guards the port). Option `outsideIngress.policy` (default true).
+
 | ID | Was | Now | Proof |
 |---|---|---|---|
 | D78 | Join tokens without a CA pin (a joiner trusted the first CA it was served); a changed token var failed every server later | Tokens with the root's pin; a token stamp | `k3s-hostile`, `rke2-hostile` K34 (control: the pin is the root that alpha serves on `/cacerts`); `<distro>-single` "a changed server token var is refused"; nix-unit `test_tokensCarryCaPin`, `test_tokenStamp` |
+| D78 | An outsider reached a pod through a link that is a Cilium device, and a fabric member outside the cluster reached a pod on a kube spine (nft never saw either) | `clan-outside-to-pods`; the label `clan.lol/outside=allow` opts in | `<distro>-hostile` K05d, K06d, K05v, K11f (controls K05o: the labelled pod and the labelled namespace answer on the same path; K11o); every clustermesh suite; nix-unit `test_outsidePolicy` |
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
@@ -1311,6 +1324,13 @@ OpenEBS, KubeVirt, Multus, provider CCMs, hcloud-ip-floater-style
 floating-IP movers. These live in `documentation/` as recipes and are
 pinned/consumed by the operator's GitOps repos — not by this repo, not by
 the artifact flake (D44/pkgs narrowing).
+
+Two exposure guards are part of the data plane, not day-2 (D78): the
+clusterwide Cilium policy `clan-outside-to-pods` (a pod refuses the
+outside unless labelled `clan.lol/outside=allow`) and the admission
+policies `clan-service-sources` (every Service front carries source
+ranges). They stay inside D1: Cilium remains networking-only; every
+other network policy is day-2.
 
 ## 4. Decision record (D1–D76)
 
@@ -2863,6 +2883,20 @@ unless noted) — revoked entries keep one-line reasons for history.
     etcd data and a stamp that differs from the hash of the token file it
     refuses, naming `<distro> token rotate`; the server unit writes the
     stamp (`<dataDir>/server/token-stamp-<i>`) after each good start.
+  - **Pods refuse the outside (step 7, O2, H21).** The bundle renders
+    `CiliumClusterwideNetworkPolicy/clan-outside-to-pods`: endpoint
+    selector `clan.lol/outside NotIn [allow]` and
+    `io.cilium.k8s.namespace.labels.clan.lol/outside NotIn [allow]`,
+    `enableDefaultDeny` off for both directions, `ingressDeny:
+    [{fromEntities: [world]}]`. Only the exact value `allow` opens (the
+    probe's `DoesNotExist` opened on any value; `NotIn` is stricter).
+    `world` is every address that is no member, no pod of this cluster
+    and no mesh peer: an outsider, a fabric member outside the cluster
+    (O2), a host of a router zone with `fabric = true` (H21). The deny is
+    stateful: a pod's own connections and their replies pass. The
+    `clustermesh-apiserver` pod template carries the label. Option
+    `outsideIngress.policy` (bool, default true, cluster-level parity).
+    Amends §3.3: one exposure guard is part of the data plane.
 
 ## 5. Invariants (target; eval-asserted or VM-proven)
 

@@ -181,7 +181,9 @@
         else null;
     };
 
-  mkTestBundle = settings: let
+  mkTestBundle = mkTestBundleWith {};
+  # `extra`: mkBundle arguments beside the defaults (D78: outsidePolicy)
+  mkTestBundleWith = extra: settings: let
     # The same data-plane resolution seam the distro services use
     # (D9/D10/D19/D49).
     dp = kube.resolveDataPlane {
@@ -189,31 +191,32 @@
       ciliumId = 1;
     };
   in
-    kube.render.mkBundle {
-      inherit
-        pkgs
-        settings
-        instanceName
-        manifestLabels
-        baseManifest
-        ;
-      kubenixSrc = inputs.kubenix;
-      profile = kube.render.mkCiliumValues {
-        inherit settings transportFacts instanceName;
+    kube.render.mkBundle ({
+        inherit
+          pkgs
+          settings
+          instanceName
+          manifestLabels
+          baseManifest
+          ;
+        kubenixSrc = inputs.kubenix;
+        profile = kube.render.mkCiliumValues {
+          inherit settings transportFacts instanceName;
+          k8sServiceHost = "kubeapi-test.example.org";
+          k8sServicePort = 6443;
+        };
+        pools = kube.render.resolvePools {
+          inherit settings members;
+          extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
+        };
+        podIPCidr = "10.1.0.0/16,fd10:1::/56";
+        clusterDNS = "10.2.0.10";
+        coreDNSImage = "${corednsVersions.repo}:${corednsVersions.tag}@${corednsVersions.digest}";
         k8sServiceHost = "kubeapi-test.example.org";
-        k8sServicePort = 6443;
-      };
-      pools = kube.render.resolvePools {
-        inherit settings members;
-        extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
-      };
-      podIPCidr = "10.1.0.0/16,fd10:1::/56";
-      clusterDNS = "10.2.0.10";
-      coreDNSImage = "${corednsVersions.repo}:${corednsVersions.tag}@${corednsVersions.digest}";
-      k8sServiceHost = "kubeapi-test.example.org";
-      bgp = dp.bgpBundle;
-      mesh = mkTestMesh {inherit settings;};
-    };
+        bgp = dp.bgpBundle;
+        mesh = mkTestMesh {inherit settings;};
+      }
+      // extra);
 
   bundle = mkTestBundle baseSettings;
   bundleAgain = mkTestBundle baseSettings;
@@ -775,6 +778,45 @@
     };
   };
 in {
+  # D78 (specs/design-kube.md §3.4): one clusterwide policy refuses
+  # `world` to every pod that is not labelled clan.lol/outside=allow
+  # (itself or its namespace); the ClusterMesh API server is labelled;
+  # outsidePolicy = false renders no policy.
+  test_outsidePolicy = let
+    policy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods";
+    off = builtins.fromJSON (mkTestBundleWith {outsidePolicy = false;} baseSettings).json;
+  in {
+    expr = {
+      inherit (policy) apiVersion;
+      inherit (policy.spec) ingressDeny enableDefaultDeny;
+      selector = policy.spec.endpointSelector.matchExpressions;
+      apiserver = (findObj "Deployment" "clustermesh-apiserver").spec.template.metadata.labels."clan.lol/outside";
+      offRendersNone = lib.all (o: o.kind != "CiliumClusterwideNetworkPolicy") off;
+    };
+    expected = {
+      apiVersion = "cilium.io/v2";
+      ingressDeny = [{fromEntities = ["world"];}];
+      enableDefaultDeny = {
+        ingress = false;
+        egress = false;
+      };
+      selector = [
+        {
+          key = "clan.lol/outside";
+          operator = "NotIn";
+          values = ["allow"];
+        }
+        {
+          key = "io.cilium.k8s.namespace.labels.clan.lol/outside";
+          operator = "NotIn";
+          values = ["allow"];
+        }
+      ];
+      apiserver = "allow";
+      offRendersNone = true;
+    };
+  };
+
   test_ciliumValues_nativeAndMtu = {
     expr = {
       inherit

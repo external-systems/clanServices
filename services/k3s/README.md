@@ -79,6 +79,28 @@ reaches them. etcd's metrics port (2381) listens on loopback. A pod
 reaches the API on a server and nothing else of a node. A metrics scraper
 in a pod (metrics-server) needs `firewall.kubeletFromPods = true`.
 
+## Exposing a workload outside the cluster
+
+Pods refuse the outside. The bootstrap bundle renders one clusterwide
+Cilium policy, `clan-outside-to-pods` (SPEC.md D78): a pod takes no new
+connection from outside the cluster unless the pod, or its namespace,
+carries the label `clan.lol/outside=allow`. Only the value `allow` opens.
+"Outside" is Cilium's `world`: every address that is no member, no pod
+of this cluster and no ClusterMesh peer. That includes a fabric member
+that is not in the cluster and a host of a router zone with
+`fabric = true`. Everything else stays open: pods reach each other, the
+nodes reach every pod, and a pod's own connections to the outside get
+their replies. The policy holds on every link, also on a link that is a
+Cilium device, where the node firewall never sees the packet.
+
+```bash
+kubectl label pod <pod> clan.lol/outside=allow           # one pod
+kubectl label namespace <namespace> clan.lol/outside=allow  # every pod in it
+```
+
+`outsideIngress.policy = false` drops the policy; do that only when day-2
+network policy gives the same guarantee.
+
 ## Exports
 
 The service consumes `node_transport` (schemaVersion 2, D58) and
