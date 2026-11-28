@@ -148,7 +148,7 @@ runs. That is good evidence, not proof.
 
 One more, from your third answer: the router now takes the address it
 uses towards pods on other nodes **from the cluster network itself**.
-You no longer set `unzoned.source`; you can still override it.
+You no longer set `unzoned.source` (since round G14 `fabricSource`); you can still override it.
 
 ### What no test ran
 

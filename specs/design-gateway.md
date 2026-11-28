@@ -484,17 +484,19 @@ offeredRules = … ''iifname "<link>" tcp dport { … } accept comment "offered 
 
 On `main` a zone's SSH worked only because `services.openssh.openFirewall` opens 22 on every link; `wanPorts` did not work at all (G-A3).
 
-**(b) Zones reach the fabric by opt-in (owner decision H3).** Built.
+**(b) Zones reach the fabric by opt-in (owner decision H3).** Built, round 72 (`specs/gateway.md` G32); NOT-RUN until the one-shot full run.
 
 | Change | Where | Type / default |
 |---|---|---|
 | **add** `zones.<name>.fabric` (**done** with fabric steps 1 and 2, round 62: the option and the fact; `router-kube` sets it on `home`) | `services/router/default.nix`, `router.nix` | `bool`, default `false` |
-| **remove** `unzoned.zones` and its assertion | same | replaced by the per-zone option |
-| **rename** `unzoned.source.{ipv4,ipv6}` → `fabricSource.{ipv4,ipv6}` | same | unchanged type and default |
+| **remove** `unzoned.zones` and its assertion (**done**, round 72) | same | replaced by the per-zone option |
+| **rename** `unzoned.source.{ipv4,ipv6}` → `fabricSource.{ipv4,ipv6}` (**done**, round 72) | same | unchanged type and default |
+| **no translation towards Cilium's links** (**design change**, round 72) | `router.nix` | the zone's host keeps its address towards the router's own pods |
 | **set** fact `clan._networkFacts.fabricInside = zonesOf fabricZones` (**done**, round 62) | `router.nix` | the fact itself is fabric step 1 |
 
 - The consumers are routed-fabric's border guard and the kube ingress chain (`patches/fixes-fabric-kube.patch`, applied in the prototype). They belong to those designs.
 - "Unzoned links always reach the WAN" stays (owner-accepted, G25).
+- **Design change (round 72, G32): the translation breaks H21.** The draft kept `fabricSource` (the router's fabric address) as the source of every zone flow into the unzoned side. That address is a cluster member: Cilium sees `host` or `remote-node`, never `world`, so the clusterwide policy (H21) cannot refuse the zone. Now the router does not translate towards Cilium's links (`cilium*`, `lxc*`): the zone's host reaches the router's own pods with its own address (`world`); the answer leaves past netfilter, as for a flow a pod opened (G25). Towards other machines the translation stays, because the fabric's WireGuard accepts the router's own sources only; there H21 does not hold until routed-fabric carries the zone's networks (`specs/target-design.md` §3). Rejected: translating to a dedicated non-member address (the fabric does not originate it, and a Service's ranges could not tell the zones apart).
 
 **(c) Empty LAN (G-A7, I23).** NOT-BUILT in the prototype. As drafted: `settings.zones != {}` assertion in `services/router/default.nix`; `extraReversePathFilterRules = lib.optionalString (lanLinks != []) "iifname ${lans} accept";`.
 
@@ -797,10 +799,10 @@ Cost of keeping: zero migration. The guard and the pre-translation rules are the
 | `counted(machine, "input", "nat64-host")` for `192.0.0.1` and the public IPv4 | `:599-602` | `192.0.0.1` is now refused by `nat64-private` (before translation). The public IPv4 still hits `nat64-host`. Assert each at its own counter. |
 | eval `test_table` (text of the table) | `services/nat-gateway/tests/eval-tests.nix` | Structure tests: the chain names exist; `private6` has as many elements as `private`; every meter rule is in `to_translator`; `embedded` unit tests. Plus the build-time ruleset check NixOS already runs for `networking.nftables.tables`. |
 | eval `test_addressInPool6`, `test_addressNotOnMachine`, `test_addressOtherSpelling` | same | Stay until step 8. Deleted with the `address` option. |
-| eval `test_unknownUnzoned` | `services/router/tests/eval-tests.nix` | `test_fabricZoneFact`, `test_fabricDefaultOff`. |
+| eval `test_unknownUnzoned` | `services/router/tests/eval-tests.nix` | `test_fabricZoneFact`, `test_fabricDefaultOff` (**done**, round 72). |
 | eval `test_forwardRules`, `test_ownLinksOnly` | same | Keep; update for `fabric`. Add `test_bothFirewallsAgree`. |
 | router suite: boot-grace phase uses `/run/router/first-run-done` | `services/router/tests/vm/default.nix` (hook phases, near `:1063`) | "A failed first run and its retry keep the prefix" and "an empty PD file retires it at once" and "an absent file retires it after the recheck timer". |
-| `kube-router.nix:194` `unzoned.zones = ["home"]` | `lib/gateway/tests/vm/kube-router.nix` | `zones.home.fabric = true`; add a negative: a zone without it reaches no pod (the suite has this at `:29`). |
+| `kube-router.nix:194` `unzoned.zones = ["home"]` | `lib/gateway/tests/vm/kube-router.nix` | `zones.home.fabric = true`; add a negative: a zone without it reaches no pod (the suite has this at `:29`). **Done**, round 72, with the H21 phase: labelled pods answer the home client (control), the router's unlabelled pod does not, the other node's is an `info` line. |
 | eval `test_generatorsNamespacedByInstance`, `test_sshServe`, `test_buildMachine`, `test_sshAliasFailsFast` | `services/remote-builder/tests/eval-tests.nix` | `test_oneHostKey`, `test_oneDaemonTwoInstances`, `test_mainSshdUntouched` (`services.openssh.hostKeys` and `.enable` not defined by the service), `test_aliasNamespaced`, `test_noBareAlias`, `test_keysOnly`. |
 
 Checks that pin behaviour and must stay as they are: the two "G2 negative proof" subtests, PMTUD and fragments, the limits phase, every failover phase, `checks.clat-follow`.
@@ -971,7 +973,7 @@ Every step, in this order:
 | 3 (**done**, round 65) | Client table `inet clat` and O7 | `lib/gateway/names.nix` (`clat.table`), `lib/gateway/clat.nix` (table, option `forwardLinks`), `lib/kube-cluster/network-facts.nix` (fact `forwardLinks`), `lib/kube-cluster/service.nix`, `services/routed-fabric/default.nix`, `lib/gateway/router.nix` (each sets the fact) | §3.5. The fact is a cross-area contract: agree it with the fabric and kube designs first (`specs/target-design.md` §3). | `test_clat` (set `gateways` holds every gateway's pool6; `clat-forward` present), new `test_forwardLinks` (a kube node's table accepts `cilium*`, `lxc*`; a plain client's has no such accept). k3s, rke2, routed-fabric: one assertion each on the fact. | `nat-gateway-hostile` N06 (first two verdicts), C01, C02/C03/C07, C04, C08; `k3s-clat`, `rke2-clat`; `k3s-clat-mapped` unchanged (fixtures: `suite-compare` says same). |
 | 4 (**done**, round 68, G29) | Router firewalls from one value | `lib/gateway/router.nix` | §3.9 a, c, d, e; `ifstate.after`. | `test_bothFirewallsAgree` (for every link, `firewall.interfaces.<link>` ports equal that link's accept rules), `test_wanPortsBothFirewalls`, `test_noZones`, `test_serviceWithoutAdvertisedZone`; update every test that reads the input chain's text. | `router`; `hostile-router` R01 to R16 unchanged, R17, R19, R20, the P5 phase; `router-kube`. |
 | 5 (points 1 and 3 **done**, round 68, G30; point 2 **built**, round 72, G31) | Prefix hook | `lib/gateway/router-prefix.py`, `lib/gateway/router.nix`; for point 2 also `services/netif/host.nix` and `specs/netif.md` N16 | §3.9 f. Points 1 and 3 are in the prototype. Point 2 needs netif's amendment in the same PR. | `test_sandboxed` covers the hook; the hook config has `own`; (point 2) the timer exists. | `router` (every G22 phase; for point 2 the boot-grace phases rewritten per §5); `hostile-router` R18; (point 2) R23, R24 and the `netif` suites that read the PD file. |
-| 6 | Zones to the fabric | `services/router/default.nix`, `lib/gateway/router.nix`, `lib/gateway/tests/vm/kube-router.nix` | §3.9 b. Needs fabric step 1 (the fact `fabricInside` and its consumers). | delete `test_unknownUnzoned`; add `test_fabricZoneFact`, `test_fabricDefaultOff`; update the `unzoned` texts in `test_forwardRules`. | `router-kube` (zone `home` with `fabric = true` reaches pods on both nodes; zone `servers` without it does not); `router`. |
+| 6 (**built**, round 72, G32) | Zones to the fabric | `services/router/default.nix`, `lib/gateway/router.nix`, `lib/gateway/tests/vm/kube-router.nix` | §3.9 b. Needs fabric step 1 (the fact `fabricInside` and its consumers). | delete `test_unknownUnzoned`; add `test_fabricZoneFact`, `test_fabricDefaultOff`; update the `unzoned` texts in `test_forwardRules`. | `router-kube` (zone `home` with `fabric = true` reaches pods on both nodes; zone `servers` without it does not); `router`. |
 | 7 | remote-builder | **owner-gated (O8), not probed.** §3.10 is the draft. | | | new suite `remote-builder` (B01 to B07) |
 | 8 | Optional: beacon inside pool6 | `lib/gateway/nat64.nix`, `services/nat-gateway/default.nix` | §4d. Only after P4 (NOT-RUN). | the three `address` tests deleted, `test_beaconInPool6` | `nat-gateway`, `nat-gateway-failover`, `nat-gateway-kube` |
 

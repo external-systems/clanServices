@@ -77,40 +77,55 @@
   in
     rule "tcp" offer.tcp + rule "udp" offer.udp)
   offered);
-  # Flows between a zone and the unzoned side (specs/gateway.md G25,
-  # `router-kube`).
-  # - A flow from the zone is masqueraded behind the router's address
-  #   on the unzoned link: a fabric's WireGuard accepts cluster sources
-  #   only, and the answer then returns through this machine's stack.
+  # Flows between a fabric zone and the unzoned side (specs/gateway.md
+  # G25, G32; `router-kube`). A zone with `fabric = true` exchanges
+  # flows with the unzoned links in both directions; every other zone
+  # reaches only the WAN and the zones it names.
   # - The accept for packets from the zone is stateless and ahead of the
   #   connection tracking rules: Cilium sends a local pod's own packets
   #   straight out of the zone's link, past netfilter, so for a flow a
   #   pod opened conntrack sees the answers only and calls them invalid.
-  unzonedLinks = quoted (zonesOf cfg.unzoned.zones);
-  unzonedIn = lib.optionalString (cfg.unzoned.zones != []) ''
-    iifname ${unzonedLinks} oifname != ${mine} accept comment "zone to unzoned: ${lib.concatStringsSep ", " cfg.unzoned.zones}"
+  # - Towards the machine's own pods (Cilium's links) the zone's host
+  #   keeps its address: Cilium sees `world`, and its clusterwide policy
+  #   lets it reach only pods labelled `clan.lol/outside=allow` (SPEC.md
+  #   H21). The answer leaves past netfilter, as above.
+  # - Towards every other unzoned link (a fabric's WireGuard links: pods
+  #   and members on other machines) the flow is translated to
+  #   `fabricSource`: the fabric's WireGuard accepts the machine's own
+  #   sources only, and the answer then returns through this machine's
+  #   stack. Open (G32): routed-fabric does not carry a zone's prefixes,
+  #   so a pod on another machine sees this machine's address.
+  fabricZones = builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) lanZones);
+  fabricLinks = quoted (zonesOf fabricZones);
+  fabricNames = lib.concatStringsSep ", " fabricZones;
+  # Cilium's links on a machine that is a cluster member (the names
+  # routed-fabric and the kube guard use too)
+  podLinks = quoted ["cilium*" "lxc*"];
+  fabricIn = lib.optionalString (fabricZones != []) ''
+    iifname ${fabricLinks} oifname != ${mine} accept comment "fabric zone to unzoned: ${fabricNames}"
   '';
-  # The source a zone's flow gets on the unzoned side: the address the
-  # owner names (a node's fabric address), else the outgoing link's.
-  unzonedNat = lib.optionalString (cfg.unzoned.zones != []) (lib.concatMapStrings (family: let
-    address = cfg.unzoned.source.${family};
+  # The source a fabric zone's flow gets on a non-pod unzoned link: the
+  # address the owner names (a node's fabric address), else the outgoing
+  # link's.
+  fabricNat = lib.optionalString (fabricZones != []) (lib.concatMapStrings (family: let
+    address = cfg.fabricSource.${family};
     proto =
       if family == "ipv4"
       then "ip"
       else "ip6";
   in ''
-    iifname ${unzonedLinks} oifname != ${mine} meta nfproto ${family} ${
+    iifname ${fabricLinks} oifname != ${mine} oifname != ${podLinks} meta nfproto ${family} ${
       if address == null
       then "masquerade"
       else "snat ${proto} to ${address}"
-    } comment "zone to unzoned"
+    } comment "fabric zone to unzoned"
   '') ["ipv4" "ipv6"]);
   unzonedRules =
     ''
       iifname != ${mine} oifname ${wan} accept comment "unzoned: internet"
     ''
-    + lib.optionalString (cfg.unzoned.zones != []) ''
-      iifname != ${mine} oifname ${unzonedLinks} accept comment "unzoned to zone: ${lib.concatStringsSep ", " cfg.unzoned.zones}"
+    + lib.optionalString (fabricZones != []) ''
+      iifname != ${mine} oifname ${fabricLinks} accept comment "unzoned to fabric zone: ${fabricNames}"
     '';
   # zones with a delegated /64: the hook advertises them
   advertised = lib.filterAttrs (_: zone: zone.subnet != null) lanZones;
@@ -272,7 +287,7 @@ in {
           fabric = mkOption {
             type = types.bool;
             default = false;
-            description = "The zone's links are declared inside a fabric (`clan.networkFacts.fabricInside`, SPEC.md D73): its hosts may reach fabric addresses through this machine.";
+            description = "The zone exchanges flows with the unzoned links (a fabric's, a cluster's pods), in both directions, and its links are declared inside the fabric (`clan.networkFacts.fabricInside`, SPEC.md D73, G32).";
           };
         };
       });
@@ -301,23 +316,16 @@ in {
         description = "UDP ports of the router itself that the WAN may reach.";
       };
     };
-    unzoned = {
-      zones = mkOption {
-        type = types.listOf types.str;
-        default = [];
-        description = "Zones that exchange flows with the unzoned links (a cluster's pods and services), in both directions.";
+    fabricSource = {
+      ipv4 = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The IPv4 source a fabric zone's flow gets on an unzoned link that is not one of Cilium's (G32); null: the outgoing link's address.";
       };
-      source = {
-        ipv4 = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          description = "The IPv4 source a zone's flow gets on the unzoned side; null: the outgoing link's address.";
-        };
-        ipv6 = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          description = "The IPv6 source a zone's flow gets on the unzoned side; null: the outgoing link's address.";
-        };
+      ipv6 = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The IPv6 source a fabric zone's flow gets on an unzoned link that is not one of Cilium's (G32); null: the outgoing link's address.";
       };
     };
     domain = mkOption {
@@ -379,10 +387,6 @@ in {
       cfg.zones
       ++ [
         {
-          assertion = lib.all (other: cfg.zones ? ${other}) cfg.unzoned.zones;
-          message = "router: 'unzoned.zones' names unknown zones (${toString cfg.unzoned.zones})";
-        }
-        {
           # G25: on a router link a packet must pass both firewalls; a
           # disabled NixOS firewall would also void every other
           # service's rules on the machine
@@ -409,7 +413,7 @@ in {
       # D73 (specs/gateway.md H3): a zone reaches a fabric's addresses
       # through this machine only when the owner says so; routed-fabric's
       # guard reads the fact
-      fabricInside = zonesOf (builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) lanZones));
+      fabricInside = zonesOf fabricZones;
       # O7: the router's own table judges forwarding on its links (a
       # router that is also a CLAT host)
       forwardLinks = lanLinks ++ [cfg.wan];
@@ -460,7 +464,7 @@ in {
             chain postrouting {
               type nat hook postrouting priority srcnat;
               oifname ${wan} meta nfproto ipv4 masquerade
-              ${unzonedNat}
+              ${fabricNat}
             }
             chain wan {
               type filter hook prerouting priority raw;
@@ -491,7 +495,7 @@ in {
             chain forward {
               type filter hook forward priority filter; policy drop;
               iifname != ${mine} oifname != ${mine} accept comment "no router link: not the router's"
-              ${unzonedIn}
+              ${fabricIn}
               ct state established,related accept
               ct state invalid counter drop comment "forward invalid"
               ${zoneRules}

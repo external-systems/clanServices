@@ -197,6 +197,12 @@ round 72, the one-shot PR).
   "the delegation is lost" (an empty PD file, netif N16): no boot
   marker and no `systemd-run`; the boot window is 120 s of uptime and a
   static timer runs the hook at 125 s.
+- **G32:** zones reach the fabric by one option. `zones.<name>.fabric`
+  replaces `unzoned.zones`; `unzoned.source` is `fabricSource`. A
+  fabric zone's host keeps its address towards the machine's own pods
+  (Cilium sees `world`, SPEC.md H21); towards other machines it still
+  carries `fabricSource` (open: the fabric does not carry a zone's
+  networks).
 
 
 
@@ -1085,42 +1091,36 @@ any code (AGENTS.md rule 3).
     filter would drop it in silence.
   - **Crossing between the two sides is named, default deny:**
     - unzoned links always reach the WAN;
-    - `unzoned.zones`: the zones that exchange flows with unzoned
-      links (a zone that reaches the cluster's pods and services), **in
-      both directions**. Found by `router-kube`: Cilium sends a local
-      pod's packets straight out of the zone's link, past netfilter.
-      Connection tracking then sees one direction only and calls the
-      other invalid, so the first design (a direction per rule) let the
-      SYN in and dropped the client's next packet. The rule for packets
-      from the zone is therefore stateless and stands before the
-      tracking rules. A flow from the zone is also **masqueraded**
-      behind the router's address on the unzoned link: the fabric's
-      WireGuard accepts cluster sources only (a LAN client's SYN to a
-      pod on another node was dropped there), and the answer then
-      returns through the router's stack. Pods see the router as the
-      source, not the client. The source is the machine's fabric address, read
-      from its `node_transport` export (round G10; the fabric's
-      links hold transfer addresses a peer does not accept as a source:
-      a plain masquerade chose the LAN address, and the peer dropped
-      it). `unzoned.source.ipv4`/`.ipv6` override it. No fabric and no
-      override: the outgoing link's address. For a zone that is not named, the router drops
-      what the zone sends towards unzoned links: no connection forms,
-      but it cannot stop a single packet from a pod on the router
-      itself into the zone. A Cilium network policy narrows either;
+    - `zones.<zone>.fabric` (round G14, G32; was `unzoned.zones`):
+      the zone exchanges flows with unzoned links (a zone that reaches
+      the cluster's pods and services), **in both directions**. Found
+      by `router-kube`: Cilium sends a local pod's packets straight out
+      of the zone's link, past netfilter. Connection tracking then sees
+      one direction only and calls the other invalid, so the first
+      design (a direction per rule) let the SYN in and dropped the
+      client's next packet. The rule for packets from the zone is
+      therefore stateless and stands before the tracking rules. Towards
+      an unzoned link that is not Cilium's (a fabric's WireGuard: pods
+      and members on other machines) the flow is **translated** to
+      `fabricSource` (default: the machine's fabric address, read from
+      its `node_transport` export, round G10; the fabric's WireGuard
+      accepts the machine's own sources only, and the answer then
+      returns through the router's stack). Towards Cilium's links (the
+      machine's own pods) the zone's host keeps its address (G32). For a
+      zone without `fabric` the router drops what the zone sends
+      towards unzoned links: no connection forms, but it cannot stop a
+      single packet from a pod on the router itself into the zone;
     - `zones.<zone>.hostPorts` (default off): the zone may reach the
       ports the machine opens to everyone
       (`networking.firewall.allowedTCPPorts` and the like), such as the
       fabric's WireGuard ports. For a zone that holds other nodes;
-    - `zones.<zone>.fabric` (default off; SPEC.md H3, D73, round 62):
-      the zone's links join `clan.networkFacts.fabricInside`, so
-      routed-fabric's guard lets the zone's hosts reach fabric
-      addresses through this machine. Without it the guard drops a
-      packet from the zone to a fabric address or into a fabric link,
-      also for a zone in `unzoned.zones`. The NAT64 host link
-      (`jool0`) and the CLAT host link (`clat0`) are always inside
-      (`lib/gateway/nat64.nix`, `clat.nix`). Folding `unzoned.zones`
-      into this option is gateway step 6 (`specs/design-gateway.md`
-      §3.9 b);
+    - `zones.<zone>.fabric` also declares the zone's links in
+      `clan.networkFacts.fabricInside` (SPEC.md H3, D73, round 62), so
+      routed-fabric's guard lets the zone's hosts reach fabric addresses
+      through this machine. Without it the guard drops a packet from
+      the zone to a fabric address or into a fabric link. The NAT64
+      host link (`jool0`) and the CLAT host link (`clat0`) are always
+      inside (`lib/gateway/nat64.nix`, `clat.nix`);
     - `wanPorts.tcp`, `wanPorts.udp` (default empty): ports of the
       router itself that the WAN may reach. Invariant 3 holds until the
       owner names a port (22 for deploys over the WAN; a WireGuard port
@@ -1358,6 +1358,40 @@ any code (AGENTS.md rule 3).
   after the window, the boot phases); nix-unit `test_hookRecheckTimer`.
   NOT-RUN until the one-shot full run)*
 
+- **G32 Zones reach the fabric by one option; a fabric zone's host is
+  `world` for Cilium** (round G14; `specs/design-gateway.md` §3.9 b;
+  SPEC.md H3, H21). Amends G25.
+  - **One option.** `zones.<name>.fabric = true` (default false) opens
+    the zone to the unzoned links in both directions and declares its
+    links inside the fabric (`fabricInside`). `unzoned.zones` and its
+    assertion are gone; `unzoned.source.{ipv4,ipv6}` is
+    `fabricSource.{ipv4,ipv6}` (same type and default).
+  - **The contract with kube (SPEC.md H21, `specs/target-design.md`
+    §3).** The pod label is `clan.lol/outside=allow`, on the pod or on
+    its namespace. The source set Cilium sees for a host of a fabric
+    zone: towards the router's own pods (Cilium's links `cilium*`,
+    `lxc*`) the host's **own address** (the router does not translate
+    there): `world`, so it reaches labelled pods only. A LoadBalancer
+    Service that should admit the zone names the zone's networks
+    (`zones.<name>.prefixes`: the static networks of the zone's link,
+    IPv4 and IPv6) in its source ranges.
+  - **Open (design change of round G14).** Towards pods and members on
+    other machines the flow is translated to `fabricSource`, by
+    default the machine's fabric address: a cluster member, so Cilium
+    there sees `remote-node`, and H21 does not hold for pods on other
+    machines. The draft (design §3.9 b) kept the translation and did
+    not see it. The fix is routed-fabric's: carry a router's fabric
+    zone networks as that machine's routes and sources (WireGuard ACL,
+    FRR lists, the guard's sets; delegated prefixes are runtime and
+    stay out), then the router stops translating. Until then
+    `router-kube` prints it as an `info` line.
+  *(implemented round G14; `router-kube` phase "H21" (the home client
+  reaches a labelled pod on each node, the control; an unlabelled pod on
+  the router's node refuses it; the other node an `info` line), the
+  default-deny phase (zone `servers` without `fabric` reaches no pod);
+  nix-unit `test_node`, `test_fabricZoneFact`, `test_fabricDefaultOff`.
+  NOT-RUN until the one-shot full run, with kube step 7's policy)*
+
 ## 3. Invariants (target)
 
 1. Neither service declares a physical link, a VLAN, an address on one
@@ -1399,7 +1433,7 @@ any code (AGENTS.md rule 3).
   | `router` (round G7; replaced `gateway-router`, same script) | the `router` service: G8, G10, G11, G14, G15, G20, G22, §14.3's hairpin; netif N16: zones, advertisements, the prefix hook, the service prefix | `ROUTER_OK` |
   | `nat-gateway` (round G7; split in round G9) | the `nat-gateway` service, what it does: G2–G6, G24, §14.1 point 4, a client's own limit, nftables ownership, an IfState apply; since round G9 the gateway's own IPv4 ports closed to the translator, a changed `pool6` or CLAT address reconciled, a beacon that names a foreign /96 ignored | `NAT_GATEWAY_OK` |
   | `nat-gateway-failover` (round G9; the second half of the same file) | G6, G23, §14.3, §14.5 point 4: the timings (withdrawn after 30 s, back after 120 s, a move after 60 s), 30 % and 80 % loss, flapping targets and upstream, dead targets and gateways, a deploy that resumes the health state, reboots | `NAT_GATEWAY_FAILOVER_OK` |
-  | `router-kube` (round G9) | G25: a router that is a k3s node. Both firewalls loaded; the cluster up through them; D71 puts the WAN in `devices`; NAT44 for a LAN client, a node and pods; default deny between zones, from the WAN and towards pods; DHCPv4 and DNS through both firewalls; no NodePort on the WAN | `ROUTER_KUBE_OK` |
+  | `router-kube` (round G9) | G25: a router that is a k3s node. Both firewalls loaded; the cluster up through them; D71 puts the WAN in `devices`; NAT44 for a LAN client, a node and pods; default deny between zones, from the WAN and towards pods; DHCPv4 and DNS through both firewalls; no NodePort on the WAN; round G14: H21 for a fabric zone (G32) | `ROUTER_KUBE_OK` |
   | `nat-gateway-kube` (round G8) | §14.5 point 5: a gateway that is a k3s node; D71 puts its uplink in `devices`; Cilium's eBPF masquerade and the gateway's nftables masquerade share one public IPv4; the allowlist on a Cilium node; no NodePort on the public IPv4 | `NAT_GATEWAY_KUBE_OK` |
   | `gateway-dual-wan` | G16; netif N21: two DHCPv4 WANs, failover without a route change | `GATEWAY_DUAL_WAN_OK` |
   | `k3s-v6only`, `rke2-v6only` | SPEC.md D67: the `join` contract on IPv6-only NICs | `<DISTRO>_V6ONLY_OK` |

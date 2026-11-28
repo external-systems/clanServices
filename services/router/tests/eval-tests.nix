@@ -203,7 +203,7 @@ in {
       forward = lib.hasInfix ''iifname != { "enp1s0", "enp2s0", "enp4s0", "enp3s0" } oifname != { "enp1s0", "enp2s0", "enp4s0", "enp3s0" } accept comment "no router link: not the router's"'' table;
       loopback = lib.hasInfix ''iifname "lo" accept'' table;
       unzonedInternet = lib.hasInfix ''oifname { "enp1s0" } accept comment "unzoned: internet"'' table;
-      unzonedOther = lib.hasInfix "to unzoned" table || lib.hasInfix "unzoned to zone" table;
+      unzonedOther = lib.hasInfix "to unzoned" table || lib.hasInfix "unzoned to fabric zone" table;
       wanPort = lib.hasInfix "offered on enp1s0" table;
       hostPorts = lib.hasInfix "host ports" table;
       inherit (base.networking.firewall.interfaces) enp2s0 enp3s0;
@@ -234,21 +234,22 @@ in {
       rpfilter = false;
     };
   };
-  # G25: a router that is a node: the WAN port of the fabric, a zone of
-  # cluster nodes that reaches the machine's open ports, a zone that
-  # reaches the cluster.
+  # G25, G32: a router that is a node: the WAN port of the fabric, a
+  # zone of cluster nodes that reaches the machine's open ports, a zone
+  # that reaches the cluster (`fabric = true`).
   test_node = let
     node = with' {
       instances.edge.roles.router.machines.router.settings = {
         wanPorts.udp = [51820];
-        zones.servers.hostPorts = true;
-        unzoned = {
-          zones = ["home"];
-          source.ipv4 = "192.168.77.1";
+        zones = {
+          servers.hostPorts = true;
+          home.fabric = true;
         };
+        fabricSource.ipv4 = "192.168.77.1";
       };
     };
     nodeTable = node.networking.nftables.tables.router.content;
+    mine = ''{ "enp1s0", "enp2s0", "enp4s0", "enp3s0" }'';
   in {
     expr = {
       wanPort = lib.hasInfix ''iifname "enp1s0" udp dport { 51820 } accept comment "offered on enp1s0"'' nodeTable;
@@ -257,15 +258,18 @@ in {
         lib.filter (lib.hasInfix "host ports") (lib.splitString "\n" nodeTable)
       );
       # both directions, and the way in ahead of connection tracking
-      zoneIn = lib.hasInfix ''iifname { "enp2s0" } oifname != { "enp1s0", "enp2s0", "enp4s0", "enp3s0" } accept comment "zone to unzoned: home"'' nodeTable;
-      # the named source for IPv4, the outgoing link's address for IPv6
-      source4 = lib.hasInfix ''iifname { "enp2s0" } oifname != { "enp1s0", "enp2s0", "enp4s0", "enp3s0" } meta nfproto ipv4 snat ip to 192.168.77.1 comment "zone to unzoned"'' nodeTable;
-      source6 = lib.hasInfix ''iifname { "enp2s0" } oifname != { "enp1s0", "enp2s0", "enp4s0", "enp3s0" } meta nfproto ipv6 masquerade comment "zone to unzoned"'' nodeTable;
-      zoneOut = lib.hasInfix ''iifname != { "enp1s0", "enp2s0", "enp4s0", "enp3s0" } oifname { "enp2s0" } accept comment "unzoned to zone: home"'' nodeTable;
+      zoneIn = lib.hasInfix ''iifname { "enp2s0" } oifname != ${mine} accept comment "fabric zone to unzoned: home"'' nodeTable;
+      # the named source for IPv4, the outgoing link's address for IPv6;
+      # never towards Cilium's links: there the host keeps its address
+      # and Cilium sees `world` (SPEC.md H21)
+      source4 = lib.hasInfix ''iifname { "enp2s0" } oifname != ${mine} oifname != { "cilium*", "lxc*" } meta nfproto ipv4 snat ip to 192.168.77.1 comment "fabric zone to unzoned"'' nodeTable;
+      source6 = lib.hasInfix ''iifname { "enp2s0" } oifname != ${mine} oifname != { "cilium*", "lxc*" } meta nfproto ipv6 masquerade comment "fabric zone to unzoned"'' nodeTable;
+      zoneOut = lib.hasInfix ''iifname != ${mine} oifname { "enp2s0" } accept comment "unzoned to fabric zone: home"'' nodeTable;
       beforeTracking = let
         at = needle: lib.stringLength (builtins.head (lib.splitString needle nodeTable));
       in
-        at "zone to unzoned: home" < at "ct state invalid";
+        at "fabric zone to unzoned: home" < at "ct state invalid";
+      inside = node.clan.networkFacts.fabricInside;
     };
     expected = {
       wanPort = true;
@@ -275,6 +279,7 @@ in {
       source6 = true;
       zoneOut = true;
       beforeTracking = true;
+      inside = ["enp2s0"];
     };
   };
   test_export = {
@@ -308,9 +313,17 @@ in {
     expr = lib.sort lib.lessThan base.clan.networkFacts.forwardLinks;
     expected = ["enp1s0" "enp2s0" "enp3s0" "enp4s0"];
   };
-  test_unknownUnzoned = {
-    expr = failedAssertion (with' {instances.edge.roles.router.machines.router.settings.unzoned.zones = ["guest"];}) "'unzoned.zones' names unknown zones";
-    expected = true;
+  # G32: no zone with `fabric = true`: no flow between a zone and the
+  # unzoned links in either direction, no translation, nothing inside
+  test_fabricDefaultOff = {
+    expr = {
+      rules = lib.hasInfix "fabric zone" base.networking.nftables.tables.router.content;
+      inside = base.clan.networkFacts.fabricInside;
+    };
+    expected = {
+      rules = false;
+      inside = [];
+    };
   };
   # specs/gateway.md §16.3 item 14: a zone is one /64
   test_zoneNotA64 = {

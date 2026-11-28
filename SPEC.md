@@ -13,6 +13,18 @@ commit per step. The contract is `specs/gateway.md` (round G14):
   the first 120 s of uptime) from "the delegation is lost" (an empty
   PD file, written by netif N16 as amended); a static timer rechecks at
   125 s. `hostile-router` R23, R24.
+- **G32** zones reach the fabric by one option: `zones.<name>.fabric`
+  replaces `unzoned.zones`, `unzoned.source` is `fabricSource`. H21's
+  contract with kube (`specs/target-design.md` §3): the label
+  `clan.lol/outside=allow`; a fabric zone's host keeps its own address
+  towards the router's own pods (Cilium sees `world`). **Design
+  change:** the draft translated every zone flow to the router's fabric
+  address, a cluster member, which H21 cannot refuse. Towards other
+  machines that translation stays (the fabric carries the router's own
+  sources only): H21 does not hold there until routed-fabric carries a
+  router's fabric-zone networks (open, not scheduled). `router-kube`
+  phase "H21" (control: labelled pods on both nodes answer; verdict:
+  the router's unlabelled pod refuses; the other node: `info`).
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
