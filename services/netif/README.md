@@ -77,7 +77,8 @@ through `ifstate.service`; no reboot is needed.
 
 Beside IfState, netif runs (`host.nix`):
 
-- one supervised `netif-dhcpcd-<interface>.service` per DHCP link, with
+- one supervised `netif-dhcpcd@<interface>.service` per DHCP link (a
+  template; its restart starts no network transaction), with
   its own config (upstream dhcpcd 10.5, no RA handling, no stock hooks).
   `dhcp.prefixDelegation` asks for a prefix and assigns subnets of it to
   other links of the machine; the delegated prefix is written to
@@ -106,10 +107,13 @@ Beside IfState, netif runs (`host.nix`):
   physical link `mac` is the MAC the port presents (N43);
   `bridge.guestPorts` keeps a hypervisor's ports across applies (a
   pre-apply step names them to IfState, a post-apply step checks them);
-- the lockout guard (`guard.nix`, `clanServices.netif.guard`,
-  `netif-guard.service`): after every apply the gateways and declared
-  targets must answer, or the last configuration that passed is
-  re-applied and the guard unit fails;
+- the lockout guard (`guard.nix`, `clanServices.netif.guard`, run by
+  `netif-apply` inside `ifstate.service`, N51): after every apply the
+  static addresses and declared targets of the required links must
+  answer, and at least one path out per family (a gateway, a default, a
+  DHCP lease), or the last configuration that passed is re-applied and
+  `ifstate.service` fails; `netif-guard status` and
+  `/run/netif/guard/status.json` say why;
 - modes (`networkmanager.nix`, the `modes` service): in a
   `networkmanager` mode netif renders NetworkManager profiles for its
   plain wired links and none of the units above; an instance's `modes`
