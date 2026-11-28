@@ -473,7 +473,7 @@ in {
                 assert name in lease, f"dhcpcd does not export {name}: {lease}"
             print("NETIF_DHCP_PD_OK")
 
-        with subtest("the prefix file lists the prefixes that the ISP prefers, sorted; none left removes it (N16)"):
+        with subtest("the prefix file lists the prefixes that the ISP prefers, sorted; none left empties it (N16)"):
             # The exit script alone, with the variables of a reply that kea
             # does not send: a real ISP answers a renewal with the old
             # prefix at a preferred lifetime of 0 beside the new one.
@@ -489,7 +489,8 @@ in {
                     name = f"new_dhcp6_ia_pd1_prefix{index}"
                     env += [f"{name}={prefix}", f"{name}_length={length}", f"{name}_pltime={preferred}", f"{name}_vltime={valid}"]
                 router.succeed(f"env -i {' '.join(env)} {script}")
-                return router.succeed(f"cat {pd} 2>/dev/null || echo absent").split()
+                # three states (N16): no file, an empty file ("lost"), the set
+                return router.succeed(f"if [ ! -e {pd} ]; then echo absent; elif [ ! -s {pd} ]; then echo lost; else cat {pd}; fi").split()
 
             old, new, other = ("2001:db8:a000::", 56, 0, 3600), ("2001:db8:b000::", 56, 1800, 3600), ("2001:db8:9000::", 60, 1800, 3600)
             assert reply("BOUND6", (old[0], 56, 1800, 3600)) == ["2001:db8:a000::/56"]
@@ -505,14 +506,25 @@ in {
             # a stop, a restart or a carrier loss is not a prefix change
             for reason in ["STOP6", "STOPPED", "NOCARRIER", "RELEASE6"]:
                 assert reply(reason) == ["2001:db8:9000::/60", "2001:db8:b000::/56"], reason
-            # no prefix that the ISP prefers is left: the file goes
-            assert reply("RENEW6", old) == ["absent"]
+            # no prefix that the ISP prefers is left: the file is emptied,
+            # never removed ("lost", not "no answer yet")
+            assert reply("RENEW6", old) == ["lost"]
+            inode = router.succeed(f"stat -c '%i %Y' {pd}")
+            assert reply("RENEW6", old) == ["lost"]
+            assert router.succeed(f"stat -c '%i %Y' {pd}") == inode, "an unchanged empty set rewrote the file"
             assert reply("RENEW6", new) == ["2001:db8:b000::/56"]
-            assert reply("RENEW6", (new[0], 56, 0, 0)) == ["absent"]
+            assert reply("RENEW6", (new[0], 56, 0, 0)) == ["lost"]
             assert reply("BOUND6", new) == ["2001:db8:b000::/56"]
-            assert reply("RENEW6") == ["absent"]
+            assert reply("RENEW6") == ["lost"]
             assert reply("BOUND6", new) == ["2001:db8:b000::/56"]
+            assert reply("EXPIRE6") == ["lost"]
+            router.succeed(f"rm {pd}")
+            # no delegation in this boot yet: a reply without one, or an
+            # expiry, leaves the file absent (a link without delegation
+            # never gets one)
+            assert reply("BOUND6") == ["absent"]
             assert reply("EXPIRE6") == ["absent"]
+            assert reply("INFORM6") == ["absent"]
             router.fail("ls -A /run/netif/pd | grep -v '^eth1$'")
             print("NETIF_DHCP_PD_SET_OK")
 
@@ -696,9 +708,9 @@ in {
             isp.succeed("systemctl stop kea-dhcp6-server.service")
             stopped = time.time()
             router.succeed(pd_file)
-            took = seconds_until(router, "test ! -e /run/netif/pd/eth1", limit=90)
+            took = seconds_until(router, "test -e /run/netif/pd/eth1 && test ! -s /run/netif/pd/eth1", limit=90)
             observe("dhcpcd while the ISP's DHCPv6 was away", router, "journalctl -b -u netif-dhcpcd@eth1 --no-pager | tail -n 15")
-            print(f"FINDING the prefix file was removed {took}s after the ISP's DHCPv6 server stopped (valid lifetime 40 s, bound 90 s)")
+            print(f"FINDING the prefix file was emptied {took}s after the ISP's DHCPv6 server stopped (valid lifetime 40 s, bound 90 s)")
             assert took is not None, "the prefix file outlived the delegation"
             router.succeed("journalctl -b -u netif-dhcpcd@eth1 --no-pager | grep 'DHCPv6 lease expired' >/dev/null")
             router.wait_until_fails(lan, timeout=30)

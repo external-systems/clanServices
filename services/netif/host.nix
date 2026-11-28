@@ -242,28 +242,33 @@
     # prefix with a preferred lifetime of 0 is on its way out (an ISP
     # that renumbers sends the old prefix that way beside the new one)
     # and is not listed. Written only when the content changes, by a
-    # rename, so a path unit fires once per change. Removed when a reply
-    # leaves no such prefix and when the lease expires. A stop or a
-    # restart of dhcpcd leaves it: that is not a prefix change.
+    # rename, so a path unit fires once per change. Three states: no
+    # file is "no delegation in this boot yet"; an empty file is "the
+    # delegation of this boot is lost" (a reply left no such prefix, or
+    # the lease expired); lines are the delegation. Never removed. A stop
+    # or a restart of dhcpcd leaves it: that is not a prefix change.
     # shellcheck disable=SC2154
     case "$reason" in
-      BOUND6|RENEW6|REBIND6|REBOOT6)
+      BOUND6|RENEW6|REBIND6|REBOOT6|EXPIRE6)
         tmp="${pdDir}/.$interface.tmp"
-        for name in $(env | sed -n 's/^\(new_dhcp6_ia_pd[0-9]*_prefix[0-9]*\)=.*/\1/p'); do
-          eval "prefix=\$$name; length=\$''${name}_length; preferred=\$''${name}_pltime; valid=\$''${name}_vltime"
-          if [ -n "$prefix" ] && [ -n "$length" ] && [ "$preferred" != 0 ] && [ "$valid" != 0 ]; then
-            echo "$prefix/$length"
-          fi
-        done | LC_ALL=C sort -u > "$tmp"
-        if [ ! -s "$tmp" ]; then
-          rm -f "$tmp" "${pdDir}/$interface"
-        elif [ "$(cat "$tmp")" != "$(cat "${pdDir}/$interface" 2>/dev/null)" ]; then
-          mv "$tmp" "${pdDir}/$interface"
+        if [ "$reason" = EXPIRE6 ]; then
+          : > "$tmp"
         else
+          for name in $(env | sed -n 's/^\(new_dhcp6_ia_pd[0-9]*_prefix[0-9]*\)=.*/\1/p'); do
+            eval "prefix=\$$name; length=\$''${name}_length; preferred=\$''${name}_pltime; valid=\$''${name}_vltime"
+            if [ -n "$prefix" ] && [ -n "$length" ] && [ "$preferred" != 0 ] && [ "$valid" != 0 ]; then
+              echo "$prefix/$length"
+            fi
+          done | LC_ALL=C sort -u > "$tmp"
+        fi
+        if [ ! -s "$tmp" ] && [ ! -e "${pdDir}/$interface" ]; then
+          # no delegation in this boot yet (or a link without one): absent
           rm -f "$tmp"
+        elif [ -e "${pdDir}/$interface" ] && [ "$(cat "$tmp")" = "$(cat "${pdDir}/$interface")" ]; then
+          rm -f "$tmp"
+        else
+          mv "$tmp" "${pdDir}/$interface"
         fi ;;
-      EXPIRE6)
-        rm -f "${pdDir}/$interface" ;;
     esac
     # shellcheck disable=SC2154
     ${dnsApply} "$interface"

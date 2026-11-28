@@ -1284,9 +1284,10 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   `NETIF_MATCH_MISSING_LOUD_OK`, `NETIF_MATCH_OK`; eval tests `underlay.*`)*
 
 - **N16 dhcpcd's job, and prefix delegation as a runtime fact.**
-  - **Own config file.** Each DHCP link's unit (N31) starts dhcpcd
-    with `-f /etc/netif/dhcpcd/<interface>.conf`. dhcpcd never reads
-    `/etc/dhcpcd.conf`.
+  - **Own config file.** Each DHCP link's client (N31) starts dhcpcd
+    with `-f /run/netif/active/dhcpcd/<interface>.conf`, the file of the
+    bundle the kernel holds (N51); `/etc/netif/dhcpcd/<interface>.conf`
+    shows this generation's copy. dhcpcd never reads `/etc/dhcpcd.conf`.
   - **dhcpcd does exactly three things:**
     - the DHCPv4 lease: address, default route (unless N21 turns it
       off), and the DNS servers it hands to the netif DNS unit (N9);
@@ -1350,14 +1351,26 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
       first).
     - It writes the file only when that set changes, and atomically
       (a rename), so a systemd path unit on it fires once per change.
-    - It removes the file when a reply leaves no such prefix and when
-      the delegation expires. A stop, a restart, a release or a lost
-      carrier leaves it: a restart is not a prefix change.
-    - The file is absent after boot until the first reply. A consumer
-      treats it as a set, treats absence as "no delegation", and reads
-      it again after acting: systemd drops a path event that fires
-      while the consumer's unit runs. Open: absence at boot and a lost
-      delegation look the same (`specs/gateway.md` G22).
+    - **Three states (amended round 71, N51's PR; was "removed when
+      lost").** The exact contract a consumer reads:
+      - **absent**: no delegation in this boot yet. `/run` is empty at
+        boot; the file appears with the first reply that delegates a
+        prefix the ISP prefers. A reply or an expiry before that leaves
+        it absent (so a DHCPv6 link without delegation never gets one).
+      - **empty** (0 bytes): the delegation of this boot is lost. A
+        later reply left no prefix the ISP prefers (all deprecated or
+        gone), or the delegation expired (`EXPIRE6`). Written by rename
+        like any change.
+      - **lines**: the delegation, as above.
+      The file is never removed while the machine runs. A stop, a
+      restart, a release or a lost carrier leaves it: that is not a
+      prefix change. So "no answer yet" (absent: a consumer may keep
+      its last prefix for a bounded boot grace) and "lost" (empty:
+      retire at once) are told apart (`specs/gateway.md` G22, gateway
+      step 5 point 2).
+    - A consumer treats lines as a set and reads the file again after
+      acting: systemd drops a path event that fires while the
+      consumer's unit runs.
     - netif starts nothing and keeps no history. A consumer watches the
       file with its own path unit and remembers the last prefix itself.
     - *(implemented; `netif-dhcp`, marker `NETIF_DHCP_PD_OK`; a
