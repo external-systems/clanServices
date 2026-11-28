@@ -13,7 +13,13 @@ in rec {
     exportInterfaces.netif = ./netif-interface.nix;
   };
 
-  perSystem = _: {
+  perSystem = {pkgs, ...}: {
+    # specs/netif.md N51: the decision table of netif-apply, pure Python
+    # in the build sandbox: no network, no VM.
+    checks.netif-guard-logic = pkgs.runCommand "netif-guard-logic" {nativeBuildInputs = [pkgs.python3];} ''
+      python3 ${./tests/apply-test.py} ${./apply.py} | tee $out
+      grep -x NETIF_GUARD_LOGIC_OK $out >/dev/null
+    '';
     nix-unit.tests.netif = import ./tests/eval-tests.nix {
       inherit
         module

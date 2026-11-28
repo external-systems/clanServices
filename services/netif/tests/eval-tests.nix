@@ -516,6 +516,33 @@
         };
       }
       baseInventory);
+  # N51: what the guard tests, for three machines.
+  soloEdge = links:
+    (mkEvaled {
+      instances.solo = {
+        module.name = "netif";
+        module.input = "self";
+        roles.default.machines.edge-1.settings.links = links;
+      };
+    }).config.nixosConfigurations.edge-1.config;
+  staticGuardEdge = soloEdge {
+    wan0 = {
+      interface = "enp9s0";
+      static = {
+        ipv4 = ["10.40.0.2/24"];
+        ipv6 = ["2001:db8:40::2/64"];
+      };
+      gateway = {
+        ipv4 = "10.40.0.1";
+        ipv6 = "2001:db8:40::1";
+      };
+    };
+  };
+  nasConfig = evaled.config.nixosConfigurations.nas.config;
+  notRequiredNas =
+    (mkEvaled (lib.recursiveUpdate baseInventory {
+      instances.home-net.roles.default.machines.nas.settings.links.eth.requiredForOnline = false;
+    })).config.nixosConfigurations.nas.config;
   raOff = {
     accept_ra = 0;
     autoconf = 0;
@@ -2362,6 +2389,88 @@ in {
         false
         false
         false
+      ];
+    };
+  };
+
+  # N51: netif-apply, the one transaction (specs/design-netif.md §3.1,
+  # §3.2). The manifest names only what netif declared (I5).
+  transaction = {
+    test_manifestStatic = {
+      expr = lib.getAttrs ["version" "physical" "addresses" "gateways" "defaults" "targets" "dhcp"] staticGuardEdge.clanServices.netif.guard.manifest;
+      expected = {
+        version = 1;
+        physical = ["enp9s0"];
+        addresses = [
+          {
+            dev = "enp9s0";
+            address = "10.40.0.2/24";
+          }
+          {
+            dev = "enp9s0";
+            address = "2001:db8:40::2/64";
+          }
+        ];
+        gateways = [
+          {
+            dev = "enp9s0";
+            address = "10.40.0.1";
+            family = 4;
+          }
+          {
+            dev = "enp9s0";
+            address = "2001:db8:40::1";
+            family = 6;
+          }
+        ];
+        defaults = [
+          {
+            dev = "enp9s0";
+            family = 4;
+            source = "static";
+            gateway = "10.40.0.1";
+          }
+          {
+            dev = "enp9s0";
+            family = 6;
+            source = "static";
+            gateway = "2001:db8:40::1";
+          }
+        ];
+        targets = [];
+        dhcp = [];
+      };
+    };
+    # A DHCPv4 default is required: the guard waits for it and asks its
+    # learned gateway.
+    test_manifestDhcpDefault = {
+      expr = lib.getAttrs ["addresses" "gateways" "defaults" "dhcp"] nasConfig.clanServices.netif.guard.manifest;
+      expected = {
+        addresses = [];
+        gateways = [];
+        defaults = [
+          {
+            dev = "enp3s0";
+            family = 4;
+            source = "dhcp";
+          }
+        ];
+        dhcp = ["enp3s0"];
+      };
+    };
+    # A DHCP link the machine does not need gives no obligation.
+    test_manifestNotRequired = {
+      expr = notRequiredNas.clanServices.netif.guard.manifest.defaults;
+      expected = [];
+    };
+    test_manifestTargetsTyped = {
+      expr = guardTargetKam.clanServices.netif.guard.manifest.targets;
+      expected = [
+        {
+          kind = "tcp";
+          address = "192.0.2.10";
+          port = 22;
+        }
       ];
     };
   };

@@ -35,6 +35,32 @@
     pkgs.gnused
   ];
 
+  # The bundle: everything netif applies for one generation, as one
+  # store path (specs/netif.md N51; specs/design-netif.md §3.1). Its
+  # path changes exactly when something netif applies changes.
+  bundle = pkgs.linkFarm "netif-bundle" (
+    [
+      {
+        name = "ifstate.yaml";
+        path = config.environment.etc."ifstate/ifstate.yaml".source;
+      }
+      {
+        name = "manifest.json";
+        path = pkgs.writeText "netif-manifest.json" (builtins.toJSON cfg.guard.manifest);
+      }
+    ]
+    # /etc/netif/dhcpcd/<link>.conf shows the same file for this generation
+    ++ lib.mapAttrsToList (interface: _: {
+      name = "dhcpcd/${interface}.conf";
+      path = config.environment.etc."netif/dhcpcd/${interface}.conf".source;
+    })
+    dhcpLinks
+    ++ lib.optional (hotplug.interfaces != []) {
+      name = "dhcpcd-hotplug.conf";
+      path = hotplugConf;
+    }
+  );
+
   deviceUnit = interface: "${utils.escapeSystemdPath "/sys/subsystem/net/devices/${interface}"}.device";
   dhcpcdUnit = interface: "netif-dhcpcd-${interface}";
 
@@ -443,6 +469,14 @@ in {
       default = null;
       description = "A directory of this generation's dhcpcd configurations, one per DHCP link. The guard keeps the last one that passed (specs/netif.md N25).";
     };
+    bundle = mkOption {
+      internal = true;
+      readOnly = true;
+      type = types.package;
+      default = bundle;
+      defaultText = lib.literalMD "the bundle of this generation";
+      description = "Everything netif applies for this generation, as one store path: the IfState YAML, the dhcpcd files and the guard's manifest (specs/netif.md N51).";
+    };
     links = mkOption {
       default = {};
       description = "Every netif link of this machine, keyed by interface name, with its resolved facts (addresses, zone, DHCP modes, the delegation's assignments). Set by netif's perMachine module. Other services on the machine read it and never set it: the `router` service takes each zone's addresses and subnet id from here (specs/netif.md N10, specs/gateway.md §16.3).";
@@ -465,6 +499,12 @@ in {
             ra = mkOption {type = types.bool;};
             classlessRoutes = mkOption {type = types.bool;};
             dhcpDns = mkOption {type = types.bool;};
+            static4 = mkOption {type = types.listOf types.str;};
+            static6 = mkOption {type = types.listOf types.str;};
+            defaultSource4 = mkOption {type = types.nullOr (types.enum ["static" "dhcp"]);};
+            defaultSource6 = mkOption {type = types.nullOr (types.enum ["static" "ra"]);};
+            onLink = mkOption {type = types.bool;};
+            policyTable = mkOption {type = types.nullOr types.int;};
             mtu = mkOption {type = types.nullOr types.int;};
             addresses = mkOption {type = types.listOf types.str;};
             matchMac = mkOption {type = types.nullOr types.str;};

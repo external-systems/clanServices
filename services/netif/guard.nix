@@ -23,6 +23,72 @@
   ifstatecli = lib.getExe' config.networking.ifstate.package "ifstatecli";
   isV6 = lib.hasInfix ":";
 
+  # What netif-apply tests (specs/netif.md N51; specs/design-netif.md
+  # §3.1): only what netif declared. Every obligation names a netif
+  # link or a declared target (I5).
+  familyOf = address:
+    if isV6 address
+    then 6
+    else 4;
+  physicalNames = builtins.attrNames (
+    lib.filterAttrs (_: interface: (interface.link.kind or null) == "physical") (config.networking.ifstate.settings.interfaces or {})
+  );
+  # A static default always; a DHCP or RA default when the machine
+  # needs the link ('requiredForOnline').
+  defaultOf = dev: l: family: source: gateway:
+    lib.optional (source == "static" || (source != null && l.requiredForOnline)) (
+      {
+        inherit dev family source;
+      }
+      // lib.optionalAttrs (source == "static") {inherit gateway;}
+    );
+  manifest = {
+    version = 1;
+    physical = physicalNames;
+    addresses = lib.concatLists (
+      lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) cfg.links
+    );
+    gateways = lib.concatLists (
+      lib.mapAttrsToList (
+        dev: l:
+          map (address: {
+            inherit dev address;
+            family = familyOf address;
+          }) (lib.filter (gateway: gateway != null) [l.gateway4 l.gateway6])
+      )
+      cfg.links
+    );
+    defaults = lib.concatLists (
+      lib.mapAttrsToList (
+        dev: l: defaultOf dev l 4 l.defaultSource4 l.gateway4 ++ defaultOf dev l 6 l.defaultSource6 l.gateway6
+      )
+      cfg.links
+    );
+    targets =
+      map (
+        t:
+          if t.port != null
+          then {
+            kind = "tcp";
+            inherit (t) address port;
+          }
+          else if t.interface != null
+          then {
+            kind = "neigh";
+            inherit (t) address;
+            dev = t.interface;
+          }
+          else {
+            kind = "ping";
+            inherit (t) address;
+          }
+      )
+      guard.targets;
+    dhcp = lib.attrNames (lib.filterAttrs (_: l: l.dhcp4 || l.dhcp6) cfg.links);
+    hotplug = map (lib.removePrefix "^") cfg.hotplug.interfaces;
+    inherit (cfg) guestBridges routeMetric;
+  };
+
   # "<kind>|<address>|<interface>|<port>" per target.
   gatewayTargets = lib.concatLists (
     lib.mapAttrsToList (
@@ -466,6 +532,14 @@ in {
       default = script;
       defaultText = lib.literalMD "the guard's shell script";
       description = "The guard's script, for the eval tests.";
+    };
+    manifest = mkOption {
+      internal = true;
+      readOnly = true;
+      type = types.attrs;
+      default = manifest;
+      defaultText = lib.literalMD "built from 'clanServices.netif.links' and 'guard.targets'";
+      description = "What the guard tests, as written to the bundle's manifest.json (specs/netif.md N51). The eval tests read it.";
     };
     timeout = mkOption {
       type = types.ints.positive;

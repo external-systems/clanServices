@@ -6,7 +6,7 @@ network configuration: `services/netif`, the shared IfState base
 keeps the Kubernetes bootstrap and data-plane contracts; `routed-fabric`,
 `wireguard-mesh`, `k3s` and `rke2` consume this contract. The human
 rendering is `documentation/docs/netif/`. **Edit this file and those pages
-together.** Decisions are numbered `N1`–`N50` so they never collide with
+together.** Decisions are numbered `N1`–`N53` so they never collide with
 SPEC.md's `D1`–`D70` or `specs/gateway.md`'s `G1`–`G23`. Phases are numbered `P0`–`P8` (they were `N0`–`N8`
 until the proof round), so a phase and a decision never share a label
 (§10).
@@ -2446,6 +2446,53 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   when no declared link has DNS; `netif-dhcp` (`private` opts in to
   DNS and classless routes); nix-unit `test_dhcpOptionPolicy`,
   `test_dhcpOptInsNeedDhcp`)*
+
+- **N51 One network transaction: `netif-apply`.** One program applies
+  a generation's network, starts its DHCP clients, checks what netif
+  declared, and rolls back (I1–I6, I10, S1–S3; design §3.1–§3.3,
+  owner decision O5). Rewrites N25, N31 and N36.
+  - **The bundle.** Everything netif applies for one generation is one
+    store path, `netif-bundle`: `ifstate.yaml`, `manifest.json` (what
+    the guard tests), `dhcpcd/<link>.conf` per DHCP link and
+    `dhcpcd-hotplug.conf`. Its path changes exactly when something
+    netif applies changes. Option `clanServices.netif.bundle`
+    (internal, read-only).
+  - **The manifest** (`clanServices.netif.guard.manifest`, internal,
+    read-only; version 1) names only netif's own declarations (I5):
+    every static address of a link; every static gateway of a link
+    (also one in a policy table); one default per family on the link
+    that owns it (N21), `static` always, `dhcp` or `ra` only when the
+    link is required; the typed `guard.targets` (`tcp`, `neigh`,
+    `ping`); the physical NICs; the DHCP links; the hot-plug prefixes;
+    the guest-ports bridges. Host facts `static4`, `static6`,
+    `defaultSource4`, `defaultSource6` (`null`, `static`, `dhcp`,
+    `ra`), `onLink`, `policyTable` in `clanServices.netif.links`.
+  - **The decision** (pure; `services/netif/apply.py`, `decide`,
+    `decide_after_rollback`, `still_bad`). B is this generation's
+    bundle, L the last good one:
+
+    | # | apply of B | obligations of B | L | outcome | exit | recorded |
+    |---|---|---|---|---|---|---|
+    | 1 | clean | pass | any | `committed` | 0 | `good := B`, `bad` removed |
+    | 2 | not clean | pass | any | `unclean` | 1 | nothing |
+    | 3 | any | fail | none, or `L == B` | `unverified` | 1 | nothing |
+    | 4 | any | fail | `L != B`, L passes | `rolled-back` | 1 | `bad := B` |
+    | 5 | any | fail | `L != B`, L fails too | `undecided`, kernel on L | 1 | nothing |
+    | 5o | any | fail | as 5, `guard.replaces == L` | `committed-unproven`, kernel on B | 0 | `good := B` |
+    | 6 | any | fail | `L != B`, IfState rejects L | `rollback-failed` | 1 | nothing |
+    | 7 | not tried | not tried | `bad == B`, `L != B` | `still-rolled-back`, kernel on L | 1 | nothing |
+
+    "Clean" is: IfState exited 0, every declared physical NIC exists,
+    guest ports are intact. The "fault is outside, re-apply B" branch
+    of N25 is gone: it was a lockout path. A good deploy during an
+    outage is refused (row 5) and is repeated once the outage ends.
+  - **Status.** Step 5: the program and `checks.netif-guard-logic`
+    (every row through the pure functions, the obligation list of three
+    manifests, the failure texts) exist; nothing runs them yet. Step 6
+    wires them.
+  *(step 5 implemented round 71: `checks.netif-guard-logic`
+  (`NETIF_GUARD_LOGIC_OK`); nix-unit `transaction.test_manifest*`.
+  Step 6 pending)*
 
 
 ## 4. Invariants

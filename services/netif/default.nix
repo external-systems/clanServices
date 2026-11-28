@@ -1736,6 +1736,22 @@ in {
                       if r.dhcpDns != null
                       then r.dhcpDns
                       else v4Default r || v6Default r;
+                    # What the guard tests (specs/netif.md N51): the static
+                    # addresses, and where each family's default comes from.
+                    inherit (r) static4 static6 onLink;
+                    defaultSource4 =
+                      if !(v4Default r)
+                      then null
+                      else if r.dhcp4
+                      then "dhcp"
+                      else "static";
+                    defaultSource6 =
+                      if !(v6Default r)
+                      then null
+                      else if r.gateway6 != null
+                      then "static"
+                      else "ra";
+                    policyTable = r.policy.table;
                     addresses = r.static4 ++ r.static6;
                     inherit (r) matchMac;
                     prefixDelegation = {
