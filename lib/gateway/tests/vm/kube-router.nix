@@ -509,6 +509,18 @@ in
                   check(reached and CLIENT4 in seen, "control: the home client's own address arrives on beta", f"{detail}; beta saw: {seen.strip()[:300]!r}")
                   reached, detail = home_reaches(pod4("beta"), "unlabelled pod on beta")
                   check(not reached, "the home client does not reach an unlabelled pod on another node", detail)
+                  # D79: the zone's networks are default allowed sources of
+                  # a Service front (derived from the router's fabric
+                  # origin): admission takes a LoadBalancer Service whose
+                  # ranges name the home zone, and refuses one that names a
+                  # network nobody declared (the control)
+                  def dry_run(ranges):
+                      service = json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "h21-ranges", "namespace": "default"}, "spec": {"type": "LoadBalancer", "selector": {"app": "none"}, "ports": [{"port": 8080}], "loadBalancerSourceRanges": ranges}})
+                      return alpha.execute(f"echo '{service}' | {K} kubectl apply --dry-run=server -f - 2>&1")
+                  status, out = dry_run(["192.168.10.0/24", "2001:db8:3::/64"])
+                  check(status == 0, "admission takes a Service whose ranges are the fabric zone's networks", out.strip())
+                  status, out = dry_run(["203.0.113.0/24"])
+                  check(status != 0 and "allowed sources" in out, "control: admission refuses a range outside the allowed sources", out.strip())
               print("ROUTER_KUBE_H21_OK")
 
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):

@@ -612,6 +612,53 @@ in rec {
     };
   };
 
+  # SPEC.md D79: rke2's CIS profile puts a NetworkPolicy in kube-system
+  # that admits pods of kube-system only, so a ClusterMesh peer could
+  # not reach the clustermesh-apiserver. This policy adds exactly the
+  # peers: the ClusterMesh API Service's own source ranges (the members
+  # and pod CIDRs of this cluster and of every peer, D78) and the node
+  # entities (a front that forwards to a backend on another node hands
+  # it over as that node), on the etcd port only. Policies add up: the
+  # profile's policy still refuses everything else.
+  meshPolicyName = "clan-clustermesh-apiserver";
+  mkMeshPolicyResource = {
+    manifestLabels,
+    mesh,
+  }: {
+    metadata = {
+      namespace = "kube-system";
+      labels = manifestLabels;
+    };
+    spec = let
+      etcd = [
+        {
+          ports = [
+            {
+              port = "2379";
+              protocol = "TCP";
+            }
+          ];
+        }
+      ];
+    in {
+      description = "ClusterMesh peers reach the clustermesh-apiserver under rke2's CIS profile (SPEC.md D79)";
+      endpointSelector.matchLabels."k8s-app" = "clustermesh-apiserver";
+      ingress = [
+        {
+          fromCIDR = mesh.sourceRanges;
+          toPorts = etcd;
+        }
+        {
+          fromEntities = [
+            "host"
+            "remote-node"
+          ];
+          toPorts = etcd;
+        }
+      ];
+    };
+  };
+
   # SPEC.md D78, specs/design-kube.md §3.5: who may reach a Service front
   # (a LoadBalancer address or a NodePort). Kubernetes takes
   # `loadBalancerSourceRanges` on type LoadBalancer only, and Cilium
@@ -718,7 +765,7 @@ in rec {
             }
             {
               expression = "object.spec.type != 'LoadBalancer' || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))";
-              message = "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, nodePorts.allowedSources)";
+              message = "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)";
             }
           ];
         };
@@ -1173,6 +1220,12 @@ in rec {
             kind = "CiliumClusterwideNetworkPolicy";
             attrName = "ciliumClusterwideNetworkPolicies";
           }
+          {
+            group = "cilium.io";
+            version = "v2";
+            kind = "CiliumNetworkPolicy";
+            attrName = "ciliumNetworkPolicies";
+          }
         ];
 
         # The Cilium CRDs are created by the cilium operator at runtime
@@ -1247,6 +1300,12 @@ in rec {
           # D78: pods refuse the outside unless labelled
           ++ lib.optional outsidePolicy {
             ciliumClusterwideNetworkPolicies.clan-outside-to-pods = mkOutsidePolicyResource {inherit manifestLabels;};
+          }
+          # D79: under rke2's CIS profile the default NetworkPolicy of
+          # kube-system admits that namespace only; the ClusterMesh API
+          # server must still take its peers
+          ++ lib.optional ((settings.profile or null) == "cis") {
+            ciliumNetworkPolicies.${meshPolicyName} = mkMeshPolicyResource {inherit manifestLabels mesh;};
           }
           # D78: every Service front carries source ranges
           ++ lib.optional (serviceSources != null) (mkServiceSourceResources {

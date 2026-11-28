@@ -1134,6 +1134,52 @@ in {
     };
   };
 
+  # D79: under the CIS profile the ClusterMesh API server takes its
+  # peers (the profile's kube-system policy admits kube-system only):
+  # one CiliumNetworkPolicy, the Service's own ranges and the node
+  # entities, on the etcd port; without the profile there is none
+  test_cisMeshPolicy = let
+    policyOf = profile: let
+      config =
+        (mkEvaled (lib.recursiveUpdate transportInventory {
+          instances.rke2.roles.server.settings.profile = profile;
+          instances.rke2.roles.agent.settings.profile = profile;
+        })).config.nixosConfigurations.alpha.config;
+      objs = builtins.fromJSON config.clan.kubeClusters.rke2.bundleJson;
+    in
+      lib.findFirst (o: o.kind == "CiliumNetworkPolicy" && o.metadata.name == "clan-clustermesh-apiserver") null objs;
+    cis = policyOf "cis";
+    service = findObj "Service" "clustermesh-apiserver";
+  in {
+    expr = {
+      namespace = cis.metadata.namespace;
+      selector = cis.spec.endpointSelector.matchLabels;
+      ranges = (builtins.head cis.spec.ingress).fromCIDR == service.spec.loadBalancerSourceRanges;
+      entities = (builtins.elemAt cis.spec.ingress 1).fromEntities;
+      ports = lib.unique (map (rule: rule.toPorts) cis.spec.ingress);
+      without = policyOf null;
+    };
+    expected = {
+      namespace = "kube-system";
+      selector."k8s-app" = "clustermesh-apiserver";
+      ranges = true;
+      entities = ["host" "remote-node"];
+      ports = [
+        [
+          {
+            ports = [
+              {
+                port = "2379";
+                protocol = "TCP";
+              }
+            ];
+          }
+        ]
+      ];
+      without = null;
+    };
+  };
+
   # D76: network.fabric is required (manual addresses are gone), and a
   # member outside the fabric instance is named by an assertion.
   test_fabricRequired = {

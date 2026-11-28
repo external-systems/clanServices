@@ -124,7 +124,9 @@ LoadBalancer only, so the admission policies `clan-service-sources`:
 - refuse type NodePort and `externalIPs` (they would answer every source);
 - give a LoadBalancer Service without ranges the default: the members'
   node addresses and the pod CIDRs;
-- refuse a range outside the members, the pods and
+- refuse a range outside the members, the pods, the networks of a
+  router's `fabric = true` zones on the cluster's fabric (derived from
+  the router's fabric origin, nothing to copy) and
   `nodePorts.allowedSources`.
 
 To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
@@ -278,8 +280,11 @@ the `packages.*` airgap escape hatches. The rke2 service adds:
   then requires, the profile's own default NetworkPolicies in `default`,
   `kube-public` and `kube-system`). Cluster-level. The suite `rke2-cis`
   proves it with one server and one agent. The profile's NetworkPolicy in
-  `kube-system` admits that namespace's pods only, so a ClusterMesh peer
-  cannot reach the ClusterMesh API server under it; not tested.
+  `kube-system` admits that namespace's pods only, so the service adds
+  one CiliumNetworkPolicy, `clan-clustermesh-apiserver`: the ClusterMesh
+  peers (the API Service's own source ranges) and the nodes reach the
+  API server's etcd port, nothing else (D79). A booted ClusterMesh under
+  the profile is not tested yet.
 - `configOverrides` — extra keys merged into `/etc/rancher/rke2/config.yaml`
   (for example `kubelet-arg`). A key the service renders (and `profile`), or
   a token, is an eval error: an override would replace it silently, and a

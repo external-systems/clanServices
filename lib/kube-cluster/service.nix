@@ -170,6 +170,25 @@
       inherit clanLib exports members;
     };
 
+    # D79: the networks the cluster's fabric carries for a service on
+    # one of its machines (`fabric_origin`, D77: a router's zones with
+    # `fabric = true`). They are meant to reach the cluster, so they are
+    # default allowed sources of a Service front; the backends still need
+    # `clan.lol/outside=allow` (H21). Read from the inventory, never typed
+    # twice. Only machines on this cluster's fabric count.
+    onFabric = name:
+      transportExportFor {
+        inherit exports;
+        transport = settings.network.fabric;
+        machineName = name;
+      }
+      != null;
+    fabricOrigins = lib.unique (
+      lib.concatMap (value: value.fabric_origin.prefixes or []) (
+        lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports)
+      )
+    );
+
     # A member's node addresses: its node_transport export (null
     # without one; the assertion names the member).
     memberAddr = name:
@@ -638,7 +657,8 @@
         mesh = meshResolved;
         outsidePolicy = settings.outsideIngress.policy;
         # D78: who may reach a Service front: every member's node
-        # addresses, the pod CIDRs and nodePorts.allowedSources
+        # addresses, the pod CIDRs, the fabric origins of the cluster's
+        # fabric (a router's fabric zones, D79) and nodePorts.allowedSources
         serviceSources =
           if settings.nodePorts.admission
           then
@@ -654,6 +674,7 @@
                 resolvedCidrs.podCIDRv4
                 resolvedCidrs.podCIDRv6
               ]
+              ++ fabricOrigins
               ++ settings.nodePorts.allowedSources
             )
           else null;

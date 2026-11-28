@@ -458,7 +458,9 @@ in {
         ];
         description = ''
           Prefixes outside the cluster that may reach a Service front,
-          beside the members and the pods. A Service names them in
+          beside the members, the pods and the fabric's origins (the
+          networks of a router's zones with `fabric = true` on the
+          cluster's fabric, derived, SPEC.md D79). A Service names them in
           `loadBalancerSourceRanges`; the admission policy
           `clan-service-sources` refuses any range outside the members,
           the pods and this list. A LoadBalancer Service without ranges

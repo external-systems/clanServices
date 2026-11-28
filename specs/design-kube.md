@@ -364,7 +364,7 @@ spec:
     - expression: "object.spec.type != 'LoadBalancer' || size(variables.ranges) > 0"
       message: "a LoadBalancer Service must set loadBalancerSourceRanges"
     - expression: "object.spec.type != 'LoadBalancer' || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))"
-      message: "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, nodePorts.allowedSources)"
+      message: "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

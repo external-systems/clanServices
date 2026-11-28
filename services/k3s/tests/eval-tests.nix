@@ -34,6 +34,8 @@
           router = ../../router/router-interface.nix;
           # the README quick start rides a routed-fabric instance
           routed_fabric = ../../routed-fabric/routed-fabric-interface.nix;
+          # a router's fabric zones (SPEC.md D77, D79)
+          fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
         };
       # Fleet-wide kube-cluster assertions (§6.2) as clan.checks — enforced
       # by clanLib.clan's checkConfig.
@@ -843,6 +845,44 @@ in {
     expected = {
       members = true;
       outsidePolicy = true;
+    };
+  };
+
+  # D79: a router's fabric zones on the cluster's fabric are default
+  # allowed sources of a Service front (delta is a router on the same
+  # fake fabric as alpha's cluster)
+  test_serviceSourcesFabricOrigin = let
+    allowedOf = evaled: let
+      objs = builtins.fromJSON evaled.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s-a.bundleJson;
+      vap = lib.findFirst (o: o.kind == "ValidatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null objs;
+    in
+      (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+    fabricZone = mkEvaled (lib.recursiveUpdate d71Inventory {
+      instances = {
+        links.roles.default.machines.delta.settings.links.inner = {
+          interface = "eth0";
+          zone = "inner";
+          static.ipv4 = ["192.168.50.1/24"];
+          ra = false;
+        };
+        edge = {
+          module.name = "router";
+          module.input = "self";
+          roles.router.machines.delta.settings = {
+            wanZone = "lan";
+            zones.inner.fabric = true;
+          };
+        };
+      };
+    });
+  in {
+    expr = {
+      origin = lib.hasInfix "'192.168.50.0/24'" (allowedOf fabricZone);
+      plainZone = lib.hasInfix "'192.168.50.0/24'" (allowedOf d71Router);
+    };
+    expected = {
+      origin = true;
+      plainZone = false;
     };
   };
 

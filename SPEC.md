@@ -36,6 +36,18 @@ branch) and the schema reset.** One commit per topic:
   with its control (beta sees the client's own address on the way to
   its labelled pod). nix-unit `test_node` (`untranslated`),
   `test_fabricOrigin`.
+- **D79 The fabric origin is a default allowed source; ClusterMesh
+  under CIS.** The networks a cluster's fabric carries for a service
+  (`fabric_origin`, a router's fabric zones) join the members and the
+  pods as default allowed sources of a Service front, derived from the
+  exports (no hand copy into `nodePorts.allowedSources`). The backends
+  still need `clan.lol/outside=allow`. Under rke2's CIS profile the
+  bundle adds the CiliumNetworkPolicy `clan-clustermesh-apiserver`
+  (the ClusterMesh API Service's own ranges and the node entities, on
+  the etcd port), because the profile's kube-system policy admits
+  kube-system only. Proof: nix-unit `test_serviceSourcesFabricOrigin`
+  (k3s), `test_cisMeshPolicy` (rke2); `router-kube` "H21" (admission
+  takes the zone's networks, refuses an undeclared range).
 
 **Round 72 (2026-11-28): the gateway part of the one-shot PR (waves 3
 and 4 of the round-61 target design: `specs/design-gateway.md` §8 rows
@@ -3193,6 +3205,33 @@ unless noted) — revoked entries keep one-line reasons for history.
     - Exposing a workload to an outside source takes both gates: the
       source in the Service's ranges (inside `nodePorts.allowedSources`)
       and the backends labelled `clan.lol/outside=allow`.
+
+### Round 73 decisions (2026-11-28) — active
+
+- **D79 The fabric origin is a default allowed source of a Service
+  front; the ClusterMesh API server under rke2's CIS profile**
+  *(round 73; the integration of D77, D78 and G32)*. Amends D78.
+  - **Allowed sources.** `serviceSources` (the admission policy
+    `clan-service-sources`) is the members' node addresses, the pod
+    CIDRs, **the `fabric_origin` prefixes of every machine on the
+    cluster's fabric** (`network.fabric`; a router's zones with
+    `fabric = true`, G32) and `nodePorts.allowedSources`. Derived from
+    the exports: a zone the owner opened to the fabric is a source a
+    Service may name, with no second list to keep in step. The second
+    gate is unchanged: the backends need `clan.lol/outside=allow` (H21).
+  - **ClusterMesh under CIS.** RKE2's CIS profile renders a
+    NetworkPolicy in `kube-system` that admits pods of `kube-system`
+    only, which would cut every ClusterMesh peer off the
+    clustermesh-apiserver. With `profile = "cis"` the bundle renders the
+    CiliumNetworkPolicy `clan-clustermesh-apiserver` in `kube-system`:
+    ingress to `k8s-app=clustermesh-apiserver` on TCP 2379 from the
+    ClusterMesh API Service's own source ranges (D78) and from the
+    entities `host` and `remote-node` (a front that forwards to another
+    node's backend hands the flow over as that node). Policies add up:
+    the profile's policy still refuses the rest. Not rendered without
+    the profile.
+  - **Not booted yet:** a ClusterMesh between rke2 clusters under the
+    CIS profile (open item; `rke2-cis` runs one cluster).
 
 ## 5. Invariants (target; eval-asserted or VM-proven)
 

@@ -44,7 +44,8 @@ Service fronts answer by source (D78). Cilium enforces a Service's
 `loadBalancerSourceRanges` on every front, its NodePort included
 (`bpf-lb-source-range-all-types`). Admission policies refuse a Service
 that would answer every source (type NodePort, `externalIPs`, a range
-outside the members, the pods and `nodePorts.allowedSources`) and give a
+outside the members, the pods, a router's fabric zones on the cluster's
+fabric and `nodePorts.allowedSources`) and give a
 LoadBalancer Service without ranges the members and the pods. Exposing a
 workload to an outside source takes both: the source in the Service's
 ranges and the pods labelled. The ClusterMesh API Service carries the

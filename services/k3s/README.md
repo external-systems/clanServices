@@ -114,7 +114,9 @@ LoadBalancer only, so the admission policies `clan-service-sources`:
 - refuse type NodePort and `externalIPs` (they would answer every source);
 - give a LoadBalancer Service without ranges the default: the members'
   node addresses and the pod CIDRs;
-- refuse a range outside the members, the pods and
+- refuse a range outside the members, the pods, the networks of a
+  router's `fabric = true` zones on the cluster's fabric (derived from
+  the router's fabric origin, nothing to copy) and
   `nodePorts.allowedSources`.
 
 To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
