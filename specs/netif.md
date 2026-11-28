@@ -2337,7 +2337,11 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
     `accept_ra_defrtr` 1 only when `ra`, the link may own the IPv6
     default and has no static IPv6 gateway; `accept_ra_rt_info_max_plen`
     0, `accept_ra_mtu` 0, `accept_ra_min_hop_limit` 64 always;
-    `use_tempaddr` 0 (S5, stable source addresses).
+    `use_tempaddr` 0 (S5, stable source addresses). In an IfState mode
+    `networking.tempAddresses` defaults to `"disabled"`, so NixOS's udev
+    rule writes the same 0 on every new link: with its default 2 it raced
+    IfState on links IfState creates (`gateway-wan`'s VLAN, `netif`'s
+    VLANs) and `ifstatecli check` saw a change.
   - **Every other link.** `boot.kernel.sysctl` writes `raOff6` for the
     `default` scope only, so a bridge port, veth, member, VLAN parent
     or container link that appears later takes nothing. No glob and no

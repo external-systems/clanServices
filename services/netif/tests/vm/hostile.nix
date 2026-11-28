@@ -631,14 +631,17 @@ in {
         victim.succeed("ip -n dock link set dockpeer down && sleep 3 && ip -n dock link set dockpeer up")
         victim.wait_until_succeeds("resolvectl dns enxdock | grep 10.9.0.1 >/dev/null", timeout=90)
         finding("P7 default-route of the hot-plugged link after a carrier flap", victim.succeed("resolvectl default-route enxdock").strip())
-        victim.succeed("systemctl stop netif-dhcpcd-eth4.service")
+        # The declared link loses carrier (its DNS stops counting) and gets
+        # it back. Not a restart of its DHCP client: that re-runs IfState,
+        # which removes the test's dock namespace.
+        victim.succeed("ip link set eth4 down")
         took = seconds_until(victim, "resolvectl default-route enxdock | grep 'yes$'", limit=30)
         # the control of H18b: the same link's DNS is the default once no
         # declared link has DNS
         control("H18b the hot-plugged link's DNS becomes the default when no declared link has DNS", took is not None, f"{victim.succeed('resolvectl default-route enxdock').strip()} after {took} s")
-        victim.succeed("systemctl start netif-dhcpcd-eth4.service")
-        victim.wait_until_succeeds("resolvectl dns eth4 | grep 10.4.0.66 >/dev/null", timeout=90)
-        victim.wait_until_succeeds("resolvectl default-route enxdock | grep 'no$' >/dev/null", timeout=30)
+        victim.succeed("ip link set eth4 up")
+        took = seconds_until(victim, "resolvectl default-route enxdock | grep 'no$'", limit=60)
+        verdict("H18b the hot-plugged link's DNS is no default route again once the declared link has DNS back", took is not None, f"{victim.succeed('resolvectl default-route enxdock; resolvectl dns eth4').strip()} after {took} s")
 
     with subtest("every link of the machine"):
         survey = (

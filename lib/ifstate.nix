@@ -178,6 +178,12 @@ in {
 
     networking = {
       ifstate.enable = ifstateMode;
+      # Stable source addresses (specs/netif.md N48, S5). NixOS's udev rule
+      # writes `use_tempaddr` on every new link; with its default (2) it
+      # raced IfState's 0 on links IfState creates (a VLAN, a bridge) and
+      # `ifstatecli check` saw a change. One value for both writers. iwd
+      # and NetworkManager modes keep the NixOS default.
+      tempAddresses = lib.mkIf ifstateMode (lib.mkDefault "disabled");
 
       interfaces = lib.mkForce {};
       networkmanager.enable = lib.mkForce (!ifstateMode);

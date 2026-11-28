@@ -19,6 +19,8 @@
   phaseFilter = ''
     import contextlib as _phase_contextlib
     import sys as _phase_sys
+    from typing import Any as _PhaseAny
+    from typing import Generator as _PhaseGenerator
 
     _PHASES = [word for word in ${builtins.toJSON phases}.split("|") if word]
     _phase_subtest = subtest
@@ -28,20 +30,20 @@
         pass
 
 
-    def _phase_skip_body(frame, event, arg):
+    def _phase_skip_body(frame: _PhaseAny, event: _PhaseAny, arg: _PhaseAny) -> _PhaseAny:
         frame.f_trace = None
         raise _PhaseSkipped()
 
 
     @_phase_contextlib.contextmanager
-    def _phase_filtered_subtest(name):
+    def _phase_filtered_subtest(name: str) -> _PhaseGenerator[None]:
         if any(word in name for word in _PHASES):
             with _phase_subtest(name):
                 yield
             return
         print(f"PHASE SKIPPED (VM_PHASES): {name}")
         # raise on the first line of the `with` body, swallow it here
-        frame = _phase_sys._getframe(1)
+        frame: _PhaseAny = _phase_sys._getframe(1)
         while frame.f_code.co_filename == _phase_contextlib.__file__:
             frame = frame.f_back
         previous = _phase_sys.gettrace()
@@ -56,7 +58,7 @@
             _phase_sys.settrace(previous)
 
 
-    subtest = _phase_filtered_subtest
+    subtest = _phase_filtered_subtest  # type: ignore
     print(f"VM_PHASES: only the subtests that name one of {_PHASES}")
   '';
 in {
