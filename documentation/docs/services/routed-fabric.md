@@ -28,7 +28,7 @@ Two **orthogonal, composable per-machine switches** layer on top:
   Member-facing DNS is day-2 (external-dns),
   not an MVP render.
 - **`border`** (optional) — the machine owns upstream transit: upstream
-  peers, owned-prefix filtering, forwarding, optional NDP. A border is
+  peers, transit tunnels, owned-prefix filtering, optional NDP. A border is
   **not automatically a spine**, gets **no automatic admin DNS**, and a
   spine is **not automatically a border**; public endpoints imply neither.
   Border is an external route-exchange policy, not automatically a public
@@ -36,8 +36,7 @@ Two **orthogonal, composable per-machine switches** layer on top:
   fabric transit. A border leaf stays non-transit for ordinary fabric
   routes. Kubernetes leaves can originate private pod/VIP pools without a
   border; use border only when selected prefixes must cross the fabric
-  boundary through an upstream router, with real upstream routing and
-  source-return policy. Automatic adjacency is instance-scoped: spines in
+  boundary through an upstream router or a transit tunnel. Automatic adjacency is instance-scoped: spines in
   different routed-fabric instances never auto-peer. Separate instances
   are hard trust-domain boundaries and need deliberate external routing.
 
@@ -55,8 +54,9 @@ replaces them.
 ## Data plane
 
 Every machine has stable loopback `/32` and `/128` addresses. Every
-adjacency in the derived graph — leaf↔spine, spine↔spine, border↔upstream
-— gets exactly one point-to-point WireGuard interface with one peer. This
+adjacency in the derived graph — leaf↔spine, spine↔spine — gets exactly
+one point-to-point WireGuard interface with one peer; a transit tunnel
+is a second, separate interface (below). This
 preserves cryptokey correctness and kernel ECMP across interfaces.
 Each adjacency has one **link contract** (D73): `sources`, what the
 peer may announce on the link (and its link address), and
@@ -64,9 +64,8 @@ peer may announce on the link (and its link address), and
 address). `AllowedIPs` is both outbound peer selection and the inbound
 source ACL, and it is exactly `sources`: that includes the transit
 prefixes a spine readvertises. The FRR filters and the guard table read
-the same two sets, so the three cannot drift. External-transit links may list default entries
-as a crypto ACL without installing a default route, and Internet-sourced
-ingress requires source-policy return. Multiple NAT borders do not share
+the same two sets, so the three cannot drift. No fabric link carries a
+0/0 ACL. Multiple NAT borders do not share
 conntrack state by default, so existing-flow failover requires a separate
 state mechanism (D56).
 
@@ -248,33 +247,49 @@ lean on it. Every member sets `arp_ignore = 1` and `arp_announce = 2`
 (`mkDefault`; netif's baseline sets the same values): without them Linux
 answers ARP for the fabric loopback on the underlay NIC.
 
-Until transit tunnels become their own link class, an `externalTransit`
-link is exempt from the contract chains and keeps the R7 transit rules
-below.
-
 When another service turns on the NixOS forward filter on a spine (a
 NAT64 gateway), routed-fabric accepts transit between its links there.
 
-### External transit
+### Transit tunnels
 
-An `externalTransit` adjacency carries traffic from outside the fabric
-over one WireGuard link (crypto ACL 0/0). Exactly one end declares
-`border.ownedPrefixes`: the **owner**. The other end is the **upstream**
-end, where the outside is; it routes the owned prefixes into the link
-(statically, or from its own upstream session).
+A border brings outside traffic for its `ownedPrefixes` in by a BGP
+upstream session or by a **transit tunnel** (D77):
 
-- External sources end on the owner: its own addresses, or VIPs its
-  Cilium delivers. Every other fabric link drops a source from outside
-  the fabric in its crypto ACL, so the owner drops such a packet first
-  and counts it.
-- Replies leave the owner by `adjacencies.<upstream>.sourceReturn` over
-  the same link.
-- The transit filter is on the owner only. Fabric traffic between the
-  two ends (and through them) still crosses the link; cluster pod and
-  VIP routes do not.
-- A path that enters at one border and ends behind a spine is not
-  supported. A probe showed every hop would need a 0/0 ACL and its own
-  source-return rule (SPEC.md round 60).
+```nix
+roles.spine.machines.home.settings.border = {
+  ownedPrefixes = [ "198.51.100.0/24" "2001:db8:100::/64" ];
+  transit.cloud = {};   # cloud has the public path
+};
+```
+
+The tunnel is its own WireGuard interface `rt…` between the **owner**
+(the border) and the **upstream** end (`cloud`), beside any fabric
+adjacency of the two. It is outside the fabric: no BGP, no transfer
+prefix, never trusted. Only the owner declares it; the upstream end is
+derived, with its own key pair per end and a shared port.
+
+- The upstream end routes the owned prefixes into the tunnel, its
+  WireGuard accepts only owned sources, and it forwards (that is why a
+  leaf there turns forwarding on). Its guard keeps our own sources out
+  of the tunnel: the fabric's addresses, every pod, Service and VIP
+  prefix of a member, and the owned prefixes
+  (`transit: our own source from outside`).
+- The owner takes any source from the tunnel and lets only owned
+  destinations in (`transit: outside reaches ownedPrefixes only`).
+  Outside traffic ends there: its own addresses, or VIPs its Cilium
+  delivers. It never goes on into the fabric (`from outside into a
+  fabric link`).
+- Replies from an owned prefix leave by the tunnel: a policy rule per
+  prefix to a table whose default is the tunnel (`return`, default on;
+  `table` and `priority` pin it).
+- TCP's MSS is clamped to the tunnel on both ends. `underlayMtu` and
+  `port` override the derived values.
+- The tunnel is a Cilium device (`node_transport` marks it `outside`),
+  but the kube guard, reverse-path accept and firewall matrix never
+  trust it. The strict reverse-path check skips the tunnel only.
+- A border without `upstreamPeers` gets a warning: nothing announces its
+  prefixes; the route to them is the operator's (H5).
+
 Every
 WireGuard listen port is unique and reserved in
 `net.ipv4.ip_local_reserved_ports`; additional ports or ranges can be added
@@ -301,11 +316,11 @@ A session between two spines carries everything any member consumes or
 originates: the same set on both ends. The spine pair is the only path
 between leaves that hang on different dedicated spines, so their pod
 routes must cross it.
-Source-return tables never use `{0,200,201,253,254,255,2004,2005}` or
-collide with same-host netif/source-return tables. Their independent rule
+Transit return tables never use `{0,200,201,253,254,255,2004,2005}` or
+collide with same-host netif or other return tables. Their rule
 priorities stay below 32766 and unique across fabric and netif rules.
-`adjacencies.<remote>.sourceReturnTable` and `sourceReturnPriority` pin
-explicit non-conflicting values when derived values are unsuitable.
+`border.transit.<upstream>.table` and `priority` pin explicit
+non-conflicting values when derived values are unsuitable.
 
 Node-owned `node-bgp` pools advertise only from their owner (and only when
 BGP delivery actually exists). The fabric enforces it too (D75): only the

@@ -704,7 +704,7 @@ Deleted with this: adjacency options `externalTransit`, `sourceReturn`,
 is never transit).
 
 **Decided: the owner said yes (O1).** The fallback of the first draft
-is removed.
+is removed. **Built in round 69 (D77, §8.3).**
 
 **VERIFIED-VM by probe** (`probe-transit-split`, 2026-11-27;
 `services/routed-fabric/tests/vm/probe-transit.nix`, verdicts in
@@ -1404,7 +1404,7 @@ hunks from it; the lists below say which.
 | 1 | Link contract, zone guard, session rules | **implemented** (SPEC.md round 62, D73) | `hostile-fabric` F01..F17, C01..C04, F23..F25 |
 | 2 | Link contracts in nft, topology, leak guard | **implemented** (round 62); K40 lands with the kube step | F18, F19, F21, F22, S01..S03, F26, F27; kube K40 |
 | 3 | Options and filters | **implemented** (SPEC.md round 66, D75) | nix-unit `hardening.*`; kube K43 (was "K42" here; the kube suite used K42 first) |
-| 4 | Transit tunnels | probe ran (§3.4); service NOT-RUN | T00..T08 |
+| 4 | Transit tunnels | **implemented** (SPEC.md round 69, D77) | `routed-fabric-transit` T00..T08; nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport` |
 | 5 | Link hardening (no GTSM) | **implemented** (round 66, D75) | F20, F20c (A8 as a verdict); kube K44 (P6 rendered) |
 | 6 | Keys per adjacency | preshared key: probe P3; key pairs NOT-RUN | P3, P3b |
 | 7 | Fail closed | **implemented** (round 66, D75) | F21, F21b, F26, F26b, F27; P2; `routed-fabric-fail-closed` |
@@ -1550,6 +1550,38 @@ in the PR). With A5 in, drop the member list from `fabric4`/`fabric6`
 type failures; K42 in the kube hostile suites.
 
 ### 8.3 Step 4: transit tunnels
+
+**Implemented in round 69** (SPEC.md D77). What the step decided beyond
+the plan below:
+
+- **Keys and port.** Each tunnel has a shared port generator and a key
+  pair per end, `routed-fabric-<i>-transit-<16 hex>-{port,key}` (the
+  hash of `transit:<adjacency key>`), the shape step 6 gives the
+  adjacencies. Both ends dial the other's endpoint when it has one.
+- **Reverse path.** The probe ran with `checkReversePath = false` on
+  both ends. The service keeps the strict check and exempts only the
+  tunnel (`extraReversePathFilterRules`, `iifname "rt…" accept`): the
+  guard and the WireGuard ACL judge its sources (I11); every other link
+  keeps the check.
+- **`ours`** on the upstream end is `F`, the prefixes of
+  `spineTransitRoutes` (everything any member may originate or consume:
+  pods, Services, VIPs, loopbacks) and the owners' prefixes. This closes
+  A9 at the upstream end, the place nft still sees the packet, also
+  when the owner is a kube node.
+- **No schema bump.** `node_transport` and `routed_fabric` keep their
+  versions; `outside` and `transit` are additive. Hard rule 10 (no
+  producer outside this flake) and H9 (every version resets to 1 last)
+  make a bump noise.
+- **H5.** A border without `upstreamPeers` warns: nothing announces its
+  prefixes.
+- **The upstream end may be a leaf.** `forwarding` turns on there
+  (nix-unit `test_transitEndsDerived`); the VM suite has a spine there.
+- **The tunnel's MTU** comes from `underlayMtu` like an adjacency's
+  (`routed-fabric-transit` pins it to 1300 with
+  `border.transit.cloud.underlayMtu = 1396`).
+
+Still NOT-RUN: an owner that is a kube node (Cilium on the tunnel, A9
+end to end); a leaf as the upstream end in a VM.
 
 The probe is the specification of the behaviour (§3.4). Build:
 `border.transit` (option), `transitUp`/`transitDown`, the key

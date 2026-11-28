@@ -4,6 +4,28 @@ Single dense contract for agents; `documentation/` (MkDocs) is the human
 record. **Same spec, two renderings — edit both together.** This file is
 both the *target contract* and the *status authority*.
 
+**Round 69 (2026-11-28): fabric steps 4, 6 and 8 of the round-61
+target design (D77).** `specs/design-routed-fabric.md` §8.3, §8.5,
+§8.7:
+
+- **Transit tunnels (owner O1, H11).** `border.transit.<upstream>`
+  declares a tunnel on the owner; the upstream end is derived. A tunnel
+  is its own WireGuard link `rt…`, outside the fabric: no BGP, no
+  transfer prefix, an `outside` interface in `node_transport` (a Cilium
+  device, never trusted by the kube guard, reverse-path accept or
+  firewall matrix). The owner takes 0/0 from it and lets only owned
+  destinations in; the upstream end's ACL is the owned prefixes, its
+  guard keeps our own sources out of it, and it forwards. Replies from
+  an owned prefix leave by the tunnel (a policy table, `return`). TCP's
+  MSS is clamped to the tunnel. `externalTransit`, `sourceReturn*` and
+  `border.forwarding` are gone; forwarding is derived (spine, or the
+  upstream end of a tunnel). A border needs `upstreamPeers` or a
+  tunnel (A1); without a session it warns (H5).
+
+| ID | Was | Now | Proof |
+|---|---|---|---|
+| D77 | A transit link was a fabric adjacency with a 0/0 ACL, exempt from the guard, a Cilium device the kube input rules trusted; `border.forwarding` | a transit tunnel is its own outside link, derived on the upstream end, three guard rules, MSS clamp | `routed-fabric-transit` T00..T08 (`ROUTED_FABRIC_TRANSIT_OK`); nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport`, `test_transitAssertions`, `test_return*` |
+
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
 commit per step (`specs/design-netif.md` §8.3 to §8.5,
@@ -317,13 +339,13 @@ findings are `specs/probes/2026-11-27/`. The prototypes are not on
 | H2 | NodePorts answer cluster members only by default; an opt-in list names other sources. Published services use LB VIPs | decided, not implemented |
 | H3 | Links that may reach fabric and pod addresses through a machine: the fabric's own, the CLAT link and the NAT64 link always; a router zone only when it opts in (default off) | implemented round 62 (D73, `zones.<name>.fabric`) |
 | H4 | `access = client\|member` is enforced on the spine, not only by the leaf's imports | implemented round 62 (D73) for what a spine relays; a pod on a kube spine is H12's |
-| H5 | routed-fabric does not originate `ownedPrefixes` into the fabric: the upstream's route to them is the operator's (R7). Eval warning when a prefix is owned and no upstream is declared | no origination: as built (the option text says so since round 66); the warning comes with transit tunnels (fabric step 4) |
+| H5 | routed-fabric does not originate `ownedPrefixes` into the fabric: the upstream's route to them is the operator's (R7). Eval warning when a prefix is owned and no upstream is declared | no origination: as built (the option text says so since round 66); the warning: round 69 (D77) |
 | H6 | netif ignores DHCP classless routes (option 121) by default; a link may opt in | decided, not implemented |
 | H7 | The README quick start must evaluate (a nix-unit test evaluates it); its assertion stays | implemented round 67 (D76, `test_readmeQuickStart`) |
 | H8 | A rogue router advertisement between two LAN neighbours is layer 2 and out of scope for the router; documented as a limit | active |
 | H9 | Every interface schema version is reset to 1 before the 0.1.x release, with no migration (hard rule 10) | decided, not implemented |
 | H10 | The target design of `specs/target-design.md` is the direction for netif, routed-fabric, the kube services and the gateways: allow-lists, not drop-lists | decided, not implemented |
-| H11 | (O1) A transit tunnel is its own outside-class link type; `externalTransit` and `sourceReturn` go | decided, probed, not implemented |
+| H11 | (O1) A transit tunnel is its own outside-class link type; `externalTransit` and `sourceReturn` go | implemented round 69 (D77) |
 | H12 | (O2) A non-member must not reach a pod, also on a kube spine. The guard is a clusterwide Cilium policy rendered by the bootstrap: nft does not see a packet for a pod on the receiving node. This policy is part of the data plane (it amends §3.3 "policy is day-2" when it lands) | decided, probed, not implemented |
 | H13 | (O3, refines H2) No custom eBPF. Every outside-facing Service is type LoadBalancer with source ranges; Cilium guards every front by them; admission policies refuse NodePort Services, `externalIPs` and missing ranges, and fill in the default (members and pods) | decided, probed, not implemented |
 | H14 | (O4) Pod Security default: enforce `baseline`, warn `restricted`; a namespace label opts out | decided, probed, not implemented |
@@ -2279,7 +2301,8 @@ unless noted) — revoked entries keep one-line reasons for history.
   fabric's own addresses) still crosses the link; cluster pod and VIP
   routes do not. Multi-hop external transit (derived `sourceReturn` and
   0/0 ACLs on every hop) is not built; a case that needs it starts as a
-  new probe.
+  new probe. **Superseded by D77 (round 69):** a transit tunnel is its
+  own outside link; `externalTransit` and `sourceReturn` are gone.
   **Superseded in part by D73 (round 62):** BGP and BFD of a fabric
   link answer that link's peer address only (no port per interface, no
   4784 on fabric links), and the forward filter above is replaced by
@@ -2324,7 +2347,8 @@ unless noted) — revoked entries keep one-line reasons for history.
   loopback, transfer, or tunnel address; optional user/brackets/port are
   parsed and IPv6 is normalized before comparison.
   `clan.networkFacts.forwarding` exports actual host forwarding intent from
-  spines, borders with `border.forwarding`, and k3s/rke2 nodes without a
+  spines, the upstream ends of transit tunnels (D77; `border.forwarding`
+  is gone), and k3s/rke2 nodes without a
   sysctl evaluation cycle; RA-enabled links on forwarding machines use
   `accept_ra = 2`.
 
@@ -2830,6 +2854,46 @@ unless noted) — revoked entries keep one-line reasons for history.
     Rows: `api`, `supervisor`, `kubelet`, `cilium-health`, `etcd`. Every
     rule is guarded by the fabric links and the local pod links; no link
     is trusted. New option `firewall.kubeletFromPods` (default false).
+
+### Round 69 decisions (2026-11-28) — active
+
+- **D77 Transit tunnels, keys per adjacency, consumption by pool**
+  *(round 69; design `specs/design-routed-fabric.md` §3.4, §3.9, §3.11;
+  owner O1, H5, H11)*. Supersedes D63's R7 paragraph and the transit
+  exemptions of D73.
+  - **Transit tunnel.** `border.transit.<upstream> = { return ? true;
+    table; priority; port; underlayMtu; }` on the owner (a border).
+    The upstream end is derived (`transitDown`). One WireGuard link
+    `rt<13 hex of sha256 "transit:<adjacency key>">` per tunnel, beside
+    any fabric adjacency of the same two machines; a shared port
+    generator and a key pair per end (`routed-fabric-<i>-transit-<16
+    hex>-{port,key}`). No address, no BGP, no transfer prefix.
+    Owner: ACL 0/0; with `return`, a rule `from <owned>` per prefix to
+    a table whose default is `dev rt…` (no `via`). Upstream end: ACL =
+    the owner's `ownedPrefixes`, routes `<owned> dev rt…` in main.
+    The tunnel is in no list of the guard (an outside link) and gets
+    three rules: owner `ingress` "transit: outside reaches
+    ownedPrefixes only"; upstream `forward` "transit: our own source
+    from outside" (`ours` = `F`, every prefix a member may originate
+    or consume, the owners' prefixes); both ends a `clamp` chain
+    (`forward`, priority mangle, `maxseg size set rt mtu`). The tunnel
+    is exempt from the strict reverse-path check (I11: the guard and
+    the ACL judge its sources). It is a `forwardLinks` entry and a
+    `node_transport` interface with `outside = true`; the kube service
+    reads `fabricInterfaces` (without it) for its guard, reverse-path
+    accept and firewall matrix, and `interfaces` (with it) for Cilium
+    `devices`.
+  - **Derived forwarding.** `forwarding` = spine, or upstream end of a
+    tunnel. A border ends outside traffic and relays none.
+  - **Assertions.** A1: a border has `ownedPrefixes` and
+    `upstreamPeers` or `transit`. A2: a tunnel names another member,
+    and no member names the owner back. A6: tunnel names, ports and
+    return tables and priorities join the collision checks (reserved
+    tables, netif tables and priorities, below 32766). H5: a warning
+    when a border has no upstream session.
+  - **Removed:** `adjacencies.<r>.externalTransit`, `sourceReturn`,
+    `sourceReturnTable`, `sourceReturnPriority`, `border.forwarding`;
+    the facts `externalTransit`, `sourceReturn`.
 
 ## 5. Invariants (target; eval-asserted or VM-proven)
 

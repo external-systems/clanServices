@@ -48,19 +48,26 @@ and ClusterIP routes. The spine enforces it: a member reaches only what it
 is sent routes for. A `node-bgp` pool is originated by its owner only.
 No member-facing DNS service is rendered.
 
-`border.ownedPrefixes` and `border.upstreamPeers` enable external BGP
-transit independently of spine membership. Owned prefixes end on the
-border; nothing originates them into the fabric. They are no shorter than
-/8 or /16 and overlap neither the fabric's pools nor a cluster's pod or
-Service CIDRs. `adjacencies.<remote>.extraPrefixes` adds routed-only
-prefixes to one adjacency: a route, an ACL entry and a contract entry on
-both ends. Per-adjacency
-`externalTransit` permits default entries only in the WireGuard crypto
-ACL. `sourceReturn` adds policy-table defaults, never a main-table fabric
-default. Source-return tables avoid reserved kernel/Cilium owners and
-netif/source-return collisions; independent rule priorities stay below
-32766 and unique across netif and fabric. `sourceReturnTable` and
-`sourceReturnPriority` are the explicit per-adjacency pins.
+`border.ownedPrefixes` with `border.upstreamPeers` (BGP sessions) or
+`border.transit` (tunnels) brings outside traffic to a border,
+independently of spine membership. Owned prefixes end on the border;
+nothing originates them into the fabric. They are no shorter than /8 or
+/16 and overlap neither the fabric's pools nor a cluster's pod or Service
+CIDRs. `adjacencies.<remote>.extraPrefixes` adds routed-only prefixes to
+one adjacency: a route, an ACL entry and a contract entry on both ends.
+
+A transit tunnel (`border.transit.<upstream> = {}`, D77) is its own
+WireGuard link between the border (the owner) and the member with the
+public path (the upstream end), beside any fabric adjacency of the two.
+It is outside the fabric: no BGP, no transfer prefix, never trusted. The
+upstream end is derived: it routes the owned prefixes into the tunnel,
+its WireGuard accepts only owned sources, its guard keeps the fabric's,
+the clusters' and the owned prefixes out of the tunnel as sources, and it
+forwards. On the owner the tunnel reaches owned prefixes only, and with
+`return = true` (default) replies from an owned prefix leave by the tunnel
+(a policy table; `table` and `priority` pin it; reserved kernel/Cilium
+tables, netif collisions and priorities at or above 32766 are rejected).
+TCP's MSS is clamped to the tunnel on both ends.
 
 `settings.site` is unset by default. Two members that name the same site
 get the `site` timer profile (BFD 300 ms x3); every other pair gets `wan`

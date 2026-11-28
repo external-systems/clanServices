@@ -133,7 +133,6 @@ in {
                     }
                   ];
                 };
-                adjacencies.spine-b.sourceReturn = true;
               };
               spine-b.settings.endpointSources = [
                 {
@@ -159,11 +158,7 @@ in {
 
   nodes =
     lib.mapAttrs
-    (_name: address: {
-      config,
-      pkgs,
-      ...
-    }: {
+    (_name: address: {pkgs, ...}: {
       environment = {
         systemPackages = [
           pkgs.tcpdump
@@ -181,18 +176,10 @@ in {
           addresses = ["${address}/24"];
         }
       );
-      networking.ifstate.settings = {
-        interfaces.${config.clan.networkFacts.fabric.fleet.loopback}.addresses = lib.mkIf (_name == "spine-a") (
-          lib.mkAfter [
-            "198.51.100.1/32"
-            "2001:db8:100::1/128"
-          ]
-        );
-        # the netif variant declares this default as the link's gateway
-        routing.routes = lib.optional (_name == "spine-a" && !netifUnderlay) {
-          to = "0.0.0.0/0";
-          via = "192.168.1.254";
-        };
+      # the netif variant declares this default as the link's gateway
+      networking.ifstate.settings.routing.routes = lib.optional (_name == "spine-a" && !netifUnderlay) {
+        to = "0.0.0.0/0";
+        via = "192.168.1.254";
       };
       virtualisation = {
         cores = 1;
@@ -331,11 +318,10 @@ in {
             beta.wait_until_succeeds("ping -M do -c 1 -W 2 -s 1356 ${stable.spine-a.ipv6}", timeout=60)
             beta.fail("ping -M do -c 1 -W 2 -s 1357 ${stable.spine-a.ipv6}")
 
-        # Source-return rules precede main even when main has an underlay
-        # default, and BGP is exposed on fabric but not the underlay.
-        with subtest("source-return rules and BGP exposure"):
-            spine_a.succeed("ip route get 192.0.2.1 from 198.51.100.1 | grep 'dev rf' >/dev/null")
-            spine_a.succeed("ip -6 route get 2001:db8::1 from 2001:db8:100::1 | grep 'dev rf' >/dev/null")
+        # BGP is exposed on the fabric but not on the underlay. (Replies of
+        # a border's owned prefixes leave by a transit tunnel: the
+        # routed-fabric-transit suite, T01.)
+        with subtest("BGP exposure"):
             spine_a.succeed("ss -ltn | grep -E '(\\*|0\\.0\\.0\\.0):179 ' >/dev/null")
             beta.succeed("timeout 2 bash -c 'echo > /dev/tcp/${spineABeta}/179'")
             beta.fail("timeout 2 bash -c 'echo > /dev/tcp/192.168.1.4/179'")

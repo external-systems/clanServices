@@ -520,9 +520,12 @@
       # Every datapath interface of this machine (D58: the transport's
       # exported interfaces — the fabric loopback and one per fabric
       # adjacency). Empty only without an export (asserted).
+      # D77: a transit tunnel (`outside`) is a Cilium device (the
+      # profile's `interfaces`) but never one of these: the guard, the
+      # reverse-path accept and the firewall matrix trust none of it.
       transportInterfaces =
         if ownTransport != null
-        then ownTransport.interfaces
+        then ownTransport.fabricInterfaces
         else [];
 
       # haproxy backend list: one entry per server-role member, both

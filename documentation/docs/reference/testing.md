@@ -306,12 +306,12 @@ Sealed-Secrets suites. Reserved: MCS-API and upstream-kubernetes suites.
 **VM-proven on the final IfState tree:** netif live apply/check/restore;
 DHCPv4/default-route and IPv6 SLAAC with one persistent client across live
 reapply; routed-fabric transport and spine HA on a
-flat underlay; external transit (`routed-fabric-transit`,
-`ROUTED_FABRIC_TRANSIT_OK`: an outside client reaches the owner border
-over one `externalTransit` link and the reply returns over it, the
-fabric's own traffic crosses the link, and outside traffic past the
-owner or to an address it does not own is dropped and counted; SPEC.md
-round 60); the fabric's guard against an outsider on the underlay and a
+flat underlay; transit tunnels (`routed-fabric-transit`,
+`ROUTED_FABRIC_TRANSIT_OK`, T00..T08: an outside client reaches the
+owner border through its own tunnel and the reply returns by it, the
+fabric's own traffic never uses the tunnel, outside traffic to a fabric
+address, past the owner or with our own source is dropped and counted,
+the MSS fits the tunnel; SPEC.md round 69, D77); the fabric's guard against an outsider on the underlay and a
 rogue member (`hostile-fabric`, `HOSTILE_FABRIC_OK`: every verdict has a
 positive control that runs the attack without the guard or shows its
 packets arrive; SPEC.md round 62, D73); the cluster against an
