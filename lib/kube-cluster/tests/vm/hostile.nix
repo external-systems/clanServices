@@ -558,8 +558,11 @@ in {
                 code, _ = alpha.execute(f"nc -z -w 3 {fabric[name]['ipv6']} {node_port}")
                 control(f"K13m a member reaches the NodePort on {name}'s node address (IPv6)", code == 0, f"rc={code}")
             # K11o (both opt-ins together): a Service whose ranges hold
-            # mallory (nodePorts.allowedSources), ETP Local on beta, the
-            # backend's node, where the client source is kept
+            # mallory (nodePorts.allowedSources), ETP Local. Its NodePort on
+            # beta, the backend's node, keeps the client source. (Its
+            # LoadBalancer address is not this path: the spine, the first
+            # Cilium node on mallory's path, serves a LoadBalancer address
+            # itself, and with ETP Local and no backend there it drops.)
             svc = {
                 "apiVersion": "v1",
                 "kind": "Service",
@@ -573,15 +576,13 @@ in {
                 },
             }
             alpha.succeed(f"echo '{json.dumps(svc)}' | {KUBECTL} apply -f -")
-            alpha.wait_until_succeeds(f"{KUBECTL} get svc web-mallory -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '{fabric['beta']['ipv4']}' >/dev/null", timeout=240)
             mallory_port = alpha.succeed(f"{KUBECTL} get svc web-mallory -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
-            alpha.succeed("sleep 5")
-            code, _ = mallory.execute(f"nc -z -w 3 {fabric['beta']['ipv4']} 8081")
-            verdict("K11u inside a Service's ranges, mallory still does not reach an unlabelled backend on its node (the pod refuses the outside)", code != 0)
+            alpha.succeed("sleep 10")
+            code, _ = mallory.execute(f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {fabric['beta']['ipv4']} {mallory_port}")
+            verdict("K11u inside a Service's ranges, mallory still does not reach an unlabelled backend through the front on its node (the pod refuses the outside)", code != 0)
             alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside=allow")
-            for port in ["8081", mallory_port]:
-                opened = seconds_until(mallory, f"nc -z -w 3 {fabric['beta']['ipv4']} {port}", limit=90, interval=3)
-                control(f"K11o/K13a mallory, inside the ranges, reaches the labelled backend on beta's front {port}", opened is not None, f"connected after {opened} s")
+            opened = seconds_until(mallory, f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {fabric['beta']['ipv4']} {mallory_port}", limit=90, interval=3)
+            control(f"K11o/K13a mallory, inside the ranges, reaches the labelled backend through beta's NodePort {mallory_port}", opened is not None, f"connected after {opened} s")
             alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
             alpha.succeed(f"{KUBECTL} delete svc web-mallory")
 
