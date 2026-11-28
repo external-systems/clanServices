@@ -4,6 +4,35 @@ Single dense contract for agents; `documentation/` (MkDocs) is the human
 record. **Same spec, two renderings — edit both together.** This file is
 both the *target contract* and the *status authority*.
 
+**Round 72 (2026-11-28): the gateway part of the one-shot PR (waves 3
+and 4 of the round-61 target design: `specs/design-gateway.md` §8 rows
+5 point 2 and 6, row 8 and the `nat-gateway-failover` speed-up).** One
+commit per step. The contract is `specs/gateway.md` (round G14):
+
+- **G31** the router's prefix hook tells "no answer yet" (no PD file,
+  the first 120 s of uptime) from "the delegation is lost" (an empty
+  PD file, written by netif N16 as amended); a static timer rechecks at
+  125 s. `hostile-router` R23, R24.
+- **Suites:** `nat-gateway-failover` (37 min) is split into
+  `nat-gateway-failover`, `nat-gateway-withdraw` and `nat-gateway-loss`
+  (one file, every phase and bound kept), which run side by side.
+- **G33** the NAT64 health beacon is inside the gateway's `pool6`
+  (`<pool6>::192.0.0.170`, a DNAT to CoreDNS on `fd64::1:5364`), so an
+  answer proves the `pool6` route works; the role option `address` is
+  gone. Probe P4 ran first (`nat-gateway-kube`, VERIFIED-VM).
+- **G32** zones reach the fabric by one option: `zones.<name>.fabric`
+  replaces `unzoned.zones`, `unzoned.source` is `fabricSource`. H21's
+  contract with kube (`specs/target-design.md` §3): the label
+  `clan.lol/outside=allow`; a fabric zone's host keeps its own address
+  towards the router's own pods (Cilium sees `world`). **Design
+  change:** the draft translated every zone flow to the router's fabric
+  address, a cluster member, which H21 cannot refuse. Towards other
+  machines that translation stays (the fabric carries the router's own
+  sources only): H21 does not hold there until routed-fabric carries a
+  router's fabric-zone networks (open, not scheduled). `router-kube`
+  phase "H21" (control: labelled pods on both nodes answer; verdict:
+  the router's unlabelled pod refuses; the other node: `info`).
+
 **Round 71 (2026-11-28): netif steps 5 to 8 of the round-61 target
 design** (`specs/design-netif.md` §8.6 to §8.9; contract
 `specs/netif.md` N51 to N53, N16, N25, N31, N36):

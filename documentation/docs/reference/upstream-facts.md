@@ -290,6 +290,14 @@ its lines are in `specs/probes/2026-11-27/`.
   match (`ct state new,invalid,untracked`) (`k3s-clat`, round 65).
 - `nft log` inside a network namespace writes to the kernel log only
   with `net.netfilter.nf_log_all_netns=1` (`k3s-clat`, round 65).
+- On a gateway that is a k3s node (Cilium 1.20.3, eBPF host routing,
+  the uplink and the fabric links Cilium devices), an nft `dnat` at
+  prerouting `dstnat` turns a query to an address inside `pool6`
+  (routed into Jool's namespace) into one for a local listener: UDP and
+  TCP, from another node's host and from its pod; the answer carries
+  the `pool6` address (conntrack undoes the DNAT), and a stopped
+  listener gives "connection refused" at once (probe P4,
+  `nat-gateway-kube`, round 72; now the phase "G33").
 
 ### nftables
 

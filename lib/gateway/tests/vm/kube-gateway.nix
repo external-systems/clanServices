@@ -207,7 +207,6 @@ in
           roles = {
             gateway.machines.alpha.settings = {
               pool6 = pool;
-              address = underlay 1;
               health.targets = targets;
             };
             client.machines.beta.settings.clat.address = betaClat;
@@ -268,6 +267,8 @@ in
       SERVER4 = "198.51.100.80"
       PUBLIC4 = "${public4}"
       POOL = ipaddress.IPv6Network("${pool}")
+      # G33: the beacon is inside the gateway's /96
+      BEACON = str(POOL[0xc00000aa])
       BETA_CLAT = "${betaClat}"
       UP = 120
       FLOWS = 150
@@ -399,7 +400,7 @@ in
               alpha.fail("systemctl cat clat.service")
               alpha.fail("ip link show clat0")
               alpha.wait_until_succeeds("systemctl is-active nat64-beacon.service >/dev/null", timeout=UP + 180)
-              beta.wait_until_succeeds(f"dig +short AAAA ipv4only.arpa @${underlay 1} | grep -F '{POOL[0xc00000aa]}' >/dev/null", timeout=60)
+              beta.wait_until_succeeds(f"dig +short AAAA ipv4only.arpa @{BEACON} | grep -F '{POOL[0xc00000aa]}' >/dev/null", timeout=60)
 
           with subtest("the cluster comes up; alpha's uplink and beta's CLAT and NIC are Cilium devices (D71)"):
               alpha.wait_for_unit("k3s.service", timeout=600)
@@ -425,6 +426,20 @@ in
               egress_all("first")
               print("NAT_GATEWAY_KUBE_EGRESS_OK")
 
+          with subtest("G33: the beacon inside pool6 answers on a gateway that is a kube node (probe P4)"):
+              with soft_checks("G33") as check:
+                  want = sorted([str(POOL[0xc00000aa]), str(POOL[0xc00000ab])])
+                  for proto in ["+notcp", "+tcp"]:
+                      status, out = beta.execute(f"dig +short +time=3 +tries=2 {proto} AAAA ipv4only.arpa @{BEACON} 2>&1")
+                      check(status == 0 and sorted(out.split()) == want, f"beta's host asks the beacon at {BEACON} over {proto}", f"rc={status} {out.strip()!r}")
+                  status, out = pod_exec("beta", f"nslookup -type=AAAA ipv4only.arpa {BEACON}")
+                  check(status == 0 and str(POOL[0xc00000aa]) in out, "a pod on beta asks the beacon", f"rc={status} {out.strip()[-200:]!r}")
+                  # the answer came from the beacon's address: the DNAT was undone
+                  flows = alpha.succeed(f"conntrack -L -f ipv6 2>/dev/null | grep -F 'dst={BEACON} ' || true").strip()
+                  print(f"FINDING G33 alpha's conntrack entries for the beacon:\n{flows}")
+                  check("dport=5364" in flows or "sport=5364" in flows, "alpha turned the query into one for CoreDNS on fd64::1:5364", flows)
+              print("NAT_GATEWAY_KUBE_BEACON_OK")
+
           with subtest("two masquerades on one public IPv4: long flows from alpha's pod, alpha's host, beta's pod and beta's host at once all complete, twice"):
               before = alpha.succeed("conntrack -S")
               for attempt in [1, 2]:
@@ -448,7 +463,7 @@ in
               print(f"FINDING alpha dropped {dropped} packets from the router towards the translator")
               assert dropped >= 3, dropped
               before = counted("beacon-undeclared")
-              router.fail("dig +short +time=2 +tries=1 AAAA ipv4only.arpa @${underlay 1}")
+              router.fail(f"dig +short +time=2 +tries=1 AAAA ipv4only.arpa @{BEACON}")
               assert counted("beacon-undeclared") == before + 1
 
           with subtest("a NodePort does not answer on the gateway's public IPv4 (D69)"):

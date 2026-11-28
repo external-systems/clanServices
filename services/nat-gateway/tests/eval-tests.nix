@@ -45,13 +45,9 @@
         module.input = "self";
         roles = {
           gateway.machines = {
-            gw1.settings = {
-              pool6 = "2001:db8:a1:0:64::/96";
-              address = "2001:db8:c::1";
-            };
+            gw1.settings.pool6 = "2001:db8:a1:0:64::/96";
             gw2.settings = {
               pool6 = "2001:db8:a2::/96";
-              address = "2001:db8:c::2";
               limits.default.newFlows = 5;
             };
           };
@@ -120,7 +116,7 @@ in {
     };
     test_gatewayRenders = {
       expr = {
-        inherit (gw1.clanServices.gateway.nat64) pool6 address uplinks;
+        inherit (gw1.clanServices.gateway.nat64) pool6 beacon uplinks;
         targets = gw1.clanServices.gateway.nat64.health.targets;
         units = units gw1;
         netns = builtins.attrNames gw1.networking.ifstate.settings.namespaces;
@@ -133,7 +129,8 @@ in {
       };
       expected = {
         pool6 = "2001:db8:a1:0:64::/96";
-        address = "2001:db8:c::1";
+        # G33: `<pool6>::192.0.0.170`
+        beacon = "2001:db8:a1:0:64:0:c000:aa";
         uplinks = ["eth1"];
         targets = ["1.1.1.1" "8.8.8.8" "9.9.9.9"];
         units = ["nat64-beacon" "nat64-health" "nat64-jool"];
@@ -429,23 +426,32 @@ in {
       }) "gw1") "the same pool6";
       expected = true;
     };
-    test_addressInPool6 = {
-      expr = failedAssertion (machine (with' {
-        instances.nat64.roles.gateway.machines.gw1.settings.address = "2001:db8:a1:0:64::1";
-      }) "gw1") "inside its pool6";
-      expected = true;
-    };
-    test_addressNotOnMachine = {
-      expr = failedAssertion (machine (with' {
-        instances.nat64.roles.gateway.machines.gw1.settings.address = "2001:db8:c::99";
-      }) "gw1") "not a static address";
-      expected = true;
-    };
-    test_addressOtherSpelling = {
-      expr = clean (machine (with' {
-        instances.nat64.roles.gateway.machines.gw1.settings.address = "2001:db8:c:0:0::1";
-      }) "gw1");
-      expected = true;
+    # G33: the beacon is inside pool6. A query to it is turned into one
+    # for CoreDNS on the translator link's host side, before the packet
+    # would be routed into the translator; CoreDNS needs no privilege.
+    test_beaconInPool6 = let
+      text = table gw1;
+    in {
+      expr = {
+        dnat = lib.hasInfix ''ip6 daddr 2001:db8:a1:0:64:0:c000:aa meta l4proto { tcp, udp } th dport 53 dnat ip6 to [fd64::1]:5364 comment "beacon"'' (chain text "beacon");
+        hook = lib.hasInfix "type nat hook prerouting priority dstnat;" (chain text "beacon");
+        undeclared = lib.hasInfix ''ip6 daddr fd64::1 meta l4proto { tcp, udp } th dport 5364'' (chain text "input");
+        # the NixOS firewall opens what the DNAT made of the query
+        firewall = lib.hasInfix "ip6 daddr fd64::1 meta l4proto { tcp, udp } th dport 5364 accept" gw1.networking.firewall.extraInputRules;
+        inherit (gw1.systemd.services.nat64-beacon.serviceConfig) CapabilityBoundingSet;
+        ambient = gw1.systemd.services.nat64-beacon.serviceConfig ? AmbientCapabilities;
+        # the client asks each gateway's beacon inside that gateway's /96
+        clients = map (entry: entry.address) node.clanServices.gateway.clat.beacons;
+      };
+      expected = {
+        dnat = true;
+        hook = true;
+        undeclared = true;
+        firewall = true;
+        CapabilityBoundingSet = [""];
+        ambient = false;
+        clients = ["2001:db8:a1:0:64:0:c000:aa" "2001:db8:a2:0:0:0:c000:aa"];
+      };
     };
     test_badPool6 = {
       expr = map (pool6:
@@ -692,11 +698,11 @@ in {
         # each beacon with its gateway's /96: the only prefix it may name
         beacons = [
           {
-            address = "2001:db8:c::1";
+            address = "2001:db8:a1:0:64:0:c000:aa";
             pool6 = "2001:db8:a1:0:64::/96";
           }
           {
-            address = "2001:db8:c::2";
+            address = "2001:db8:a2:0:0:0:c000:aa";
             pool6 = "2001:db8:a2::/96";
           }
         ];

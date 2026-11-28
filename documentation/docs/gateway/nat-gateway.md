@@ -204,7 +204,10 @@ connection inwards.
 - **A health beacon** tells clients a gateway is fine. While healthy,
   the gateway answers one name, `ipv4only.arpa`, with its own prefix.
   When sick, it stops answering at once. The beacon answers nothing
-  else; it is not a DNS server for the client.
+  else; it is not a DNS server for the client. Its address is inside
+  the gateway's own prefix (`<pool6>::192.0.0.170`, G33), so an answer
+  also proves the route to that prefix works. There is no `address`
+  setting any more.
 - **A client's CLAT follows a live gateway.** A small check asks the
   beacons. When its gateway's beacon has not answered for 60 s, it
   moves the CLAT to a gateway whose beacon answered 5 of the last 10
@@ -247,7 +250,9 @@ which pod sent a packet.
 | Suite | What it shows |
 |---|---|
 | `nat-gateway` | two gateways, a `default`, a `trusted` and a client with its own limit, an outsider: translation, the allowlist, the limits, the beacon; the gateway's own IPv4 ports stay closed to clients; a changed prefix or CLAT address is applied; a beacon that names a foreign prefix is ignored; a failed CLAT start leaves the follower running; a full port pool is logged, and the next start repairs a broken one |
-| `nat-gateway-failover` | the same machines when something fails: 30 % and 80 % loss, one target dead or flapping, all targets dead, a broken translator, a dead gateway, a silent beacon with 10 % loss towards the other gateway, a deploy, reboots |
+| `nat-gateway-failover` | the same machines when a gateway dies: 30 % loss towards the clients, a dead gateway, a follower restart, the gateway back without state, reboots |
+| `nat-gateway-withdraw` | the same machines when health targets or the translator die: one target dead, all targets dead, a broken translator, both gateways withdrawn, a deploy of the health check |
+| `nat-gateway-loss` | the same machines on a bad network: 80 % loss and a flapping upstream, a flapping target, a silent beacon with 10 % loss towards the other gateway |
 | `checks.clat-follow` | the follower's rule, simulated: a move about 60 s after its gateway went silent at 10 % loss towards the other, none at 4 answers of 10, a silent round does not restart the wait |
 | `nat-gateway-kube` | a gateway that is a k3s node, and a node behind it: pods on both reach IPv4; two masquerades share one public IPv4 under load; no NodePort on the public IPv4 |
 | `k3s-clat`, `rke2-clat` | a two-node cluster on IPv6-only cards behind the service: pods reach IPv4 through the node's CLAT, IPv6 through the card |

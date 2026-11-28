@@ -69,7 +69,21 @@ in {
               fabric = lib.mkOption {
                 type = lib.types.bool;
                 default = false;
-                description = "The zone's hosts may reach a fabric's addresses (members, pods) through this machine: its links are declared inside the fabric (`clan.networkFacts.fabricInside`, SPEC.md D73). Off: routed-fabric's guard drops every packet from the zone to a fabric address or into a fabric link.";
+                description = ''
+                  The zone and the machine's unzoned links (a fabric's
+                  WireGuard links, Cilium's links) exchange flows, in both
+                  directions, and the zone's links are declared inside the
+                  fabric (`clan.networkFacts.fabricInside`, SPEC.md D73), so
+                  its hosts may reach fabric addresses and pods through this
+                  machine. Both directions: Cilium sends a pod's packets
+                  straight out of the zone's link, past the router's table,
+                  so the router cannot tell who opened a flow. For Cilium a
+                  host of the zone is `world`: it reaches only pods labelled
+                  `clan.lol/outside=allow`, or in a namespace with that
+                  label (SPEC.md H21, specs/gateway.md G32). Off: the router
+                  drops what the zone sends to an unzoned link, and
+                  routed-fabric's guard drops it too.
+                '';
               };
             };
           });
@@ -87,35 +101,25 @@ in {
             description = "UDP ports of the router itself that the WAN may reach, such as a fabric's WireGuard port towards a remote site.";
           };
         };
-        # G25: the machine's links in no zone (a fabric's WireGuard
-        # links, Cilium's links). The machine's own firewall judges
-        # what stays among them. They always reach the WAN. A zone
-        # exchanges flows with them only when it is named here.
-        unzoned.source = lib.genAttrs ["ipv4" "ipv6"] (family:
+        # G25, G32: the machine's links in no zone (a fabric's WireGuard
+        # links, Cilium's links). The machine's own firewall judges what
+        # stays among them. They always reach the WAN; a zone with
+        # `fabric = true` exchanges flows with them.
+        fabricSource = lib.genAttrs ["ipv4" "ipv6"] (family:
           lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
             description = ''
-              The ${family} source address a zone's flow gets on the
-              unzoned side. null: the machine's own fabric address when
-              it is on a fabric (read from the fabric's export; the
-              fabric's WireGuard accepts cluster addresses only), else
-              the outgoing link's address (masquerade).
+              The ${family} source address a fabric zone's flow gets on an
+              unzoned link that is not one of Cilium's (towards pods and
+              members on other machines). null: the machine's own fabric
+              address when it is on a fabric (read from the fabric's
+              export; the fabric's WireGuard accepts the machine's own
+              sources only), else the outgoing link's address
+              (masquerade). Towards this machine's own pods the zone's
+              host keeps its address (G32).
             '';
           });
-        unzoned.zones = lib.mkOption {
-          type = lib.types.listOf lib.types.str;
-          default = [];
-          example = ["home"];
-          description = ''
-            Zones that exchange flows with the unzoned links, such as a
-            cluster's pods and services on a router that is a node. Both
-            directions: Cilium sends a pod's packets straight out of the
-            zone's link, past the router's table, so the router cannot
-            tell who opened a flow. Narrow it with a Cilium network
-            policy.
-          '';
-        };
         domain = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
@@ -287,8 +291,8 @@ in {
         fabricAddress = family: lib.findFirst (address: address != null) null (map (value: value.${family} or null) fabric);
         source = lib.genAttrs ["ipv4" "ipv6"] (
           family:
-            if settings.unzoned.source.${family} != null
-            then settings.unzoned.source.${family}
+            if settings.fabricSource.${family} != null
+            then settings.fabricSource.${family}
             else fabricAddress family
         );
         # the hook advertises a /64 per zone (router-prefix.py)
@@ -356,10 +360,7 @@ in {
           inherit wan;
           zones = lib.mapAttrs resolve settings.zones;
           inherit (settings) domain pref64 servicePrefix wanPorts;
-          unzoned = {
-            inherit (settings.unzoned) zones;
-            inherit source;
-          };
+          fabricSource = source;
           dns = {
             inherit (settings.dns) blocklist records upstream;
             forwardOptions = lib.optional tls "tls_servername ${settings.dns.tlsServerName}";
