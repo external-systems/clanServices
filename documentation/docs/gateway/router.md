@@ -157,7 +157,13 @@ The router therefore reacts to the change itself:
 - it tells devices that the old prefix is retired (they switch within
   seconds);
 - it moves the public Service addresses to the new prefix;
-- it remembers the last prefix across a reboot.
+- it remembers the last prefix across a reboot;
+- at boot it tells "the ISP has not answered yet" from "the ISP took
+  the prefix away" (G31). netif writes an empty prefix file when the
+  ISP answers without a prefix; no file at all means no answer yet. The
+  router keeps its last prefix for the first two minutes after a boot
+  while there is no file, and looks again at 125 s. An empty file
+  retires the prefix at once.
 
 ## Zones
 

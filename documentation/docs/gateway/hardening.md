@@ -134,7 +134,7 @@ breaks. Contract: `specs/gateway.md` §16.3 and SPEC.md round 57.
 |---|---|---|
 | 13 | A leaf could pass routes on | What a leaf learns is marked "do not pass on" (BGP `no-export`) |
 | 14 | The router read an internal netif option | The option is public. Zone networks must be a `/64` |
-| 15 | Every router boot retired the current prefix for a few seconds | The first run after a boot waits 45 s for the ISP's answer before it retires anything |
+| 15 | Every router boot retired the current prefix for a few seconds | The first run after a boot waits 45 s for the ISP's answer before it retires anything. Replaced in round G14 (G31): no prefix file in the first 120 s of uptime keeps the prefix, an empty file (netif: "lost") retires it at once |
 | 16 | A full rate-limit table stopped limiting | A full table refuses new sources; it is counted |
 
 ### One more, found by the test run

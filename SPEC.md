@@ -4,6 +4,16 @@ Single dense contract for agents; `documentation/` (MkDocs) is the human
 record. **Same spec, two renderings — edit both together.** This file is
 both the *target contract* and the *status authority*.
 
+**Round 72 (2026-11-28): the gateway part of the one-shot PR (waves 3
+and 4 of the round-61 target design: `specs/design-gateway.md` §8 rows
+5 point 2 and 6, row 8 and the `nat-gateway-failover` speed-up).** One
+commit per step. The contract is `specs/gateway.md` (round G14):
+
+- **G31** the router's prefix hook tells "no answer yet" (no PD file,
+  the first 120 s of uptime) from "the delegation is lost" (an empty
+  PD file, written by netif N16 as amended); a static timer rechecks at
+  125 s. `hostile-router` R23, R24.
+
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
 commit per step (`specs/design-netif.md` §8.3 to §8.5,

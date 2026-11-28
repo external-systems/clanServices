@@ -190,6 +190,14 @@ SPEC.md round 68, one PR with netif steps 2 to 4).
   8) and runs in a sandbox. Point 2 of design step 5 (an empty PD file
   means "lost"; the boot grace without a marker) is wave 3.
 
+Round G14 (2026-11-28): **gateway steps 5 point 2 and 6 of the round-61
+target design** (`specs/design-gateway.md` §8 rows 5 and 6; SPEC.md
+round 72, the one-shot PR).
+- **G31:** the prefix hook tells "no answer yet" (no PD file) from
+  "the delegation is lost" (an empty PD file, netif N16): no boot
+  marker and no `systemd-run`; the boot window is 120 s of uptime and a
+  static timer runs the hook at 125 s.
+
 
 
 As in `specs/netif.md` §0: *(planned)*, *(probe-verified)*,
@@ -942,12 +950,10 @@ any code (AGENTS.md rule 3).
       corrupt state file counts as no state.
     - corerad and the hook need `StartLimitIntervalSec=0`: six
       restarts in 10 s left corerad down for good.
-    - **Open: boot.** The file is absent until dhcpcd's first reply,
-      and absent also means "delegation lost". The hook retires the
-      stored prefix at boot and restores it a moment later: two
-      corerad restarts and a short deprecation on every boot. A boot
-      grace period, or a marker from netif for "no reply yet", closes
-      it.
+    - **Boot (closed by G31).** The file is absent until dhcpcd's
+      first reply; "delegation lost" is an empty file. The hook keeps
+      the stored prefix while the file is absent in the first 120 s of
+      uptime.
   *(planned; suite-verified on a fixture: `gateway-router`,
   `GATEWAY_ROUTER_OK`)*
 
@@ -1314,16 +1320,43 @@ any code (AGENTS.md rule 3).
   - **Sandbox.** The hook unit runs with the lib/gateway sandbox
     (`ProtectSystem = strict`, `NoNewPrivileges`), writes only
     `/run/router` and `/var/lib/router`, keeps `CAP_NET_ADMIN` only,
-    talks `AF_UNIX` (systemctl, systemd-run) and `AF_NETLINK` (nft)
-    only, and `IPAddressDeny = any`.
-  - **Not here (wave 3).** Design point 2: netif writes an empty file
-    for "delegation lost" (netif N16 amended in the same PR), the hook
-    drops its boot marker and `systemd-run` grace for a static recheck
-    timer (R23, R24).
+    talks `AF_UNIX` (systemctl) and `AF_NETLINK` (nft) only, and
+    `IPAddressDeny = any`.
+  - Design point 2 (the boot window) is G31.
   *(implemented round G13; `hostile-router` R18 (seven rogue prefixes
   beside the real one; control: the hook refused each in the journal;
   the sets hold the real one only and a LAN host's IPv6 keeps working);
   `router` (every G22 phase); nix-unit `test_hookSandboxed`)*
+
+- **G31 The prefix hook tells "no answer yet" from "lost"** (round
+  G14; `specs/design-gateway.md` §3.9 f point 2, I21; G-A4). Amends
+  G22 ("Open: boot") and G30.
+  - **The file contract (netif N16, amended by netif).** Under
+    `/run/netif/pd/<wan>`: a file with prefixes is the delegation; an
+    **empty** file means "the delegation is lost" (a reply without a
+    preferred prefix, `EXPIRE6`), written by a rename; **no file**
+    means "no answer since the boot" (`/run` is new). netif never
+    removes the file once written.
+  - **The hook.** An empty file retires the current prefix at once.
+    No file in the first 120 s of uptime (`CLOCK_BOOTTIME`) keeps the
+    prefix on disk current, for every run in that window, a retry of
+    a failed run too (the old boot marker retired it on the retry:
+    the marker was written by the failed first run). After the window
+    an absent file is believed: no delegation.
+  - **The recheck.** A static `router-prefix-recheck.timer`
+    (`OnBootSec = 125s`) starts the hook once after the window. The
+    marker `/run/router/first-run-done`, the 45 s grace and the
+    runtime `systemd-run` unit are gone; the sandbox needs AF_UNIX for
+    `systemctl` only.
+  *(implemented round G14; `hostile-router` R23 (two runs inside the
+  window with no file keep the prefix; control: both runs logged it,
+  the file absent), R24 (an absent file retires the prefix at the
+  recheck and not before; an empty file retires it at once and
+  advertises it deprecated; controls: the file stayed absent, netif
+  wrote an empty file when the ISP's server answered without a
+  prefix); `router` (the hook phase: an empty file and an absent file
+  after the window, the boot phases); nix-unit `test_hookRecheckTimer`.
+  NOT-RUN until the one-shot full run)*
 
 ## 3. Invariants (target)
 
@@ -1373,7 +1406,7 @@ any code (AGENTS.md rule 3).
   | `k3s-clat`, `rke2-clat` | G5 as decided, D67, on the routed fabric; since round G7 on the services (netif, `nat-gateway`, D71's rendered `devices`, a plain resolver) | `<DISTRO>_CLAT_OK` |
   | `k3s-clat-mapped` | why G5 is needed (as shipped, pod IPv4 fails) and the documented alternative; since round G8 with a plain resolver (no DNS64) | `K3S_CLAT_MAPPED_OK` |
   | `nat-gateway-hostile` (round G12; the third part of the `nat-gateway` file, `phases = "hostile"`) | G26, G27, G28 against an attacker: scans of both gateways and the beacon (N01–N04), private and loopback destinations (N05), loops through the CLAT and the translator (N06, N07), Jool instance and guard removed (N10, N11), ICMPv6 types, forged errors, the IPv4 side, fragments, a full pool4 (N12–N16), the guards' counters (N17), forged CLAT sources, rogue RA and PREF64 (C01–C07), a second link behind a CLAT host (C08). Every verdict group has a positive control (SPEC.md H19) | `NAT_GATEWAY_HOSTILE_OK` |
-  | `hostile-router` (round G12) | the router against a hostile ISP, a LAN intruder and a host of another zone: scans, zone crossing, forged sources, a rogue RA on a LAN link (R15, with a capture control: the rogue RA reaches the router's link and a neighbour takes its prefix); round G13: a declared WAN port and its neighbour (R17), ICMP timestamp and redirects (R19), an echo flood (R20), rogue delegations (R18), the boot order of tables and links (P5) | `HOSTILE_ROUTER_OK` |
+  | `hostile-router` (round G12) | the router against a hostile ISP, a LAN intruder and a host of another zone: scans, zone crossing, forged sources, a rogue RA on a LAN link (R15, with a capture control: the rogue RA reaches the router's link and a neighbour takes its prefix); round G13: a declared WAN port and its neighbour (R17), ICMP timestamp and redirects (R19), an echo flood (R20), rogue delegations (R18), the boot order of tables and links (P5); round G14: a silent DHCPv6 server at boot and a reply without a prefix (R23, R24) | `HOSTILE_ROUTER_OK` |
 
 - A suite asserts a bound with margin (about three times the measured
   sample), never the sample. It prints the measured value.

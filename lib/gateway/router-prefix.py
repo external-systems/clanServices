@@ -4,10 +4,13 @@
 #   - The file is a set. The current prefix stays current while it is
 #     listed; otherwise the first listed one is. A prefix that was
 #     current and is no longer listed is retired: advertised as
-#     deprecated for 2 h. No file: no delegation, so the current prefix
-#     is retired and the service rule goes. But not on the first run
-#     after a boot: dhcpcd has not answered yet, so the prefix on disk
-#     stays current for 45 s and the hook then looks again (§16.3).
+#     deprecated for 2 h. An empty file: the delegation is lost (netif
+#     N16 writes it on a reply without a preferred prefix and on
+#     EXPIRE6), so the current prefix is retired at once and the service
+#     rule goes. No file: dhcpcd has not answered since the boot. In the
+#     first BOOT_WINDOW seconds of uptime the prefix on disk stays
+#     current; a static timer runs the hook at 125 s, and a file still
+#     absent then is believed: no delegation (specs/gateway.md G31).
 #   - Its own nftables tables hold the service rewrite (G20) and the set
 #     of delegated prefixes: IPv6 from a LAN zone to the WAN with another
 #     source is rejected on the LAN links' ingress (`netdev router_src`),
@@ -54,12 +57,11 @@ RETIRED_FOR = 7200
 GLOBAL = ipaddress.IPv6Network("2000::/3")
 OWN = [ipaddress.IPv6Network(prefix, strict=False) for prefix in CONFIG["own"]]
 MAX_PREFIXES = 8
-# The first run after a boot (/run is new): netif's file is not there
-# yet, because dhcpcd has not had its first reply. That is not a lost
-# delegation. The prefix on disk stays current for GRACE seconds, then
-# the hook runs once more and believes what it finds.
-BOOT = "/run/router/first-run-done"
-GRACE = 45
+# G31: no file in the first BOOT_WINDOW seconds of uptime is "no answer
+# yet", not a lost delegation. Every run inside the window keeps the
+# prefix on disk, a retry too; `router-prefix-recheck.timer` runs the
+# hook once after it (OnBootSec, 125 s).
+BOOT_WINDOW = 120
 
 
 def subnet(prefix, number):
@@ -156,20 +158,10 @@ def handle(text):
     prefixes = delegated(text)
     state = load_state()
     now = time.time()
-    first = not os.path.exists(BOOT)
-    if first:
-        write(BOOT, "")
-    if first and not prefixes and state["current"]:
-        waiting = subprocess.run(
-            ["systemd-run", "--quiet", "--collect", f"--on-active={GRACE}", "--unit=router-prefix-recheck",
-             "systemctl", "start", "--no-block", "router-prefix.service"],
-            capture_output=True, text=True,
-        )
-        if waiting.returncode == 0:
-            prefixes = [state["current"]]
-            print(f"router-prefix: no delegation yet after the boot; {state['current']} stays current for {GRACE} s", flush=True)
-        else:
-            print(f"router-prefix: could not schedule the recheck ({waiting.stderr.strip()}); no delegation means none", flush=True)
+    uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
+    if text is None and state["current"] and uptime < BOOT_WINDOW:
+        prefixes = [state["current"]]
+        print(f"router-prefix: no answer from the WAN's DHCPv6 server yet, {uptime:.0f} s after the boot; {state['current']} stays current until the recheck", flush=True)
     current = state["current"] if state["current"] in prefixes else (prefixes[0] if prefixes else None)
     if state["current"] and state["current"] != current:
         state["retired"][state["current"]] = now

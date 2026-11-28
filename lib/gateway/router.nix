@@ -564,6 +564,17 @@ in {
         wantedBy = ["multi-user.target"];
         pathConfig.PathChanged = "/run/netif/pd/${cfg.wan}";
       };
+      # G31: no PD file in the first 120 s of uptime is "no answer yet";
+      # the hook keeps the prefix on disk then. This run after the window
+      # believes an absent file: no delegation.
+      timers.router-prefix-recheck = lib.mkIf hookWanted {
+        description = "Router prefix hook, once after the boot window (specs/gateway.md G31)";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnBootSec = "125s";
+          Unit = "router-prefix.service";
+        };
+      };
       services = {
         # I22: the links come up behind loaded tables. It holds already
         # through network-pre.target (probe P5); stated here, since a
@@ -616,8 +627,8 @@ in {
           unitConfig.StartLimitIntervalSec = 0;
           # G7: a run that failed (a LAN link not there yet) is tried
           # again; each table loads on its own
-          # G30 (G-A5): root for nft and `systemctl`, little else. It
-          # reads a file the WAN's DHCPv6 server decides.
+          # G30 (G-A5): root for nft and `systemctl` (AF_UNIX), little
+          # else. It reads a file the WAN's DHCPv6 server decides.
           serviceConfig =
             (import ./sandbox.nix)
             // {

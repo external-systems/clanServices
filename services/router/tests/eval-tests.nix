@@ -379,6 +379,19 @@ in {
       startLimit = 0;
     };
   };
+  # G31 (design §3.9 f point 2): no boot marker and no `systemd-run`; a
+  # static timer runs the hook once after the boot window
+  test_hookRecheckTimer = {
+    expr = {
+      inherit (base.systemd.timers.router-prefix-recheck) wantedBy;
+      inherit (base.systemd.timers.router-prefix-recheck.timerConfig) OnBootSec Unit;
+    };
+    expected = {
+      wantedBy = ["timers.target"];
+      OnBootSec = "125s";
+      Unit = "router-prefix.service";
+    };
+  };
   # G30 (G-A5): the hook reads a file the WAN's DHCPv6 server decides; it
   # runs in a sandbox with the one capability nft needs.
   test_hookSandboxed = {

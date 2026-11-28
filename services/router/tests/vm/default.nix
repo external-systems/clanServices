@@ -613,11 +613,12 @@ in {
 
     def pd_write(*prefixes):
         """Stand in for netif's exit script while dhcpcd is stopped: the file
-        replaced by a rename, or removed."""
+        replaced by a rename. No prefix: an empty file, netif's "the
+        delegation is lost" (specs/netif.md N16, specs/gateway.md G31)."""
         if prefixes:
             router.succeed(f"printf '%s\\n' {' '.join(prefixes)} > /run/netif/pd/.eth1.test && mv /run/netif/pd/.eth1.test {PD}")
         else:
-            router.succeed(f"rm -f {PD}")
+            router.succeed(f": > /run/netif/pd/.eth1.test && mv /run/netif/pd/.eth1.test {PD}")
 
     def wait_hook(current, retired, delegated, timeout=30):
         """The hook is done: its state on disk names this current prefix and
@@ -1130,8 +1131,16 @@ in {
             assert "corerad restarted" in hook_lines()[-1] and "table replaced" in hook_lines()[-1], hook_lines()[-1]
             wait_advertised("the run after the failed nft", None, [FIRST, WIDE])
 
-            # no file: no delegation. The current prefix is retired, the
-            # service rule goes, nothing leaves for the internet over IPv6.
+            # G31: no file long after the boot window is believed: no
+            # delegation, the current prefix is retired
+            router.succeed(f"rm -f {PD}")
+            wait_hook(None, [first, renumber, wide], [])
+            assert "current None" in hook_lines()[-1], hook_lines()[-1]
+            pd_write(renumber)
+            wait_hook(renumber, [first, wide], [renumber])
+            # an empty file: the delegation is lost (N16). The current
+            # prefix is retired at once, the service rule goes, nothing
+            # leaves for the internet over IPv6.
             pd_write()
             wait_hook(None, [first, renumber, wide], [])
             assert "dnat ip6 prefix" not in router.succeed("nft list table inet router_svc")
@@ -1165,6 +1174,10 @@ in {
             assert_advertised("change across a reboot", FIRST, [RENUMBER, WIDE])
             lines = hook_lines()
             print(f"FINDING the hook in this boot: {lines}")
+            print("FINDING the boot window (G31): " + router.execute("journalctl -b -u router-prefix --no-pager -o cat | grep -F 'no answer from' || true")[1].strip())
+            # no boot marker and no runtime timer any more (G31)
+            router.fail("test -e /run/router/first-run-done")
+            router.succeed("systemctl is-active router-prefix-recheck.timer")
             # The run at boot and dhcpcd's first reply race; whichever came
             # first, the hook ends on what the file says.
             assert f"current {FIRST}::/60, retired ['{RENUMBER}::/60', '{WIDE}::/56'], service {FIRST}:f::/64" in lines[-1], lines

@@ -574,6 +574,77 @@ in {
             router.wait_until_succeeds(f"grep -x '{PREFIX}::/60' /run/netif/pd/eth1 >/dev/null", timeout=120)
             client.wait_until_succeeds("curl -sS --max-time 5 http://192.0.2.1/", timeout=120)
 
+        with subtest("wan: the ISP's DHCPv6 server is silent at boot, then answers without a prefix (R23, R24)"):
+            # G31: no PD file in the first 120 s of uptime is "no answer
+            # yet" (every hook run keeps the prefix on disk, a retry too);
+            # a file still absent at the recheck (125 s) is believed; an
+            # empty file (netif N16: a reply without a preferred prefix)
+            # retires the prefix at once.
+            pd = "/run/netif/pd/eth1"
+            want = f"{PREFIX}::/60"
+            hook_state = lambda: json.loads(router.succeed("cat /var/lib/router/prefix.json"))
+            uptime = lambda: float(router.succeed("cut -d' ' -f1 /proc/uptime").strip())
+            # the rest of the phase depends on it
+            before = hook_state()
+            assert before["current"] == want, before
+            isp.succeed("systemctl stop kea-dhcp6-server.service")
+            router.shutdown()
+            router.start()
+            router.wait_for_unit("multi-user.target", timeout=300)
+            router.wait_until_succeeds("test \"$(systemctl show router-prefix.service -P ActiveState)\" = inactive", timeout=60)
+            # R23: a second run inside the window, as a retry after a failed
+            # first run would be (the old boot marker retired the prefix then)
+            router.succeed("systemctl start router-prefix.service")
+            runs = int(router.succeed("journalctl -b -u router-prefix -o cat --no-pager | grep -c 'no answer from' || true").strip())
+            absent = router.execute(f"test -e {pd}")[0] != 0
+            up = uptime()
+            control("R23 two runs of the hook inside the boot window, with no PD file", absent and runs >= 2 and up < 118, f"file absent: {absent}, runs that kept the prefix: {runs}, uptime {up} s")
+            got = hook_state()
+            verdict(
+                "R23 hook runs inside the boot window with no PD file (the first and its retry) keep the delegated prefix: current unchanged, nothing new retired",
+                got["current"] == want and sorted(got["retired"]) == sorted(before["retired"]) and want in router.succeed("nft list set inet router_svc delegated"),
+                f"state {got}, before the boot {before}",
+            )
+            # R24, absent: the recheck timer believes the absent file
+            took = seconds_until(router, "grep -F '\"current\": null' /var/lib/router/prefix.json >/dev/null", limit=200, interval=1)
+            up = uptime()
+            control("R24 the PD file stayed absent through the boot window", router.execute(f"test -e {pd}")[0] != 0, router.execute(f"ls -la {pd}")[1].strip())
+            verdict(
+                "R24 a PD file still absent after the boot window retires the prefix at the recheck, not before it",
+                took is not None and 120 <= up <= 200 and want in hook_state()["retired"],
+                f"retired at uptime {up} s (window 120 s, recheck 125 s); state {hook_state()}; timer: {router.succeed('systemctl show -P LastTriggerUSecMonotonic router-prefix-recheck.timer').strip()}",
+            )
+            # the server answers again: the prefix comes back
+            isp.succeed("systemctl start kea-dhcp6-server.service")
+            isp.wait_until_succeeds("ss -uln | grep ':547 ' >/dev/null", timeout=60)
+            # a glob: the unit's name is netif's (netif-dhcpcd-<if> or netif-dhcpcd@<if>)
+            router.succeed("systemctl restart 'netif-dhcpcd*eth1*.service'")
+            router.wait_until_succeeds(f"grep -x '{want}' {pd} >/dev/null", timeout=120)
+            router.wait_until_succeeds("grep -F '\"current\": \"" + want + "\"' /var/lib/router/prefix.json >/dev/null", timeout=60)
+            # R24, empty: the server answers without a prefix
+            show = isp.succeed("systemctl show -P ExecStart kea-dhcp6-server.service")
+            kea = re.findall(r"path=(\S+)", show)[0]
+            conf = re.findall(r" -c (\S+)", show)[0]
+            isp.succeed(f"jq 'del(.Dhcp6.subnet6[].\"pd-pools\")' {conf} > /tmp/kea-nopd.json")
+            isp.succeed("systemctl stop kea-dhcp6-server.service")
+            isp.succeed(f"systemd-run --unit=kea-nopd -E KEA_PIDFILE_DIR=/run/kea -E KEA_LOCKFILE_DIR=/run/kea {kea} -c /tmp/kea-nopd.json")
+            isp.wait_until_succeeds("ss -uln | grep ':547 ' >/dev/null", timeout=60)
+            router.succeed("systemctl restart 'netif-dhcpcd*eth1*.service'")
+            took = seconds_until(router, f"test -e {pd} && test ! -s {pd}", limit=120)
+            control("R24 the ISP answered without a prefix and netif wrote an empty PD file", took is not None, router.execute(f"ls -la {pd}; journalctl -b -u 'netif-dhcpcd*' -o cat --no-pager | tail -n 5")[1].strip().replace("\n", " | "))
+            took = seconds_until(router, "grep -F '\"current\": null' /var/lib/router/prefix.json >/dev/null", limit=30)
+            advertised = router.succeed("cat /run/router/corerad.toml")
+            verdict(
+                "R24 an empty PD file (the delegation is lost) retires the prefix at once and advertises it deprecated",
+                took is not None and took < 10 and want in hook_state()["retired"] and "deprecated = true" in advertised and f"{PREFIX}:1::/64" in advertised,
+                f"retired after {took} s; state {hook_state()}",
+            )
+            # the ISP as before, for whatever runs after this phase
+            isp.succeed("systemctl stop kea-nopd.service && systemctl start kea-dhcp6-server.service")
+            isp.wait_until_succeeds("ss -uln | grep ':547 ' >/dev/null", timeout=60)
+            router.succeed("systemctl restart 'netif-dhcpcd*eth1*.service'")
+            router.wait_until_succeeds(f"grep -x '{want}' {pd} >/dev/null", timeout=120)
+
         print("HOSTILE SUMMARY")
         for key, safe, detail in RESULTS:
             print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
