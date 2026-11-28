@@ -114,10 +114,11 @@ a deploy. It runs as `ifstate.service` and does, in this order:
 1. apply the new network configuration with IfState;
 2. start the DHCP clients whose file changed (the others keep running);
 3. write DNS;
-4. check what netif declared: the static addresses, the gateways (by
-   ARP or neighbour discovery, so a gateway that ignores ping still
-   passes), the default route of each family, and the addresses in
-   `guard.targets`;
+4. check what netif declared on the links you marked `required`: the
+   static addresses, the addresses in `guard.targets`, and at least one
+   way out per family (a gateway that answers ARP or neighbour
+   discovery, so a gateway that ignores ping still passes; the default
+   route; a DHCP lease);
 5. keep the new configuration, or go back to the last one that passed.
 
 **A new configuration must prove itself.** If it fails the check, the
@@ -144,6 +145,12 @@ So:
   the outage;
 - a guard target that is down for its own reasons blocks every network
   change. Pick targets that are as available as the gateway.
+
+The check proves that the machine can reach out, not that every path
+works (round 73). A router with two WANs and one of them dead still
+deploys: the other WAN is a way out. With both dead the deploy fails
+and the verdict names every path it tried. A link with
+`required = false` is not checked at all.
 
 A failed deploy here means "not proven", not always "broken": read
 `netif-guard status`.

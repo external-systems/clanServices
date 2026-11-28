@@ -59,23 +59,40 @@ def decide_after_rollback(applied, failures, leave_allowed):
 
 
 def obligations(manifest, targets):
-    """What the guard tests. Every entry names a netif link or a declared target."""
+    """What the guard tests. Every entry names a netif link or a declared target.
+
+    Addresses and targets must all answer. The paths out (gateways,
+    defaults, DHCP leases) are grouped per family into one `any`
+    obligation: the family is reachable when at least one of its declared
+    paths works (N51, round 73: the guard proves reachability, not every
+    path). A family with no declared path needs nothing."""
     out = []
     for a in manifest.get("addresses", []):
         out.append({"kind": "address", **a})
+    paths = {4: [], 6: []}
     for g in manifest.get("gateways", []):
-        out.append({"kind": "neigh", "dev": g["dev"], "address": g["address"]})
+        paths[g.get("family", 6 if ":" in g["address"] else 4)].append({"kind": "neigh", "dev": g["dev"], "address": g["address"]})
     for d in manifest.get("defaults", []):
-        out.append({"kind": "default", **d})
+        paths[d["family"]].append({"kind": "default", **d})
+    for lease in manifest.get("leases", []):
+        paths[lease["family"]].append({"kind": "lease", **lease})
+    for family in (4, 6):
+        options = unique(paths[family])
+        if options:
+            out.append({"kind": "any", "family": family, "options": options})
     for t in targets:
         out.append(dict(t))
-    seen, unique = set(), []
-    for o in out:
+    return unique(out)
+
+
+def unique(items):
+    seen, out = set(), []
+    for o in items:
         key = json.dumps(o, sort_keys=True)
         if key not in seen:
             seen.add(key)
-            unique.append(o)
-    return unique
+            out.append(o)
+    return out
 
 
 def describe(o):
@@ -84,11 +101,30 @@ def describe(o):
         return f"address {o['address']} is not usable on {o['dev']}"
     if kind == "default":
         return f"no IPv{o['family']} default route from {o['source']} on {o['dev']}, or its gateway does not answer"
+    if kind == "lease":
+        return f"no IPv{o['family']} DHCP lease on {o['dev']}, or its gateway does not answer"
     if kind == "tcp":
         return f"no answer from {o['address']} port {o['port']}"
     if kind == "ping":
         return f"no answer from {o['address']} (ping)"
     return f"no answer from {o['address']} on {o['dev']}"
+
+
+def unmet(pending, test):
+    """The obligations of `pending` that fail; an `any` fails when every option fails."""
+    return [o for o in pending if not (any(test(x) for x in o["options"]) if o["kind"] == "any" else test(o))]
+
+
+def failures_of(pending):
+    """One line per failed check; an `any` lists every option, then says no path worked."""
+    out = []
+    for o in pending:
+        if o["kind"] == "any":
+            out += [describe(x) for x in o["options"]]
+            out.append(f"no IPv{o['family']} path out works ({len(o['options'])} declared)")
+        else:
+            out.append(describe(o))
+    return out
 
 
 # ------------------------------------------------------------------- probes
@@ -137,7 +173,8 @@ def test(o):
     if kind == "default":
         routes = ip_json(f"-{o['family']}", "route", "show", "default", "dev", o["dev"])
         if o["source"] == "static":
-            return any(same_ip(r.get("gateway", ""), o["gateway"]) for r in routes)
+            # a static route is always there: the path works when its gateway answers
+            return any(same_ip(r.get("gateway", ""), o["gateway"]) for r in routes) and neigh(o["gateway"], o["dev"])
         for r in routes:
             if r.get("protocol") != o["source"]:
                 continue
@@ -145,6 +182,15 @@ def test(o):
             if "gateway" not in r or neigh(r["gateway"], o["dev"]):
                 return True
         return False
+    if kind == "lease":
+        flag = f"-{o['family']}"
+        links = ip_json(flag, "addr", "show", "dev", o["dev"], "scope", "global", "dynamic")
+        held = [i for link in links if "LOWER_UP" in link.get("flags", []) for i in link.get("addr_info", []) if not i.get("tentative")]
+        if not held:
+            return False
+        # the lease's gateway, wherever its default lives (a WAN's own table)
+        gateways = [r["gateway"] for r in ip_json(flag, "route", "show", "default", "dev", o["dev"], "table", "all", "proto", "dhcp") if "gateway" in r]
+        return not gateways or any(neigh(g, o["dev"]) for g in gateways)
     if kind == "neigh":
         return neigh(o["address"], o["dev"])
     if kind == "ping":
@@ -163,11 +209,11 @@ def verify(manifest, targets, timeout):
     deadline = time.monotonic() + timeout
     pending = obligations(manifest, targets)
     while True:
-        pending = [o for o in pending if not test(o)]
+        pending = unmet(pending, test)
         if not pending:
             return []
         if time.monotonic() >= deadline:
-            return [describe(o) for o in pending]
+            return failures_of(pending)
         time.sleep(1)
 
 

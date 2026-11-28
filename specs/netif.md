@@ -11,6 +11,18 @@ SPEC.md's `D1`–`D70` or `specs/gateway.md`'s `G1`–`G23`. Phases are numbered
 until the proof round), so a phase and a decision never share a label
 (§10).
 
+Round 73 (2026-11-28): **the integration of the one-shot PR** (SPEC.md
+round 73). What changed:
+- **N25/N51** the guard proves reachability, not every path: a link
+  with `required = false` is exempt in full (its static gateway too);
+  the paths out (static gateways, defaults, DHCP leases of required
+  links) pass per family when one of them works. A dual-WAN router with
+  one dead WAN commits; both dead exit 4 (`gateway-dual-wan`,
+  `checks.netif-guard-logic`).
+- **N16** unchanged, confirmed against the gateway's hook (G31): a
+  reply without a preferred prefix empties the file only after a
+  delegation was seen in this boot; before that the file stays absent.
+
 Round 71 (2026-11-28): **netif steps 5 to 8 of the target design**
 (SPEC.md round 71; `specs/design-netif.md` §8.6 to §8.9). What changed:
 - **N51** one network transaction, `netif-apply`, is
@@ -1854,12 +1866,21 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
     Default: on when the machine has no display manager or gamescope;
     `guard.enable` overrides. With the guard off the program applies
     and checks nothing (`--no-guard`, outcome `unguarded`).
-  - **Test.** Only what netif declared (I5): every static address is on
-    its link and usable; every static gateway answers at layer 2 (ARP,
-    neighbour discovery: gateways may drop pings); the default route of
-    each family on the link that owns it is in the main table from the
-    declared source (`static`, or `dhcp`/`ra` on a `required` link) and
-    its gateway answers; every `guard.targets` entry answers (N36). A
+  - **Test.** Only what netif declared (I5), on `required` links only
+    (a link with `required = false` is exempt in full, its static
+    gateway too; round 73). Every static address is on its link and
+    usable; every `guard.targets` entry answers (N36). **The paths out
+    are proven per family, not one by one (round 73: the guard proves
+    reachability, not every path):** a family passes when at least one
+    of its declared paths works. A path is a static gateway that answers
+    at layer 2 (ARP, neighbour discovery: gateways may drop pings), the
+    default route of the family on the link that owns it from the
+    declared source (`static` with its gateway answering, or `dhcp`/`ra`
+    on a `required` link with its gateway answering), or a DHCP lease on
+    a required link (held with carrier; its `proto dhcp` default, in any
+    table, answers). A family with no declared path needs nothing. So a
+    dual-WAN router with one dead WAN commits; with both dead it exits 4
+    and the verdict names every path (`no IPv4 path out works`). A
     default route, gateway or neighbour of another owner (BGP, Cilium,
     Tailscale) never passes or fails it. One deadline,
     `guard.timeout` (45 s), for all of them; a good apply returns as
@@ -2419,10 +2440,11 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
     (internal, read-only).
   - **The manifest** (`clanServices.netif.guard.manifest`, internal,
     read-only; version 1) names only netif's own declarations (I5):
-    every static address of a link; every static gateway of a link
-    (also one in a policy table); one default per family on the link
-    that owns it (N21), `static` always, `dhcp` or `ra` only when the
-    link is required; the typed `guard.targets` (`tcp`, `neigh`,
+    of the `required` links only: every static address; every static
+    gateway (also one in a policy table); one default per family on the
+    link that owns it (N21), `static` always, `dhcp` or `ra` only when
+    the link is required; `leases`, one per DHCP family of a required
+    link (round 73); the typed `guard.targets` (`tcp`, `neigh`,
     `ping`); the physical NICs; the DHCP links; the hot-plug prefixes;
     the guest-ports bridges. Host facts `static4`, `static6`,
     `defaultSource4`, `defaultSource6` (`null`, `static`, `dhcp`,

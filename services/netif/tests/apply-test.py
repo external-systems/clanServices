@@ -100,18 +100,40 @@ DHCP = {
 EMPTY = {"version": 1, "physical": [], "addresses": [], "gateways": [], "defaults": [], "targets": []}
 
 
+DUAL_WAN = {
+    "version": 1,
+    "physical": ["eth1", "eth2"],
+    "addresses": [
+        {"dev": "eth1", "address": "2001:db8:a::2/64"},
+        {"dev": "eth2", "address": "2001:db8:b::2/64"},
+    ],
+    "gateways": [
+        {"family": 6, "dev": "eth1", "address": "2001:db8:a::1"},
+        {"family": 6, "dev": "eth2", "address": "2001:db8:b::1"},
+    ],
+    "defaults": [{"family": 4, "dev": "eth1", "source": "dhcp"}],
+    "leases": [{"family": 4, "dev": "eth1"}, {"family": 4, "dev": "eth2"}],
+    "targets": [],
+}
+
+
+def wan_alive(*alive):
+    """A fake probe: addresses hold; a path answers when its link is in `alive`."""
+    return lambda o: o["kind"] == "address" or o.get("dev") in alive
+
+
 class Obligations(unittest.TestCase):
     def test_static_dual_stack(self):
         got = apply.obligations(STATIC, STATIC["targets"])
         kinds = [o["kind"] for o in got]
-        self.assertEqual(kinds, ["address", "address", "neigh", "neigh", "default", "default", "tcp"])
-        self.assertIn({"kind": "neigh", "dev": "eth1", "address": "192.0.2.1"}, got)
+        self.assertEqual(kinds, ["address", "address", "any", "any", "tcp"])
+        self.assertIn({"kind": "neigh", "dev": "eth1", "address": "192.0.2.1"}, got[2]["options"])
         self.assertIn({"kind": "tcp", "address": "192.0.2.10", "port": 22}, got)
         print(f"FINDING obligations static: {len(got)}")
 
     def test_dhcp_default(self):
         got = apply.obligations(DHCP, [])
-        self.assertEqual(got, [{"kind": "default", "family": 4, "dev": "eth1", "source": "dhcp"}])
+        self.assertEqual(got, [{"kind": "any", "family": 4, "options": [{"kind": "default", "family": 4, "dev": "eth1", "source": "dhcp"}]}])
         print("FINDING obligations dhcp: one learned default, its gateway asked at run time")
 
     def test_nothing_declared(self):
@@ -119,13 +141,48 @@ class Obligations(unittest.TestCase):
         print("FINDING obligations empty: nothing to test")
 
     def test_duplicates_once(self):
-        twice = dict(STATIC, targets=STATIC["targets"] * 2)
-        self.assertEqual(len(apply.obligations(twice, twice["targets"])), 7)
+        twice = dict(STATIC, targets=STATIC["targets"] * 2, gateways=STATIC["gateways"] * 2)
+        got = apply.obligations(twice, twice["targets"])
+        self.assertEqual(len(got), 5)
+        self.assertEqual(len(got[2]["options"]), 2)
 
     def test_only_own_evidence(self):
         # I5: every obligation names a netif link or a declared target
         for o in apply.obligations(STATIC, STATIC["targets"]):
-            self.assertTrue("dev" in o or o["kind"] in ("tcp", "ping"))
+            for x in o.get("options", [o]):
+                self.assertTrue("dev" in x or x["kind"] in ("tcp", "ping"))
+
+
+class Reachability(unittest.TestCase):
+    """N51 (round 73): the guard proves reachability, not every path."""
+
+    def test_both_wans_up(self):
+        pending = apply.obligations(DUAL_WAN, [])
+        self.assertEqual(apply.unmet(pending, wan_alive("eth1", "eth2")), [])
+        print("FINDING dual WAN, both up: committed")
+
+    def test_one_wan_dead(self):
+        pending = apply.obligations(DUAL_WAN, [])
+        self.assertEqual(apply.unmet(pending, wan_alive("eth2")), [])
+        self.assertEqual(apply.unmet(pending, wan_alive("eth1")), [])
+        print("FINDING dual WAN, one dead: committed (either one)")
+
+    def test_both_wans_dead(self):
+        pending = apply.obligations(DUAL_WAN, [])
+        left = apply.unmet(pending, wan_alive())
+        self.assertEqual([(o["kind"], o["family"]) for o in left], [("any", 4), ("any", 6)])
+        text = apply.failures_of(left)
+        self.assertIn("no IPv4 default route from dhcp on eth1, or its gateway does not answer", text)
+        self.assertIn("no IPv4 DHCP lease on eth2, or its gateway does not answer", text)
+        self.assertIn("no answer from 2001:db8:a::1 on eth1", text)
+        self.assertIn("no IPv6 path out works (2 declared)", text)
+        print("FINDING dual WAN, both dead: exit 4, every path named")
+
+    def test_addresses_still_all(self):
+        pending = apply.obligations(DUAL_WAN, [])
+        left = apply.unmet(pending, lambda o: o["kind"] != "address" or o["dev"] != "eth2")
+        self.assertEqual(left, [{"kind": "address", "dev": "eth2", "address": "2001:db8:b::2/64"}])
+        print("FINDING dual WAN, a required link lost its address: refused")
 
 
 class Describe(unittest.TestCase):
@@ -136,6 +193,7 @@ class Describe(unittest.TestCase):
                 {"kind": "default", "family": 4, "dev": "eth1", "source": "dhcp"},
                 "no IPv4 default route from dhcp on eth1, or its gateway does not answer",
             ),
+            ({"kind": "lease", "family": 4, "dev": "eth2"}, "no IPv4 DHCP lease on eth2, or its gateway does not answer"),
             ({"kind": "tcp", "address": "192.0.2.10", "port": 22}, "no answer from 192.0.2.10 port 22"),
             ({"kind": "ping", "address": "192.0.2.8"}, "no answer from 192.0.2.8 (ping)"),
             ({"kind": "neigh", "dev": "eth1", "address": "192.0.2.1"}, "no answer from 192.0.2.1 on eth1"),

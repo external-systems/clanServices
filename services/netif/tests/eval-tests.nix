@@ -2405,10 +2405,26 @@ in {
         dhcp = ["enp3s0"];
       };
     };
-    # A DHCP link the machine does not need gives no obligation.
+    # A DHCP link the machine does not need gives no obligation: no
+    # default, no lease (round 73: exempt in full).
     test_manifestNotRequired = {
-      expr = notRequiredNas.clanServices.netif.guard.manifest.defaults;
-      expected = [];
+      expr = lib.getAttrs ["addresses" "gateways" "defaults" "leases"] notRequiredNas.clanServices.netif.guard.manifest;
+      expected = {
+        addresses = [];
+        gateways = [];
+        defaults = [];
+        leases = [];
+      };
+    };
+    # A required DHCP link is also a lease path (round 73).
+    test_manifestLease = {
+      expr = nasConfig.clanServices.netif.guard.manifest.leases;
+      expected = [
+        {
+          dev = "enp3s0";
+          family = 4;
+        }
+      ];
     };
     test_manifestTargetsTyped = {
       expr = guardTargetKam.clanServices.netif.guard.manifest.targets;

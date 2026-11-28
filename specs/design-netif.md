@@ -168,7 +168,10 @@ bundle = pkgs.linkFarm "netif-bundle" (
 
 Rules for the manifest:
 
-- `gateways`: every declared static gateway of every link, also one in a policy table.
+- Only `required` links contribute (round 73: a link with `required = false` is exempt in full).
+- `gateways`: every declared static gateway of a required link, also one in a policy table.
+- `leases`: one entry per DHCP family of a required link (round 73).
+- The program groups gateways, defaults and leases per family into one `any` obligation: a family passes when one of its paths works (reachability, not every path; round 73).
 - `defaults`: one entry per family for the link where `v4Default`/`v6Default` is true. A `"static"` default always. A `"dhcp"` or `"ra"` default only when the link is `required` (§3.7; `requiredForOnline` until step 6 renames it).
 - `addresses`: every static address of a link. Nothing for DHCP or SLAAC addresses.
 - `targets`: `guard.targets`, typed.

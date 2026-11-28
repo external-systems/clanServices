@@ -1340,7 +1340,9 @@ any code (AGENTS.md rule 3).
   - **The file contract (netif N16, amended by netif).** Under
     `/run/netif/pd/<wan>`: a file with prefixes is the delegation; an
     **empty** file means "the delegation is lost" (a reply without a
-    preferred prefix, `EXPIRE6`), written by a rename; **no file**
+    preferred prefix, `EXPIRE6`, after a delegation was seen in this
+    boot; before one, such a reply leaves the file absent), written by a
+    rename; **no file**
     means "no answer since the boot" (`/run` is new). netif never
     removes the file once written.
   - **The hook.** An empty file retires the current prefix at once.
@@ -1942,7 +1944,11 @@ server behind both. netif renders every link; each WAN has
   rules were listed as unchanged and traffic stayed on the backup.
 - netif's guard stayed green with a WAN down, **while the dead WAN's
   gateway still answered its neighbours.** With the ISP's box dead the
-  guard fails (G16, open).
+  guard failed (G16). **Closed in round 73 (netif N25):** the guard
+  proves reachability, not every path. One dead WAN commits (the
+  backup's lease and gateway are a path out); both dead exit 4 and touch
+  nothing (`gateway-dual-wan`, phases "the cable out and an IfState
+  apply", "a reboot with the primary's ISP dead", "both cables out").
 - **Still wrong:** from the router, a ping to the backup's gateway
   failed while the primary was active. It was steered to the primary.
 

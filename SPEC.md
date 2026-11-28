@@ -4,6 +4,21 @@ Single dense contract for agents; `documentation/` (MkDocs) is the human
 record. **Same spec, two renderings — edit both together.** This file is
 both the *target contract* and the *status authority*.
 
+**Round 73 (2026-11-28): the integration of the one-shot PR (waves 3
+and 4 of the round-61 target design, rounds 69 to 72, merged into one
+branch) and the schema reset.** One commit per topic:
+
+- **The guard proves reachability, not every path (netif N25/N51).** A
+  link with `required = false` is exempt in full; a family's paths out
+  (static gateways, defaults, DHCP leases of required links) pass when
+  one of them works. A dual-WAN router with one dead WAN commits a
+  deploy; both dead exit 4 and nothing is touched. Proof:
+  `checks.netif-guard-logic` (both up, one dead, both dead),
+  `gateway-dual-wan`.
+- **N16 and G31 agree.** netif empties the PD file only after a
+  delegation was seen in this boot; the hook's R23/R24 cases match that
+  (absent across the boot window; empty after a seen prefix).
+
 **Round 72 (2026-11-28): the gateway part of the one-shot PR (waves 3
 and 4 of the round-61 target design: `specs/design-gateway.md` §8 rows
 5 point 2 and 6, row 8 and the `nat-gateway-failover` speed-up).** One

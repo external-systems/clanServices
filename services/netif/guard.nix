@@ -31,7 +31,7 @@
     lib.filterAttrs (_: interface: (interface.link.kind or null) == "physical") (config.networking.ifstate.settings.interfaces or {})
   );
   # A static default always; a DHCP or RA default when the machine
-  # needs the link ('required').
+  # needs the link ('required'). Only required links reach here.
   defaultOf = dev: l: family: source: gateway:
     lib.optional (source == "static" || (source != null && l.required)) (
       {
@@ -39,11 +39,14 @@
       }
       // lib.optionalAttrs (source == "static") {inherit gateway;}
     );
+  # A link with `required = false` is exempt in full: its addresses,
+  # gateways, leases and defaults are not tested (N51, round 73).
+  required = lib.filterAttrs (_: l: l.required) cfg.links;
   manifest = {
     version = 1;
     physical = physicalNames;
     addresses = lib.concatLists (
-      lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) cfg.links
+      lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) required
     );
     gateways = lib.concatLists (
       lib.mapAttrsToList (
@@ -53,13 +56,30 @@
             family = familyOf address;
           }) (lib.filter (gateway: gateway != null) [l.gateway4 l.gateway6])
       )
-      cfg.links
+      required
     );
     defaults = lib.concatLists (
       lib.mapAttrsToList (
         dev: l: defaultOf dev l 4 l.defaultSource4 l.gateway4 ++ defaultOf dev l 6 l.defaultSource6 l.gateway6
       )
-      cfg.links
+      required
+    );
+    # A DHCP lease on a required link is a path of its family even when
+    # the link carries no default of netif's (a second WAN whose default
+    # lives in its own table).
+    leases = lib.concatLists (
+      lib.mapAttrsToList (
+        dev: l:
+          lib.optional l.dhcp4 {
+            inherit dev;
+            family = 4;
+          }
+          ++ lib.optional l.dhcp6 {
+            inherit dev;
+            family = 6;
+          }
+      )
+      required
     );
     targets =
       map (
@@ -210,7 +230,7 @@ in {
       lib.optional (guard.replaces != null)
       "netif: 'clanServices.netif.guard.replaces' is set. It lets one unproven network configuration replace ${guard.replaces}. Remove it after that deploy ('netif-guard status' shows whether it is used up) (N51)"
       # E8 (N49): a guard with nothing to test always passes.
-      ++ lib.optional (cfg.links != {} && manifest.addresses == [] && manifest.gateways == [] && manifest.defaults == [] && manifest.targets == [])
+      ++ lib.optional (cfg.links != {} && manifest.addresses == [] && manifest.gateways == [] && manifest.defaults == [] && manifest.leases == [] && manifest.targets == [])
       "netif: the lockout guard has nothing to test on this machine: no static address, no gateway, no required DHCP or RA default, and 'clanServices.netif.guard.targets' is empty. Add a target (the machine you deploy from), or set 'clanServices.netif.guard.enable = false' (N49)";
   };
 }
