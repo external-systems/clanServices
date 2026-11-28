@@ -17,9 +17,9 @@
 >
 > **Implemented:** step 1 (round 63, SPEC.md D74); steps 3 and 4
 > (round 67, SPEC.md D76: no manual mode, typed options, the README
-> test, HAProxy on loopback, the firewall matrix); steps 6 and 7 (round 70,
+> test, HAProxy on loopback, the firewall matrix); steps 6, 7 and 8 (round 70,
 > SPEC.md D78: CA-pinned tokens, the token stamp, the outside-to-pods
-> policy).
+> policy, Service fronts by source).
 
 Base: main at `deeaba4`. Paths are relative to the repo root.
 Builds on `reviews/kube.md` (K-A1..K-A10), the hostile verdicts in `runs/`, and the probe runs in `probes/kube/runs/`.
@@ -761,7 +761,7 @@ Each step: SPEC and `documentation/` first (hard rule 3), then code, `fmt`, `che
 7. **The outside-to-pods policy** (L2). **Done in round 70 (SPEC.md D78).** K05d, K06d, K05v, K11f (a pod on beta through the spine and a pod on the spine itself) are verdicts; K05o (the labelled pod, the labelled namespace) and K11o (the labelled pod on the spine answers mallory) are their controls.
    Files: `lib/kube-cluster/bundle.nix` (`mkOutsidePolicyResource`, the custom type, `outsidePolicy`), `lib/kube-cluster/mesh.nix` (the pod label), `lib/kube-cluster/cluster-interface.nix` (`outsideIngress.policy`), `lib/kube-cluster/service.nix`, both READMEs (the label).
    Proof: K05d, K06d, K05o, K11f in `<distro>-hostile`; every clustermesh suite.
-8. **Service fronts by source** (L3). No org-pkgs PR.
+8. **Service fronts by source** (L3). No org-pkgs PR. **Done in round 70 (SPEC.md D78).** Also: `nodePort.addresses` may not be overridden (§3.10); K11u (inside the ranges, an unlabelled backend on its node refuses) is a verdict and K11o/K13a its control; the gateway suites' D69 phases label their namespace `clan.lol/service-sources=any` (they test the address limit, not ranges); `<distro>-data-plane` exposes its pool VIPs to the foreign router through ranges and labels.
    Files: `lib/kube-cluster/cilium.nix` (`extraConfig`, `contradictions`), `lib/kube-cluster/bundle.nix` (`profilePatches`, `knownProfilePaths`, `mkServiceSourceResources`, `serviceSources`, `expectedType`), `lib/kube-cluster/mesh.nix` (`sourceRanges`, the Service patch), `lib/kube-cluster/cluster-interface.nix` (`nodePorts.allowedSources`, `nodePorts.admission`), `lib/kube-cluster/service.nix`, `lib/kube-cluster/tests/vm/{hostile,clustermesh-nodeport}.nix`, both READMEs.
    Tests that change: every suite that creates a NodePort Service (§5); the bundle and mesh nix-unit tests on the Service type.
    Proof: K08, K10n, K13, K13m, K13p, K17, K18, then K11o, K13a, K13u, K13x; `<distro>-clustermesh`, `-clustermesh-nodeport`, `-clustermesh-external`, `-clustermesh-selective`, `-data-plane`.

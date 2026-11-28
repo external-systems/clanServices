@@ -91,25 +91,85 @@ in a pod (metrics-server) needs `firewall.kubeletFromPods = true`.
 
 ## Exposing a workload outside the cluster
 
-Pods refuse the outside. The bootstrap bundle renders one clusterwide
-Cilium policy, `clan-outside-to-pods` (SPEC.md D78): a pod takes no new
-connection from outside the cluster unless the pod, or its namespace,
-carries the label `clan.lol/outside=allow`. Only the value `allow` opens.
-"Outside" is Cilium's `world`: every address that is no member, no pod
-of this cluster and no ClusterMesh peer. That includes a fabric member
-that is not in the cluster and a host of a router zone with
-`fabric = true`. Everything else stays open: pods reach each other, the
-nodes reach every pod, and a pod's own connections to the outside get
-their replies. The policy holds on every link, also on a link that is a
-Cilium device, where the node firewall never sees the packet.
+Label what you expose. Two gates guard the cluster from outside (SPEC.md
+D78), and a source outside the cluster must pass both:
+
+| Gate | Guards | Opens with |
+|---|---|---|
+| Policy `clan-outside-to-pods` (Cilium) | pod addresses, and every path that keeps the client's source | the label `clan.lol/outside=allow` on the pod or its namespace |
+| Source ranges on every Service front | LoadBalancer addresses and NodePorts | the source in the Service's `loadBalancerSourceRanges` |
+
+"Outside" is Cilium's `world`: every address that is no member, no pod of
+this cluster and no ClusterMesh peer. That includes a fabric member that
+is not in the cluster and a host of a router zone with `fabric = true`.
+Members and pods are never judged by either gate: pods reach each other,
+the nodes reach every pod, a pod's own connections get their replies, and
+the cluster reaches its own Services. Both gates hold on every link, also
+on a link that is a Cilium device, where the node firewall never sees the
+packet.
+
+**The pod gate.** One clusterwide Cilium policy refuses new connections
+from `world` to every pod that is not labelled. Only the value `allow`
+opens.
 
 ```bash
-kubectl label pod <pod> clan.lol/outside=allow           # one pod
+kubectl label pod <pod> clan.lol/outside=allow             # one pod
 kubectl label namespace <namespace> clan.lol/outside=allow  # every pod in it
 ```
 
-`outsideIngress.policy = false` drops the policy; do that only when day-2
-network policy gives the same guarantee.
+**The Service gate.** Cilium enforces a Service's source ranges on all of
+its fronts, its NodePort included. Kubernetes takes ranges on type
+LoadBalancer only, so the admission policies `clan-service-sources`:
+
+- refuse type NodePort and `externalIPs` (they would answer every source);
+- give a LoadBalancer Service without ranges the default: the members'
+  node addresses and the pod CIDRs;
+- refuse a range outside the members, the pods and
+  `nodePorts.allowedSources`.
+
+To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
+the outer limit) and in the Service:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  type: LoadBalancer
+  loadBalancerSourceRanges: ["192.0.2.0/24"]  # inside nodePorts.allowedSources
+  selector: {app: web}                        # pods labelled clan.lol/outside=allow
+  ports: [{port: 80, targetPort: 8080}]
+```
+
+Why both: a front on a node without a backend forwards with the node's
+own address as the source, so an unlabelled backend still answers there.
+A front on the backend's node keeps the client's source, and an
+unlabelled backend refuses it. Without the label a Service works on some
+nodes and not on others: fail-safe, but confusing.
+
+The switches, in one place:
+
+| Need | Switch | Where |
+|---|---|---|
+| traffic from outside to a pod | `clan.lol/outside=allow` | pod or namespace label |
+| a source outside the cluster on a Service front | `nodePorts.allowedSources` + the Service's `loadBalancerSourceRanges` | option + Service |
+| a NodePort Service, or one without ranges | `clan.lol/service-sources=any` | namespace label |
+| no clan policies (day-2 owns them) | `outsideIngress.policy = false`, `nodePorts.admission = false` | options |
+
+`kube-system` is not judged by the admission policies. A member that joins
+later is not in the default ranges of Services that already exist; apply
+them again after the deploy. A chart that creates a NodePort Service needs
+type LoadBalancer or a namespace labelled `clan.lol/service-sources=any`.
+
+The ClusterMesh API Service is type LoadBalancer with source ranges on
+every exposure mode: the members of every cluster of the mesh group and
+their pod CIDRs. On `mesh.exposure = "node-port"` its class
+`clan.lol/node-port` names no controller, so it has no address and its
+fixed NodePort answers the ranges only. `cilium clustermesh status` cannot
+read such a Service; ask the agents instead:
+`kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status`
+(`ClusterMesh: 1/1 remote clusters ready`).
 
 ## Exports
 

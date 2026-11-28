@@ -446,6 +446,41 @@ in {
       };
     };
 
+    # Who reaches a Service front (a LoadBalancer address or a NodePort)
+    # from outside the cluster (SPEC.md D78, specs/design-kube.md §3.5).
+    nodePorts = {
+      allowedSources = lib.mkOption {
+        type = lib.types.listOf ip.types.cidr;
+        default = [];
+        example = [
+          "192.0.2.0/24"
+          "2001:db8::/48"
+        ];
+        description = ''
+          Prefixes outside the cluster that may reach a Service front,
+          beside the members and the pods. A Service names them in
+          `loadBalancerSourceRanges`; the admission policy
+          `clan-service-sources` refuses any range outside the members,
+          the pods and this list. A LoadBalancer Service without ranges
+          gets the members and the pods. Its backends also need the label
+          `clan.lol/outside=allow` (`outsideIngress.policy`).
+        '';
+      };
+      admission = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Render the admission policies `clan-service-sources`: refuse a
+          Service that would answer every source (type NodePort,
+          `externalIPs`, a range outside the allowed set) and give a
+          LoadBalancer Service without ranges the members and the pods.
+          A namespace labelled `clan.lol/service-sources=any` and
+          `kube-system` are not judged. Turn it off only when day-2
+          admission gives the same guarantee.
+        '';
+      };
+    };
+
     # The node firewall (SPEC.md §6.12, D76; lib/kube-cluster/firewall.nix).
     firewall = {
       kubeletFromPods = lib.mkOption {

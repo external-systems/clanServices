@@ -112,6 +112,8 @@ in rec {
     transport,
     peers,
     fabricBlocks ? null,
+    # this cluster's IPv4 pod CIDR (a source range of the API Service)
+    podCIDRv4 ? null,
   }: let
     inherit (settings) mesh;
     eligible = selectEligible {
@@ -263,9 +265,25 @@ in rec {
       )
       peers
     );
+    # D78, H22: who may dial the ClusterMesh API server's fronts: this
+    # cluster's members, the members of every cluster of the mesh group,
+    # and the pod CIDRs of all of them (a peer's KVStoreMesh dials from
+    # its pod, and Cilium does not masquerade a pod towards a node it
+    # knows). IPv4 only, as the Service is.
+    sourceRanges = lib.unique (
+      map (a: "${a}/32") (
+        lib.concatMap (m: lib.optional (m.ipv4 != null) m.ipv4) members
+        ++ lib.concatMap (
+          peer: lib.concatMap (m: lib.optional ((m.ipv4 or null) != null) m.ipv4) (builtins.attrValues (peer.members or {}))
+        ) (builtins.attrValues peers)
+      )
+      ++ lib.optional (podCIDRv4 != null) podCIDRv4
+      ++ lib.concatMap (peer: lib.optional ((peer.network.podCIDRv4 or null) != null) peer.network.podCIDRv4) (builtins.attrValues peers)
+    );
   in
     builtins.deepSeq vipContained {
       inherit
+        sourceRanges
         method
         eligible
         replicas
@@ -432,8 +450,15 @@ in rec {
   };
 
   # The clustermesh-apiserver Service per exposure method (ETP Local on
-  # EVERY method, D60/invariant 5). loadBalancerClass renders ONLY on
-  # LoadBalancer methods (the apiserver rejects it on NodePort services).
+  # EVERY method, D60/invariant 5). Always type LoadBalancer (D78, H22):
+  # Kubernetes takes source ranges on no other type.
+  #   - internal-load-balancer: the peers dial the address; no NodePort
+  #     is allocated;
+  #   - node-port: the class `clan.lol/node-port` names no controller, so
+  #     the Service gets no address and answers on its fixed NodePort
+  #     only, to its ranges;
+  #   - external-load-balancer: the provider's balancer is the
+  #     operator's, and so are its sources (day-2): no ranges.
   apiserverServicePatch = {mesh}: {
     "core"."v1".Service."clustermesh-apiserver" = {
       metadata = {
@@ -444,11 +469,7 @@ in rec {
       };
       spec =
         {
-          type = lib.mkForce (
-            if mesh.method == "node-port"
-            then "NodePort"
-            else "LoadBalancer"
-          );
+          type = lib.mkForce "LoadBalancer";
           externalTrafficPolicy = lib.mkForce "Local";
           ports = lib.mkForce [
             (
@@ -466,8 +487,18 @@ in rec {
           ipFamilies = lib.mkForce ["IPv4"];
           ipFamilyPolicy = lib.mkForce "SingleStack";
         }
-        // lib.optionalAttrs (mesh.method != "node-port") {
-          loadBalancerClass = lib.mkForce mesh.loadBalancerClass;
+        // {
+          loadBalancerClass = lib.mkForce (
+            if mesh.method == "node-port"
+            then "clan.lol/node-port"
+            else mesh.loadBalancerClass
+          );
+        }
+        // lib.optionalAttrs (mesh.method == "internal-load-balancer") {
+          allocateLoadBalancerNodePorts = lib.mkForce false;
+        }
+        // lib.optionalAttrs (mesh.method != "external-load-balancer") {
+          loadBalancerSourceRanges = lib.mkForce mesh.sourceRanges;
         };
     };
   };

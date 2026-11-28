@@ -828,6 +828,25 @@ in {
     };
   };
 
+  # D78: the service's admission policy allows the members' node
+  # addresses and the pod CIDRs; the outside-to-pods policy renders.
+  test_serviceSourcesFromMembers = let
+    vap = findObj "ValidatingAdmissionPolicy" "clan-service-sources";
+    allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+  in {
+    expr = {
+      members = lib.all (a: lib.hasInfix "'${a}'" allowed) [
+        "10.42.0.1/32"
+        "fd10:42::1/128"
+      ];
+      outsidePolicy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods" != null;
+    };
+    expected = {
+      members = true;
+      outsidePolicy = true;
+    };
+  };
+
   # D58/D72: the transport derives the native routing profile.
   test_ciliumValuesNativeMode = {
     expr = {

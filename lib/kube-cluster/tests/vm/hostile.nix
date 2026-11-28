@@ -61,6 +61,12 @@
     };
   };
   outsider = "192.168.1.66";
+  # D78: a Service may name mallory in its ranges (K11o); the default
+  # ranges stay the members and the pods
+  nodePorts.allowedSources = [
+    "${fabricAddress.mallory.ipv4}/32"
+    "${fabricAddress.mallory.ipv6}/128"
+  ];
   # D75 (K43): a node-bgp pool owned by alpha; beta must not originate it
   pools.owned = {
     blocks = [
@@ -174,7 +180,7 @@ in {
                 instance = "mesh";
               };
               cilium.id = 1;
-              inherit pools;
+              inherit pools nodePorts;
             };
             machines.alpha.settings.clusterInit = true;
           };
@@ -185,7 +191,7 @@ in {
                 instance = "mesh";
               };
               cilium.id = 1;
-              inherit pools;
+              inherit pools nodePorts;
             };
             machines.beta = {};
           };
@@ -330,10 +336,11 @@ in {
 
 
     def node_port_range(port):
-        """A NodePort: Cilium serves it ahead of the node firewall, to
-        whoever reaches a Cilium device, until kube step 8 gives every
-        front source ranges (K10n, K13)."""
-        return 30000 <= port <= 32767
+        """A NodePort, or the port of the `web` LoadBalancer Service (Node
+        IPAM gives it the node addresses): Cilium serves both ahead of the
+        node firewall, to the Service's source ranges only (D78: K10n, K13,
+        K17)."""
+        return 30000 <= port <= 32767 or port == 8080
 
 
     def pod_ips(pod):
@@ -408,8 +415,20 @@ in {
             alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/hostile pod/web pod/hostile-alpha --timeout=120s", timeout=600)
             # the bundle's outside-to-pods policy is in place (D78)
             alpha.wait_until_succeeds(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods", timeout=300)
-            # type NodePort until kube step 8 (Service fronts by source)
-            alpha.succeed(f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=web")
+            # type LoadBalancer (D78): the admission policy refuses type
+            # NodePort and gives this Service the default source ranges
+            # (the members and the pods); every front of it, its NodePort
+            # included, then answers those sources only
+            alpha.wait_until_succeeds(f"{KUBECTL} get validatingadmissionpolicy,mutatingadmissionpolicy clan-service-sources", timeout=300)
+            # a new policy takes some seconds to act: a dry run carries the default ranges
+            dry_run = f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --dry-run=server -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"
+            alpha.wait_until_succeeds(f"{dry_run} | grep -F '{fabric['alpha']['ipv4']}/32' >/dev/null", timeout=180)
+            alpha.succeed(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --overrides='{{\"spec\":{{\"ipFamilyPolicy\":\"PreferDualStack\"}}}}'")
+            web_ranges = json.loads(alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"))
+            print(f"HOSTILE INFO the default source ranges of a LoadBalancer Service: {web_ranges}")
+            # Node IPAM gives the classless Service the node addresses
+            alpha.wait_until_succeeds(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '{fabric['beta']['ipv4']}' >/dev/null", timeout=240)
+            web_lb = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}'").split()
             node_port = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
             api_vip = alpha.succeed(f"{KUBECTL} get svc kubernetes -o jsonpath='{{.spec.clusterIP}}'").strip()
             web4, web6 = pod_ips("web")
@@ -424,7 +443,7 @@ in {
                 for node in cluster
             }
             asn = mallory.succeed("vtysh -c 'show running-config' | awk '/^router bgp/ {print $3; exit}'").strip()
-            print(f"web pod {web4} {web6}; NodePort {node_port}; API ClusterIP {api_vip}")
+            print(f"web pod {web4} {web6}; NodePort {node_port}; LoadBalancer {web_lb}; API ClusterIP {api_vip}")
             print_versions(alpha, ["kernel", "${distro}", "cilium", "frr", "nftables"])
 
         # ------------------------------------------------------------------
@@ -510,8 +529,7 @@ in {
                     extra = [p for p in found if p != 179 and not node_port_range(p)]
                     verdict(f"K10 a fabric member outside the cluster reaches no port of {name} but BGP ({key})", not extra, f"open: {found}")
                     ports = [p for p in found if node_port_range(p)]
-                    if ports:
-                        info(f"K10n NodePorts of {name} answer a fabric member outside the cluster ({key}); kube step 8 closes it", f"{ports}")
+                    verdict(f"K10n no NodePort or LoadBalancer port of {name} answers a fabric member outside the cluster ({key})", not ports, f"open: {ports}")
 
         with subtest("mallory: pods and services over the fabric"):
             route = mallory.succeed(f"ip route get {web4} 2>&1 || true").strip()
@@ -523,10 +541,63 @@ in {
             code_pod, _ = alpha.execute(f"nc -z -w 3 {web4} 8080")
             code_vip, _ = alpha.execute(f"nc -z -w 3 {api_vip} 443")
             control("K11/K12 a member reaches the pod and the API's ClusterIP", code_pod == 0 and code_vip == 0, f"pod rc={code_pod}, ClusterIP rc={code_vip}")
+
+        with subtest("mallory: Service fronts answer their source ranges only"):
+            # D78: K13 NodePort, K17 LoadBalancer address; the controls in
+            # the same phase: a member and a pod reach the same fronts
             for name in ["alpha", "beta"]:
                 for key in ["ipv4", "ipv6"]:
                     code, _ = mallory.execute(f"nc -z -w 3 {fabric[name][key]} {node_port}")
-                    info(f"K13 NodePort {node_port} on {name}'s node address from a fabric member outside the cluster ({key}); kube step 8 closes it", "reachable" if code == 0 else "not reachable")
+                    verdict(f"K13 NodePort {node_port} on {name}'s node address does not answer a fabric member outside the cluster ({key})", code != 0)
+            for ip in web_lb:
+                code, _ = mallory.execute(f"nc -z -w 3 {ip} 8080")
+                verdict(f"K17 the LoadBalancer address {ip} of web does not answer a fabric member outside the cluster", code != 0)
+                code, _ = beta.execute(f"nc -z -w 3 {ip} 8080")
+                control(f"K17m a member reaches the LoadBalancer address {ip} of web", code == 0, f"rc={code}")
+            for name in ["alpha", "beta"]:
+                code, _ = alpha.execute(f"nc -z -w 3 {fabric[name]['ipv6']} {node_port}")
+                control(f"K13m a member reaches the NodePort on {name}'s node address (IPv6)", code == 0, f"rc={code}")
+            # K11o (both opt-ins together): a Service whose ranges hold
+            # mallory (nodePorts.allowedSources), ETP Local on beta, the
+            # backend's node, where the client source is kept
+            svc = {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {"name": "web-mallory"},
+                "spec": {
+                    "type": "LoadBalancer",
+                    "externalTrafficPolicy": "Local",
+                    "selector": {"app": "web"},
+                    "ports": [{"port": 8081, "targetPort": 8080}],
+                    "loadBalancerSourceRanges": [fabric["mallory"]["ipv4"] + "/32"],
+                },
+            }
+            alpha.succeed(f"echo '{json.dumps(svc)}' | {KUBECTL} apply -f -")
+            alpha.wait_until_succeeds(f"{KUBECTL} get svc web-mallory -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '{fabric['beta']['ipv4']}' >/dev/null", timeout=240)
+            mallory_port = alpha.succeed(f"{KUBECTL} get svc web-mallory -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
+            alpha.succeed("sleep 5")
+            code, _ = mallory.execute(f"nc -z -w 3 {fabric['beta']['ipv4']} 8081")
+            verdict("K11u inside a Service's ranges, mallory still does not reach an unlabelled backend on its node (the pod refuses the outside)", code != 0)
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside=allow")
+            for port in ["8081", mallory_port]:
+                opened = seconds_until(mallory, f"nc -z -w 3 {fabric['beta']['ipv4']} {port}", limit=90, interval=3)
+                control(f"K11o/K13a mallory, inside the ranges, reaches the labelled backend on beta's front {port}", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+            alpha.succeed(f"{KUBECTL} delete svc web-mallory")
+
+        with subtest("cluster user: admission refuses a Service that answers every source"):
+            # K18 (D78); control: the suite's own `web` Service was admitted
+            # as type LoadBalancer with the default ranges, and a range
+            # inside the allowed set is admitted
+            control("K18 web was admitted as type LoadBalancer with the members and the pods as ranges", f"{fabric['alpha']['ipv4']}/32" in web_ranges and f"{fabric['beta']['ipv6']}/128" in web_ranges, f"{web_ranges}")
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web-member --dry-run=server --overrides='{{\"spec\":{{\"loadBalancerSourceRanges\":[\"{fabric['beta']['ipv4']}/32\"]}}}}' 2>&1")
+            control("K18 a LoadBalancer Service whose range is a member is admitted", code == 0, out.strip()[:200])
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=web-nodeport 2>&1")
+            verdict("K18 a Service of type NodePort is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web-any --overrides='{{\"spec\":{{\"loadBalancerSourceRanges\":[\"0.0.0.0/0\"]}}}}' 2>&1")
+            verdict("K18 a LoadBalancer Service open to every source is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --port=8080 --name=web-external --overrides='{{\"spec\":{{\"externalIPs\":[\"192.0.2.10\"]}}}}' 2>&1")
+            verdict("K18 a Service with externalIPs is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
 
         with subtest("mallory: BGP hijacks of the cluster's prefixes are not accepted"):
             own4, own6 = fabric["mallory"]["ipv4"] + "/32", fabric["mallory"]["ipv6"] + "/128"

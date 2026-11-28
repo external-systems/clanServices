@@ -333,6 +333,7 @@
         })
         roleMembers;
       peers = peerClusters;
+      inherit (resolvedCidrs) podCIDRv4;
       fabricBlocks =
         if dp.fabricPool != null
         then {
@@ -630,6 +631,26 @@
         bgp = dp.bgpBundle;
         mesh = meshResolved;
         outsidePolicy = settings.outsideIngress.policy;
+        # D78: who may reach a Service front: every member's node
+        # addresses, the pod CIDRs and nodePorts.allowedSources
+        serviceSources =
+          if settings.nodePorts.admission
+          then
+            lib.unique (
+              lib.concatMap (
+                m: let
+                  addr = memberAddr m.machineName;
+                in
+                  lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
+              )
+              roleMembers
+              ++ lib.filter (c: c != null) [
+                resolvedCidrs.podCIDRv4
+                resolvedCidrs.podCIDRv6
+              ]
+              ++ settings.nodePorts.allowedSources
+            )
+          else null;
       };
 
       effectivePackage =

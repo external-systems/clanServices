@@ -817,6 +817,59 @@ in {
     };
   };
 
+  # D78 (specs/design-kube.md §3.5): Cilium judges source ranges on
+  # every front; the admission policies refuse a Service that would
+  # answer every source and fill in the default ranges; null renders none.
+  test_serviceSources = let
+    sources = [
+      "10.0.0.1/32"
+      "fd00::1/128"
+      "10.1.0.0/16"
+    ];
+    objs = builtins.fromJSON (mkTestBundleWith {serviceSources = sources;} baseSettings).json;
+    find = kind: lib.findFirst (o: o.kind == kind && o.metadata.name == "clan-service-sources") null objs;
+    vap = find "ValidatingAdmissionPolicy";
+    map' = find "MutatingAdmissionPolicy";
+    cel = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16']";
+  in {
+    expr = {
+      flag = ciliumConfig."bpf-lb-source-range-all-types";
+      kinds = map (o: o.kind) (lib.filter (o: o.metadata.name == "clan-service-sources") objs);
+      allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+      validations = builtins.length vap.spec.validations;
+      failClosed = [
+        vap.spec.failurePolicy
+        map'.spec.failurePolicy
+      ];
+      patch = (builtins.head map'.spec.mutations).jsonPatch.expression;
+      exempt = map (e: e.key) (find "ValidatingAdmissionPolicyBinding").spec.matchResources.namespaceSelector.matchExpressions;
+      deny = (find "ValidatingAdmissionPolicyBinding").spec.validationActions;
+      noneByDefault = lib.all (o: o.metadata.name != "clan-service-sources") bundleObjects;
+    };
+    expected = {
+      flag = "true";
+      kinds = [
+        "MutatingAdmissionPolicy"
+        "MutatingAdmissionPolicyBinding"
+        "ValidatingAdmissionPolicy"
+        "ValidatingAdmissionPolicyBinding"
+      ];
+      allowed = cel;
+      validations = 4;
+      failClosed = [
+        "Fail"
+        "Fail"
+      ];
+      patch = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${cel}}]";
+      exempt = [
+        "clan.lol/service-sources"
+        "kubernetes.io/metadata.name"
+      ];
+      deny = ["Deny"];
+      noneByDefault = true;
+    };
+  };
+
   test_ciliumValues_nativeAndMtu = {
     expr = {
       inherit
@@ -2537,7 +2590,9 @@ in {
       bgpResourceCount = builtins.length bgpKinds;
       flag = cm."enable-bgp-control-plane";
       fabricPoolAbsent = fabricPool == null;
-      apiserverNodePort = apiserver != null && apiserverSvc.spec.type == "NodePort";
+      # D78, H22: node-port exposure is a LoadBalancer Service with a
+      # class no controller serves
+      apiserverNodePort = apiserver != null && apiserverSvc.spec.type == "LoadBalancer" && apiserverSvc.spec.loadBalancerClass == "clan.lol/node-port";
     };
     expected = {
       bgpResourceCount = 0;
@@ -2665,6 +2720,10 @@ in {
         poolLabel = apiserverService.metadata.labels."clan.lol/pool";
         ipPolicy = apiserverService.spec.ipFamilyPolicy;
         hasNodePort = apiserverService.spec.ports ? nodePort;
+        # D78: the peers dial the address, never a NodePort; the members
+        # (and the peers' members) are the source ranges
+        allocateNodePorts = apiserverService.spec.allocateLoadBalancerNodePorts;
+        ranges = apiserverService.spec.loadBalancerSourceRanges;
       };
       usersEmptySingleton = remoteUsers == "users:\n";
       clustermeshEnable = ciliumConfig."clustermesh-enable";
@@ -2695,6 +2754,11 @@ in {
         poolLabel = "test-fabric";
         ipPolicy = "SingleStack";
         hasNodePort = false;
+        allocateNodePorts = false;
+        ranges = [
+          "10.0.0.1/32"
+          "10.0.0.2/32"
+        ];
       };
       usersEmptySingleton = true;
       clustermeshEnable = "true";
@@ -2702,9 +2766,10 @@ in {
     };
   };
 
-  # Node-port exposure: NodePort service on the default port 32379, ETP
-  # Local, replicas = selected node count, per-machine node affinity, no
-  # loadBalancerClass (the apiserver rejects it on NodePort services).
+  # Node-port exposure (D78, H22): a LoadBalancer Service with the class
+  # clan.lol/node-port (no controller serves it, so it gets no address),
+  # its fixed NodePort 32379 answering the source ranges only, ETP Local,
+  # replicas = selected node count, per-machine node affinity.
   test_clustermeshNodePortExposure = {
     expr = let
       d = findObjKind bundleNodePortObjects "Deployment" "clustermesh-apiserver";
@@ -2719,15 +2784,20 @@ in {
       type = s.spec.type;
       etp = s.spec.externalTrafficPolicy;
       nodePort = lib.head (map (port: port.nodePort) s.spec.ports);
-      hasClass = s.spec ? loadBalancerClass;
+      class = s.spec.loadBalancerClass;
+      ranges = s.spec.loadBalancerSourceRanges;
     };
     expected = {
       replicas = 2;
       machineAffinity = ["machine:node-1,node-2"];
-      type = "NodePort";
+      type = "LoadBalancer";
       etp = "Local";
       nodePort = 32379;
-      hasClass = false;
+      class = "clan.lol/node-port";
+      ranges = [
+        "10.0.0.1/32"
+        "10.0.0.2/32"
+      ];
     };
   };
 
@@ -2745,6 +2815,8 @@ in {
       dnsAnnotation = s.metadata.annotations."external-dns.alpha.kubernetes.io/hostname";
       noLbipam = !(s.metadata.annotations ? "lbipam.cilium.io/ips");
       replicas = d.spec.replicas;
+      # the provider's balancer: its sources are the operator's (day-2)
+      noRanges = !(s.spec ? loadBalancerSourceRanges);
     };
     expected = {
       type = "LoadBalancer";
@@ -2753,6 +2825,7 @@ in {
       dnsAnnotation = "mesh.test.example.org";
       noLbipam = true;
       replicas = 2;
+      noRanges = true;
     };
   };
 

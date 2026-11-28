@@ -455,6 +455,9 @@ in
               overrides = json.dumps({"spec": {"nodeSelector": {"kubernetes.io/hostname": "alpha"}}})
               kubectl(f"run web --restart=Never --image=busybox:1.36.1 --image-pull-policy=Never --overrides='{overrides}' -- httpd -f -p 8080")
               alpha.wait_until_succeeds(f"{K} kubectl wait --for=condition=Ready pod/web --timeout=60s", timeout=300)
+              # about D69, not source ranges: the namespace opts out of
+              # the admission policy that refuses type NodePort (D78)
+              kubectl("label --overwrite namespace default clan.lol/service-sources=any")
               kubectl("expose pod web --port=8080 --type=NodePort --name=np")
               kubectl("patch service np --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/nodePort\",\"value\":30080}]'")
               config = json.loads(kubectl("-n kube-system get configmap cilium-config -o json"))["data"]

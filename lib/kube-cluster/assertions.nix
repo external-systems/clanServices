@@ -140,6 +140,7 @@ in {
         "bootstrap"
         "firewall"
         "outsideIngress"
+        "nodePorts"
       ]
       rs
       // lib.getAttrs (lib.filter (n: rs ? ${n}) extraClusterLevel) rs
@@ -251,7 +252,7 @@ in {
       assertion = roleDrift == [];
       message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
         lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-      } (set cilium/pools/bgp/fabric/mesh/meshGroup/domain/distroDefaults/coredns/bootstrap/firewall/outsideIngress/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+      } (set cilium/pools/bgp/fabric/mesh/meshGroup/domain/distroDefaults/coredns/bootstrap/firewall/outsideIngress/nodePorts/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
     }
     {
       # D58: the transport route exchange and capabilities are uniform

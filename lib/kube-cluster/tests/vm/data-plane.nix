@@ -102,7 +102,6 @@
     httpbinImage
     manifestLabels
     poolService
-    floatService
     httpbinPinned
     classlessService
     ;
@@ -125,7 +124,19 @@
 
   # /hostname answers with the pod name, so a caller sees which backend
   # (which node) served it.
+  # D78: the foreign router is outside the cluster. It reaches the
+  # BGP-delivered VIPs because each such Service names it in its source
+  # ranges (inside nodePorts.allowedSources) AND the backends are
+  # labelled clan.lol/outside=allow: the exposure recipe of the READMEs.
+  routerSources = [
+    "192.168.1.3/32"
+    "2001:db8:1::3/128"
+  ];
+  floatService = lib.recursiveUpdate fixtures.floatService {
+    spec.loadBalancerSourceRanges = routerSources;
+  };
   httpbinDaemonSet = lib.recursiveUpdate fixtures.httpbinDaemonSet {
+    spec.template.metadata.labels."clan.lol/outside" = "allow";
     spec.template.spec.containers =
       map (
         container:
@@ -296,6 +307,7 @@
         "IPv6"
       ];
       ipFamilyPolicy = "RequireDualStack";
+      loadBalancerSourceRanges = routerSources;
     };
   };
 
@@ -318,6 +330,7 @@
         "IPv6"
       ];
       ipFamilyPolicy = "RequireDualStack";
+      loadBalancerSourceRanges = routerSources;
     };
   };
 
@@ -334,6 +347,8 @@
     # The upstream-facing underlay joins the complete fabric device set for
     # VIP ingress from the foreign router.
     cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1";
+    # D78: the foreign router may be named in a Service's source ranges
+    nodePorts.allowedSources = routerSources;
     pools = {
       inherit (fixtures.pools) dataplane floaty;
       nodepool = {

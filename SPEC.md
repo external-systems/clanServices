@@ -28,10 +28,22 @@ the kube services (`specs/design-kube.md` §8 items 5 to 9):
   carry the label (peers dial them before the mesh knows them; mTLS
   guards the port). Option `outsideIngress.policy` (default true).
 
+- **Service fronts by source (step 8, S5, S6, H22).** Cilium judges a
+  Service's `loadBalancerSourceRanges` on every front
+  (`bpf-lb-source-range-all-types`). The admission policies
+  `clan-service-sources` refuse type NodePort, `externalIPs` and ranges
+  outside the members, the pods and `nodePorts.allowedSources`, and give
+  a LoadBalancer Service without ranges the members and the pods. The
+  ClusterMesh API Service is type LoadBalancer with ranges on every
+  exposure mode; on node-port exposure its class is `clan.lol/node-port`
+  and `cilium-dbg status` replaces `cilium clustermesh status`. To expose
+  a workload: its source in the ranges and its pods labelled.
+
 | ID | Was | Now | Proof |
 |---|---|---|---|
 | D78 | Join tokens without a CA pin (a joiner trusted the first CA it was served); a changed token var failed every server later | Tokens with the root's pin; a token stamp | `k3s-hostile`, `rke2-hostile` K34 (control: the pin is the root that alpha serves on `/cacerts`); `<distro>-single` "a changed server token var is refused"; nix-unit `test_tokensCarryCaPin`, `test_tokenStamp` |
 | D78 | An outsider reached a pod through a link that is a Cilium device, and a fabric member outside the cluster reached a pod on a kube spine (nft never saw either) | `clan-outside-to-pods`; the label `clan.lol/outside=allow` opts in | `<distro>-hostile` K05d, K06d, K05v, K11f (controls K05o: the labelled pod and the labelled namespace answer on the same path; K11o); every clustermesh suite; nix-unit `test_outsidePolicy` |
+| D78 | A NodePort answered a fabric member outside the cluster (also the ClusterMesh API's); a Service could answer every source | Ranges on every front; admission refuses the rest and fills the default | `<distro>-hostile` K08, K10n, K13, K17, K18, K11u (controls K13m, K13p, K17m, K18: `web` admitted with the default ranges, K11o/K13a: mallory inside the ranges reaches the labelled backend); `<distro>-clustermesh-nodeport` (type LoadBalancer, the ranges, `cilium-dbg status`); `<distro>-data-plane` (the foreign router through ranges and labels); nix-unit `test_serviceSources`, `test_serviceSourcesFromMembers`, the mesh exposure tests |
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
@@ -2897,6 +2909,29 @@ unless noted) — revoked entries keep one-line reasons for history.
     `clustermesh-apiserver` pod template carries the label. Option
     `outsideIngress.policy` (bool, default true, cluster-level parity).
     Amends §3.3: one exposure guard is part of the data plane.
+  - **Service fronts by source (step 8, O3, H22).** A Service front (a
+    LoadBalancer address or a NodePort) answers the Service's
+    `loadBalancerSourceRanges` only:
+    - `cilium-config` `bpf-lb-source-range-all-types: "true"` (Cilium
+      judges ranges on every front, NodePort included, both families,
+      ETP Cluster and Local); `cilium.helmValues` may not turn it off,
+      nor change `nodePort.addresses` (D69);
+    - the bundle renders `clan-service-sources`: a MutatingAdmissionPolicy
+      (JSONPatch) gives a LoadBalancer Service without ranges the allowed
+      set, and a ValidatingAdmissionPolicy (`failurePolicy: Fail`,
+      `Deny`) refuses type NodePort, `externalIPs`, a LoadBalancer
+      Service without ranges and a range outside the allowed set. The
+      allowed set is every member's node addresses, the pod CIDRs and the
+      new option `nodePorts.allowedSources` (prefixes, both families).
+      A namespace labelled `clan.lol/service-sources=any` and
+      `kube-system` are not judged. Option `nodePorts.admission` (default
+      true). Both are cluster-level (parity).
+    - Ranges judge sources outside the cluster only: a member or a pod is
+      translated at `connect()` and never judged.
+    - The ClusterMesh API Service: §6.5.
+    - Exposing a workload to an outside source takes both gates: the
+      source in the Service's ranges (inside `nodePorts.allowedSources`)
+      and the backends labelled `clan.lol/outside=allow`.
 
 ## 5. Invariants (target; eval-asserted or VM-proven)
 
@@ -3315,7 +3350,16 @@ per-node remote endpoints, rolling update maxSurge=0 / maxUnavailable=1.
 required hostname anti-affinity + nodeSelector (one pod per selected
 node), all selected nodes' stable IPv4 addresses advertised; the NodePort
 defaults to 32379 with an optional explicit port override,
-collision-checked per machine. `external-load-balancer` always wins on
+collision-checked per machine. The Service is type LoadBalancer on every
+method (D78, H22), the only type that takes source ranges: on
+`internal-load-balancer` without NodePorts
+(`allocateLoadBalancerNodePorts: false`), on `node-port` with the class
+`clan.lol/node-port`, which no controller serves (no address; the fixed
+NodePort answers the ranges only; `cilium-dbg status` on the agents
+replaces `cilium clustermesh status`). Both carry
+`loadBalancerSourceRanges`: this cluster's members, the members of every
+cluster of the mesh group, and their IPv4 pod CIDRs.
+`external-load-balancer` always wins on
 every overlay: explicit non-clan `loadBalancerClass` + `dnsName` (DNS
 ONLY, no literal IP), provider annotations allowed (external-dns is
 day-2), no internal capability needed, DNS name in peers and cert SANs,
@@ -3554,7 +3598,13 @@ links, loopback and declared inside links (`inet kube-<instance>`,
 D74). The cluster services never
 trust a link: neither a fabric link (routed-fabric has no option to
 trust one, D75) nor Cilium's host links (D76), and never
-accept everything from a pod: a pod is a source like any other. Public
+accept everything from a pod: a pod is a source like any other. The
+node firewall never sees a Service front or a packet that a Cilium device
+hands to a local pod; there the guards are Cilium's (D78): a pod refuses
+`world` unless labelled `clan.lol/outside=allow`
+(`clan-outside-to-pods`), and every front answers its Service's
+`loadBalancerSourceRanges` only (`bpf-lb-source-range-all-types`, the
+admission policies `clan-service-sources`). Public
 ports only where exposed; WireGuard only on configured underlays;
 By-source rules hold against leaves and outsiders only: a spine
 forwards for everyone and can forge a member source; against a spine,
