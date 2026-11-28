@@ -537,19 +537,19 @@ findings are `specs/probes/2026-11-27/`. The prototypes are not on
 | H7 | The README quick start must evaluate (a nix-unit test evaluates it); its assertion stays | implemented round 67 (D76, `test_readmeQuickStart`) |
 | H8 | A rogue router advertisement between two LAN neighbours is layer 2 and out of scope for the router; documented as a limit | active |
 | H9 | Every interface schema version is reset to 1 before the 0.1.x release, with no migration (hard rule 10) | decided, not implemented |
-| H10 | The target design of `specs/target-design.md` is the direction for netif, routed-fabric, the kube services and the gateways: allow-lists, not drop-lists | decided, not implemented |
+| H10 | The target design of `specs/target-design.md` is the direction for netif, routed-fabric, the kube services and the gateways: allow-lists, not drop-lists | implemented by waves 1 to 4 (rounds 62 to 73); fabric step 9 (P5 notrack, I11, the floating pool's `arp_ignore`) and gateway step 7 stay open |
 | H11 | (O1) A transit tunnel is its own outside-class link type; `externalTransit` and `sourceReturn` go | implemented round 69 (D77) |
-| H12 | (O2) A non-member must not reach a pod, also on a kube spine. The guard is a clusterwide Cilium policy rendered by the bootstrap: nft does not see a packet for a pod on the receiving node. This policy is part of the data plane (it amends §3.3 "policy is day-2" when it lands) | decided, probed, not implemented |
-| H13 | (O3, refines H2) No custom eBPF. Every outside-facing Service is type LoadBalancer with source ranges; Cilium guards every front by them; admission policies refuse NodePort Services, `externalIPs` and missing ranges, and fill in the default (members and pods) | decided, probed, not implemented |
-| H14 | (O4) Pod Security default: enforce `baseline`, warn `restricted`; a namespace label opts out | decided, probed, not implemented |
-| H15 | (O5) netif: a new configuration must prove itself or the machine stays on the last good one; a declared one-shot override covers a planned move | decided, probed, not implemented |
-| H16 | (O6) No `accept_dad = 0`. `arp_ignore = 1` and `arp_announce = 2` on fabric members and netif links | fabric members implemented round 66 (D75); netif links: netif step 8 |
+| H12 | (O2) A non-member must not reach a pod, also on a kube spine. The guard is a clusterwide Cilium policy rendered by the bootstrap: nft does not see a packet for a pod on the receiving node. This policy is part of the data plane (it amends §3.3 "policy is day-2" when it lands) | implemented round 70 (D78, `clan-outside-to-pods`) |
+| H13 | (O3, refines H2) No custom eBPF. Every outside-facing Service is type LoadBalancer with source ranges; Cilium guards every front by them; admission policies refuse NodePort Services, `externalIPs` and missing ranges, and fill in the default (members and pods) | implemented round 70 (D78); fabric zones as default sources round 73 (D79) |
+| H14 | (O4) Pod Security default: enforce `baseline`, warn `restricted`; a namespace label opts out | implemented round 70 (D78) |
+| H15 | (O5) netif: a new configuration must prove itself or the machine stays on the last good one; a declared one-shot override covers a planned move | implemented round 71 (netif N51); reachability, not every path, round 73 |
+| H16 | (O6) No `accept_dad = 0`. `arp_ignore = 1` and `arp_announce = 2` on fabric members and netif links | fabric members implemented round 66 (D75); netif links implemented round 71 (N53) |
 | H17 | (O7) A CLAT host forwards IPv6 only for the CLAT and for links a service declares (`forwardLinks`) | implemented round 65 (`specs/gateway.md` G28) |
 | H18 | (O8) remote-builder is redesigned apart, with the matching change in external-systems/home; not before the owner schedules it | decided, not implemented |
 | H19 | Every hostile verdict has a positive control; a missing control fails the suite. Two RA verdicts were empty without one | active for new suites |
 | H20 | No GTSM on fabric sessions: on FRR 10.7.1 it turns the neighbor's BFD multihop. Sessions are pinned by link, peer address and own address | implemented round 62 (D73) |
-| H21 | A host of a router zone with `fabric = true` is `world` for Cilium: it reaches only pods labelled `clan.lol/outside=allow` (or in a labelled namespace), through a Service whose source ranges hold it | decided; the zone option is in (round 62), the Cilium policy is kube step 7 |
-| H22 | The ClusterMesh API Service is type LoadBalancer with source ranges on every exposure mode, node-port too (a class no controller serves, its fixed NodePort answers the ranges only). On node-port exposure `cilium clustermesh status` cannot read it; `cilium-dbg status` on the agents replaces it | decided (owner, 2026-11-27); kube step 8 |
+| H21 | A host of a router zone with `fabric = true` is `world` for Cilium: it reaches only pods labelled `clan.lol/outside=allow` (or in a labelled namespace), through a Service whose source ranges hold it | implemented: the zone option (round 62), the Cilium policy (round 70, D78), every node by the fabric origin (rounds 69 and 73, D77, D79); `router-kube` "H21" |
+| H22 | The ClusterMesh API Service is type LoadBalancer with source ranges on every exposure mode, node-port too (a class no controller serves, its fixed NodePort answers the ranges only). On node-port exposure `cilium clustermesh status` cannot read it; `cilium-dbg status` on the agents replaces it | implemented round 70 (D78); under rke2's CIS profile the API server takes its peers (round 73, D79) |
 | H23 | (O11) CoreRAD is the router's RA daemon, never radvd. radvd appears only as a test fixture (the ISP simulator, the attacker's rogue RA sender) | active (owner, 2026-11-27) |
 
 **Round 60 (2026-11-26): R7, external transit.** A probe sent an
@@ -1518,7 +1518,7 @@ policies `clan-service-sources` (every Service front carries source
 ranges). They stay inside D1: Cilium remains networking-only; every
 other network policy is day-2.
 
-## 4. Decision record (D1–D76)
+## 4. Decision record (D1–D79)
 
 Statuses: **active** | **REVISED** (round noted) | **REVOKED** (round 13
 unless noted) — revoked entries keep one-line reasons for history.
@@ -3660,7 +3660,10 @@ method (D78, H22), the only type that takes source ranges: on
 NodePort answers the ranges only; `cilium-dbg status` on the agents
 replaces `cilium clustermesh status`). Both carry
 `loadBalancerSourceRanges`: this cluster's members, the members of every
-cluster of the mesh group, and their IPv4 pod CIDRs.
+cluster of the mesh group, and their IPv4 pod CIDRs. Under rke2's CIS
+profile (whose `kube-system` NetworkPolicy admits that namespace only)
+the CiliumNetworkPolicy `clan-clustermesh-apiserver` admits the same
+ranges and the node entities on the etcd port (D79).
 `external-load-balancer` always wins on
 every overlay: explicit non-clan `loadBalancerClass` + `dnsName` (DNS
 ONLY, no literal IP), provider annotations allowed (external-dns is
@@ -3913,7 +3916,9 @@ hands to a local pod; there the guards are Cilium's (D78): a pod refuses
 `world` unless labelled `clan.lol/outside=allow`
 (`clan-outside-to-pods`), and every front answers its Service's
 `loadBalancerSourceRanges` only (`bpf-lb-source-range-all-types`, the
-admission policies `clan-service-sources`). Public
+admission policies `clan-service-sources`; allowed: the members, the
+pods, the fabric origins of the cluster's fabric (D79) and
+`nodePorts.allowedSources`). Public
 ports only where exposed; WireGuard only on configured underlays;
 By-source rules hold against leaves and outsiders only: a spine
 forwards for everyone and can forge a member source; against a spine,
