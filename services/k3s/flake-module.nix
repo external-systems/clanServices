@@ -36,9 +36,16 @@ in rec {
       imports = [./tests/vm/single.nix];
       inherit clan;
     };
+    # The nodes' underlay is a netif link (the join-netif suite was
+    # folded in, D78).
     k3s-join = {
       imports = [./tests/vm/join.nix];
-      inherit clan;
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
     };
     # Hostile actors against the cluster: an outsider on the node LAN,
     # a fabric leaf outside the cluster, a pod, a local user
@@ -47,18 +54,14 @@ in rec {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
     };
-    # The join suite on an underlay that netif renders (specs/netif.md N14).
-    k3s-join-netif = {
-      imports = [./tests/vm/join-netif.nix];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
-        };
-    };
     k3s-ha = {
       imports = [./tests/vm/ha.nix];
+      inherit clan;
+    };
+    # The state beacon and the init decider (D78): the same three
+    # servers as k3s-ha; a wiped init server refuses, then rejoins.
+    k3s-decider = {
+      imports = [./tests/vm/decider.nix];
       inherit clan;
     };
     # FRR failure on a cluster node: bgpd crash, refused bad reload (D72).
@@ -66,12 +69,10 @@ in rec {
       imports = [./tests/vm/frr-failure.nix];
       inherit clan;
     };
+    # The nodes' underlay is a netif link (the data-plane-netif suite
+    # was folded in, D78).
     k3s-data-plane = {
       imports = [(import ./tests/vm/data-plane.nix {inherit inputs;})];
-      inherit clan;
-    };
-    k3s-data-plane-netif = {
-      imports = [(import ./tests/vm/data-plane-netif.nix {inherit inputs;})];
       clan =
         clan
         // {

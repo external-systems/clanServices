@@ -1180,6 +1180,9 @@ in
                   "metadata": {"name": "web-nodeport"},
                   "spec": {"type": "NodePort", "ipFamilyPolicy": "RequireDualStack", "selector": {"app": "web"}, "ports": [{"port": 8080, "nodePort": NODEPORT}]},
               }
+              # about D69, not source ranges: the namespace opts out of
+              # the admission policy that refuses type NodePort (D78)
+              alpha.succeed(f"{K} kubectl label --overwrite namespace default clan.lol/service-sources=any")
               alpha.succeed(f"{K} kubectl apply -f - <<'EOF'\n{json.dumps(service)}\nEOF")
               for source, target in [("alpha", "beta"), ("beta", "alpha")]:
                   assert sorted(address(ip).version for ip in node_ips[target]) == [4, 6], node_ips

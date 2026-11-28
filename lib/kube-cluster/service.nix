@@ -333,6 +333,7 @@
         })
         roleMembers;
       peers = peerClusters;
+      inherit (resolvedCidrs) podCIDRv4;
       fabricBlocks =
         if dp.fabricPool != null
         then {
@@ -499,6 +500,9 @@
       # front.
       kubeapiAddr = "kubeapi-${instanceName}.${domain}";
       haproxyKubeapiPort = 7442 + resolvedCiliumId;
+      # The state beacon (D78): one word about this member's data, for
+      # the init decider of the clusterInit server.
+      beaconPort = 9442 + resolvedCiliumId;
       # rke2: an agent's tunnel to the servers (`kubectl logs` and `exec`
       # ride it) dials every server's node address on the PORT of the
       # agent's join URL (`rke2-hostile` on the prototype: `Connecting
@@ -632,6 +636,27 @@
         k8sServicePort = haproxyKubeapiPort;
         bgp = dp.bgpBundle;
         mesh = meshResolved;
+        outsidePolicy = settings.outsideIngress.policy;
+        # D78: who may reach a Service front: every member's node
+        # addresses, the pod CIDRs and nodePorts.allowedSources
+        serviceSources =
+          if settings.nodePorts.admission
+          then
+            lib.unique (
+              lib.concatMap (
+                m: let
+                  addr = memberAddr m.machineName;
+                in
+                  lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
+              )
+              roleMembers
+              ++ lib.filter (c: c != null) [
+                resolvedCidrs.podCIDRv4
+                resolvedCidrs.podCIDRv6
+              ]
+              ++ settings.nodePorts.allowedSources
+            )
+          else null;
       };
 
       effectivePackage =
@@ -709,6 +734,58 @@
       # distroDefaults (D42): the distro's own list (services/<distro>).
       disabledAddons = distro.disabledAddons settings;
 
+      # D78 (owner decision O4): the Pod Security default of every
+      # namespace, and the audit policy. Real files (mode set), never
+      # links into /etc/static: rke2 mounts them into the API server's
+      # static pod.
+      podSecurityFile = "/etc/rancher/${name}/pod-security.yaml";
+      auditPolicyFile = "/etc/rancher/${name}/audit-policy.yaml";
+      auditLogPath = "${dataDir}/server/logs/audit.log";
+      podSecurityConfig = builtins.toJSON {
+        apiVersion = "apiserver.config.k8s.io/v1";
+        kind = "AdmissionConfiguration";
+        plugins = [
+          {
+            name = "PodSecurity";
+            configuration = {
+              apiVersion = "pod-security.admission.config.k8s.io/v1";
+              kind = "PodSecurityConfiguration";
+              defaults = {
+                inherit (settings.podSecurity) enforce;
+                enforce-version = "latest";
+                warn = "restricted";
+                warn-version = "latest";
+                audit = "restricted";
+                audit-version = "latest";
+              };
+              exemptions = {
+                usernames = [];
+                runtimeClasses = [];
+                namespaces = ["kube-system"];
+              };
+            };
+          }
+        ];
+      };
+      # who did what to which object, never a body; the health probes
+      # (HAProxy asks /readyz every 5 s) are not logged
+      auditPolicy = builtins.toJSON {
+        apiVersion = "audit.k8s.io/v1";
+        kind = "Policy";
+        omitStages = ["RequestReceived"];
+        rules = [
+          {
+            level = "None";
+            nonResourceURLs = [
+              "/healthz*"
+              "/readyz*"
+              "/livez*"
+            ];
+          }
+          {level = "Metadata";}
+        ];
+      };
+
       # The keys the service renders; configOverrides may not set them
       # (K14, kube.assertions.mkConfigOverrideAssertions). The distro
       # adds its own keys (CNI off, kube-proxy and the bundled charts).
@@ -745,7 +822,13 @@
         // lib.optionalAttrs (!isInit) {
           server = joinUrl;
         }
-        // distro.serverConfig {inherit settings resolvedCidrs kubeapiPort;};
+        // distro.serverConfig {
+          inherit settings resolvedCidrs kubeapiPort podSecurityFile;
+          audit = lib.optionalAttrs settings.audit.enable {
+            policyFile = auditPolicyFile;
+            logPath = auditLogPath;
+          };
+        };
 
       ownedAgentConfig =
         {
@@ -760,6 +843,12 @@
         // settings.configOverrides
         // lib.optionalAttrs (disabledAddons != [] || settings.configOverrides ? disable) {
           disable = (settings.configOverrides.disable or []) ++ disabledAddons;
+        }
+        # D78: the service's API server flags first, then the operator's
+        # (the assertions refuse an operator entry for what the service
+        # owns)
+        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.configOverrides ? kube-apiserver-arg) {
+          kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ lib.toList (settings.configOverrides.kube-apiserver-arg or []);
         };
 
       baseAgentConfig = ownedAgentConfig // settings.configOverrides;
@@ -960,12 +1049,15 @@
               distro = name;
               overrides = settings.configOverrides;
               # distro.extraOwnedKeys have their typed options
+              # kube-apiserver-arg is merged, not owned (D78)
               ownedKeys =
                 distro.extraOwnedKeys
-                ++ builtins.attrNames (
-                  if isServer
-                  then ownedServerConfig
-                  else ownedAgentConfig
+                ++ lib.filter (k: k != "kube-apiserver-arg") (
+                  builtins.attrNames (
+                    if isServer
+                    then ownedServerConfig
+                    else ownedAgentConfig
+                  )
                 );
             }
             ++ [
@@ -1027,6 +1119,23 @@
               "net.ipv6.conf.all.forwarding" = lib.mkForce true;
             };
           };
+
+          # D78: the Pod Security default and the audit policy, on the
+          # servers (the API server reads them)
+          environment.etc = lib.mkIf isServer (
+            {
+              "rancher/${name}/pod-security.yaml" = {
+                text = podSecurityConfig;
+                mode = "0644";
+              };
+            }
+            // lib.optionalAttrs settings.audit.enable {
+              "rancher/${name}/audit-policy.yaml" = {
+                text = auditPolicy;
+                mode = "0644";
+              };
+            }
+          );
 
           fileSystems."/sys/fs/bpf" = {
             device = "bpffs";
@@ -1105,7 +1214,7 @@
                 kube.render.renderFirewallMatrix {
                   guardInterfaces = transportInterfaces;
                   rows = kube.render.firewallMatrix {
-                    inherit isServer kubeapiPort supervisorPort;
+                    inherit isServer kubeapiPort supervisorPort beaconPort;
                     inherit (distro) supervisor;
                     inherit (settings.firewall) kubeletFromPods;
                   };
@@ -1164,18 +1273,31 @@
         # starts, so it adopts the clan CAs (distro.pki).
         (lib.mkIf modeActive (distro.pki ctx))
 
-        # The bootstrap bundle + apply oneshot on the clusterInit node
-        # only (D40). bootstrap.apply = false is the day-2 off-ramp.
-        # specs/gateway.md §16.3: a first server without data never
-        # starts beside a cluster that is alive
+        # The state beacon on every member (D78)
+        (lib.mkIf modeActive (
+          kube.nixos.mkStateBeacon {
+            inherit pkgs dataDir;
+            namePrefix = "${name}-${instanceName}";
+            addresses = lib.filter (a: a != null) [
+              nodeIPv4
+              nodeIPv6
+            ];
+            port = beaconPort;
+          }
+        ))
+
+        # The init decider (D78): the clusterInit server founds a cluster
+        # only when every other member says it remembers none; a wiped
+        # init server rejoins through a drop-in.
         (lib.mkIf (modeActive && isInit) (
           kube.nixos.mkInitGuard {
-            inherit pkgs;
+            inherit pkgs beaconPort joinUrl;
             namePrefix = "${name}-${instanceName}";
             beforeUnit = distro.serverUnit;
             etcdDir = "${dataDir}/server/db/etcd";
-            overrideFile = "${dataDir}/server/allow-new-cluster-${instanceName}";
-            port = kubeapiPort;
+            foundMark = "${dataDir}/server/allow-new-cluster-${instanceName}";
+            rejoinMark = "${dataDir}/server/rejoin-${instanceName}";
+            rejoinDropin = "/etc/rancher/${name}/config.yaml.d/90-rejoin-${instanceName}.yaml";
             peers = map (
               m: let
                 addr = memberAddr m.machineName;
@@ -1183,10 +1305,26 @@
                 if addr.ipv4 != null
                 then addr.ipv4
                 else addr.ipv6
-            ) (builtins.filter (m: m.machineName != machine.name) serverMembers);
+            ) (builtins.filter (m: m.machineName != machine.name) roleMembers);
           }
         ))
 
+        # T4 (D78): a changed server token var is refused at the next
+        # start of a server that has data, with the runbook line
+        (lib.mkIf (modeActive && isServer) (
+          kube.nixos.mkTokenStamp {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            inherit (distro) serverUnit;
+            distroName = name;
+            etcdDir = "${dataDir}/server/db/etcd";
+            tokenFile = serverTokenPath;
+            stampFile = "${dataDir}/server/token-stamp-${instanceName}";
+          }
+        ))
+
+        # The bootstrap bundle + apply oneshot on the clusterInit node
+        # only (D40). bootstrap.apply = false is the day-2 off-ramp.
         (lib.mkIf (modeActive && isInit && settings.bootstrap.apply) (
           kube.mkBootstrapApply {
             inherit config pkgs instanceName kubeconfigPath;

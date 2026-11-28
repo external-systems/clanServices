@@ -30,6 +30,8 @@ in {
     # `firewall.kubeletFromPods`: a metrics scraper in a pod reads the
     # kubelet
     kubeletFromPods ? false,
+    # the state beacon (D78); null: no row
+    beaconPort ? null,
   }:
     lib.filter (row: row.on) [
       {
@@ -68,6 +70,14 @@ in {
         ports = [2379 2380];
         from = ["servers"];
         on = isServer;
+      }
+      {
+        # the state beacon: the init decider on a server asks every
+        # member (D78)
+        name = "state-beacon";
+        ports = [beaconPort];
+        from = ["servers"];
+        on = beaconPort != null;
       }
     ];
 

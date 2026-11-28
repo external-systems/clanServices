@@ -178,8 +178,12 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 - **Every suite is native** (D72, round 53): Cilium tunnel mode and
   `wireguard-mesh` were removed, so every cluster suite runs on
   `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
-  `join` a spine and a leaf (`join-netif` with a netif underlay), `ha`
-  two spines and a leaf, where the dead manager is a spine.
+  `join` a spine and a leaf on a netif underlay (the former `join-netif`
+  folded in, D78), `ha` and `decider` two spines and a leaf (`ha`: the
+  dead manager is a spine; `decider`: the state beacon, the init decider
+  and a real rejoin). `data-plane` also runs on a netif underlay (the
+  former `data-plane-netif`). `rke2-cis` is the join cluster with
+  `profile = "cis"`.
 - **FRR failure** (`k3s-frr-failure`, `K3S_FRR_FAILURE_OK`): on the
   `k3s-join` cluster, the spine's bgpd gets SIGKILL; watchfrr restarts
   it, every BGP session (fabric and Cilium) comes back, the leaf's

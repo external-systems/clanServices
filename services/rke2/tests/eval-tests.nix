@@ -768,6 +768,64 @@ in {
     ];
   };
 
+  # D78 (K34): both join tokens carry the CA pin, the PKI's root hash.
+  test_tokensCarryCaPin = let
+    gen = role: alphaTransport.clan.core.vars.generators."rancher-${role}-token-rke2";
+    shape = role: word: {
+      deps = (gen role).dependencies;
+      pinned = lib.hasInfix "$in/rancher-pki-rke2/ca-hash" (gen role).script;
+      form = lib.hasInfix "K10%s::${word}:%s" (gen role).script;
+    };
+  in {
+    expr = [
+      (shape "server" "server")
+      (shape "agent" "node")
+    ];
+    expected = lib.replicate 2 {
+      deps = ["rancher-pki-rke2"];
+      pinned = true;
+      form = true;
+    };
+  };
+
+  # T4 (D78): every server checks its token stamp before it starts and
+  # writes it after a good start; an agent has no stamp.
+  test_tokenStamp = let
+    stamp = cfg: cfg.systemd.services."rke2-rke2-token-stamp" or null;
+  in {
+    expr = {
+      init = (stamp alphaTransport).requiredBy;
+      joining = (stamp betaTransport).requiredBy;
+      agent = stamp gammaTransport;
+      written = builtins.length alphaTransport.systemd.services."rke2-server".serviceConfig.ExecStartPost;
+    };
+    expected = {
+      init = ["rke2-server.service"];
+      joining = ["rke2-server.service"];
+      agent = null;
+      written = 1;
+    };
+  };
+
+  # D78: the service's admission policy allows the members' node
+  # addresses and the pod CIDRs; the outside-to-pods policy renders.
+  test_serviceSourcesFromMembers = let
+    vap = findObj "ValidatingAdmissionPolicy" "clan-service-sources";
+    allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+  in {
+    expr = {
+      members = lib.all (a: lib.hasInfix "'${a}'" allowed) [
+        "10.42.0.1/32"
+        "fd10:42::1/128"
+      ];
+      outsidePolicy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods" != null;
+    };
+    expected = {
+      members = true;
+      outsidePolicy = true;
+    };
+  };
+
   # D58/D72: the transport derives the native routing profile.
   test_ciliumValuesNativeMode = {
     expr = {
@@ -1053,8 +1111,27 @@ in {
       instances.rke2.roles.server.settings.profile = "cis";
     });
   in {
-    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "bootstrap/firewall/network.fabric/profile uniformly";
+    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "/network.fabric/profile uniformly";
     expected = true;
+  };
+
+  # D78: `profile` is null or "cis" (the one hardening mode a suite runs,
+  # rke2-cis); "cis" maps to the module's cisHardening.
+  test_profileEnum = let
+    withProfile = profile:
+      (mkEvaled (lib.recursiveUpdate transportInventory {
+        instances.rke2.roles.server.settings.profile = profile;
+        instances.rke2.roles.agent.settings.profile = profile;
+      })).config.nixosConfigurations.alpha.config;
+  in {
+    expr = {
+      other = (builtins.tryEval (withProfile "hardened").services.rke2.cisHardening).success;
+      cis = (withProfile "cis").services.rke2.cisHardening;
+    };
+    expected = {
+      other = false;
+      cis = true;
+    };
   };
 
   # D76: network.fabric is required (manual addresses are gone), and a
@@ -2011,23 +2088,56 @@ in {
     };
   };
 
-  # K3: the init guard waits for IfState and FRR, dials the other
-  # servers (plain addresses), and names its override file.
-  test_initGuardWaitsForFabric = let
+  # D78: the init decider waits for IfState and FRR, asks EVERY other
+  # member (the agent gamma too) on its state beacon, and knows its
+  # found marker, its rejoin marker and drop-in, and its own join URL.
+  # Every member runs the beacon socket on its node addresses, open to
+  # the servers.
+  test_initDecider = let
     guard = alphaTransport.systemd.services.rke2-rke2-init-guard;
+    socket = cfg: cfg.systemd.sockets."rke2-rke2-state" or null;
   in {
     expr = {
       afterFabric = lib.all (u: lib.elem u guard.after) [
         "ifstate.service"
         "frr.service"
       ];
-      peers = guard.environment.INIT_GUARD_PEERS;
-      override = guard.environment.INIT_GUARD_OVERRIDE;
+      inherit
+        (guard.environment)
+        INIT_GUARD_PEERS
+        INIT_GUARD_BEACON_PORT
+        INIT_GUARD_FOUND
+        INIT_GUARD_REJOIN_MARK
+        INIT_GUARD_REJOIN_DROPIN
+        INIT_GUARD_JOIN_URL
+        ;
+      onInitOnly = !(betaTransport.systemd.services ? "rke2-rke2-init-guard");
+      beacon = map (cfg: (socket cfg).socketConfig.ListenStream) [
+        alphaTransport
+        gammaTransport
+      ];
+      beaconRow = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 9443 } accept" gammaTransport.networking.firewall.extraInputRules;
     };
     expected = {
       afterFabric = true;
-      peers = "10.42.0.2";
-      override = "/var/lib/rancher/rke2/server/allow-new-cluster-rke2";
+      INIT_GUARD_PEERS = "10.42.0.2 10.42.0.3";
+      INIT_GUARD_BEACON_PORT = "9443";
+      INIT_GUARD_FOUND = "/var/lib/rancher/rke2/server/allow-new-cluster-rke2";
+      INIT_GUARD_REJOIN_MARK = "/var/lib/rancher/rke2/server/rejoin-rke2";
+      INIT_GUARD_REJOIN_DROPIN = "/etc/rancher/rke2/config.yaml.d/90-rejoin-rke2.yaml";
+      INIT_GUARD_JOIN_URL = "https://kubeapi-rke2.clan:8443";
+      onInitOnly = true;
+      beacon = [
+        [
+          "10.42.0.1:9443"
+          "[fd10:42::1]:9443"
+        ]
+        [
+          "10.42.0.3:9443"
+          "[fd10:42::3]:9443"
+        ]
+      ];
+      beaconRow = true;
     };
   };
 
@@ -2087,6 +2197,62 @@ in {
     expected = {
       denied = true;
       allowed = ["max-pods=200"];
+    };
+  };
+
+  # D78 (owner decision O4): every namespace enforces `baseline` unless
+  # labelled; the API server writes a metadata audit log. The service's
+  # API server flags come first; an operator entry for what it owns is
+  # refused, another one is appended.
+  test_podSecurityAndAudit = let
+    config = alphaPair.clan.kubeClusters.rke2.renderedDistroConfig;
+    psa = builtins.fromJSON alphaPair.environment.etc."rancher/rke2/pod-security.yaml".text;
+    plugin = (builtins.head psa.plugins).configuration;
+    policy = builtins.fromJSON alphaPair.environment.etc."rancher/rke2/audit-policy.yaml".text;
+    withArgs = args:
+      mkEvaled (
+        lib.recursiveUpdate pairInventory {
+          instances.rke2.roles.server.settings.configOverrides.kube-apiserver-arg = args;
+        }
+      );
+    merge = withArgs ["request-timeout=2m"];
+    owned = withArgs ["audit-log-maxage=1"];
+  in {
+    expr = {
+      args = {
+        inherit (config) pod-security-admission-config-file audit-policy-file;
+      };
+      inherit (plugin) defaults exemptions;
+      mode = alphaPair.environment.etc."rancher/rke2/pod-security.yaml".mode;
+      auditRules = map (r: r.level) policy.rules;
+      merged = merge.config.nixosConfigurations.alpha.config.clan.kubeClusters.rke2.renderedDistroConfig.kube-apiserver-arg;
+      ownedRefused = failedAssertion owned.config.nixosConfigurations.alpha.config "kube-apiserver-arg may not set audit-log-maxage=1";
+    };
+    expected = {
+      args = {
+        pod-security-admission-config-file = "/etc/rancher/rke2/pod-security.yaml";
+        audit-policy-file = "/etc/rancher/rke2/audit-policy.yaml";
+      };
+      defaults = {
+        enforce = "baseline";
+        enforce-version = "latest";
+        warn = "restricted";
+        warn-version = "latest";
+        audit = "restricted";
+        audit-version = "latest";
+      };
+      exemptions = {
+        usernames = [];
+        runtimeClasses = [];
+        namespaces = ["kube-system"];
+      };
+      mode = "0644";
+      auditRules = [
+        "None"
+        "Metadata"
+      ];
+      merged = ["request-timeout=2m"];
+      ownedRefused = true;
     };
   };
 

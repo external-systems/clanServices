@@ -64,6 +64,74 @@ design** (`specs/design-netif.md` §8.6 to §8.9; contract
   controls); the transaction also turns RAs off on undeclared, unowned
   links (`netif-hostile` H20 control).
 
+**Round 70 (2026-11-28): kube steps 5 to 9 of the round-61 target
+design, and two speed-ups of the kube suites (D78).** Waves 3 and 4 for
+the kube services (`specs/design-kube.md` §8 items 5 to 9):
+
+- **Join tokens carry the CA pin (step 6, S12).** Both tokens are
+  `K10<ca-hash>::server:<64 hex>` and `K10<ca-hash>::node:<64 hex>`; the
+  pin is the PKI's `ca-hash`, the SHA-256 of the root's DER. A joining
+  node verifies the servers' CA before it sends its secret; a wrong pin
+  fails closed. A server records the hash of its server token after a
+  good start and refuses the next start with data when the var changed
+  (T4, unit `<distro>-<instance>-token-stamp`), naming `token rotate`.
+
+- **Pods refuse the outside (step 7, S3, O2, H21).** One
+  CiliumClusterwideNetworkPolicy, `clan-outside-to-pods`, in the
+  bootstrap bundle: `ingressDeny: fromEntities: [world]` for every pod
+  that is not labelled `clan.lol/outside=allow`, itself or through its
+  namespace. Everything else stays default-allow. It is the guard on a
+  link that is a Cilium device, where eBPF hands a packet to a local pod
+  before netfilter sees it; the kube table (D74) still guards the other
+  links. A fabric member outside the cluster and a host of a router zone
+  with `fabric = true` are `world`. The ClusterMesh API server's pods
+  carry the label (peers dial them before the mesh knows them; mTLS
+  guards the port). Option `outsideIngress.policy` (default true).
+
+- **Service fronts by source (step 8, S5, S6, H22).** Cilium judges a
+  Service's `loadBalancerSourceRanges` on every front
+  (`bpf-lb-source-range-all-types`). The admission policies
+  `clan-service-sources` refuse type NodePort, `externalIPs` and ranges
+  outside the members, the pods and `nodePorts.allowedSources`, and give
+  a LoadBalancer Service without ranges the members and the pods. The
+  ClusterMesh API Service is type LoadBalancer with ranges on every
+  exposure mode; on node-port exposure its class is `clan.lol/node-port`
+  and `cilium-dbg status` replaces `cilium clustermesh status`. To expose
+  a workload: its source in the ranges and its pods labelled.
+
+- **The init decider (step 5, S13, T2).** Every member runs a state
+  beacon (`data`, `joined`, `empty`; socket activated, servers only). The
+  `clusterInit` server without data founds only when every other member
+  says `empty`; a member that remembers the cluster, also one whose server
+  is stopped, makes it refuse. A wiped init server rejoins: `kubectl
+  delete node`, then the marker `rejoin-<instance>`. Agents are asked too:
+  a one-server cluster that lost its disk is not founded again over its
+  agents. Suite `<distro>-decider` (new; the `ha` suite was split).
+
+- **Pod Security, audit, `rke2-cis` (step 9, S15, O4).** Every namespace
+  enforces `baseline` unless labelled (warn and audit `restricted`,
+  `kube-system` exempt): one admission configuration file per server, k3s
+  `kube-apiserver-arg`, rke2 `pod-security-admission-config-file`. The API
+  server writes a rotated `Metadata` audit log (option `audit.enable`).
+  rke2 `profile` is `null` or `"cis"`, proven by the new suite `rke2-cis`.
+  `configOverrides.kube-apiserver-arg` is merged after the service's flags.
+
+- **Suites.** New: `<distro>-decider` (the `ha` suite split in two, so
+  the long rke2 run halves and both parts run side by side), `rke2-cis`.
+  Folded: `<distro>-join-netif` into `<distro>-join` and
+  `<distro>-data-plane-netif` into `<distro>-data-plane`; both now run on
+  a netif underlay with every check of both variants (the bare IfState
+  fixture proved no mechanism of its own). k3s and rke2 stay separate
+  suites.
+
+| ID | Was | Now | Proof |
+|---|---|---|---|
+| D78 | Join tokens without a CA pin (a joiner trusted the first CA it was served); a changed token var failed every server later | Tokens with the root's pin; a token stamp | `k3s-hostile`, `rke2-hostile` K34 (control: the pin is the root that alpha serves on `/cacerts`); `<distro>-single` "a changed server token var is refused"; nix-unit `test_tokensCarryCaPin`, `test_tokenStamp` |
+| D78 | An outsider reached a pod through a link that is a Cilium device, and a fabric member outside the cluster reached a pod on a kube spine (nft never saw either) | `clan-outside-to-pods`; the label `clan.lol/outside=allow` opts in | `<distro>-hostile` K05d, K06d, K05v, K11f (controls K05o: the labelled pod and the labelled namespace answer on the same path; K11o); every clustermesh suite; nix-unit `test_outsidePolicy` |
+| D78 | A NodePort answered a fabric member outside the cluster (also the ClusterMesh API's); a Service could answer every source | Ranges on every front; admission refuses the rest and fills the default | `<distro>-hostile` K08, K10n, K13, K17, K18, K11u (controls K13m, K13p, K17m, K18: `web` admitted with the default ranges, K11o/K13a: mallory inside the ranges reaches the labelled backend); `<distro>-clustermesh-nodeport` (type LoadBalancer, the ranges, `cilium-dbg status`); `<distro>-data-plane` (the foreign router through ranges and labels); nix-unit `test_serviceSources`, `test_serviceSourcesFromMembers`, the mesh exposure tests |
+| D78 | The first-server guard took "connection refused" on every API port as "no cluster": a peer whose server was down looked empty (K-A3); agents were never asked; the only remedy was moving `clusterInit` | The state beacon and the decider; rejoin by marker | `<distro>-decider` (beacons, refusal with a peer's server stopped, silent members, empty members, the found marker, a real wipe that refuses and then rejoins with the first cluster's data); `<distro>-hostile` K28, K28a (control: alpha reads beta's `joined`); nix-unit `test_initDecider`, `test_clusterInitInConfigOnly` |
+| D78 | Any pod spec was admitted (privileged, host network); no audit log; rke2 `profile` took any string and no suite ran `cis` | Pod Security `baseline` by default; a metadata audit log; `profile` is `null` or `"cis"` with a suite | `<distro>-hostile` K50 (controls K51, K52), K53, K54; `rke2-cis`; nix-unit `test_podSecurityAndAudit`, `test_profileEnum` |
+
 **Round 69 (2026-11-28): fabric steps 4, 6 and 8 of the round-61
 target design, and the fabric origin (D77).**
 `specs/design-routed-fabric.md` §8.3, §8.5, §8.7, §3.12; the speed-up
@@ -1397,6 +1465,13 @@ OpenEBS, KubeVirt, Multus, provider CCMs, hcloud-ip-floater-style
 floating-IP movers. These live in `documentation/` as recipes and are
 pinned/consumed by the operator's GitOps repos — not by this repo, not by
 the artifact flake (D44/pkgs narrowing).
+
+Two exposure guards are part of the data plane, not day-2 (D78): the
+clusterwide Cilium policy `clan-outside-to-pods` (a pod refuses the
+outside unless labelled `clan.lol/outside=allow`) and the admission
+policies `clan-service-sources` (every Service front carries source
+ranges). They stay inside D1: Cilium remains networking-only; every
+other network policy is day-2.
 
 ## 4. Decision record (D1–D76)
 
@@ -3000,6 +3075,92 @@ unless noted) — revoked entries keep one-line reasons for history.
     `sourceReturnTable`, `sourceReturnPriority`, `border.forwarding`;
     the facts `externalTransit`, `sourceReturn`.
 
+### Round 70 decisions (2026-11-28) — active
+
+- **D78 The kube services after the target design: tokens, policy,
+  Service fronts, the init decider, Pod Security** *(round 70; design
+  `specs/design-kube.md` §3.4, §3.5, §3.7, §3.8, §3.11, §8 items 5 to 9;
+  owner O2, O3, O4, H21, H22)*. Amends §3.3, §6.5, §6.9, §6.10, §6.12.
+  - **Tokens (step 6, S12, T4).** Both join tokens have the full form
+    `K10<pin>::server:<secret>` / `K10<pin>::node:<secret>`, 32 random
+    bytes of secret. The pin is `rancher-pki-<i>/ca-hash`, the SHA-256 of
+    the DER of the root certificate (k3s `hashCA` hashes the root of a
+    bundle of more than one certificate; our `server-ca.crt` is a chain
+    of three). Both token generators depend on the PKI generator. A
+    server's unit `<distro>-<i>-token-stamp` runs before the server: with
+    etcd data and a stamp that differs from the hash of the token file it
+    refuses, naming `<distro> token rotate`; the server unit writes the
+    stamp (`<dataDir>/server/token-stamp-<i>`) after each good start.
+  - **Pods refuse the outside (step 7, O2, H21).** The bundle renders
+    `CiliumClusterwideNetworkPolicy/clan-outside-to-pods`: endpoint
+    selector `clan.lol/outside NotIn [allow]` and
+    `io.cilium.k8s.namespace.labels.clan.lol/outside NotIn [allow]`,
+    `enableDefaultDeny` off for both directions, `ingressDeny:
+    [{fromEntities: [world]}]`. Only the exact value `allow` opens (the
+    probe's `DoesNotExist` opened on any value; `NotIn` is stricter).
+    `world` is every address that is no member, no pod of this cluster
+    and no mesh peer: an outsider, a fabric member outside the cluster
+    (O2), a host of a router zone with `fabric = true` (H21). The deny is
+    stateful: a pod's own connections and their replies pass. The
+    `clustermesh-apiserver` pod template carries the label. Option
+    `outsideIngress.policy` (bool, default true, cluster-level parity).
+    Amends §3.3: one exposure guard is part of the data plane.
+  - **The init decider (step 5, S13).** Every member renders
+    `<distro>-<i>-state.socket` (`ListenStream` on its node addresses,
+    port `9442 + cilium id`, `FreeBind`, `Accept`, 8 connections) and the
+    template service (root, read-only sandbox, no capabilities, no
+    network of its own) that prints `data`, `joined` or `empty`. Firewall
+    row `state-beacon`: every node, from the servers. The decider is unit
+    `<distro>-<i>-init-guard` on the `clusterInit` server (§6.10): it asks
+    every other member, agents too. A closed port proves nothing; only a
+    member's own `empty` lets it found. k3s renders `clusterInit = false`
+    for the nixpkgs module and `cluster-init: true` in `config.yaml`. The
+    rejoin drop-in carries the instance in its name (hard rule 5).
+  - **Pod Security and audit (step 9, O4).** Options
+    `podSecurity.enforce` (`privileged` | `baseline` | `restricted`,
+    default `baseline`) and `audit.enable` (default true), cluster-level.
+    Every server gets `/etc/rancher/<distro>/pod-security.yaml` (an
+    `AdmissionConfiguration`: enforce the option, warn and audit
+    `restricted`, `kube-system` exempt) and, with audit,
+    `/etc/rancher/<distro>/audit-policy.yaml` (`omitStages:
+    [RequestReceived]`; `None` for `/healthz*`, `/readyz*`, `/livez*`;
+    `Metadata` for the rest), both real files (mode 0644). k3s:
+    `kube-apiserver-arg` `admission-control-config-file`, `audit-policy-file`,
+    `audit-log-path=<dataDir>/server/logs/audit.log`, maxage 30, maxbackup
+    10, maxsize 100. rke2: `pod-security-admission-config-file`,
+    `audit-policy-file` (rke2 writes and rotates the log itself). A
+    namespace label `pod-security.kubernetes.io/enforce` opts out.
+    `configOverrides.kube-apiserver-arg` is appended after the service's
+    entries; an entry starting with `admission-control-config-file` or
+    `audit-` is refused, as are the keys
+    `pod-security-admission-config-file`, `audit-policy-file`, `profile`.
+    rke2 `profile` is `nullOr (enum ["cis"])`, cluster-level; `"cis"` sets
+    the module's `cisHardening`. Amends D25 (CIS by default stays
+    planned; Pod Security is the default now).
+  - **Service fronts by source (step 8, O3, H22).** A Service front (a
+    LoadBalancer address or a NodePort) answers the Service's
+    `loadBalancerSourceRanges` only:
+    - `cilium-config` `bpf-lb-source-range-all-types: "true"` (Cilium
+      judges ranges on every front, NodePort included, both families,
+      ETP Cluster and Local); `cilium.helmValues` may not turn it off,
+      nor change `nodePort.addresses` (D69);
+    - the bundle renders `clan-service-sources`: a MutatingAdmissionPolicy
+      (JSONPatch) gives a LoadBalancer Service without ranges the allowed
+      set, and a ValidatingAdmissionPolicy (`failurePolicy: Fail`,
+      `Deny`) refuses type NodePort, `externalIPs`, a LoadBalancer
+      Service without ranges and a range outside the allowed set. The
+      allowed set is every member's node addresses, the pod CIDRs and the
+      new option `nodePorts.allowedSources` (prefixes, both families).
+      A namespace labelled `clan.lol/service-sources=any` and
+      `kube-system` are not judged. Option `nodePorts.admission` (default
+      true). Both are cluster-level (parity).
+    - Ranges judge sources outside the cluster only: a member or a pod is
+      translated at `connect()` and never judged.
+    - The ClusterMesh API Service: §6.5.
+    - Exposing a workload to an outside source takes both gates: the
+      source in the Service's ranges (inside `nodePorts.allowedSources`)
+      and the backends labelled `clan.lol/outside=allow`.
+
 ## 5. Invariants (target; eval-asserted or VM-proven)
 
 1. One declarative fleet: instance declaration ⇒ stable identity,
@@ -3419,7 +3580,16 @@ per-node remote endpoints, rolling update maxSurge=0 / maxUnavailable=1.
 required hostname anti-affinity + nodeSelector (one pod per selected
 node), all selected nodes' stable IPv4 addresses advertised; the NodePort
 defaults to 32379 with an optional explicit port override,
-collision-checked per machine. `external-load-balancer` always wins on
+collision-checked per machine. The Service is type LoadBalancer on every
+method (D78, H22), the only type that takes source ranges: on
+`internal-load-balancer` without NodePorts
+(`allocateLoadBalancerNodePorts: false`), on `node-port` with the class
+`clan.lol/node-port`, which no controller serves (no address; the fixed
+NodePort answers the ranges only; `cilium-dbg status` on the agents
+replaces `cilium clustermesh status`). Both carry
+`loadBalancerSourceRanges`: this cluster's members, the members of every
+cluster of the mesh group, and their IPv4 pod CIDRs.
+`external-load-balancer` always wins on
 every overlay: explicit non-clan `loadBalancerClass` + `dnsName` (DNS
 ONLY, no literal IP), provider annotations allowed (external-dns is
 day-2), no internal capability needed, DNS name in peers and cert SANs,
@@ -3519,7 +3689,9 @@ is GitOps-owned.
 ### 6.9 Secrets / PKI / airgap
 One plane (D35 revised). Clan vars: cluster CAs, join tokens, admin +
 read-only kubeconfigs (D38), ClusterMesh CA/certs, HAProxy health-check
-material, `gitops-hub` identities (D43). A machine holds only what its
+material, `gitops-hub` identities (D43). Both join tokens carry the CA
+pin, the root's hash (`K10<ca-hash>::…`, D78): a joiner verifies the
+servers before it sends its secret. A machine holds only what its
 role reads (round G11): the agent token and the HAProxy health-check
 certificate on every node; the server token, the admin kubeconfig and
 (rke2) the PKI on servers; the PKI seed on the k3s `clusterInit` server;
@@ -3552,27 +3724,39 @@ and deploys the servers (round G11, K10). The HAProxy health-check
 certificate, the ClusterMesh leaves and the CAs keep long lives (3650
 days, CAs 3700/7300): each sits on every node or peer and expires there
 on one day, so a short life is an outage of its own. Every serial is
-random. Cert bootstrap/rotation runbooks + scripts ship in
+random. A server token var that changed under a server with data is
+refused at its next start (unit `<distro>-<instance>-token-stamp`, D78):
+rotate with `<distro> token rotate --new-token=<new>` on a live server,
+remove the stamp, restart. A pin on the root lets the cluster CA below it
+rotate without new tokens; a new root needs new tokens on every node.
+Cert bootstrap/rotation runbooks + scripts ship in
 documentation. No blanket 100-year leaf default. Inventory deletion ≠
 cluster GC: cordon/drain, Node deletion, etcd member removal, mesh
 cleanup, hub kubeconfig/CRB removal = documented runbooks. Disruptive
 changes (pools, CIDRs, ids, CA roots, mesh membership) = reviewed
 operational changes.
 
-The first-server guard (round G11): a `clusterInit` server whose etcd
-directory is missing never starts a second cluster beside a live one.
-Unit `<distro>-<instance>-init-guard` runs before the server, after
-`network-online.target`, `ifstate.service` and `frr.service` (the peers
-are fabric addresses). It dials every other server's API port: a
-connection means a cluster is alive and the guard refuses; "connection
-refused" from every peer means no cluster and the server starts;
-anything else (a timeout, no route) is unknown, and the guard keeps
-trying for 300 s, then refuses. It fails closed. The operator who knows
-no cluster is alive (the first install of an HA cluster whose other
-servers are not up yet, a cluster rebuilt from scratch) creates
-`/var/lib/rancher/<distro>/server/allow-new-cluster-<instance>` and
-restarts the server; the guard deletes the file when it lets the server
-start. Suite `<distro>-ha`.
+The init decider (D78; it replaced the first-server guard of round G11):
+a `clusterInit` server without etcd data founds a cluster only when every
+other member says it remembers none. Every member runs a state beacon,
+`<distro>-<instance>-state.socket` (socket activated, on its node
+addresses, port `9442 + cilium id`, firewall row `state-beacon` from the
+servers): one word, `data` (`server/db/etcd` exists), `joined`
+(`agent/client-kubelet.crt` exists) or `empty`. A stopped server still
+answers. Unit `<distro>-<instance>-init-guard` runs before the server,
+after `network-online.target`, `ifstate.service` and `frr.service`: the
+rejoin marker `<dataDir>/server/rejoin-<instance>` becomes the drop-in
+`/etc/rancher/<distro>/config.yaml.d/90-rejoin-<instance>.yaml`
+(`server:` its own front, `cluster-init: false`); a drop-in or etcd data:
+start; the found marker `<dataDir>/server/allow-new-cluster-<instance>`:
+start once; any member `data`/`joined`: refuse, naming the members and
+the rejoin; every member `empty`: found; a silent member after 300 s:
+refuse. The decider never removes the drop-in (a failed join leaves an
+etcd directory without data, probe P4). Rejoin: `kubectl delete node
+<node>` on a live server, the marker on the wiped one, restart. k3s
+never sets the module's `clusterInit` (its flag would beat the drop-in);
+`cluster-init: true` is in the init server's `config.yaml`. Suites
+`<distro>-decider`, `<distro>-hostile` K28.
 
 ### 6.11 CCM, managed manifests, GitOps
 `cloudController = none | rancher | external`; provider CCMs never
@@ -3651,7 +3835,13 @@ links, loopback and declared inside links (`inet kube-<instance>`,
 D74). The cluster services never
 trust a link: neither a fabric link (routed-fabric has no option to
 trust one, D75) nor Cilium's host links (D76), and never
-accept everything from a pod: a pod is a source like any other. Public
+accept everything from a pod: a pod is a source like any other. The
+node firewall never sees a Service front or a packet that a Cilium device
+hands to a local pod; there the guards are Cilium's (D78): a pod refuses
+`world` unless labelled `clan.lol/outside=allow`
+(`clan-outside-to-pods`), and every front answers its Service's
+`loadBalancerSourceRanges` only (`bpf-lb-source-range-all-types`, the
+admission policies `clan-service-sources`). Public
 ports only where exposed; WireGuard only on configured underlays;
 By-source rules hold against leaves and outsiders only: a spine
 forwards for everyone and can forge a member source; against a spine,

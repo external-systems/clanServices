@@ -81,6 +81,8 @@
     merged,
     transportFacts,
     maxConnectedClusters,
+    # the rendered nodePort.addresses (D69)
+    nodePortAddresses ? merged.nodePort.addresses or [],
   }: let
     mergedDevices = lib.splitString " " (merged.devices or "");
     droppedDevices = lib.filter (d: !(lib.elem d mergedDevices)) transportFacts.interfaces;
@@ -102,6 +104,13 @@
       "nodePort.directRoutingDevice '${merged.nodePort.directRoutingDevice}' contradicts the transport-derived device '${transportFacts.directRoutingDevice}' (D58)"
       ++ lib.optional (droppedDevices != [])
       "devices '${merged.devices}' drops transport datapath interface(s): ${lib.concatStringsSep ", " droppedDevices} (D58)"
+      # D78 (specs/design-kube.md §3.5): a Service's source ranges guard
+      # every front of the Service, its NodePort included
+      ++ lib.optional (!(merged.extraConfig."bpf-lb-source-range-all-types" or false))
+      "extraConfig.bpf-lb-source-range-all-types cannot be turned off: a Service's source ranges would not guard its NodePort (D78)"
+      # D69: NodePorts answer on the node addresses only
+      ++ lib.optional ((merged.nodePort.addresses or []) != nodePortAddresses)
+      "nodePort.addresses must be the members' node addresses; another list moves where NodePorts answer (D69)"
       ++ lib.optional (!(merged.clusterMesh.enable or false))
       "clusterMesh.enable cannot be disabled — every cluster runs the clustermesh plane from first boot (D60)"
       ++ lib.optional
@@ -152,7 +161,13 @@ in {
         autoDirectNodeRoutes = false;
         # Cilium 1.20 requires its datapath rules for KPR/BPF masquerade;
         # iptables-nft keeps them on the host's nftables backend (D55).
-        extraConfig."install-iptables-rules" = true;
+        extraConfig = {
+          "install-iptables-rules" = true;
+          # D78 (specs/design-kube.md §3.5): `loadBalancerSourceRanges`
+          # guards every front of a Service, its NodePort included
+          # (Cilium's default guards the LoadBalancer address only)
+          "bpf-lb-source-range-all-types" = true;
+        };
         ipv4NativeRoutingCIDR = "10.0.0.0/8";
         ipv6NativeRoutingCIDR = "fd10::/16";
         devices = lib.concatStringsSep " " (lib.unique transportFacts.interfaces);
@@ -203,6 +218,7 @@ in {
     bad = contradictions {
       inherit merged transportFacts;
       maxConnectedClusters = settings.mesh.maxConnectedClusters;
+      nodePortAddresses = map hostCidr nodeAddresses;
     };
   in
     if bad != ""

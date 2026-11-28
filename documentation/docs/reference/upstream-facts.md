@@ -141,8 +141,8 @@ read the section of a component before changing code that touches it.
   only; a peer that dials a server's node address on 2381 gets
   "connection refused" while the server runs. A k3s or RKE2 agent writes
   no kubeconfig of its own (`/etc/rancher/<distro>/<distro>.yaml` exists on
-  servers only). Suites `<distro>-ha` (the init guard phases) and
-  `<distro>-clustermesh`, round G11.
+  servers only). Suites `<distro>-ha` and `<distro>-clustermesh`,
+  round G11.
 - `nix fmt` is org-pkgs treefmt (alejandra and the org linters; see rule 2).
 - rke2 v1.37.1: CA files written into the TLS directory of a running
   server (`/var/lib/rancher/rke2/server/tls`) change nothing at once: old
@@ -236,6 +236,12 @@ its lines are in `specs/probes/2026-11-27/`.
 - A join that fails leaves `server/db/etcd` behind. If that server then
   starts without `server:`, k3s starts an etcd for a new cluster
   (`k3s-probe-rejoin`).
+- k3s: a joining server whose `server:` cannot be served yet (the
+  founding server has not started) leaves no `server/db/etcd` behind, so
+  its state beacon says `empty` and the founding server's decider
+  founds; a wiped init server whose decider wrote the rejoin drop-in
+  joins with the first cluster's data at its next start (`k3s-decider`,
+  a phase-only run of round 70). rke2: NOT-RUN.
 - An rke2 agent's tunnel to the servers (logs, exec) dials each server's
   node address on the port of the agent's `server:` URL
   (`rke2-hostile`).

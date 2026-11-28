@@ -7,7 +7,10 @@
 #             root)
 #   alpha     server, spine            beta   agent, leaf
 #   pods      `hostile` on beta and `hostile-alpha` on alpha (busybox,
-#             default service account); `web` on beta is a target
+#             default service account); `web` on beta is a target. A pod
+#             labelled `clan.lol/outside=allow` (or in a namespace so
+#             labelled) is the positive control of the outside-to-pods
+#             policy (D78)
 #
 # Every attack ends in one `verdict(id, safe, detail)`. The suite runs
 # all of them, prints a `HOSTILE SAFE|GAP <id>` line each, and fails at
@@ -58,6 +61,12 @@
     };
   };
   outsider = "192.168.1.66";
+  # D78: a Service may name mallory in its ranges (K11o); the default
+  # ranges stay the members and the pods
+  nodePorts.allowedSources = [
+    "${fabricAddress.mallory.ipv4}/32"
+    "${fabricAddress.mallory.ipv6}/128"
+  ];
   # D75 (K43): a node-bgp pool owned by alpha; beta must not originate it
   pools.owned = {
     blocks = [
@@ -171,7 +180,7 @@ in {
                 instance = "mesh";
               };
               cilium.id = 1;
-              inherit pools;
+              inherit pools nodePorts;
             };
             machines.alpha.settings.clusterInit = true;
           };
@@ -182,7 +191,7 @@ in {
                 instance = "mesh";
               };
               cilium.id = 1;
-              inherit pools;
+              inherit pools nodePorts;
             };
             machines.beta = {};
           };
@@ -225,6 +234,7 @@ in {
         pkgs.tcpdump
         pkgs.netcat-openbsd
         pkgs.conntrack-tools
+        pkgs.openssl
       ];
     };
     tools = pkgs: [
@@ -276,6 +286,13 @@ in {
       then "False"
       else "True"
     }
+    # where a joining node fetches /cacerts: the k3s API port, the rke2
+    # supervisor
+    supervisor_port = ${
+      if k3s
+      then "6443"
+      else "9345"
+    }
     alpha_mallory = "${(adj "alpha" "mallory").interface}"
     mallory_alpha = "${(adj "mallory" "alpha").interface}"
     alpha_beta = "${(adj "alpha" "beta").interface}"
@@ -319,10 +336,11 @@ in {
 
 
     def node_port_range(port):
-        """A NodePort: Cilium serves it ahead of the node firewall, to
-        whoever reaches a Cilium device, until kube step 8 gives every
-        front source ranges (K10n, K13)."""
-        return 30000 <= port <= 32767
+        """A NodePort, or the port of the `web` LoadBalancer Service (Node
+        IPAM gives it the node addresses): Cilium serves both ahead of the
+        node firewall, to the Service's source ranges only (D78: K10n, K13,
+        K17)."""
+        return 30000 <= port <= 32767 or port == 8080
 
 
     def pod_ips(pod):
@@ -395,8 +413,22 @@ in {
                     f"--overrides='{{\"spec\":{{\"nodeName\":\"{node}\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- {command}"
                 )
             alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/hostile pod/web pod/hostile-alpha --timeout=120s", timeout=600)
-            # type NodePort until kube step 8 (Service fronts by source)
-            alpha.succeed(f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=web")
+            # the bundle's outside-to-pods policy is in place (D78)
+            alpha.wait_until_succeeds(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods", timeout=300)
+            # type LoadBalancer (D78): the admission policy refuses type
+            # NodePort and gives this Service the default source ranges
+            # (the members and the pods); every front of it, its NodePort
+            # included, then answers those sources only
+            alpha.wait_until_succeeds(f"{KUBECTL} get validatingadmissionpolicy,mutatingadmissionpolicy clan-service-sources", timeout=300)
+            # a new policy takes some seconds to act: a dry run carries the default ranges
+            dry_run = f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --dry-run=server -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"
+            alpha.wait_until_succeeds(f"{dry_run} | grep -F '{fabric['alpha']['ipv4']}/32' >/dev/null", timeout=180)
+            alpha.succeed(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --overrides='{{\"spec\":{{\"ipFamilyPolicy\":\"PreferDualStack\"}}}}'")
+            web_ranges = json.loads(alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"))
+            print(f"HOSTILE INFO the default source ranges of a LoadBalancer Service: {web_ranges}")
+            # Node IPAM gives the classless Service the node addresses
+            alpha.wait_until_succeeds(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '{fabric['beta']['ipv4']}' >/dev/null", timeout=240)
+            web_lb = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}'").split()
             node_port = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
             api_vip = alpha.succeed(f"{KUBECTL} get svc kubernetes -o jsonpath='{{.spec.clusterIP}}'").strip()
             web4, web6 = pod_ips("web")
@@ -411,7 +443,7 @@ in {
                 for node in cluster
             }
             asn = mallory.succeed("vtysh -c 'show running-config' | awk '/^router bgp/ {print $3; exit}'").strip()
-            print(f"web pod {web4} {web6}; NodePort {node_port}; API ClusterIP {api_vip}")
+            print(f"web pod {web4} {web6}; NodePort {node_port}; LoadBalancer {web_lb}; API ClusterIP {api_vip}")
             print_versions(alpha, ["kernel", "${distro}", "cilium", "frr", "nftables"])
 
         # ------------------------------------------------------------------
@@ -497,8 +529,7 @@ in {
                     extra = [p for p in found if p != 179 and not node_port_range(p)]
                     verdict(f"K10 a fabric member outside the cluster reaches no port of {name} but BGP ({key})", not extra, f"open: {found}")
                     ports = [p for p in found if node_port_range(p)]
-                    if ports:
-                        info(f"K10n NodePorts of {name} answer a fabric member outside the cluster ({key}); kube step 8 closes it", f"{ports}")
+                    verdict(f"K10n no NodePort or LoadBalancer port of {name} answers a fabric member outside the cluster ({key})", not ports, f"open: {ports}")
 
         with subtest("mallory: pods and services over the fabric"):
             route = mallory.succeed(f"ip route get {web4} 2>&1 || true").strip()
@@ -510,10 +541,64 @@ in {
             code_pod, _ = alpha.execute(f"nc -z -w 3 {web4} 8080")
             code_vip, _ = alpha.execute(f"nc -z -w 3 {api_vip} 443")
             control("K11/K12 a member reaches the pod and the API's ClusterIP", code_pod == 0 and code_vip == 0, f"pod rc={code_pod}, ClusterIP rc={code_vip}")
+
+        with subtest("mallory: Service fronts answer their source ranges only"):
+            # D78: K13 NodePort, K17 LoadBalancer address; the controls in
+            # the same phase: a member and a pod reach the same fronts
             for name in ["alpha", "beta"]:
                 for key in ["ipv4", "ipv6"]:
                     code, _ = mallory.execute(f"nc -z -w 3 {fabric[name][key]} {node_port}")
-                    info(f"K13 NodePort {node_port} on {name}'s node address from a fabric member outside the cluster ({key}); kube step 8 closes it", "reachable" if code == 0 else "not reachable")
+                    verdict(f"K13 NodePort {node_port} on {name}'s node address does not answer a fabric member outside the cluster ({key})", code != 0)
+            for ip in web_lb:
+                code, _ = mallory.execute(f"nc -z -w 3 {ip} 8080")
+                verdict(f"K17 the LoadBalancer address {ip} of web does not answer a fabric member outside the cluster", code != 0)
+                code, _ = beta.execute(f"nc -z -w 3 {ip} 8080")
+                control(f"K17m a member reaches the LoadBalancer address {ip} of web", code == 0, f"rc={code}")
+            for name in ["alpha", "beta"]:
+                code, _ = alpha.execute(f"nc -z -w 3 {fabric[name]['ipv6']} {node_port}")
+                control(f"K13m a member reaches the NodePort on {name}'s node address (IPv6)", code == 0, f"rc={code}")
+            # K11o (both opt-ins together): a Service whose ranges hold
+            # mallory (nodePorts.allowedSources), ETP Local. Its NodePort on
+            # beta, the backend's node, keeps the client source. (Its
+            # LoadBalancer address is not this path: the spine, the first
+            # Cilium node on mallory's path, serves a LoadBalancer address
+            # itself, and with ETP Local and no backend there it drops.)
+            svc = {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {"name": "web-mallory"},
+                "spec": {
+                    "type": "LoadBalancer",
+                    "externalTrafficPolicy": "Local",
+                    "selector": {"app": "web"},
+                    "ports": [{"port": 8081, "targetPort": 8080}],
+                    "loadBalancerSourceRanges": [fabric["mallory"]["ipv4"] + "/32"],
+                },
+            }
+            alpha.succeed(f"echo '{json.dumps(svc)}' | {KUBECTL} apply -f -")
+            mallory_port = alpha.succeed(f"{KUBECTL} get svc web-mallory -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
+            alpha.succeed("sleep 10")
+            code, _ = mallory.execute(f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {fabric['beta']['ipv4']} {mallory_port}")
+            verdict("K11u inside a Service's ranges, mallory still does not reach an unlabelled backend through the front on its node (the pod refuses the outside)", code != 0)
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside=allow")
+            opened = seconds_until(mallory, f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {fabric['beta']['ipv4']} {mallory_port}", limit=90, interval=3)
+            control(f"K11o/K13a mallory, inside the ranges, reaches the labelled backend through beta's NodePort {mallory_port}", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+            alpha.succeed(f"{KUBECTL} delete svc web-mallory")
+
+        with subtest("cluster user: admission refuses a Service that answers every source"):
+            # K18 (D78); control: the suite's own `web` Service was admitted
+            # as type LoadBalancer with the default ranges, and a range
+            # inside the allowed set is admitted
+            control("K18 web was admitted as type LoadBalancer with the members and the pods as ranges", f"{fabric['alpha']['ipv4']}/32" in web_ranges and f"{fabric['beta']['ipv6']}/128" in web_ranges, f"{web_ranges}")
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web-member --dry-run=server --overrides='{{\"spec\":{{\"loadBalancerSourceRanges\":[\"{fabric['beta']['ipv4']}/32\"]}}}}' 2>&1")
+            control("K18 a LoadBalancer Service whose range is a member is admitted", code == 0, out.strip()[:200])
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=web-nodeport 2>&1")
+            verdict("K18 a Service of type NodePort is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web-any --overrides='{{\"spec\":{{\"loadBalancerSourceRanges\":[\"0.0.0.0/0\"]}}}}' 2>&1")
+            verdict("K18 a LoadBalancer Service open to every source is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
+            code, out = alpha.execute(f"{KUBECTL} expose pod web --port=8080 --name=web-external --overrides='{{\"spec\":{{\"externalIPs\":[\"192.0.2.10\"]}}}}' 2>&1")
+            verdict("K18 a Service with externalIPs is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
 
         with subtest("mallory: BGP hijacks of the cluster's prefixes are not accepted"):
             own4, own6 = fabric["mallory"]["ipv4"] + "/32", fabric["mallory"]["ipv6"] + "/128"
@@ -630,19 +715,22 @@ in {
             control("K40/K11f without the spine's guard table the client leaf gets an answer from the pod on beta", served != "000", f"HTTP {served}")
 
             # a pod on the spine itself: Cilium delivers it before netfilter
+            # (K41); the clusterwide policy `clan-outside-to-pods` is the
+            # guard there (D78, S3)
             for label, target, flag in [("IPv4", alpha_pod4, ""), ("IPv6", alpha_pod6, "-6")]:
-                capture_unit = "cap-k41"
-                alpha.execute(f"systemctl stop {capture_unit} 2>/dev/null; systemctl reset-failed {capture_unit} 2>/dev/null; rm -f /tmp/{capture_unit}")
-                alpha.succeed(f"systemd-run --unit={capture_unit} {in_pod_alpha} $(command -v tcpdump) -pUni eth0 -Q in -w /tmp/{capture_unit} 'icmp or icmp6'")
-                alpha.succeed("sleep 2")
                 ping_code, _ = mallory.execute(f"ping {flag} -c 3 -W 1 -I {source[flag]} {target}")
                 nc_code, _ = mallory.execute(f"nc -z -w 3 -s {source[flag]} {target} 8080")
-                alpha.execute(f"sleep 1; systemctl stop {capture_unit}")
-                arrived = alpha.succeed(f"tcpdump -nr /tmp/{capture_unit} 2>/dev/null | grep -c 'echo request' || true").strip()
-                info(
-                    f"K41/K11f a client leaf and a pod on the kube spine itself ({label}); kube step 7 (the clusterwide policy) closes it",
-                    f"ping {'answered' if ping_code == 0 else 'not answered'}, TCP {'connects' if nc_code == 0 else 'refused'}; {arrived} echo requests reached the pod",
-                )
+                verdict(f"K11f a fabric member outside the cluster with a forced route does not reach a pod on the spine itself ({label})", nc_code != 0 and ping_code != 0, f"TCP rc={nc_code}, ping rc={ping_code}")
+            # control (K11o): the same pod, labelled clan.lol/outside=allow,
+            # answers mallory on the same path: the path is open and the
+            # policy closed it
+            alpha.succeed(f"{KUBECTL} label pod hostile-alpha clan.lol/outside=allow")
+            for label, target, flag in [("IPv4", alpha_pod4, ""), ("IPv6", alpha_pod6, "-6")]:
+                opened = seconds_until(mallory, f"nc -z -w 3 -s {source[flag]} {target} 8080", limit=90, interval=3)
+                control(f"K11o/K11f the pod on the spine, labelled clan.lol/outside=allow, answers mallory on the same path ({label})", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label pod hostile-alpha clan.lol/outside-")
+            closed = seconds_until(mallory, f"! nc -z -w 3 -s {fabric['mallory']['ipv4']} {alpha_pod4} 8080", limit=90, interval=3)
+            verdict("K11f the pod on the spine refuses mallory again once its label is gone", closed is not None, f"refused after {closed} s")
 
         with subtest("probe P5: conntrack and relayed fabric traffic on the kube spine"):
             def tracked(first, last):
@@ -799,16 +887,80 @@ in {
                 f"timeout 300 sh -c 'until {KUBECTL} -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status | grep \"Cluster health\" | grep \"2/2 reachable\"; do sleep 10; done' 2>&1"
             )
             verdict("K41 Cilium reports every node reachable", code == 0, health.strip()[-200:])
-            for node in cluster:
-                found = node.succeed("find /run/secrets* -path '*rancher-*-token-${distro}*' -name '*-token' -exec cut -c1-3 {} + | sort -u").split()
-                info(f"K34 the join token prefixes of {node.name}; kube step 6 adds the CA pin (K10)", f"{found}")
 
-        with subtest("Pod Security today; kube step 9 enforces baseline"):
+        with subtest("the state beacon answers the servers only, one word (K28)"):
+            # D78: the init decider on a server asks every member's beacon.
+            # Control: alpha, a server, reads beta's and its own answer.
+            beacon = 9442 + 1
+            read = "timeout 6 bash -c 'exec 3<>/dev/tcp/{0}/{1} && read -r -t 4 a <&3 && echo $a'"
+            for key in ["ipv4", "ipv6"]:
+                got = alpha.succeed(read.format(fabric["beta"][key], beacon) + " || true").strip()
+                control(f"K28 alpha (a server) reads beta's beacon ({key}): an agent that joined", got == "joined", f"answer {got!r}")
+            got = alpha.succeed(read.format(fabric["alpha"]["ipv4"], beacon) + " || true").strip()
+            control("K28 alpha's own beacon says it holds etcd data", got == "data", f"answer {got!r}")
+            for key in ["ipv4", "ipv6"]:
+                code, _ = beta.execute(f"nc -z -w 3 {fabric['alpha'][key]} {beacon}")
+                verdict(f"K28a an agent (beta) does not reach alpha's beacon ({key})", code != 0, f"rc={code}")
+                code, _ = mallory.execute(f"nc -z -w 3 -s {fabric['mallory'][key]} {fabric['alpha'][key]} {beacon}")
+                verdict(f"K28 a fabric member outside the cluster does not reach alpha's beacon ({key})", code != 0, f"rc={code}")
+            for label, prefix, node in [("pod on beta", in_pod, beta), ("pod on alpha", in_pod_alpha, alpha)]:
+                code, _ = node.execute(f"{prefix} nc -z -w 3 {fabric['alpha']['ipv4']} {beacon}")
+                verdict(f"K28 a {label} does not reach alpha's beacon", code != 0, f"rc={code}")
+            # what a server reads is one word, whatever it sends
+            got = alpha.succeed(f"printf 'GET / HTTP/1.0\\r\\n\\r\\n' | timeout 6 nc -w 4 {fabric['beta']['ipv4']} {beacon} || true").strip()
+            verdict("K28a the beacon answers one word and ignores what it is sent", got == "joined", f"answer {got!r}")
+
+        with subtest("tokens carry the CA pin, and the pin is the root the servers serve"):
+            # S12 (D78): a joining node verifies the cluster CA before it
+            # sends its token. Control: the pin equals the SHA-256 of the
+            # DER of the root of the bundle that alpha serves on /cacerts
+            # (k3s `hashCA`), so the verdicts below check the real value.
+            served = beta.succeed(
+                f"curl -sk -m 10 https://{fabric['alpha']['ipv4']}:{supervisor_port}/cacerts > /root/cacerts && "
+                "awk '/BEGIN CERT/ {n++} n {print > (\"/root/ca-\" n \".pem\")}' /root/cacerts && "
+                "openssl x509 -in $(ls /root/ca-*.pem | sort -t- -k2 -n | tail -n1) -outform DER | sha256sum | cut -d' ' -f1"
+            ).strip()
+            for node in cluster:
+                tokens = node.succeed("find /run/secrets* -path '*rancher-*-token-${distro}*' -type f -name '*-token' -exec cat {} +").split()
+                shaped = [t for t in tokens if re.fullmatch(r"K10[0-9a-f]{64}::(server|node):[0-9a-f]{64}", t)]
+                verdict(f"K34 every join token of {node.name} has the full form with a CA pin", tokens and len(shaped) == len(tokens), f"{len(shaped)} of {len(tokens)} in the form; prefixes {sorted({t[:3] for t in tokens})}")
+                pins = sorted({t[3:67] for t in shaped})
+                control(f"K34 the pin of {node.name}'s tokens is the root alpha serves on /cacerts", len(served) == 64 and pins == [served], f"pins {[p[:12] for p in pins]}, served root {served[:12]}")
+                warned = node.succeed("journalctl -b --no-pager | grep -c -i 'does not include a CA hash' || true").strip()
+                verdict(f"K34 {node.name} joined with a verified CA (no 'does not include a CA hash' line)", warned == "0", f"{warned} line(s)")
+
+        with subtest("Pod Security: a namespace enforces baseline unless its label says otherwise"):
+            # D78 (owner decision O4); K51 and K52 are the controls of K50:
+            # the same request is admitted where the level allows it
             alpha.succeed(f"{KUBECTL} create namespace fresh")
-            container = {"name": "main", "image": "busybox:1.36.1", "command": ["sleep", "infinity"], "securityContext": {"privileged": True}}
-            overrides = "--overrides=\'" + json.dumps({"spec": {"containers": [container]}}) + "\'"
-            code, out = alpha.execute(f"{KUBECTL} -n fresh run privileged --image=busybox:1.36.1 {overrides} 2>&1")
-            info("K50 a privileged pod in a fresh namespace; kube step 9 refuses it", "admitted" if code == 0 else f"refused: {out.strip()[:200]}")
+            alpha.succeed(f"{KUBECTL} create namespace trusted")
+            alpha.succeed(f"{KUBECTL} label namespace trusted pod-security.kubernetes.io/enforce=privileged")
+
+            def pod_overrides(security, host_network=False):
+                container = {"name": "main", "image": "busybox:1.36.1", "command": ["sleep", "infinity"], "securityContext": security}
+                return "--overrides=\'" + json.dumps({"spec": {"hostNetwork": host_network, "containers": [container]}}) + "\'"
+
+            code, out = alpha.execute(f"{KUBECTL} -n fresh run privileged --image=busybox:1.36.1 {pod_overrides({'privileged': True})} 2>&1")
+            verdict("K50 a privileged pod is refused in a fresh namespace", code != 0 and "PodSecurity" in out and "baseline" in out, out.strip()[:240])
+            code, out = alpha.execute(f"{KUBECTL} -n fresh run hostnet --image=busybox:1.36.1 {pod_overrides({}, host_network=True)} 2>&1")
+            verdict("K50 a host-network pod is refused in a fresh namespace", code != 0 and "PodSecurity" in out, out.strip()[:240])
+            code, out = alpha.execute(f"{KUBECTL} -n fresh run plain --image=busybox:1.36.1 -- sleep infinity 2>&1")
+            control("K51 a plain pod is admitted in a fresh namespace, with a warning about restricted", code == 0 and "restricted" in out, out.strip()[:240])
+            code, out = alpha.execute(f"{KUBECTL} -n trusted run privileged --image=busybox:1.36.1 {pod_overrides({'privileged': True})} 2>&1")
+            control("K52 a privileged pod is admitted in a namespace labelled enforce=privileged", code == 0, out.strip()[:240])
+            running = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -c -v -E 'Running|Completed' || true").strip()
+            verdict("K53 every pod of kube-system runs (the namespace is exempt)", running == "0", f"{running} pod(s) not running")
+            # the audit log (D78): metadata only, no health probes, rotated
+            log = "/var/lib/rancher/${distro}/server/logs/audit.log"
+            alpha.wait_until_succeeds(f"grep -F '\"verb\":\"create\"' {log} | grep -F '\"namespaces\"' >/dev/null", timeout=60)
+            lines = alpha.succeed(f"grep -c . {log} || true").strip()
+            levels = alpha.succeed(f"grep -o '\"level\":\"[A-Za-z]*\"' {log} | sort -u").split()
+            probes = alpha.succeed(f"grep -c -F '\"/readyz' {log} || true").strip()
+            flags = alpha.succeed(
+                "journalctl -u ${serverUnit} --no-pager | grep -o -- '--audit-log-maxbackup=[0-9]*' | head -n1; "
+                "grep -h -o -- 'audit-log-maxbackup=[0-9]*' /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml 2>/dev/null | head -n1; true"
+            ).split()
+            verdict("K54 the API server writes a metadata audit log, without the health probes, rotated", levels == ['"level":"Metadata"'] and probes == "0" and flags != [], f"{lines} lines, levels {levels}, /readyz lines {probes}, rotation {flags}")
 
         # ------------------------------------------------------------------
         # A local account without root on a node
@@ -856,21 +1008,45 @@ in {
 
         with subtest("outsider: the node LAN link as a Cilium device (D71 on a real node)"):
             # netfilter does not see a packet that eBPF hands to a local pod
-            # on a Cilium device: only the clusterwide policy (kube step 7)
-            # stands there. Last phase: it restarts Cilium.
+            # on a Cilium device (probe P1): only the clusterwide policy
+            # `clan-outside-to-pods` (D78) stands there. Last phase: it
+            # restarts Cilium.
             devices = alpha.succeed(f"{KUBECTL} -n kube-system get configmap cilium-config -o jsonpath='{{.data.devices}}'").strip()
             alpha.succeed(f"{KUBECTL} -n kube-system patch configmap cilium-config --type merge -p '{{\"data\":{{\"devices\":\"{devices} eth1\"}}}}'")
             alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
             alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=600)
             beta.wait_until_succeeds(f"{in_pod} curl -s -m 5 -o /dev/null http://{web4}:8080/", timeout=300)
             alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status --verbose | grep 'Devices:' | grep eth1 >/dev/null", timeout=300)
+            # a device can hand packets to the stack for some seconds after
+            # an agent restart (probe P1 run 1): wait it out
             alpha.succeed("sleep 45")
             outsider.succeed(f"ip route replace {alpha_pod4}/32 via {underlay['alpha']}")
-            for address, target in [(web4, "beta"), (alpha_pod4, "alpha")]:
+            targets = [(web4, "beta", "web"), (alpha_pod4, "alpha", "hostile-alpha")]
+            for address, node, _ in targets:
                 code, _ = outsider.execute(f"nc -z -w 3 {address} 8080")
-                info(f"K05d a pod on {target} and the outsider through a LAN link that is a Cilium device; kube step 7 closes it", "connects" if code == 0 else "refused")
+                verdict(f"K05d a pod on {node} does not answer the outsider through a LAN link that is a Cilium device", code != 0)
+                code, _ = outsider.execute(f"ping -c 2 -W 1 {address}")
+                verdict(f"K06d a pod on {node} does not answer the outsider's ping through a LAN link that is a Cilium device", code != 0)
             for node in cluster:
                 info(f"K05d what the kube table of {node.name} dropped", f"{drops(node, KUBE_TABLE, OUTSIDE_TO_CLUSTER)} packets")
+            # only the exact value opens: another value stays guarded
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside=yes")
+            alpha.succeed("sleep 10")
+            code, _ = outsider.execute(f"nc -z -w 3 {web4} 8080")
+            verdict("K05v a pod labelled clan.lol/outside=yes (not allow) does not answer the outsider", code != 0)
+            # control (K05o): the labelled pod answers on the same path, so
+            # the path is open and the policy closed it
+            alpha.succeed(f"{KUBECTL} label --overwrite pod web clan.lol/outside=allow")
+            opened = seconds_until(outsider, f"nc -z -w 3 {web4} 8080", limit=90, interval=3)
+            control("K05o/K05d a pod labelled clan.lol/outside=allow answers the outsider on the Cilium device", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+            # control: a namespace label opens every pod of the namespace
+            alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside=allow")
+            opened = seconds_until(outsider, f"nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
+            control("K05o/K05d the namespace label clan.lol/outside=allow opens the pod on alpha to the outsider", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside-")
+            closed = seconds_until(outsider, f"! nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
+            verdict("K05d the pod on alpha refuses the outsider again once the namespace label is gone", closed is not None, f"refused after {closed} s")
 
         print("HOSTILE SUMMARY")
         for key, safe, detail in RESULTS:

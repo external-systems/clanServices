@@ -181,7 +181,9 @@
         else null;
     };
 
-  mkTestBundle = settings: let
+  mkTestBundle = mkTestBundleWith {};
+  # `extra`: mkBundle arguments beside the defaults (D78: outsidePolicy)
+  mkTestBundleWith = extra: settings: let
     # The same data-plane resolution seam the distro services use
     # (D9/D10/D19/D49).
     dp = kube.resolveDataPlane {
@@ -189,31 +191,32 @@
       ciliumId = 1;
     };
   in
-    kube.render.mkBundle {
-      inherit
-        pkgs
-        settings
-        instanceName
-        manifestLabels
-        baseManifest
-        ;
-      kubenixSrc = inputs.kubenix;
-      profile = kube.render.mkCiliumValues {
-        inherit settings transportFacts instanceName;
+    kube.render.mkBundle ({
+        inherit
+          pkgs
+          settings
+          instanceName
+          manifestLabels
+          baseManifest
+          ;
+        kubenixSrc = inputs.kubenix;
+        profile = kube.render.mkCiliumValues {
+          inherit settings transportFacts instanceName;
+          k8sServiceHost = "kubeapi-test.example.org";
+          k8sServicePort = 6443;
+        };
+        pools = kube.render.resolvePools {
+          inherit settings members;
+          extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
+        };
+        podIPCidr = "10.1.0.0/16,fd10:1::/56";
+        clusterDNS = "10.2.0.10";
+        coreDNSImage = "${corednsVersions.repo}:${corednsVersions.tag}@${corednsVersions.digest}";
         k8sServiceHost = "kubeapi-test.example.org";
-        k8sServicePort = 6443;
-      };
-      pools = kube.render.resolvePools {
-        inherit settings members;
-        extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
-      };
-      podIPCidr = "10.1.0.0/16,fd10:1::/56";
-      clusterDNS = "10.2.0.10";
-      coreDNSImage = "${corednsVersions.repo}:${corednsVersions.tag}@${corednsVersions.digest}";
-      k8sServiceHost = "kubeapi-test.example.org";
-      bgp = dp.bgpBundle;
-      mesh = mkTestMesh {inherit settings;};
-    };
+        bgp = dp.bgpBundle;
+        mesh = mkTestMesh {inherit settings;};
+      }
+      // extra);
 
   bundle = mkTestBundle baseSettings;
   bundleAgain = mkTestBundle baseSettings;
@@ -775,6 +778,98 @@
     };
   };
 in {
+  # D78 (specs/design-kube.md §3.4): one clusterwide policy refuses
+  # `world` to every pod that is not labelled clan.lol/outside=allow
+  # (itself or its namespace); the ClusterMesh API server is labelled;
+  # outsidePolicy = false renders no policy.
+  test_outsidePolicy = let
+    policy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods";
+    off = builtins.fromJSON (mkTestBundleWith {outsidePolicy = false;} baseSettings).json;
+  in {
+    expr = {
+      inherit (policy) apiVersion;
+      inherit (policy.spec) ingressDeny enableDefaultDeny;
+      selector = policy.spec.endpointSelector.matchExpressions;
+      apiserver = (findObj "Deployment" "clustermesh-apiserver").spec.template.metadata.labels."clan.lol/outside";
+      offRendersNone = lib.all (o: o.kind != "CiliumClusterwideNetworkPolicy") off;
+    };
+    expected = {
+      apiVersion = "cilium.io/v2";
+      ingressDeny = [{fromEntities = ["world"];}];
+      enableDefaultDeny = {
+        ingress = false;
+        egress = false;
+      };
+      selector = [
+        {
+          key = "clan.lol/outside";
+          operator = "NotIn";
+          values = ["allow"];
+        }
+        {
+          key = "io.cilium.k8s.namespace.labels.clan.lol/outside";
+          operator = "NotIn";
+          values = ["allow"];
+        }
+      ];
+      apiserver = "allow";
+      offRendersNone = true;
+    };
+  };
+
+  # D78 (specs/design-kube.md §3.5): Cilium judges source ranges on
+  # every front; the admission policies refuse a Service that would
+  # answer every source and fill in the default ranges; null renders none.
+  test_serviceSources = let
+    sources = [
+      "10.0.0.1/32"
+      "fd00::1/128"
+      "10.1.0.0/16"
+    ];
+    objs = builtins.fromJSON (mkTestBundleWith {serviceSources = sources;} baseSettings).json;
+    find = kind: lib.findFirst (o: o.kind == kind && o.metadata.name == "clan-service-sources") null objs;
+    vap = find "ValidatingAdmissionPolicy";
+    map' = find "MutatingAdmissionPolicy";
+    cel = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16']";
+  in {
+    expr = {
+      flag = ciliumConfig."bpf-lb-source-range-all-types";
+      kinds = map (o: o.kind) (lib.filter (o: o.metadata.name == "clan-service-sources") objs);
+      allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+      validations = builtins.length vap.spec.validations;
+      failClosed = [
+        vap.spec.failurePolicy
+        map'.spec.failurePolicy
+      ];
+      patch = (builtins.head map'.spec.mutations).jsonPatch.expression;
+      exempt = map (e: e.key) (find "ValidatingAdmissionPolicyBinding").spec.matchResources.namespaceSelector.matchExpressions;
+      deny = (find "ValidatingAdmissionPolicyBinding").spec.validationActions;
+      noneByDefault = lib.all (o: o.metadata.name != "clan-service-sources") bundleObjects;
+    };
+    expected = {
+      flag = "true";
+      kinds = [
+        "MutatingAdmissionPolicy"
+        "MutatingAdmissionPolicyBinding"
+        "ValidatingAdmissionPolicy"
+        "ValidatingAdmissionPolicyBinding"
+      ];
+      allowed = cel;
+      validations = 4;
+      failClosed = [
+        "Fail"
+        "Fail"
+      ];
+      patch = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${cel}}]";
+      exempt = [
+        "clan.lol/service-sources"
+        "kubernetes.io/metadata.name"
+      ];
+      deny = ["Deny"];
+      noneByDefault = true;
+    };
+  };
+
   test_ciliumValues_nativeAndMtu = {
     expr = {
       inherit
@@ -2495,7 +2590,9 @@ in {
       bgpResourceCount = builtins.length bgpKinds;
       flag = cm."enable-bgp-control-plane";
       fabricPoolAbsent = fabricPool == null;
-      apiserverNodePort = apiserver != null && apiserverSvc.spec.type == "NodePort";
+      # D78, H22: node-port exposure is a LoadBalancer Service with a
+      # class no controller serves
+      apiserverNodePort = apiserver != null && apiserverSvc.spec.type == "LoadBalancer" && apiserverSvc.spec.loadBalancerClass == "clan.lol/node-port";
     };
     expected = {
       bgpResourceCount = 0;
@@ -2623,6 +2720,10 @@ in {
         poolLabel = apiserverService.metadata.labels."clan.lol/pool";
         ipPolicy = apiserverService.spec.ipFamilyPolicy;
         hasNodePort = apiserverService.spec.ports ? nodePort;
+        # D78: the peers dial the address, never a NodePort; the members
+        # (and the peers' members) are the source ranges
+        allocateNodePorts = apiserverService.spec.allocateLoadBalancerNodePorts;
+        ranges = apiserverService.spec.loadBalancerSourceRanges;
       };
       usersEmptySingleton = remoteUsers == "users:\n";
       clustermeshEnable = ciliumConfig."clustermesh-enable";
@@ -2653,6 +2754,11 @@ in {
         poolLabel = "test-fabric";
         ipPolicy = "SingleStack";
         hasNodePort = false;
+        allocateNodePorts = false;
+        ranges = [
+          "10.0.0.1/32"
+          "10.0.0.2/32"
+        ];
       };
       usersEmptySingleton = true;
       clustermeshEnable = "true";
@@ -2660,9 +2766,10 @@ in {
     };
   };
 
-  # Node-port exposure: NodePort service on the default port 32379, ETP
-  # Local, replicas = selected node count, per-machine node affinity, no
-  # loadBalancerClass (the apiserver rejects it on NodePort services).
+  # Node-port exposure (D78, H22): a LoadBalancer Service with the class
+  # clan.lol/node-port (no controller serves it, so it gets no address),
+  # its fixed NodePort 32379 answering the source ranges only, ETP Local,
+  # replicas = selected node count, per-machine node affinity.
   test_clustermeshNodePortExposure = {
     expr = let
       d = findObjKind bundleNodePortObjects "Deployment" "clustermesh-apiserver";
@@ -2677,15 +2784,20 @@ in {
       type = s.spec.type;
       etp = s.spec.externalTrafficPolicy;
       nodePort = lib.head (map (port: port.nodePort) s.spec.ports);
-      hasClass = s.spec ? loadBalancerClass;
+      class = s.spec.loadBalancerClass;
+      ranges = s.spec.loadBalancerSourceRanges;
     };
     expected = {
       replicas = 2;
       machineAffinity = ["machine:node-1,node-2"];
-      type = "NodePort";
+      type = "LoadBalancer";
       etp = "Local";
       nodePort = 32379;
-      hasClass = false;
+      class = "clan.lol/node-port";
+      ranges = [
+        "10.0.0.1/32"
+        "10.0.0.2/32"
+      ];
     };
   };
 
@@ -2703,6 +2815,8 @@ in {
       dnsAnnotation = s.metadata.annotations."external-dns.alpha.kubernetes.io/hostname";
       noLbipam = !(s.metadata.annotations ? "lbipam.cilium.io/ips");
       replicas = d.spec.replicas;
+      # the provider's balancer: its sources are the operator's (day-2)
+      noRanges = !(s.spec ? loadBalancerSourceRanges);
     };
     expected = {
       type = "LoadBalancer";
@@ -2711,6 +2825,7 @@ in {
       dnsAnnotation = "mesh.test.example.org";
       noLbipam = true;
       replicas = 2;
+      noRanges = true;
     };
   };
 
@@ -3563,9 +3678,11 @@ in {
     };
   };
 
-  # K3: the init guard waits for the fabric and fails closed; the
-  # override file lets the operator start a new cluster.
-  test_initGuardFailsClosed = let
+  # D78: the init decider waits for the fabric, founds only on `empty`
+  # from every member, refuses on `data`/`joined` and on silence at the
+  # deadline, turns the rejoin marker into the joiner drop-in and never
+  # removes the drop-in; the found marker allows one start.
+  test_initDeciderLogic = let
     unit =
       (kube.nixos.mkInitGuard {
         pkgs = {
@@ -3580,17 +3697,28 @@ in {
           "10.0.0.2"
           "fd00::3"
         ];
-        overrideFile = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
+        beaconPort = 9443;
+        foundMark = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
+        rejoinMark = "/var/lib/rancher/k3s/server/rejoin-test";
+        rejoinDropin = "/etc/rancher/k3s/config.yaml.d/90-rejoin-test.yaml";
+        joinUrl = "https://kubeapi-test.clan:7443";
       }).systemd.services.k3s-test-init-guard;
     script = unit.serviceConfig.ExecStart.text;
+    has = text: lib.hasInfix text script;
   in {
     expr = {
-      inherit (unit) after;
-      inherit (unit.environment) INIT_GUARD_ETCD_DIR INIT_GUARD_PORT INIT_GUARD_PEERS INIT_GUARD_OVERRIDE INIT_GUARD_WAIT;
-      refusedMeansNoCluster = lib.hasInfix ''*"Connection refused"*) ;;'' script;
-      unknownKeepsWaiting = lib.hasInfix ''*) unknown="$unknown $peer" ;;'' script;
-      refusesAtDeadline = lib.hasInfix ''-ge "$deadline" ]'' script;
-      overrideConsumed = lib.hasInfix ''rm -f "$INIT_GUARD_OVERRIDE"'' script;
+      inherit (unit) after requiredBy;
+      inherit (unit.environment) INIT_GUARD_PEERS INIT_GUARD_BEACON_PORT INIT_GUARD_WAIT;
+      emptyIsFine = has "empty) ;;";
+      remembered = has "data | joined) remembered=";
+      silentIsUnknown = has ''*) silent="$silent $peer" ;;'';
+      refusesOnMemory = has ''if [ -n "$remembered" ]; then'';
+      refusesAtDeadline = has ''-ge "$deadline" ]'';
+      foundConsumed = has ''rm -f "$INIT_GUARD_FOUND"'';
+      dropinNeverRemoved = !(has ''rm -f "$INIT_GUARD_REJOIN_DROPIN"'');
+      # the joiner check comes before the etcd check (a failed join
+      # leaves an etcd directory without data)
+      joinerFirst = lib.hasInfix ''if [ -d "$INIT_GUARD_ETCD_DIR" ]'' (lib.last (lib.splitString ''if [ -e "$INIT_GUARD_REJOIN_DROPIN" ]'' script));
     };
     expected = {
       after = [
@@ -3598,15 +3726,54 @@ in {
         "ifstate.service"
         "frr.service"
       ];
-      INIT_GUARD_ETCD_DIR = "/var/lib/rancher/k3s/server/db/etcd";
-      INIT_GUARD_PORT = "6443";
+      requiredBy = ["k3s.service"];
       INIT_GUARD_PEERS = "10.0.0.2 fd00::3";
-      INIT_GUARD_OVERRIDE = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
+      INIT_GUARD_BEACON_PORT = "9443";
       INIT_GUARD_WAIT = "300";
-      refusedMeansNoCluster = true;
-      unknownKeepsWaiting = true;
+      emptyIsFine = true;
+      remembered = true;
+      silentIsUnknown = true;
+      refusesOnMemory = true;
       refusesAtDeadline = true;
-      overrideConsumed = true;
+      foundConsumed = true;
+      dropinNeverRemoved = true;
+      joinerFirst = true;
+    };
+  };
+
+  # D78: the state beacon listens on the node addresses with FreeBind,
+  # one connection per answer, in a sandbox without network or
+  # capabilities, and answers data / joined / empty.
+  test_stateBeacon = let
+    cfg = kube.nixos.mkStateBeacon {
+      pkgs.writeShellScript = name: text: {inherit name text;};
+      namePrefix = "k3s-test";
+      dataDir = "/var/lib/rancher/k3s";
+      addresses = [
+        "10.0.0.1"
+        "fd00::1"
+      ];
+      port = 9443;
+    };
+    service = cfg.systemd.services."k3s-test-state@";
+  in {
+    expr = {
+      inherit (cfg.systemd.sockets.k3s-test-state.socketConfig) ListenStream FreeBind Accept;
+      inherit (service.serviceConfig) PrivateNetwork CapabilityBoundingSet ProtectSystem StandardOutput;
+      words = map (w: lib.hasInfix "echo ${w}" service.serviceConfig.ExecStart.text) ["data" "joined" "empty"];
+    };
+    expected = {
+      ListenStream = [
+        "10.0.0.1:9443"
+        "[fd00::1]:9443"
+      ];
+      FreeBind = true;
+      Accept = true;
+      PrivateNetwork = true;
+      CapabilityBoundingSet = "";
+      ProtectSystem = "strict";
+      StandardOutput = "socket";
+      words = [true true true];
     };
   };
 }
