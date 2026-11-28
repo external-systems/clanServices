@@ -245,7 +245,6 @@ in {
           servers.hostPorts = true;
           home.fabric = true;
         };
-        fabricSource.ipv4 = "192.168.77.1";
       };
     };
     nodeTable = node.networking.nftables.tables.router.content;
@@ -259,11 +258,10 @@ in {
       );
       # both directions, and the way in ahead of connection tracking
       zoneIn = lib.hasInfix ''iifname { "enp2s0" } oifname != ${mine} accept comment "fabric zone to unzoned: home"'' nodeTable;
-      # the named source for IPv4, the outgoing link's address for IPv6;
-      # never towards Cilium's links: there the host keeps its address
-      # and Cilium sees `world` (SPEC.md H21)
-      source4 = lib.hasInfix ''iifname { "enp2s0" } oifname != ${mine} oifname != { "cilium*", "lxc*" } meta nfproto ipv4 snat ip to 192.168.77.1 comment "fabric zone to unzoned"'' nodeTable;
-      source6 = lib.hasInfix ''iifname { "enp2s0" } oifname != ${mine} oifname != { "cilium*", "lxc*" } meta nfproto ipv6 masquerade comment "fabric zone to unzoned"'' nodeTable;
+      # nothing is translated: the zone's networks are this member's
+      # fabric origin (SPEC.md D77, round 73), so the host keeps its
+      # address on every path and Cilium sees `world` (SPEC.md H21)
+      untranslated = !(lib.hasInfix "comment \"fabric zone to unzoned\"" nodeTable);
       zoneOut = lib.hasInfix ''iifname != ${mine} oifname { "enp2s0" } accept comment "unzoned to fabric zone: home"'' nodeTable;
       beforeTracking = let
         at = needle: lib.stringLength (builtins.head (lib.splitString needle nodeTable));
@@ -275,11 +273,31 @@ in {
       wanPort = true;
       hostPorts = [true];
       zoneIn = true;
-      source4 = true;
-      source6 = true;
+      untranslated = true;
       zoneOut = true;
       beforeTracking = true;
       inside = ["enp2s0"];
+    };
+  };
+  # G32, SPEC.md D77 (round 73): the static networks of the fabric
+  # zones are the machine's fabric origin; no fabric zone, no export
+  test_fabricOrigin = {
+    expr = let
+      origins = inventory:
+        map (value: value.fabric_origin.prefixes) (
+          builtins.filter (value: value ? fabric_origin) (
+            builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "router") (mkEvaled inventory).config.exports)
+          )
+        );
+    in {
+      withZone = origins (lib.recursiveUpdate baseInventory {
+        instances.edge.roles.router.machines.router.settings.zones.home.fabric = true;
+      });
+      without = origins baseInventory;
+    };
+    expected = {
+      withZone = [["192.168.10.0/24" "fd00:10:1::/64"]];
+      without = [];
     };
   };
   test_export = {

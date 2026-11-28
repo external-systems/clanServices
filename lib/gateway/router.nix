@@ -90,36 +90,17 @@
   #   lets it reach only pods labelled `clan.lol/outside=allow` (SPEC.md
   #   H21). The answer leaves past netfilter, as above.
   # - Towards every other unzoned link (a fabric's WireGuard links: pods
-  #   and members on other machines) the flow is translated to
-  #   `fabricSource`: the fabric's WireGuard accepts the machine's own
-  #   sources only, and the answer then returns through this machine's
-  #   stack. Open (G32): routed-fabric does not carry a zone's prefixes,
-  #   so a pod on another machine sees this machine's address.
+  #   and members on other machines) the host keeps its address too:
+  #   the router service publishes the fabric zones' networks as this
+  #   member's fabric origin (SPEC.md D77), routed-fabric carries them
+  #   as this machine's own sources and routes them back here. A pod on
+  #   another node sees `world` as well (H21). Nothing is translated.
   fabricZones = builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) lanZones);
   fabricLinks = quoted (zonesOf fabricZones);
   fabricNames = lib.concatStringsSep ", " fabricZones;
-  # Cilium's links on a machine that is a cluster member (the names
-  # routed-fabric and the kube guard use too)
-  podLinks = quoted ["cilium*" "lxc*"];
   fabricIn = lib.optionalString (fabricZones != []) ''
     iifname ${fabricLinks} oifname != ${mine} accept comment "fabric zone to unzoned: ${fabricNames}"
   '';
-  # The source a fabric zone's flow gets on a non-pod unzoned link: the
-  # address the owner names (a node's fabric address), else the outgoing
-  # link's.
-  fabricNat = lib.optionalString (fabricZones != []) (lib.concatMapStrings (family: let
-    address = cfg.fabricSource.${family};
-    proto =
-      if family == "ipv4"
-      then "ip"
-      else "ip6";
-  in ''
-    iifname ${fabricLinks} oifname != ${mine} oifname != ${podLinks} meta nfproto ${family} ${
-      if address == null
-      then "masquerade"
-      else "snat ${proto} to ${address}"
-    } comment "fabric zone to unzoned"
-  '') ["ipv4" "ipv6"]);
   unzonedRules =
     ''
       iifname != ${mine} oifname ${wan} accept comment "unzoned: internet"
@@ -316,18 +297,6 @@ in {
         description = "UDP ports of the router itself that the WAN may reach.";
       };
     };
-    fabricSource = {
-      ipv4 = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "The IPv4 source a fabric zone's flow gets on an unzoned link that is not one of Cilium's (G32); null: the outgoing link's address.";
-      };
-      ipv6 = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "The IPv6 source a fabric zone's flow gets on an unzoned link that is not one of Cilium's (G32); null: the outgoing link's address.";
-      };
-    };
     domain = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -464,7 +433,6 @@ in {
             chain postrouting {
               type nat hook postrouting priority srcnat;
               oifname ${wan} meta nfproto ipv4 masquerade
-              ${fabricNat}
             }
             chain wan {
               type filter hook prerouting priority raw;

@@ -207,8 +207,8 @@ round 72, the one-shot PR).
   replaces `unzoned.zones`; `unzoned.source` is `fabricSource`. A
   fabric zone's host keeps its address towards the machine's own pods
   (Cilium sees `world`, SPEC.md H21); towards other machines it still
-  carries `fabricSource` (open: the fabric does not carry a zone's
-  networks).
+  carried `fabricSource` (closed in round 73: the zone's networks are
+  the router's fabric origin, `fabricSource` is deleted).
 
 
 
@@ -1107,12 +1107,10 @@ any code (AGENTS.md rule 3).
       client's next packet. The rule for packets from the zone is
       therefore stateless and stands before the tracking rules. Towards
       an unzoned link that is not Cilium's (a fabric's WireGuard: pods
-      and members on other machines) the flow is **translated** to
-      `fabricSource` (default: the machine's fabric address, read from
-      its `node_transport` export, round G10; the fabric's WireGuard
-      accepts the machine's own sources only, and the answer then
-      returns through the router's stack). Towards Cilium's links (the
-      machine's own pods) the zone's host keeps its address (G32). For a
+      and members on other machines) the flow was **translated** to the
+      machine's fabric address until round 73; now the zone's networks
+      are the machine's fabric origin (SPEC.md D77) and the host keeps
+      its address on every link (G32). For a
       zone without `fabric` the router drops what the zone sends
       towards unzoned links: no connection forms, but it cannot stop a
       single packet from a pod on the router itself into the zone;
@@ -1383,21 +1381,24 @@ any code (AGENTS.md rule 3).
     Service that should admit the zone names the zone's networks
     (`zones.<name>.prefixes`: the static networks of the zone's link,
     IPv4 and IPv6) in its source ranges.
-  - **Open (design change of round G14).** Towards pods and members on
-    other machines the flow is translated to `fabricSource`, by
-    default the machine's fabric address: a cluster member, so Cilium
-    there sees `remote-node`, and H21 does not hold for pods on other
-    machines. The draft (design §3.9 b) kept the translation and did
-    not see it. The fix is routed-fabric's: carry a router's fabric
-    zone networks as that machine's routes and sources (WireGuard ACL,
-    FRR lists, the guard's sets; delegated prefixes are runtime and
-    stay out), then the router stops translating. Until then
-    `router-kube` prints it as an `info` line.
-  *(implemented round G14; `router-kube` phase "H21" (the home client
-  reaches a labelled pod on each node, the control; an unlabelled pod on
-  the router's node refuses it; the other node an `info` line), the
+  - **Closed in round 73 (SPEC.md D77, the fabric origin).** Round G14
+    still translated flows towards other machines to `fabricSource`
+    (a cluster member, so H21 did not hold there). Now the router
+    service exports the static networks of its fabric zones as
+    `fabric_origin.prefixes`; routed-fabric originates them from this
+    member only, exactly, and every member consumes them (WireGuard
+    ACL, FRR lists, the guard's sets; delegated prefixes are runtime
+    and stay out). The router translates nothing towards the fabric,
+    and `fabricSource` is deleted: it had no job left. A zone's host
+    keeps its own address on every node, so Cilium sees `world`
+    everywhere.
+  *(implemented round G14 and round 73; `router-kube` phase "H21" (the
+  home client reaches a labelled pod on each node, the control; beta
+  sees the client's own address, the control of the other node; an
+  unlabelled pod on either node refuses it), the
   default-deny phase (zone `servers` without `fabric` reaches no pod);
-  nix-unit `test_node`, `test_fabricZoneFact`, `test_fabricDefaultOff`.
+  nix-unit `test_node`, `test_fabricZoneFact`, `test_fabricDefaultOff`,
+  `test_fabricOrigin`.
   NOT-RUN until the one-shot full run, with kube step 7's policy)*
 
 - **G33 The beacon is inside the gateway's own `pool6`** (round G14;

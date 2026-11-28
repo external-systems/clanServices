@@ -31,10 +31,9 @@
 #     SPEC.md D73) reaches pods on both nodes;
 #   - SPEC.md H21 (G32): a host of the fabric zone is `world` for
 #     Cilium: it reaches a pod labelled `clan.lol/outside=allow` (the
-#     positive control) and not an unlabelled pod on the router's node.
-#     On the other node it arrives with the router's fabric address
-#     (`fabricSource`), a member: an `info` line until routed-fabric
-#     carries the zone's networks;
+#     positive control) and not an unlabelled pod, on either node. The
+#     zone's networks are the router's fabric origin (SPEC.md D77), so
+#     the host keeps its address on the other node too (round 73);
 #   - a NodePort does not answer on the WAN address (D69);
 #   - a restart of nftables and an IfState apply leave all of it working.
 {inputs}: {
@@ -191,8 +190,8 @@ in
               };
               # G32: the home zone and the cluster's pods and services
               # reach each other; its link is inside the fabric (D73).
-              # Towards beta its flows get alpha's fabric address, which
-              # the router reads from the fabric's export
+              # Its networks are alpha's fabric origin (D77): towards
+              # beta its hosts keep their own addresses
               home.fabric = true;
             };
             dns = {
@@ -497,10 +496,19 @@ in
                   # router does not translate towards Cilium's links)
                   reached, detail = home_reaches(pod4("alpha"), "unlabelled pod on alpha")
                   check(not reached, "the home client does not reach an unlabelled pod on the router's node", detail)
-                  # G32 open: towards beta the flow carries alpha's fabric
-                  # address (`fabricSource`), a cluster member
+                  # The other node (round 73): the home zone's networks are
+                  # alpha's fabric origin (SPEC.md D77), so the flow reaches
+                  # beta with the client's own address, untranslated. The
+                  # control: beta sees the client's address on the way to
+                  # its labelled pod.
+                  beta.succeed("rm -f /tmp/h21; systemd-run --unit=h21 -p StandardOutput=file:/tmp/h21 /run/current-system/sw/bin/timeout 15 /run/current-system/sw/bin/tcpdump -nli any -c 4 tcp port 8080 and src host " + CLIENT4)
+                  beta.wait_until_succeeds("systemctl is-active h21.service >/dev/null && sleep 1", timeout=10)
+                  reached, detail = home_reaches(pod4("open-beta"), "labelled pod on beta, traced")
+                  beta.execute("sleep 2; systemctl stop h21.service 2>/dev/null")
+                  seen = beta.execute("cat /tmp/h21")[1]
+                  check(reached and CLIENT4 in seen, "control: the home client's own address arrives on beta", f"{detail}; beta saw: {seen.strip()[:300]!r}")
                   reached, detail = home_reaches(pod4("beta"), "unlabelled pod on beta")
-                  print(f"INFO H21 the home client to an unlabelled pod on another node: reached={reached} ({detail}); a verdict once routed-fabric carries the zone's networks (specs/gateway.md G32)")
+                  check(not reached, "the home client does not reach an unlabelled pod on another node", detail)
               print("ROUTER_KUBE_H21_OK")
 
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):

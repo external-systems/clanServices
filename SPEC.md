@@ -24,6 +24,18 @@ branch) and the schema reset.** One commit per topic:
   lose `Wants=`: since N51 `ifstate.service` is the whole transaction,
   and a restart of a translator must not run one. nix-unit
   `test_unitsRetry` (`joolStartsNoApply`).
+- **The router side of the fabric origin; H21 on every node (G32
+  closed).** The router service exports the static networks of its
+  zones with `fabric = true` as `fabric_origin.prefixes` (D77);
+  routed-fabric originates them from that member only and every member
+  routes them there. The router no longer translates a fabric zone's
+  flows towards the fabric, and `fabricSource` is deleted (it had no
+  job left). A zone's host keeps its own address on every node, so
+  Cilium sees `world` everywhere. `router-kube` "H21": the other node is
+  a verdict now (an unlabelled pod on beta refuses the home client),
+  with its control (beta sees the client's own address on the way to
+  its labelled pod). nix-unit `test_node` (`untranslated`),
+  `test_fabricOrigin`.
 
 **Round 72 (2026-11-28): the gateway part of the one-shot PR (waves 3
 and 4 of the round-61 target design: `specs/design-gateway.md` §8 rows

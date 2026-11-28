@@ -38,13 +38,11 @@ What may cross between the two sides is named, default deny:
   is `world`: it reaches only pods labelled `clan.lol/outside=allow`,
   or pods in a namespace with that label (SPEC.md H21). A Service
   front also checks its source ranges: name the zone's networks there.
-- **The source pods see.** Towards this machine's own pods the zone's
-  host keeps its address. Towards pods and members on other machines
-  the flow leaves with the node's fabric address, read from the fabric
-  (`fabricSource.ipv4` and `.ipv6` override it), because the fabric
-  carries the machine's own sources only. Open (G32): such a pod sees
-  a cluster member, so H21 holds only for this machine's own pods until
-  the fabric carries the zone's networks.
+- **The source pods see.** The zone's host keeps its own address on
+  every path. The router publishes the static networks of its fabric
+  zones as its fabric origin (`fabric_origin`); routed-fabric carries
+  them as this machine's own routes and sources. So every pod, on this
+  node or another, sees `world` (H21). Nothing is translated.
 - `wanPorts.tcp`, `wanPorts.udp`: ports of the router itself that the
   WAN may reach. Empty by default: nothing enters. **Name 22 here
   before the first deploy if you deploy over the WAN.**

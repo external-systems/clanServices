@@ -58,7 +58,6 @@ Your home box is both. Since 2026-11-25 the service is built for it.
 | Setting | Default | Meaning |
 |---|---|---|
 | `zones.<zone>.fabric` | off | zone `<zone>` and the cluster's pods and Services may reach each other, both ways; the zone's port is inside the cluster network (SPEC.md D73), so its firewall lets the zone's hosts through. Without it the router drops what the zone sends to the cluster |
-| `fabricSource.ipv4`, `.ipv6` | the node's cluster-network address; without one, the outgoing port's address | the address a zone's traffic to **other** machines appears to come from. The router reads it from the cluster network. Set it only to override |
 | `zones.<zone>.hostPorts` | off | the zone may reach the ports the machine opens to everyone, such as the cluster network's WireGuard ports. Turn it on for the zone that holds your other nodes |
 | `wanPorts.tcp`, `wanPorts.udp` | empty | ports of the router itself that the internet may reach. Both firewalls open them (G29) |
 
