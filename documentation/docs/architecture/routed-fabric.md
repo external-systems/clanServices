@@ -47,8 +47,8 @@ topology:
 
 Whether a machine speaks to the **outside** is a second orthogonal,
 optional per-machine switch, `border` (D56): upstream BGP peers,
-owned-prefix filtering, forwarding, optional NDP (proxy-NDP), and
-authorized external/fabric transit. A border gets **no automatic admin
+transit tunnels (D77), owned-prefix filtering and optional NDP
+(proxy-NDP). A border ends outside traffic; it relays none. A border gets **no automatic admin
 DNS** — access still governs consumption.
 
 Topology, access, and border are fully orthogonal and composable: **a
@@ -188,14 +188,16 @@ following the default route.
 
 Two consequences:
 
-- **External-transit links may carry default entries as a crypto ACL**
-  without installing a default route. The `0.0.0.0/0` / `::/0` entries
-  authorize inbound transit traffic; whether the kernel default-routes
-  through the fabric is a separate, explicit decision.
-- **Internet ingress needs source-policy return.** A machine reached from
-  the Internet via the fabric must answer out the same fabric egress;
-  routed-fabric renders the policy-routing rules that make return traffic
-  follow the correct adjacency instead of the host default route. **NAT
+- **No fabric link carries outside sources.** Outside traffic for a
+  border's prefixes arrives by a **transit tunnel** (D77): its own
+  WireGuard link, outside the fabric, beside any fabric adjacency of
+  the same two machines. Only the border holds a 0/0 ACL, and only on
+  the tunnel; the upstream end accepts the owned prefixes only and keeps
+  the fabric's, the clusters' and the owned prefixes out of the tunnel
+  as sources.
+- **Internet ingress returns by the tunnel.** Replies from an owned
+  prefix take a policy table whose default is the tunnel, instead of
+  the host default route. **NAT
   borders have no automatic conntrack sharing**: existing-flow failover
   requires a separate state mechanism; new flows take whichever border
   policy selects (D56).
@@ -234,6 +236,15 @@ install remote pod-pool blocks and advertised VIPs regardless of `access`
 Ordinary clients never receive pod or ClusterIP routes, and `cluster.local`
 is never served to them. `border` changes what a machine may originate
 and transit — never what it automatically gets to consume.
+
+Every member consumes the other members' loopbacks **by pool** (D77): a
+host route (`/32`, `/128`) out of the loopback pools, not one entry per
+member. So a member that joins changes its spines' rendering and nothing
+on any other leaf: no FRR list, WireGuard ACL or guard set moves, and the
+new member is reachable as soon as its spines are deployed. What a member
+may **originate** stays exact: a spine imports from a leaf only that
+leaf's own addresses. A spine could announce an unallocated loopback;
+spines are trusted.
 
 Member-facing DNS is NOT part of the MVP (D22 amended 2026-10-25): the
 fabric and the bootstrap bundle render no cluster DNS zones for members,

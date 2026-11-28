@@ -41,7 +41,7 @@ part. "Open" is what no test shows yet.
 | **Steam Deck** | default: NetworkManager, Tailscale, Wi-Fi and wired ad hoc | `netif-desktop`, `netif-wifi` | gamescope and Steam's own network settings: one check on the Deck |
 | | `developer`: fabric leaf, Tailscale, WireGuard, a dock | `netif-modes`, `netif-registry`, `netif-hotplug` | |
 | **euc-hel-0** (Hetzner bare metal) | RKE2 with Cilium on netif, FRR, static addresses | `rke2-data-plane-netif` | |
-| | ClusterMesh, Tailscale, WireGuard | `rke2-clustermesh*`, `netif-registry`, `routed-fabric-netif` | |
+| | ClusterMesh, Tailscale, WireGuard | `rke2-clustermesh*`, `netif-registry`, `routed-fabric` | |
 | | guests with their own public address and MAC | `netif-vmhost` (bridge MAC, VLAN members, guest ports kept) | a real KubeVirt with Multus guest |
 | | a bad change does not lock you out | `netif-guard` | |
 | **Gaming desktop** | default: KDE, NetworkManager, static LAN | `netif-desktop` (static IPv4 and IPv6 profile) | |

@@ -63,6 +63,9 @@ in {
         # Cilium MTU: the minimum interface MTU (D58, invariant 21).
         mtu = minMtu;
         interfaces = sorted ifaceNames;
+        # D77: the interfaces that carry only fabric sources; a transit
+        # tunnel (`outside`) is a Cilium device but never trusted
+        fabricInterfaces = sorted (builtins.filter (name: !(interfaces.${name}.outside or false)) ifaceNames);
         endpoint = transport.endpoint or null;
         port = transport.port or null;
         service = transport.service or null;

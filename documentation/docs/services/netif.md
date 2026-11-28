@@ -146,8 +146,8 @@ producer-owned, non-secret, and exposed through `readOnly = true` options;
 see [Network diagrams](../architecture/network-diagrams.md).
 
 RA-enabled links use `accept_ra = 2` on machines with actual forwarding
-intent (spines, borders with `border.forwarding = true`, and k3s/rke2
-nodes), so SLAAC default routes survive while forwarding is enabled. The
+intent (spines, the upstream ends of routed-fabric transit tunnels, and
+k3s/rke2 nodes), so SLAAC default routes survive while forwarding is enabled. The
 final literal `targetHost`, including an explicit override without netif,
 is rejected if it names a fabric loopback, transfer, or tunnel address;
 IPv6 is normalized before comparison and deployment stays on the underlay.

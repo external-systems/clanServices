@@ -704,7 +704,7 @@ Deleted with this: adjacency options `externalTransit`, `sourceReturn`,
 is never transit).
 
 **Decided: the owner said yes (O1).** The fallback of the first draft
-is removed.
+is removed. **Built in round 69 (D77, §8.3).**
 
 **VERIFIED-VM by probe** (`probe-transit-split`, 2026-11-27;
 `services/routed-fabric/tests/vm/probe-transit.nix`, verdicts in
@@ -969,7 +969,8 @@ border`), 1519.
 
 ### 3.9 Keys
 
-- **One key pair per adjacency end** (R-A11). **NOT-RUN.** Replaces the machine key
+- **One key pair per adjacency end** (R-A11). **Built in round 69**
+  (D77; `hostile-fabric` P3c, P3d). Replaces the machine key
   (`default.nix:1068-1079`, `1584-1600`).
   ```nix
   keyGenerator = remoteName: "${adjacencyGeneratorBase remoteName}-key";   # not shared
@@ -986,7 +987,8 @@ border`), 1519.
   Transit tunnels get the same with `transitKey`.
   The committed eval fixtures under `tests/fixtures/vars/per-machine/*`
   need the new generator directories.
-- **Preshared key per adjacency. VERIFIED-VM** (probe P3,
+- **Preshared key per adjacency. VERIFIED-VM** (built in round 69, D77;
+  transit tunnels too) (probe P3,
   `hostile-fabric` P3 and P3b). One *shared secret* generator per
   adjacency, beside the three shared public ones, rendered as IfState
   `preshared_key`. It is the service's first shared secret and the only
@@ -1083,6 +1085,60 @@ border`), 1519.
     nftables` deletes and reloads it; the sessions stayed up and the
     guard was back (FINDING I15), with a short window without it.
     NixOS reloads on a deploy; nobody should restart it by hand.
+
+### 3.12 A member's declared networks (fabric origin)
+
+**Added in round 69** (SPEC.md D77), from the gateway's G32
+(`specs/gateway.md`): a router zone with `fabric = true` reaches pods on
+the router's own node with its hosts' own addresses (Cilium sees
+`world`, H21), but towards other machines the router translated the
+zone to its fabric address, because the fabric carried only a member's
+own sources. Cilium there saw a cluster member, and H21 did not hold:
+an unowned bypass.
+
+The contract (routed-fabric's side):
+
+- **`fabric_origin` export** (`services/routed-fabric/fabric-origin-interface.nix`):
+  `{ prefixes = [ <cidr> … ]; }`, published per machine by the service
+  that owns the networks. routed-fabric lists it in its manifest
+  `exports.inputs` and reads every `fabric_origin` export of a member
+  (`fabricOriginOf`), from the inventory, never from the wire.
+- **Origination.** The member renders `network <prefix>` (FRR needs the
+  connected route, so a prefix is announced while its link is up). Its
+  spines import it from that member only, exact match (the `extra`
+  field of `originRoutes`), so it is in that link's sources (WireGuard
+  ACL, the guard's link chain) and in no other link's.
+- **Consumption.** Every other member consumes every member's fabric
+  origin (the `extra` field of `consumptionRoutes`): a node that
+  answers a zone's host needs the route back. The spine pair carries it.
+- **Assertion.** A fabric origin is a CIDR, outside `F`, outside every
+  cluster's pod and Service CIDRs, and no other member's.
+- **The guard** needs no rule: on the member the zone's link is inside
+  (`fabricInside`, set by its owner), and on every other member the
+  prefix is in the link contract like a loopback.
+
+The router's side (gateway area; for the integrator, on top of G32):
+`services/router` adds `"fabric_origin"` to `manifest.exports.out` and
+exports `fabric_origin.prefixes` = the static networks of every zone
+with `fabric = true` (the `zones.<name>.prefixes` of G32, computed from
+the machine's own `netif` export, links with that zone label); the
+flake modules that evaluate the router beside routed-fabric register
+`exportInterfaces.fabric_origin`; `lib/gateway/router.nix` drops the
+translation of a fabric zone's flows to `fabricSource` towards
+non-Cilium unzoned links (the zone's hosts keep their addresses on
+every path). Delegated prefixes are runtime and stay out: a delegated
+network is not carried (its hosts reach the fabric only if translated,
+which G32 must then keep for them, or not at all).
+
+Proof: `hostile-fabric` Z1 (a host of the victim's declared network
+pings a spine; the spine sees the host's own address), Z2 (the spine
+accepts the network from its member, the control; a rogue member
+originates it and the spine refuses it, the route stays on the victim),
+Z3 (the rogue sends from inside the network: nothing arrives); nix-unit
+`test_fabricOriginCarried`. The H21 verdict on a kube node (a zone's
+host reaching a pod on another node is `world`: refused without the
+label, allowed with it) belongs in `router-kube`'s phase "H21" once the
+router exports `fabric_origin` and kube step 7's policy is in.
 
 ## 4. The design ideas, one by one
 
@@ -1201,7 +1257,7 @@ second edits them): `netif-guard.service` goes away (one transaction
 in `ifstate.service`) and `netif-dhcpcd-<if>.service` becomes
 `netif-dhcpcd@<if>.service`. `services/routed-fabric/tests/vm/suite.nix:41`
 asserts `systemctl is-active netif-guard.service` (suite
-`routed-fabric-netif`); `lib/kube-cluster/tests/vm/join.nix:121` and
+`routed-fabric`, which `routed-fabric-netif` was folded into in round 69); `lib/kube-cluster/tests/vm/join.nix:121` and
 `data-plane.nix:61` do the same. Replace each by a check of
 `ifstate.service`'s result.
 
@@ -1404,11 +1460,11 @@ hunks from it; the lists below say which.
 | 1 | Link contract, zone guard, session rules | **implemented** (SPEC.md round 62, D73) | `hostile-fabric` F01..F17, C01..C04, F23..F25 |
 | 2 | Link contracts in nft, topology, leak guard | **implemented** (round 62); K40 lands with the kube step | F18, F19, F21, F22, S01..S03, F26, F27; kube K40 |
 | 3 | Options and filters | **implemented** (SPEC.md round 66, D75) | nix-unit `hardening.*`; kube K43 (was "K42" here; the kube suite used K42 first) |
-| 4 | Transit tunnels | probe ran (§3.4); service NOT-RUN | T00..T08 |
+| 4 | Transit tunnels | **implemented** (SPEC.md round 69, D77) | `routed-fabric-transit` T00..T08; nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport` |
 | 5 | Link hardening (no GTSM) | **implemented** (round 66, D75) | F20, F20c (A8 as a verdict); kube K44 (P6 rendered) |
-| 6 | Keys per adjacency | preshared key: probe P3; key pairs NOT-RUN | P3, P3b |
+| 6 | Keys per adjacency | **implemented** (SPEC.md round 69, D77) | `hostile-fabric` P3, P3b, P3c, P3d; nix-unit `test_keysPerLink` |
 | 7 | Fail closed | **implemented** (round 66, D75) | F21, F21b, F26, F26b, F27; P2; `routed-fabric-fail-closed` |
-| 8 | Consumption by pool | NOT-RUN | — |
+| 8 | Consumption by pool | **implemented** (SPEC.md round 69, D77) | nix-unit `test_memberJoinTouchesSpinesOnly`, `test_sharedHostPrefixList`; `hostile-fabric` F12..F16 and every suite in the full run |
 | 9 | Remaining probes | see §9 | `FINDING` lines |
 
 Steps 1 and 2 ran as one change and the extended `hostile-fabric`
@@ -1551,6 +1607,38 @@ type failures; K42 in the kube hostile suites.
 
 ### 8.3 Step 4: transit tunnels
 
+**Implemented in round 69** (SPEC.md D77). What the step decided beyond
+the plan below:
+
+- **Keys and port.** Each tunnel has a shared port generator and a key
+  pair per end, `routed-fabric-<i>-transit-<16 hex>-{port,key}` (the
+  hash of `transit:<adjacency key>`), the shape step 6 gives the
+  adjacencies. Both ends dial the other's endpoint when it has one.
+- **Reverse path.** The probe ran with `checkReversePath = false` on
+  both ends. The service keeps the strict check and exempts only the
+  tunnel (`extraReversePathFilterRules`, `iifname "rt…" accept`): the
+  guard and the WireGuard ACL judge its sources (I11); every other link
+  keeps the check.
+- **`ours`** on the upstream end is `F`, the prefixes of
+  `spineTransitRoutes` (everything any member may originate or consume:
+  pods, Services, VIPs, loopbacks) and the owners' prefixes. This closes
+  A9 at the upstream end, the place nft still sees the packet, also
+  when the owner is a kube node.
+- **No schema bump.** `node_transport` and `routed_fabric` keep their
+  versions; `outside` and `transit` are additive. Hard rule 10 (no
+  producer outside this flake) and H9 (every version resets to 1 last)
+  make a bump noise.
+- **H5.** A border without `upstreamPeers` warns: nothing announces its
+  prefixes.
+- **The upstream end may be a leaf.** `forwarding` turns on there
+  (nix-unit `test_transitEndsDerived`); the VM suite has a spine there.
+- **The tunnel's MTU** comes from `underlayMtu` like an adjacency's
+  (`routed-fabric-transit` pins it to 1300 with
+  `border.transit.cloud.underlayMtu = 1396`).
+
+Still NOT-RUN: an owner that is a kube node (Cilium on the tunnel, A9
+end to end); a leaf as the upstream end in a VM.
+
 The probe is the specification of the behaviour (§3.4). Build:
 `border.transit` (option), `transitUp`/`transitDown`, the key
 generator per tunnel, the IfState link, routes and rules, the three nft
@@ -1599,6 +1687,26 @@ within 30 s), then `k3s-frr-failure` (`FRR_CILIUM_RESTART_OK`). Tell netif: its 
 
 ### 8.5 Step 6: keys per adjacency
 
+**Implemented in round 69** (SPEC.md D77). What the step decided:
+
+- One key pair per **link** end and one preshared key per link: the
+  adjacencies and the transit tunnels alike (a tunnel is a WireGuard
+  link that a recorded flow can be decrypted from too). The machine key
+  generator is gone.
+- `hostile-fabric` proves it in one subtest: P3 (every adjacency has
+  its own preshared key, the same on both ends), P3b (a member holds
+  the preshared keys of its own adjacencies only, by name), P3c (every
+  end has its own key pair and the other end knows exactly it), P3d
+  (I16: the victim changes the private key of its link to one spine;
+  the control is that the link's two sessions drop; the verdict is that
+  it still reaches both families of two members through the other
+  spine and no other session restarts; the key goes back). The control
+  of P3 and P3b is that the probe reads every link's keys and finds each
+  member's own files.
+- The eval fixtures carry `<base>-key/publickey` per member and link
+  (`services/routed-fabric/tests/fixtures*/vars/per-machine`); the
+  machine-level `routed-fabric-<instance>/publickey` fixtures are gone.
+
 Key pair per adjacency end: NOT-RUN, as §3.9. The preshared key ran as
 a probe (§9 P3); its hunks are in the patch (`adjacencyPskGeneratorName`,
 the generator beside `-transfer4`, `preshared_key` on the peer,
@@ -1634,8 +1742,32 @@ assert. It is two small VMs and about six minutes.
 
 ### 8.7 Step 8: consumption by pool
 
-NOT-RUN. As 3.11. Needs step 3 (A5). `test_memberJoinTouchesSpinesOnly`;
+**Implemented in round 69** (SPEC.md D77), as 3.11. The IPv6 host pools
+are the generated `<ula>:0::/64` and, when set, `loopback6Pool` (a
+pinned IPv6 loopback lies there, A5). The spine pair carries the pools
+too (it merges every member's consumption). Proof: nix-unit
+`test_memberJoinTouchesSpinesOnly` (removing a leaf from the inventory
+leaves another leaf's FRR configuration, WireGuard ACLs and guard table
+byte-identical; the spine's guard changes; a leaf imports
+`<pool> ge 32 le 32`; the spine imports the leaf's own /32 only); the
+VM proof is that every fabric and kube suite of the full run passes on
+it, with `hostile-fabric` F12..F16 (hijacks) unchanged.
+
+The plan: As 3.11. Needs step 3 (A5). `test_memberJoinTouchesSpinesOnly`;
 `hostile-fabric` (F12..F16 still safe); kube suites.
+
+### 8.7b Speed-up: one fabric suite (round 69)
+
+`routed-fabric` and `routed-fabric-netif` booted the same five
+machines and ran the same script; the second only rendered the
+underlay through netif and added the netif phase. They are one suite
+now, `routed-fabric`, on the netif underlay (the production path),
+with every phase of both: allocation, sessions, reachability, ECMP and
+readvertisement, path MTU, BGP exposure, no trust zone, the bogus
+route, the FRR reload, the spine failure and recovery, and netif under
+a live fabric (`NETIF_UNDER_FRR_OK`). The bare IfState fixture proved
+nothing the netif underlay does not. The source-return phase left in
+step 4 (T01 of `routed-fabric-transit` replaces it).
 
 ### 8.8 Step 9: remaining probes
 

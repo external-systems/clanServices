@@ -117,6 +117,34 @@
     };
   };
 
+  # D77: a service that asks the fabric to carry a network of its machine
+  # (a router's fabric zone, specs/gateway.md G32)
+  originModule = {
+    _class = "clan.service";
+    manifest = {
+      name = "fabric-origin-fixture";
+      description = "Eval-only fabric_origin export fixture";
+      readme = "Publishes fabric_origin prefixes for routed-fabric tests.";
+      exports.out = ["fabric_origin"];
+    };
+    roles.default = {
+      description = "Publish the machine's fabric origin";
+      interface = {lib, ...}: {
+        options.prefixes = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          description = "Networks to originate.";
+        };
+      };
+      perInstance = {
+        settings,
+        mkExports,
+        ...
+      }: {
+        exports = mkExports {fabric_origin.prefixes = settings.prefixes;};
+      };
+    };
+  };
+
   clusterModule = {
     _class = "clan.service";
     manifest = {
@@ -316,6 +344,7 @@
           ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
         };
         foreign-overlay = foreignOverlayModule;
+        fabric-origin-fixture = originModule;
         k3s = clusterModule;
         modes = ../../modes/default.nix;
       };
@@ -444,7 +473,7 @@
     # D73: the guard table and the per-link BGP and BFD input rules
     firewall = config.networking.nftables.tables ? "routed-fabric-fleet" && lib.hasInfix "tcp dport 179 accept" config.networking.firewall.extraInputRules;
     # what clan reads from the parent configuration stays in every mode
-    generator = config.clan.core.vars.generators ? "routed-fabric-fleet";
+    generator = config.clan.core.vars.generators ? "routed-fabric-fleet-asn";
     fact = config.clan.networkFacts.fabric ? fleet;
   };
 
@@ -804,33 +833,48 @@
             asn = 64500;
           }
         ];
-      };
-      adjacencies.client = {
-        externalTransit = true;
-        sourceReturn = true;
+        # D77: a transit tunnel to client, whose leaf end is derived
+        transit.client = {};
       };
     };
   };
   borderEval = mkEvaled borderInventory;
-  # R7: an externalTransit adjacency with no owner, or with two
-  noOwnerEval = mkEvaled (
-    lib.recursiveUpdate baseInventory {
-      instances.fleet.roles.spine.machines.spine-a.settings.adjacencies.client.externalTransit = true;
-    }
-  );
-  twoOwnersEval = mkEvaled (
+  # D77 (A1, A2): a border needs a way in; a tunnel names another
+  # member, never this one, and never both ways
+  transitEval = transit: border:
+    mkEvaled (
+      lib.recursiveUpdate baseInventory {
+        instances.fleet.roles.spine.machines.spine-a.settings.border =
+          {
+            ownedPrefixes = ["172.16.0.0/12"];
+            inherit transit;
+          }
+          // border;
+      }
+    );
+  transitOnlyEval = transitEval {client = {};} {};
+  noWayInEval = transitEval {} {};
+  transitToSelfEval = transitEval {spine-a = {};} {};
+  transitToStrangerEval = transitEval {nobody = {};} {};
+  mutualTransitEval = mkEvaled (
     lib.recursiveUpdate borderInventory {
       instances.fleet.roles.leaf.machines.client.settings.border = {
         ownedPrefixes = ["198.51.100.0/24"];
-        upstreamPeers = [
-          {
-            address = "203.0.113.9";
-            asn = 64501;
-          }
-        ];
+        transit.spine-a = {};
       };
     }
   );
+  originEval = prefixes:
+    mkEvaled (
+      lib.recursiveUpdate baseInventory {
+        instances.zones = {
+          module.name = "fabric-origin-fixture";
+          module.input = "self";
+          roles.default.machines.client.settings = {inherit prefixes;};
+        };
+      }
+    );
+  originConfigs = (originEval ["192.168.50.0/24" "fd50::/64"]).config.nixosConfigurations;
   borderSpine = borderEval.config.nixosConfigurations.spine-a.config;
   borderClient = borderEval.config.nixosConfigurations.client.config;
 
@@ -963,48 +1007,34 @@
       instances.fleet.roles.spine.machines.spine-b.settings.adjacencies.spine-a.timerProfile = "wan";
     }
   );
-  derivedSourceReturnTable = 1000 + lib.mod (nodeAsn "client") 30000;
-  derivedSourceReturnPriority = 10000 + lib.mod (nodeAsn "client") 20000;
-  sourceReturnReservedEvals = lib.genAttrs (map toString ip.reservedPolicyTables) (
-    table:
-      mkEvaled (
-        lib.recursiveUpdate borderInventory {
-          instances.fleet.roles.spine.machines.spine-a.settings.adjacencies.client.sourceReturnTable = builtins.fromJSON table;
-        }
-      )
+  derivedReturnTable = 1000 + lib.mod (nodeAsn "client") 30000;
+  derivedReturnPriority = 10000 + lib.mod (nodeAsn "client") 20000;
+  # D77 (A6): the return tables and priorities of transit tunnels
+  returnEval = transit:
+    mkEvaled (
+      lib.recursiveUpdate borderInventory {
+        instances.fleet.roles.spine.machines.spine-a.settings.border.transit = transit;
+      }
+    );
+  returnReservedEvals = lib.genAttrs (map toString ip.reservedPolicyTables) (
+    table: returnEval {client.table = builtins.fromJSON table;}
   );
-  sourceReturnDuplicateEval = mkEvaled (
-    lib.recursiveUpdate borderInventory {
-      instances.fleet.roles.spine.machines.spine-a.settings.adjacencies = {
-        client.sourceReturnTable = 40500;
-        spine-b = {
-          sourceReturn = true;
-          sourceReturnTable = 40500;
-        };
-      };
-    }
-  );
-  sourceReturnDuplicatePriorityEval = mkEvaled (
-    lib.recursiveUpdate borderInventory {
-      instances.fleet.roles.spine.machines.spine-a.settings.adjacencies = {
-        client = {
-          sourceReturnTable = 40500;
-          sourceReturnPriority = 12345;
-        };
-        spine-b = {
-          sourceReturn = true;
-          sourceReturnTable = 40501;
-          sourceReturnPriority = 12345;
-        };
-      };
-    }
-  );
-  sourceReturnPriorityRangeEval = mkEvaled (
-    lib.recursiveUpdate borderInventory {
-      instances.fleet.roles.spine.machines.spine-a.settings.adjacencies.client.sourceReturnPriority = 32766;
-    }
-  );
-  sourceReturnNetifPriorityCollisionEval = mkEvaled (
+  returnDuplicateEval = returnEval {
+    client.table = 40500;
+    spine-b.table = 40500;
+  };
+  returnDuplicatePriorityEval = returnEval {
+    client = {
+      table = 40500;
+      priority = 12345;
+    };
+    spine-b = {
+      table = 40501;
+      priority = 12345;
+    };
+  };
+  returnPriorityRangeEval = returnEval {client.priority = 32766;};
+  returnNetifPriorityCollisionEval = mkEvaled (
     lib.recursiveUpdate borderInventory {
       instances.underlay-netif = {
         module.name = "netif";
@@ -1015,7 +1045,7 @@
           routingPolicy = {
             table = 40000;
             from = ["203.0.113.2/32"];
-            priority = derivedSourceReturnPriority;
+            priority = derivedReturnPriority;
           };
         };
       };
@@ -1052,15 +1082,13 @@
       }
     )
     baseInventory;
-  sourceReturnPinEval = mkEvaled (
-    lib.recursiveUpdate borderInventory {
-      instances.fleet.roles.spine.machines.spine-a.settings.adjacencies.client = {
-        sourceReturnTable = 40500;
-        sourceReturnPriority = 12345;
-      };
-    }
-  );
-  sourceReturnNetifCollisionEval = mkEvaled (
+  returnPinEval = returnEval {
+    client = {
+      table = 40500;
+      priority = 12345;
+    };
+  };
+  returnNetifCollisionEval = mkEvaled (
     lib.recursiveUpdate borderInventory {
       instances.underlay-netif = {
         module.name = "netif";
@@ -1069,7 +1097,7 @@
           interface = "enp1s0";
           static.ipv4 = ["203.0.113.2/30"];
           routingPolicy = {
-            table = derivedSourceReturnTable;
+            table = derivedReturnTable;
             from = ["203.0.113.2/32"];
           };
         };
@@ -1100,7 +1128,6 @@
             asn = 64500;
           }
         ];
-        forwarding = false;
       };
       instances.underlay-netif = {
         module.name = "netif";
@@ -1351,8 +1378,9 @@ in {
       expr = builtins.length (
         builtins.filter (lib.hasInfix "permit 198.18.77.10/32 ge 32 le 32") (lib.splitString "\n" spine.services.frr.config)
       );
-      # every member's hosts, and the client's own on its session
-      expected = 2;
+      # the client's own on its session; every other session carries
+      # the loopback pool (D77, consumption by pool)
+      expected = 1;
     };
     # R9: an upstream sends nothing in unless its acceptedPrefixes name
     # it; GTSM where both ends agree
@@ -1701,30 +1729,152 @@ in {
         policy = true;
       };
     };
-    test_borderCryptoAclAndSourceReturn = {
+    # D77 (design §3.4): a transit tunnel is its own link, outside the
+    # fabric. The owner (spine-a) takes 0/0 on it and returns owned
+    # replies by it; the upstream end (client, a leaf) is derived: it
+    # routes the owned prefixes into it, takes only owned sources, and
+    # forwards. No fabric link carries a 0/0 ACL.
+    test_transitEndsDerived = {
       expr = let
-        # the unreachable aggregates (D75, I8) are not source-return routes
-        sourceRoutes = builtins.filter (route: (route.type or "unicast") == "unicast") borderSpine.networking.ifstate.settings.routing.routes;
-        sourceRules = borderSpine.networking.ifstate.settings.routing.rules;
+        ownerEnd = borderSpine.clan.networkFacts.fabric.fleet.transit.client;
+        upstreamEnd = borderClient.clan.networkFacts.fabric.fleet.transit.spine-a;
+        peerOf = config: name: builtins.head (lib.attrValues config.networking.ifstate.settings.interfaces.${name}.wireguard.peers);
+        routes = config: builtins.filter (route: (route.type or "unicast") == "unicast") config.networking.ifstate.settings.routing.routes;
       in {
-        spineDefaultAcl = lib.hasInfix "0.0.0.0/0" (builtins.toJSON (allowedFor borderSpine));
-        peerDefaultAcl = lib.hasInfix "::/0" (builtins.toJSON (allowedFor borderClient));
-        upstream = lib.hasInfix "neighbor 203.0.113.1 remote-as 64500" borderSpine.services.frr.config;
-        policyTables = lib.unique (map (route: route.table) sourceRoutes);
-        rulePriorities = lib.unique (map (rule: rule.priority) sourceRules);
-        mainTables = lib.unique (
-          map (route: route.table or "main") (
-            builtins.filter (route: (route.table or "main") == "main") sourceRoutes
-          )
-        );
+        sameLink = ownerEnd.interface == upstreamEnd.interface && ownerEnd.port == upstreamEnd.port;
+        tunnelName = lib.hasPrefix "rt" ownerEnd.interface && lib.stringLength ownerEnd.interface == 15;
+        besideTheAdjacency = ownerEnd.interface != borderSpine.clan.networkFacts.fabric.fleet.adjacencies.client.interface;
+        roles = {
+          inherit (ownerEnd) owner;
+          upstream = upstreamEnd.owner;
+        };
+        ownerAcl = (peerOf borderSpine ownerEnd.interface).allowedips;
+        upstreamAcl = (peerOf borderClient upstreamEnd.interface).allowedips;
+        noAddress = (borderSpine.networking.ifstate.settings.interfaces.${ownerEnd.interface}.addresses or []) == [];
+        ownerRoutes = map (route: {inherit (route) to dev table;}) (routes borderSpine);
+        ownerRules = borderSpine.networking.ifstate.settings.routing.rules;
+        upstreamRoutes = routes borderClient;
+        forwarding = {
+          owner = borderSpine.clan.networkFacts.fabric.fleet.forwarding;
+          upstreamLeaf = borderClient.clan.networkFacts.fabric.fleet.forwarding;
+          plainLeaf = client.clan.networkFacts.fabric.fleet.forwarding;
+        };
+        noZeroOnFabricLinks = lib.all (acl: !(lib.elem "0.0.0.0/0" acl) && !(lib.elem "::/0" acl)) (allowedFor borderSpine ++ allowedFor borderClient);
+        noBgpOnTunnel = !(lib.hasInfix ownerEnd.interface borderSpine.services.frr.config);
+        portOpen = lib.elem ownerEnd.port borderClient.networking.firewall.allowedUDPPorts;
+        forwardLink = lib.elem upstreamEnd.interface borderClient.clan.networkFacts.forwardLinks;
+        edge =
+          lib.elem {
+            from = "client";
+            to = "spine-a";
+            kind = "transit";
+          }
+          borderClient.clan.networkFacts.graphs.fabric;
       };
       expected = {
-        spineDefaultAcl = true;
-        peerDefaultAcl = true;
-        upstream = true;
-        policyTables = [derivedSourceReturnTable];
-        rulePriorities = [derivedSourceReturnPriority];
-        mainTables = [];
+        sameLink = true;
+        tunnelName = true;
+        besideTheAdjacency = true;
+        roles = {
+          owner = true;
+          upstream = false;
+        };
+        ownerAcl = ["0.0.0.0/0" "::/0"];
+        upstreamAcl = ["172.16.0.0/12" "fd11::/16"];
+        noAddress = true;
+        ownerRoutes = [
+          {
+            to = "0.0.0.0/0";
+            dev = borderSpine.clan.networkFacts.fabric.fleet.transit.client.interface;
+            table = derivedReturnTable;
+          }
+          {
+            to = "::/0";
+            dev = borderSpine.clan.networkFacts.fabric.fleet.transit.client.interface;
+            table = derivedReturnTable;
+          }
+        ];
+        ownerRules = [
+          {
+            from = "172.16.0.0/12";
+            table = derivedReturnTable;
+            priority = derivedReturnPriority;
+          }
+          {
+            from = "fd11::/16";
+            table = derivedReturnTable;
+            priority = derivedReturnPriority;
+          }
+        ];
+        upstreamRoutes = [
+          {
+            to = "172.16.0.0/12";
+            dev = borderClient.clan.networkFacts.fabric.fleet.transit.spine-a.interface;
+          }
+          {
+            to = "fd11::/16";
+            dev = borderClient.clan.networkFacts.fabric.fleet.transit.spine-a.interface;
+          }
+        ];
+        forwarding = {
+          owner = true;
+          upstreamLeaf = true;
+          plainLeaf = false;
+        };
+        noZeroOnFabricLinks = true;
+        noBgpOnTunnel = true;
+        portOpen = true;
+        forwardLink = true;
+        edge = true;
+      };
+    };
+    # D77: the tunnel's three guard rules, and the tunnel as an outside
+    # Cilium device (never a trusted source of cluster traffic)
+    test_transitGuardAndTransport = {
+      expr = let
+        table = config: config.networking.nftables.tables."routed-fabric-fleet".content;
+        tunnel = borderSpine.clan.networkFacts.fabric.fleet.transit.client.interface;
+        setOf = name: config: builtins.head (lib.splitString "}" (lib.last (lib.splitString "set ${name} {" (table config))));
+        transport =
+          (clanLib.getExport {
+              serviceName = "routed-fabric";
+              instanceName = "fleet";
+              roleName = "leaf";
+              machineName = "client";
+            }
+            borderEval.config.exports).node_transport;
+        kube = import ../../../lib/kube-cluster/transport.nix {inherit lib;};
+        resolved = kube.resolve {
+          instanceName = "test";
+          machineName = "client";
+          inherit transport;
+        };
+      in {
+        ownerReachesOwnedOnly = lib.hasInfix ''iifname { "${tunnel}" } ip daddr != @owned4 counter drop comment "transit: outside reaches ownedPrefixes only"'' (table borderSpine);
+        ownedSet = lib.hasInfix "172.16.0.0/12" (setOf "owned4" borderSpine);
+        upstreamKeepsOursOut = lib.hasInfix ''oifname { "${tunnel}" } ip6 saddr @ours6 counter drop comment "transit: our own source from outside"'' (table borderClient);
+        # the pools, the clusters' pods and the owned prefixes
+        ours = map (prefix: lib.hasInfix prefix (setOf "ours4" borderClient)) ["198.18.0.0/17" "10.1.0.0/16" "172.16.0.0/12"];
+        clamp = map (config: lib.hasInfix "tcp option maxseg size set rt mtu" (table config)) [borderSpine borderClient];
+        noClampWithoutTunnel = !(lib.hasInfix "maxseg" (table spine));
+        noTransitRulesElsewhere = !(lib.hasInfix "transit:" (table spine));
+        tunnelNotInContract = !(lib.hasInfix "link_${tunnel}" (table borderSpine));
+        outside = transport.interfaces.${tunnel}.outside;
+        ciliumDevice = lib.elem tunnel resolved.interfaces;
+        notFabric = !(lib.elem tunnel resolved.fabricInterfaces);
+      };
+      expected = {
+        ownerReachesOwnedOnly = true;
+        ownedSet = true;
+        upstreamKeepsOursOut = true;
+        ours = [true true true];
+        clamp = [true true];
+        noClampWithoutTunnel = true;
+        noTransitRulesElsewhere = true;
+        tunnelNotInContract = true;
+        outside = true;
+        ciliumDevice = true;
+        notFabric = true;
       };
     };
   };
@@ -1786,37 +1936,46 @@ in {
       expr = map (config: builtins.filter (lib.hasPrefix "rf") config.networking.firewall.trustedInterfaces) [spine client node borderSpine];
       expected = [[] [] [] []];
     };
-    test_externalTransitHasOneOwner = {
+    # D77 (A1, A2)
+    test_transitAssertions = {
       expr = let
-        failed = eval: name: failedAssertion eval.config.nixosConfigurations.${name}.config "externalTransit adjacency";
+        failed = eval: needle: failedAssertion eval.config.nixosConfigurations.spine-a.config needle;
+        wayIn = "at least one of upstreamPeers or transit";
+        names = "border.transit on 'spine-a' must name other members";
       in {
-        noOwner = failed noOwnerEval "spine-a";
-        noOwnerPeer = failed noOwnerEval "client";
-        twoOwners = failed twoOwnersEval "spine-a";
-        oneOwner = failed borderEval "spine-a" || failed borderEval "client";
+        transitOnly = failed transitOnlyEval wayIn;
+        noWayIn = failed noWayInEval wayIn;
+        toSelf = failed transitToSelfEval names;
+        toStranger = failed transitToStrangerEval names;
+        mutual = failed mutualTransitEval names;
+        oneWay = failed borderEval names;
+        # H5: nothing announces the owned prefixes without a session
+        warnsWithoutSession = lib.any (lib.hasInfix "has no upstream session") transitOnlyEval.config.nixosConfigurations.spine-a.config.warnings;
+        quietWithSession = lib.any (lib.hasInfix "has no upstream session") borderSpine.warnings;
       };
       expected = {
-        noOwner = true;
-        noOwnerPeer = true;
-        twoOwners = true;
-        oneOwner = false;
+        transitOnly = false;
+        noWayIn = true;
+        toSelf = true;
+        toStranger = true;
+        mutual = true;
+        oneWay = false;
+        warnsWithoutSession = true;
+        quietWithSession = false;
       };
     };
     # D73: the guard. Every member with an adjacency has the table and
     # its chains; rule text is not compared (the hostile suites prove
-    # the behaviour). The R7 transit rules stay until transit tunnels
-    # become their own link class.
+    # the behaviour).
     test_guardOnEveryMember = {
       expr = let
         table = config: config.networking.nftables.tables."routed-fabric-fleet".content or "";
         chains = ["chain ingress {" "chain forward {" "chain from_fabric {" "chain into_fabric {" "chain egress {"];
         shaped = config: lib.all (chain: lib.hasInfix chain (table config)) chains;
         linkChains = config:
-          lib.all (link: link.externalTransit || lib.hasInfix "chain link_${link.interface} {" (table config)) (
+          lib.all (link: lib.hasInfix "chain link_${link.interface} {" (table config)) (
             builtins.attrValues config.clan.networkFacts.fabric.fleet.adjacencies
           );
-        border = table borderSpine;
-        transit = borderSpine.clan.networkFacts.fabric.fleet.adjacencies.client.interface;
       in {
         everyMember = lib.all shaped [spine client node borderSpine borderClient];
         everyLink = lib.all linkChains [spine client node borderSpine borderClient];
@@ -1838,12 +1997,6 @@ in {
             six = lib.hasInfix "fd77::/64" (setOf "fabric6" config) && !(lib.hasInfix "/128" (setOf "fabric6" config));
           }) [spine client];
         waitsForGuard = builtins.length spine.systemd.services.frr.serviceConfig.ExecStartPre >= 1;
-        # R7, until step 4
-        transitToOwnedOnly = lib.hasInfix ''iifname { "${transit}" } meta nfproto ipv4 ip daddr != @owned4 counter drop'' border;
-        owned = lib.hasInfix "elements = { 172.16.0.0/12 }" border;
-        endsHere = lib.hasInfix "externalTransit: ends on this border" border;
-        transitNotInVmap = !(lib.hasInfix "link_${transit}" border);
-        upstreamEndHasNoTransitRules = !(lib.hasInfix "externalTransit" (table borderClient));
         transitAccept = lib.hasInfix "routed-fabric transit" spine.networking.firewall.extraForwardRules;
       };
       expected = {
@@ -1858,11 +2011,6 @@ in {
           six = true;
         };
         waitsForGuard = true;
-        transitToOwnedOnly = true;
-        owned = true;
-        endsHere = true;
-        transitNotInVmap = true;
-        upstreamEndHasNoTransitRules = true;
         transitAccept = true;
       };
     };
@@ -1899,6 +2047,92 @@ in {
     };
     # D73 (I6): `access` is enforced on the spine. A client is sent no
     # pod and no Service route, so it may address neither.
+    # D77 (design §3.11): consumption by pool. A member that joins (admin,
+    # on spine-a only) changes its spine's rendering and nothing of
+    # another leaf: not its FRR configuration, its WireGuard ACLs or its
+    # guard table. A spine still imports each leaf's own addresses
+    # exactly.
+    test_memberJoinTouchesSpinesOnly = let
+      inherit (baseInventory.instances) fleet;
+      withoutAdmin = mkEvaled {
+        instances =
+          baseInventory.instances
+          // {
+            fleet =
+              fleet
+              // {
+                roles =
+                  fleet.roles
+                  // {
+                    leaf =
+                      fleet.roles.leaf
+                      // {
+                        machines = removeAttrs fleet.roles.leaf.machines ["admin"];
+                      };
+                  };
+              };
+          };
+      };
+      before = withoutAdmin.config.nixosConfigurations;
+      rendering = config: {
+        frr = config.services.frr.config;
+        acl = allowedFor config;
+        guard = config.networking.nftables.tables."routed-fabric-fleet".content;
+      };
+    in {
+      expr = {
+        client = rendering before.client.config == rendering client;
+        node = rendering before.node-a.config == rendering node;
+        spine = (rendering before.spine-a.config).guard == (rendering spine).guard;
+        poolImport = builtins.elem "198.18.0.0/17 ge 32 le 32" (sessionPolicy client "client" "spine-a").rin4;
+        exactFromLeaf = (sessionPolicy spine "spine-a" "client").rin4;
+        noHostListOnLeaf = lib.any (prefix: prefix == "198.18.77.11/32") (aclOf client "spine-a");
+      };
+      expected = {
+        client = true;
+        node = true;
+        spine = false;
+        poolImport = true;
+        exactFromLeaf = ["198.18.77.10/32 ge 32 le 32"];
+        noHostListOnLeaf = false;
+      };
+    };
+    # D77 (fabric origin): a member's declared networks (a router's
+    # fabric zones) are its own routes and sources: it originates them,
+    # its spine imports them from it only and exactly, every other member
+    # consumes them, and no other link carries them as a source.
+    test_fabricOriginCarried = let
+      origin = originConfigs.client.config;
+      originSpine = originConfigs.spine-a.config;
+      originNode = originConfigs.node-a.config;
+    in {
+      expr = {
+        originated = lib.hasInfix "network 192.168.50.0/24" origin.services.frr.config && lib.hasInfix "network fd50::/64" origin.services.frr.config;
+        fromOriginOnly = builtins.elem "192.168.50.0/24" (sessionPolicy originSpine "spine-a" "client").rin4;
+        exactOnly = builtins.filter (lib.hasPrefix "192.168.50.") (sessionPolicy originSpine "spine-a" "client").rin4;
+        notFromOthers = builtins.filter (lib.hasPrefix "192.168.50.") (sessionPolicy originSpine "spine-a" "node-a").rin4;
+        aclFromOrigin = builtins.elem "192.168.50.0/24" (aclOf originSpine "client");
+        aclFromOthers = builtins.elem "192.168.50.0/24" (aclOf originSpine "node-a");
+        consumed = builtins.elem "192.168.50.0/24" (sessionPolicy originNode "node-a" "spine-a").rin4 && builtins.elem "fd50::/64" (aclOf originNode "spine-a");
+        notConsumedBack = builtins.elem "192.168.50.0/24" (sessionPolicy origin "client" "spine-a").rin4;
+        overlapRejected = failedAssertion (originEval ["198.18.0.0/24"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
+        notACidrRejected = failedAssertion (originEval ["zone"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
+        accepted = failedAssertion origin "fabric_origin";
+      };
+      expected = {
+        originated = true;
+        fromOriginOnly = true;
+        exactOnly = ["192.168.50.0/24"];
+        notFromOthers = [];
+        aclFromOrigin = true;
+        aclFromOthers = false;
+        consumed = true;
+        notConsumedBack = false;
+        overlapRejected = true;
+        notACidrRejected = true;
+        accepted = false;
+      };
+    };
     test_clientContractHasNoPods = {
       expr = let
         toClient = spine.clan.networkFacts.fabric.fleet.adjacencies.client.destinations;
@@ -2045,6 +2279,53 @@ in {
         allocationNames;
       expected = true;
     };
+    # D77 (design §3.9, probe P3): a key pair per adjacency end and a
+    # preshared key per adjacency, for transit tunnels too. No machine
+    # key: one link's keys rotate alone.
+    test_keysPerLink = let
+      link = config: remote: config.clan.networkFacts.fabric.fleet.adjacencies.${remote};
+      peerOf = config: remote: builtins.head (lib.attrValues config.networking.ifstate.settings.interfaces.${(link config remote).interface}.wireguard.peers);
+      keyOf = config: remote: generators: generators.${(link config remote).keyGenerator};
+      pskOf = config: remote: generators: generators.${(link config remote).pskGenerator};
+      tunnel = borderSpine.clan.networkFacts.fabric.fleet.transit.client;
+      tunnelPeer = builtins.head (lib.attrValues borderSpine.networking.ifstate.settings.interfaces.${tunnel.interface}.wireguard.peers);
+    in {
+      expr = {
+        noMachineKey = !(generators ? "routed-fabric-fleet");
+        sameNameBothEnds = (link client "spine-a").keyGenerator == (link spine "client").keyGenerator && (link client "spine-a").pskGenerator == (link spine "client").pskGenerator;
+        distinctPerLink = (link client "spine-a").pskGenerator != (link client "spine-b").pskGenerator && (link client "spine-a").keyGenerator != (link client "spine-b").keyGenerator;
+        keyNotShared = !((keyOf client "spine-a" generators).share or false);
+        keyFiles = lib.mapAttrs (_: file: {inherit (file) secret deploy;}) (keyOf client "spine-a" generators).files;
+        pskShared = (pskOf client "spine-a" generators).share;
+        pskSecret = (pskOf client "spine-a" generators).files.psk.secret;
+        restartsIfstate = (pskOf client "spine-a" generators).files.psk.restartUnits;
+        presharedOnEveryPeer = lib.all (remote: lib.hasPrefix "!include " (peerOf client remote).preshared_key) ["spine-a" "spine-b"];
+        tunnelHasKeys = lib.hasPrefix "!include " tunnelPeer.preshared_key && borderSpine.clan.core.vars.generators ? ${tunnel.keyGenerator} && borderSpine.clan.core.vars.generators.${tunnel.pskGenerator}.share;
+        tunnelKeyIsNotTheAdjacencyKey = tunnel.keyGenerator != (link borderSpine "client").keyGenerator;
+      };
+      expected = {
+        noMachineKey = true;
+        sameNameBothEnds = true;
+        distinctPerLink = true;
+        keyNotShared = true;
+        keyFiles = {
+          privatekey = {
+            secret = true;
+            deploy = true;
+          };
+          publickey = {
+            secret = false;
+            deploy = false;
+          };
+        };
+        pskShared = true;
+        pskSecret = true;
+        restartsIfstate = ["ifstate.service"];
+        presharedOnEveryPeer = true;
+        tunnelHasKeys = true;
+        tunnelKeyIsNotTheAdjacencyKey = true;
+      };
+    };
     test_sharedGeneratorsAndDependencies = {
       expr = {
         ulaShared = generators.routed-fabric-fleet-ula.share;
@@ -2187,37 +2468,37 @@ in {
       expr = failedAssertion timerConflictEval.config.nixosConfigurations.spine-a.config "must select the same timerProfile";
       expected = true;
     };
-    test_sourceReturnReservedTablesRejected = {
+    test_returnReservedTablesRejected = {
       expr = lib.all (
         eval: failedAssertion eval.config.nixosConfigurations.spine-a.config "reserved kernel/Cilium tables"
-      ) (builtins.attrValues sourceReturnReservedEvals);
+      ) (builtins.attrValues returnReservedEvals);
       expected = true;
     };
-    test_sourceReturnDuplicateTableRejected = {
-      expr = failedAssertion sourceReturnDuplicateEval.config.nixosConfigurations.spine-a.config "source-return tables must be unique";
+    test_returnDuplicateTableRejected = {
+      expr = failedAssertion returnDuplicateEval.config.nixosConfigurations.spine-a.config "transit return tables must be unique";
       expected = true;
     };
-    test_sourceReturnDuplicatePriorityRejected = {
-      expr = failedAssertion sourceReturnDuplicatePriorityEval.config.nixosConfigurations.spine-a.config "unique across source-return and same-host netif rules";
+    test_returnDuplicatePriorityRejected = {
+      expr = failedAssertion returnDuplicatePriorityEval.config.nixosConfigurations.spine-a.config "unique across transit tunnels and same-host netif rules";
       expected = true;
     };
-    test_sourceReturnPriorityAtMainRejected = {
-      expr = failedAssertion sourceReturnPriorityRangeEval.config.nixosConfigurations.spine-a.config "below 32766";
+    test_returnPriorityAtMainRejected = {
+      expr = failedAssertion returnPriorityRangeEval.config.nixosConfigurations.spine-a.config "below 32766";
       expected = true;
     };
-    test_sourceReturnNetifCollisionRejected = {
-      expr = failedAssertion sourceReturnNetifCollisionEval.config.nixosConfigurations.spine-a.config "must not collide with same-host netif";
+    test_returnNetifCollisionRejected = {
+      expr = failedAssertion returnNetifCollisionEval.config.nixosConfigurations.spine-a.config "must not collide with same-host netif";
       expected = true;
     };
-    test_sourceReturnNetifPriorityCollisionRejected = {
-      expr = failedAssertion sourceReturnNetifPriorityCollisionEval.config.nixosConfigurations.spine-a.config "unique across source-return and same-host netif rules";
+    test_returnNetifPriorityCollisionRejected = {
+      expr = failedAssertion returnNetifPriorityCollisionEval.config.nixosConfigurations.spine-a.config "unique across transit tunnels and same-host netif rules";
       expected = true;
     };
-    test_sourceReturnPinsAccepted = {
+    test_returnPinsAccepted = {
       expr = let
-        config = sourceReturnPinEval.config.nixosConfigurations.spine-a.config;
+        config = returnPinEval.config.nixosConfigurations.spine-a.config;
       in {
-        collision = failedAssertion config "source-return";
+        collision = failedAssertion config "transit return";
         # the unreachable aggregates (D75) have no table
         tables = lib.unique (map (route: route.table) (builtins.filter (route: route ? table) config.networking.ifstate.settings.routing.routes));
         priorities = lib.unique (map (rule: rule.priority) config.networking.ifstate.settings.routing.rules);
