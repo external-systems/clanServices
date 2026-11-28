@@ -21,10 +21,16 @@ target design (D77).** `specs/design-routed-fabric.md` §8.3, §8.5,
   `border.forwarding` are gone; forwarding is derived (spine, or the
   upstream end of a tunnel). A border needs `upstreamPeers` or a
   tunnel (A1); without a session it warns (H5).
+- **Keys per link (design §3.9).** Every adjacency end and every
+  tunnel end has its own WireGuard key pair; the machine key is gone.
+  Every link has a preshared key, a shared clan-vars secret held by
+  its two ends only (the service's first shared secret; the defence
+  against record-now-decrypt-later, A6). One link's keys rotate alone:
+  regenerate, deploy both ends; the member's other links stay up (I16).
 
 | ID | Was | Now | Proof |
 |---|---|---|---|
-| D77 | A transit link was a fabric adjacency with a 0/0 ACL, exempt from the guard, a Cilium device the kube input rules trusted; `border.forwarding` | a transit tunnel is its own outside link, derived on the upstream end, three guard rules, MSS clamp | `routed-fabric-transit` T00..T08 (`ROUTED_FABRIC_TRANSIT_OK`); nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport`, `test_transitAssertions`, `test_return*` |
+| D77 | A transit link was a fabric adjacency with a 0/0 ACL, exempt from the guard, a Cilium device the kube input rules trusted; `border.forwarding`. One WireGuard key per machine, no preshared key | a transit tunnel is its own outside link, derived on the upstream end, three guard rules, MSS clamp. A key pair per link end and a preshared key per link | `routed-fabric-transit` T00..T08 (`ROUTED_FABRIC_TRANSIT_OK`); `hostile-fabric` P3, P3b, P3c, P3d with controls; nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport`, `test_transitAssertions`, `test_return*`, `test_keysPerLink` |
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
@@ -2891,6 +2897,15 @@ unless noted) — revoked entries keep one-line reasons for history.
     return tables and priorities join the collision checks (reserved
     tables, netif tables and priorities, below 32766). H5: a warning
     when a border has no upstream session.
+  - **Keys.** Every WireGuard link (adjacency or tunnel) has a key
+    pair per end, generator `<base>-key` (not shared, same name on both
+    ends; `privatekey` deployed `0400`, `publickey` public, read by the
+    other end with `getPublicValue`), and a preshared key, generator
+    `<base>-psk` (`share = true`, one secret file `psk`, declared by
+    the two ends only), rendered as IfState `private_key`,
+    `preshared_key` with `!include`. The machine generator
+    `routed-fabric-<instance>` is gone. Both restart `ifstate.service`.
+    The facts `adjacencies.<r>.keyGenerator`, `pskGenerator` name them.
   - **Removed:** `adjacencies.<r>.externalTransit`, `sourceReturn`,
     `sourceReturnTable`, `sourceReturnPriority`, `border.forwarding`;
     the facts `externalTransit`, `sourceReturn`.
@@ -3125,19 +3140,21 @@ from vars (default `198.19.0.0/16` and the shared ULA's `:1::/64`). Sorted
 endpoint order selects the first or second transfer host. Explicit
 per-adjacency port pins are the collision escape. Missing allocations,
 adjacency/name/address collisions, and pool overlap are eval errors with
-targeted remedies. The node keypair is instance-scoped clan vars; public keys
-are public vars, private keys only deploy to their owner. Interface names,
+targeted remedies. Every link has a key pair per end and a preshared key
+(D77): the key generator `<adjacency generator base>-key` has the same
+name on both ends in each machine's own store; the shared `-psk`
+generator is held by the two ends only. Public keys are public vars,
+private keys only deploy to their owner. Interface names,
 FRR symbols, and per-adjacency link-local addresses remain hash-derived by
 design (D64).
 
 AllowedIPs carry the remote stable host addresses plus exactly the
 prefixes that adjacency is authorized to transit — AllowedIPs is both
-outbound cryptokey selection and the inbound source ACL. External-transit
-adjacencies (`border`, D56) may include 0.0.0.0/0 and ::/0 as crypto ACL
-without creating or accepting an IP default route. The same resolved
-policy renders FRR filters, preventing cryptokey/routing drift. Internet
-ingress through a border requires source-policy return routing through
-the correct fabric egress — no asymmetric local-WAN reply.
+outbound cryptokey selection and the inbound source ACL. No fabric link
+has a 0/0 ACL: outside traffic arrives by a transit tunnel, a link of
+its own (D77). The same resolved policy renders FRR filters, preventing
+cryptokey/routing drift. Internet ingress through a border returns by
+its tunnel (a policy table) — no asymmetric local-WAN reply.
 Fabric-originated routes are stable /32+/128, and next-hop-self on spine
 readvertisement keeps every next hop directly resolvable.
 An adjacency needs at least one reachable endpoint; NAT/outbound-only

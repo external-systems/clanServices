@@ -290,6 +290,14 @@ derived, with its own key pair per end and a shared port.
 - A border without `upstreamPeers` gets a warning: nothing announces its
   prefixes; the route to them is the operator's (H5).
 
+Every WireGuard link has a key pair per end and a preshared key (D77):
+the key generator has one name on both ends, each in its own machine's
+store; the preshared key is a shared secret held by the link's two ends
+only. One link's keys rotate alone (regenerate its generators, deploy
+both ends): a dual-homed member stays on the fabric by its other link
+(`hostile-fabric` P3d). The preshared key defends a recorded flow
+against a later break of the key exchange.
+
 Every
 WireGuard listen port is unique and reserved in
 `net.ipv4.ip_local_reserved_ports`; additional ports or ranges can be added

@@ -444,7 +444,7 @@
     # D73: the guard table and the per-link BGP and BFD input rules
     firewall = config.networking.nftables.tables ? "routed-fabric-fleet" && lib.hasInfix "tcp dport 179 accept" config.networking.firewall.extraInputRules;
     # what clan reads from the parent configuration stays in every mode
-    generator = config.clan.core.vars.generators ? "routed-fabric-fleet";
+    generator = config.clan.core.vars.generators ? "routed-fabric-fleet-asn";
     fact = config.clan.networkFacts.fabric ? fleet;
   };
 
@@ -2151,6 +2151,53 @@ in {
         )
         allocationNames;
       expected = true;
+    };
+    # D77 (design §3.9, probe P3): a key pair per adjacency end and a
+    # preshared key per adjacency, for transit tunnels too. No machine
+    # key: one link's keys rotate alone.
+    test_keysPerLink = let
+      link = config: remote: config.clan.networkFacts.fabric.fleet.adjacencies.${remote};
+      peerOf = config: remote: builtins.head (lib.attrValues config.networking.ifstate.settings.interfaces.${(link config remote).interface}.wireguard.peers);
+      keyOf = config: remote: generators: generators.${(link config remote).keyGenerator};
+      pskOf = config: remote: generators: generators.${(link config remote).pskGenerator};
+      tunnel = borderSpine.clan.networkFacts.fabric.fleet.transit.client;
+      tunnelPeer = builtins.head (lib.attrValues borderSpine.networking.ifstate.settings.interfaces.${tunnel.interface}.wireguard.peers);
+    in {
+      expr = {
+        noMachineKey = !(generators ? "routed-fabric-fleet");
+        sameNameBothEnds = (link client "spine-a").keyGenerator == (link spine "client").keyGenerator && (link client "spine-a").pskGenerator == (link spine "client").pskGenerator;
+        distinctPerLink = (link client "spine-a").pskGenerator != (link client "spine-b").pskGenerator && (link client "spine-a").keyGenerator != (link client "spine-b").keyGenerator;
+        keyNotShared = !((keyOf client "spine-a" generators).share or false);
+        keyFiles = lib.mapAttrs (_: file: {inherit (file) secret deploy;}) (keyOf client "spine-a" generators).files;
+        pskShared = (pskOf client "spine-a" generators).share;
+        pskSecret = (pskOf client "spine-a" generators).files.psk.secret;
+        restartsIfstate = (pskOf client "spine-a" generators).files.psk.restartUnits;
+        presharedOnEveryPeer = lib.all (remote: lib.hasPrefix "!include " (peerOf client remote).preshared_key) ["spine-a" "spine-b"];
+        tunnelHasKeys = lib.hasPrefix "!include " tunnelPeer.preshared_key && borderSpine.clan.core.vars.generators ? ${tunnel.keyGenerator} && borderSpine.clan.core.vars.generators.${tunnel.pskGenerator}.share;
+        tunnelKeyIsNotTheAdjacencyKey = tunnel.keyGenerator != (link borderSpine "client").keyGenerator;
+      };
+      expected = {
+        noMachineKey = true;
+        sameNameBothEnds = true;
+        distinctPerLink = true;
+        keyNotShared = true;
+        keyFiles = {
+          privatekey = {
+            secret = true;
+            deploy = true;
+          };
+          publickey = {
+            secret = false;
+            deploy = false;
+          };
+        };
+        pskShared = true;
+        pskSecret = true;
+        restartsIfstate = ["ifstate.service"];
+        presharedOnEveryPeer = true;
+        tunnelHasKeys = true;
+        tunnelKeyIsNotTheAdjacencyKey = true;
+      };
     };
     test_sharedGeneratorsAndDependencies = {
       expr = {

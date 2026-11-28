@@ -39,6 +39,8 @@
         interface = str "Point-to-point WireGuard interface name.";
         remote = str "Remote machine name.";
         generator = strList "Shared public adjacency port, transfer4, and transfer6 allocation generators.";
+        keyGenerator = str "The adjacency's key-pair generator (same name on both ends, each machine's own store; SPEC.md D77).";
+        pskGenerator = str "The adjacency's preshared-key generator, shared by its two ends only (SPEC.md D77).";
         ipv4 = nullableStr "Local transfer IPv4 address.";
         ipv6 = nullableStr "Local transfer IPv6 address.";
         prefix4 = str "Transfer IPv4 prefix.";
@@ -58,7 +60,9 @@
         interface = str "The tunnel's WireGuard interface name.";
         remote = str "The machine at the other end.";
         owner = bool "Whether this machine is the owner (border.ownedPrefixes end) rather than the upstream end.";
-        generator = strList "The tunnel's shared port generator and its per-machine key generator.";
+        generator = strList "The tunnel's shared port generator.";
+        keyGenerator = str "The tunnel's key-pair generator (same name on both ends).";
+        pskGenerator = str "The tunnel's preshared-key generator, shared by its two ends only.";
         port = nullableInt "UDP listen port.";
         mtu = nullableInt "Derived WireGuard MTU.";
         endpoint = nullableStr "Remote endpoint when known; null dials out or waits.";

@@ -156,6 +156,11 @@ in {
     hub2_on_rogue_link4 = "${(adj "hub2" "rogue").ipv4}"
     victim_on_hub_link4 = "${(adj "victim" "hub").ipv4}"
     victim_on_hub_link6 = "${(adj "victim" "hub").ipv6}"
+    hub_on_victim_link6 = "${(adj "hub" "victim").ipv6}"
+    hub_hub2 = "${(adj "hub" "hub2").interface}"
+    hub2_hub = "${(adj "hub2" "hub").interface}"
+    # D77: the preshared-key generator of every link, by member
+    psk_generators = ${builtins.toJSON (lib.genAttrs ["hub" "hub2" "victim" "rogue"] (name: lib.sort builtins.lessThan (map (a: a.pskGenerator) (builtins.attrValues (fleet name).adjacencies))))}
     contract = ${builtins.toJSON (lib.genAttrs ["hub" "hub2" "victim" "rogue"] (name: lib.mapAttrs (_: a: {inherit (a) sources destinations allowedIPs;}) (fleet name).adjacencies))}
     outsider_ip = "${outsider}"
 
@@ -732,6 +737,46 @@ in {
             )
             victim.wait_until_succeeds(f"ping -c 2 -W 2 {stable['rogue']['ipv4']}", timeout=60)
             verdict("F26b with the guard back FRR starts by itself and the fabric recovers", recovered is not None, f"active {recovered} s after the guard loaded")
+
+        # D77 (design §3.9, probes P3, P3b): every link has its own key
+        # pair per end and its own preshared key, held by its two ends
+        # only. The behaviour that buys: one link's keys change and the
+        # member's other links stay up (I16).
+        with subtest("keys: a key pair per adjacency end, a preshared key per adjacency, one link rotates alone"):
+            def table(machine, command, width):
+                rows = [line.split("\t") for line in machine.succeed(command).strip().splitlines()]
+                return {row[0]: row[1:width] for row in rows}
+            public = {m.name: {k: v[0] for k, v in table(m, "wg show all public-key", 2).items()} for m in fabric}
+            peer = {m.name: {k: v[0] for k, v in table(m, "wg show all peers", 2).items()} for m in fabric}
+            psk = {m.name: {k: v[1] for k, v in table(m, "wg show all preshared-keys", 3).items()} for m in fabric}
+            pairs = [("hub", hub_victim, "victim", victim_hub), ("hub", hub_rogue, "rogue", rogue_hub), ("hub2", hub2_victim, "victim", victim_hub2), ("hub2", hub2_rogue, "rogue", rogue_hub2), ("hub", hub_hub2, "hub2", hub2_hub)]
+            expected_links = {"hub": 3, "hub2": 3, "victim": 2, "rogue": 2}
+            read = {name: (len(public[name]), len(psk[name])) for name in expected_links}
+            control("P3 every link's keys are read on both ends", all(read[name] == (count, count) for name, count in expected_links.items()), f"(public keys, preshared keys) per member: {read}")
+            same = all(psk[a][la] == psk[b][lb] and psk[a][la] != "(none)" for a, la, b, lb in pairs)
+            distinct = len({psk[a][la] for a, la, _, _ in pairs}) == len(pairs)
+            verdict("P3 every adjacency has its own preshared key, the same on both ends", same and distinct, f"same={same} distinct={distinct}")
+            own_pairs = all(len(set(keys.values())) == len(keys) for keys in public.values())
+            mirrored = all(peer[a][la] == public[b][lb] and peer[b][lb] == public[a][la] for a, la, b, lb in pairs)
+            verdict("P3c every adjacency end has its own key pair, and the other end knows exactly it", own_pairs and mirrored, f"distinct per member: {own_pairs}; mirrored: {mirrored}")
+            held = {}
+            for machine in fabric:
+                found = machine.succeed("find /run/secrets/ /run/secrets.d /var/lib/sops-nix -name psk 2>/dev/null | xargs -r -n1 dirname | xargs -r -n1 basename | sort -u || true").split()
+                held[machine.name] = sorted(name for name in found if name.endswith("-psk"))
+            control("P3b the search finds each member's own preshared keys", all(set(psk_generators[name]) <= set(held[name]) for name in held), f"{held}")
+            verdict("P3b a member holds the preshared keys of its own adjacencies only", held == psk_generators, f"held {held}, own {psk_generators}")
+            # I16: the victim changes the key of its link to hub only
+            victim.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=120)
+            sessions_before = uptimes(victim)
+            victim.succeed(f"wg show {victim_hub} private-key > /tmp/p3d.orig && wg genkey > /tmp/p3d.new && wg set {victim_hub} private-key /tmp/p3d.new")
+            dark = seconds_until(victim, "vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^2$'", limit=60)
+            control("P3d the rotated link goes dark: its two sessions drop", dark is not None, f"after {dark} s")
+            reach = {f"{target} {family}": victim.execute(f"ping {family} -c 2 -W 2 {stable[target]['ipv4' if family == '-4' else 'ipv6']}")[0] == 0 for target in ["hub", "rogue"] for family in ["-4", "-6"]}
+            sessions_after = uptimes(victim)
+            others = sorted(set(restarted(sessions_before, sessions_after)) - {hub_on_victim_link4, hub_on_victim_link6})
+            victim.succeed(f"wg set {victim_hub} private-key /tmp/p3d.orig")
+            victim.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=180)
+            verdict("P3d one link's keys change and the member stays on the fabric by its other link, whose sessions do not restart", all(reach.values()) and not others, f"reachable: {reach}; other sessions restarted: {others}")
 
         with subtest("stability: a spine dies during a TCP stream"):
             rogue.succeed("systemd-run --unit=iperf-s02 $(command -v iperf3) -s -1")

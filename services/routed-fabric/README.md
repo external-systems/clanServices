@@ -134,9 +134,11 @@ per-node ASN, stable addresses, leaf/spine topology, access, border
 facts, loopback, per-adjacency interface/transfer-prefix/MTU/port/
 endpoint/AllowedIPs facts). No secrets are exported.
 
-The same generation command creates the instance-scoped WireGuard keypairs.
-Public keys and allocations are non-secret and are not deployed; private keys
-deploy only to their owner.
+The same generation command creates one WireGuard key pair per link end
+and one preshared key per link (D77), for fabric adjacencies and transit
+tunnels alike, so one link's keys rotate alone. Public keys and
+allocations are non-secret and are not deployed; private keys deploy only
+to their owner, a preshared key only to the link's two ends.
 
 ## Tests
 

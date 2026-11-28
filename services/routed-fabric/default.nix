@@ -391,6 +391,11 @@
     adjacencyPortGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-port";
     adjacencyTransfer4GeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-transfer4";
     adjacencyTransfer6GeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-transfer6";
+    # D77 (design §3.9): a key pair per adjacency end (same name on both
+    # ends, each machine's own store) and a preshared key per adjacency
+    # (shared by its two ends only)
+    adjacencyKeyGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-key";
+    adjacencyPskGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-psk";
     # D77 (O1): a transit tunnel is its own link beside any adjacency of
     # the same two machines, so its key differs from the adjacency's
     transitKey = owner: upstream: "transit:${fabric.adjacencyKey instanceName owner upstream}";
@@ -772,6 +777,8 @@
       portGenerator = adjacencyPortGeneratorName remoteName;
       transfer4Generator = adjacencyTransfer4GeneratorName remoteName;
       transfer6Generator = adjacencyTransfer6GeneratorName remoteName;
+      keyGenerator = adjacencyKeyGeneratorName remoteName;
+      pskGenerator = adjacencyPskGeneratorName remoteName;
       generator = [
         portGenerator
         transfer4Generator
@@ -937,6 +944,7 @@
         generator
         hostnameEndpoint
         key
+        keyGenerator
         portOverrideConflict
         linkLocal
         mtu
@@ -944,6 +952,7 @@
         port
         portGenerator
         prefixes
+        pskGenerator
         remoteName
         transfer4Generator
         transfer6Generator
@@ -998,6 +1007,7 @@
       base = transitGeneratorBase owner upstream;
       portGenerator = "${base}-port";
       keyGenerator = "${base}-key";
+      pskGenerator = "${base}-psk";
       port =
         if declared.port != null
         then declared.port
@@ -1015,7 +1025,7 @@
       endpointHost = endpointOf remoteName;
       owned = ownedPrefixesOf owner;
     in {
-      inherit isOwner key keyGenerator owned port portGenerator remoteName underlayMtu;
+      inherit isOwner key keyGenerator owned port portGenerator pskGenerator remoteName underlayMtu;
       inherit (declared) return;
       name = "rt${builtins.substring 0 13 (builtins.hashString "sha256" key)}";
       mtu = fabric.adjacencyMtu underlayMtu;
@@ -1253,28 +1263,21 @@
       pkgs,
       ...
     }: let
-      generatorName = "routed-fabric-${instanceName}";
-      privateKeyFile = config.clan.core.vars.generators.${generatorName}.files.privatekey.path;
-      publicKeyOf = name:
+      # D77 (design §3.9): every WireGuard link (an adjacency or a
+      # transit tunnel) has a key pair per end and a preshared key. The
+      # key generator has the same name on both ends, in each machine's
+      # own store; the preshared key is shared by the two ends only. A
+      # link's keys rotate alone: regenerate, deploy both ends.
+      privateKeyOf = link: "!include ${config.clan.core.vars.generators.${link.keyGenerator}.files.privatekey.path}";
+      presharedKeyOf = link: "!include ${config.clan.core.vars.generators.${link.pskGenerator}.files.psk.path}";
+      publicKeyOf = link:
         lib.trim (
           clanLib.getPublicValue {
-            generator = generatorName;
-            machine = name;
+            generator = link.keyGenerator;
+            machine = link.remoteName;
             file = "publickey";
             flake = config.clan.core.settings.directory;
-            default = throw "routed-fabric/${instanceName}: missing public key for '${name}' (${generatorName})";
-          }
-        );
-      # D77: one key pair per tunnel end; the generator has the same
-      # name on both ends, in each machine's own store
-      transitPublicKey = transit:
-        lib.trim (
-          clanLib.getPublicValue {
-            generator = transit.keyGenerator;
-            machine = transit.remoteName;
-            file = "publickey";
-            flake = config.clan.core.settings.directory;
-            default = throw "routed-fabric/${instanceName}: missing public key of '${transit.remoteName}' for transit tunnel ${transit.key} (${transit.keyGenerator}); run: clan vars generate ${transit.remoteName} --generator ${transit.keyGenerator}";
+            default = throw "routed-fabric/${instanceName}: missing public key of '${link.remoteName}' for ${link.key} (${link.keyGenerator}); run: clan vars generate ${link.remoteName} --generator ${link.keyGenerator}";
           }
         );
       # The netif link hardening (N47) on every WireGuard link of the
@@ -1298,6 +1301,20 @@
         (out / "port").write_text(f"{port}\n")
         PY
       '';
+      # The shared secret of one link's two ends
+      pskGenerator = {
+        share = true;
+        files.psk = {
+          owner = "root";
+          group = "root";
+          mode = "0400";
+          restartUnits = ["ifstate.service"];
+        };
+        runtimeInputs = [pkgs.wireguard-tools];
+        script = ''
+          wg genpsk > "$out"/psk
+        '';
+      };
       # A WireGuard key pair: the private key is deployed, the public one
       # is read by the other end at evaluation
       keyPairGenerator = {
@@ -1359,11 +1376,12 @@
               # lean on it (I11), and a value set here does not hold.
               sysctl = linkSysctl;
               wireguard = {
-                private_key = "!include ${privateKeyFile}";
+                private_key = privateKeyOf adjacency;
                 listen_port = adjacency.port;
-                peers.${publicKeyOf adjacency.remoteName} =
+                peers.${publicKeyOf adjacency} =
                   {
                     allowedips = adjacency.allowedIPs;
+                    preshared_key = presharedKeyOf adjacency;
                     persistent_keepalive_interval = 25;
                   }
                   // lib.optionalAttrs (adjacency.endpoint != null) {
@@ -1387,11 +1405,12 @@
               };
               sysctl = linkSysctl;
               wireguard = {
-                private_key = "!include ${config.clan.core.vars.generators.${transit.keyGenerator}.files.privatekey.path}";
+                private_key = privateKeyOf transit;
                 listen_port = transit.port;
-                peers.${transitPublicKey transit} =
+                peers.${publicKeyOf transit} =
                   {
                     allowedips = transit.allowedIPs;
+                    preshared_key = presharedKeyOf transit;
                     persistent_keepalive_interval = 25;
                   }
                   // lib.optionalAttrs (transit.endpoint != null) {
@@ -2005,23 +2024,6 @@
         clan = {
           core.vars.generators =
             {
-              ${generatorName} = {
-                files.privatekey = {
-                  owner = "root";
-                  group = "root";
-                  mode = "0400";
-                  restartUnits = ["ifstate.service"];
-                };
-                files.publickey = {
-                  secret = false;
-                  deploy = false;
-                };
-                runtimeInputs = [pkgs.wireguard-tools];
-                script = ''
-                  wg genkey > "$out"/privatekey
-                  wg pubkey < "$out"/privatekey > "$out"/publickey
-                '';
-              };
               ${ulaGenerator} = {
                 share = true;
                 files.ula48 = {
@@ -2217,11 +2219,20 @@
                       '';
                     };
                   }
+                  {
+                    name = adjacencyKeyGeneratorName remoteName;
+                    value = keyPairGenerator;
+                  }
+                  {
+                    name = adjacencyPskGeneratorName remoteName;
+                    value = pskGenerator;
+                  }
                 ]
               )
               peerNames
             )
-            # D77: per tunnel, a shared public port and a key pair per end
+            # D77: per tunnel, a shared public port, a key pair per end
+            # and a preshared key
             // lib.listToAttrs (
               lib.concatMap (transit: [
                 {
@@ -2243,6 +2254,10 @@
                 {
                   name = transit.keyGenerator;
                   value = keyPairGenerator;
+                }
+                {
+                  name = transit.pskGenerator;
+                  value = pskGenerator;
                 }
               ])
               transits
@@ -2284,7 +2299,7 @@
                   value = {
                     interface = adjacency.name;
                     remote = adjacency.remoteName;
-                    inherit (adjacency) generator;
+                    inherit (adjacency) generator keyGenerator pskGenerator;
                     inherit (adjacency.local) ipv4 ipv6;
                     prefix4 = adjacency.prefixes.ipv4;
                     prefix6 = adjacency.prefixes.ipv6;
@@ -2309,7 +2324,8 @@
                     interface = transit.name;
                     remote = transit.remoteName;
                     owner = transit.isOwner;
-                    generator = [transit.portGenerator transit.keyGenerator];
+                    generator = [transit.portGenerator];
+                    inherit (transit) keyGenerator pskGenerator;
                     inherit (transit) port mtu endpoint allowedIPs owned;
                     table =
                       if transit.isOwner && transit.return

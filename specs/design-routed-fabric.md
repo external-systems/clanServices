@@ -969,7 +969,8 @@ border`), 1519.
 
 ### 3.9 Keys
 
-- **One key pair per adjacency end** (R-A11). **NOT-RUN.** Replaces the machine key
+- **One key pair per adjacency end** (R-A11). **Built in round 69**
+  (D77; `hostile-fabric` P3c, P3d). Replaces the machine key
   (`default.nix:1068-1079`, `1584-1600`).
   ```nix
   keyGenerator = remoteName: "${adjacencyGeneratorBase remoteName}-key";   # not shared
@@ -986,7 +987,8 @@ border`), 1519.
   Transit tunnels get the same with `transitKey`.
   The committed eval fixtures under `tests/fixtures/vars/per-machine/*`
   need the new generator directories.
-- **Preshared key per adjacency. VERIFIED-VM** (probe P3,
+- **Preshared key per adjacency. VERIFIED-VM** (built in round 69, D77;
+  transit tunnels too) (probe P3,
   `hostile-fabric` P3 and P3b). One *shared secret* generator per
   adjacency, beside the three shared public ones, rendered as IfState
   `preshared_key`. It is the service's first shared secret and the only
@@ -1406,7 +1408,7 @@ hunks from it; the lists below say which.
 | 3 | Options and filters | **implemented** (SPEC.md round 66, D75) | nix-unit `hardening.*`; kube K43 (was "K42" here; the kube suite used K42 first) |
 | 4 | Transit tunnels | **implemented** (SPEC.md round 69, D77) | `routed-fabric-transit` T00..T08; nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport` |
 | 5 | Link hardening (no GTSM) | **implemented** (round 66, D75) | F20, F20c (A8 as a verdict); kube K44 (P6 rendered) |
-| 6 | Keys per adjacency | preshared key: probe P3; key pairs NOT-RUN | P3, P3b |
+| 6 | Keys per adjacency | **implemented** (SPEC.md round 69, D77) | `hostile-fabric` P3, P3b, P3c, P3d; nix-unit `test_keysPerLink` |
 | 7 | Fail closed | **implemented** (round 66, D75) | F21, F21b, F26, F26b, F27; P2; `routed-fabric-fail-closed` |
 | 8 | Consumption by pool | NOT-RUN | — |
 | 9 | Remaining probes | see §9 | `FINDING` lines |
@@ -1630,6 +1632,26 @@ within 30 s), then `k3s-frr-failure` (`FRR_CILIUM_RESTART_OK`). Tell netif: its 
 `arp_ignore` and `arp_announce` alone.
 
 ### 8.5 Step 6: keys per adjacency
+
+**Implemented in round 69** (SPEC.md D77). What the step decided:
+
+- One key pair per **link** end and one preshared key per link: the
+  adjacencies and the transit tunnels alike (a tunnel is a WireGuard
+  link that a recorded flow can be decrypted from too). The machine key
+  generator is gone.
+- `hostile-fabric` proves it in one subtest: P3 (every adjacency has
+  its own preshared key, the same on both ends), P3b (a member holds
+  the preshared keys of its own adjacencies only, by name), P3c (every
+  end has its own key pair and the other end knows exactly it), P3d
+  (I16: the victim changes the private key of its link to one spine;
+  the control is that the link's two sessions drop; the verdict is that
+  it still reaches both families of two members through the other
+  spine and no other session restarts; the key goes back). The control
+  of P3 and P3b is that the probe reads every link's keys and finds each
+  member's own files.
+- The eval fixtures carry `<base>-key/publickey` per member and link
+  (`services/routed-fabric/tests/fixtures*/vars/per-machine`); the
+  machine-level `routed-fabric-<instance>/publickey` fixtures are gone.
 
 Key pair per adjacency end: NOT-RUN, as §3.9. The preshared key ran as
 a probe (§9 P3); its hunks are in the patch (`adjacencyPskGeneratorName`,
