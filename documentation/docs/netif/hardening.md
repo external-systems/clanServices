@@ -99,7 +99,9 @@ contract.
 **H5. A wider lockout guard.**
 
 - Also check addresses you name, such as the machine you deploy from.
-- Also run after a firewall change.
+- Also run after a firewall change. (Round 71 dropped this step: the
+  check runs at the end of every deploy, after the new firewall is
+  loaded, and an outward check cannot see a closed inbound port.)
 
 **H6. Close the guest-port gap.**
 

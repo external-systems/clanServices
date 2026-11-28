@@ -121,7 +121,7 @@
         jq -n --arg l "$l" --arg d "$(dns_of "$l")" '{($l): ($d | split(" ") | map(select(. != "")))}'
       done | jq -s 'add // {}')
       dhcp=$(jq -r 'to_entries[] | select(.value.dhcp4 or .value.dhcp6) | .key' ${linksJson} | while read -r l; do
-        jq -n --arg l "$l" --arg s "$(unit "netif-dhcpcd-$l.service" ActiveState)" '{($l): $s}'
+        jq -n --arg l "$l" --arg s "$(unit "$(systemd-escape --template=netif-dhcpcd@.service -- "$l")" ActiveState)" '{($l): $s}'
       done | jq -s 'add // {}')
 
       report=$(jq -n \

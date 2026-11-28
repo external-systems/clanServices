@@ -342,8 +342,9 @@ in {
     test_ifstateModeOfTheSameMachine = {
       expr = {
         interfaces = builtins.attrNames deckDeveloper.networking.ifstate.settings.interfaces;
-        dhcpcd = deckDeveloper.systemd.services ? netif-dhcpcd-enp1s0;
-        guard = deckDeveloper.systemd.services ? netif-guard;
+        # the template client and the transaction (netif N51)
+        dhcpcd = deckDeveloper.systemd.services ? "netif-dhcpcd@" && deckDeveloper.environment.etc ? "netif/dhcpcd/enp1s0.conf";
+        guard = deckDeveloper.clanServices.netif.transaction && lib.hasInfix "netif-bundle" deckDeveloper.systemd.services.ifstate.serviceConfig.ExecStart;
         links = builtins.attrNames deckDeveloper.clanServices.netif.links;
       };
       expected = {

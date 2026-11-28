@@ -58,7 +58,7 @@
               status = json.loads(node.succeed("netif-status --json"))
               uplink = [l for l in status["links"] if l["interface"] == "eth1"]
               assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
-              node.succeed("systemctl is-active netif-guard.service")
+              node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
               # Cilium, FRR and the fabric own their links, routes and rules:
               # IfState proposes no change, and a real reapply changes nothing
               status, preview = node.execute("netif-preview")

@@ -189,8 +189,8 @@ in {
         deck.succeed("systemctl is-active NetworkManager.service")
         # exactly one manager: there is no IfState unit at all, and none of what runs beside it
         deck.fail("systemctl cat ifstate.service")
-        deck.fail("systemctl cat netif-dhcpcd-eth1.service")
-        deck.fail("systemctl cat netif-guard.service")
+        deck.fail("systemctl is-active netif-dhcpcd@eth1.service")
+        deck.fail("test -e /run/netif/guard")
         # the fabric belongs to the developer mode: no FRR, no tunnel, no fabric address (N4)
         deck.fail("systemctl cat frr.service")
         assert deck.succeed("ip -o link show type wireguard").strip() == "", "a fabric tunnel in the NetworkManager mode"
@@ -226,10 +226,10 @@ in {
             deck.succeed("test $(systemctl show -p Result --value ifstate.service) = success")
             deck.fail("systemctl is-active NetworkManager.service")
             deck.fail("systemctl cat NetworkManager.service")
-            deck.succeed("systemctl is-active netif-dhcpcd-eth1.service")
+            deck.succeed("systemctl is-active netif-dhcpcd@eth1.service")
             lease()
             deck.wait_until_succeeds("ip -4 addr show eth2.10 | grep '10.10.10.2/24' >/dev/null", timeout=60)
-            deck.wait_until_succeeds("systemctl show -p ActiveState --value netif-guard.service | grep '^active$' >/dev/null", timeout=60)
+            deck.wait_until_succeeds("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null", timeout=60)
             status = json.loads(deck.succeed("netif-status --json"))
             assert sorted(l["interface"] for l in status["links"]) == ["eth1", "eth2", "eth2.10"], status
             deck.succeed("netif-preview | grep 'would change nothing' >/dev/null")

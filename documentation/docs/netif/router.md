@@ -107,52 +107,78 @@ uses those:
 
 ## Lockout guard
 
-The router is headless and remote changes are risky. After every apply,
-netif checks that each default gateway still answers. If one does not
-within 30 seconds, netif re-applies the previous network configuration
-and fails the unit with the reason in the journal.
+The router is headless and remote changes are risky. Since round 71
+(2026-11-28) one program, `netif-apply`, is the whole network step of
+a deploy. It runs as `ifstate.service` and does, in this order:
 
-A probe on 2026-11-16 ran a prototype:
+1. apply the new network configuration with IfState;
+2. start the DHCP clients whose file changed (the others keep running);
+3. write DNS;
+4. check what netif declared: the static addresses, the gateways (by
+   ARP or neighbour discovery, so a gateway that ignores ping still
+   passes), the default route of each family, and the addresses in
+   `guard.targets`;
+5. keep the new configuration, or go back to the last one that passed.
 
-- **The check is layer 2.** The gateway in the probe ignored ping, and
-  still answered `arping` (IPv4) and `ndisc6` (IPv6).
-- **A bad change was rolled back.** A change that moved the machine to
-  another subnet was undone: the old address and default route came
-  back, the unit failed, and the deploy command reported a failure.
-- **A good change was kept**, and became the new "last good"
-  configuration.
-- **A first boot has nothing to roll back to.** The guard then only
-  fails loudly.
-- **The rollback is whole** (2026-11-25). It also puts back the DHCP
-  client settings, and it keeps the links that other services own
-  (WireGuard, Cilium). Before, it restored the link file only.
+**A new configuration must prove itself.** If it fails the check, the
+last good configuration is applied again:
 
-After a rollback the machine runs the old network, but the new
-generation is still the current one. A reboot tries the new
-configuration again and rolls back again. Fix it by deploying a
-corrected configuration.
+- it passes: the new one is marked bad and is not tried again, also
+  not at the next boot, until you deploy a changed one or run
+  `netif-guard retry`;
+- it fails too (an outage outside the machine): the machine **stays on
+  the last good configuration**. It never goes back to the failed new
+  one. Deploy again, or run `systemctl restart ifstate.service`, when
+  the outage is over.
 
-The hardening round of 2026-11-26 closed the ways the guard could end
-wrong:
+### Every deploy re-proves the network
 
-- **A second check after a rollback records nothing.** Before, a
-  restarted guard saw the old network answer and saved the bad
-  configuration as "last good"; the next boot then applied it with
-  nothing to go back to.
-- **The guard judges only a configuration that was applied.** A deploy
-  can start the guard before the network apply; that early run now
-  waits for the real one.
-- **A default route that was there must come back.** This catches an
-  IPv6-only machine that loses its router advertisements, where the
-  guard had nothing to check. To drop a default on purpose, set
-  `defaultRoute.ipv4` or `defaultRoute.ipv6` to false on that link.
-- **A DHCP link made static** gets its DHCP client back on a rollback.
-- **A fault outside the machine** (a gateway that reboots during the
-  deploy) no longer leaves the old network in place: when the old
-  configuration cannot reach the gateway either, the guard puts the new
-  one back and fails, so the deploy still reports it.
-- **A failed apply** is checked too, and a gateway or address written
-  wrong (for example with a prefix length) fails at evaluation.
+`ifstate.service` runs at the end of every deploy, also one that
+changed nothing in the network, and the deploy waits for its verdict.
+So:
+
+- **a deploy during an outage fails** (`switch-to-configuration` exits
+  4, and `clan machines update` reports a failure), even when it did
+  not touch the network. Nothing is changed then;
+- a good deploy during an outage is refused and must be repeated after
+  the outage;
+- a guard target that is down for its own reasons blocks every network
+  change. Pick targets that are as available as the gateway.
+
+A failed deploy here means "not proven", not always "broken": read
+`netif-guard status`.
+
+### A planned renumbering
+
+A move to a network where the old one can never work again (a new
+uplink, new addresses) would be refused, because the last good network
+fails too. For that one deploy, set
+
+```nix
+clanServices.netif.guard.replaces = "/nix/store/…-netif-bundle";
+```
+
+to the `good` line of `netif-guard status`. When the new network fails
+and the old one fails too, the new one is kept "without proof". While
+the old network still answers, the override does nothing. It works
+once, warns while it is set, and should be removed in the next change.
+
+### Commands
+
+- `netif-guard status`: the mode, this generation's bundle, the active,
+  last good and bad bundles, and the last verdict;
+- `netif-guard retry`: try a bundle marked bad again;
+- `netif-guard force`: apply without the check (for a console session).
+
+### Limits
+
+- The check looks outwards. A firewall rule that closes inbound SSH is
+  not seen (an evaluation check catches the usual case).
+- A neighbour that answers ARP for the gateway's address fools a
+  layer-2 check. A TCP target (for example the deploy machine's SSH
+  port) does not get fooled.
+- A first boot has nothing to roll back to: the check only fails
+  loudly.
 
 ## Done since
 

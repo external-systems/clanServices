@@ -51,6 +51,10 @@ in rec {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
     };
+    netif-transaction = {
+      imports = [./tests/vm/transaction.nix];
+      inherit clan;
+    };
     netif-match = {
       imports = [./tests/vm/match.nix];
       inherit clan;

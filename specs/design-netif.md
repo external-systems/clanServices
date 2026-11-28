@@ -15,8 +15,12 @@
 > **Done:** steps 0 and 1 (round 64: `specs/netif.md` N46, N47; the
 > sysctl baseline and `netif-hostile`); step 2 (round 68: N48, RA only
 > where declared); step 3 (round 68: N49, evaluation checks); step 4 (round 68: N50,
-> DHCP option policy and DNS scope); step 5 (round 71: N51, the
-> program and `checks.netif-guard-logic`, not wired).
+> DHCP option policy and DNS scope); steps 5 and 6 (round 71: N51,
+> the transaction; N25, N31, N36 rewritten. As built: the probe suite
+> `netif-probe-tx` became the real suite `netif-transaction` instead of
+> being split into `netif-match` and `netif-dhcp`; the transaction also
+> turns RAs off on undeclared, unowned links (R11 closed); H21 and H22
+> are verdicts with controls in `netif-guard`).
 
 Base: `main` at deeaba4. Builds on `reviews/netif.md` (N-A1..N-A16).
 Paths are relative to the repo root.

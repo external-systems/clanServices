@@ -239,8 +239,9 @@ in {
 
     RESULTS = []
     CONTROLS = []
-    # boot links of the VM that no instance declares (design §3.4 residual)
-    UNDECLARED_AT_BOOT = ["eth0"]
+    # a boot link of the VM that no instance declares (design §3.4
+    # residual, closed by the transaction: N51)
+    UNDECLARED_AT_BOOT = "eth0"
 
 
     def verdict(key, safe, detail=""):
@@ -675,9 +676,18 @@ in {
             if value != "0":
                 taking[path.split("/")[-2]] = value
         control("H20 the RA survey finds the declared `ra` link taking advertisements", taking.get("eth3") == "1", f"{taking}")
-        allowed = ["lo", "all", "eth3", *UNDECLARED_AT_BOOT]
+        allowed = ["lo", "all", "eth3"]
         wrong = {link: value for link, value in taking.items() if link not in allowed and not link.startswith("enx")}
-        verdict("H20 router advertisements only on the declared `ra` link and hot-plug links", wrong == {}, f"taking RAs: {taking}")
+        verdict("H20 router advertisements only on the declared `ra` link and hot-plug links, also on a link nobody declares that existed at boot", wrong == {}, f"taking RAs: {taking}")
+        # the control: such a link with RAs on by hand is off again after
+        # the next transaction (netif-apply turns off every undeclared,
+        # unowned link before it applies)
+        victim.succeed(f"sysctl -w net.ipv6.conf.{UNDECLARED_AT_BOOT}.accept_ra=1 >/dev/null")
+        planted = sysctl(victim, f"ipv6/conf/{UNDECLARED_AT_BOOT}/accept_ra")
+        victim.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
+        after = sysctl(victim, f"ipv6/conf/{UNDECLARED_AT_BOOT}/accept_ra")
+        control("H20 an undeclared boot link set to take RAs by hand is seen taking them", planted == "1", planted)
+        verdict("H20 the next transaction turns RAs off on an undeclared boot link", after == "0", f"{UNDECLARED_AT_BOOT}: {planted} -> {after}")
 
     print("HOSTILE SUMMARY")
     for key, safe, detail in RESULTS:

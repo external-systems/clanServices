@@ -83,8 +83,8 @@ _: {
       pkgs.jq
     ];
     # The gateways of this single-VM suite do not exist; the lockout
-    # guard (N25) would rightly roll every apply back. netif-guard and
-    # netif-dhcp run with it on.
+    # guard (N51) would rightly roll every apply back. netif-guard,
+    # netif-transaction and netif-dhcp run with it on.
     clanServices.netif.guard.enable = false;
     # A second generation to switch to: another address on the uplink and
     # another metric. Switching must apply it live and switching back

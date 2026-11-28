@@ -41,9 +41,12 @@ each machine declares one or more logical links under
 Since 2026-11-17 (P3b slice 1) netif also runs three kinds of unit
 beside IfState:
 
-- **`netif-dhcpcd-<interface>.service`**, one per DHCP link. systemd
-  restarts it after a crash and limits what it may touch. It runs
-  upstream dhcpcd 10.5 with netif's own config.
+- **`netif-dhcpcd@<interface>.service`**, one template for every DHCP
+  link (round 71). systemd restarts it after a crash and limits what
+  it may touch. It runs upstream dhcpcd 10.5 with the file of the
+  network the machine holds now (`/run/netif/active`). A deploy
+  restarts a client only when its own file changed, and a restart of
+  a client never re-runs the network apply.
   `dhcp.prefixDelegation` asks the ISP for a prefix and gives parts of
   it to other links. The prefix it got is written to
   `/run/netif/pd/<interface>`. The file changes only when the prefix
@@ -52,8 +55,8 @@ beside IfState:
   does not exist after boot until the ISP has answered.
 - **`defaultRoute.ipv4` / `defaultRoute.ipv6`** say whether a link may
   carry the machine's default route. One link per machine and family
-  may. A link that accepts router advertisements (`ra`, on by default)
-  counts for IPv6, so other links set `defaultRoute.ipv6 = false`, per
+  may. A link that accepts router advertisements (`ra = true`; off by
+  default) counts for IPv6, so other links set `defaultRoute.ipv6 = false`, per
   link or once in the instance settings. Every default route netif
   installs has metric 100.
 - **`firewall.trust`** is off unless a link or its segment turns it

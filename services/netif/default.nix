@@ -186,9 +186,9 @@
           else site.defaultRoute.ipv6;
         inherit (link.dhcp) prefixDelegation classlessRoutes;
         dhcpDns = link.dhcp.dns;
-        requiredForOnline =
-          if link.requiredForOnline != null
-          then link.requiredForOnline
+        required =
+          if link.required != null
+          then link.required
           else true;
       }
     )
@@ -506,13 +506,17 @@
         };
       };
     };
-    requiredForOnline = mkOption {
+    required = mkOption {
       type = types.nullOr types.bool;
       default = null;
       description = ''
-        Whether 'network-online.target' waits for a DHCP address on this
-        link (up to 'clanServices.netif.onlineTimeout' seconds). Null
-        means yes for a DHCP link. Static links never delay "online".
+        Whether the machine needs this link. 'network-online.target'
+        waits for a DHCP address on it (up to
+        'clanServices.netif.onlineTimeout' seconds), and the lockout
+        guard requires its DHCP or router-advertised default route when
+        the link owns one: no such default within 'guard.timeout' fails
+        the apply (specs/netif.md N32, N51). Null means yes. A static
+        default and static addresses are always checked.
       '';
     };
     ra = mkOption {
@@ -1717,7 +1721,7 @@ in {
                       dhcp4
                       dhcp6
                       nameservers
-                      requiredForOnline
+                      required
                       default4
                       kind
                       zone

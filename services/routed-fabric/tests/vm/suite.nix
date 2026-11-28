@@ -38,7 +38,7 @@
               assert_ifstate_noop(machine)
           # spine-a's gateway does not exist, so its guard is off
           for machine in [spine_b, alpha, beta, gamma]:
-              machine.succeed("systemctl is-active netif-guard.service")
+              machine.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
           # no BGP session restarted, and beta's RIB and FIB are the same
           for machine in machines:
               before, after = netif_uptimes[machine.name], bgp_uptimes(machine)

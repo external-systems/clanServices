@@ -17,6 +17,7 @@ import glob
 import ipaddress
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -281,6 +282,38 @@ def readlink(path):
         return None
 
 
+def ra_off_undeclared(runtime):
+    """A link that exists before systemd-sysctl runs and that nobody
+    declares keeps the kernel's accept_ra = 1: `default` cannot reach it
+    and the RA keys have no glob (specs/netif.md N47, N51). Turn it off.
+    Skipped: the links of the IfState configuration (IfState writes
+    their keys) and the links of every registry owner (iwd, Tailscale,
+    a dock), which handle router advertisements themselves."""
+    spec = runtime.get("raOff")
+    if not spec:
+        return
+    keep = []
+    for regex in spec.get("keep", []):
+        try:
+            keep.append(re.compile(regex))
+        except re.error:
+            pass
+    declared = set(spec.get("declared", []))
+    for dev in sorted(os.listdir("/sys/class/net")):
+        if dev == "lo" or dev in declared or any(regex.search(dev) for regex in keep):
+            continue
+        path = f"/proc/sys/net/ipv6/conf/{dev}/accept_ra"
+        try:
+            with open(path) as file:
+                if file.read().strip() == "0":
+                    continue
+            with open(path, "w") as file:
+                file.write("0\n")
+            log(f"{dev} is declared by nobody: router advertisements off")
+        except OSError:
+            pass
+
+
 def activate(bundle, runtime, running=None):
     """The one function for apply and rollback. Returns "clean"."""
     yaml_path = f"{bundle}/ifstate.yaml"
@@ -291,6 +324,7 @@ def activate(bundle, runtime, running=None):
             yaml_path = merged
         except Exception as error:  # the rollback matters more than the ignore lists
             log(f"could not add the running ignore lists ({error}); applying {yaml_path} as it is")
+    ra_off_undeclared(runtime)
     for hook in runtime.get("preApply", []):
         subprocess.run([hook])
     rc = subprocess.run(["ifstatecli", "--config", yaml_path, "apply"]).returncode
