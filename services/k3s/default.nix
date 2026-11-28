@@ -86,7 +86,12 @@ import ../../lib/kube-cluster/service.nix {
         enable = true;
         package = effectivePackage;
         inherit role;
-        clusterInit = isInit;
+        # Never the module's `clusterInit`: it renders the command-line
+        # flag `--cluster-init`, and a flag beats `config.yaml.d`. The
+        # rendered config.yaml carries `cluster-init: true` on the init
+        # server, which the decider's rejoin drop-in turns off (D78,
+        # probe P4).
+        clusterInit = false;
         serverAddr =
           if isInit
           then ""

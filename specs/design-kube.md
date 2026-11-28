@@ -17,9 +17,10 @@
 >
 > **Implemented:** step 1 (round 63, SPEC.md D74); steps 3 and 4
 > (round 67, SPEC.md D76: no manual mode, typed options, the README
-> test, HAProxy on loopback, the firewall matrix); steps 6, 7 and 8 (round 70,
-> SPEC.md D78: CA-pinned tokens, the token stamp, the outside-to-pods
-> policy, Service fronts by source).
+> test, HAProxy on loopback, the firewall matrix); steps 5 to 8 (round 70,
+> SPEC.md D78: the state beacon and the init decider, CA-pinned tokens,
+> the token stamp, the outside-to-pods policy, Service fronts by
+> source).
 
 Base: main at `deeaba4`. Paths are relative to the repo root.
 Builds on `reviews/kube.md` (K-A1..K-A10), the hostile verdicts in `runs/`, and the probe runs in `probes/kube/runs/`.
@@ -74,7 +75,7 @@ Safety:
 - **S10** The kubelet refuses anonymous requests. Its read-only port is closed. The API refuses anonymous reads of resources. The default service account reads nothing. (K22, K23, K25, K26) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S11** An agent holds no server token, no CA key, no admin kubeconfig, no mesh key. No secret is in the Nix store, in a process argument, or readable without root. (K30–K33) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S12** A joining node verifies the cluster CA before it sends its token. (K34) VERIFIED-VM `k3s-hostile`, `rke2-hostile`; the refusal of a wrong pin: `k3s-probe-net` run 3.
-- **S13** A server never founds a second cluster while any member remembers the first one. (suite phases of §7) NOT-RUN: the beacon and the decider are new code.
+- **S13** A server never founds a second cluster while any member remembers the first one. (suite phases of §7) Built in round 70 (`<distro>-decider`); its first VM run is the one-shot run.
 - **S14** BGP and BFD answer the link's peer only. (K20/K21 on 179; owned by routed-fabric, checked here) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S15** A namespace enforces the Pod Security level `baseline` unless its own label says otherwise. (K50–K53; owner decision O4) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 
@@ -751,7 +752,7 @@ Each step: SPEC and `documentation/` first (hard rule 3), then code, `fmt`, `che
    Tests that change: the firewall, HAProxy and `extraHosts` rows of §5; the `ha.nix` phase on port 2381.
    Also in this step: the rke2 agent's supervisor front on 9345 (`haproxySupervisorPort` in `service.nix`, §3.6).
    Proof: K20, K21, K27, K41, K42 in `<distro>-hostile`; `<distro>-single`, `-join` (pass on the prototype), `-ha`, `-data-plane`, `-clustermesh`.
-5. **State beacon and decider** (d), with the `<distro>-ha` and `-join` phases of §7.
+5. **State beacon and decider** (d), with the `<distro>-ha` and `-join` phases of §7. **Done in round 70 (SPEC.md D78).** The phases are a new suite, `<distro>-decider` (the `ha` suite split in two: `part = "failover"` and `part = "decider"` of `lib/kube-cluster/tests/vm/ha.nix`); K28 and K28a are in the hostile suite (K28a as built: an agent does not reach a server's beacon at all, the row opens it to servers only; a server reads one word whatever it sends). The rejoin drop-in is `90-rejoin-<instance>.yaml` (namespaced, hard rule 5). The beacon service has a test knob, `STATE_DATA_DIR`, for the "every member empty" phase.
    Files: `lib/kube-cluster/nixos.nix` (`mkInitGuard` becomes the decider; a new `mkStateBeacon`), `lib/kube-cluster/service.nix` (`beaconPort`, the units on every member, `PEERS` = all members), `lib/kube-cluster/firewall.nix` (row `state-beacon`), `services/k3s/default.nix` (`clusterInit = false`, in the prototype).
    Proof: those phases; K28, K28a.
 6. **Tokens with the CA pin, and the token stamp** (e). **Done in round 70 (SPEC.md D78).** The stamp is unit `<distro>-<i>-token-stamp` (before the server) plus an `ExecStartPost` of the server unit that writes `<dataDir>/server/token-stamp-<i>`; `<distro>-single` proves the refusal. K34's control in the hostile suite: the pin equals the root that alpha serves on `/cacerts`.

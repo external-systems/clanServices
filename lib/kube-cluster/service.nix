@@ -500,6 +500,9 @@
       # front.
       kubeapiAddr = "kubeapi-${instanceName}.${domain}";
       haproxyKubeapiPort = 7442 + resolvedCiliumId;
+      # The state beacon (D78): one word about this member's data, for
+      # the init decider of the clusterInit server.
+      beaconPort = 9442 + resolvedCiliumId;
       # rke2: an agent's tunnel to the servers (`kubectl logs` and `exec`
       # ride it) dials every server's node address on the PORT of the
       # agent's join URL (`rke2-hostile` on the prototype: `Connecting
@@ -1124,7 +1127,7 @@
                 kube.render.renderFirewallMatrix {
                   guardInterfaces = transportInterfaces;
                   rows = kube.render.firewallMatrix {
-                    inherit isServer kubeapiPort supervisorPort;
+                    inherit isServer kubeapiPort supervisorPort beaconPort;
                     inherit (distro) supervisor;
                     inherit (settings.firewall) kubeletFromPods;
                   };
@@ -1183,18 +1186,31 @@
         # starts, so it adopts the clan CAs (distro.pki).
         (lib.mkIf modeActive (distro.pki ctx))
 
-        # The bootstrap bundle + apply oneshot on the clusterInit node
-        # only (D40). bootstrap.apply = false is the day-2 off-ramp.
-        # specs/gateway.md §16.3: a first server without data never
-        # starts beside a cluster that is alive
+        # The state beacon on every member (D78)
+        (lib.mkIf modeActive (
+          kube.nixos.mkStateBeacon {
+            inherit pkgs dataDir;
+            namePrefix = "${name}-${instanceName}";
+            addresses = lib.filter (a: a != null) [
+              nodeIPv4
+              nodeIPv6
+            ];
+            port = beaconPort;
+          }
+        ))
+
+        # The init decider (D78): the clusterInit server founds a cluster
+        # only when every other member says it remembers none; a wiped
+        # init server rejoins through a drop-in.
         (lib.mkIf (modeActive && isInit) (
           kube.nixos.mkInitGuard {
-            inherit pkgs;
+            inherit pkgs beaconPort joinUrl;
             namePrefix = "${name}-${instanceName}";
             beforeUnit = distro.serverUnit;
             etcdDir = "${dataDir}/server/db/etcd";
-            overrideFile = "${dataDir}/server/allow-new-cluster-${instanceName}";
-            port = kubeapiPort;
+            foundMark = "${dataDir}/server/allow-new-cluster-${instanceName}";
+            rejoinMark = "${dataDir}/server/rejoin-${instanceName}";
+            rejoinDropin = "/etc/rancher/${name}/config.yaml.d/90-rejoin-${instanceName}.yaml";
             peers = map (
               m: let
                 addr = memberAddr m.machineName;
@@ -1202,7 +1218,7 @@
                 if addr.ipv4 != null
                 then addr.ipv4
                 else addr.ipv6
-            ) (builtins.filter (m: m.machineName != machine.name) serverMembers);
+            ) (builtins.filter (m: m.machineName != machine.name) roleMembers);
           }
         ))
 
@@ -1220,6 +1236,8 @@
           }
         ))
 
+        # The bootstrap bundle + apply oneshot on the clusterInit node
+        # only (D40). bootstrap.apply = false is the day-2 off-ramp.
         (lib.mkIf (modeActive && isInit && settings.bootstrap.apply) (
           kube.mkBootstrapApply {
             inherit config pkgs instanceName kubeconfigPath;

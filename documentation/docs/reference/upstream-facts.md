@@ -139,8 +139,8 @@ read the section of a component before changing code that touches it.
   only; a peer that dials a server's node address on 2381 gets
   "connection refused" while the server runs. A k3s or RKE2 agent writes
   no kubeconfig of its own (`/etc/rancher/<distro>/<distro>.yaml` exists on
-  servers only). Suites `<distro>-ha` (the init guard phases) and
-  `<distro>-clustermesh`, round G11.
+  servers only). Suites `<distro>-ha` and `<distro>-clustermesh`,
+  round G11.
 - `nix fmt` is org-pkgs treefmt (alejandra and the org linters; see rule 2).
 - rke2 v1.37.1: CA files written into the TLS directory of a running
   server (`/var/lib/rancher/rke2/server/tls`) change nothing at once: old

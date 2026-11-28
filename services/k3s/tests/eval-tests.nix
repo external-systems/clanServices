@@ -2114,23 +2114,72 @@ in {
     };
   };
 
-  # K3: the init guard waits for IfState and FRR, dials the other
-  # servers (plain addresses), and names its override file.
-  test_initGuardWaitsForFabric = let
+  # D78: the init decider waits for IfState and FRR, asks EVERY other
+  # member (the agent gamma too) on its state beacon, and knows its
+  # found marker, its rejoin marker and drop-in, and its own join URL.
+  # Every member runs the beacon socket on its node addresses, open to
+  # the servers.
+  test_initDecider = let
     guard = alphaTransport.systemd.services.k3s-k3s-init-guard;
+    socket = cfg: cfg.systemd.sockets."k3s-k3s-state" or null;
   in {
     expr = {
       afterFabric = lib.all (u: lib.elem u guard.after) [
         "ifstate.service"
         "frr.service"
       ];
-      peers = guard.environment.INIT_GUARD_PEERS;
-      override = guard.environment.INIT_GUARD_OVERRIDE;
+      inherit
+        (guard.environment)
+        INIT_GUARD_PEERS
+        INIT_GUARD_BEACON_PORT
+        INIT_GUARD_FOUND
+        INIT_GUARD_REJOIN_MARK
+        INIT_GUARD_REJOIN_DROPIN
+        INIT_GUARD_JOIN_URL
+        ;
+      onInitOnly = !(betaTransport.systemd.services ? "k3s-k3s-init-guard");
+      beacon = map (cfg: (socket cfg).socketConfig.ListenStream) [
+        alphaTransport
+        gammaTransport
+      ];
+      beaconRow = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 9443 } accept" gammaTransport.networking.firewall.extraInputRules;
     };
     expected = {
       afterFabric = true;
-      peers = "10.42.0.2";
-      override = "/var/lib/rancher/k3s/server/allow-new-cluster-k3s";
+      INIT_GUARD_PEERS = "10.42.0.2 10.42.0.3";
+      INIT_GUARD_BEACON_PORT = "9443";
+      INIT_GUARD_FOUND = "/var/lib/rancher/k3s/server/allow-new-cluster-k3s";
+      INIT_GUARD_REJOIN_MARK = "/var/lib/rancher/k3s/server/rejoin-k3s";
+      INIT_GUARD_REJOIN_DROPIN = "/etc/rancher/k3s/config.yaml.d/90-rejoin-k3s.yaml";
+      INIT_GUARD_JOIN_URL = "https://kubeapi-k3s.clan:7443";
+      onInitOnly = true;
+      beacon = [
+        [
+          "10.42.0.1:9443"
+          "[fd10:42::1]:9443"
+        ]
+        [
+          "10.42.0.3:9443"
+          "[fd10:42::3]:9443"
+        ]
+      ];
+      beaconRow = true;
+    };
+  };
+
+  # D78: never the module's `clusterInit` (the flag `--cluster-init`
+  # would beat the decider's rejoin drop-in); the init server's
+  # config.yaml carries `cluster-init: true`.
+  test_clusterInitInConfigOnly = {
+    expr = {
+      flag = alphaTransport.services.k3s.clusterInit;
+      config = alphaTransport.clan.kubeClusters.k3s.renderedDistroConfig.cluster-init or null;
+      joiner = betaTransport.clan.kubeClusters.k3s.renderedDistroConfig ? cluster-init;
+    };
+    expected = {
+      flag = false;
+      config = true;
+      joiner = false;
     };
   };
 

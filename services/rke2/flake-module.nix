@@ -61,6 +61,12 @@ in rec {
       imports = [./tests/vm/ha.nix];
       inherit clan;
     };
+    # The state beacon and the init decider (D78): the same three
+    # servers as rke2-ha; a wiped init server refuses, then rejoins.
+    rke2-decider = {
+      imports = [./tests/vm/decider.nix];
+      inherit clan;
+    };
     rke2-data-plane = {
       imports = [(import ./tests/vm/data-plane.nix {inherit inputs;})];
       inherit clan;

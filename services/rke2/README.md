@@ -280,17 +280,37 @@ the `packages.*` airgap escape hatches. The rke2 service adds:
   a token, is an eval error: an override would replace it silently, and a
   token would land in the Nix store.
 
-## The first-server guard
+## The init decider
+
+A `clusterInit` server without etcd data founds a cluster only when every
+other member says it remembers none (SPEC.md D78). Every member runs a
+state beacon, `rke2-<instance>-state.socket`, on its node addresses and
+port `9442 + cilium id`, open to the servers only. It answers one word and
+closes: `data` (it has etcd data), `joined` (an agent that joined) or
+`empty`. It is socket activated, so a member whose `rke2` unit is stopped
+still answers.
 
 `rke2-<instance>-init-guard` runs before `rke2-server.service` on the
-`clusterInit` server whose etcd directory is missing. It dials the other
-servers' API port after IfState and FRR: a connection means a cluster is
-alive, and the server does not start; "connection refused" from every
-server means no cluster; a timeout or no route is unknown, and after 300 s
-the guard refuses. To start a new cluster anyway (the other servers are not
-up yet, or the cluster is rebuilt from scratch), create
-`/var/lib/rancher/rke2/server/allow-new-cluster-<instance>` and restart
-`rke2-server.service`; the guard deletes the file when it lets rke2 start.
+`clusterInit` server, after IfState and FRR:
+
+- with etcd data, or as a joiner (the rejoin drop-in exists), it starts;
+- any member answers `data` or `joined`: it refuses and names them;
+- every member answers `empty`: it founds the cluster (a first install);
+- a member does not answer within 300 s: it refuses.
+
+To rejoin a wiped `clusterInit` server to the live cluster: on a live
+server run `kubectl delete node <this machine>`, then create
+`/var/lib/rancher/rke2/server/rejoin-<instance>` on the wiped one and
+restart `rke2-server.service`. The decider writes
+`/etc/rancher/rke2/config.yaml.d/90-rejoin-<instance>.yaml`
+(`server:` its own HAProxy front), and the server joins; the first starts
+may fail until its HAProxy has a backend. The drop-in stays: a joined
+server keeps `server:` set. To found a new cluster knowingly (the other
+members are not installed yet, or the cluster is rebuilt from scratch),
+create `/var/lib/rancher/rke2/server/allow-new-cluster-<instance>` and
+restart `rke2-server.service`; the decider deletes the file when it lets the
+server start. To restore instead, use the distro's cluster-reset with a
+snapshot.
 
 ## Airgap
 

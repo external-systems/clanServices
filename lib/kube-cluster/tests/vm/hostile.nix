@@ -887,6 +887,28 @@ in {
             )
             verdict("K41 Cilium reports every node reachable", code == 0, health.strip()[-200:])
 
+        with subtest("the state beacon answers the servers only, one word (K28)"):
+            # D78: the init decider on a server asks every member's beacon.
+            # Control: alpha, a server, reads beta's and its own answer.
+            beacon = 9442 + 1
+            read = "timeout 6 bash -c 'exec 3<>/dev/tcp/{0}/{1} && read -r -t 4 a <&3 && echo $a'"
+            for key in ["ipv4", "ipv6"]:
+                got = alpha.succeed(read.format(fabric["beta"][key], beacon) + " || true").strip()
+                control(f"K28 alpha (a server) reads beta's beacon ({key}): an agent that joined", got == "joined", f"answer {got!r}")
+            got = alpha.succeed(read.format(fabric["alpha"]["ipv4"], beacon) + " || true").strip()
+            control("K28 alpha's own beacon says it holds etcd data", got == "data", f"answer {got!r}")
+            for key in ["ipv4", "ipv6"]:
+                code, _ = beta.execute(f"nc -z -w 3 {fabric['alpha'][key]} {beacon}")
+                verdict(f"K28a an agent (beta) does not reach alpha's beacon ({key})", code != 0, f"rc={code}")
+                code, _ = mallory.execute(f"nc -z -w 3 -s {fabric['mallory'][key]} {fabric['alpha'][key]} {beacon}")
+                verdict(f"K28 a fabric member outside the cluster does not reach alpha's beacon ({key})", code != 0, f"rc={code}")
+            for label, prefix, node in [("pod on beta", in_pod, beta), ("pod on alpha", in_pod_alpha, alpha)]:
+                code, _ = node.execute(f"{prefix} nc -z -w 3 {fabric['alpha']['ipv4']} {beacon}")
+                verdict(f"K28 a {label} does not reach alpha's beacon", code != 0, f"rc={code}")
+            # what a server reads is one word, whatever it sends
+            got = alpha.succeed(f"printf 'GET / HTTP/1.0\\r\\n\\r\\n' | timeout 6 nc -w 4 {fabric['beta']['ipv4']} {beacon} || true").strip()
+            verdict("K28a the beacon answers one word and ignores what it is sent", got == "joined", f"answer {got!r}")
+
         with subtest("tokens carry the CA pin, and the pin is the root the servers serve"):
             # S12 (D78): a joining node verifies the cluster CA before it
             # sends its token. Control: the pin equals the SHA-256 of the

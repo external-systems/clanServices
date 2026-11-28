@@ -3678,9 +3678,11 @@ in {
     };
   };
 
-  # K3: the init guard waits for the fabric and fails closed; the
-  # override file lets the operator start a new cluster.
-  test_initGuardFailsClosed = let
+  # D78: the init decider waits for the fabric, founds only on `empty`
+  # from every member, refuses on `data`/`joined` and on silence at the
+  # deadline, turns the rejoin marker into the joiner drop-in and never
+  # removes the drop-in; the found marker allows one start.
+  test_initDeciderLogic = let
     unit =
       (kube.nixos.mkInitGuard {
         pkgs = {
@@ -3695,17 +3697,28 @@ in {
           "10.0.0.2"
           "fd00::3"
         ];
-        overrideFile = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
+        beaconPort = 9443;
+        foundMark = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
+        rejoinMark = "/var/lib/rancher/k3s/server/rejoin-test";
+        rejoinDropin = "/etc/rancher/k3s/config.yaml.d/90-rejoin-test.yaml";
+        joinUrl = "https://kubeapi-test.clan:7443";
       }).systemd.services.k3s-test-init-guard;
     script = unit.serviceConfig.ExecStart.text;
+    has = text: lib.hasInfix text script;
   in {
     expr = {
-      inherit (unit) after;
-      inherit (unit.environment) INIT_GUARD_ETCD_DIR INIT_GUARD_PORT INIT_GUARD_PEERS INIT_GUARD_OVERRIDE INIT_GUARD_WAIT;
-      refusedMeansNoCluster = lib.hasInfix ''*"Connection refused"*) ;;'' script;
-      unknownKeepsWaiting = lib.hasInfix ''*) unknown="$unknown $peer" ;;'' script;
-      refusesAtDeadline = lib.hasInfix ''-ge "$deadline" ]'' script;
-      overrideConsumed = lib.hasInfix ''rm -f "$INIT_GUARD_OVERRIDE"'' script;
+      inherit (unit) after requiredBy;
+      inherit (unit.environment) INIT_GUARD_PEERS INIT_GUARD_BEACON_PORT INIT_GUARD_WAIT;
+      emptyIsFine = has "empty) ;;";
+      remembered = has "data | joined) remembered=";
+      silentIsUnknown = has ''*) silent="$silent $peer" ;;'';
+      refusesOnMemory = has ''if [ -n "$remembered" ]; then'';
+      refusesAtDeadline = has ''-ge "$deadline" ]'';
+      foundConsumed = has ''rm -f "$INIT_GUARD_FOUND"'';
+      dropinNeverRemoved = !(has ''rm -f "$INIT_GUARD_REJOIN_DROPIN"'');
+      # the joiner check comes before the etcd check (a failed join
+      # leaves an etcd directory without data)
+      joinerFirst = lib.hasInfix ''if [ -d "$INIT_GUARD_ETCD_DIR" ]'' (lib.last (lib.splitString ''if [ -e "$INIT_GUARD_REJOIN_DROPIN" ]'' script));
     };
     expected = {
       after = [
@@ -3713,15 +3726,54 @@ in {
         "ifstate.service"
         "frr.service"
       ];
-      INIT_GUARD_ETCD_DIR = "/var/lib/rancher/k3s/server/db/etcd";
-      INIT_GUARD_PORT = "6443";
+      requiredBy = ["k3s.service"];
       INIT_GUARD_PEERS = "10.0.0.2 fd00::3";
-      INIT_GUARD_OVERRIDE = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
+      INIT_GUARD_BEACON_PORT = "9443";
       INIT_GUARD_WAIT = "300";
-      refusedMeansNoCluster = true;
-      unknownKeepsWaiting = true;
+      emptyIsFine = true;
+      remembered = true;
+      silentIsUnknown = true;
+      refusesOnMemory = true;
       refusesAtDeadline = true;
-      overrideConsumed = true;
+      foundConsumed = true;
+      dropinNeverRemoved = true;
+      joinerFirst = true;
+    };
+  };
+
+  # D78: the state beacon listens on the node addresses with FreeBind,
+  # one connection per answer, in a sandbox without network or
+  # capabilities, and answers data / joined / empty.
+  test_stateBeacon = let
+    cfg = kube.nixos.mkStateBeacon {
+      pkgs.writeShellScript = name: text: {inherit name text;};
+      namePrefix = "k3s-test";
+      dataDir = "/var/lib/rancher/k3s";
+      addresses = [
+        "10.0.0.1"
+        "fd00::1"
+      ];
+      port = 9443;
+    };
+    service = cfg.systemd.services."k3s-test-state@";
+  in {
+    expr = {
+      inherit (cfg.systemd.sockets.k3s-test-state.socketConfig) ListenStream FreeBind Accept;
+      inherit (service.serviceConfig) PrivateNetwork CapabilityBoundingSet ProtectSystem StandardOutput;
+      words = map (w: lib.hasInfix "echo ${w}" service.serviceConfig.ExecStart.text) ["data" "joined" "empty"];
+    };
+    expected = {
+      ListenStream = [
+        "10.0.0.1:9443"
+        "[fd00::1]:9443"
+      ];
+      FreeBind = true;
+      Accept = true;
+      PrivateNetwork = true;
+      CapabilityBoundingSet = "";
+      ProtectSystem = "strict";
+      StandardOutput = "socket";
+      words = [true true true];
     };
   };
 }

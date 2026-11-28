@@ -2070,23 +2070,56 @@ in {
     };
   };
 
-  # K3: the init guard waits for IfState and FRR, dials the other
-  # servers (plain addresses), and names its override file.
-  test_initGuardWaitsForFabric = let
+  # D78: the init decider waits for IfState and FRR, asks EVERY other
+  # member (the agent gamma too) on its state beacon, and knows its
+  # found marker, its rejoin marker and drop-in, and its own join URL.
+  # Every member runs the beacon socket on its node addresses, open to
+  # the servers.
+  test_initDecider = let
     guard = alphaTransport.systemd.services.rke2-rke2-init-guard;
+    socket = cfg: cfg.systemd.sockets."rke2-rke2-state" or null;
   in {
     expr = {
       afterFabric = lib.all (u: lib.elem u guard.after) [
         "ifstate.service"
         "frr.service"
       ];
-      peers = guard.environment.INIT_GUARD_PEERS;
-      override = guard.environment.INIT_GUARD_OVERRIDE;
+      inherit
+        (guard.environment)
+        INIT_GUARD_PEERS
+        INIT_GUARD_BEACON_PORT
+        INIT_GUARD_FOUND
+        INIT_GUARD_REJOIN_MARK
+        INIT_GUARD_REJOIN_DROPIN
+        INIT_GUARD_JOIN_URL
+        ;
+      onInitOnly = !(betaTransport.systemd.services ? "rke2-rke2-init-guard");
+      beacon = map (cfg: (socket cfg).socketConfig.ListenStream) [
+        alphaTransport
+        gammaTransport
+      ];
+      beaconRow = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 9443 } accept" gammaTransport.networking.firewall.extraInputRules;
     };
     expected = {
       afterFabric = true;
-      peers = "10.42.0.2";
-      override = "/var/lib/rancher/rke2/server/allow-new-cluster-rke2";
+      INIT_GUARD_PEERS = "10.42.0.2 10.42.0.3";
+      INIT_GUARD_BEACON_PORT = "9443";
+      INIT_GUARD_FOUND = "/var/lib/rancher/rke2/server/allow-new-cluster-rke2";
+      INIT_GUARD_REJOIN_MARK = "/var/lib/rancher/rke2/server/rejoin-rke2";
+      INIT_GUARD_REJOIN_DROPIN = "/etc/rancher/rke2/config.yaml.d/90-rejoin-rke2.yaml";
+      INIT_GUARD_JOIN_URL = "https://kubeapi-rke2.clan:8443";
+      onInitOnly = true;
+      beacon = [
+        [
+          "10.42.0.1:9443"
+          "[fd10:42::1]:9443"
+        ]
+        [
+          "10.42.0.3:9443"
+          "[fd10:42::3]:9443"
+        ]
+      ];
+      beaconRow = true;
     };
   };
 

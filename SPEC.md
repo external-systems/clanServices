@@ -39,11 +39,21 @@ the kube services (`specs/design-kube.md` §8 items 5 to 9):
   and `cilium-dbg status` replaces `cilium clustermesh status`. To expose
   a workload: its source in the ranges and its pods labelled.
 
+- **The init decider (step 5, S13, T2).** Every member runs a state
+  beacon (`data`, `joined`, `empty`; socket activated, servers only). The
+  `clusterInit` server without data founds only when every other member
+  says `empty`; a member that remembers the cluster, also one whose server
+  is stopped, makes it refuse. A wiped init server rejoins: `kubectl
+  delete node`, then the marker `rejoin-<instance>`. Agents are asked too:
+  a one-server cluster that lost its disk is not founded again over its
+  agents. Suite `<distro>-decider` (new; the `ha` suite was split).
+
 | ID | Was | Now | Proof |
 |---|---|---|---|
 | D78 | Join tokens without a CA pin (a joiner trusted the first CA it was served); a changed token var failed every server later | Tokens with the root's pin; a token stamp | `k3s-hostile`, `rke2-hostile` K34 (control: the pin is the root that alpha serves on `/cacerts`); `<distro>-single` "a changed server token var is refused"; nix-unit `test_tokensCarryCaPin`, `test_tokenStamp` |
 | D78 | An outsider reached a pod through a link that is a Cilium device, and a fabric member outside the cluster reached a pod on a kube spine (nft never saw either) | `clan-outside-to-pods`; the label `clan.lol/outside=allow` opts in | `<distro>-hostile` K05d, K06d, K05v, K11f (controls K05o: the labelled pod and the labelled namespace answer on the same path; K11o); every clustermesh suite; nix-unit `test_outsidePolicy` |
 | D78 | A NodePort answered a fabric member outside the cluster (also the ClusterMesh API's); a Service could answer every source | Ranges on every front; admission refuses the rest and fills the default | `<distro>-hostile` K08, K10n, K13, K17, K18, K11u (controls K13m, K13p, K17m, K18: `web` admitted with the default ranges, K11o/K13a: mallory inside the ranges reaches the labelled backend); `<distro>-clustermesh-nodeport` (type LoadBalancer, the ranges, `cilium-dbg status`); `<distro>-data-plane` (the foreign router through ranges and labels); nix-unit `test_serviceSources`, `test_serviceSourcesFromMembers`, the mesh exposure tests |
+| D78 | The first-server guard took "connection refused" on every API port as "no cluster": a peer whose server was down looked empty (K-A3); agents were never asked; the only remedy was moving `clusterInit` | The state beacon and the decider; rejoin by marker | `<distro>-decider` (beacons, refusal with a peer's server stopped, silent members, empty members, the found marker, a real wipe that refuses and then rejoins with the first cluster's data); `<distro>-hostile` K28, K28a (control: alpha reads beta's `joined`); nix-unit `test_initDecider`, `test_clusterInitInConfigOnly` |
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
@@ -2884,7 +2894,7 @@ unless noted) — revoked entries keep one-line reasons for history.
 - **D78 The kube services after the target design: tokens, policy,
   Service fronts, the init decider, Pod Security** *(round 70; design
   `specs/design-kube.md` §3.4, §3.5, §3.7, §3.8, §3.11, §8 items 5 to 9;
-  owner O2, O3, O4, H21, H22)*. Amends §6.9, §6.10.
+  owner O2, O3, O4, H21, H22)*. Amends §3.3, §6.5, §6.9, §6.10, §6.12.
   - **Tokens (step 6, S12, T4).** Both join tokens have the full form
     `K10<pin>::server:<secret>` / `K10<pin>::node:<secret>`, 32 random
     bytes of secret. The pin is `rancher-pki-<i>/ca-hash`, the SHA-256 of
@@ -2909,6 +2919,17 @@ unless noted) — revoked entries keep one-line reasons for history.
     `clustermesh-apiserver` pod template carries the label. Option
     `outsideIngress.policy` (bool, default true, cluster-level parity).
     Amends §3.3: one exposure guard is part of the data plane.
+  - **The init decider (step 5, S13).** Every member renders
+    `<distro>-<i>-state.socket` (`ListenStream` on its node addresses,
+    port `9442 + cilium id`, `FreeBind`, `Accept`, 8 connections) and the
+    template service (root, read-only sandbox, no capabilities, no
+    network of its own) that prints `data`, `joined` or `empty`. Firewall
+    row `state-beacon`: every node, from the servers. The decider is unit
+    `<distro>-<i>-init-guard` on the `clusterInit` server (§6.10): it asks
+    every other member, agents too. A closed port proves nothing; only a
+    member's own `empty` lets it found. k3s renders `clusterInit = false`
+    for the nixpkgs module and `cluster-init: true` in `config.yaml`. The
+    rejoin drop-in carries the instance in its name (hard rule 5).
   - **Service fronts by source (step 8, O3, H22).** A Service front (a
     LoadBalancer address or a NodePort) answers the Service's
     `loadBalancerSourceRanges` only:
@@ -3506,20 +3527,27 @@ cleanup, hub kubeconfig/CRB removal = documented runbooks. Disruptive
 changes (pools, CIDRs, ids, CA roots, mesh membership) = reviewed
 operational changes.
 
-The first-server guard (round G11): a `clusterInit` server whose etcd
-directory is missing never starts a second cluster beside a live one.
-Unit `<distro>-<instance>-init-guard` runs before the server, after
-`network-online.target`, `ifstate.service` and `frr.service` (the peers
-are fabric addresses). It dials every other server's API port: a
-connection means a cluster is alive and the guard refuses; "connection
-refused" from every peer means no cluster and the server starts;
-anything else (a timeout, no route) is unknown, and the guard keeps
-trying for 300 s, then refuses. It fails closed. The operator who knows
-no cluster is alive (the first install of an HA cluster whose other
-servers are not up yet, a cluster rebuilt from scratch) creates
-`/var/lib/rancher/<distro>/server/allow-new-cluster-<instance>` and
-restarts the server; the guard deletes the file when it lets the server
-start. Suite `<distro>-ha`.
+The init decider (D78; it replaced the first-server guard of round G11):
+a `clusterInit` server without etcd data founds a cluster only when every
+other member says it remembers none. Every member runs a state beacon,
+`<distro>-<instance>-state.socket` (socket activated, on its node
+addresses, port `9442 + cilium id`, firewall row `state-beacon` from the
+servers): one word, `data` (`server/db/etcd` exists), `joined`
+(`agent/client-kubelet.crt` exists) or `empty`. A stopped server still
+answers. Unit `<distro>-<instance>-init-guard` runs before the server,
+after `network-online.target`, `ifstate.service` and `frr.service`: the
+rejoin marker `<dataDir>/server/rejoin-<instance>` becomes the drop-in
+`/etc/rancher/<distro>/config.yaml.d/90-rejoin-<instance>.yaml`
+(`server:` its own front, `cluster-init: false`); a drop-in or etcd data:
+start; the found marker `<dataDir>/server/allow-new-cluster-<instance>`:
+start once; any member `data`/`joined`: refuse, naming the members and
+the rejoin; every member `empty`: found; a silent member after 300 s:
+refuse. The decider never removes the drop-in (a failed join leaves an
+etcd directory without data, probe P4). Rejoin: `kubectl delete node
+<node>` on a live server, the marker on the wiped one, restart. k3s
+never sets the module's `clusterInit` (its flag would beat the drop-in);
+`cluster-init: true` is in the init server's `config.yaml`. Suites
+`<distro>-decider`, `<distro>-hostile` K28.
 
 ### 6.11 CCM, managed manifests, GitOps
 `cloudController = none | rancher | external`; provider CCMs never

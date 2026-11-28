@@ -61,6 +61,12 @@ in rec {
       imports = [./tests/vm/ha.nix];
       inherit clan;
     };
+    # The state beacon and the init decider (D78): the same three
+    # servers as k3s-ha; a wiped init server refuses, then rejoins.
+    k3s-decider = {
+      imports = [./tests/vm/decider.nix];
+      inherit clan;
+    };
     # FRR failure on a cluster node: bgpd crash, refused bad reload (D72).
     k3s-frr-failure = {
       imports = [./tests/vm/frr-failure.nix];
