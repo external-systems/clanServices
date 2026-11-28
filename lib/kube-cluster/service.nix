@@ -1184,6 +1184,20 @@
           }
         ))
 
+        # T4 (D78): a changed server token var is refused at the next
+        # start of a server that has data, with the runbook line
+        (lib.mkIf (modeActive && isServer) (
+          kube.nixos.mkTokenStamp {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            inherit (distro) serverUnit;
+            distroName = name;
+            etcdDir = "${dataDir}/server/db/etcd";
+            tokenFile = serverTokenPath;
+            stampFile = "${dataDir}/server/token-stamp-${instanceName}";
+          }
+        ))
+
         (lib.mkIf (modeActive && isInit && settings.bootstrap.apply) (
           kube.mkBootstrapApply {
             inherit config pkgs instanceName kubeconfigPath;

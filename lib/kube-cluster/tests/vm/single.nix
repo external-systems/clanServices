@@ -198,6 +198,8 @@ in {
   };
 
   testScript = ''
+    ${import ../../../../tests/suite-lib.nix}
+
     def fail_dump(m):
         for cmd in [
             "journalctl -u ${serverUnit} --no-pager -l | tail -n 80",${extra 8 k3s ''
@@ -506,6 +508,26 @@ in {
             alpha.succeed("kubectl create configmap ${distro}-smoke --from-literal=probe=ok")
             out = alpha.succeed("kubectl get configmap ${distro}-smoke -o jsonpath={.data.probe}")
             assert out.strip() == "ok", f"etcd smoke read back {out!r}"
+
+        # T4 (D78): a server with data refuses a server token var that
+        # differs from the one it last started with, and names the runbook.
+        with subtest("a changed server token var is refused at the next start"):
+            stamp = "/var/lib/rancher/${distro}/server/token-stamp-${distro}"
+            token_file = alpha.succeed("find /run/secrets* -path '*rancher-server-token-${distro}*' -type f -name server-token").strip()
+            with soft_checks("token stamp") as check:
+                same = alpha.succeed(f"sha256sum < {token_file} | cut -d' ' -f1").strip() == alpha.succeed(f"cat {stamp}").strip()
+                check(same, "the stamp holds the hash of the running server token")
+                alpha.succeed(f"cp {token_file} /root/server-token.good")
+                alpha.succeed(f"sed -i 's/::server:.*/::server:{'0' * 64}/' {token_file}")
+                code, _ = alpha.execute("systemctl restart ${serverUnit}.service")
+                check(code != 0, "the server refuses to start with the changed token", f"rc={code}")
+                code, _ = alpha.execute("journalctl -u ${distro}-${distro}-token-stamp --no-pager | grep -F 'token rotate' >/dev/null")
+                check(code == 0, "the refusal names the rotation runbook")
+                alpha.succeed(f"cp /root/server-token.good {token_file}")
+                alpha.succeed("systemctl reset-failed ${serverUnit}.service ${distro}-${distro}-token-stamp.service")
+                alpha.succeed("systemctl start ${serverUnit}.service")
+                alpha.wait_until_succeeds("kubectl wait --for=condition=Ready node/alpha --timeout=60s", timeout=600)
+                check(True, "with the token the cluster holds, the server starts again")
         ${indent 4 (lib.optionalString (!k3s) ''
       # K10: a regenerated vars CA set is staged, never copied into the
       # live TLS dir (the probe rke2-probe-pki-sync: rke2 then refuses

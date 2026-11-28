@@ -789,6 +789,45 @@ in {
     ];
   };
 
+  # D78 (K34): both join tokens carry the CA pin, the PKI's root hash.
+  test_tokensCarryCaPin = let
+    gen = role: alphaTransport.clan.core.vars.generators."rancher-${role}-token-k3s";
+    shape = role: word: {
+      deps = (gen role).dependencies;
+      pinned = lib.hasInfix "$in/rancher-pki-k3s/ca-hash" (gen role).script;
+      form = lib.hasInfix "K10%s::${word}:%s" (gen role).script;
+    };
+  in {
+    expr = [
+      (shape "server" "server")
+      (shape "agent" "node")
+    ];
+    expected = lib.replicate 2 {
+      deps = ["rancher-pki-k3s"];
+      pinned = true;
+      form = true;
+    };
+  };
+
+  # T4 (D78): every server checks its token stamp before it starts and
+  # writes it after a good start; an agent has no stamp.
+  test_tokenStamp = let
+    stamp = cfg: cfg.systemd.services."k3s-k3s-token-stamp" or null;
+  in {
+    expr = {
+      init = (stamp alphaTransport).requiredBy;
+      joining = (stamp betaTransport).requiredBy;
+      agent = stamp gammaTransport;
+      written = builtins.length alphaTransport.systemd.services."k3s".serviceConfig.ExecStartPost;
+    };
+    expected = {
+      init = ["k3s.service"];
+      joining = ["k3s.service"];
+      agent = null;
+      written = 1;
+    };
+  };
+
   # D58/D72: the transport derives the native routing profile.
   test_ciliumValuesNativeMode = {
     expr = {

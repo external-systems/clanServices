@@ -106,6 +106,66 @@
     };
   };
 
+  # The token stamp (T4, SPEC.md D78, specs/design-kube.md §3.8): after a
+  # good start a server records the hash of its server token; at the next
+  # start, when it has etcd data, a different token var is refused with
+  # the runbook line. Without it the distro fails later and less clearly
+  # (the datastore holds the old token), on every server at its next
+  # restart. The running server is never touched.
+  mkTokenStamp = {
+    pkgs,
+    namePrefix,
+    # e.g. "k3s.service"
+    serverUnit,
+    distroName,
+    etcdDir,
+    tokenFile,
+    stampFile,
+  }: let
+    unitName = "${namePrefix}-token-stamp";
+    coreutils = "${pkgs.coreutils}/bin";
+    hash = "${coreutils}/sha256sum < \"$TOKEN\" | ${coreutils}/cut -d' ' -f1";
+    env = ''
+      TOKEN=${lib.escapeShellArg tokenFile}
+      STAMP=${lib.escapeShellArg stampFile}
+    '';
+  in {
+    systemd.services = {
+      "${unitName}" = {
+        description = "Refuse a server start with a server token the cluster does not hold";
+        before = [serverUnit];
+        requiredBy = [serverUnit];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = pkgs.writeShellScript unitName ''
+            set -u
+            ${env}
+            if [ ! -d ${lib.escapeShellArg etcdDir} ] || [ ! -e "$STAMP" ]; then
+              exit 0
+            fi
+            if [ "$(${hash})" = "$(${coreutils}/cat "$STAMP")" ]; then
+              exit 0
+            fi
+            echo "${unitName}: the server token var changed since this server last started with its etcd data. The cluster holds the old token, so the server would fail later and less clearly. To rotate: on a live server run '${distroName} token rotate --new-token=<the new token>', then remove $STAMP here and restart ${serverUnit}. To keep the cluster's token, deploy the old var again." >&2
+            exit 1
+          '';
+        };
+      };
+      # after a good start (the distro units are Type=notify): record
+      # the token this server runs with. `-`: a failed write never fails
+      # the server.
+      "${lib.removeSuffix ".service" serverUnit}".serviceConfig.ExecStartPost = [
+        "-${pkgs.writeShellScript "${unitName}-write" ''
+          set -eu
+          ${env}
+          ${coreutils}/mkdir -p "$(${coreutils}/dirname "$STAMP")"
+          ${hash} > "$STAMP.tmp"
+          ${coreutils}/mv -f "$STAMP.tmp" "$STAMP"
+        ''}"
+      ];
+    };
+  };
+
   mkPkiSync = {
     pkgs,
     # config.clan.core.vars.generators."rancher-pki-<instance>"

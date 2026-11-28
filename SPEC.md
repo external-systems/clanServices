@@ -4,6 +4,22 @@ Single dense contract for agents; `documentation/` (MkDocs) is the human
 record. **Same spec, two renderings — edit both together.** This file is
 both the *target contract* and the *status authority*.
 
+**Round 70 (2026-11-28): kube steps 5 to 9 of the round-61 target
+design, and two speed-ups of the kube suites (D78).** Waves 3 and 4 for
+the kube services (`specs/design-kube.md` §8 items 5 to 9):
+
+- **Join tokens carry the CA pin (step 6, S12).** Both tokens are
+  `K10<ca-hash>::server:<64 hex>` and `K10<ca-hash>::node:<64 hex>`; the
+  pin is the PKI's `ca-hash`, the SHA-256 of the root's DER. A joining
+  node verifies the servers' CA before it sends its secret; a wrong pin
+  fails closed. A server records the hash of its server token after a
+  good start and refuses the next start with data when the var changed
+  (T4, unit `<distro>-<instance>-token-stamp`), naming `token rotate`.
+
+| ID | Was | Now | Proof |
+|---|---|---|---|
+| D78 | Join tokens without a CA pin (a joiner trusted the first CA it was served); a changed token var failed every server later | Tokens with the root's pin; a token stamp | `k3s-hostile`, `rke2-hostile` K34 (control: the pin is the root that alpha serves on `/cacerts`); `<distro>-single` "a changed server token var is refused"; nix-unit `test_tokensCarryCaPin`, `test_tokenStamp` |
+
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
 commit per step (`specs/design-netif.md` §8.3 to §8.5,
@@ -2831,6 +2847,23 @@ unless noted) — revoked entries keep one-line reasons for history.
     rule is guarded by the fabric links and the local pod links; no link
     is trusted. New option `firewall.kubeletFromPods` (default false).
 
+### Round 70 decisions (2026-11-28) — active
+
+- **D78 The kube services after the target design: tokens, policy,
+  Service fronts, the init decider, Pod Security** *(round 70; design
+  `specs/design-kube.md` §3.4, §3.5, §3.7, §3.8, §3.11, §8 items 5 to 9;
+  owner O2, O3, O4, H21, H22)*. Amends §6.9, §6.10.
+  - **Tokens (step 6, S12, T4).** Both join tokens have the full form
+    `K10<pin>::server:<secret>` / `K10<pin>::node:<secret>`, 32 random
+    bytes of secret. The pin is `rancher-pki-<i>/ca-hash`, the SHA-256 of
+    the DER of the root certificate (k3s `hashCA` hashes the root of a
+    bundle of more than one certificate; our `server-ca.crt` is a chain
+    of three). Both token generators depend on the PKI generator. A
+    server's unit `<distro>-<i>-token-stamp` runs before the server: with
+    etcd data and a stamp that differs from the hash of the token file it
+    refuses, naming `<distro> token rotate`; the server unit writes the
+    stamp (`<dataDir>/server/token-stamp-<i>`) after each good start.
+
 ## 5. Invariants (target; eval-asserted or VM-proven)
 
 1. One declarative fleet: instance declaration ⇒ stable identity,
@@ -3348,7 +3381,9 @@ is GitOps-owned.
 ### 6.9 Secrets / PKI / airgap
 One plane (D35 revised). Clan vars: cluster CAs, join tokens, admin +
 read-only kubeconfigs (D38), ClusterMesh CA/certs, HAProxy health-check
-material, `gitops-hub` identities (D43). A machine holds only what its
+material, `gitops-hub` identities (D43). Both join tokens carry the CA
+pin, the root's hash (`K10<ca-hash>::…`, D78): a joiner verifies the
+servers before it sends its secret. A machine holds only what its
 role reads (round G11): the agent token and the HAProxy health-check
 certificate on every node; the server token, the admin kubeconfig and
 (rke2) the PKI on servers; the PKI seed on the k3s `clusterInit` server;
@@ -3381,7 +3416,12 @@ and deploys the servers (round G11, K10). The HAProxy health-check
 certificate, the ClusterMesh leaves and the CAs keep long lives (3650
 days, CAs 3700/7300): each sits on every node or peer and expires there
 on one day, so a short life is an outage of its own. Every serial is
-random. Cert bootstrap/rotation runbooks + scripts ship in
+random. A server token var that changed under a server with data is
+refused at its next start (unit `<distro>-<instance>-token-stamp`, D78):
+rotate with `<distro> token rotate --new-token=<new>` on a live server,
+remove the stamp, restart. A pin on the root lets the cluster CA below it
+rotate without new tokens; a new root needs new tokens on every node.
+Cert bootstrap/rotation runbooks + scripts ship in
 documentation. No blanket 100-year leaf default. Inventory deletion ≠
 cluster GC: cordon/drain, Node deletion, etcd member removal, mesh
 cleanup, hub kubeconfig/CRB removal = documented runbooks. Disruptive

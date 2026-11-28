@@ -225,6 +225,7 @@ in {
         pkgs.tcpdump
         pkgs.netcat-openbsd
         pkgs.conntrack-tools
+        pkgs.openssl
       ];
     };
     tools = pkgs: [
@@ -275,6 +276,13 @@ in {
       if k3s
       then "False"
       else "True"
+    }
+    # where a joining node fetches /cacerts: the k3s API port, the rke2
+    # supervisor
+    supervisor_port = ${
+      if k3s
+      then "6443"
+      else "9345"
     }
     alpha_mallory = "${(adj "alpha" "mallory").interface}"
     mallory_alpha = "${(adj "mallory" "alpha").interface}"
@@ -799,9 +807,25 @@ in {
                 f"timeout 300 sh -c 'until {KUBECTL} -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status | grep \"Cluster health\" | grep \"2/2 reachable\"; do sleep 10; done' 2>&1"
             )
             verdict("K41 Cilium reports every node reachable", code == 0, health.strip()[-200:])
+
+        with subtest("tokens carry the CA pin, and the pin is the root the servers serve"):
+            # S12 (D78): a joining node verifies the cluster CA before it
+            # sends its token. Control: the pin equals the SHA-256 of the
+            # DER of the root of the bundle that alpha serves on /cacerts
+            # (k3s `hashCA`), so the verdicts below check the real value.
+            served = beta.succeed(
+                f"curl -sk -m 10 https://{fabric['alpha']['ipv4']}:{supervisor_port}/cacerts > /root/cacerts && "
+                "awk '/BEGIN CERT/ {n++} n {print > (\"/root/ca-\" n \".pem\")}' /root/cacerts && "
+                "openssl x509 -in $(ls /root/ca-*.pem | sort -t- -k2 -n | tail -n1) -outform DER | sha256sum | cut -d' ' -f1"
+            ).strip()
             for node in cluster:
-                found = node.succeed("find /run/secrets* -path '*rancher-*-token-${distro}*' -name '*-token' -exec cut -c1-3 {} + | sort -u").split()
-                info(f"K34 the join token prefixes of {node.name}; kube step 6 adds the CA pin (K10)", f"{found}")
+                tokens = node.succeed("find /run/secrets* -path '*rancher-*-token-${distro}*' -type f -name '*-token' -exec cat {} +").split()
+                shaped = [t for t in tokens if re.fullmatch(r"K10[0-9a-f]{64}::(server|node):[0-9a-f]{64}", t)]
+                verdict(f"K34 every join token of {node.name} has the full form with a CA pin", tokens and len(shaped) == len(tokens), f"{len(shaped)} of {len(tokens)} in the form; prefixes {sorted({t[:3] for t in tokens})}")
+                pins = sorted({t[3:67] for t in shaped})
+                control(f"K34 the pin of {node.name}'s tokens is the root alpha serves on /cacerts", len(served) == 64 and pins == [served], f"pins {[p[:12] for p in pins]}, served root {served[:12]}")
+                warned = node.succeed("journalctl -b --no-pager | grep -c -i 'does not include a CA hash' || true").strip()
+                verdict(f"K34 {node.name} joined with a verified CA (no 'does not include a CA hash' line)", warned == "0", f"{warned} line(s)")
 
         with subtest("Pod Security today; kube step 9 enforces baseline"):
             alpha.succeed(f"{KUBECTL} create namespace fresh")

@@ -17,7 +17,8 @@
 >
 > **Implemented:** step 1 (round 63, SPEC.md D74); steps 3 and 4
 > (round 67, SPEC.md D76: no manual mode, typed options, the README
-> test, HAProxy on loopback, the firewall matrix).
+> test, HAProxy on loopback, the firewall matrix); step 6 (round 70,
+> SPEC.md D78: CA-pinned tokens, the token stamp).
 
 Base: main at `deeaba4`. Paths are relative to the repo root.
 Builds on `reviews/kube.md` (K-A1..K-A10), the hostile verdicts in `runs/`, and the probe runs in `probes/kube/runs/`.
@@ -502,7 +503,7 @@ VERIFIED-VM `k3s-hostile` K34 (every token file starts with `K10`, no "does not 
   A shared generator may depend on `rancher-pki-<i>` on a machine that does not define it (the HAProxy generator already does, on agents). Keep `ca-hash` in the PKI generator; fix its comment.
 - Both distros take the full form as `token-file` and `agent-token-file` on the founding server, and as `token-file` on a joining server and a joining agent. VERIFIED-VM on both (`<distro>-hostile` K34, `<distro>-probe-rejoin` with three servers).
 - A side effect to know: a pin on the root lets the cluster CA below it be rotated without new tokens. A new root needs new tokens on every node.
-- T4, a token stamp (NOT-RUN): a oneshot before the server unit writes `sha256(token file)` to `<dataDir>/server/.token-stamp-<i>` after a good start, and at the next start refuses with a clear message when the etcd directory exists and the stamp differs ("the server token var changed; run `<distro> token rotate --new-token …` on a live server first, runbook …"). The distro would fail anyway, later and less clearly, on every server at its next restart.
+- T4, a token stamp (round 70; `<distro>-single`): a oneshot before the server unit writes `sha256(token file)` to `<dataDir>/server/.token-stamp-<i>` after a good start, and at the next start refuses with a clear message when the etcd directory exists and the stamp differs ("the server token var changed; run `<distro> token rotate --new-token …` on a live server first, runbook …"). The distro would fail anyway, later and less clearly, on every server at its next restart.
 
 ### 3.9 Option surface
 
@@ -747,7 +748,7 @@ Each step: SPEC and `documentation/` first (hard rule 3), then code, `fmt`, `che
 5. **State beacon and decider** (d), with the `<distro>-ha` and `-join` phases of §7.
    Files: `lib/kube-cluster/nixos.nix` (`mkInitGuard` becomes the decider; a new `mkStateBeacon`), `lib/kube-cluster/service.nix` (`beaconPort`, the units on every member, `PEERS` = all members), `lib/kube-cluster/firewall.nix` (row `state-beacon`), `services/k3s/default.nix` (`clusterInit = false`, in the prototype).
    Proof: those phases; K28, K28a.
-6. **Tokens with the CA pin, and the token stamp** (e).
+6. **Tokens with the CA pin, and the token stamp** (e). **Done in round 70 (SPEC.md D78).** The stamp is unit `<distro>-<i>-token-stamp` (before the server) plus an `ExecStartPost` of the server unit that writes `<dataDir>/server/token-stamp-<i>`; `<distro>-single` proves the refusal. K34's control in the hostile suite: the pin equals the root that alpha serves on `/cacerts`.
    Files: `lib/kube-cluster/vars.nix` (both generators, the `ca-hash` comment), `lib/kube-cluster/nixos.nix` (the stamp unit), `lib/kube-cluster/service.nix`.
    Note for existing vars: a changed generator script does not regenerate a var. No deployment exists, so nothing migrates; the suites generate fresh vars.
    Proof: K34, `<distro>-join`, the stamp phase.
