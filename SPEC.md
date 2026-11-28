@@ -5,8 +5,9 @@ record. **Same spec, two renderings — edit both together.** This file is
 both the *target contract* and the *status authority*.
 
 **Round 69 (2026-11-28): fabric steps 4, 6 and 8 of the round-61
-target design (D77).** `specs/design-routed-fabric.md` §8.3, §8.5,
-§8.7:
+target design, and the fabric origin (D77).**
+`specs/design-routed-fabric.md` §8.3, §8.5, §8.7, §3.12; the speed-up
+fold of `routed-fabric-netif` into `routed-fabric`:
 
 - **Transit tunnels (owner O1, H11).** `border.transit.<upstream>`
   declares a tunnel on the owner; the upstream end is derived. A tunnel
@@ -30,10 +31,17 @@ target design (D77).** `specs/design-routed-fabric.md` §8.3, §8.5,
 - **Consumption by pool (design §3.11).** Members consume the others'
   loopbacks as host routes out of the loopback pools; a member that
   joins changes only its spines. Origination stays exact.
+- **Fabric origin (design §3.12; closes G32's open point).** A service
+  publishes `fabric_origin.prefixes` for its machine (a router: its
+  fabric zones' networks); the member originates them, its spines take
+  them from it only and exactly, every member consumes them. A fabric
+  zone's host then keeps its own address on every path and the router
+  can stop translating it (gateway side, integrator), so H21 holds for
+  pods on other nodes too.
 
 | ID | Was | Now | Proof |
 |---|---|---|---|
-| D77 | A transit link was a fabric adjacency with a 0/0 ACL, exempt from the guard, a Cilium device the kube input rules trusted; `border.forwarding`. One WireGuard key per machine, no preshared key | a transit tunnel is its own outside link, derived on the upstream end, three guard rules, MSS clamp. A key pair per link end and a preshared key per link. Every loopback consumed by pool | `routed-fabric-transit` T00..T08 (`ROUTED_FABRIC_TRANSIT_OK`); `hostile-fabric` P3, P3b, P3c, P3d with controls; nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport`, `test_transitAssertions`, `test_return*`, `test_keysPerLink`, `test_memberJoinTouchesSpinesOnly`; `hostile-fabric` F12..F16 unchanged |
+| D77 | A transit link was a fabric adjacency with a 0/0 ACL, exempt from the guard, a Cilium device the kube input rules trusted; `border.forwarding`. One WireGuard key per machine, no preshared key | a transit tunnel is its own outside link, derived on the upstream end, three guard rules, MSS clamp. A key pair per link end and a preshared key per link. Every loopback consumed by pool | `routed-fabric-transit` T00..T08 (`ROUTED_FABRIC_TRANSIT_OK`); `hostile-fabric` P3, P3b, P3c, P3d with controls; `hostile-fabric` Z1..Z3 (fabric origin); nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport`, `test_transitAssertions`, `test_return*`, `test_keysPerLink`, `test_memberJoinTouchesSpinesOnly`, `test_fabricOriginCarried`; `hostile-fabric` F12..F16 unchanged |
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
@@ -2866,8 +2874,8 @@ unless noted) — revoked entries keep one-line reasons for history.
 
 ### Round 69 decisions (2026-11-28) — active
 
-- **D77 Transit tunnels, keys per adjacency, consumption by pool**
-  *(round 69; design `specs/design-routed-fabric.md` §3.4, §3.9, §3.11;
+- **D77 Transit tunnels, keys per link, consumption by pool, fabric origin**
+  *(round 69; design `specs/design-routed-fabric.md` §3.4, §3.9, §3.11, §3.12;
   owner O1, H5, H11)*. Supersedes D63's R7 paragraph and the transit
   exemptions of D73.
   - **Transit tunnel.** `border.transit.<upstream> = { return ? true;
@@ -2916,6 +2924,15 @@ unless noted) — revoked entries keep one-line reasons for history.
     the guard's sets name the pool. A spine's import from a leaf and a
     leaf's export stay exact. `frr.nix` route sets have the field
     `hostPools`.
+  - **Fabric origin.** Export `fabric_origin = { prefixes; }` (routed-
+    fabric's interface, an `exports.inputs` of the service). Per member
+    `fabricOriginOf` (inventory only): rendered as `network` on the
+    member, in the `extra` field of its `originRoutes` (the spine's
+    exact import from it and its export) and of every other member's
+    `consumptionRoutes`; so in that link's sources only, and in every
+    other member's consumption. Asserted: CIDRs, no overlap with `F`,
+    a cluster's pod or Service CIDRs, or another member's origin. The
+    producer is the router (its fabric zones, G32).
   - **Removed:** `adjacencies.<r>.externalTransit`, `sourceReturn`,
     `sourceReturnTable`, `sourceReturnPriority`, `border.forwarding`;
     the facts `externalTransit`, `sourceReturn`.

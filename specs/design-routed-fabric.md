@@ -1086,6 +1086,60 @@ border`), 1519.
     guard was back (FINDING I15), with a short window without it.
     NixOS reloads on a deploy; nobody should restart it by hand.
 
+### 3.12 A member's declared networks (fabric origin)
+
+**Added in round 69** (SPEC.md D77), from the gateway's G32
+(`specs/gateway.md`): a router zone with `fabric = true` reaches pods on
+the router's own node with its hosts' own addresses (Cilium sees
+`world`, H21), but towards other machines the router translated the
+zone to its fabric address, because the fabric carried only a member's
+own sources. Cilium there saw a cluster member, and H21 did not hold:
+an unowned bypass.
+
+The contract (routed-fabric's side):
+
+- **`fabric_origin` export** (`services/routed-fabric/fabric-origin-interface.nix`):
+  `{ prefixes = [ <cidr> … ]; }`, published per machine by the service
+  that owns the networks. routed-fabric lists it in its manifest
+  `exports.inputs` and reads every `fabric_origin` export of a member
+  (`fabricOriginOf`), from the inventory, never from the wire.
+- **Origination.** The member renders `network <prefix>` (FRR needs the
+  connected route, so a prefix is announced while its link is up). Its
+  spines import it from that member only, exact match (the `extra`
+  field of `originRoutes`), so it is in that link's sources (WireGuard
+  ACL, the guard's link chain) and in no other link's.
+- **Consumption.** Every other member consumes every member's fabric
+  origin (the `extra` field of `consumptionRoutes`): a node that
+  answers a zone's host needs the route back. The spine pair carries it.
+- **Assertion.** A fabric origin is a CIDR, outside `F`, outside every
+  cluster's pod and Service CIDRs, and no other member's.
+- **The guard** needs no rule: on the member the zone's link is inside
+  (`fabricInside`, set by its owner), and on every other member the
+  prefix is in the link contract like a loopback.
+
+The router's side (gateway area; for the integrator, on top of G32):
+`services/router` adds `"fabric_origin"` to `manifest.exports.out` and
+exports `fabric_origin.prefixes` = the static networks of every zone
+with `fabric = true` (the `zones.<name>.prefixes` of G32, computed from
+the machine's own `netif` export, links with that zone label); the
+flake modules that evaluate the router beside routed-fabric register
+`exportInterfaces.fabric_origin`; `lib/gateway/router.nix` drops the
+translation of a fabric zone's flows to `fabricSource` towards
+non-Cilium unzoned links (the zone's hosts keep their addresses on
+every path). Delegated prefixes are runtime and stay out: a delegated
+network is not carried (its hosts reach the fabric only if translated,
+which G32 must then keep for them, or not at all).
+
+Proof: `hostile-fabric` Z1 (a host of the victim's declared network
+pings a spine; the spine sees the host's own address), Z2 (the spine
+accepts the network from its member, the control; a rogue member
+originates it and the spine refuses it, the route stays on the victim),
+Z3 (the rogue sends from inside the network: nothing arrives); nix-unit
+`test_fabricOriginCarried`. The H21 verdict on a kube node (a zone's
+host reaching a pod on another node is `world`: refused without the
+label, allowed with it) belongs in `router-kube`'s phase "H21" once the
+router exports `fabric_origin` and kube step 7's policy is in.
+
 ## 4. The design ideas, one by one
 
 | Idea | Verdict | Why | Cost |

@@ -679,9 +679,22 @@
       // {
         vips = lib.unique (lib.concatMap (pool: pool.blocks) (builtins.attrValues pools));
       };
+    # D77 (fabric origin): networks a service on a member asks the
+    # fabric to carry as that member's own routes and sources (a router's
+    # fabric zones, specs/gateway.md G32), from the member's
+    # `fabric_origin` exports. Read from the inventory, never from the
+    # wire: only that member may originate them, exactly.
+    fabricOriginOf = name:
+      lib.unique (
+        lib.concatMap (value: value.fabric_origin.prefixes or []) (
+          lib.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports)
+        )
+      );
     originRoutesFor = name:
       frr.mergeRoutes (
-        [frr.emptyRoutes]
+        [
+          (frr.emptyRoutes // {extra = fabricOriginOf name;})
+        ]
         ++ map (originRoutes name) (builtins.filter (facts: facts.members ? ${name}) clusterList)
       );
     localRoutes =
@@ -724,7 +737,9 @@
       inherit (accessibleRoutes) vips;
       pods = lib.optionals includePods accessibleRoutes.pods;
       services = lib.optionals includeServices accessibleRoutes.services;
-      extra = [];
+      # every other member's fabric origin: a pod that answers a router
+      # zone's host needs the route back
+      extra = lib.unique (lib.concatMap fabricOriginOf (builtins.filter (other: other != name) memberNames));
     };
 
     # R1: what a spine<->spine session carries. A spine is the only
@@ -979,6 +994,21 @@
     };
 
     adjacencies = map mkAdjacency peerNames;
+    ownFabricOrigin = fabricOriginOf machine.name;
+    # a fabric origin is a prefix, of no other member, outside the
+    # fabric's own addresses and every cluster's pod and Service CIDRs
+    badFabricOrigin = builtins.filter (prefix: !(ip.isCidr prefix)) ownFabricOrigin;
+    fabricOriginOverlaps = lib.concatMap (
+      prefix:
+        map (other: "${prefix} overlaps ${other}") (
+          builtins.filter (cidr.overlap prefix) (
+            fabricPools."4"
+            ++ fabricPools."6"
+            ++ clusterCidrs
+            ++ lib.concatMap fabricOriginOf (builtins.filter (other: other != machine.name) memberNames)
+          )
+        )
+    ) (builtins.filter ip.isCidr ownFabricOrigin);
 
     # D77 (O1, design §3.4): transit tunnels. Declared on the owner
     # (`border.transit.<upstream>`); the upstream end is derived, as
@@ -1119,7 +1149,7 @@
       localAsn = ownAsn;
       inherit (ownSettings) maximumPaths;
       inherit adjacencies border;
-      networks = localRoutes.hosts;
+      networks = localRoutes.hosts ++ ownFabricOrigin;
       extraConfig = lib.concatMapStringsSep "\n" (
         facts:
           frr.mkCilium {
@@ -1969,6 +1999,11 @@
               message = "routed-fabric/${instanceName}: border.upstreamPeers.*.acceptedPrefixes entries must be a prefix optionally followed by `ge N` and/or `le N`: ${lib.concatMapStringsSep ", " builtins.toJSON badAcceptedPrefixes}";
             }
             {
+              # D77 (fabric origin)
+              assertion = badFabricOrigin == [] && fabricOriginOverlaps == [];
+              message = "routed-fabric/${instanceName}: fabric_origin prefixes of '${machine.name}' must be CIDRs outside the fabric's own addresses, every cluster's pod and Service CIDRs and the other members' fabric origins: ${lib.concatStringsSep ", " (badFabricOrigin ++ fabricOriginOverlaps)}";
+            }
+            {
               # D77 (A2): the upstream end is another member, and a tunnel
               # has one owner
               assertion = badTransitKeys == [] && mutualTransits == [];
@@ -2486,6 +2521,7 @@ in {
         "peer"
         "netif"
         "kube_cluster"
+        "fabric_origin"
       ];
       out = [
         "networking"

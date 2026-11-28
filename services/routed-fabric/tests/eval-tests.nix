@@ -117,6 +117,34 @@
     };
   };
 
+  # D77: a service that asks the fabric to carry a network of its machine
+  # (a router's fabric zone, specs/gateway.md G32)
+  originModule = {
+    _class = "clan.service";
+    manifest = {
+      name = "fabric-origin-fixture";
+      description = "Eval-only fabric_origin export fixture";
+      readme = "Publishes fabric_origin prefixes for routed-fabric tests.";
+      exports.out = ["fabric_origin"];
+    };
+    roles.default = {
+      description = "Publish the machine's fabric origin";
+      interface = {lib, ...}: {
+        options.prefixes = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          description = "Networks to originate.";
+        };
+      };
+      perInstance = {
+        settings,
+        mkExports,
+        ...
+      }: {
+        exports = mkExports {fabric_origin.prefixes = settings.prefixes;};
+      };
+    };
+  };
+
   clusterModule = {
     _class = "clan.service";
     manifest = {
@@ -316,6 +344,7 @@
           ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
         };
         foreign-overlay = foreignOverlayModule;
+        fabric-origin-fixture = originModule;
         k3s = clusterModule;
         modes = ../../modes/default.nix;
       };
@@ -835,6 +864,17 @@
       };
     }
   );
+  originEval = prefixes:
+    mkEvaled (
+      lib.recursiveUpdate baseInventory {
+        instances.zones = {
+          module.name = "fabric-origin-fixture";
+          module.input = "self";
+          roles.default.machines.client.settings = {inherit prefixes;};
+        };
+      }
+    );
+  originConfigs = (originEval ["192.168.50.0/24" "fd50::/64"]).config.nixosConfigurations;
   borderSpine = borderEval.config.nixosConfigurations.spine-a.config;
   borderClient = borderEval.config.nixosConfigurations.client.config;
 
@@ -2055,6 +2095,42 @@ in {
         poolImport = true;
         exactFromLeaf = ["198.18.77.10/32 ge 32 le 32"];
         noHostListOnLeaf = false;
+      };
+    };
+    # D77 (fabric origin): a member's declared networks (a router's
+    # fabric zones) are its own routes and sources: it originates them,
+    # its spine imports them from it only and exactly, every other member
+    # consumes them, and no other link carries them as a source.
+    test_fabricOriginCarried = let
+      origin = originConfigs.client.config;
+      originSpine = originConfigs.spine-a.config;
+      originNode = originConfigs.node-a.config;
+    in {
+      expr = {
+        originated = lib.hasInfix "network 192.168.50.0/24" origin.services.frr.config && lib.hasInfix "network fd50::/64" origin.services.frr.config;
+        fromOriginOnly = builtins.elem "192.168.50.0/24" (sessionPolicy originSpine "spine-a" "client").rin4;
+        exactOnly = builtins.filter (lib.hasPrefix "192.168.50.") (sessionPolicy originSpine "spine-a" "client").rin4;
+        notFromOthers = builtins.filter (lib.hasPrefix "192.168.50.") (sessionPolicy originSpine "spine-a" "node-a").rin4;
+        aclFromOrigin = builtins.elem "192.168.50.0/24" (aclOf originSpine "client");
+        aclFromOthers = builtins.elem "192.168.50.0/24" (aclOf originSpine "node-a");
+        consumed = builtins.elem "192.168.50.0/24" (sessionPolicy originNode "node-a" "spine-a").rin4 && builtins.elem "fd50::/64" (aclOf originNode "spine-a");
+        notConsumedBack = builtins.elem "192.168.50.0/24" (sessionPolicy origin "client" "spine-a").rin4;
+        overlapRejected = failedAssertion (originEval ["198.18.0.0/24"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
+        notACidrRejected = failedAssertion (originEval ["zone"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
+        accepted = failedAssertion origin "fabric_origin";
+      };
+      expected = {
+        originated = true;
+        fromOriginOnly = true;
+        exactOnly = ["192.168.50.0/24"];
+        notFromOthers = [];
+        aclFromOrigin = true;
+        aclFromOthers = false;
+        consumed = true;
+        notConsumedBack = false;
+        overlapRejected = true;
+        notACidrRejected = true;
+        accepted = false;
       };
     };
     test_clientContractHasNoPods = {

@@ -16,6 +16,7 @@ in rec {
       netif = ../netif/netif-interface.nix;
       kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
       routed_fabric = ./routed-fabric-interface.nix;
+      fabric_origin = ./fabric-origin-interface.nix;
     };
   };
 

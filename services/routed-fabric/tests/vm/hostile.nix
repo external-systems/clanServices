@@ -37,6 +37,7 @@
   };
   stable = lib.mapAttrs (name: _: {inherit (fleet name) ipv4 ipv6;}) members;
   outsider = "192.168.1.66";
+  zone4 = "192.168.50.0/24";
 in {
   name = "hostile-fabric";
 
@@ -80,6 +81,33 @@ in {
               rogue = {};
             };
           };
+        };
+
+        # D77 (fabric origin): the victim declares a network behind it,
+        # as a router declares a fabric zone (specs/gateway.md G32)
+        zones = {
+          module.name = "zone-fixture";
+          module.input = "self";
+          roles.default.machines.victim = {};
+        };
+      };
+    };
+
+    modules.zone-fixture = {
+      _class = "clan.service";
+      manifest = {
+        name = "zone-fixture";
+        description = "A network behind a member, carried by the fabric";
+        readme = "Publishes fabric_origin for hostile-fabric.";
+        exports.out = ["fabric_origin"];
+      };
+      roles.default = {
+        description = "Publish the zone network";
+        perInstance = {mkExports, ...}: {
+          exports = mkExports {fabric_origin.prefixes = [zone4];};
+          # the zone's link is inside the fabric, as the router declares
+          # a fabric zone's links
+          nixosModule.clan._networkFacts.fabricInside = ["zone0"];
         };
       };
     };
@@ -742,6 +770,42 @@ in {
         # pair per end and its own preshared key, held by its two ends
         # only. The behaviour that buys: one link's keys change and the
         # member's other links stay up (I16).
+        # D77 (fabric origin): a network a member declares (a router's
+        # fabric zone) crosses the fabric with its hosts' own addresses,
+        # so a far node sees the host itself (Cilium: `world`, SPEC.md
+        # H21), and nobody but that member may originate it or send from it.
+        with subtest("zone: a member's declared network keeps its own source across the fabric, and nobody else may originate it"):
+            zone4, host4, gw4, forged = "${zone4}", "192.168.50.2", "192.168.50.1", "192.168.50.9"
+            victim.succeed("ip netns add zh && ip link add zone0 type veth peer name zh0 && ip link set zh0 netns zh")
+            victim.succeed(f"ip addr add {gw4}/24 dev zone0 && ip link set zone0 up && sysctl -w net.ipv4.ip_forward=1")
+            victim.succeed(f"ip netns exec zh ip addr add {host4}/24 dev zh0 && ip netns exec zh ip link set zh0 up && ip netns exec zh ip link set lo up && ip netns exec zh ip route add default via {gw4}")
+            accepted = seconds_until(hub, f"vtysh -c 'show bgp ipv4 unicast neighbors {victim_on_hub_link4} routes json' | grep -F '\"{zone4}\"'", limit=90)
+            control("Z2 the spine accepts the zone network from the member that declares it", accepted is not None, f"after {accepted} s: {bgp_routes(hub, 'ipv4', victim_on_hub_link4)}")
+            capture(hub2, "cap-z1", "any", "in", f"src host {host4} and icmp")
+            code, _ = victim.execute(f"ip netns exec zh ping -c 3 -W 2 {stable['hub2']['ipv4']}")
+            seen = [line for line in captured(hub2, "cap-z1") if "echo request" in line]
+            verdict("Z1 a host of a member's declared network crosses the fabric with its own address", code == 0 and len(seen) >= 3, f"ping rc={code}; hub2 saw {len(seen)} echo requests from {host4}")
+            # the rogue originates the victim's network (its out route-map
+            # still permits everything) and sends from inside it
+            commands = ["conf t", f"router bgp {asn['rogue']}", "no bgp network import-check", "address-family ipv4 unicast", f"network {zone4}", "exit-address-family"]
+            rogue.succeed("vtysh " + " ".join(f"-c '{c}'" for c in commands))
+            rogue.succeed("vtysh -c 'clear bgp * soft out'")
+            advertised = seconds_until(rogue, f"vtysh -c 'show bgp ipv4 unicast neighbors {hub_on_rogue_link4} advertised-routes json' | grep -F '\"{zone4}\"'", limit=60)
+            control("Z2 the rogue advertises the victim's network", advertised is not None, f"after {advertised} s")
+            hub.succeed("sleep 10")
+            got = bgp_routes(hub, "ipv4", rogue_on_hub_link4)
+            path = hub.succeed(f"ip route get {host4}")
+            verdict("Z2 the spine refuses a declared network from any member but its own", zone4 not in got and hub_victim in path, f"accepted from the rogue: {got}; {path.strip()}")
+            rogue.succeed(f"ip addr add {forged}/32 dev lo")
+            capture(hub, "cap-z3", hub_rogue, "in", f"src host {forged} and icmp")
+            rogue.execute(f"ping -c 3 -W 1 -I {forged} {stable['hub']['ipv4']}")
+            arrived = [line for line in captured(hub, "cap-z3") if "echo request" in line]
+            rogue.succeed(f"ip addr del {forged}/32 dev lo")
+            verdict("Z3 another member cannot send from a declared network", not arrived, f"{len(arrived)} echo requests from {forged} accepted by hub")
+            undo = ["conf t", f"router bgp {asn['rogue']}", "address-family ipv4 unicast", f"no network {zone4}", "exit-address-family"]
+            rogue.succeed("vtysh " + " ".join(f"-c '{c}'" for c in undo))
+            victim.succeed("ip netns del zh; ip link del zone0 2>/dev/null || true")
+
         with subtest("keys: a key pair per adjacency end, a preshared key per adjacency, one link rotates alone"):
             def table(machine, command, width):
                 rows = [line.split("\t") for line in machine.succeed(command).strip().splitlines()]
