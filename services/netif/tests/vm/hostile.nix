@@ -239,8 +239,9 @@ in {
 
     RESULTS = []
     CONTROLS = []
-    # boot links of the VM that no instance declares (design §3.4 residual)
-    UNDECLARED_AT_BOOT = ["eth0"]
+    # a boot link of the VM that no instance declares (design §3.4
+    # residual, closed by the transaction: N51)
+    UNDECLARED_AT_BOOT = "eth0"
 
 
     def verdict(key, safe, detail=""):
@@ -549,6 +550,25 @@ in {
         control("H14 an honest echo is answered", "192.168.1.2 > 192.168.1.66" in seen, seen.strip()[-300:])
         verdict("H14 a packet with a source of another link gets no answer (reverse path)", "> 198.51.100.10" not in seen, seen.strip().replace("\n", " | ")[-300:])
 
+    with subtest("an ARP question for the address of another link (H19)"):
+        def ask(address):
+            status, out = attacker.execute(f"arping -c 2 -w 3 -I eth1 {address} 2>&1")
+            lines = out.strip().splitlines()
+            return status == 0, lines[-1] if lines else ""
+
+        answered, last = ask("192.168.1.2")
+        control("H19 the victim answers ARP for its own address on the asked link", answered, last)
+        # the attack is real: with the key at 0 Linux answers for any
+        # local address, also one of another link
+        victim.succeed("sysctl -w net.ipv4.conf.eth1.arp_ignore=0 >/dev/null")
+        answered, last = ask(side_ip)
+        victim.succeed("sysctl -w net.ipv4.conf.eth1.arp_ignore=1 >/dev/null")
+        control(f"H19 with arp_ignore 0 the victim answers on eth1 for {side_ip} of eth2", answered, last)
+        answered, last = ask(side_ip)
+        verdict("H19 no ARP answer for an address of another link (arp_ignore)", not answered, last)
+        keys = {link: (sysctl(victim, f"ipv4/conf/{link}/arp_ignore"), sysctl(victim, f"ipv4/conf/{link}/arp_announce")) for link in ["eth1", "eth2", "eth3", "eth4", "eth5", "br0"]}
+        verdict("H19 every declared link has arp_ignore 1 and arp_announce 2", all(value == ("1", "2") for value in keys.values()), f"{keys}")
+
     with subtest("P3, P10: the sysctl baseline on links netif does not declare"):
         keys = ["ipv4/conf/{}/accept_redirects", "ipv4/conf/{}/secure_redirects", "ipv4/conf/{}/send_redirects", "ipv4/conf/{}/accept_source_route", "ipv6/conf/{}/accept_redirects", "ipv6/conf/{}/accept_source_route"]
 
@@ -675,9 +695,18 @@ in {
             if value != "0":
                 taking[path.split("/")[-2]] = value
         control("H20 the RA survey finds the declared `ra` link taking advertisements", taking.get("eth3") == "1", f"{taking}")
-        allowed = ["lo", "all", "eth3", *UNDECLARED_AT_BOOT]
+        allowed = ["lo", "all", "eth3"]
         wrong = {link: value for link, value in taking.items() if link not in allowed and not link.startswith("enx")}
-        verdict("H20 router advertisements only on the declared `ra` link and hot-plug links", wrong == {}, f"taking RAs: {taking}")
+        verdict("H20 router advertisements only on the declared `ra` link and hot-plug links, also on a link nobody declares that existed at boot", wrong == {}, f"taking RAs: {taking}")
+        # the control: such a link with RAs on by hand is off again after
+        # the next transaction (netif-apply turns off every undeclared,
+        # unowned link before it applies)
+        victim.succeed(f"sysctl -w net.ipv6.conf.{UNDECLARED_AT_BOOT}.accept_ra=1 >/dev/null")
+        planted = sysctl(victim, f"ipv6/conf/{UNDECLARED_AT_BOOT}/accept_ra")
+        victim.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
+        after = sysctl(victim, f"ipv6/conf/{UNDECLARED_AT_BOOT}/accept_ra")
+        control("H20 an undeclared boot link set to take RAs by hand is seen taking them", planted == "1", planted)
+        verdict("H20 the next transaction turns RAs off on an undeclared boot link", after == "0", f"{UNDECLARED_AT_BOOT}: {planted} -> {after}")
 
     print("HOSTILE SUMMARY")
     for key, safe, detail in RESULTS:

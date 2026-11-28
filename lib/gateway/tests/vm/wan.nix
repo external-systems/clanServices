@@ -274,11 +274,11 @@ in {
     def assert_mac_before_dhcp(tag):
         """This boot's journal: IfState changed the WAN link before
         dhcpcd started on it."""
-        assert "ifstate.service" in router.succeed("systemctl show -p After --value netif-dhcpcd-wan.service").split()
+        # netif-apply starts the client after its apply (program order, netif N51)
         current = None
         set_at = None
         dhcp_at = None
-        for entry in journal(router, "-u ifstate.service -u netif-dhcpcd-wan.service"):
+        for entry in journal(router, "-u ifstate.service -u netif-dhcpcd@wan.service"):
             message = entry["MESSAGE"]
             stamp = int(entry["__MONOTONIC_TIMESTAMP"])
             if entry.get("SYSLOG_IDENTIFIER") == "ifstatecli":
@@ -298,7 +298,7 @@ in {
 
     def duids():
         found = {}
-        for unit in ["netif-dhcpcd-wan", "netif-dhcpcd-eth2.0"]:
+        for unit in ["netif-dhcpcd@wan", "netif-dhcpcd@eth2.0"]:
             lines = [entry["MESSAGE"] for entry in journal(router, f"-u {unit}.service") if entry["MESSAGE"].startswith("DUID ")]
             assert lines, f"{unit}: no DUID in the journal"
             found[unit] = lines[0].split()[1]
@@ -329,7 +329,7 @@ in {
         with subtest("versions"):
             print_versions(router, ["kernel", "ifstate"])
             print_versions(isp, ["kernel", "kea"])
-            observe("dhcpcd as netif runs it", router, "journalctl -b --no-pager -u netif-dhcpcd-wan.service | grep -o 'dhcpcd-[0-9.]* starting' | head -n1")
+            observe("dhcpcd as netif runs it", router, "journalctl -b --no-pager -u netif-dhcpcd@wan.service | grep -o 'dhcpcd-[0-9.]* starting' | head -n1")
 
         with subtest("N43: a physical link found by its permanent MAC presents another MAC"):
             first4, first6 = assert_presented("first boot")
@@ -366,7 +366,7 @@ in {
             assert len(set(duid_after.values())) == 1, f"the instances use different DUIDs: {duid_after}"
             assert duid_after == duid_before, "the reboot changed the DUID"
             holder = {PRESENTED: "the presented MAC", CHILD_MAC: "the VLAN child's MAC", PERMANENT: "the permanent MAC"}
-            embedded = duid_after["netif-dhcpcd-wan"][-17:]
+            embedded = duid_after["netif-dhcpcd@wan"][-17:]
             print(f"FINDING the DUID embeds {embedded}: {holder.get(embedded, 'another MAC')}")
 
         with subtest("N44: IfState renders the VLAN 0 child and DHCPv4 runs over it"):
@@ -377,7 +377,7 @@ in {
             assert child["linkinfo"]["info_data"]["protocol"] == "802.1Q", child["linkinfo"]
             assert child["link"] == "eth2", child["link"]
             assert child["address"] == CHILD_MAC, child["address"]
-            router.succeed("systemctl is-active netif-dhcpcd-eth2.0.service")
+            router.succeed("systemctl is-active netif-dhcpcd@eth2.0.service")
             child4 = lease(4, "eth2.0", "198.51.100.1")
             print(f"FINDING the lease over the VLAN 0 child: {child4}")
             # the ISP's server listens on its own VLAN 0 child only
@@ -398,7 +398,7 @@ in {
             print("GATEWAY_WAN_VLAN0_OK")
 
         with subtest("N44: without the VLAN 0 child nothing is answered in either direction for 10 s each"):
-            router.succeed("systemctl stop netif-dhcpcd-eth2.0.service; ip link del eth2.0; ip addr add 198.51.100.3/24 dev eth2")
+            router.succeed("systemctl stop netif-dhcpcd@eth2.0.service; ip link del eth2.0; ip addr add 198.51.100.3/24 dev eth2")
             isp.succeed("ip neigh flush dev eth2.0")
             capture(isp, "plain")
             capture(router, "plain")

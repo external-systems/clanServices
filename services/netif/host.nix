@@ -1,8 +1,11 @@
-# The per-machine half of netif (specs/netif.md N9, N16, N31–N33): what
-# runs beside IfState on a machine. netif's perMachine module fills
+# The per-machine half of netif (specs/netif.md N9, N16, N31–N33, N51):
+# what runs beside IfState on a machine. netif's perMachine module fills
 # `clanServices.netif.links` from every instance; this module renders
 #
-# - one supervised dhcpcd unit per DHCP link, with its own config;
+# - the bundle and `netif-apply`, the one transaction that
+#   `ifstate.service` runs: apply, DHCP, DNS, check, roll back (N51);
+# - one template dhcpcd unit, `netif-dhcpcd@<link>`, that reads its file
+#   through /run/netif/active and never changes between generations;
 # - `netif-dns.service`, the one writer of per-link DNS into resolved;
 # - `netif-online.service`, which defines "online" for DHCP links.
 #
@@ -11,7 +14,6 @@
   config,
   lib,
   pkgs,
-  utils,
   ...
 }: let
   inherit (lib) mkOption types;
@@ -20,7 +22,7 @@
   inherit (cfg) links;
   dhcpLinks = lib.filterAttrs (_: l: l.dhcp4 || l.dhcp6) links;
   dnsLinks = lib.attrNames links;
-  onlineLinks = lib.filterAttrs (_: l: l.requiredForOnline && (l.dhcp4 || l.dhcp6)) links;
+  onlineLinks = lib.filterAttrs (_: l: l.required && (l.dhcp4 || l.dhcp6)) links;
 
   runtimeDir = "/run/netif-dns";
   # One file per delegating link: the delegated prefixes that the ISP
@@ -35,8 +37,104 @@
     pkgs.gnused
   ];
 
-  deviceUnit = interface: "${utils.escapeSystemdPath "/sys/subsystem/net/devices/${interface}"}.device";
-  dhcpcdUnit = interface: "netif-dhcpcd-${interface}";
+  # The bundle: everything netif applies for one generation, as one
+  # store path (specs/netif.md N51; specs/design-netif.md §3.1). Its
+  # path changes exactly when something netif applies changes.
+  bundle = pkgs.linkFarm "netif-bundle" (
+    [
+      {
+        name = "ifstate.yaml";
+        path = config.environment.etc."ifstate/ifstate.yaml".source;
+      }
+      {
+        name = "manifest.json";
+        path = pkgs.writeText "netif-manifest.json" (builtins.toJSON cfg.guard.manifest);
+      }
+    ]
+    # /etc/netif/dhcpcd/<link>.conf shows the same file for this generation
+    ++ lib.mapAttrsToList (interface: _: {
+      name = "dhcpcd/${interface}.conf";
+      path = config.environment.etc."netif/dhcpcd/${interface}.conf".source;
+    })
+    dhcpLinks
+    ++ lib.optional (hotplug.interfaces != []) {
+      name = "dhcpcd-hotplug.conf";
+      path = hotplugConf;
+    }
+  );
+
+  ifstateMode = config.clanServices.networking.mode.manager == "ifstate";
+  systemctl = lib.getExe' pkgs.systemd "systemctl";
+
+  # What belongs to the running generation and is not network state: it
+  # never changes the bundle (specs/netif.md N51).
+  ifstateSettings = config.networking.ifstate.settings;
+  runtimeFacts = {
+    mode = config.clanServices.networking.mode.name;
+    inherit (cfg.guard) timeout replaces;
+    preApply = ["${raMetric}"] ++ lib.optional (cfg.guestBridges != {}) "${guestPortsBefore}";
+    dnsApply = "${dnsApply}";
+    guestCheck =
+      if cfg.guestBridges != {}
+      then "${guestPortsAfter}"
+      else null;
+    # A link that exists before systemd-sysctl runs and that nobody
+    # declares keeps the kernel's accept_ra = 1: `default` cannot reach
+    # it. The transaction turns it off before each apply. Skipped: the
+    # links of the IfState configuration (IfState writes their keys)
+    # and every registry owner's links (iwd, Tailscale, a dock).
+    raOff = {
+      declared = builtins.attrNames (ifstateSettings.interfaces or {});
+      keep = builtins.filter (regex: !(lib.hasPrefix "!include" regex)) (ifstateSettings.parameters.ignore.ifname or []);
+    };
+  };
+  runtime = pkgs.writeText "netif-runtime.json" (builtins.toJSON cfg.runtime);
+  applyPython = pkgs.writers.writePython3Bin "netif-apply" {
+    libraries = [pkgs.python3Packages.pyyaml];
+    flakeIgnore = ["E501"];
+  } (builtins.readFile ./apply.py);
+  apply = pkgs.writeShellScript "netif-apply" ''
+    export PATH=${
+      lib.makeBinPath [
+        config.networking.ifstate.package
+        pkgs.coreutils
+        pkgs.iproute2
+        pkgs.iputils
+        pkgs.ndisc6
+        pkgs.systemd
+        # ifstatecli mounts a namespace's /run/netns entry
+        pkgs.util-linux
+      ]
+    }:/run/wrappers/bin
+    exec ${lib.getExe applyPython} "$@"
+  '';
+  # RA defaults get netif's metric too (N18). IfState's schema has no key
+  # for this sysctl, so it is written before each apply, while a new
+  # link is still down; links IfState creates take the 'default' value.
+  raMetric = pkgs.writeShellScript "netif-ra-metric" ''
+    for f in /proc/sys/net/ipv6/conf/*/ra_defrtr_metric; do${
+      lib.optionalString (hotplugPrefixes != []) ''
+
+        # a hot-plugged link keeps the metric its own unit wrote (N12)
+        n=''${f%/ra_defrtr_metric}
+        case "''${n##*/}" in
+          ${lib.concatMapStringsSep "|" (prefix: "${prefix}*") hotplugPrefixes}) continue ;;
+        esac''
+    }
+      [ -w "$f" ] && echo ${toString cfg.routeMetric} > "$f"
+    done
+    exit 0
+  '';
+  # A clean slate after every stop, crash or not: a dhcpcd that found
+  # its address already on the link does not remove it on exit. IPv4
+  # only; IPv6 "dynamic" addresses include the kernel's own SLAAC ones.
+  dhcpcdCleanup = pkgs.writeShellScript "netif-dhcpcd-cleanup" ''
+    export PATH=${path}
+    [ -n "$1" ] || exit 0
+    ip -4 addr flush dev "$1" dynamic 2>/dev/null || true
+    rm -f "${runtimeDir}/$1".dhcp4.* "${runtimeDir}/$1".dhcp6.*
+    ${dnsApply} "$1"
+  '';
 
   # A stable 28-bit identity association id per link (N33): it does not
   # change when the link's MAC address does.
@@ -144,28 +242,33 @@
     # prefix with a preferred lifetime of 0 is on its way out (an ISP
     # that renumbers sends the old prefix that way beside the new one)
     # and is not listed. Written only when the content changes, by a
-    # rename, so a path unit fires once per change. Removed when a reply
-    # leaves no such prefix and when the lease expires. A stop or a
-    # restart of dhcpcd leaves it: that is not a prefix change.
+    # rename, so a path unit fires once per change. Three states: no
+    # file is "no delegation in this boot yet"; an empty file is "the
+    # delegation of this boot is lost" (a reply left no such prefix, or
+    # the lease expired); lines are the delegation. Never removed. A stop
+    # or a restart of dhcpcd leaves it: that is not a prefix change.
     # shellcheck disable=SC2154
     case "$reason" in
-      BOUND6|RENEW6|REBIND6|REBOOT6)
+      BOUND6|RENEW6|REBIND6|REBOOT6|EXPIRE6)
         tmp="${pdDir}/.$interface.tmp"
-        for name in $(env | sed -n 's/^\(new_dhcp6_ia_pd[0-9]*_prefix[0-9]*\)=.*/\1/p'); do
-          eval "prefix=\$$name; length=\$''${name}_length; preferred=\$''${name}_pltime; valid=\$''${name}_vltime"
-          if [ -n "$prefix" ] && [ -n "$length" ] && [ "$preferred" != 0 ] && [ "$valid" != 0 ]; then
-            echo "$prefix/$length"
-          fi
-        done | LC_ALL=C sort -u > "$tmp"
-        if [ ! -s "$tmp" ]; then
-          rm -f "$tmp" "${pdDir}/$interface"
-        elif [ "$(cat "$tmp")" != "$(cat "${pdDir}/$interface" 2>/dev/null)" ]; then
-          mv "$tmp" "${pdDir}/$interface"
+        if [ "$reason" = EXPIRE6 ]; then
+          : > "$tmp"
         else
+          for name in $(env | sed -n 's/^\(new_dhcp6_ia_pd[0-9]*_prefix[0-9]*\)=.*/\1/p'); do
+            eval "prefix=\$$name; length=\$''${name}_length; preferred=\$''${name}_pltime; valid=\$''${name}_vltime"
+            if [ -n "$prefix" ] && [ -n "$length" ] && [ "$preferred" != 0 ] && [ "$valid" != 0 ]; then
+              echo "$prefix/$length"
+            fi
+          done | LC_ALL=C sort -u > "$tmp"
+        fi
+        if [ ! -s "$tmp" ] && [ ! -e "${pdDir}/$interface" ]; then
+          # no delegation in this boot yet (or a link without one): absent
           rm -f "$tmp"
+        elif [ -e "${pdDir}/$interface" ] && [ "$(cat "$tmp")" = "$(cat "${pdDir}/$interface")" ]; then
+          rm -f "$tmp"
+        else
+          mv "$tmp" "${pdDir}/$interface"
         fi ;;
-      EXPIRE6)
-        rm -f "${pdDir}/$interface" ;;
     esac
     # shellcheck disable=SC2154
     ${dnsApply} "$interface"
@@ -431,17 +534,37 @@ in {
   };
 
   options.clanServices.netif = {
-    guardGeneration = mkOption {
+    transaction = mkOption {
       internal = true;
-      type = types.str;
-      default = "";
-      description = "What the guard judges as one unit: the IfState configuration and the dhcpcd configurations of this generation.";
+      readOnly = true;
+      type = types.bool;
+      default = ifstateMode && (links != {} || hotplug.interfaces != []);
+      defaultText = lib.literalMD "true in an IfState mode with netif links or hot-plug prefixes";
+      description = "Whether netif-apply runs as ifstate.service on this machine (specs/netif.md N51).";
     };
-    dhcpcdConfs = mkOption {
+    runtime = mkOption {
       internal = true;
-      type = types.nullOr types.path;
-      default = null;
-      description = "A directory of this generation's dhcpcd configurations, one per DHCP link. The guard keeps the last one that passed (specs/netif.md N25).";
+      readOnly = true;
+      type = types.attrs;
+      default = runtimeFacts;
+      defaultText = lib.literalMD "this generation's runtime facts";
+      description = "What netif-apply gets besides the bundle: the mode, the timeout, the override, the hooks (specs/netif.md N51). Not network state, so never part of the bundle.";
+    };
+    applyCommand = mkOption {
+      internal = true;
+      readOnly = true;
+      type = types.str;
+      default = "${apply} --runtime ${runtime}";
+      defaultText = lib.literalMD "netif-apply with this generation's runtime file";
+      description = "netif-apply with this generation's runtime file (specs/netif.md N51).";
+    };
+    bundle = mkOption {
+      internal = true;
+      readOnly = true;
+      type = types.package;
+      default = bundle;
+      defaultText = lib.literalMD "the bundle of this generation";
+      description = "Everything netif applies for this generation, as one store path: the IfState YAML, the dhcpcd files and the guard's manifest (specs/netif.md N51).";
     };
     links = mkOption {
       default = {};
@@ -454,7 +577,7 @@ in {
             dhcp4 = mkOption {type = types.bool;};
             dhcp6 = mkOption {type = types.bool;};
             nameservers = mkOption {type = types.listOf types.str;};
-            requiredForOnline = mkOption {type = types.bool;};
+            required = mkOption {type = types.bool;};
             default4 = mkOption {type = types.bool;};
             kind = mkOption {type = types.str;};
             zone = mkOption {type = types.nullOr types.str;};
@@ -465,6 +588,12 @@ in {
             ra = mkOption {type = types.bool;};
             classlessRoutes = mkOption {type = types.bool;};
             dhcpDns = mkOption {type = types.bool;};
+            static4 = mkOption {type = types.listOf types.str;};
+            static6 = mkOption {type = types.listOf types.str;};
+            defaultSource4 = mkOption {type = types.nullOr (types.enum ["static" "dhcp"]);};
+            defaultSource6 = mkOption {type = types.nullOr (types.enum ["static" "ra"]);};
+            onLink = mkOption {type = types.bool;};
+            policyTable = mkOption {type = types.nullOr types.int;};
             mtu = mkOption {type = types.nullOr types.int;};
             addresses = mkOption {type = types.listOf types.str;};
             matchMac = mkOption {type = types.nullOr types.str;};
@@ -602,16 +731,6 @@ in {
           dhcpLinks;
         systemPackages = lib.optional (dhcpLinks != {}) pkgs.dhcpcd_latest;
       };
-      clanServices.netif.dhcpcdConfs = lib.mkIf (dhcpLinks != {}) (
-        pkgs.linkFarm "netif-dhcpcd-confs" (
-          lib.mapAttrsToList (interface: _: {
-            name = "${interface}.conf";
-            path = config.environment.etc."netif/dhcpcd/${interface}.conf".source;
-          })
-          dhcpLinks
-        )
-      );
-
       boot.kernel.sysctl."net.ipv6.conf.default.ra_defrtr_metric" = cfg.routeMetric;
 
       # One included string in the ignore list: valid for the build-time
@@ -625,8 +744,13 @@ in {
         lib.filterAttrs (_: l: l.dhcp6) links
       );
 
+      # A declared DHCP link that appears later (a NIC missing at boot):
+      # udev asks the reconcile, which names the unit (N51). `move` is
+      # the rename IfState does for a 'match.mac' link: udev reports the
+      # new name as KERNEL.
       services.udev.extraRules = lib.concatMapStrings (interface: ''
-        SUBSYSTEM=="net", ACTION=="add", NAME=="${interface}", ENV{SYSTEMD_WANTS}+="${dhcpcdUnit interface}.service"
+        SUBSYSTEM=="net", ACTION=="add|move", KERNEL=="${interface}", RUN+="${systemctl} --no-block start netif-dhcp-reconcile.service"
+        SUBSYSTEM=="net", ACTION=="add", NAME=="${interface}", RUN+="${systemctl} --no-block start netif-dhcp-reconcile.service"
       '') (lib.attrNames dhcpLinks);
 
       systemd = {
@@ -649,51 +773,11 @@ in {
               };
             };
 
-            # RA defaults get netif's metric too (N18). IfState's schema has
-            # no key for this sysctl, so it is written before each apply,
-            # while a new link is still down; links IfState creates take the
-            # 'default' value set below.
-            ifstate.serviceConfig.ExecStartPre =
-              [
-                (pkgs.writeShellScript "netif-ra-metric" ''
-                  for f in /proc/sys/net/ipv6/conf/*/ra_defrtr_metric; do${
-                    lib.optionalString (hotplugPrefixes != []) ''
-
-                      # a hot-plugged link keeps the metric its own unit wrote (N12)
-                      n=''${f%/ra_defrtr_metric}
-                      case "''${n##*/}" in
-                        ${lib.concatMapStringsSep "|" (prefix: "${prefix}*") hotplugPrefixes}) continue ;;
-                      esac''
-                  }
-                    [ -w "$f" ] && echo ${toString cfg.routeMetric} > "$f"
-                  done
-                  exit 0
-                '')
-              ]
-              ++ lib.optional (cfg.guestBridges != {}) guestPortsBefore;
-
-            ifstate.serviceConfig.ExecStartPost =
-              lib.optional (cfg.guestBridges != {}) guestPortsAfter
-              ++ [dnsApply]
-              ++ lib.optional (dhcpLinks != {}) (
-                # Only for a link that is there: a start job for an absent
-                # one waits 90 s for its device and holds up every unit
-                # ordered after the client (N31).
-                pkgs.writeShellScript "netif-dhcpcd-start" ''
-                  for interface in ${lib.escapeShellArgs (lib.attrNames dhcpLinks)}; do
-                    if [ -e "/sys/class/net/$interface" ]; then
-                      ${lib.getExe' pkgs.systemd "systemctl"} start --no-block "${dhcpcdUnit "$interface"}.service"
-                    fi
-                  done
-                  exit 0
-                ''
-              );
-
             netif-online = lib.mkIf (onlineLinks != {}) {
               description = "netif: wait for DHCP addresses on the links required for online";
               wantedBy = ["network-online.target"];
               before = ["network-online.target"];
-              after = ["ifstate.service"] ++ map (interface: "${dhcpcdUnit interface}.service") (lib.attrNames onlineLinks);
+              after = ["ifstate.service"];
               serviceConfig = {
                 Type = "oneshot";
                 RemainAfterExit = true;
@@ -701,57 +785,56 @@ in {
               };
             };
           }
-          // lib.mapAttrs' (
-            interface: l:
-              lib.nameValuePair (dhcpcdUnit interface) {
-                description = "netif: dhcpcd on ${interface} (netif/${l.instance} link ${l.logical})";
-                # Bound to the link: stopped when the link goes away. Started
-                # by IfState after every apply, at boot too, when the link
-                # is there, and by udev when the link appears later (a
-                # dock). IfState has finished with the link before dhcpcd
-                # touches it. Not wanted by multi-user.target: that start
-                # job would wait 90 s for an absent NIC and hold up
-                # network-online.target (N31).
-                bindsTo = [(deviceUnit interface)];
-                after = [
-                  (deviceUnit interface)
-                  "ifstate.service"
-                  "systemd-tmpfiles-setup.service"
-                  "systemd-resolved.service"
-                ];
-                wants = ["ifstate.service"];
-                restartTriggers = [config.environment.etc."netif/dhcpcd/${interface}.conf".source];
-                unitConfig.StartLimitIntervalSec = 0;
-                serviceConfig =
-                  {
-                    # After a rollback of this generation the guard leaves
-                    # the last configuration that passed in /run; it is
-                    # used only while this same generation runs (N25).
-                    ExecStart = pkgs.writeShellScript "netif-dhcpcd-${interface}" ''
-                      conf=/etc/netif/dhcpcd/${interface}.conf
-                      kept=/run/netif-guard/dhcpcd/${interface}.conf
-                      if [ -e "$kept" ] && [ "$(${lib.getExe' pkgs.coreutils "cat"} /run/netif-guard/generation 2>/dev/null)" = ${lib.escapeShellArg config.clanServices.netif.guardGeneration} ]; then
-                        conf=$kept
-                      fi
-                      exec ${lib.getExe pkgs.dhcpcd_latest} -B -f "$conf" ${interface}
-                    '';
-                    # A clean slate after every stop, crash or not: a dhcpcd
-                    # that found its address already on the link does not
-                    # remove it on exit. IPv4 only; IPv6 "dynamic" addresses
-                    # include the kernel's own SLAAC ones.
-                    ExecStopPost = pkgs.writeShellScript "netif-dhcpcd-cleanup" ''
-                      export PATH=${path}
-                      ip -4 addr flush dev ${lib.escapeShellArg interface} dynamic 2>/dev/null || true
-                      rm -f ${runtimeDir}/${lib.escapeShellArg interface}.dhcp4.* ${runtimeDir}/${lib.escapeShellArg interface}.dhcp6.*
-                      ${dnsApply} ${lib.escapeShellArg interface}
-                    '';
-                    Restart = "on-failure";
-                    RestartSec = 2;
-                  }
-                  // dhcpcdSandbox;
-              }
-          )
-          dhcpLinks;
+          // {
+            # One template for every DHCP link. It never changes between
+            # generations, so a deploy never stops a client whose file
+            # did not change (S1). Bound to the link. Started by
+            # netif-apply, which also waits for the lease: no After= or
+            # Wants= on ifstate.service, so a restart of a client never
+            # starts an apply (N51).
+            "netif-dhcpcd@" = {
+              description = "netif: dhcpcd on %I";
+              bindsTo = ["sys-subsystem-net-devices-%i.device"];
+              after = [
+                "sys-subsystem-net-devices-%i.device"
+                "systemd-tmpfiles-setup.service"
+              ];
+              unitConfig = {
+                ConditionPathExists = "/run/netif/active/dhcpcd/%I.conf";
+                StartLimitIntervalSec = 0;
+              };
+              # a changed template (a dhcpcd bump) restarts the clients
+              stopIfChanged = false;
+              serviceConfig =
+                {
+                  ExecStart = "${lib.getExe pkgs.dhcpcd_latest} -B -f /run/netif/active/dhcpcd/%I.conf %I";
+                  ExecStopPost = "${dhcpcdCleanup} %I";
+                  Restart = "on-failure";
+                  RestartSec = 2;
+                }
+                // dhcpcdSandbox;
+            };
+          };
+      };
+    })
+    # The transaction (N51): netif-apply is ifstate.service. It applies,
+    # starts DHCP, checks, and rolls back, in program order.
+    (lib.mkIf cfg.transaction {
+      clanServices.networking.transaction = true;
+      systemd.services = {
+        ifstate.serviceConfig = {
+          ExecStart = lib.mkForce "${cfg.applyCommand} ${lib.optionalString (!cfg.guard.enable) "--no-guard "}${bundle}";
+          # udevadm settle (up to 180 s) + two applies + two waits
+          TimeoutStartSec = lib.mkForce (300 + 2 * cfg.guard.timeout);
+        };
+        netif-dhcp-reconcile = {
+          description = "netif: start DHCP clients for links that appeared";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${apply} --reconcile-dhcp";
+            TimeoutStartSec = 600;
+          };
+        };
       };
     })
     # Hot-plugged wired links (N12), IfState modes only.
@@ -772,14 +855,12 @@ in {
       # eval error from the registry.
       clanServices.networking.owners.wired-hotplug.interfaces = hotplug.interfaces;
 
-      environment.etc."netif/dhcpcd/hotplug.conf".source = hotplugConf;
-
-      # udev starts the client when such a link appears, under the name
-      # udev gave it or, with no rename, the kernel's.
+      # udev asks the reconcile when such a link appears; the reconcile
+      # names the unit (systemd-escape), never udev (N51).
       services.udev.extraRules =
         lib.concatMapStrings (prefix: ''
-          SUBSYSTEM=="net", ACTION=="add", NAME=="${prefix}*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="netif-hotplug@$name.service"
-          SUBSYSTEM=="net", ACTION=="add", NAME=="", KERNEL=="${prefix}*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="netif-hotplug@%k.service"
+          SUBSYSTEM=="net", ACTION=="add|move", KERNEL=="${prefix}*", RUN+="${systemctl} --no-block start netif-dhcp-reconcile.service"
+          SUBSYSTEM=="net", ACTION=="add", NAME=="${prefix}*", RUN+="${systemctl} --no-block start netif-dhcp-reconcile.service"
         '')
         hotplugPrefixes;
 
@@ -795,12 +876,12 @@ in {
             "systemd-tmpfiles-setup.service"
             "systemd-resolved.service"
           ];
-          restartTriggers = [hotplugConf];
+          stopIfChanged = false;
           unitConfig.StartLimitIntervalSec = 0;
           serviceConfig =
             {
               ExecStartPre = "${hotplugUp} %I";
-              ExecStart = "${lib.getExe pkgs.dhcpcd_latest} -B -f /etc/netif/dhcpcd/hotplug.conf %I";
+              ExecStart = "${lib.getExe pkgs.dhcpcd_latest} -B -f /run/netif/active/dhcpcd-hotplug.conf %I";
               ExecStopPost = "${hotplugCleanup} %I";
               Restart = "on-failure";
               RestartSec = 2;

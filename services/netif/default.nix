@@ -186,9 +186,9 @@
           else site.defaultRoute.ipv6;
         inherit (link.dhcp) prefixDelegation classlessRoutes;
         dhcpDns = link.dhcp.dns;
-        requiredForOnline =
-          if link.requiredForOnline != null
-          then link.requiredForOnline
+        required =
+          if link.required != null
+          then link.required
           else true;
       }
     )
@@ -506,13 +506,17 @@
         };
       };
     };
-    requiredForOnline = mkOption {
+    required = mkOption {
       type = types.nullOr types.bool;
       default = null;
       description = ''
-        Whether 'network-online.target' waits for a DHCP address on this
-        link (up to 'clanServices.netif.onlineTimeout' seconds). Null
-        means yes for a DHCP link. Static links never delay "online".
+        Whether the machine needs this link. 'network-online.target'
+        waits for a DHCP address on it (up to
+        'clanServices.netif.onlineTimeout' seconds), and the lockout
+        guard requires its DHCP or router-advertised default route when
+        the link owns one: no such default within 'guard.timeout' fails
+        the apply (specs/netif.md N32, N51). Null means yes. A static
+        default and static addresses are always checked.
       '';
     };
     ra = mkOption {
@@ -1221,10 +1225,11 @@ in {
                 else "802.3ad";
               bond_miimon = 100;
             };
-          # The baseline (N47, N48): no redirects, no source routes,
-          # router advertisements only where declared. IfState restores
-          # it on every apply.
-          sysctl.ipv4 = baseline.everyLink4;
+          # The baseline (N47, N48, N53): no redirects, no source
+          # routes, ARP answers only for the link's own addresses, router
+          # advertisements only where declared. IfState restores it on
+          # every apply.
+          sysctl.ipv4 = baseline.everyLink4 // baseline.arp4;
           sysctl.ipv6 =
             baseline.everyLink6
             // baseline.raOff6
@@ -1717,7 +1722,7 @@ in {
                       dhcp4
                       dhcp6
                       nameservers
-                      requiredForOnline
+                      required
                       default4
                       kind
                       zone
@@ -1736,6 +1741,22 @@ in {
                       if r.dhcpDns != null
                       then r.dhcpDns
                       else v4Default r || v6Default r;
+                    # What the guard tests (specs/netif.md N51): the static
+                    # addresses, and where each family's default comes from.
+                    inherit (r) static4 static6 onLink;
+                    defaultSource4 =
+                      if !(v4Default r)
+                      then null
+                      else if r.dhcp4
+                      then "dhcp"
+                      else "static";
+                    defaultSource6 =
+                      if !(v6Default r)
+                      then null
+                      else if r.gateway6 != null
+                      then "static"
+                      else "ra";
+                    policyTable = r.policy.table;
                     addresses = r.static4 ++ r.static6;
                     inherit (r) matchMac;
                     prefixDelegation = {

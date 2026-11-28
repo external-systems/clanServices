@@ -329,7 +329,7 @@ its lines are in `specs/probes/2026-11-27/`.
 - A WireGuard peer takes `preshared_key` with `!include`
   (`hostile-fabric` P3).
 - A missing physical link is a warning and exit 0; a main-table route
-  with `proto bgp` is left in place on an apply (`netif-probe-tx`,
+  with `proto bgp` is left in place on an apply (`netif-transaction`,
   `netif-guard`).
 
 ### Linux 6.18, systemd, udev
@@ -366,13 +366,13 @@ its lines are in `specs/probes/2026-11-27/`.
 - A oneshot unit without `RemainAfterExit` that `multi-user.target`
   wants is started again by every `switch-to-configuration
   switch|test`, changed or not; the switch waits for it and exits 4 when
-  it fails (`netif-guard`, `netif-probe-tx`).
+  it fails (`netif-guard`, `netif-transaction`).
 - A unit started with `--no-block` from inside `ifstate.service` (still
   activating at boot) runs at once; there is no ordering cycle as long
-  as the started unit has no `After=ifstate.service` (`netif-probe-tx`).
+  as the started unit has no `After=ifstate.service` (`netif-transaction`).
 - When a link is renamed after its `add` event, udev emits `move` with
   `KERNEL` equal to the new name. `systemd-escape --template=` gives a
-  usable instance for a name with `-` (`netif-probe-tx`).
+  usable instance for a name with `-` (`netif-transaction`).
 - NixOS `system.preSwitchChecks` runs before a `switch-to-configuration
   test` too and gets the action as `$2`; a failing check stops the
   switch before any unit is touched (`netif-modes`).
@@ -385,9 +385,9 @@ its lines are in `specs/probes/2026-11-27/`.
   them (`netif-hostile`).
 - A `/32` lease with a router outside the subnet gets a host route to
   the router and the default route, without option 121; routes carry
-  `proto dhcp` (`netif-probe-tx`).
+  `proto dhcp` (`netif-transaction`).
 - dhcpcd takes about 10 s from start to a bound lease with its default
-  settings (it probes the offered address by ARP) (`netif-probe-tx`).
+  settings (it probes the offered address by ARP) (`netif-transaction`).
 - radvd refuses an interface whose `MinRtrAdvInterval` is below 3 s or
   above 3/4 of `MaxRtrAdvInterval`: with `MaxRtrAdvInterval 4` alone it
   logs the error and sends nothing, and `systemctl start radvd` still

@@ -40,7 +40,11 @@ source-routed packet. The second (N48): a link takes router
 advertisements only when it says `ra = true`, and then only a prefix
 and an address, plus the default router when it owns the IPv6 default
 and has no static gateway. The third (N50): a DHCP lease sets a closed
-list; routes and DNS from a lease are opt-in per link.
+list; routes and DNS from a lease are opt-in per link. The fourth
+(N53): a declared link answers ARP only for its own addresses. The
+fifth (N51, `netif-guard`): a bad deploy during an outage leaves the
+machine on its last good network, and a spoofed gateway does not pass
+a guard that has a TCP target.
 
 ## Decisions with thin proof
 
@@ -99,7 +103,9 @@ contract.
 **H5. A wider lockout guard.**
 
 - Also check addresses you name, such as the machine you deploy from.
-- Also run after a firewall change.
+- Also run after a firewall change. (Round 71 dropped this step: the
+  check runs at the end of every deploy, after the new firewall is
+  loaded, and an outward check cannot see a closed inbound port.)
 
 **H6. Close the guest-port gap.**
 

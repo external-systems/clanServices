@@ -478,7 +478,7 @@
     };
   };
   hotplugKam = kamOf (withKamrui {clanServices.netif.hotplug.interfaces = ["^enx"];} baseInventory);
-  hotplugLines = lib.splitString "\n" hotplugKam.environment.etc."netif/dhcpcd/hotplug.conf".source.text;
+  hotplugLines = lib.splitString "\n" hotplugKam.clanServices.netif.bundle.entries."dhcpcd-hotplug.conf".text;
   # N49: evaluation checks (design §3.9).
   e1 = link: failedAssertion (kamWithLinks {gw = {interface = "enp9s0";} // link;}) "outside its static subnets";
   e2 = route:
@@ -504,7 +504,8 @@
         module.input = "self";
         roles.default.machines.edge-1.settings.links.wan0 = {
           interface = "enp9s0";
-          static.ipv4 = ["10.40.0.2/24"];
+          dhcp.ipv4 = true;
+          required = false;
         };
       };
     }).config.nixosConfigurations.edge-1.config;
@@ -516,6 +517,33 @@
         };
       }
       baseInventory);
+  # N51: what the guard tests, for three machines.
+  soloEdge = links:
+    (mkEvaled {
+      instances.solo = {
+        module.name = "netif";
+        module.input = "self";
+        roles.default.machines.edge-1.settings.links = links;
+      };
+    }).config.nixosConfigurations.edge-1.config;
+  staticGuardEdge = soloEdge {
+    wan0 = {
+      interface = "enp9s0";
+      static = {
+        ipv4 = ["10.40.0.2/24"];
+        ipv6 = ["2001:db8:40::2/64"];
+      };
+      gateway = {
+        ipv4 = "10.40.0.1";
+        ipv6 = "2001:db8:40::1";
+      };
+    };
+  };
+  nasConfig = evaled.config.nixosConfigurations.nas.config;
+  notRequiredNas =
+    (mkEvaled (lib.recursiveUpdate baseInventory {
+      instances.home-net.roles.default.machines.nas.settings.links.eth.required = false;
+    })).config.nixosConfigurations.nas.config;
   raOff = {
     accept_ra = 0;
     autoconf = 0;
@@ -563,10 +591,6 @@
       ];
     }
     baseInventory);
-  # Round G11 (specs/netif.md N25): the guard's script and its steps
-  # around ifstate.service.
-  guardText = machineConfig: machineConfig.clanServices.netif.guard.script.text;
-  hasStep = name: steps: lib.any (step: lib.hasInfix name (toString step)) (lib.toList steps);
   # A bridge over one member, and a segment default gateway, DHCP and
   # DNS that only the bridge may take.
   memberSiteEdge = kamOf (
@@ -846,7 +870,7 @@ in {
           inherit (pathEdge.networking.ifstate.settings.interfaces.cloud0.link) kind;
           identify = pathEdge.networking.ifstate.settings.interfaces.cloud0 ? identify;
         };
-        dhcpcd = pathEdge.systemd.services ? netif-dhcpcd-cloud0;
+        dhcpcd = pathEdge.clanServices.netif.bundle.entries ? "dhcpcd/cloud0.conf";
         networkd = pathEdge.systemd.network.enable;
       };
       expected = {
@@ -917,6 +941,7 @@ in {
         timer = "1h";
         wanted = ["timers.target"];
         commands = [
+          "netif-guard"
           "netif-preview"
           "netif-status"
         ];
@@ -962,20 +987,24 @@ in {
       expr = {
         include = lib.elem "!include /run/netif/guest-ports.yaml" vmHostEdge.networking.ifstate.settings.parameters.ignore.ifname;
         bridges = vmHostEdge.clanServices.netif.guestBridges;
-        pre = lib.length vmHostEdge.systemd.services.ifstate.serviceConfig.ExecStartPre;
+        pre = lib.length vmHostEdge.clanServices.netif.runtime.preApply;
+        check = vmHostEdge.clanServices.netif.runtime.guestCheck != null;
         none = {
           include = lib.elem "!include /run/netif/guest-ports.yaml" edge.networking.ifstate.settings.parameters.ignore.ifname;
-          pre = lib.length edge.systemd.services.ifstate.serviceConfig.ExecStartPre;
+          pre = lib.length edge.clanServices.netif.runtime.preApply;
+          check = edge.clanServices.netif.runtime.guestCheck != null;
         };
       };
       expected = {
         include = true;
         bridges.brup = ["up0"];
-        # udev settle, the guard's step before an apply (N25), the RA metric, the guest ports
-        pre = 4;
+        # netif-apply's steps before an apply (N51): the RA metric, the guest ports
+        pre = 2;
+        check = true;
         none = {
           include = false;
-          pre = 3;
+          pre = 1;
+          check = false;
         };
       };
     };
@@ -1002,82 +1031,6 @@ in {
     };
     test_guestPortsOnNonBridgeRejected = {
       expr = failedAssertion guestPortsOnBondEdge "sets 'bridge.guestPorts' but is not a bridge";
-      expected = true;
-    };
-    # The lockout guard (N25, N36): on for a headless machine, off where
-    # a display manager runs; it sits between starting dhcpcd and the
-    # missing-NIC check; the firewall step exists only with targets.
-    test_guardDefaults = {
-      expr = {
-        headless = kam.clanServices.netif.guard.enable;
-        desktop = desktopKam.clanServices.netif.guard.enable;
-        desktopHasGuard = desktopKam.systemd.services ? netif-guard;
-        # after the apply and after dhcpcd, which learns the DHCP gateway
-        order = kam.systemd.services.netif-guard.after;
-        applyStartsIt = lib.any (lib.hasInfix "restart --no-block netif-guard.service") (
-          map toString kam.systemd.services.ifstate.serviceConfig.ExecStartPost
-        );
-        firewallStep = lib.any (lib.hasInfix "netif-guard") (map toString guardTargetKam.systemd.services.nftables.serviceConfig.ExecReload);
-        noFirewallStep = lib.any (lib.hasInfix "netif-guard") (map toString kam.systemd.services.nftables.serviceConfig.ExecReload);
-      };
-      expected = {
-        headless = true;
-        desktop = false;
-        desktopHasGuard = false;
-        order = [
-          "ifstate.service"
-          "netif-dhcpcd-enp4s0.service"
-        ];
-        applyStartsIt = true;
-        firewallStep = true;
-        noFirewallStep = false;
-      };
-    };
-    # Round G11: a second guard run after a rollback records nothing; a
-    # link that held a default must hold one again; a DHCP link made
-    # static gets a client with the kept configuration; the fault outside
-    # the machine re-applies the new configuration; a failed apply still
-    # runs the guard; targets are shell words.
-    test_guardRollbackHardening = {
-      expr = let
-        text = guardText kam;
-        unit = kam.systemd.services.ifstate.serviceConfig;
-      in {
-        marker = lib.hasInfix ''"$(cat "$run/rolled-back" 2> /dev/null || true)" = "$this"'' text;
-        markerWritten = lib.hasInfix ''echo "$this" > "$run/rolled-back"'' text;
-        defaultsRecorded = lib.hasInfix ''own_defaults > "$state/last-good-defaults.new"'' text;
-        dhcpWaits = lib.hasInfix "dhcp_defaults=(enp4s0)" text;
-        mayHoldDefault = lib.hasInfix "may6=(enp4s0)" text;
-        transientClient = lib.hasInfix ''start_client "$name"'' text;
-        outside = lib.hasInfix "the fault is outside this machine" text;
-        resetFirst = lib.hasInfix "netif-guard-before-apply" (toString (builtins.head unit.ExecStartPre));
-        applyingNamed = lib.hasInfix ''> "$run/applying"'' (builtins.head unit.ExecStartPre).text;
-        notYetApplied = lib.hasInfix ''"$(cat "$run/applying" 2> /dev/null || true)" != "$config"'' text;
-        resetClearsMarker = lib.hasInfix ''rm -f "$run/rolled-back"'' (builtins.head unit.ExecStartPre).text;
-        afterFailure = hasStep "netif-guard-after-failure" unit.ExecStopPost;
-      };
-      expected = {
-        marker = true;
-        markerWritten = true;
-        defaultsRecorded = true;
-        dhcpWaits = true;
-        mayHoldDefault = true;
-        transientClient = true;
-        outside = true;
-        resetFirst = true;
-        applyingNamed = true;
-        notYetApplied = true;
-        resetClearsMarker = true;
-        afterFailure = true;
-      };
-    };
-    # An apply starts the DHCP clients of the links that are there only.
-    test_dhcpcdStartedForPresentLinks = {
-      expr = lib.any (step: lib.hasInfix ''if [ -e "/sys/class/net/$interface" ]'' (step.text or "")) kam.systemd.services.ifstate.serviceConfig.ExecStartPost;
-      expected = true;
-    };
-    test_guardTargetsAreShellWords = {
-      expr = lib.hasInfix "extra=('tcp|192.0.2.10||22')" (guardText guardTargetKam);
       expected = true;
     };
     test_badAddressesRejected = {
@@ -1120,8 +1073,8 @@ in {
       expr = {
         defaults = map (r: r.dev) (builtins.filter (r: r.to == "0.0.0.0/0") memberSiteEdge.networking.ifstate.settings.routing.routes);
         memberRoutes = builtins.filter (r: (r.dev or null) == "enp9s0") memberSiteEdge.networking.ifstate.settings.routing.routes;
-        memberClient = memberSiteEdge.systemd.services ? netif-dhcpcd-enp9s0;
-        bridgeClient = memberSiteEdge.systemd.services ? netif-dhcpcd-br0;
+        memberClient = memberSiteEdge.clanServices.netif.bundle.entries ? "dhcpcd/enp9s0.conf";
+        bridgeClient = memberSiteEdge.clanServices.netif.bundle.entries ? "dhcpcd/br0.conf";
       };
       expected = {
         defaults = ["br0"];
@@ -1194,14 +1147,26 @@ in {
         true
       ];
     };
+    # With netif's transaction the physical-NIC check is a step of
+    # netif-apply (after DHCP and DNS), not an ExecStartPost (N51).
     test_physicalPresenceCheck = {
-      expr = map (c: lib.count (lib.hasInfix "ifstate-physical-links-present") (map toString (lib.toList (c.systemd.services.ifstate.serviceConfig.ExecStartPost or [])))) [
-        edge
-        macEdge
-      ];
+      expr =
+        map (c: {
+          post = lib.count (lib.hasInfix "ifstate-physical-links-present") (map toString (lib.toList (c.systemd.services.ifstate.serviceConfig.ExecStartPost or [])));
+          inherit (c.clanServices.netif.guard.manifest) physical;
+        }) [
+          edge
+          macEdge
+        ];
       expected = [
-        1
-        1
+        {
+          post = 0;
+          physical = edge.clanServices.netif.guard.manifest.physical;
+        }
+        {
+          post = 0;
+          physical = macEdge.clanServices.netif.guard.manifest.physical;
+        }
       ];
     };
   };
@@ -1393,7 +1358,7 @@ in {
             logical
             dhcp4
             dhcp6
-            requiredForOnline
+            required
             ;
         };
       };
@@ -1416,36 +1381,45 @@ in {
           logical = "dock";
           dhcp4 = true;
           dhcp6 = false;
-          requiredForOnline = true;
+          required = true;
         };
       };
     };
-    # One supervised dhcpcd unit per DHCP link, bound to the link's device,
-    # running the upstream dhcpcd with netif's own config (N16, N31).
+    # One template dhcpcd unit for every DHCP link, bound to the link's
+    # device, running the upstream dhcpcd with the file of the active
+    # bundle (N16, N31, N51). No Wants= or After= on ifstate.service: a
+    # restart of a client never starts an apply (which would delete the
+    # network namespaces IfState does not know).
     test_dhcpcdUnitPerDhcpLink = {
       expr = let
-        unit = kam.systemd.services."netif-dhcpcd-enp4s0";
+        unit = kam.systemd.services."netif-dhcpcd@";
+        hotplug = hotplugKam.systemd.services."netif-hotplug@";
       in {
-        units = lib.filter (lib.hasPrefix "netif-dhcpcd-") (lib.attrNames kam.systemd.services);
-        inherit (unit) bindsTo wantedBy;
+        units = lib.filter (lib.hasPrefix "netif-dhcpcd") (lib.attrNames kam.systemd.services);
+        inherit (unit) bindsTo wantedBy stopIfChanged;
         inherit (unit.serviceConfig) Restart NoNewPrivileges ProtectSystem;
-        upstream = lib.hasInfix "dhcpcd-10.5" unit.serviceConfig.ExecStart.text;
-        # netif's own file, or the one the guard kept after a rollback (N25)
-        ownConfig =
-          lib.hasInfix "conf=/etc/netif/dhcpcd/enp4s0.conf" unit.serviceConfig.ExecStart.text
-          && lib.hasInfix "kept=/run/netif-guard/dhcpcd/enp4s0.conf" unit.serviceConfig.ExecStart.text
-          && lib.hasInfix ''-B -f "$conf" enp4s0'' unit.serviceConfig.ExecStart.text;
+        upstream = lib.hasInfix "dhcpcd-10.5" unit.serviceConfig.ExecStart;
+        ownConfig = lib.hasSuffix "-B -f /run/netif/active/dhcpcd/%I.conf %I" unit.serviceConfig.ExecStart;
+        condition = unit.unitConfig.ConditionPathExists;
+        startsNoApply = map (u: lib.any (lib.hasPrefix "ifstate") (u.wants ++ u.requires ++ u.partOf ++ u.requisite ++ u.bindsTo)) [unit hotplug];
+        hotplugConfig = lib.hasInfix "-f /run/netif/active/dhcpcd-hotplug.conf %I" hotplug.serviceConfig.ExecStart;
+        files = builtins.attrNames kam.clanServices.netif.bundle.entries;
         ifstateHooks = kamIfstate.parameters.hooks or {};
       };
       expected = {
-        units = ["netif-dhcpcd-enp4s0"];
-        bindsTo = ["sys-subsystem-net-devices-enp4s0.device"];
+        units = ["netif-dhcpcd@"];
+        bindsTo = ["sys-subsystem-net-devices-%i.device"];
         wantedBy = [];
+        stopIfChanged = false;
         Restart = "on-failure";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         upstream = true;
         ownConfig = true;
+        condition = "/run/netif/active/dhcpcd/%I.conf";
+        startsNoApply = [false false];
+        hotplugConfig = true;
+        files = ["dhcpcd/enp4s0.conf" "ifstate.yaml" "manifest.json"];
         ifstateHooks = {};
       };
     };
@@ -1517,10 +1491,7 @@ in {
       };
       expected = {
         kam = true;
-        after = [
-          "ifstate.service"
-          "netif-dhcpcd-enp4s0.service"
-        ];
+        after = ["ifstate.service"];
         edge = false;
       };
     };
@@ -1994,6 +1965,9 @@ in {
         ipv4 = {
           accept_redirects = 0;
           secure_redirects = 0;
+          # N53: the ARP keys, on declared links only
+          arp_ignore = 1;
+          arp_announce = 2;
           send_redirects = 0;
           accept_source_route = 0;
         };
@@ -2242,7 +2216,7 @@ in {
     test_raDefaultMetric = {
       expr = {
         sysctl = kam.boot.kernel.sysctl."net.ipv6.conf.default.ra_defrtr_metric";
-        pre = lib.length kam.systemd.services.ifstate.serviceConfig.ExecStartPre >= 1;
+        pre = lib.hasInfix "netif-ra-metric" (builtins.head kam.clanServices.netif.runtime.preApply);
       };
       expected = {
         sysctl = 100;
@@ -2363,6 +2337,179 @@ in {
         false
         false
       ];
+    };
+  };
+
+  # N51: netif-apply, the one transaction (specs/design-netif.md §3.1,
+  # §3.2). The manifest names only what netif declared (I5).
+  transaction = {
+    test_manifestStatic = {
+      expr = lib.getAttrs ["version" "physical" "addresses" "gateways" "defaults" "targets" "dhcp"] staticGuardEdge.clanServices.netif.guard.manifest;
+      expected = {
+        version = 1;
+        physical = ["enp9s0"];
+        addresses = [
+          {
+            dev = "enp9s0";
+            address = "10.40.0.2/24";
+          }
+          {
+            dev = "enp9s0";
+            address = "2001:db8:40::2/64";
+          }
+        ];
+        gateways = [
+          {
+            dev = "enp9s0";
+            address = "10.40.0.1";
+            family = 4;
+          }
+          {
+            dev = "enp9s0";
+            address = "2001:db8:40::1";
+            family = 6;
+          }
+        ];
+        defaults = [
+          {
+            dev = "enp9s0";
+            family = 4;
+            source = "static";
+            gateway = "10.40.0.1";
+          }
+          {
+            dev = "enp9s0";
+            family = 6;
+            source = "static";
+            gateway = "2001:db8:40::1";
+          }
+        ];
+        targets = [];
+        dhcp = [];
+      };
+    };
+    # A DHCPv4 default is required: the guard waits for it and asks its
+    # learned gateway.
+    test_manifestDhcpDefault = {
+      expr = lib.getAttrs ["addresses" "gateways" "defaults" "dhcp"] nasConfig.clanServices.netif.guard.manifest;
+      expected = {
+        addresses = [];
+        gateways = [];
+        defaults = [
+          {
+            dev = "enp3s0";
+            family = 4;
+            source = "dhcp";
+          }
+        ];
+        dhcp = ["enp3s0"];
+      };
+    };
+    # A DHCP link the machine does not need gives no obligation.
+    test_manifestNotRequired = {
+      expr = notRequiredNas.clanServices.netif.guard.manifest.defaults;
+      expected = [];
+    };
+    test_manifestTargetsTyped = {
+      expr = guardTargetKam.clanServices.netif.guard.manifest.targets;
+      expected = [
+        {
+          kind = "tcp";
+          address = "192.0.2.10";
+          port = 22;
+        }
+      ];
+    };
+    # ifstate.service runs netif-apply on the bundle: with the guard on a
+    # headless machine, with --no-guard where a display manager runs.
+    test_transactionUnit = {
+      expr = let
+        exec = c: c.systemd.services.ifstate.serviceConfig.ExecStart;
+      in {
+        headless = kam.clanServices.netif.guard.enable;
+        desktop = desktopKam.clanServices.netif.guard.enable;
+        transaction = kam.clanServices.networking.transaction;
+        bundle = lib.hasSuffix " ${kam.clanServices.netif.bundle}" (exec kam);
+        guarded = lib.hasInfix "--no-guard" (exec kam);
+        unguarded = lib.hasInfix "--no-guard" (exec desktopKam);
+        runtime = lib.hasInfix "--runtime /nix/store/" (exec kam);
+        inherit (kam.systemd.services.ifstate.serviceConfig) TimeoutStartSec;
+        # the old guard unit and its firewall step are gone
+        guardUnit = kam.systemd.services ? netif-guard;
+        firewallStep = lib.any (lib.hasInfix "netif-guard") (map toString (lib.toList (guardTargetKam.systemd.services.nftables.serviceConfig.ExecReload or [])));
+      };
+      expected = {
+        headless = true;
+        desktop = false;
+        transaction = true;
+        bundle = true;
+        guarded = false;
+        unguarded = true;
+        runtime = true;
+        TimeoutStartSec = 390;
+        guardUnit = false;
+        firewallStep = false;
+      };
+    };
+    # The runtime file is not network state: the mode, the timeout, the
+    # override, the hooks, the RA switch for undeclared links.
+    test_runtime = {
+      expr = let
+        r = kam.clanServices.netif.runtime;
+      in {
+        inherit (r) mode timeout replaces;
+        declared = lib.elem "enp4s0" r.raOff.declared && lib.elem "enp3s0" r.raOff.declared;
+        noInclude = !(lib.any (lib.hasPrefix "!include") vmHostEdge.clanServices.netif.runtime.raOff.keep);
+        dock = lib.elem "^enx" hotplugKam.clanServices.netif.runtime.raOff.keep;
+      };
+      expected = {
+        mode = "default";
+        timeout = 45;
+        replaces = null;
+        declared = true;
+        noInclude = true;
+        dock = true;
+      };
+    };
+    # udev never names a unit: it asks the reconcile, also for the
+    # rename of a 'match.mac' link (`move`).
+    test_udevAsksTheReconcile = {
+      expr = let
+        rules = kam.services.udev.extraRules;
+        hotplugRules = hotplugKam.services.udev.extraRules;
+      in {
+        move = lib.hasInfix ''ACTION=="add|move", KERNEL=="enp4s0", RUN+='' rules;
+        reconcile = lib.hasInfix "--no-block start netif-dhcp-reconcile.service" rules;
+        wants = lib.hasInfix "SYSTEMD_WANTS" (rules + hotplugRules);
+        dock = lib.hasInfix ''KERNEL=="enx*", RUN+='' hotplugRules;
+      };
+      expected = {
+        move = true;
+        reconcile = true;
+        wants = false;
+        dock = true;
+      };
+    };
+    # O5: the override names one last good bundle, warns, and is not part
+    # of the bundle.
+    test_replaces = let
+      value = "/nix/store/${lib.fixedWidthString 32 "a" ""}-netif-bundle";
+      set = kamOf (withKamrui {clanServices.netif.guard.replaces = value;} baseInventory);
+    in {
+      expr = {
+        warns = lib.any (lib.hasInfix "guard.replaces' is set") set.warnings;
+        quiet = lib.any (lib.hasInfix "guard.replaces' is set") kam.warnings;
+        sameBundle = set.clanServices.netif.bundle == kam.clanServices.netif.bundle;
+        inRuntime = set.clanServices.netif.runtime.replaces;
+        wrong = (builtins.tryEval (builtins.deepSeq (kamOf (withKamrui {clanServices.netif.guard.replaces = "/nix/store/x-netif-bundle";} baseInventory)).clanServices.netif.guard.replaces null)).success;
+      };
+      expected = {
+        warns = true;
+        quiet = false;
+        sameBundle = true;
+        inRuntime = value;
+        wrong = false;
+      };
     };
   };
 }

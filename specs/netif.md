@@ -6,10 +6,28 @@ network configuration: `services/netif`, the shared IfState base
 keeps the Kubernetes bootstrap and data-plane contracts; `routed-fabric`,
 `wireguard-mesh`, `k3s` and `rke2` consume this contract. The human
 rendering is `documentation/docs/netif/`. **Edit this file and those pages
-together.** Decisions are numbered `N1`–`N50` so they never collide with
+together.** Decisions are numbered `N1`–`N53` so they never collide with
 SPEC.md's `D1`–`D70` or `specs/gateway.md`'s `G1`–`G23`. Phases are numbered `P0`–`P8` (they were `N0`–`N8`
 until the proof round), so a phase and a decision never share a label
 (§10).
+
+Round 71 (2026-11-28): **netif steps 5 to 8 of the target design**
+(SPEC.md round 71; `specs/design-netif.md` §8.6 to §8.9). What changed:
+- **N51** one network transaction, `netif-apply`, is
+  `ifstate.service`; a new configuration must prove itself or the last
+  good one stays; `guard.replaces` (O5). N25, N31 and N36 rewritten.
+  **Every deploy re-proves the network: a deploy during an outage
+  exits 4.** dhcpcd is the template `netif-dhcpcd@<link>`; its restart
+  starts no apply. `requiredForOnline` is `required`. Undeclared,
+  unowned links take no RAs.
+- **N16** amended: the prefix file is absent (no delegation yet),
+  empty (lost) or the delegation.
+- **N52** one manager per boot; guard state per mode; `UNOWNED` in
+  `netif-status`.
+- **N53** the ARP keys on every declared link.
+- Suites: `netif-transaction` (new), `netif-guard` (rewritten; H21,
+  H22 verdicts), `netif-hostile` (H19, the undeclared-link control),
+  `netif-modes` (I12 both ways).
 
 Round 68 (2026-11-28): **netif steps 2 to 4 of the target design**
 (SPEC.md round 68; `specs/design-netif.md` §8.3 to §8.5). What changed:
@@ -1284,9 +1302,10 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   `NETIF_MATCH_MISSING_LOUD_OK`, `NETIF_MATCH_OK`; eval tests `underlay.*`)*
 
 - **N16 dhcpcd's job, and prefix delegation as a runtime fact.**
-  - **Own config file.** Each DHCP link's unit (N31) starts dhcpcd
-    with `-f /etc/netif/dhcpcd/<interface>.conf`. dhcpcd never reads
-    `/etc/dhcpcd.conf`.
+  - **Own config file.** Each DHCP link's client (N31) starts dhcpcd
+    with `-f /run/netif/active/dhcpcd/<interface>.conf`, the file of the
+    bundle the kernel holds (N51); `/etc/netif/dhcpcd/<interface>.conf`
+    shows this generation's copy. dhcpcd never reads `/etc/dhcpcd.conf`.
   - **dhcpcd does exactly three things:**
     - the DHCPv4 lease: address, default route (unless N21 turns it
       off), and the DNS servers it hands to the netif DNS unit (N9);
@@ -1350,14 +1369,26 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
       first).
     - It writes the file only when that set changes, and atomically
       (a rename), so a systemd path unit on it fires once per change.
-    - It removes the file when a reply leaves no such prefix and when
-      the delegation expires. A stop, a restart, a release or a lost
-      carrier leaves it: a restart is not a prefix change.
-    - The file is absent after boot until the first reply. A consumer
-      treats it as a set, treats absence as "no delegation", and reads
-      it again after acting: systemd drops a path event that fires
-      while the consumer's unit runs. Open: absence at boot and a lost
-      delegation look the same (`specs/gateway.md` G22).
+    - **Three states (amended round 71, N51's PR; was "removed when
+      lost").** The exact contract a consumer reads:
+      - **absent**: no delegation in this boot yet. `/run` is empty at
+        boot; the file appears with the first reply that delegates a
+        prefix the ISP prefers. A reply or an expiry before that leaves
+        it absent (so a DHCPv6 link without delegation never gets one).
+      - **empty** (0 bytes): the delegation of this boot is lost. A
+        later reply left no prefix the ISP prefers (all deprecated or
+        gone), or the delegation expired (`EXPIRE6`). Written by rename
+        like any change.
+      - **lines**: the delegation, as above.
+      The file is never removed while the machine runs. A stop, a
+      restart, a release or a lost carrier leaves it: that is not a
+      prefix change. So "no answer yet" (absent: a consumer may keep
+      its last prefix for a bounded boot grace) and "lost" (empty:
+      retire at once) are told apart (`specs/gateway.md` G22, gateway
+      step 5 point 2).
+    - A consumer treats lines as a set and reads the file again after
+      acting: systemd drops a path event that fires while the
+      consumer's unit runs.
     - netif starts nothing and keeps no history. A consumer watches the
       file with its own path unit and remembers the last prefix itself.
     - *(implemented; `netif-dhcp`, marker `NETIF_DHCP_PD_OK`; a
@@ -1811,159 +1842,76 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   *(implemented, round P4a: `netif-modes`; eval tests
   `modes.mechanism.*`)*
 
-- **N25 Lockout guard.** *(Rewritten by design step 6, N46.)* IfState has no rollback, and a bad change on a
-  headless machine cuts the only way in.
-  - **When.** After every IfState apply on a machine with the guard on.
-    Default: on when the machine has no mode with a display manager or
-    gamescope, off otherwise; `guard.enable` overrides.
-  - **Test.** Every default gateway netif declares must resolve at layer
-    2 within 30 seconds: an ARP or neighbour-discovery answer, not a
-    ping, because gateways may drop ICMP. `guard.targets` adds addresses
-    that must answer the same way. A DHCP or RA link is checked against
-    the gateway it learned.
-  - **On failure.** netif re-applies the previous generation's IfState
-    configuration, fails `ifstate.service`, and logs which target did
-    not answer. It rolls back the network configuration only, not the
-    NixOS generation. If there is no previous configuration (first boot,
-    install), it only fails loudly.
-  - **Limits.** It protects against a change that breaks the path to the
-    gateway. It does not detect a broken firewall rule or a wrong
-    address that the gateway still answers.
-  - **Mechanism** (guard probe, §8.2):
-    - The guard is an `ExecStartPost` of `ifstate.service`. At build
-      time it gets the store path of this generation's rendered IfState
-      configuration and the static gateways. At run time it adds every
-      default gateway in the main table, so DHCP and RA gateways are
-      covered.
-    - It asks once a second until the deadline: `arping` for IPv4,
-      `ndisc6` for IPv6. It returns as soon as every target answers, so
-      a good apply is not slowed down.
-    - **Kept.** On success it points `/var/lib/netif/guard/last-good` at
-      that store path and registers it as a garbage-collector root. The
-      state survives reboots.
-    - **Rolled back.** On failure it runs
-      `ifstatecli --config <rollback> apply` and exits non-zero.
-      `<rollback>` is the last-good configuration with the running
-      generation's `parameters.ignore` lists added
-      (`/run/netif-guard/rollback.yaml`), so the rollback does not
-      delete a link another service of the running generation owns
-      (round G10; `NETIF_GUARD_OWNERS_OK`).
-    - **dhcpcd too** (round G10). The guard also records the
-      generation's dhcpcd configurations (`last-good-dhcpcd`). On a
-      rollback it copies them to `/run/netif-guard/dhcpcd/<link>.conf`
-      and restarts the dhcpcd units, whose start prefers a kept file
-      while `/run/netif-guard/generation` names the running
-      generation. A change of a DHCP client setting alone is rolled
-      back the same way. The
-      unit fails, and `switch-to-configuration` exits 4, so the deploy
-      reports the failure.
-  - **After a rollback** the kernel has the last-good network, while
-    `/etc/ifstate/ifstate.yaml` and the running generation still name
-    the bad one. A restart of `ifstate.service` or a reboot tries the
-    bad configuration again and rolls back again (probe). The fix is a
-    corrected generation.
-  - **Round G11 rules** (hardening review of 2026-11-26):
-    - **A second run judges nothing.** A rollback writes
-      `/run/netif-guard/rolled-back` with the failed configuration and
-      dhcpcd directory. A guard run for that same pair (a restart of
-      `netif-guard.service`, or the one `switch-to-configuration`
-      starts) fails at once and records nothing: the kernel holds the
-      rollback, not that configuration. Only `ifstate.service` clears
-      the marker, in a step before each apply. Before, such a run passed
-      and recorded the bad configuration as last-good, and the next
-      boot applied it with nothing to roll back to.
-    - **Judge only what was applied.** The same step writes the
-      configuration it applies to `/run/netif-guard/applying`. A guard
-      run for another configuration exits 0 and judges nothing: the
-      run after the apply follows. `switch-to-configuration` starts the
-      guard (its `restartTriggers`) before `ifstate.service`, and
-      `After=` does not order two jobs that are not queued together
-      (`netif-guard`, first run of round G11).
-    - **A default that was there must come back.** On success the
-      guard records which of netif's links held a main-table default of
-      which family, from IfState, DHCP or an RA (not from a routing
-      daemon): `/var/lib/netif/guard/last-good-defaults`. A later apply
-      waits for the same defaults, beside the DHCPv4 links of N25.
-      A link the new generation takes the default from
-      (`defaultRoute.ipv4/ipv6 = false`) is not waited for: that is how
-      to drop a default on purpose. This covers an RA default and an
-      IPv6-only host, where zero targets used to pass.
-    - **dhcpcd restarts skip `Wants=`.** A netif dhcpcd unit wants
-      `ifstate.service`, a oneshot that is inactive after its apply, so
-      every plain restart of a dhcpcd unit starts a new apply, whose
-      first step ends the rollback. The guard restarts dhcpcd with
-      `--job-mode=ignore-requirements` (`netif-dhcp`, first run of
-      round G11: a loop of rollbacks).
-    - **A DHCP link made static.** When the failed generation runs no
-      DHCP client on a link that had one in the last good generation,
-      the rollback starts a transient unit,
-      `netif-guard-dhcpcd-<link>.service`, with the kept configuration,
-      bound to the link. The next apply stops it.
-    - **The fault may be outside.** After a rollback the guard asks
-      again, with the last good configuration in place: its recorded
-      defaults, every gateway in the main table and the declared
-      targets. When only targets stay silent, each silent with the new
-      configuration too, the fault is outside the machine (a gateway
-      that reboots, a switch port still blocking): the guard applies
-      the new configuration again, records nothing, and fails. A
-      missing default or another silent target keeps the rollback.
-    - **A failed apply.** `ifstate.service` runs no `ExecStartPost` when
-      its `ExecStart` fails; its `ExecStopPost` restarts the guard then.
-      The guard checks, and records nothing (the apply was not clean),
-      and rolls back when the gateways are silent.
-    - **A rollback with a namespace.** `ifstatecli apply` runs `mount`
-      for a network namespace; the guard's script had no `mount` on its
-      path, so the rollback of a configuration with one (a CLAT
-      namespace) failed (`netif-v6only`, first run of round G11). The
-      guard carries util-linux now.
-    - **Targets** reach the script as shell words, and every address
-      option is typed, so a gateway written with a prefix length fails
-      at evaluation.
-    *(implemented, round G11: `netif-guard` —
-    `NETIF_GUARD_ROLLBACK_OK` (a second run after the rollback fails),
-    `NETIF_GUARD_SECOND_RUN_OK` (the link goes down, the gateway's
-    address stays), `NETIF_GUARD_FAILED_APPLY_OK`,
-    `NETIF_GUARD_OUTSIDE_OK`; `netif-dhcp` — `NETIF_DHCP_GUARD_KEPT_OK`,
-    `NETIF_DHCP_GUARD_STATIC_OK`; `netif-v6only` —
-    `NETIF_V6ONLY_GUARD_OK`; eval tests `underlay.test_guard*`)*
-  - **Order.** The guard runs before N15's missing-NIC check, so a
-    change that loses both a NIC and the gateway is still rolled back.
-  - **Not settled yet** (phase P8): runtime `!include` secrets that a
-    rolled-back configuration names but the new generation no longer
-    provides; the guard on a machine whose only default route comes
-    from Wi-Fi (the guard is off there by default).
-  - **As built** (`services/netif/guard.nix`):
-    - options `clanServices.netif.guard.{enable, timeout, targets}`;
-      `enable` defaults to true unless `services.xserver.enable`,
-      `services.displayManager.enable` or `programs.gamescope.enable`
-      is set;
-    - the state is `/var/lib/netif/guard/last-good`, with the
-      garbage-collector root `/nix/var/nix/gcroots/netif-guard-last-good`;
-    - a DHCPv4 link that owns the default is waited for: no default
-      route on it before the deadline is a failure;
-    - **the guard is `netif-guard.service`**, a oneshot unit ordered
-      after `ifstate.service` and every `netif-dhcpcd-*` unit. This
-      replaces the probed mechanism above (an `ExecStartPost`), which
-      deadlocked on a DHCP link: dhcpcd starts only after
-      `ifstate.service` is done. `ifstate.service` restarts the guard
-      after each apply, and the guard's `restartTriggers` name the
-      rendered IfState configuration, so `switch-to-configuration`
-      waits for the verdict and exits non-zero on a rollback;
-    - **the failed unit is `netif-guard.service`**, not
-      `ifstate.service`. N15's missing-NIC check fails
-      `ifstate.service` on its own; the guard still runs then, and
-      does not record a configuration as good when the apply failed;
-    - one deadline (`timeout`, 30 seconds) covers all targets.
-  - **Still not settled:** a rolled-back configuration that names a
-    runtime `!include` secret the new generation no longer provides
-    (the rollback then fails and says so); a machine whose only
-    default comes from Wi-Fi.
-  *(implemented, round P8: `netif-guard` — `NETIF_GUARD_BOOT_OK` (the
-  gateway drops pings and still passes), `NETIF_GUARD_ROLLBACK_OK`
-  (the switch exits non-zero, the old address and default are back, a
-  restart rolls back again), `NETIF_GUARD_KEPT_OK`,
-  `NETIF_GUARD_FIRST_BOOT_OK`; `netif-dhcp` runs with the guard on, so
-  the learned DHCP and RA gateways are checked on every reapply there)*
+- **N25 Lockout guard.** *(Rewritten in round 71 by N51; the guard of
+  rounds P8 and G11, `netif-guard.service` with its markers and its
+  "fault is outside, re-apply" branch, is gone.)* IfState has no
+  rollback, and a bad change on a headless machine cuts the only way in.
+  - **When.** Every run of `ifstate.service`, which is `netif-apply`
+    (N51): at boot, on every `switch-to-configuration switch|test`
+    (also one that changed nothing in the network: the unit is a
+    oneshot without `RemainAfterExit`, so every switch starts it again
+    and waits for it), and on `systemctl restart ifstate.service`.
+    Default: on when the machine has no display manager or gamescope;
+    `guard.enable` overrides. With the guard off the program applies
+    and checks nothing (`--no-guard`, outcome `unguarded`).
+  - **Test.** Only what netif declared (I5): every static address is on
+    its link and usable; every static gateway answers at layer 2 (ARP,
+    neighbour discovery: gateways may drop pings); the default route of
+    each family on the link that owns it is in the main table from the
+    declared source (`static`, or `dhcp`/`ra` on a `required` link) and
+    its gateway answers; every `guard.targets` entry answers (N36). A
+    default route, gateway or neighbour of another owner (BGP, Cilium,
+    Tailscale) never passes or fails it. One deadline,
+    `guard.timeout` (45 s), for all of them; a good apply returns as
+    soon as all pass.
+  - **On failure.** The decision table of N51: a new configuration must
+    prove itself. When it fails and the last good one (L) exists, L is
+    applied (with the running generation's `parameters.ignore` lists
+    added, so a link another owner got in the failed generation is not
+    deleted). L passes: the new bundle is marked bad and is not tried
+    again until it changes or `netif-guard retry`. L fails too: the
+    kernel stays on L (`undecided`); never back to the failed one. It
+    rolls back the network only, never the NixOS generation.
+  - **The deploy is the verdict.** `ifstate.service` fails on every
+    outcome but `committed` and `committed-unproven`, so
+    `switch-to-configuration` exits 4 and the deploy says "failed".
+    **Every deploy re-proves the network: a deploy during an outage
+    (the gateway rebooting, a declared target down) exits 4, also one
+    that changed nothing in the network.** Nothing is touched then: the
+    network that was there stays (row 3 when nothing changed, row 5
+    when something did). Run the deploy again, or `systemctl restart
+    ifstate.service`, once the outage is over.
+  - **State.** Per mode (N52): `/var/lib/netif/guard/<mode>/good` (a
+    symlink to L, a GC root `/nix/var/nix/gcroots/netif-guard-<mode>-good`)
+    and `/var/lib/netif/guard/<mode>/bad`. Per boot:
+    `/run/netif/guard/status.json` (outcome, bundle, good, active, the
+    failures with this generation and with L), `/run/netif/active`
+    (the bundle the kernel holds).
+  - **The override** (owner decision O5): `guard.replaces` names the
+    last good bundle (`netif-guard status`, line `good`) that one
+    planned renumbering may leave. It changes row 5 only: when the new
+    network fails and L fails too, the new one is applied and recorded
+    `committed-unproven` ("WITHOUT PROOF" in the journal), exit 0. While
+    L still answers, a failing generation is rolled back as always. It
+    is used up by construction (L is another bundle afterwards) and
+    warns at evaluation while set. It is not part of the bundle.
+  - **`netif-guard`** (installed with the guard): `status` (mode,
+    bundle, active, good, bad, replaces, the last status), `retry`
+    (drop the bad mark and run the transaction again), `force` (apply
+    this generation's bundle without the guard; records nothing; for a
+    console).
+  - **Limits.** It proves outbound reachability only: a firewall rule
+    that closes inbound SSH is invisible to it (N49's E10 catches the
+    usual case at evaluation). A spoofed ARP or ND answer passes a
+    layer-2 probe; a TCP target does not (H21). A machine whose only
+    default comes from Wi-Fi has no netif default to judge.
+  - **Not settled.** A last good configuration that names a runtime
+    `!include` the new generation no longer provides: the rollback
+    fails (`rollback-failed`) and says so.
+  *(implemented round 71: `netif-guard` (`NETIF_GUARD_*_OK`, verdicts
+  H21, H22 with their controls), `netif-transaction`, `netif-dhcp`
+  (`NETIF_DHCP_GUARD_*_OK`), `netif-v6only` (`NETIF_V6ONLY_GUARD_OK`);
+  `checks.netif-guard-logic`; nix-unit `transaction.*`)*
 
 - **N26 Cloud NICs.**
   - `links.<n>.match.path` finds a physical NIC by its udev path
@@ -2072,37 +2020,47 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   *(implemented: netif runs `pkgs.dhcpcd_latest` 10.5.2 and asserts
   the version; VM-proven by `netif-dhcp` `NETIF_DHCP_UNIT_OK`)*
 
-- **N31 dhcpcd is a supervised unit per link (was H1).** *(Rewritten
-  by design step 6, N46.)*
-  - One unit per DHCP link, `netif-dhcpcd-<interface>.service`, runs
-    `dhcpcd -B` in the foreground. No IfState hook starts dhcpcd.
-  - It is bound to the link's device unit, so it stops when the link
-    goes away. It is started at boot, by udev when the link appears
-    later (`SYSTEMD_WANTS`), and by `ifstate.service` after each apply,
-    which covers a link IfState created or renamed.
-  - Round G11: not wanted by `multi-user.target`. An apply starts the
-    client of each DHCP link that is there; udev starts it when the
-    link appears later. A boot-time start job for an absent NIC waited
-    90 seconds for its device and held up every unit ordered after the
-    client, `network-online.target` among them.
+- **N31 dhcpcd is a supervised template unit (was H1).** *(Rewritten
+  in round 71 by N51.)*
+  - One template, `netif-dhcpcd@<link>.service`, runs `dhcpcd -B` in
+    the foreground with `/run/netif/active/dhcpcd/<link>.conf`: the
+    file of the bundle the kernel holds. The template never changes
+    between generations, so a deploy never stops a client whose file
+    did not change (S1); a changed file stops and starts that client
+    only. A name with `-` is escaped (`netif-dhcpcd@wan\x2d0.service`).
+  - Bound to the link's device unit, so it stops when the link goes
+    away. Started by `netif-apply` after each apply (it waits for the
+    lease), and by `netif-dhcp-reconcile.service` when a declared link
+    appears later or is renamed to its declared name (udev `add` and
+    `move`, matched on `KERNEL`). udev never names a unit. Not wanted
+    by `multi-user.target` (a start job for an absent NIC waited 90 s).
+  - **No `Wants=` or `After=` on `ifstate.service`.** A restart of a
+    client never starts an apply. Before round 71 it did, and the apply
+    deleted every network namespace IfState did not know (proved in
+    `netif-dhcp`: the `InvocationID` of `ifstate.service` is unchanged
+    after a restart of the client).
   - `Restart=on-failure`. After every stop, crash or not, the unit
     flushes the link's dynamic IPv4 addresses and its lease files: a
     dhcpcd that finds its address already on the link does not remove
     it on exit (seen in `netif-dhcp`).
   - Sandbox: capabilities limited to `NET_ADMIN`, `NET_RAW`,
-    `NET_BIND_SERVICE` and `CHOWN`; `ProtectSystem=strict` with three
+    `NET_BIND_SERVICE` and `CHOWN`; `ProtectSystem=strict` with its
     writable paths; no new privileges; the `@system-service` call
     filter (it includes `chown`, which dhcpcd 10.5 needs).
-  - A link that stops being a DHCP link loses its unit on the next
-    generation switch; systemd stops it and the lease goes.
-  *(implemented; VM-proven by `netif-dhcp` `NETIF_DHCP_UNIT_OK`,
-  `NETIF_DHCP_SUPERVISED_OK`)*
+  - A link that stops being a DHCP link has no file in the next bundle;
+    the transaction stops its client and the lease goes.
+  - Hot-plugged links (N12) keep `netif-hotplug@<link>`, started the
+    same way by the reconcile, with `/run/netif/active/dhcpcd-hotplug.conf`.
+  *(implemented round 71; `netif-dhcp` `NETIF_DHCP_UNIT_OK`,
+  `NETIF_DHCP_SUPERVISED_OK`; `netif-transaction`
+  `NETIF_TRANSACTION_NAMES_OK`, `_RENAME_OK`, `_ONE_CLIENT_OK`)*
 
 - **N32 "Online" on a DHCP link means an address (was H2).**
   - `netif-online.service` is ordered before `network-online.target`.
     It waits for a global address of each requested family on every
-    DHCP link with `requiredForOnline`.
-  - `links.<n>.requiredForOnline`: null means true for a DHCP link.
+    DHCP link with `required` (`requiredForOnline` until round 71).
+  - `links.<n>.required`: null means true. The guard requires the
+    link's DHCP or RA default too (N51).
     Static links never delay "online".
   - After `clanServices.netif.onlineTimeout` seconds (default 30) it
     logs a warning and lets the machine count as online. A pulled
@@ -2128,23 +2086,25 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   iwd and systemd join the list in phase P2.
   *(implemented)*
 
-- **N36 A wider lockout guard (was H5).** *(Rewritten by design step
-  6, N46.)* N25's guard also checks
-  optional `guard.targets` and runs after firewall changes.
+- **N36 Guard targets (was H5).** *(Rewritten in round 71 by N51.)*
+  `guard.targets` adds addresses that must answer beside netif's own
+  declarations.
   - A target is `{ address; port?; interface? }`: with `port` a TCP
-    connection must open (the deployer's SSH port is the useful one);
-    with `interface` a layer-2 answer on that link; with neither a
-    ping.
-  - After an apply a silent target counts like a silent gateway: roll
-    back and fail.
-  - After a firewall reload (`nftables.service`) only the targets are
-    checked: gateways answer ARP whatever the rules say. A failure
-    fails the reload and is logged; netif does not own the firewall
-    and rolls nothing back.
-  - **Limit.** The check goes outwards. It does not prove that the
-    machine still accepts an incoming connection.
-  *(implemented, round P8: `netif-guard` `NETIF_GUARD_TARGET_OK`,
-  `NETIF_GUARD_FIREWALL_OK`)*
+    connection must open (the deployer's SSH port is the useful one,
+    and the only kind a neighbour cannot fake with a spoofed ARP
+    answer, H21); with `interface` a layer-2 answer on that link; with
+    neither a ping.
+  - A silent target counts like any failed obligation (N25, N51).
+  - **No firewall step.** The check after an `nftables` reload is gone:
+    it rolled nothing back, and an outbound probe cannot see a closed
+    inbound port. `ifstate.service` runs at the end of every switch,
+    after the new firewall is loaded, so the targets are judged with
+    it once (`NETIF_GUARD_FIREWALL_OK`).
+  - **Choose targets as available as the gateway.** A target that is
+    down for its own reasons refuses every network change (row 5) and
+    fails every deploy (N25).
+  *(implemented round 71: `netif-guard` `NETIF_GUARD_TARGET_OK`,
+  `NETIF_GUARD_SPOOF_OK`)*
 
 - **N37 Guest ports are compared after each apply (was H6).** Name
   patterns stay the first protection. After the apply netif compares
@@ -2447,6 +2407,120 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   DNS and classless routes); nix-unit `test_dhcpOptionPolicy`,
   `test_dhcpOptInsNeedDhcp`)*
 
+- **N51 One network transaction: `netif-apply`.** One program applies
+  a generation's network, starts its DHCP clients, checks what netif
+  declared, and rolls back (I1–I6, I10, S1–S3; design §3.1–§3.3,
+  owner decision O5). Rewrites N25, N31 and N36.
+  - **The bundle.** Everything netif applies for one generation is one
+    store path, `netif-bundle`: `ifstate.yaml`, `manifest.json` (what
+    the guard tests), `dhcpcd/<link>.conf` per DHCP link and
+    `dhcpcd-hotplug.conf`. Its path changes exactly when something
+    netif applies changes. Option `clanServices.netif.bundle`
+    (internal, read-only).
+  - **The manifest** (`clanServices.netif.guard.manifest`, internal,
+    read-only; version 1) names only netif's own declarations (I5):
+    every static address of a link; every static gateway of a link
+    (also one in a policy table); one default per family on the link
+    that owns it (N21), `static` always, `dhcp` or `ra` only when the
+    link is required; the typed `guard.targets` (`tcp`, `neigh`,
+    `ping`); the physical NICs; the DHCP links; the hot-plug prefixes;
+    the guest-ports bridges. Host facts `static4`, `static6`,
+    `defaultSource4`, `defaultSource6` (`null`, `static`, `dhcp`,
+    `ra`), `onLink`, `policyTable` in `clanServices.netif.links`.
+  - **The decision** (pure; `services/netif/apply.py`, `decide`,
+    `decide_after_rollback`, `still_bad`). B is this generation's
+    bundle, L the last good one:
+
+    | # | apply of B | obligations of B | L | outcome | exit | recorded |
+    |---|---|---|---|---|---|---|
+    | 1 | clean | pass | any | `committed` | 0 | `good := B`, `bad` removed |
+    | 2 | not clean | pass | any | `unclean` | 1 | nothing |
+    | 3 | any | fail | none, or `L == B` | `unverified` | 1 | nothing |
+    | 4 | any | fail | `L != B`, L passes | `rolled-back` | 1 | `bad := B` |
+    | 5 | any | fail | `L != B`, L fails too | `undecided`, kernel on L | 1 | nothing |
+    | 5o | any | fail | as 5, `guard.replaces == L` | `committed-unproven`, kernel on B | 0 | `good := B` |
+    | 6 | any | fail | `L != B`, IfState rejects L | `rollback-failed` | 1 | nothing |
+    | 7 | not tried | not tried | `bad == B`, `L != B` | `still-rolled-back`, kernel on L | 1 | nothing |
+
+    "Clean" is: IfState exited 0, every declared physical NIC exists,
+    guest ports are intact. The "fault is outside, re-apply B" branch
+    of N25 is gone: it was a lockout path. A good deploy during an
+    outage is refused (row 5) and is repeated once the outage ends.
+  - **The program.** `ifstate.service` runs `netif-apply --runtime
+    <netif-runtime.json> [--no-guard] <bundle>` (`TimeoutStartSec` =
+    300 + 2 × `guard.timeout`), in program order: the RA-metric and
+    guest-port hooks, `ifstatecli apply`, `/run/netif/active :=
+    bundle`, the DHCP reconcile, the DNS writer, the physical-NIC and
+    guest-port checks (they set "clean"; no step is skipped), the
+    verification, then commit or roll back. `/run/netif/lock`
+    serialises it with the reconcile. The runtime file holds what is
+    not network state (mode, timeout, `replaces`, the hooks), so it
+    never changes the bundle. The `ExecStartPre`/`ExecStartPost` lists
+    of three modules, `netif-guard.service` and its markers are gone.
+    IfState's own missing-NIC `ExecStartPost` (N15) runs only without
+    netif (`clanServices.networking.transaction`).
+  - **Undeclared links take no RAs.** Before each apply the program
+    writes `accept_ra = 0` on every link that is not in the IfState
+    configuration and not a registry owner's (closes the residual of
+    N47/N48: a link present before `systemd-sysctl` runs kept the
+    kernel's 1). Owners' links (iwd, Tailscale, a dock) are left alone.
+  - **`required`** replaces `requiredForOnline`: `network-online.target`
+    waits for the link's DHCP address, and the guard requires its DHCP
+    or RA default. Default true.
+  - **Costs.** A machine whose default comes from DHCP reaches
+    `network.target` when the lease is proven (dhcpcd's own ARP probe
+    takes about 10 s); in a failing case `network.target` waits up to
+    `guard.timeout`. Every deploy re-proves the network, so a deploy
+    during an outage exits 4 (N25). A good deploy during an outage is
+    refused and must be repeated.
+  *(implemented round 71: `checks.netif-guard-logic`
+  (`NETIF_GUARD_LOGIC_OK`, every row of the table, row 6 only here);
+  `netif-guard` (rows 1–5, 5o, 7 on real switches, H21, H22);
+  `netif-transaction` (boot, names, rename, S1, a missing NIC at boot
+  and at a switch, a `/32` cloud lease); `netif-dhcp`; `netif-hostile`
+  (an undeclared boot link takes no RAs, with its control); nix-unit
+  `transaction.*`)*
+
+
+- **N52 One manager per boot, guard state per mode (I12; design §3.8).**
+  Amends N3 and N24.
+  - **The booted mode is kept.** `lib/modes.nix` writes
+    `/run/netif/mode` with a tmpfiles `f` line (it never overwrites), so
+    the file keeps the mode the boot started in across every switch.
+  - **A switch into another mode is refused.**
+    `system.preSwitchChecks.netif-mode` compares it with the new
+    configuration's mode. Unequal and the action is not `boot`: the
+    switch stops before any unit is touched, with the message "netif:
+    this machine is booted in mode 'X' and the new configuration is
+    mode 'Y'. Modes change by reboot only". `boot` is allowed. This
+    closes T8: a plain deploy to a machine booted in its
+    NetworkManager mode used to bring up IfState live beside it.
+  - **Guard state per mode.** `netif-apply` keeps
+    `/var/lib/netif/guard/<mode>/{good,bad}` and the GC root
+    `netif-guard-<mode>-good` (N51). The first boot of a mode has no
+    last good network (row 3); it never rolls back to another mode's.
+  - **`netif-status`** shows the guard's last verdict and the owner of
+    every kernel link: `netif/<instance>/<link>`, `owner <name>` (the
+    registry), `ifstate (another service)`, or `UNOWNED`.
+  *(implemented round 71: `netif-modes` `NETIF_MODES_SWITCH_REFUSED_OK`
+  (both directions), `NETIF_MODES_IFSTATE_OK` (per-mode state, the
+  owner list); nix-unit `mechanism.test_oneManagerPerBoot`)*
+
+- **N53 ARP answers only for the asked link (owner decision O6).**
+  Every declared link carries `arp_ignore = 1` (answer an ARP question
+  only for an address of that link) and `arp_announce = 2` (use the
+  link's own address as the ARP source), from `lib/sysctl-baseline.nix`
+  `arp4` through IfState's per-link `sysctl`, restored on every apply.
+  A host on one LAN cannot map the machine's addresses on its other
+  links (H19). Not on `all`, `default` or a glob: only declared links;
+  routed-fabric sets the same values on its own links (F20). Its own
+  step (design §8.9), so a regression is one revert. P11 proved it on
+  k3s with the routed fabric; rke2 and the gateway suites are proven by
+  the full run of round 71.
+  *(implemented round 71: `netif-hostile` H19 (no answer for another
+  link's address; controls: the asked link's own address answers, and
+  with the key at 0 the same question is answered); nix-unit
+  `test_sysctlBaseline`)*
 
 ## 4. Invariants
 

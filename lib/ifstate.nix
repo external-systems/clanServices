@@ -88,6 +88,13 @@ in {
     ./modes.nix
   ];
 
+  options.clanServices.networking.transaction = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    internal = true;
+    description = "Set by netif: ifstate.service runs netif-apply, which checks the physical NICs itself, after DHCP and DNS (specs/netif.md N51).";
+  };
+
   options.clanServices.networking.reservedPorts = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [];
@@ -197,7 +204,9 @@ in {
       services = lib.mkIf ifstateMode {
         ifstate.serviceConfig = {
           KillMode = "process";
-          ExecStartPost = lib.mkIf (physicalNames != []) [physicalCheck];
+          # Without netif's transaction only: netif-apply runs this check
+          # itself, after DHCP and DNS, so a missing NIC blocks nothing (N51).
+          ExecStartPost = lib.mkIf (physicalNames != [] && !config.clanServices.networking.transaction) [physicalCheck];
         };
       };
     };

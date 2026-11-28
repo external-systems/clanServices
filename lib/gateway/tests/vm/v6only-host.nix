@@ -413,8 +413,7 @@ in {
         else:
             assert route["gateway"].startswith("fe80::") and route.get("protocol") == "ra", f"{tag}: {route}"
         # the guard accepts a link-local gateway, and nothing failed
-        machine.wait_until_succeeds("journalctl -b --no-pager -u netif-guard.service | grep 'gateways and targets answer' >/dev/null", timeout=120)
-        machine.succeed("systemctl is-active netif-guard.service")
+        machine.wait_until_succeeds("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null", timeout=120)
         failed = machine.succeed("systemctl --failed --no-legend --plain").strip()
         assert failed == "", f"{tag}: failed units: {failed}"
         # DNS: IPv6 nameservers only
@@ -583,37 +582,34 @@ in {
             provider.fail("timeout 5 bash -c 'exec 3<>/dev/tcp/2001:db8:aa::1/8080'")
 
         with subtest("N25: the guard over IPv6 notices a gateway that stops answering"):
-            static.succeed("systemctl restart netif-guard.service")
             provider.succeed("ip link set eth1 down")
             started = time.time()
-            static.fail("systemctl restart netif-guard.service")
+            static.fail("systemctl restart ifstate.service")
             took = round(time.time() - started, 1)
             print(f"FINDING the guard gave up on the gateway after {took} s")
-            # the sample was 31.4 s
             assert took < 95, f"the guard took {took} s"
-            assert static.succeed("systemctl show -p Result --value netif-guard.service").strip() == "exit-code"
-            static.succeed("journalctl -b --no-pager -u netif-guard.service | grep 'no answer from fe80::1 on eth1' >/dev/null")
-            static.succeed("journalctl -b --no-pager -u netif-guard.service | grep 'no earlier network configuration to roll back to' >/dev/null")
+            # the running network is the last good one: nothing to roll back to
+            static.succeed("grep '\"outcome\": \"unverified\"' /run/netif/guard/status.json >/dev/null")
+            static.succeed("grep 'no answer from fe80::1 on eth1' /run/netif/guard/status.json >/dev/null")
             # a link that went down lost its addresses and routes: reapply
             provider.succeed("ip link set eth1 up; systemctl restart ifstate.service")
             provider.wait_until_succeeds("systemctl is-active jool-netns.service >/dev/null", timeout=60)
             static.wait_until_succeeds("ping -c1 -W1 fe80::1%eth1 >/dev/null", timeout=60)
-            static.succeed("systemctl restart netif-guard.service")
+            static.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
             for machine in hosts:
                 assert_reaches_ipv4(machine, f"{machine.name} after the gateway came back")
 
         for machine, special, gateway in [(slaac, "down", "proto ra"), (static, "nogw6", "via fe80::1")]:
             with subtest(f"{machine.name}: N25: a change that loses the IPv6 default is rolled back"):
-                machine.succeed("systemctl restart netif-guard.service")
-                machine.succeed("grep -x '6 eth1' /var/lib/netif/guard/last-good-defaults")
-                kept = machine.succeed("readlink /var/lib/netif/guard/last-good").strip()
-                status, out = machine.execute(f"/run/booted-system/specialisation/{special}/bin/switch-to-configuration test 2>&1")
+                machine.succeed("grep '\"family\":6' /run/netif/active/manifest.json >/dev/null")
+                kept = machine.succeed("readlink /var/lib/netif/guard/default/good").strip()
+                status, out = machine.execute(f"systemctl reset-failed ifstate.service; /run/booted-system/specialisation/{special}/bin/switch-to-configuration test 2>&1")
                 print(out)
                 assert status != 0, f"{machine.name}: the switch to {special} must fail"
-                machine.wait_until_succeeds("journalctl --sync; journalctl -b --no-pager -u netif-guard.service | grep 'no IPv6 default route on eth1' >/dev/null", timeout=30)
+                machine.succeed("grep '\"outcome\": \"rolled-back\"' /run/netif/guard/status.json >/dev/null")
                 machine.wait_until_succeeds(f"ip -6 route show default | grep 'dev eth1' | grep '{gateway}' >/dev/null", timeout=60)
-                assert machine.succeed("readlink /var/lib/netif/guard/last-good").strip() == kept
-                status, out = machine.execute("/run/booted-system/bin/switch-to-configuration test 2>&1")
+                assert machine.succeed("readlink /var/lib/netif/guard/default/good").strip() == kept
+                status, out = machine.execute("systemctl reset-failed ifstate.service; /run/booted-system/bin/switch-to-configuration test 2>&1")
                 assert status == 0, out
                 assert_online(machine, f"{machine.name} after the rollback")
         print("NETIF_V6ONLY_GUARD_OK")

@@ -138,6 +138,14 @@ The guard is on by default on machines without a screen session and
 off on desktops. It cannot see a firewall rule that blocks incoming
 connections: its checks go outwards.
 
+Round 71 (2026-11-28) replaced that shape: one program, `netif-apply`,
+is `ifstate.service`. It applies, starts DHCP, writes DNS, checks and
+rolls back in one run, so the check sees the DHCP gateway without a
+second unit. A new configuration must prove itself, or the last good
+one stays; every deploy re-proves the network, so a deploy during an
+outage fails. The firewall step is gone. See
+[the lockout guard](router.md#lockout-guard).
+
 Modes (first half of P4, with the NetworkManager part of P2), the same
 day, proven by the new `netif-modes` test:
 

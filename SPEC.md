@@ -4,6 +4,37 @@ Single dense contract for agents; `documentation/` (MkDocs) is the human
 record. **Same spec, two renderings — edit both together.** This file is
 both the *target contract* and the *status authority*.
 
+**Round 71 (2026-11-28): netif steps 5 to 8 of the round-61 target
+design** (`specs/design-netif.md` §8.6 to §8.9; contract
+`specs/netif.md` N51 to N53, N16, N25, N31, N36):
+
+- **N51 one network transaction.** `ifstate.service` runs
+  `netif-apply` on the generation's bundle: apply, DHCP, DNS, check,
+  roll back, in program order. A new network configuration must prove
+  itself, or the last good one stays (never back to the failed one);
+  a bundle that failed while the last good one passed is marked bad.
+  `guard.replaces` is the one-shot override of a planned renumbering
+  (owner decision O5). `checks.netif-guard-logic` tests the decision
+  table. **Every deploy re-proves the network: a deploy during an
+  outage exits 4, also one that changed nothing in the network.**
+- **Unit renames that other areas' suites read.** `netif-dhcpcd-<if>`
+  is the template `netif-dhcpcd@<if>` (escaped: `netif-dhcpcd@wan\x2d0`);
+  `netif-guard.service` is gone (read `/run/netif/guard/status.json`,
+  `"outcome": "committed"`, and the result of `ifstate.service`). A
+  restart of a dhcpcd client no longer starts an IfState apply.
+  `links.<n>.requiredForOnline` is `links.<n>.required`.
+- **N16** the delegated-prefix file has three states: absent (no
+  delegation in this boot yet), empty (lost), lines (the delegation).
+- **N52** one manager per boot: a switch into another mode's
+  configuration is refused before any unit is touched; guard state is
+  per mode; `netif-status` names the owner of every link (`UNOWNED`).
+- **N53** `arp_ignore = 1`, `arp_announce = 2` on every declared link
+  (owner decision O6; H19 in `netif-hostile`).
+- **Suites.** `netif-transaction` (new, from the probe
+  `netif-probe-tx`); `netif-guard` rewritten (H21, H22 verdicts with
+  controls); the transaction also turns RAs off on undeclared, unowned
+  links (`netif-hostile` H20 control).
+
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
 commit per step (`specs/design-netif.md` §8.3 to §8.5,

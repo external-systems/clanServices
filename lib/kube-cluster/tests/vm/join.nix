@@ -121,7 +121,7 @@
                   assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
                   address = ${builtins.toJSON nodeAddress}[node.name]
                   node.succeed(f"ip -4 -o addr show dev eth1 | grep -F '{address}' >/dev/null")
-                  node.succeed("systemctl is-active netif-guard.service")
+                  node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
                   mtu = int(node.succeed(f"cat /sys/class/net/{adjacency[node.name]}/mtu"))
                   assert mtu == ${toString adjacencyMtu}, f"{node.name}: {adjacency[node.name]} MTU {mtu}, expected ${toString pathMtu} - 96"
               print("NETIF_UNDERLAY_OK")

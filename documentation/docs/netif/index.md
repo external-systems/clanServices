@@ -20,7 +20,7 @@ with numbered decisions `N1`–`N45`, is
 | Ownership registry | Keeps IfState and NetworkManager away from what other software owns: Tailscale, iwd, Cilium. |
 | Modes | NixOS specialisations. You switch by rebooting and picking an entry in the boot menu. |
 | `modes` service | Names each machine's modes and their network manager (planned). |
-| Lockout guard | Rolls the network back on a headless machine when a change cuts its gateway. |
+| Lockout guard | On a headless machine a new network configuration must prove itself, or the last good one stays. A deploy during an outage fails (exit 4). |
 
 netif owns links and how they are addressed, routed, resolved and
 trusted. It does not do NAT, tunnels, Wi-Fi or cluster networking: see
@@ -80,6 +80,9 @@ passes the contract gate.
   redirect or accepts a source-routed packet, in every mode, also links
   netif does not declare and links that appear later (N47). The suite
   `netif-hostile` attacks a netif machine to prove it.
+- **ARP:** a declared link answers an ARP question only for its own
+  addresses (`arp_ignore = 1`, `arp_announce = 2`, N53), so a host on
+  one LAN cannot map the machine's addresses on its other links.
 - **Build checks (N49):** the build fails when a gateway lies outside
   its link's subnets, a static address is a network or broadcast
   address, two instances name the deploy target, or the deploy link's

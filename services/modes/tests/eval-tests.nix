@@ -166,6 +166,25 @@
     baseInventory) "deck";
 in {
   mechanism = {
+    # One manager per boot (netif N52, I12): the booted mode is kept in
+    # /run/netif/mode, and a switch into another mode's configuration
+    # is refused before any unit is touched.
+    test_oneManagerPerBoot = {
+      expr = {
+        parent = deck.system.preSwitchChecks ? netif-mode;
+        parentNames = lib.hasInfix "!= default" deck.system.preSwitchChecks.netif-mode;
+        developerNames = lib.hasInfix "!= developer" deckDeveloper.system.preSwitchChecks.netif-mode;
+        bootAllowed = lib.hasInfix ''[ "$2" != boot ]'' deck.system.preSwitchChecks.netif-mode;
+        modeFile = lib.elem "f /run/netif/mode 0644 root root - developer" deckDeveloper.systemd.tmpfiles.rules;
+      };
+      expected = {
+        parent = true;
+        parentNames = true;
+        developerNames = true;
+        bootAllowed = true;
+        modeFile = true;
+      };
+    };
     # One manager per configuration (N2); every mode but 'default' is a
     # specialisation, and nothing nests (N3, N24).
     test_deckModes = {
@@ -342,8 +361,9 @@ in {
     test_ifstateModeOfTheSameMachine = {
       expr = {
         interfaces = builtins.attrNames deckDeveloper.networking.ifstate.settings.interfaces;
-        dhcpcd = deckDeveloper.systemd.services ? netif-dhcpcd-enp1s0;
-        guard = deckDeveloper.systemd.services ? netif-guard;
+        # the template client and the transaction (netif N51)
+        dhcpcd = deckDeveloper.systemd.services ? "netif-dhcpcd@" && deckDeveloper.environment.etc ? "netif/dhcpcd/enp1s0.conf";
+        guard = deckDeveloper.clanServices.netif.transaction && lib.hasInfix "netif-bundle" deckDeveloper.systemd.services.ifstate.serviceConfig.ExecStart;
         links = builtins.attrNames deckDeveloper.clanServices.netif.links;
       };
       expected = {
