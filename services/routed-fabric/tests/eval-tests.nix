@@ -1338,8 +1338,9 @@ in {
       expr = builtins.length (
         builtins.filter (lib.hasInfix "permit 198.18.77.10/32 ge 32 le 32") (lib.splitString "\n" spine.services.frr.config)
       );
-      # every member's hosts, and the client's own on its session
-      expected = 2;
+      # the client's own on its session; every other session carries
+      # the loopback pool (D77, consumption by pool)
+      expected = 1;
     };
     # R9: an upstream sends nothing in unless its acceptedPrefixes name
     # it; GTSM where both ends agree
@@ -2006,6 +2007,56 @@ in {
     };
     # D73 (I6): `access` is enforced on the spine. A client is sent no
     # pod and no Service route, so it may address neither.
+    # D77 (design §3.11): consumption by pool. A member that joins (admin,
+    # on spine-a only) changes its spine's rendering and nothing of
+    # another leaf: not its FRR configuration, its WireGuard ACLs or its
+    # guard table. A spine still imports each leaf's own addresses
+    # exactly.
+    test_memberJoinTouchesSpinesOnly = let
+      inherit (baseInventory.instances) fleet;
+      withoutAdmin = mkEvaled {
+        instances =
+          baseInventory.instances
+          // {
+            fleet =
+              fleet
+              // {
+                roles =
+                  fleet.roles
+                  // {
+                    leaf =
+                      fleet.roles.leaf
+                      // {
+                        machines = removeAttrs fleet.roles.leaf.machines ["admin"];
+                      };
+                  };
+              };
+          };
+      };
+      before = withoutAdmin.config.nixosConfigurations;
+      rendering = config: {
+        frr = config.services.frr.config;
+        acl = allowedFor config;
+        guard = config.networking.nftables.tables."routed-fabric-fleet".content;
+      };
+    in {
+      expr = {
+        client = rendering before.client.config == rendering client;
+        node = rendering before.node-a.config == rendering node;
+        spine = (rendering before.spine-a.config).guard == (rendering spine).guard;
+        poolImport = builtins.elem "198.18.0.0/17 ge 32 le 32" (sessionPolicy client "client" "spine-a").rin4;
+        exactFromLeaf = (sessionPolicy spine "spine-a" "client").rin4;
+        noHostListOnLeaf = lib.any (prefix: prefix == "198.18.77.11/32") (aclOf client "spine-a");
+      };
+      expected = {
+        client = true;
+        node = true;
+        spine = false;
+        poolImport = true;
+        exactFromLeaf = ["198.18.77.10/32 ge 32 le 32"];
+        noHostListOnLeaf = false;
+      };
+    };
     test_clientContractHasNoPods = {
       expr = let
         toClient = spine.clan.networkFacts.fabric.fleet.adjacencies.client.destinations;

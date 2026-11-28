@@ -320,6 +320,11 @@ a contract entry: it goes into both WireGuard ACLs, both ends' import and
 export prefix-lists (exact match) and the link's sources and destinations
 in the guard.
 
+A member consumes the others' loopbacks by pool (D77): its spines send
+it host routes out of the loopback pools, and its link contract and ACL
+name the pools, not each member. A member that joins changes only its
+spines. A spine still imports a leaf's own addresses exactly.
+
 A session between two spines carries everything any member consumes or
 originates: the same set on both ends. The spine pair is the only path
 between leaves that hang on different dedicated spines, so their pod

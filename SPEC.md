@@ -27,10 +27,13 @@ target design (D77).** `specs/design-routed-fabric.md` §8.3, §8.5,
   its two ends only (the service's first shared secret; the defence
   against record-now-decrypt-later, A6). One link's keys rotate alone:
   regenerate, deploy both ends; the member's other links stay up (I16).
+- **Consumption by pool (design §3.11).** Members consume the others'
+  loopbacks as host routes out of the loopback pools; a member that
+  joins changes only its spines. Origination stays exact.
 
 | ID | Was | Now | Proof |
 |---|---|---|---|
-| D77 | A transit link was a fabric adjacency with a 0/0 ACL, exempt from the guard, a Cilium device the kube input rules trusted; `border.forwarding`. One WireGuard key per machine, no preshared key | a transit tunnel is its own outside link, derived on the upstream end, three guard rules, MSS clamp. A key pair per link end and a preshared key per link | `routed-fabric-transit` T00..T08 (`ROUTED_FABRIC_TRANSIT_OK`); `hostile-fabric` P3, P3b, P3c, P3d with controls; nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport`, `test_transitAssertions`, `test_return*`, `test_keysPerLink` |
+| D77 | A transit link was a fabric adjacency with a 0/0 ACL, exempt from the guard, a Cilium device the kube input rules trusted; `border.forwarding`. One WireGuard key per machine, no preshared key | a transit tunnel is its own outside link, derived on the upstream end, three guard rules, MSS clamp. A key pair per link end and a preshared key per link. Every loopback consumed by pool | `routed-fabric-transit` T00..T08 (`ROUTED_FABRIC_TRANSIT_OK`); `hostile-fabric` P3, P3b, P3c, P3d with controls; nix-unit `test_transitEndsDerived`, `test_transitGuardAndTransport`, `test_transitAssertions`, `test_return*`, `test_keysPerLink`, `test_memberJoinTouchesSpinesOnly`; `hostile-fabric` F12..F16 unchanged |
 
 **Round 68 (2026-11-28): wave 2 of the round-61 target design for
 netif (steps 2 to 4) and the gateway (steps 4 and 5).** One PR, one
@@ -2906,6 +2909,13 @@ unless noted) — revoked entries keep one-line reasons for history.
     `preshared_key` with `!include`. The machine generator
     `routed-fabric-<instance>` is gone. Both restart `ifstate.service`.
     The facts `adjacencies.<r>.keyGenerator`, `pskGenerator` name them.
+  - **Consumption by pool.** `consumptionRoutes` carries `hosts = []`
+    and `hostPools` = loopback4 pool, `<ula>:0::/64` and
+    `loopback6Pool` (A5 puts every loopback there): the prefix-list
+    entry `<pool> ge 32 le 32` (`ge 128 le 128`), the WireGuard ACL and
+    the guard's sets name the pool. A spine's import from a leaf and a
+    leaf's export stay exact. `frr.nix` route sets have the field
+    `hostPools`.
   - **Removed:** `adjacencies.<r>.externalTransit`, `sourceReturn`,
     `sourceReturnTable`, `sourceReturnPriority`, `border.forwarding`;
     the facts `externalTransit`, `sourceReturn`.

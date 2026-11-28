@@ -237,6 +237,15 @@ Ordinary clients never receive pod or ClusterIP routes, and `cluster.local`
 is never served to them. `border` changes what a machine may originate
 and transit — never what it automatically gets to consume.
 
+Every member consumes the other members' loopbacks **by pool** (D77): a
+host route (`/32`, `/128`) out of the loopback pools, not one entry per
+member. So a member that joins changes its spines' rendering and nothing
+on any other leaf: no FRR list, WireGuard ACL or guard set moves, and the
+new member is reachable as soon as its spines are deployed. What a member
+may **originate** stays exact: a spine imports from a leaf only that
+leaf's own addresses. A spine could announce an unallocated loopback;
+spines are trusted.
+
 Member-facing DNS is NOT part of the MVP (D22 amended 2026-10-25): the
 fabric and the bootstrap bundle render no cluster DNS zones for members,
 no private DNS service, and no private/member-facing CoreDNS VIP — the

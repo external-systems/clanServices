@@ -1410,7 +1410,7 @@ hunks from it; the lists below say which.
 | 5 | Link hardening (no GTSM) | **implemented** (round 66, D75) | F20, F20c (A8 as a verdict); kube K44 (P6 rendered) |
 | 6 | Keys per adjacency | **implemented** (SPEC.md round 69, D77) | `hostile-fabric` P3, P3b, P3c, P3d; nix-unit `test_keysPerLink` |
 | 7 | Fail closed | **implemented** (round 66, D75) | F21, F21b, F26, F26b, F27; P2; `routed-fabric-fail-closed` |
-| 8 | Consumption by pool | NOT-RUN | — |
+| 8 | Consumption by pool | **implemented** (SPEC.md round 69, D77) | nix-unit `test_memberJoinTouchesSpinesOnly`, `test_sharedHostPrefixList`; `hostile-fabric` F12..F16 and every suite in the full run |
 | 9 | Remaining probes | see §9 | `FINDING` lines |
 
 Steps 1 and 2 ran as one change and the extended `hostile-fabric`
@@ -1688,7 +1688,18 @@ assert. It is two small VMs and about six minutes.
 
 ### 8.7 Step 8: consumption by pool
 
-NOT-RUN. As 3.11. Needs step 3 (A5). `test_memberJoinTouchesSpinesOnly`;
+**Implemented in round 69** (SPEC.md D77), as 3.11. The IPv6 host pools
+are the generated `<ula>:0::/64` and, when set, `loopback6Pool` (a
+pinned IPv6 loopback lies there, A5). The spine pair carries the pools
+too (it merges every member's consumption). Proof: nix-unit
+`test_memberJoinTouchesSpinesOnly` (removing a leaf from the inventory
+leaves another leaf's FRR configuration, WireGuard ACLs and guard table
+byte-identical; the spine's guard changes; a leaf imports
+`<pool> ge 32 le 32`; the spine imports the leaf's own /32 only); the
+VM proof is that every fabric and kube suite of the full run passes on
+it, with `hostile-fabric` F12..F16 (hijacks) unchanged.
+
+The plan: As 3.11. Needs step 3 (A5). `test_memberJoinTouchesSpinesOnly`;
 `hostile-fabric` (F12..F16 still safe); kube suites.
 
 ### 8.8 Step 9: remaining probes

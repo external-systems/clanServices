@@ -452,14 +452,6 @@
         }
       );
     ownAddress = addressOf machine.name;
-    stableHosts = lib.concatMap (
-      name: let
-        address = addressOf name;
-      in [
-        "${address.ipv4}/32"
-        "${address.ipv6}/128"
-      ]
-    ) (builtins.attrNames allMachines);
 
     allExports = lib.attrValues (clanLib.selectExports (_: true) exports);
     clusterExports = builtins.filter (value: value ? kube_cluster) allExports;
@@ -537,6 +529,14 @@
     # D75 (A5): the fabric's own addresses are its pools and nothing
     # else, because a pinned loopback must lie in its pool. A member
     # that joins changes no other member's guard sets.
+    # where every member's loopback lies (A5): IPv4 in loopback4Pool,
+    # IPv6 in the generated ULA's /64 or, pinned, in loopback6Pool
+    loopbackPools =
+      [
+        loopback4PoolRecord
+        "${ulaBase}:0::/64"
+      ]
+      ++ lib.optional (ownSettings.loopback6Pool != null) ownSettings.loopback6Pool;
     fabricPools = {
       "4" = [loopback4PoolRecord transfer4PoolRecord];
       "6" = ["${ulaBase}::/48"] ++ lib.optional (ownSettings.loopback6Pool != null) ownSettings.loopback6Pool;
@@ -715,7 +715,12 @@
         clusterList;
       accessibleRoutes = frr.mergeRoutes (map clusterRoutes accessibleFacts);
     in {
-      hosts = stableHosts;
+      # D77 (design §3.11): every member's loopback is consumed by its
+      # pool (a host route out of it), not one by one, so a member that
+      # joins changes only its spines. What a member may originate (a
+      # spine's import from a leaf) stays exact.
+      hosts = [];
+      hostPools = loopbackPools;
       inherit (accessibleRoutes) vips;
       pods = lib.optionals includePods accessibleRoutes.pods;
       services = lib.optionals includeServices accessibleRoutes.services;
@@ -732,6 +737,7 @@
     # D73: the prefixes of a route set, as the link contract reads them
     cidrsOf = routes:
       routes.hosts
+      ++ routes.hostPools or []
       ++ routes.vips
       ++ map (pod: pod.cidr) routes.pods
       ++ routes.services
