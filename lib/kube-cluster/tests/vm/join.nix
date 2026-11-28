@@ -14,12 +14,13 @@
 # Shared by the k3s and rke2 suites; every distro difference is a `k3s`
 # branch below.
 #
-# The nodes' underlay is declared through the netif service, as on a real
-# machine (specs/netif.md N14: netif proven under Cilium Kubernetes, here
-# with native routing over the routed fabric). The suite <distro>-join-netif
-# that proved this beside a bare IfState fixture was folded in (D78): the
-# fixture proved no mechanism of its own. Everything above holds on links
-# netif does not firewall-trust. The netif phases pin: the fabric derives its
+# <distro>-join runs with `underlay = "netif"`: the nodes' underlay is
+# declared through the netif service, as on a real machine (specs/netif.md
+# N14: netif proven under Cilium Kubernetes, here with native routing over
+# the routed fabric). The former <distro>-join-netif was folded in (D78).
+# The bare IfState fixture (`underlay = "fixture"`, the default) stays for
+# the suites that build on this body (frr-failure, v6only). The netif
+# phases pin: the fabric derives its
 # adjacency MTU from the netif link (N17); pods reach each other across
 # nodes in both families over the adjacency; `ifstatecli check` proposes
 # nothing and a reapply changes nothing; the ownership registry keeps
@@ -29,12 +30,15 @@
   lib,
   inputs,
   distro,
+  # "fixture": tests/ifstate-vm.nix. "netif": the netif service.
+  underlay ? "fixture",
   # rke2 only: "cis" is the suite rke2-cis (D78), the same cluster with
   # `profile = "cis"` and the CIS phases instead of the netif ones
   profile ? null,
 }: let
   k3s = distro == "k3s";
   cis = profile == "cis";
+  netifUnderlay = underlay == "netif";
   suiteName =
     if cis
     then "${distro}-cis"
@@ -42,6 +46,7 @@
   # The CIS phases (rke2-cis): the profile is in force, and the cluster
   # works under it (Pod Security, pods across nodes, cluster DNS,
   # kube-system, the audit log).
+  cisHelpers = lib.optionalString cis (import ../../../../tests/suite-lib.nix + "\nimport json\n\n");
   cisPhase = lib.optionalString cis (
     indent "    " ''
       KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
@@ -102,11 +107,15 @@
       instance = "underlay";
     }
   ];
-  # The helpers and the netif phases, spliced into the test script.
+  # Python for the netif variant only. Both are empty for the fixture
+  # variant, whose test script must stay exactly as it was.
   indent = prefix: text: lib.concatMapStringsSep "\n" (line: lib.optionalString (line != "") (prefix + line)) (lib.splitString "\n" text);
-  netifHelpers = "import json\n\n" + import ../../../../tests/suite-lib.nix + "\n" + import ../../../../tests/ifstate-noop.nix + "\n";
-  # more phases inside the script's `try:` block; rke2-cis runs its own
-  netifPhase = lib.optionalString (!cis) (
+  netifHelpers = lib.optionalString netifUnderlay (
+    "import json\n\n" + import ../../../../tests/suite-lib.nix + "\n" + import ../../../../tests/ifstate-noop.nix + "\n"
+  );
+  # more phases inside the script's `try:` block
+  # rke2-cis runs its own phases instead
+  netifPhase = lib.optionalString (netifUnderlay && !cis) (
     indent "    " ''
       KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
       nodes = [alpha, beta]
@@ -338,8 +347,12 @@ in {
           };
         };
 
-        # the nodes' underlay link
-        lan = {
+        # the netif variant: the link the fixture declares otherwise
+        ${
+          if netifUnderlay
+          then "lan"
+          else null
+        } = {
           module.name = "netif";
           module.input = "self";
           roles.default.machines =
@@ -390,7 +403,7 @@ in {
   };
 
   nodes = let
-    commonNode = {pkgs, ...}: let
+    commonNode = name: {pkgs, ...}: let
       busyboxImage = pkgs.dockerTools.pullImage {
         imageName = "busybox";
         imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
@@ -398,11 +411,18 @@ in {
         finalImageTag = "1.36.1";
       };
     in {
-      # Probe pods (airgap: preload their image).
+      imports = lib.optional (!netifUnderlay) (
+        import ../../../../tests/ifstate-vm.nix {
+          ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
+          addresses = [nodeAddress.${name}];
+        }
+      );
+
+      # The netif variant runs probe pods (airgap: preload their image).
       # RKE2: a top-level symlink plus the service's .cache.json marker
       # makes the airgap importer see the image.
-      services.${distro}.images = [busyboxImage];
-      systemd.tmpfiles.rules = lib.mkIf (!k3s) [
+      services.${distro}.images = lib.mkIf (netifUnderlay || cis) [busyboxImage];
+      systemd.tmpfiles.rules = lib.mkIf ((netifUnderlay || cis) && !k3s) [
         "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf busyboxImage)} - - - - ${busyboxImage}"
       ];
 
@@ -419,12 +439,12 @@ in {
       ];
     };
   in {
-    alpha = commonNode;
-    beta = commonNode;
+    alpha = commonNode "alpha";
+    beta = commonNode "beta";
   };
 
   testScript = ''
-    ${netifHelpers}def fail_dump(m):
+    ${netifHelpers}${cisHelpers}def fail_dump(m):
         for cmd in [
             "ip -br addr >&2",
             "journalctl -u ${serverUnit} --no-pager -l | tail -n 80 >&2",
