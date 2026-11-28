@@ -363,6 +363,8 @@ vm-test rke2-single --remote --quiet
 vm-test rke2-join --remote --quiet
 vm-test rke2-hostile --remote --quiet
 vm-test rke2-ha --remote --quiet
+vm-test rke2-decider --remote --quiet
+vm-test rke2-cis --remote --quiet
 vm-test rke2-data-plane --remote --quiet
 ```
 
@@ -372,9 +374,11 @@ vm-test rke2-data-plane --remote --quiet
   while the server restarts on its live CAs, Cilium health, ClusterIP round-trip, clan CoreDNS (default
   cluster.local lookup + rewrite via direct pod-IP queries + a negative),
   a workload pod, and an etcd write/read smoke.
-- `rke2-join` — one server + one agent. The agent joins through its LOCAL
-  haproxy (kubeapi FQDN → own mesh address → LB supervisor port), both nodes
-  Ready with mesh InternalIPs, Cilium healthy on both.
+- `rke2-join` — one server + one agent on a netif underlay. The agent joins
+  through its LOCAL haproxy (loopback fronts), both nodes Ready with mesh
+  InternalIPs, Cilium healthy on both; the agent holds no server token;
+  netif renders the underlay, pods reach each other across the fabric
+  adjacency, a netif reapply changes nothing, and the agent reboots.
 - `rke2-hostile` — hostile actors: an outsider on the node LAN, a fabric
   leaf outside the cluster (`access = "client"`), a pod and a local user
   attack the cluster (scans, forced routes, BGP hijacks, the kubelet,
@@ -382,10 +386,19 @@ vm-test rke2-data-plane --remote --quiet
   `HOSTILE SAFE|GAP` with a positive control; any gap or failed control
   fails the suite (`RKE2_HOSTILE_OK`).
 - `rke2-ha` — three servers. All backends UP on every node's haproxy, 3 etcd
-  members, then one manager is shut down: the survivors' healthchecks mark it
-  DOWN, the API keeps answering through the local LB, fresh etcd writes succeed
-  with 2/3 quorum, and pods still schedule.
-- `rke2-data-plane` — same data-plane suite as `k3s-data-plane` (bundle
+  members, then one manager crashes: the survivors' healthchecks mark it
+  DOWN, the API keeps answering through the local LB, fresh etcd writes
+  succeed with 2/3 quorum, pods still schedule, and the manager returns.
+- `rke2-decider` — the same three servers: the state beacon and the init
+  decider (every member answers `data`, also with its server stopped; the
+  decider refuses, waits for silent members, founds on `empty` or the
+  found marker), then a real wipe of the init server that refuses and
+  rejoins with the first cluster's data.
+- `rke2-cis` — the join cluster with `profile = "cis"`: the profile is in
+  force (the runtime flag, etcd's user, the API server's files, the
+  profile's NetworkPolicies), and Pod Security, pods across nodes, cluster
+  DNS, kube-system and the audit log work under it.
+- `rke2-data-plane` — same data-plane suite as `k3s-data-plane`, on a netif underlay (bundle
   oneshot, pool allocation, Node IPAM classless Service with ETP-Local
   candidate restriction, firewall positive/negative), hermetic.
 

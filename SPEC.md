@@ -56,6 +56,14 @@ the kube services (`specs/design-kube.md` §8 items 5 to 9):
   rke2 `profile` is `null` or `"cis"`, proven by the new suite `rke2-cis`.
   `configOverrides.kube-apiserver-arg` is merged after the service's flags.
 
+- **Suites.** New: `<distro>-decider` (the `ha` suite split in two, so
+  the long rke2 run halves and both parts run side by side), `rke2-cis`.
+  Folded: `<distro>-join-netif` into `<distro>-join` and
+  `<distro>-data-plane-netif` into `<distro>-data-plane`; both now run on
+  a netif underlay with every check of both variants (the bare IfState
+  fixture proved no mechanism of its own). k3s and rke2 stay separate
+  suites.
+
 | ID | Was | Now | Proof |
 |---|---|---|---|
 | D78 | Join tokens without a CA pin (a joiner trusted the first CA it was served); a changed token var failed every server later | Tokens with the root's pin; a token stamp | `k3s-hostile`, `rke2-hostile` K34 (control: the pin is the root that alpha serves on `/cacerts`); `<distro>-single` "a changed server token var is refused"; nix-unit `test_tokensCarryCaPin`, `test_tokenStamp` |

@@ -367,6 +367,7 @@ vm-test k3s-single --remote --quiet
 vm-test k3s-join --remote --quiet
 vm-test k3s-hostile --remote --quiet
 vm-test k3s-ha --remote --quiet
+vm-test k3s-decider --remote --quiet
 vm-test k3s-data-plane --remote --quiet
 ```
 
@@ -374,19 +375,27 @@ vm-test k3s-data-plane --remote --quiet
   through the LB, certificate lifetimes and random serials, a changed bundle
   re-applied and pruned without a server restart, Cilium health, ClusterIP round-trip, CoreDNS (default +
   rewrite), a workload pod, and an etcd write/read smoke.
-- `k3s-join` — one server + one agent. The agent joins through its LOCAL haproxy,
-  both nodes become Ready with mesh InternalIPs, and Cilium is healthy on both.
+- `k3s-join` — one server + one agent on a netif underlay. The agent joins
+  through its LOCAL haproxy (loopback fronts), both nodes Ready with mesh
+  InternalIPs, Cilium healthy on both; the agent holds no server token;
+  netif renders the underlay, pods reach each other across the fabric
+  adjacency, a netif reapply changes nothing, and the agent reboots.
 - `k3s-hostile` — hostile actors: an outsider on the node LAN, a fabric
   leaf outside the cluster (`access = "client"`), a pod and a local user
   attack the cluster (scans, forced routes, BGP hijacks, the kubelet,
   etcd, the supervisor, secrets on disk). Every verdict prints
   `HOSTILE SAFE|GAP` with a positive control; any gap or failed control
   fails the suite (`K3S_HOSTILE_OK`).
-- `k3s-ha` — three servers. All backends UP on every node's haproxy, three etcd
-  voting members, then one manager is shut down: the survivors' healthchecks
-  mark it DOWN, the API keeps answering through the local LB, fresh etcd writes
-  succeed with 2/3 quorum, and pods still schedule.
-- `k3s-data-plane` — the data-plane contract over the bootstrap bundle: the
+- `k3s-ha` — three servers. All backends UP on every node's haproxy, 3 etcd
+  members, then one manager crashes: the survivors' healthchecks mark it
+  DOWN, the API keeps answering through the local LB, fresh etcd writes
+  succeed with 2/3 quorum, pods still schedule, and the manager returns.
+- `k3s-decider` — the same three servers: the state beacon and the init
+  decider (every member answers `data`, also with its server stopped; the
+  decider refuses, waits for silent members, founds on `empty` or the
+  found marker), then a real wipe of the init server that refuses and
+  rejoins with the first cluster's data.
+- `k3s-data-plane` — on a netif underlay, the data-plane contract over the bootstrap bundle: the
   cluster comes up via the bootstrap-apply oneshot, a pool-backed Service
   (`io.cilium/bgp-control-plane` + selector) draws from the declared
   `CiliumLoadBalancerIPPool`, a classless Service gets node IPs from Node
