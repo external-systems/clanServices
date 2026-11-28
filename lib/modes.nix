@@ -67,6 +67,25 @@ in {
       manager = cfg.modes.${cfg.currentMode}.manager or "ifstate";
     };
 
+    # One manager per boot (specs/netif.md N52, I12). The mode this boot
+    # started in is written once: tmpfiles `f` never overwrites a file,
+    # so a switch keeps it. A switch into a configuration of another mode
+    # is refused before any unit is touched; `boot` is allowed, modes
+    # change by reboot (N3). Without this a plain deploy to a machine
+    # booted in its NetworkManager mode would bring up IfState live
+    # beside NetworkManager.
+    systemd.tmpfiles.rules = [
+      "d /run/netif 0755 root root -"
+      "f /run/netif/mode 0644 root root - ${cfg.currentMode}"
+    ];
+    system.preSwitchChecks.netif-mode = ''
+      booted=$(cat /run/netif/mode 2>/dev/null || echo ${lib.escapeShellArg cfg.currentMode})
+      if [ "$2" != boot ] && [ "$booted" != ${lib.escapeShellArg cfg.currentMode} ]; then
+        echo "netif: this machine is booted in mode '$booted' and the new configuration is mode '${cfg.currentMode}'. Modes change by reboot only (specs/netif.md N3, N52). Use 'boot' and reboot, or switch to the configuration of mode '$booted'." >&2
+        exit 1
+      fi
+    '';
+
     # A specialisation inherits the parent's modules and NixOS clears its
     # own specialisation set, so nothing nests.
     specialisation = lib.mkIf (cfg.currentMode == "default") (

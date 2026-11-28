@@ -220,6 +220,17 @@ in {
             network_manager_mode()
             print("NETIF_MODES_NETWORKMANAGER_OK")
 
+        with subtest("I12: a switch into another mode's configuration is refused before anything is touched"):
+            status, output = deck.execute("${developer}/bin/switch-to-configuration test 2>&1")
+            print(f"FINDING I12 switch from mode default into mode developer: rc={status}: {output.strip()[-400:]}")
+            with soft_checks("I12") as check:
+                check(status != 0, "the live switch into another mode is refused", status)
+                check("booted in mode 'default'" in output and "mode 'developer'" in output, "the message names both modes", output[-400:])
+                check(deck.execute("systemctl is-active NetworkManager.service")[0] == 0, "NetworkManager still runs")
+                check(deck.execute("systemctl cat ifstate.service")[0] != 0, "there is still no IfState unit")
+            lease()
+            print("NETIF_MODES_SWITCH_REFUSED_OK")
+
         with subtest("rebooted into the developer mode: IfState, netif's dhcpcd, the scoped VLAN (N3, N4)"):
             boot("${developer}/init")
             assert deck.succeed("cat /etc/netif-mode").strip() == "developer"
@@ -234,6 +245,16 @@ in {
             assert sorted(l["interface"] for l in status["links"]) == ["eth1", "eth2", "eth2.10"], status
             deck.succeed("netif-preview | grep 'would change nothing' >/dev/null")
             deck.succeed("systemctl is-active sshd.service")
+            with soft_checks("per-mode guard state and I12 the other way") as check:
+                # the guard's last good network is this mode's own (N51, N52)
+                check(deck.execute("test -L /var/lib/netif/guard/developer/good && test ! -e /var/lib/netif/guard/default")[0] == 0, "the last good network is per mode")
+                # netif-status names the owner of every kernel link (N52)
+                owners = {o["interface"]: o["owner"] for o in json.loads(deck.succeed("netif-status --json"))["owners"]}
+                check(owners.get("eth1", "").startswith("netif/") and owners.get("eth2.10", "").startswith("netif/"), "netif-status names netif's links", owners)
+                check(json.loads(deck.succeed("netif-status --json"))["guard"] == "committed", "netif-status shows the guard's verdict")
+                status, output = deck.execute("${nodes.deck.system.build.toplevel}/bin/switch-to-configuration test 2>&1")
+                check(status != 0 and "booted in mode 'developer'" in output, "a switch back to the default mode's configuration is refused", output[-400:])
+                check(deck.execute("systemctl is-active NetworkManager.service")[0] != 0, "NetworkManager did not start")
             print("NETIF_MODES_IFSTATE_OK")
 
         with subtest("the developer mode is a fabric leaf: WireGuard, BGP and BFD to the spine (N4)"):

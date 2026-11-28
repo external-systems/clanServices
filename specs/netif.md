@@ -2464,6 +2464,30 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   `transaction.*`)*
 
 
+- **N52 One manager per boot, guard state per mode (I12; design §3.8).**
+  Amends N3 and N24.
+  - **The booted mode is kept.** `lib/modes.nix` writes
+    `/run/netif/mode` with a tmpfiles `f` line (it never overwrites), so
+    the file keeps the mode the boot started in across every switch.
+  - **A switch into another mode is refused.**
+    `system.preSwitchChecks.netif-mode` compares it with the new
+    configuration's mode. Unequal and the action is not `boot`: the
+    switch stops before any unit is touched, with the message "netif:
+    this machine is booted in mode 'X' and the new configuration is
+    mode 'Y'. Modes change by reboot only". `boot` is allowed. This
+    closes T8: a plain deploy to a machine booted in its
+    NetworkManager mode used to bring up IfState live beside it.
+  - **Guard state per mode.** `netif-apply` keeps
+    `/var/lib/netif/guard/<mode>/{good,bad}` and the GC root
+    `netif-guard-<mode>-good` (N51). The first boot of a mode has no
+    last good network (row 3); it never rolls back to another mode's.
+  - **`netif-status`** shows the guard's last verdict and the owner of
+    every kernel link: `netif/<instance>/<link>`, `owner <name>` (the
+    registry), `ifstate (another service)`, or `UNOWNED`.
+  *(implemented round 71: `netif-modes` `NETIF_MODES_SWITCH_REFUSED_OK`
+  (both directions), `NETIF_MODES_IFSTATE_OK` (per-mode state, the
+  owner list); nix-unit `mechanism.test_oneManagerPerBoot`)*
+
 ## 4. Invariants
 
 1. Exactly one manager per system configuration (N2).
