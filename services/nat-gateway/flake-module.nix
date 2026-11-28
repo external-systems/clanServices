@@ -24,11 +24,12 @@ in {
     };
   };
 
-  # The service on two gateways and four machines beside them, in three
+  # The service on two gateways and four machines beside them, in five
   # suites on one topology (specs/gateway.md §5): what the translator
-  # does, what it does when something fails (§14.5 point 4), and what
-  # an attacker cannot make it do (G26 to G28).
-  clanTests = lib.genAttrs' ["function" "failover" "hostile"] (phases:
+  # does, what it does when something fails (§14.5 point 4; three
+  # suites that run side by side), and what an attacker cannot make it
+  # do (G26 to G28).
+  clanTests = lib.genAttrs' ["function" "failover" "withdraw" "loss" "hostile"] (phases:
     lib.nameValuePair (
       if phases == "function"
       then "nat-gateway"

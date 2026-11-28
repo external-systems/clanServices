@@ -13,6 +13,9 @@ commit per step. The contract is `specs/gateway.md` (round G14):
   the first 120 s of uptime) from "the delegation is lost" (an empty
   PD file, written by netif N16 as amended); a static timer rechecks at
   125 s. `hostile-router` R23, R24.
+- **Suites:** `nat-gateway-failover` (37 min) is split into
+  `nat-gateway-failover`, `nat-gateway-withdraw` and `nat-gateway-loss`
+  (one file, every phase and bound kept), which run side by side.
 - **G33** the NAT64 health beacon is inside the gateway's `pool6`
   (`<pool6>::192.0.0.170`, a DNAT to CoreDNS on `fd64::1:5364`), so an
   answer proves the `pool6` route works; the role option `address` is

@@ -197,6 +197,9 @@ round 72, the one-shot PR).
   "the delegation is lost" (an empty PD file, netif N16): no boot
   marker and no `systemd-run`; the boot window is 120 s of uptime and a
   static timer runs the hook at 125 s.
+- **Suites:** `nat-gateway-failover` (37 min) is three suites on the
+  same file that run side by side: `-failover`, `-withdraw`, `-loss`.
+  Every phase and bound is kept.
 - **G33:** the beacon is inside `pool6` (`<pool6>::192.0.0.170`, a DNAT
   to CoreDNS on `fd64::1:5364`); the role option `address` and its
   assertion are gone. Probe P4 ran first (`nat-gateway-kube`).
@@ -1471,7 +1474,9 @@ any code (AGENTS.md rule 3).
   | `netif-v6only` | netif N45; G4 and G23 from a host's side; path MTU through both translators | `NETIF_V6ONLY_OK` |
   | `router` (round G7; replaced `gateway-router`, same script) | the `router` service: G8, G10, G11, G14, G15, G20, G22, §14.3's hairpin; netif N16: zones, advertisements, the prefix hook, the service prefix | `ROUTER_OK` |
   | `nat-gateway` (round G7; split in round G9) | the `nat-gateway` service, what it does: G2–G6, G24, §14.1 point 4, a client's own limit, nftables ownership, an IfState apply; since round G9 the gateway's own IPv4 ports closed to the translator, a changed `pool6` or CLAT address reconciled, a beacon that names a foreign /96 ignored | `NAT_GATEWAY_OK` |
-  | `nat-gateway-failover` (round G9; the second half of the same file) | G6, G23, §14.3, §14.5 point 4: the timings (withdrawn after 30 s, back after 120 s, a move after 60 s), 30 % and 80 % loss, flapping targets and upstream, dead targets and gateways, a deploy that resumes the health state, reboots | `NAT_GATEWAY_FAILOVER_OK` |
+  | `nat-gateway-failover` (round G9; the second half of the same file; split in round G14) | G6, G23, §14.5 point 4: 30 % loss towards the clients (no move), an idle flow, a dead gateway (a move after 60 s, a sending flow stalls without a reset), a follower restart, a CLAT recreated on the dead /96, the gateway back without state, reboots | `NAT_GATEWAY_FAILOVER_OK` |
+  | `nat-gateway-withdraw` (round G14; split from `-failover`) | §14.3, §14.5 point 4, G23: one target dead (no withdraw), every target dead and a dead translator (withdrawn after 30 s, back after 120 s, the CLATs move), both gateways withdrawn (the follower stays, CLAT flows go on), the health check's fail-safe and a deploy that resumes its state | `NAT_GATEWAY_WITHDRAW_OK` |
+  | `nat-gateway-loss` (round G14; split from `-failover`) | §14.5 point 4: 80 % loss and a flapping upstream (withdrawn, stays withdrawn, back after 120 s clean), a flapping target (nobody moves), a silent beacon with 10 % loss towards the other gateway (a move in about a minute, no move back) | `NAT_GATEWAY_LOSS_OK` |
   | `router-kube` (round G9) | G25: a router that is a k3s node. Both firewalls loaded; the cluster up through them; D71 puts the WAN in `devices`; NAT44 for a LAN client, a node and pods; default deny between zones, from the WAN and towards pods; DHCPv4 and DNS through both firewalls; no NodePort on the WAN; round G14: H21 for a fabric zone (G32) | `ROUTER_KUBE_OK` |
   | `nat-gateway-kube` (round G8) | §14.5 point 5: a gateway that is a k3s node; D71 puts its uplink in `devices`; Cilium's eBPF masquerade and the gateway's nftables masquerade share one public IPv4; the allowlist on a Cilium node; no NodePort on the public IPv4 | `NAT_GATEWAY_KUBE_OK` |
   | `gateway-dual-wan` | G16; netif N21: two DHCPv4 WANs, failover without a route change | `GATEWAY_DUAL_WAN_OK` |
