@@ -18,6 +18,12 @@ branch) and the schema reset.** One commit per topic:
 - **N16 and G31 agree.** netif empties the PD file only after a
   delegation was seen in this boot; the hook's R23/R24 cases match that
   (absent across the boot window; empty after a seen prefix).
+- **The Jool units start no network transaction.** `nat64-jool` and
+  `clat` keep `After=` and `PartOf=ifstate.service` (an apply re-runs
+  them, so a namespace made again gets its guard and instance back) but
+  lose `Wants=`: since N51 `ifstate.service` is the whole transaction,
+  and a restart of a translator must not run one. nix-unit
+  `test_unitsRetry` (`joolStartsNoApply`).
 
 **Round 72 (2026-11-28): the gateway part of the one-shot PR (waves 3
 and 4 of the round-61 target design: `specs/design-gateway.md` §8 rows

@@ -517,16 +517,17 @@ in {
     systemd.services = {
       # I22: the links come up behind loaded tables
       ifstate.after = ["nftables.service"];
-      # Idempotent: an IfState apply restarts it (PartOf), and the
-      # instance is still there (`instance add` fails on an existing one).
-      # Not `requires`: IfState's unit also fails when some other
-      # declared link is missing, after it applied this namespace; the
-      # translator must not go down with an absent second NIC.
+      # Ordered after the network transaction and restarted by it
+      # (PartOf: a namespace made again gets its guard and instance
+      # back), but it never starts one: no Wants or Requires, so a
+      # restart of the translator runs no network transaction (round 73;
+      # N51). Not `requires`: the transaction also fails when some other
+      # declared link is missing; the translator must not go down with
+      # an absent second NIC. Idempotent: `instance add` only when missing.
       ${names.nat64.jool} = {
         description = "Jool NAT64 in the ${netns} namespace (specs/gateway.md G2)";
         wantedBy = ["multi-user.target"];
         after = ["ifstate.service"];
-        wants = ["ifstate.service"];
         partOf = ["ifstate.service"];
         path = [
           pkgs.iproute2

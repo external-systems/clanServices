@@ -399,7 +399,7 @@ Routes in the CLAT namespace:
 |---|---|---|---|
 | namespace, veth, addresses, routes (incl. `unreachable`) | IfState (`ifstate.service`) | after `nftables.service` (stated; see P5) | an apply keeps them |
 | host tables `inet nat64`, `inet clat`, `inet router` | NixOS `nftables.service` | before `network-pre.target` | atomic reload per table; meters reset (accepted) |
-| `inet guard` in `nat64` | `nat64-jool.service`, first step | `After=ifstate`, `PartOf=ifstate`, `Restart=on-failure` | a firewall restart does not touch it; reloaded atomically on every start |
+| `inet guard` in `nat64` | `nat64-jool.service`, first step | `After=ifstate`, `PartOf=ifstate`, no `Wants` (round 73: a restart starts no network transaction), `Restart=on-failure` | a firewall restart does not touch it; reloaded atomically on every start |
 | Jool instance, pool4, globals | `nat64-jool.service` | after the guard, same script | idempotent |
 | `inet guard` in `clat` | `clat.service`, first step | same | same |
 | health check | `nat64-health.service` | `After=`/`Wants=nat64-jool` | resumes state younger than `resume` |

@@ -330,6 +330,10 @@ in {
         forwardingOn = map (config: lib.hasInfix "forwarding=1" config) [gw1.systemd.services.nat64-jool.script node.systemd.services.clat.script];
         # I22: links come up behind loaded tables
         ifstateAfter = map (config: lib.elem "nftables.service" config.systemd.services.ifstate.after) [gw1 node];
+        # round 73: the Jool units are ordered after the network
+        # transaction and follow its restarts, but never start one
+        joolAfterApply = map (unit: lib.elem "ifstate.service" unit.after && lib.elem "ifstate.service" unit.partOf) [gw1.systemd.services.nat64-jool node.systemd.services.clat];
+        joolStartsNoApply = map (unit: lib.any (lib.hasPrefix "ifstate") (unit.wants ++ unit.requires ++ unit.requisite ++ unit.bindsTo)) [gw1.systemd.services.nat64-jool node.systemd.services.clat];
       };
       expected = {
         followerRequires = [];
@@ -348,6 +352,8 @@ in {
         forwardingOff = [true true];
         forwardingOn = [false false];
         ifstateAfter = [true true];
+        joolAfterApply = [true true];
+        joolStartsNoApply = [false false];
       };
     };
     # G3: pool4 is reconciled at every start, not only at the instance's

@@ -263,14 +263,17 @@ in {
     systemd.services = {
       # I22: the links come up behind loaded tables
       ifstate.after = ["nftables.service"];
-      # Idempotent: an IfState apply restarts it (PartOf; not `requires`,
-      # see nat64.nix: a missing other link must not stop the CLAT), and the
-      # instance, its pool6 (the follower's choice) and its mapping stay.
+      # Ordered after the network transaction and restarted by it
+      # (PartOf: a namespace made again gets its guard and instance
+      # back), but it never starts one: no Wants or Requires, so a
+      # restart of the CLAT runs no network transaction (round 73; N51).
+      # Not `requires` either: a missing other link must not stop the
+      # CLAT. The script is idempotent: the instance, its pool6 (the
+      # follower's choice) and its mapping stay.
       ${names.clat.jool} = {
         description = "CLAT: Jool SIIT in the ${netns} namespace (specs/gateway.md G23)";
         wantedBy = ["multi-user.target"];
         after = ["ifstate.service"];
-        wants = ["ifstate.service"];
         partOf = ["ifstate.service"];
         path = [
           pkgs.iproute2
