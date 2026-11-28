@@ -75,7 +75,7 @@ Safety:
 - **S10** The kubelet refuses anonymous requests. Its read-only port is closed. The API refuses anonymous reads of resources. The default service account reads nothing. (K22, K23, K25, K26) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S11** An agent holds no server token, no CA key, no admin kubeconfig, no mesh key. No secret is in the Nix store, in a process argument, or readable without root. (K30–K33) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S12** A joining node verifies the cluster CA before it sends its token. (K34) VERIFIED-VM `k3s-hostile`, `rke2-hostile`; the refusal of a wrong pin: `k3s-probe-net` run 3.
-- **S13** A server never founds a second cluster while any member remembers the first one. (suite phases of §7) Built in round 70 (`<distro>-decider`); its first VM run is the one-shot run.
+- **S13** A server never founds a second cluster while any member remembers the first one. (suite phases of §7) VERIFIED-VM `k3s-decider` (round 70, a phase-only run of the boot and every decider phase: 30 checks, the real wipe and rejoin included). `rke2-decider`: NOT-RUN.
 - **S14** BGP and BFD answer the link's peer only. (K20/K21 on 179; owned by routed-fabric, checked here) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S15** A namespace enforces the Pod Security level `baseline` unless its own label says otherwise. (K50–K53; owner decision O4) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 
@@ -97,7 +97,7 @@ Stability:
 | L2 | One CiliumClusterwideNetworkPolicy: pods refuse `world` unless labelled (§3.4) | S3 on **every** link, and the O2 case | VERIFIED-VM `k3s-probe-net` C and C2, `k3s-hostile` K05d, K06d, K11f |
 | L3 | Source ranges on every Service front: `bpf-lb-source-range-all-types=true`, a default by a MutatingAdmissionPolicy, a ValidatingAdmissionPolicy that refuses what cannot carry ranges (§3.5) | S5, S6 | VERIFIED-VM `k3s-probe-net` D and E, `k3s-hostile` K08, K10n, K13, K17, K18 |
 | L5 | HAProxy fronts on loopback (§3.6) | S8, T3, K-A2 | VERIFIED-VM `k3s-hostile` K27, K41, K42 |
-| L6 | State beacon + init decider (§3.7) | S13, T2 | NOT-RUN (new code). The upstream behaviour it rests on: probe P4 |
+| L6 | State beacon + init decider (§3.7) | S13, T2 | VERIFIED-VM `k3s-decider` (round 70); rke2 NOT-RUN |
 | L7 | CA-pinned tokens (§3.8) | S12 | VERIFIED-VM `k3s-hostile` K34 |
 | L8 | Pod Security default `baseline` (§3.11) | S15 | VERIFIED-VM `k3s-hostile` K50–K53 |
 

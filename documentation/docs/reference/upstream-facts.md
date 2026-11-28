@@ -234,6 +234,12 @@ its lines are in `specs/probes/2026-11-27/`.
 - A join that fails leaves `server/db/etcd` behind. If that server then
   starts without `server:`, k3s starts an etcd for a new cluster
   (`k3s-probe-rejoin`).
+- k3s: a joining server whose `server:` cannot be served yet (the
+  founding server has not started) leaves no `server/db/etcd` behind, so
+  its state beacon says `empty` and the founding server's decider
+  founds; a wiped init server whose decider wrote the rejoin drop-in
+  joins with the first cluster's data at its next start (`k3s-decider`,
+  a phase-only run of round 70). rke2: NOT-RUN.
 - An rke2 agent's tunnel to the servers (logs, exec) dials each server's
   node address on the port of the agent's `server:` URL
   (`rke2-hostile`).
