@@ -21,7 +21,9 @@
 > being split into `netif-match` and `netif-dhcp`; the transaction also
 > turns RAs off on undeclared, unowned links (R11 closed); H21 and H22
 > are verdicts with controls in `netif-guard`); step 7 (round 71:
-> N52, one manager per boot, `UNOWNED` in `netif-status`).
+> N52, one manager per boot, `UNOWNED` in `netif-status`); step 8
+> (round 71: N53, the ARP keys; no probe option: the keys are always
+> rendered).
 
 Base: `main` at deeaba4. Builds on `reviews/netif.md` (N-A1..N-A16).
 Paths are relative to the repo root.

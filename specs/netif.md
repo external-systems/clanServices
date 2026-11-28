@@ -11,6 +11,24 @@ SPEC.md's `D1`–`D70` or `specs/gateway.md`'s `G1`–`G23`. Phases are numbered
 until the proof round), so a phase and a decision never share a label
 (§10).
 
+Round 71 (2026-11-28): **netif steps 5 to 8 of the target design**
+(SPEC.md round 71; `specs/design-netif.md` §8.6 to §8.9). What changed:
+- **N51** one network transaction, `netif-apply`, is
+  `ifstate.service`; a new configuration must prove itself or the last
+  good one stays; `guard.replaces` (O5). N25, N31 and N36 rewritten.
+  **Every deploy re-proves the network: a deploy during an outage
+  exits 4.** dhcpcd is the template `netif-dhcpcd@<link>`; its restart
+  starts no apply. `requiredForOnline` is `required`. Undeclared,
+  unowned links take no RAs.
+- **N16** amended: the prefix file is absent (no delegation yet),
+  empty (lost) or the delegation.
+- **N52** one manager per boot; guard state per mode; `UNOWNED` in
+  `netif-status`.
+- **N53** the ARP keys on every declared link.
+- Suites: `netif-transaction` (new), `netif-guard` (rewritten; H21,
+  H22 verdicts), `netif-hostile` (H19, the undeclared-link control),
+  `netif-modes` (I12 both ways).
+
 Round 68 (2026-11-28): **netif steps 2 to 4 of the target design**
 (SPEC.md round 68; `specs/design-netif.md` §8.3 to §8.5). What changed:
 - **N48** router advertisements only where declared: `ra` defaults to
@@ -2487,6 +2505,22 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
   *(implemented round 71: `netif-modes` `NETIF_MODES_SWITCH_REFUSED_OK`
   (both directions), `NETIF_MODES_IFSTATE_OK` (per-mode state, the
   owner list); nix-unit `mechanism.test_oneManagerPerBoot`)*
+
+- **N53 ARP answers only for the asked link (owner decision O6).**
+  Every declared link carries `arp_ignore = 1` (answer an ARP question
+  only for an address of that link) and `arp_announce = 2` (use the
+  link's own address as the ARP source), from `lib/sysctl-baseline.nix`
+  `arp4` through IfState's per-link `sysctl`, restored on every apply.
+  A host on one LAN cannot map the machine's addresses on its other
+  links (H19). Not on `all`, `default` or a glob: only declared links;
+  routed-fabric sets the same values on its own links (F20). Its own
+  step (design §8.9), so a regression is one revert. P11 proved it on
+  k3s with the routed fabric; rke2 and the gateway suites are proven by
+  the full run of round 71.
+  *(implemented round 71: `netif-hostile` H19 (no answer for another
+  link's address; controls: the asked link's own address answers, and
+  with the key at 0 the same question is answered); nix-unit
+  `test_sysctlBaseline`)*
 
 ## 4. Invariants
 

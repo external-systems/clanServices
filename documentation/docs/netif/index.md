@@ -80,6 +80,9 @@ passes the contract gate.
   redirect or accepts a source-routed packet, in every mode, also links
   netif does not declare and links that appear later (N47). The suite
   `netif-hostile` attacks a netif machine to prove it.
+- **ARP:** a declared link answers an ARP question only for its own
+  addresses (`arp_ignore = 1`, `arp_announce = 2`, N53), so a host on
+  one LAN cannot map the machine's addresses on its other links.
 - **Build checks (N49):** the build fails when a gateway lies outside
   its link's subnets, a static address is a network or broadcast
   address, two instances name the deploy target, or the deploy link's

@@ -11,13 +11,21 @@
 # 3. `hotplugUp` (services/netif/host.nix): the RA keys a hot-plug
 #    link turns on.
 #
-# The ARP keys (design step 8) join this file with their step.
+# `arp4` goes to declared links only (sink 2; N53): a link answers ARP
+# only for its own addresses and speaks from them.
 {
   everyLink4 = {
     accept_redirects = 0;
     secure_redirects = 0;
     send_redirects = 0;
     accept_source_route = 0;
+  };
+  # N53 (owner decision O6): answer an ARP question only for an address
+  # of the asked link, and use the link's own address as ARP source. A
+  # neighbour cannot map the machine's other addresses (H19).
+  arp4 = {
+    arp_ignore = 1;
+    arp_announce = 2;
   };
   everyLink6 = {
     accept_redirects = 0;

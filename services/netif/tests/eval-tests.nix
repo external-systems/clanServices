@@ -1965,6 +1965,9 @@ in {
         ipv4 = {
           accept_redirects = 0;
           secure_redirects = 0;
+          # N53: the ARP keys, on declared links only
+          arp_ignore = 1;
+          arp_announce = 2;
           send_redirects = 0;
           accept_source_route = 0;
         };

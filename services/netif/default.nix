@@ -1225,10 +1225,11 @@ in {
                 else "802.3ad";
               bond_miimon = 100;
             };
-          # The baseline (N47, N48): no redirects, no source routes,
-          # router advertisements only where declared. IfState restores
-          # it on every apply.
-          sysctl.ipv4 = baseline.everyLink4;
+          # The baseline (N47, N48, N53): no redirects, no source
+          # routes, ARP answers only for the link's own addresses, router
+          # advertisements only where declared. IfState restores it on
+          # every apply.
+          sysctl.ipv4 = baseline.everyLink4 // baseline.arp4;
           sysctl.ipv6 =
             baseline.everyLink6
             // baseline.raOff6
