@@ -36,6 +36,8 @@
           router = ../../router/router-interface.nix;
           # the README quick start rides a routed-fabric instance
           routed_fabric = ../../routed-fabric/routed-fabric-interface.nix;
+          # a router exports its fabric zones (SPEC.md D77, D79)
+          fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
         };
       # Fleet-wide kube-cluster assertions (§6.2) as clan.checks — enforced
       # by clanLib.clan's checkConfig.

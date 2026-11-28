@@ -285,7 +285,7 @@ in {
     expr = let
       origins = inventory:
         map (value: value.fabric_origin.prefixes) (
-          builtins.filter (value: value ? fabric_origin) (
+          builtins.filter (value: (value.fabric_origin or null) != null) (
             builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "router") (mkEvaled inventory).config.exports)
           )
         );
