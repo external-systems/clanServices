@@ -63,7 +63,7 @@ set it; joining servers and agents use `server` through their local haproxy.
 ## Node addressing
 
 `settings.network.fabric` is required: the `routed-fabric` instance (or any
-transport that implements the neutral `node_transport` schemaVersion 2,
+transport that implements the neutral `node_transport` schemaVersion 1,
 D58) whose export gives every member its node addresses. The service never
 branches on provider service names (SPEC.md D58). Every member must be in
 that instance; a member without an export is an eval error. There are no
@@ -175,7 +175,7 @@ read such a Service; ask the agents instead:
 
 ## Exports
 
-The service consumes `node_transport` (schemaVersion 2, D58) and
+The service consumes `node_transport` (schemaVersion 1, D58) and
 publishes `kube_cluster` per member
 machine (SPEC.md §6.2): schema version, cluster identity (name, resolved
 cilium id, resolved dual-stack pod/service CIDRs, clusterDNS), mesh group,

@@ -1,5 +1,5 @@
 # The generic node_transport consumer (SPEC.md D58). k3s/rke2 (and this
-# shared lib) consume ONLY the neutral schemaVersion 2 `node_transport`
+# shared lib) consume ONLY the neutral schemaVersion 1 `node_transport`
 # export — never provider service names or provider-specific exports.
 # This module validates the transport profile and derives the
 # Cilium-facing facts. Every transport is native routing (D72): Cilium
@@ -40,8 +40,8 @@ in {
 
       problems = lib.concatStringsSep "; " (
         lib.optional (
-          version != 2
-        ) "unsupported node_transport schemaVersion ${toString version} (only 2 is consumable, D58)"
+          version != 1
+        ) "unsupported node_transport schemaVersion ${toString version} (only 1 is consumable, D58)"
         ++ lib.optional (ifaceNames == []) "no datapath interfaces exported"
         ++ lib.optional (
           mtus == [] || lib.any (m: !(m > 0)) mtus

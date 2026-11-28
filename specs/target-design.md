@@ -196,7 +196,7 @@ nix-unit tests that it lacks.
 | 3 | The large steps: netif 5, 6, 7 (the transaction; the unit renames reach the other areas' suites; round 71: 5, 6 and 7 **done**, N51, N52); kube 7 and 8 (policy and Service fronts; READMEs explain both gates together; **done**, round 70, D78), kube 6 (**done**, round 70, D78); fabric 4 (transit, O1; **done**, round 69, D77), 6 (**done**, round 69, D77); gateway 6 (zones; adds the zone-and-policy verdict; **built**, round 72, G32) and 5 point 2 (**built**, round 72, G31) | Need the wave-2 structure |
 | 4 | kube 5 (beacon and decider: new code, prove first; **done**, round 70, D78), kube 9 (**done**, round 70, D78); fabric 8 (**done**, round 69, D77); netif 8 (ARP keys; **done**, round 71, N53); gateway 8 (after P4; P4 **VERIFIED-VM**, step 8 **built**, round 72, G33) | New code without a prototype, or optional |
 | gated | gateway 7 (remote-builder), with external-systems/home (O8) | Owner schedules it |
-| last | Reset every interface schema version to 1 (H9) | Touches the files of every other step |
+| last | Reset every interface schema version to 1 (H9; **done**, round 73) | Touches the files of every other step |
 
 Rules for every step:
 

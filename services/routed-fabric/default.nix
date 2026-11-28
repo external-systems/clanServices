@@ -1235,7 +1235,7 @@
         {plain = ownAddress.ipv6;}
       ];
       node_transport = {
-        schemaVersion = 2;
+        schemaVersion = 1;
         inherit (ownAddress) ipv4 ipv6;
         inherit (ownSettings) port;
         service = "routed-fabric";
@@ -1249,7 +1249,7 @@
         nodePort = true;
       };
       routed_fabric = {
-        schemaVersion = 2;
+        schemaVersion = 1;
         asn = ownAsn;
         inherit (ownAddress) ipv4 ipv6;
         inherit (ownSettings) access;
@@ -2304,7 +2304,7 @@
               transits
             );
           _networkFacts = {
-            schemaVersion = 2;
+            schemaVersion = 1;
             forwarding = lib.mkIf forwarding true;
             # O7: forwarding over the fabric's links (and a transit link)
             # is judged by the guard table `inet routed-fabric-<instance>`;

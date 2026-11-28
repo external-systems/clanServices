@@ -43,7 +43,7 @@
 
   # Resolve the per-machine node_transport export from the configured
   # transport instance (D58: the ONLY transport view the distro consumes
-  # — generic schemaVersion 2, never provider service names). Returns
+  # — generic schemaVersion 1, never provider service names). Returns
   # the whole export scope value, or null.
   transportExportFor = {
     exports,
@@ -369,7 +369,7 @@
       ip = meshResolved.sanIps;
     };
 
-    # kube_cluster export content (§6.2, schemaVersion 4): identity +
+    # kube_cluster export content (§6.2, schemaVersion 1): identity +
     # datapath facts (D58) + mesh facts (D60) + pool handoff. No secrets;
     # every interface option has a default.
     memberExportFacts = lib.listToAttrs (
@@ -426,7 +426,7 @@
   in {
     exports = mkExports {
       kube_cluster = {
-        schemaVersion = 4;
+        schemaVersion = 1;
         name = instanceName;
         ciliumId = resolvedCiliumId;
         network = {
@@ -1395,7 +1395,7 @@ in {
     readme = builtins.readFile distro.readme;
     exports = {
       # D58: the transport is consumed through the GENERIC node_transport
-      # schemaVersion 2 export only — never provider-specific exports.
+      # schemaVersion 1 export only — never provider-specific exports.
       inputs = [
         "node_transport"
         # D71: the CLAT link and the IPv6-only underlay of each member

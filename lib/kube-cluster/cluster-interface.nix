@@ -24,7 +24,7 @@ in {
                 Name of the clanService that exports the generic
                 node_transport interface (the transport source — e.g.
                 routed-fabric, or any third-party native router
-                implementing the neutral schemaVersion 2 seam, D58,
+                implementing the neutral schemaVersion 1 seam, D58,
                 D72). The cluster consumes that instance's node_transport
                 export ONLY; it never branches on provider service names.
               '';
@@ -41,7 +41,7 @@ in {
         };
         description = ''
           Required. The transport source consumed through the generic
-          node_transport schemaVersion 2 export (D58): every member's
+          node_transport schemaVersion 1 export (D58): every member's
           node addresses, links and MTU come from it. routed-fabric is
           the only transport (D72); a one-machine cluster is a
           one-machine fabric (SPEC.md D76). The mesh group defaults to

@@ -313,7 +313,7 @@
   );
 
   # --- D58: a THIRD-PARTY overlay implementing the neutral node_transport
-  # schemaVersion 2 seam — rke2 must consume it with NO provider branching.
+  # schemaVersion 1 seam — rke2 must consume it with NO provider branching.
   # Native profile (local-router exchange, both exposure capabilities) with
   # per-link MTUs to exercise the minimum-MTU derivation.
   fakeTransportModule = {
@@ -367,7 +367,7 @@
       in {
         exports = mkExports {
           node_transport = {
-            schemaVersion = 2;
+            schemaVersion = 1;
             inherit (own) ipv4 ipv6 asn;
             service = "routed-fabric";
             instance = instanceName;
@@ -1279,7 +1279,7 @@ in {
       alphaPool = kubeClusterExport.pools.alpha;
     };
     expected = {
-      schemaVersion = 4;
+      schemaVersion = 1;
       name = "rke2";
       ciliumId = 1;
       meshGroup = "mesh";

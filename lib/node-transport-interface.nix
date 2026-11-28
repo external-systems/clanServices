@@ -4,8 +4,8 @@ in {
   options = {
     schemaVersion = lib.mkOption {
       type = t.ints.positive;
-      default = 2;
-      description = "Node transport schema version; version 2 is the generic neutral transport seam (SPEC.md D58). Every transport is native routing (D72).";
+      default = 1;
+      description = "Schema version of this export. Reset to 1 for the first frozen design (round 73, H9); bumped on a breaking change.";
     };
     ipv4 = lib.mkOption {
       type = t.nullOr t.str;

@@ -5,7 +5,7 @@ ordinary NixOS machines. It owns per-adjacency WireGuard,
 FRR/BFD/Zebra routing, access/border route policy, and fleet route
 consumption (member-facing DNS is day-2, D22 amended 2026-10-25). Round 17
 (D58–D60) makes it the **native Cilium profile**: it publishes the generic
-`node_transport` export (schemaVersion 2) with `datapath.mode = native`,
+`node_transport` export (schemaVersion 1) with `datapath.mode = native`,
 `native.routeExchange = local-router`, and the `internalLoadBalancer` and
 `nodePort` exposure capabilities, and its topology roles are **`leaf`/`spine`**
 (renamed from round 16's `member`/`hub`, D59). The BIRD/VXLAN design and the
@@ -266,7 +266,7 @@ default-on). None of them is clan-rendered in the MVP.
 ## The native Cilium profile (D58)
 
 As the only transport (D72), routed-fabric publishes the generic
-`node_transport` export (schemaVersion 2) for both distro services:
+`node_transport` export (schemaVersion 1) for both distro services:
 stable dual-stack node addresses/instance/endpoint, datapath interfaces
 keyed by Linux name with MTU, one `directRoutingDevice`,
 `native.routeExchange = local-router`

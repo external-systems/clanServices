@@ -66,7 +66,7 @@
     instanceName = "test";
     machineName = "node-1";
     transport = {
-      schemaVersion = 2;
+      schemaVersion = 1;
       ipv4 = "10.0.0.1";
       ipv6 = "fd00::1";
       instance = "fleet";
@@ -313,7 +313,7 @@
 
   # Hand-built kube_cluster exports for the fleet checks (the applied
   # exports tree shape: scope string -> { kube_cluster = { ... }; }).
-  # schemaVersion 4 shape (D58/D60): datapath facts + mesh facts.
+  # schemaVersion 1 shape (D58/D60): datapath facts + mesh facts.
   mkKubeExport = {
     name,
     ciliumId,
@@ -369,7 +369,7 @@
     controlDomain.role = "standalone";
     members = {};
     pools = {};
-    schemaVersion = 4;
+    schemaVersion = 1;
   };
 
   # Two clusters (rke2/prod + k3s/prod2), alpha shared → D16 violation;
@@ -3028,8 +3028,9 @@ in {
 
   test_transportUnsupportedProfiles = {
     expr = {
+      # H9 (round 73): only version 1 exists; any other is refused
       badVersion = transportThrows {
-        schemaVersion = 1;
+        schemaVersion = 2;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
         instance = "fleet";
@@ -3042,7 +3043,7 @@ in {
         nodePort = true;
       };
       badRouteExchange = transportThrows {
-        schemaVersion = 2;
+        schemaVersion = 1;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
         instance = "fleet";
@@ -3055,7 +3056,7 @@ in {
         nodePort = true;
       };
       badDirectDevice = transportThrows {
-        schemaVersion = 2;
+        schemaVersion = 1;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
         instance = "fleet";
@@ -3068,7 +3069,7 @@ in {
         nodePort = true;
       };
       emptyInterfaces = transportThrows {
-        schemaVersion = 2;
+        schemaVersion = 1;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
         instance = "fleet";

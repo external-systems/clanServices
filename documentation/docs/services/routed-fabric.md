@@ -70,7 +70,7 @@ conntrack state by default, so existing-flow failover requires a separate
 state mechanism (D56).
 
 As the native profile (D58), routed-fabric publishes the generic
-`node_transport` export (schemaVersion 2) with `datapath.mode = native`,
+`node_transport` export (schemaVersion 1) with `datapath.mode = native`,
 `native.routeExchange = local-router`, the allocated host ASN, and the
 `internalLoadBalancer` + `nodePort` exposure capabilities; the
 provider-specific `routed_fabric` export carries ASN, topology, adjacencies,
@@ -375,7 +375,7 @@ endpoints.
 
 ## Status
 
-The `leaf`/`spine` topology (D59), generic `node_transport` schemaVersion 2
+The `leaf`/`spine` topology (D59), generic `node_transport` schemaVersion 1
 (D58), and D60 ClusterMesh contract are implemented and VM-proven. IfState
 owns the loopback, per-adjacency WireGuard links, static routes/rules, and
 forwarding sysctls; FRR/Zebra owns dynamic routes. The hermetic

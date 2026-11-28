@@ -18,7 +18,7 @@ The library covers the bootstrap + data-plane contracts (SPEC.md §3) only.
 Day-2 in-cluster software (ingress/Gateway proxies, cert-manager, Sealed
 Secrets, storage, GitOps controllers) is never rendered here (SPEC.md §3.3).
 
-Both distro services consume the generic `node_transport` schemaVersion 2
+Both distro services consume the generic `node_transport` schemaVersion 1
 (SPEC.md D58) — stable dual-stack node addresses, per-interface MTU keyed
 by Linux name, one `directRoutingDevice`, `routeExchange =
 local-router` (routing is always native, D72), and the

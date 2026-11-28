@@ -48,6 +48,11 @@ branch) and the schema reset.** One commit per topic:
   kube-system only. Proof: nix-unit `test_serviceSourcesFabricOrigin`
   (k3s), `test_cisMeshPolicy` (rke2); `router-kube` "H21" (admission
   takes the zone's networks, refuses an undeclared range).
+- **The schema reset (H9; `specs/target-design.md` §6 "last").** Every
+  export and fact schema is version 1: `node_transport`, `kube_cluster`,
+  `routed_fabric`, `netif`, `nat_gateway`, `router`, `fabric_origin`,
+  `clan.networkFacts` and netif's guard manifest. A consumer accepts 1
+  only. The history below keeps the old numbers.
 
 **Round 72 (2026-11-28): the gateway part of the one-shot PR (waves 3
 and 4 of the round-61 target design: `specs/design-gateway.md` §8 rows
@@ -536,7 +541,7 @@ findings are `specs/probes/2026-11-27/`. The prototypes are not on
 | H6 | netif ignores DHCP classless routes (option 121) by default; a link may opt in | decided, not implemented |
 | H7 | The README quick start must evaluate (a nix-unit test evaluates it); its assertion stays | implemented round 67 (D76, `test_readmeQuickStart`) |
 | H8 | A rogue router advertisement between two LAN neighbours is layer 2 and out of scope for the router; documented as a limit | active |
-| H9 | Every interface schema version is reset to 1 before the 0.1.x release, with no migration (hard rule 10) | decided, not implemented |
+| H9 | Every interface schema version is reset to 1 before the 0.1.x release, with no migration (hard rule 10) | implemented round 73: every export and fact schema is version 1 |
 | H10 | The target design of `specs/target-design.md` is the direction for netif, routed-fabric, the kube services and the gateways: allow-lists, not drop-lists | implemented by waves 1 to 4 (rounds 62 to 73); fabric step 9 (P5 notrack, I11, the floating pool's `arp_ignore`) and gateway step 7 stay open |
 | H11 | (O1) A transit tunnel is its own outside-class link type; `externalTransit` and `sourceReturn` go | implemented round 69 (D77) |
 | H12 | (O2) A non-member must not reach a pod, also on a kube spine. The guard is a clusterwide Cilium policy rendered by the bootstrap: nft does not see a packet for a pod on the receiving node. This policy is part of the data plane (it amends §3.3 "policy is day-2" when it lands) | implemented round 70 (D78, `clan-outside-to-pods`) |
@@ -3313,12 +3318,12 @@ unless noted) — revoked entries keep one-line reasons for history.
     `mtu`, minus 96, floor 1280. Eval test
     `test_netifPathMtuPreferred`; `<distro>-join-netif` asserts the
     adjacency MTU.)*
-22. `clan.networkFacts` is versioned (schemaVersion 2), non-secret,
+22. `clan.networkFacts` is versioned (schemaVersion 1), non-secret,
     deep-evaluable, and
     identical in meaning to the functional configuration and exports;
     clanServices has no nix-topology dependency, and unknown runtime state
     is never rendered as build-time fact (D57/D59).
-23. k3s/rke2 consume ONLY the generic `node_transport` schemaVersion 2
+23. k3s/rke2 consume ONLY the generic `node_transport` schemaVersion 1
     and never branch on provider service names; admin overrides cannot
     contradict the transport-derived datapath mode, protocol, devices,
     `directRoutingDevice`, MTU, or exposure capabilities (D58).
@@ -3356,7 +3361,7 @@ bootstrap/TLS-dir/join semantics and Cilium resources; shared lib
 supervisor port, add-ons, distro config keys, `services.<distro>`,
 how the CA tree is seeded or synced). FRR/Zebra owns dynamic routes and
 Cilium owns its datapath; the IfState ignore rules preserve those
-ownership boundaries. The generic `node_transport` schemaVersion 2 is
+ownership boundaries. The generic `node_transport` schemaVersion 1 is
 declared OUTSIDE `lib/kube-cluster` as the neutral transport seam (D58).
 Artifact flake = only packaging input and shared nixpkgs/flake-parts
 authority (overlays, distro runtimes, committed manifests, per-system airgap
@@ -3383,17 +3388,17 @@ whole (`podCIDRv4` with `podCIDRv6`, `serviceCIDRv4` with
 overlap; the pod CIDRs are at least a /24 and a /64, the block Cilium's
 pod pool hands each node (eval-asserted).
 region/zone labels default to instance name and must be non-empty.
-`kube_cluster` publishes schemaVersion 4 (revised datapath/exposure
+`kube_cluster` publishes schemaVersion 1 (revised datapath/exposure
 facts per D58/D60 — no shims). It carries identity,
 pod/service CIDRs,
 clusterDNS, mesh group (default = fabric instance), control-domain role,
 fabric source, per-member stable fabric endpoints/topology, pool
 handoff (scope, delivery, blocks, selectors, owner), Cilium-side ASN,
 advertisement facts, and API mirror facts.
-`routed_fabric` (schemaVersion 2) publishes per-node ASN,
+`routed_fabric` (schemaVersion 1) publishes per-node ASN,
 loopback/per-adjacency interface facts, leaf/spine topology, access, and
 border-owned prefixes.
-`node_transport` publishes the generic schemaVersion 2 transport view
+`node_transport` publishes the generic schemaVersion 1 transport view
 (D58): stable dual-stack node addresses,
 instance/endpoint identity,
 every datapath interface keyed by Linux interface name with its MTU,
@@ -4018,7 +4023,7 @@ fabric transit spine.
 
 ### 6.15 Network facts and diagrams (D57)
 `clan.networkFacts` is a neutral NixOS-option interface, not a
-nix-topology interface. Its versioned (schemaVersion 2, D59) schema and
+nix-topology interface. Its versioned (schemaVersion 1, D59) schema and
 read-only leaf options
 are declared by clanServices without any diagram dependency. The service
 that owns a fact populates it from the same resolved configuration used
@@ -4200,7 +4205,7 @@ Current registered VM suites:
   resolution, authenticated external-LB health checks, and
   bidirectional ClusterMesh status;
 - eval seam suite: a third-party overlay implementing `node_transport`
-  schemaVersion 2 is consumed by k3s/rke2 with NO provider service-name
+  schemaVersion 1 is consumed by k3s/rke2 with NO provider service-name
   branching, and contradicting overrides eval-fail (D58);
 - **fabric-topology suite** (D33/D56/D59): member/client/admin
   access independent of topology (route-level only), border filtering,
@@ -4467,7 +4472,7 @@ such as external-dns).
   material, HAProxy health-check material, gitops-hub identities); all
   application-plane secrets are GitOps-owned (D35).
 - **Integrated node transport** — the generic `node_transport`
-  schemaVersion 2 contract (D58) and its one supported profile (D72):
+  schemaVersion 1 contract (D58) and its one supported profile (D72):
   routed-fabric (per-adjacency routed L3 host WireGuard — leaf↔spine
   attachments plus automatic spine↔spine pairs, D51/D59 — carrying
   dual-stack node InternalIPs, API, native pod traffic, FRR/BGP, and
@@ -4559,7 +4564,7 @@ such as external-dns).
   netif links; routed-fabric adjacencies; ClusterMesh peering edges.
   Similar shapes, independent edges (D54). Control-domain edges are a
   fourth, also independent graph (D43/D57).
-- **Network facts** — versioned (schemaVersion 2), non-secret, read-only
+- **Network facts** — versioned (schemaVersion 1), non-secret, read-only
   `clan.networkFacts` NixOS options describing resolved build-time
   networking for optional consumers; runtime-unknown state is explicit
   (D57/D59).

@@ -1,5 +1,5 @@
 # The kube_cluster custom export interface (SPEC §6.2, renamed from
-# rancher_cluster — D45; schemaVersion 4 per D58/D60). Published per
+# rancher_cluster — D45; schemaVersion 1 since the H9 reset). Published per
 # cluster member machine by both distro services (rke2/k3s); consumed by
 # the fleet checks (§6.2 inventory-wide assertions), ClusterMesh peers
 # (mesh.exposure.published endpoints), and routed-fabric (route-policy
@@ -16,8 +16,8 @@ in {
   options = {
     schemaVersion = lib.mkOption {
       type = t.ints.positive;
-      default = 4;
-      description = "kube_cluster export schema version (4 = generic node_transport datapath facts + ClusterMesh placement/exposure facts, D58/D60).";
+      default = 1;
+      description = "Schema version of this export. Reset to 1 for the first frozen design (round 73, H9); bumped on a breaking change.";
     };
 
     name = lib.mkOption {

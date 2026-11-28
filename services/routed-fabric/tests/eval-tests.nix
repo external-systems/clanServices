@@ -173,7 +173,7 @@
       in {
         exports = mkExports {
           kube_cluster = {
-            schemaVersion = 3;
+            schemaVersion = 1;
             name = instanceName;
             ciliumId =
               if second
@@ -2188,8 +2188,8 @@ in {
         );
       };
       expected = {
-        transportVersion = 2;
-        fabricVersion = 2;
+        transportVersion = 1;
+        fabricVersion = 1;
         role = "leaf";
         access = "client";
         adjacencyCount = 2;
@@ -2217,7 +2217,7 @@ in {
       };
       expected = {
         deep = true;
-        schemaVersion = 2;
+        schemaVersion = 1;
         node = "client";
         role = "leaf";
         access = "client";

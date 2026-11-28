@@ -10,7 +10,7 @@ in rec {
   clan = {
     modules.rke2 = module;
     exportInterfaces = {
-      # D58/D72: the NEUTRAL node_transport schemaVersion 2 seam that a
+      # D58/D72: the NEUTRAL node_transport schemaVersion 1 seam that a
       # native transport provider (routed-fabric, or any third-party
       # router) exports. rke2 consumes ONLY this export.
       node_transport = ../../lib/node-transport-interface.nix;

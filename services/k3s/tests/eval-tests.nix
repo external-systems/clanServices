@@ -337,7 +337,7 @@
   );
 
   # --- D58: a THIRD-PARTY overlay implementing the neutral node_transport
-  # schemaVersion 2 seam — k3s must consume it with NO provider branching.
+  # schemaVersion 1 seam — k3s must consume it with NO provider branching.
   # The fake transport publishes a NATIVE profile (local-router exchange,
   # both exposure capabilities) with per-link MTUs to exercise the
   # minimum-MTU derivation.
@@ -392,7 +392,7 @@
       in {
         exports = mkExports {
           node_transport = {
-            schemaVersion = 2;
+            schemaVersion = 1;
             inherit (own) ipv4 ipv6 asn;
             service = "routed-fabric";
             instance = instanceName;
@@ -1284,7 +1284,7 @@ in {
       gammaPool = kubeClusterExport.pools.gamma;
     };
     expected = {
-      schemaVersion = 4;
+      schemaVersion = 1;
       name = "k3s";
       ciliumId = 1;
       meshGroup = "mesh";

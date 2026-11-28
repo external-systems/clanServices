@@ -43,7 +43,7 @@ Transport, the Cilium base with Node IPAM, pools/BGP/FRR,
 ClusterMesh, the bootstrap bundle and its GitOps handoff, the
 control-domain substrate, secrets planes, assertions — all from the shared
 library. Transport facts arrive **only** through the generic
-`node_transport` export (schemaVersion 2); the service never branches on
+`node_transport` export (schemaVersion 1); the service never branches on
 fabric service names (D58). See [Architecture](../architecture/overview.md).
 
 The entire day-1 in-cluster surface is delivered as one kubenix-rendered
@@ -54,7 +54,7 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 Bootstrap, `leaf`/`spine` transport, generic `node_transport` profiles,
 full/selective ClusterMesh, placement/exposure, and read-only
-`clan.networkFacts` schemaVersion 2 are implemented. IfState supplies the
+`clan.networkFacts` schemaVersion 1 are implemented. IfState supplies the
 live static host network. Current hermetic suites pass single/join/HA,
 native data-plane, and the native, selective and external ClusterMesh
 suites. Every suite runs on `routed-fabric`: Cilium tunnel mode and

@@ -43,7 +43,7 @@ fabric's `node_transport` exports. Cross-cluster traffic uses the
 fabric's per-adjacency WireGuard and FRR routes. Clusters referencing
 different fabric instances never mesh; that is the trust-domain boundary.
 Distro services consume **only** the generic `node_transport` export
-(schemaVersion 2) — stable dual-stack node addresses/instance/endpoint,
+(schemaVersion 1) — stable dual-stack node addresses/instance/endpoint,
 datapath interfaces keyed by Linux name with MTU, one
 `directRoutingDevice`, route exchange,
 and exposure capabilities — never the provider-specific `routed_fabric`
@@ -239,7 +239,7 @@ reserved (disabled initially).
 Both distro services publish a `kube_cluster` export per cluster member
 machine (identical content on every member; SPEC.md §6.2). It carries:
 
-- `schemaVersion` — **4**, carrying the revised datapath/exposure facts;
+- `schemaVersion` — **1** (reset in round 73), carrying the revised datapath/exposure facts;
   breaking schema changes ship without compatibility shims;
 - cluster identity: `name` (= instance name), the resolved `ciliumId`, and
   the resolved dual-stack `network.{podCIDRv4,podCIDRv6,serviceCIDRv4,serviceCIDRv6,clusterDNS}`;
@@ -259,14 +259,14 @@ machine (identical content on every member; SPEC.md §6.2). It carries:
   routed-fabric; the fabric separately carries node ASN, per-adjacency
   transport, and router-prefix facts.
 
-The generic **`node_transport` export (schemaVersion 2)** is the only
+The generic **`node_transport` export (schemaVersion 1)** is the only
 transport view distro services consume: stable dual-stack node
 addresses/instance/endpoint; every datapath interface keyed by its Linux
 name with MTU; exactly one `directRoutingDevice`;
 `native.routeExchange = local-router` (daemon-neutral, not
 `local-frr`/`local-bgp`); the independent `internalLoadBalancer` and
 `nodePort` exposure capabilities; and a `port` plus nullable endpoint. The
-provider-specific **`routed_fabric` export (schemaVersion 2)** remains for
+provider-specific **`routed_fabric` export (schemaVersion 1)** remains for
 ASN, topology, adjacencies, ACL, `access`, and `border`. Because there are
 no external consumers and breaking changes need no migration shims, the
 schema stays open with strict validated profiles initially; a third-party

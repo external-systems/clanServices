@@ -1511,7 +1511,7 @@ in {
             lib.mkDefault targetHostValue
           );
           _networkFacts = {
-            schemaVersion = 2;
+            schemaVersion = 1;
             node.name = machine.name;
             netif.${instanceName} = {
               endpoint = machineEndpoint;

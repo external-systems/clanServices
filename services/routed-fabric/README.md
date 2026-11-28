@@ -16,7 +16,7 @@ Status: the `leaf`/`spine` contract (D59) is implemented —
 `roles.leaf`/`roles.spine`, the symmetric derived graph (automatic
 spine↔spine pairs, default all-spine leaf attachment, explicit
 `settings.spines` subset), and `routed_fabric`/`networkFacts`
-schemaVersion 2. IfState owns the loopback, per-adjacency WireGuard
+schemaVersion 1. IfState owns the loopback, per-adjacency WireGuard
 links, static policy routes/rules, and forwarding sysctls; FRR/Zebra owns
 dynamic routes. The hermetic two-spine/three-leaf VM suite passes
 transport, RIB/FIB, MTU, and spine HA failure/restore checks.
@@ -126,10 +126,10 @@ command.
 ## Exports
 
 Per machine: `peer.hosts` (stable dual-stack fabric addresses),
-`node_transport` (schemaVersion 2, D58 — native/local-router with
+`node_transport` (schemaVersion 1, D58 — native/local-router with
 `service`/`instance` identity, `internalLoadBalancer` + `nodePort`; datapath interfaces keyed by actual
 Linux interface name, each with its MTU; exactly one
-`directRoutingDevice`), and `routed_fabric` (schemaVersion 2, D59 —
+`directRoutingDevice`), and `routed_fabric` (schemaVersion 1, D59 —
 per-node ASN, stable addresses, leaf/spine topology, access, border
 facts, loopback, per-adjacency interface/transfer-prefix/MTU/port/
 endpoint/AllowedIPs facts). No secrets are exported.

@@ -112,7 +112,7 @@ The NixOS module does not open BGP or BFD firewall ports automatically.
 ## The transport seam (D58)
 
 Transport is a generic, neutral **`node_transport` export
-(schemaVersion 2)** — stable dual-stack node addresses/instance/endpoint,
+(schemaVersion 1)** — stable dual-stack node addresses/instance/endpoint,
 datapath interfaces keyed by Linux interface name with MTU, one
 `directRoutingDevice`, `native.routeExchange` (only `local-router`,
 daemon-neutral — not
