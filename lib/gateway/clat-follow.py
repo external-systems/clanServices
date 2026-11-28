@@ -165,7 +165,8 @@ def pace(started, period):
 
 
 def follow(config):
-    beacons = {entry["address"]: ipaddress.IPv6Network(entry["pool6"]) for entry in config["beacons"]}
+    # printed short: the beacon is `<pool6>::192.0.0.170` (G33)
+    beacons = {str(ipaddress.IPv6Address(entry["address"])): ipaddress.IPv6Network(entry["pool6"]) for entry in config["beacons"]}
     follower = Follower(beacons, config["missing"])
     jool = ["ip", "netns", "exec", config["netns"], "jool_siit", "-i", config["instance"], "global"]
     while True:

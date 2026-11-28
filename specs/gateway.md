@@ -197,6 +197,9 @@ round 72, the one-shot PR).
   "the delegation is lost" (an empty PD file, netif N16): no boot
   marker and no `systemd-run`; the boot window is 120 s of uptime and a
   static timer runs the hook at 125 s.
+- **G33:** the beacon is inside `pool6` (`<pool6>::192.0.0.170`, a DNAT
+  to CoreDNS on `fd64::1:5364`); the role option `address` and its
+  assertion are gone. Probe P4 ran first (`nat-gateway-kube`).
 - **G32:** zones reach the fabric by one option. `zones.<name>.fabric`
   replaces `unzoned.zones`; `unzoned.source` is `fabricSource`. A
   fabric zone's host keeps its address towards the machine's own pods
@@ -1391,6 +1394,42 @@ any code (AGENTS.md rule 3).
   default-deny phase (zone `servers` without `fabric` reaches no pod);
   nix-unit `test_node`, `test_fabricZoneFact`, `test_fabricDefaultOff`.
   NOT-RUN until the one-shot full run, with kube step 7's policy)*
+
+- **G33 The beacon is inside the gateway's own `pool6`** (round G14;
+  `specs/design-gateway.md` §4 d, step 8; probe P4). Amends G24.
+  - **Address.** `<pool6>::192.0.0.170`, the RFC 7050 address inside
+    the gateway's /96 (`lib/gateway/beacon.nix`). The gateway's table
+    `inet nat64` turns a query to it (TCP and UDP port 53) into one for
+    CoreDNS on the translator link's host side, `[fd64::1]:5364`, in a
+    `nat prerouting` chain at `dstnat`, before the packet would be
+    routed into the namespace. Connection tracking undoes it on the
+    way back, so the answer comes from the beacon's address.
+  - **Why.** An answer now proves the route to that gateway's `pool6`
+    works. With a separate address a gateway whose `pool6` route was
+    black-holed upstream still looked alive, and its clients stayed.
+  - **Gone.** The role option `address`, the "a static address netif
+    declares" and "outside pool6" assertions, and CoreDNS's
+    `CAP_NET_BIND_SERVICE` (an unprivileged port). `ip_nonlocal_bind`
+    stays: `fd64::1` may still be tentative when CoreDNS starts.
+  - **Unchanged.** The allowlist: the DNAT applies to every source, and
+    the input chain drops an undeclared one (`beacon-undeclared`). A
+    withdrawn beacon (CoreDNS stopped) answers "connection refused" at
+    once. The follower asks each gateway's beacon by address, never a
+    resolver; it prints the address short.
+  - **Probe P4 (VERIFIED-VM, 2026-11-28).** `nat-gateway-kube` with the
+    DNAT added by hand on the gateway that is a k3s node: beta's host
+    (UDP and TCP) and a pod on beta got the two RFC 7050 records from
+    the address inside `pool6`; conntrack showed the reply from the
+    listener rewritten to the `pool6` address; with the listener
+    stopped dig said "connection refused".
+  *(implemented round G14; `nat-gateway-kube` phase "G33" (host, TCP
+  and UDP, and pod; the DNAT seen in conntrack); `nat-gateway` (every
+  `assert_gateway`: the beacon answers at its `pool6` address, not at
+  the gateway's own; an undeclared source moves `beacon-undeclared`),
+  the three failover suites (the beacon by its new address),
+  `nat-gateway-hostile` N02 (no port on the gateway's own address; only
+  53 on the beacon's); nix-unit `test_beaconInPool6`. NOT-RUN until the
+  one-shot full run)*
 
 ## 3. Invariants (target)
 

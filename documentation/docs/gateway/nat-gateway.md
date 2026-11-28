@@ -204,7 +204,10 @@ connection inwards.
 - **A health beacon** tells clients a gateway is fine. While healthy,
   the gateway answers one name, `ipv4only.arpa`, with its own prefix.
   When sick, it stops answering at once. The beacon answers nothing
-  else; it is not a DNS server for the client.
+  else; it is not a DNS server for the client. Its address is inside
+  the gateway's own prefix (`<pool6>::192.0.0.170`, G33), so an answer
+  also proves the route to that prefix works. There is no `address`
+  setting any more.
 - **A client's CLAT follows a live gateway.** A small check asks the
   beacons. When its gateway's beacon has not answered for 60 s, it
   moves the CLAT to a gateway whose beacon answered 5 of the last 10

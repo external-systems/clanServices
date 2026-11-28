@@ -524,7 +524,6 @@
         roles = {
           gateway.machines.gamma.settings = {
             pool6 = "2001:db8:a1:0:64::/96";
-            address = "2001:db8:c::3";
           };
           client.machines = {
             alpha.settings.clat.address = "2001:db8:c::c1a7";

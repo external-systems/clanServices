@@ -34,6 +34,15 @@
   # the translator's own addresses on its link (IfState, below)
   inner4 = "192.0.0.2";
   inner6 = "fd64::2";
+  # the host's own address on that link
+  outer6 = "fd64::1";
+  # G33: the beacon is `<pool6>::192.0.0.170`; CoreDNS listens on the
+  # host side of the translator's link, an unprivileged port
+  beacon =
+    if pool6Valid
+    then import ./beacon.nix {inherit lib;} cfg.pool6
+    else "::";
+  beaconPort = 5364;
   quoted = links: "{ ${lib.concatMapStringsSep ", " (link: ''"${link}"'') links} }";
   # a source that is in no set of the allowlist
   undeclared = "ip6 saddr != @trusted ip6 saddr != @default ip6 saddr != @custom";
@@ -103,7 +112,6 @@
     );
   in
     parsed.success && parsed.value;
-  addressInPool6 = pool6Valid && ip.isIpv6 cfg.address && c.contains cfg.pool6 "${cfg.address}/128";
   privateTargets = builtins.filter (target: !(ip.isIpv4 target) || lib.any (range: c.contains range "${target}/32") private) cfg.health.targets;
   # G5: a meter holds one entry per /64
   per64 = "ip6 saddr & ffff:ffff:ffff:ffff::";
@@ -148,8 +156,8 @@
     beacon = "${names.nat64.beacon}.service";
   });
   corefile = pkgs.writeText "nat64-beacon.Corefile" ''
-    ipv4only.arpa:53 {
-      bind ${cfg.address}
+    ipv4only.arpa:${toString beaconPort} {
+      bind ${outer6}
       hosts /run/${names.nat64.runtime}/ipv4only.hosts {
         ttl 30
         reload 1s
@@ -165,10 +173,11 @@ in {
       example = "2001:db8:a1:0:64::/96";
       description = "The gateway's own /96, inside a prefix routed to the machine (G4).";
     };
-    address = mkOption {
+    beacon = mkOption {
       type = types.str;
-      example = "2001:db8:a1::1";
-      description = "An IPv6 address of the gateway that clients reach; the health beacon binds it (G24).";
+      readOnly = true;
+      default = beacon;
+      description = "The health beacon's address, `<pool6>::192.0.0.170` (G24, G33). Clients ask it for `ipv4only.arpa`.";
     };
     uplinks = mkOption {
       type = types.listOf types.str;
@@ -266,10 +275,6 @@ in {
         message = "nat-gateway: pool6 '${cfg.pool6}' is not a /96 network with its host bits zero outside ::/8, fe80::/10 and ff00::/8 (specs/gateway.md G4)";
       }
       {
-        assertion = ip.isIpv6 cfg.address && !addressInPool6;
-        message = "nat-gateway: the gateway's address '${cfg.address}' is not an IPv6 address outside its pool6 ${cfg.pool6}: inside its pool6 it is routed into the translator (specs/gateway.md G24)";
-      }
-      {
         assertion = privateTargets == [];
         message = "nat-gateway: health target(s) ${toString privateTargets} are not public IPv4 addresses: the translator refuses them (`nat64-private`), so the gateway would never be healthy (specs/gateway.md §14.3)";
       }
@@ -298,7 +303,8 @@ in {
       kernel.sysctl = {
         "net.ipv4.conf.all.forwarding" = 1;
         "net.ipv6.conf.all.forwarding" = 1;
-        # the beacon binds the gateway's address before DAD has finished
+        # the beacon binds fd64::1, which may still be tentative when it
+        # starts
         "net.ipv6.ip_nonlocal_bind" = 1;
       };
     };
@@ -326,8 +332,9 @@ in {
           oifname "${host}" ip6 daddr ${cfg.pool6} accept
           iifname "${host}" oifname ${quoted cfg.uplinks} accept
         '';
+        # G33: what the `beacon` chain turned into a query for CoreDNS
         extraInputRules = ''
-          ip6 daddr ${cfg.address} meta l4proto { tcp, udp } th dport 53 accept
+          ip6 daddr ${outer6} meta l4proto { tcp, udp } th dport ${toString beaconPort} accept
         '';
       };
       nftables.tables.${table} = {
@@ -424,10 +431,18 @@ in {
             # the second layer: stays at 0, `nat64-private` refuses first
             ip daddr @private4 counter reject with icmp type net-prohibited comment "nat64-private-post"
           }
+          # G33: a query to the beacon inside pool6 is answered here, not
+          # routed into the translator. The answer leaves with the
+          # beacon's address (connection tracking undoes the DNAT), so a
+          # client that hears it knows the route to this pool6 works.
+          chain beacon {
+            type nat hook prerouting priority dstnat; policy accept;
+            ip6 daddr ${beacon} meta l4proto { tcp, udp } th dport 53 dnat ip6 to [${outer6}]:${toString beaconPort} comment "beacon"
+          }
           chain input {
             type filter hook input priority -10; policy accept;
             # the health beacon answers declared clients only (G24)
-            ip6 daddr ${cfg.address} meta l4proto { tcp, udp } th dport 53 ${undeclared} counter drop comment "beacon-undeclared"
+            ip6 daddr ${outer6} meta l4proto { tcp, udp } th dport ${toString beaconPort} ${undeclared} counter drop comment "beacon-undeclared"
             # the answers to the health check's own pings
             iifname "${host}" meta nfproto ipv6 ct state established,related accept
             iifname "${host}" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
@@ -625,8 +640,8 @@ in {
         serviceConfig = {
           ExecStart = "${lib.getExe pkgs.coredns} -conf ${corefile}";
           DynamicUser = true;
-          AmbientCapabilities = ["CAP_NET_BIND_SERVICE"];
-          CapabilityBoundingSet = ["CAP_NET_BIND_SERVICE"];
+          # G33: an unprivileged port, no capability
+          CapabilityBoundingSet = [""];
           NoNewPrivileges = true;
         };
       };

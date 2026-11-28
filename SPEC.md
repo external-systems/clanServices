@@ -13,6 +13,10 @@ commit per step. The contract is `specs/gateway.md` (round G14):
   the first 120 s of uptime) from "the delegation is lost" (an empty
   PD file, written by netif N16 as amended); a static timer rechecks at
   125 s. `hostile-router` R23, R24.
+- **G33** the NAT64 health beacon is inside the gateway's `pool6`
+  (`<pool6>::192.0.0.170`, a DNAT to CoreDNS on `fd64::1:5364`), so an
+  answer proves the `pool6` route works; the role option `address` is
+  gone. Probe P4 ran first (`nat-gateway-kube`, VERIFIED-VM).
 - **G32** zones reach the fabric by one option: `zones.<name>.fabric`
   replaces `unzoned.zones`, `unzoned.source` is `fabricSource`. H21's
   contract with kube (`specs/target-design.md` §3): the label

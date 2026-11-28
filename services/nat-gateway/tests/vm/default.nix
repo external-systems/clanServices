@@ -354,12 +354,10 @@ in {
             gateway.machines = {
               gw1.settings = {
                 pool6 = pool1;
-                address = "2001:db8:c::1";
                 health.targets = targets.gw1;
               };
               gw2.settings = {
                 pool6 = pool2;
-                address = "2001:db8:c::2";
                 health.targets = targets.gw2;
                 limits.default = lowLimits;
               };
@@ -423,6 +421,8 @@ in {
         def __init__(self, machine, addr, pool, v4, targets):
             self.machine, self.addr, self.v4, self.targets = machine, addr, v4, targets
             self.pool = ipaddress.IPv6Network(pool)
+            # G33: the beacon is inside the gateway's /96 (RFC 7050)
+            self.beacon = str(self.pool[0xc00000aa])
             self.server = embed(self, "198.51.100.80")
             # RFC 7050: what `ipv4only.arpa` must answer
             self.named = sorted(embed(self, known) for known in ["192.0.0.170", "192.0.0.171"])
@@ -503,14 +503,14 @@ in {
 
 
     def names_prefix(gateway):
-        return f"dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{gateway.addr} | grep -Fx '{gateway.named[0]}' >/dev/null"
+        return f"dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{gateway.beacon} | grep -Fx '{gateway.named[0]}' >/dev/null"
 
 
     def beacon_closed(gateway, flags=""):
         """The beacon answers a query with an error at once, not with
         silence. dig exits 9 then, and the driver's shell runs with
         pipefail."""
-        return f"(dig {flags} +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.addr} 2>&1 || true) | grep -i 'connection refused' >/dev/null"
+        return f"(dig {flags} +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon} 2>&1 || true) | grep -i 'connection refused' >/dev/null"
 
 
     def clat_gateway(machine=client):
@@ -597,10 +597,12 @@ in {
             source.succeed(f"ping -c2 -W2 {server}")
             source.succeed(udp(server))
         # G24: the beacon names the /96 and answers nothing else
-        answer = sorted(client.succeed(f"dig @{gateway.addr} ipv4only.arpa AAAA +short").split())
+        answer = sorted(client.succeed(f"dig @{gateway.beacon} ipv4only.arpa AAAA +short").split())
         assert answer == gateway.named, answer
+        # G33: the beacon is no longer on the gateway's own address
+        client.fail(f"dig +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.addr}")
         for flags in ["", "+tcp"]:
-            status = client.succeed(f"dig {flags} +time=2 +tries=1 AAAA example.org @{gateway.addr} | grep -o 'status: [A-Z]*'").strip()
+            status = client.succeed(f"dig {flags} +time=2 +tries=1 AAAA example.org @{gateway.beacon} | grep -o 'status: [A-Z]*'").strip()
             assert status == "status: REFUSED", f"{flags}: {status}"
         # G2: an undeclared source reaches the gateway, but not the
         # translator, with any protocol. Every packet is counted.
@@ -613,7 +615,7 @@ in {
         # G24: nor the beacon
         for shape, flags in [("beacon udp", ""), ("beacon tcp", "+tcp")]:
             before = counted(machine, "beacon-undeclared")
-            outsider.fail(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.addr}")
+            outsider.fail(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}")
             dropped[shape] = counted(machine, "beacon-undeclared") - before
         print(f"FINDING {machine.name} dropped from the undeclared source: {dropped}")
         # two echo requests, one datagram, one query; TCP repeats its SYN
@@ -983,11 +985,11 @@ in {
             records = liar.machine.succeed("cat /run/nat64-gateway/ipv4only.hosts")
             liar.machine.succeed("printf '2001:db8:bad::c000:aa ipv4only.arpa\\n2001:db8:bad::c000:ab ipv4only.arpa\\n' > /run/nat64-gateway/ipv4only.hosts")
             try:
-                trusted.wait_until_succeeds(f"dig +short AAAA ipv4only.arpa @{liar.addr} | grep -F '2001:db8:bad::' >/dev/null", timeout=30)
+                trusted.wait_until_succeeds(f"dig +short AAAA ipv4only.arpa @{liar.beacon} | grep -F '2001:db8:bad::' >/dev/null", timeout=30)
                 # a follower that starts asks every beacon
                 client.succeed("systemctl restart clat-follow.service")
                 client.succeed("ip netns exec clat jool_siit -i clat global update pool6 2001:db8:eeee::/96")
-                client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | grep -F \"{liar.addr} names 2001:db8:bad::/96, not its gateway's {liar.pool}: ignored\" >/dev/null", timeout=30)
+                client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | grep -F \"{liar.beacon} names 2001:db8:bad::/96, not its gateway's {liar.pool}: ignored\" >/dev/null", timeout=30)
                 assert moves() == before
             finally:
                 liar.machine.succeed(f"printf '%s' '{records}' > /run/nat64-gateway/ipv4only.hosts")
@@ -1048,7 +1050,7 @@ in {
             before = moves()
             pid = follower_pid()
             client.succeed("systemctl restart clat-follow.service")
-            client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | tail -n 2 | grep -F 'is named by {second.addr}' >/dev/null", timeout=30)
+            client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | tail -n 2 | grep -F 'is named by {second.beacon}' >/dev/null", timeout=30)
             assert follower_pid() != pid
             holds_for(client, stays(second, before), 15, interval=2)
 
@@ -1253,7 +1255,8 @@ in {
             current, candidate = clat_gateway(), other(clat_gateway())
             before = moves()
             # silent, not refused: the queries vanish
-            current.machine.succeed(f"nft 'add table inet silence; add chain inet silence input {{ type filter hook input priority -50; }}; add rule inet silence input ip6 daddr {current.addr} meta l4proto {{ tcp, udp }} th dport 53 drop'")
+            # before the beacon's DNAT (G33): the queries vanish on arrival
+            current.machine.succeed(f"nft 'add table inet silence; add chain inet silence input {{ type filter hook prerouting priority -150; }}; add rule inet silence input ip6 daddr {current.beacon} meta l4proto {{ tcp, udp }} th dport 53 drop'")
             candidate.machine.succeed("tc qdisc add dev eth1 root netem loss 10%")
             try:
                 took = seconds_until(client, clat_on(candidate), limit=FOLLOW_AFTER + 120, interval=1)
@@ -1337,7 +1340,9 @@ in {
             found = scan(outsider, G1.addr)
             verdict("N01 an undeclared host finds no TCP port open on the gateway", not found, f"open: {found}")
             found = scan(client, G1.addr)
-            verdict("N02 a declared client finds only the beacon (53) open on the gateway", [p for p in found if p != 53] == [], f"open: {found}")
+            verdict("N02 a declared client finds no TCP port open on the gateway's own address (the beacon is inside pool6, G33)", not found, f"open: {found}")
+            found = scan(client, G1.beacon)
+            verdict("N02 a declared client finds only the beacon (53) open on the beacon's address inside pool6", found == [53], f"open: {found}")
             found = scan(server4, G1.v4)
             verdict("N03 the IPv4 side finds no TCP port open on the gateway", not found, f"open: {found}")
             server4.succeed(f"ip route add 192.0.0.0/24 via {G1.v4}")

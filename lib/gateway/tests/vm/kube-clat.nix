@@ -362,7 +362,6 @@
       roles = {
         gateway.machines.gw.settings = {
           pool6 = pool;
-          address = gwInside;
           health.targets = [
             "198.51.100.80"
             "198.51.100.90"

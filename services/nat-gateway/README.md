@@ -7,7 +7,9 @@ IPv4 reach for clan machines that have no IPv4 on their network cards
   namespace of its own, a source allowlist built from the clients, a
   rate limit per source in two tiers, a health check through the
   translator, and a health beacon that answers `ipv4only.arpa` and
-  nothing else.
+  nothing else. The beacon's address is inside the gateway's own
+  `pool6`: `<pool6>::192.0.0.170` (the RFC 7050 address). An answer
+  therefore also proves that the route to that `pool6` works.
 - **client**: an IPv6-only machine. A CLAT (Jool SIIT) turns its IPv4
   into IPv6 towards one gateway; a follower moves it to a live gateway
   when the current one's beacon has been gone for 60 s.
@@ -60,12 +62,10 @@ inventory.instances.nat64 = {
   roles.gateway.machines = {
     gw1.settings = {
       pool6 = "2001:db8:a1:0:64::/96";
-      address = "2001:db8:a1::1";
       health.targets = ["1.1.1.1" "8.8.8.8" "9.9.9.9"];
     };
     gw2.settings = {
       pool6 = "2001:db8:a2:0:64::/96";
-      address = "2001:db8:a2::1";
       health.targets = ["1.0.0.1" "8.8.4.4" "149.112.112.112"];
     };
   };
