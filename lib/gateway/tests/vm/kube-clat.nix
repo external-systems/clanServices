@@ -1283,11 +1283,11 @@ in
                           drop_query = "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg metrics list -o json | jq -c '[.[] | select(.name == \"cilium_drop_count_total\" and .labels.reason == \"Policy denied by denylist\") | .value] | add'"
                           kubectl(f"label pod anchor-{name} clan.lol/outside=allow")
                           time.sleep(20)
-                          again, drops = private_refused(), alpha.execute(f"{K} {drop_query} 2>&1")[1].strip()
+                          again, denied = private_refused(), alpha.execute(f"{K} {drop_query} 2>&1")[1].strip()
                           started = time.monotonic()
                           status_l, out_l = pod_exec(name, f"wget -T 4 -qO- http://{private}/", timeout=10)
                           took_l = time.monotonic() - started
-                          print(f"FINDING D78 and ICMP errors: unlabelled: {now - refused} refused SYNs; labelled outside=allow: rc={status_l} in {took_l:.1f} s, {private_refused() - again} refused, denylist drops {drops} -> {alpha.execute(f'{K} {drop_query} 2>&1')[1].strip()}; output {out_l!r}")
+                          print(f"FINDING D78 and ICMP errors: unlabelled: {now - refused} refused SYNs; labelled outside=allow: rc={status_l} in {took_l:.1f} s, {private_refused() - again} refused, denylist drops {denied} -> {alpha.execute(f'{K} {drop_query} 2>&1')[1].strip()}; output {out_l!r}")
                           kubectl(f"label pod anchor-{name} clan.lol/outside-")
                           time.sleep(20)
                           refused = private_refused()

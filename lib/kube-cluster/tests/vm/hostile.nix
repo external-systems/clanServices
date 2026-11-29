@@ -348,6 +348,21 @@ in {
         return [ip for ip in ips if ":" not in ip][0], [ip for ip in ips if ":" in ip][0]
 
 
+    def without_outside_policy(probe, restore):
+        """Run `probe` with the pod `web` labelled clan.lol/outside=allow,
+        so the policy clan-outside-to-pods (D78) lets it through and a
+        control proves the nft wall alone. `restore` puts the nft wall
+        back; then the label goes, and the policy is given time to close
+        again (K05d closed within 13 s)."""
+        alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside=allow")
+        try:
+            return probe()
+        finally:
+            restore()
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+            alpha.succeed("sleep 20")
+
+
     def pod_netns(node, pod):
         """`ip netns exec <the pod's namespace>` on the pod's node."""
         ipv4, _ = pod_ips(pod)
@@ -491,10 +506,14 @@ in {
             dropped = {node.name: drops(node, KUBE_TABLE, OUTSIDE_TO_CLUSTER) - before[node.name] for node in cluster}
             control("K05/K06 the outsider's packets for the pod reach beta and its kube table drops them", dropped["beta"] >= 3, f"beta dropped +{dropped['beta']}")
             control("K07 the outsider's packets for the ClusterIP reach alpha and its kube table drops them", dropped["alpha"] >= 1, f"alpha dropped +{dropped['alpha']}")
-            table_off(beta, KUBE_TABLE)
-            code, _ = outsider.execute(f"nc -z -w 3 {web4} 8080")
-            tables_on(beta)
-            control("K05 without beta's kube table the outsider connects to the pod", code == 0, f"rc={code}")
+            # control: the kube table alone stops it. The policy
+            # clan-outside-to-pods (D78) is a second wall behind it, so the
+            # control opens that one with the label first.
+            def connects_without_kube_table():
+                table_off(beta, KUBE_TABLE)
+                return seconds_until(outsider, f"nc -z -w 3 {web4} 8080", limit=60, interval=3)
+            opened = without_outside_policy(connects_without_kube_table, lambda: tables_on(beta))
+            control("K05 without beta's kube table (the pod labelled clan.lol/outside=allow) the outsider connects to the pod", opened is not None, f"connected after {opened} s")
             for name in ["alpha", "beta"]:
                 code, _ = outsider.execute(f"nc -z -w 3 {underlay[name]} {node_port}")
                 verdict(f"K08 NodePort {node_port} on {name}'s underlay address does not answer the outsider", code != 0)
@@ -708,11 +727,14 @@ in {
                 # control: the packets reached the spine's guard and that rule dropped them
                 control(f"K40/K11f the spine's link contract dropped mallory's packets for the pod ({label})", dropped >= 3, f"contract drops +{dropped}")
             # control: without the spine's guard table the same request is served
-            table_off(alpha, FABRIC_TABLE)
-            served = http_code(mallory, f"http://{web4}:8080/", header=f"--interface {fabric['mallory']['ipv4']}")
-            tables_on(alpha)
+            # (the pod labelled clan.lol/outside=allow: the policy of D78 is
+            # the second wall)
+            def served_without_guard():
+                table_off(alpha, FABRIC_TABLE)
+                return seconds_until(mallory, f"curl -s -m 3 -o /dev/null --interface {fabric['mallory']['ipv4']} http://{web4}:8080/", limit=60, interval=3)
+            served = without_outside_policy(served_without_guard, lambda: tables_on(alpha))
             probe_counters()
-            control("K40/K11f without the spine's guard table the client leaf gets an answer from the pod on beta", served != "000", f"HTTP {served}")
+            control("K40/K11f without the spine's guard table (the pod labelled clan.lol/outside=allow) the client leaf gets an answer from the pod on beta", served is not None, f"served after {served} s")
 
             # a pod on the spine itself: Cilium delivers it before netfilter
             # (K41); the clusterwide policy `clan-outside-to-pods` is the

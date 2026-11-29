@@ -1885,7 +1885,13 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
     the path; a link without a table takes no router (`nogateway`), so
     its lease proves nothing; DHCPv6 carries no route (round 73 fix,
     `netif-dhcp` "a change of the DHCP client alone": a lease of the
-    other link, with no router, had proved IPv4). A family with no declared path needs nothing. So a
+    other link, with no router, had proved IPv4). netif renders no
+    table default for a lease yet (N21, open): until it does, the route
+    comes from the operator, and it must not wait for
+    `ifstate.service`, or the boot guard can never see it
+    (`gateway-dual-wan` "a reboot with the primary's ISP dead": its
+    stand-in `wan-routes` waited, and the boot ended unverified). A
+    family with no declared path needs nothing. So a
     dual-WAN router with one dead WAN commits; with both dead it exits 4
     and the verdict names every path (`no IPv4 path out works`). A
     default route, gateway or neighbour of another owner (BGP, Cilium,

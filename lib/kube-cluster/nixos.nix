@@ -252,10 +252,12 @@
       };
       # after a good start (the distro units are Type=notify): record
       # the token this server runs with. `-`: a failed write never fails
-      # the server.
+      # the server. Root only: the hash of a secret is nobody else's
+      # business (K30).
       "${lib.removeSuffix ".service" serverUnit}".serviceConfig.ExecStartPost = [
         "-${pkgs.writeShellScript "${unitName}-write" ''
           set -eu
+          umask 077
           ${env}
           ${coreutils}/mkdir -p "$(${coreutils}/dirname "$STAMP")"
           ${hash} > "$STAMP.tmp"

@@ -36,11 +36,12 @@ branch) and the schema reset.** One commit per topic:
   with its control (beta sees the client's own address on the way to
   its labelled pod). nix-unit `test_node` (`untranslated`),
   `test_fabricOrigin`.
-- **D79 The fabric origin is a default allowed source; ClusterMesh
+- **D79 The fabric origin is an allowed source; ClusterMesh
   under CIS.** The networks a cluster's fabric carries for a service
   (`fabric_origin`, a router's fabric zones) join the members and the
-  pods as default allowed sources of a Service front, derived from the
-  exports (no hand copy into `nodePorts.allowedSources`). The backends
+  pods as allowed sources of a Service front, derived from the
+  exports (no hand copy into `nodePorts.allowedSources`). The default
+  ranges of a Service without its own stay the members and the pods. The backends
   still need `clan.lol/outside=allow`. Under rke2's CIS profile the
   bundle adds the CiliumNetworkPolicy `clan-clustermesh-apiserver`
   (the ClusterMesh API Service's own ranges and the node entities, on
@@ -545,7 +546,7 @@ findings are `specs/probes/2026-11-27/`. The prototypes are not on
 | H10 | The target design of `specs/target-design.md` is the direction for netif, routed-fabric, the kube services and the gateways: allow-lists, not drop-lists | implemented by waves 1 to 4 (rounds 62 to 73); fabric step 9 (P5 notrack, I11, the floating pool's `arp_ignore`) and gateway step 7 stay open |
 | H11 | (O1) A transit tunnel is its own outside-class link type; `externalTransit` and `sourceReturn` go | implemented round 69 (D77) |
 | H12 | (O2) A non-member must not reach a pod, also on a kube spine. The guard is a clusterwide Cilium policy rendered by the bootstrap: nft does not see a packet for a pod on the receiving node. This policy is part of the data plane (it amends §3.3 "policy is day-2" when it lands) | implemented round 70 (D78, `clan-outside-to-pods`) |
-| H13 | (O3, refines H2) No custom eBPF. Every outside-facing Service is type LoadBalancer with source ranges; Cilium guards every front by them; admission policies refuse NodePort Services, `externalIPs` and missing ranges, and fill in the default (members and pods) | implemented round 70 (D78); fabric zones as default sources round 73 (D79) |
+| H13 | (O3, refines H2) No custom eBPF. Every outside-facing Service is type LoadBalancer with source ranges; Cilium guards every front by them; admission policies refuse NodePort Services, `externalIPs` and missing ranges, and fill in the default (members and pods) | implemented round 70 (D78); fabric zones as allowed sources round 73 (D79) |
 | H14 | (O4) Pod Security default: enforce `baseline`, warn `restricted`; a namespace label opts out | implemented round 70 (D78) |
 | H15 | (O5) netif: a new configuration must prove itself or the machine stays on the last good one; a declared one-shot override covers a planned move | implemented round 71 (netif N51); reachability, not every path, round 73 |
 | H16 | (O6) No `accept_dad = 0`. `arp_ignore = 1` and `arp_announce = 2` on fabric members and netif links | fabric members implemented round 66 (D75); netif links implemented round 71 (N53) |
@@ -3224,6 +3225,15 @@ unless noted) — revoked entries keep one-line reasons for history.
     the exports: a zone the owner opened to the fabric is a source a
     Service may name, with no second list to keep in step. The second
     gate is unchanged: the backends need `clan.lol/outside=allow` (H21).
+  - **Defaults stay the least** (full VM run, round 73). The mutating
+    policy gives a Service without ranges the members and the pods
+    only; the fabric origins and `nodePorts.allowedSources` are
+    allowed, never default. The first build gave the whole allowed set
+    as the default, and `<distro>-hostile` K10n, K13 and K17 caught it:
+    mallory (in `nodePorts.allowedSources` for K11o) reached `web`'s
+    NodePort and LoadBalancer addresses. `bundle.nix` takes
+    `serviceSources = { defaults; allowed; }`; nix-unit
+    `test_serviceSourcesFabricOrigin` checks the default patch.
   - **ClusterMesh under CIS.** RKE2's CIS profile renders a
     NetworkPolicy in `kube-system` that admits pods of `kube-system`
     only, which would cut every ClusterMesh peer off the

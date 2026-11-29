@@ -665,9 +665,12 @@ in rec {
   # (`bpf-lb-source-range-all-types`) enforces them on every front, so:
   #   - type NodePort and `externalIPs` are refused: they answer every
   #     source;
-  #   - a LoadBalancer Service without ranges gets `sources` (the
-  #     mutating policy), and every range must lie inside `sources` (the
-  #     validating policy).
+  #   - a LoadBalancer Service without ranges gets `defaults` (the
+  #     members and the pods; the mutating policy), and every range must
+  #     lie inside `allowed` (the validating policy): the defaults, the
+  #     fabric origins and nodePorts.allowedSources. An allowed source
+  #     outside the defaults reaches a Service that names it, never one
+  #     that took the defaults.
   # Ranges judge sources outside the cluster only: a member or a pod is
   # translated at connect() and never judged. A namespace labelled
   # `clan.lol/service-sources=any` is not judged; `kube-system` is not
@@ -677,11 +680,10 @@ in rec {
   serviceSourcesName = "clan-service-sources";
   mkServiceSourceResources = {
     manifestLabels,
-    # CIDRs, both families: the members, the pod CIDRs, the operator's
-    # nodePorts.allowedSources
+    # CIDRs, both families: { defaults; allowed; }
     sources,
   }: let
-    cel = "[${lib.concatMapStringsSep ", " (cidr: "'${cidr}'") sources}]";
+    celOf = cidrs: "[${lib.concatMapStringsSep ", " (cidr: "'${cidr}'") cidrs}]";
     resourceRules = [
       {
         apiGroups = [""];
@@ -723,7 +725,7 @@ in rec {
           mutations = [
             {
               patchType = "JSONPatch";
-              jsonPatch.expression = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${cel}}]";
+              jsonPatch.expression = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${celOf sources.defaults}}]";
             }
           ];
         };
@@ -743,7 +745,7 @@ in rec {
           variables = [
             {
               name = "allowed";
-              expression = cel;
+              expression = celOf sources.allowed;
             }
             {
               name = "ranges";
@@ -1140,7 +1142,8 @@ in rec {
     mesh,
     # D78: render the outside-to-pods policy (outsideIngress.policy)
     outsidePolicy ? true,
-    # D78: the CIDRs that may reach a Service front (members, pods,
+    # D78: who may reach a Service front, { defaults; allowed; } (the
+    # members and pods; also the fabric origins and
     # nodePorts.allowedSources); null renders no admission policy
     serviceSources ? null,
   }: let

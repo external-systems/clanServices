@@ -848,15 +848,20 @@ in {
     };
   };
 
-  # D79: a router's fabric zones on the cluster's fabric are default
-  # allowed sources of a Service front (delta is a router on the same
-  # fake fabric as alpha's cluster)
+  # D79: a router's fabric zones on the cluster's fabric are allowed
+  # sources of a Service front (delta is a router on the same fake
+  # fabric as alpha's cluster); the default ranges stay the members and
+  # the pods
   test_serviceSourcesFabricOrigin = let
+    objsOf = evaled: builtins.fromJSON evaled.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s-a.bundleJson;
     allowedOf = evaled: let
-      objs = builtins.fromJSON evaled.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s-a.bundleJson;
-      vap = lib.findFirst (o: o.kind == "ValidatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null objs;
+      vap = lib.findFirst (o: o.kind == "ValidatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null (objsOf evaled);
     in
       (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+    defaultOf = evaled: let
+      map' = lib.findFirst (o: o.kind == "MutatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null (objsOf evaled);
+    in
+      (builtins.head map'.spec.mutations).jsonPatch.expression;
     fabricZone = mkEvaled (lib.recursiveUpdate d71Inventory {
       instances = {
         links.roles.default.machines.delta.settings.links.inner = {
@@ -879,10 +884,16 @@ in {
     expr = {
       origin = lib.hasInfix "'192.168.50.0/24'" (allowedOf fabricZone);
       plainZone = lib.hasInfix "'192.168.50.0/24'" (allowedOf d71Router);
+      notDefault = lib.hasInfix "'192.168.50.0/24'" (defaultOf fabricZone);
+      # the allowed list starts with the defaults: its first entry (a
+      # member's address) is in the default patch
+      memberDefault = lib.hasInfix "'${builtins.head (builtins.match "\\['([^']*)'.*" (allowedOf fabricZone))}'" (defaultOf fabricZone);
     };
     expected = {
       origin = true;
       plainZone = false;
+      notDefault = false;
+      memberDefault = true;
     };
   };
 

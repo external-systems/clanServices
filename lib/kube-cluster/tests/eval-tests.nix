@@ -820,17 +820,28 @@ in {
   # D78 (specs/design-kube.md §3.5): Cilium judges source ranges on
   # every front; the admission policies refuse a Service that would
   # answer every source and fill in the default ranges; null renders none.
+  # The default ranges are the defaults only; an allowed source beyond
+  # them (a fabric origin, nodePorts.allowedSources) is never default.
   test_serviceSources = let
-    sources = [
-      "10.0.0.1/32"
-      "fd00::1/128"
-      "10.1.0.0/16"
-    ];
+    sources = {
+      defaults = [
+        "10.0.0.1/32"
+        "fd00::1/128"
+        "10.1.0.0/16"
+      ];
+      allowed = [
+        "10.0.0.1/32"
+        "fd00::1/128"
+        "10.1.0.0/16"
+        "192.0.2.0/24"
+      ];
+    };
     objs = builtins.fromJSON (mkTestBundleWith {serviceSources = sources;} baseSettings).json;
     find = kind: lib.findFirst (o: o.kind == kind && o.metadata.name == "clan-service-sources") null objs;
     vap = find "ValidatingAdmissionPolicy";
     map' = find "MutatingAdmissionPolicy";
     cel = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16']";
+    celAllowed = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16', '192.0.2.0/24']";
   in {
     expr = {
       flag = ciliumConfig."bpf-lb-source-range-all-types";
@@ -854,7 +865,7 @@ in {
         "ValidatingAdmissionPolicy"
         "ValidatingAdmissionPolicyBinding"
       ];
-      allowed = cel;
+      allowed = celAllowed;
       validations = 4;
       failClosed = [
         "Fail"

@@ -656,13 +656,16 @@
         bgp = dp.bgpBundle;
         mesh = meshResolved;
         outsidePolicy = settings.outsideIngress.policy;
-        # D78: who may reach a Service front: every member's node
-        # addresses, the pod CIDRs, the fabric origins of the cluster's
-        # fabric (a router's fabric zones, D79) and nodePorts.allowedSources
+        # D78: who may reach a Service front. The default ranges of a
+        # Service without its own are the least: every member's node
+        # addresses and the pod CIDRs. A Service may name more, inside
+        # the allowed sources: also the fabric origins of the cluster's
+        # fabric (a router's fabric zones, D79) and
+        # nodePorts.allowedSources.
         serviceSources =
           if settings.nodePorts.admission
-          then
-            lib.unique (
+          then let
+            defaults = lib.unique (
               lib.concatMap (
                 m: let
                   addr = memberAddr m.machineName;
@@ -674,9 +677,11 @@
                 resolvedCidrs.podCIDRv4
                 resolvedCidrs.podCIDRv6
               ]
-              ++ fabricOrigins
-              ++ settings.nodePorts.allowedSources
-            )
+            );
+          in {
+            inherit defaults;
+            allowed = lib.unique (defaults ++ fabricOrigins ++ settings.nodePorts.allowedSources);
+          }
           else null;
       };
 

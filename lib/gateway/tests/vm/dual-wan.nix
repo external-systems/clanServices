@@ -483,9 +483,13 @@ in {
         # behind the primary's: when the primary's lease is gone, main
         # still has a default, which the steering rule and the
         # reverse-path check need. `proto dhcp`: IfState leaves it alone.
+        # Not after ifstate.service: netif's guard runs inside that unit
+        # and proves a second WAN's lease by this route (N51, round 73),
+        # as netif's own route will be once N21 renders it. The loop
+        # waits for the lease itself.
         wan-routes = {
           wantedBy = ["multi-user.target"];
-          after = ["ifstate.service"];
+          after = ["systemd-tmpfiles-setup.service"];
           path = [
             pkgs.dhcpcd_latest
             pkgs.iproute2
