@@ -1100,7 +1100,7 @@ in {
             gateway.machine.shutdown()
             gateway.machine.start()
             gateway_ready(gateway)
-            current = clat_gateway()
+            clat_gateway()
             client.shutdown()
             client.start()
             client.wait_for_unit("clat-follow.service", timeout=300)

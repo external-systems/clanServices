@@ -509,6 +509,7 @@ in
       import ipaddress
       import json
       import re
+      import time
 
       ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
@@ -1270,6 +1271,19 @@ in
                           # Jool itself translates the packet; the firewall behind it refuses
                           assert crossed.get("JSTAT_SUCCESS", 0) > 0, f"the translator did not translate the packet to {private}: {crossed}"
                       now = private_refused()
+                      if now - refused != 1:
+                          # PROBE (round 73): does D78's outside-deny drop the
+                          # translated ICMP error (source 192.0.0.8, `world`)
+                          # that should end the pod's connect at once?
+                          drop_query = "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg metrics list -o json | jq -c '[.[] | select(.name == \"cilium_drop_count_total\" and .value > 0) | {r: .labels.reason, d: .labels.direction, v: .value}]'"
+                          print(f"FINDING {name}: {private}: Cilium drops before: {alpha.execute(f'{K} {drop_query} 2>&1')[1]}")
+                          kubectl(f"label pod anchor-{name} clan.lol/outside=allow")
+                          again = private_refused()
+                          started = time.monotonic()
+                          status_l, out_l = pod_exec(name, f"wget -T 4 -qO- http://{private}/", timeout=10)
+                          print(f"FINDING {name}: {private}: labelled outside=allow: rc={status_l} {out_l} after {time.monotonic() - started:.1f} s, the counter moved by {private_refused() - again}")
+                          kubectl(f"label pod anchor-{name} clan.lol/outside-")
+                          print(f"FINDING {name}: {private}: Cilium drops after: {alpha.execute(f'{K} {drop_query} 2>&1')[1]}")
                       assert now - refused == 1, f"{name}: one pod request to {private} moved the gateway's counter by {now - refused}"
                       refused = now
               print("CLAT_PRIVATE_REFUSED_OK")

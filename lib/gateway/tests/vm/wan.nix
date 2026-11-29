@@ -281,7 +281,9 @@ in {
         for entry in journal(router, "-u ifstate.service -u netif-dhcpcd@wan.service"):
             message = entry["MESSAGE"]
             stamp = int(entry["__MONOTONIC_TIMESTAMP"])
-            if entry.get("SYSLOG_IDENTIFIER") == "ifstatecli":
+            # IfState's lines: its own name, or netif-apply's, which
+            # runs it (netif N51)
+            if entry.get("SYSLOG_IDENTIFIER", "").endswith(("ifstatecli", "netif-apply")):
                 if message.startswith("configure"):
                     current = None
                 elif re.match(r"^\s*\S+\s*$", message):

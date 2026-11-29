@@ -303,7 +303,8 @@ in {
             kubernetes_mode()
             alpha.succeed("kubectl create namespace modes")
             alpha.succeed("kubectl create configmap -n modes survives --from-literal=boot=first")
-            alpha.succeed("kubectl run -n modes probe --image=busybox:1.36.1 --restart=Always -- sleep infinity")
+            # the spine is outside the cluster: the probe opts in (D78)
+            alpha.succeed("kubectl run -n modes probe --image=busybox:1.36.1 --restart=Always --labels=clan.lol/outside=allow -- sleep infinity")
             alpha.wait_until_succeeds("kubectl wait -n modes --for=condition=Ready pod/probe --timeout=120s", timeout=240)
             uid = alpha.succeed("kubectl get node alpha -o jsonpath='{.metadata.uid}'").strip()
             # a network reapply under the running node changes nothing

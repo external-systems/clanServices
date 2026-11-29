@@ -951,11 +951,11 @@ in {
             running = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -c -v -E 'Running|Completed' || true").strip()
             verdict("K53 every pod of kube-system runs (the namespace is exempt)", running == "0", f"{running} pod(s) not running")
             # the audit log (D78): metadata only, no health probes, rotated
-            log = "/var/lib/rancher/${distro}/server/logs/audit.log"
-            alpha.wait_until_succeeds(f"grep -F '\"verb\":\"create\"' {log} | grep -F '\"namespaces\"' >/dev/null", timeout=60)
-            lines = alpha.succeed(f"grep -c . {log} || true").strip()
-            levels = alpha.succeed(f"grep -o '\"level\":\"[A-Za-z]*\"' {log} | sort -u").split()
-            probes = alpha.succeed(f"grep -c -F '\"/readyz' {log} || true").strip()
+            audit_log = "/var/lib/rancher/${distro}/server/logs/audit.log"
+            alpha.wait_until_succeeds(f"grep -F '\"verb\":\"create\"' {audit_log} | grep -F '\"namespaces\"' >/dev/null", timeout=60)
+            lines = alpha.succeed(f"grep -c . {audit_log} || true").strip()
+            levels = alpha.succeed(f"grep -o '\"level\":\"[A-Za-z]*\"' {audit_log} | sort -u").split()
+            probes = alpha.succeed(f"grep -c -F '\"/readyz' {audit_log} || true").strip()
             flags = alpha.succeed(
                 "journalctl -u ${serverUnit} --no-pager | grep -o -- '--audit-log-maxbackup=[0-9]*' | head -n1; "
                 "grep -h -o -- 'audit-log-maxbackup=[0-9]*' /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml 2>/dev/null | head -n1; true"

@@ -16,7 +16,8 @@ round 73). What changed:
 - **N25/N51** the guard proves reachability, not every path: a link
   with `required = false` is exempt in full (its static gateway too);
   the paths out (static gateways, defaults, DHCP leases of required
-  links) pass per family when one of them works. A dual-WAN router with
+  links without netif's default in that family) pass per family when
+  one of them works. A dual-WAN router with
   one dead WAN commits; both dead exit 4 (`gateway-dual-wan`,
   `checks.netif-guard-logic`).
 - **N16** unchanged, confirmed against the gateway's hook (G31): a
@@ -1877,8 +1878,12 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
     default route of the family on the link that owns it from the
     declared source (`static` with its gateway answering, or `dhcp`/`ra`
     on a `required` link with its gateway answering), or a DHCP lease on
-    a required link (held with carrier; its `proto dhcp` default, in any
-    table, answers). A family with no declared path needs nothing. So a
+    a required link that carries no default of netif's in that family, a
+    second WAN (held with carrier; its `proto dhcp` default, in any
+    table, answers). Where netif owns the family's default, the default
+    is the path: a lease without it (a stale address, a server that
+    stopped sending a router) proves nothing (round 73 fix,
+    `netif-dhcp` "a change of the DHCP client alone"). A family with no declared path needs nothing. So a
     dual-WAN router with one dead WAN commits; with both dead it exits 4
     and the verdict names every path (`no IPv4 path out works`). A
     default route, gateway or neighbour of another owner (BGP, Cilium,

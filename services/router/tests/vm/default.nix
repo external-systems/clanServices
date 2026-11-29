@@ -799,14 +799,17 @@ in {
             metrics = router.succeed("curl -sS http://[::1]:9430/metrics")
             for interface, prefix in [("eth2", f"{FIRST}:1::/64"), ("eth2", "fd00:10:1::/64"), ("eth3", f"{FIRST}:2::/64"), ("eth3", "fd00:10:2::/64")]:
                 assert f'corerad_advertiser_prefix_autonomous{{interface="{interface}",prefix="{prefix}"}} 1' in metrics, metrics
-            # corerad started before the prefix was delegated and was not restarted for it
+            # G22: the delegation costs corerad at most one restart. Whether
+            # the hook's first run sees the prefix depends on when dhcpcd's
+            # first reply lands, so both orders are right: corerad starts
+            # with the prefix, or without it and is restarted once.
             started = int(router.succeed("date -d \"$(systemctl show corerad.service -P ActiveEnterTimestamp)\" +%s"))
             delegated = int(router.succeed("stat -c %Y /run/netif/pd/eth1"))
             lines = hook_lines()
-            print(f"FINDING corerad started {delegated - started}s before the prefix was delegated; the hook: {lines}")
-            assert started <= delegated, (started, delegated)
-            assert f"current {FIRST}::/60, retired [], service {FIRST}:f::/64, corerad unchanged" in lines[-1], lines
-            assert router.succeed("journalctl -b -u corerad --no-pager | grep -c 'starting with configuration'").strip() == "1"
+            starts = int(router.succeed("journalctl -b -u corerad --no-pager | grep -c 'starting with configuration'").strip())
+            print(f"FINDING corerad last started {delegated - started}s before the prefix was delegated, {starts} start(s) in this boot; the hook: {lines}")
+            assert f"current {FIRST}::/60, retired [], service {FIRST}:f::/64, corerad " in lines[-1], lines
+            assert 1 <= starts <= 2, (starts, lines)
             # netif clients take DNS from DHCP, not from RDNSS (specs/netif.md N39)
             dns = client.succeed("resolvectl dns eth1")
             assert "192.168.10.1" in dns and "fd00:10:1::1" not in dns, dns

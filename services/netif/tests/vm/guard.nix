@@ -243,7 +243,9 @@ in {
 
 
     def monitor(name):
-        host.succeed(f"systemd-run --unit monitor-{name} sh -c 'ip monitor address > /tmp/monitor-{name}.txt 2>&1'; sleep 1")
+        # systemd-run's PATH has no iproute2: the full path, and a check
+        # that the monitor runs
+        host.succeed(f"systemd-run --unit monitor-{name} -p StandardOutput=file:/tmp/monitor-{name}.txt -p StandardError=inherit \"$(command -v ip)\" monitor address; sleep 1; systemctl is-active monitor-{name}")
 
 
     def monitored(name):

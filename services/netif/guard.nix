@@ -64,17 +64,19 @@
       )
       required
     );
-    # A DHCP lease on a required link is a path of its family even when
-    # the link carries no default of netif's (a second WAN whose default
-    # lives in its own table).
+    # A DHCP lease on a required link is a path of its family only when
+    # the link carries no default of netif's in that family (a second WAN
+    # whose default lives in its own table). Where netif owns the default,
+    # the default is the path: a lease without it (a stale address, a
+    # server that stopped sending a router) must not prove the family.
     leases = lib.concatLists (
       lib.mapAttrsToList (
         dev: l:
-          lib.optional l.dhcp4 {
+          lib.optional (l.dhcp4 && l.defaultSource4 == null) {
             inherit dev;
             family = 4;
           }
-          ++ lib.optional l.dhcp6 {
+          ++ lib.optional (l.dhcp6 && l.defaultSource6 == null) {
             inherit dev;
             family = 6;
           }

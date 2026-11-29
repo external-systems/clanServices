@@ -168,6 +168,8 @@ in {
     import json
     import os
 
+    ${import ../../../../tests/suite-lib.nix}
+
     def boot(mode_init):
         """Boot the deck into one mode, as the boot menu does."""
         deck.shutdown()

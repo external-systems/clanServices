@@ -544,6 +544,10 @@
     (mkEvaled (lib.recursiveUpdate baseInventory {
       instances.home-net.roles.default.machines.nas.settings.links.eth.required = false;
     })).config.nixosConfigurations.nas.config;
+  secondWanNas =
+    (mkEvaled (lib.recursiveUpdate baseInventory {
+      instances.home-net.roles.default.machines.nas.settings.links.eth.defaultRoute.ipv4 = false;
+    })).config.nixosConfigurations.nas.config;
   raOff = {
     accept_ra = 0;
     autoconf = 0;
@@ -2416,9 +2420,25 @@ in {
         leases = [];
       };
     };
-    # A required DHCP link is also a lease path (round 73).
+    # A required DHCP link that owns the default is proved by its
+    # default, not by a lease: a stale address must not prove the family.
+    test_manifestLeaseOwnsDefault = {
+      expr = lib.getAttrs ["defaults" "leases"] nasConfig.clanServices.netif.guard.manifest;
+      expected = {
+        defaults = [
+          {
+            dev = "enp3s0";
+            family = 4;
+            source = "dhcp";
+          }
+        ];
+        leases = [];
+      };
+    };
+    # A required DHCP link without netif's default (a second WAN) is a
+    # lease path (round 73).
     test_manifestLease = {
-      expr = nasConfig.clanServices.netif.guard.manifest.leases;
+      expr = secondWanNas.clanServices.netif.guard.manifest.leases;
       expected = [
         {
           dev = "enp3s0";
