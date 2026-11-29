@@ -483,9 +483,13 @@ in {
         # behind the primary's: when the primary's lease is gone, main
         # still has a default, which the steering rule and the
         # reverse-path check need. `proto dhcp`: IfState leaves it alone.
+        # Not after ifstate.service: netif's guard runs inside that unit
+        # and proves a second WAN's lease by this route (N51, round 73),
+        # as netif's own route will be once N21 renders it. The loop
+        # waits for the lease itself.
         wan-routes = {
           wantedBy = ["multi-user.target"];
-          after = ["ifstate.service"];
+          after = ["systemd-tmpfiles-setup.service"];
           path = [
             pkgs.dhcpcd_latest
             pkgs.iproute2
@@ -829,22 +833,23 @@ in {
     def health_pid():
         return router.succeed("systemctl show -p MainPID --value wan-health.service").strip()
 
-    def guard_passes():
-        return int(router.succeed("journalctl -b -u netif-guard --no-pager | grep -c 'gateways and targets answer; kept' || true").strip())
+    def guard_outcome():
+        return router.succeed("jq -r .outcome /run/netif/guard/status.json").strip()
 
     def apply_keeps(wanted, mark):
         """An IfState apply leaves the steering alone; netif's guard passes."""
         # stopped, so it cannot put back a route that the apply removed
         router.succeed("systemctl stop wan-routes.service")
-        before, passes = snapshot(), guard_passes()
-        router.succeed("systemctl restart ifstate.service")
+        before = snapshot()
+        router.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
         after = snapshot()
         router.succeed("systemctl start wan-routes.service")
         assert after == before, f"an IfState apply changed rules or routes:\n{before}\n---\n{after}"
         assert steer_mark() == mark, steer_mark()
         on(wanted)
-        router.wait_until_succeeds(f"test \"$(journalctl -b -u netif-guard --no-pager | grep -c 'gateways and targets answer; kept')\" -gt {passes}", timeout=90)
-        router.fail("systemctl is-failed netif-guard.service")
+        # netif's transaction (N51): the apply and the guard are one unit
+        assert guard_outcome() == "committed", guard_outcome()
+        router.fail("systemctl is-failed ifstate.service")
 
     def lifetime(dev):
         return json.loads(router.succeed(f"ip -j -4 addr show dev {dev} scope global"))[0]["addr_info"][0]["valid_life_time"]
@@ -958,7 +963,7 @@ in {
         else:
             isp1.succeed("systemctl stop kea-dhcp4-server.service && nft -f - <<< 'table netdev dead { chain deaf { type filter hook ingress device eth1 priority 0; policy drop; }; }'")
 
-    with state_dump_on_failure([router, client, isp1, isp2, internet], extra=["journalctl -b --no-pager -u wan-health -u wan-routes -u netif-guard -u netif-online -u 'netif-dhcpcd*' | tail -n 80"]):
+    with state_dump_on_failure([router, client, isp1, isp2, internet], extra=["journalctl -b --no-pager -u wan-health -u wan-routes -u ifstate -u netif-online -u 'netif-dhcpcd*' | tail -n 80"]):
         # The ISPs first: the router's boot is then the boot of a router
         # with two live WANs, and the start state can be asserted.
         for machine in [internet, isp1, isp2]:
@@ -1248,33 +1253,37 @@ in {
             router.wait_until_succeeds("nft list chain inet wan_steer active | grep 'mark set 0x00000002' >/dev/null", timeout=20)
             # Nothing has run netif's guard since the cable went: it runs at
             # boot and after an IfState apply. Its state says nothing yet.
-            router.fail("systemctl is-failed netif-guard.service")
+            router.fail("systemctl is-failed ifstate.service")
 
-        with subtest("the cable out and an IfState apply: the guard fails, rolls nothing back, traffic stays on the backup"):
+        with subtest("the cable out and an IfState apply: the backup is a path out, so the apply commits and nothing moves"):
             router.succeed("systemctl stop wan-routes.service")
             before = snapshot()
             status, out = router.execute("systemctl restart ifstate.service 2>&1")
             after = snapshot()
             router.succeed("systemctl start wan-routes.service")
             print(f"FINDING an IfState apply with the primary's cable out: rc={status} {out.strip()}")
-            assert status == 0, out
-            assert after == before, f"the apply changed rules or routes:\n{before}\n---\n{after}"
-            took = seconds_until(router, "systemctl is-failed netif-guard.service", limit=90)
-            assert took is not None, "netif-guard did not fail within 90 s"
-            print(f"FINDING netif-guard failed {took} s after the apply (bound 90 s)")
-            observe("the guard's verdict", router, "journalctl -b -u netif-guard --no-pager | tail -n 8")
-            router.succeed("journalctl -b -u netif-guard --no-pager | grep 'no IPv4 default route on eth1; no answer from 2001:db8:a::1 on eth1' >/dev/null")
-            router.succeed("journalctl -b -u netif-guard --no-pager | grep 'there is no earlier network configuration to roll back to' >/dev/null")
-            assert snapshot() == before, f"the guard changed rules or routes:\n{before}\n---\n{snapshot()}"
-            assert steer_mark() == 2, steer_mark()
+            observe("the guard's verdict", router, "jq -c . /run/netif/guard/status.json")
+            # netif's transaction (N51, round 73): the guard proves
+            # reachability, not every path. The backup's lease and its IPv6
+            # gateway answer, so one WAN dead does not block a deploy.
+            problems = []
+            if status != 0:
+                problems.append(f"the apply failed: {out.strip()}")
+            if after != before:
+                problems.append(f"the apply changed rules or routes:\n{before}\n---\n{after}")
+            if guard_outcome() != "committed":
+                problems.append(f"outcome {guard_outcome()}")
+            if steer_mark() != 2:
+                problems.append(f"steering mark {steer_mark()}")
+            assert not problems, problems
             on(BACKUP)
 
-        with subtest("the cable returns: primary within 60 s; the guard stays failed until the next apply"):
+        with subtest("the cable returns: primary within 60 s; the guard stays green"):
             router.send_monitor_command("set_link vlan1 on")
             both("failback, carrier", PRIMARY, 60)
             router.wait_until_succeeds("ip -4 route show table 301 default | grep 'via 192.0.2.1 dev eth1 proto dhcp' >/dev/null", timeout=30)
             assert main_defaults() == MAIN_DEFAULTS, main_defaults()
-            router.succeed("systemctl is-failed netif-guard.service")
+            router.fail("systemctl is-failed ifstate.service")
             apply_keeps(PRIMARY, 1)
 
         with subtest("the primary's ISP dies, DHCP too: backup within 20 s, and it holds when the lease expires"):
@@ -1319,17 +1328,12 @@ in {
             router_own("::ffff:198.51.100.2", "2001:db8:b::2")
             router.wait_for_unit("multi-user.target", timeout=300)
             assert main_defaults() == MAIN_DEFAULTS[1:], main_defaults()
-            # FINDING contradicts specs/gateway.md §10.10 ("netif's guard
-            # stayed green with a WAN down"): that holds while the dead
-            # WAN's gateway still answers its neighbours. With the ISP's box
-            # dead the guard fails: it wants a DHCP default on the primary
-            # and an answer from every gateway. Here the configuration is
-            # the last good one, so nothing is rolled back; a new one would
-            # be.
-            router.wait_until_succeeds("systemctl is-failed netif-guard.service", timeout=90)
-            router.succeed("journalctl -b -u netif-guard --no-pager | grep 'no IPv4 default route on eth1; no answer from 2001:db8:a::1 on eth1' >/dev/null")
+            # The guard proves reachability, not every path (N51, round 73):
+            # the backup's lease and IPv6 gateway answer, so the boot's
+            # transaction commits with the primary's ISP dead.
+            router.wait_until_succeeds("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null", timeout=120)
             failed = router.succeed("systemctl --failed --no-legend --plain | cut -d' ' -f1").split()
-            assert failed == ["netif-guard.service"], failed
+            assert failed == [], failed
             on(BACKUP)
 
         with subtest("the primary's ISP returns: lease, table and primary within 90 s"):
@@ -1344,6 +1348,36 @@ in {
             assert snapshot() == steady, f"{steady}\n---\n{snapshot()}"
             apply_keeps(PRIMARY, 1)
             assert router.succeed("systemctl --failed --no-legend --plain").strip() == ""
+
+        with subtest("both cables out and an IfState apply: no path out, the apply fails and touches nothing"):
+            router.send_monitor_command("set_link vlan1 off")
+            router.send_monitor_command("set_link vlan2 off")
+            # settle first: the leases go with the carrier, and their routes with them
+            gone = seconds_until(router, "test -z \"$(ip -4 -o addr show dev eth1 scope global dynamic)$(ip -4 -o addr show dev eth2 scope global dynamic)\"", limit=30)
+            print(f"FINDING both carriers gone: the leases went after {gone} s")
+            router.succeed("systemctl stop wan-routes.service")
+            before = snapshot()
+            status, out = router.execute("systemctl restart ifstate.service 2>&1")
+            after = snapshot()
+            observe("the guard's verdict", router, "jq -c . /run/netif/guard/status.json")
+            problems = []
+            if status == 0:
+                problems.append("the apply passed with both WANs dead")
+            if after != before:
+                problems.append(f"the apply changed rules or routes:\n{before}\n---\n{after}")
+            # this bundle is the last good one: nothing to roll back to
+            if guard_outcome() != "unverified":
+                problems.append(f"outcome {guard_outcome()}")
+            for text in ["no IPv4 path out works", "no IPv6 path out works", "no answer from 2001:db8:a::1 on eth1", "no answer from 2001:db8:b::1 on eth2"]:
+                if router.execute(f"grep '{text}' /run/netif/guard/status.json >/dev/null")[0] != 0:
+                    problems.append(f"the verdict does not name: {text}")
+            router.send_monitor_command("set_link vlan1 on")
+            router.send_monitor_command("set_link vlan2 on")
+            router.succeed("systemctl start wan-routes.service")
+            assert not problems, problems
+            both("both cables back", PRIMARY, 90)
+            router.wait_until_succeeds("ip -4 route show table 302 default | grep 'via 198.51.100.1 dev eth2 proto dhcp' >/dev/null", timeout=60)
+            apply_keeps(PRIMARY, 1)
 
         with subtest("only the health check's one target is down, both WANs fine: no move in 10 s"):
             before = moves()

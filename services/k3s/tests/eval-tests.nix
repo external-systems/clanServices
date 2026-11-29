@@ -34,6 +34,8 @@
           router = ../../router/router-interface.nix;
           # the README quick start rides a routed-fabric instance
           routed_fabric = ../../routed-fabric/routed-fabric-interface.nix;
+          # a router's fabric zones (SPEC.md D77, D79)
+          fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
         };
       # Fleet-wide kube-cluster assertions (§6.2) as clan.checks — enforced
       # by clanLib.clan's checkConfig.
@@ -335,7 +337,7 @@
   );
 
   # --- D58: a THIRD-PARTY overlay implementing the neutral node_transport
-  # schemaVersion 2 seam — k3s must consume it with NO provider branching.
+  # schemaVersion 1 seam — k3s must consume it with NO provider branching.
   # The fake transport publishes a NATIVE profile (local-router exchange,
   # both exposure capabilities) with per-link MTUs to exercise the
   # minimum-MTU derivation.
@@ -390,7 +392,7 @@
       in {
         exports = mkExports {
           node_transport = {
-            schemaVersion = 2;
+            schemaVersion = 1;
             inherit (own) ipv4 ipv6 asn;
             service = "routed-fabric";
             instance = instanceName;
@@ -547,7 +549,6 @@
         roles = {
           gateway.machines.gamma.settings = {
             pool6 = "2001:db8:a1:0:64::/96";
-            address = "2001:db8:c::3";
           };
           client.machines = {
             alpha.settings.clat.address = "2001:db8:c::c1a7";
@@ -787,6 +788,113 @@ in {
       "rancher-server-token-k3s"
       "state-version"
     ];
+  };
+
+  # D78 (K34): both join tokens carry the CA pin, the PKI's root hash.
+  test_tokensCarryCaPin = let
+    gen = role: alphaTransport.clan.core.vars.generators."rancher-${role}-token-k3s";
+    shape = role: word: {
+      deps = (gen role).dependencies;
+      pinned = lib.hasInfix "$in/rancher-pki-k3s/ca-hash" (gen role).script;
+      form = lib.hasInfix "K10%s::${word}:%s" (gen role).script;
+    };
+  in {
+    expr = [
+      (shape "server" "server")
+      (shape "agent" "node")
+    ];
+    expected = lib.replicate 2 {
+      deps = ["rancher-pki-k3s"];
+      pinned = true;
+      form = true;
+    };
+  };
+
+  # T4 (D78): every server checks its token stamp before it starts and
+  # writes it after a good start; an agent has no stamp.
+  test_tokenStamp = let
+    stamp = cfg: cfg.systemd.services."k3s-k3s-token-stamp" or null;
+  in {
+    expr = {
+      init = (stamp alphaTransport).requiredBy;
+      joining = (stamp betaTransport).requiredBy;
+      agent = stamp gammaTransport;
+      written = builtins.length alphaTransport.systemd.services."k3s".serviceConfig.ExecStartPost;
+    };
+    expected = {
+      init = ["k3s.service"];
+      joining = ["k3s.service"];
+      agent = null;
+      written = 1;
+    };
+  };
+
+  # D78: the service's admission policy allows the members' node
+  # addresses and the pod CIDRs; the outside-to-pods policy renders.
+  test_serviceSourcesFromMembers = let
+    vap = findObj "ValidatingAdmissionPolicy" "clan-service-sources";
+    allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+  in {
+    expr = {
+      members = lib.all (a: lib.hasInfix "'${a}'" allowed) [
+        "10.42.0.1/32"
+        "fd10:42::1/128"
+      ];
+      outsidePolicy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods" != null;
+    };
+    expected = {
+      members = true;
+      outsidePolicy = true;
+    };
+  };
+
+  # D79: a router's fabric zones on the cluster's fabric are allowed
+  # sources of a Service front (delta is a router on the same fake
+  # fabric as alpha's cluster); the default ranges stay the members and
+  # the pods
+  test_serviceSourcesFabricOrigin = let
+    objsOf = evaled: builtins.fromJSON evaled.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s-a.bundleJson;
+    allowedOf = evaled: let
+      vap = lib.findFirst (o: o.kind == "ValidatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null (objsOf evaled);
+    in
+      (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+    defaultOf = evaled: let
+      map' = lib.findFirst (o: o.kind == "MutatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null (objsOf evaled);
+    in
+      (builtins.head map'.spec.mutations).jsonPatch.expression;
+    fabricZone = mkEvaled (lib.recursiveUpdate d71Inventory {
+      instances = {
+        links.roles.default.machines.delta.settings.links.inner = {
+          interface = "eth0";
+          zone = "inner";
+          static.ipv4 = ["192.168.50.1/24"];
+          ra = false;
+        };
+        edge = {
+          module.name = "router";
+          module.input = "self";
+          roles.router.machines.delta.settings = {
+            wanZone = "lan";
+            zones.inner.fabric = true;
+          };
+        };
+      };
+    });
+  in {
+    expr = {
+      origin = lib.hasInfix "'192.168.50.0/24'" (allowedOf fabricZone);
+      plainZone = lib.hasInfix "'192.168.50.0/24'" (allowedOf d71Router);
+      notDefault = lib.hasInfix "'192.168.50.0/24'" (defaultOf fabricZone);
+      # the allowed list starts with the defaults: its first entry (a
+      # member's address) is in the default patch
+      memberDefault = lib.hasInfix "'${builtins.head (builtins.match "\\['([^']*)'.*" (allowedOf fabricZone))}'" (defaultOf fabricZone);
+    };
+    expected = {
+      origin = true;
+      plainZone = false;
+      notDefault = false;
+      memberDefault = true;
+    };
   };
 
   # D58/D72: the transport derives the native routing profile.
@@ -1187,7 +1295,7 @@ in {
       gammaPool = kubeClusterExport.pools.gamma;
     };
     expected = {
-      schemaVersion = 4;
+      schemaVersion = 1;
       name = "k3s";
       ciliumId = 1;
       meshGroup = "mesh";
@@ -2056,23 +2164,72 @@ in {
     };
   };
 
-  # K3: the init guard waits for IfState and FRR, dials the other
-  # servers (plain addresses), and names its override file.
-  test_initGuardWaitsForFabric = let
+  # D78: the init decider waits for IfState and FRR, asks EVERY other
+  # member (the agent gamma too) on its state beacon, and knows its
+  # found marker, its rejoin marker and drop-in, and its own join URL.
+  # Every member runs the beacon socket on its node addresses, open to
+  # the servers.
+  test_initDecider = let
     guard = alphaTransport.systemd.services.k3s-k3s-init-guard;
+    socket = cfg: cfg.systemd.sockets."k3s-k3s-state" or null;
   in {
     expr = {
       afterFabric = lib.all (u: lib.elem u guard.after) [
         "ifstate.service"
         "frr.service"
       ];
-      peers = guard.environment.INIT_GUARD_PEERS;
-      override = guard.environment.INIT_GUARD_OVERRIDE;
+      inherit
+        (guard.environment)
+        INIT_GUARD_PEERS
+        INIT_GUARD_BEACON_PORT
+        INIT_GUARD_FOUND
+        INIT_GUARD_REJOIN_MARK
+        INIT_GUARD_REJOIN_DROPIN
+        INIT_GUARD_JOIN_URL
+        ;
+      onInitOnly = !(betaTransport.systemd.services ? "k3s-k3s-init-guard");
+      beacon = map (cfg: (socket cfg).socketConfig.ListenStream) [
+        alphaTransport
+        gammaTransport
+      ];
+      beaconRow = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 9443 } accept" gammaTransport.networking.firewall.extraInputRules;
     };
     expected = {
       afterFabric = true;
-      peers = "10.42.0.2";
-      override = "/var/lib/rancher/k3s/server/allow-new-cluster-k3s";
+      INIT_GUARD_PEERS = "10.42.0.2 10.42.0.3";
+      INIT_GUARD_BEACON_PORT = "9443";
+      INIT_GUARD_FOUND = "/var/lib/rancher/k3s/server/allow-new-cluster-k3s";
+      INIT_GUARD_REJOIN_MARK = "/var/lib/rancher/k3s/server/rejoin-k3s";
+      INIT_GUARD_REJOIN_DROPIN = "/etc/rancher/k3s/config.yaml.d/90-rejoin-k3s.yaml";
+      INIT_GUARD_JOIN_URL = "https://kubeapi-k3s.clan:7443";
+      onInitOnly = true;
+      beacon = [
+        [
+          "10.42.0.1:9443"
+          "[fd10:42::1]:9443"
+        ]
+        [
+          "10.42.0.3:9443"
+          "[fd10:42::3]:9443"
+        ]
+      ];
+      beaconRow = true;
+    };
+  };
+
+  # D78: never the module's `clusterInit` (the flag `--cluster-init`
+  # would beat the decider's rejoin drop-in); the init server's
+  # config.yaml carries `cluster-init: true`.
+  test_clusterInitInConfigOnly = {
+    expr = {
+      flag = alphaTransport.services.k3s.clusterInit;
+      config = alphaTransport.clan.kubeClusters.k3s.renderedDistroConfig.cluster-init or null;
+      joiner = betaTransport.clan.kubeClusters.k3s.renderedDistroConfig ? cluster-init;
+    };
+    expected = {
+      flag = false;
+      config = true;
+      joiner = false;
     };
   };
 
@@ -2132,6 +2289,72 @@ in {
     expected = {
       denied = true;
       allowed = ["max-pods=200"];
+    };
+  };
+
+  # D78 (owner decision O4): every namespace enforces `baseline` unless
+  # labelled; the API server writes a metadata audit log. The service's
+  # API server flags come first; an operator entry for what it owns is
+  # refused, another one is appended.
+  test_podSecurityAndAudit = let
+    config = alphaPair.clan.kubeClusters.k3s.renderedDistroConfig;
+    psa = builtins.fromJSON alphaPair.environment.etc."rancher/k3s/pod-security.yaml".text;
+    plugin = (builtins.head psa.plugins).configuration;
+    policy = builtins.fromJSON alphaPair.environment.etc."rancher/k3s/audit-policy.yaml".text;
+    withArgs = args:
+      mkEvaled (
+        lib.recursiveUpdate pairInventory {
+          instances.k3s.roles.server.settings.configOverrides.kube-apiserver-arg = args;
+        }
+      );
+    merge = withArgs ["request-timeout=2m"];
+    owned = withArgs ["audit-log-maxage=1"];
+  in {
+    expr = {
+      args = config.kube-apiserver-arg;
+      inherit (plugin) defaults exemptions;
+      mode = alphaPair.environment.etc."rancher/k3s/pod-security.yaml".mode;
+      auditRules = map (r: r.level) policy.rules;
+      merged = merge.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig.kube-apiserver-arg;
+      ownedRefused = failedAssertion owned.config.nixosConfigurations.alpha.config "kube-apiserver-arg may not set audit-log-maxage=1";
+    };
+    expected = {
+      args = [
+        "admission-control-config-file=/etc/rancher/k3s/pod-security.yaml"
+        "audit-policy-file=/etc/rancher/k3s/audit-policy.yaml"
+        "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
+        "audit-log-maxage=30"
+        "audit-log-maxbackup=10"
+        "audit-log-maxsize=100"
+      ];
+      defaults = {
+        enforce = "baseline";
+        enforce-version = "latest";
+        warn = "restricted";
+        warn-version = "latest";
+        audit = "restricted";
+        audit-version = "latest";
+      };
+      exemptions = {
+        usernames = [];
+        runtimeClasses = [];
+        namespaces = ["kube-system"];
+      };
+      mode = "0644";
+      auditRules = [
+        "None"
+        "Metadata"
+      ];
+      merged = [
+        "admission-control-config-file=/etc/rancher/k3s/pod-security.yaml"
+        "audit-policy-file=/etc/rancher/k3s/audit-policy.yaml"
+        "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
+        "audit-log-maxage=30"
+        "audit-log-maxbackup=10"
+        "audit-log-maxsize=100"
+        "request-timeout=2m"
+      ];
+      ownedRefused = true;
     };
   };
 

@@ -362,7 +362,6 @@
       roles = {
         gateway.machines.gw.settings = {
           pool6 = pool;
-          address = gwInside;
           health.targets = [
             "198.51.100.80"
             "198.51.100.90"
@@ -510,6 +509,7 @@ in
       import ipaddress
       import json
       import re
+      import time
 
       ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
@@ -1181,6 +1181,9 @@ in
                   "metadata": {"name": "web-nodeport"},
                   "spec": {"type": "NodePort", "ipFamilyPolicy": "RequireDualStack", "selector": {"app": "web"}, "ports": [{"port": 8080, "nodePort": NODEPORT}]},
               }
+              # about D69, not source ranges: the namespace opts out of
+              # the admission policy that refuses type NodePort (D78)
+              alpha.succeed(f"{K} kubectl label --overwrite namespace default clan.lol/service-sources=any")
               alpha.succeed(f"{K} kubectl apply -f - <<'EOF'\n{json.dumps(service)}\nEOF")
               for source, target in [("alpha", "beta"), ("beta", "alpha")]:
                   assert sorted(address(ip).version for ip in node_ips[target]) == [4, 6], node_ips
@@ -1268,7 +1271,27 @@ in
                           # Jool itself translates the packet; the firewall behind it refuses
                           assert crossed.get("JSTAT_SUCCESS", 0) > 0, f"the translator did not translate the packet to {private}: {crossed}"
                       now = private_refused()
-                      assert now - refused == 1, f"{name}: one pod request to {private} moved the gateway's counter by {now - refused}"
+                      # Round 73 (D78): the refusal's ICMP error comes from
+                      # outside the cluster, and Cilium's deny of `world`
+                      # drops it (its connection tracking does not take it
+                      # as related). The pod's connect then fails by its
+                      # timeout, after one SYN per retry, not at once.
+                      assert 1 <= now - refused <= 6, f"{name}: one pod request to {private} moved the gateway's counter by {now - refused}"
+                      if name == "alpha" and private == "172.20.0.1":
+                          # PROBE: the same request from a pod labelled
+                          # clan.lol/outside=allow, once Cilium applied it
+                          drop_query = "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg metrics list -o json | jq -c '[.[] | select(.name == \"cilium_drop_count_total\" and .labels.reason == \"Policy denied by denylist\") | .value] | add'"
+                          kubectl(f"label pod anchor-{name} clan.lol/outside=allow")
+                          time.sleep(20)
+                          again, denied = private_refused(), alpha.execute(f"{K} {drop_query} 2>&1")[1].strip()
+                          started = time.monotonic()
+                          status_l, out_l = pod_exec(name, f"wget -T 4 -qO- http://{private}/", timeout=10)
+                          took_l = time.monotonic() - started
+                          print(f"FINDING D78 and ICMP errors: unlabelled: {now - refused} refused SYNs; labelled outside=allow: rc={status_l} in {took_l:.1f} s, {private_refused() - again} refused, denylist drops {denied} -> {alpha.execute(f'{K} {drop_query} 2>&1')[1].strip()}; output {out_l!r}")
+                          kubectl(f"label pod anchor-{name} clan.lol/outside-")
+                          time.sleep(20)
+                          refused = private_refused()
+                          continue
                       refused = now
               print("CLAT_PRIVATE_REFUSED_OK")
 

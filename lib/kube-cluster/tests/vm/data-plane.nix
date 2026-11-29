@@ -38,7 +38,10 @@
 }: let
   k3s = distro == "k3s";
   netifUnderlay = underlay == "netif";
-  suiteName = "${distro}-data-plane" + lib.optionalString netifUnderlay "-netif";
+  # <distro>-data-plane runs with `underlay = "netif"` (the former
+  # <distro>-data-plane-netif folded in, D78); the gateway suites that
+  # build on this body pick their own underlay
+  suiteName = "${distro}-data-plane";
   fixture = addresses:
     lib.optional (!netifUnderlay) (
       import ../../../../tests/ifstate-vm.nix {
@@ -58,7 +61,7 @@
               status = json.loads(node.succeed("netif-status --json"))
               uplink = [l for l in status["links"] if l["interface"] == "eth1"]
               assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
-              node.succeed("systemctl is-active netif-guard.service")
+              node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
               # Cilium, FRR and the fabric own their links, routes and rules:
               # IfState proposes no change, and a real reapply changes nothing
               status, preview = node.execute("netif-preview")
@@ -102,7 +105,6 @@
     httpbinImage
     manifestLabels
     poolService
-    floatService
     httpbinPinned
     classlessService
     ;
@@ -125,7 +127,19 @@
 
   # /hostname answers with the pod name, so a caller sees which backend
   # (which node) served it.
+  # D78: the foreign router is outside the cluster. It reaches the
+  # BGP-delivered VIPs because each such Service names it in its source
+  # ranges (inside nodePorts.allowedSources) AND the backends are
+  # labelled clan.lol/outside=allow: the exposure recipe of the READMEs.
+  routerSources = [
+    "192.168.1.3/32"
+    "2001:db8:1::3/128"
+  ];
+  floatService = lib.recursiveUpdate fixtures.floatService {
+    spec.loadBalancerSourceRanges = routerSources;
+  };
   httpbinDaemonSet = lib.recursiveUpdate fixtures.httpbinDaemonSet {
+    spec.template.metadata.labels."clan.lol/outside" = "allow";
     spec.template.spec.containers =
       map (
         container:
@@ -296,6 +310,7 @@
         "IPv6"
       ];
       ipFamilyPolicy = "RequireDualStack";
+      loadBalancerSourceRanges = routerSources;
     };
   };
 
@@ -318,6 +333,7 @@
         "IPv6"
       ];
       ipFamilyPolicy = "RequireDualStack";
+      loadBalancerSourceRanges = routerSources;
     };
   };
 
@@ -334,6 +350,8 @@
     # The upstream-facing underlay joins the complete fabric device set for
     # VIP ingress from the foreign router.
     cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1";
+    # D78: the foreign router may be named in a Service's source ranges
+    nodePorts.allowedSources = routerSources;
     pools = {
       inherit (fixtures.pools) dataplane floaty;
       nodepool = {

@@ -16,6 +16,14 @@
   cfg = config.clanServices.netif;
   ifstatecli = lib.getExe' config.networking.ifstate.package "ifstatecli";
   linksJson = pkgs.writeText "netif-links.json" (builtins.toJSON cfg.links);
+  # Who owns each kernel link (N52): a netif link, a registry owner, an
+  # IfState link of another service, or nobody.
+  ownersJson = pkgs.writeText "netif-owners.json" (
+    builtins.toJSON {
+      owners = lib.mapAttrs (_: owner: owner.interfaces) config.clanServices.networking.owners;
+      ifstate = builtins.attrNames (config.networking.ifstate.settings.interfaces or {});
+    }
+  );
 
   # `ifstatecli check` always exits 0, so its output is read: an indented
   # `<object>  <operation>` line per object, where `ok`, `= <value>` and
@@ -121,11 +129,14 @@
         jq -n --arg l "$l" --arg d "$(dns_of "$l")" '{($l): ($d | split(" ") | map(select(. != "")))}'
       done | jq -s 'add // {}')
       dhcp=$(jq -r 'to_entries[] | select(.value.dhcp4 or .value.dhcp6) | .key' ${linksJson} | while read -r l; do
-        jq -n --arg l "$l" --arg s "$(unit "netif-dhcpcd-$l.service" ActiveState)" '{($l): $s}'
+        jq -n --arg l "$l" --arg s "$(unit "$(systemd-escape --template=netif-dhcpcd@.service -- "$l")" ActiveState)" '{($l): $s}'
       done | jq -s 'add // {}')
 
       report=$(jq -n \
         --slurpfile links ${linksJson} \
+        --slurpfile owners ${ownersJson} \
+        --argjson kernel "$(ip -j link show)" \
+        --arg guard "$(jq -r .outcome /run/netif/guard/status.json 2>/dev/null || echo none)" \
         --argjson addr "$(ip -j addr show)" \
         --argjson r4 "$(ip -j -4 route show default)" \
         --argjson r6 "$(ip -j -6 route show default)" \
@@ -137,6 +148,19 @@
         --arg driftRan "$(unit netif-drift.service ExecMainExitTimestamp)" \
         '{
           ifstate: {result: $ifstate, applied: $applied},
+          guard: $guard,
+          owners: [
+            $kernel[] | .ifname as $if | select($if != "lo")
+            | {
+              interface: $if,
+              owner: (
+                if ($links[0] | has($if)) then "netif/\($links[0][$if].instance)/\($links[0][$if].logical)"
+                else ([$owners[0].owners | to_entries[] | select(any(.value[]; . as $re | $if | test($re))) | "owner \(.key)"] | first)
+                  // (if ($owners[0].ifstate | index($if)) then "ifstate (another service)" else "UNOWNED" end)
+                end
+              )
+            }
+          ],
           drift: (if $driftRan == "" then "not run yet" elif $drift == "success" then "none" else "DRIFT" end),
           defaultRoutes: {
             ipv4: [$r4[] | {dev, gateway, metric, protocol}],
@@ -174,6 +198,8 @@
       printf '%s\n' "$report" | jq -r '
         "ifstate.service: \(.ifstate.result)  (last apply: \(.ifstate.applied))",
         "drift: \(.drift)",
+        "guard: \(.guard)",
+        "unowned links: \([.owners[] | select(.owner == "UNOWNED") | .interface] | join(", ") | if . == "" then "none" else . end)",
         "default route ipv4: \(.defaultRoutes.ipv4 | map("via \(.gateway) dev \(.dev) metric \(.metric) (\(.protocol))") | join("; ") | if . == "" then "none" else . end)",
         "default route ipv6: \(.defaultRoutes.ipv6 | map("via \(.gateway) dev \(.dev) metric \(.metric) (\(.protocol))") | join("; ") | if . == "" then "none" else . end)",
         "",

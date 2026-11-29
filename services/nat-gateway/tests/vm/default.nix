@@ -17,11 +17,18 @@
 # limit of its own, `outsider` is no client. gw2 has low `default`
 # limits so the suite can cross them.
 #
-# Two suites share this file (the topology and the helpers):
+# Five suites share this file (the topology and the helpers):
 #   nat-gateway           `phases = "function"`: the translator, the
 #                         allowlist, the limits, reconciliation;
-#   nat-gateway-failover  `phases = "failover"`: loss, flaps, dead
-#                         targets and gateways, restarts and reboots.
+#   nat-gateway-failover  `phases = "failover"`: a dead gateway, restarts
+#                         and reboots;
+#   nat-gateway-withdraw  `phases = "withdraw"`: dead health targets and
+#                         a dead translator, both gateways withdrawn, the
+#                         health check's fail-safe;
+#   nat-gateway-loss      `phases = "loss"`: lossy and flapping upstreams
+#                         and targets, a silent beacon. The three failover
+#                         suites were one (37 min) until round G14; split,
+#                         they run side by side in about 15 min.
 #   nat-gateway-hostile   `phases = "hostile"`: hostile actors (an
 #                         undeclared host, a declared client, the IPv4
 #                         side) against the translator and the CLAT.
@@ -354,12 +361,10 @@ in {
             gateway.machines = {
               gw1.settings = {
                 pool6 = pool1;
-                address = "2001:db8:c::1";
                 health.targets = targets.gw1;
               };
               gw2.settings = {
                 pool6 = pool2;
-                address = "2001:db8:c::2";
                 health.targets = targets.gw2;
                 limits.default = lowLimits;
               };
@@ -423,6 +428,8 @@ in {
         def __init__(self, machine, addr, pool, v4, targets):
             self.machine, self.addr, self.v4, self.targets = machine, addr, v4, targets
             self.pool = ipaddress.IPv6Network(pool)
+            # G33: the beacon is inside the gateway's /96 (RFC 7050)
+            self.beacon = str(self.pool[0xc00000aa])
             self.server = embed(self, "198.51.100.80")
             # RFC 7050: what `ipv4only.arpa` must answer
             self.named = sorted(embed(self, known) for known in ["192.0.0.170", "192.0.0.171"])
@@ -503,14 +510,14 @@ in {
 
 
     def names_prefix(gateway):
-        return f"dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{gateway.addr} | grep -Fx '{gateway.named[0]}' >/dev/null"
+        return f"dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{gateway.beacon} | grep -Fx '{gateway.named[0]}' >/dev/null"
 
 
     def beacon_closed(gateway, flags=""):
         """The beacon answers a query with an error at once, not with
         silence. dig exits 9 then, and the driver's shell runs with
         pipefail."""
-        return f"(dig {flags} +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.addr} 2>&1 || true) | grep -i 'connection refused' >/dev/null"
+        return f"(dig {flags} +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon} 2>&1 || true) | grep -i 'connection refused' >/dev/null"
 
 
     def clat_gateway(machine=client):
@@ -597,10 +604,12 @@ in {
             source.succeed(f"ping -c2 -W2 {server}")
             source.succeed(udp(server))
         # G24: the beacon names the /96 and answers nothing else
-        answer = sorted(client.succeed(f"dig @{gateway.addr} ipv4only.arpa AAAA +short").split())
+        answer = sorted(client.succeed(f"dig @{gateway.beacon} ipv4only.arpa AAAA +short").split())
         assert answer == gateway.named, answer
+        # G33: the beacon is no longer on the gateway's own address
+        client.fail(f"dig +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.addr}")
         for flags in ["", "+tcp"]:
-            status = client.succeed(f"dig {flags} +time=2 +tries=1 AAAA example.org @{gateway.addr} | grep -o 'status: [A-Z]*'").strip()
+            status = client.succeed(f"dig {flags} +time=2 +tries=1 AAAA example.org @{gateway.beacon} | grep -o 'status: [A-Z]*'").strip()
             assert status == "status: REFUSED", f"{flags}: {status}"
         # G2: an undeclared source reaches the gateway, but not the
         # translator, with any protocol. Every packet is counted.
@@ -613,7 +622,7 @@ in {
         # G24: nor the beacon
         for shape, flags in [("beacon udp", ""), ("beacon tcp", "+tcp")]:
             before = counted(machine, "beacon-undeclared")
-            outsider.fail(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.addr}")
+            outsider.fail(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}")
             dropped[shape] = counted(machine, "beacon-undeclared") - before
         print(f"FINDING {machine.name} dropped from the undeclared source: {dropped}")
         # two echo requests, one datagram, one query; TCP repeats its SYN
@@ -983,11 +992,11 @@ in {
             records = liar.machine.succeed("cat /run/nat64-gateway/ipv4only.hosts")
             liar.machine.succeed("printf '2001:db8:bad::c000:aa ipv4only.arpa\\n2001:db8:bad::c000:ab ipv4only.arpa\\n' > /run/nat64-gateway/ipv4only.hosts")
             try:
-                trusted.wait_until_succeeds(f"dig +short AAAA ipv4only.arpa @{liar.addr} | grep -F '2001:db8:bad::' >/dev/null", timeout=30)
+                trusted.wait_until_succeeds(f"dig +short AAAA ipv4only.arpa @{liar.beacon} | grep -F '2001:db8:bad::' >/dev/null", timeout=30)
                 # a follower that starts asks every beacon
                 client.succeed("systemctl restart clat-follow.service")
                 client.succeed("ip netns exec clat jool_siit -i clat global update pool6 2001:db8:eeee::/96")
-                client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | grep -F \"{liar.addr} names 2001:db8:bad::/96, not its gateway's {liar.pool}: ignored\" >/dev/null", timeout=30)
+                client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | grep -F \"{liar.beacon} names 2001:db8:bad::/96, not its gateway's {liar.pool}: ignored\" >/dev/null", timeout=30)
                 assert moves() == before
             finally:
                 liar.machine.succeed(f"printf '%s' '{records}' > /run/nat64-gateway/ipv4only.hosts")
@@ -998,7 +1007,9 @@ in {
 
 
     def failover_phases():
-        """Loss, flaps, dead targets, dead gateways, restarts and reboots (§14.5 point 4)."""
+        """A dead gateway, restarts and reboots (§14.5 point 4). The three
+        failover suites run side by side; each starts with both gateways
+        healthy and the CLATs on gw1, and ends with both healthy."""
         first = clat_gateway()
         second = other(first)
         assert first is G1
@@ -1048,7 +1059,7 @@ in {
             before = moves()
             pid = follower_pid()
             client.succeed("systemctl restart clat-follow.service")
-            client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | tail -n 2 | grep -F 'is named by {second.addr}' >/dev/null", timeout=30)
+            client.wait_until_succeeds(f"journalctl -b -u clat-follow -o cat --no-pager | tail -n 2 | grep -F 'is named by {second.beacon}' >/dev/null", timeout=30)
             assert follower_pid() != pid
             holds_for(client, stays(second, before), 15, interval=2)
 
@@ -1084,6 +1095,25 @@ in {
             client.succeed("systemctl stop talk.service")
             first.machine.succeed("nft delete table inet probe")
 
+        with subtest("a reboot of a gateway and of a client: everything comes back"):
+            gateway = other(clat_gateway())
+            gateway.machine.shutdown()
+            gateway.machine.start()
+            gateway_ready(gateway)
+            clat_gateway()
+            client.shutdown()
+            client.start()
+            client.wait_for_unit("clat-follow.service", timeout=300)
+            # the CLAT starts on the first gateway; both are healthy, so it stays
+            client.wait_until_succeeds(http("198.51.100.80"), timeout=60)
+            assert clat_gateway() is G1
+            client.fail("systemctl --failed --no-legend | grep .")
+
+
+    def withdraw_phases():
+        """Dead health targets and a dead translator: a gateway withdraws its
+        beacon and comes back; both withdrawn; the fail-safe (§14.3,
+        §14.5 point 4)."""
         with subtest("§14.3, §14.5 point 4: one health target dies; the gateway stays healthy for 75 s"):
             current = clat_gateway()
             before = moves()
@@ -1137,60 +1167,6 @@ in {
             sick.machine.succeed("ip netns exec nat64 jool instance display | grep -w default >/dev/null")
             client.wait_until_succeeds(names_prefix(sick), timeout=UP + 90)
             assert_gateway(sick)
-
-        def flap(machine, unit, on, off, rounds):
-            """A unit that runs `off`, waits 5 s, runs `on`, waits 5 s, `rounds` times."""
-            shell = machine.succeed("readlink -f $(command -v sh)").strip()
-            # a transient unit has no PATH of the system: name it
-            machine.succeed(f"systemd-run --unit={unit} {shell} -c 'export PATH=/run/current-system/sw/bin; for i in $(seq {rounds}); do {off}; sleep 5; {on}; sleep 5; done'")
-            machine.succeed(f"systemctl is-active {unit}.service >/dev/null")
-
-        with subtest("§14.5 point 4: 80 % loss on a gateway's upstream: it withdraws, the CLATs move once, and it stays withdrawn while lossy and while its upstream flaps"):
-            sick, healthy = clat_gateway(), other(clat_gateway())
-            before = moves()
-            tc = sick.machine.succeed("readlink -f $(command -v tc)").strip()
-            sick.machine.succeed(f"{tc} qdisc add dev eth2 root netem loss 80%")
-            try:
-                closed = seconds_until(client, beacon_closed(sick), limit=2 * DOWN + 60)
-                print(f"FINDING the gateway withdrew its beacon {closed} s after 80 % loss began on its upstream")
-                assert closed is not None and closed < 2 * DOWN + 30, closed
-                took = seconds_until(client, http("198.51.100.80", limit=2), limit=FOLLOW_AFTER + 90, wanted=healthy.v4)
-                assert took is not None
-                assert clat_gateway() is healthy and moves() == before + 1
-                # still lossy: a lucky round never brings it back
-                holds_for(client, beacon_closed(sick), UP + 30, interval=5)
-            finally:
-                sick.machine.succeed(f"{tc} qdisc del dev eth2 root")
-            # an upstream that is gone 5 s and back 5 s: still sick
-            flap(sick.machine, "flap-upstream", f"{tc} qdisc del dev eth2 root", f"{tc} qdisc add dev eth2 root netem loss 100%", 15)
-            try:
-                holds_for(client, beacon_closed(sick) + " && " + stays(healthy, before + 1), 140, interval=5)
-            finally:
-                sick.machine.succeed(f"systemctl stop flap-upstream.service 2>/dev/null || true; {tc} qdisc del dev eth2 root 2>/dev/null || true")
-            # a known start for the clock: 10 s of total loss, then clean.
-            # The window forgives up to UP / 20 bad rounds, so the flap's
-            # last seconds alone could bring the beacon back early
-            sick.machine.succeed(f"{tc} qdisc add dev eth2 root netem loss 100%")
-            time.sleep(10)
-            sick.machine.succeed(f"{tc} qdisc del dev eth2 root")
-            took = seconds_until(client, names_prefix(sick), limit=UP + 90)
-            print(f"FINDING the gateway served its beacon again {took} s after its upstream was clean")
-            assert took is not None and UP - 10 <= took < UP + 40, took
-            assert clat_gateway() is healthy and moves() == before + 1
-            print("NAT_GATEWAY_LOSSY_OK")
-
-        with subtest("§14.5 point 4: one target of the current gateway flaps every 5 s for 100 s; the gateway stays up and nobody moves"):
-            current = clat_gateway()
-            before = moves()
-            target = current.targets[0]
-            ip = server4.succeed("readlink -f $(command -v ip)").strip()
-            flap(server4, "flap-target", f"{ip} addr add {target}/32 dev eth1", f"{ip} addr del {target}/32 dev eth1", 10)
-            try:
-                holds_for(client, names_prefix(current) + " && " + stays(current, before), 100, interval=2)
-            finally:
-                server4.succeed(f"systemctl stop flap-target.service 2>/dev/null || true; ip addr add {target}/32 dev eth1 2>/dev/null || true")
-            current.machine.succeed("systemctl is-active nat64-beacon.service")
-            print("NAT_GATEWAY_FLAPPING_OK")
 
         with subtest("G23: every target of both gateways dies; both withdraw; the follower stays for 20 s and CLAT flows go on"):
             current = clat_gateway()
@@ -1249,11 +1225,70 @@ in {
             took = seconds_until(client, names_prefix(gateway), limit=60)
             assert took is not None and took < 20, took
 
+
+    def loss_phases():
+        """A lossy and a flapping upstream, a flapping target, a silent beacon
+        with loss towards the other gateway (§14.5 point 4)."""
+        def flap(machine, unit, on, off, rounds):
+            """A unit that runs `off`, waits 5 s, runs `on`, waits 5 s, `rounds` times."""
+            shell = machine.succeed("readlink -f $(command -v sh)").strip()
+            # a transient unit has no PATH of the system: name it
+            machine.succeed(f"systemd-run --unit={unit} {shell} -c 'export PATH=/run/current-system/sw/bin; for i in $(seq {rounds}); do {off}; sleep 5; {on}; sleep 5; done'")
+            machine.succeed(f"systemctl is-active {unit}.service >/dev/null")
+
+        with subtest("§14.5 point 4: 80 % loss on a gateway's upstream: it withdraws, the CLATs move once, and it stays withdrawn while lossy and while its upstream flaps"):
+            sick, healthy = clat_gateway(), other(clat_gateway())
+            before = moves()
+            tc = sick.machine.succeed("readlink -f $(command -v tc)").strip()
+            sick.machine.succeed(f"{tc} qdisc add dev eth2 root netem loss 80%")
+            try:
+                closed = seconds_until(client, beacon_closed(sick), limit=2 * DOWN + 60)
+                print(f"FINDING the gateway withdrew its beacon {closed} s after 80 % loss began on its upstream")
+                assert closed is not None and closed < 2 * DOWN + 30, closed
+                took = seconds_until(client, http("198.51.100.80", limit=2), limit=FOLLOW_AFTER + 90, wanted=healthy.v4)
+                assert took is not None
+                assert clat_gateway() is healthy and moves() == before + 1
+                # still lossy: a lucky round never brings it back
+                holds_for(client, beacon_closed(sick), UP + 30, interval=5)
+            finally:
+                sick.machine.succeed(f"{tc} qdisc del dev eth2 root")
+            # an upstream that is gone 5 s and back 5 s: still sick
+            flap(sick.machine, "flap-upstream", f"{tc} qdisc del dev eth2 root", f"{tc} qdisc add dev eth2 root netem loss 100%", 15)
+            try:
+                holds_for(client, beacon_closed(sick) + " && " + stays(healthy, before + 1), 140, interval=5)
+            finally:
+                sick.machine.succeed(f"systemctl stop flap-upstream.service 2>/dev/null || true; {tc} qdisc del dev eth2 root 2>/dev/null || true")
+            # a known start for the clock: 10 s of total loss, then clean.
+            # The window forgives up to UP / 20 bad rounds, so the flap's
+            # last seconds alone could bring the beacon back early
+            sick.machine.succeed(f"{tc} qdisc add dev eth2 root netem loss 100%")
+            time.sleep(10)
+            sick.machine.succeed(f"{tc} qdisc del dev eth2 root")
+            took = seconds_until(client, names_prefix(sick), limit=UP + 90)
+            print(f"FINDING the gateway served its beacon again {took} s after its upstream was clean")
+            assert took is not None and UP - 10 <= took < UP + 40, took
+            assert clat_gateway() is healthy and moves() == before + 1
+            print("NAT_GATEWAY_LOSSY_OK")
+
+        with subtest("§14.5 point 4: one target of the current gateway flaps every 5 s for 100 s; the gateway stays up and nobody moves"):
+            current = clat_gateway()
+            before = moves()
+            target = current.targets[0]
+            ip = server4.succeed("readlink -f $(command -v ip)").strip()
+            flap(server4, "flap-target", f"{ip} addr add {target}/32 dev eth1", f"{ip} addr del {target}/32 dev eth1", 10)
+            try:
+                holds_for(client, names_prefix(current) + " && " + stays(current, before), 100, interval=2)
+            finally:
+                server4.succeed(f"systemctl stop flap-target.service 2>/dev/null || true; ip addr add {target}/32 dev eth1 2>/dev/null || true")
+            current.machine.succeed("systemctl is-active nat64-beacon.service")
+            print("NAT_GATEWAY_FLAPPING_OK")
+
         with subtest("§14.5 point 4 (round G11): the current gateway's beacon goes silent and 10 % of the packets towards the other are lost; the CLAT moves in about a minute"):
             current, candidate = clat_gateway(), other(clat_gateway())
             before = moves()
             # silent, not refused: the queries vanish
-            current.machine.succeed(f"nft 'add table inet silence; add chain inet silence input {{ type filter hook input priority -50; }}; add rule inet silence input ip6 daddr {current.addr} meta l4proto {{ tcp, udp }} th dport 53 drop'")
+            # before the beacon's DNAT (G33): the queries vanish on arrival
+            current.machine.succeed(f"nft 'add table inet silence; add chain inet silence input {{ type filter hook prerouting priority -150; }}; add rule inet silence input ip6 daddr {current.beacon} meta l4proto {{ tcp, udp }} th dport 53 drop'")
             candidate.machine.succeed("tc qdisc add dev eth1 root netem loss 10%")
             try:
                 took = seconds_until(client, clat_on(candidate), limit=FOLLOW_AFTER + 120, interval=1)
@@ -1270,20 +1305,6 @@ in {
             holds_for(client, stays(candidate, before + 1), 15, interval=2)
             client.wait_until_succeeds(http("198.51.100.80", limit=2), timeout=60)
             print("NAT_GATEWAY_LOSSY_CANDIDATE_OK")
-
-        with subtest("a reboot of a gateway and of a client: everything comes back"):
-            gateway = other(clat_gateway())
-            gateway.machine.shutdown()
-            gateway.machine.start()
-            gateway_ready(gateway)
-            current = clat_gateway()
-            client.shutdown()
-            client.start()
-            client.wait_for_unit("clat-follow.service", timeout=300)
-            # the CLAT starts on the first gateway; both are healthy, so it stays
-            client.wait_until_succeeds(http("198.51.100.80"), timeout=60)
-            assert clat_gateway() is G1
-            client.fail("systemctl --failed --no-legend | grep .")
 
 
     def hostile_phases():
@@ -1337,7 +1358,9 @@ in {
             found = scan(outsider, G1.addr)
             verdict("N01 an undeclared host finds no TCP port open on the gateway", not found, f"open: {found}")
             found = scan(client, G1.addr)
-            verdict("N02 a declared client finds only the beacon (53) open on the gateway", [p for p in found if p != 53] == [], f"open: {found}")
+            verdict("N02 a declared client finds no TCP port open on the gateway's own address (the beacon is inside pool6, G33)", not found, f"open: {found}")
+            found = scan(client, G1.beacon)
+            verdict("N02 a declared client finds only the beacon (53) open on the beacon's address inside pool6", found == [53], f"open: {found}")
             found = scan(server4, G1.v4)
             verdict("N03 the IPv4 side finds no TCP port open on the gateway", not found, f"open: {found}")
             server4.succeed(f"ip route add 192.0.0.0/24 via {G1.v4}")

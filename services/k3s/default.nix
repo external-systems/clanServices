@@ -49,8 +49,27 @@ import ../../lib/kube-cluster/service.nix {
         ]
       );
 
-    serverConfig = {kubeapiPort, ...}: {
+    serverConfig = {
+      kubeapiPort,
+      podSecurityFile,
+      audit,
+      ...
+    }: {
       https-listen-port = kubeapiPort;
+      # D78: the Pod Security default, and the audit log (rotated)
+      kube-apiserver-arg =
+        ["admission-control-config-file=${podSecurityFile}"]
+        ++ (
+          if audit != {}
+          then [
+            "audit-policy-file=${audit.policyFile}"
+            "audit-log-path=${audit.logPath}"
+            "audit-log-maxage=30"
+            "audit-log-maxbackup=10"
+            "audit-log-maxsize=100"
+          ]
+          else []
+        );
       disable-apiserver-lb = true;
       flannel-backend = "none";
       disable-network-policy = true;
@@ -86,7 +105,12 @@ import ../../lib/kube-cluster/service.nix {
         enable = true;
         package = effectivePackage;
         inherit role;
-        clusterInit = isInit;
+        # Never the module's `clusterInit`: it renders the command-line
+        # flag `--cluster-init`, and a flag beats `config.yaml.d`. The
+        # rendered config.yaml carries `cluster-init: true` on the init
+        # server, which the decider's rejoin drop-in turns off (D78,
+        # probe P4).
+        clusterInit = false;
         serverAddr =
           if isInit
           then ""

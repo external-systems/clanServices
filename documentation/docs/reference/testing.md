@@ -73,6 +73,30 @@ design is frozen for the 0.1.x release.
   `-` → `_`) as the last statement of its `testScript`, after every
   assertion, and intermediate markers remain. They are for readers; the
   runner does not check them.
+- **Running some phases.** While fixing a failure, boot the suite with
+  only the phases you need:
+
+  ```bash
+  VM_PHASES='rogue DHCP|guest' vm-test netif-hostile --remote --rebuild --quiet
+  ```
+
+  `VM_PHASES` holds `|`-separated words. Only the subtests whose name
+  contains one of them run; every other `with subtest(...)` body is
+  skipped and logged as `PHASE SKIPPED (VM_PHASES)`. Code outside
+  subtests (boot, helpers, the final marker) always runs, so name the
+  phases a later phase depends on too. The switch works for every suite
+  (`flake-parts/clan-tests.nix` puts a filter in front of the test
+  script). It is read only by an impure evaluation, so it needs
+  `--rebuild`; unset, the suite derivation is unchanged. A phase-only
+  run proves the phase, not the suite: run the whole suite once at the
+  end. The gateway suites' `phases` argument (`nat-gateway`,
+  `-failover`, `-hostile`) is a different thing: it picks the suite.
+- **Soft checks.** Checks that do not depend on each other collect their
+  failures and fail once at the end, so one run shows every broken
+  check: `with soft_checks("label") as check:` then
+  `check(ok, "what", detail)` (`tests/suite-lib.nix`). The hostile
+  suites do the same with their `verdict` and `control` lists. Keep a
+  hard `assert` where a later step needs the state that a check proves.
 - **Pipes.** Test scripts read whole streams: `cmd | grep PAT >/dev/null`,
   never `grep -q`, whose early exit kills the writer with SIGPIPE under the
   driver's `pipefail`.
@@ -154,8 +178,12 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 - **Every suite is native** (D72, round 53): Cilium tunnel mode and
   `wireguard-mesh` were removed, so every cluster suite runs on
   `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
-  `join` a spine and a leaf (`join-netif` with a netif underlay), `ha`
-  two spines and a leaf, where the dead manager is a spine.
+  `join` a spine and a leaf on a netif underlay (the former `join-netif`
+  folded in, D78), `ha` and `decider` two spines and a leaf (`ha`: the
+  dead manager is a spine; `decider`: the state beacon, the init decider
+  and a real rejoin). `data-plane` also runs on a netif underlay (the
+  former `data-plane-netif`). `rke2-cis` is the join cluster with
+  `profile = "cis"`.
 - **FRR failure** (`k3s-frr-failure`, `K3S_FRR_FAILURE_OK`): on the
   `k3s-join` cluster, the spine's bgpd gets SIGKILL; watchfrr restarts
   it, every BGP session (fabric and Cilium) comes back, the leaf's
@@ -282,12 +310,12 @@ Sealed-Secrets suites. Reserved: MCS-API and upstream-kubernetes suites.
 **VM-proven on the final IfState tree:** netif live apply/check/restore;
 DHCPv4/default-route and IPv6 SLAAC with one persistent client across live
 reapply; routed-fabric transport and spine HA on a
-flat underlay; external transit (`routed-fabric-transit`,
-`ROUTED_FABRIC_TRANSIT_OK`: an outside client reaches the owner border
-over one `externalTransit` link and the reply returns over it, the
-fabric's own traffic crosses the link, and outside traffic past the
-owner or to an address it does not own is dropped and counted; SPEC.md
-round 60); the fabric's guard against an outsider on the underlay and a
+flat underlay; transit tunnels (`routed-fabric-transit`,
+`ROUTED_FABRIC_TRANSIT_OK`, T00..T08: an outside client reaches the
+owner border through its own tunnel and the reply returns by it, the
+fabric's own traffic never uses the tunnel, outside traffic to a fabric
+address, past the owner or with our own source is dropped and counted,
+the MSS fits the tunnel; SPEC.md round 69, D77); the fabric's guard against an outsider on the underlay and a
 rogue member (`hostile-fabric`, `HOSTILE_FABRIC_OK`: every verdict has a
 positive control that runs the attack without the guard or shows its
 packets arrive; SPEC.md round 62, D73); the cluster against an

@@ -10,7 +10,7 @@ in rec {
   clan = {
     modules.rke2 = module;
     exportInterfaces = {
-      # D58/D72: the NEUTRAL node_transport schemaVersion 2 seam that a
+      # D58/D72: the NEUTRAL node_transport schemaVersion 1 seam that a
       # native transport provider (routed-fabric, or any third-party
       # router) exports. rke2 consumes ONLY this export.
       node_transport = ../../lib/node-transport-interface.nix;
@@ -36,9 +36,16 @@ in rec {
       imports = [./tests/vm/single.nix];
       inherit clan;
     };
+    # The nodes' underlay is a netif link (the join-netif suite was
+    # folded in, D78).
     rke2-join = {
       imports = [./tests/vm/join.nix];
-      inherit clan;
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
     };
     # Hostile actors against the cluster: an outsider on the node LAN,
     # a fabric leaf outside the cluster, a pod, a local user
@@ -47,9 +54,15 @@ in rec {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
     };
-    # The join suite on an underlay that netif renders (specs/netif.md N14).
-    rke2-join-netif = {
-      imports = [./tests/vm/join-netif.nix];
+    rke2-ha = {
+      imports = [./tests/vm/ha.nix];
+      inherit clan;
+    };
+    # The state beacon and the init decider (D78): the same three
+    # servers as rke2-ha; a wiped init server refuses, then rejoins.
+    # The hardening profile (D78): the join cluster with profile = "cis".
+    rke2-cis = {
+      imports = [./tests/vm/cis.nix];
       clan =
         clan
         // {
@@ -57,16 +70,14 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
-    rke2-ha = {
-      imports = [./tests/vm/ha.nix];
+    rke2-decider = {
+      imports = [./tests/vm/decider.nix];
       inherit clan;
     };
+    # The nodes' underlay is a netif link (the data-plane-netif suite
+    # was folded in, D78).
     rke2-data-plane = {
       imports = [(import ./tests/vm/data-plane.nix {inherit inputs;})];
-      inherit clan;
-    };
-    rke2-data-plane-netif = {
-      imports = [(import ./tests/vm/data-plane-netif.nix {inherit inputs;})];
       clan =
         clan
         // {

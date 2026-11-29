@@ -6,11 +6,14 @@ comes from the private library.
 
 ## What is rke2-specific
 
+- **Pod Security `baseline` by default (D78).** Every namespace enforces
+  `baseline` unless labelled; `kube-system` is exempt; a rotated
+  `Metadata` audit log on every server.
 - **CIS hardening (D25, planned as the default).** Today `profile = "cis"`
-  is opt-in (the default is `null`); it maps to the nixpkgs `cisHardening`
-  (v1.29+): PSA `restricted` cluster-wide except `kube-system`,
-  protect-kernel-defaults, etcd user/group, CIS sysctls. No suite runs it
-  yet.
+  is opt-in (`null` or `"cis"`, cluster-level); it maps to the nixpkgs
+  `cisHardening`: protect-kernel-defaults, etcd user/group, CIS sysctls,
+  the profile's default NetworkPolicies. Pod Security stays the clan
+  file (`baseline`). The suite `rke2-cis` runs it.
 - **Distro-layer exception to the CNCF posture (D24).** rke2 is
   SUSE/Rancher-owned; k3s and the upstream `kubernetes` distro are the
   fully-CNCF paths.
@@ -40,7 +43,7 @@ Transport, the Cilium base with Node IPAM, pools/BGP/FRR,
 ClusterMesh, the bootstrap bundle and its GitOps handoff, the
 control-domain substrate, secrets planes, assertions — all from the shared
 library. Transport facts arrive **only** through the generic
-`node_transport` export (schemaVersion 2); the service never branches on
+`node_transport` export (schemaVersion 1); the service never branches on
 fabric service names (D58). See [Architecture](../architecture/overview.md).
 
 The entire day-1 in-cluster surface is delivered as one kubenix-rendered
@@ -51,7 +54,7 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 Bootstrap, `leaf`/`spine` transport, generic `node_transport` profiles,
 full/selective ClusterMesh, placement/exposure, and read-only
-`clan.networkFacts` schemaVersion 2 are implemented. IfState supplies the
+`clan.networkFacts` schemaVersion 1 are implemented. IfState supplies the
 live static host network. Current hermetic suites pass single/join/HA,
 native data-plane, and the native, selective and external ClusterMesh
 suites. Every suite runs on `routed-fabric`: Cilium tunnel mode and
@@ -84,15 +87,23 @@ behavior remain unchanged.
   pod link, loopback or a link its owner declared inside. A host on the
   node LAN that routes a pod address to a node gets nothing. Cilium
   hands a packet for a local pod past netfilter on its own devices;
-  the clusterwide policy of a later step guards that path.
+  the clusterwide policy `clan-outside-to-pods` guards that path (D78).
 - **Hostile suite.** `rke2-hostile` attacks the cluster as an outsider
   on the node LAN, as a fabric leaf outside the cluster, as a pod and
   as a local user. Every verdict has a positive control.
-- **The first-server guard fails closed.** A `clusterInit` server with no
-  etcd data waits for IfState and FRR, starts only when every other server
-  refuses the connection, and refuses when one answers or stays silent
-  for 300 s. `/var/lib/rancher/<distro>/server/allow-new-cluster-<instance>`
-  allows one start.
+- **The init decider fails closed (D78).** Every member answers on a
+  state beacon whether it remembers the cluster (`data`, `joined`,
+  `empty`), also with its server stopped. A `clusterInit` server with no
+  etcd data founds only when every other member says `empty`; it refuses
+  when one remembers the cluster or stays silent for 300 s. A wiped init
+  server rejoins: `kubectl delete node` on a live server, then
+  `/var/lib/rancher/<distro>/server/rejoin-<instance>`.
+  `/var/lib/rancher/<distro>/server/allow-new-cluster-<instance>` allows
+  one founding start (`<distro>-decider`).
+- **Exposure has two gates (D78).** A pod refuses the outside unless it
+  or its namespace is labelled `clan.lol/outside=allow`; a Service front
+  answers its `loadBalancerSourceRanges` only, and admission refuses a
+  Service that would answer every source. Join tokens carry the CA pin.
 - **Two servers are refused** (etcd needs both: worse than one); an even
   count above two warns. To replace a dead server of three, add the new
   one and remove the old in one commit. Half-explicit CIDR pairs, overlapping pod and

@@ -17,7 +17,10 @@
 >
 > **Implemented:** step 1 (round 63, SPEC.md D74); steps 3 and 4
 > (round 67, SPEC.md D76: no manual mode, typed options, the README
-> test, HAProxy on loopback, the firewall matrix).
+> test, HAProxy on loopback, the firewall matrix); steps 5 to 9 (round 70,
+> SPEC.md D78: the state beacon and the init decider, CA-pinned tokens,
+> the token stamp, the outside-to-pods policy, Service fronts by
+> source, Pod Security, audit, `rke2-cis`).
 
 Base: main at `deeaba4`. Paths are relative to the repo root.
 Builds on `reviews/kube.md` (K-A1..K-A10), the hostile verdicts in `runs/`, and the probe runs in `probes/kube/runs/`.
@@ -72,7 +75,7 @@ Safety:
 - **S10** The kubelet refuses anonymous requests. Its read-only port is closed. The API refuses anonymous reads of resources. The default service account reads nothing. (K22, K23, K25, K26) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S11** An agent holds no server token, no CA key, no admin kubeconfig, no mesh key. No secret is in the Nix store, in a process argument, or readable without root. (K30–K33) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S12** A joining node verifies the cluster CA before it sends its token. (K34) VERIFIED-VM `k3s-hostile`, `rke2-hostile`; the refusal of a wrong pin: `k3s-probe-net` run 3.
-- **S13** A server never founds a second cluster while any member remembers the first one. (suite phases of §7) NOT-RUN: the beacon and the decider are new code.
+- **S13** A server never founds a second cluster while any member remembers the first one. (suite phases of §7) VERIFIED-VM `k3s-decider` (round 70, a phase-only run of the boot and every decider phase: 30 checks, the real wipe and rejoin included). `rke2-decider`: NOT-RUN.
 - **S14** BGP and BFD answer the link's peer only. (K20/K21 on 179; owned by routed-fabric, checked here) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 - **S15** A namespace enforces the Pod Security level `baseline` unless its own label says otherwise. (K50–K53; owner decision O4) VERIFIED-VM `k3s-hostile`, `rke2-hostile`.
 
@@ -94,7 +97,7 @@ Stability:
 | L2 | One CiliumClusterwideNetworkPolicy: pods refuse `world` unless labelled (§3.4) | S3 on **every** link, and the O2 case | VERIFIED-VM `k3s-probe-net` C and C2, `k3s-hostile` K05d, K06d, K11f |
 | L3 | Source ranges on every Service front: `bpf-lb-source-range-all-types=true`, a default by a MutatingAdmissionPolicy, a ValidatingAdmissionPolicy that refuses what cannot carry ranges (§3.5) | S5, S6 | VERIFIED-VM `k3s-probe-net` D and E, `k3s-hostile` K08, K10n, K13, K17, K18 |
 | L5 | HAProxy fronts on loopback (§3.6) | S8, T3, K-A2 | VERIFIED-VM `k3s-hostile` K27, K41, K42 |
-| L6 | State beacon + init decider (§3.7) | S13, T2 | NOT-RUN (new code). The upstream behaviour it rests on: probe P4 |
+| L6 | State beacon + init decider (§3.7) | S13, T2 | VERIFIED-VM `k3s-decider` (round 70); rke2 NOT-RUN |
 | L7 | CA-pinned tokens (§3.8) | S12 | VERIFIED-VM `k3s-hostile` K34 |
 | L8 | Pod Security default `baseline` (§3.11) | S15 | VERIFIED-VM `k3s-hostile` K50–K53 |
 
@@ -235,6 +238,11 @@ spec:
     - fromEntities: [world]
 ```
 
+As built (round 70, SPEC.md D78): both selector terms are
+`operator: NotIn, values: [allow]` instead of `DoesNotExist`. Only the
+exact contract value opens a pod; `clan.lol/outside=yes` stays guarded
+(verdict K05v).
+
 What the probes showed:
 - `world` is the right entity for both attackers. Cilium knows the members' node addresses as `remote-node` (identity 6) and everything else as `world` (identity 9 for IPv4): `cilium-dbg bpf ipcache get <mallory>` prints `identity=9`, `<beta>` prints `identity=6`. A fabric member that is no cluster member is `world`. No CIDR list is needed, and O2 needs no second rule.
 - With the policy, and with the nft table **removed** (phase C2): the outsider on a Cilium device, mallory with a forced route to a pod on the spine and through the spine, TCP and ping, IPv4 and IPv6: all `blocked`. Cilium counts them as `Policy denied by denylist`.
@@ -356,7 +364,7 @@ spec:
     - expression: "object.spec.type != 'LoadBalancer' || size(variables.ranges) > 0"
       message: "a LoadBalancer Service must set loadBalancerSourceRanges"
     - expression: "object.spec.type != 'LoadBalancer' || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))"
-      message: "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, nodePorts.allowedSources)"
+      message: "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -502,7 +510,7 @@ VERIFIED-VM `k3s-hostile` K34 (every token file starts with `K10`, no "does not 
   A shared generator may depend on `rancher-pki-<i>` on a machine that does not define it (the HAProxy generator already does, on agents). Keep `ca-hash` in the PKI generator; fix its comment.
 - Both distros take the full form as `token-file` and `agent-token-file` on the founding server, and as `token-file` on a joining server and a joining agent. VERIFIED-VM on both (`<distro>-hostile` K34, `<distro>-probe-rejoin` with three servers).
 - A side effect to know: a pin on the root lets the cluster CA below it be rotated without new tokens. A new root needs new tokens on every node.
-- T4, a token stamp (NOT-RUN): a oneshot before the server unit writes `sha256(token file)` to `<dataDir>/server/.token-stamp-<i>` after a good start, and at the next start refuses with a clear message when the etcd directory exists and the stamp differs ("the server token var changed; run `<distro> token rotate --new-token …` on a live server first, runbook …"). The distro would fail anyway, later and less clearly, on every server at its next restart.
+- T4, a token stamp (round 70; `<distro>-single`): a oneshot before the server unit writes `sha256(token file)` to `<dataDir>/server/.token-stamp-<i>` after a good start, and at the next start refuses with a clear message when the etcd directory exists and the stamp differs ("the server token var changed; run `<distro> token rotate --new-token …` on a live server first, runbook …"). The distro would fail anyway, later and less clearly, on every server at its next restart.
 
 ### 3.9 Option surface
 
@@ -744,21 +752,21 @@ Each step: SPEC and `documentation/` first (hard rule 3), then code, `fmt`, `che
    Tests that change: the firewall, HAProxy and `extraHosts` rows of §5; the `ha.nix` phase on port 2381.
    Also in this step: the rke2 agent's supervisor front on 9345 (`haproxySupervisorPort` in `service.nix`, §3.6).
    Proof: K20, K21, K27, K41, K42 in `<distro>-hostile`; `<distro>-single`, `-join` (pass on the prototype), `-ha`, `-data-plane`, `-clustermesh`.
-5. **State beacon and decider** (d), with the `<distro>-ha` and `-join` phases of §7.
+5. **State beacon and decider** (d), with the `<distro>-ha` and `-join` phases of §7. **Done in round 70 (SPEC.md D78).** The phases are a new suite, `<distro>-decider` (the `ha` suite split in two: `part = "failover"` and `part = "decider"` of `lib/kube-cluster/tests/vm/ha.nix`); K28 and K28a are in the hostile suite (K28a as built: an agent does not reach a server's beacon at all, the row opens it to servers only; a server reads one word whatever it sends). The rejoin drop-in is `90-rejoin-<instance>.yaml` (namespaced, hard rule 5). The beacon service has a test knob, `STATE_DATA_DIR`, for the "every member empty" phase.
    Files: `lib/kube-cluster/nixos.nix` (`mkInitGuard` becomes the decider; a new `mkStateBeacon`), `lib/kube-cluster/service.nix` (`beaconPort`, the units on every member, `PEERS` = all members), `lib/kube-cluster/firewall.nix` (row `state-beacon`), `services/k3s/default.nix` (`clusterInit = false`, in the prototype).
    Proof: those phases; K28, K28a.
-6. **Tokens with the CA pin, and the token stamp** (e).
+6. **Tokens with the CA pin, and the token stamp** (e). **Done in round 70 (SPEC.md D78).** The stamp is unit `<distro>-<i>-token-stamp` (before the server) plus an `ExecStartPost` of the server unit that writes `<dataDir>/server/token-stamp-<i>`; `<distro>-single` proves the refusal. K34's control in the hostile suite: the pin equals the root that alpha serves on `/cacerts`.
    Files: `lib/kube-cluster/vars.nix` (both generators, the `ca-hash` comment), `lib/kube-cluster/nixos.nix` (the stamp unit), `lib/kube-cluster/service.nix`.
    Note for existing vars: a changed generator script does not regenerate a var. No deployment exists, so nothing migrates; the suites generate fresh vars.
    Proof: K34, `<distro>-join`, the stamp phase.
-7. **The outside-to-pods policy** (L2).
+7. **The outside-to-pods policy** (L2). **Done in round 70 (SPEC.md D78).** K05d, K06d, K05v, K11f (a pod on beta through the spine and a pod on the spine itself) are verdicts; K05o (the labelled pod, the labelled namespace) and K11o (the labelled pod on the spine answers mallory) are their controls.
    Files: `lib/kube-cluster/bundle.nix` (`mkOutsidePolicyResource`, the custom type, `outsidePolicy`), `lib/kube-cluster/mesh.nix` (the pod label), `lib/kube-cluster/cluster-interface.nix` (`outsideIngress.policy`), `lib/kube-cluster/service.nix`, both READMEs (the label).
    Proof: K05d, K06d, K05o, K11f in `<distro>-hostile`; every clustermesh suite.
-8. **Service fronts by source** (L3). No org-pkgs PR.
+8. **Service fronts by source** (L3). No org-pkgs PR. **Done in round 70 (SPEC.md D78).** Also: `nodePort.addresses` may not be overridden (§3.10); K11u (inside the ranges, an unlabelled backend on its node refuses) is a verdict and K11o/K13a its control; the gateway suites' D69 phases label their namespace `clan.lol/service-sources=any` (they test the address limit, not ranges); `<distro>-data-plane` exposes its pool VIPs to the foreign router through ranges and labels.
    Files: `lib/kube-cluster/cilium.nix` (`extraConfig`, `contradictions`), `lib/kube-cluster/bundle.nix` (`profilePatches`, `knownProfilePaths`, `mkServiceSourceResources`, `serviceSources`, `expectedType`), `lib/kube-cluster/mesh.nix` (`sourceRanges`, the Service patch), `lib/kube-cluster/cluster-interface.nix` (`nodePorts.allowedSources`, `nodePorts.admission`), `lib/kube-cluster/service.nix`, `lib/kube-cluster/tests/vm/{hostile,clustermesh-nodeport}.nix`, both READMEs.
    Tests that change: every suite that creates a NodePort Service (§5); the bundle and mesh nix-unit tests on the Service type.
    Proof: K08, K10n, K13, K13m, K13p, K17, K18, then K11o, K13a, K13u, K13x; `<distro>-clustermesh`, `-clustermesh-nodeport`, `-clustermesh-external`, `-clustermesh-selective`, `-data-plane`.
-9. **Pod Security default, audit, the `rke2-cis` suite** (g, i).
+9. **Pod Security default, audit, the `rke2-cis` suite** (g, i). **Done in round 70 (SPEC.md D78).** `rke2-cis` is the join cluster with `profile = "cis"` (a `profile` argument of `lib/kube-cluster/tests/vm/join.nix`), not a new body; K54 checks the audit log in the hostile suite. Open: under the CIS profile's `default-network-policy` in `kube-system`, a ClusterMesh peer cannot reach the ClusterMesh API server (README note; no suite).
    Files: `lib/kube-cluster/cluster-interface.nix` (`podSecurity.enforce`, `audit.enable`), `lib/kube-cluster/service.nix` (the file, the list merge for `kube-apiserver-arg`), `services/{k3s,rke2}/default.nix` (`serverConfig`), `lib/kube-cluster/assertions.nix` (the refusal list, parity), a new `services/rke2/tests/vm/cis.nix`.
    Proof: K50–K53; `rke2-cis`; the audit log exists and rotates.
 

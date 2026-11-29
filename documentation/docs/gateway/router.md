@@ -57,23 +57,38 @@ Your home box is both. Since 2026-11-25 the service is built for it.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `unzoned.zones = ["home"]` | none | zone `home` and the cluster's pods and Services may reach each other, both ways |
-| `unzoned.source.ipv4`, `.ipv6` | the node's cluster-network address; without one, the outgoing port's address | the address such traffic appears to come from. The router reads it from the cluster network. Set it only to override |
+| `zones.<zone>.fabric` | off | zone `<zone>` and the cluster's pods and Services may reach each other, both ways; the zone's port is inside the cluster network (SPEC.md D73), so its firewall lets the zone's hosts through. Without it the router drops what the zone sends to the cluster |
 | `zones.<zone>.hostPorts` | off | the zone may reach the ports the machine opens to everyone, such as the cluster network's WireGuard ports. Turn it on for the zone that holds your other nodes |
-| `zones.<zone>.fabric` | off | the zone's hosts may reach the cluster network's addresses through this machine (SPEC.md D73). Without it the cluster network's firewall drops them, also for a zone in `unzoned.zones`. A zone that should reach pods on other nodes needs both. Later the cluster will let such a host reach only pods labelled `clan.lol/outside=allow` (SPEC.md H21) |
-| `wanPorts.tcp`, `wanPorts.udp` | empty | ports of the router itself that the internet may reach |
+| `wanPorts.tcp`, `wanPorts.udp` | empty | ports of the router itself that the internet may reach. Both firewalls open them (G29) |
 
-- **The cluster always reaches the internet.** And a zone in
-  `unzoned.zones` is open in both directions: Cilium sends a pod's
-  packets straight out of the zone's port, past the router's firewall,
-  so the router cannot tell who started a connection. A pod sees the
-  router's address as the caller, not the LAN device's: the cluster
-  network carries cluster addresses only. Use a Cilium
-  network policy to narrow it. For a zone that is not listed the router
-  drops what the zone sends to the cluster, so no connection forms.
+- **The cluster always reaches the internet.** And a zone with
+  `fabric` is open in both directions: Cilium sends a pod's packets
+  straight out of the zone's port, past the router's firewall, so the
+  router cannot tell who started a connection.
+- **Label what a zone may reach (SPEC.md H21).** For the cluster a
+  device in a `fabric` zone is "the outside": it reaches only pods
+  labelled `clan.lol/outside=allow`, or pods in a namespace with that
+  label. A pod on the router itself sees the device's own address. A
+  pod on another node still sees the router's address, a cluster
+  member, so there the label is not yet enforced: open until the
+  cluster network carries the zone's own range (G32).
 - **Deploys over the WAN need `wanPorts.tcp = [22]`.** Without it the
   first deploy closes SSH from the internet. SSH from a zone is open by
   default.
+- **One list of ports per port, two firewalls.** What the router offers
+  on a port (DNS, SSH and DHCPv4 on a zone, `wanPorts` on the WAN) is
+  one value; the router's table and the NixOS firewall both open
+  exactly that (G29).
+- **ICMP by type.** The router answers pings, errors and neighbour
+  discovery, and drops every other ICMP type (timestamps, redirects).
+  Pings over 20 a second (burst 40) are dropped, also during one long
+  flood.
+- **A router needs a zone.** The build fails without one.
+- **The ISP cannot hand the router a bad prefix.** The prefix hook
+  uses a delegated prefix only when it is a public IPv6 /32 to /64 and
+  none of the router's own networks, at most eight; it logs and skips
+  the rest (G30). It runs in a sandbox: it can change firewall tables
+  and restart CoreRAD, nothing else.
 - **Pods on the router leave with the WAN address.** The cluster
   service adds the WAN port to Cilium's device list by itself.
 - **Port names must differ between the router's zones and other nodes'
@@ -143,7 +158,13 @@ The router therefore reacts to the change itself:
 - it tells devices that the old prefix is retired (they switch within
   seconds);
 - it moves the public Service addresses to the new prefix;
-- it remembers the last prefix across a reboot.
+- it remembers the last prefix across a reboot;
+- at boot it tells "the ISP has not answered yet" from "the ISP took
+  the prefix away" (G31). netif writes an empty prefix file when the
+  ISP answers without a prefix; no file at all means no answer yet. The
+  router keeps its last prefix for the first two minutes after a boot
+  while there is no file, and looks again at 125 s. An empty file
+  retires the prefix at once.
 
 ## Zones
 

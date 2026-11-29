@@ -89,6 +89,7 @@ in {
           // {
             netif = ../../services/netif/netif-interface.nix;
             router = ../../services/router/router-interface.nix;
+            fabric_origin = ../../services/routed-fabric/fabric-origin-interface.nix;
           };
       };
     };

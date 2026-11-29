@@ -11,8 +11,39 @@
 # Frozen (§14.1 point 2), not built: IPv6-mostly (G9; `pref64` is only
 # the advertisement), a second WAN (G16), several routers (G17), flow
 # records (G19).
-{clanLib, ...}: let
-  cidr = lib: import ../../lib/kube-cluster/cidr.nix {inherit lib;};
+{clanLib, ...}: {lib, ...}: let
+  c = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
+  # The network of an address with its length, IPv6 printed short
+  # (specs/gateway.md §17: the WAN's spoofed-source rule; G32: the
+  # fabric origin).
+  network = address: let
+    p = c.parse address;
+    length = lib.last (lib.splitString "/" address);
+    hex = map (group: lib.toLower (lib.toHexString group)) p.start;
+    zeros = i:
+      if i < 8 && builtins.elemAt p.start i == 0
+      then 1 + zeros (i + 1)
+      else 0;
+    best =
+      lib.foldl' (a: b:
+        if b.length > a.length
+        then b
+        else a) {
+        start = 0;
+        length = 0;
+      } (lib.genList (i: {
+          start = i;
+          length = zeros i;
+        })
+        8);
+    v6 =
+      if best.length < 2
+      then lib.concatStringsSep ":" hex
+      else lib.concatStringsSep ":" (lib.take best.start hex) + "::" + lib.concatStringsSep ":" (lib.drop (best.start + best.length) hex);
+  in
+    if p.family == 4
+    then "${c.v4ToString p.start}/${length}"
+    else "${v6}/${length}";
 in {
   _class = "clan.service";
   manifest = {
@@ -21,9 +52,13 @@ in {
     readme = builtins.readFile ./README.md;
     categories = ["Network"];
     exports = {
-      # the machine's fabric address, when it is on a fabric (G25)
-      inputs = ["node_transport"];
-      out = ["router"];
+      # the machine's own netif links: the fabric zones' networks
+      inputs = ["netif"];
+      # G32, SPEC.md D77: the fabric zones' networks, for routed-fabric
+      out = [
+        "router"
+        "fabric_origin"
+      ];
     };
   };
 
@@ -69,7 +104,21 @@ in {
               fabric = lib.mkOption {
                 type = lib.types.bool;
                 default = false;
-                description = "The zone's hosts may reach a fabric's addresses (members, pods) through this machine: its links are declared inside the fabric (`clan.networkFacts.fabricInside`, SPEC.md D73). Off: routed-fabric's guard drops every packet from the zone to a fabric address or into a fabric link.";
+                description = ''
+                  The zone and the machine's unzoned links (a fabric's
+                  WireGuard links, Cilium's links) exchange flows, in both
+                  directions, and the zone's links are declared inside the
+                  fabric (`clan.networkFacts.fabricInside`, SPEC.md D73), so
+                  its hosts may reach fabric addresses and pods through this
+                  machine. Both directions: Cilium sends a pod's packets
+                  straight out of the zone's link, past the router's table,
+                  so the router cannot tell who opened a flow. For Cilium a
+                  host of the zone is `world`: it reaches only pods labelled
+                  `clan.lol/outside=allow`, or in a namespace with that
+                  label (SPEC.md H21, specs/gateway.md G32). Off: the router
+                  drops what the zone sends to an unzoned link, and
+                  routed-fabric's guard drops it too.
+                '';
               };
             };
           });
@@ -86,35 +135,6 @@ in {
             default = [];
             description = "UDP ports of the router itself that the WAN may reach, such as a fabric's WireGuard port towards a remote site.";
           };
-        };
-        # G25: the machine's links in no zone (a fabric's WireGuard
-        # links, Cilium's links). The machine's own firewall judges
-        # what stays among them. They always reach the WAN. A zone
-        # exchanges flows with them only when it is named here.
-        unzoned.source = lib.genAttrs ["ipv4" "ipv6"] (family:
-          lib.mkOption {
-            type = lib.types.nullOr lib.types.str;
-            default = null;
-            description = ''
-              The ${family} source address a zone's flow gets on the
-              unzoned side. null: the machine's own fabric address when
-              it is on a fabric (read from the fabric's export; the
-              fabric's WireGuard accepts cluster addresses only), else
-              the outgoing link's address (masquerade).
-            '';
-          });
-        unzoned.zones = lib.mkOption {
-          type = lib.types.listOf lib.types.str;
-          default = [];
-          example = ["home"];
-          description = ''
-            Zones that exchange flows with the unzoned links, such as a
-            cluster's pods and services on a router that is a node. Both
-            directions: Cilium sends a pod's packets straight out of the
-            zone's link, past the router's table, so the router cannot
-            tell who opened a flow. Narrow it with a Cilium network
-            policy.
-          '';
         };
         domain = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -189,56 +209,48 @@ in {
       exports,
       mkExports,
       ...
-    }: {
+    }: let
+      fabricZones = builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) settings.zones);
+      fabricOrigin = lib.unique (lib.concatMap (
+          value:
+            lib.concatMap (
+              link:
+                lib.optionals (lib.elem (link.zone or null) fabricZones) (
+                  map network (builtins.filter (lib.hasInfix "/") (link.addresses or []))
+                )
+            ) (builtins.attrValues (value.netif.links or {}))
+        ) (builtins.attrValues (
+          clanLib.selectExports (scope: scope.serviceName == "netif" && scope.machineName == machine.name) exports
+        )));
+    in {
       # SPEC.md D71: a router that is a kube node gets its WAN into
       # Cilium's `devices`, so its pods are masqueraded there
-      exports = mkExports {
-        router = {
-          inherit (settings) wanZone;
-          zones = builtins.attrNames settings.zones;
-        };
-      };
+      # G32, SPEC.md D77: the static networks of the zones with
+      # `fabric = true` become this member's fabric origin. routed-fabric
+      # originates them from this machine only and every member routes
+      # them here, so a zone's host keeps its own address on every path
+      # and the router translates nothing towards the fabric (H21).
+      exports = mkExports (
+        {
+          router = {
+            inherit (settings) wanZone;
+            zones = builtins.attrNames settings.zones;
+          };
+        }
+        // lib.optionalAttrs (fabricOrigin != []) {
+          fabric_origin.prefixes = fabricOrigin;
+        }
+      );
       nixosModule = {
         config,
         lib,
         ...
       }: let
-        c = cidr lib;
         netif = config.clanServices.netif;
         wanLinks = netif.zones.${settings.wanZone} or [];
         wan = builtins.head wanLinks;
         assigned = (netif.links.${wan} or {prefixDelegation.assign = [];}).prefixDelegation.assign;
         withoutLength = address: builtins.head (lib.splitString "/" address);
-        # The network of an address with its length, IPv6 printed short
-        # (specs/gateway.md §17: the WAN's spoofed-source rule).
-        network = address: let
-          p = c.parse address;
-          length = lib.last (lib.splitString "/" address);
-          hex = map (group: lib.toLower (lib.toHexString group)) p.start;
-          zeros = i:
-            if i < 8 && builtins.elemAt p.start i == 0
-            then 1 + zeros (i + 1)
-            else 0;
-          best =
-            lib.foldl' (a: b:
-              if b.length > a.length
-              then b
-              else a) {
-              start = 0;
-              length = 0;
-            } (lib.genList (i: {
-                start = i;
-                length = zeros i;
-              })
-              8);
-          v6 =
-            if best.length < 2
-            then lib.concatStringsSep ":" hex
-            else lib.concatStringsSep ":" (lib.take best.start hex) + "::" + lib.concatStringsSep ":" (lib.drop (best.start + best.length) hex);
-        in
-          if p.family == 4
-          then "${c.v4ToString p.start}/${length}"
-          else "${v6}/${length}";
         resolve = name: zone: let
           links = netif.zones.${name} or [];
           first = builtins.head links;
@@ -277,20 +289,6 @@ in {
             else null;
         };
         missing = builtins.filter (name: (netif.zones.${name} or []) == []) (builtins.attrNames settings.zones);
-        # G25: the machine's own address on a fabric, from the fabric's
-        # export; an address the owner names wins
-        fabric = builtins.filter (value: value != null) (
-          map (value: value.node_transport or null) (
-            builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machine.name) exports)
-          )
-        );
-        fabricAddress = family: lib.findFirst (address: address != null) null (map (value: value.${family} or null) fabric);
-        source = lib.genAttrs ["ipv4" "ipv6"] (
-          family:
-            if settings.unzoned.source.${family} != null
-            then settings.unzoned.source.${family}
-            else fabricAddress family
-        );
         # the hook advertises a /64 per zone (router-prefix.py)
         notA64 = builtins.filter (entry: lib.elem entry.interface zoneLinks && entry.length != 64) assigned;
         zoneLinks = lib.concatMap (name: netif.zones.${name} or []) (builtins.attrNames settings.zones);
@@ -312,6 +310,11 @@ in {
       in {
         imports = [../../lib/gateway];
         assertions = [
+          # I23 (G29): a router routes between zones and a WAN
+          {
+            assertion = settings.zones != {};
+            message = "router/${instanceName}: machine '${machine.name}' has no LAN zone; a router needs one zone or more (specs/gateway.md G29)";
+          }
           {
             assertion = lib.length wanLinks == 1;
             message = "router/${instanceName}: machine '${machine.name}' needs exactly one netif link in zone '${settings.wanZone}'; got ${toString wanLinks} (one WAN; a second is G16, frozen)";
@@ -351,10 +354,6 @@ in {
           inherit wan;
           zones = lib.mapAttrs resolve settings.zones;
           inherit (settings) domain pref64 servicePrefix wanPorts;
-          unzoned = {
-            inherit (settings.unzoned) zones;
-            inherit source;
-          };
           dns = {
             inherit (settings.dns) blocklist records upstream;
             forwardOptions = lib.optional tls "tls_servername ${settings.dns.tlsServerName}";

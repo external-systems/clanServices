@@ -6,7 +6,7 @@ reach for machines that have none), and their private shared
 implementation `lib/gateway/`. Both build on netif's zone seam
 (`specs/netif.md` N10) and never declare links themselves. The human
 rendering is `documentation/docs/gateway/`. **Edit this file and those
-pages together.** Decisions are numbered `G1`–`G28`, so they never collide
+pages together.** Decisions are numbered `G1`–`G30`, so they never collide
 with `N` (netif) or `D` (SPEC.md) numbers. Use cases stay in
 `specs/netif.md` §2 (U3, U13–U18).
 
@@ -177,6 +177,38 @@ the evidence.
 - **G28 (SPEC.md H17, O7):** a CLAT host forwards IPv6 for its CLAT and
   for declared forward links only (`clan.networkFacts.forwardLinks`,
   set by k3s, rke2, routed-fabric and the router).
+
+Round G13 (2026-11-28): **gateway steps 4 and 5 (points 1 and 3) of the
+round-61 target design** (`specs/design-gateway.md` §8 rows 4 and 5;
+SPEC.md round 68, one PR with netif steps 2 to 4).
+- **G29:** the router's two firewalls render from one value
+  (`offered`, per link); ICMP by type with an echo rate ahead of the
+  connection tracking; a router needs a zone; the service /64 alone
+  runs the prefix hook; `ifstate.service` after `nftables.service`.
+- **G30:** the prefix hook takes only a delegation it may use (global
+  unicast, a /32 to a /64, none of the router's own prefixes, at most
+  8) and runs in a sandbox. Point 2 of design step 5 (an empty PD file
+  means "lost"; the boot grace without a marker) is wave 3.
+
+Round G14 (2026-11-28): **gateway steps 5 point 2 and 6 of the round-61
+target design** (`specs/design-gateway.md` §8 rows 5 and 6; SPEC.md
+round 72, the one-shot PR).
+- **G31:** the prefix hook tells "no answer yet" (no PD file) from
+  "the delegation is lost" (an empty PD file, netif N16): no boot
+  marker and no `systemd-run`; the boot window is 120 s of uptime and a
+  static timer runs the hook at 125 s.
+- **Suites:** `nat-gateway-failover` (37 min) is three suites on the
+  same file that run side by side: `-failover`, `-withdraw`, `-loss`.
+  Every phase and bound is kept.
+- **G33:** the beacon is inside `pool6` (`<pool6>::192.0.0.170`, a DNAT
+  to CoreDNS on `fd64::1:5364`); the role option `address` and its
+  assertion are gone. Probe P4 ran first (`nat-gateway-kube`).
+- **G32:** zones reach the fabric by one option. `zones.<name>.fabric`
+  replaces `unzoned.zones`; `unzoned.source` is `fabricSource`. A
+  fabric zone's host keeps its address towards the machine's own pods
+  (Cilium sees `world`, SPEC.md H21); towards other machines it still
+  carried `fabricSource` (closed in round 73: the zone's networks are
+  the router's fabric origin, `fabricSource` is deleted).
 
 
 
@@ -930,12 +962,10 @@ any code (AGENTS.md rule 3).
       corrupt state file counts as no state.
     - corerad and the hook need `StartLimitIntervalSec=0`: six
       restarts in 10 s left corerad down for good.
-    - **Open: boot.** The file is absent until dhcpcd's first reply,
-      and absent also means "delegation lost". The hook retires the
-      stored prefix at boot and restores it a moment later: two
-      corerad restarts and a short deprecation on every boot. A boot
-      grace period, or a marker from netif for "no reply yet", closes
-      it.
+    - **Boot (closed by G31).** The file is absent until dhcpcd's
+      first reply; "delegation lost" is an empty file. The hook keeps
+      the stored prefix while the file is absent in the first 120 s of
+      uptime.
   *(planned; suite-verified on a fixture: `gateway-router`,
   `GATEWAY_ROUTER_OK`)*
 
@@ -1067,42 +1097,34 @@ any code (AGENTS.md rule 3).
     filter would drop it in silence.
   - **Crossing between the two sides is named, default deny:**
     - unzoned links always reach the WAN;
-    - `unzoned.zones`: the zones that exchange flows with unzoned
-      links (a zone that reaches the cluster's pods and services), **in
-      both directions**. Found by `router-kube`: Cilium sends a local
-      pod's packets straight out of the zone's link, past netfilter.
-      Connection tracking then sees one direction only and calls the
-      other invalid, so the first design (a direction per rule) let the
-      SYN in and dropped the client's next packet. The rule for packets
-      from the zone is therefore stateless and stands before the
-      tracking rules. A flow from the zone is also **masqueraded**
-      behind the router's address on the unzoned link: the fabric's
-      WireGuard accepts cluster sources only (a LAN client's SYN to a
-      pod on another node was dropped there), and the answer then
-      returns through the router's stack. Pods see the router as the
-      source, not the client. The source is the machine's fabric address, read
-      from its `node_transport` export (round G10; the fabric's
-      links hold transfer addresses a peer does not accept as a source:
-      a plain masquerade chose the LAN address, and the peer dropped
-      it). `unzoned.source.ipv4`/`.ipv6` override it. No fabric and no
-      override: the outgoing link's address. For a zone that is not named, the router drops
-      what the zone sends towards unzoned links: no connection forms,
-      but it cannot stop a single packet from a pod on the router
-      itself into the zone. A Cilium network policy narrows either;
+    - `zones.<zone>.fabric` (round G14, G32; was `unzoned.zones`):
+      the zone exchanges flows with unzoned links (a zone that reaches
+      the cluster's pods and services), **in both directions**. Found
+      by `router-kube`: Cilium sends a local pod's packets straight out
+      of the zone's link, past netfilter. Connection tracking then sees
+      one direction only and calls the other invalid, so the first
+      design (a direction per rule) let the SYN in and dropped the
+      client's next packet. The rule for packets from the zone is
+      therefore stateless and stands before the tracking rules. Towards
+      an unzoned link that is not Cilium's (a fabric's WireGuard: pods
+      and members on other machines) the flow was **translated** to the
+      machine's fabric address until round 73; now the zone's networks
+      are the machine's fabric origin (SPEC.md D77) and the host keeps
+      its address on every link (G32). For a
+      zone without `fabric` the router drops what the zone sends
+      towards unzoned links: no connection forms, but it cannot stop a
+      single packet from a pod on the router itself into the zone;
     - `zones.<zone>.hostPorts` (default off): the zone may reach the
       ports the machine opens to everyone
       (`networking.firewall.allowedTCPPorts` and the like), such as the
       fabric's WireGuard ports. For a zone that holds other nodes;
-    - `zones.<zone>.fabric` (default off; SPEC.md H3, D73, round 62):
-      the zone's links join `clan.networkFacts.fabricInside`, so
-      routed-fabric's guard lets the zone's hosts reach fabric
-      addresses through this machine. Without it the guard drops a
-      packet from the zone to a fabric address or into a fabric link,
-      also for a zone in `unzoned.zones`. The NAT64 host link
-      (`jool0`) and the CLAT host link (`clat0`) are always inside
-      (`lib/gateway/nat64.nix`, `clat.nix`). Folding `unzoned.zones`
-      into this option is gateway step 6 (`specs/design-gateway.md`
-      §3.9 b);
+    - `zones.<zone>.fabric` also declares the zone's links in
+      `clan.networkFacts.fabricInside` (SPEC.md H3, D73, round 62), so
+      routed-fabric's guard lets the zone's hosts reach fabric addresses
+      through this machine. Without it the guard drops a packet from
+      the zone to a fabric address or into a fabric link. The NAT64
+      host link (`jool0`) and the CLAT host link (`clat0`) are always
+      inside (`lib/gateway/nat64.nix`, `clat.nix`);
     - `wanPorts.tcp`, `wanPorts.udp` (default empty): ports of the
       router itself that the WAN may reach. Invariant 3 holds until the
       owner names a port (22 for deploys over the WAN; a WireGuard port
@@ -1246,6 +1268,175 @@ any code (AGENTS.md rule 3).
   *(implemented: `nat-gateway-hostile`, N06, C01, C02, C03, C07, C04,
   C08; `nat-gateway`; `k3s-clat`)*
 
+- **G29 The router's firewalls come from one value** (round G13;
+  `specs/design-gateway.md` §3.9 a, c, d, e, I16, I19, I22, I23;
+  G-A3, G-A7, G-A8). Amends G11 and G25.
+  - **One value.** `clanServices.gateway.router.offered` (internal,
+    read-only): per router link the TCP and UDP ports the router itself
+    offers. A zone link: 53 when the zone has a resolver, 22 with
+    `ssh`, UDP 67 with DHCPv4. The WAN: `wanPorts`. The NixOS firewall's
+    `interfaces.<link>` and the router table's `offered on <link>`
+    rules both render from it; DNS on a zone link stays bound to the
+    zone's address (`dnsRules`). On `main` `wanPorts` reached the table
+    only, so it never connected, and a zone's SSH worked only because
+    `openFirewall` opened 22 everywhere.
+  - **ICMP (I16).** The input chain accepts by type (RFC 4890): IPv4
+    destination-unreachable, time-exceeded, parameter-problem,
+    echo-request; ICMPv6 the errors, echo-request, neighbour and router
+    discovery and MLD. Every other type is a counted drop (`input icmp
+    dropped`): no timestamp, no redirect. Echo requests over 20 a
+    second (burst 40) are dropped ahead of `ct state established`: the
+    requests of one flood are one tracked flow, so a limit behind it
+    never applies (probe R20). One bucket for all router links.
+  - **Redirects.** The netif baseline (N47) writes them 0 for `all`,
+    `default` and every link; the router does not write them a second
+    time (one writer per key, netif S4). A nix-unit test reads them on
+    the router.
+  - **I23.** A router without a zone fails at evaluation. The reverse
+    path rule for zone links is rendered only when there is one.
+  - **G-A8.** The prefix hook, its path unit and its tables unit run
+    when a zone takes a delegated /64 **or** `servicePrefix` is set;
+    CoreRAD still only with an advertised zone.
+  - **I22.** `ifstate.service` is ordered after `nftables.service` (it
+    holds already through `network-pre.target`; probe P5 measured
+    0.1 s between them over five boots). Stated, since a router link
+    without its table would forward unfiltered.
+  *(implemented round G13; `hostile-router` R17 (the declared port
+  connects in both families, its neighbour port does not), R19 (no
+  timestamp answer, with a control that the probe counts answers; no
+  redirect), R20 (a flood is answered at the rate only, with a control
+  that a normal ping is), the P5 boot phase; `router`, `router-kube`;
+  nix-unit `test_bothFirewallsAgree`, `test_wanPortsBothFirewalls`,
+  `test_icmpAndRedirects`, `test_serviceWithoutAdvertisedZone`,
+  `test_noZones`)*
+
+- **G30 The prefix hook does not trust the WAN's DHCPv6 server**
+  (round G13; `specs/design-gateway.md` §3.9 f points 1 and 3, I20;
+  G-A5, G-A6). Amends G22.
+  - **Validation.** `router-prefix.py` keeps a prefix of netif's file
+    only when it is global unicast (inside `2000::/3`), a /32 to a /64,
+    and overlaps none of the router's own static IPv6 prefixes (a zone's
+    prefixes, the stable service /64; the hook config's `own`). It keeps
+    at most 8, in the file's order. Every refused word is one journal
+    line ("is not a delegation to use"). On `main` `::/0` in the file
+    went into the hook's sets: the WAN's spoof check then dropped every
+    IPv6 packet from the internet.
+  - **Sandbox.** The hook unit runs with the lib/gateway sandbox
+    (`ProtectSystem = strict`, `NoNewPrivileges`), writes only
+    `/run/router` and `/var/lib/router`, keeps `CAP_NET_ADMIN` only,
+    talks `AF_UNIX` (systemctl) and `AF_NETLINK` (nft) only, and
+    `IPAddressDeny = any`.
+  - Design point 2 (the boot window) is G31.
+  *(implemented round G13; `hostile-router` R18 (seven rogue prefixes
+  beside the real one; control: the hook refused each in the journal;
+  the sets hold the real one only and a LAN host's IPv6 keeps working);
+  `router` (every G22 phase); nix-unit `test_hookSandboxed`)*
+
+- **G31 The prefix hook tells "no answer yet" from "lost"** (round
+  G14; `specs/design-gateway.md` §3.9 f point 2, I21; G-A4). Amends
+  G22 ("Open: boot") and G30.
+  - **The file contract (netif N16, amended by netif).** Under
+    `/run/netif/pd/<wan>`: a file with prefixes is the delegation; an
+    **empty** file means "the delegation is lost" (a reply without a
+    preferred prefix, `EXPIRE6`, after a delegation was seen in this
+    boot; before one, such a reply leaves the file absent), written by a
+    rename; **no file**
+    means "no answer since the boot" (`/run` is new). netif never
+    removes the file once written.
+  - **The hook.** An empty file retires the current prefix at once.
+    No file in the first 120 s of uptime (`CLOCK_BOOTTIME`) keeps the
+    prefix on disk current, for every run in that window, a retry of
+    a failed run too (the old boot marker retired it on the retry:
+    the marker was written by the failed first run). After the window
+    an absent file is believed: no delegation.
+  - **The recheck.** A static `router-prefix-recheck.timer`
+    (`OnBootSec = 125s`) starts the hook once after the window. The
+    marker `/run/router/first-run-done`, the 45 s grace and the
+    runtime `systemd-run` unit are gone; the sandbox needs AF_UNIX for
+    `systemctl` only.
+  *(implemented round G14; `hostile-router` R23 (two runs inside the
+  window with no file keep the prefix; control: both runs logged it,
+  the file absent), R24 (an absent file retires the prefix at the
+  recheck and not before; an empty file retires it at once and
+  advertises it deprecated; controls: the file stayed absent, netif
+  wrote an empty file when the ISP's server answered without a
+  prefix); `router` (the hook phase: an empty file and an absent file
+  after the window, the boot phases); nix-unit `test_hookRecheckTimer`.
+  NOT-RUN until the one-shot full run)*
+
+- **G32 Zones reach the fabric by one option; a fabric zone's host is
+  `world` for Cilium** (round G14; `specs/design-gateway.md` §3.9 b;
+  SPEC.md H3, H21). Amends G25.
+  - **One option.** `zones.<name>.fabric = true` (default false) opens
+    the zone to the unzoned links in both directions and declares its
+    links inside the fabric (`fabricInside`). `unzoned.zones` and its
+    assertion are gone; `unzoned.source.{ipv4,ipv6}` is
+    `fabricSource.{ipv4,ipv6}` (same type and default).
+  - **The contract with kube (SPEC.md H21, `specs/target-design.md`
+    §3).** The pod label is `clan.lol/outside=allow`, on the pod or on
+    its namespace. The source set Cilium sees for a host of a fabric
+    zone: towards the router's own pods (Cilium's links `cilium*`,
+    `lxc*`) the host's **own address** (the router does not translate
+    there): `world`, so it reaches labelled pods only. A LoadBalancer
+    Service that should admit the zone names the zone's networks
+    (`zones.<name>.prefixes`: the static networks of the zone's link,
+    IPv4 and IPv6) in its source ranges.
+  - **Closed in round 73 (SPEC.md D77, the fabric origin).** Round G14
+    still translated flows towards other machines to `fabricSource`
+    (a cluster member, so H21 did not hold there). Now the router
+    service exports the static networks of its fabric zones as
+    `fabric_origin.prefixes`; routed-fabric originates them from this
+    member only, exactly, and every member consumes them (WireGuard
+    ACL, FRR lists, the guard's sets; delegated prefixes are runtime
+    and stay out). The router translates nothing towards the fabric,
+    and `fabricSource` is deleted: it had no job left. A zone's host
+    keeps its own address on every node, so Cilium sees `world`
+    everywhere.
+  *(implemented round G14 and round 73; `router-kube` phase "H21" (the
+  home client reaches a labelled pod on each node, the control; beta
+  sees the client's own address, the control of the other node; an
+  unlabelled pod on either node refuses it), the
+  default-deny phase (zone `servers` without `fabric` reaches no pod);
+  nix-unit `test_node`, `test_fabricZoneFact`, `test_fabricDefaultOff`,
+  `test_fabricOrigin`.
+  NOT-RUN until the one-shot full run, with kube step 7's policy)*
+
+- **G33 The beacon is inside the gateway's own `pool6`** (round G14;
+  `specs/design-gateway.md` §4 d, step 8; probe P4). Amends G24.
+  - **Address.** `<pool6>::192.0.0.170`, the RFC 7050 address inside
+    the gateway's /96 (`lib/gateway/beacon.nix`). The gateway's table
+    `inet nat64` turns a query to it (TCP and UDP port 53) into one for
+    CoreDNS on the translator link's host side, `[fd64::1]:5364`, in a
+    `nat prerouting` chain at `dstnat`, before the packet would be
+    routed into the namespace. Connection tracking undoes it on the
+    way back, so the answer comes from the beacon's address.
+  - **Why.** An answer now proves the route to that gateway's `pool6`
+    works. With a separate address a gateway whose `pool6` route was
+    black-holed upstream still looked alive, and its clients stayed.
+  - **Gone.** The role option `address`, the "a static address netif
+    declares" and "outside pool6" assertions, and CoreDNS's
+    `CAP_NET_BIND_SERVICE` (an unprivileged port). `ip_nonlocal_bind`
+    stays: `fd64::1` may still be tentative when CoreDNS starts.
+  - **Unchanged.** The allowlist: the DNAT applies to every source, and
+    the input chain drops an undeclared one (`beacon-undeclared`). A
+    withdrawn beacon (CoreDNS stopped) answers "connection refused" at
+    once. The follower asks each gateway's beacon by address, never a
+    resolver; it prints the address short.
+  - **Probe P4 (VERIFIED-VM, 2026-11-28).** `nat-gateway-kube` with the
+    DNAT added by hand on the gateway that is a k3s node: beta's host
+    (UDP and TCP) and a pod on beta got the two RFC 7050 records from
+    the address inside `pool6`; conntrack showed the reply from the
+    listener rewritten to the `pool6` address; with the listener
+    stopped dig said "connection refused".
+  *(implemented round G14; `nat-gateway-kube` phase "G33" (host, TCP
+  and UDP, and pod; the DNAT seen in conntrack); `nat-gateway` (every
+  `assert_gateway`: the beacon answers at its `pool6` address, not at
+  the gateway's own; an undeclared source moves `beacon-undeclared`),
+  the three failover suites (the beacon by its new address),
+  `nat-gateway-hostile` N02 (no port on the gateway's own address; only
+  53 on the beacon's); nix-unit `test_beaconInPool6`. NOT-RUN until the
+  one-shot full run)*
+
 ## 3. Invariants (target)
 
 1. Neither service declares a physical link, a VLAN, an address on one
@@ -1286,15 +1477,17 @@ any code (AGENTS.md rule 3).
   | `netif-v6only` | netif N45; G4 and G23 from a host's side; path MTU through both translators | `NETIF_V6ONLY_OK` |
   | `router` (round G7; replaced `gateway-router`, same script) | the `router` service: G8, G10, G11, G14, G15, G20, G22, §14.3's hairpin; netif N16: zones, advertisements, the prefix hook, the service prefix | `ROUTER_OK` |
   | `nat-gateway` (round G7; split in round G9) | the `nat-gateway` service, what it does: G2–G6, G24, §14.1 point 4, a client's own limit, nftables ownership, an IfState apply; since round G9 the gateway's own IPv4 ports closed to the translator, a changed `pool6` or CLAT address reconciled, a beacon that names a foreign /96 ignored | `NAT_GATEWAY_OK` |
-  | `nat-gateway-failover` (round G9; the second half of the same file) | G6, G23, §14.3, §14.5 point 4: the timings (withdrawn after 30 s, back after 120 s, a move after 60 s), 30 % and 80 % loss, flapping targets and upstream, dead targets and gateways, a deploy that resumes the health state, reboots | `NAT_GATEWAY_FAILOVER_OK` |
-  | `router-kube` (round G9) | G25: a router that is a k3s node. Both firewalls loaded; the cluster up through them; D71 puts the WAN in `devices`; NAT44 for a LAN client, a node and pods; default deny between zones, from the WAN and towards pods; DHCPv4 and DNS through both firewalls; no NodePort on the WAN | `ROUTER_KUBE_OK` |
+  | `nat-gateway-failover` (round G9; the second half of the same file; split in round G14) | G6, G23, §14.5 point 4: 30 % loss towards the clients (no move), an idle flow, a dead gateway (a move after 60 s, a sending flow stalls without a reset), a follower restart, a CLAT recreated on the dead /96, the gateway back without state, reboots | `NAT_GATEWAY_FAILOVER_OK` |
+  | `nat-gateway-withdraw` (round G14; split from `-failover`) | §14.3, §14.5 point 4, G23: one target dead (no withdraw), every target dead and a dead translator (withdrawn after 30 s, back after 120 s, the CLATs move), both gateways withdrawn (the follower stays, CLAT flows go on), the health check's fail-safe and a deploy that resumes its state | `NAT_GATEWAY_WITHDRAW_OK` |
+  | `nat-gateway-loss` (round G14; split from `-failover`) | §14.5 point 4: 80 % loss and a flapping upstream (withdrawn, stays withdrawn, back after 120 s clean), a flapping target (nobody moves), a silent beacon with 10 % loss towards the other gateway (a move in about a minute, no move back) | `NAT_GATEWAY_LOSS_OK` |
+  | `router-kube` (round G9) | G25: a router that is a k3s node. Both firewalls loaded; the cluster up through them; D71 puts the WAN in `devices`; NAT44 for a LAN client, a node and pods; default deny between zones, from the WAN and towards pods; DHCPv4 and DNS through both firewalls; no NodePort on the WAN; round G14: H21 for a fabric zone (G32) | `ROUTER_KUBE_OK` |
   | `nat-gateway-kube` (round G8) | §14.5 point 5: a gateway that is a k3s node; D71 puts its uplink in `devices`; Cilium's eBPF masquerade and the gateway's nftables masquerade share one public IPv4; the allowlist on a Cilium node; no NodePort on the public IPv4 | `NAT_GATEWAY_KUBE_OK` |
   | `gateway-dual-wan` | G16; netif N21: two DHCPv4 WANs, failover without a route change | `GATEWAY_DUAL_WAN_OK` |
   | `k3s-v6only`, `rke2-v6only` | SPEC.md D67: the `join` contract on IPv6-only NICs | `<DISTRO>_V6ONLY_OK` |
   | `k3s-clat`, `rke2-clat` | G5 as decided, D67, on the routed fabric; since round G7 on the services (netif, `nat-gateway`, D71's rendered `devices`, a plain resolver) | `<DISTRO>_CLAT_OK` |
   | `k3s-clat-mapped` | why G5 is needed (as shipped, pod IPv4 fails) and the documented alternative; since round G8 with a plain resolver (no DNS64) | `K3S_CLAT_MAPPED_OK` |
   | `nat-gateway-hostile` (round G12; the third part of the `nat-gateway` file, `phases = "hostile"`) | G26, G27, G28 against an attacker: scans of both gateways and the beacon (N01–N04), private and loopback destinations (N05), loops through the CLAT and the translator (N06, N07), Jool instance and guard removed (N10, N11), ICMPv6 types, forged errors, the IPv4 side, fragments, a full pool4 (N12–N16), the guards' counters (N17), forged CLAT sources, rogue RA and PREF64 (C01–C07), a second link behind a CLAT host (C08). Every verdict group has a positive control (SPEC.md H19) | `NAT_GATEWAY_HOSTILE_OK` |
-  | `hostile-router` (round G12) | the router against a hostile ISP, a LAN intruder and a host of another zone: scans, zone crossing, forged sources, a rogue RA on a LAN link (R15, with a capture control: the rogue RA reaches the router's link and a neighbour takes its prefix) | `HOSTILE_ROUTER_OK` |
+  | `hostile-router` (round G12) | the router against a hostile ISP, a LAN intruder and a host of another zone: scans, zone crossing, forged sources, a rogue RA on a LAN link (R15, with a capture control: the rogue RA reaches the router's link and a neighbour takes its prefix); round G13: a declared WAN port and its neighbour (R17), ICMP timestamp and redirects (R19), an echo flood (R20), rogue delegations (R18), the boot order of tables and links (P5); round G14: a silent DHCPv6 server at boot and a reply without a prefix (R23, R24) | `HOSTILE_ROUTER_OK` |
 
 - A suite asserts a bound with margin (about three times the measured
   sample), never the sample. It prints the measured value.
@@ -1752,7 +1945,11 @@ server behind both. netif renders every link; each WAN has
   rules were listed as unchanged and traffic stayed on the backup.
 - netif's guard stayed green with a WAN down, **while the dead WAN's
   gateway still answered its neighbours.** With the ISP's box dead the
-  guard fails (G16, open).
+  guard failed (G16). **Closed in round 73 (netif N25):** the guard
+  proves reachability, not every path. One dead WAN commits (the
+  backup's lease and gateway are a path out); both dead exit 4 and touch
+  nothing (`gateway-dual-wan`, phases "the cable out and an IfState
+  apply", "a reboot with the primary's ISP dead", "both cables out").
 - **Still wrong:** from the router, a ping to the backup's gateway
   failed while the primary was active. It was steered to the primary.
 
@@ -2086,7 +2283,7 @@ the tunnel mode kept equal where the mode allows it.
 | A second node joins | covered inside `data-plane` | `join` |
 | Three servers, one dies | `ha-fabric` (added 2026-11-21; the dead server is a spine) | `ha` |
 | LoadBalancer pools, Node IPAM, firewall, a node dies | `data-plane` | `data-plane-tunnel` (added 2026-11-21): the same workload and pools, without BGP delivery |
-| netif renders the underlay | `data-plane-netif`, `routed-fabric-netif` | `join-netif` (added 2026-11-21) |
+| netif renders the underlay | `data-plane-netif`, `routed-fabric` (was `routed-fabric-netif`, round 69) | `join-netif` (added 2026-11-21) |
 | ClusterMesh | `clustermesh` | `clustermesh-tunnel` |
 | ClusterMesh, external and selective | `clustermesh-external-native`, `clustermesh-selective` | `clustermesh-external`, `clustermesh-selective-tunnel` |
 | A cluster inside a mode | `k3s-modes-fabric` (added 2026-11-21; the spine is a second, always-on machine) | `k3s-modes` |
@@ -2792,7 +2989,7 @@ is a router and a node. Stability comes before fast failover.
 | A zone link accepts router advertisements | netif's default is `ra = true`; a LAN host could give the router addresses and routes | Eval assertion: `ra = false` on zone links | eval `test_zoneAcceptsRa` |
 | The DHCPv4 pool can hold the router's address | The pool is the upper half; a router at `.254` could be leased | Eval assertion | eval `test_routerInThePool` |
 | The prefix hook may run before IfState | Its netdev chain names the LAN links | Ordered after `ifstate.service` | `router` |
-| A missing other link stops the translator | The Jool units required `ifstate.service`, which also fails when any declared physical link is absent (netif P3a), after it applied the namespaces | `Wants` and `PartOf`: an apply still restarts them, a failed check does not stop them | the gateway suites' IfState phases |
+| A missing other link stops the translator | The Jool units required `ifstate.service`, which also fails when any declared physical link is absent (netif P3a), after it applied the namespaces | `Wants` and `PartOf`: an apply still restarts them, a failed check does not stop them. Round 73 drops `Wants`: since N51 `ifstate.service` is the whole transaction, and a restart of a Jool unit must not start one | the gateway suites' IfState phases |
 | A plain node's pods cannot leave (SPEC.md D71) | `devices` held a member's uplink only for a `nat-gateway` client or gateway. On any other node with a default route the pod's packets left with the pod's address. Found by the first run of `router-kube`: beta's pod reached the internet host through the router's NAT44, and the answer came back over the fabric, whose WireGuard refuses a source that is not the cluster's | The link that owns a member's default route joins `devices` (netif `gatewayInMain`) | `router-kube`; eval `test_d71DefaultRouteLink` |
 | One list of device names can attach Cilium to a router's zone link | Two machines with the same link name (identical mini PCs): the router's zone link and another node's uplink. Cilium on the zone link forwards past the router's table | Eval refusal, with the name | eval `test_d71RouterZoneLinkRefused` (k3s, rke2) |
 | A gateway needs a client | An instance of gateways only (three managers, all with a public IPv4) failed evaluation | Allowed: an empty allowlist lets nobody through | eval `test_noClients` |

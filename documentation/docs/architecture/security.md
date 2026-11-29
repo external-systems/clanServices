@@ -2,14 +2,15 @@
 
 ## Hardened by default
 
-The plan (D25, not yet the default): the `rke2` service defaults to
-`profile: cis` — Pod Security Admission `restricted` cluster-wide (except
-`kube-system`), `protect-kernel-defaults`, a dedicated etcd user/group, and
-CIS sysctls — with a namespace-exemption runbook for tenants, and k3s and
-the upstream `kubernetes` distro get equivalent PSA defaults where the
-distro supports them. Today `profile = "cis"` is opt-in (default `null`)
-and no suite runs it. Both distros encrypt Secrets at rest in etcd (rke2 by
-default, k3s with `secrets-encryption: true`).
+Every namespace enforces Pod Security `baseline` unless its own label says
+otherwise, and warns and audits `restricted` (owner decision O4, D78);
+`kube-system` is exempt. The API server writes a rotated audit log at the
+`Metadata` level on every server. RKE2's `profile = "cis"` is opt-in
+(default `null`): `--profile=cis`, etcd as its own user, the kernel
+parameters the kubelet then requires, the profile's default
+NetworkPolicies. The suite `rke2-cis` boots it with one server and one
+agent. Both distros encrypt Secrets at rest in etcd (rke2 by default, k3s
+with `secrets-encryption: true`).
 
 The firewall contract (SPEC.md §6.12): the API listens on the transport
 only, public ports open only where a Service exposes them, mesh and BGP
@@ -29,6 +30,30 @@ negative exposure (`<distro>-single`: an outside host reaches no cluster
 port, a pod no other host port; `<distro>-hostile`: an outsider, a fabric
 leaf outside the cluster, a pod and a local user attack the cluster, and
 every verdict has a positive control).
+
+Pods refuse the outside (D78). One clusterwide Cilium policy,
+`clan-outside-to-pods`, drops every new connection from Cilium's `world`
+(no member, no pod of the cluster, no ClusterMesh peer) to a pod that is
+not labelled `clan.lol/outside=allow`, itself or through its namespace.
+nftables cannot be that guard: on a link that is a Cilium device, eBPF
+hands a packet to a local pod before netfilter sees it. A fabric member
+outside the cluster and a host of a router zone with `fabric = true` are
+`world` too.
+
+Service fronts answer by source (D78). Cilium enforces a Service's
+`loadBalancerSourceRanges` on every front, its NodePort included
+(`bpf-lb-source-range-all-types`). Admission policies refuse a Service
+that would answer every source (type NodePort, `externalIPs`, a range
+outside the members, the pods, a router's fabric zones on the cluster's
+fabric and `nodePorts.allowedSources`) and give a
+LoadBalancer Service without ranges the members and the pods. Exposing a
+workload to an outside source takes both: the source in the Service's
+ranges and the pods labelled. The ClusterMesh API Service carries the
+mesh members' ranges on every exposure mode.
+
+Both join tokens carry the CA pin (`K10<root hash>::…`, D78): a joining
+node verifies the servers' CA before it sends its secret. A server with
+data refuses a server token var that changed since its last start.
 
 A machine holds only the secrets its role reads: an agent has the agent
 token and the HAProxy health-check certificate, never the server token or

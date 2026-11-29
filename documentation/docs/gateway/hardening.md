@@ -134,7 +134,7 @@ breaks. Contract: `specs/gateway.md` §16.3 and SPEC.md round 57.
 |---|---|---|
 | 13 | A leaf could pass routes on | What a leaf learns is marked "do not pass on" (BGP `no-export`) |
 | 14 | The router read an internal netif option | The option is public. Zone networks must be a `/64` |
-| 15 | Every router boot retired the current prefix for a few seconds | The first run after a boot waits 45 s for the ISP's answer before it retires anything |
+| 15 | Every router boot retired the current prefix for a few seconds | The first run after a boot waits 45 s for the ISP's answer before it retires anything. Replaced in round G14 (G31): no prefix file in the first 120 s of uptime keeps the prefix, an empty file (netif: "lost") retires it at once |
 | 16 | A full rate-limit table stopped limiting | A full table refuses new sources; it is counted |
 
 ### One more, found by the test run
@@ -148,7 +148,9 @@ runs. That is good evidence, not proof.
 
 One more, from your third answer: the router now takes the address it
 uses towards pods on other nodes **from the cluster network itself**.
-You no longer set `unzoned.source`; you can still override it.
+You no longer set `unzoned.source`. Since round 73 there is nothing to
+set: the router publishes the fabric zones' networks to the cluster
+network, and the zone's hosts keep their own address everywhere.
 
 ### What no test ran
 

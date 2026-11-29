@@ -1,4 +1,4 @@
-# Decision record (D1–D76)
+# Decision record (D1–D79)
 
 Every normative choice in the project. SPEC.md §4 is authoritative; this is
 the human rendering. Revoked entries remain for history. D64 (allocations in
@@ -299,6 +299,47 @@ FRR is the only data plane.
   node addresses (D69). It also carries the tunnel suite's Kubernetes
   checks: cross-node pod traffic with a 200 KB body (the MTU proof),
   ClusterIP from pods, and Node IPAM dropping a dead node.
+
+### D79 — A router's fabric zones may reach Service fronts; ClusterMesh under CIS (2026-11-28, implemented)
+
+The integration of the one-shot PR (round 73).
+
+- A Service front may name a router's fabric zone in its source ranges
+  without a second list: the kube service reads the zone's networks
+  from the router's fabric origin. The pods still need the label
+  `clan.lol/outside=allow`.
+- Under rke2's CIS profile a ClusterMesh peer still reaches the
+  ClusterMesh API server: one CiliumNetworkPolicy admits the API
+  Service's own ranges and the nodes on the etcd port. A booted
+  ClusterMesh under the profile is not tested yet.
+
+### D78 — Join tokens with the CA pin, pods refuse the outside, Service fronts answer by source, the init decider, Pod Security (2026-11-28, implemented)
+
+Kube steps 5 to 9 of the target design.
+
+- Join tokens carry the CA pin, and a token stamp tells a node which
+  token it joined with.
+- A pod takes traffic from outside the cluster only when it, or its
+  namespace, is labelled `clan.lol/outside=allow`.
+- Every Service front answers its source ranges only; admission refuses
+  a Service that would answer every source. The ClusterMesh API Service
+  is a LoadBalancer with ranges in every exposure mode.
+- A state beacon and an init decider choose the one server that starts
+  a new cluster (`<distro>-decider`).
+- Pod Security `baseline` is enforced, the API server writes an audit
+  log, and rke2 has the opt-in `profile = "cis"` (`rke2-cis`).
+
+### D77 — Transit tunnels, a key pair per link, consumption by pool, the fabric origin (2026-11-28, implemented)
+
+Fabric steps 4, 6 and 8 of the target design.
+
+- A transit to an upstream is its own WireGuard tunnel outside the
+  fabric, never a fabric adjacency.
+- Every link end has its own key pair and every link a preshared key.
+- Members consume the other loopbacks as host routes out of the pools.
+- A service may ask the fabric to carry networks of its machine (the
+  fabric origin). The router does it for its fabric zones, so a zone's
+  host keeps its own address on every node.
 
 ### D76 — A fabric always; HAProxy on loopback; one firewall matrix (2026-11-28, implemented)
 

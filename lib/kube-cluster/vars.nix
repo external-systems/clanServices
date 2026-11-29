@@ -19,45 +19,72 @@
 # Naming is distro-neutral: rancher-<what>-<instance>. The PKI layout the
 # certificates are synced INTO differs per distro (rke2 vs k3s tls dirs) —
 # that is nixos.mkPkiSync's parameter, not the generator's.
-{lib}: {
-  # Join tokens: plain random secrets, one per role. The server token
-  # joins the control plane (etcd, every CA through the distro's
-  # bootstrap), so it is defined on servers only; agents join with the
-  # agent token.
-  mkServerTokenGenerator = {
+{lib}: let
+  # One join token generator: `role` names the var, `kind` is the
+  # token's role word (`server` or `node`).
+  mkTokenGenerator = {
     pkgs,
     instanceName,
+    role,
+    kind,
   }: {
-    "rancher-server-token-${instanceName}" = {
+    "rancher-${role}-token-${instanceName}" = {
       share = true;
-      files.server-token = {};
-      runtimeInputs = [pkgs.openssl];
+      dependencies = ["rancher-pki-${instanceName}"];
+      files."${role}-token" = {};
+      runtimeInputs = [
+        pkgs.openssl
+        pkgs.coreutils
+      ];
       script = ''
-        openssl rand -hex 16 > $out/server-token
+        set -euo pipefail
+        pin=$(tr -d '\n' < "$in/rancher-pki-${instanceName}/ca-hash")
+        printf 'K10%s::${kind}:%s\n' "$pin" "$(openssl rand -hex 32)" > "$out/${role}-token"
       '';
     };
   };
+in {
+  # Join tokens, one per role, in the full format with the CA pin
+  # (SPEC.md D78, specs/design-kube.md §3.8): `K10<pin>::server:<secret>`
+  # and `K10<pin>::node:<secret>`. A joining node fetches /cacerts, trusts
+  # only a root whose hash is the pin, and verifies the server before it
+  # sends the secret. The servers answer /cacerts with the server CA
+  # file, a chain of three certificates; for a bundle of more than one
+  # certificate the pin is the SHA-256 of the DER of its ROOT (k3s
+  # pkg/clientaccess `hashCA`; probe P5): the PKI's `ca-hash`. A wrong
+  # pin fails closed: the node trusts no root and never sends the
+  # secret.
+  #
+  # The server token joins the control plane (etcd, every CA through the
+  # distro's bootstrap), so it is defined on servers only; agents join
+  # with the agent token. Both depend on the PKI generator; a shared
+  # generator may depend on it on a machine that does not define it.
+  mkServerTokenGenerator = {
+    pkgs,
+    instanceName,
+  }:
+    mkTokenGenerator {
+      inherit pkgs instanceName;
+      role = "server";
+      kind = "server";
+    };
 
   mkAgentTokenGenerator = {
     pkgs,
     instanceName,
-  }: {
-    "rancher-agent-token-${instanceName}" = {
-      share = true;
-      files.agent-token = {};
-      runtimeInputs = [pkgs.openssl];
-      script = ''
-        openssl rand -hex 16 > $out/agent-token
-      '';
+  }:
+    mkTokenGenerator {
+      inherit pkgs instanceName;
+      role = "agent";
+      kind = "node";
     };
-  };
 
   # The cluster PKI: a root CA + intermediate CA (kept out of the deployed
   # machine set — deploy = false, generator inputs only) and the leaf CAs
   # rke2/k3s consume: server, client, request-header, etcd peer, etcd
   # server, plus the service-account signing key. The leaf .crt files are
   # full chains (leaf + intermediate + root). ca-hash is the root CA's DER
-  # sha256 (the K10 token pin, available for consumers that want it).
+  # sha256: the pin of the join tokens (`K10<ca-hash>::…`, D78).
   mkPkiGenerator = {
     pkgs,
     instanceName,

@@ -49,50 +49,70 @@
       iifname ${quoted hostPortLinks} udp dport { ${lib.concatStringsSep ", " hostUdp} } accept comment "host ports"
     ''
   );
-  wanPortRules =
-    lib.optionalString (cfg.wanPorts.tcp != []) ''
-      iifname ${wan} tcp dport ${ports cfg.wanPorts.tcp} accept comment "WAN port"
-    ''
-    + lib.optionalString (cfg.wanPorts.udp != []) ''
-      iifname ${wan} udp dport ${ports cfg.wanPorts.udp} accept comment "WAN port"
-    '';
-  # Flows between a zone and the unzoned side (specs/gateway.md G25,
-  # `router-kube`).
-  # - A flow from the zone is masqueraded behind the router's address
-  #   on the unzoned link: a fabric's WireGuard accepts cluster sources
-  #   only, and the answer then returns through this machine's stack.
+  # What the router itself offers on each of its links: the one value
+  # both firewalls render from (specs/gateway.md G29, design §3.9 a). A
+  # port here is accepted by the router's table and opened in the NixOS
+  # firewall on that link; a packet must pass both (G25).
+  zoneOf = link: lib.findFirst (zone: lib.elem link zone.interfaces) null (builtins.attrValues lanZones);
+  offered =
+    lib.genAttrs lanLinks (link: let
+      zone = zoneOf link;
+      dns = zone.dns.ipv4 != null || zone.dns.ipv6 != null;
+    in {
+      tcp = lib.optional dns 53 ++ lib.optional zone.ssh 22;
+      udp = lib.optional dns 53 ++ lib.optional (zone.dhcp4 != null) 67;
+    })
+    // {
+      ${cfg.wan} = {inherit (cfg.wanPorts) tcp udp;};
+    };
+  # DNS on a zone link is offered on the zone's own address only
+  # (`dnsRules`); every other port by link.
+  offeredRules = lib.concatStrings (lib.mapAttrsToList (link: offer: let
+    rule = proto: list: let
+      plain = lib.filter (port: link == cfg.wan || port != 53) list;
+    in
+      lib.optionalString (plain != []) ''
+        iifname "${link}" ${proto} dport ${ports plain} accept comment "offered on ${link}"
+      '';
+  in
+    rule "tcp" offer.tcp + rule "udp" offer.udp)
+  offered);
+  # Flows between a fabric zone and the unzoned side (specs/gateway.md
+  # G25, G32; `router-kube`). A zone with `fabric = true` exchanges
+  # flows with the unzoned links in both directions; every other zone
+  # reaches only the WAN and the zones it names.
   # - The accept for packets from the zone is stateless and ahead of the
   #   connection tracking rules: Cilium sends a local pod's own packets
   #   straight out of the zone's link, past netfilter, so for a flow a
   #   pod opened conntrack sees the answers only and calls them invalid.
-  unzonedLinks = quoted (zonesOf cfg.unzoned.zones);
-  unzonedIn = lib.optionalString (cfg.unzoned.zones != []) ''
-    iifname ${unzonedLinks} oifname != ${mine} accept comment "zone to unzoned: ${lib.concatStringsSep ", " cfg.unzoned.zones}"
+  # - Towards the machine's own pods (Cilium's links) the zone's host
+  #   keeps its address: Cilium sees `world`, and its clusterwide policy
+  #   lets it reach only pods labelled `clan.lol/outside=allow` (SPEC.md
+  #   H21). The answer leaves past netfilter, as above.
+  # - Towards every other unzoned link (a fabric's WireGuard links: pods
+  #   and members on other machines) the host keeps its address too:
+  #   the router service publishes the fabric zones' networks as this
+  #   member's fabric origin (SPEC.md D77), routed-fabric carries them
+  #   as this machine's own sources and routes them back here. A pod on
+  #   another node sees `world` as well (H21). Nothing is translated.
+  fabricZones = builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) lanZones);
+  fabricLinks = quoted (zonesOf fabricZones);
+  fabricNames = lib.concatStringsSep ", " fabricZones;
+  fabricIn = lib.optionalString (fabricZones != []) ''
+    iifname ${fabricLinks} oifname != ${mine} accept comment "fabric zone to unzoned: ${fabricNames}"
   '';
-  # The source a zone's flow gets on the unzoned side: the address the
-  # owner names (a node's fabric address), else the outgoing link's.
-  unzonedNat = lib.optionalString (cfg.unzoned.zones != []) (lib.concatMapStrings (family: let
-    address = cfg.unzoned.source.${family};
-    proto =
-      if family == "ipv4"
-      then "ip"
-      else "ip6";
-  in ''
-    iifname ${unzonedLinks} oifname != ${mine} meta nfproto ${family} ${
-      if address == null
-      then "masquerade"
-      else "snat ${proto} to ${address}"
-    } comment "zone to unzoned"
-  '') ["ipv4" "ipv6"]);
   unzonedRules =
     ''
       iifname != ${mine} oifname ${wan} accept comment "unzoned: internet"
     ''
-    + lib.optionalString (cfg.unzoned.zones != []) ''
-      iifname != ${mine} oifname ${unzonedLinks} accept comment "unzoned to zone: ${lib.concatStringsSep ", " cfg.unzoned.zones}"
+    + lib.optionalString (fabricZones != []) ''
+      iifname != ${mine} oifname ${fabricLinks} accept comment "unzoned to fabric zone: ${fabricNames}"
     '';
   # zones with a delegated /64: the hook advertises them
   advertised = lib.filterAttrs (_: zone: zone.subnet != null) lanZones;
+  # The hook also runs for the service /64 alone (G-A8): it routes and
+  # opens the service prefix even when no zone takes a delegated /64.
+  hookWanted = advertised != {} || cfg.servicePrefix.subnet != null;
 
   # specs/gateway.md §17 (G14): a packet from the WAN never has a source
   # that is the router's own (a zone's static prefixes, the stable
@@ -131,6 +151,8 @@
     inherit lans;
     inherit wan;
     inherit (cfg) domain pref64;
+    # a delegation never overlaps what the router holds statically (G30)
+    own = ownPrefixes "ipv6";
   });
   hook = pkgs.writers.writePython3 "router-prefix" {flakeIgnore = ["E501"];} (builtins.readFile ./router-prefix.py);
 
@@ -246,10 +268,22 @@ in {
           fabric = mkOption {
             type = types.bool;
             default = false;
-            description = "The zone's links are declared inside a fabric (`clan.networkFacts.fabricInside`, SPEC.md D73): its hosts may reach fabric addresses through this machine.";
+            description = "The zone exchanges flows with the unzoned links (a fabric's, a cluster's pods), in both directions, and its links are declared inside the fabric (`clan.networkFacts.fabricInside`, SPEC.md D73, G32).";
           };
         };
       });
+    };
+    offered = mkOption {
+      type = types.attrsOf (types.submodule {
+        options = {
+          tcp = mkOption {type = types.listOf types.port;};
+          udp = mkOption {type = types.listOf types.port;};
+        };
+      });
+      readOnly = true;
+      internal = true;
+      default = offered;
+      description = "The ports the router itself offers per link: the one value its table and the NixOS firewall render from (G29).";
     };
     wanPorts = {
       tcp = mkOption {
@@ -261,25 +295,6 @@ in {
         type = types.listOf types.port;
         default = [];
         description = "UDP ports of the router itself that the WAN may reach.";
-      };
-    };
-    unzoned = {
-      zones = mkOption {
-        type = types.listOf types.str;
-        default = [];
-        description = "Zones that exchange flows with the unzoned links (a cluster's pods and services), in both directions.";
-      };
-      source = {
-        ipv4 = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          description = "The IPv4 source a zone's flow gets on the unzoned side; null: the outgoing link's address.";
-        };
-        ipv6 = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          description = "The IPv6 source a zone's flow gets on the unzoned side; null: the outgoing link's address.";
-        };
       };
     };
     domain = mkOption {
@@ -341,10 +356,6 @@ in {
       cfg.zones
       ++ [
         {
-          assertion = lib.all (other: cfg.zones ? ${other}) cfg.unzoned.zones;
-          message = "router: 'unzoned.zones' names unknown zones (${toString cfg.unzoned.zones})";
-        }
-        {
           # G25: on a router link a packet must pass both firewalls; a
           # disabled NixOS firewall would also void every other
           # service's rules on the machine
@@ -371,7 +382,7 @@ in {
       # D73 (specs/gateway.md H3): a zone reaches a fabric's addresses
       # through this machine only when the owner says so; routed-fabric's
       # guard reads the fact
-      fabricInside = zonesOf (builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) lanZones));
+      fabricInside = zonesOf fabricZones;
       # O7: the router's own table judges forwarding on its links (a
       # router that is also a CLAT host)
       forwardLinks = lanLinks ++ [cfg.wan];
@@ -399,14 +410,15 @@ in {
         # The prefix hook's tables answer a wrong source with an error
         # at once (G22); a reverse path filter would drop it in silence.
         checkReversePath = lib.mkDefault false;
-        extraReversePathFilterRules = "iifname ${lans} accept";
-        interfaces = lib.genAttrs lanLinks (link: let
-          zone = lib.findFirst (zone: lib.elem link zone.interfaces) null (builtins.attrValues lanZones);
-          dns = zone.dns.ipv4 != null || zone.dns.ipv6 != null;
-        in {
-          allowedTCPPorts = lib.optional dns 53;
-          allowedUDPPorts = lib.optional dns 53 ++ lib.optional (zone.dhcp4 != null) 67;
-        });
+        # an empty set `{ }` is no valid nft (G-A7)
+        extraReversePathFilterRules = lib.optionalString (lanLinks != []) "iifname ${lans} accept";
+        # G29: the same value as the router table's `offered on` rules
+        interfaces =
+          lib.mapAttrs (_: offer: {
+            allowedTCPPorts = offer.tcp;
+            allowedUDPPorts = offer.udp;
+          })
+          offered;
         # only rendered when another service filters forwarding there
         extraForwardRules = ''
           iifname ${mine} accept
@@ -421,7 +433,6 @@ in {
             chain postrouting {
               type nat hook postrouting priority srcnat;
               oifname ${wan} meta nfproto ipv4 masquerade
-              ${unzonedNat}
             }
             chain wan {
               type filter hook prerouting priority raw;
@@ -431,20 +442,28 @@ in {
             chain input {
               type filter hook input priority filter; policy drop;
               iifname != ${mine} accept comment "not a router link: the machine's firewall decides"
+              # Echo requests at a rate, ahead of the connection tracking:
+              # the requests of one flood are one tracked flow, so a limit
+              # behind `established` never applies (G29, probe R20). One
+              # bucket for all router links.
+              icmp type echo-request limit rate over 20/second burst 40 packets counter drop comment "input echo over the rate"
+              icmpv6 type echo-request limit rate over 20/second burst 40 packets counter drop comment "input echo over the rate"
               ct state established,related accept
-              meta l4proto { icmp, ipv6-icmp } accept
+              # RFC 4890: errors, neighbour and router discovery, MLD, echo
+              # requests. No redirect, no timestamp, no other type.
+              icmp type { destination-unreachable, time-exceeded, parameter-problem, echo-request } accept
+              icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept
+              meta l4proto { icmp, ipv6-icmp } counter drop comment "input icmp dropped"
               iifname ${wan} udp dport { 68, 546 } accept
-              ${wanPortRules}
+              ${offeredRules}
               ${hostPortRules}
-              ${lib.optionalString (dhcpZones != {}) "iifname ${quoted (zonesOf (builtins.attrNames dhcpZones))} udp dport 67 accept"}
               ${dnsRules}
-              ${lib.optionalString (lib.any (zone: zone.ssh) (builtins.attrValues lanZones)) ''iifname ${quoted (lib.concatMap (zone: zone.interfaces) (lib.filter (zone: zone.ssh) (builtins.attrValues lanZones)))} tcp dport 22 accept comment "ssh"''}
               counter comment "input dropped"
             }
             chain forward {
               type filter hook forward priority filter; policy drop;
               iifname != ${mine} oifname != ${mine} accept comment "no router link: not the router's"
-              ${unzonedIn}
+              ${fabricIn}
               ct state established,related accept
               ct state invalid counter drop comment "forward invalid"
               ${zoneRules}
@@ -513,17 +532,32 @@ in {
         "d /run/router 0755 root root -"
         "d /var/lib/router 0755 root root -"
       ];
-      paths.router-prefix = lib.mkIf (advertised != {}) {
+      paths.router-prefix = lib.mkIf hookWanted {
         wantedBy = ["multi-user.target"];
         pathConfig.PathChanged = "/run/netif/pd/${cfg.wan}";
       };
+      # G31: no PD file in the first 120 s of uptime is "no answer yet";
+      # the hook keeps the prefix on disk then. This run after the window
+      # believes an absent file: no delegation.
+      timers.router-prefix-recheck = lib.mkIf hookWanted {
+        description = "Router prefix hook, once after the boot window (specs/gateway.md G31)";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnBootSec = "125s";
+          Unit = "router-prefix.service";
+        };
+      };
       services = {
+        # I22: the links come up behind loaded tables. It holds already
+        # through network-pre.target (probe P5); stated here, since a
+        # router link without its table would forward unfiltered.
+        ifstate.after = ["nftables.service"];
         coredns = lib.mkIf (binds != []) {after = ["ifstate.service"];};
         # G14: the hook's tables go when the hook goes (a removed router,
         # or no zone with a delegated /64). Not restarted on a change:
         # its stop would drop the live tables until the next change of
         # the delegation.
-        router-prefix-tables = lib.mkIf (advertised != {}) {
+        router-prefix-tables = lib.mkIf hookWanted {
           description = "Router prefix hook tables: removed when the hook is (specs/gateway.md §17)";
           wantedBy = ["multi-user.target"];
           restartIfChanged = false;
@@ -548,7 +582,7 @@ in {
           # limit the sixth restart within 10 s leaves it down.
           unitConfig.StartLimitIntervalSec = 0;
         };
-        router-prefix = lib.mkIf (advertised != {}) {
+        router-prefix = lib.mkIf hookWanted {
           description = "Router prefix hook (specs/gateway.md G22)";
           wantedBy = ["multi-user.target"];
           # after IfState: the hook's netdev chain names the LAN links
@@ -565,12 +599,26 @@ in {
           unitConfig.StartLimitIntervalSec = 0;
           # G7: a run that failed (a LAN link not there yet) is tried
           # again; each table loads on its own
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${hook} ${hookConfig}";
-            Restart = "on-failure";
-            RestartSec = 10;
-          };
+          # G30 (G-A5): root for nft and `systemctl` (AF_UNIX), little
+          # else. It reads a file the WAN's DHCPv6 server decides.
+          serviceConfig =
+            (import ./sandbox.nix)
+            // {
+              ReadWritePaths = [
+                "/run/router"
+                "/var/lib/router"
+              ];
+              CapabilityBoundingSet = ["CAP_NET_ADMIN"];
+              RestrictAddressFamilies = [
+                "AF_UNIX"
+                "AF_NETLINK"
+              ];
+              IPAddressDeny = "any";
+              Type = "oneshot";
+              ExecStart = "${hook} ${hookConfig}";
+              Restart = "on-failure";
+              RestartSec = 10;
+            };
         };
       };
     };

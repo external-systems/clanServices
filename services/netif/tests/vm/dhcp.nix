@@ -101,6 +101,8 @@ in {
           roles.default.machines = {
             router.settings.links.wan = {
               interface = "eth1";
+              # the IPv6 default comes from the ISP's advertisement (N48)
+              ra = true;
               dhcp = {
                 ipv4 = true;
                 ipv6 = true;
@@ -119,6 +121,7 @@ in {
             };
             client4.settings.links.uplink = {
               interface = "eth1";
+              ra = true;
               dhcp.ipv4 = true;
             };
           };
@@ -142,7 +145,15 @@ in {
             # the one trusted link of the suite (N19)
             firewall.trust = true;
             zone = "private";
-            dhcp.ipv4 = true;
+            # a prefix and an address from the advertisement, no router
+            ra = true;
+            # the opt-ins of a link that owns no default (N50): its
+            # lease's DNS and classless routes
+            dhcp = {
+              ipv4 = true;
+              dns = true;
+              classlessRoutes = true;
+            };
             defaultRoute = {
               ipv4 = false;
               ipv6 = false;
@@ -406,7 +417,7 @@ in {
 
         with subtest("versions"):
             print_versions(router, ["kernel", "ifstate", "dhcpcd", "nftables"])
-            print("VERSION router dhcpcd unit:", router.succeed("grep -o 'dhcpcd-[0-9][0-9.]*' $(systemctl show -p ExecStart --value netif-dhcpcd-eth1.service | grep -o '/nix/store/[^ ;]*netif-dhcpcd-eth1' | head -n1) | head -n1").strip())
+            print("VERSION router dhcpcd unit:", router.succeed("systemctl show -p ExecStart --value netif-dhcpcd@eth1.service | grep -o 'dhcpcd-[0-9][0-9.]*' | head -n1").strip())
             print_versions(isp, ["kernel", "ifstate", "kea"])
 
         with subtest("leases: DHCPv4, DHCPv6 and the RA default"):
@@ -424,10 +435,10 @@ in {
             print("NETIF_DHCP_LEASES_OK")
 
         with subtest("one supervised dhcpcd per DHCP link, with netif's config"):
-            router.succeed("systemctl is-active netif-dhcpcd-eth1.service")
-            router.fail("systemctl cat netif-dhcpcd-eth2.service")
+            router.succeed("systemctl is-active netif-dhcpcd@eth1.service")
+            router.fail("systemctl is-active netif-dhcpcd@eth2.service")
             router.succeed("test \"$(pgrep -c dhcpcd)\" = 1")
-            router.succeed("grep 'dhcpcd-10\\.[5-9]' $(systemctl show -p ExecStart --value netif-dhcpcd-eth1.service | grep -o '/nix/store/[^ ;]*netif-dhcpcd-eth1' | head -n1) >/dev/null")
+            router.succeed("systemctl show -p ExecStart --value netif-dhcpcd@eth1.service | grep 'dhcpcd-10\\.[5-9]' >/dev/null")
             router.succeed("grep -x noipv6rs /etc/netif/dhcpcd/eth1.conf && grep -x noipv4ll /etc/netif/dhcpcd/eth1.conf")
             # no stock dhcpcd hook ran: resolv.conf is resolved's stub
             router.succeed("readlink -f /etc/resolv.conf | grep systemd/resolve >/dev/null")
@@ -462,7 +473,7 @@ in {
                 assert name in lease, f"dhcpcd does not export {name}: {lease}"
             print("NETIF_DHCP_PD_OK")
 
-        with subtest("the prefix file lists the prefixes that the ISP prefers, sorted; none left removes it (N16)"):
+        with subtest("the prefix file lists the prefixes that the ISP prefers, sorted; none left empties it (N16)"):
             # The exit script alone, with the variables of a reply that kea
             # does not send: a real ISP answers a renewal with the old
             # prefix at a preferred lifetime of 0 beside the new one.
@@ -478,7 +489,8 @@ in {
                     name = f"new_dhcp6_ia_pd1_prefix{index}"
                     env += [f"{name}={prefix}", f"{name}_length={length}", f"{name}_pltime={preferred}", f"{name}_vltime={valid}"]
                 router.succeed(f"env -i {' '.join(env)} {script}")
-                return router.succeed(f"cat {pd} 2>/dev/null || echo absent").split()
+                # three states (N16): no file, an empty file ("lost"), the set
+                return router.succeed(f"if [ ! -e {pd} ]; then echo absent; elif [ ! -s {pd} ]; then echo lost; else cat {pd}; fi").split()
 
             old, new, other = ("2001:db8:a000::", 56, 0, 3600), ("2001:db8:b000::", 56, 1800, 3600), ("2001:db8:9000::", 60, 1800, 3600)
             assert reply("BOUND6", (old[0], 56, 1800, 3600)) == ["2001:db8:a000::/56"]
@@ -494,14 +506,25 @@ in {
             # a stop, a restart or a carrier loss is not a prefix change
             for reason in ["STOP6", "STOPPED", "NOCARRIER", "RELEASE6"]:
                 assert reply(reason) == ["2001:db8:9000::/60", "2001:db8:b000::/56"], reason
-            # no prefix that the ISP prefers is left: the file goes
-            assert reply("RENEW6", old) == ["absent"]
+            # no prefix that the ISP prefers is left: the file is emptied,
+            # never removed ("lost", not "no answer yet")
+            assert reply("RENEW6", old) == ["lost"]
+            inode = router.succeed(f"stat -c '%i %Y' {pd}")
+            assert reply("RENEW6", old) == ["lost"]
+            assert router.succeed(f"stat -c '%i %Y' {pd}") == inode, "an unchanged empty set rewrote the file"
             assert reply("RENEW6", new) == ["2001:db8:b000::/56"]
-            assert reply("RENEW6", (new[0], 56, 0, 0)) == ["absent"]
+            assert reply("RENEW6", (new[0], 56, 0, 0)) == ["lost"]
             assert reply("BOUND6", new) == ["2001:db8:b000::/56"]
-            assert reply("RENEW6") == ["absent"]
+            assert reply("RENEW6") == ["lost"]
             assert reply("BOUND6", new) == ["2001:db8:b000::/56"]
+            assert reply("EXPIRE6") == ["lost"]
+            router.succeed(f"rm {pd}")
+            # no delegation in this boot yet: a reply without one, or an
+            # expiry, leaves the file absent (a link without delegation
+            # never gets one)
+            assert reply("BOUND6") == ["absent"]
             assert reply("EXPIRE6") == ["absent"]
+            assert reply("INFORM6") == ["absent"]
             router.fail("ls -A /run/netif/pd | grep -v '^eth1$'")
             print("NETIF_DHCP_PD_SET_OK")
 
@@ -634,17 +657,23 @@ in {
             wait_no_dns(router, "eth2")
             router.succeed("ip link set eth2 up")
             wait_dns(router, "eth2", "192.168.10.53", timeout=20)
-            router.succeed("systemctl kill -s KILL netif-dhcpcd-eth1.service")
-            router.wait_until_succeeds("systemctl is-active netif-dhcpcd-eth1.service && test \"$(systemctl show -p NRestarts --value netif-dhcpcd-eth1.service)\" -ge 1", timeout=30)
+            invocation = router.succeed("systemctl show -p InvocationID --value ifstate.service").strip()
+            router.succeed("systemctl kill -s KILL netif-dhcpcd@eth1.service")
+            router.wait_until_succeeds("systemctl is-active netif-dhcpcd@eth1.service && test \"$(systemctl show -p NRestarts --value netif-dhcpcd@eth1.service)\" -ge 1", timeout=30)
             wait_wan_back(new_dns)
+            # a restart of a client starts no IfState apply (N51): the
+            # template unit has no Wants= on ifstate.service
+            router.succeed("systemctl restart netif-dhcpcd@eth1.service")
+            wait_wan_back(new_dns)
+            assert router.succeed("systemctl show -p InvocationID --value ifstate.service").strip() == invocation, "a restart of dhcpcd started an IfState apply"
             router.succeed("test \"$(pgrep -c dhcpcd)\" = 1")
             print("NETIF_DHCP_SUPERVISED_OK")
 
         with subtest("stopping the unit removes the lease; the reapply still changes nothing"):
-            router.succeed("systemctl stop netif-dhcpcd-eth1.service")
+            router.succeed("systemctl stop netif-dhcpcd@eth1.service")
             router.wait_until_fails("ip -4 -o addr show dev eth1 scope global | grep 192.0.2. >/dev/null", timeout=20)
             assert dns(router, "eth1") == [], dns(router, "eth1")
-            router.succeed("systemctl start netif-dhcpcd-eth1.service")
+            router.succeed("systemctl start netif-dhcpcd@eth1.service")
             wait_wan_back(new_dns)
             assert_ifstate_noop(router)
             print("NETIF_DHCP_RA_IFSTATE_OK")
@@ -655,7 +684,7 @@ in {
             # a lease that runs out inside the test: preferred 20 s, valid 40 s
             isp.succeed("/run/booted-system/specialisation/short6/bin/switch-to-configuration test >&2")
             isp.wait_until_succeeds("ss -uln | grep ':547 ' >/dev/null", timeout=60)
-            router.succeed("systemctl restart netif-dhcpcd-eth1.service")
+            router.succeed("systemctl restart netif-dhcpcd@eth1.service")
             wait_wan_back(new_dns)
             router.wait_until_succeeds(pd_file, timeout=60)
             router.wait_until_succeeds(lan, timeout=60)
@@ -679,11 +708,11 @@ in {
             isp.succeed("systemctl stop kea-dhcp6-server.service")
             stopped = time.time()
             router.succeed(pd_file)
-            took = seconds_until(router, "test ! -e /run/netif/pd/eth1", limit=90)
-            observe("dhcpcd while the ISP's DHCPv6 was away", router, "journalctl -b -u netif-dhcpcd-eth1 --no-pager | tail -n 15")
-            print(f"FINDING the prefix file was removed {took}s after the ISP's DHCPv6 server stopped (valid lifetime 40 s, bound 90 s)")
+            took = seconds_until(router, "test -e /run/netif/pd/eth1 && test ! -s /run/netif/pd/eth1", limit=90)
+            observe("dhcpcd while the ISP's DHCPv6 was away", router, "journalctl -b -u netif-dhcpcd@eth1 --no-pager | tail -n 15")
+            print(f"FINDING the prefix file was emptied {took}s after the ISP's DHCPv6 server stopped (valid lifetime 40 s, bound 90 s)")
             assert took is not None, "the prefix file outlived the delegation"
-            router.succeed("journalctl -b -u netif-dhcpcd-eth1 --no-pager | grep 'DHCPv6 lease expired' >/dev/null")
+            router.succeed("journalctl -b -u netif-dhcpcd@eth1 --no-pager | grep 'DHCPv6 lease expired' >/dev/null")
             router.wait_until_fails(lan, timeout=30)
             # DHCPv4 is not touched
             router.succeed("ip -4 -o addr show dev eth1 scope global | grep 192.0.2.1 >/dev/null")
@@ -698,51 +727,58 @@ in {
 
         def client4_switch(name):
             system = "/run/booted-system" + (f"/specialisation/{name}" if name else "")
-            return client4.execute(f"systemctl reset-failed ifstate.service netif-guard.service; {system}/bin/switch-to-configuration test 2>&1")
+            return client4.execute(f"systemctl reset-failed ifstate.service; {system}/bin/switch-to-configuration test 2>&1")
 
         def client4_lease():
             client4.wait_until_succeeds("ip -4 -o addr show dev eth1 scope global | grep 192.0.2.1 >/dev/null", timeout=90)
             client4.wait_until_succeeds("ip -4 route show default | grep 'via 192.0.2.1 dev eth1' >/dev/null", timeout=60)
 
-        def client4_guard_log(pattern):
-            client4.wait_until_succeeds(f"journalctl --sync; journalctl -b -u netif-guard.service --no-pager | grep '{pattern}' >/dev/null", timeout=30)
+        def client4_outcome():
+            return client4.succeed("jq -r .outcome /run/netif/guard/status.json").strip()
 
-        with subtest("the guard: a change of the DHCP client alone is rolled back, and dropped by the next good switch (N25)"):
-            client4.succeed("systemctl restart netif-guard.service")
-            client4.succeed("grep -x '4 eth1' /var/lib/netif/guard/last-good-defaults")
+        def client4_stamp(unit):
+            return client4.succeed(f"systemctl show -p ActiveEnterTimestampMonotonic --value {unit}").strip()
+
+        with subtest("N36: a switch on a machine whose default comes from DHCP reports success and restarts no client"):
+            before = client4_stamp("netif-dhcpcd@eth1.service"), client4_stamp("netif-dhcpcd@eth2.service")
+            status, output = client4_switch(None)
+            assert status == 0, output
+            assert client4_outcome() == "committed", client4_outcome()
+            assert before == (client4_stamp("netif-dhcpcd@eth1.service"), client4_stamp("netif-dhcpcd@eth2.service")), "a switch without a change restarted a DHCP client"
+            good = client4.succeed("readlink /var/lib/netif/guard/default/good").strip()
+            client4.succeed("jq -e '.defaults | any(.dev == \"eth1\" and .family == 4 and .source == \"dhcp\")' /run/netif/active/manifest.json >/dev/null")
+            print("NETIF_DHCP_GUARD_SWITCH_OK")
+
+        with subtest("the guard: a change of the DHCP client alone is rolled back, and dropped by the next good switch"):
+            side = client4_stamp("netif-dhcpcd@eth2.service")
             status, output = client4_switch("nogateway")
             print(output)
             assert status != 0, "the switch must report the failure"
-            client4_guard_log("no IPv4 default route on eth1")
-            client4_guard_log("dhcpcd on eth1 goes back to the configuration that passed")
+            assert client4_outcome() == "rolled-back", client4_outcome()
             client4_lease()
-            # the unit runs the kept configuration, while this generation runs
-            client4.succeed("test -e /run/netif-guard/dhcpcd/eth1.conf")
-            client4.wait_until_succeeds("pgrep -af dhcpcd | grep /run/netif-guard/dhcpcd/eth1.conf >/dev/null", timeout=30)
+            # the client reads the last good bundle's file, while this generation runs
+            assert client4.succeed("readlink /run/netif/active").strip() == good
+            client4.fail("grep -x nogateway /run/netif/active/dhcpcd/eth1.conf")
             client4.succeed("ping -c1 -W2 203.0.113.1")
-            client4_guard_log("rolled back. The running generation")
+            assert side == client4_stamp("netif-dhcpcd@eth2.service"), "the client of the other link was restarted"
             status, output = client4_switch(None)
             assert status == 0, output
-            client4.succeed("test ! -e /run/netif-guard/dhcpcd")
-            client4.wait_until_succeeds("pgrep -af dhcpcd | grep /etc/netif/dhcpcd/eth1.conf >/dev/null", timeout=30)
+            assert client4_outcome() == "committed"
             client4_lease()
             print("NETIF_DHCP_GUARD_KEPT_OK")
 
-        with subtest("the guard: a DHCP link made static gets its DHCP client back on a rollback (N25)"):
+        with subtest("the guard: a DHCP link made static gets its DHCP client back on a rollback"):
             status, output = client4_switch("static")
             print(output)
             assert status != 0, "the switch must report the failure"
-            client4_guard_log("no answer from 192.0.77.1 on eth1")
-            client4_guard_log("this generation runs no DHCP client on eth1")
-            client4.succeed("systemctl is-active netif-guard-dhcpcd-eth1.service")
+            assert client4_outcome() == "rolled-back", client4_outcome()
+            client4.succeed("systemctl is-active netif-dhcpcd@eth1.service")
             client4_lease()
             client4.fail("ip -4 addr show dev eth1 | grep 192.0.77.2 >/dev/null")
             client4.succeed("ping -c1 -W2 203.0.113.1")
-            # the next good switch stops the guard's client and runs netif's
             status, output = client4_switch(None)
             assert status == 0, output
-            client4.fail("systemctl is-active netif-guard-dhcpcd-eth1.service")
-            client4.succeed("systemctl is-active netif-dhcpcd-eth1.service")
+            client4.succeed("systemctl is-active netif-dhcpcd@eth1.service")
             client4_lease()
             client4.succeed("test \"$(pgrep -c dhcpcd)\" = 2")
             print("NETIF_DHCP_GUARD_STATIC_OK")

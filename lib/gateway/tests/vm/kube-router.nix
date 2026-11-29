@@ -26,9 +26,14 @@
 #     client, a node and a node's pod; routed IPv6; DHCPv4 and DNS
 #     through both firewalls;
 #   - default deny holds: zone to zone, the WAN to the router's and the
-#     cluster's ports, a zone that is not in `unzoned.zones` to a pod; a
-#     zone with it (and `fabric = true`, so routed-fabric's guard lets
-#     it into the fabric links, SPEC.md D73) reaches pods on both nodes;
+#     cluster's ports, a zone without `fabric = true` to a pod; a zone
+#     with it (G32; routed-fabric's guard lets it into the fabric links,
+#     SPEC.md D73) reaches pods on both nodes;
+#   - SPEC.md H21 (G32): a host of the fabric zone is `world` for
+#     Cilium: it reaches a pod labelled `clan.lol/outside=allow` (the
+#     positive control) and not an unlabelled pod, on either node. The
+#     zone's networks are the router's fabric origin (SPEC.md D77), so
+#     the host keeps its address on the other node too (round 73);
 #   - a NodePort does not answer on the WAN address (D69);
 #   - a restart of nftables and an IfState apply leave all of it working.
 {inputs}: {
@@ -183,18 +188,16 @@ in
                 dhcp = false;
                 hostPorts = true;
               };
-              # D73: the home zone's link is inside the fabric, so
-              # routed-fabric's guard lets its flows into the fabric links
+              # G32: the home zone and the cluster's pods and services
+              # reach each other; its link is inside the fabric (D73).
+              # Its networks are alpha's fabric origin (D77): towards
+              # beta its hosts keep their own addresses
               home.fabric = true;
             };
             dns = {
               upstream = [internet4];
               records."service.test" = internet4;
             };
-            # the home zone may reach the cluster's pods and services;
-            # the source such flows get is alpha's fabric address, which
-            # the router reads from the fabric's export
-            unzoned.zones = ["home"];
           };
         };
         # no upstream BGP peer: a home network has none
@@ -305,18 +308,24 @@ in
           return status, out.strip()
 
 
-      def anchor(node):
+      def anchor(node, name="anchor", labels=""):
           """A pod pinned to `node` that serves HTTP on 8080; records its addresses."""
           overrides = json.dumps({"spec": {"nodeSelector": {"kubernetes.io/hostname": node}}})
-          kubectl(f"run anchor-{node} --restart=Never --image=busybox:1.36.1 --image-pull-policy=Never --labels=app=anchor-{node} --overrides='{overrides}' -- httpd -f -p 8080")
-          alpha.wait_until_succeeds(f"{K} kubectl wait --for=condition=Ready pod/anchor-{node} --timeout=60s", timeout=300)
-          pod = json.loads(kubectl(f"get pod anchor-{node} -o json"))
+          kubectl(f"run {name}-{node} --restart=Never --image=busybox:1.36.1 --image-pull-policy=Never --labels=app={name}-{node}{labels} --overrides='{overrides}' -- httpd -f -p 8080")
+          alpha.wait_until_succeeds(f"{K} kubectl wait --for=condition=Ready pod/{name}-{node} --timeout=60s", timeout=300)
+          pod = json.loads(kubectl(f"get pod {name}-{node} -o json"))
           assert pod["spec"]["nodeName"] == node, pod["spec"]["nodeName"]
-          ips[node] = [ip["ip"] for ip in pod["status"]["podIPs"]]
+          ips[node if name == "anchor" else f"{name}-{node}"] = [ip["ip"] for ip in pod["status"]["podIPs"]]
 
 
       def pod4(node):
           return next(ip for ip in ips[node] if ":" not in ip)
+
+
+      def home_reaches(target, when):
+          """The home client's HTTP request to a pod address: (reached, detail)."""
+          status, out = client.execute(f"curl -s --max-time 8 -o /dev/null -w '%{{http_code}}' http://{target}:8080/")
+          return status == 0 and out.strip() in ("200", "404"), f"{when}: rc={status}, HTTP {out.strip()!r}"
 
 
       def agent(node, command):
@@ -385,15 +394,16 @@ in
           for port in [6443, 10250, 2379]:
               router.fail(f"nc -z -w3 192.168.1.1 {port}")
               client.fail(f"nc -z -w3 192.168.10.1 {port}")
-          # the home zone reaches pods on both nodes (`unzoned.zones`)
+          # the home zone (`fabric = true`) reaches pods on both nodes: the
+          # pods labelled `clan.lol/outside=allow` (H21)
           for name in NODES:
               alpha.succeed("rm -f /tmp/trace; systemd-run --unit=trace -p StandardOutput=file:/tmp/trace /run/current-system/sw/bin/timeout 12 /run/current-system/sw/bin/tcpdump -ni any -c 40 tcp port 8080 and host " + CLIENT4)
-              status, out = client.execute(f"curl -s --max-time 8 -o /dev/null -w '%{{http_code}}' http://{pod4(name)}:8080/")
+              status, out = client.execute(f"curl -s --max-time 8 -o /dev/null -w '%{{http_code}}' http://{pod4('open-' + name)}:8080/")
               if status != 0 or out.strip() not in ("200", "404"):
                   alpha.execute("sleep 5")
                   print(f"FINDING {when}: the home client to the pod on {name}: rc={status} {out!r}; alpha saw:\n" + alpha.execute("cat /tmp/trace")[1])
                   print(agent("alpha", "cilium-dbg bpf ct list global 2>/dev/null | grep -F " + CLIENT4 + " | head -n 10 || true"))
-                  print(alpha.execute("conntrack -L 2>/dev/null | grep -F " + CLIENT4 + "; nft list chain inet router forward; ip route get " + CLIENT4 + " from " + pod4(name) + " iif cilium_host")[1])
+                  print(alpha.execute("conntrack -L 2>/dev/null | grep -F " + CLIENT4 + "; nft list chain inet router forward; ip route get " + CLIENT4 + " from " + pod4('open-' + name) + " iif cilium_host")[1])
               alpha.execute("systemctl stop trace.service 2>/dev/null")
               assert status == 0 and out.strip() in ("200", "404"), f"{when}: the home client to the pod on {name}: rc={status}, HTTP {out}"
           # zone servers has no such permission: a host there that is no
@@ -456,6 +466,8 @@ in
           with subtest("IPv4 leaves with the WAN address: pods, nodes and a LAN client; IPv6 is routed"):
               for name in NODES:
                   anchor(name)
+                  # H21: a pod that takes traffic from outside the cluster
+                  anchor(name, "open", ",clan.lol/outside=allow")
               print(f"FINDING pod addresses: {ips}")
               egress("first")
               # which of the two masquerades carried beta's pod
@@ -470,6 +482,47 @@ in
               refusals("first")
               print("ROUTER_KUBE_DENY_OK")
 
+          with subtest("H21: a host of the fabric zone is world for Cilium: labelled pods only"):
+              with soft_checks("H21") as check:
+                  policies = alpha.execute(f"{K} kubectl get ciliumclusterwidenetworkpolicies -o name 2>&1")[1].strip()
+                  print(f"FINDING Cilium's clusterwide policies: {policies!r}")
+                  # the positive control: the same client reaches a
+                  # labelled pod on each node, so a refusal below is the
+                  # policy's and not a broken path
+                  for name in NODES:
+                      reached, detail = home_reaches(pod4("open-" + name), f"labelled pod on {name}")
+                      check(reached, f"control: the home client reaches the labelled pod on {name}", detail)
+                  # the verdict: alpha's own unlabelled pod refuses it (the
+                  # router does not translate towards Cilium's links)
+                  reached, detail = home_reaches(pod4("alpha"), "unlabelled pod on alpha")
+                  check(not reached, "the home client does not reach an unlabelled pod on the router's node", detail)
+                  # The other node (round 73): the home zone's networks are
+                  # alpha's fabric origin (SPEC.md D77), so the flow reaches
+                  # beta with the client's own address, untranslated. The
+                  # control: beta sees the client's address on the way to
+                  # its labelled pod.
+                  beta.succeed("rm -f /tmp/h21; systemd-run --unit=h21 -p StandardOutput=file:/tmp/h21 /run/current-system/sw/bin/timeout 15 /run/current-system/sw/bin/tcpdump -nli any -c 4 tcp port 8080 and src host " + CLIENT4)
+                  beta.wait_until_succeeds("systemctl is-active h21.service >/dev/null && sleep 1", timeout=10)
+                  reached, detail = home_reaches(pod4("open-beta"), "labelled pod on beta, traced")
+                  beta.execute("sleep 2; systemctl stop h21.service 2>/dev/null")
+                  seen = beta.execute("cat /tmp/h21")[1]
+                  check(reached and CLIENT4 in seen, "control: the home client's own address arrives on beta", f"{detail}; beta saw: {seen.strip()[:300]!r}")
+                  reached, detail = home_reaches(pod4("beta"), "unlabelled pod on beta")
+                  check(not reached, "the home client does not reach an unlabelled pod on another node", detail)
+                  # D79: the zone's networks are default allowed sources of
+                  # a Service front (derived from the router's fabric
+                  # origin): admission takes a LoadBalancer Service whose
+                  # ranges name the home zone, and refuses one that names a
+                  # network nobody declared (the control)
+                  def dry_run(ranges):
+                      service = json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "h21-ranges", "namespace": "default"}, "spec": {"type": "LoadBalancer", "selector": {"app": "none"}, "ports": [{"port": 8080}], "loadBalancerSourceRanges": ranges}})
+                      return alpha.execute(f"echo '{service}' | {K} kubectl apply --dry-run=server -f - 2>&1")
+                  status, out = dry_run(["192.168.10.0/24", "2001:db8:3::/64"])
+                  check(status == 0, "admission takes a Service whose ranges are the fabric zone's networks", out.strip())
+                  status, out = dry_run(["203.0.113.0/24"])
+                  check(status != 0 and "allowed sources" in out, "control: admission refuses a range outside the allowed sources", out.strip())
+              print("ROUTER_KUBE_H21_OK")
+
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):
               out = client.succeed("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")
               print(f"FINDING udhcpc on the home zone:\n{out.rstrip()}")
@@ -483,6 +536,9 @@ in
               internet.fail(f"dig +short +time=2 +tries=1 service.test @{WAN4}")
 
           with subtest("a NodePort does not answer on the WAN address (D69)"):
+              # about D69, not source ranges: the namespace opts out of
+              # the admission policy that refuses type NodePort (D78)
+              kubectl("label --overwrite namespace default clan.lol/service-sources=any")
               kubectl("expose pod anchor-alpha --port=8080 --type=NodePort --name=np")
               kubectl("patch service np --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/nodePort\",\"value\":30080}]'")
               config = json.loads(kubectl("-n kube-system get configmap cilium-config -o json"))["data"]

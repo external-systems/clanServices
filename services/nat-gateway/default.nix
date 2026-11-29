@@ -104,11 +104,6 @@ in {
             example = "2001:db8:a1:0:64::/96";
             description = "The gateway's own /96, inside a prefix routed to the machine (G4).";
           };
-          address = lib.mkOption {
-            type = lib.types.str;
-            example = "2001:db8:a1::1";
-            description = "An IPv6 address of the gateway that clients reach. The health beacon binds it (G24).";
-          };
           health.targets = lib.mkOption {
             type = lib.types.listOf lib.types.str;
             default = [
@@ -238,14 +233,13 @@ in {
           clients);
           others = lib.filter (name: name != machine.name) (sortedNames roles.gateway.machines);
           samePool = lib.filter (name: overlaps settings.pool6 roles.gateway.machines.${name}.settings.pool6) others;
-          # the beacon binds the address: one netif declares here
+          # addresses compared as addresses, not as strings
           normal = address: let
             n = i.normalizeAddress address;
           in
             if n == null
             then address
             else n;
-          ownAddresses = map normal (lib.concatMap (link: map i.addressFromCIDR (builtins.filter (lib.hasInfix ":") link.addresses)) (builtins.attrValues config.clanServices.netif.links));
           clatAddresses = map (client: normal roles.client.machines.${client.name}.settings.clat.address) clients;
           twice = lib.unique (lib.filter (address: lib.count (other: other == address) clatAddresses > 1) clatAddresses);
         in {
@@ -260,10 +254,6 @@ in {
               message = "nat-gateway/${instanceName}: gateway '${machine.name}' has the same pool6 as (or one that overlaps that of) ${toString samePool}; each gateway translates for its own /96 (specs/gateway.md G4)";
             }
             {
-              assertion = lib.elem (normal settings.address) ownAddresses;
-              message = "nat-gateway/${instanceName}: the address '${settings.address}' of gateway '${machine.name}' is not a static address netif declares on the machine; the beacon binds it (specs/gateway.md G24)";
-            }
-            {
               assertion = twice == [];
               message = "nat-gateway/${instanceName}: clients have the same clat.address ${toString twice}; the gateways tell clients apart by it";
             }
@@ -274,7 +264,7 @@ in {
           ];
           clanServices.gateway.nat64 = {
             enable = true;
-            inherit (settings) pool6 address limits;
+            inherit (settings) pool6 limits;
             inherit uplinks;
             allow = {
               default = tierSources "default";
@@ -371,7 +361,15 @@ in {
             enable = true;
             inherit (settings.clat) address;
             inherit ((gatewaySettings (builtins.head gateways))) pool6;
-            beacons = map (name: {inherit ((gatewaySettings name)) address pool6;}) gateways;
+            # G33: each gateway's beacon is inside its own /96
+            beacons =
+              map (name: let
+                inherit (gatewaySettings name) pool6;
+              in {
+                address = import ../../lib/gateway/beacon.nix {inherit lib;} pool6;
+                inherit pool6;
+              })
+              gateways;
             proxyNdp = lib.optionals settings.proxyNdp (netif.zones.${settings.uplinkZone} or []);
             mtu =
               if settings.clat.mtu != null

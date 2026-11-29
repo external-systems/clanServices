@@ -399,7 +399,7 @@ Routes in the CLAT namespace:
 |---|---|---|---|
 | namespace, veth, addresses, routes (incl. `unreachable`) | IfState (`ifstate.service`) | after `nftables.service` (stated; see P5) | an apply keeps them |
 | host tables `inet nat64`, `inet clat`, `inet router` | NixOS `nftables.service` | before `network-pre.target` | atomic reload per table; meters reset (accepted) |
-| `inet guard` in `nat64` | `nat64-jool.service`, first step | `After=ifstate`, `PartOf=ifstate`, `Restart=on-failure` | a firewall restart does not touch it; reloaded atomically on every start |
+| `inet guard` in `nat64` | `nat64-jool.service`, first step | `After=ifstate`, `PartOf=ifstate`, no `Wants` (round 73: a restart starts no network transaction), `Restart=on-failure` | a firewall restart does not touch it; reloaded atomically on every start |
 | Jool instance, pool4, globals | `nat64-jool.service` | after the guard, same script | idempotent |
 | `inet guard` in `clat` | `clat.service`, first step | same | same |
 | health check | `nat64-health.service` | `After=`/`Wants=nat64-jool` | resumes state younger than `resume` |
@@ -484,17 +484,19 @@ offeredRules = … ''iifname "<link>" tcp dport { … } accept comment "offered 
 
 On `main` a zone's SSH worked only because `services.openssh.openFirewall` opens 22 on every link; `wanPorts` did not work at all (G-A3).
 
-**(b) Zones reach the fabric by opt-in (owner decision H3).** Built.
+**(b) Zones reach the fabric by opt-in (owner decision H3).** Built, round 72 (`specs/gateway.md` G32); NOT-RUN until the one-shot full run.
 
 | Change | Where | Type / default |
 |---|---|---|
 | **add** `zones.<name>.fabric` (**done** with fabric steps 1 and 2, round 62: the option and the fact; `router-kube` sets it on `home`) | `services/router/default.nix`, `router.nix` | `bool`, default `false` |
-| **remove** `unzoned.zones` and its assertion | same | replaced by the per-zone option |
-| **rename** `unzoned.source.{ipv4,ipv6}` → `fabricSource.{ipv4,ipv6}` | same | unchanged type and default |
+| **remove** `unzoned.zones` and its assertion (**done**, round 72) | same | replaced by the per-zone option |
+| **rename** `unzoned.source.{ipv4,ipv6}` → `fabricSource.{ipv4,ipv6}` (**done**, round 72) | same | unchanged type and default |
+| **no translation towards Cilium's links** (**design change**, round 72) | `router.nix` | the zone's host keeps its address towards the router's own pods |
 | **set** fact `clan._networkFacts.fabricInside = zonesOf fabricZones` (**done**, round 62) | `router.nix` | the fact itself is fabric step 1 |
 
 - The consumers are routed-fabric's border guard and the kube ingress chain (`patches/fixes-fabric-kube.patch`, applied in the prototype). They belong to those designs.
 - "Unzoned links always reach the WAN" stays (owner-accepted, G25).
+- **Design change (round 72, G32): the translation breaks H21.** The draft kept `fabricSource` (the router's fabric address) as the source of every zone flow into the unzoned side. That address is a cluster member: Cilium sees `host` or `remote-node`, never `world`, so the clusterwide policy (H21) cannot refuse the zone. Now the router does not translate towards Cilium's links (`cilium*`, `lxc*`): the zone's host reaches the router's own pods with its own address (`world`); the answer leaves past netfilter, as for a flow a pod opened (G25). Towards other machines the translation stays, because the fabric's WireGuard accepts the router's own sources only; there H21 does not hold until routed-fabric carries the zone's networks (`specs/target-design.md` §3). Rejected: translating to a dedicated non-member address (the fabric does not originate it, and a Service's ranges could not tell the zones apart).
 
 **(c) Empty LAN (G-A7, I23).** NOT-BUILT in the prototype. As drafted: `settings.zones != {}` assertion in `services/router/default.nix`; `extraReversePathFilterRules = lib.optionalString (lanLinks != []) "iifname ${lans} accept";`.
 
@@ -540,7 +542,7 @@ meta l4proto { icmp, ipv6-icmp } counter drop comment "input icmp dropped"
                found.append(str(network))
        return found[:MAX_PREFIXES]
    ```
-2. *Boot grace without a marker (G-A4, I21).* **NOT-BUILT, NOT-RUN.** It needs the netif N16 amendment (an empty file means "delegation lost"), which is netif's. The draft stands:
+2. *Boot grace without a marker (G-A4, I21).* **Built, round G14 (G31); NOT-RUN until the one-shot full run.** The writer side (netif N16 amended) is netif's; the hook reads the contract as drafted:
    - netif (`services/netif/host.nix`): on "no preferred prefix in the reply" and on `EXPIRE6`, write an **empty file** by rename; never remove it;
    - hook: delete `BOOT`, `GRACE` and the `systemd-run` call; keep the prefix on disk while the file is absent and `time.clock_gettime(time.CLOCK_BOOTTIME) < 120`;
    - a static `router-prefix-recheck.timer` with `OnBootSec = "125s"`.
@@ -797,10 +799,10 @@ Cost of keeping: zero migration. The guard and the pre-translation rules are the
 | `counted(machine, "input", "nat64-host")` for `192.0.0.1` and the public IPv4 | `:599-602` | `192.0.0.1` is now refused by `nat64-private` (before translation). The public IPv4 still hits `nat64-host`. Assert each at its own counter. |
 | eval `test_table` (text of the table) | `services/nat-gateway/tests/eval-tests.nix` | Structure tests: the chain names exist; `private6` has as many elements as `private`; every meter rule is in `to_translator`; `embedded` unit tests. Plus the build-time ruleset check NixOS already runs for `networking.nftables.tables`. |
 | eval `test_addressInPool6`, `test_addressNotOnMachine`, `test_addressOtherSpelling` | same | Stay until step 8. Deleted with the `address` option. |
-| eval `test_unknownUnzoned` | `services/router/tests/eval-tests.nix` | `test_fabricZoneFact`, `test_fabricDefaultOff`. |
+| eval `test_unknownUnzoned` | `services/router/tests/eval-tests.nix` | `test_fabricZoneFact`, `test_fabricDefaultOff` (**done**, round 72). |
 | eval `test_forwardRules`, `test_ownLinksOnly` | same | Keep; update for `fabric`. Add `test_bothFirewallsAgree`. |
 | router suite: boot-grace phase uses `/run/router/first-run-done` | `services/router/tests/vm/default.nix` (hook phases, near `:1063`) | "A failed first run and its retry keep the prefix" and "an empty PD file retires it at once" and "an absent file retires it after the recheck timer". |
-| `kube-router.nix:194` `unzoned.zones = ["home"]` | `lib/gateway/tests/vm/kube-router.nix` | `zones.home.fabric = true`; add a negative: a zone without it reaches no pod (the suite has this at `:29`). |
+| `kube-router.nix:194` `unzoned.zones = ["home"]` | `lib/gateway/tests/vm/kube-router.nix` | `zones.home.fabric = true`; add a negative: a zone without it reaches no pod (the suite has this at `:29`). **Done**, round 72, with the H21 phase: labelled pods answer the home client (control), the router's unlabelled pod does not, the other node's is an `info` line. |
 | eval `test_generatorsNamespacedByInstance`, `test_sshServe`, `test_buildMachine`, `test_sshAliasFailsFast` | `services/remote-builder/tests/eval-tests.nix` | `test_oneHostKey`, `test_oneDaemonTwoInstances`, `test_mainSshdUntouched` (`services.openssh.hostKeys` and `.enable` not defined by the service), `test_aliasNamespaced`, `test_noBareAlias`, `test_keysOnly`. |
 
 Checks that pin behaviour and must stay as they are: the two "G2 negative proof" subtests, PMTUD and fragments, the limits phase, every failover phase, `checks.clat-follow`.
@@ -916,7 +918,7 @@ The tables above are the draft. What ran, and how a verdict differs from its dra
 | R19 | SAFE, two verdicts | same | ICMP timestamp requests; the redirect sysctls are read. Forged redirect packets were not sent |
 | R20 | SAFE after a design change: 69 of 200 answered, 131 dropped by the rate rule (first run: 200 of 200, §3.9 e) | same | `ping -f -c 200` |
 | R21, R22 | SAFE (`ROUTER_KUBE_DENY_OK`, `ROUTER_KUBE_OK`) | `router-kube` | the suite's existing checks with the new option: zone `home` (`fabric = true`) reaches pods on both nodes, zone `servers` (default) does not |
-| R23, R24 | NOT-RUN | | need §3.9 f point 2 |
+| R23, R24 | NOT-RUN (built, round 72, G31) | `hostile-router`, phase "the ISP's DHCPv6 server is silent at boot, then answers without a prefix" | a reboot with the server stopped: two runs in the window keep the prefix; the recheck retires it; an empty file (a reply without a prefix) retires it at once |
 | B01 to B07 | NOT-RUN | | owner-gated (O8) |
 
 ---
@@ -969,11 +971,11 @@ Every step, in this order:
 | 1 (**done**, round 65) | Namespace guard, forwarding off, loop breakers, health | `lib/gateway/guard.nix` (new), `lib/gateway/names.nix` (`guard`), `lib/gateway/nat64.nix` (guard text, unit script, routes, health config and path), `lib/gateway/clat.nix` (guard text, unit script, routes), `lib/gateway/nat64-health.py` | §3.4, the CLAT guard and routes of §3.5, §3.7. `sysctl … forwarding=0` in both units. | `test_unitsRetry` (script order: `nft -f` before `instance add`), `test_clat`, `test_gatewayRenders` (routes: `unreachable` present, the CLAT's `0.0.0.0/0` absent), `test_healthSettings` (config has `guard`, `restart`). New: `test_guardText` (both chains, the link name, the pool6). | `nat-gateway` (ownership phase rewritten: guard equal across restarts, a flow goes on; guard counters 0; namespace forwarding 0); `nat-gateway-hostile` N06, N07, N10, N11 (five verdicts), C06, N17; `nat-gateway-failover`; `k3s-clat`. |
 | 2 (**done**, round 65) | Host table rework, gateway | `lib/gateway/private.nix` (new), `lib/gateway/nat64.nix` (table, I7 assertion, Jool globals in the unit) | §3.3, §3.8 I7. | `test_table` → structure tests (the chains `to_translator`, `from_translator`, `input`, `postrouting` exist; every meter rule is in `to_translator`; `private6` has as many elements as `private`); `test_meterPer64`, `test_clientOverride`, `test_instanceLimits` (rule text without `oifname`); new `test_embedded` (the three cases of §3.3), `test_limitBound` (an override over the bound fails). | `nat-gateway` (`counted` finds a rule by its comment in the whole table; private refusal with curl code 7; `nat64-private-post` 0; the second negative proof empties both chains); `nat-gateway-hostile` N05 (eleven verdicts), N08, N09, N12 to N16; `nat-gateway-kube` (helper `counted`); `k3s-clat` and `rke2-clat` (private-refusal subtest: capture IPv6 on the gateway's inside link; `JSTAT_SUCCESS` must not move). |
 | 3 (**done**, round 65) | Client table `inet clat` and O7 | `lib/gateway/names.nix` (`clat.table`), `lib/gateway/clat.nix` (table, option `forwardLinks`), `lib/kube-cluster/network-facts.nix` (fact `forwardLinks`), `lib/kube-cluster/service.nix`, `services/routed-fabric/default.nix`, `lib/gateway/router.nix` (each sets the fact) | §3.5. The fact is a cross-area contract: agree it with the fabric and kube designs first (`specs/target-design.md` §3). | `test_clat` (set `gateways` holds every gateway's pool6; `clat-forward` present), new `test_forwardLinks` (a kube node's table accepts `cilium*`, `lxc*`; a plain client's has no such accept). k3s, rke2, routed-fabric: one assertion each on the fact. | `nat-gateway-hostile` N06 (first two verdicts), C01, C02/C03/C07, C04, C08; `k3s-clat`, `rke2-clat`; `k3s-clat-mapped` unchanged (fixtures: `suite-compare` says same). |
-| 4 | Router firewalls from one value | `lib/gateway/router.nix` | §3.9 a, c, d, e; `ifstate.after`. | `test_bothFirewallsAgree` (for every link, `firewall.interfaces.<link>` ports equal that link's accept rules), `test_wanPortsBothFirewalls`, `test_noZones`, `test_serviceWithoutAdvertisedZone`; update every test that reads the input chain's text. | `router`; `hostile-router` R01 to R16 unchanged, R17, R19, R20, the P5 phase; `router-kube`. |
-| 5 | Prefix hook | `lib/gateway/router-prefix.py`, `lib/gateway/router.nix`; for point 2 also `services/netif/host.nix` and `specs/netif.md` N16 | §3.9 f. Points 1 and 3 are in the prototype. Point 2 needs netif's amendment in the same PR. | `test_sandboxed` covers the hook; the hook config has `own`; (point 2) the timer exists. | `router` (every G22 phase; for point 2 the boot-grace phases rewritten per §5); `hostile-router` R18; (point 2) R23, R24 and the `netif` suites that read the PD file. |
-| 6 | Zones to the fabric | `services/router/default.nix`, `lib/gateway/router.nix`, `lib/gateway/tests/vm/kube-router.nix` | §3.9 b. Needs fabric step 1 (the fact `fabricInside` and its consumers). | delete `test_unknownUnzoned`; add `test_fabricZoneFact`, `test_fabricDefaultOff`; update the `unzoned` texts in `test_forwardRules`. | `router-kube` (zone `home` with `fabric = true` reaches pods on both nodes; zone `servers` without it does not); `router`. |
+| 4 (**done**, round 68, G29) | Router firewalls from one value | `lib/gateway/router.nix` | §3.9 a, c, d, e; `ifstate.after`. | `test_bothFirewallsAgree` (for every link, `firewall.interfaces.<link>` ports equal that link's accept rules), `test_wanPortsBothFirewalls`, `test_noZones`, `test_serviceWithoutAdvertisedZone`; update every test that reads the input chain's text. | `router`; `hostile-router` R01 to R16 unchanged, R17, R19, R20, the P5 phase; `router-kube`. |
+| 5 (points 1 and 3 **done**, round 68, G30; point 2 **built**, round 72, G31) | Prefix hook | `lib/gateway/router-prefix.py`, `lib/gateway/router.nix`; for point 2 also `services/netif/host.nix` and `specs/netif.md` N16 | §3.9 f. Points 1 and 3 are in the prototype. Point 2 needs netif's amendment in the same PR. | `test_sandboxed` covers the hook; the hook config has `own`; (point 2) the timer exists. | `router` (every G22 phase; for point 2 the boot-grace phases rewritten per §5); `hostile-router` R18; (point 2) R23, R24 and the `netif` suites that read the PD file. |
+| 6 (**built**, round 72, G32) | Zones to the fabric | `services/router/default.nix`, `lib/gateway/router.nix`, `lib/gateway/tests/vm/kube-router.nix` | §3.9 b. Needs fabric step 1 (the fact `fabricInside` and its consumers). | delete `test_unknownUnzoned`; add `test_fabricZoneFact`, `test_fabricDefaultOff`; update the `unzoned` texts in `test_forwardRules`. | `router-kube` (zone `home` with `fabric = true` reaches pods on both nodes; zone `servers` without it does not); `router`. |
 | 7 | remote-builder | **owner-gated (O8), not probed.** §3.10 is the draft. | | | new suite `remote-builder` (B01 to B07) |
-| 8 | Optional: beacon inside pool6 | `lib/gateway/nat64.nix`, `services/nat-gateway/default.nix` | §4d. Only after P4 (NOT-RUN). | the three `address` tests deleted, `test_beaconInPool6` | `nat-gateway`, `nat-gateway-failover`, `nat-gateway-kube` |
+| 8 (**built**, round 72, G33, after P4 passed) | Optional: beacon inside pool6 | `lib/gateway/nat64.nix`, `services/nat-gateway/default.nix` | §4d. Only after P4 (NOT-RUN). | the three `address` tests deleted, `test_beaconInPool6` | `nat-gateway`, `nat-gateway-failover`, `nat-gateway-kube` |
 
 Dependencies on the other areas. Each lands with its own design; adapt the gateway side in the PR that lands it:
 
@@ -1010,7 +1012,7 @@ All runs: 2026-11-27, remote builder, kernel 6.18, Jool 4.1.15, IfState 2.5.1, t
 | P1 | Does `ip6 daddr & ::ffff:ffff @private6` load and match? | **VERIFIED-VM** | Build-time `nft --check` passes; `nat-gateway`: twelve private embeddings move `nat64-private` by one each; `nat-gateway-hostile` N05 (ten verdicts), N15; C01 for the source form `ip6 saddr & ::ffff:ffff @private6` | None. No fallback form needed. |
 | P2 | Does Jool translate with `forwarding=0` in the namespace? | **VERIFIED-VM**, NAT64 and SIIT | `nat-gateway-hostile` (run 03): `FINDING P2 … {'page': True, 'ping': True, 'udp': True, 'udp 3000 bytes (fragments)': True, '2 MB download': True}` for both. Then built in: `nat-gateway` passes every shape, path MTU discovery too, with forwarding 0 asserted | **Design changed**: forwarding is off in both namespaces (§3.2 layer 3). |
 | P3 | What does Jool do with a new flow on a full pool4? | **VERIFIED-VM**: it drops it itself, in silence | `nat-gateway-hostile` N16: 300 datagrams, 300 crossings, `JSTAT_BIB6_NOT_FOUND: 290`, `guard-leftover` +0, ICMPv6 errors to the client: 0; an open TCP flow of another client goes on; the beacon stays | I8 holds without the guard. "Fail fast on exhaustion" is not available: the client times out. Stated in §0 point 10. |
-| P4 | DNAT of the beacon into `pool6` on a gateway that is a kube node | **NOT-RUN** | | Step 8 stays optional and unproven. |
+| P4 | DNAT of the beacon into `pool6` on a gateway that is a kube node | **VERIFIED-VM** (2026-11-28, round 72) | `nat-gateway-kube`, a phase-only probe: `dnat ip6 to [<gateway address>]:53` at prerouting `dstnat`; beta's host over UDP and TCP and a pod on beta got both RFC 7050 records from `pool6::c000:aa`; conntrack `src=beta dst=pool6::c000:aa … src=<listener> … sport=53`; with the listener stopped dig said "connection refused" | Step 8 built (`specs/gateway.md` G33). |
 | P5 | Is there a moment at boot with links up and no tables on a router? | **VERIFIED-VM**: no such moment in five boots | `hostile-router`: `FINDING P5 boot 1: nftables.service active at 7.141 s, ifstate.service started at 7.297 s: the tables were loaded 0.156 s before the first link was configured` (0.096 s to 0.156 s in all five boots); `FINDING P5 ifstate.service is ordered after: ['network-pre.target', 'nftables.service', …]` | The order holds already through `network-pre.target` (nftables is before it, IfState after it); the explicit `ifstate.after = ["nftables.service"]` states it. No "forwarding gate" unit is needed. `systemd-sysctl` turns forwarding on about 1.7 s before the tables load, while no link is configured: nothing can be forwarded then |
 | P6 | Do the guard's two chains see exactly what Jool hands back; do PMTUD, fragments and Jool's own ICMP errors pass? | **VERIFIED-VM** | `nat-gateway`: `guard-leftover` 0 and `guard-leaving` 0 on both gateways and both clients after every protocol, 2 MB down, 300 kB up, fragments, a 1400 byte hop (path MTU 1420 learned through NAT64, 1400 through the CLAT), the rate limit floods (asserted). N10 and C06: with no instance the client's one packet is handed back and ends at `guard-leftover`. `nat64-jool-error` 0: Jool sent no ICMPv6 error of its own in any shape | The guard is as drafted, plus one rule: link chatter (multicast) is counted apart, so `guard-leftover == 0` can be asserted. |
 
@@ -1042,7 +1044,7 @@ All runs: 2026-11-27, remote builder, kernel 6.18, Jool 4.1.15, IfState 2.5.1, t
 | An ICMPv6 error from a source outside the gateways' `/96` reaches the CLAT and is translated | VERIFIED-VM for the gateway's own refusal (`k3s-clat`: a pod gets "No route to host" at once). "Packet too big" from a router on the path: NOT-RUN |
 | `HostKeyAlias`, a second sshd with `UsePAM no` (remote-builder) | NOT-RUN, owner-gated (O8) |
 | Linux 6.18 has no nf_tables NAT64 | NOT-RUN (kernel config not read) |
-| Empty file under `/run/netif/pd/<link>` means "delegation lost" | NOT-RUN, NOT-BUILT (netif's N16 amendment) |
+| Empty file under `/run/netif/pd/<link>` means "delegation lost" | NOT-RUN; the hook side built (G31), the writer is netif's N16 amendment |
 | The rules before the meters cost no noticeable throughput (R2) | NOT-RUN as a measurement; the 2 MB download of every suite passes |
 
 ### Refuted or changed by the probe round
@@ -1063,9 +1065,9 @@ All runs: 2026-11-27, remote builder, kernel 6.18, Jool 4.1.15, IfState 2.5.1, t
 - **R1 The guard hides a Jool regression.** Mitigated: the suites assert both counters 0 after real traffic, and `health.json` carries `guard` and `guard_dropped`. Open: nothing alerts on a counter that moves in production (an exporter is day-2).
 - **R2 More rules before the meters cost CPU per packet.** Not measured.
 - **R3 `ct state related` for foreign ICMPv6 errors.** Unchanged. N13: a forged error about no flow is dropped.
-- **R4 Step 8 changes the failover signal.** Unchanged, NOT-RUN.
+- **R4 Step 8 changes the failover signal.** Built (G33): the signal now also covers the `pool6` route. The failover suites' timing bounds are unchanged; NOT-RUN until the one-shot full run.
 - **R5 closed** by O7 (§3.5).
-- **R6 netif contract change (empty PD file).** Open, NOT-BUILT.
+- **R6 netif contract change (empty PD file).** Built on both sides in round 72 (hook: G31; writer: netif N16); NOT-RUN until the full run.
 - **R7, R8 remote-builder.** Owner-gated (O8).
 - **R9 ICMP type list on the router.** **VERIFIED-VM**: `router` passes with the list of §3.9 e. If a later suite fails on it, add the missing type; do not go back to "accept all".
 - **R10 `forwardLinks` is a new cross-area fact.** A service that forwards IPv6 and does not set it is cut off on a CLAT host (`clat-forward` counts it). Today's setters: k3s/rke2, routed-fabric, router. Docker with IPv6 and Tailscale subnet routing on a CLAT host need the option `forwardLinks`; NOT-RUN.

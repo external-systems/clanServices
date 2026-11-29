@@ -201,7 +201,7 @@ in {
         gw.wait_for_unit("radvd.service", timeout=120)
         deck.wait_for_unit("multi-user.target", timeout=180)
         deck.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
-        deck.wait_until_succeeds("systemctl show -p ActiveState --value netif-guard.service | grep '^active$' >/dev/null", timeout=60)
+        deck.wait_until_succeeds("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null", timeout=60)
 
         with subtest("before the dock: one link, one default per family"):
             deck.fail("ip -o link show | grep -E '(eth2|usb[0-9]+)' >/dev/null")

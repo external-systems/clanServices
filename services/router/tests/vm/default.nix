@@ -133,6 +133,8 @@ in {
           module.input = "self";
           roles.default.machines.router.settings.links.wan = {
             interface = "eth1";
+            # the IPv6 default comes from the ISP's advertisement (N48)
+            ra = true;
             zone = "wan";
             dhcp = {
               ipv4 = true;
@@ -183,9 +185,12 @@ in {
             client.settings.links.uplink = {
               interface = "eth1";
               dhcp.ipv4 = true;
+              # SLAAC and the default from the router's CoreRAD (N48)
+              ra = true;
             };
             node.settings.links.uplink = {
               interface = "eth1";
+              ra = true;
               static.ipv4 = ["192.168.20.10/24"];
               gateway.ipv4 = "192.168.20.1";
             };
@@ -608,11 +613,12 @@ in {
 
     def pd_write(*prefixes):
         """Stand in for netif's exit script while dhcpcd is stopped: the file
-        replaced by a rename, or removed."""
+        replaced by a rename. No prefix: an empty file, netif's "the
+        delegation is lost" (specs/netif.md N16, specs/gateway.md G31)."""
         if prefixes:
             router.succeed(f"printf '%s\\n' {' '.join(prefixes)} > /run/netif/pd/.eth1.test && mv /run/netif/pd/.eth1.test {PD}")
         else:
-            router.succeed(f"rm -f {PD}")
+            router.succeed(f": > /run/netif/pd/.eth1.test && mv /run/netif/pd/.eth1.test {PD}")
 
     def wait_hook(current, retired, delegated, timeout=30):
         """The hook is done: its state on disk names this current prefix and
@@ -637,7 +643,11 @@ in {
         assert state in (["failed", "failed"], ["activating", "auto-restart"]), state
 
     def hook_runs():
-        return int(router.succeed("journalctl -u router-prefix --no-pager | grep -c 'router-prefix: current' || true").strip())
+        """The hook's runs that changed something, in every boot. A run that
+        changed nothing (the G31 recheck timer at 125 s after a boot, a
+        retry) is no run here: the phases count what a change cost."""
+        lines = router.succeed("journalctl -u router-prefix --no-pager -o cat | grep 'router-prefix: current' || true").splitlines()
+        return sum(1 for line in lines if not ("corerad unchanged" in line and "table unchanged" in line))
 
     def hook_state():
         return json.loads(router.succeed("cat /var/lib/router/prefix.json"))
@@ -655,7 +665,7 @@ in {
     def router_renews(block, length):
         """The router's next DHCPv6 exchange (forced: a restart of dhcpcd).
         Returns the time at which netif's file had the new prefix."""
-        router.succeed("systemctl restart netif-dhcpcd-eth1.service")
+        router.succeed("systemctl restart netif-dhcpcd@eth1.service")
         router.wait_until_succeeds(f"grep -x '{block}::/{length}' /run/netif/pd/eth1 >/dev/null", timeout=120)
         return time.time()
 
@@ -793,14 +803,17 @@ in {
             metrics = router.succeed("curl -sS http://[::1]:9430/metrics")
             for interface, prefix in [("eth2", f"{FIRST}:1::/64"), ("eth2", "fd00:10:1::/64"), ("eth3", f"{FIRST}:2::/64"), ("eth3", "fd00:10:2::/64")]:
                 assert f'corerad_advertiser_prefix_autonomous{{interface="{interface}",prefix="{prefix}"}} 1' in metrics, metrics
-            # corerad started before the prefix was delegated and was not restarted for it
+            # G22: the delegation costs corerad at most one restart. Whether
+            # the hook's first run sees the prefix depends on when dhcpcd's
+            # first reply lands, so both orders are right: corerad starts
+            # with the prefix, or without it and is restarted once.
             started = int(router.succeed("date -d \"$(systemctl show corerad.service -P ActiveEnterTimestamp)\" +%s"))
             delegated = int(router.succeed("stat -c %Y /run/netif/pd/eth1"))
             lines = hook_lines()
-            print(f"FINDING corerad started {delegated - started}s before the prefix was delegated; the hook: {lines}")
-            assert started <= delegated, (started, delegated)
-            assert f"current {FIRST}::/60, retired [], service {FIRST}:f::/64, corerad unchanged" in lines[-1], lines
-            assert router.succeed("journalctl -b -u corerad --no-pager | grep -c 'starting with configuration'").strip() == "1"
+            starts = int(router.succeed("journalctl -b -u corerad --no-pager | grep -c 'starting with configuration'").strip())
+            print(f"FINDING corerad last started {delegated - started}s before the prefix was delegated, {starts} start(s) in this boot; the hook: {lines}")
+            assert f"current {FIRST}::/60, retired [], service {FIRST}:f::/64, corerad " in lines[-1], lines
+            assert 1 <= starts <= 2, (starts, lines)
             # netif clients take DNS from DHCP, not from RDNSS (specs/netif.md N39)
             dns = client.succeed("resolvectl dns eth1")
             assert "192.168.10.1" in dns and "fd00:10:1::1" not in dns, dns
@@ -940,14 +953,15 @@ in {
             router.succeed("nft delete table inet foreign")
 
         with subtest("G22: a restart of dhcpcd that brings the same prefix does not run the hook, watched for 5 s"):
-            before = hook_runs()
-            count = "journalctl -b -u netif-dhcpcd-eth1 --no-pager | grep -c 'delegated prefix'"
+            # every run here, also one that changed nothing
+            before = int(router.succeed("journalctl -u router-prefix --no-pager | grep -c 'router-prefix: current' || true").strip())
+            count = "journalctl -b -u netif-dhcpcd@eth1 --no-pager | grep -c 'delegated prefix'"
             leases = int(router.succeed(f"{count} || true"))
-            router.succeed("systemctl restart netif-dhcpcd-eth1.service")
+            router.succeed("systemctl restart netif-dhcpcd@eth1.service")
             router.wait_until_succeeds(f"test \"$({count})\" -gt {leases}", timeout=120)
             router.wait_until_succeeds(f"ip -6 -o addr show dev eth2 scope global | grep '{FIRST}:1::1/64' >/dev/null", timeout=60)
             holds_for(router, f"test \"$(journalctl -u router-prefix --no-pager | grep -c 'router-prefix: current')\" -eq {before} && grep -x '{FIRST}::/60' /run/netif/pd/eth1 >/dev/null", 5)
-            # the restart is followed by an IfState apply: routes of proto bgp stay
+            # a restart of dhcpcd starts no IfState apply (netif N51); routes of proto bgp stay
             router.succeed(f"ip -6 route show proto bgp | grep '^{STABLE} ' >/dev/null")
             service_checks("after a restart of dhcpcd", FIRST, full=False)
 
@@ -990,7 +1004,7 @@ in {
                 refused(f"the service address of the retired {block}", isp, f"http://[{block}:f::80]/")
 
         with subtest("G22: the ISP changes the prefix and the router renews by itself; dhcpcd is not restarted"):
-            dhcpcd = router.succeed("systemctl show netif-dhcpcd-eth1.service -P MainPID -P NRestarts -P ActiveEnterTimestampMonotonic")
+            dhcpcd = router.succeed("systemctl show netif-dhcpcd@eth1.service -P MainPID -P NRestarts -P ActiveEnterTimestampMonotonic")
             runs = hook_runs()
             isp.succeed("tcpdump -l -n -vv -i eth1 ip6 and udp port 547 > /tmp/dhcp6.txt 2>&1 & echo $! > /tmp/tcpdump.pid")
             isp_delegates("renumber")
@@ -1001,10 +1015,10 @@ in {
             isp.succeed("kill $(cat /tmp/tcpdump.pid)")
             observe("in-place renewal: DHCPv6 on the wire since the ISP changed its pool", isp, "grep -E 'dhcp6 (renew|rebind|reply|solicit|advertise|request)' /tmp/dhcp6.txt | tail -n 8")
             observe("in-place renewal: dhcpcd's variables for the reply (the exit script sees them as new_<name>)", router, "dhcpcd -6 -U -f /etc/netif/dhcpcd/eth1.conf eth1 | grep -E '^dhcp6_ia_pd'")
-            observe("in-place renewal: dhcpcd", router, "journalctl -b -u netif-dhcpcd-eth1 --no-pager | tail -n 12")
+            observe("in-place renewal: dhcpcd", router, "journalctl -b -u netif-dhcpcd@eth1 --no-pager | tail -n 12")
             print(f"FINDING in-place renewal: netif's file had the new prefix {took}s after the ISP changed its pool (bound 150s)")
             assert took is not None, "the router did not renew into the new prefix by itself"
-            assert router.succeed("systemctl show netif-dhcpcd-eth1.service -P MainPID -P NRestarts -P ActiveEnterTimestampMonotonic") == dhcpcd, "dhcpcd was restarted"
+            assert router.succeed("systemctl show netif-dhcpcd@eth1.service -P MainPID -P NRestarts -P ActiveEnterTimestampMonotonic") == dhcpcd, "dhcpcd was restarted"
             # the old prefix is no longer the delegation: the file lists the new one only
             assert router.succeed(f"cat {PD}") == f"{RENUMBER}::/60\n"
             took = settle("in-place renewal", client, renewed, RENUMBER, [FIRST, WIDE], 20)
@@ -1064,7 +1078,7 @@ in {
             first, renumber, wide = f"{FIRST}::/60", f"{RENUMBER}::/60", f"{WIDE}::/56"
             # dhcpcd is stopped, so that only this subtest writes the file;
             # the stop leaves the file (specs/netif.md N16)
-            router.succeed("systemctl stop netif-dhcpcd-eth1.service")
+            router.succeed("systemctl stop netif-dhcpcd@eth1.service")
             assert router.succeed(f"cat {PD}") == f"{renumber}\n"
 
             # a second prefix beside the current one: the current one stays
@@ -1125,8 +1139,16 @@ in {
             assert "corerad restarted" in hook_lines()[-1] and "table replaced" in hook_lines()[-1], hook_lines()[-1]
             wait_advertised("the run after the failed nft", None, [FIRST, WIDE])
 
-            # no file: no delegation. The current prefix is retired, the
-            # service rule goes, nothing leaves for the internet over IPv6.
+            # G31: no file long after the boot window is believed: no
+            # delegation, the current prefix is retired
+            router.succeed(f"rm -f {PD}")
+            wait_hook(None, [first, renumber, wide], [])
+            assert "current None" in hook_lines()[-1], hook_lines()[-1]
+            pd_write(renumber)
+            wait_hook(renumber, [first, wide], [renumber])
+            # an empty file: the delegation is lost (N16). The current
+            # prefix is retired at once, the service rule goes, nothing
+            # leaves for the internet over IPv6.
             pd_write()
             wait_hook(None, [first, renumber, wide], [])
             assert "dnat ip6 prefix" not in router.succeed("nft list table inet router_svc")
@@ -1135,7 +1157,7 @@ in {
             egress_refused("no delegation", client, address(client, f"{RENUMBER}:1:"), RENUMBER)
 
             # dhcpcd again: the delegation is back
-            router.succeed("systemctl start netif-dhcpcd-eth1.service")
+            router.succeed("systemctl start netif-dhcpcd@eth1.service")
             router.wait_until_succeeds(f"grep -x '{renumber}' {PD} >/dev/null", timeout=120)
             started = time.time()
             wait_hook(renumber, [first, wide], [renumber])
@@ -1160,6 +1182,10 @@ in {
             assert_advertised("change across a reboot", FIRST, [RENUMBER, WIDE])
             lines = hook_lines()
             print(f"FINDING the hook in this boot: {lines}")
+            print("FINDING the boot window (G31): " + router.execute("journalctl -b -u router-prefix --no-pager -o cat | grep -F 'no answer from' || true")[1].strip())
+            # no boot marker and no runtime timer any more (G31)
+            router.fail("test -e /run/router/first-run-done")
+            router.succeed("systemctl is-active router-prefix-recheck.timer")
             # The run at boot and dhcpcd's first reply race; whichever came
             # first, the hook ends on what the file says.
             assert f"current {FIRST}::/60, retired ['{RENUMBER}::/60', '{WIDE}::/56'], service {FIRST}:f::/64" in lines[-1], lines
@@ -1180,7 +1206,7 @@ in {
             took = seconds_since(started, lambda: blocks(laptop) == (set(), retired), 30)
             assert took is not None, blocks(laptop)
             assert_advertised("a /64", None, sorted(retired))
-            observe("a /64: dhcpcd", router, "journalctl -b -u netif-dhcpcd-eth1 --no-pager | tail -n 25")
+            observe("a /64: dhcpcd", router, "journalctl -b -u netif-dhcpcd@eth1 --no-pager | tail -n 25")
             observe("a /64: the router's addresses and dhcpcd's routes", router, "ip -6 -br addr; ip -6 route show proto dhcp")
             # never a wrong prefix: no address of the /64 on a zone, no rule
             router.fail(f"ip -6 -o addr show scope global | grep '{SINGLE}:'")

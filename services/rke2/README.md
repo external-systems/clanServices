@@ -63,7 +63,7 @@ set it; joining servers and agents use `server` through their local haproxy.
 ## Node addressing
 
 `settings.network.fabric` is required: the `routed-fabric` instance (or any
-transport that implements the neutral `node_transport` schemaVersion 2,
+transport that implements the neutral `node_transport` schemaVersion 1,
 D58) whose export gives every member its node addresses. The service never
 branches on provider service names (SPEC.md D58). Every member must be in
 that instance; a member without an export is an eval error. There are no
@@ -89,9 +89,93 @@ reaches them. etcd's metrics port (2381) listens on loopback. A pod
 reaches the API on a server and nothing else of a node. A metrics scraper
 in a pod (metrics-server) needs `firewall.kubeletFromPods = true`.
 
+## Exposing a workload outside the cluster
+
+Label what you expose. Two gates guard the cluster from outside (SPEC.md
+D78), and a source outside the cluster must pass both:
+
+| Gate | Guards | Opens with |
+|---|---|---|
+| Policy `clan-outside-to-pods` (Cilium) | pod addresses, and every path that keeps the client's source | the label `clan.lol/outside=allow` on the pod or its namespace |
+| Source ranges on every Service front | LoadBalancer addresses and NodePorts | the source in the Service's `loadBalancerSourceRanges` |
+
+"Outside" is Cilium's `world`: every address that is no member, no pod of
+this cluster and no ClusterMesh peer. That includes a fabric member that
+is not in the cluster and a host of a router zone with `fabric = true`.
+Members and pods are never judged by either gate: pods reach each other,
+the nodes reach every pod, a pod's own connections get their replies, and
+the cluster reaches its own Services. Both gates hold on every link, also
+on a link that is a Cilium device, where the node firewall never sees the
+packet.
+
+**The pod gate.** One clusterwide Cilium policy refuses new connections
+from `world` to every pod that is not labelled. Only the value `allow`
+opens.
+
+```bash
+kubectl label pod <pod> clan.lol/outside=allow             # one pod
+kubectl label namespace <namespace> clan.lol/outside=allow  # every pod in it
+```
+
+**The Service gate.** Cilium enforces a Service's source ranges on all of
+its fronts, its NodePort included. Kubernetes takes ranges on type
+LoadBalancer only, so the admission policies `clan-service-sources`:
+
+- refuse type NodePort and `externalIPs` (they would answer every source);
+- give a LoadBalancer Service without ranges the default: the members'
+  node addresses and the pod CIDRs;
+- refuse a range outside the members, the pods, the networks of a
+  router's `fabric = true` zones on the cluster's fabric (derived from
+  the router's fabric origin, nothing to copy) and
+  `nodePorts.allowedSources`.
+
+To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
+the outer limit) and in the Service:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  type: LoadBalancer
+  loadBalancerSourceRanges: ["192.0.2.0/24"]  # inside nodePorts.allowedSources
+  selector: {app: web}                        # pods labelled clan.lol/outside=allow
+  ports: [{port: 80, targetPort: 8080}]
+```
+
+Why both: a front on a node without a backend forwards with the node's
+own address as the source, so an unlabelled backend still answers there.
+A front on the backend's node keeps the client's source, and an
+unlabelled backend refuses it. Without the label a Service works on some
+nodes and not on others: fail-safe, but confusing.
+
+The switches, in one place:
+
+| Need | Switch | Where |
+|---|---|---|
+| traffic from outside to a pod | `clan.lol/outside=allow` | pod or namespace label |
+| a source outside the cluster on a Service front | `nodePorts.allowedSources` + the Service's `loadBalancerSourceRanges` | option + Service |
+| a NodePort Service, or one without ranges | `clan.lol/service-sources=any` | namespace label |
+| no clan policies (day-2 owns them) | `outsideIngress.policy = false`, `nodePorts.admission = false` | options |
+
+`kube-system` is not judged by the admission policies. A member that joins
+later is not in the default ranges of Services that already exist; apply
+them again after the deploy. A chart that creates a NodePort Service needs
+type LoadBalancer or a namespace labelled `clan.lol/service-sources=any`.
+
+The ClusterMesh API Service is type LoadBalancer with source ranges on
+every exposure mode: the members of every cluster of the mesh group and
+their pod CIDRs. On `mesh.exposure = "node-port"` its class
+`clan.lol/node-port` names no controller, so it has no address and its
+fixed NodePort answers the ranges only. `cilium clustermesh status` cannot
+read such a Service; ask the agents instead:
+`kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status`
+(`ClusterMesh: 1/1 remote clusters ready`).
+
 ## Exports
 
-The service consumes `node_transport` (schemaVersion 2, D58) and
+The service consumes `node_transport` (schemaVersion 1, D58) and
 publishes `kube_cluster` per member
 machine (SPEC.md §6.2): schema version, cluster identity (name, resolved
 cilium id, resolved dual-stack pod/service CIDRs, clusterDNS), mesh group,
@@ -154,7 +238,14 @@ on loopback only (`127.0.0.1` and `::1`, D76):
   than its datastore.
 - `rancher-server-token-<instance>` (servers only) /
   `rancher-agent-token-<instance>` (every node) — join tokens. An agent joins
-  with the agent token and never holds the server token.
+  with the agent token and never holds the server token. Both carry the CA
+  pin, `K10<ca-hash>::server:<secret>` and `K10<ca-hash>::node:<secret>`
+  (SPEC.md D78): a joining node trusts only a root whose hash is the pin
+  and verifies the servers before it sends its secret. A server that has
+  data refuses to start when its server token var changed
+  (`rke2-<instance>-token-stamp`); rotate first with `rke2 token rotate
+  --new-token=<new>` on a live server, then remove
+  `/var/lib/rancher/rke2/server/token-stamp-<instance>` and restart.
 - `rancher-clustermesh-ca-<group>` / `rancher-clustermesh-<instance>`
   (the `clusterInit` server only) — the ClusterMesh CA and leaf set; the
   secrets oneshot there is their one reader.
@@ -184,24 +275,75 @@ and `node-interface.nix`): `cilium`, `pools`, `bootstrap.apply`,
 `distroDefaults`, `coredns.rewrites`, and
 the `packages.*` airgap escape hatches. The rke2 service adds:
 
-- `profile` — `"cis"` enables CIS hardening; other values are written to
-  `config.yaml`. The default is `null`: CIS by default is planned (D25).
+- `profile` — `null` (the default) or `"cis"`: the nixpkgs `cisHardening`
+  (`--profile=cis`, etcd as its own user, the kernel parameters the kubelet
+  then requires, the profile's own default NetworkPolicies in `default`,
+  `kube-public` and `kube-system`). Cluster-level. The suite `rke2-cis`
+  proves it with one server and one agent. The profile's NetworkPolicy in
+  `kube-system` admits that namespace's pods only, so the service adds
+  one CiliumNetworkPolicy, `clan-clustermesh-apiserver`: the ClusterMesh
+  peers (the API Service's own source ranges) and the nodes reach the
+  API server's etcd port, nothing else (D79). A booted ClusterMesh under
+  the profile is not tested yet.
 - `configOverrides` — extra keys merged into `/etc/rancher/rke2/config.yaml`
   (for example `kubelet-arg`). A key the service renders (and `profile`), or
   a token, is an eval error: an override would replace it silently, and a
   token would land in the Nix store.
 
-## The first-server guard
+## Pod Security and the audit log
+
+Every namespace enforces the Pod Security level `baseline` unless its own
+label says otherwise, and warns and audits `restricted` (SPEC.md D78). A
+privileged or host-network pod is refused in a fresh namespace. To allow
+one, label its namespace:
+
+```bash
+kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=privileged
+```
+
+`kube-system` is exempt (the Cilium agent is privileged and on the host
+network). The level is `podSecurity.enforce` (`privileged`, `baseline`,
+`restricted`); the file is `/etc/rancher/rke2/pod-security.yaml`.
+
+Every server writes the API server's audit log at the `Metadata` level
+(who did what to which object, never a body), without the health probes,
+to `/var/lib/rancher/rke2/server/logs/audit.log`, rotated (100 MB a
+file, 10 files, 30 days). `audit.enable = false` turns it off.
+`configOverrides.kube-apiserver-arg` is appended after the service's own
+flags; an entry for the admission configuration or an `audit-` flag is an
+eval error.
+
+## The init decider
+
+A `clusterInit` server without etcd data founds a cluster only when every
+other member says it remembers none (SPEC.md D78). Every member runs a
+state beacon, `rke2-<instance>-state.socket`, on its node addresses and
+port `9442 + cilium id`, open to the servers only. It answers one word and
+closes: `data` (it has etcd data), `joined` (an agent that joined) or
+`empty`. It is socket activated, so a member whose `rke2` unit is stopped
+still answers.
 
 `rke2-<instance>-init-guard` runs before `rke2-server.service` on the
-`clusterInit` server whose etcd directory is missing. It dials the other
-servers' API port after IfState and FRR: a connection means a cluster is
-alive, and the server does not start; "connection refused" from every
-server means no cluster; a timeout or no route is unknown, and after 300 s
-the guard refuses. To start a new cluster anyway (the other servers are not
-up yet, or the cluster is rebuilt from scratch), create
-`/var/lib/rancher/rke2/server/allow-new-cluster-<instance>` and restart
-`rke2-server.service`; the guard deletes the file when it lets rke2 start.
+`clusterInit` server, after IfState and FRR:
+
+- with etcd data, or as a joiner (the rejoin drop-in exists), it starts;
+- any member answers `data` or `joined`: it refuses and names them;
+- every member answers `empty`: it founds the cluster (a first install);
+- a member does not answer within 300 s: it refuses.
+
+To rejoin a wiped `clusterInit` server to the live cluster: on a live
+server run `kubectl delete node <this machine>`, then create
+`/var/lib/rancher/rke2/server/rejoin-<instance>` on the wiped one and
+restart `rke2-server.service`. The decider writes
+`/etc/rancher/rke2/config.yaml.d/90-rejoin-<instance>.yaml`
+(`server:` its own HAProxy front), and the server joins; the first starts
+may fail until its HAProxy has a backend. The drop-in stays: a joined
+server keeps `server:` set. To found a new cluster knowingly (the other
+members are not installed yet, or the cluster is rebuilt from scratch),
+create `/var/lib/rancher/rke2/server/allow-new-cluster-<instance>` and
+restart `rke2-server.service`; the decider deletes the file when it lets the
+server start. To restore instead, use the distro's cluster-reset with a
+snapshot.
 
 ## Airgap
 
@@ -226,6 +368,8 @@ vm-test rke2-single --remote --quiet
 vm-test rke2-join --remote --quiet
 vm-test rke2-hostile --remote --quiet
 vm-test rke2-ha --remote --quiet
+vm-test rke2-decider --remote --quiet
+vm-test rke2-cis --remote --quiet
 vm-test rke2-data-plane --remote --quiet
 ```
 
@@ -235,9 +379,11 @@ vm-test rke2-data-plane --remote --quiet
   while the server restarts on its live CAs, Cilium health, ClusterIP round-trip, clan CoreDNS (default
   cluster.local lookup + rewrite via direct pod-IP queries + a negative),
   a workload pod, and an etcd write/read smoke.
-- `rke2-join` — one server + one agent. The agent joins through its LOCAL
-  haproxy (kubeapi FQDN → own mesh address → LB supervisor port), both nodes
-  Ready with mesh InternalIPs, Cilium healthy on both.
+- `rke2-join` — one server + one agent on a netif underlay. The agent joins
+  through its LOCAL haproxy (loopback fronts), both nodes Ready with mesh
+  InternalIPs, Cilium healthy on both; the agent holds no server token;
+  netif renders the underlay, pods reach each other across the fabric
+  adjacency, a netif reapply changes nothing, and the agent reboots.
 - `rke2-hostile` — hostile actors: an outsider on the node LAN, a fabric
   leaf outside the cluster (`access = "client"`), a pod and a local user
   attack the cluster (scans, forced routes, BGP hijacks, the kubelet,
@@ -245,10 +391,19 @@ vm-test rke2-data-plane --remote --quiet
   `HOSTILE SAFE|GAP` with a positive control; any gap or failed control
   fails the suite (`RKE2_HOSTILE_OK`).
 - `rke2-ha` — three servers. All backends UP on every node's haproxy, 3 etcd
-  members, then one manager is shut down: the survivors' healthchecks mark it
-  DOWN, the API keeps answering through the local LB, fresh etcd writes succeed
-  with 2/3 quorum, and pods still schedule.
-- `rke2-data-plane` — same data-plane suite as `k3s-data-plane` (bundle
+  members, then one manager crashes: the survivors' healthchecks mark it
+  DOWN, the API keeps answering through the local LB, fresh etcd writes
+  succeed with 2/3 quorum, pods still schedule, and the manager returns.
+- `rke2-decider` — the same three servers: the state beacon and the init
+  decider (every member answers `data`, also with its server stopped; the
+  decider refuses, waits for silent members, founds on `empty` or the
+  found marker), then a real wipe of the init server that refuses and
+  rejoins with the first cluster's data.
+- `rke2-cis` — the join cluster with `profile = "cis"`: the profile is in
+  force (the runtime flag, etcd's user, the API server's files, the
+  profile's NetworkPolicies), and Pod Security, pods across nodes, cluster
+  DNS, kube-system and the audit log work under it.
+- `rke2-data-plane` — same data-plane suite as `k3s-data-plane`, on a netif underlay (bundle
   oneshot, pool allocation, Node IPAM classless Service with ETP-Local
   candidate restriction, firewall positive/negative), hermetic.
 

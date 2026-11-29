@@ -78,7 +78,7 @@ One term per concept. Mirrors SPEC.md §10.
   leaves with `next-hop-self`. Two spines are the HA default with no
   arbitrary maximum; leaves never provide transit.
 - **node_transport** — the generic shared neutral transport export
-  (schemaVersion 2, D58) consumed by both distro services: stable
+  (schemaVersion 1, D58) consumed by both distro services: stable
   dual-stack node addresses/service/instance/endpoint, datapath interfaces keyed
   by Linux name with MTU, one `directRoutingDevice`,
   `native.routeExchange = local-router`, the independent

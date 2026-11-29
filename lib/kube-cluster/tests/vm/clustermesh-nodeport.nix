@@ -5,8 +5,11 @@
 #   - two clusters (<distro>-a: alpha+beta, <distro>-b: gamma+delta) share one
 #     transport instance → ONE mesh group (D54), full peering default,
 #   - mesh.exposure = node-port, set explicitly (auto picks the internal
-#     load balancer on the fabric): the Service is type NodePort on the
-#     default 32379 with ETP Local, replicas = the selected node count (one
+#     load balancer on the fabric): the Service is type LoadBalancer with
+#     the class `clan.lol/node-port`, which no controller serves (D78,
+#     H22): no address, its fixed NodePort 32379 answers the source
+#     ranges only (the members of both clusters and their pod CIDRs),
+#     ETP Local, replicas = the selected node count (one
 #     pod per node), every selected node's stable address published (D60),
 #   - the apiserver Deployment: replicas = min(3, eligible nodes) = 2 (placement all),
 #     REQUIRED hostname anti-affinity + nodeSelector, rolling update
@@ -15,8 +18,9 @@
 #     material (shared group CA + per-cluster leaf set) via the
 #     clusterInit nodes' clustermesh-secrets oneshots,
 #   - peers dial every selected node's stable address on the NodePort (no
-#     DNS, D60); cilium clustermesh status shows both clusters connected on
-#     BOTH sides, and a pod on <distro>-a pings a pod on <distro>-b over
+#     DNS, D60); the agents' `cilium-dbg status` shows the remote cluster
+#     ready on BOTH sides (`cilium clustermesh status` cannot read a
+#     Service without an address), and a pod on <distro>-a pings a pod on <distro>-b over
 #     native routing.
 #
 # Transport: one routed-fabric instance; alpha and gamma are spines, beta
@@ -204,6 +208,9 @@ in {
   };
 
   testScript = ''
+    import json
+
+
     def fail_dump(m):
         for cmd in [
             "ip -br addr >&2",
@@ -215,7 +222,7 @@ in {
             "kubectl get service -n kube-system clustermesh-apiserver -o yaml >&2 || true",
             "kubectl describe pod -n kube-system -l k8s-app=clustermesh-apiserver --request-timeout=10s >&2 || true",
             "timeout 20 cilium status >&2 || true",
-            "timeout 20 cilium clustermesh status >&2 || true",
+            "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status >&2 || true",
             "kubectl logs -n kube-system -l k8s-app=cilium --all-containers=true --tail=80 >&2 || true",
             "kubectl logs -n kube-system -l k8s-app=clustermesh-apiserver --all-containers=true --tail=80 >&2 || true",
         ]:
@@ -288,11 +295,18 @@ in {
                 "kubectl get pod -n kube-system -l k8s-app=clustermesh-apiserver -o jsonpath='{.items[*].spec.nodeName}' | tr ' ' '\\n' | grep '^beta$' >/dev/null"
             )
 
-        with subtest("node-port exposure on 32379, ETP Local"):
-            # --- node-port exposure (D60) --------------------------------------
+        with subtest("node-port exposure on 32379, ETP Local, source ranges"):
+            # --- node-port exposure (D60, D78) ---------------------------------
+            # type LoadBalancer with a class no controller serves: the only
+            # type that takes source ranges (H22)
             alpha.succeed(
-                "kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.type}' | grep '^NodePort$' >/dev/null"
+                "kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.type}/{.spec.loadBalancerClass}' | grep '^LoadBalancer/clan.lol/node-port$' >/dev/null"
             )
+            # the NodePort answers the members of both clusters only
+            ranges = json.loads(alpha.succeed("kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.loadBalancerSourceRanges}'"))
+            print(f"FINDING the ClusterMesh API Service's source ranges: {ranges}")
+            missing = [a for a in ["192.168.77.1", "192.168.77.2", "192.168.77.3", "192.168.77.4"] if f"{a}/32" not in ranges]
+            assert not missing, f"members missing from the ranges {ranges}: {missing}"
             alpha.succeed(
                 "kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.ports[0].nodePort}' | grep '^32379$' >/dev/null"
             )
@@ -315,8 +329,13 @@ in {
 
         with subtest("peering established on both sides"):
             # --- peering established on BOTH sides -----------------------------
-            alpha.wait_until_succeeds("cilium clustermesh status | grep '${clusterB}' >/dev/null", timeout=300)
-            gamma.wait_until_succeeds("cilium clustermesh status | grep '${clusterA}' >/dev/null", timeout=300)
+            # the agents' own view: `cilium clustermesh status` (cilium-cli)
+            # cannot read a LoadBalancer Service without an address
+            # ("unable to derive service IPs automatically"), and on
+            # node-port exposure the Service has none by design (H22)
+            for m, peer in [(alpha, "${clusterB}"), (gamma, "${clusterA}")]:
+                m.wait_until_succeeds("kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status | grep -E 'ClusterMesh: +1/1 remote clusters ready' >/dev/null", timeout=300)
+                m.succeed(f"kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg troubleshoot clustermesh 2>&1 | grep -F '{peer}' >/dev/null")
 
         with subtest("cross-cluster pod ping over native routing"):
             # --- cross-cluster pod connectivity (native routed pod paths) ------

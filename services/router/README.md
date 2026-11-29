@@ -25,29 +25,24 @@ router link a packet passes both.
 What may cross between the two sides is named, default deny:
 
 - The cluster always reaches the WAN.
-- `unzoned.zones = ["home"]`: zone `home` and the cluster's pods and
-  services may reach each other, in both directions. The router cannot
-  tell who opened a flow there: Cilium sends a pod's packets straight
-  out of the zone's link, past the router's table. A flow from the
-  zone is masqueraded: pods see the router's address as the source,
-  because the fabric carries cluster addresses only. On a node the source is the node's fabric
-  address, read from the fabric (`unzoned.source.ipv4` and `.ipv6`
-  override it): a plain masquerade picks an address the fabric's peers
-  refuse. Narrow it with a
-  Cilium network policy. For a zone that is not named, the router drops
-  what the zone sends towards the cluster, so no connection forms.
-- `zones.<zone>.hostPorts = true`: the zone may reach the ports the
-  machine opens to everyone, such as the fabric's WireGuard ports. Set
-  it on the zone that holds the other nodes.
-- `zones.<zone>.fabric = true` (default off): the zone's link is inside
-  the fabric (`clan.networkFacts.fabricInside`, SPEC.md D73), so
-  routed-fabric's guard lets the zone's hosts reach fabric addresses
-  through this machine. Without it the guard drops every packet from the
-  zone to a fabric address or into a fabric link, also for a zone in
-  `unzoned.zones`. A zone in `unzoned.zones` that should reach pods on
-  other nodes needs both. Planned (kube step 7, SPEC.md H21): Cilium
-  then lets such a host reach only pods labelled
-  `clan.lol/outside=allow`.
+- `zones.<zone>.fabric = true` (default off; G32): the zone and the
+  cluster's pods, members and services may reach each other, in both
+  directions, and the zone's link is inside the fabric
+  (`clan.networkFacts.fabricInside`, SPEC.md D73), so routed-fabric's
+  guard lets the zone's hosts through. The router cannot tell who
+  opened a flow there: Cilium sends a pod's packets straight out of the
+  zone's link, past the router's table. For a zone without it the
+  router drops what the zone sends towards the cluster, so no
+  connection forms.
+- **Label what a zone may reach.** For Cilium a host of a fabric zone
+  is `world`: it reaches only pods labelled `clan.lol/outside=allow`,
+  or pods in a namespace with that label (SPEC.md H21). A Service
+  front also checks its source ranges: name the zone's networks there.
+- **The source pods see.** The zone's host keeps its own address on
+  every path. The router publishes the static networks of its fabric
+  zones as its fabric origin (`fabric_origin`); routed-fabric carries
+  them as this machine's own routes and sources. So every pod, on this
+  node or another, sees `world` (H21). Nothing is translated.
 - `wanPorts.tcp`, `wanPorts.udp`: ports of the router itself that the
   WAN may reach. Empty by default: nothing enters. **Name 22 here
   before the first deploy if you deploy over the WAN.**

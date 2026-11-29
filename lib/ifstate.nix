@@ -88,6 +88,13 @@ in {
     ./modes.nix
   ];
 
+  options.clanServices.networking.transaction = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    internal = true;
+    description = "Set by netif: ifstate.service runs netif-apply, which checks the physical NICs itself, after DHCP and DNS (specs/netif.md N51).";
+  };
+
   options.clanServices.networking.reservedPorts = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [];
@@ -158,7 +165,9 @@ in {
     # The sysctl baseline (specs/netif.md N47), in every mode: `all`
     # and `default`, and the glob for links that exist before
     # systemd-sysctl runs, belong to another owner or appear later (udev
-    # runs systemd-sysctl for each new link).
+    # runs systemd-sysctl for each new link). Router advertisements are
+    # off by `default` only (N48): no glob, so hot-plug links and the
+    # links of iwd and NetworkManager keep their own setting.
     boot.kernel.sysctl = lib.mkMerge (
       [
         {
@@ -166,6 +175,7 @@ in {
             lib.unique (config.clanServices.networking.reservedPorts ++ map toString wireguardPorts)
           );
         }
+        (lib.mapAttrs' (key: value: lib.nameValuePair "net.ipv6.conf.default.${key}" (lib.mkDefault value)) baseline.raOff6)
       ]
       ++ lib.concatMap (scope: [
         (lib.mapAttrs' (key: value: lib.nameValuePair "net.ipv4.conf.${scope}.${key}" (lib.mkDefault value)) baseline.everyLink4)
@@ -175,6 +185,12 @@ in {
 
     networking = {
       ifstate.enable = ifstateMode;
+      # Stable source addresses (specs/netif.md N48, S5). NixOS's udev rule
+      # writes `use_tempaddr` on every new link; with its default (2) it
+      # raced IfState's 0 on links IfState creates (a VLAN, a bridge) and
+      # `ifstatecli check` saw a change. One value for both writers. iwd
+      # and NetworkManager modes keep the NixOS default.
+      tempAddresses = lib.mkIf ifstateMode (lib.mkDefault "disabled");
 
       interfaces = lib.mkForce {};
       networkmanager.enable = lib.mkForce (!ifstateMode);
@@ -188,7 +204,9 @@ in {
       services = lib.mkIf ifstateMode {
         ifstate.serviceConfig = {
           KillMode = "process";
-          ExecStartPost = lib.mkIf (physicalNames != []) [physicalCheck];
+          # Without netif's transaction only: netif-apply runs this check
+          # itself, after DHCP and DNS, so a missing NIC blocks nothing (N51).
+          ExecStartPost = lib.mkIf (physicalNames != [] && !config.clanServices.networking.transaction) [physicalCheck];
         };
       };
     };

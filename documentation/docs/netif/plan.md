@@ -138,6 +138,14 @@ The guard is on by default on machines without a screen session and
 off on desktops. It cannot see a firewall rule that blocks incoming
 connections: its checks go outwards.
 
+Round 71 (2026-11-28) replaced that shape: one program, `netif-apply`,
+is `ifstate.service`. It applies, starts DHCP, writes DNS, checks and
+rolls back in one run, so the check sees the DHCP gateway without a
+second unit. A new configuration must prove itself, or the last good
+one stays; every deploy re-proves the network, so a deploy during an
+outage fails. The firewall step is gone. See
+[the lockout guard](router.md#lockout-guard).
+
 Modes (first half of P4, with the NetworkManager part of P2), the same
 day, proven by the new `netif-modes` test:
 
@@ -175,7 +183,7 @@ catch such cases. RKE2 passes the same test on netif
 (`rke2-data-plane-netif`) with no further fix.
 
 The second part, 2026-11-18: **netif under FRR alone**. The new test
-`routed-fabric-netif` runs the whole fabric test (two spines, three
+`routed-fabric-netif` (since round 69 the `routed-fabric` suite itself) runs the whole fabric test (two spines, three
 leaves, WireGuard, BGP, BFD, a spine failure and recovery) on links
 declared through netif, with no Kubernetes on the machines. It then
 reapplies the network on all five running machines: nothing changes,
@@ -250,8 +258,9 @@ in VMs: Cilium Kubernetes, FRR, and a desktop with both kinds of mode.
 Wi-Fi is proven in both kinds of mode too (above).
 
 One thing to know when writing a config: a link accepts router
-advertisements unless you say `ra = false`, so it counts as a possible
-IPv6 default. On a machine with several links, all but one need
+advertisements only when you say `ra = true` (N48, round 68; before it
+was the default). Such a link counts as a possible IPv6 default. On a
+machine with several of them, all but one need
 `defaultRoute.ipv6 = false`. Set it once for a whole segment in the
 instance settings. The build error names the links.
 

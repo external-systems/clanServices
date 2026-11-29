@@ -8,8 +8,10 @@ semantics are distro-specific here.
 
 - **CNCF distro path (D24).** k3s is a CNCF project, so a k3s cluster with
   all defaults is a fully-CNCF cluster.
-- **PSA defaults where supported (D25, planned).** k3s is to get equivalent
-  Pod Security Admission defaults; there is no CIS profile off RKE2.
+- **Pod Security `baseline` by default (D78).** Every namespace enforces
+  `baseline` unless labelled, as on rke2; `kube-system` is exempt; a
+  rotated `Metadata` audit log on every server. There is no CIS profile
+  off RKE2.
 - **Secrets encrypted at rest** (`secrets-encryption: true` on every
   server), as rke2 does by default.
 - **Init-only PKI seeding** plus native replication (SPEC.md §6.10).
@@ -38,7 +40,7 @@ Transport, the Cilium base with Node IPAM, pools/BGP/FRR,
 ClusterMesh, the bootstrap bundle and its GitOps handoff, the
 control-domain substrate, secrets planes, assertions — all from the shared
 library. Transport facts arrive **only** through the generic
-`node_transport` export (schemaVersion 2); the service never branches on
+`node_transport` export (schemaVersion 1); the service never branches on
 fabric service names (D58). See [Architecture](../architecture/overview.md).
 
 The entire day-1 in-cluster surface is delivered as one kubenix-rendered
@@ -49,7 +51,7 @@ machine (D40) — nothing is written to the k3s manifests dir.
 
 Bootstrap, `leaf`/`spine` transport, generic `node_transport` profiles,
 full/selective ClusterMesh, placement/exposure, and read-only
-`clan.networkFacts` schemaVersion 2 are implemented. IfState supplies the
+`clan.networkFacts` schemaVersion 1 are implemented. IfState supplies the
 live static host network. Current hermetic suites pass single/join/HA,
 native data-plane, and the native, selective and external ClusterMesh
 suites. Every suite runs on `routed-fabric`: Cilium tunnel mode and
@@ -80,15 +82,23 @@ cluster holding the routed-fabric `spine` topology role with
   pod link, loopback or a link its owner declared inside. A host on the
   node LAN that routes a pod address to a node gets nothing. Cilium
   hands a packet for a local pod past netfilter on its own devices;
-  the clusterwide policy of a later step guards that path.
+  the clusterwide policy `clan-outside-to-pods` guards that path (D78).
 - **Hostile suite.** `k3s-hostile` attacks the cluster as an outsider
   on the node LAN, as a fabric leaf outside the cluster, as a pod and
   as a local user. Every verdict has a positive control.
-- **The first-server guard fails closed.** A `clusterInit` server with no
-  etcd data waits for IfState and FRR, starts only when every other server
-  refuses the connection, and refuses when one answers or stays silent
-  for 300 s. `/var/lib/rancher/<distro>/server/allow-new-cluster-<instance>`
-  allows one start.
+- **The init decider fails closed (D78).** Every member answers on a
+  state beacon whether it remembers the cluster (`data`, `joined`,
+  `empty`), also with its server stopped. A `clusterInit` server with no
+  etcd data founds only when every other member says `empty`; it refuses
+  when one remembers the cluster or stays silent for 300 s. A wiped init
+  server rejoins: `kubectl delete node` on a live server, then
+  `/var/lib/rancher/<distro>/server/rejoin-<instance>`.
+  `/var/lib/rancher/<distro>/server/allow-new-cluster-<instance>` allows
+  one founding start (`<distro>-decider`).
+- **Exposure has two gates (D78).** A pod refuses the outside unless it
+  or its namespace is labelled `clan.lol/outside=allow`; a Service front
+  answers its `loadBalancerSourceRanges` only, and admission refuses a
+  Service that would answer every source. Join tokens carry the CA pin.
 - **Two servers are refused** (etcd needs both: worse than one); an even
   count above two warns. To replace a dead server of three, add the new
   one and remove the old in one commit. Half-explicit CIDR pairs, overlapping pod and

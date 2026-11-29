@@ -24,7 +24,7 @@ in {
                 Name of the clanService that exports the generic
                 node_transport interface (the transport source — e.g.
                 routed-fabric, or any third-party native router
-                implementing the neutral schemaVersion 2 seam, D58,
+                implementing the neutral schemaVersion 1 seam, D58,
                 D72). The cluster consumes that instance's node_transport
                 export ONLY; it never branches on provider service names.
               '';
@@ -41,7 +41,7 @@ in {
         };
         description = ''
           Required. The transport source consumed through the generic
-          node_transport schemaVersion 2 export (D58): every member's
+          node_transport schemaVersion 1 export (D58): every member's
           node addresses, links and MTU come from it. routed-fabric is
           the only transport (D72); a one-machine cluster is a
           one-machine fabric (SPEC.md D76). The mesh group defaults to
@@ -423,6 +423,96 @@ in {
           systemd oneshot (kubectl apply --server-side
           --field-manager=clan-bootstrap, D40). false removes the unit —
           the day-2 off-ramp once GitOps has adopted the bundle.
+        '';
+      };
+    };
+
+    # Who reaches a pod from outside the cluster (SPEC.md D78,
+    # specs/design-kube.md §3.4).
+    outsideIngress = {
+      policy = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Render the CiliumClusterwideNetworkPolicy `clan-outside-to-pods`:
+          no pod takes a new connection from outside the cluster (Cilium's
+          `world`: no member, no pod of this cluster, no ClusterMesh peer)
+          unless the pod, or its namespace, carries the label
+          `clan.lol/outside=allow`. It holds on every link, also where a
+          Cilium device hands a packet to a local pod before netfilter
+          sees it. Turn it off only when day-2 network policy owns the
+          same guarantee.
+        '';
+      };
+    };
+
+    # Who reaches a Service front (a LoadBalancer address or a NodePort)
+    # from outside the cluster (SPEC.md D78, specs/design-kube.md §3.5).
+    nodePorts = {
+      allowedSources = lib.mkOption {
+        type = lib.types.listOf ip.types.cidr;
+        default = [];
+        example = [
+          "192.0.2.0/24"
+          "2001:db8::/48"
+        ];
+        description = ''
+          Prefixes outside the cluster that may reach a Service front,
+          beside the members, the pods and the fabric's origins (the
+          networks of a router's zones with `fabric = true` on the
+          cluster's fabric, derived, SPEC.md D79). A Service names them in
+          `loadBalancerSourceRanges`; the admission policy
+          `clan-service-sources` refuses any range outside the members,
+          the pods and this list. A LoadBalancer Service without ranges
+          gets the members and the pods. Its backends also need the label
+          `clan.lol/outside=allow` (`outsideIngress.policy`).
+        '';
+      };
+      admission = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Render the admission policies `clan-service-sources`: refuse a
+          Service that would answer every source (type NodePort,
+          `externalIPs`, a range outside the allowed set) and give a
+          LoadBalancer Service without ranges the members and the pods.
+          A namespace labelled `clan.lol/service-sources=any` and
+          `kube-system` are not judged. Turn it off only when day-2
+          admission gives the same guarantee.
+        '';
+      };
+    };
+
+    # Pod Security (SPEC.md D78, owner decision O4).
+    podSecurity = {
+      enforce = lib.mkOption {
+        type = lib.types.enum [
+          "privileged"
+          "baseline"
+          "restricted"
+        ];
+        default = "baseline";
+        description = ''
+          The Pod Security level every namespace enforces unless it sets
+          its own `pod-security.kubernetes.io/enforce` label (the opt-out,
+          for example `privileged`). `restricted` is always warned about
+          and audited. `kube-system` is exempt (the Cilium agent is
+          privileged and on the host network).
+        '';
+      };
+    };
+
+    # The API server's audit log (SPEC.md D78).
+    audit = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Write the API server's audit log on every server at the
+          `Metadata` level (who did what to which object; never a request
+          or response body), without the health probes, rotated: 100 MB a
+          file, 10 files, 30 days. Path:
+          `/var/lib/rancher/<distro>/server/logs/audit.log`.
         '';
       };
     };

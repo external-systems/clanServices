@@ -142,6 +142,8 @@ in rec {
         "auto-direct-node-routes" = boolStr profile.autoDirectNodeRoutes;
         # D55: Cilium's required KPR rules use the host's nft backend.
         "install-iptables-rules" = boolStr profile.extraConfig."install-iptables-rules";
+        # D78: source ranges guard every front of a Service
+        "bpf-lb-source-range-all-types" = boolStr profile.extraConfig."bpf-lb-source-range-all-types";
         "devices" = profile.devices;
         "direct-routing-device" = profile.nodePort.directRoutingDevice;
         "mtu" = toString profile.MTU;
@@ -230,6 +232,10 @@ in rec {
     [
       "extraConfig"
       "install-iptables-rules"
+    ]
+    [
+      "extraConfig"
+      "bpf-lb-source-range-all-types"
     ]
     ["ipv4NativeRoutingCIDR"]
     ["ipv6NativeRoutingCIDR"]
@@ -412,10 +418,9 @@ in rec {
     baseImages = lib.sort builtins.lessThan (imagesOf baseObjects);
 
     svcType = apiserverSvc.spec.type or null;
-    expectedType =
-      if mesh.method == "node-port"
-      then "NodePort"
-      else "LoadBalancer";
+    # D78, H22: always LoadBalancer, the only type that takes source
+    # ranges; node-port exposure names a class no controller serves
+    expectedType = "LoadBalancer";
 
     checks = [
       {
@@ -437,6 +442,19 @@ in rec {
       {
         ok = cmData."install-iptables-rules" == "true";
         msg = "install-iptables-rules=true is required by Cilium KPR/BPF masquerade (iptables-nft host, D55)";
+      }
+      {
+        ok = cmData."bpf-lb-source-range-all-types" == "true";
+        msg = "bpf-lb-source-range-all-types=true: a Service's source ranges guard its NodePort too (D78)";
+      }
+      {
+        # D78: every exposure method but the provider's balancer carries
+        # the members' (and peers') ranges
+        ok =
+          apiserverSvc
+          != null
+          && (mesh.method == "external-load-balancer" || (apiserverSvc.spec.loadBalancerSourceRanges or []) != []);
+        msg = "clustermesh-apiserver Service must carry loadBalancerSourceRanges on ${mesh.method} exposure (D78)";
       }
       {
         ok = cmData."enable-ipv4" == "true" && cmData."enable-ipv6" == "true";
@@ -554,6 +572,216 @@ in rec {
         lib.concatMapStringsSep "; " (c: c.msg) bad
       }"
     else true;
+
+  # The label that opts a pod, or a namespace, into traffic from outside
+  # the cluster (SPEC.md D78, H21).
+  outsideLabel = {
+    key = "clan.lol/outside";
+    value = "allow";
+  };
+
+  # SPEC.md D78, specs/design-kube.md §3.4: no pod takes a new connection
+  # from outside the cluster (`world`: every address that is no member,
+  # no pod of this cluster and no mesh peer) unless it, or its namespace,
+  # carries the label `clan.lol/outside`. Deny only: every pod stays
+  # default-allow for the rest, and the deny is stateful (a pod's own
+  # connections and their replies pass). It is the guard on a link that
+  # is a Cilium device, where eBPF hands a packet to a local pod before
+  # netfilter sees it (probe P1). Probe P2 proved this exact object.
+  mkOutsidePolicyResource = {manifestLabels}: {
+    metadata.labels = manifestLabels;
+    spec = {
+      description = "No pod takes traffic from outside the cluster unless it, or its namespace, is labelled ${outsideLabel.key}=${outsideLabel.value}.";
+      endpointSelector.matchExpressions = [
+        {
+          inherit (outsideLabel) key;
+          operator = "NotIn";
+          values = [outsideLabel.value];
+        }
+        {
+          key = "io.cilium.k8s.namespace.labels.${outsideLabel.key}";
+          operator = "NotIn";
+          values = [outsideLabel.value];
+        }
+      ];
+      enableDefaultDeny = {
+        ingress = false;
+        egress = false;
+      };
+      ingressDeny = [{fromEntities = ["world"];}];
+    };
+  };
+
+  # SPEC.md D79: rke2's CIS profile puts a NetworkPolicy in kube-system
+  # that admits pods of kube-system only, so a ClusterMesh peer could
+  # not reach the clustermesh-apiserver. This policy adds exactly the
+  # peers: the ClusterMesh API Service's own source ranges (the members
+  # and pod CIDRs of this cluster and of every peer, D78) and the node
+  # entities (a front that forwards to a backend on another node hands
+  # it over as that node), on the etcd port only. Policies add up: the
+  # profile's policy still refuses everything else.
+  meshPolicyName = "clan-clustermesh-apiserver";
+  mkMeshPolicyResource = {
+    manifestLabels,
+    mesh,
+  }: {
+    metadata = {
+      namespace = "kube-system";
+      labels = manifestLabels;
+    };
+    spec = let
+      etcd = [
+        {
+          ports = [
+            {
+              port = "2379";
+              protocol = "TCP";
+            }
+          ];
+        }
+      ];
+    in {
+      description = "ClusterMesh peers reach the clustermesh-apiserver under rke2's CIS profile (SPEC.md D79)";
+      endpointSelector.matchLabels."k8s-app" = "clustermesh-apiserver";
+      ingress = [
+        {
+          fromCIDR = mesh.sourceRanges;
+          toPorts = etcd;
+        }
+        {
+          fromEntities = [
+            "host"
+            "remote-node"
+          ];
+          toPorts = etcd;
+        }
+      ];
+    };
+  };
+
+  # SPEC.md D78, specs/design-kube.md §3.5: who may reach a Service front
+  # (a LoadBalancer address or a NodePort). Kubernetes takes
+  # `loadBalancerSourceRanges` on type LoadBalancer only, and Cilium
+  # (`bpf-lb-source-range-all-types`) enforces them on every front, so:
+  #   - type NodePort and `externalIPs` are refused: they answer every
+  #     source;
+  #   - a LoadBalancer Service without ranges gets `defaults` (the
+  #     members and the pods; the mutating policy), and every range must
+  #     lie inside `allowed` (the validating policy): the defaults, the
+  #     fabric origins and nodePorts.allowedSources. An allowed source
+  #     outside the defaults reaches a Service that names it, never one
+  #     that took the defaults.
+  # Ranges judge sources outside the cluster only: a member or a pod is
+  # translated at connect() and never judged. A namespace labelled
+  # `clan.lol/service-sources=any` is not judged; `kube-system` is not
+  # either (the ClusterMesh API Service carries its own ranges).
+  # JSONPatch, not ApplyConfiguration: the field is an atomic list, which
+  # an apply configuration may not set (probe O3).
+  serviceSourcesName = "clan-service-sources";
+  mkServiceSourceResources = {
+    manifestLabels,
+    # CIDRs, both families: { defaults; allowed; }
+    sources,
+  }: let
+    celOf = cidrs: "[${lib.concatMapStringsSep ", " (cidr: "'${cidr}'") cidrs}]";
+    resourceRules = [
+      {
+        apiGroups = [""];
+        apiVersions = ["v1"];
+        operations = [
+          "CREATE"
+          "UPDATE"
+        ];
+        resources = ["services"];
+      }
+    ];
+    matchResources.namespaceSelector.matchExpressions = [
+      {
+        key = "clan.lol/service-sources";
+        operator = "NotIn";
+        values = ["any"];
+      }
+      {
+        key = "kubernetes.io/metadata.name";
+        operator = "NotIn";
+        values = ["kube-system"];
+      }
+    ];
+    name = serviceSourcesName;
+  in {
+    "admissionregistration.k8s.io"."v1" = {
+      MutatingAdmissionPolicy.${name} = {
+        metadata.labels = manifestLabels;
+        spec = {
+          failurePolicy = "Fail";
+          reinvocationPolicy = "Never";
+          matchConstraints = {inherit resourceRules;};
+          matchConditions = [
+            {
+              name = "load-balancer-without-ranges";
+              expression = "object.spec.type == 'LoadBalancer' && (!has(object.spec.loadBalancerSourceRanges) || size(object.spec.loadBalancerSourceRanges) == 0)";
+            }
+          ];
+          mutations = [
+            {
+              patchType = "JSONPatch";
+              jsonPatch.expression = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${celOf sources.defaults}}]";
+            }
+          ];
+        };
+      };
+      MutatingAdmissionPolicyBinding.${name} = {
+        metadata.labels = manifestLabels;
+        spec = {
+          policyName = name;
+          inherit matchResources;
+        };
+      };
+      ValidatingAdmissionPolicy.${name} = {
+        metadata.labels = manifestLabels;
+        spec = {
+          failurePolicy = "Fail";
+          matchConstraints = {inherit resourceRules;};
+          variables = [
+            {
+              name = "allowed";
+              expression = celOf sources.allowed;
+            }
+            {
+              name = "ranges";
+              expression = "has(object.spec.loadBalancerSourceRanges) ? object.spec.loadBalancerSourceRanges : []";
+            }
+          ];
+          validations = [
+            {
+              expression = "object.spec.type != 'NodePort'";
+              message = "type NodePort cannot carry source ranges: use type LoadBalancer (its NodePort then answers loadBalancerSourceRanges only), or label the namespace clan.lol/service-sources=any";
+            }
+            {
+              expression = "!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0";
+              message = "externalIPs answer every source and are not allowed";
+            }
+            {
+              expression = "object.spec.type != 'LoadBalancer' || size(variables.ranges) > 0";
+              message = "a LoadBalancer Service must set loadBalancerSourceRanges";
+            }
+            {
+              expression = "object.spec.type != 'LoadBalancer' || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))";
+              message = "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)";
+            }
+          ];
+        };
+      };
+      ValidatingAdmissionPolicyBinding.${name} = {
+        metadata.labels = manifestLabels;
+        spec = {
+          policyName = name;
+          validationActions = ["Deny"];
+          inherit matchResources;
+        };
+      };
+    };
+  };
 
   # Render one CiliumLoadBalancerIPPool (D8: pool = address inventory +
   # serviceSelector only). The metadata.name defaults from the resource's
@@ -912,6 +1140,12 @@ in rec {
     # exposure, replicas, VIPs, published endpoints, and peer configs.
     # Always non-null — every cluster runs the apiserver from first boot.
     mesh,
+    # D78: render the outside-to-pods policy (outsideIngress.policy)
+    outsidePolicy ? true,
+    # D78: who may reach a Service front, { defaults; allowed; } (the
+    # members and pods; also the fabric origins and
+    # nodePorts.allowedSources); null renders no admission policy
+    serviceSources ? null,
   }: let
     unsupported = unsupportedHelmValues settings.cilium.helmValues;
 
@@ -982,6 +1216,18 @@ in rec {
             version = "v2alpha1";
             kind = "CiliumBGPAdvertisement";
             attrName = "ciliumBGPAdvertisements";
+          }
+          {
+            group = "cilium.io";
+            version = "v2";
+            kind = "CiliumClusterwideNetworkPolicy";
+            attrName = "ciliumClusterwideNetworkPolicies";
+          }
+          {
+            group = "cilium.io";
+            version = "v2";
+            kind = "CiliumNetworkPolicy";
+            attrName = "ciliumNetworkPolicies";
           }
         ];
 
@@ -1054,6 +1300,21 @@ in rec {
               );
             };
           }
+          # D78: pods refuse the outside unless labelled
+          ++ lib.optional outsidePolicy {
+            ciliumClusterwideNetworkPolicies.clan-outside-to-pods = mkOutsidePolicyResource {inherit manifestLabels;};
+          }
+          # D79: under rke2's CIS profile the default NetworkPolicy of
+          # kube-system admits that namespace only; the ClusterMesh API
+          # server must still take its peers
+          ++ lib.optional ((settings.profile or null) == "cis") {
+            ciliumNetworkPolicies.${meshPolicyName} = mkMeshPolicyResource {inherit manifestLabels mesh;};
+          }
+          # D78: every Service front carries source ranges
+          ++ lib.optional (serviceSources != null) (mkServiceSourceResources {
+            inherit manifestLabels;
+            sources = serviceSources;
+          })
           # D9: the BGP v2 resource set — iff shared-bgp pools exist
           # (the enable-bgp-control-plane flag consistency is validated
           # post-merge in validateBundle).

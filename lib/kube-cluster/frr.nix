@@ -1,5 +1,7 @@
 {lib}: let
-  # A route set: `hosts` exact host routes (/32, /128), `vips` host
+  # A route set: `hosts` exact host routes (/32, /128), `hostPools`
+  # the pools whose host routes (/32, /128) are consumed by pool (SPEC.md
+  # D77: a member that joins changes no other member's lists), `vips` host
   # routes out of LB pool blocks, `pods` per-node pod blocks
   # ({ cidr; mask; }: the block and the length of one node's route,
   # kube_cluster network.podMaskSizeV4/V6), `services` ClusterIP host
@@ -7,6 +9,7 @@
   # (adjacencies.<remote>.extraAllowedIPs).
   emptyRoutes = {
     hosts = [];
+    hostPools = [];
     vips = [];
     pods = [];
     services = [];
@@ -49,7 +52,7 @@
   }: let
     len = toString (hostLength family);
   in
-    map (block: "${block} ge ${len} le ${len}") (ofFamily family routes.hosts);
+    map (block: "${block} ge ${len} le ${len}") (ofFamily family (routes.hosts ++ routes.hostPools or []));
 
   restEntries = {
     routes,
@@ -342,6 +345,7 @@ in rec {
 
   mergeRoutes = routes: {
     hosts = lib.unique (lib.concatMap (route: route.hosts) routes);
+    hostPools = lib.unique (lib.concatMap (route: route.hostPools or []) routes);
     vips = lib.unique (lib.concatMap (route: route.vips) routes);
     pods = lib.unique (lib.concatMap (route: route.pods) routes);
     services = lib.unique (lib.concatMap (route: route.services) routes);

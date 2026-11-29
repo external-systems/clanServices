@@ -36,8 +36,10 @@ read the section of a component before changing code that touches it.
   source outside that peer's `allowed-ips` is dropped silently and
   counted only as an rx error of the interface (`ip -s link`); tcpdump
   on the interface never sees it. So an outside source crosses exactly
-  the links whose ACL is 0/0 (routed-fabric `externalTransit`)
-  (`routed-fabric-transit` probe, round 60, 2026-11-26).
+  the links whose ACL is 0/0: since D77 only the owner's end of a
+  routed-fabric transit tunnel; the upstream end of the tunnel counts
+  a source outside the owned prefixes as an rx error
+  (`routed-fabric-transit` probe, round 60, 2026-11-26; T06).
 - FRR 10.7.1 on NixOS: when `frr.conf` has a line vtysh rejects,
   `frrinit.sh reload` (the unit's `ExecReload`) logs
   "vtysh failed to process new configuration" and still exits 0. systemd
@@ -139,8 +141,8 @@ read the section of a component before changing code that touches it.
   only; a peer that dials a server's node address on 2381 gets
   "connection refused" while the server runs. A k3s or RKE2 agent writes
   no kubeconfig of its own (`/etc/rancher/<distro>/<distro>.yaml` exists on
-  servers only). Suites `<distro>-ha` (the init guard phases) and
-  `<distro>-clustermesh`, round G11.
+  servers only). Suites `<distro>-ha` and `<distro>-clustermesh`,
+  round G11.
 - `nix fmt` is org-pkgs treefmt (alejandra and the org linters; see rule 2).
 - rke2 v1.37.1: CA files written into the TLS directory of a running
   server (`/var/lib/rancher/rke2/server/tls`) change nothing at once: old
@@ -234,6 +236,12 @@ its lines are in `specs/probes/2026-11-27/`.
 - A join that fails leaves `server/db/etcd` behind. If that server then
   starts without `server:`, k3s starts an etcd for a new cluster
   (`k3s-probe-rejoin`).
+- k3s: a joining server whose `server:` cannot be served yet (the
+  founding server has not started) leaves no `server/db/etcd` behind, so
+  its state beacon says `empty` and the founding server's decider
+  founds; a wiped init server whose decider wrote the rejoin drop-in
+  joins with the first cluster's data at its next start (`k3s-decider`,
+  a phase-only run of round 70). rke2: NOT-RUN.
 - An rke2 agent's tunnel to the servers (logs, exec) dials each server's
   node address on the port of the agent's `server:` URL
   (`rke2-hostile`).
@@ -288,6 +296,14 @@ its lines are in `specs/probes/2026-11-27/`.
   match (`ct state new,invalid,untracked`) (`k3s-clat`, round 65).
 - `nft log` inside a network namespace writes to the kernel log only
   with `net.netfilter.nf_log_all_netns=1` (`k3s-clat`, round 65).
+- On a gateway that is a k3s node (Cilium 1.20.3, eBPF host routing,
+  the uplink and the fabric links Cilium devices), an nft `dnat` at
+  prerouting `dstnat` turns a query to an address inside `pool6`
+  (routed into Jool's namespace) into one for a local listener: UDP and
+  TCP, from another node's host and from its pod; the answer carries
+  the `pool6` address (conntrack undoes the DNAT), and a stopped
+  listener gives "connection refused" at once (probe P4,
+  `nat-gateway-kube`, round 72; now the phase "G33").
 
 ### nftables
 
@@ -329,7 +345,7 @@ its lines are in `specs/probes/2026-11-27/`.
 - A WireGuard peer takes `preshared_key` with `!include`
   (`hostile-fabric` P3).
 - A missing physical link is a warning and exit 0; a main-table route
-  with `proto bgp` is left in place on an apply (`netif-probe-tx`,
+  with `proto bgp` is left in place on an apply (`netif-transaction`,
   `netif-guard`).
 
 ### Linux 6.18, systemd, udev
@@ -366,13 +382,13 @@ its lines are in `specs/probes/2026-11-27/`.
 - A oneshot unit without `RemainAfterExit` that `multi-user.target`
   wants is started again by every `switch-to-configuration
   switch|test`, changed or not; the switch waits for it and exits 4 when
-  it fails (`netif-guard`, `netif-probe-tx`).
+  it fails (`netif-guard`, `netif-transaction`).
 - A unit started with `--no-block` from inside `ifstate.service` (still
   activating at boot) runs at once; there is no ordering cycle as long
-  as the started unit has no `After=ifstate.service` (`netif-probe-tx`).
+  as the started unit has no `After=ifstate.service` (`netif-transaction`).
 - When a link is renamed after its `add` event, udev emits `move` with
   `KERNEL` equal to the new name. `systemd-escape --template=` gives a
-  usable instance for a name with `-` (`netif-probe-tx`).
+  usable instance for a name with `-` (`netif-transaction`).
 - NixOS `system.preSwitchChecks` runs before a `switch-to-configuration
   test` too and gets the action as `$2`; a failing check stops the
   switch before any unit is touched (`netif-modes`).
@@ -385,9 +401,9 @@ its lines are in `specs/probes/2026-11-27/`.
   them (`netif-hostile`).
 - A `/32` lease with a router outside the subnet gets a host route to
   the router and the default route, without option 121; routes carry
-  `proto dhcp` (`netif-probe-tx`).
+  `proto dhcp` (`netif-transaction`).
 - dhcpcd takes about 10 s from start to a bound lease with its default
-  settings (it probes the offered address by ARP) (`netif-probe-tx`).
+  settings (it probes the offered address by ARP) (`netif-transaction`).
 - radvd refuses an interface whose `MinRtrAdvInterval` is below 3 s or
   above 3/4 of `MaxRtrAdvInterval`: with `MaxRtrAdvInterval 4` alone it
   logs the error and sends nothing, and `systemctl start radvd` still

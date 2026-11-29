@@ -39,6 +39,8 @@
         interface = str "Point-to-point WireGuard interface name.";
         remote = str "Remote machine name.";
         generator = strList "Shared public adjacency port, transfer4, and transfer6 allocation generators.";
+        keyGenerator = str "The adjacency's key-pair generator (same name on both ends, each machine's own store; SPEC.md D77).";
+        pskGenerator = str "The adjacency's preshared-key generator, shared by its two ends only (SPEC.md D77).";
         ipv4 = nullableStr "Local transfer IPv4 address.";
         ipv6 = nullableStr "Local transfer IPv6 address.";
         prefix4 = str "Transfer IPv4 prefix.";
@@ -50,8 +52,24 @@
         allowedIPs = strList "WireGuard crypto ACL derived from the route policy.";
         sources = strList "The link contract's sources: what the peer may announce, and its transfer address.";
         destinations = strList "The link contract's destinations: what the peer is sent routes for, and this end's transfer address.";
-        externalTransit = bool "Whether default entries are allowed only as a crypto ACL.";
-        sourceReturn = bool "Whether a separate source-return policy table is declared.";
+      };
+    };
+    # D77: a transit tunnel, a link outside the fabric
+    transitTunnel = t.submodule {
+      options = {
+        interface = str "The tunnel's WireGuard interface name.";
+        remote = str "The machine at the other end.";
+        owner = bool "Whether this machine is the owner (border.ownedPrefixes end) rather than the upstream end.";
+        generator = strList "The tunnel's shared port generator.";
+        keyGenerator = str "The tunnel's key-pair generator (same name on both ends).";
+        pskGenerator = str "The tunnel's preshared-key generator, shared by its two ends only.";
+        port = nullableInt "UDP listen port.";
+        mtu = nullableInt "Derived WireGuard MTU.";
+        endpoint = nullableStr "Remote endpoint when known; null dials out or waits.";
+        allowedIPs = strList "WireGuard crypto ACL: 0/0 on the owner, the owner's prefixes on the upstream end.";
+        owned = strList "The owner's prefixes the tunnel carries.";
+        table = nullableInt "The owner's return policy table; null on the upstream end or without return.";
+        priority = nullableInt "The owner's return rule priority; null on the upstream end or without return.";
       };
     };
     link = t.submodule {
@@ -63,7 +81,7 @@
         addresses = strList "Declared static addresses; dynamic addresses are not invented.";
         dhcp4 = bool "Whether DHCPv4 is declared.";
         dhcp6 = bool "Whether DHCPv6 is declared.";
-        ra = fact t.bool true "Whether IPv6 router advertisements are accepted.";
+        ra = fact t.bool false "Whether IPv6 router advertisements are accepted (opt-in, specs/netif.md N48).";
         gateway4 = nullableStr "Declared IPv4 gateway.";
         gateway6 = nullableStr "Declared IPv6 gateway.";
         gatewayInMain = bool "Whether this link declares a main-table default route.";
@@ -78,7 +96,7 @@
       };
     };
   in {
-    schemaVersion = fact t.ints.positive 2 "Network facts schema version.";
+    schemaVersion = fact t.ints.positive 1 "Network facts schema version.";
     forwarding = bool "Whether any declared service enables host packet forwarding.";
     forwardLinks = strList "Links (nft interface names; a trailing `*` is a wildcard) between which this machine forwards IPv6 by its owner's rules: a cluster's pod links, a fabric's links, a router's links. A CLAT host forwards IPv6 for its CLAT and for these links only (specs/design-gateway.md O7, I29); the CLAT's table `inet clat` reads it. A service that forwards IPv6 and does not set it is cut off on a CLAT host.";
     fabricInside = strList "Links, beside a fabric's own, whose hosts may reach the fabric's addresses and a cluster's pod and Service addresses through this machine (SPEC.md D73; routed-fabric's guard and the kube guard `inet kube-<instance>` read it). Set by the service that owns the link: the CLAT and NAT64 host links always, a router zone only with `fabric = true`.";
@@ -128,6 +146,12 @@
               default = {};
               inherit readOnly;
               description = "Declared routed adjacencies keyed by remote machine.";
+            };
+            transit = lib.mkOption {
+              type = t.attrsOf transitTunnel;
+              default = {};
+              inherit readOnly;
+              description = "Transit tunnels keyed by the machine at the other end (SPEC.md D77).";
             };
           };
         }

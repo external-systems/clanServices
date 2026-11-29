@@ -20,7 +20,7 @@ The words the netif pages use. One word per thing. The agent edition is
 | **Instance** | One netif entry in the inventory: one network segment and the machines on it. |
 | **Interface** | The Linux name of a link, such as `eth1` or `wan`. At most 15 characters. |
 | **Link** | One network attachment of one machine: a NIC, a VLAN, a bond or a bridge. Its inventory key is its logical name. |
-| **Lockout guard** | Rolls the network back when the gateways stop answering after an apply. |
+| **Lockout guard** | The check at the end of every network apply: a new configuration must prove itself, or the machine stays on the last one that passed. Every deploy re-proves the network. |
 | **Manager** | The software that configures links in a mode: IfState or NetworkManager. One per mode. |
 | **Mode** | A NixOS specialisation, or the parent configuration (`default`). You switch by rebooting. |
 | **Owner** | A daemon in the ownership registry, with the kernel objects that are its. |
