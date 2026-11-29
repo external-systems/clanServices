@@ -173,7 +173,7 @@ class Reachability(unittest.TestCase):
         self.assertEqual([(o["kind"], o["family"]) for o in left], [("any", 4), ("any", 6)])
         text = apply.failures_of(left)
         self.assertIn("no IPv4 default route from dhcp on eth1, or its gateway does not answer", text)
-        self.assertIn("no IPv4 DHCP lease on eth2, or its gateway does not answer", text)
+        self.assertIn("no IPv4 DHCP lease with a default route on eth2, or its gateway does not answer", text)
         self.assertIn("no answer from 2001:db8:a::1 on eth1", text)
         self.assertIn("no IPv6 path out works (2 declared)", text)
         print("FINDING dual WAN, both dead: exit 4, every path named")
@@ -193,7 +193,7 @@ class Describe(unittest.TestCase):
                 {"kind": "default", "family": 4, "dev": "eth1", "source": "dhcp"},
                 "no IPv4 default route from dhcp on eth1, or its gateway does not answer",
             ),
-            ({"kind": "lease", "family": 4, "dev": "eth2"}, "no IPv4 DHCP lease on eth2, or its gateway does not answer"),
+            ({"kind": "lease", "family": 4, "dev": "eth2"}, "no IPv4 DHCP lease with a default route on eth2, or its gateway does not answer"),
             ({"kind": "tcp", "address": "192.0.2.10", "port": 22}, "no answer from 192.0.2.10 port 22"),
             ({"kind": "ping", "address": "192.0.2.8"}, "no answer from 192.0.2.8 (ping)"),
             ({"kind": "neigh", "dev": "eth1", "address": "192.0.2.1"}, "no answer from 192.0.2.1 on eth1"),

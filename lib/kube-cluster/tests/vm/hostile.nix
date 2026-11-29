@@ -957,8 +957,9 @@ in {
             levels = alpha.succeed(f"grep -o '\"level\":\"[A-Za-z]*\"' {audit_log} | sort -u").split()
             probes = alpha.succeed(f"grep -c -F '\"/readyz' {audit_log} || true").strip()
             flags = alpha.succeed(
-                "journalctl -u ${serverUnit} --no-pager | grep -o -- '--audit-log-maxbackup=[0-9]*' | head -n1; "
-                "grep -h -o -- 'audit-log-maxbackup=[0-9]*' /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml 2>/dev/null | head -n1; true"
+                # each source may be empty: the driver's shell runs with pipefail
+                "{ journalctl -u ${serverUnit} --no-pager | grep -o -- '--audit-log-maxbackup=[0-9]*' | head -n1; } || true; "
+                "{ grep -h -o -- 'audit-log-maxbackup=[0-9]*' /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml 2>/dev/null | head -n1; } || true"
             ).split()
             verdict("K54 the API server writes a metadata audit log, without the health probes, rotated", levels == ['"level":"Metadata"'] and probes == "0" and flags != [], f"{lines} lines, levels {levels}, /readyz lines {probes}, rotation {flags}")
 

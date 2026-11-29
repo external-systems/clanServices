@@ -643,7 +643,11 @@ in {
         assert state in (["failed", "failed"], ["activating", "auto-restart"]), state
 
     def hook_runs():
-        return int(router.succeed("journalctl -u router-prefix --no-pager | grep -c 'router-prefix: current' || true").strip())
+        """The hook's runs that changed something, in every boot. A run that
+        changed nothing (the G31 recheck timer at 125 s after a boot, a
+        retry) is no run here: the phases count what a change cost."""
+        lines = router.succeed("journalctl -u router-prefix --no-pager -o cat | grep 'router-prefix: current' || true").splitlines()
+        return sum(1 for line in lines if not ("corerad unchanged" in line and "table unchanged" in line))
 
     def hook_state():
         return json.loads(router.succeed("cat /var/lib/router/prefix.json"))
@@ -949,7 +953,8 @@ in {
             router.succeed("nft delete table inet foreign")
 
         with subtest("G22: a restart of dhcpcd that brings the same prefix does not run the hook, watched for 5 s"):
-            before = hook_runs()
+            # every run here, also one that changed nothing
+            before = int(router.succeed("journalctl -u router-prefix --no-pager | grep -c 'router-prefix: current' || true").strip())
             count = "journalctl -b -u netif-dhcpcd@eth1 --no-pager | grep -c 'delegated prefix'"
             leases = int(router.succeed(f"{count} || true"))
             router.succeed("systemctl restart netif-dhcpcd@eth1.service")

@@ -64,21 +64,18 @@
       )
       required
     );
-    # A DHCP lease on a required link is a path of its family only when
-    # the link carries no default of netif's in that family (a second WAN
-    # whose default lives in its own table). Where netif owns the default,
-    # the default is the path: a lease without it (a stale address, a
-    # server that stopped sending a router) must not prove the family.
+    # A DHCPv4 lease is a path out only on a second WAN: a required link
+    # with its own routing table and no main default of netif's. Where
+    # netif owns the default, the default is the path. A link without a
+    # table takes no router (`nogateway`), so its lease is no way out.
+    # DHCPv6 never carries a route. The test also wants the lease's
+    # `proto dhcp` default, in some table, with its gateway answering.
     leases = lib.concatLists (
       lib.mapAttrsToList (
         dev: l:
-          lib.optional (l.dhcp4 && l.defaultSource4 == null) {
+          lib.optional (l.dhcp4 && l.defaultSource4 == null && l.policyTable != null) {
             inherit dev;
             family = 4;
-          }
-          ++ lib.optional (l.dhcp6 && l.defaultSource6 == null) {
-            inherit dev;
-            family = 6;
           }
       )
       required

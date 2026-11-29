@@ -1271,20 +1271,27 @@ in
                           # Jool itself translates the packet; the firewall behind it refuses
                           assert crossed.get("JSTAT_SUCCESS", 0) > 0, f"the translator did not translate the packet to {private}: {crossed}"
                       now = private_refused()
-                      if now - refused != 1:
-                          # PROBE (round 73): does D78's outside-deny drop the
-                          # translated ICMP error (source 192.0.0.8, `world`)
-                          # that should end the pod's connect at once?
-                          drop_query = "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg metrics list -o json | jq -c '[.[] | select(.name == \"cilium_drop_count_total\" and .value > 0) | {r: .labels.reason, d: .labels.direction, v: .value}]'"
-                          print(f"FINDING {name}: {private}: Cilium drops before: {alpha.execute(f'{K} {drop_query} 2>&1')[1]}")
+                      # Round 73 (D78): the refusal's ICMP error comes from
+                      # outside the cluster, and Cilium's deny of `world`
+                      # drops it (its connection tracking does not take it
+                      # as related). The pod's connect then fails by its
+                      # timeout, after one SYN per retry, not at once.
+                      assert 1 <= now - refused <= 6, f"{name}: one pod request to {private} moved the gateway's counter by {now - refused}"
+                      if name == "alpha" and private == "172.20.0.1":
+                          # PROBE: the same request from a pod labelled
+                          # clan.lol/outside=allow, once Cilium applied it
+                          drop_query = "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg metrics list -o json | jq -c '[.[] | select(.name == \"cilium_drop_count_total\" and .labels.reason == \"Policy denied by denylist\") | .value] | add'"
                           kubectl(f"label pod anchor-{name} clan.lol/outside=allow")
-                          again = private_refused()
+                          time.sleep(20)
+                          again, drops = private_refused(), alpha.execute(f"{K} {drop_query} 2>&1")[1].strip()
                           started = time.monotonic()
                           status_l, out_l = pod_exec(name, f"wget -T 4 -qO- http://{private}/", timeout=10)
-                          print(f"FINDING {name}: {private}: labelled outside=allow: rc={status_l} {out_l} after {time.monotonic() - started:.1f} s, the counter moved by {private_refused() - again}")
+                          took_l = time.monotonic() - started
+                          print(f"FINDING D78 and ICMP errors: unlabelled: {now - refused} refused SYNs; labelled outside=allow: rc={status_l} in {took_l:.1f} s, {private_refused() - again} refused, denylist drops {drops} -> {alpha.execute(f'{K} {drop_query} 2>&1')[1].strip()}; output {out_l!r}")
                           kubectl(f"label pod anchor-{name} clan.lol/outside-")
-                          print(f"FINDING {name}: {private}: Cilium drops after: {alpha.execute(f'{K} {drop_query} 2>&1')[1]}")
-                      assert now - refused == 1, f"{name}: one pod request to {private} moved the gateway's counter by {now - refused}"
+                          time.sleep(20)
+                          refused = private_refused()
+                          continue
                       refused = now
               print("CLAT_PRIVATE_REFUSED_OK")
 

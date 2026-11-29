@@ -16,8 +16,8 @@ round 73). What changed:
 - **N25/N51** the guard proves reachability, not every path: a link
   with `required = false` is exempt in full (its static gateway too);
   the paths out (static gateways, defaults, DHCP leases of required
-  links without netif's default in that family) pass per family when
-  one of them works. A dual-WAN router with
+  second WANs, each with its route) pass per family when one of them
+  works. A dual-WAN router with
   one dead WAN commits; both dead exit 4 (`gateway-dual-wan`,
   `checks.netif-guard-logic`).
 - **N16** unchanged, confirmed against the gateway's hook (G31): a
@@ -1877,13 +1877,15 @@ Cloudflare WARP are planned (N29); WireGuard is `routed-fabric` only
     at layer 2 (ARP, neighbour discovery: gateways may drop pings), the
     default route of the family on the link that owns it from the
     declared source (`static` with its gateway answering, or `dhcp`/`ra`
-    on a `required` link with its gateway answering), or a DHCP lease on
-    a required link that carries no default of netif's in that family, a
-    second WAN (held with carrier; its `proto dhcp` default, in any
-    table, answers). Where netif owns the family's default, the default
-    is the path: a lease without it (a stale address, a server that
-    stopped sending a router) proves nothing (round 73 fix,
-    `netif-dhcp` "a change of the DHCP client alone"). A family with no declared path needs nothing. So a
+    on a `required` link with its gateway answering), or a DHCPv4 lease
+    on a second WAN: a required link with its own routing table and no
+    main IPv4 default of netif's (held with carrier, and its `proto dhcp`
+    default, in any table, with its gateway answering). A lease is a path
+    out only with its route: where netif owns the default, the default is
+    the path; a link without a table takes no router (`nogateway`), so
+    its lease proves nothing; DHCPv6 carries no route (round 73 fix,
+    `netif-dhcp` "a change of the DHCP client alone": a lease of the
+    other link, with no router, had proved IPv4). A family with no declared path needs nothing. So a
     dual-WAN router with one dead WAN commits; with both dead it exits 4
     and the verdict names every path (`no IPv4 path out works`). A
     default route, gateway or neighbour of another owner (BGP, Cilium,

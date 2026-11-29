@@ -56,8 +56,10 @@
               for m, unit in [(alpha, "rke2-server"), (beta, "rke2-agent")]:
                   args = m.succeed(f"systemctl show -p ExecStart --value {unit}.service")
                   check("profile=cis" in args or "profile cis" in args, f"{m.name} runs {unit} with the cis profile", args[:300])
-              users = alpha.succeed("ps -o user= -C etcd || true").split()
-              check(users != [] and set(users) == {"etcd"}, "etcd runs as the user etcd", f"{users}")
+              # rke2's etcd only: the clustermesh-apiserver pod runs an etcd of its own (uid 65532)
+              procs = alpha.succeed("ps -o user=,args= -C etcd || true").splitlines()
+              users = [line.split()[0] for line in procs if "/var/lib/rancher/rke2/server/db/etcd" in line]
+              check(len(users) == 1 and users == ["etcd"], "rke2's etcd runs as the user etcd", f"{procs}")
               manifest = alpha.succeed("cat /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml")
               check("admission-control-config-file=" in manifest, "the API server reads a Pod Security configuration")
               check("audit-policy-file=/etc/rancher/rke2/audit-policy.yaml" in manifest, "the API server reads the clan audit policy")

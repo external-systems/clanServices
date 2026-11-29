@@ -118,7 +118,7 @@ a deploy. It runs as `ifstate.service` and does, in this order:
    static addresses, the addresses in `guard.targets`, and at least one
    way out per family (a gateway that answers ARP or neighbour
    discovery, so a gateway that ignores ping still passes; the default
-   route; a DHCP lease, on a link that does not carry the default);
+   route; the DHCP default of a second WAN in its own table);
 5. keep the new configuration, or go back to the last one that passed.
 
 **A new configuration must prove itself.** If it fails the check, the

@@ -102,7 +102,7 @@ def describe(o):
     if kind == "default":
         return f"no IPv{o['family']} default route from {o['source']} on {o['dev']}, or its gateway does not answer"
     if kind == "lease":
-        return f"no IPv{o['family']} DHCP lease on {o['dev']}, or its gateway does not answer"
+        return f"no IPv{o['family']} DHCP lease with a default route on {o['dev']}, or its gateway does not answer"
     if kind == "tcp":
         return f"no answer from {o['address']} port {o['port']}"
     if kind == "ping":
@@ -188,9 +188,10 @@ def test(o):
         held = [i for link in links if "LOWER_UP" in link.get("flags", []) for i in link.get("addr_info", []) if not i.get("tentative")]
         if not held:
             return False
-        # the lease's gateway, wherever its default lives (a WAN's own table)
+        # a way out: the lease's default, wherever it lives (a WAN's own
+        # table), with its gateway answering; a lease without one is no path
         gateways = [r["gateway"] for r in ip_json(flag, "route", "show", "default", "dev", o["dev"], "table", "all", "proto", "dhcp") if "gateway" in r]
-        return not gateways or any(neigh(g, o["dev"]) for g in gateways)
+        return any(neigh(g, o["dev"]) for g in gateways)
     if kind == "neigh":
         return neigh(o["address"], o["dev"])
     if kind == "ping":

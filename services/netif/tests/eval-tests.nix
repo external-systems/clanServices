@@ -548,6 +548,17 @@
     (mkEvaled (lib.recursiveUpdate baseInventory {
       instances.home-net.roles.default.machines.nas.settings.links.eth.defaultRoute.ipv4 = false;
     })).config.nixosConfigurations.nas.config;
+  secondWanTableNas =
+    (mkEvaled (lib.recursiveUpdate baseInventory {
+      instances.home-net.roles.default.machines.nas.settings.links.eth = {
+        defaultRoute.ipv4 = false;
+        routingPolicy = {
+          table = 301;
+          priority = 1000;
+          from = ["192.0.2.0/24"];
+        };
+      };
+    })).config.nixosConfigurations.nas.config;
   raOff = {
     accept_ra = 0;
     autoconf = 0;
@@ -2435,10 +2446,15 @@ in {
         leases = [];
       };
     };
-    # A required DHCP link without netif's default (a second WAN) is a
-    # lease path (round 73).
-    test_manifestLease = {
+    # A DHCP link without netif's default and without its own table
+    # takes no router (`nogateway`): its lease is no way out.
+    test_manifestLeaseNoTable = {
       expr = secondWanNas.clanServices.netif.guard.manifest.leases;
+      expected = [];
+    };
+    # A second WAN (no main default, its own table) is a lease path.
+    test_manifestLease = {
+      expr = secondWanTableNas.clanServices.netif.guard.manifest.leases;
       expected = [
         {
           dev = "enp3s0";
