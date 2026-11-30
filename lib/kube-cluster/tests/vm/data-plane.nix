@@ -1087,7 +1087,7 @@ in {
 
             def cap_start(machine, unit, iface, expr):
                 machine.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
-                machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pni {iface} -w /tmp/{unit} '{expr}'")
+                machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pUni {iface} -w /tmp/{unit} '{expr}'")
                 machine.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
 
             def cap_count(machine, unit):
