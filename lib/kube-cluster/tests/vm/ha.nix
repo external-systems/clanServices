@@ -292,7 +292,7 @@
         zmon.wait_until_succeeds("ping -c 1 -W 2 192.168.77.1", timeout=300)
         zmon.succeed("systemd-run --unit=push $(command -v python3) -m http.server 9091")
         for m in machines:
-            m.succeed("systemd-run --unit=nodemetrics $(command -v python3) -m http.server 9100 --directory /etc")
+            m.succeed("systemd-run --unit=nodemetrics $(command -v socat) TCP-LISTEN:9100,fork,reuseaddr SYSTEM:true")
         alpha.succeed("kubectl run metrics --image=busybox:1.36.1 --image-pull-policy=Never --restart=Never --overrides='{\"spec\":{\"nodeName\":\"gamma\"}}' -- sh -c 'mkdir -p /w && echo m > /w/metrics && exec httpd -f -p 9090 -h /w'")
         alpha.wait_until_succeeds("kubectl wait --for=condition=Ready pod/metrics --timeout=60s", timeout=200)
         mpod = alpha.succeed("kubectl get pod metrics -o jsonpath='{.status.podIP}'").strip()
