@@ -1485,6 +1485,7 @@ in {
 
 
         if PROBE_PART == "s2":
+            far4, far6 = "192.168.2.66", "fd00:2::66"
             with subtest("sender-truth probe S2: X-6 guard presence"):
                 GUARD_UNITS = "${serverUnit} frr haproxy"
                 WATCHED = [22, 179, 6443, 10250]
