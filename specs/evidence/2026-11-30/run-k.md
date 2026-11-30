@@ -10,6 +10,9 @@
 |---|---|---|
 | 1 | failed in K5 (453 s), probe defect | a hard `wait_until_succeeds` after the flap timed out. K10 and the K5 baseline ran. Raw: `run-k-1.txt` |
 | 2 | failed in K8 (576 s), probe defect | the spine's FRR hit the systemd start limit during my 4 restarts (the gap itself), so `vtysh` failed in the next variant; the route poll lacked `seq` in its PATH. K5b, K8b and K8 "today" ran. Raw: `run-k-2.txt` |
+| 3 | **passed** (773 s) | K5c (link-local modes, a link watcher), K8 runtime C-bit and BFD variants. Raw: `run-k-3.txt` |
+| 5 | **passed** (323 s) | K8: 8 admin-down restarts with h2's route and all journals watched. Raw: `run-k-5.txt`; probe code `run-k.patch` |
+| 4 | **passed** (351 s) | K8 with BFD admin down before the restart (6), the F bit, the watcher with re-flaps after its debounce. Raw: `run-k-4.txt` |
 
 ### Probe 10 leftover: 8 parallel flows, retransmits (VERIFIED-VM): not a fabric fault
 
@@ -66,3 +69,55 @@
   `check-control-plane-failure` also makes a node SEND C-bit = 1. We set it
   on both ends, so the condition never holds. An Up -> Admin Down is always
   ignored.
+
+### Probe 5 leftover (runs 3, 4): the link-flap fix (VERIFIED-VM): fix HELD
+
+- Kernel link-local generation does not help: `addr_gen_mode` 2 (random)
+  or 3 (stable privacy) with `keep_addr_on_down = 1`: the WireGuard link
+  gets no link-local, the IPv6 session stays `Idle`. Restored by an IfState
+  restart in 6.2 s each time.
+- A link watcher (`ip -o monitor link`; on a fabric link coming up,
+  `systemctl restart ifstate.service`, debounced 10 s): the IPv6 /127 and the
+  link-local are back, IPv6 `Established` **5.3 s, 5.3 s, 5.4 s** after three
+  flaps 15 s apart (run 4). Run 3's second flap fell inside the debounce
+  (not a result).
+- Design input: the network owner (netif) reapplies a fabric link's
+  addresses when the link comes up, not a sysctl. The watcher should
+  reapply that link only, and key its debounce on its own reapply.
+
+### Probe 8 (runs 3, 4): variants of a full FRR restart on the spine
+
+Lost pings (20 ms apart) per restart, h1 -> h2 through `home`:
+
+| Variant | Lost per restart |
+|---|---|
+| today (run 3, run 4) | 615, 611; 608, 0 |
+| C-bit check off on the spine only, at run time | 0, 611, 612 |
+| C-bit check off everywhere, at run time | 0, 291 |
+| N-bit on, no hard admin reset, C-bit check on | 613, 0 |
+| BFD off on every session (diagnostic) | (probe error), 0, 241 |
+| **BFD admin down on the spine, then restart** (run 4) | **0, 279, 0, 0, 0, 0** |
+
+- Run-time vtysh variants race with the restart itself; only the
+  admin-down pre-step is deterministic by FRR's code (an Up -> Admin Down
+  is always ignored). With it, the leaf logs `Down NSF peer closed the
+  session` (graceful restart) every time and never `Cease/BFD Down`.
+- After a restart, home advertises `IPv4 Unicast (preserved)`, R bit and
+  F bit true (zebra `-r -K120` and `preserve-fw-state` work).
+- Residual: 1 of 6 admin-down restarts lost 5.58 s while neither h1's nor
+  home's route to the target changed. Without BFD at all, one restart lost
+  4.82 s too: a second cause outside BFD. Run 5 watches h2's side.
+
+### Probe 8 (run 5): verdict
+
+- BFD admin down on the spine, then restart: lost 0, 0, 0, 0, 0, **275**, 0, 0
+  (run 5) and 0, 279, 0, 0, 0, 0 (run 4): **12 of 14 hitless**.
+- In both lossy restarts no machine's route to the target changed (h1, home,
+  h2 polled every 0.2 s), both leaves took graceful restart (`Down NSF peer
+  closed the session`, then `Up`), and no hard reset was sent. The ~5.5 s
+  residual is outside routing and outside BFD; cause not isolated.
+- **Fix HELD (mostly)**: an `ExecStop` pre-step on frr.service that puts the
+  BFD profiles admin down before the daemons stop (peers ignore Admin Down,
+  graceful restart keeps the routes), plus `StartLimitIntervalSec=0`. A
+  full restart of a spine is still not guaranteed hitless (stated residual:
+  about 1 in 7, ~5.5 s). A deploy never restarts FRR (it reloads).
