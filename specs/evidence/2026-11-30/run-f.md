@@ -61,3 +61,29 @@
   CLAT, alpha pod to beta pod, client6 to the public VIP: all work.
 - Host-network pod: refused by Pod Security baseline in `default`
   (`host namespaces (hostNetwork=true)`). Run 3 uses a privileged namespace.
+| 3 | **passed** (524 s script) | raw: `run-f-3.txt`; prototype `run-f.patch` |
+
+### Final verdicts (runs 2 and 3)
+
+- **Probe 17: VERIFIED-VM, holds.** The pod reads `REMOTE_ADDR =
+  2001:db8:1::66` (client6) on 3 of 3 requests: the source is kept through a
+  node-bgp VIP on beta's own routed /64 with ETP Local. No detour when the
+  local backend is gone (connection refused). DP-K19 and the public-ingress
+  clause hold for a node-bound IPv6 subnet.
+- **Probe 18: works, with a first-move gap on alpha (2 of 2 runs).** After the
+  DaemonSet is ready, the FIRST time the provider routes the floating VIP to
+  alpha, 4 of 4 requests are refused (`connection refused`). 5 s later alpha
+  answers 4 of 4; moves to beta and back answer at once, source kept
+  (`2001:db8:1::66`). Only alpha shows it; alpha's `eth1` (the inside zone)
+  is not one of its Cilium devices (D71 picks eth2 and the fabric), beta's is.
+  Hypothesis (not proven): until something primes the path, the packet on a
+  non-device link meets the host stack, which refuses. Probe next: capture
+  on alpha's eth1 and the host's RST source on the first move.
+- **Probe 19: gap intermittent, fix HELD.** Host-network pod on beta (in a
+  namespace labelled `pod-security.kubernetes.io/enforce=privileged`):
+  reaches the metadata server, with and without the fix (right). Ordinary
+  pod on beta: reached it in run 2 (`::ffff:169.254.0.2`), timed out in run 3
+  before any fix. Pods on alpha never (no route). The CCNP `egressDeny`
+  (default deny off) blocks it in both runs; controls hold. Note: Pod
+  Security baseline refuses host-network pods in ordinary namespaces, so a
+  cloud CSI driver needs a privileged namespace (day-2).
