@@ -6,7 +6,7 @@ The current contract for how a machine gets its network: `services/netif`, `serv
 - History (rounds, probe evidence, delivery phases, the retrospective, the full text of every decision) is `specs/history/netif.md`. It is not the contract.
 - The repo-wide contract is `specs/data-plane-contract.md`. Repo-wide decisions `D..` are in `specs/decisions.md`. Gateway decisions `G..` are in `specs/gateway.md`.
 - Human pages: `documentation/docs/netif/` and `documentation/docs/services/netif.md`. Edit them with this file.
-- Ids: decisions `N1`–`N53`, use cases `U1`–`U18`, threat actors `T1`–`T8`, invariants `I1`–`I13` and `S1`–`S5`, eval checks `E1`–`E12`, known gaps `NETIF-n` and `X-n`. Ids never change.
+- Ids: decisions `N1`–`N53`, use cases `U1`–`U20`, threat actors `T1`–`T8`, invariants `I1`–`I13` and `S1`–`S5`, eval checks `E1`–`E12`, known gaps `NETIF-n` and `X-n`. Ids never change.
 
 Status words: `planned` (decided, not built), `built` (in code, eval or unit checked), `proven` (a VM suite marker or a check proves the behaviour), `superseded by <id>`, `revoked`.
 
@@ -86,6 +86,8 @@ Status is about this repo's VM suites. No use case is live on hardware.
 | U16 | Router with a backup WAN. | N21, N51 | planned: netif renders no table default for a DHCP lease (NETIF-3). `gateway-dual-wan` runs with a fixture route. |
 | U17 | A public address for a Kubernetes Service at home. | N16 | netif's part (`prefixDelegation.reserve`) is planned. The router keeps the service prefix itself (`specs/gateway.md` G20). |
 | U18 | Owned address space announced by BGP. | none: a border is an ordinary machine | planned (design only, `specs/gateway.md` G21). |
+| U19 | Mixed Hetzner cluster: Robot bare-metal machines and Cloud VMs in one cluster, with the Hetzner cloud controller for node metadata and lifecycle only. | U5, U6; kube: `specs/data-plane-contract.md` §6.1 | planned. |
+| U20 | Mixed on-prem cluster: bare-metal machines and Proxmox VMs in one cluster, no cloud controller. | U7, U8; kube: DP-K20 | planned as a named case: the parts are proven, no suite runs the mix. |
 
 Across all: Tailscale works in every mode. WireGuard is `routed-fabric` only. NetBird and Cloudflare WARP presets are planned (N29).
 

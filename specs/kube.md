@@ -467,7 +467,7 @@ Multus, provider CCMs, a floating-address controller, member-facing DNS
 | API mirror Services | D30 | A fact field only |
 | Read-only credential | D38 | Nothing |
 | `gitops-hub` identities, hub secret sync | D43 | Nothing |
-| `cloudController` option, fake-CCM suite | none | Nothing |
+| `cloudController` option, fake-CCM suite | contract §6.1 (DP-K16 to DP-K20) | Nothing. In part 2 |
 | RKE2 CIS by default | D25 | `profile = "cis"` opt-in, `rke2-cis` |
 | Upstream `kubernetes` distro | D23 | Nothing |
 | GitOps handoff proof | D40 | No suite |

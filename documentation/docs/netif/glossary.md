@@ -35,5 +35,5 @@ The words the netif pages use. One word per thing.
 | **Transaction** | One run of `netif-apply` as `ifstate.service`: apply, DHCP, DNS, check, keep or roll back. |
 | **Trust** | Whether the firewall accepts everything that arrives on a link. Off unless declared. |
 | **Underlay** | The network a machine is plugged into: its NICs, Wi-Fi and their addresses. netif's territory. |
-| **Use case** | A machine class, `U1` to `U18`. |
+| **Use case** | A machine class, `U1` to `U20`. |
 | **Zone** | A label on a link (`wan`, `lan`) that other services read. netif gives it no meaning. |

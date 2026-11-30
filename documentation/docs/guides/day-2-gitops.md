@@ -118,14 +118,19 @@ All three are ordinary GitOps-managed installs:
 
 ## Provider CCMs
 
-!!! warning "Status: planned (no id)"
+!!! warning "Status: planned"
     Decided, not built. There is no `cloudController` option in the code.
 
-Set `cloudController = external` on the cluster instance: the clanService
-renders the day-1 boot config (kubelet args, the uninitialized-taint flow)
-and nothing else. Deploy the provider CCM itself (hcloud, and friends) from
-your GitOps repo. The default `cloudController = none` fits bare metal;
-`rancher` keeps the distro's bundled cloud handling.
+A cloud controller manager (CCM) gives node metadata and node lifecycle
+only. Cilium and FRR always own routes and LoadBalancer Services, so turn
+the CCM's route and load-balancer controllers off.
+
+The plan: `cloudController = bundled | external | none`, set on the
+cluster and overridable per machine. With `external` the clanService
+renders the day-1 boot config (kubelet flags, tolerations for the startup
+taint) and nothing else. Deploy the CCM itself (Hetzner first) from your
+GitOps repo. Mixed clusters are part of the plan: Hetzner Robot machines
+beside Cloud VMs, or bare metal beside Proxmox VMs.
 
 ## Floating-IP movers
 
