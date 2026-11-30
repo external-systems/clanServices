@@ -38,8 +38,8 @@
             "metadata": {"labels": {"app": "pub", "clan.lol/outside": "allow"}},
             "spec": {"tolerations": [{"operator": "Exists"}], "containers": [{
                 "name": "web", "image": "busybox:1.36.1", "imagePullPolicy": "Never",
-                "env": [{"name": "NODE", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}}],
-                "command": ["sh", "-c", "mkdir -p /w/cgi-bin && echo $NODE > /w/index.html && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n' > /w/cgi-bin/ip && chmod +x /w/cgi-bin/ip && exec httpd -f -p 8080 -h /w"]}]}}},
+                "env": [{"name": "NODE", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}}, {"name": "CGI", "value": "#!/bin/sh\necho Content-Type: text/plain\necho\necho $REMOTE_ADDR"}],
+                "command": ["sh", "-c", "mkdir -p /w/cgi-bin && echo $NODE > /w/index.html && echo \"$CGI\" > /w/cgi-bin/ip && chmod +x /w/cgi-bin/ip && exec httpd -f -p 8080 -h /w"]}]}}},
     }
 
     def svc(name, pool, vip):
