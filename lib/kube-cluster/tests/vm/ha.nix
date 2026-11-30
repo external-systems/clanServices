@@ -315,6 +315,9 @@
             m.succeed("nft insert rule inet nixos-fw input-allow iifname 'rf*' ip saddr 192.168.77.9 tcp dport '{ 10250, 9100 }' accept")
         scrape("with the allowance (zmon -> 10250, 9100)")
         hfinding("H23 counters", hsh(alpha, "nft list chain inet nixos-fw input-allow | grep -F 192.168.77.9"))
+        link = zmon.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
+        zmon.execute(f"ip route replace {mpod}/32 dev {link}")
+        hfinding("H23 zmon forces a route to the pod through its spine (the spine must refuse: member access)", hok(zmon, f"curl -s -o /dev/null --max-time 5 http://{mpod}:9090/metrics"))
         for m in machines:
             m.execute("systemctl stop nodemetrics")
         alpha.execute("kubectl delete pod metrics --wait=false")
@@ -709,7 +712,16 @@ in
         ${distro}.roles.server.machines.gamma.settings.modes = ["default"];
       };
     };
+    # fix (a) prototype: the owners of the kube vars exist in every mode
+    nodes.gamma = {
+      users.users.haproxy = {
+        isSystemUser = true;
+        group = "haproxy";
+      };
+      users.groups.haproxy = {};
+    };
     nodes.zmon = {pkgs, ...}: {
+      networking.firewall.allowedTCPPorts = [9091];
       imports = [
         (import ../../../../tests/ifstate-vm.nix {
           ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
