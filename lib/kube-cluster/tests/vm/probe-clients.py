@@ -70,7 +70,7 @@
             m.execute(f"ip route del {gvip}/32 dev {spine_link}")
         gfinding("M21 VIP route on client v6 (fabric pool v6 block)", gsh(xclient, "ip -6 route show proto bgp"))
 
-    def leaf_open(leaf):
+    def leaf_open(leaf, src):
         out = []
         for l in leaf.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u").split():
             if leaf.execute(f"wg show {l} peers")[0] != 0:
@@ -80,7 +80,7 @@
                 leaf.succeed(f"wg set {l} peer {peer} allowed-ips {cur},10.1.0.0/16")
             leaf.execute(f"nft add element inet routed-fabric-mesh src4_{l} '{{ 10.1.0.0/16 }}'")
             out.append(l)
-        leaf.succeed(f"ip route replace 10.1.0.0/16 dev {out[0]}")
+        leaf.succeed(f"ip route replace 10.1.0.0/16 dev {out[0]} src {src}")
         return out
 
     def spine_open(endpoint):
@@ -106,7 +106,7 @@
 
         gfinding("M23c targets", f"labelled pod {mopen}; httpbin pod {gpod}; member links {gsh(m, 'ip -o link | grep -oE rf[0-9a-f]+ | sort -u | tr -s \"\\n\" \" \"', 200)}")
         state("today")
-        gfinding("M23c leaf: allowed-ips, source contract, route on", leaf_open(m))
+        gfinding("M23c leaf: allowed-ips, source contract, route on", leaf_open(m, "192.168.77.21"))
         state("leaf opened")
         gfinding("M23c spines: destination contract toward the member on", spine_open("192.168.1.21"))
         state("+ spine contracts (the labelled pod must answer now)")
@@ -135,7 +135,7 @@
             "pod (alpha) -> httpbin pod on beta": alpha.execute(from_pod(shell["alpha"], url(gpod, 8080)) + " >/dev/null")[0] == 0,
             "beta host -> httpbin pod": beta.execute(f"curl -s -o /dev/null --max-time 4 http://{gpod}:8080/")[0] == 0,
         })
-        gfinding("M23c control leaf: client opened the same way, no guard row", f"{leaf_open(xclient)} {spine_open('192.168.1.22')}")
+        gfinding("M23c control leaf: client opened the same way, no guard row", f"{leaf_open(xclient, "192.168.77.22")} {spine_open('192.168.1.22')}")
         gfinding("M23c control: client -> labelled pod (0) / httpbin 8080 (must be 28)", (code(xclient, mopen, 8080), code(xclient, gpod, 8080)))
         time.sleep(30)
         gfinding("M23c the guard 30 s later (reconciled back?)", gsh(alpha, "kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec.ingressDeny}'"))
