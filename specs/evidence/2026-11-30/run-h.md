@@ -58,3 +58,30 @@
   member (and the pod guard); `member` access sends none. Run 3 tests a
   forced route through the spine.
 | 3 | failed in the stock phase "ifstate, haproxy and the runtime up" (600 s timeout), beside two other suites | every node's k3s exits `failed to validate token: failed to get CA certs` (247 times): the cluster never formed; no probe phase ran. Run 2 passed the same phase on the same base. Rerun ALONE before it counts (rule). Raw: `run-h-3.txt` |
+| 4 | run 3 again, ALONE on euc-hel-0 | failed the same way (642 s): `failed to get CA certs` from `https://kubeapi-k3s.test.clan:7443/cacerts`, the cluster never formed | **same error twice: stop.** The fix (a) prototype (an explicit `users.users.haproxy` on gamma) breaks the bootstrap; cause not isolated. Raw: `run-h-4.txt`; prototype `run-h.patch` |
+
+### Probe 22 verdict: VERIFIED-VM; a lockout gap; fix NOT proven
+
+- Holds: the cluster survives a server in "Kubernetes off" (quorum 2 of 3,
+  writes, reads, scheduling), the node is clean of kube state in that mode,
+  and it rejoins Ready 21 s after booting back (run 2).
+- **Gap**: the machine is unreachable in that mode, deploy link included:
+  a scoped-out service removes its secret owner, `setupSecrets` aborts for
+  every secret, the fabric key is missing, IfState refuses the whole
+  configuration (run 2, cause proven from the boot log).
+- Fix (a) as hand-declared user: breaks the cluster's bootstrap (runs 3, 4).
+  Better candidates for part 2: vars of a mode-scoped service owned by root
+  (or by a user created in every mode by the service itself, not by the
+  nixpkgs module); and IfState's include of a fabric key must not take down
+  the underlay (fabric links in their own transaction, or the deploy link
+  outside it).
+
+### Probe 23 verdict: VERIFIED-VM (run 2)
+
+- Today a non-node member reaches nothing of the cluster (pods, kubelets,
+  node metrics); pods do not reach it either (that check had a defect).
+- A typed allowance as one nft row per node opens exactly the named ports
+  (10250, 9100 on all three nodes); 6443 and 2379 stay closed.
+- Pods are out of reach for a `member` leaf: no route (§7.1); the allowance
+  must also grant routes to the pod CIDR for that member and a pod-guard row
+  (T10 design input). The forced-route check of run 3 did not run.
