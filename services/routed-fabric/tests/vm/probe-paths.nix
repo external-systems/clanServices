@@ -397,16 +397,6 @@ in {
                     machine.execute("timeout 120 systemctl restart ifstate.service")
                 return seconds_until(machine, all_up(name), limit=120, interval=2)
 
-            d2 = links["h2"]["home"]["interface"]
-            finding("K5c h2 addr_gen_mode and keep_addr_on_down today", sh(h2, f"sysctl net.ipv6.conf.{d2}.addr_gen_mode net.ipv6.conf.{d2}.keep_addr_on_down"))
-            for mode, keep in [(2, 1), (3, 1)]:
-                h2.execute(f"sysctl -w net.ipv6.conf.{d2}.stable_secret=::1234:5678:9abc:def0 >/dev/null 2>&1")
-                h2.succeed(f"sysctl -w net.ipv6.conf.{d2}.addr_gen_mode={mode} net.ipv6.conf.{d2}.keep_addr_on_down={keep}")
-                after = flap(h2, d2)
-                finding(f"K5c [h2 addr_gen_mode={mode} keep_addr_on_down={keep}]", f"after flap: {after}; v6 Established after {v6up(h2)} s; peer home: {sh(home, 'vtysh -c \"show bgp ipv6 summary\" | grep -E \"Active|Idle|Connect\" | head -n 3', 300)}")
-                finding(f"K5c [h2 mode {mode}] restored", restore(h2, "h2"))
-            h2.execute(f"sysctl -w net.ipv6.conf.{d2}.addr_gen_mode=1 net.ipv6.conf.{d2}.keep_addr_on_down=0")
-            finding("K5c h2 back to the defaults", restore(h2, "h2"))
             # a link watcher: on a fabric link coming up, reapply IfState (debounced)
             d1 = links["h1"]["home"]["interface"]
             h1.succeed("cat > /tmp/watch.sh <<'EOS'\nPATH=/run/current-system/sw/bin:$PATH\nip -o monitor link | while read -r line; do\n  case \"$line\" in\n    *rf*state\\ UP*|*rf*\\<*UP,*) now=$(date +%s); [ $((now - ''${last:-0})) -lt 10 ] && continue; sleep 1; systemctl restart ifstate.service; last=$(date +%s); echo \"reapplied: $line\" ;;\n  esac\ndone\nEOS")
@@ -415,28 +405,12 @@ in {
             after = flap(h1, d1)
             took = v6up(h1)
             finding("K5c [h1 link watcher reapplies IfState on link up]", f"right after flap: {after}; v6 Established after {took} s; all sessions {seconds_until(h1, all_up('h1'), limit=60)} s; watcher log: {sh(h1, 'head -c 400 /tmp/rfwatch', 500)}")
-            after = flap(h1, d1)
-            finding("K5c [h1 watcher, second flap]", f"{after}; v6 Established after {v6up(h1)} s")
+            for k in range(2, 4):
+                time.sleep(15)
+                after = flap(h1, d1)
+                finding(f"K5c [h1 watcher, flap {k}, 15 s after the last]", f"{after}; v6 Established after {v6up(h1)} s")
             h1.execute("systemctl stop rfwatch")
             finding("K5c h1 restored", restore(h1, "h1"))
-
-        with subtest("probe K8b: the systemd start limit of frr.service"):
-            finding("K8b unit settings", sh(h1, "systemctl show frr -p StartLimitBurst -p StartLimitIntervalUSec -p Restart -p RestartUSec"))
-            def quick(machine, n):
-                fails = 0
-                for _ in range(n):
-                    if machine.execute("systemctl restart frr")[0] != 0:
-                        fails += 1
-                    time.sleep(3)
-                state = machine.execute("systemctl is-active frr")[1].strip()
-                return fails, state
-            fails, state = quick(h1, 6)
-            finding("K8b 6 restarts 3 s apart, today", f"failed {fails}; frr {state}")
-            h1.execute("systemctl reset-failed frr; systemctl start frr")
-            h1.succeed("mkdir -p /run/systemd/system/frr.service.d; printf '[Unit]\\nStartLimitIntervalSec=0\\n' > /run/systemd/system/frr.service.d/probe.conf; systemctl daemon-reload")
-            fails, state = quick(h1, 12)
-            finding("K8b 12 restarts 3 s apart, StartLimitIntervalSec=0", f"failed {fails}; frr {state}")
-            finding("K8b h1 all sessions up after", seconds_until(h1, all_up("h1"), limit=180, interval=2))
 
         with subtest("probe K8: a full FRR restart on the spine: who drops the route, and variants"):
             ip_h2 = lo("h2")
@@ -475,33 +449,17 @@ in {
                     lost.append(r["lost"] if r else None)
                 finding(f"K8 [{label}] summary", f"lost packets (20 ms apart): {lost}")
 
+            def fbit():
+                return sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | grep -E 'IPv4 Unicast\\(|F bit|R bit' | head -n 4 | tr -s ' ' | tr '\\n' ';'", 300)
+
             spine_restart("today", 2)
+            finding("K8 F bit and preserved state after a restart (h1's view of home)", fbit())
 
-            def no_cbit_on_spine():
-                lines = [f"no neighbor {n} bfd check-control-plane-failure" for n in neighbors(home)]
-                return "home: " + vty(home, lines) + " | " + sh(home, "vtysh -c 'show bfd peers' | grep -iE 'control plane|cbit' | sort | uniq -c", 300)
-            spine_restart("C-bit check off on the restarting spine only (helpers keep it)", 3, no_cbit_on_spine)
-
-            def no_cbit_anywhere():
-                out = []
-                for m in [home, h1, h2]:
-                    out.append(f"{m.name}: " + vty(m, [f"no neighbor {n} bfd check-control-plane-failure" for n in neighbors(m)]))
-                return " / ".join(out)
-            spine_restart("C-bit check off everywhere", 2, no_cbit_anywhere)
-
-            def gr_notification():
-                out = []
-                for m in [home, h1, h2]:
-                    out.append(f"{m.name}: " + vty(m, ["no bgp hard-administrative-reset", "bgp graceful-restart notification"] + [f"neighbor {n} bfd check-control-plane-failure" for n in neighbors(m)]))
-                return " / ".join(out)
-            spine_restart("C-bit check back on, N-bit on, no hard admin reset", 2, gr_notification)
-
-            def no_bfd():
-                out = []
-                for m in [home, h1, h2]:
-                    out.append(f"{m.name}: " + vty(m, [f"no neighbor {n} bfd" for n in neighbors(m)]))
-                return " / ".join(out)
-            spine_restart("BFD off on every session (diagnostic)", 3, no_bfd)
+            def bfd_admin_down():
+                out = sh(home, "vtysh -c 'configure terminal' -c 'bfd' -c 'profile site' -c 'shutdown' -c 'exit' -c 'profile wan' -c 'shutdown'; sleep 1; vtysh -c 'show bfd peers brief' | tail -n +3 | awk '{print $NF, $(NF-1)}' | sort | uniq -c | tr '\\n' ';'", 300)
+                return f"home BFD profiles shut (peers see Admin Down), then restart: {out}; h1 BGP: {sh(h1, 'vtysh -c \"show bgp summary\" | grep -c fleet', 50)} sessions listed; F bit before: {fbit()}"
+            spine_restart("BFD admin down on the spine, then restart (ExecStop pre-step candidate)", 6, bfd_admin_down)
+            finding("K8 F bit after the admin-down restarts", fbit())
             finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
 
     print("PROBE_PATHS_${lib.toUpper part}_OK")
