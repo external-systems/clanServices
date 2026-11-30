@@ -998,10 +998,9 @@
               inherit instanceName config;
               machineName = machine.name;
               inherit (machineSettings) modes;
-              everyMode =
-                if isServer && builtins.length (builtins.attrNames allMembers) > 1
-                then "an etcd voter of a cluster with other machines"
-                else null;
+              # probe H22 (2026-11-30): T9, a server may have a "Kubernetes
+              # off" mode; quorum is the operator's duty
+              everyMode = null;
             }
             ++ map (message: {
               assertion = false;

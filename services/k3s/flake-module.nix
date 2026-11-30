@@ -58,6 +58,17 @@ in rec {
       imports = [./tests/vm/ha.nix];
       inherit clan;
     };
+    # probe H (2026-11-30): a server's Kubernetes-off mode, a scraping member
+    k3s-kubeoff = {
+      imports = [
+        (import ../../lib/kube-cluster/tests/vm/ha.nix {
+          inherit lib inputs;
+          distro = "k3s";
+          part = "kubeoff";
+        })
+      ];
+      clan = clan // {modules = clan.modules // {inherit (self.clan.modules) modes;};};
+    };
     # The state beacon and the init decider (D78): the same three
     # servers as k3s-ha; a wiped init server refuses, then rejoins.
     k3s-decider = {

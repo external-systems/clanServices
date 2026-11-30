@@ -272,9 +272,103 @@
             code, _ = alpha.execute("systemctl restart ${serverUnit}.service")
             check(code == 0, "a restart with data and the drop-in works", f"rc={code}")
   '';
+  kubeoffPhases = ''
+    # --- probes H22 and H23 (2026-11-30) ----------------------------------
+    import os as hos
+    import time as htime
+
+    def hfinding(key, detail):
+        print(f"FINDING {key}: {detail}")
+
+    def hsh(machine, cmd, limit=1500):
+        code, out = machine.execute(f"( {cmd} ) 2>&1")
+        return f"rc={code} {out.strip()[:limit]}"
+
+    def hok(machine, cmd):
+        return machine.execute(cmd)[0] == 0
+
+    with subtest("probe H23: a non-node member scrapes pods, kubelets and node metrics; pods push to it"):
+        zmon.wait_for_unit("multi-user.target", timeout=300)
+        zmon.wait_until_succeeds("ping -c 1 -W 2 192.168.77.1", timeout=300)
+        zmon.succeed("systemd-run --unit=push $(command -v python3) -m http.server 9091")
+        for m in machines:
+            m.succeed("systemd-run --unit=nodemetrics $(command -v python3) -m http.server 9100 --directory /etc")
+        alpha.succeed("kubectl run metrics --image=busybox:1.36.1 --image-pull-policy=Never --restart=Never --overrides='{\"spec\":{\"nodeName\":\"gamma\"}}' -- sh -c 'mkdir -p /w && echo m > /w/metrics && exec httpd -f -p 9090 -h /w'")
+        alpha.wait_until_succeeds("kubectl wait --for=condition=Ready pod/metrics --timeout=60s", timeout=200)
+        mpod = alpha.succeed("kubectl get pod metrics -o jsonpath='{.status.podIP}'").strip()
+
+        def scrape(label):
+            res = {"pod metrics port 9090 (on gamma)": hok(zmon, f"curl -s -o /dev/null --max-time 5 http://{mpod}:9090/metrics")}
+            for name, ip in mesh_ips.items():
+                res[f"kubelet 10250 on {name}"] = hok(zmon, f"nc -z -w 3 {ip} 10250")
+                res[f"node metrics 9100 on {name}"] = hok(zmon, f"nc -z -w 3 {ip} 9100")
+            res["control: API 6443 on alpha (must stay closed)"] = hok(zmon, "nc -z -w 3 192.168.77.1 6443")
+            res["control: etcd 2379 on alpha (must stay closed)"] = hok(zmon, "nc -z -w 3 192.168.77.1 2379")
+            code, out = alpha.execute("kubectl exec metrics -- wget -T 5 -qO- http://192.168.77.9:9091/ 2>&1 | head -c 40")
+            res["a pod pushes to zmon:9091"] = code == 0
+            hfinding(f"H23 [{label}]", res)
+
+        hfinding("H23 zmon routes", hsh(zmon, "ip -4 route show proto bgp | cut -d' ' -f1 | tr '\\n' ' '"))
+        scrape("as rendered today")
+        # the prototype allowance: a typed row {source = zmon; ports = [10250 9100]} rendered by hand
+        for m in machines:
+            m.succeed("nft insert rule inet nixos-fw input-allow iifname 'rf*' ip saddr 192.168.77.9 tcp dport '{ 10250, 9100 }' accept")
+        scrape("with the allowance (zmon -> 10250, 9100)")
+        hfinding("H23 counters", hsh(alpha, "nft list chain inet nixos-fw input-allow | grep -F 192.168.77.9"))
+        for m in machines:
+            m.execute("systemctl stop nodemetrics")
+        alpha.execute("kubectl delete pod metrics --wait=false")
+
+    with subtest("probe H22: a server boots Kubernetes off; host reachable, no leftovers, the cluster survives"):
+        spec = gamma.succeed("readlink -f /run/current-system/specialisation/kubeoff").strip()
+        hfinding("H22 the kubeoff mode", spec)
+        gamma.shutdown()
+        hos.environ["QEMU_KERNEL_PARAMS"] = f"init={spec}/init"
+        gamma.start()
+        gamma.wait_for_unit("multi-user.target", timeout=300)
+        hos.environ.pop("QEMU_KERNEL_PARAMS", None)
+        hfinding("H22 mode on gamma", hsh(gamma, "cat /etc/netif-mode"))
+        hfinding("H22 host reachable", {
+            "alpha pings gamma underlay": hok(alpha, "ping -c 2 -W 2 192.168.1.3"),
+            "alpha ssh port on gamma underlay": hok(alpha, "nc -z -w 3 192.168.1.3 22"),
+            "alpha pings gamma fabric loopback": hok(alpha, "ping -c 2 -W 2 192.168.77.3"),
+            "zmon pings gamma fabric loopback": hok(zmon, "ping -c 2 -W 2 192.168.77.3"),
+        })
+        hfinding("H22 leftovers on gamma", {
+            "kube units": hsh(gamma, "systemctl list-units --all --no-legend '${serverUnit}*' 'haproxy*' '*bootstrap*' | cut -c1-80"),
+            "nft tables": hsh(gamma, "nft list tables"),
+            "cilium/lxc links": hsh(gamma, "ip -br link | grep -E 'cilium|lxc' || echo none"),
+            "bpf on links": hsh(gamma, "bpftool net show 2>/dev/null | grep -E 'cil_|tcx|xdp' || echo none"),
+            "iptables CILIUM/KUBE": hsh(gamma, "iptables-save 2>/dev/null | grep -cE 'CILIUM|KUBE' || true"),
+            "routes: pod CIDRs": hsh(gamma, "ip route | grep -E '^10[.]' | head -n 5 || echo none"),
+            "listeners": hsh(gamma, "ss -tlnH | awk '{print $4}' | sort -u | tr '\\n' ' '"),
+            "BGP sessions": hsh(gamma, "vtysh -c 'show bgp summary' | grep -cE 'Estab|[0-9]+ +[0-9]+ +[0-9]+ +[0-9:]+ +[0-9]+' || true"),
+        })
+        htime.sleep(30)
+        hfinding("H22 cluster survives", {
+            "nodes": hsh(alpha, "kubectl get nodes --no-headers | awk '{print $1, $2}' | tr '\\n' ';'"),
+            "write": hok(alpha, "kubectl create configmap kubeoff-write --from-literal=a=b"),
+            "read via beta": hok(beta, "kubectl get configmap kubeoff-write"),
+            "new pod schedules": hok(alpha, "kubectl run kubeoff-pod --image=busybox:1.36.1 --image-pull-policy=Never --restart=Never -- sleep 600 && kubectl wait --for=condition=Ready pod/kubeoff-pod --timeout=90s"),
+        })
+        gamma.shutdown()
+        gamma.start()
+        gamma.wait_for_unit("multi-user.target", timeout=300)
+        back = None
+        began = htime.time()
+        while htime.time() - began < 600:
+            if alpha.execute("kubectl get node gamma --no-headers | grep -w Ready >/dev/null")[0] == 0:
+                back = round(htime.time() - began)
+                break
+            htime.sleep(10)
+        hfinding("H22 gamma back in the default mode: Ready", f"after {back} s; mode {hsh(gamma, 'cat /etc/netif-mode')}")
+        hfinding("H22 after return", hsh(alpha, "kubectl get nodes --no-headers | awk '{print $1, $2}' | tr '\\n' ';'"))
+  '';
   suiteName =
     if part == "failover"
     then "${distro}-ha"
+    else if part == "kubeoff"
+    then "${distro}-kubeoff"
     else "${distro}-decider";
   # The fabric loopback that holds the node addresses.
   loopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
@@ -290,308 +384,342 @@
       ];
     };
   };
-in {
-  name = suiteName;
+in
+  lib.recursiveUpdate {
+    name = suiteName;
 
-  clan = {
-    directory = ./.;
-    test.useContainers = false;
+    clan = {
+      directory = ./.;
+      test.useContainers = false;
 
-    modules.routed-fabric = lib.modules.importApply ../../../../services/routed-fabric/default.nix {
-      ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
-    };
-    exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
-      node_transport = ../../../node-transport-interface.nix;
-    };
-
-    inventory = {
-      meta.domain = "test.clan";
-
-      machines = {
-        alpha = {};
-        beta = {};
-        gamma = {};
+      modules.routed-fabric = lib.modules.importApply ../../../../services/routed-fabric/default.nix {
+        ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
+      };
+      exportInterfaces = {
+        routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
+        node_transport = ../../../node-transport-interface.nix;
       };
 
-      instances = {
-        underlay = {
-          module.name = "internet";
-          roles.default.machines = {
-            # IP literals: a hostname endpoint is an eval error
-            # (routed-fabric R4)
-            alpha.settings.host = "192.168.1.1";
-            beta.settings.host = "192.168.1.2";
-            gamma.settings.host = "192.168.1.3";
-          };
+      inventory = {
+        meta.domain = "test.clan";
+
+        machines = {
+          alpha = {};
+          beta = {};
+          gamma = {};
         };
 
-        mesh = {
-          module.name = "routed-fabric";
-          module.input = "self";
-          roles = {
-            # one LAN: the fast timers (the default between sites is `wan`)
-            spine.settings.site = "lab";
-            # D75 (A5): the pinned loopbacks lie in their pools
-            spine.settings.loopback4Pool = "192.168.77.0/24";
-            spine.settings.loopback6Pool = "fd00:77::/64";
-            leaf.settings.loopback4Pool = "192.168.77.0/24";
-            leaf.settings.loopback6Pool = "fd00:77::/64";
-            leaf.settings.site = "lab";
-            spine.machines = {
-              alpha = member 1;
-              beta = member 2;
+        instances = {
+          underlay = {
+            module.name = "internet";
+            roles.default.machines = {
+              # IP literals: a hostname endpoint is an eval error
+              # (routed-fabric R4)
+              alpha.settings.host = "192.168.1.1";
+              beta.settings.host = "192.168.1.2";
+              gamma.settings.host = "192.168.1.3";
             };
-            leaf.machines.gamma = member 3;
           };
-        };
 
-        ${distro} = {
-          module.name = distro;
-          module.input = "self";
-
-          roles.server = {
-            settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
+          mesh = {
+            module.name = "routed-fabric";
+            module.input = "self";
+            roles = {
+              # one LAN: the fast timers (the default between sites is `wan`)
+              spine.settings.site = "lab";
+              # D75 (A5): the pinned loopbacks lie in their pools
+              spine.settings.loopback4Pool = "192.168.77.0/24";
+              spine.settings.loopback6Pool = "fd00:77::/64";
+              leaf.settings.loopback4Pool = "192.168.77.0/24";
+              leaf.settings.loopback6Pool = "fd00:77::/64";
+              leaf.settings.site = "lab";
+              spine.machines = {
+                alpha = member 1;
+                beta = member 2;
               };
-              # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
-              cilium.id = 1;
+              leaf.machines.gamma = member 3;
             };
-            machines = {
-              alpha.settings.clusterInit = true;
-              beta.settings.clusterInit = false;
-              gamma.settings.clusterInit = false;
+          };
+
+          ${distro} = {
+            module.name = distro;
+            module.input = "self";
+
+            roles.server = {
+              settings = {
+                network.fabric = {
+                  service = "routed-fabric";
+                  instance = "mesh";
+                };
+                # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
+                cilium.id = 1;
+              };
+              machines = {
+                alpha.settings.clusterInit = true;
+                beta.settings.clusterInit = false;
+                gamma.settings.clusterInit = false;
+              };
             };
           };
         };
       };
     };
-  };
 
-  nodes = let
-    commonNode = name: {pkgs, ...}: let
-      busyboxImage = pkgs.dockerTools.pullImage {
-        imageName = "busybox";
-        imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
-        hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
-        finalImageTag = "1.36.1";
+    nodes = let
+      commonNode = name: {pkgs, ...}: let
+        busyboxImage = pkgs.dockerTools.pullImage {
+          imageName = "busybox";
+          imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
+          hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
+          finalImageTag = "1.36.1";
+        };
+      in {
+        imports = [
+          (import ../../../../tests/ifstate-vm.nix {
+            ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
+            addresses = [
+              "192.168.1.${
+                toString
+                {
+                  alpha = 1;
+                  beta = 2;
+                  gamma = 3;
+                }
+                  .${
+                  name
+                }
+              }/24"
+            ];
+          })
+        ];
+        virtualisation = {
+          cores = 2;
+          memorySize = 3584;
+          diskSize = 8192;
+        };
+
+        # k3s counts embedded-etcd members with etcdctl; rke2 counts its
+        # etcd static pods.
+        environment.systemPackages =
+          [
+            pkgs.kubectl
+            pkgs.cilium-cli
+          ]
+          ++ lib.optional k3s pkgs.etcd
+          ++ [pkgs.socat];
+        environment.sessionVariables.KUBECONFIG = "/etc/rancher/${distro}/${distro}.yaml";
+
+        services.${distro}.images = [busyboxImage];
+        # RKE2: a top-level symlink plus the service's .cache.json marker makes
+        # the airgap importer see the busybox image.
+        systemd.tmpfiles.rules = lib.mkIf (!k3s) [
+          "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf busyboxImage)} - - - - ${busyboxImage}"
+        ];
       };
     in {
+      alpha = commonNode "alpha";
+      beta = commonNode "beta";
+      gamma = commonNode "gamma";
+    };
+
+    testScript = ''
+      ${import ../../../../tests/suite-lib.nix}
+
+      machines = [alpha, beta, gamma]
+      mesh_ips = {
+          "alpha": "192.168.77.1",
+          "beta": "192.168.77.2",
+          "gamma": "192.168.77.3",
+      }
+      mesh_ips6 = {
+          "alpha": "fd00:77::1",
+          "beta": "fd00:77::2",
+          "gamma": "fd00:77::3",
+      }
+
+      def fail_dump(m):
+          for cmd in [
+              "journalctl -u ${serverUnit} --no-pager -l | tail -n 80 >&2",
+              "journalctl -u haproxy --no-pager -l | tail -n 40 >&2",
+              "kubectl get nodes,pods -A -o wide >&2 || true",
+              "echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock >&2 || true",
+              "cilium status >&2 || true",
+          ]:
+              m.execute(cmd)
+
+      try:
+          start_all()
+
+          with subtest("ifstate, haproxy and the runtime up on every manager"):
+              for m in machines:
+                  m.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
+                  m.wait_for_unit("haproxy.service", timeout=240)
+                  m.wait_for_unit("${serverUnit}.service", timeout=600)
+
+          # --- Transport (§6.3): the routed fabric, dual-stack -------------
+          # Every node holds both families on its fabric loopback; remote node InternalIPs are
+          ${indent 4 (
+        if k3s
+        then ''
+          # reachable over the fabric in both families (alpha↔beta, alpha↔gamma).''
+        else ''
+          # reachable over the fabric in both families (alpha→beta/gamma and
+          # gamma→alpha/beta).''
+      )}
+          with subtest("dual-stack node addresses over the routed fabric"):
+              for m in machines:
+                  m.succeed(f"ip -br addr show ${loopback} | grep '{mesh_ips[m.name]}/32' >/dev/null")
+                  m.succeed(f"ip -br addr show ${loopback} | grep '{mesh_ips6[m.name]}/128' >/dev/null")
+              for target in ["beta", "gamma"]:
+                  alpha.wait_until_succeeds(f"ping -c2 -W2 {mesh_ips[target]}", timeout=120)
+                  alpha.wait_until_succeeds(f"ping -6 -c2 -W2 {mesh_ips6[target]}", timeout=120)
+                  gamma.wait_until_succeeds(f"ping -c2 -W2 {mesh_ips[target]}", timeout=120)
+                  gamma.wait_until_succeeds(f"ping -6 -c2 -W2 {mesh_ips6[target]}", timeout=120)
+
+          # --- Non-init managers joined through THEIR OWN haproxy ----------
+          # kubeapi FQDN -> loopback (/etc/hosts), join URL on the LB
+          ${
+        if k3s
+        then "# kubeapi port 7443."
+        else "# supervisor port 8443."
+      } The clusterInit manager has NO server URL.
+          with subtest("non-init managers joined through their own haproxy"):
+              for name, m in [("alpha", alpha), ("beta", beta), ("gamma", gamma)]:
+                  m.succeed("grep -q '^127.0.0.1 kubeapi-${distro}.test.clan$' /etc/hosts")
+                  m.succeed("grep -q '^::1 kubeapi-${distro}.test.clan$' /etc/hosts")
+                  for port in [${
+        if k3s
+        then ''"6443", "7443", "8404"''
+        else ''"7443", "8443", "8404"''
+      }]:
+                      m.succeed(f"ss -tln | grep ':{port}' >/dev/null")
+              for m in [beta, gamma]:
+                  m.succeed(
+                      "grep -q '\"server\":\"https://kubeapi-${distro}.test.clan:${
+        if k3s
+        then "7443"
+        else "8443"
+      }\"' /etc/rancher/${distro}/config.yaml"
+                  )
+              alpha.succeed("! grep -q '\"server\"' /etc/rancher/${distro}/config.yaml")
+
+          with subtest("every manager Ready with mesh InternalIPs and topology labels"):
+              for name in ["alpha", "beta", "gamma"]:
+                  alpha.wait_until_succeeds(
+                      f"kubectl wait --for=condition=Ready node/{name} --timeout=120s", timeout=180
+                  )
+
+              # Every node registered with its fabric address as the node IP (both
+              # families), and topology labels default to the instance name
+              # (invariant 7).
+              for name in mesh_ips:
+                  out = alpha.succeed(
+                      f"kubectl get node {name} -o jsonpath='{{.status.addresses[?(@.type==\"InternalIP\")].address}}'"
+                  )
+                  assert mesh_ips[name] in out and mesh_ips6[name] in out, (
+                      f"{name} InternalIPs {out.strip()!r} missing node addresses"
+                  )
+                  alpha.succeed(
+                      f"kubectl get node {name} --show-labels | grep 'topology.kubernetes.io/region=${distro}' >/dev/null"
+                  )
+
+          ${indent 4 (
+        if k3s
+        then ''
+          # --- All API backends UP on every node -----------------------------
+          # The TLS /readyz healthchecks over the fabric converge after the
+          # nodes report Ready (a joining peer is L4-up before it can serve)
+          # — poll until every API server line reports UP.
+          with subtest("all haproxy backends UP on every node"):
+              for m in machines:
+                  m.wait_until_succeeds(
+                      "for b in $(echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock | grep '^k3s_api,' | grep -v ',BACKEND,' | cut -d, -f18); do [ \"$b\" = UP ] || exit 1; done",
+                      timeout=300,
+                  )
+
+          # --- 3 embedded-etcd members -----------------------------------------
+          with subtest("3 etcd members"):
+              alpha.wait_until_succeeds(
+                  "test \"$(ETCDCTL_API=3 etcdctl --endpoints=https://192.168.77.1:2379,https://192.168.77.2:2379,https://192.168.77.3:2379 --cacert=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt --cert=/var/lib/rancher/k3s/server/tls/etcd/client.crt --key=/var/lib/rancher/k3s/server/tls/etcd/client.key member list | wc -l)\" -eq 3",
+                  timeout=240,
+              )''
+        else ''
+          # --- All backends UP on every node --------------------------------
+          # The TLS /readyz healthchecks over the fabric converge after the
+          # nodes report Ready (a joining peer is L4-up before it can serve)
+          # — poll until every server line of both backends reports UP.
+          with subtest("all haproxy backends UP on every node"):
+              for m in machines:
+                  for backend in ["rke2_api", "rke2_supervisor_lb"]:
+                      m.wait_until_succeeds(
+                          "for b in $(echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock | grep '^%s,' | grep -v ',BACKEND,' | cut -d, -f18); do [ \"$b\" = UP ] || exit 1; done" % backend,
+                          timeout=300,
+                      )
+
+          # --- 3 etcd members ------------------------------------------------
+          with subtest("3 etcd members"):
+              alpha.wait_until_succeeds(
+                  "test \"$(kubectl get pods -n kube-system -o name | grep -c '^pod/etcd-')\" -eq 3",
+                  timeout=240,
+              )''
+      )}
+
+          # --- Cilium healthy on every node ----------------------------------
+          with subtest("Cilium healthy on every node"):
+              for m in machines:
+                  m.wait_until_succeeds("cilium status", timeout=180)
+
+          # --- etcd smoke -----------------------------------------------------
+          with subtest("etcd smoke write"):
+              alpha.succeed("kubectl create configmap ${distro}-ha-smoke --from-literal=probe=ok")
+              out = alpha.succeed("kubectl get configmap ${distro}-ha-smoke -o jsonpath={.data.probe}")
+              assert out.strip() == "ok", f"etcd smoke read back {out!r}"
+
+          ${indent 4 (
+        if part == "failover"
+        then failoverPhases
+        else if part == "kubeoff"
+        then kubeoffPhases
+        else deciderPhases
+      )}
+          print("${lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName)}_OK")
+      except Exception:
+          for m in machines:
+              try:
+                  fail_dump(m)
+              except Exception:
+                  pass
+          raise
+    '';
+  }
+  (lib.optionalAttrs (part == "kubeoff") {
+    clan.inventory = {
+      machines.zmon = {};
+      instances = {
+        modes = {
+          module.name = "modes";
+          module.input = "self";
+          roles.default.machines.gamma.settings.modes = {
+            default.manager = "ifstate";
+            kubeoff.manager = "ifstate";
+          };
+        };
+        underlay.roles.default.machines.zmon.settings.host = "192.168.1.9";
+        mesh.roles.leaf.machines.zmon = member 9;
+        ${distro}.roles.server.machines.gamma.settings.modes = ["default"];
+      };
+    };
+    nodes.zmon = {pkgs, ...}: {
       imports = [
         (import ../../../../tests/ifstate-vm.nix {
           ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
-          addresses = [
-            "192.168.1.${
-              toString
-              {
-                alpha = 1;
-                beta = 2;
-                gamma = 3;
-              }
-                  .${
-                name
-              }
-            }/24"
-          ];
+          addresses = ["192.168.1.9/24"];
         })
       ];
       virtualisation = {
-        cores = 2;
-        memorySize = 3584;
-        diskSize = 8192;
+        cores = 1;
+        memorySize = 768;
       };
-
-      # k3s counts embedded-etcd members with etcdctl; rke2 counts its
-      # etcd static pods.
-      environment.systemPackages =
-        [
-          pkgs.kubectl
-          pkgs.cilium-cli
-        ]
-        ++ lib.optional k3s pkgs.etcd
-        ++ [pkgs.socat];
-      environment.sessionVariables.KUBECONFIG = "/etc/rancher/${distro}/${distro}.yaml";
-
-      services.${distro}.images = [busyboxImage];
-      # RKE2: a top-level symlink plus the service's .cache.json marker makes
-      # the airgap importer see the busybox image.
-      systemd.tmpfiles.rules = lib.mkIf (!k3s) [
-        "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf busyboxImage)} - - - - ${busyboxImage}"
-      ];
+      environment.systemPackages = [pkgs.curl pkgs.netcat-openbsd pkgs.python3];
     };
-  in {
-    alpha = commonNode "alpha";
-    beta = commonNode "beta";
-    gamma = commonNode "gamma";
-  };
-
-  testScript = ''
-    ${import ../../../../tests/suite-lib.nix}
-
-    machines = [alpha, beta, gamma]
-    mesh_ips = {
-        "alpha": "192.168.77.1",
-        "beta": "192.168.77.2",
-        "gamma": "192.168.77.3",
-    }
-    mesh_ips6 = {
-        "alpha": "fd00:77::1",
-        "beta": "fd00:77::2",
-        "gamma": "fd00:77::3",
-    }
-
-    def fail_dump(m):
-        for cmd in [
-            "journalctl -u ${serverUnit} --no-pager -l | tail -n 80 >&2",
-            "journalctl -u haproxy --no-pager -l | tail -n 40 >&2",
-            "kubectl get nodes,pods -A -o wide >&2 || true",
-            "echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock >&2 || true",
-            "cilium status >&2 || true",
-        ]:
-            m.execute(cmd)
-
-    try:
-        start_all()
-
-        with subtest("ifstate, haproxy and the runtime up on every manager"):
-            for m in machines:
-                m.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
-                m.wait_for_unit("haproxy.service", timeout=240)
-                m.wait_for_unit("${serverUnit}.service", timeout=600)
-
-        # --- Transport (§6.3): the routed fabric, dual-stack -------------
-        # Every node holds both families on its fabric loopback; remote node InternalIPs are
-        ${indent 4 (
-      if k3s
-      then ''
-        # reachable over the fabric in both families (alpha↔beta, alpha↔gamma).''
-      else ''
-        # reachable over the fabric in both families (alpha→beta/gamma and
-        # gamma→alpha/beta).''
-    )}
-        with subtest("dual-stack node addresses over the routed fabric"):
-            for m in machines:
-                m.succeed(f"ip -br addr show ${loopback} | grep '{mesh_ips[m.name]}/32' >/dev/null")
-                m.succeed(f"ip -br addr show ${loopback} | grep '{mesh_ips6[m.name]}/128' >/dev/null")
-            for target in ["beta", "gamma"]:
-                alpha.wait_until_succeeds(f"ping -c2 -W2 {mesh_ips[target]}", timeout=120)
-                alpha.wait_until_succeeds(f"ping -6 -c2 -W2 {mesh_ips6[target]}", timeout=120)
-                gamma.wait_until_succeeds(f"ping -c2 -W2 {mesh_ips[target]}", timeout=120)
-                gamma.wait_until_succeeds(f"ping -6 -c2 -W2 {mesh_ips6[target]}", timeout=120)
-
-        # --- Non-init managers joined through THEIR OWN haproxy ----------
-        # kubeapi FQDN -> loopback (/etc/hosts), join URL on the LB
-        ${
-      if k3s
-      then "# kubeapi port 7443."
-      else "# supervisor port 8443."
-    } The clusterInit manager has NO server URL.
-        with subtest("non-init managers joined through their own haproxy"):
-            for name, m in [("alpha", alpha), ("beta", beta), ("gamma", gamma)]:
-                m.succeed("grep -q '^127.0.0.1 kubeapi-${distro}.test.clan$' /etc/hosts")
-                m.succeed("grep -q '^::1 kubeapi-${distro}.test.clan$' /etc/hosts")
-                for port in [${
-      if k3s
-      then ''"6443", "7443", "8404"''
-      else ''"7443", "8443", "8404"''
-    }]:
-                    m.succeed(f"ss -tln | grep ':{port}' >/dev/null")
-            for m in [beta, gamma]:
-                m.succeed(
-                    "grep -q '\"server\":\"https://kubeapi-${distro}.test.clan:${
-      if k3s
-      then "7443"
-      else "8443"
-    }\"' /etc/rancher/${distro}/config.yaml"
-                )
-            alpha.succeed("! grep -q '\"server\"' /etc/rancher/${distro}/config.yaml")
-
-        with subtest("every manager Ready with mesh InternalIPs and topology labels"):
-            for name in ["alpha", "beta", "gamma"]:
-                alpha.wait_until_succeeds(
-                    f"kubectl wait --for=condition=Ready node/{name} --timeout=120s", timeout=180
-                )
-
-            # Every node registered with its fabric address as the node IP (both
-            # families), and topology labels default to the instance name
-            # (invariant 7).
-            for name in mesh_ips:
-                out = alpha.succeed(
-                    f"kubectl get node {name} -o jsonpath='{{.status.addresses[?(@.type==\"InternalIP\")].address}}'"
-                )
-                assert mesh_ips[name] in out and mesh_ips6[name] in out, (
-                    f"{name} InternalIPs {out.strip()!r} missing node addresses"
-                )
-                alpha.succeed(
-                    f"kubectl get node {name} --show-labels | grep 'topology.kubernetes.io/region=${distro}' >/dev/null"
-                )
-
-        ${indent 4 (
-      if k3s
-      then ''
-        # --- All API backends UP on every node -----------------------------
-        # The TLS /readyz healthchecks over the fabric converge after the
-        # nodes report Ready (a joining peer is L4-up before it can serve)
-        # — poll until every API server line reports UP.
-        with subtest("all haproxy backends UP on every node"):
-            for m in machines:
-                m.wait_until_succeeds(
-                    "for b in $(echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock | grep '^k3s_api,' | grep -v ',BACKEND,' | cut -d, -f18); do [ \"$b\" = UP ] || exit 1; done",
-                    timeout=300,
-                )
-
-        # --- 3 embedded-etcd members -----------------------------------------
-        with subtest("3 etcd members"):
-            alpha.wait_until_succeeds(
-                "test \"$(ETCDCTL_API=3 etcdctl --endpoints=https://192.168.77.1:2379,https://192.168.77.2:2379,https://192.168.77.3:2379 --cacert=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt --cert=/var/lib/rancher/k3s/server/tls/etcd/client.crt --key=/var/lib/rancher/k3s/server/tls/etcd/client.key member list | wc -l)\" -eq 3",
-                timeout=240,
-            )''
-      else ''
-        # --- All backends UP on every node --------------------------------
-        # The TLS /readyz healthchecks over the fabric converge after the
-        # nodes report Ready (a joining peer is L4-up before it can serve)
-        # — poll until every server line of both backends reports UP.
-        with subtest("all haproxy backends UP on every node"):
-            for m in machines:
-                for backend in ["rke2_api", "rke2_supervisor_lb"]:
-                    m.wait_until_succeeds(
-                        "for b in $(echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock | grep '^%s,' | grep -v ',BACKEND,' | cut -d, -f18); do [ \"$b\" = UP ] || exit 1; done" % backend,
-                        timeout=300,
-                    )
-
-        # --- 3 etcd members ------------------------------------------------
-        with subtest("3 etcd members"):
-            alpha.wait_until_succeeds(
-                "test \"$(kubectl get pods -n kube-system -o name | grep -c '^pod/etcd-')\" -eq 3",
-                timeout=240,
-            )''
-    )}
-
-        # --- Cilium healthy on every node ----------------------------------
-        with subtest("Cilium healthy on every node"):
-            for m in machines:
-                m.wait_until_succeeds("cilium status", timeout=180)
-
-        # --- etcd smoke -----------------------------------------------------
-        with subtest("etcd smoke write"):
-            alpha.succeed("kubectl create configmap ${distro}-ha-smoke --from-literal=probe=ok")
-            out = alpha.succeed("kubectl get configmap ${distro}-ha-smoke -o jsonpath={.data.probe}")
-            assert out.strip() == "ok", f"etcd smoke read back {out!r}"
-
-        ${indent 4 (
-      if part == "failover"
-      then failoverPhases
-      else deciderPhases
-    )}
-        print("${lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName)}_OK")
-    except Exception:
-        for m in machines:
-            try:
-                fail_dump(m)
-            except Exception:
-                pass
-        raise
-  '';
-}
+  })
