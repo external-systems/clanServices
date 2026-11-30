@@ -110,27 +110,17 @@
         state("leaf opened")
         gfinding("M23c spines: destination contract toward the member on", spine_open("192.168.1.21"))
         state("+ spine contracts (the labelled pod must answer now)")
-        m.execute("systemctl stop mcap 2>/dev/null; rm -f /tmp/mcap")
-        m.succeed("systemd-run --unit=mcap $(command -v tcpdump) -pUni any -w /tmp/mcap 'tcp port 8080'")
-        m.wait_until_succeeds("test -s /tmp/mcap", timeout=20)
-        code(m, mopen, 8080)
-        gfinding("M23c on the member: the SYN and what comes back", gsh(m, "sleep 1; systemctl stop mcap; tcpdump -nr /tmp/mcap 2>/dev/null | head -n 6"))
-        masq = "nonMasqueradeCIDRs:\\n- 10.1.0.0/16\\n- 192.168.77.0/24\\n- fd10:1::/48\\n- fd77::/64\\nmasqLinkLocal: false\\n"
-        gfinding("M23c ip-masq-agent on (pods keep their address toward the fabric pool)", gsh(alpha, "kubectl -n kube-system create configmap ip-masq-agent --from-literal=config=\"$(printf '" + masq + "')\" --dry-run=client -o yaml | kubectl apply -f - && kubectl -n kube-system patch configmap cilium-config --type merge -p '{\"data\":{\"enable-ip-masq-agent\":\"true\"}}' && kubectl -n kube-system patch daemonset cilium --type json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/volumes/-\",\"value\":{\"name\":\"ip-masq-agent\",\"configMap\":{\"name\":\"ip-masq-agent\",\"optional\":true,\"items\":[{\"key\":\"config\",\"path\":\"ip-masq-agent\"}]}}},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/volumeMounts/-\",\"value\":{\"name\":\"ip-masq-agent\",\"mountPath\":\"/etc/config\",\"readOnly\":true}}]' && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 400))
-        time.sleep(20)
-        state("+ ip-masq-agent (the labelled pod must answer now)")
-        gfinding("M23c drop counters (alpha, beta, member)", " | ".join(gsh(x, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | grep -oE 'packets [0-9]+ .*comment \"[^\"]+\"' | head -n 6", 900) for x in [alpha, beta, m]))
-        gfinding("M23c traceroute member -> labelled pod", gsh(m, f"traceroute -n -w 1 -q 1 -m 5 {mopen} 2>&1 | tail -n +2 | tr '\\n' ';'", 400))
-        spec = json.loads(alpha.succeed("kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec}'"))
-        spec["ingressDeny"] = [
-            {"fromCIDRSet": [{"cidr": "0.0.0.0/0", "except": ["192.168.77.21/32"]}, {"cidr": "::/0", "except": ["fd77::21/128"]}]},
-            {"fromCIDR": ["192.168.77.21/32", "fd77::21/128"], "toPorts": [{"ports": [{"port": "1", "endPort": 8079, "protocol": "TCP"}, {"port": "8081", "endPort": 65535, "protocol": "TCP"}, {"port": "1", "endPort": 65535, "protocol": "UDP"}]}]},
-        ]
-        guard = {"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "clan-outside-to-pods"}, "spec": spec}
-        alpha.succeed(f"cat > /tmp/m-guard.json <<'EOF'\n{json.dumps(guard)}\nEOF")
-        gfinding("M23c guard with the scrape row", gsh(alpha, "kubectl replace -f /tmp/m-guard.json"))
-        time.sleep(10)
-        state("+ guard row (httpbin 8080 must answer: 0; 8081 must be dropped: 28)")
+        agent_b = alpha.succeed("kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name").strip()
+        for ip in ["192.168.77.21", "192.168.77.22", "192.168.77.1", "192.168.1.21"]:
+            gfinding(f"M23c beta's Cilium identity for {ip}", gsh(alpha, f"kubectl -n kube-system exec {agent_b} -c cilium-agent -- cilium-dbg ip get {ip} 2>&1 | tail -n +2 | head -n 3"))
+        gfinding("M23c beta's ipcache prefixes covering the fabric pool", gsh(alpha, f"kubectl -n kube-system exec {agent_b} -c cilium-agent -- cilium-dbg bpf ipcache list | grep -E '^192[.]168[.]77' | head -n 8"))
+        gfinding("M23c the guard spec", gsh(alpha, "kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec}'"))
+        # the port rule in the spine's link contract: toward pods only the named port
+        alink = [x.split(":")[1] for x in spine_open("192.168.1.21") if x.startswith("alpha:")][0]
+        gfinding("M23c spine port rule (pods: tcp 8080 only)", gsh(alpha, f"nft insert rule inet routed-fabric-mesh link_{alink} ip daddr 10.1.0.0/16 tcp dport != 8080 counter drop comment probe-scrape-port; nft insert rule inet routed-fabric-mesh link_{alink} ip daddr 10.1.0.0/16 meta l4proto != tcp counter drop comment probe-scrape-proto; nft list chain inet routed-fabric-mesh link_{alink} | head -n 6"))
+        state("+ spine port rule (8080 must answer: 0; 8081 must be dropped: 28)")
+        gfinding("M23c port rule counters", gsh(alpha, f"nft list chain inet routed-fabric-mesh link_{alink} | grep probe-scrape"))
+        gfinding("M23c member ping to the pod (other protocol, must fail)", greach(m, f"ping -c 2 -W 2 {gpod}"))
         gfinding("M23c controls", {
             "pod (alpha) -> httpbin pod on beta": alpha.execute(from_pod(shell["alpha"], url(gpod, 8080)) + " >/dev/null")[0] == 0,
             "beta host -> httpbin pod": beta.execute(f"curl -s -o /dev/null --max-time 4 http://{gpod}:8080/")[0] == 0,
