@@ -3,6 +3,8 @@
 # (site hel). h1 and h2 attach the home spine only, c1 the hel spine
 # only; dual and dual2 attach both. Prints FINDING lines; asserts only
 # the setup. part "d": probes 8 to 10. part "e": probes 11, 12, 13, 15.
+# part "k" (round 2): FRR restart timeline and variants, start limit,
+# IPv6 flap, 8-flow retransmits.
 part: {
   lib,
   inputs,
@@ -366,6 +368,130 @@ in {
                 leaf_runs.append(r["lost"] if r else None)
             finding("D8 leaf summary", f"lost packets per restart: {leaf_runs}")
             finding("D8 config", sh(home, "vtysh -c 'show running-config' | grep -iE 'graceful|retain|-K' ; systemctl cat frr | grep -E 'ExecStart|ExecStop' | head -n 4"))
+
+    if PART == "k":
+        def asn(machine):
+            return machine.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
+
+        def neighbors(machine):
+            return json.loads(machine.succeed("vtysh -c 'show bgp neighbors json'")).keys()
+
+        def vty(machine, lines):
+            args = " ".join(f"-c '{line}'" for line in ["configure terminal", f"router bgp {asn(machine)}"] + lines)
+            return sh(machine, f"vtysh {args}", 600)
+
+        with subtest("probe K10: 8 parallel flows, retransmits on each path kind"):
+            for machine in [dual2, h2]:
+                machine.succeed("nft insert rule inet nixos-fw input-allow tcp dport 5201 accept")
+                machine.succeed("systemd-run --unit=iperf $(command -v iperf3) -s")
+                machine.wait_until_succeeds("ss -tln | grep ':5201 ' >/dev/null", timeout=30)
+            for label, src, target, bind in [
+                ("fabric dual->dual2 (two spines)", dual, lo("dual2"), lo("dual")),
+                ("underlay dual->dual2 (no fabric)", dual, UNDER["dual2"], UNDER["dual"]),
+                ("fabric h1->h2 (one spine)", h1, lo("h2"), lo("h1")),
+                ("underlay h1->h2", h1, UNDER["h2"], UNDER["h1"]),
+            ]:
+                for flows in [1, 8]:
+                    out = src.execute(f"iperf3 -c {target} -t 8 -P {flows} -B {bind} -J | jq -c '[.end.sum_received.bits_per_second, .end.sum_sent.retransmits]'")[1]
+                    finding(f"K10 {label} P{flows}", f"[bit/s, retransmits] {out.strip()[:120]}")
+            counts = which_spine("dual", "dual2", "tcp port 5201", seconds=6, start=lambda: dual.succeed(f"systemd-run --unit=p8 $(command -v iperf3) -c {lo('dual2')} -t 6 -P 8 -B {lo('dual')}"))
+            finding("K10 8 flows dual->dual2: packets per spine", counts)
+            finding("K10 drops and queue stats on home", sh(home, "nstat -az TcpExtTCPLostRetransmit TcpRetransSegs IpExtInNoRoutes 2>/dev/null; tc -s qdisc show dev eth1 | head -n 6; ip -s link show eth1 | tail -n 4"))
+            finding("K10 drops on dual", sh(dual, "ip -s link | grep -A5 -E '^[0-9]+: (eth1|rf)' | grep -E '^[0-9]+:|RX|TX|[0-9]' | head -n 30"))
+
+        with subtest("probe K5: a fabric link flap, IPv6 addresses and the IPv6 session"):
+            def flap_check(machine, name, peer):
+                dev = links[name][peer]["interface"]
+                before = sh(machine, f"ip -6 addr show dev {dev} scope global; ip -4 addr show dev {dev}; sysctl net.ipv6.conf.{dev}.keep_addr_on_down", 600)
+                machine.succeed(f"ip link set {dev} down; sleep 1; ip link set {dev} up")
+                after = sh(machine, f"sleep 2; ip -6 addr show dev {dev} scope global; ip -4 addr show dev {dev}", 600)
+                v6up = seconds_until(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=90, interval=2)
+                v4 = seconds_until(machine, "vtysh -c 'show bgp ipv4 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=90, interval=2)
+                states = sh(machine, "vtysh -c 'show bgp summary' | grep -E 'Active|Connect|Idle|[0-9]+:[0-9]+:[0-9]+' | head -n 6", 600)
+                return f"before: {before} | after flap: {after} | v4 session back after {v4} s, v6 after {v6up} s | {states}"
+
+            finding("K5 h1 flap, default sysctl", flap_check(h1, "h1", "home"))
+            finding("K5 h1 addresses 90 s later", sh(h1, f"ip -6 addr show dev {links['h1']['home']['interface']} scope global"))
+            r = sh(h1, "timeout 120 systemctl restart ifstate.service; sleep 3; systemctl is-active ifstate.service", 400)
+            back = seconds_until(h1, all_up("h1"), limit=120, interval=2)
+            finding("K5 h1 after an IfState restart", f"{r}; all sessions up after {back} s")
+            dev2 = links["h2"]["home"]["interface"]
+            h2.succeed(f"sysctl -w net.ipv6.conf.{dev2}.keep_addr_on_down=1")
+            finding("K5 h2 flap, keep_addr_on_down=1", flap_check(h2, "h2", "home"))
+            h2.succeed(f"sysctl -w net.ipv6.conf.{dev2}.keep_addr_on_down=0")
+            h2.wait_until_succeeds(all_up("h2"), timeout=120)
+            finding("K5 h2 second flap, keep_addr_on_down=0 (control)", flap_check(h2, "h2", "home"))
+            h2.execute("timeout 120 systemctl restart ifstate.service")
+            h2.wait_until_succeeds(all_up("h2"), timeout=180)
+
+        with subtest("probe K8b: the systemd start limit of frr.service"):
+            finding("K8b unit settings", sh(h1, "systemctl show frr -p StartLimitBurst -p StartLimitIntervalUSec -p Restart -p RestartUSec"))
+            def quick(machine, n):
+                fails = 0
+                for _ in range(n):
+                    if machine.execute("systemctl restart frr")[0] != 0:
+                        fails += 1
+                    time.sleep(3)
+                state = machine.execute("systemctl is-active frr")[1].strip()
+                return fails, state
+            fails, state = quick(h1, 6)
+            finding("K8b 6 restarts 3 s apart, today", f"failed {fails}; frr {state}")
+            h1.execute("systemctl reset-failed frr; systemctl start frr")
+            h1.succeed("mkdir -p /run/systemd/system/frr.service.d; printf '[Unit]\\nStartLimitIntervalSec=0\\n' > /run/systemd/system/frr.service.d/probe.conf; systemctl daemon-reload")
+            fails, state = quick(h1, 12)
+            finding("K8b 12 restarts 3 s apart, StartLimitIntervalSec=0", f"failed {fails}; frr {state}")
+            h1.wait_until_succeeds(all_up("h1"), timeout=180)
+
+        with subtest("probe K8: a full FRR restart on the spine: who drops the route, and variants"):
+            ip_h2 = lo("h2")
+            poll = f"for i in $(seq 1 140); do echo \"$(date +%s.%N | cut -c1-14) $(ip -o route get {ip_h2} 2>&1 | head -c 70) | $(ip route show {ip_h2} | head -c 80)\"; sleep 0.2; done"
+            finding("K8 GR state h1<-home", sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | head -n 40", 1500))
+
+            def spine_restart(label, n, prepare=None):
+                lost = []
+                for i in range(n):
+                    if prepare:
+                        finding(f"K8 [{label}] prepare #{i + 1}", prepare())
+                    for m in [h1, home]:
+                        m.execute("systemctl stop kp 2>/dev/null; systemctl reset-failed kp 2>/dev/null; rm -f /tmp/kp")
+                        m.succeed(f"cat > /tmp/kp.sh <<'EOS'\n{poll}\nEOS")
+                        m.succeed("systemd-run --unit=kp -p StandardOutput=file:/tmp/kp $(command -v bash) /tmp/kp.sh")
+                    t0 = h1.succeed("date +%s").strip()
+                    r = tried(f"K8 {label}", lambda: loss_run(h1, ip_h2, 25, lambda: (home.succeed("systemctl restart frr"), "restarted")[1]))
+                    back = seconds_until(home, all_up("home"), limit=180, interval=2)
+                    def changes(machine):
+                        lines = machine.succeed("cat /tmp/kp").splitlines()
+                        out, last = [], None
+                        for line in lines:
+                            body = line.split(" ", 1)[1] if " " in line else line
+                            if body != last:
+                                out.append(line[:170])
+                                last = body
+                        return out[:14]
+                    finding(f"K8 [{label}] #{i + 1}", f"{r}; home up after {back} s")
+                    finding(f"K8 [{label}] #{i + 1} h1 route changes", changes(h1))
+                    finding(f"K8 [{label}] #{i + 1} home route changes", changes(home))
+                    finding(f"K8 [{label}] #{i + 1} h1 journal", sh(h1, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'bfd|graceful|stale|notification|state change|Established|down|restart' | head -n 14", 1800))
+                    lost.append(r["lost"] if r else None)
+                finding(f"K8 [{label}] summary", f"lost packets (20 ms apart): {lost}")
+
+            spine_restart("today", 4)
+
+            def gr_notification():
+                out = []
+                for m in [home, h1, h2]:
+                    out.append(f"{m.name}: " + vty(m, ["no bgp hard-administrative-reset", "bgp graceful-restart notification"]))
+                return " / ".join(out)
+            spine_restart("N-bit on, no hard admin reset", 4, gr_notification)
+
+            def no_bfd():
+                out = []
+                for m in [home, h1, h2]:
+                    lines = [f"no neighbor {n} bfd" for n in neighbors(m)]
+                    out.append(f"{m.name}: " + vty(m, lines))
+                return " / ".join(out)
+            spine_restart("BFD off on every session (diagnostic)", 3, no_bfd)
+            finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
 
     print("PROBE_PATHS_${lib.toUpper part}_OK")
   '';

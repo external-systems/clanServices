@@ -63,6 +63,10 @@ in rec {
       imports = [(import ./tests/vm/probe-paths.nix "e")];
       inherit clan;
     };
+    probe-paths-k = {
+      imports = [(import ./tests/vm/probe-paths.nix "k")];
+      inherit clan;
+    };
     # D75: a member that boots without its guard runs no FRR and holds
     # no BGP route; FRR starts by itself when the guard loads
     routed-fabric-fail-closed = {
