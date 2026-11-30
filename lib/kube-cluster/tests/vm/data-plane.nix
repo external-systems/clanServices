@@ -1135,58 +1135,44 @@ in {
             finding("L13 beta route get alpha fabric address", sh(beta, f"ip route get {FABRIC['alpha'][0]} from {b4} iif lo 2>&1 | head -n 2; ip route get {FABRIC['alpha'][0]}"))
             finding("L13 client pod netns on alpha", sh(alpha, f"nsenter -t {pid_a} -n sh -c 'ip -o link show eth0; ip route; ip -6 route'"))
             finding("L13 cilium agent MTU view on beta", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'mtu|Routing|Masquerad|Device' | head -n 12"))
-            def sweep(tag):
-                cases = [
-                    ("alpha host -> beta pod v4", alpha, b4, False, None),
-                    ("alpha host -> beta pod v6", alpha, b6, True, None),
-                    ("alpha client pod -> beta pod v4", alpha, b4, False, pid_a),
-                    ("beta client pod -> alpha host fabric address v4", beta, FABRIC["alpha"][0], False, pid_b),
-                ]
-                out = {}
-                for label, m, target, v6, pid in cases:
-                    try:
-                        out[label] = largest(m, target, v6, pid)
-                    except Exception as error:
-                        out[label] = f"probe error: {str(error)[:200]}"
-                finding(f"L13 [{tag}] largest DF packet that arrives", out)
+            # L2 (probe 2 fix candidate): LB-IPAM gives one owner per address and port
+            def lbsvc(name, port, vip, key=None):
+                ann = {"lbipam.cilium.io/ips": vip}
+                if key:
+                    ann["lbipam.cilium.io/sharing-key"] = key
+                return {"apiVersion": "v1", "kind": "Service",
+                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": ann},
+                        "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                                 "selector": {"app": "httpbin"}, "ports": [{"port": port, "targetPort": 8080}]}}
 
-            def drops(tag):
-                finding(f"L13 [{tag}] beta drop reasons", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg metrics list 2>/dev/null | grep -E 'drop_count_total' | grep -vE ' 0[.]0+$' | awk '{print $2, $3, $NF}' | head -n 10"))
+            def put_svc(obj):
+                alpha.succeed(f"cat > /tmp/{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+                return sh(alpha, f"kubectl apply -f /tmp/{obj['metadata']['name']}.json", 400)
 
-            sweep("today, pod MTU 1404, fabric link 1404")
-            drops("today")
-            # where the drop is: a monitor on beta while alpha's host sends one full-size ping to the pod
-            kc = alpha.succeed("printenv KUBECONFIG || echo /etc/rancher/k3s/k3s.yaml").strip()
-            agent_b = alpha.succeed("kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name").strip()
-            alpha.succeed(f"systemd-run --unit=mon -E KUBECONFIG={kc} -p StandardOutput=file:/tmp/mon $(command -v kubectl) -n kube-system exec {agent_b} -c cilium-agent -- timeout 12 cilium-dbg monitor -t drop")
-            time.sleep(3)
-            alpha.execute(f"ping -c 3 -i 0.5 -W 1 -M do -s {pmtu - 28} {b4}")
-            time.sleep(10)
-            finding("L13 cilium-dbg monitor -t drop on beta during a full-size ping", sh(alpha, "head -c 1500 /tmp/mon"))
-            # fix 1: fabric link MTU above the pod MTU (WireGuard over a 1500 underlay allows 1420)
-            link_mtu = {m.name: m.succeed("cat /sys/class/net/${fabricLink}/mtu").strip() for m in [alpha, beta]}
-            for m in [alpha, beta]:
-                m.succeed("ip link set ${fabricLink} mtu 1420")
-            time.sleep(3)
-            sweep("fix 1: fabric link 1420, pod MTU 1404")
-            finding("L13 [fix 1] TCP 1 MB pod -> pod and host -> pod", {
-                "pod->pod": alpha.execute(from_pod(shell["beta"], url(a4, 8080, "/bytes/1000000")) + " | wc -c")[1].strip(),
-                "host->pod": alpha.execute(f"curl -s --max-time 10 http://{b4}:8080/bytes/1000000 | wc -c")[1].strip(),
+            def got(name):
+                time.sleep(8)
+                return sh(alpha, f"kubectl get svc {name} -o jsonpath='{{.status.loadBalancer.ingress[*].ip}} | {{.status.conditions[*].reason}} {{.status.conditions[*].message}}'", 400)
+
+            cases = [
+                ("l2a", 80, "172.16.1.95", None, "first Service on .95:80"),
+                ("l2b", 80, "172.16.1.95", None, "second Service, same address and port, no sharing key (must not get it)"),
+                ("l2c", 81, "172.16.1.95", None, "third Service, same address, other port, no sharing key"),
+                ("l2d", 90, "172.16.1.96", "k1", "sharing key k1 on .96:90"),
+                ("l2e", 91, "172.16.1.96", "k1", "sharing key k1, same address, other port (may share)"),
+                ("l2f", 90, "172.16.1.96", "k1", "sharing key k1, same address and SAME port (must not get it)"),
+            ]
+            for name, port, vip, key, label in cases:
+                finding(f"L2 [{label}] apply", put_svc(lbsvc(name, port, vip, key)))
+                finding(f"L2 [{label}] address | condition", got(name))
+            finding("L2 restart the agents: owners stay?", sh(alpha, "kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 300))
+            time.sleep(15)
+            for name, _, _, _, label in cases:
+                finding(f"L2 after the restart [{name}]", got(name))
+            finding("L2 router reaches .95:80 (l2a) and .96:90 (l2d), .96:91 (l2e)", {
+                "l2a": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.95/get")[0] == 0,
+                "l2d": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:90/get")[0] == 0,
+                "l2e": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:91/get")[0] == 0,
             })
-            for m in [alpha, beta]:
-                m.succeed(f"ip link set ${fabricLink} mtu {link_mtu[m.name]}")
-            # fix 2: pod MTU 10 below the fabric link
-            finding("L13 [fix 2] set cilium mtu 1394", sh(alpha, "kubectl -n kube-system patch configmap cilium-config --type merge -p '{\"data\":{\"mtu\":\"1394\"}}' && kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 600))
-            for name in ["alpha", "beta"]:
-                alpha.succeed(f"kubectl delete pod {shell[name]} --wait=true --timeout=120s")
-            alpha.wait_until_succeeds("test $(kubectl get pod -l app=client --field-selector status.phase=Running -o name | wc -l) -ge 2", timeout=240)
-            time.sleep(10)
-            shell = {name: pod_on(name, "app=client") for name in ["alpha", "beta"]}
-            pid_a = netns_pid("alpha", shell["alpha"])
-            pid_b = netns_pid("beta", shell["beta"])
-            finding("L13 [fix 2] new client pod MTU", sh(alpha, f"nsenter -t {pid_a} -n cat /sys/class/net/eth0/mtu; ip -o link show cilium_host | grep -oE 'mtu [0-9]+'"))
-            sweep("fix 2: pod MTU 1394 (new client pods), fabric link 1404")
-            drops("fix 2")
 
     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
