@@ -65,3 +65,30 @@ once its node is deleted. Kube §9.1 is proven on both distros.
   `k8s-app=clustermesh-apiserver` by `io.cilium.k8s.policy.cluster`), which
   run 1 of 2026-11-29 could not show (the source was a link address then).
 - Run 6: fix 3 + the identity rule, then a 3-minute hold check.
+| 6 | `rke2-probe-mesh-cis`, fix 3 + identity rule | probe phase **held**; the suite then failed at the stock "cross-cluster pod ping" (CIS default network policy, KUBE-6, as in runs 3 and 5) | raw: `run-b-mesh-6.txt`; prototype `run-b.patch` |
+
+### Probe 4 verdict: VERIFIED-VM; fix 3 + the identity rule HOLDS (rke2, CIS)
+
+1. Cilium's BPF ip-masq-agent, as the Helm value renders it (ConfigMap
+   `ip-masq-agent` mounted at `/etc/config`), `nonMasqueradeCIDRs`
+   10.0.0.0/8 and 172.16.0.0/12: a pod keeps its pod address towards pod
+   and fabric-pool ranges, so the peer's Service ranges (D78: pod CIDRs) are
+   true for it. All agents Running.
+2. The peer's `clan-clustermesh-apiserver` policy admits the peer cluster's
+   `k8s-app=clustermesh-apiserver` by identity
+   (`io.cilium.k8s.policy.cluster=<peer>`) on 2379.
+
+- KVStoreMesh `1/1 remote clusters ready` on both sides (0.3 s / 11.6 s after
+  fix 3; 0.3 s after the rule), **ready in 18 of 18 checks over 3 minutes on
+  both sides**, `2/2 KVStoreMesh replicas connected`, **0 drops** on :2379.
+  Fix A (widen the ranges to the link range) was not needed.
+- Refuted on the way: fix 2 (`enable-masquerade-to-route-source`, Cilium
+  refuses it with BPF masquerade, run 3).
+- Not shown: that ordinary pod egress to a non-fabric host is still
+  masqueraded under fix 3 (my check printed nothing). It follows from
+  `nonMasqueradeCIDRs`, but a suite must prove it.
+- DP-K8: `fix-held` with (1) + (2). The design amendment: kube renders
+  `ipMasqAgent` with the pod and fabric ranges, and the mesh policy row
+  admits the peer's apiserver by identity.
+- Separate, stock: under the CIS profile a pod in `default` gets no
+  cross-cluster ping (the profile's `default-network-policy`), runs 3, 5, 6.
