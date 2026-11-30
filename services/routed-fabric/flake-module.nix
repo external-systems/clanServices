@@ -50,6 +50,15 @@ in rec {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
     };
+    # probes D and E (2026-11-30): two sites, one spine each
+    probe-paths-d = {
+      imports = [(import ./tests/vm/probe-paths.nix "d")];
+      inherit clan;
+    };
+    probe-paths-e = {
+      imports = [(import ./tests/vm/probe-paths.nix "e")];
+      inherit clan;
+    };
     # D75: a member that boots without its guard runs no FRR and holds
     # no BGP route; FRR starts by itself when the guard loads
     routed-fabric-fail-closed = {

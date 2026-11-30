@@ -1077,6 +1077,60 @@ in {
             router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
             router.fail("nc -z -w3 192.168.1.1 4179")
 
+        with subtest("probe E14/E13 (2026-11-30): one encryption, no encapsulation, BPF host routing, full-size pod packets"):
+            def finding(key, detail):
+                print(f"FINDING {key}: {detail}")
+
+            def sh(machine, cmd, limit=1500):
+                code, out = machine.execute(f"( {cmd} ) 2>&1")
+                return f"rc={code} {out.strip()[:limit]}"
+
+            def cap_start(machine, unit, iface, expr):
+                machine.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
+                machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pni {iface} -w /tmp/{unit} '{expr}'")
+                machine.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
+
+            def cap_count(machine, unit):
+                machine.execute(f"sleep 1; systemctl stop {unit}")
+                return len(machine.succeed(f"tcpdump -nr /tmp/{unit} 2>/dev/null || true").strip().splitlines())
+
+            config = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
+            finding("E14 cilium-config", {k: config.get(k) for k in ["routing-mode", "tunnel-protocol", "enable-wireguard", "enable-ipsec", "encryption-type", "enable-host-legacy-routing", "bpf-lb-mode", "enable-bpf-masquerade", "mtu", "devices"]})
+            for m in [alpha, beta]:
+                pod = alpha.succeed(f"kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={m.name} -o name").strip()
+                finding(f"E14 agent status on {m.name}", sh(alpha, f"kubectl -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status --verbose | grep -E 'Host Routing|Encryption|Routing:|Device Mode|Masquerading|Attach Mode'"))
+                finding(f"E14 tunnel or encryption links on {m.name}", sh(m, "ip -br link | grep -E 'cilium_(vxlan|geneve|wg|ipip)|tunl|sit|gre' || echo none"))
+            a4, b4 = ips["alpha"][0], ips["beta"][0]
+            # cross-node: on the WireGuard link the inner packet carries the pod addresses; no encapsulation inside
+            cap_start(alpha, "e14in", "${fabricLink}", f"host {a4} and host {b4}")
+            cap_start(alpha, "e14enc", "${fabricLink}", "udp port 8472 or udp port 6081 or ip proto 4 or ip proto 47 or ip6 proto 41 or ip6 proto 4")
+            cap_start(alpha, "e14und", "eth1", f"host {a4} or host {b4}")
+            cap_start(alpha, "e14wg", "eth1", "udp port ${toString fabricPort}")
+            for _ in range(3):
+                alpha.execute(from_pod(shell["alpha"], url(b4, 8080, "/bytes/50000")) + " >/dev/null")
+            finding("E14 cross-node pod flow, packets on the fabric link with pod addresses as the outer header", cap_count(alpha, "e14in"))
+            finding("E14 encapsulated packets inside the fabric link (must be 0)", cap_count(alpha, "e14enc"))
+            finding("E14 pod addresses in clear on the underlay (must be 0)", cap_count(alpha, "e14und"))
+            finding("E14 WireGuard packets on the underlay in the same window", cap_count(alpha, "e14wg"))
+            # DP-F19: a same-node flow never leaves the node
+            links_ = alpha.succeed("ip -o link | grep -oE '(rf[0-9a-f]{13}|eth1)' | sort -u").split()
+            web_a = ips["alpha"][0]
+            for i, link in enumerate(links_):
+                cap_start(alpha, f"e19{i}", link, f"host {web_a}")
+            for _ in range(3):
+                alpha.execute(from_pod(shell["alpha"], url(web_a, 8080, "/bytes/50000")) + " >/dev/null")
+            finding("E14/DP-F19 same-node pod flow on alpha, packets on each outside link (must be 0)", {link: cap_count(alpha, f"e19{i}") for i, link in enumerate(links_)})
+            # E13: full-size packets at the pod MTU with do-not-fragment, host to the far pod
+            pmtu = int(config.get("mtu", "0") or 0)
+            for src, dst in [(alpha, "beta"), (beta, "alpha")]:
+                p4, p6 = ips[dst]
+                ok4 = src.execute(f"ping -c 2 -W 2 -M do -s {pmtu - 28} {p4}")[0] == 0
+                ok6 = src.execute(f"ping -6 -c 2 -W 2 -M do -s {pmtu - 48} {p6}")[0] == 0
+                finding(f"E13 pod MTU {pmtu}: {src.name} host -> pod on {dst}, full size, DF", f"v4 {ok4} v6 {ok6}")
+            finding("E13 the fabric link MTU and the underlay MTU", sh(alpha, "ip -o link show ${fabricLink} | grep -oE 'mtu [0-9]+'; ip -o link show eth1 | grep -oE 'mtu [0-9]+'"))
+            big = alpha.execute(from_pod(shell["beta"], url(a4, 8080, "/bytes/1000000")) + " | wc -c")[1].strip()
+            finding("E13 1 MB body pod(beta) -> pod(alpha)", big)
+
     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
             beta.shutdown()
