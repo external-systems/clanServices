@@ -61,3 +61,17 @@
   backends for minutes. Probe next: flap, restart, poll `cilium-dbg bpf lb
   list` and the endpoint state every 2 s until the backend appears.
 - DP-K2 status: `broken` (rare, after a device flap); no fix probed.
+| 3 | `rke2-hostile`, part s2: X-6 guard presence | failed (2798 s), probe defect | `far4` came from the skipped S1 setup (NameError), so each round's restore step was skipped and later rounds started broken. Raw: `run-a-3.txt`. Fixed; rerun queued |
+
+### Probe 1, X-6 facts from run 3 (VERIFIED-VM, rke2)
+
+- Today, `systemctl stop nftables` or `nft flush ruleset`: 12 s later the
+  kube units still run (rke2-server, frr, haproxy active, forwarding on) and
+  the outsider reaches **22, 179, 6443, 9345, 9963, 10250** (none before).
+  The X-6 gap reproduces on rke2.
+- Variant B (`BindsTo=nftables.service` on the units), started from a broken
+  state: the units stop, but **6443 stays open** to the outsider: rke2's
+  kube-apiserver is a static pod under containerd and outlives
+  `rke2-server.service`. On rke2 a unit dependency alone does not close the
+  API; the guard must also cover the containers (or the verifier must hold
+  the packet path). Variant A (verifier unit + BindsTo + Upholds) did not run.
