@@ -56,3 +56,27 @@ DP-F14: `proven` with T1 (machines at home attach the home spine only).
 - fabric / plain WireGuard = **0.926**; plain WireGuard / underlay = 0.913.
   The fabric costs about 7 % against plain WireGuard on a direct link, same
   RTT. VM numbers, 1 vCPU leaves: relative only. Floor: owner (DP-F20).
+| 2 | `k3s-data-plane` + phase `probe E14/E13` | **passed** (531 s script) | raw: `run-e-2.txt`. Two probe defects (below); rerun `E14b` queued |
+
+### Probe 14 (run 2): VERIFIED-VM in part
+
+- cilium-config: `routing-mode native`, `enable-wireguard` and `enable-ipsec`
+  unset (no Cilium encryption), `enable-bpf-masquerade true`, `mtu 1404`,
+  devices `rflo… rf… eth1`. (`tunnel-protocol vxlan` is present but unused
+  under native routing.)
+- Agent on both nodes: `Routing: Network: Native  Host: BPF` (BPF host
+  routing in use, no legacy fallback). No `cilium_vxlan/geneve/wg/ipip`,
+  `tunl`, `sit` or `gre` link on either node.
+- Cross-node pod flow (3 x 50 KB): **0 pod-addressed packets in clear on the
+  underlay** while 842 WireGuard packets carried it: one encryption, by the
+  fabric.
+- DP-F19: a same-node pod flow put **0 packets** on eth1 and on the fabric link.
+- Defect: the capture INSIDE the fabric link filtered on the web pod on alpha,
+  not the client pod, so its 0 (and the 0 encapsulated) is not a result yet.
+
+### Probe 13, pod part (run 2): inconclusive
+
+- A 1 MB body pod(beta) -> pod(alpha) arrives whole (1000000 bytes).
+- Host -> far pod `ping -M do` at the pod MTU (1404): False in both families,
+  both directions. No small-ping control in run 2: the pods may simply not
+  answer ICMP from a host. Run E14b adds small-ping and TCP controls.
