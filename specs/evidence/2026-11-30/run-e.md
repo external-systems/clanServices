@@ -80,3 +80,32 @@ DP-F14: `proven` with T1 (machines at home attach the home spine only).
 - Host -> far pod `ping -M do` at the pod MTU (1404): False in both families,
   both directions. No small-ping control in run 2: the pods may simply not
   answer ICMP from a host. Run E14b adds small-ping and TCP controls.
+| 3 | `k3s-data-plane` + phase E14b (fixed filter, controls) | **passed** (533 s script) | raw: `run-e-3.txt`; prototype (runs D and E) `run-de.patch` |
+
+### Probe 14 verdict: VERIFIED-VM, holds
+
+- Inside the alpha-beta fabric link, a cross-node pod flow shows **173
+  packets whose outer header is the pod addresses** (client pod to web pod):
+  nothing wraps them. **0** VXLAN, Geneve, IPIP, GRE, SIT packets inside the
+  link. **0** pod-addressed packets in clear on the underlay, while 712
+  WireGuard packets carried the flow: one encryption, by the fabric link.
+- BPF host routing on both nodes (`Host: BPF`); no Cilium encryption; no
+  tunnel device. Same-node pod flow: 0 packets on eth1 and the fabric link.
+- DP-F15 and DP-F19: `proven` (k3s).
+
+### Probe 13, pod part: a GAP (host to remote pod at the pod MTU)
+
+| alpha host -> pod on beta (and back) | v4 | v6 |
+|---|---|---|
+| small ping (control) | True | True |
+| TCP to the pod's port (control) | True | - |
+| ping `-M do` at the pod MTU (1404) | **False** | **False** |
+
+- Same in both directions. Pod MTU 1404 = fabric link MTU 1404 (underlay
+  1500 minus 96). A full-size packet with DF between a node and a remote pod
+  does not arrive; a 1 MB TCP body pod to pod arrives (TCP sizes itself).
+- DP-F16 "no black hole by size" is `broken` for host-to-remote-pod at the
+  advertised pod MTU (UDP or ICMP at full size would vanish). Cause not
+  isolated (candidates: a route MTU Cilium sets below 1404, or an overhead
+  counted twice). Probe next: `ip route get <pod>` with `mtu`, a size sweep
+  (`-s` 1300..1376) to find the real limit, and pod-to-pod UDP at full size.
