@@ -1097,580 +1097,610 @@ in {
             closed = seconds_until(outsider, f"! nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
             verdict("K05d the pod on alpha refuses the outsider again once the namespace label is gone", closed is not None, f"refused after {closed} s")
 
-        with subtest("sender-truth probe S1: X-1 options and X-4"):
-            def finding(key, detail):
-                print(f"FINDING {key}: {detail}")
+        def finding(key, detail):
+            print(f"FINDING {key}: {detail}")
 
-            def tried(key, fn):
-                try:
-                    return fn()
-                except Exception as error:
-                    finding(key, f"probe error: {str(error)[:900]}")
-                    return None
+        def tried(key, fn):
+            try:
+                return fn()
+            except Exception as error:
+                finding(key, f"probe error: {str(error)[:900]}")
+                return None
 
-            def sh(machine, cmd, limit=1800):
-                code, out = machine.execute(f"( {cmd} ) 2>&1")
-                return f"rc={code} {out.strip()[:limit]}"
+        def sh(machine, cmd, limit=1800):
+            code, out = machine.execute(f"( {cmd} ) 2>&1")
+            return f"rc={code} {out.strip()[:limit]}"
 
-            def ok(machine, cmd):
-                return machine.execute(cmd)[0] == 0
+        def ok(machine, cmd):
+            return machine.execute(cmd)[0] == 0
 
-            def put(machine, path, text, mode="0644"):
-                blob = base64.b64encode(textwrap.dedent(text).lstrip("\n").encode()).decode()
-                machine.succeed(f"mkdir -p $(dirname {path}) && echo {blob} | base64 -d > {path} && chmod {mode} {path}")
+        def put(machine, path, text, mode="0644"):
+            blob = base64.b64encode(textwrap.dedent(text).lstrip("\n").encode()).decode()
+            machine.succeed(f"mkdir -p $(dirname {path}) && echo {blob} | base64 -d > {path} && chmod {mode} {path}")
 
-            def agent(cmd, limit=1800):
-                pod = f"$({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name)"
-                return sh(alpha, f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
+        def agent(cmd, limit=1800):
+            pod = f"$({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name)"
+            return sh(alpha, f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
 
-            hostile4, hostile6 = pod_ips("hostile")
-            far4, far6 = "192.168.2.66", "fd00:2::66"
-            DENY4 = ["192.168.77.0/24", "10.1.0.0/16"]
-            DENY6 = ["fd00:77::/64", "fd10:1::/56"]
-            SOURCES4 = [
-                ("real", outsider_ip),
-                ("beta-fabric", fabric["beta"]["ipv4"]),
-                ("beta-pod", hostile4),
-                ("beta-underlay", underlay["beta"]),
-                ("mallory-fabric", fabric["mallory"]["ipv4"]),
-            ]
-            SOURCES6 = [("beta-fabric6", fabric["beta"]["ipv6"]), ("beta-pod6", hostile6)]
+        PROBE_PART = "s1"  # "s1": baseline, X-4, b4b, LBR; "s2": X-6 only
+        RUN_ALL = False  # run A2/A3: the k3s-only option sweep is settled
+        if PROBE_PART == "s1":
+            with subtest("sender-truth probe S1: X-1 options and X-4"):
+                def finding(key, detail):
+                    print(f"FINDING {key}: {detail}")
 
-            # ---------------- setup ----------------
-            alpha.succeed(
-                f"{KUBECTL} run open-alpha --image=busybox:1.36.1 --restart=Always --labels=app=open-alpha,clan.lol/outside=allow "
-                f"--overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- httpd -f -p 8080 -h /tmp"
-            )
-            alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/open-alpha --timeout=120s", timeout=300)
-            open4, open6 = pod_ips("open-alpha")
-            front = {
-                "apiVersion": "v1",
-                "kind": "Service",
-                "metadata": {"name": "front", "labels": {"clan.lol/pool": "owned"}},
-                "spec": {
-                    "type": "LoadBalancer",
-                    "externalTrafficPolicy": "Local",
-                    "selector": {"app": "open-alpha"},
-                    "ports": [{"port": 8080, "targetPort": 8080}],
-                    "loadBalancerSourceRanges": [outsider_ip + "/32"],
-                },
-            }
-            finding("X1 setup: Service front (pool owned, ranges = the outsider)", sh(alpha, f"echo '{json.dumps(front)}' | {KUBECTL} apply -f -"))
-            tried("X1 setup vip", lambda: alpha.wait_until_succeeds(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep . >/dev/null", timeout=120))
-            vip = alpha.execute(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}'")[1].strip() or "192.0.2.145"
-            front_port = alpha.execute(f"{KUBECTL} get svc front -o jsonpath='{{.spec.ports[0].nodePort}}'")[1].strip()
-            finding("X1 setup: front", f"vip {vip} nodePort {front_port}; open-alpha {open4} {open6}; hostile-alpha {alpha_pod4} {alpha_pod6}; hostile(beta) {hostile4} {hostile6}")
+                def tried(key, fn):
+                    try:
+                        return fn()
+                    except Exception as error:
+                        finding(key, f"probe error: {str(error)[:900]}")
+                        return None
 
-            outsider.succeed("sysctl -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2")
-            for target in [alpha_pod4, open4, vip]:
-                outsider.succeed(f"ip route replace {target}/32 via {underlay['alpha']}")
-            outsider.succeed(f"ip -6 route replace {alpha_pod6}/128 via {link_local['alpha']} dev eth1")
-            outsider.succeed("systemd-run --unit=st-sink $(command -v nc) -4 -lk 9000")
+                def sh(machine, cmd, limit=1800):
+                    code, out = machine.execute(f"( {cmd} ) 2>&1")
+                    return f"rc={code} {out.strip()[:limit]}"
 
-            # mallory, a hostile root on a fabric leaf: widen its ACL, route the pods to the spine, drop its own guard
-            def mallory_setup():
-                peer, allowed = mallory.succeed(f"wg show {mallory_alpha} allowed-ips").strip().split("\t")
-                mallory.succeed(f"wg set {mallory_alpha} peer {peer} allowed-ips {allowed.replace(' ', ',')},{open4}/32,{alpha_pod4}/32")
-                for target in [open4, alpha_pod4]:
-                    mallory.succeed(f"ip route replace {target} via {alpha_on_mallory_link4} dev {mallory_alpha}")
-                mallory.execute(f"nft delete table {FABRIC_TABLE}")
+                def ok(machine, cmd):
+                    return machine.execute(cmd)[0] == 0
 
-            tried("X1 setup mallory", mallory_setup)
+                def put(machine, path, text, mode="0644"):
+                    blob = base64.b64encode(textwrap.dedent(text).lstrip("\n").encode()).decode()
+                    machine.succeed(f"mkdir -p $(dirname {path}) && echo {blob} | base64 -d > {path} && chmod {mode} {path}")
 
-            # X-4: a second outside link on alpha (eth2, VLAN 2) and the host `far` behind it
-            def forward_setup():
-                alpha.succeed("ip link set eth2 up; ip addr replace 192.168.2.1/24 dev eth2; ip -6 addr replace fd00:2::1/64 dev eth2 nodad; ip -6 addr replace fd00:1::1/64 dev eth1 nodad")
-                outsider.succeed("ip -6 addr replace fd00:1::66/64 dev eth1 nodad; ip route replace 192.168.2.0/24 via 192.168.1.1; ip -6 route replace fd00:2::/64 via fd00:1::1")
-                far.succeed("ip -6 addr replace fd00:2::66/64 dev eth1 nodad; ip route replace 192.168.1.0/24 via 192.168.2.1; ip -6 route replace fd00:1::/64 via fd00:2::1")
-                far.succeed("systemd-run --unit=st-far4 $(command -v nc) -4 -lk 9100; systemd-run --unit=st-far6 $(command -v nc) -6 -lk 9101")
-                outsider.succeed("systemd-run --unit=st-out4 $(command -v nc) -4 -lk 9100")
-                finding("X4 setup", sh(alpha, "ip -br addr show dev eth2; ip -br addr show dev eth1; sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding net.ipv4.conf.eth2.forwarding net.ipv4.conf.all.rp_filter; nft list chain inet nixos-fw forward 2>&1 | head -n 20"))
+                def agent(cmd, limit=1800):
+                    pod = f"$({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name)"
+                    return sh(alpha, f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
 
-            tried("X4 setup", forward_setup)
+                hostile4, hostile6 = pod_ips("hostile")
+                far4, far6 = "192.168.2.66", "fd00:2::66"
+                DENY4 = ["192.168.77.0/24", "10.1.0.0/16"]
+                DENY6 = ["fd00:77::/64", "fd10:1::/56"]
+                SOURCES4 = [
+                    ("real", outsider_ip),
+                    ("beta-fabric", fabric["beta"]["ipv4"]),
+                    ("beta-pod", hostile4),
+                    ("beta-underlay", underlay["beta"]),
+                    ("mallory-fabric", fabric["mallory"]["ipv4"]),
+                ]
+                SOURCES6 = [("beta-fabric6", fabric["beta"]["ipv6"]), ("beta-pod6", hostile6)]
 
-            def st_forward(label):
-                res = {
-                    "outsider pings far (IPv4)": ok(outsider, f"ping -c 2 -W 1 {far4}"),
-                    "outsider TCP to far (IPv4)": ok(outsider, f"nc -z -w 2 {far4} 9100"),
-                    "outsider pings far (IPv6)": ok(outsider, f"ping -6 -c 2 -W 1 {far6}"),
-                    "outsider TCP to far (IPv6)": ok(outsider, f"nc -z -w 2 {far6} 9101"),
-                    "far TCP to outsider (IPv4)": ok(far, f"nc -z -w 2 {outsider_ip} 9100"),
+                # ---------------- setup ----------------
+                alpha.succeed(
+                    f"{KUBECTL} run open-alpha --image=busybox:1.36.1 --restart=Always --labels=app=open-alpha,clan.lol/outside=allow "
+                    f"--overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- httpd -f -p 8080 -h /tmp"
+                )
+                alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/open-alpha --timeout=120s", timeout=300)
+                open4, open6 = pod_ips("open-alpha")
+                front = {
+                    "apiVersion": "v1",
+                    "kind": "Service",
+                    "metadata": {"name": "front", "labels": {"clan.lol/pool": "owned"}},
+                    "spec": {
+                        "type": "LoadBalancer",
+                        "externalTrafficPolicy": "Local",
+                        "selector": {"app": "open-alpha"},
+                        "ports": [{"port": 8080, "targetPort": 8080}],
+                        "loadBalancerSourceRanges": [outsider_ip + "/32"],
+                    },
                 }
-                finding(f"X4 [{label}] alpha forwards between its two outside links", res)
+                finding("X1 setup: Service front (pool owned, ranges = the outsider)", sh(alpha, f"echo '{json.dumps(front)}' | {KUBECTL} apply -f -"))
+                tried("X1 setup vip", lambda: alpha.wait_until_succeeds(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep . >/dev/null", timeout=120))
+                vip = alpha.execute(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}'")[1].strip() or "192.0.2.145"
+                front_port = alpha.execute(f"{KUBECTL} get svc front -o jsonpath='{{.spec.ports[0].nodePort}}'")[1].strip()
+                finding("X1 setup: front", f"vip {vip} nodePort {front_port}; open-alpha {open4} {open6}; hostile-alpha {alpha_pod4} {alpha_pod6}; hostile(beta) {hostile4} {hostile6}")
 
-            # ---------------- the attack and its controls ----------------
-            def st_attack(label, mallory_too=False):
-                ns = pod_netns(alpha, "hostile-alpha")
-                alpha.execute("systemctl stop st-cap 2>/dev/null; systemctl reset-failed st-cap 2>/dev/null; rm -f /tmp/st-cap")
-                alpha.succeed(f"systemd-run --unit=st-cap $(command -v ip) {ns[3:]} $(command -v tcpdump) -pUni eth0 -w /tmp/st-cap 'dst host {alpha_pod4} or dst host {alpha_pod6}'")
-                alpha.wait_until_succeeds("test -s /tmp/st-cap", timeout=20)
-                for _, src in SOURCES4:
-                    if src != outsider_ip:
-                        outsider.succeed(f"ip addr add {src}/32 dev lo")
-                    outsider.execute(f"ping -c 2 -W 1 -I {src} {alpha_pod4}; nc -z -w 2 -s {src} {alpha_pod4} 8080")
-                    if src != outsider_ip:
-                        outsider.succeed(f"ip addr del {src}/32 dev lo")
-                for _, src in SOURCES6:
-                    outsider.succeed(f"ip -6 addr add {src}/128 dev lo nodad")
-                    outsider.execute(f"ping -6 -c 2 -W 1 -I {src} {alpha_pod6}; nc -z -w 2 -s {src} {alpha_pod6} 8080")
-                    outsider.succeed(f"ip -6 addr del {src}/128 dev lo")
-                names = SOURCES4 + SOURCES6
-                if mallory_too:
-                    # a fabric member forging a pod address over its own fabric link
-                    mallory.execute(f"ip addr add 10.1.1.254/32 dev lo; ping -c 2 -W 1 -I 10.1.1.254 {alpha_pod4}; ip addr del 10.1.1.254/32 dev lo")
-                    names = names + [("mallory-forging-a-pod-over-the-fabric", "10.1.1.254")]
-                alpha.execute("sleep 1; systemctl stop st-cap")
-                lines = alpha.succeed("tcpdump -nr /tmp/st-cap 2>/dev/null || true").splitlines()
-                counts = {}
-                for name, src in names:
-                    counts[name] = sum(1 for line in lines if len(line.split()) > 2 and (line.split()[2] == src or line.split()[2].startswith(src + ".")))
-                finding(f"X1 [{label}] packets inside the UNLABELLED pod on alpha, by forged source", counts)
-                return counts
+                outsider.succeed("sysctl -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2")
+                for target in [alpha_pod4, open4, vip]:
+                    outsider.succeed(f"ip route replace {target}/32 via {underlay['alpha']}")
+                outsider.succeed(f"ip -6 route replace {alpha_pod6}/128 via {link_local['alpha']} dev eth1")
+                outsider.succeed("systemd-run --unit=st-sink $(command -v nc) -4 -lk 9000")
 
-            def st_controls(label):
-                res: dict[str, object] = {
-                    "member beta (host) to the pod on alpha": ok(beta, f"nc -z -w 3 {alpha_pod4} 8080"),
-                    "alpha (host) to its own pod": ok(alpha, f"nc -z -w 3 {alpha_pod4} 8080"),
-                    "pod on beta to the pod on alpha": ok(beta, f"{in_pod} nc -z -w 3 {alpha_pod4} 8080"),
-                    "pod on beta to the pod on alpha (IPv6)": ok(beta, f"{in_pod} nc -z -w 3 {alpha_pod6} 8080"),
-                    "pod on alpha to the pod on beta": ok(alpha, f"{in_pod_alpha} nc -z -w 3 {web4} 8080"),
-                    "mallory (fabric, not a member) to the LABELLED pod": ok(mallory, f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {open4} 8080"),
-                    "outsider (real source) to the LABELLED pod, direct": ok(outsider, f"nc -z -w 3 {open4} 8080"),
-                    "outsider (real source) to the LB front of the LABELLED pod": ok(outsider, f"nc -z -w 3 {vip} 8080"),
-                    "outsider (real source) to the UNLABELLED pod (must be False)": ok(outsider, f"nc -z -w 3 {alpha_pod4} 8080"),
-                    "mallory to the UNLABELLED pod (must be False)": ok(mallory, f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {alpha_pod4} 8080"),
-                    "node health alpha to beta (ping fabric address)": ok(alpha, f"ping -c 1 -W 2 {fabric['beta']['ipv4']}"),
-                    "pod on alpha TCP to the outsider": ok(alpha, f"{in_pod_alpha} nc -z -w 3 {outsider_ip} 9000"),
-                }
-                capture(outsider, "st-egress", "eth1", "in", f"icmp and dst host {outsider_ip}")
-                alpha.execute(f"{in_pod_alpha} ping -c 2 -W 1 {outsider_ip}")
-                seen = captured(outsider, "st-egress")
-                res["source of the pod on alpha as the outsider sees it"] = sorted({line.split()[2] for line in seen if len(line.split()) > 2})
-                finding(f"X1 [{label}] controls", res)
-                return res
+                # mallory, a hostile root on a fabric leaf: widen its ACL, route the pods to the spine, drop its own guard
+                def mallory_setup():
+                    peer, allowed = mallory.succeed(f"wg show {mallory_alpha} allowed-ips").strip().split("\t")
+                    mallory.succeed(f"wg set {mallory_alpha} peer {peer} allowed-ips {allowed.replace(' ', ',')},{open4}/32,{alpha_pod4}/32")
+                    for target in [open4, alpha_pod4]:
+                        mallory.succeed(f"ip route replace {target} via {alpha_on_mallory_link4} dev {mallory_alpha}")
+                    mallory.execute(f"nft delete table {FABRIC_TABLE}")
 
-            def round_of(label, mallory_too=False):
-                tried(f"X1 [{label}] attack", lambda: st_attack(label, mallory_too))
-                tried(f"X1 [{label}] controls", lambda: st_controls(label))
+                tried("X1 setup mallory", mallory_setup)
 
-            config0 = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get configmap cilium-config -o json"))["data"]
-            KEYS = ["enable-host-legacy-routing", "enable-tcx", "bpf-filter-priority", "enable-xdp-prefilter", "bpf-lb-acceleration"]
-            devices0 = config0.get("devices", "")
-            finding("X1 cilium-config before", {key: config0.get(key) for key in KEYS + ["devices", "enable-bpf-masquerade", "routing-mode", "direct-routing-device"]})
+                # X-4: a second outside link on alpha (eth2, VLAN 2) and the host `far` behind it
+                def forward_setup():
+                    alpha.succeed("ip link set eth2 up; ip addr replace 192.168.2.1/24 dev eth2; ip -6 addr replace fd00:2::1/64 dev eth2 nodad; ip -6 addr replace fd00:1::1/64 dev eth1 nodad")
+                    outsider.succeed("ip -6 addr replace fd00:1::66/64 dev eth1 nodad; ip route replace 192.168.2.0/24 via 192.168.1.1; ip -6 route replace fd00:2::/64 via fd00:1::1")
+                    far.succeed("ip -6 addr replace fd00:2::66/64 dev eth1 nodad; ip route replace 192.168.1.0/24 via 192.168.2.1; ip -6 route replace fd00:1::/64 via fd00:2::1")
+                    far.succeed("systemd-run --unit=st-far4 $(command -v nc) -4 -lk 9100; systemd-run --unit=st-far6 $(command -v nc) -6 -lk 9101")
+                    outsider.succeed("systemd-run --unit=st-out4 $(command -v nc) -4 -lk 9100")
+                    finding("X4 setup", sh(alpha, "ip -br addr show dev eth2; ip -br addr show dev eth1; sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding net.ipv4.conf.eth2.forwarding net.ipv4.conf.all.rp_filter; nft list chain inet nixos-fw forward 2>&1 | head -n 20"))
 
-            def st_cilium(label, changes):
-                patch = {key: config0.get(key) for key in KEYS}
-                patch.update(changes)
-                body = json.dumps({"data": patch})
-                alpha.succeed(f"{KUBECTL} -n kube-system patch configmap cilium-config --type merge -p '{body}'")
-                alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
-                alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
-                beta.wait_until_succeeds(f"{in_pod} curl -s -m 5 -o /dev/null http://{web4}:8080/", timeout=300)
-                alpha.succeed("sleep 45")
-                finding(f"X1 [{label}] agent status", agent("cilium-dbg status --verbose | grep -E 'Devices|Host Routing|Attach Mode|Masquerading|XDP Acceleration|Routing:|Device Mode'"))
-                finding(f"X1 [{label}] bpftool net show dev eth1", sh(alpha, "bpftool net show dev eth1"))
+                tried("X4 setup", forward_setup)
 
-            def st_key(cidr):
-                net = ipaddress.ip_network(cidr)
-                raw = net.prefixlen.to_bytes(4, "little") + net.network_address.packed
-                return " ".join(f"{b:02x}" for b in raw)
+                def st_forward(label):
+                    res = {
+                        "outsider pings far (IPv4)": ok(outsider, f"ping -c 2 -W 1 {far4}"),
+                        "outsider TCP to far (IPv4)": ok(outsider, f"nc -z -w 2 {far4} 9100"),
+                        "outsider pings far (IPv6)": ok(outsider, f"ping -6 -c 2 -W 1 {far6}"),
+                        "outsider TCP to far (IPv6)": ok(outsider, f"nc -z -w 2 {far6} 9101"),
+                        "far TCP to outsider (IPv4)": ok(far, f"nc -z -w 2 {outsider_ip} 9100"),
+                    }
+                    finding(f"X4 [{label}] alpha forwards between its two outside links", res)
 
-            def st_hits():
-                return sh(alpha, "bpftool map dump pinned /sys/fs/bpf/stmaps/deny4 | tr -d '\\n' | tr -s ' '; echo; bpftool map dump pinned /sys/fs/bpf/stmaps/deny6 | tr -d '\\n' | tr -s ' '", 1200)
+                # ---------------- the attack and its controls ----------------
+                def st_attack(label, mallory_too=False):
+                    ns = pod_netns(alpha, "hostile-alpha")
+                    alpha.execute("systemctl stop st-cap 2>/dev/null; systemctl reset-failed st-cap 2>/dev/null; rm -f /tmp/st-cap")
+                    alpha.succeed(f"systemd-run --unit=st-cap $(command -v ip) {ns[3:]} $(command -v tcpdump) -pUni eth0 -w /tmp/st-cap 'dst host {alpha_pod4} or dst host {alpha_pod6}'")
+                    alpha.wait_until_succeeds("test -s /tmp/st-cap", timeout=20)
+                    for _, src in SOURCES4:
+                        if src != outsider_ip:
+                            outsider.succeed(f"ip addr add {src}/32 dev lo")
+                        outsider.execute(f"ping -c 2 -W 1 -I {src} {alpha_pod4}; nc -z -w 2 -s {src} {alpha_pod4} 8080")
+                        if src != outsider_ip:
+                            outsider.succeed(f"ip addr del {src}/32 dev lo")
+                    for _, src in SOURCES6:
+                        outsider.succeed(f"ip -6 addr add {src}/128 dev lo nodad")
+                        outsider.execute(f"ping -6 -c 2 -W 1 -I {src} {alpha_pod6}; nc -z -w 2 -s {src} {alpha_pod6} 8080")
+                        outsider.succeed(f"ip -6 addr del {src}/128 dev lo")
+                    names = SOURCES4 + SOURCES6
+                    if mallory_too:
+                        # a fabric member forging a pod address over its own fabric link
+                        mallory.execute(f"ip addr add 10.1.1.254/32 dev lo; ping -c 2 -W 1 -I 10.1.1.254 {alpha_pod4}; ip addr del 10.1.1.254/32 dev lo")
+                        names = names + [("mallory-forging-a-pod-over-the-fabric", "10.1.1.254")]
+                    alpha.execute("sleep 1; systemctl stop st-cap")
+                    lines = alpha.succeed("tcpdump -nr /tmp/st-cap 2>/dev/null || true").splitlines()
+                    counts = {}
+                    for name, src in names:
+                        counts[name] = sum(1 for line in lines if len(line.split()) > 2 and (line.split()[2] == src or line.split()[2].startswith(src + ".")))
+                    finding(f"X1 [{label}] packets inside the UNLABELLED pod on alpha, by forged source", counts)
+                    return counts
 
-            # ---------------- facts ----------------
-            finding("X1 info kernel", sh(alpha, "uname -r"))
-            finding("X1 info agent flags", agent("cilium-agent --help | grep -iE 'prefilter|xdp|tcx|filter-prio|legacy-routing|host-firewall|source-ip-verif|policy-cidr-match'", 3000))
-            finding("X1 info agent status (eth1 not a device)", agent("cilium-dbg status --verbose | grep -E 'Devices|Host Routing|Attach Mode|Masquerading|XDP Acceleration|Routing:|Device Mode'"))
-            finding("X1 info bpftool net show", sh(alpha, "bpftool net show", 3000))
-            finding("X1 info ipcache on alpha (identity != world)", agent("cilium-dbg bpf ipcache list | grep -vE 'identity=(2|9|10) ' ", 4000))
-            finding("X1 info ipcache world entries", agent("cilium-dbg bpf ipcache list | grep -E 'identity=(2|9|10) ' ", 1500))
-            finding("X1 info prefilter (off)", agent("cilium-dbg prefilter list"))
-            finding("X1 info eth1 driver", sh(alpha, "ethtool -i eth1 | head -n 3; ethtool -l eth1 | tail -n 5; nproc"))
+                def st_controls(label):
+                    res: dict[str, object] = {
+                        "member beta (host) to the pod on alpha": ok(beta, f"nc -z -w 3 {alpha_pod4} 8080"),
+                        "alpha (host) to its own pod": ok(alpha, f"nc -z -w 3 {alpha_pod4} 8080"),
+                        "pod on beta to the pod on alpha": ok(beta, f"{in_pod} nc -z -w 3 {alpha_pod4} 8080"),
+                        "pod on beta to the pod on alpha (IPv6)": ok(beta, f"{in_pod} nc -z -w 3 {alpha_pod6} 8080"),
+                        "pod on alpha to the pod on beta": ok(alpha, f"{in_pod_alpha} nc -z -w 3 {web4} 8080"),
+                        "mallory (fabric, not a member) to the LABELLED pod": ok(mallory, f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {open4} 8080"),
+                        "outsider (real source) to the LABELLED pod, direct": ok(outsider, f"nc -z -w 3 {open4} 8080"),
+                        "outsider (real source) to the LB front of the LABELLED pod": ok(outsider, f"nc -z -w 3 {vip} 8080"),
+                        "outsider (real source) to the UNLABELLED pod (must be False)": ok(outsider, f"nc -z -w 3 {alpha_pod4} 8080"),
+                        "mallory to the UNLABELLED pod (must be False)": ok(mallory, f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {alpha_pod4} 8080"),
+                        "node health alpha to beta (ping fabric address)": ok(alpha, f"ping -c 1 -W 2 {fabric['beta']['ipv4']}"),
+                        "pod on alpha TCP to the outsider": ok(alpha, f"{in_pod_alpha} nc -z -w 3 {outsider_ip} 9000"),
+                    }
+                    capture(outsider, "st-egress", "eth1", "in", f"icmp and dst host {outsider_ip}")
+                    alpha.execute(f"{in_pod_alpha} ping -c 2 -W 1 {outsider_ip}")
+                    seen = captured(outsider, "st-egress")
+                    res["source of the pod on alpha as the outsider sees it"] = sorted({line.split()[2] for line in seen if len(line.split()) > 2})
+                    finding(f"X1 [{label}] controls", res)
+                    return res
 
-            # X-4 fix prototype: one default-deny forward table, opened for declared link pairs
-            FORWARD_GUARD = f"""
-                table inet st-forward
-                delete table inet st-forward
-                table inet st-forward {{
-                  chain forward {{
-                    type filter hook forward priority filter - 10; policy drop;
-                    iifname {{ "lxc*", "cilium*" }} oifname {{ "lxc*", "cilium*" }} counter accept comment "pair pods-pods"
-                    iifname {{ "lxc*", "cilium*" }} oifname {{ "{alpha_beta}", "{alpha_mallory}" }} counter accept comment "pair pods-fabric"
-                    iifname {{ "{alpha_beta}", "{alpha_mallory}" }} oifname {{ "lxc*", "cilium*" }} counter accept comment "pair fabric-pods"
-                    iifname {{ "{alpha_beta}", "{alpha_mallory}" }} oifname {{ "{alpha_beta}", "{alpha_mallory}" }} counter accept comment "pair fabric-fabric"
-                    iifname {{ "lxc*", "cilium*" }} oifname "eth1" counter accept comment "pair pods-uplink"
-                    iifname "eth1" oifname {{ "lxc*", "cilium*" }} ct state established,related counter accept comment "pair uplink-pods replies"
-                    counter drop comment "forward: no declared pair"
-                  }}
-                }}
-            """
+                def round_of(label, mallory_too=False):
+                    tried(f"X1 [{label}] attack", lambda: st_attack(label, mallory_too))
+                    tried(f"X1 [{label}] controls", lambda: st_controls(label))
 
-            def forward_guard_round(label):
-                put(alpha, "/run/st/forward.nft", FORWARD_GUARD)
-                finding(f"X4 [{label}] guard loaded", sh(alpha, "nft -f /run/st/forward.nft && echo loaded"))
-                st_forward(label + ", forward guard ON")
-                ok(mallory, f"ping -c 3 -W 1 {fabric['beta']['ipv4']}")
-                finding(f"X4 [{label}] fabric relay through the spine with the guard (mallory pings beta)", ok(mallory, f"ping -c 3 -W 1 {fabric['beta']['ipv4']}"))
-                tried(f"X4 [{label}] controls", lambda: st_controls(label + ", forward guard ON"))
-                finding(f"X4 [{label}] what the forward hook saw", sh(alpha, "nft list table inet st-forward | grep counter", 2500))
-                alpha.execute("nft delete table inet st-forward")
+                config0 = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get configmap cilium-config -o json"))["data"]
+                KEYS = ["enable-host-legacy-routing", "enable-tcx", "bpf-filter-priority", "enable-xdp-prefilter", "bpf-lb-acceleration"]
+                devices0 = config0.get("devices", "")
+                finding("X1 cilium-config before", {key: config0.get(key) for key in KEYS + ["devices", "enable-bpf-masquerade", "routing-mode", "direct-routing-device"]})
 
+                def st_cilium(label, changes):
+                    patch = {key: config0.get(key) for key in KEYS}
+                    patch.update(changes)
+                    body = json.dumps({"data": patch})
+                    alpha.succeed(f"{KUBECTL} -n kube-system patch configmap cilium-config --type merge -p '{body}'")
+                    alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
+                    alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
+                    beta.wait_until_succeeds(f"{in_pod} curl -s -m 5 -o /dev/null http://{web4}:8080/", timeout=300)
+                    alpha.succeed("sleep 45")
+                    finding(f"X1 [{label}] agent status", agent("cilium-dbg status --verbose | grep -E 'Devices|Host Routing|Attach Mode|Masquerading|XDP Acceleration|Routing:|Device Mode'"))
+                    finding(f"X1 [{label}] bpftool net show dev eth1", sh(alpha, "bpftool net show dev eth1"))
 
-            def bpf_load():
-                finding("X1 [bpf] load", sh(alpha, "bpftool prog loadall /etc/sender-truth.o /sys/fs/bpf/st pinmaps /sys/fs/bpf/stmaps && ls /sys/fs/bpf/st /sys/fs/bpf/stmaps"))
-                for cidr in DENY4:
-                    alpha.succeed(f"bpftool map update pinned /sys/fs/bpf/stmaps/deny4 key hex {st_key(cidr)} value hex 00 00 00 00 00 00 00 00")
-                for cidr in DENY6:
-                    alpha.succeed(f"bpftool map update pinned /sys/fs/bpf/stmaps/deny6 key hex {st_key(cidr)} value hex 00 00 00 00 00 00 00 00")
+                def st_key(cidr):
+                    net = ipaddress.ip_network(cidr)
+                    raw = net.prefixlen.to_bytes(4, "little") + net.network_address.packed
+                    return " ".join(f"{b:02x}" for b in raw)
 
-            tried("X1 [bpf] load", bpf_load)
+                def st_hits():
+                    return sh(alpha, "bpftool map dump pinned /sys/fs/bpf/stmaps/deny4 | tr -d '\\n' | tr -s ' '; echo; bpftool map dump pinned /sys/fs/bpf/stmaps/deny6 | tr -d '\\n' | tr -s ' '", 1200)
 
-            # ---------------- the LAN link becomes a Cilium device (as D71 does on a real node) ----------------
-            tried("X1 device", lambda: st_cilium("eth1 becomes a Cilium device", {"devices": (devices0 + " eth1").strip()}))
+                # ---------------- facts ----------------
+                finding("X1 info kernel", sh(alpha, "uname -r"))
+                finding("X1 info agent flags", agent("cilium-agent --help | grep -iE 'prefilter|xdp|tcx|filter-prio|legacy-routing|host-firewall|source-ip-verif|policy-cidr-match'", 3000))
+                finding("X1 info agent status (eth1 not a device)", agent("cilium-dbg status --verbose | grep -E 'Devices|Host Routing|Attach Mode|Masquerading|XDP Acceleration|Routing:|Device Mode'"))
+                finding("X1 info bpftool net show", sh(alpha, "bpftool net show", 3000))
+                finding("X1 info ipcache on alpha (identity != world)", agent("cilium-dbg bpf ipcache list | grep -vE 'identity=(2|9|10) ' ", 4000))
+                finding("X1 info ipcache world entries", agent("cilium-dbg bpf ipcache list | grep -E 'identity=(2|9|10) ' ", 1500))
+                finding("X1 info prefilter (off)", agent("cilium-dbg prefilter list"))
+                finding("X1 info eth1 driver", sh(alpha, "ethtool -i eth1 | head -n 3; ethtool -l eth1 | tail -n 5; nproc"))
 
-            # ---------------- baseline: the gap ----------------
-            round_of("0: eth1 IS a Cilium device, no filter (the gap)", mallory_too=True)
-            st_forward("0: eth1 a device, no forward guard")
-            tried("X4 0", lambda: forward_guard_round("0: eth1 a device"))
+                # X-4 fix prototype: one default-deny forward table, opened for declared link pairs
+                FORWARD_GUARD = f"""
+                    table inet st-forward
+                    delete table inet st-forward
+                    table inet st-forward {{
+                      chain forward {{
+                        type filter hook forward priority filter - 10; policy drop;
+                        iifname {{ "lxc*", "cilium*" }} oifname {{ "lxc*", "cilium*" }} counter accept comment "pair pods-pods"
+                        iifname {{ "lxc*", "cilium*" }} oifname {{ "{alpha_beta}", "{alpha_mallory}" }} counter accept comment "pair pods-fabric"
+                        iifname {{ "{alpha_beta}", "{alpha_mallory}" }} oifname {{ "lxc*", "cilium*" }} counter accept comment "pair fabric-pods"
+                        iifname {{ "{alpha_beta}", "{alpha_mallory}" }} oifname {{ "{alpha_beta}", "{alpha_mallory}" }} counter accept comment "pair fabric-fabric"
+                        iifname {{ "lxc*", "cilium*" }} oifname "eth1" counter accept comment "pair pods-uplink"
+                        iifname "eth1" oifname {{ "lxc*", "cilium*" }} ct state established,related counter accept comment "pair uplink-pods replies"
+                        counter drop comment "forward: no declared pair"
+                      }}
+                    }}
+                """
 
-            # ---------------- option b1: nft netdev ingress ----------------
-            def lxc_of():
-                ns = pod_netns(alpha, "hostile-alpha")
-                index = alpha.succeed(f"{ns} cat /sys/class/net/eth0/iflink").strip()
-                return alpha.succeed(f"ip -o link | awk -F': ' '$1 == {index} {{print $2}}' | cut -d@ -f1").strip()
-
-            lxc = tried("X1 lxc", lxc_of) or "lxc_missing"
-            deny4s, deny6s = ", ".join(DENY4), ", ".join(DENY6)
-            NETDEV = f"""
-                table netdev st
-                delete table netdev st
-                table netdev st {{
-                  chain lan {{
-                    type filter hook ingress device "eth1" priority -500; policy accept;
-                    ip daddr {{ 10.1.0.0/16 }} counter comment "seen: to a pod"
-                    ip saddr {{ {deny4s} }} counter drop comment "forged v4"
-                    ip6 saddr {{ {deny6s} }} counter drop comment "forged v6"
-                  }}
-                }}
-            """
-            NETDEV_POD = f"""
-                table netdev stpod
-                delete table netdev stpod
-                table netdev stpod {{
-                  chain pod {{
-                    type filter hook egress device "{lxc}" priority 0; policy accept;
-                    ip saddr {{ {deny4s} }} counter comment "seen at the pod link egress"
-                  }}
-                }}
-            """
-            put(alpha, "/run/st/netdev.nft", NETDEV)
-            put(alpha, "/run/st/netdev-pod.nft", NETDEV_POD)
-            finding("X1 [b1] nft netdev table", sh(alpha, "nft -f /run/st/netdev.nft && echo loaded; nft -f /run/st/netdev-pod.nft && echo pod-loaded"))
-            round_of("b1: nft netdev ingress drop on eth1 (priority -500)")
-            finding("X1 [b1] nft netdev counters", sh(alpha, "nft list table netdev st | grep counter; nft list table netdev stpod | grep counter"))
-            alpha.execute("nft delete table netdev st; nft delete table netdev stpod")
-
-            # ---------------- option b2: a classic tc filter while Cilium uses tcx ----------------
-            finding("X1 [b2] tc flower pref 1", sh(alpha, "tc qdisc add dev eth1 clsact; tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 10.1.0.0/16 action drop && tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 192.168.77.0/24 action drop && echo added"))
-            round_of("b2: tc flower drop pref 1 on eth1 while Cilium uses tcx")
-            finding("X1 [b2] tc stats", sh(alpha, "tc -s filter show dev eth1 ingress | grep -E 'src_ip|Sent|pref'", 1500))
-            alpha.execute("tc filter del dev eth1 ingress pref 1")
-
-            # ---------------- option b3: own XDP program ----------------
-            finding("X1 [b3] XDP native attach on virtio", sh(alpha, "bpftool net attach xdpdrv pinned /sys/fs/bpf/st/st_xdp dev eth1 && bpftool net show dev eth1"))
-            native = ok(alpha, "ip link show dev eth1 | grep -E 'xdp( |/id)' >/dev/null && ! ip link show dev eth1 | grep xdpgeneric >/dev/null")
-            if native:
-                round_of("b3: own XDP program, native mode")
-                finding("X1 [b3 native] deny hits", st_hits())
-                alpha.execute("bpftool net detach xdpdrv dev eth1")
-            finding("X1 [b3] XDP generic attach", sh(alpha, "bpftool net attach xdpgeneric pinned /sys/fs/bpf/st/st_xdp dev eth1 && ip link show dev eth1 | head -n 4"))
-            round_of("b3: own XDP program, generic mode")
-            finding("X1 [b3 generic] deny hits", st_hits())
-            alpha.execute("bpftool net detach xdpgeneric dev eth1")
-
-            # ---------------- option a: Cilium's XDP prefilter ----------------
-            tried("X1 prefilter only", lambda: st_cilium("a': enable-xdp-prefilter=true, acceleration disabled", {"enable-xdp-prefilter": "true"}))
-            finding("X1 [a'] prefilter list", agent("cilium-dbg prefilter list"))
-            finding("X1 [a'] prefilter update", agent("cilium-dbg prefilter update --cidr 10.1.0.0/16 --cidr 192.168.77.0/24 --cidr fd00:77::/64 --cidr fd10:1::/56"))
-            round_of("a': prefilter with the ranges, acceleration disabled")
-            tried("X1 prefilter", lambda: st_cilium("a: enable-xdp-prefilter=true bpf-lb-acceleration=best-effort", {"enable-xdp-prefilter": "true", "bpf-lb-acceleration": "best-effort"}))
-            finding("X1 [a] prefilter list after the agent restart (does the list survive?)", agent("cilium-dbg prefilter list"))
-            finding("X1 [a] prefilter delete", agent("cilium-dbg prefilter delete --cidr 10.1.0.0/16 --cidr 192.168.77.0/24 --cidr fd00:77::/64 --cidr fd10:1::/56"))
-            round_of("a0: prefilter on, XDP attached, no CIDR")
-            finding("X1 [a] prefilter update", agent("cilium-dbg prefilter update --cidr 10.1.0.0/16 --cidr 192.168.77.0/24 --cidr fd00:77::/64 --cidr fd10:1::/56"))
-            finding("X1 [a] prefilter list after update", agent("cilium-dbg prefilter list"))
-            round_of("a1: prefilter with the pod and fabric ranges, XDP attached", mallory_too=True)
-            finding("X1 [a1] member beta over the fabric link still reaches (the list is global)", ok(beta, f"nc -z -w 3 {alpha_pod4} 8080"))
-
-            # ---------------- option b5: tcx off, Cilium's tc filter at priority 2, tc flower ahead ----------------
-            tried("X1 tcx off", lambda: st_cilium("b5: enable-tcx=false bpf-filter-priority=2", {"enable-tcx": "false", "bpf-filter-priority": "2"}))
-            round_of("b5-0: tcx off, no filter (the gap in classic tc mode)")
-            finding("X1 [b5] tc flower pref 1", sh(alpha, "tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 10.1.0.0/16 action drop && tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 192.168.77.0/24 action drop && tc filter add dev eth1 ingress pref 1 protocol ipv6 flower src_ip fd00:77::/64 action drop; tc filter add dev eth1 ingress pref 1 protocol ipv6 flower src_ip fd10:1::/56 action drop; tc filter show dev eth1 ingress | grep -E 'pref|src_ip'"))
-            round_of("b5: tc flower pref 1 ahead of Cilium's classic tc filter (tcx off)")
-            finding("X1 [b5] tc stats", sh(alpha, "tc -s filter show dev eth1 ingress | grep -E 'src_ip|Sent'", 1500))
-            alpha.execute("tc filter del dev eth1 ingress pref 1")
-
-            # ---------------- option d: legacy host routing ----------------
-            tried("X1 legacy", lambda: st_cilium("d: enable-host-legacy-routing=true", {"enable-host-legacy-routing": "true"}))
-            before = sh(alpha, "nft list ruleset 2>/dev/null | grep -E 'counter packets' | grep -E 'outside|fabric source'", 3000)
-            round_of("d: legacy host routing, no filter (netfilter sees the packets)")
-            finding("X1 [d] nft drop counters before", before)
-            finding("X1 [d] nft drop counters after", sh(alpha, "nft list ruleset 2>/dev/null | grep -E 'counter packets' | grep -E 'outside|fabric source'", 3000))
-
-            # ---------------- restore, then option b4b: own tcx program attached AFTER Cilium ----------------
-            tried("X1 restore", lambda: st_cilium("restored (eth1 stays a device)", {}))
-            round_of("restored: no filter (the gap again)")
-            finding("X1 [b4b] tcx attach with prepend, Cilium already attached", sh(alpha, "bpftool net attach tcx_ingress pinned /sys/fs/bpf/st/st_tcx dev eth1 prepend; bpftool net show dev eth1"))
-            hits0 = st_hits()
-            round_of("b4b: own tcx program prepended ahead of Cilium")
-            finding("X1 [b4b] deny hits before and after", f"{hits0} -> {st_hits()}")
-            def agent_restart():
-                alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
-                alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
-                beta.wait_until_succeeds(f"{in_pod} curl -s -m 5 -o /dev/null http://{web4}:8080/", timeout=300)
-                alpha.succeed("sleep 45")
-            tried("X1 b4b restart", agent_restart)
-            finding("X1 [b4b] order after an agent restart", sh(alpha, "bpftool net show dev eth1"))
-            round_of("b4b': own tcx program after an agent restart", mallory_too=True)
-            finding("X1 [b4b'] deny hits", st_hits())
-            # a link that goes down and up keeps the program?
-            finding("X1 [b4b-link] link down/up", sh(alpha, "ip link set eth1 down; sleep 1; ip link set eth1 up; sleep 3; bpftool net show dev eth1"))
-
-            # ---------------- probe 2 (run A): the LB front after an agent restart, 10 repeats ----------------
-            # Clock starts when the rollout is complete; no fixed sleep. A flake
-            # recovers within the limit; a gap stays False at the limit.
-            def lb_repeat(n):
-                alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
-                alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
-                lb = seconds_until(outsider, f"nc -z -w 2 {vip} 8080", limit=120, interval=2)
-                direct = seconds_until(outsider, f"nc -z -w 2 {open4} 8080", limit=30, interval=2)
-                hits = sum(1 for _ in range(5) if ok(outsider, f"nc -z -w 2 {vip} 8080"))
-                order = alpha.succeed("bpftool net show dev eth1 | grep -oE 'st_tcx|cil_from_netdev' | tr '\\n' ' '").strip()
-                lbmap = agent(f"cilium-dbg bpf lb list | grep -F '{vip}:8080' | head -n 3", 600)
-                finding(f"LBR [{n}] after an agent restart", f"LB front reachable after {lb} s (limit 120); direct labelled pod after {direct} s; then 5 tries: {hits}/5; tcx order: {order}; lb map: {lbmap}")
-                return lb
-
-            lb_times = [tried(f"LBR [{n}]", lambda n=n: lb_repeat(n)) for n in range(1, 11)]
-            finding("LBR summary", f"seconds to the LB front per repeat: {lb_times}; never reached: {sum(1 for t in lb_times if t is None)}/10")
+                def forward_guard_round(label):
+                    put(alpha, "/run/st/forward.nft", FORWARD_GUARD)
+                    finding(f"X4 [{label}] guard loaded", sh(alpha, "nft -f /run/st/forward.nft && echo loaded"))
+                    st_forward(label + ", forward guard ON")
+                    ok(mallory, f"ping -c 3 -W 1 {fabric['beta']['ipv4']}")
+                    finding(f"X4 [{label}] fabric relay through the spine with the guard (mallory pings beta)", ok(mallory, f"ping -c 3 -W 1 {fabric['beta']['ipv4']}"))
+                    tried(f"X4 [{label}] controls", lambda: st_controls(label + ", forward guard ON"))
+                    finding(f"X4 [{label}] what the forward hook saw", sh(alpha, "nft list table inet st-forward | grep counter", 2500))
+                    alpha.execute("nft delete table inet st-forward")
 
 
-        with subtest("sender-truth probe S2: X-6 guard presence"):
-            GUARD_UNITS = "${serverUnit} frr haproxy"
-            WATCHED = [22, 179, 6443, 10250]
-            put(alpha, "/run/st/guard-check", """
-                #!/bin/sh
-                # exit 0 when every guard table exists
-                have=$(nft list tables 2>/dev/null)
-                for t in "inet nixos-fw" "inet kube-${distro}" "inet routed-fabric-mesh"; do
-                  echo "$have" | grep -F "table $t" >/dev/null || { echo "guard table missing: $t"; exit 1; }
-                done
-                exit 0
-            """, mode="0755")
-            # design A: a verifier unit; the listeners are bound to it, it upholds them
-            upholds = " ".join(unit + ".service" for unit in GUARD_UNITS.split())
-            put(alpha, "/run/st/st-guard.service", f"""
-                [Unit]
-                Description=probe: guard presence
-                After=nftables.service
-                Upholds={upholds}
-                StartLimitIntervalSec=0
-                [Service]
-                Environment=PATH=/run/current-system/sw/bin
-                ExecStartPre=/run/st/guard-check
-                ExecStartPre=/run/current-system/sw/bin/sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
-                ExecStart=/bin/sh -c 'while /run/st/guard-check; do sleep 1; done; exit 1'
-                ExecStopPost=/run/current-system/sw/bin/sysctl -w net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
-                Restart=always
-                RestartSec=2
-            """)
-            # design L: a verifier that loads a lockdown table while a guard table is missing
-            put(alpha, "/run/st/lockdown.nft", """
-                table inet st-lockdown
-                delete table inet st-lockdown
-                table inet st-lockdown {
-                  chain input {
-                    type filter hook input priority -450; policy drop;
-                    iifname "lo" accept
-                    tcp dport 22 accept
-                    meta l4proto ipv6-icmp accept
-                    counter drop comment "lockdown input"
-                  }
-                  chain forward {
-                    type filter hook forward priority -450; policy drop;
-                    counter drop comment "lockdown forward"
-                  }
-                }
-            """)
-            put(alpha, "/run/st/lockdown-loop", """
-                #!/bin/sh
-                # $1 = restore: also try to put the guard tables back
-                while true; do
-                  if /run/st/guard-check >/dev/null; then
-                    nft list table inet st-lockdown >/dev/null 2>&1 && nft delete table inet st-lockdown && echo "guard back: lockdown lifted"
-                  else
-                    nft list table inet st-lockdown >/dev/null 2>&1 || { nft -f /run/st/lockdown.nft && echo "guard missing: lockdown loaded"; }
-                    [ "$1" = restore ] && systemctl reload-or-restart nftables
-                  fi
-                  sleep 1
-                done
-            """, mode="0755")
-            for mode in ["plain", "restore"]:
-                put(alpha, f"/run/st/st-lockdown-{mode}.service", f"""
+                def bpf_load():
+                    finding("X1 [bpf] load", sh(alpha, "bpftool prog loadall /etc/sender-truth.o /sys/fs/bpf/st pinmaps /sys/fs/bpf/stmaps && ls /sys/fs/bpf/st /sys/fs/bpf/stmaps"))
+                    for cidr in DENY4:
+                        alpha.succeed(f"bpftool map update pinned /sys/fs/bpf/stmaps/deny4 key hex {st_key(cidr)} value hex 00 00 00 00 00 00 00 00")
+                    for cidr in DENY6:
+                        alpha.succeed(f"bpftool map update pinned /sys/fs/bpf/stmaps/deny6 key hex {st_key(cidr)} value hex 00 00 00 00 00 00 00 00")
+
+                tried("X1 [bpf] load", bpf_load)
+
+                # ---------------- the LAN link becomes a Cilium device (as D71 does on a real node) ----------------
+                tried("X1 device", lambda: st_cilium("eth1 becomes a Cilium device", {"devices": (devices0 + " eth1").strip()}))
+
+                # ---------------- baseline: the gap ----------------
+                round_of("0: eth1 IS a Cilium device, no filter (the gap)", mallory_too=True)
+                st_forward("0: eth1 a device, no forward guard")
+                tried("X4 0", lambda: forward_guard_round("0: eth1 a device"))
+
+                if RUN_ALL:
+                    # ---------------- option b1: nft netdev ingress ----------------
+                    def lxc_of():
+                        ns = pod_netns(alpha, "hostile-alpha")
+                        index = alpha.succeed(f"{ns} cat /sys/class/net/eth0/iflink").strip()
+                        return alpha.succeed(f"ip -o link | awk -F': ' '$1 == {index} {{print $2}}' | cut -d@ -f1").strip()
+
+                    lxc = tried("X1 lxc", lxc_of) or "lxc_missing"
+                    deny4s, deny6s = ", ".join(DENY4), ", ".join(DENY6)
+                    NETDEV = f"""
+                        table netdev st
+                        delete table netdev st
+                        table netdev st {{
+                          chain lan {{
+                            type filter hook ingress device "eth1" priority -500; policy accept;
+                            ip daddr {{ 10.1.0.0/16 }} counter comment "seen: to a pod"
+                            ip saddr {{ {deny4s} }} counter drop comment "forged v4"
+                            ip6 saddr {{ {deny6s} }} counter drop comment "forged v6"
+                          }}
+                        }}
+                    """
+                    NETDEV_POD = f"""
+                        table netdev stpod
+                        delete table netdev stpod
+                        table netdev stpod {{
+                          chain pod {{
+                            type filter hook egress device "{lxc}" priority 0; policy accept;
+                            ip saddr {{ {deny4s} }} counter comment "seen at the pod link egress"
+                          }}
+                        }}
+                    """
+                    put(alpha, "/run/st/netdev.nft", NETDEV)
+                    put(alpha, "/run/st/netdev-pod.nft", NETDEV_POD)
+                    finding("X1 [b1] nft netdev table", sh(alpha, "nft -f /run/st/netdev.nft && echo loaded; nft -f /run/st/netdev-pod.nft && echo pod-loaded"))
+                    round_of("b1: nft netdev ingress drop on eth1 (priority -500)")
+                    finding("X1 [b1] nft netdev counters", sh(alpha, "nft list table netdev st | grep counter; nft list table netdev stpod | grep counter"))
+                    alpha.execute("nft delete table netdev st; nft delete table netdev stpod")
+
+                    # ---------------- option b2: a classic tc filter while Cilium uses tcx ----------------
+                    finding("X1 [b2] tc flower pref 1", sh(alpha, "tc qdisc add dev eth1 clsact; tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 10.1.0.0/16 action drop && tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 192.168.77.0/24 action drop && echo added"))
+                    round_of("b2: tc flower drop pref 1 on eth1 while Cilium uses tcx")
+                    finding("X1 [b2] tc stats", sh(alpha, "tc -s filter show dev eth1 ingress | grep -E 'src_ip|Sent|pref'", 1500))
+                    alpha.execute("tc filter del dev eth1 ingress pref 1")
+
+                    # ---------------- option b3: own XDP program ----------------
+                    finding("X1 [b3] XDP native attach on virtio", sh(alpha, "bpftool net attach xdpdrv pinned /sys/fs/bpf/st/st_xdp dev eth1 && bpftool net show dev eth1"))
+                    native = ok(alpha, "ip link show dev eth1 | grep -E 'xdp( |/id)' >/dev/null && ! ip link show dev eth1 | grep xdpgeneric >/dev/null")
+                    if native:
+                        round_of("b3: own XDP program, native mode")
+                        finding("X1 [b3 native] deny hits", st_hits())
+                        alpha.execute("bpftool net detach xdpdrv dev eth1")
+                    finding("X1 [b3] XDP generic attach", sh(alpha, "bpftool net attach xdpgeneric pinned /sys/fs/bpf/st/st_xdp dev eth1 && ip link show dev eth1 | head -n 4"))
+                    round_of("b3: own XDP program, generic mode")
+                    finding("X1 [b3 generic] deny hits", st_hits())
+                    alpha.execute("bpftool net detach xdpgeneric dev eth1")
+
+                    # ---------------- option a: Cilium's XDP prefilter ----------------
+                    tried("X1 prefilter only", lambda: st_cilium("a': enable-xdp-prefilter=true, acceleration disabled", {"enable-xdp-prefilter": "true"}))
+                    finding("X1 [a'] prefilter list", agent("cilium-dbg prefilter list"))
+                    finding("X1 [a'] prefilter update", agent("cilium-dbg prefilter update --cidr 10.1.0.0/16 --cidr 192.168.77.0/24 --cidr fd00:77::/64 --cidr fd10:1::/56"))
+                    round_of("a': prefilter with the ranges, acceleration disabled")
+                    tried("X1 prefilter", lambda: st_cilium("a: enable-xdp-prefilter=true bpf-lb-acceleration=best-effort", {"enable-xdp-prefilter": "true", "bpf-lb-acceleration": "best-effort"}))
+                    finding("X1 [a] prefilter list after the agent restart (does the list survive?)", agent("cilium-dbg prefilter list"))
+                    finding("X1 [a] prefilter delete", agent("cilium-dbg prefilter delete --cidr 10.1.0.0/16 --cidr 192.168.77.0/24 --cidr fd00:77::/64 --cidr fd10:1::/56"))
+                    round_of("a0: prefilter on, XDP attached, no CIDR")
+                    finding("X1 [a] prefilter update", agent("cilium-dbg prefilter update --cidr 10.1.0.0/16 --cidr 192.168.77.0/24 --cidr fd00:77::/64 --cidr fd10:1::/56"))
+                    finding("X1 [a] prefilter list after update", agent("cilium-dbg prefilter list"))
+                    round_of("a1: prefilter with the pod and fabric ranges, XDP attached", mallory_too=True)
+                    finding("X1 [a1] member beta over the fabric link still reaches (the list is global)", ok(beta, f"nc -z -w 3 {alpha_pod4} 8080"))
+
+                    # ---------------- option b5: tcx off, Cilium's tc filter at priority 2, tc flower ahead ----------------
+                    tried("X1 tcx off", lambda: st_cilium("b5: enable-tcx=false bpf-filter-priority=2", {"enable-tcx": "false", "bpf-filter-priority": "2"}))
+                    round_of("b5-0: tcx off, no filter (the gap in classic tc mode)")
+                    finding("X1 [b5] tc flower pref 1", sh(alpha, "tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 10.1.0.0/16 action drop && tc filter add dev eth1 ingress pref 1 protocol ip flower src_ip 192.168.77.0/24 action drop && tc filter add dev eth1 ingress pref 1 protocol ipv6 flower src_ip fd00:77::/64 action drop; tc filter add dev eth1 ingress pref 1 protocol ipv6 flower src_ip fd10:1::/56 action drop; tc filter show dev eth1 ingress | grep -E 'pref|src_ip'"))
+                    round_of("b5: tc flower pref 1 ahead of Cilium's classic tc filter (tcx off)")
+                    finding("X1 [b5] tc stats", sh(alpha, "tc -s filter show dev eth1 ingress | grep -E 'src_ip|Sent'", 1500))
+                    alpha.execute("tc filter del dev eth1 ingress pref 1")
+
+                    # ---------------- option d: legacy host routing ----------------
+                    tried("X1 legacy", lambda: st_cilium("d: enable-host-legacy-routing=true", {"enable-host-legacy-routing": "true"}))
+                    before = sh(alpha, "nft list ruleset 2>/dev/null | grep -E 'counter packets' | grep -E 'outside|fabric source'", 3000)
+                    round_of("d: legacy host routing, no filter (netfilter sees the packets)")
+                    finding("X1 [d] nft drop counters before", before)
+                    finding("X1 [d] nft drop counters after", sh(alpha, "nft list ruleset 2>/dev/null | grep -E 'counter packets' | grep -E 'outside|fabric source'", 3000))
+
+                # ---------------- restore, then option b4b: own tcx program attached AFTER Cilium ----------------
+                tried("X1 restore", lambda: st_cilium("restored (eth1 stays a device)", {}))
+                round_of("restored: no filter (the gap again)")
+                finding("X1 [b4b] tcx attach with prepend, Cilium already attached", sh(alpha, "bpftool net attach tcx_ingress pinned /sys/fs/bpf/st/st_tcx dev eth1 prepend; bpftool net show dev eth1"))
+                hits0 = st_hits()
+                round_of("b4b: own tcx program prepended ahead of Cilium")
+                finding("X1 [b4b] deny hits before and after", f"{hits0} -> {st_hits()}")
+                def agent_restart():
+                    alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
+                    alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
+                    beta.wait_until_succeeds(f"{in_pod} curl -s -m 5 -o /dev/null http://{web4}:8080/", timeout=300)
+                    alpha.succeed("sleep 45")
+                tried("X1 b4b restart", agent_restart)
+                finding("X1 [b4b] order after an agent restart", sh(alpha, "bpftool net show dev eth1"))
+                round_of("b4b': own tcx program after an agent restart", mallory_too=True)
+                finding("X1 [b4b'] deny hits", st_hits())
+                # a link that goes down and up keeps the program?
+                finding("X1 [b4b-link] link down/up", sh(alpha, "ip link set eth1 down; sleep 1; ip link set eth1 up; sleep 3; bpftool net show dev eth1"))
+
+                # ---------------- probe 2 (run A): the LB front after an agent restart, 10 repeats ----------------
+                # Clock starts when the rollout is complete; no fixed sleep. A flake
+                # recovers within the limit; a gap stays False at the limit.
+                def lb_repeat(n):
+                    alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
+                    alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
+                    lb = seconds_until(outsider, f"nc -z -w 2 {vip} 8080", limit=120, interval=2)
+                    direct = seconds_until(outsider, f"nc -z -w 2 {open4} 8080", limit=30, interval=2)
+                    hits = sum(1 for _ in range(5) if ok(outsider, f"nc -z -w 2 {vip} 8080"))
+                    order = alpha.succeed("bpftool net show dev eth1 | grep -oE 'st_tcx|cil_from_netdev' | tr '\\n' ' '").strip()
+                    lbmap = agent(f"cilium-dbg bpf lb list | grep -F '{vip}:8080' | head -n 3", 600)
+                    finding(f"LBR [{n}] after an agent restart", f"LB front reachable after {lb} s (limit 120); direct labelled pod after {direct} s; then 5 tries: {hits}/5; tcx order: {order}; lb map: {lbmap}")
+                    return lb
+
+                lb_times = [tried(f"LBR [{n}]", lambda n=n: lb_repeat(n)) for n in range(1, 11)]
+                finding("LBR summary", f"seconds to the LB front per repeat: {lb_times}; never reached: {sum(1 for t in lb_times if t is None)}/10")
+
+
+        if PROBE_PART == "s2":
+            with subtest("sender-truth probe S2: X-6 guard presence"):
+                GUARD_UNITS = "${serverUnit} frr haproxy"
+                WATCHED = [22, 179, 6443, 10250]
+                put(alpha, "/run/st/guard-check", """
+                    #!/bin/sh
+                    # exit 0 when every guard table exists
+                    have=$(nft list tables 2>/dev/null)
+                    for t in "inet nixos-fw" "inet kube-${distro}" "inet routed-fabric-mesh"; do
+                      echo "$have" | grep -F "table $t" >/dev/null || { echo "guard table missing: $t"; exit 1; }
+                    done
+                    exit 0
+                """, mode="0755")
+                # design A: a verifier unit; the listeners are bound to it, it upholds them
+                upholds = " ".join(unit + ".service" for unit in GUARD_UNITS.split())
+                put(alpha, "/run/st/st-guard.service", f"""
                     [Unit]
-                    Description=probe: lockdown verifier ({mode})
+                    Description=probe: guard presence
+                    After=nftables.service
+                    Upholds={upholds}
+                    StartLimitIntervalSec=0
                     [Service]
                     Environment=PATH=/run/current-system/sw/bin
-                    ExecStart=/run/st/lockdown-loop {mode}
-                    ExecStopPost=-/run/current-system/sw/bin/nft delete table inet st-lockdown
+                    ExecStartPre=/run/st/guard-check
+                    ExecStartPre=/run/current-system/sw/bin/sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+                    ExecStart=/bin/sh -c 'while /run/st/guard-check; do sleep 1; done; exit 1'
+                    ExecStopPost=/run/current-system/sw/bin/sysctl -w net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
                     Restart=always
-                    RestartSec=1
+                    RestartSec=2
                 """)
+                # design L: a verifier that loads a lockdown table while a guard table is missing
+                put(alpha, "/run/st/lockdown.nft", """
+                    table inet st-lockdown
+                    delete table inet st-lockdown
+                    table inet st-lockdown {
+                      chain input {
+                        type filter hook input priority -450; policy drop;
+                        iifname "lo" accept
+                        tcp dport 22 accept
+                        meta l4proto ipv6-icmp accept
+                        counter drop comment "lockdown input"
+                      }
+                      chain forward {
+                        type filter hook forward priority -450; policy drop;
+                        counter drop comment "lockdown forward"
+                      }
+                    }
+                """)
+                put(alpha, "/run/st/lockdown-loop", """
+                    #!/bin/sh
+                    # $1 = restore: also try to put the guard tables back
+                    while true; do
+                      if /run/st/guard-check >/dev/null; then
+                        nft list table inet st-lockdown >/dev/null 2>&1 && nft delete table inet st-lockdown && echo "guard back: lockdown lifted"
+                      else
+                        nft list table inet st-lockdown >/dev/null 2>&1 || { nft -f /run/st/lockdown.nft && echo "guard missing: lockdown loaded"; }
+                        [ "$1" = restore ] && systemctl reload-or-restart nftables
+                      fi
+                      sleep 1
+                    done
+                """, mode="0755")
+                for mode in ["plain", "restore"]:
+                    put(alpha, f"/run/st/st-lockdown-{mode}.service", f"""
+                        [Unit]
+                        Description=probe: lockdown verifier ({mode})
+                        [Service]
+                        Environment=PATH=/run/current-system/sw/bin
+                        ExecStart=/run/st/lockdown-loop {mode}
+                        ExecStopPost=-/run/current-system/sw/bin/nft delete table inet st-lockdown
+                        Restart=always
+                        RestartSec=1
+                    """)
 
-            def bind(target):
-                """Bind the listeners to `target` (None: unbind)."""
-                for unit in GUARD_UNITS.split():
-                    if target is None:
-                        alpha.execute(f"rm -rf /run/systemd/system/{unit}.service.d")
-                    else:
-                        put(alpha, f"/run/systemd/system/{unit}.service.d/st-bind.conf", f"""
-                            [Unit]
-                            BindsTo={target}
-                            After={target}
-                        """)
-                alpha.succeed("systemctl daemon-reload")
+                def bind(target):
+                    """Bind the listeners to `target` (None: unbind)."""
+                    for unit in GUARD_UNITS.split():
+                        if target is None:
+                            alpha.execute(f"rm -rf /run/systemd/system/{unit}.service.d")
+                        else:
+                            put(alpha, f"/run/systemd/system/{unit}.service.d/st-bind.conf", f"""
+                                [Unit]
+                                BindsTo={target}
+                                After={target}
+                            """)
+                    alpha.succeed("systemctl daemon-reload")
 
-            def x6_state():
-                return sh(alpha, f"systemctl is-active nftables {GUARD_UNITS} | tr '\\n' ' '; sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding | tr '\\n' ' '; nft list tables | grep -E 'nixos-fw|kube-|routed-fabric|st-lockdown' | tr '\\n' ' '")
+                def x6_state():
+                    return sh(alpha, f"systemctl is-active nftables {GUARD_UNITS} | tr '\\n' ' '; sysctl -n net.ipv4.ip_forward net.ipv6.conf.all.forwarding | tr '\\n' ' '; nft list tables | grep -E 'nixos-fw|kube-|routed-fabric|st-lockdown' | tr '\\n' ' '")
 
-            def pids():
-                return alpha.succeed(f"for u in {GUARD_UNITS}; do systemctl show -p MainPID --value $u; done").split()
+                def pids():
+                    return alpha.succeed(f"for u in {GUARD_UNITS}; do systemctl show -p MainPID --value $u; done").split()
 
-            def healthy(limit=300):
-                cmd = f"systemctl is-active {GUARD_UNITS} >/dev/null && {KUBECTL} get --raw /readyz >/dev/null && nft list table {KUBE_TABLE} >/dev/null && sysctl -n net.ipv4.ip_forward | grep 1 >/dev/null"
-                took = seconds_until(alpha, cmd, limit=limit, interval=2)
-                pod = seconds_until(beta, f"{in_pod} nc -z -w 3 {alpha_pod4} 8080", limit=limit, interval=2)
-                return f"units+API+tables healthy after {took} s; pod on beta reaches the pod on alpha after a further {pod} s"
+                def healthy(limit=300):
+                    cmd = f"systemctl is-active {GUARD_UNITS} >/dev/null && {KUBECTL} get --raw /readyz >/dev/null && nft list table {KUBE_TABLE} >/dev/null && sysctl -n net.ipv4.ip_forward | grep 1 >/dev/null"
+                    took = seconds_until(alpha, cmd, limit=limit, interval=2)
+                    pod = seconds_until(beta, f"{in_pod} nc -z -w 3 {alpha_pod4} 8080", limit=limit, interval=2)
+                    return f"units+API+tables healthy after {took} s; pod on beta reaches the pod on alpha after a further {pod} s"
 
-            POLL = {"n": 0}
+                POLL = {"n": 0}
 
-            def poll_start():
-                POLL["n"] += 1
-                for port in WATCHED:
-                    outsider.succeed(f"systemd-run --unit=st-poll-{POLL['n']}-{port} -E PATH sh -c 'while true; do nc -z -w 1 {underlay['alpha']} {port} && date +%s.%N >> /tmp/st-poll-{POLL['n']}-{port}; sleep 0.1; done'")
+                def poll_start():
+                    POLL["n"] += 1
+                    for port in WATCHED:
+                        outsider.succeed(f"systemd-run --unit=st-poll-{POLL['n']}-{port} -E PATH sh -c 'while true; do nc -z -w 1 {underlay['alpha']} {port} && date +%s.%N >> /tmp/st-poll-{POLL['n']}-{port}; sleep 0.1; done'")
 
-            def poll_stop(t0):
-                out = {}
-                for port in WATCHED:
-                    outsider.execute(f"systemctl stop st-poll-{POLL['n']}-{port}")
-                    stamps = [float(x) for x in outsider.execute(f"cat /tmp/st-poll-{POLL['n']}-{port} 2>/dev/null")[1].split()]
-                    stamps = [x for x in stamps if x >= t0]
-                    out[port] = f"open {len(stamps)} times, from +{stamps[0] - t0:.1f} s to +{stamps[-1] - t0:.1f} s" if stamps else "never open"
-                return out
+                def poll_stop(t0):
+                    out = {}
+                    for port in WATCHED:
+                        outsider.execute(f"systemctl stop st-poll-{POLL['n']}-{port}")
+                        stamps = [float(x) for x in outsider.execute(f"cat /tmp/st-poll-{POLL['n']}-{port} 2>/dev/null")[1].split()]
+                        stamps = [x for x in stamps if x >= t0]
+                        out[port] = f"open {len(stamps)} times, from +{stamps[0] - t0:.1f} s to +{stamps[-1] - t0:.1f} s" if stamps else "never open"
+                    return out
 
-            def units_now():
-                return " ".join(alpha.execute(f"systemctl is-active {GUARD_UNITS}")[1].split())
+                def units_now():
+                    return " ".join(alpha.execute(f"systemctl is-active {GUARD_UNITS}")[1].split())
 
-            def started():
-                """Put the listeners back by hand when a design left them down."""
-                down = units_now()
-                if down != "active active active":
-                    alpha.execute(f"systemctl reset-failed; sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 >/dev/null; systemctl start nftables; systemctl start --no-block {GUARD_UNITS}; sleep 15")
-                    return f"units were [{down}]; started by hand, now [{units_now()}]"
-                return "all units active on their own"
+                def started():
+                    """Put the listeners back by hand when a design left them down."""
+                    down = units_now()
+                    if down != "active active active":
+                        alpha.execute(f"systemctl reset-failed; sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 >/dev/null; systemctl start nftables; systemctl start --no-block {GUARD_UNITS}; sleep 15")
+                        return f"units were [{down}]; started by hand, now [{units_now()}]"
+                    return "all units active on their own"
 
-            def x6_case(label, break_cmd, repair_cmd, hold=12, wait=25):
-                def run():
-                    finding(f"X6 [{label}] before", healthy(300))
-                    before = pids()
-                    poll_start()
-                    outsider.execute("sleep 2")
-                    t0 = float(outsider.succeed("date +%s.%N"))
-                    finding(f"X6 [{label}] break: {break_cmd}", sh(alpha, break_cmd))
-                    alpha.execute(f"sleep {hold}")
-                    finding(f"X6 [{label}] state {hold} s after the break (nftables {GUARD_UNITS}; ip_forward v4 v6; tables)", x6_state())
-                    finding(f"X6 [{label}] open to the outsider {hold} s after the break", scan(outsider, underlay["alpha"], ports=interesting))
-                    finding(f"X6 [{label}] while broken", {
-                        "outsider reaches far through alpha (forwarding)": ok(outsider, f"ping -c 1 -W 1 {far4}"),
-                        "outsider reaches the LABELLED pod (eBPF path)": ok(outsider, f"nc -z -w 2 {open4} 8080"),
-                        "outsider reaches the UNLABELLED pod": ok(outsider, f"nc -z -w 2 {alpha_pod4} 8080"),
-                        "pod on beta reaches the pod on alpha": ok(beta, f"{in_pod} nc -z -w 2 {alpha_pod4} 8080"),
-                        "sshd port from the outsider": ok(outsider, f"nc -z -w 2 {underlay['alpha']} 22"),
-                    })
-                    finding(f"X6 [{label}] windows seen by the outsider from the break on (per port, polled every 0.1 s)", poll_stop(t0))
-                    finding(f"X6 [{label}] repair: {repair_cmd}", sh(alpha, repair_cmd))
-                    alpha.execute(f"sleep {wait}")
-                    finding(f"X6 [{label}] {wait} s after the repair", f"{x6_state()}; {started()}")
-                    finding(f"X6 [{label}] recovery", healthy(300))
-                    after = pids()
-                    finding(f"X6 [{label}] MainPIDs of {GUARD_UNITS}", f"before {before}, after {after}, bounced: {[u for u, a, b in zip(GUARD_UNITS.split(), before, after) if a != b]}")
-                    finding(f"X6 [{label}] open to the outsider after recovery", scan(outsider, underlay["alpha"], ports=interesting))
-                tried(f"X6 [{label}]", run)
+                def x6_case(label, break_cmd, repair_cmd, hold=12, wait=25):
+                    def run():
+                        finding(f"X6 [{label}] before", healthy(300))
+                        before = pids()
+                        poll_start()
+                        outsider.execute("sleep 2")
+                        t0 = float(outsider.succeed("date +%s.%N"))
+                        finding(f"X6 [{label}] break: {break_cmd}", sh(alpha, break_cmd))
+                        alpha.execute(f"sleep {hold}")
+                        finding(f"X6 [{label}] state {hold} s after the break (nftables {GUARD_UNITS}; ip_forward v4 v6; tables)", x6_state())
+                        finding(f"X6 [{label}] open to the outsider {hold} s after the break", scan(outsider, underlay["alpha"], ports=interesting))
+                        finding(f"X6 [{label}] while broken", {
+                            "outsider reaches far through alpha (forwarding)": ok(outsider, f"ping -c 1 -W 1 {far4}"),
+                            "outsider reaches the LABELLED pod (eBPF path)": ok(outsider, f"nc -z -w 2 {open4} 8080"),
+                            "outsider reaches the UNLABELLED pod": ok(outsider, f"nc -z -w 2 {alpha_pod4} 8080"),
+                            "pod on beta reaches the pod on alpha": ok(beta, f"{in_pod} nc -z -w 2 {alpha_pod4} 8080"),
+                            "sshd port from the outsider": ok(outsider, f"nc -z -w 2 {underlay['alpha']} 22"),
+                        })
+                        finding(f"X6 [{label}] windows seen by the outsider from the break on (per port, polled every 0.1 s)", poll_stop(t0))
+                        finding(f"X6 [{label}] repair: {repair_cmd}", sh(alpha, repair_cmd))
+                        alpha.execute(f"sleep {wait}")
+                        finding(f"X6 [{label}] {wait} s after the repair", f"{x6_state()}; {started()}")
+                        finding(f"X6 [{label}] recovery", healthy(300))
+                        after = pids()
+                        finding(f"X6 [{label}] MainPIDs of {GUARD_UNITS}", f"before {before}, after {after}, bounced: {[u for u, a, b in zip(GUARD_UNITS.split(), before, after) if a != b]}")
+                        finding(f"X6 [{label}] open to the outsider after recovery", scan(outsider, underlay["alpha"], ports=interesting))
+                    tried(f"X6 [{label}]", run)
 
-            def reload_case(label):
-                def run():
-                    finding(f"X6 [{label}] before the reloads", healthy(300))
-                    before = pids()
-                    for _ in range(8):
-                        alpha.succeed("systemctl reload nftables")
-                        alpha.execute("sleep 0.7")
-                    alpha.execute("sleep 6")
-                    after = pids()
-                    finding(f"X6 [{label}] 8 x `systemctl reload nftables` (what a switch does)", f"bounced: {[u for u, a, b in zip(GUARD_UNITS.split(), before, after) if a != b]}; state {x6_state()}")
-                    before = pids()
-                    alpha.succeed("systemctl restart nftables")
-                    alpha.execute("sleep 25")
-                    after = pids()
-                    finding(f"X6 [{label}] `systemctl restart nftables` (stop + start), 25 s later", f"bounced: {[u for u, a, b in zip(GUARD_UNITS.split(), before, after) if a != b]}; state {x6_state()}; {started()}")
-                    finding(f"X6 [{label}] recovery after the restart", healthy(300))
-                tried(f"X6 [{label}] reload", run)
+                def reload_case(label):
+                    def run():
+                        finding(f"X6 [{label}] before the reloads", healthy(300))
+                        before = pids()
+                        for _ in range(8):
+                            alpha.succeed("systemctl reload nftables")
+                            alpha.execute("sleep 0.7")
+                        alpha.execute("sleep 6")
+                        after = pids()
+                        finding(f"X6 [{label}] 8 x `systemctl reload nftables` (what a switch does)", f"bounced: {[u for u, a, b in zip(GUARD_UNITS.split(), before, after) if a != b]}; state {x6_state()}")
+                        before = pids()
+                        alpha.succeed("systemctl restart nftables")
+                        alpha.execute("sleep 25")
+                        after = pids()
+                        finding(f"X6 [{label}] `systemctl restart nftables` (stop + start), 25 s later", f"bounced: {[u for u, a, b in zip(GUARD_UNITS.split(), before, after) if a != b]}; state {x6_state()}; {started()}")
+                        finding(f"X6 [{label}] recovery after the restart", healthy(300))
+                    tried(f"X6 [{label}] reload", run)
 
-            alpha.execute("ss -tln | grep ':22 ' >/dev/null || systemd-run --unit=st-ssh $(command -v nc) -lk 22")
-            finding("X6 info", sh(alpha, "systemctl show -p KillMode,Restart,BindsTo ${serverUnit} frr haproxy | cut -c1-300; systemctl cat nftables | grep -E 'ExecStop=|X-Reload|RemainAfter'", 3000))
-            finding("X6 info open to the outsider before", scan(outsider, underlay["alpha"], ports=interesting))
+                alpha.execute("ss -tln | grep ':22 ' >/dev/null || systemd-run --unit=st-ssh $(command -v nc) -lk 22")
+                finding("X6 info", sh(alpha, "systemctl show -p KillMode,Restart,BindsTo ${serverUnit} frr haproxy | cut -c1-300; systemctl cat nftables | grep -E 'ExecStop=|X-Reload|RemainAfter'", 3000))
+                finding("X6 info open to the outsider before", scan(outsider, underlay["alpha"], ports=interesting))
 
-            # 0: today
-            x6_case("0 today: stop nftables", "systemctl stop nftables", "systemctl start nftables", wait=3)
-            x6_case("0 today: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables", wait=3)
+                # 0: today
+                x6_case("0 today: stop nftables", "systemctl stop nftables", "systemctl start nftables", wait=3)
+                x6_case("0 today: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables", wait=3)
 
-            # B: the listeners bound to nftables.service itself
-            bind("nftables.service")
-            x6_case("B BindsTo=nftables.service: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables", wait=3)
-            reload_case("B BindsTo=nftables.service")
-            x6_case("B BindsTo=nftables.service: stop nftables", "systemctl stop nftables", "systemctl start nftables")
-            bind(None)
+                # B: the listeners bound to nftables.service itself
+                bind("nftables.service")
+                x6_case("B BindsTo=nftables.service: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables", wait=3)
+                reload_case("B BindsTo=nftables.service")
+                x6_case("B BindsTo=nftables.service: stop nftables", "systemctl stop nftables", "systemctl start nftables")
+                bind(None)
 
-            # A: the verifier unit
-            alpha.succeed("cp /run/st/st-guard.service /run/systemd/system/st-guard.service && systemctl daemon-reload")
-            finding("X6 [A] start the verifier", sh(alpha, "systemctl start st-guard; sleep 3; systemctl is-active st-guard"))
-            before_a = pids()
-            bind("st-guard.service")
-            alpha.execute("sleep 8")
-            finding("X6 [A] binding running units to the running verifier bounced", f"{[u for u, a, b in zip(GUARD_UNITS.split(), before_a, pids()) if a != b]}; now [{units_now()}]")
-            reload_case("A verifier unit")
-            x6_case("A verifier unit + BindsTo + Upholds: stop nftables", "systemctl stop nftables", "systemctl start nftables")
-            x6_case("A verifier unit + BindsTo + Upholds: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables")
-            x6_case("A verifier unit + BindsTo + Upholds: one guard table deleted", f"nft delete table {KUBE_TABLE}", "systemctl reload nftables")
-            finding("X6 [A] journal", sh(alpha, "journalctl -b -u st-guard --no-pager -o short-precise | grep -vE 'Scheduled restart|Starting|sysctl' | tail -n 30 | cut -c1-180", 5000))
-            finding("X6 [A] failed units and restarts", sh(alpha, "systemctl --failed --no-legend | cut -c1-120; systemctl show -p NRestarts ${serverUnit} frr haproxy st-guard"))
-            alpha.execute("systemctl stop st-guard; rm -f /run/systemd/system/st-guard.service")
-            bind(None)
-            finding("X6 [A] removed", started())
+                # A: the verifier unit
+                alpha.succeed("cp /run/st/st-guard.service /run/systemd/system/st-guard.service && systemctl daemon-reload")
+                finding("X6 [A] start the verifier", sh(alpha, "systemctl start st-guard; sleep 3; systemctl is-active st-guard"))
+                before_a = pids()
+                bind("st-guard.service")
+                alpha.execute("sleep 8")
+                finding("X6 [A] binding running units to the running verifier bounced", f"{[u for u, a, b in zip(GUARD_UNITS.split(), before_a, pids()) if a != b]}; now [{units_now()}]")
+                reload_case("A verifier unit")
+                x6_case("A verifier unit + BindsTo + Upholds: stop nftables", "systemctl stop nftables", "systemctl start nftables")
+                x6_case("A verifier unit + BindsTo + Upholds: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables")
+                x6_case("A verifier unit + BindsTo + Upholds: one guard table deleted", f"nft delete table {KUBE_TABLE}", "systemctl reload nftables")
+                finding("X6 [A] journal", sh(alpha, "journalctl -b -u st-guard --no-pager -o short-precise | grep -vE 'Scheduled restart|Starting|sysctl' | tail -n 30 | cut -c1-180", 5000))
+                finding("X6 [A] failed units and restarts", sh(alpha, "systemctl --failed --no-legend | cut -c1-120; systemctl show -p NRestarts ${serverUnit} frr haproxy st-guard"))
+                alpha.execute("systemctl stop st-guard; rm -f /run/systemd/system/st-guard.service")
+                bind(None)
+                finding("X6 [A] removed", started())
 
-            # L: the lockdown verifier (nothing bound to it)
-            for mode in ["plain", "restore"]:
-                alpha.succeed(f"cp /run/st/st-lockdown-{mode}.service /run/systemd/system/ && systemctl daemon-reload && systemctl start st-lockdown-{mode}")
-                reload_case(f"L lockdown verifier ({mode})")
-                repair = "systemctl start nftables" if mode == "plain" else "true"
-                x6_case(f"L lockdown verifier ({mode}): stop nftables", "systemctl stop nftables", repair, wait=8)
-                repair = "systemctl reload nftables" if mode == "plain" else "true"
-                x6_case(f"L lockdown verifier ({mode}): nft flush ruleset", "nft flush ruleset", repair, wait=8)
-                if mode == "plain":
-                    x6_case("L lockdown verifier (plain): one guard table deleted", f"nft delete table {KUBE_TABLE}", "systemctl reload nftables", wait=8)
-                finding(f"X6 [L {mode}] journal", sh(alpha, f"journalctl -b -u st-lockdown-{mode} --no-pager -o short-precise | tail -n 25 | cut -c1-200", 4000))
-                alpha.execute(f"systemctl stop st-lockdown-{mode}; rm -f /run/systemd/system/st-lockdown-{mode}.service; systemctl daemon-reload")
-            finding("X6 end", healthy(240))
-            finding("X6 Cilium's iptables rules after the flushes", sh(alpha, "nft list tables | tr '\\n' ' '; iptables-save 2>/dev/null | grep -c CILIUM"))
+                # L: the lockdown verifier (nothing bound to it)
+                for mode in ["plain", "restore"]:
+                    alpha.succeed(f"cp /run/st/st-lockdown-{mode}.service /run/systemd/system/ && systemctl daemon-reload && systemctl start st-lockdown-{mode}")
+                    reload_case(f"L lockdown verifier ({mode})")
+                    repair = "systemctl start nftables" if mode == "plain" else "true"
+                    x6_case(f"L lockdown verifier ({mode}): stop nftables", "systemctl stop nftables", repair, wait=8)
+                    repair = "systemctl reload nftables" if mode == "plain" else "true"
+                    x6_case(f"L lockdown verifier ({mode}): nft flush ruleset", "nft flush ruleset", repair, wait=8)
+                    if mode == "plain":
+                        x6_case("L lockdown verifier (plain): one guard table deleted", f"nft delete table {KUBE_TABLE}", "systemctl reload nftables", wait=8)
+                    finding(f"X6 [L {mode}] journal", sh(alpha, f"journalctl -b -u st-lockdown-{mode} --no-pager -o short-precise | tail -n 25 | cut -c1-200", 4000))
+                    alpha.execute(f"systemctl stop st-lockdown-{mode}; rm -f /run/systemd/system/st-lockdown-{mode}.service; systemctl daemon-reload")
+                finding("X6 end", healthy(240))
+                finding("X6 Cilium's iptables rules after the flushes", sh(alpha, "nft list tables | tr '\\n' ' '; iptables-save 2>/dev/null | grep -c CILIUM"))
 
 
         print("HOSTILE SUMMARY")
