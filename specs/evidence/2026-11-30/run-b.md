@@ -22,3 +22,24 @@ stopped server too); a member that remembers the cluster refuses; silent
 members make it wait for the deadline and refuse; all-empty founds; the
 found marker allows one start; a wiped init server refuses, then rejoins
 once its node is deleted. Kube §9.1 is proven on both distros.
+| 3 | `rke2-probe-mesh-cis` | failed (2522 s); probe ran, then the stock phase "cross-cluster pod ping" timed out | the cluster was broken by fix 2 (below). Raw: `run-b-mesh-2.txt` |
+
+### Probe 4, run 3 facts (VERIFIED-VM, rke2 + CIS profile, Cilium 1.20.3)
+
+- CIS boots both clusters; nodes Ready, BGP, mTLS VIPs, peering on both sides.
+- MESH-1 reproduces under CIS: KVStoreMesh `0/1 remote clusters ready` on both
+  sides ("Waiting for initial connection"), while `cilium clustermesh status`
+  says "All 2 nodes connected" (the agents dial etcd directly).
+- Cause, again: `drop (Denied by LB src range check) ... 198.19.x.x -> 172.16.x.79:2379`.
+  The peer VIP is routed `via <fabric link> src 192.168.77.x`, yet the pod's
+  SYN leaves with the fabric LINK address (BPF masquerade picks the egress
+  interface address).
+- **Fix 2 REFUTED, and destructive**: `enable-masquerade-to-route-source = true`
+  makes every new agent exit: `level=fatal ... BPF masquerading to route
+  source (--enable-masquerade-to-route-source="true") currently not supported
+  with BPF-based masquerading (--enable-bpf-masquerade="true")`. Agents in
+  CrashLoopBackOff; fix A could not be judged on the broken cluster.
+  Upstream fact for `upstream-facts.md` (Cilium).
+- Next (run 4): fix 3 = Cilium's BPF ip-masq-agent with `nonMasqueradeCIDRs`
+  = pod CIDRs + the fabric pool range, so a pod keeps its pod address to a
+  peer's fabric VIP (pod CIDRs are already in D78's ranges). Fix A fallback.
