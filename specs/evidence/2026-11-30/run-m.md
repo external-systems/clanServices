@@ -52,8 +52,8 @@
 
 - The guard `clan-outside-to-pods` is `ingressDeny: fromEntities world`
   (default deny off). A deny beats any allow in Cilium, and a non-node
-  fabric leaf is `world`. So a scrape row cannot be a second allow policy:
-  the guard itself must leave the scraper out, and deny its other ports.
+  fabric leaf is `world`. (Corrected by run 5: with routes, the guard does
+  not refuse a fabric leaf at all; see the verdict below.)
 - An allow policy that selects pods (my row) turns on default deny for them:
   pod-to-pod broke (control False). Probe defect, and a design fact: the
   row must never be an allow policy on its own.
@@ -79,9 +79,8 @@ refused, 28 = dropped:
   pod included: the same as UC6's "pods accept members". So routes plus the
   spine's link contract are the access gate (run G proved the spine
   enforces it), and the named ports belong in the link contract, not in the
-  pod guard. A guard rewrite with a CIDR exception (run 3) changed nothing,
-  and Cilium put the guard back within 30 s in run 6 (the API object is
-  reconciled).
+  pod guard. A guard rewrite with a CIDR exception changed nothing (runs 3
+  to 5; in run 5 the rewrite was still in place 30 s later).
 - Port rule: 8081 dropped (counter 4), ICMP to the pod dropped, 8080 answers.
 - Control (run 5): the client leaf, given the same hand-made layers, reaches
   the unlabelled pod too: without the routes and the spine contract (its
