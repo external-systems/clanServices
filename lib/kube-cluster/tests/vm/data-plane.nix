@@ -1102,7 +1102,8 @@ in {
                 finding(f"E14 tunnel or encryption links on {m.name}", sh(m, "ip -br link | grep -E 'cilium_(vxlan|geneve|wg|ipip)|tunl|sit|gre' || echo none"))
             a4, b4 = ips["alpha"][0], ips["beta"][0]
             # cross-node: on the WireGuard link the inner packet carries the pod addresses; no encapsulation inside
-            cap_start(alpha, "e14in", "${fabricLink}", f"host {a4} and host {b4}")
+            c4 = pod_ips(shell["alpha"])[0]
+            cap_start(alpha, "e14in", "${fabricLink}", f"host {c4} and host {b4}")
             cap_start(alpha, "e14enc", "${fabricLink}", "udp port 8472 or udp port 6081 or ip proto 4 or ip proto 47 or ip6 proto 41 or ip6 proto 4")
             cap_start(alpha, "e14und", "eth1", f"host {a4} or host {b4}")
             cap_start(alpha, "e14wg", "eth1", "udp port ${toString fabricPort}")
@@ -1124,6 +1125,10 @@ in {
             pmtu = int(config.get("mtu", "0") or 0)
             for src, dst in [(alpha, "beta"), (beta, "alpha")]:
                 p4, p6 = ips[dst]
+                small4 = src.execute(f"ping -c 2 -W 2 {p4}")[0] == 0
+                small6 = src.execute(f"ping -6 -c 2 -W 2 {p6}")[0] == 0
+                tcp4 = src.execute(f"curl -s -o /dev/null --max-time 5 http://{p4}:8080/get")[0] == 0
+                finding(f"E13 control: {src.name} host -> pod on {dst}, small ping v4 {small4} v6 {small6}; TCP v4 {tcp4}", "")
                 ok4 = src.execute(f"ping -c 2 -W 2 -M do -s {pmtu - 28} {p4}")[0] == 0
                 ok6 = src.execute(f"ping -6 -c 2 -W 2 -M do -s {pmtu - 48} {p6}")[0] == 0
                 finding(f"E13 pod MTU {pmtu}: {src.name} host -> pod on {dst}, full size, DF", f"v4 {ok4} v6 {ok6}")
