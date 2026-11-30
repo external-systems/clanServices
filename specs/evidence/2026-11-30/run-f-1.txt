@@ -1,0 +1,44 @@
+  probe-ingress-rke2> subtest: versions; the gateway on alpha, the CLAT on beta
+  probe-ingress-rke2> subtest: the cluster comes up; alpha's uplink and beta's CLAT and NIC are Cilium devices (D71)
+  probe-ingress-rke2> subtest: IPv4 egress: alpha's pod by eBPF masquerade, beta's host and pod through the CLAT and alpha's NAT64
+  probe-ingress-rke2> subtest: G33: the beacon inside pool6 answers on a gateway that is a kube node (probe P4)
+  probe-ingress-rke2> subtest: two masquerades on one public IPv4: long flows from alpha's pod, alpha's host, beta's pod and beta's host at once all complete, twice
+  probe-ingress-rke2> subtest: the allowlist holds on a Cilium node: a machine that is no client does not reach the translator
+  probe-ingress-rke2> subtest: a NodePort does not answer on the gateway's public IPv4 (D69)
+  probe-ingress-rke2> subtest: a restart of nftables, then of the gateway's Jool, on the node: the cluster's egress still works
+  probe-ingress-rke2> subtest: probe F16: a mixed cluster, two machine classes, one IPv6-only node
+  probe-ingress-rke2> subtest: probe F17: a public IPv6 Service on a node's own subnet, ETP Local, source kept
+probe-ingress-rke2> !!! Test "probe F17: a public IPv6 Service on a node's own subnet, ETP Local, source kept" failed with error: "action timed out after 20.51 seconds (timeout=20.0)"
+probe-ingress-rke2> !!! RequestedAssertionFailed: action timed out after 20.51 seconds (timeout=20.0)
+error: build of '/nix/store/mrz561myk8hc9sm5x7llv193bcgiw1bd-vm-test-run-probe-ingress-rke2.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/mrz561myk8hc9sm5x7llv193bcgiw1bd-vm-test-run-probe-ingress-rke2.drv'.
+error: Cannot build '/nix/store/mrz561myk8hc9sm5x7llv193bcgiw1bd-vm-test-run-probe-ingress-rke2.drv'.
+
+FINDING Cilium devices: ['rf66cac445797bf', 'rflod30ca7a7a3', 'clat0', 'eth1', 'eth2']
+FINDING alpha: Masquerading:           BPF   [eth1, eth2, rf66cac445797bf, rflod30ca7a7a3]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+FINDING pod addresses: {'alpha': ['10.1.0.98', 'fd10:1::170'], 'beta': ['10.1.1.75', 'fd10:1:0:1::7d84']}
+FINDING first: NAT64 TCP sessions on alpha (0 before):
+FINDING G33 alpha's conntrack entries for the beacon:
+FINDING round 1: flows back of 150 each: {'alpha pod': 150, 'beta pod': 150, 'alpha host': 150, 'beta host': 150}; Cilium NAT entries on alpha while open: 1272
+FINDING round 2: flows back of 150 each: {'alpha pod': 150, 'beta pod': 150, 'alpha host': 150, 'beta host': 150}; Cilium NAT entries on alpha while open: 1876
+FINDING alpha conntrack statistics before:
+FINDING alpha dropped 6 packets from the router towards the translator
+FINDING Cilium nodeport-addresses: '192.168.77.1/32,fd77::1/128,192.168.77.2/32,fd77::2/128'
+FINDING the NodePort on 192.168.77.1 answered beta with HTTP 404
+FINDING the NodePort on the public IPv4 from the IPv4 internet: rc=28 code='000'
+FINDING after an nftables restart: NAT64 TCP sessions on alpha (603 before):
+FINDING after a Jool restart: NAT64 TCP sessions on alpha (606 before):
+FINDING after an IfState apply: NAT64 TCP sessions on alpha (608 before):
+FINDING F16 labels of alpha: rc=0 {"clan.lol/class":"hrobot","node.kubernetes.io/instance-type":"rke2","topology.kubernetes.io/region":"hel1","topology.kubernetes.io/zone":"hel1-dc2"}
+FINDING F16 addresses and taints of alpha: rc=0 [[{"address":"192.168.77.1","type":"InternalIP"},{"address":"fd77::1","type":"InternalIP"},{"address":"alpha","type":"Hostname"}],null,"True"]
+FINDING F16 labels of beta: rc=0 {"clan.lol/class":"hcloud","node.kubernetes.io/instance-type":"rke2","topology.kubernetes.io/region":"hel1","topology.kubernetes.io/zone":"hel1-dc3"}
+FINDING F16 addresses and taints of beta: rc=0 [[{"address":"192.168.77.2","type":"InternalIP"},{"address":"fd77::2","type":"InternalIP"},{"address":"beta","type":"Hostname"}],null,"True"]
+FINDING F16 beta has no IPv4 on its NIC: rc=0 default via 192.0.0.2 dev clat0 mtu 1480
+FINDING F16 pod to pod across the two classes: {'alpha pod -> beta pod (v6)': True, 'beta pod -> alpha pod (v6)': True, 'beta pod -> alpha pod (v4)': True}
+FINDING F setup namespace any-source: rc=0 namespace/default not labeled
+FINDING F setup DaemonSet: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "web" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "web" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "web" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "web" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+FINDING F setup Service public6 (node-bgp, beta's routed /64): rc=0 service/public6 created
+FINDING F setup Service float6 (floating pool): rc=0 service/float6 created
+FINDING F setup Services: rc=0 NAME      TYPE           CLUSTER-IP     EXTERNAL-IP       PORT(S)        AGE   SELECTOR
+FINDING F17 beta's routes and devices: rc=2 RTNETLINK answers: Network is unreachable
+FINDING F17 the provider's route (client6): rc=0 2001:db8:b::50 from :: via 2001:db8:1::2 dev eth1 src 2001:db8:1::66 metric 1024 pref medium
+vm-test-run-probe-ingress-rke2> !!! Test "probe F17: a public IPv6 Service on a node's own subnet, ETP Local, source kept" failed with error: "action timed out after 20.51 seconds (timeout=20.0)"
