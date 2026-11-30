@@ -65,7 +65,7 @@ I (new fixtures). Runs with no shared machines can go side by side.
 | E. Paths | 11. The hop-count matrix equals the graph's shortest path. 12. Site locality with two spines: a same-site flow never shows on the far spine. 13. Full-size packets on every path. 14. One encryption, no encapsulation, BPF host routing in use. 15. Fabric against plain WireGuard, relative numbers. | all | new |
 | F. Public ingress | 16. A mixed cluster: two machine classes, one IPv6-only. 17. A public IPv6 Service on a node's own subnet, `externalTrafficPolicy: Local`, source kept. 18. A floating address moved by hand: only the holder answers. 19. Metadata reach: host-network pod yes, ordinary pod no. | UC1 | new |
 | G. Clients | 20. A leaf behind NAT on an unknown network, then roaming to a second. 21. `member`, `client` and `admin` leaves reach exactly what their level allows on a real cluster, a private LoadBalancer included. | UC3, UC4 | new |
-| H. Modes, monitoring | 22. A server boots "Kubernetes off": host reachable, no leftover rules, the cluster survives. 23. A non-node machine scrapes pods, kubelets and node metrics, and pods push to it, through a typed allowance. | UC5, UC6 | new |
+| H. Modes, monitoring | 22. ~~A server boots "Kubernetes off"~~ (withdrawn: the mode is dropped, T9). 23. A non-node machine scrapes pods, kubelets and node metrics, and pods push to it, through a typed allowance. | UC5, UC6 | new |
 | I. netif | 24. PREF64 and hop-limit attacks, with a custom sender. 25. A hostile LAN in a NetworkManager mode. | UC3, UC4 | `2026-11-29/probe2-netif.patch` |
 
 Clauses each run feeds: A: DP-S1 to DP-S5, DP-K2. B: kube §9.1,

@@ -1,0 +1,53 @@
+diff --git a/lib/kube-cluster/service.nix b/lib/kube-cluster/service.nix
+index 608aa9c..bf5319e 100644
+--- a/lib/kube-cluster/service.nix
++++ b/lib/kube-cluster/service.nix
+@@ -183,6 +183,19 @@
+         machineName = name;
+       }
+       != null;
++    # PROBE M (round 2): the fabric's client and admin leaves (not
++    # nodes) as a Service source class, from their routed_fabric export
++    fabricClients = lib.unique (
++      lib.concatMap (
++        value:
++          lib.optionals (value ? routed_fabric && builtins.elem (value.routed_fabric.access or "member") ["client" "admin"]) [
++            "${value.routed_fabric.ipv4}/32"
++            "${value.routed_fabric.ipv6}/128"
++          ]
++      ) (
++        lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName && !(allMembers ? ${scope.machineName})) exports)
++      )
++    );
+     fabricOrigins = lib.unique (
+       lib.concatMap (value: value.fabric_origin.prefixes or []) (
+         lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports)
+@@ -680,7 +693,7 @@
+             );
+           in {
+             inherit defaults;
+-            allowed = lib.unique (defaults ++ fabricOrigins ++ settings.nodePorts.allowedSources);
++            allowed = lib.unique (defaults ++ fabricOrigins ++ fabricClients ++ settings.nodePorts.allowedSources);
+           }
+           else null;
+       };
+diff --git a/services/routed-fabric/default.nix b/services/routed-fabric/default.nix
+index 6d90ec2..225293b 100644
+--- a/services/routed-fabric/default.nix
++++ b/services/routed-fabric/default.nix
+@@ -734,7 +734,14 @@
+       # spine's import from a leaf) stays exact.
+       hosts = [];
+       hostPools = loopbackPools;
+-      inherit (accessibleRoutes) vips;
++      # PROBE M (round 2): section 7.1 by level. A kube node gets every
++      # VIP; client and admin get the fabric pools' VIPs only; member none.
++      vips =
++        if isKubernetes name
++        then accessibleRoutes.vips
++        else if access == "member"
++        then []
++        else lib.unique (lib.concatMap (facts: lib.concatMap (pool: pool.blocks) (builtins.attrValues (lib.filterAttrs (pname: pool: pool.delivery == "shared-bgp" && lib.hasSuffix "-fabric" pname) facts.pools))) accessibleFacts);
+       pods = lib.optionals includePods accessibleRoutes.pods;
+       services = lib.optionals includeServices accessibleRoutes.services;
+       # every other member's fabric origin: a pod that answers a router

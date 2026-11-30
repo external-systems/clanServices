@@ -1,0 +1,58 @@
+subtest: the fabric converges
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+    SessionId  LocalAddress                             PeerAddress                             Status          Profile
+    =========  ============                             ===========                             ======          =======
+    259800579  198.19.77.10                             198.19.77.11                            up              wan
+    470015233  fdc4:8e23:9191:1:7090:70ed:cb88:f160     fdc4:8e23:9191:1:7090:70ed:cb88:f161    up              site
+    3795906769 fdc4:8e23:9191:1:7dc0:dd73:cee0:caec     fdc4:8e23:9191:1:7dc0:dd73:cee0:caed    up              wan
+    14709924   198.19.42.78                             198.19.42.79                            up              site
+FINDING setup versions: rc=0 6.18.59
+    FRRouting 10.7.1 (home) on Linux(6.18.59).
+    wireguard-tools v1.0.20260223 - https://git.zx2c4.com/wireguard-tools/
+(finished: subtest: the fabric converges, in 29.46 seconds)
+subtest: probe K10: 8 parallel flows, retransmits on each path kind
+FINDING K10 fabric dual->dual2 (two spines) P1: [bit/s, retransmits] [534282942.90043855,487]
+FINDING K10 fabric dual->dual2 (two spines) P8: [bit/s, retransmits] [542818985.92413044,5322]
+FINDING K10 underlay dual->dual2 (no fabric) P1: [bit/s, retransmits] [1072415894.4393005,1481]
+FINDING K10 underlay dual->dual2 (no fabric) P8: [bit/s, retransmits] [1120859872.064971,8556]
+FINDING K10 fabric h1->h2 (one spine) P1: [bit/s, retransmits] [565659570.5278374,337]
+FINDING K10 fabric h1->h2 (one spine) P8: [bit/s, retransmits] [533708398.64815646,5309]
+FINDING K10 underlay h1->h2 P1: [bit/s, retransmits] [1101632254.8322654,918]
+FINDING K10 underlay h1->h2 P8: [bit/s, retransmits] [1192180797.3613524,3139]
+FINDING K10 8 flows dual->dual2: packets per spine: {'home': 346824, 'hrobot': 0}
+FINDING K10 drops and queue stats on home: rc=0 #kernel
+    TcpRetransSegs                  6                  0.0
+    TcpExtTCPLostRetransmit         0                  0.0
+    IpExtInNoRoutes                 0                  0.0
+    qdisc fq_codel 0: root refcnt 2 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64
+     Sent 2853212100 bytes 2352964 pkt (dropped 0, overlimits 0 requeues 103)
+     backlog 0b 0p requeues 103
+      maxpacket 1478 drop_overlimit 0 new_flow_count 39821 ecn_mark 0
+      new_flows_len 0 old_flows_len 0
+        RX:  bytes packets errors dropped  missed   mcast
+        2853218342 2353070      0       0       0       0
+        TX:  bytes packets errors dropped carrier collsns
+        2853212100 2352964      0       0       0       0
+FINDING K10 drops on dual: rc=0 3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+        link/ether 52:54:00:12:01:02 brd ff:ff:ff:ff:ff:ff
+        RX:  bytes packets errors dropped  missed   mcast
+          41396557  336185      0       0       0       0
+        TX:  bytes packets errors dropped carrier collsns
+        3889946455 2595864      0       0       0       0
+(finished: subtest: probe K10: 8 parallel flows, retransmits on each path kind, in 74.53 seconds)
+subtest: probe K5: a fabric link flap, IPv6 addresses and the IPv6 session
+FINDING K5 h1 flap, default sysctl: before: rc=0 4: rfa09b8a6e4ea57: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1404 qdisc noqueue state UNKNOWN group default qlen 1000
+        inet6 fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24/127 scope global
+           valid_lft forever preferred_lft forever
+FINDING K5 h1 addresses 90 s later: rc=0
+FINDING K5 h1 after an IfState restart: rc=3 inactive; all sessions up after 2.1 s
+FINDING K5 h2 flap, keep_addr_on_down=1: before: rc=0 4: rf0fc3f3c5e3da8: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1404 qdisc noqueue state UNKNOWN group default qlen 1000
+        inet6 fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e/127 scope global
+           valid_lft forever preferred_lft forever
+!!! Test "probe K5: a fabric link flap, IPv6 addresses and the IPv6 session" failed with error: "action timed out after 120.08 seconds (timeout=120.0)"
+!!! Traceback (most recent call last):
+!!!   File "<string>", line 419, in <module>
+!!!     h2.wait_until_succeeds(all_up("h2"), timeout=120)
+!!! 
+!!! RequestedAssertionFailed: action timed out after 120.08 seconds (timeout=120.0)

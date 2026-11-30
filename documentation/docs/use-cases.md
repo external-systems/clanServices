@@ -10,7 +10,7 @@ table with evidence and open questions is `specs/use-cases.md`.
 | 2 | **Home router.** Replaces the ISP box, is a Kubernetes node, serves zones over VLANs, announces Service addresses into the fabric | the router, a router that is a k3s node, the WAN link | the router as an RKE2 node; a public Service address at home |
 | 3 | **Personal devices.** Fabric clients (`client` or `admin`), switched by mode, on unknown networks | access levels, a fabric leaf in one mode, Wi-Fi | a leaf behind NAT, roaming |
 | 4 | **Steam Deck.** Gamescope by default, a developer mode with a fabric client | modes, NetworkManager, Wi-Fi | Jovian itself cannot run in a VM |
-| 5 | **Developer machines.** Gaming, developer and single-node Kubernetes modes. Servers get a "Kubernetes off" mode | modes, a cluster in one mode | the "Kubernetes off" mode |
+| 5 | **Developer machines.** Gaming, developer and single-node Kubernetes modes | modes, a cluster in one mode | none |
 | 6 | **Machines beside the cluster.** Prometheus, Grafana, Headscale as plain services that scrape pods and nodes | `admin` access | a typed scrape allowance and its suite |
 
 The machine classes under these cases are in

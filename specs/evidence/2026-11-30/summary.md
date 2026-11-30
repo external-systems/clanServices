@@ -30,7 +30,7 @@ result (reason given).
 | 19 | Metadata reach | host-network pod reaches it (right); **gap**: an ordinary pod reached it in 1 of 2 runs; **fix-held** (CCNP egressDeny) | `run-f.md` |
 | 20 | Leaf behind NAT, roaming | **holds**: 0 % loss, no BGP reset, endpoint follows | `run-g.md` |
 | 21 | member, client, admin on a real cluster | pods exact; **gap**: `member` gets VIP routes; **design conflict**: admission refuses fabric leaves as Service sources, so the private-LB part is NOT-RUN (same error twice) | `run-g.md` |
-| 22 | A server boots "Kubernetes off" | cluster survives, node clean; **gap**: the machine locks itself out (secret owner gone, IfState all-or-nothing). Fix NOT proven (same error twice) | `run-h.md` |
+| 22 | A server boots "Kubernetes off" | **withdrawn** (owner dropped the mode, T9; the facts stay as a record) — cluster survives, node clean; gap: the machine locks itself out (secret owner gone, IfState all-or-nothing). Fix NOT proven (same error twice) | `run-h.md` |
 | 23 | Non-node member scrapes and receives | today nothing; a typed nft row opens exactly the named ports; pods need routes too | `run-h.md` |
 | 24 | PREF64 and hop-limit attacks | **holds**: no effect in either mode (sender proven on the wire) | `run-i.md` |
 | 25 | Hostile LAN, NetworkManager mode | **gap** on a default-owning DHCP link; the settings-only fix drops the default too | `run-i.md` |
