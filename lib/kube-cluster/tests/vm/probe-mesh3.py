@@ -1,4 +1,4 @@
-    with subtest("probe B4: ClusterMesh under CIS, the mesh fix (masquerade to the route's source)"):
+    with subtest("probe B4: ClusterMesh under CIS, the mesh fix (BPF ip-masq-agent)"):
         import time as probe_time
 
         def finding(key, detail):
@@ -43,22 +43,19 @@
             for machine in [alpha, gamma]:
                 finding(f"B4 route to the peer VIP from {machine.name}", sh(machine, "ip route get 172.16.2.79; ip route get 172.16.1.79")[1].replace("\n", " | "))
 
-            # fix 2: masquerade with the route's source (the loopback, already in the ranges)
+            # fix 3: Cilium's BPF ip-masq-agent; pods keep their pod address to pod and fabric ranges
+            masq = "nonMasqueradeCIDRs:\\n- 10.0.0.0/8\\n- 172.16.0.0/12\\nmasqLinkLocal: false\\n"
             for machine in [alpha, gamma]:
-                code, out = sh(machine, "kubectl -n kube-system patch configmap cilium-config --type merge -p '{\"data\":{\"enable-masquerade-to-route-source\":\"true\"}}' && kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s && kubectl -n kube-system rollout restart deploy/clustermesh-apiserver", 400)
-                finding(f"B4 fix 2 applied on {machine.name}", f"rc={code} {short(out, 300)}")
+                code, out = sh(machine, "kubectl -n kube-system create configmap ip-masq-agent --from-literal=config=\"$(printf '" + masq + "')\" --dry-run=client -o yaml | kubectl apply -f - && kubectl -n kube-system patch configmap cilium-config --type merge -p '{\"data\":{\"enable-ip-masq-agent\":\"true\"}}' && kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s && kubectl -n kube-system rollout restart deploy/clustermesh-apiserver", 400)
+                finding(f"B4 fix 3 applied on {machine.name}", f"rc={code} {short(out, 400)}")
             for machine in [alpha, gamma]:
-                finding(f"B4 fix 2: KVStoreMesh on {machine.name} connects", f"after {until(machine, READY, limit=300)} s (None = not in 300 s)")
-            kvstore("fix 2")
-            drops("fix 2")
-            # what a pod's flow to the peer looks like now: the peer's node sees which source?
-            for machine, peer, target in [(alpha, gamma, "172.16.2.79")]:
-                sh(peer, "rm -f /tmp/b4cap; systemd-run --unit=b4cap $(command -v tcpdump) -pni any -c 20 -w /tmp/b4cap 'tcp port 2379 and tcp[tcpflags] & tcp-syn != 0'")
-                sh(machine, "kubectl -n kube-system rollout restart deploy/clustermesh-apiserver; sleep 40")
-                sh(peer, "systemctl stop b4cap")
-                finding("B4 fix 2: SYN sources to :2379 on gamma", short(sh(peer, "tcpdump -nr /tmp/b4cap 2>/dev/null | awk '{print $3}' | sort | uniq -c")[1], 400))
-            # masquerade of ordinary pod egress to a non-cluster host: the source after fix 2
-            finding("B4 fix 2: masquerade source of a pod to the peer's node", short(sh(alpha, "kubectl run b4egress --image=busybox:1.36.1 --image-pull-policy=Never --restart=Never --rm -i --command -- sh -c 'nc -zv -w 3 172.16.2.79 2379' 2>&1 | tail -n 2", 120)[1], 300))
+                finding(f"B4 fix 3: agents on {machine.name}", short(sh(machine, "kubectl -n kube-system get pods -l k8s-app=cilium -o wide --no-headers | awk '{print $1, $2, $3, $4}'")[1], 300))
+                finding(f"B4 fix 3: KVStoreMesh on {machine.name} connects", f"after {until(machine, READY, limit=300)} s (None = not in 300 s)")
+            kvstore("fix 3")
+            drops("fix 3")
+            finding("B4 fix 3: ip-masq-agent state on alpha", short(sh(alpha, "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg bpf ipmasq list")[1], 400))
+            # pod egress to a non-fabric host keeps being masqueraded (the router's underlay address)
+            finding("B4 fix 3: pod egress to the upstream router (must still masquerade)", short(sh(alpha, "kubectl run b4egress --image=busybox:1.36.1 --image-pull-policy=Never --restart=Never --rm -i --command -- sh -c 'ping -c 2 -W 2 192.168.1.5' 2>&1 | tail -n 2", 120)[1], 300))
 
             if sh(alpha, READY)[0] != 0 or sh(gamma, READY)[0] != 0:
                 # fix A: admit the fabric link range on both mesh Services
