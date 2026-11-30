@@ -204,8 +204,10 @@ Status: `proven` by `<distro>-clustermesh`, `-clustermesh-nodeport`,
 | `auto` | `internal-load-balancer` when the transport can, else `node-port` |
 | `internal-load-balancer` | One IPv4 VIP at offset 79 of the fabric pool (`172.16.<id>.79`), pinned with `lbipam.cilium.io/ips` |
 | `node-port` | One pod per selected node. Port 32379 by default. Publishes the nodes' IPv4 addresses. No replica option |
-| `external-load-balancer` | A non-clan `loadBalancerClass` and a `dnsName` (a name, never an address). Always wins |
 
+- `external-load-balancer` (a cloud's load balancer) is removed by the
+  owner, 2026-11-30. The code and `<distro>-clustermesh-external` still
+  have it; part 2 deletes them.
 - The control-plane endpoint is IPv4 only (Cilium 1.20.3 etcd listens
   on IPv4). The mesh data plane is dual-stack. Certificate SANs carry
   published IPv4 and DNS endpoints only.

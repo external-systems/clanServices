@@ -78,22 +78,33 @@ It is not a raw throughput number.
   block (old U15, U16, U18; gateway G16, G17, G21), the `external-class`
   pool mode, the history folder.
 
-## 5. Open questions
+## 5. Answered by the owner (2026-11-30)
 
-The owner has not answered these yet. Each blocks a clause.
-
-| # | Question | Proposal |
+| # | Topic | Decision |
 | --- | --- | --- |
-| T1 | Which machines are spines? Leaves have no direct links: traffic between two leaves always crosses a spine. | The hrobot machine and the home router: both are always on and have a public IPv4. Machines at home attach the home router, so home traffic stays at home. |
-| T2 | Is "two nodes of one cluster talk through a spine" acceptable? | If not: every always-on server of a cluster is a spine (a full mesh between them, one hop). Price: every spine can forge member sources (limit L in the contract). |
-| T3 | A roaming device on an IPv4-only network needs a spine with a public IPv4. | Keep one IPv4 on the hrobot machine and use the home static IPv4. No hcloud VM needs one. |
-| T4 | Who serves IPv4-only visitors of an IPv6-only public Service? | Cloudflare's proxy for HTTP. Anything else needs a real IPv4 on a node. |
-| T5 | Who gives IPv4 egress to IPv6-only nodes and pods? | `nat-gateway` on the hrobot machine (it has the IPv4). |
-| T6 | The floating mover: in part 2 or later? | Later, as its own service. Part 2 states the `floating` clause and proves it with a manual move. |
-| T7 | Home IPv4 ingress: forward ports of the one static IPv4 to a Service, or IPv6 and Cloudflare only? | IPv6 and Cloudflare first. |
-| T8 | The fabric border (upstream BGP peers, owned prefixes, transit tunnel) serves no use case now. Delete it? | Delete. It removes DP-F6 to DP-F8 and three open probes. |
-| T9 | "Kubernetes off" on a server of a multi-machine cluster: allowed? | Allowed for agents always; for servers only while the others keep quorum (the operator's duty, stated as a limit). |
-| T10 | The scrape allowance for UC6: named ports per source machine? | Yes: a typed list (source machine, port set), rendered into the firewall matrix and the pod guards. No blanket `admin`. |
-| T11 | `mesh.exposure = external-load-balancer` needs a cloud's load balancer. Delete with `external-class`? | Delete. |
-| T12 | The `gateway-dual-wan` suite and its fixtures. | Delete in part 2 (its use case is deleted). |
-| T13 | The Steam Deck's `developer` mode: IfState with iwd, or NetworkManager? | IfState with iwd. The fabric's links can only be rendered by IfState (N2); joining unknown Wi-Fi works there (`netif-wifi`). |
+| T1 | Spines | The hrobot machine and the home router. Machines at home attach the home router, so home traffic stays at home. |
+| T2 | Two leaves of one cluster talk through a spine | Accepted. |
+| T3 | Roaming entry | Spines have a public IPv4. No hcloud VM needs one. |
+| T4 | IPv4-only visitors | Mostly Cloudflare tunnels and Cloudflare's proxy (day-2). The spines' IPv4 exists for the rest. |
+| T5 | IPv4 egress for IPv6-only nodes and pods | `nat-gateway` on the hrobot machine. |
+| T6 | Floating mover | Later, as its own service. Part 2 states the `floating` clause and proves it with a manual move. |
+| T7 | Home IPv4 ingress | IPv6 and Cloudflare first. No port forwards. |
+| T8 | The fabric border (upstream BGP peers, owned prefixes, transit tunnel) | Deleted. Part 2 removes the code and DP-F6 to DP-F8. |
+| T9 | "Kubernetes off" mode | Agents always. Servers while the others keep quorum: the operator's duty, a stated limit. N4 changes. |
+| T10 | Scrape allowance (UC6) | A typed list of source machine and ports, rendered into the firewall matrix and the pod guards. No blanket `admin`. |
+| T11 | `mesh.exposure = external-load-balancer` | Deleted. ClusterMesh is reached on a private fabric address (or node ports). |
+| T12 | Dual WAN | Not now. Needed later for an office site with two carriers: G16 and G17 stay `planned`, the `gateway-dual-wan` suite stays frozen. |
+| T13 | Steam Deck `developer` mode | IfState with iwd. |
+
+Also decided: Q1 to Q7 of the contract §13 are accepted as proposed.
+
+## 6. Not in this repo's part 2
+
+- A monitoring service (Prometheus, Grafana) and a Headscale service.
+  They start in the fleet repo and move here when a second fleet needs
+  them. This repo gives them the scrape allowance (T10), fabric
+  addresses and private LoadBalancer addresses.
+- The Tailscale client: the NixOS module is enough. netif already
+  registers it as an owner of its links.
+- The floating mover (T6). Cloud CSI drivers. Cloudflare tunnels,
+  external-dns.

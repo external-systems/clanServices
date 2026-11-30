@@ -249,11 +249,11 @@ Decided by the owner (2026-11-29):
 | Public ingress | Node-bound and not highly available; `externalTrafficPolicy: Local`. Floating addresses are moved by their own service. |
 | Fabric | One per clan. `client` and `admin` access both stay. |
 | Modes | Reboot only. |
-| Deleted | Two-carrier site, backup WAN, owned address block, `external-class`, the history folder. |
+| Deleted | The fabric border (so DP-F6 to DP-F8 go with its code in part 2), the owned address block, `external-class`, ClusterMesh through a cloud load balancer, the history folder. Dual WAN is later, not deleted. |
 
-Proposed, waiting for the owner (and T1 to T13 in `specs/use-cases.md` §5):
+Accepted by the owner on 2026-11-30 (as are T1 to T13, `specs/use-cases.md` §5):
 
-| # | Question | Proposal |
+| # | Question | Decision |
 | --- | --- | --- |
 | Q1 | netif guard rule | Hybrid: deploy and required links proven alone; other paths before and after; an unchanged bundle always passes (DP-N1 to DP-N3). Price: a real change during a deploy-side outage is refused. |
 | Q2 | `configOverrides`, `firewall.trust` | Delete both. Typed options. No hatch. |
