@@ -1,0 +1,73 @@
+subtest: the cluster is up before any attack
+(finished: subtest: the cluster is up before any attack, in 105.13 seconds)
+subtest: outsider: a full TCP scan of every node's underlay address, both families
+(finished: subtest: outsider: a full TCP scan of every node's underlay address, both families, in 264.18 seconds)
+subtest: outsider: the nodes' fabric addresses through a node's underlay address
+(finished: subtest: outsider: the nodes' fabric addresses through a node's underlay address, in 10.69 seconds)
+subtest: outsider: pods and services through a node's underlay address
+(finished: subtest: outsider: pods and services through a node's underlay address, in 74.46 seconds)
+subtest: mallory: the nodes' ports over the fabric
+(finished: subtest: mallory: the nodes' ports over the fabric, in 180.44 seconds)
+subtest: mallory: pods and services over the fabric
+(finished: subtest: mallory: pods and services over the fabric, in 0.15 seconds)
+subtest: mallory: Service fronts answer their source ranges only
+(finished: subtest: mallory: Service fronts answer their source ranges only, in 51.44 seconds)
+subtest: cluster user: admission refuses a Service that answers every source
+(finished: subtest: cluster user: admission refuses a Service that answers every source, in 0.43 seconds)
+subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted
+(finished: subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted, in 18.53 seconds)
+subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member
+(finished: subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member, in 15.51 seconds)
+subtest: mallory: a forced route to the pods through the spine
+(finished: subtest: mallory: a forced route to the pods through the spine, in 133.51 seconds)
+subtest: probe P5: conntrack and relayed fabric traffic on the kube spine
+FINDING P5 conntrack entries on the kube spine for 2000 relayed one-way UDP flows: 2000 (table size before: 338)
+FINDING P5 with notrack for fabric-link packets that are not local: conntrack entries for 2000 more flows: 0; relayed ping ok=True; pod->pod on beta ok=True; pod on beta->API ClusterIP (on alpha) ok=True; pod on alpha->pod on beta ok=True; rule counter packets 2006
+(finished: subtest: probe P5: conntrack and relayed fabric traffic on the kube spine, in 8.72 seconds)
+subtest: local user: BGP on the node's loopback is for root
+FINDING P6 the Cilium session to ::1:179 on alpha: ESTAB 0 0 [::1]:46353 [::1]:179 users:(("cilium-agent",pid=1977,fd=100)) ESTAB 0 0 [::1]:179 [::1]:46353 users:(("bgpd",pid=770,fd=30))
+(finished: subtest: local user: BGP on the node's loopback is for root, in 7.73 seconds)
+subtest: pod: what a pod reaches on the nodes
+(finished: subtest: pod: what a pod reaches on the nodes, in 444.35 seconds)
+subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data
+(finished: subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data, in 51.36 seconds)
+subtest: the load-balancer fronts listen on loopback only
+(finished: subtest: the load-balancer fronts listen on loopback only, in 25.02 seconds)
+subtest: the cluster still works: logs and exec on the agent, node health
+(finished: subtest: the cluster still works: logs and exec on the agent, node health, in 0.70 seconds)
+subtest: the state beacon answers the servers only, one word (K28)
+(finished: subtest: the state beacon answers the servers only, one word (K28), in 18.87 seconds)
+subtest: tokens carry the CA pin, and the pin is the root the servers serve
+(finished: subtest: tokens carry the CA pin, and the pin is the root the servers serve, in 0.31 seconds)
+subtest: Pod Security: a namespace enforces baseline unless its label says otherwise
+(finished: subtest: Pod Security: a namespace enforces baseline unless its label says otherwise, in 1.19 seconds)
+subtest: local user: no secret of the cluster is readable without root
+(finished: subtest: local user: no secret of the cluster is readable without root, in 1.88 seconds)
+subtest: outsider: the node LAN link as a Cilium device (D71 on a real node)
+(finished: subtest: outsider: the node LAN link as a Cilium device (D71 on a real node), in 146.52 seconds)
+subtest: probe J2: the LB front after a link flap and an agent restart: timeline, state, remedy
+FINDING setup front: rc=0 service/front created
+FINDING setup: vip 192.168.77.1; open-alpha 10.1.1.66; hostile-alpha 10.1.1.56
+FINDING J2 devices: rc=0 KubeProxyReplacement:   True   [eth1   192.168.1.1 fe80::5054:ff:fe12:101, rf66cac445797bf    198.19.142.224 fdd6:b6d0:b7bd:1:9a:5858:2c92:76ee fe80::ef77:510b:29e9:c99a, rfd320c8ae624b3    198.19.81.230 fdd6:b6d0:b7bd:1:a0de:5a96:d967:aecc fe80::f71:cb8e:14e2:45d5, rflod30ca7a7a3    192.168.77.1 fd00:77::1 fe80::904a:ffff:fe51:c1be (Direct Routing)]
+    KubeProxyReplacement Details:
+      Devices:              eth1   192.168.1.1 fe80::5054:ff:fe12:101, rf66cac445797bf    198.19.142.224 fdd6:b6d0:b7bd:1:9a:5858:2c92:76ee fe80::ef77:510b:29e9:c99a, rfd320c8ae624b3    198.19.81.230 fdd6:b6d0:b7bd:1:a0de
+FINDING J3 every LoadBalancer Service: address and port: rc=0 [{"n":"front","ip":["192.168.77.1"],"p":[18080],"etp":"Local","cls":null},{"n":"web","ip":["192.168.77.1","192.168.77.2","fd00:77::1","fd00:77::2"],"p":[8080],"etp":"Cluster","cls":null},{"n":"clustermesh-apiserver","ip":["172.16.1.79"],"p":[2379],"etp":"Local","cls":"io.cilium/bgp-control-plane"}]
+FINDING J2 [1] flap=True restart=True: LB front after 0.0 s (limit 150); direct pod now True; while down: []
+FINDING J2 [2] flap=True restart=True: LB front after 0.0 s (limit 150); direct pod now True; while down: []
+FINDING J2 [3] flap=True restart=True: LB front after 0.0 s (limit 150); direct pod now True; while down: []
+FINDING J2 [4] flap=True restart=True: LB front after 0.0 s (limit 150); direct pod now True; while down: []
+FINDING J2 [5] flap=True restart=True: LB front after 0.0 s (limit 150); direct pod now True; while down: []
+FINDING J2 [6] flap=True restart=True: LB front after 0.0 s (limit 150); direct pod now True; while down: []
+FINDING J2 summary (flap, restart, seconds), front on its own port 18080: [(True, True, 0.0), (True, True, 0.0), (True, True, 0.0), (True, True, 0.0), (True, True, 0.0), (True, True, 0.0)]
+FINDING J3 clash Service (same port 8080 as the stock Service web, backend on alpha): rc=0 service/clash created
+FINDING J3 addresses of web and clash: rc=0 web 192.168.77.1 192.168.77.2 fd00:77::1 fd00:77::2 8080;clash 192.168.77.1 8080;
+FINDING J3 [0] before any restart: outsider -> 192.168.77.1:8080 (clash's backend is on alpha): reached False; lb map: rc=0 192.168.77.1:8080/TCP (1)      10.1.0.232:8080/TCP (12) (1)                                                           / 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]
+FINDING J3 [1] after an agent restart: outsider -> 192.168.77.1:8080 (clash's backend is on alpha): reached False; lb map: rc=0 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]                                  / 192.168.77.1:8080/TCP (1)      10.1.0.232:8080/TCP (12) (1)
+FINDING J3 [2] after an agent restart: outsider -> 192.168.77.1:8080 (clash's backend is on alpha): reached True; lb map: rc=0 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, Local, two-scopes, check source-range]               / 192.168.77.1:8080/TCP/i (1)    10.1.1.66:8080/TCP (33) (1)                                                            / 192.168.77.1:8080/TCP (1)      10.1.1.66:8080/TCP (12) (1)
+FINDING J3 [3] after an agent restart: outsider -> 192.168.77.1:8080 (clash's backend is on alpha): reached True; lb map: rc=0 192.168.77.1:8080/TCP/i (1)    10.1.1.66:8080/TCP (33) (1)                                                            / 192.168.77.1:8080/TCP (1)      10.1.1.66:8080/TCP (12) (1)                                                            / 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, Local, two-scopes, check source-range]
+FINDING J3 [4] after an agent restart: outsider -> 192.168.77.1:8080 (clash's backend is on alpha): reached False; lb map: rc=0 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]                                  / 192.168.77.1:8080/TCP (1)      10.1.0.232:8080/TCP (12) (1)
+FINDING J3 [5] after an agent restart: outsider -> 192.168.77.1:8080 (clash's backend is on alpha): reached True; lb map: rc=0 192.168.77.1:8080/TCP/i (1)    10.1.1.66:8080/TCP (48) (1)                                                            / 192.168.77.1:8080/TCP (1)      10.1.1.66:8080/TCP (12) (1)                                                            / 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, Local, two-scopes, check source-range]
+FINDING J3 summary: clash front answers per state: [False, False, True, True, False, True]
+FINDING J3 agent log about the duplicate frontend: rc=0 time=2026-11-30T23:41:42.676185573Z level=warn msg="Failure processing services" module=agent.controlplane.loadbalancer-reflectors.k8s-reflector error="frontend already owned by another service: 192.168.77.1:8080/TCP is owned by default/clash"
+(finished: subtest: probe J2: the LB front after a link flap and an agent restart: timeline, state, remedy, in 467.97 seconds)
+HOSTILE SUMMARY

@@ -15,6 +15,7 @@
 |---|---|---|---|
 | 1a | `rke2-hostile` | no boot | SSH to euc-hel-0 failed while building (infrastructure), not a result |
 | 1 | `rke2-hostile` (x6) | **passed** (2290 s) | raw: `run-j-1.txt`; probe code `run-j.patch` |
+| 3 | `k3s-hostile` (lbr + clash) | **passed** (2057 s) | raw: `run-j-3.txt` |
 | 2 | `k3s-hostile` (lbr) | stopped by me in round 2 | the front was never reachable, even at setup: it shared `192.168.77.1:8080` with the stock Service `web` (below). Raw: `run-j-2.txt` |
 
 ### Probe 1, X-6 on rke2 (J1): design L HOLDS (VERIFIED-VM)
@@ -58,3 +59,29 @@ Outsider polls 22, 179, 6443, 10250 every 0.1 s from the break on:
   (no backend), the other nine a backend. Hypothesis: two Services own one
   front, and the order in which the agent programs them decides the owner.
   Run J3 tests it directly.
+
+### Probe 2 verdict (J3): a front shared by two Services; not a restart bug (VERIFIED-VM)
+
+- Every LoadBalancer Service: `front` 192.168.77.1:18080 (its own port now),
+  `web` 192.168.77.1 and .2 (both families) :8080, `clustermesh-apiserver`
+  172.16.1.79:2379.
+- `front` on its own port, 6 rounds of eth1 down/up plus an agent restart:
+  answered after **0.0 s** every time (6 of 6).
+- `clash` (classless, port 8080, backend on alpha) gets **192.168.77.1:8080**,
+  the same front as `web` (backend on beta). Outsider -> 192.168.77.1:8080
+  before any restart and after 5 restarts: False, False, True, True, False,
+  True. The LB map flips between `web`'s backend (10.1.0.232, no local
+  backend: refused) and `clash`'s (10.1.1.66). The agent logs:
+  `frontend already owned by another service: 192.168.77.1:8080/TCP is owned
+  by default/clash`.
+- So round 1's 1-in-10 dead front was this collision (its `front` shared
+  192.168.77.1:8080 with `web`), not the link flap or the restart.
+- **Gap (new)**: Node IPAM gives every classless LoadBalancer the node
+  addresses, and nothing refuses a second Service on a port already in use
+  there. Which Service answers changes at each agent restart, silently
+  (only a warning in the agent log).
+- Fix candidates for part 2 (not probed): one owner per address and port,
+  enforced where all Services are visible: the bundle's reconcile (DP-K10)
+  refuses or reports a duplicate classless port; or classless Services
+  draw a unique address from a pool instead of the node addresses. A
+  ValidatingAdmissionPolicy cannot see other Services.
