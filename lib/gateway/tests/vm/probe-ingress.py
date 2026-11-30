@@ -20,17 +20,6 @@
     PUBLIC6_VIP = "2001:db8:b::50"
     FLOAT6_VIP = "fd20:db8:1::150"
 
-    with subtest("probe F16: a mixed cluster, two machine classes, one IPv6-only node"):
-        for name in NODES:
-            finding(f"F16 labels of {name}", sh(alpha, f"{K} kubectl get node {name} -o json | jq -c '.metadata.labels | with_entries(select(.key | test(\"topology|clan.lol|node.kubernetes.io/instance-type\")))'"))
-            finding(f"F16 addresses and taints of {name}", sh(alpha, f"{K} kubectl get node {name} -o json | jq -c '[.status.addresses, .spec.taints, (.status.conditions[] | select(.type==\"Ready\") | .status)]'"))
-        finding("F16 beta has no IPv4 on its NIC", sh(beta, "ip -4 -br addr show dev eth1; ip -4 route show default"))
-        finding("F16 pod to pod across the two classes", {
-            "alpha pod -> beta pod (v6)": pod_exec("alpha", f"ping -6 -c 2 -W 2 {ips['beta'][-1]}")[0] == 0,
-            "beta pod -> alpha pod (v6)": pod_exec("beta", f"ping -6 -c 2 -W 2 {ips['alpha'][-1]}")[0] == 0,
-            "beta pod -> alpha pod (v4)": pod_exec("beta", f"ping -c 2 -W 2 {ips['alpha'][0]}")[0] == 0,
-        })
-
     # the public workload: one pod per node, labelled for outside traffic (H21), serving its node name
     ds = {
         "apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "pub", "namespace": "default"},
@@ -72,63 +61,55 @@
         srcs = sorted({line.split()[2].rsplit(".", 1)[0] for line in node.succeed("tcpdump -nr /tmp/fsrc 2>/dev/null || true").splitlines() if len(line.split()) > 2})
         return reply, srcs
 
-    with subtest("probe F17: a public IPv6 Service on a node's own subnet, ETP Local, source kept"):
-        finding("F17 beta's routes and devices", sh(beta, f"ip -6 route get {PUBLIC6_VIP}; ip -6 route show table all | grep -F 2001:db8:b: | head -n 5"))
-        finding("F17 the provider's route (client6)", sh(client6, f"ip -6 route get {PUBLIC6_VIP}"))
-        for n in range(3):
-            code, out = client6.execute(f"curl -6 -sg --max-time 5 http://[{PUBLIC6_VIP}]/cgi-bin/ip")
-            finding(f"F17 client6 -> public VIP #{n + 1}", f"rc={code}; REMOTE_ADDR seen by the pod: {out.strip()[:60]}; source kept: {CLIENT6 in out}")
-        finding("F17 the VIP inside the fabric (alpha's route)", sh(alpha, f"ip -6 route get {PUBLIC6_VIP}; vtysh -c 'show bgp ipv6 unicast {PUBLIC6_VIP}/128' | head -n 12"))
-        finding("F17 alpha's pod -> the public VIP (inside path)", pod_exec("alpha", f"wget -T 5 -qO- http://[{PUBLIC6_VIP}]/")[1][-40:])
-        # control: a port the Service does not have, and an unlabelled pod
-        finding("F17 control: client6 -> VIP on port 81 (must fail)", from_client(PUBLIC6_VIP, 81))
-        finding("F17 control: client6 -> beta's unlabelled anchor pod (must fail)", sh(client6, f"ip -6 route replace {ips['beta'][-1]}/128 via 2001:db8:1::2; nc -6 -z -w 3 {ips['beta'][-1]} 8080"))
-        # the ETP Local backend dies on beta: the VIP stops, no detour through alpha
-        finding("F17 pin the backend away from beta", sh(alpha, f"{K} kubectl patch daemonset pub --type merge -p '{{\"spec\":{{\"template\":{{\"spec\":{{\"nodeSelector\":{{\"kubernetes.io/hostname\":\"alpha\"}}}}}}}}}}' && {K} kubectl rollout status daemonset/pub --timeout=90s"))
-        alpha.execute("sleep 5")
-        finding("F17 client6 -> VIP with no local backend on beta (ETP Local: must fail, no detour)", from_client(PUBLIC6_VIP))
-        finding("F17 restore the DaemonSet", sh(alpha, f"{K} kubectl patch daemonset pub --type json -p '[{{\"op\":\"remove\",\"path\":\"/spec/template/spec/nodeSelector\"}}]' && {K} kubectl rollout status daemonset/pub --timeout=90s"))
+    import time
 
-    with subtest("probe F18: a floating address moved by hand: only the holder answers"):
-        finding("F18 DaemonSet ready before the first move", sh(alpha, f"{K} kubectl rollout status daemonset/pub --timeout=120s && {K} kubectl get pods -l app=pub -o wide --no-headers | tr -s ' ' | cut -d' ' -f1-3,7 | tr '\\n' ';'"))
-        for holder, gw in [("alpha", "2001:db8:1::1"), ("alpha", "2001:db8:1::1"), ("beta", "2001:db8:1::2"), ("alpha", "2001:db8:1::1")]:
-            client6.succeed(f"ip -6 route replace {FLOAT6_VIP}/128 via {gw}")
-            got = [from_client(FLOAT6_VIP) for _ in range(4)]
-            code, src = client6.execute(f"curl -6 -sg --max-time 5 http://[{FLOAT6_VIP}]/cgi-bin/ip")
-            finding(f"F18 provider routes the floating VIP to {holder}", f"replies {got}; REMOTE_ADDR at the pod: rc={code} {src.strip()[:60]}")
-            client6.execute("sleep 5")
-        finding("F18 how the VIP is held inside the cluster", sh(alpha, f"{K} kubectl get svc float6 -o jsonpath='{{.status.loadBalancer.ingress}}'; ip -6 route get {FLOAT6_VIP}; vtysh -c 'show bgp ipv6 unicast' | grep -F fd20:db8:1 || echo 'not in BGP'"))
-        finding("F18 non-holder: beta's host -> the VIP (inside path) while alpha holds", sh(beta, f"curl -6 -sg --max-time 5 http://[{FLOAT6_VIP}]/"))
+    def cap(machine, unit, iface, expr):
+        machine.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
+        machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pUni {iface} -w /tmp/{unit} '{expr}'")
+        machine.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
 
-    with subtest("probe F19: metadata reach: host-network pod yes, ordinary pod no"):
-        beta.succeed("ip addr replace 169.254.0.2/16 dev eth1")
-        finding("F19 beta host -> metadata", sh(beta, "curl -s --max-time 5 http://169.254.169.254/"))
-        finding("F19 a privileged namespace for the host-network pod", sh(alpha, f"{K} kubectl create namespace hostnet && {K} kubectl label namespace hostnet pod-security.kubernetes.io/enforce=privileged"))
-        hostpod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "hostnet", "namespace": "hostnet"},
-                   "spec": {"hostNetwork": True, "nodeName": "beta", "tolerations": [{"operator": "Exists"}],
-                            "containers": [{"name": "c", "image": "busybox:1.36.1", "imagePullPolicy": "Never", "command": ["sleep", "3600"]}]}}
-        finding("F19 host-network pod", apply(hostpod))
-        finding("F19 privileged namespace label (host network under Pod Security)", sh(alpha, f"{K} kubectl -n hostnet get pod hostnet -o jsonpath='{{.status.phase}}'"))
-        tried("F19 hostnet ready", lambda: alpha.wait_until_succeeds(f"{K} kubectl -n hostnet wait --for=condition=Ready pod/hostnet --timeout=60s", timeout=150))
+    def capread(machine, unit, n=12):
+        machine.execute(f"sleep 1; systemctl stop {unit}")
+        return sh(machine, f"tcpdump -enr /tmp/{unit} 2>/dev/null | head -n {n} | cut -c1-200", 2500)
 
-        def meta_round(label):
-            res = {
-                "host-network pod on beta": sh(alpha, f"{K} kubectl -n hostnet exec hostnet -- wget -T 5 -qO- http://169.254.169.254/", 80),
-                "ordinary pod on beta": pod_exec("beta", "wget -T 5 -qO- http://169.254.169.254/")[1][-80:],
-                "ordinary pod on alpha": pod_exec("alpha", "wget -T 5 -qO- http://169.254.169.254/")[1][-80:],
-            }
-            finding(f"F19 [{label}]", res)
+    def agent_on(node, cmd, limit=1500):
+        pod = alpha.succeed(f"{K} kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={node} -o name").strip()
+        return sh(alpha, f"{K} kubectl -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
 
-        meta_round("as rendered today")
-        deny = {"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "probe-no-metadata"},
-                "spec": {"endpointSelector": {}, "enableDefaultDeny": {"egress": False, "ingress": False},
-                         "egressDeny": [{"toCIDR": ["169.254.169.254/32"]}]}}
-        finding("F19 fix: CCNP egressDeny to the metadata address, default deny off", apply(deny))
-        alpha.execute("sleep 8")
-        meta_round("with the fix")
-        finding("F19 fix controls", {
-            "beta pod -> internet (IPv4 via CLAT)": pod_exec("beta", f"wget -T 8 -qO- http://{SERVER4}/")[1][-40:],
-            "alpha pod -> beta pod": pod_exec("alpha", f"ping -6 -c 2 -W 2 {ips['beta'][-1]}")[0] == 0,
-            "client6 -> public VIP": from_client(PUBLIC6_VIP),
-        })
-        alpha.execute(f"{K} kubectl delete ccnp probe-no-metadata")
+    def first_move(tag, vip):
+        finding(f"P18 [{tag}] Service", apply(svc(f"fl-{vip.split(':')[-1]}", "floaty", vip)))
+        alpha.execute("sleep 12")
+        finding(f"P18 [{tag}] alpha lb map before the move", agent_on("alpha", f"cilium-dbg bpf lb list | grep -F '[{vip}]:80' | head -n 4"))
+        finding(f"P18 [{tag}] alpha route and neighbour state for the VIP", sh(alpha, f"ip -6 route get {vip}; ip -6 addr show | grep -F {vip} || echo 'VIP not a local address'"))
+        cap(alpha, "p18e", "eth1", f"ip6 and host {vip}")
+        cap(alpha, "p18r", "any", "(ip6 and ip6[6] == 6 and ip6[53] & 4 != 0) or (icmp6 and ip6[40] == 1)")
+        client6.succeed(f"ip -6 route replace {vip}/128 via 2001:db8:1::1")
+        t0 = time.time()
+        tries = []
+        first_ok = None
+        for _ in range(15):
+            code = client6.execute(f"curl -6 -sg -o /dev/null --max-time 3 http://[{vip}]/")[0]
+            tries.append(code)
+            if code == 0 and first_ok is None:
+                first_ok = round(time.time() - t0, 1)
+                break
+            time.sleep(1)
+        finding(f"P18 [{tag}] first move to alpha: curl rc per try (0 ok, 7 refused, 28 timeout)", f"{tries}; first answer after {first_ok} s")
+        finding(f"P18 [{tag}] on alpha's eth1", capread(alpha, "p18e"))
+        finding(f"P18 [{tag}] RSTs seen on alpha", capread(alpha, "p18r"))
+        finding(f"P18 [{tag}] alpha lb map after", agent_on("alpha", f"cilium-dbg bpf lb list | grep -F '[{vip}]:80' | head -n 4"))
+        finding(f"P18 [{tag}] alpha conntrack for the VIP", agent_on("alpha", f"cilium-dbg bpf ct list global | grep -F '{vip}' | head -n 4"))
+        finding(f"P18 [{tag}] move to beta and back", f"beta {from_client(vip) if not client6.succeed(f'ip -6 route replace {vip}/128 via 2001:db8:1::2') else from_client(vip)}; alpha {(client6.succeed(f'ip -6 route replace {vip}/128 via 2001:db8:1::1'), from_client(vip))[1]}")
+
+    with subtest("probe P18: a floating VIP's first move to alpha: what refuses it, and the fix"):
+        finding("P18 alpha devices", agent_on("alpha", "cilium-dbg status --verbose | grep -E 'Devices|KubeProxyReplacement' | head -n 3"))
+        finding("P18 DaemonSet ready", sh(alpha, f"{K} kubectl rollout status daemonset/pub --timeout=120s"))
+        first_move("fresh VIP, today (eth1 is no Cilium device on alpha)", "fd20:db8:1::151")
+        first_move("second fresh VIP, today (repeat)", "fd20:db8:1::152")
+        devices = alpha.succeed(f"{K} kubectl -n kube-system get configmap cilium-config -o jsonpath='{{.data.devices}}'").strip()
+        finding("P18 fix: devices + eth1", sh(alpha, f"{K} kubectl -n kube-system patch configmap cilium-config --type merge -p '{{\"data\":{{\"devices\":\"{devices} eth1\"}}}}' && {K} kubectl -n kube-system rollout restart daemonset/cilium && {K} kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 800))
+        alpha.execute("sleep 30")
+        finding("P18 alpha devices after", agent_on("alpha", "cilium-dbg status --verbose | grep -E 'Devices' | head -n 2"))
+        first_move("fresh VIP, eth1 a Cilium device on alpha", "fd20:db8:1::153")
+        first_move("second fresh VIP, eth1 a device (repeat)", "fd20:db8:1::154")
+        finding("P18 control: the public VIP on beta still answers", from_client(PUBLIC6_VIP))
