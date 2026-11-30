@@ -1437,6 +1437,23 @@ in {
             # a link that goes down and up keeps the program?
             finding("X1 [b4b-link] link down/up", sh(alpha, "ip link set eth1 down; sleep 1; ip link set eth1 up; sleep 3; bpftool net show dev eth1"))
 
+            # ---------------- probe 2 (run A): the LB front after an agent restart, 10 repeats ----------------
+            # Clock starts when the rollout is complete; no fixed sleep. A flake
+            # recovers within the limit; a gap stays False at the limit.
+            def lb_repeat(n):
+                alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
+                alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
+                lb = seconds_until(outsider, f"nc -z -w 2 {vip} 8080", limit=120, interval=2)
+                direct = seconds_until(outsider, f"nc -z -w 2 {open4} 8080", limit=30, interval=2)
+                hits = sum(1 for _ in range(5) if ok(outsider, f"nc -z -w 2 {vip} 8080"))
+                order = alpha.succeed("bpftool net show dev eth1 | grep -oE 'st_tcx|cil_from_netdev' | tr '\\n' ' '").strip()
+                lbmap = agent(f"cilium-dbg bpf lb list | grep -F '{vip}:8080' | head -n 3", 600)
+                finding(f"LBR [{n}] after an agent restart", f"LB front reachable after {lb} s (limit 120); direct labelled pod after {direct} s; then 5 tries: {hits}/5; tcx order: {order}; lb map: {lbmap}")
+                return lb
+
+            lb_times = [tried(f"LBR [{n}]", lambda n=n: lb_repeat(n)) for n in range(1, 11)]
+            finding("LBR summary", f"seconds to the LB front per repeat: {lb_times}; never reached: {sum(1 for t in lb_times if t is None)}/10")
+
 
         with subtest("sender-truth probe S2: X-6 guard presence"):
             GUARD_UNITS = "${serverUnit} frr haproxy"
