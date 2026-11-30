@@ -66,9 +66,15 @@ def answering(targets):
     """The targets that answer one ping, asked at once: a round lasts
     about a second, however many targets there are. A ping that hangs
     is killed and counts as no answer."""
+    # probe2 GW-3 (prototype, behind a flag file): one fixed ICMP id per
+    # target, so the check holds len(targets) entries of pool4 for good
+    # instead of a new one for every ping
+    fixed = os.path.exists(os.path.join(os.path.dirname(STATE), "probe-fixed-id"))
     pings = {
-        target: subprocess.Popen(["ping", "-c1", "-W1", str(embed(target))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for target in targets
+        target: subprocess.Popen(
+            ["ping", "-c1", "-W1", *(["-e", str(1000 + index)] if fixed else []), str(embed(target))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        for index, target in enumerate(targets)
     }
     alive = []
     for target, ping in pings.items():

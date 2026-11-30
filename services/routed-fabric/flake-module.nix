@@ -52,6 +52,18 @@ in rec {
     };
     # D75: a member that boots without its guard runs no FRR and holds
     # no BGP route; FRR starts by itself when the guard loads
+    probe-fabric-a = {
+      imports = [./tests/vm/probe-a.nix];
+      inherit clan;
+    };
+    probe-fabric-b = {
+      imports = [./tests/vm/probe-b.nix];
+      inherit clan;
+    };
+    probe-fabric-eval = {
+      imports = [./tests/vm/probe-eval.nix];
+      clan = clan // {modules = clan.modules // {inherit (self.clan.modules) netif;};};
+    };
     routed-fabric-fail-closed = {
       imports = [./tests/vm/fail-closed.nix];
       inherit clan;

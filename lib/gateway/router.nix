@@ -59,7 +59,8 @@
       zone = zoneOf link;
       dns = zone.dns.ipv4 != null || zone.dns.ipv6 != null;
     in {
-      tcp = lib.optional dns 53 ++ lib.optional zone.ssh 22;
+      # probe2 X-2 (prototype): the ports sshd listens on, not a fixed 22
+      tcp = lib.optional dns 53 ++ lib.optionals zone.ssh config.services.openssh.ports;
       udp = lib.optional dns 53 ++ lib.optional (zone.dhcp4 != null) 67;
     })
     // {

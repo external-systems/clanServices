@@ -160,6 +160,21 @@ def live_pool6(jool):
         return True, None
 
 
+def undeclared_source(beacons, declared):
+    """probe2 GW-6 (prototype): the source address this machine uses
+    towards a beacon when it is in none of its declared sources (the
+    gateways drop such a question in silence), else None."""
+    for beacon in beacons:
+        try:
+            shown = subprocess.run(["ip", "-6", "-j", "route", "get", beacon], capture_output=True, text=True, timeout=5)
+            source = ipaddress.IPv6Address(json.loads(shown.stdout)[0]["prefsrc"])
+        except (ValueError, KeyError, IndexError, TypeError, subprocess.TimeoutExpired):
+            continue
+        if not any(source in network for network in declared):
+            return source
+    return None
+
+
 def pace(started, period):
     time.sleep(max(0.0, started + period - time.monotonic()))
 
@@ -169,6 +184,8 @@ def follow(config):
     beacons = {str(ipaddress.IPv6Address(entry["address"])): ipaddress.IPv6Network(entry["pool6"]) for entry in config["beacons"]}
     follower = Follower(beacons, config["missing"])
     jool = ["ip", "netns", "exec", config["netns"], "jool_siit", "-i", config["instance"], "global"]
+    declared = [ipaddress.IPv6Network(source, strict=False) for source in config.get("sources", [])]
+    silent = 0
     while True:
         started = time.monotonic()
         exists, pool6 = live_pool6(jool)
@@ -188,6 +205,15 @@ def follow(config):
                 follower.moved(server, prefix, pool6)
             else:
                 follower.failed(prefix, error)
+        # probe2 GW-6 (prototype): every beacon is silent. When this
+        # machine asks from an address the gateways do not know, it will
+        # stay silent for ever: say so and end as a failed unit.
+        silent = silent + 1 if follower.said == "alone" else 0
+        if declared and silent >= 5:
+            source = undeclared_source(beacons, declared)
+            if source is not None:
+                print(f"clat-follow: UNDECLARED SOURCE: this machine asks the beacons from {source}, which is not one of its declared sources ({', '.join(str(network) for network in declared)}). The gateways drop the question, so the CLAT would never follow a live gateway. Declare the address (the client's `sources`) or give the uplink a static address.")
+                sys.exit(78)
         pace(started, 2 if follower.said == "healthy" else 1.5)
 
 

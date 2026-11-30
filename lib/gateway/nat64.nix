@@ -549,10 +549,16 @@ in {
         };
         script = ''
           canon() { python3 -c 'import ipaddress, sys; print(ipaddress.IPv6Network(sys.argv[1], strict=False))' "$1"; }
+          # probe2 GW-5 (instrumentation): what the namespace is before
+          # this unit touches it, and when each step ran (uptime)
+          stamp() { echo "probe2 GW5 t=$(cut -d' ' -f1 /proc/uptime) $*"; }
+          stamp "unit start; netns file changed at uptime $(python3 -c 'import os,sys,time; print(round(os.stat("/run/netns/${netns}").st_ctime - (time.time() - float(open("/proc/uptime").read().split()[0])), 2))'); ns id $(stat -L -c %i /run/netns/${netns}); forwarding v4=$(ip netns exec ${netns} sysctl -n net.ipv4.conf.all.forwarding) v6=$(ip netns exec ${netns} sysctl -n net.ipv6.conf.all.forwarding); tables: $(ip netns exec ${netns} nft list tables | tr '\n' ' '); jool module loaded: $(grep -c '^jool ' /proc/modules || true); links: $(ip -n ${netns} -br addr | tr -s ' ' | tr '\n' ';')"
           modprobe jool
+          stamp "modprobe jool done; instances: $(ip netns exec ${netns} jool instance display --csv --no-headers 2>&1 | tr '\n' ' ')"
           # The guard first, in one transaction: there is no moment with
           # an instance and no guard, and a start replaces it whole
           ip netns exec ${netns} nft -f ${guard}
+          stamp "guard loaded"
           # Jool translates in prerouting and sends with dst_output(): it
           # needs no forwarding in the namespace (probe P2). Off, the
           # namespace's kernel cannot forward what Jool hands back.
@@ -570,6 +576,7 @@ in {
           fi
           if ! ip netns exec ${netns} jool instance display | grep -w default >/dev/null; then
             ip netns exec ${netns} jool instance add default --netfilter --pool6 ${cfg.pool6}
+            stamp "instance added"
           fi
           # G3: pool4 is checked at every start, not only when the
           # instance is made: a start killed half way or one failed `add`

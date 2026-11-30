@@ -370,6 +370,11 @@ in {
                 inherit pool6;
               })
               gateways;
+            # probe2 GW-6 (prototype): what the gateways' allowlist holds
+            # for this machine (the same list as `client.sources` above)
+            sources = lib.unique ([settings.clat.address]
+              ++ settings.sources
+              ++ lib.concatMap (link: map withoutLength (builtins.filter (lib.hasInfix ":") (netif.links.${link}.addresses or []))) (netif.zones.${settings.uplinkZone} or []));
             proxyNdp = lib.optionals settings.proxyNdp (netif.zones.${settings.uplinkZone} or []);
             mtu =
               if settings.clat.mtu != null

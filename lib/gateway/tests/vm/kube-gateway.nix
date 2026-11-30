@@ -503,6 +503,51 @@ in
               egress_all("after an IfState apply")
               alpha.succeed("systemctl is-active nat64-beacon.service")
 
+          with subtest("probe C6: a default-deny forward table on the gateway that is a kube node"):
+              def finding(key, detail):
+                  print(f"FINDING {key}: {detail}")
+
+              def sh(machine, cmd, limit=3000):
+                  code, out = machine.execute(f"( {cmd} ) 2>&1")
+                  return f"rc={code} {out.strip()[:limit]}"
+
+              rf = ", ".join(f'"{link}"' for link in alpha.succeed("ip -o link show | grep -oE 'rf[0-9a-f]{13}' | sort -u | tr '\\n' ' '").split())
+              pods = '"lxc*", "cilium_*"'
+              table = f"""
+                  table inet st-forward
+                  delete table inet st-forward
+                  table inet st-forward {{
+                    chain forward {{
+                      type filter hook forward priority filter - 10; policy drop;
+                      ct state established,related counter accept comment "replies"
+                      iifname {{ {pods} }} oifname {{ {pods} }} counter accept comment "pair pods-pods"
+                      iifname {{ {pods} }} oifname {{ {rf} }} counter accept comment "pair pods-fabric"
+                      iifname {{ {rf} }} oifname {{ {pods} }} counter accept comment "pair fabric-pods"
+                      iifname {{ {rf} }} oifname {{ {rf} }} counter accept comment "pair fabric-fabric"
+                      iifname {{ {pods} }} oifname "eth2" counter accept comment "pair pods-uplink"
+                      iifname {{ {rf}, "eth1" }} oifname "jool0" counter accept comment "pair inside-translator"
+                      iifname "jool0" oifname "eth2" counter accept comment "pair translator-uplink"
+                      meta l4proto {{ icmp, ipv6-icmp }} counter comment "seen: icmp about to drop"
+                      counter drop comment "forward: no declared pair"
+                    }}
+                  }}
+              """
+              blob = __import__("base64").b64encode(table.encode()).decode()
+              finding("C6gw load", sh(alpha, f"echo {blob} | base64 -d > /run/st-forward.nft && nft -f /run/st-forward.nft && echo loaded"))
+              try:
+                  egress_all("forward table on")
+                  finding("C6gw egress_all with the table", "PASS (alpha's pod by eBPF, beta's host and pod through CLAT and NAT64)")
+              except Exception as error:
+                  finding("C6gw egress_all with the table", f"FAIL {str(error)[:900]}")
+              try:
+                  start_flows("c6")
+                  finding("C6gw long flows with the table", flows_back("c6"))
+              except Exception as error:
+                  finding("C6gw long flows with the table", f"FAIL {str(error)[:600]}")
+              finding("C6gw counters", sh(alpha, "nft list table inet st-forward | grep -E 'counter packets' | sed -E 's/^ +//'"))
+              finding("C6gw forward chain of the gateway's own table", sh(alpha, "nft list table inet nat64 | grep -E 'hook forward|counter packets [1-9]' | head -n 20"))
+              alpha.execute("nft delete table inet st-forward")
+
       for machine in [alpha, beta]:
           print(f"FINDING guard drops on {machine.name} at the end of the suite: " + " | ".join(l.strip() for l in machine.succeed("nft list ruleset | awk '/^table inet (routed-fabric|kube)-/,/^}/' | grep 'counter packets [1-9]' || true").splitlines()))
       print("NAT_GATEWAY_KUBE_OK")

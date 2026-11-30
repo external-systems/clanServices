@@ -312,6 +312,7 @@
         # the other two suites' machines stay as they are
         ++ lib.optional (phases == "hostile") pkgs.nmap;
       etc."suite/shapes.py".text = shapes;
+      etc."suite/icmp-ids.py".source = ./probe2-icmp-ids.py;
     };
   };
   v6host = {
@@ -397,7 +398,42 @@ in {
     capped = v6host;
     outsider = v6host;
     gw1 = gateway pool1;
-    gw2 = gateway pool2;
+    # probe2 GW-5 (prototype, gw2 only; gw1 boots as the service is): the
+    # namespace is born guarded. A unit ahead of IfState makes it and
+    # loads the guard; IfState must adopt it.
+    gw2 = {
+      config,
+      pkgs,
+      ...
+    }: {
+      imports = [(gateway pool2)];
+      systemd.services.nat64-netns-born = lib.mkIf (phases == "hostile") {
+        description = "probe2: the nat64 namespace is born guarded";
+        requiredBy = ["ifstate.service"];
+        before = ["ifstate.service"];
+        after = ["nftables.service"];
+        unitConfig.DefaultDependencies = false;
+        path = [pkgs.iproute2 pkgs.nftables pkgs.procps pkgs.coreutils pkgs.gnugrep];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          made=no
+          if ! ip netns list | grep -w nat64 >/dev/null; then
+            ip netns add nat64
+            made=yes
+          fi
+          ip netns exec nat64 nft -f ${config.clanServices.gateway.nat64.files.guard}
+          ip netns exec nat64 sysctl -w net.ipv4.conf.all.forwarding=0 net.ipv6.conf.all.forwarding=0
+          # a marker that nothing else loads: it must outlive IfState
+          ip netns exec nat64 nft 'add table inet born'
+          ip netns exec nat64 nft 'add chain inet born c { type filter hook prerouting priority -400; }'
+          ip netns exec nat64 nft 'add rule inet born c counter comment "born"'
+          echo "probe2 GW5 born t=$(cut -d' ' -f1 /proc/uptime) made=$made ns id $(stat -L -c %i /run/netns/nat64)"
+        '';
+      };
+    };
     server4 = {pkgs, ...}: {
       imports = [vm];
       virtualisation.vlans = [2];
@@ -1353,6 +1389,180 @@ in {
 
         def health(machine):
             return json.loads(machine.succeed("cat /run/nat64-gateway/health.json"))
+
+
+        # ------------------------------------------------------------------
+        # probe2 (review 2026-11-29): facts only, nothing asserted
+        # ------------------------------------------------------------------
+        def bib_icmp(machine, own=False):
+            pick = "grep -c 'fd64::1'" if own else "grep -c ."
+            return int(machine.succeed(f"ip netns exec nat64 jool bib display --icmp --numeric --csv --no-headers | {pick} || true").strip() or 0)
+
+        def ns_id(machine):
+            return machine.succeed("stat -L -c %i /run/netns/nat64").strip()
+
+        with subtest("probe2 GW-5: the boot order of the translator's namespace, its guard and its instance; a namespace born guarded"):
+            try:
+                for gateway in [G1, G2]:
+                    machine = gateway.machine
+                    stamps = machine.succeed("for unit in nftables ifstate nat64-netns-born nat64-jool nat64-health; do printf '%s start=%s exit=%s; ' $unit $(systemctl show -P ExecMainStartTimestampMonotonic $unit.service 2>/dev/null) $(systemctl show -P ExecMainExitTimestampMonotonic $unit.service 2>/dev/null); done")
+                    print(f"FINDING GW5 {machine.name} unit times (microseconds of uptime): {stamps.strip()}")
+                    print(f"FINDING GW5 {machine.name} the Jool unit's own stamps: " + machine.succeed("journalctl -b -o cat --no-pager -u nat64-jool -u nat64-netns-born | grep -F 'probe2 GW5'").strip().replace("\n", " || "))
+                    print(f"FINDING GW5 {machine.name} IfState on the namespace at boot: " + machine.execute("journalctl -b -o cat --no-pager -u ifstate | grep -i -E 'netns|namespace|nat64|jool' | head -n 12")[1].strip().replace("\n", " || "))
+                    print(f"FINDING GW5 {machine.name} now: ns id {ns_id(machine)}; tables in the namespace: " + machine.succeed("ip netns exec nat64 nft list tables").strip().replace("\n", ", ") + "; devconf_inherit_init_net=" + machine.succeed("sysctl -n net.core.devconf_inherit_init_net").strip())
+                # what a namespace is at birth on this machine (the window's state)
+                gw1.succeed("ip netns add probe2born")
+                print("FINDING GW5 a new namespace on gw1 is born with: " + gw1.succeed("ip netns exec probe2born sysctl net.ipv4.conf.all.forwarding net.ipv6.conf.all.forwarding net.ipv4.ip_forward; ip netns exec probe2born nft list ruleset | wc -l").strip().replace("\n", " | "))
+                gw1.succeed("ip netns del probe2born")
+                # the fix on gw2: the namespace was made and guarded before IfState
+                born = gw2.succeed("ip netns exec nat64 nft list table inet born").strip().replace("\n", " ")
+                print(f"FINDING GW5 fix gw2: the marker table that only the early unit loads, after boot: {born}")
+                print(f"FINDING GW5 fix gw2: translation works on the adopted namespace: ping rc={client.execute(f'ping -c2 -W2 {G2.server}')[0]}, http: {client.execute(http(G2.server))[1].strip()!r}; control gw1 (namespace made by IfState): ping rc={client.execute(f'ping -c2 -W2 {G1.server}')[0]}")
+                proposed = ifstate_proposed_changes(gw2)
+                print(f"FINDING GW5 fix gw2: `ifstatecli check` on the adopted namespace proposes: {proposed}")
+                before_id, before_state = ns_id(gw2), ifstate_snapshot(gw2)
+                gw2.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
+                gw2.wait_for_unit("nat64-jool.service", timeout=60)
+                after_state = ifstate_snapshot(gw2)
+                changed = [section for section in before_state if before_state[section] != after_state[section]]
+                print(f"FINDING GW5 fix gw2: an IfState reapply: ns id {before_id} -> {ns_id(gw2)}; kernel state sections that changed: {changed}; marker table still there: rc={gw2.execute('ip netns exec nat64 nft list table inet born')[0]}; the guard: {guard(gw2, 'nat64')}; ping after: rc={client.execute(f'ping -c2 -W2 {G2.server}')[0]}")
+                # control: on gw1 the same reapply
+                before_id = ns_id(gw1)
+                gw1.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
+                gw1.wait_for_unit("nat64-jool.service", timeout=60)
+                print(f"FINDING GW5 control gw1: an IfState reapply: ns id {before_id} -> {ns_id(gw1)}; the Jool unit's stamps of the restart: " + gw1.succeed("journalctl -b -o cat --no-pager -u nat64-jool | grep -F 'probe2 GW5' | tail -n 3").strip().replace("\n", " || "))
+            except Exception as error:
+                print(f"FINDING GW5 probe error: {error!r}")
+
+        with subtest("probe2 GW-3 GW-6: a full ICMP pool4, the health check, the beacon and the followers; a client with an undeclared uplink address"):
+            try:
+                ids = "/etc/suite/icmp-ids.py"
+                t0 = time.time()
+                rows: list[str] = []
+
+                def sample(note=""):
+                    row = [f"t={round(time.time() - t0)}s"]
+                    for gateway in [G1, G2]:
+                        machine = gateway.machine
+                        seen = health(machine)
+                        row.append(f"{machine.name}: {seen['state']} answered={len(seen['answered'])}/3 bad={seen['bad_of_last_2down']} bib-icmp={bib_icmp(machine)} (the check's own {bib_icmp(machine, own=True)}) beacon={machine.execute('systemctl is-active nat64-beacon.service')[1].strip()}")
+                    row.append(f"client on {clat_gateway(client).machine.name}, capped on {clat_gateway(capped).machine.name}")
+                    line = "; ".join(row) + (f" [{note}]" if note else "")
+                    rows.append(line)
+                    print(f"FINDING GW3 sample {line}")
+                    return line
+
+                def watch(seconds, every=10, until=None):
+                    end = time.time() + seconds
+                    while time.time() < end:
+                        line = sample()
+                        if until is not None and until(line):
+                            return True
+                        time.sleep(every)
+                    return False
+
+                # GW-6: capped asks the beacons from an address no gateway knows; the stock follower (no source check)
+                capped.succeed("ip -6 addr add 2001:db8:c::77/64 dev eth1 nodad && ip -6 addr del ${cappedAddr}/64 dev eth1")
+                print("FINDING GW6 capped's source towards a beacon is now: " + capped.succeed(f"ip -6 route get {G1.beacon}").strip())
+                capped.succeed(f"systemctl stop clat-follow.service; python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c.pop(\"sources\", None); json.dump(c, open(\"/tmp/follow-old.json\", \"w\"))' {FOLLOW[-1]}")
+                capped.succeed(f"systemd-run --unit=follow-old -p Environment=PATH=/run/current-system/sw/bin {' '.join(FOLLOW[:-1])} /tmp/follow-old.json")
+                print(f"FINDING GW6 capped still has IPv4 through its CLAT (its CLAT address is declared): {capped.execute(http('198.51.100.80'))[1].strip()!r}; its beacon question: rc={capped.execute(f'dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{G1.beacon}')[0]}; control, client's question: rc={client.execute(f'dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{G1.beacon}')[0]}")
+
+                # GW-3: 400 ICMP ids on both gateways; gw2's check uses fixed ids (fix F1a)
+                gw2.succeed("touch /run/nat64-gateway/probe-fixed-id")
+                for machine in [gw1, gw2]:
+                    machine.succeed("ip netns exec nat64 jool pool4 remove 192.0.0.2 1100-65535 --icmp && ip netns exec nat64 jool pool4 add 192.0.0.2 1100-1499 --icmp")
+                print("FINDING GW3 pool4 ICMP is now 400 ids on gw1 and gw2; gw2's health check uses one fixed id per target; 75 s without an attack (the control):")
+                watch(45, every=15)
+                # the attack: one declared (trusted) client keeps 800 ids alive on each gateway
+                for index, gateway in enumerate([G1, G2]):
+                    trusted.succeed(f"systemd-run --unit=ids{index} python3 {ids} hold {gateway.server} 1 800 10 900")
+                print("FINDING GW3 the attack starts: trusted sends 800 echo ids every 10 s to each gateway")
+                attack = time.time()
+                moved = watch(360, until=lambda line: "client on gw2" in line)
+                print(f"FINDING GW3 the default-tier client moved off gw1: {moved}, {round(time.time() - attack)} s after the attack began")
+                watch(20)
+                print("FINDING GW3 gw1 journal: " + gw1.succeed("journalctl -b -u nat64-health -o cat --no-pager | tail -n 6").strip().replace("\n", " || "))
+                print("FINDING GW3 gw2 journal: " + gw2.succeed("journalctl -b -u nat64-health -o cat --no-pager | tail -n 4").strip().replace("\n", " || "))
+                print("FINDING GW3 a new echo id from the client through each gateway now: " + ", ".join(f"{gateway.machine.name} rc={client.execute(f'ping -c2 -W2 {gateway.server}')[0]}" for gateway in [G1, G2]) + "; TCP through gw1: " + repr(client.execute(http(G1.server))[1].strip()))
+                print("FINDING GW3 the trusted tier's flow counters on gw1: " + gw1.succeed("nft list chain inet nat64 to_translator | grep -F 'nat64-flows-trusted' | tr -s ' '").strip().replace("\n", " | "))
+
+                # GW-6 result: the followers
+                print("FINDING GW6 capped's stock follower while gw1 is withdrawn: " + capped.succeed("journalctl -b -u follow-old -o cat --no-pager | tail -n 4").strip().replace("\n", " || ") + f"; unit state: {capped.execute('systemctl is-active follow-old')[1].strip()}; failed units: {capped.execute('systemctl --failed --no-legend --plain')[1].strip()!r}")
+                print("FINDING GW6 control: client's follower (declared address): " + client.succeed("journalctl -b -u clat-follow -o cat --no-pager | tail -n 3").strip().replace("\n", " || "))
+                # the fix: the service's follower with the source check
+                capped.succeed("systemctl stop follow-old; systemctl start clat-follow.service")
+                took = seconds_until(capped, "systemctl is-failed clat-follow.service", limit=60)
+                print(f"FINDING GW6 fix: the follower with the source check ended as a failed unit after {took} s: " + capped.execute("systemctl show -P Result -P ExecMainStatus clat-follow.service | tr '\n' ' '; journalctl -b -u clat-follow -o cat --no-pager | grep -F UNDECLARED | tail -n 1")[1].strip() + f"; systemctl --failed: {capped.execute('systemctl --failed --no-legend --plain')[1].strip()!r}")
+                print("FINDING GW6 fix control: the same check on client and trusted (declared addresses) never fired: " + ", ".join(f"{machine.name}: {machine.execute('systemctl is-active clat-follow.service')[1].strip()}, UNDECLARED lines: {machine.execute('journalctl -b -u clat-follow -o cat --no-pager | grep -c UNDECLARED')[1].strip()}" for machine in [client, trusted]))
+
+                # GW-3 fix F1b on both: ids kept for the check by a mark; gw2 goes back to a new id per ping
+                for machine in [gw1, gw2]:
+                    machine.succeed(
+                        "ip netns exec nat64 nft 'add table inet probe2'; "
+                        "ip netns exec nat64 nft 'add chain inet probe2 pre { type filter hook prerouting priority -300; }'; "
+                        "ip netns exec nat64 nft 'add rule inet probe2 pre ip6 saddr fd64::1 icmpv6 type echo-request meta mark set 100 counter'; "
+                        "ip netns exec nat64 jool pool4 add --mark 100 192.0.0.2 60000-60499 --icmp"
+                    )
+                gw2.succeed("rm /run/nat64-gateway/probe-fixed-id")
+                print("FINDING GW3 fix F1b: on both gateways the check's echo requests get mark 100 and a pool4 range of their own (500 ids); gw2's fixed ids are off; the attack goes on. pool4 on gw1: " + gw1.succeed("ip netns exec nat64 jool pool4 display --icmp --csv --no-headers").strip().replace("\n", " | "))
+
+                # GW-6 derive: the beacon answers the declared sources' /64 (stock follower again, during the watch)
+                for machine in [gw1, gw2]:
+                    machine.succeed("nft insert rule inet nat64 input ip6 saddr 2001:db8:c::/64 ip6 daddr fd64::1 meta l4proto '{ tcp, udp }' th dport 5364 accept comment probe2")
+                capped.execute("systemctl reset-failed clat-follow.service; systemctl stop follow-old; systemctl reset-failed follow-old")
+                capped.succeed(f"systemd-run --unit=follow-old2 -p Environment=PATH=/run/current-system/sw/bin {' '.join(FOLLOW[:-1])} /tmp/follow-old.json")
+                derive = time.time()
+                went = watch(110, until=lambda line: "capped on gw2" in line)
+                print(f"FINDING GW6 derive: with the beacon open to the clients' /64, capped's stock follower moved to gw2: {went} after {round(time.time() - derive)} s: " + capped.succeed("journalctl -b -u follow-old2 -o cat --no-pager | tail -n 3").strip().replace("\n", " || "))
+                watch(max(0, 100 - (time.time() - derive)))
+                print("FINDING GW3 fix F1b: the check's BIB entries on gw1: " + gw1.execute("ip netns exec nat64 jool bib display --icmp --numeric --csv --no-headers | grep -F 'fd64::1' | tail -n 3")[1].strip().replace("\n", " | ") + "; marked packets: " + gw1.succeed("ip netns exec nat64 nft list table inet probe2 | grep counter | tr -s ' '").strip())
+                print("FINDING GW3 timeline: " + " ## ".join(rows))
+
+                # the end of the attack; pool4 whole again
+                trusted.execute("systemctl stop ids0 ids1")
+                for machine in [gw1, gw2]:
+                    machine.succeed("ip netns exec nat64 nft delete table inet probe2; systemctl restart nat64-jool.service")
+                capped.execute("systemctl stop follow-old2; ip -6 addr add ${cappedAddr}/64 dev eth1 nodad; ip -6 addr del 2001:db8:c::77/64 dev eth1; systemctl start clat-follow.service")
+
+                # GW-3, the whole pool: what one client can hold (the per-source limits, I7)
+                for source, tier, count, rate in [(trusted, "trusted", 30000, 3000), (client, "default", 6000, 1000)]:
+                    held, started = bib_icmp(gw1), time.time()
+                    source.succeed(f"python3 {ids} once {G1.server} 2000 {count} {rate}")
+                    took = round(time.time() - started, 1)
+                    now = bib_icmp(gw1)
+                    seen = health(gw1)
+                    print(f"FINDING GW3 whole pool (64436 ids): {source.name} ({tier} tier) sent {count} echo requests with {count} ids in {took} s: BIB ICMP entries {held} -> {now} (+{now - held}); the health check answered {len(seen['answered'])}/3, bad={seen['bad_of_last_2down']}; counters: " + gw1.succeed(f"nft list chain inet nat64 to_translator | grep -F 'nat64-flows-{tier}' | grep -o 'packets [0-9]*.*' | tr '\n' ' '").strip())
+            except Exception as error:
+                print(f"FINDING GW3 probe error: {error!r}")
+            finally:
+                trusted.execute("systemctl stop ids0 ids1")
+                capped.execute("systemctl stop follow-old follow-old2; ip -6 addr add ${cappedAddr}/64 dev eth1 nodad; ip -6 addr del 2001:db8:c::77/64 dev eth1; systemctl reset-failed; systemctl start clat-follow.service")
+                for machine in [gw1, gw2]:
+                    machine.execute("ip netns exec nat64 nft delete table inet probe2; rm -f /run/nat64-gateway/probe-fixed-id; systemctl restart nat64-jool.service")
+                client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=90)
+
+        with subtest("probe2 GW-5: the window's state made by hand on gw1 (no guard, no instance): what leaves the namespace"):
+            try:
+                gw1.succeed("systemctl stop nat64-health.service")
+                count_on(gw1, 'iifname "jool0" icmpv6 type != { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report }', hook="prerouting", name="window")
+                answered = client.execute(f"ping -c2 -W2 {G1.server}")[0]
+                with_instance = counted_on(gw1, "window")
+                gw1.succeed("ip netns exec nat64 jool instance remove default; ip netns exec nat64 nft delete table inet guard")
+                for forwarding in [0, 1]:
+                    gw1.succeed(f"ip netns exec nat64 sysctl -w net.ipv4.conf.all.forwarding={forwarding} net.ipv6.conf.all.forwarding={forwarding}")
+                    emitted = counted_on(gw1, "window")
+                    gw1.execute("systemctl stop cap-win 2>/dev/null; systemctl reset-failed cap-win 2>/dev/null; rm -f /tmp/cap-win")
+                    gw1.succeed("systemd-run --unit=cap-win $(command -v tcpdump) -pUni jool0 -w /tmp/cap-win 'not (icmp6 and (ip6[40] == 133 or ip6[40] == 135 or ip6[40] == 136 or ip6[40] == 143))'")
+                    gw1.succeed("sleep 2")
+                    codes = [client.execute(f"ping -c2 -W1 {G1.server}")[0], client.execute(udp(G1.server))[0], client.execute(http(G1.server, limit=2))[0]]
+                    gw1.succeed("sleep 2; systemctl stop cap-win")
+                    carried = gw1.succeed("tcpdump -nr /tmp/cap-win 2>/dev/null | head -n 10 || true").strip().replace("\n", " | ")
+                    print(f"FINDING GW5 window (no guard, no instance, forwarding={forwarding} in the namespace): the client's ping, UDP, HTTP through gw1: rc={codes}; packets that came back out of the namespace on jool0 (not neighbour discovery): {counted_on(gw1, 'window') - emitted}; jool0 carried: {carried}")
+                gw1.succeed("nft delete table inet window; systemctl restart nat64-jool.service; systemctl start nat64-health.service")
+                print(f"FINDING GW5 window control: with the instance (before the test) the ping answered rc={answered} and {with_instance} packets came out of the namespace; after a restart of the Jool unit: rc={client.execute(f'ping -c2 -W2 {G1.server}')[0]}")
+            except Exception as error:
+                print(f"FINDING GW5 window probe error: {error!r}")
 
         with subtest("hostile: full scans of a gateway, from every side"):
             found = scan(outsider, G1.addr)

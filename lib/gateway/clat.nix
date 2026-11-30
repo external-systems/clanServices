@@ -59,7 +59,7 @@
   '';
   followScript = pkgs.writeText "clat-follow.py" (builtins.readFile ./clat-follow.py);
   followConfig = pkgs.writeText "clat-follow.json" (builtins.toJSON {
-    inherit (cfg) beacons;
+    inherit (cfg) beacons sources;
     missing = cfg.followAfter;
     inherit netns instance;
   });
@@ -96,6 +96,18 @@ in {
       });
       description = "The gateways: each one's beacon address and its /96.";
     };
+    # probe2 GW-6 (prototype)
+    sources = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "The machine's IPv6 sources that the gateways' allowlist holds. The follower fails loudly when it asks the beacons from another address. Empty: no check.";
+    };
+    # probe2 GW-2 (prototype): one CLAT, three modes; this is "provider"
+    provider = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The /96 is a provider's NAT64 prefix (static): no gateway of ours, no beacon, no follower. `pool6` stays what it is.";
+    };
     followAfter = mkOption {
       type = types.ints.positive;
       default = 60;
@@ -129,7 +141,7 @@ in {
     clanServices.gateway.clat.files = {inherit guard;};
     assertions = [
       {
-        assertion = cfg.beacons != [];
+        assertion = cfg.provider || cfg.beacons != [];
         message = "nat-gateway: the CLAT has no gateway to follow";
       }
       {
@@ -160,7 +172,7 @@ in {
       content = ''
         set gateways {
           type ipv6_addr; flags interval; auto-merge;
-          elements = { ${lib.concatMapStringsSep ", " (beacon: beacon.pool6) cfg.beacons} }
+          elements = { ${lib.concatStringsSep ", " (lib.optional cfg.provider cfg.pool6 ++ map (beacon: beacon.pool6) cfg.beacons)} }
         }
         ${ranges.sets}
         chain forward {
@@ -323,7 +335,7 @@ in {
       # one failed restart stopped the follower for good ("dependency
       # failed" is no failure that `Restart` covers). The follower waits
       # by itself while there is no CLAT instance.
-      ${names.clat.follow} = {
+      ${names.clat.follow} = lib.mkIf (!cfg.provider) {
         description = "CLAT follower: pool6 on a live gateway (specs/gateway.md G23)";
         wantedBy = ["multi-user.target"];
         after = ["${names.clat.jool}.service"];
@@ -341,6 +353,8 @@ in {
             Restart = "always";
             RestartSec = 1;
             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_SYS_ADMIN"];
+            # probe2 GW-6: an undeclared source ends the unit as failed
+            RestartPreventExitStatus = 78;
           };
         unitConfig.StartLimitIntervalSec = 0;
       };

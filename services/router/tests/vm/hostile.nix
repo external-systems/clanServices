@@ -34,8 +34,15 @@
     pkgs.dig
     pkgs.tcpdump
     pkgs.jq
+    (pkgs.python3.withPackages (ps: [ps.scapy]))
   ];
+  # probe2 (review 2026-11-29): the forged packet shapes
+  probeFiles = {
+    environment.etc."probe2/forge.py".source = ./probe2-forge.py;
+    environment.etc."probe2/ra.py".source = ./probe2-ra.py;
+  };
   lanHost = vlan: {pkgs, ...}: {
+    imports = [probeFiles];
     virtualisation = {
       cores = 1;
       memorySize = 1024;
@@ -91,8 +98,11 @@ in {
           module.name = "netif";
           module.input = "self";
           roles.default.machines = {
+            # probe2 X-2: the deploy address is the home zone's
+            router.settings.targetHost = true;
             router.settings.links = {
               home = {
+                endpoint = true;
                 interface = "eth2";
                 zone = "home";
                 static = {
@@ -157,6 +167,11 @@ in {
         vlans = [1 2 3];
       };
       environment.systemPackages = tools pkgs;
+      # probe2 X-2: sshd on a port that is not 22
+      services.openssh = {
+        enable = true;
+        ports = [2222];
+      };
       # R17: started by the test; 8444 is not a WAN port
       systemd.services.wanport.serviceConfig.ExecStart = "${lib.getExe pkgs.python3} ${echo pkgs [8443 8444]}";
     };
@@ -188,6 +203,7 @@ in {
 
     isp = {pkgs, ...}: {
       imports = [
+        probeFiles
         (import ../../../../tests/ifstate-vm.nix {
           inherit ifstateOverlay;
           addresses = [
@@ -313,7 +329,7 @@ in {
     };
   };
 
-  testScript = ''
+  testScript = {nodes, ...}: ''
     import json
     import re
 
@@ -391,6 +407,148 @@ in {
             print(f"router WAN {wan_v4} {wan_v6}; client {client_v4} {client_v6}; node {node_v6}")
             # the targets answer: a closed port below is the router's doing
             client.succeed("curl -sS --max-time 5 http://127.0.0.1/")
+
+
+        # ------------------------------------------------------------------
+        # probe2 (review 2026-11-29): facts only, nothing asserted
+        # ------------------------------------------------------------------
+        with subtest("probe2 X-2: sshd on port 2222, the deploy address on the home zone link"):
+            try:
+                x2_eval = json.loads(${builtins.toJSON (builtins.toJSON {
+      inherit (nodes.router.clan.core.networking) targetHost;
+      sshdPorts = nodes.router.services.openssh.ports;
+      failedAssertions = map (a: a.message) (lib.filter (a: !a.assertion) nodes.router.assertions);
+      inherit (nodes.router.clanServices.gateway.router) offered;
+    })})
+                print(f"FINDING X2 eval (the suite built, so no assertion failed): {x2_eval}")
+                print("FINDING X2 sshd on the router: " + router.execute("systemctl is-active sshd; ss -tlnH | grep -E ':(22|2222) ' | awk '{print $4}' | tr '\n' ' '")[1].strip().replace("\n", " "))
+                print("FINDING X2 the NixOS firewall on 2222: " + router.execute("nft list table inet nixos-fw | grep -E '2222|dport 22 ' | tr -s ' ' | tr '\n' '|'")[1].strip())
+                print("FINDING X2 the router table on ssh: " + router.execute("nft list chain inet router input | grep -E 'offered|2222' | tr -s ' ' | tr '\n' '|'")[1].strip())
+                shown = lambda: router.execute("nft list chain inet router input | grep -F 'comment \"input dropped\"'")[1].strip()
+                print(f"FINDING X2 control: on the router itself, nc 192.168.10.1 2222: rc={router.execute('nc -z -w 3 192.168.10.1 2222')[0]}")
+                before = shown()
+                for target, port in [("192.168.10.1", 2222), ("fd00:10:1::1", 2222), ("192.168.10.1", 22), ("fd00:10:1::1", 22)]:
+                    status, out = client.execute(f"nc -z -v -w 3 {target} {port} 2>&1")
+                    print(f"FINDING X2 home client to the deploy address {target} port {port}: rc={status} {out.strip()!r}")
+                status, out = isp.execute(f"nc -z -v -w 3 {wan_v4} 2222 2>&1")
+                print(f"FINDING X2 the WAN to {wan_v4} port 2222: rc={status} {out.strip()!r}")
+                print(f"FINDING X2 router 'input dropped' counter: before [{before}] after [{shown()}]")
+                # the fix mechanism at packet level: the router's table offers the sshd port on the deploy link
+                inserted = router.succeed("nft -e -a insert rule inet router input iifname eth2 tcp dport 2222 accept comment probe2")
+                status, out = client.execute("timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.10.1/2222; head -c 8 <&3' 2>&1")
+                print(f"FINDING X2 fix control: with 'iifname eth2 tcp dport 2222 accept' in the router's input chain, the home client reads: rc={status} {out.strip()!r}")
+                handle = re.findall(r"# handle (\d+)", inserted)[0]
+                router.succeed(f"nft delete rule inet router input handle {handle}")
+                print(f"FINDING X2 rule removed again: rc={client.execute('nc -z -w 3 192.168.10.1 2222')[0]}")
+            except Exception as error:
+                print(f"FINDING X2 probe error: {error!r}")
+
+        with subtest("probe2 GW-7: hostile packet shapes zone to zone and WAN to zone, both families"):
+            try:
+                intruder_v4 = json.loads(intruder.succeed("ip -j -4 addr show dev eth1 scope global"))[0]["addr_info"][0]["local"]
+                intruder_v6 = intruder.succeed(f"curl -sS --max-time 5 'http://[{ISP}]/'").strip()
+                mac_home = router.succeed("cat /sys/class/net/eth2/address").strip()
+                mac_wan = router.succeed("cat /sys/class/net/eth1/address").strip()
+                isp.succeed(f"ip route replace 192.168.10.0/24 via {wan_v4}; ip route replace 192.168.20.0/24 via {wan_v4}")
+                print(f"FINDING GW7 addresses: intruder {intruder_v4} {intruder_v6}; node 192.168.20.10 {node_v6}; client {client_v4} {client_v6}; router home MAC {mac_home}, WAN MAC {mac_wan}")
+                print("FINDING GW7 the router's forward chain: " + router.succeed("nft list chain inet router forward").replace("\n", " | "))
+                print("FINDING GW7 forwarding sysctls: " + router.succeed("sysctl net.ipv4.conf.all.forwarding net.ipv6.conf.all.forwarding net.ipv4.conf.all.rp_filter").replace("\n", " | "))
+
+                def chain_counts():
+                    shown = router.succeed("nft list chain inet router forward")
+                    found = dict((name, int(count)) for count, name in re.findall(r'counter packets (\d+) bytes \d+ (?:drop )?comment "(forward [a-z]+)"', shown))
+                    return found
+
+                def run(label, sender, mac, s4, d4, s6, d6, base, receiver, legal):
+                    expr = f"(ip and ip[4:2] >= {base} and ip[4:2] < {base + 64}) or (ip6 and ip6[2:2] >= {base} and ip6[2:2] < {base + 64} and (ip6[1] & 0x0f) == 0)"
+                    receiver.execute("systemctl stop cap-gw7 2>/dev/null; systemctl reset-failed cap-gw7 2>/dev/null; rm -f /tmp/cap-gw7")
+                    receiver.succeed(f"systemd-run --unit=cap-gw7 $(command -v tcpdump) -pUni eth1 -Q in -w /tmp/cap-gw7 '{expr}'")
+                    receiver.succeed("sleep 2")
+                    before = chain_counts()
+                    sent = json.loads(sender.succeed(f"python3 /etc/probe2/forge.py eth1 {mac} {s4} {d4} {s6} {d6} {base} 2>/dev/null | tail -n 1"))
+                    receiver.execute("sleep 3; systemctl stop cap-gw7")
+                    after = chain_counts()
+                    text = receiver.succeed("tcpdump -nvr /tmp/cap-gw7 2>/dev/null || true")
+                    got4 = [int(tag) for tag in re.findall(r"^\S+ IP \(tos [^,]+, ttl \d+, id (\d+),", text, re.MULTILINE)]
+                    got6 = [int(tag, 16) for tag in re.findall(r"IP6 \(flowlabel 0x([0-9a-f]+),", text)]
+                    for family, got in [("4", got4), ("6", got6)]:
+                        arrived = [f"{name} ({got.count(int(tag))}/{count})" for tag, (name, count) in sent[family].items() if got.count(int(tag))]
+                        missing = [f"{name} (0/{count})" for tag, (name, count) in sent[family].items() if not got.count(int(tag))]
+                        total = sum(count for _, count in sent[family].values())
+                        print(f"FINDING GW7 {label} IPv{family} ({'a LEGAL path: the control' if legal else 'a path that must be closed'}): sent {total} packets in {len(sent[family])} shapes; ARRIVED: {arrived or 'none'}; not arrived: {missing or 'none'}")
+                    moved = {name: after.get(name, 0) - before.get(name, 0) for name in after}
+                    print(f"FINDING GW7 {label}: the router's forward counters moved by {moved}")
+
+                # the control first: the same shapes on a path the router allows (zone home to the WAN)
+                run("control home->WAN", intruder, mac_home, intruder_v4, "192.0.2.1", intruder_v6, ISP, 0x400, isp, True)
+                run("zone home->zone servers", intruder, mac_home, intruder_v4, "192.168.20.10", intruder_v6, node_v6, 0x100, node, False)
+                run("WAN->zone servers", isp, mac_wan, "192.0.2.1", "192.168.20.10", ISP, node_v6, 0x200, node, False)
+                run("WAN->zone home", isp, mac_wan, "192.0.2.1", client_v4, ISP, client_v6, 0x300, client, False)
+                # the control again at the end: the path still works, the capture still sees
+                run("control home->WAN, after", intruder, mac_home, intruder_v4, "192.0.2.1", intruder_v6, ISP, 0x500, isp, True)
+            except Exception as error:
+                print(f"FINDING GW7 probe error: {error!r}")
+
+        with subtest("probe2 RA: a forged router advertisement from the WAN (prefix, route, PREF64, MTU, RDNSS)"):
+            try:
+                sysctls = "for k in accept_ra accept_ra_pinfo autoconf accept_ra_defrtr accept_ra_rt_info_max_plen accept_ra_mtu accept_ra_min_hop_limit; do for l in eth1 eth2 eth3; do printf '%s.%s=%s ' $l $k $(cat /proc/sys/net/ipv6/conf/$l/$k); done; done"
+                print("FINDING RA the router's RA sysctls: " + router.succeed(sysctls).strip())
+                state = "ip -6 route show table all | grep -v '^local\\|^fe80\\|^multicast\\|^anycast\\|^ff00' | sed 's/ expires [0-9]*sec//' | sort; echo ADDR; ip -6 -o addr show scope global | awk '{print $2, $4}' | sort; echo MTU $(cat /proc/sys/net/ipv6/conf/eth1/mtu); echo DNS; grep nameserver /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null | sort"
+                before = router.succeed(state)
+                route_before = router.succeed(f"ip -6 route get {node_v6}; ip -6 route get fd00:10:2::10").strip().replace("\n", " | ")
+                capture(router, "cap-ra", "eth1", "icmp6 and ip6[40] == 134")
+                print("FINDING RA sender: " + isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 600 2>&1 | tail -n 1").strip())
+                router.succeed("sleep 4")
+                heard = captured(router, "cap-ra")
+                after = router.succeed(state)
+                route_after = router.succeed(f"ip -6 route get {node_v6}; ip -6 route get fd00:10:2::10").strip().replace("\n", " | ")
+                added = sorted(set(after.splitlines()) - set(before.splitlines()))
+                removed = sorted(set(before.splitlines()) - set(after.splitlines()))
+                print(f"FINDING RA control: {len(heard)} advertisements captured on the router's WAN link (the last: {heard[-1][:300] if heard else None})")
+                print(f"FINDING RA what the router took from the forged WAN advertisement: added {added}; removed {removed}")
+                print(f"FINDING RA route to a servers-zone host before: {route_before}")
+                print(f"FINDING RA route to a servers-zone host after:  {route_after}")
+                # does the home zone's traffic for the servers zone now leave by the WAN?
+                capture(isp, "cap-leak", "eth1", f"dst host {node_v6} or dst net fd00:10:2::/64")
+                client.execute(f"ping -6 -c 3 -W 1 {node_v6}; ping -6 -c 2 -W 1 fd00:10:2::10")
+                router.execute(f"ping -6 -c 2 -W 1 {node_v6}")
+                leaked = captured(isp, "cap-leak")
+                print(f"FINDING RA packets for servers-zone addresses that arrived at the ISP: {len(leaked)}: {leaked[:4]}")
+                status, out = router.execute(f"ping -6 -c 2 -W 1 {node_v6} 2>&1 | tail -n 2")
+                print(f"FINDING RA the router pings the servers-zone host while the forged prefix is on the WAN: rc={status} {out.strip()!r}")
+                # run 2: a WAN neighbour that answers for the servers-zone host
+                isp.succeed(f"ip -6 addr add {node_v6}/128 dev eth1 nodad")
+                capture(isp, "cap-hijack", "eth1", f"icmp6 and (ip6[40] == 135 or ip6[40] == 128) and (dst host {node_v6} or ip6[48:4] != 0)")
+                status, out = client.execute(f"ping -6 -c 3 -W 1 {node_v6} 2>&1 | tail -n 3")
+                sniffed = captured(isp, "cap-hijack")
+                echoes = [line for line in sniffed if "echo request" in line]
+                print(f"FINDING RA hijack: a WAN host holds the servers-zone host's address; the home client pings that address: rc={status} {out.strip()!r}; at the WAN host: {len(echoes)} echo requests of {len(sniffed)} captured packets: {sniffed[:4]}")
+                status, out = router.execute(f"ping -6 -c 2 -W 1 {node_v6} 2>&1 | tail -n 2")
+                print(f"FINDING RA hijack: the router itself pings the servers-zone host's address: rc={status} {out.strip()!r}; neighbour entry: " + router.execute(f"ip -6 neigh show {node_v6}")[1].strip())
+                isp.succeed(f"ip -6 addr del {node_v6}/128 dev eth1")
+                # fix candidate B (a SLAAC WAN needs the prefix information): the zones' own prefixes are looked up first
+                print("FINDING RA rules before: " + router.succeed("ip -6 rule").strip().replace("\n", " | "))
+                router.succeed(f"ip -6 route add {PREFIX}:2::/64 dev eth3 table 250; ip -6 route add fd00:10:2::/64 dev eth3 table 250; ip -6 rule add to {PREFIX}:2::/64 lookup 250 prio 90; ip -6 rule add to fd00:10:2::/64 lookup 250 prio 90")
+                router.succeed("ip -6 route flush cache; ip -6 neigh flush dev eth1")
+                print("FINDING RA fix B (own prefixes in a table ahead of main, the forged /65 still in main): route to the servers-zone host: " + router.succeed(f"ip -6 route get {node_v6}; ip -6 route show {PREFIX}:2::/65").strip().replace("\n", " | ") + f"; the router pings it: rc={router.execute(f'ping -6 -c 2 -W 1 {node_v6}')[0]}; the servers host reaches the ISP: rc={node.execute(f'curl -sS --max-time 5 http://[{ISP}]/')[0]}")
+                router.succeed("ip -6 rule del prio 90; ip -6 rule del prio 90; ip -6 route flush table 250")
+                # withdraw, then the fix candidate: no prefix information from an RA on a DHCPv6 WAN
+                isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 0 2>&1 | tail -n 1")
+                router.succeed("sleep 3")
+                cleared = router.succeed(state)
+                print(f"FINDING RA after a withdrawal (lifetime 0): still differs from before by: added {sorted(set(cleared.splitlines()) - set(before.splitlines()))}; removed {sorted(set(before.splitlines()) - set(cleared.splitlines()))}")
+                router.succeed("ip -6 route flush dev eth1 proto ra 2>/dev/null || true; ip -6 route flush dev eth1 proto kernel 2>/dev/null || true")
+                router.succeed("sysctl -w net.ipv6.conf.eth1.accept_ra_pinfo=0")
+                base = router.succeed(state)
+                isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 600 2>&1 | tail -n 1")
+                router.succeed("sleep 4")
+                fixed = router.succeed(state)
+                print(f"FINDING RA fix (accept_ra_pinfo=0 on the WAN): the forged advertisement added {sorted(set(fixed.splitlines()) - set(base.splitlines()))}; removed {sorted(set(base.splitlines()) - set(fixed.splitlines()))}")
+                print("FINDING RA fix: route to a servers-zone host: " + router.succeed(f"ip -6 route get {node_v6}").strip())
+                print("FINDING RA fix control: default route and WAN IPv6 with accept_ra_pinfo=0: " + router.succeed("ip -6 route show default").strip().replace("\n", " | ") + f"; a home client's IPv6 page: rc={client.execute(f'curl -sS --max-time 5 http://[{ISP}]/')[0]}; the router pings the ISP: rc={router.execute(f'ping -6 -c 2 -W 1 {ISP}')[0]}; the servers host: rc={router.execute(f'ping -6 -c 2 -W 1 {node_v6}')[0]}")
+                isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 0 2>&1 | tail -n 1")
+            except Exception as error:
+                print(f"FINDING RA probe error: {error!r}")
 
         # ------------------------------------------------------------------
         # The hostile WAN

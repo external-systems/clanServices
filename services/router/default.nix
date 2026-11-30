@@ -307,6 +307,24 @@ in {
           zone.dhcp4 != null && own >= net.start + (net.end - net.start + 1) / 2 && own < net.end) (builtins.attrNames resolved);
         resolved = lib.mapAttrs resolve (lib.filterAttrs (name: _: (netif.zones.${name} or []) != []) settings.zones);
         tls = lib.any (lib.hasPrefix "tls://") settings.dns.upstream;
+        # probe2 X-2 (prototype): the router link that holds the deploy
+        # address, and whether the router's own table offers sshd there
+        deployHost = let
+          target = config.clan.core.networking.targetHost or null;
+          host =
+            if target == null
+            then null
+            else lib.last (lib.splitString "@" target);
+        in
+          if host == null
+          then null
+          else lib.removeSuffix "]" (lib.removePrefix "[" host);
+        deployLinks = builtins.filter (link: lib.elem deployHost (map withoutLength (netif.links.${link} or {addresses = [];}).addresses)) (zoneLinks ++ wanLinks);
+        closed = lib.concatMap (link:
+          map (port: "${link}:${toString port}") (
+            builtins.filter (port: !(lib.elem port (config.clanServices.gateway.router.offered.${link} or {tcp = [];}).tcp)) config.services.openssh.ports
+          ))
+        deployLinks;
       in {
         imports = [../../lib/gateway];
         assertions = [
@@ -343,6 +361,11 @@ in {
           {
             assertion = inPool == [];
             message = "router/${instanceName}: in zone(s) ${toString inPool} the router's own IPv4 address is in the upper half of the subnet, which is the DHCPv4 pool; give the router an address in the lower half";
+          }
+          {
+            # probe2 X-2 (prototype)
+            assertion = !config.services.openssh.enable || closed == [];
+            message = "router/${instanceName}: machine '${machine.name}' deploys to ${toString deployHost}, an address of its router link(s) ${toString deployLinks}, and the router's table does not offer sshd there (${toString closed}); a deploy would lock itself out. Set the zone's 'ssh = true', or name the port in 'wanPorts.tcp' (X-2)";
           }
           {
             assertion = !(settings.zones ? ${settings.wanZone});

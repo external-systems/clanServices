@@ -115,6 +115,18 @@
       };
     };
   router = inventory: (mkEvaled inventory).config.nixosConfigurations.router.config;
+  # probe2 X-2: a machine with sshd, its port and a deploy address
+  routerWith = extra: inventory:
+    (clanLib.clan {
+      self = {};
+      directory = ./.;
+      inherit exportInterfaces inventory;
+      machines.router = {imports = [machineConfigs.router extra];};
+      modules = {
+        router = module;
+        netif = netifModule;
+      };
+    }).config.nixosConfigurations.router.config;
   base = router baseInventory;
   cfg = base.clanServices.gateway.router;
   table = base.networking.nftables.tables.router.content;
@@ -122,6 +134,45 @@
     lib.any (item: !item.assertion && lib.hasInfix needle item.message) config.assertions;
   with' = patch: router (lib.recursiveUpdate baseInventory patch);
 in {
+  # probe2 X-2: which deploy lockouts an assertion names
+  probe_x2 = let
+    sshd = ports: {
+      services.openssh = {
+        enable = true;
+        inherit ports;
+      };
+    };
+    onHome = {
+      instances.lan.roles.default.machines.router.settings = {
+        targetHost = true;
+        links.home.endpoint = true;
+      };
+    };
+    explicit = address: {
+      instances.lan.roles.default.machines.router.settings = {
+        targetHost = true;
+        endpoint = address;
+      };
+    };
+    report = config: {
+      inherit (config.clan.core.networking) targetHost;
+      inherit (config.services.openssh) ports;
+      inherit (config.clanServices.gateway.router) offered;
+      failed = map (item: builtins.substring 0 160 item.message) (lib.filter (item: !item.assertion) config.assertions);
+    };
+    case = extra: patch: report (routerWith extra (lib.recursiveUpdate baseInventory patch));
+  in {
+    expr = {
+      a_control_port22_homeSsh = case (sshd [22]) onHome;
+      b_port2222_homeSsh = case (sshd [2222]) onHome;
+      c_port22_homeNoSsh = case (sshd [22]) (lib.recursiveUpdate onHome {instances.edge.roles.router.machines.router.settings.zones.home.ssh = false;});
+      d_explicitEndpoint_mgmtNoSsh = case (sshd [22]) (lib.recursiveUpdate (explicit "192.168.99.1") {instances.edge.roles.router.machines.router.settings.zones.mgmt.ssh = false;});
+      e_explicitEndpoint_mgmtSsh = case (sshd [22]) (explicit "192.168.99.1");
+      f_endpointNotARouterAddress_noWanPort = case (sshd [22]) (explicit "203.0.113.9");
+    };
+    expected = null;
+  };
+
   # Zones resolve from netif: links, the router's addresses, the subnet
   # id of the delegation, the DHCPv4 pool (upper half).
   test_zonesFromNetif = {

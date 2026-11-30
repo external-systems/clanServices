@@ -92,6 +92,33 @@ in {
             fabric_origin = ../../services/routed-fabric/fabric-origin-interface.nix;
           };
       };
+    }; # probe 7 (run C, 2026-11-30): the router as an rke2 node
+    router-kube-rke2 = {
+      imports = [
+        (import ./tests/vm/kube-router.nix {
+          inherit inputs;
+          distro = "rke2";
+        })
+      ];
+      clan = {
+        modules =
+          (kube "rke2").modules
+          // {
+            inherit (self.clan.modules) netif router;
+          };
+        exportInterfaces =
+          (kube "rke2").exportInterfaces
+          // {
+            netif = ../../services/netif/netif-interface.nix;
+            router = ../../services/router/router-interface.nix;
+            fabric_origin = ../../services/routed-fabric/fabric-origin-interface.nix;
+          };
+      };
+    };
+    # probe2 GW-2 (throwaway): netif-v6only's topology on the service's CLAT
+    probe-clat-provider = {
+      imports = [./tests/vm/probe-clat-provider.nix];
+      clan.modules.netif = netif;
     };
     netif-v6only = {
       imports = [./tests/vm/v6only-host.nix];
