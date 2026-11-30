@@ -39,7 +39,7 @@
             "spec": {"tolerations": [{"operator": "Exists"}], "containers": [{
                 "name": "web", "image": "busybox:1.36.1", "imagePullPolicy": "Never",
                 "env": [{"name": "NODE", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}}],
-                "command": ["sh", "-c", "mkdir -p /w && echo $NODE > /w/index.html && exec httpd -f -p 8080 -h /w"]}]}}},
+                "command": ["sh", "-c", "mkdir -p /w/cgi-bin && echo $NODE > /w/index.html && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n' > /w/cgi-bin/ip && chmod +x /w/cgi-bin/ip && exec httpd -f -p 8080 -h /w"]}]}}},
     }
 
     def svc(name, pool, vip):
@@ -76,8 +76,8 @@
         finding("F17 beta's routes and devices", sh(beta, f"ip -6 route get {PUBLIC6_VIP}; ip -6 route show table all | grep -F 2001:db8:b: | head -n 5"))
         finding("F17 the provider's route (client6)", sh(client6, f"ip -6 route get {PUBLIC6_VIP}"))
         for n in range(3):
-            reply, srcs = source_seen(beta, PUBLIC6_VIP)
-            finding(f"F17 client6 -> public VIP #{n + 1}", f"reply {reply}; sources at the pod port on beta {srcs}; source kept: {CLIENT6 in srcs}")
+            code, out = client6.execute(f"curl -6 -sg --max-time 5 http://[{PUBLIC6_VIP}]/cgi-bin/ip")
+            finding(f"F17 client6 -> public VIP #{n + 1}", f"rc={code}; REMOTE_ADDR seen by the pod: {out.strip()[:60]}; source kept: {CLIENT6 in out}")
         finding("F17 the VIP inside the fabric (alpha's route)", sh(alpha, f"ip -6 route get {PUBLIC6_VIP}; vtysh -c 'show bgp ipv6 unicast {PUBLIC6_VIP}/128' | head -n 12"))
         finding("F17 alpha's pod -> the public VIP (inside path)", pod_exec("alpha", f"wget -T 5 -qO- http://[{PUBLIC6_VIP}]/")[1][-40:])
         # control: a port the Service does not have, and an unlabelled pod
@@ -90,27 +90,30 @@
         finding("F17 restore the DaemonSet", sh(alpha, f"{K} kubectl patch daemonset pub --type json -p '[{{\"op\":\"remove\",\"path\":\"/spec/template/spec/nodeSelector\"}}]' && {K} kubectl rollout status daemonset/pub --timeout=90s"))
 
     with subtest("probe F18: a floating address moved by hand: only the holder answers"):
-        for holder, gw in [("alpha", "2001:db8:1::1"), ("beta", "2001:db8:1::2"), ("alpha", "2001:db8:1::1")]:
+        finding("F18 DaemonSet ready before the first move", sh(alpha, f"{K} kubectl rollout status daemonset/pub --timeout=120s && {K} kubectl get pods -l app=pub -o wide --no-headers | tr -s ' ' | cut -d' ' -f1-3,7 | tr '\\n' ';'"))
+        for holder, gw in [("alpha", "2001:db8:1::1"), ("alpha", "2001:db8:1::1"), ("beta", "2001:db8:1::2"), ("alpha", "2001:db8:1::1")]:
             client6.succeed(f"ip -6 route replace {FLOAT6_VIP}/128 via {gw}")
             got = [from_client(FLOAT6_VIP) for _ in range(4)]
-            reply, srcs = source_seen(NODES[holder], FLOAT6_VIP)
-            finding(f"F18 provider routes the floating VIP to {holder}", f"replies {got}; source at the pod on {holder}: {srcs}")
+            code, src = client6.execute(f"curl -6 -sg --max-time 5 http://[{FLOAT6_VIP}]/cgi-bin/ip")
+            finding(f"F18 provider routes the floating VIP to {holder}", f"replies {got}; REMOTE_ADDR at the pod: rc={code} {src.strip()[:60]}")
+            client6.execute("sleep 5")
         finding("F18 how the VIP is held inside the cluster", sh(alpha, f"{K} kubectl get svc float6 -o jsonpath='{{.status.loadBalancer.ingress}}'; ip -6 route get {FLOAT6_VIP}; vtysh -c 'show bgp ipv6 unicast' | grep -F fd20:db8:1 || echo 'not in BGP'"))
         finding("F18 non-holder: beta's host -> the VIP (inside path) while alpha holds", sh(beta, f"curl -6 -sg --max-time 5 http://[{FLOAT6_VIP}]/"))
 
     with subtest("probe F19: metadata reach: host-network pod yes, ordinary pod no"):
         beta.succeed("ip addr replace 169.254.0.2/16 dev eth1")
         finding("F19 beta host -> metadata", sh(beta, "curl -s --max-time 5 http://169.254.169.254/"))
-        hostpod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "hostnet", "namespace": "default"},
+        finding("F19 a privileged namespace for the host-network pod", sh(alpha, f"{K} kubectl create namespace hostnet && {K} kubectl label namespace hostnet pod-security.kubernetes.io/enforce=privileged"))
+        hostpod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "hostnet", "namespace": "hostnet"},
                    "spec": {"hostNetwork": True, "nodeName": "beta", "tolerations": [{"operator": "Exists"}],
                             "containers": [{"name": "c", "image": "busybox:1.36.1", "imagePullPolicy": "Never", "command": ["sleep", "3600"]}]}}
         finding("F19 host-network pod", apply(hostpod))
-        finding("F19 privileged namespace label (host network under Pod Security)", sh(alpha, f"{K} kubectl get pod hostnet -o jsonpath='{{.status.phase}}'"))
-        tried("F19 hostnet ready", lambda: alpha.wait_until_succeeds(f"{K} kubectl wait --for=condition=Ready pod/hostnet --timeout=60s", timeout=150))
+        finding("F19 privileged namespace label (host network under Pod Security)", sh(alpha, f"{K} kubectl -n hostnet get pod hostnet -o jsonpath='{{.status.phase}}'"))
+        tried("F19 hostnet ready", lambda: alpha.wait_until_succeeds(f"{K} kubectl -n hostnet wait --for=condition=Ready pod/hostnet --timeout=60s", timeout=150))
 
         def meta_round(label):
             res = {
-                "host-network pod on beta": sh(alpha, f"{K} kubectl exec hostnet -- wget -T 5 -qO- http://169.254.169.254/", 80),
+                "host-network pod on beta": sh(alpha, f"{K} kubectl -n hostnet exec hostnet -- wget -T 5 -qO- http://169.254.169.254/", 80),
                 "ordinary pod on beta": pod_exec("beta", "wget -T 5 -qO- http://169.254.169.254/")[1][-80:],
                 "ordinary pod on alpha": pod_exec("alpha", "wget -T 5 -qO- http://169.254.169.254/")[1][-80:],
             }
