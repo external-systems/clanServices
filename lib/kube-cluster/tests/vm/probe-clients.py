@@ -21,7 +21,7 @@
             "metadata": {"name": "g-private", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.90"}},
             "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
                      "selector": {"app": "httpbin"}, "ports": [{"port": 80, "targetPort": 8080}],
-                     "loadBalancerSourceRanges": ["192.168.77.0/24"]},
+                     "loadBalancerSourceRanges": ["192.168.77.21/32", "192.168.77.22/32", "192.168.77.23/32", "192.168.77.31/32"]},
         }
         gfinding("G setup private Service (ranges = the fabric loopback pool)", gsh(alpha, f"echo '{json.dumps(private)}' | kubectl apply -f -"))
         gvip = None
