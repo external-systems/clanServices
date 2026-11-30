@@ -19,9 +19,10 @@ never something clan renders.
   install/join for rke2, k3s, and (reserved) kubeadm `kubernetes`; cluster
   PKI with documented rotation runbooks; per-node HAProxy kubeapi HA with the
   join URL pointed at it; and one kubenix-rendered bootstrap bundle applied
-  once via server-side apply on the first server. RKE2 is CIS-hardened by
-  default. Every cluster mints a read-only, no-secrets kubeconfig your AI
-  agents can use.
+  at boot and on each deploy that changes it, via server-side apply on
+  the first server. Every namespace enforces Pod Security `baseline`;
+  the RKE2 CIS profile is opt-in. A read-only kubeconfig for AI agents
+  is planned (D38).
 - **Data-plane contract — packets flow correctly.** Cilium-only networking
   (kube-proxy replacement, multi-pool pod IPAM, native routing only,
   D72), Node IPAM for classless LoadBalancer Services, LB-IPAM pools
@@ -35,10 +36,10 @@ never something clan renders.
 
 ## Day 2 is yours
 
-Clan never installs a GitOps controller. Clusters run standalone or form
-hub/spoke control domains: clan mints the kubeconfigs, RBAC, and API mirror
-Services that let any GitOps tool manage spokes from a hub — which tool runs
-on the hub is your repo's decision. After bootstrap, your GitOps adopts the
+Clan never installs a GitOps controller. Every cluster is standalone
+today. Hub/spoke control domains (kubeconfigs, RBAC and API mirror
+Services that let a GitOps tool on a hub manage spokes) are planned
+(D43). After bootstrap, your GitOps adopts the
 identical published Cilium manifest set, so the first reconcile is a no-op
 by construction, and owns everything else: Envoy Gateway, cert-manager,
 external-dns, Sealed Secrets, storage, CCMs. The recipes are in the
@@ -58,7 +59,9 @@ external-dns, Sealed Secrets, storage, CCMs. The recipes are in the
 The engineering version — thin distro services over a shared library, the
 bootstrap bundle and its GitOps handoff, the transport profiles and the
 FRR/native fabric, and the artifact flake — is in
-[Architecture → Overview](architecture/overview.md). Every normative choice
-is recorded in the [decision record](decisions/index.md) (D1–D79), and
+[Architecture → Overview](architecture/overview.md). The decisions a
+human must know are on the [Decisions](decisions/index.md) page. The
+agent-facing contract is
+[`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md);
 [SPEC.md](https://github.com/external-systems/clanServices/blob/main/SPEC.md)
-in the repo root is the agent-facing contract this site renders for humans.
+in the repo root is its index.

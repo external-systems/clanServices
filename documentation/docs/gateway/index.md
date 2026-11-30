@@ -1,9 +1,9 @@
 # Router and NAT gateway
 
-Two services in this repo. The design was decided on 2026-11-20; a
-first cut of both services was built on 2026-11-24 (round G7). The
-contract is `specs/gateway.md` (decisions G1 to G24). What is built and
-proven is on [Plan and probes](plan.md).
+Two services in this repo. Both are built and tested in VMs. The
+contract is `specs/gateway.md`: decisions G1 to G33, what is built, the
+options, the test suites and the known gaps. The history of the design
+is `specs/history/gateway.md`.
 
 | Service | What it is | Who uses it |
 |---|---|---|
@@ -39,23 +39,47 @@ flake for all networking.
 | Can an IPv4-only machine reach IPv6 sites? | No, not in general. An IPv6 address does not fit in an IPv4 one |
 | Can a machine translate for itself? | Half. Reaching IPv4 needs a public IPv4 somewhere, so the last step runs on a gateway |
 | Can a home LAN be IPv6-only? | No. A device that only speaks IPv4 needs IPv4 on its own link. "IPv6-mostly" is the ceiling |
-| Can a dual-stack cluster run on IPv6-only machines? | Yes. The IPv4 a node needs is a private fabric address, not a card address. To be proven by a probe |
+| Can a dual-stack cluster run on IPv6-only machines? | Yes. The IPv4 a node needs is a private fabric address, not a card address. Proven by the suites `k3s-clat` and `rke2-clat` |
 
 ## Where each network ends up
 
 | Network | Design |
 |---|---|
-| Home | Dual-stack, split into zones. IPv6-mostly is an option. See [Home and on-prem router](router.md) |
+| Home | Dual-stack, split into zones. IPv6-mostly is planned, not built. See [Home and on-prem router](router.md) |
 | Cloud | IPv6-only cards, two gateways with a public IPv4 each. See [Cloud NAT gateway](nat-gateway.md) |
 | Inside a cluster | Dual-stack, as today |
 
 ## Pages
 
-- [Home and on-prem router](router.md) — zones, hardware, DNS, IPv6, a
+- [Home and on-prem router](router.md): zones, hardware, DNS, IPv6, a
   second WAN.
-- [Cloud NAT gateway](nat-gateway.md) — IPv6-only machines, translation,
+- [Cloud NAT gateway](nat-gateway.md): IPv6-only machines, translation,
   redundancy.
-- [Exposing services](exposure.md) — three classes, Headscale, public
+- [Exposing services](exposure.md): three classes, Headscale, public
   addresses for Kubernetes Services, your own address block, metrics.
-- [Plan and probes](plan.md) — what is checked first and the build
-  order.
+
+## What is built
+
+| Part | Status |
+|---|---|
+| `nat-gateway`: gateways, clients with a CLAT, failover, rate limits | built, proven in VMs |
+| `router`: one WAN, zones, DHCPv4, router advertisements, DNS, NAT, the prefix hook, the service prefix | built, proven in VMs |
+| A router or a gateway that is also a Kubernetes node | built, proven in VMs |
+| A second WAN | planned; the mechanism runs on a test stand-in only |
+| IPv6-mostly, several routers on one site, metrics on the fabric address, an IPv4 port forward, your own address block | planned |
+| Our own DNS64 | removed |
+
+## Known gaps
+
+A review on 2026-11-29 found these. None is fixed yet. The list with
+ids is `specs/gateway.md` §10.
+
+- A pod on a gateway node can reach the translator past the allowlist.
+- A device in a `fabric` zone that forges a pod's address reaches pods
+  it should not.
+- The router's SSH is fixed to port 22. A machine whose SSH listens
+  elsewhere can lock out its own deploys.
+- A client whose uplink address is not declared never moves to another
+  gateway.
+- "IPv6-only behind a provider's NAT64" is tested with a stand-in, not
+  with the service.

@@ -1,6 +1,6 @@
 # Home and on-prem router
 
-**Built (2026-11-24), first cut: one WAN.** The `router` service turns
+**Built and proven in VMs, with one WAN.** The `router` service turns
 a NixOS machine with several network ports into the edge of a LAN. The
 ports, their names, their addresses and the WAN lease are netif's
 ([Home router](../netif/router.md)); the router reads them and never
@@ -33,9 +33,12 @@ Each zone name is a netif zone label. From netif the router takes:
   `prefixDelegation.assign`).
 
 DHCP hands out the upper half of the zone's IPv4 subnet. SSH to the
-router is open from every zone (`ssh = false` closes it for a zone).
-Proof: the suite `router` runs every check of the former stand-in
-suite `gateway-router` on the service. The suite `hostile-router` puts
+router (port 22) is open from every zone (`ssh = false` closes it for
+a zone). The port is fixed: if your SSH listens on another port, the
+zone cannot reach it (known gap X-2).
+Proof: the suite `router` runs the service: leases, advertisements,
+NAT, default deny, the resolver, the service prefix and every case of
+a prefix change. The suite `hostile-router` puts
 a hostile ISP, an intruder in a zone and a host of another zone beside
 the router: scans, zone crossing, forged sources and a rogue router
 advertisement on a LAN link. Each attack has a control that proves it
@@ -46,7 +49,7 @@ attacker's tool in the test.
 
 ## A router that is also a Kubernetes node
 
-Your home box is both. Since 2026-11-25 the service is built for it.
+Your home box is both. The service is built for it.
 
 - **The router judges its own links only.** A router link is the WAN
   port or a zone's port. Every other link of the machine is *unzoned*:
@@ -57,7 +60,7 @@ Your home box is both. Since 2026-11-25 the service is built for it.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `zones.<zone>.fabric` | off | zone `<zone>` and the cluster's pods and Services may reach each other, both ways; the zone's port is inside the cluster network (SPEC.md D73), so its firewall lets the zone's hosts through. Without it the router drops what the zone sends to the cluster |
+| `zones.<zone>.fabric` | off | zone `<zone>` and the cluster's pods and Services may reach each other, both ways. It does three things: it opens the router's firewall both ways; it declares the zone's port inside the cluster network (D73), so that firewall lets the zone's hosts through; it publishes the zone's fixed networks to the cluster network (D77), so a device keeps its own address on every node. Without it the router drops what the zone sends to the cluster |
 | `zones.<zone>.hostPorts` | off | the zone may reach the ports the machine opens to everyone, such as the cluster network's WireGuard ports. Turn it on for the zone that holds your other nodes |
 | `wanPorts.tcp`, `wanPorts.udp` | empty | ports of the router itself that the internet may reach. Both firewalls open them (G29) |
 
@@ -68,13 +71,17 @@ Your home box is both. Since 2026-11-25 the service is built for it.
 - **Label what a zone may reach (SPEC.md H21).** For the cluster a
   device in a `fabric` zone is "the outside": it reaches only pods
   labelled `clan.lol/outside=allow`, or pods in a namespace with that
-  label. A pod on the router itself sees the device's own address. A
-  pod on another node still sees the router's address, a cluster
-  member, so there the label is not yet enforced: open until the
-  cluster network carries the zone's own range (G32).
+  label. A pod on any node sees the device's own address: the router
+  translates nothing towards the cluster. A LoadBalancer Service that
+  should admit the zone names the zone's networks in its source
+  ranges.
+- **Known gap (X-5):** the zone is trusted by its port, not by its
+  addresses. A device in a `fabric` zone that forges a pod's address
+  reaches a pod without the label on another node. Not fixed.
 - **Deploys over the WAN need `wanPorts.tcp = [22]`.** Without it the
   first deploy closes SSH from the internet. SSH from a zone is open by
-  default.
+  default, on port 22 only. Nothing checks that your deploy path stays
+  open (known gap X-2).
 - **One list of ports per port, two firewalls.** What the router offers
   on a port (DNS, SSH and DHCPv4 on a zone, `wanPorts` on the WAN) is
   one value; the router's table and the NixOS firewall both open
@@ -116,9 +123,7 @@ Your home box is both. Since 2026-11-25 the service is built for it.
   goes (the router or its last advertised zone is removed), its tables
   go with it.
 
-Before this change the router switched the NixOS firewall off and
-dropped everything it did not know. On a node that silently removed the
-cluster's firewall rules and blocked the cluster's own traffic.
+The build fails when the NixOS firewall is off on a router.
 
 Proof: suite `router-kube`, a k3s server that is the router, a second
 node in a zone behind it, a LAN client and an internet host.
@@ -131,33 +136,33 @@ node in a zone behind it, a LAN client and an internet host.
 | IPv6 router advertisements | corerad |
 | DNS, with ad blocking | CoreDNS |
 | Firewall between zones, NAT | nftables |
-| Translation from IPv6 to IPv4 (optional) | Jool |
 
 ## Dual-stack is the base
 
 Every zone offers IPv4 (DHCP, private addresses, NAT) and IPv6 (public
-addresses from the prefix your ISP delegates). This is the default and
-the first thing tested.
+addresses from the prefix your ISP delegates). This is the default.
 
 IPv6 has no NAT in front of devices, so the firewall drops inbound IPv6
 unless you open something.
 
-A probe on 2026-11-20 ran this base with netif's links: leases, a
-delegated prefix on two zones, advertisements from corerad, NAT, and
-no traffic between the zones.
+The suite `router` proves this base: leases, a delegated prefix on the
+zones, advertisements from corerad, NAT, and no traffic between zones
+unless allowed.
 
 ## When the ISP changes your prefix
 
 Your devices build their IPv6 addresses from the ISP's prefix. When the
 ISP hands out another one, devices keep using the old addresses for
-hours, and IPv6 to the internet stops working for them. The probe
-showed this with corerad and with radvd.
+hours, and IPv6 to the internet stops working for them. corerad and
+radvd both behave this way.
 
 The router therefore reacts to the change itself:
 
 - it tells devices that the old prefix is retired (they switch within
   seconds);
 - it moves the public Service addresses to the new prefix;
+- it refuses at once a packet that still uses an old address, so the
+  device tries its next address without a timeout;
 - it remembers the last prefix across a reboot;
 - at boot it tells "the ISP has not answered yet" from "the ISP took
   the prefix away" (G31). netif writes an empty prefix file when the
@@ -192,7 +197,7 @@ What to know:
 - **The router cannot separate two devices in the same zone.** Turn on
   client isolation on the access point for `guest` and `iot`.
 - **Finding a TV from a phone** across zones needs an mDNS reflector.
-  It is off unless you turn it on for a pair of zones.
+  Planned; there is no setting for it yet.
 - **Each zone needs its own IPv6 /64.** A delegated /60 gives 16.
 
 ## Hardware
@@ -226,7 +231,7 @@ CoreDNS answers for the house and forwards to Cloudflare over TLS.
   The plan: HaGeZi's blocklists, which are free and open source
   (GPL-3.0), pinned in the `pkgs` repo and updated with a lock bump,
   with a strictness tier (default Pro++). That package does not exist
-  yet. A list of 300 000 names cost about 140 MB of memory in the probe
+  yet. A list of 300 000 names cost about 140 MB of memory in a test
   and answered at once.
 - Each zone has its own resolver address, and only that zone may ask
   it. Nothing on the WAN side can.
@@ -240,7 +245,7 @@ CoreDNS answers for the house and forwards to Cloudflare over TLS.
 |---|---|---|
 | Private IPv6 prefix (ULA) | what netif declares | A second, stable prefix beside the public one: give each zone link a ULA address in netif. Service addresses and firewall rules survive a change of the ISP's prefix. A generated /48 is planned |
 | IPv6-mostly | off, **frozen** | Devices that can cope drop IPv4 by themselves (DHCP option 108). Not built; `pref64` only advertises a NAT64 prefix |
-| Service prefix | off | `servicePrefix`: one /64 of the ISP's block for public Kubernetes Service addresses, rewritten to a stable private /64; `expose` opens pinholes. A LAN host that calls a public Service address is answered through the router (hairpin). See [Exposing services](exposure.md) |
+| Service prefix | off | `servicePrefix`: one /64 of the ISP's block (`subnet`) for public Kubernetes Service addresses, rewritten to a stable private /64 (`stable`); `expose` opens pinholes. Set `subnet` and `stable` together. A LAN host that calls a public Service address is answered through the router (hairpin). See [Exposing services](exposure.md) |
 | Metrics | localhost only | CoreDNS on `[::1]:9153`, corerad on `[::1]:9430`. On the fabric address: planned (G18) |
 
 IPv6-mostly brings no speed. It saves IPv4 leases, which matters on
@@ -248,8 +253,9 @@ large sites, not at home.
 
 ## A second WAN
 
-Frozen: built after the single-WAN router is proven (decided
-2026-11-23).
+Planned, not built. The service takes exactly one WAN port. The
+mechanism below runs in the suite `gateway-dual-wan` on a test
+stand-in, not on the service.
 
 **One router, two WANs** (fiber plus a SIM or satellite modem):
 
@@ -258,10 +264,13 @@ Frozen: built after the single-WAN router is proven (decided
 - IPv6: the LAN keeps one prefix. On the backup WAN the router rewrites
   the prefix (NPTv6).
 - Open connections reset on failover.
-- A probe on 2026-11-20 showed it with fixed addresses: 6 seconds to
-  the backup, 4 seconds back, for both IPv4 and IPv6. The switch
-  changes one firewall rule and no route, so nothing else on the router
-  can undo it.
+- The stand-in took 6 seconds to the backup and 4 seconds back, for
+  both IPv4 and IPv6. The switch changes one firewall rule and no
+  route, so nothing else on the router can undo it.
+- Not good enough yet: with 30 % packet loss on the main WAN it moved
+  0 to 4 times a minute. The rule for the real build is stable before
+  fast: move only when every target fails for several rounds, move
+  back after minutes.
 - A modem that offers plain Ethernet with DHCP is the simplest: to netif
   it is just one more WAN port.
 
@@ -281,14 +290,13 @@ Frozen: built after the single-WAN router is proven (decided
 The `bgp` mode uses the fabric border, see
 [Your own address block](exposure.md#your-own-address-block).
 
-## What netif still needs for this
+## What netif gives the router
 
 - A MAC override on the WAN port, so the router can stand in for the
-  ISP's gateway. Proven in a probe; the option is a small change.
-- VLAN 0 on the WAN, which some ISPs use. Proven in a probe: netif
-  renders a VLAN link with id 0, and the ISP's side ignores the router
-  without it.
-- A signal when the delegated prefix changes, for the section above.
-- One default route per WAN, for the second WAN.
-- A subnet of the ISP's block that no link receives, for the service
-  prefix.
+  ISP's gateway (built; suite `gateway-wan`).
+- VLAN 0 on the WAN, which some ISPs use (built; suite `gateway-wan`).
+- A file with the delegated prefix that changes when the ISP changes
+  it (built; the section above).
+- Still missing: one default route per WAN, for a second WAN.
+- The service prefix needs no netif setting: the router refuses a
+  `servicePrefix.subnet` that netif also assigns to a link.

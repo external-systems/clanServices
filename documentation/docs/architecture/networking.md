@@ -6,9 +6,8 @@ and Cilium with native routing only (D72). IfState 2.5.1
 owns every static link, address, route, rule, and sysctl and reconciles them
 live; systemd-networkd, netdevs, and scripted networking are gone. The
 fabric uses **`leaf`/`spine`** roles and a generic neutral `node_transport`
-export consumed by both distros. Cilium tunnel mode and `wireguard-mesh`
-were removed in round 53 (D72; the last commit with them is tag
-`tunnel-mode-final`).
+export consumed by both distros. There is no Cilium tunnel mode and no
+`wireguard-mesh` service (D72).
 
 ## Host links: `netif`
 
@@ -25,10 +24,7 @@ inventory example.
 
 `routed-fabric` consumes `peer` endpoint exports from `netif` or another
 underlay service and owns all fabric policy routing. `netif` links never
-become a shared-L2 Kubernetes datapath. Home's older
-`hostSpec.networking` and `machines.json` static-IP path leaves during
-migration. Borg's `lan` service is the behavioral reference, not preserved
-implementation code.
+become a shared-L2 Kubernetes datapath.
 
 ## Flat L3 transport: one WireGuard interface per derived adjacency
 
@@ -197,7 +193,7 @@ The default private `<instance>-fabric` pool is shared-bgp and carries the
 pinned clustermesh-apiserver internal IPv4 VIP — **host offset `0x79` is
 ONLY that apiserver VIP** (D60); control-plane exposure is IPv4-only on
 the pinned Cilium 1.20.3 profile. Kube-api mirror-Service VIP allocation
-(D30) is separate and future; it cannot share the ClusterMesh VIP. The
+(D30) is separate and planned; it cannot share the ClusterMesh VIP. The
 pool never carries a member-facing DNS VIP: member DNS is day-2 entirely
 (D22 amended).
 Public BGP pools
@@ -230,8 +226,11 @@ KPR/BPF masquerade; its required datapath rules use the `iptables-nft`
 backend. Legacy iptables and kube-proxy rules remain forbidden. The API
 listens on transport only. Public ports open only where a Service exposes
 them. WireGuard is restricted to configured underlays; BGP/BFD is
-restricted to loopback and expected fabric/upstream peers. VM tests assert
-positive connectivity and negative exposure.
+restricted to loopback and expected fabric/upstream peers. The fabric is
+no trust zone: each fabric link carries only its link contract, enforced
+by one guard table per member (D73), and the cluster ports open by
+source from one matrix (D76). VM tests assert positive connectivity and
+negative exposure (`hostile-fabric`, `<distro>-hostile`).
 
 The official `mycelium`, `yggdrasil`, and `wireguard` meshes are
 alternative **overlays**, not underlays (D55) — none can replace the

@@ -10,7 +10,7 @@ the [Day-2 GitOps guide](../guides/day-2-gitops.md).
 
 The whole day-1 in-cluster surface is ONE kubenix-rendered manifest set per
 cluster — Cilium, pools, ClusterMesh config, clan CoreDNS (cluster-local),
-mirror Services, RBAC. A systemd oneshot on the `clusterInit` machine applies it at
+the admission and network policies. A systemd oneshot on the `clusterInit` machine applies it at
 every server start and again on every deploy that changes the bundle: wait
 for apiserver health, apply the non-CR documents with
 `kubectl apply --server-side --force-conflicts --field-manager=clan-bootstrap`,
@@ -39,7 +39,9 @@ Properties of the mechanism:
 
 ## Day-2 adoption: the handoff
 
-The identical rendered set is published to your GitOps repo. Your GitOps
+The rendered set is the file `/etc/clan-bootstrap/<instance>/bundle.yaml`
+on the `clusterInit` machine; you copy it into your GitOps repo (a
+publish command is planned). Your GitOps
 adopts it — Flux as a Kustomization with prune on, Argo CD via resource
 tracking — and the **first reconcile is a no-op by construction**: identical
 bytes, one Nix source, so there is no dataplane flap and no values-parity
@@ -66,13 +68,16 @@ Rejected alternatives (D40):
 
 ## Publish freshness
 
-What used to be a values-parity eval assertion is now a **publish-freshness
-gate** — the published manifest set must equal a fresh render — enforced as
-an artifact/CI check, not at eval.
+Planned: a **publish-freshness gate** (the published manifest set must
+equal a fresh render) as a CI check. Nothing in this repo publishes the
+set or checks its freshness today.
 
 ## The control domain substrate (D43)
 
-For hub/spoke fleets, clan renders the tool-agnostic substrate any GitOps
+!!! warning "Status: planned (D43, D30, D38)"
+    Decided, not built. Every cluster is standalone today.
+
+For hub/spoke fleets, clan would render the tool-agnostic substrate any GitOps
 tool consumes: mirror Services (D30), `gitops-hub` client-cert identities
 and in-spoke RBAC, and hub-side `gitops-spoke-<spoke>` namespaces holding
 `kubeconfig` + `kubeconfig-readonly` Secrets. Wiring a specific tool to that

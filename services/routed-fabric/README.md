@@ -12,14 +12,16 @@ routing, `local-router` route exchange (daemon-neutral — never
 exposure capabilities. Native-mode Cilium MTU = the minimum interface
 MTU.
 
-Status: the `leaf`/`spine` contract (D59) is implemented —
+Status: the `leaf`/`spine` contract (D59) is built and proven —
 `roles.leaf`/`roles.spine`, the symmetric derived graph (automatic
 spine↔spine pairs, default all-spine leaf attachment, explicit
 `settings.spines` subset), and `routed_fabric`/`networkFacts`
 schemaVersion 1. IfState owns the loopback, per-adjacency WireGuard
 links, static policy routes/rules, and forwarding sysctls; FRR/Zebra owns
-dynamic routes. The hermetic two-spine/three-leaf VM suite passes
-transport, RIB/FIB, MTU, and spine HA failure/restore checks.
+dynamic routes. The suite `routed-fabric` (two spines, three leaves)
+proves transport, RIB/FIB, MTU, and spine HA failure/restore;
+`hostile-fabric`, `routed-fabric-transit` and `routed-fabric-fail-closed`
+prove the guard, the transit tunnels and fail closed.
 
 ## Inventory
 
@@ -27,7 +29,7 @@ transport, RIB/FIB, MTU, and spine HA failure/restore checks.
 inventory.instances.fabric = {
   module.input = "clanServices";
   module.name = "routed-fabric";
-  roles.spine.machines.spine-a.settings.endpoint = "spine-a.example.net";
+  roles.spine.machines.spine-a.settings.endpoint = "203.0.113.10";  # an IP literal; a hostname fails evaluation
   roles.leaf.machines.node-a.settings = {
     spines = [ "spine-a" ];  # explicit subset; default = every spine
     access = "admin";
@@ -111,7 +113,9 @@ cannot re-roll unrelated values.
 Member-uniform `loopback4Pool`, `transfer4Pool`, `loopback6Pool` and
 `portRange` settings override those defaults; custom port ranges avoid
 reserved ports and Kubernetes NodePorts. Explicit `ipv4`, `ipv6`, and
-per-adjacency `port` settings win over vars. A pinned `ipv4` lies in
+per-adjacency `port` settings win over vars. `settings.port` (default
+51820) is only published as the base port in `node_transport`; no link
+listens on it. A pinned `ipv4` lies in
 `loopback4Pool`; a pinned `ipv6` lies in `loopback6Pool` (the generated
 ULA cannot be known in advance, so pinning IPv6 needs that setting).
 
@@ -145,6 +149,7 @@ to their owner, a preshared key only to the link's two ends.
 ```console
 vm-test routed-fabric --remote --quiet   # hermetic VM suite on euc-hel-0
 vm-test hostile-fabric --remote --quiet  # a hostile actor against the guard
+vm-test routed-fabric-transit --remote --quiet
 vm-test routed-fabric-fail-closed --remote --quiet
 nix build .#checks.x86_64-linux.coverage
 ```

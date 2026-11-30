@@ -7,8 +7,10 @@ controller of choice is installed by you.
 
 ## Take over the Cilium bundle
 
-The bootstrap bundle is published to your GitOps repo as the identical
-rendered manifest set. Adopt it; the first reconcile is a no-op by
+Copy the bootstrap bundle
+(`/etc/clan-bootstrap/<instance>/bundle.yaml` on the `clusterInit`
+machine) into your GitOps repo: it is the identical rendered manifest
+set. A publish command is planned. Adopt it; the first reconcile is a no-op by
 construction (identical bytes, one Nix source). Upgrades afterwards flow
 pkgs bump → rebuild → republish → GitOps applies.
 
@@ -116,6 +118,9 @@ All three are ordinary GitOps-managed installs:
 
 ## Provider CCMs
 
+!!! warning "Status: planned (no id)"
+    Decided, not built. There is no `cloudController` option in the code.
+
 Set `cloudController = external` on the cluster instance: the clanService
 renders the day-1 boot config (kubelet args, the uninitialized-taint flow)
 and nothing else. Deploy the provider CCM itself (hcloud, and friends) from
@@ -145,7 +150,10 @@ Gateway via GitOps instead.
 
 ## Flux hub/spoke wiring
 
-On a hub/spoke control domain (D43), clan has already rendered the
+!!! warning "Status: planned (D43)"
+    Decided, not built. Every cluster is standalone today; this is the target wiring.
+
+On a hub/spoke control domain (D43), clan would render the
 substrate: per-spoke namespace `gitops-spoke-<spoke>` on the hub holding
 Secrets `kubeconfig` and `kubeconfig-readonly`, and in-spoke RBAC for group
 `gitops-hub`. You install Flux on the hub only and wire every spoke-bound

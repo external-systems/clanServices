@@ -3,12 +3,12 @@
 `routed-fabric` is the flat-L3 clanService for Kubernetes and ordinary
 NixOS machines: per-adjacency WireGuard, one FRR routing stack per host,
 access/border-based route policy, and fleet route consumption (member DNS
-is day-2, D22 amended). Round 17 (D58–D60) makes it the **native Cilium
-profile** and renames its topology roles **`leaf`/`spine`**.
+is day-2, D22). It is the only transport (D72), the **native Cilium
+profile** (D58), and its topology roles are **`leaf`/`spine`** (D59).
 
 ## Roles and switches
 
-**Two topology roles** (D56, renamed D59); each machine joins exactly one:
+**Two topology roles** (D56, D59); each machine joins exactly one:
 
 - **`leaf`** — the fabric participant: encrypted dual-stack fabric
   transport, FRR/BFD/Zebra, and automatic native pod routes on Kubernetes
@@ -19,8 +19,7 @@ profile** and renames its topology roles **`leaf`/`spine`**.
 Two **orthogonal, composable per-machine switches** layer on top:
 
 - **`access = member | client | admin`** (default `member`) — controls
-  route consumption; the enum is unchanged by the role rename — it is
-  baseline membership, not topology. `client` adds fabric-pool
+  route consumption; it is baseline membership, not topology. `client` adds fabric-pool
   LoadBalancer-VIP routes only (explicit private pools; never pods or
   ClusterIPs); `admin` adds pod/ClusterIP routes; Kubernetes nodes install
   pod/VIP routes regardless of access (D49). kamrui-h1 remains the
@@ -70,7 +69,7 @@ conntrack state by default, so existing-flow failover requires a separate
 state mechanism (D56).
 
 As the native profile (D58), routed-fabric publishes the generic
-`node_transport` export (schemaVersion 1) with `datapath.mode = native`,
+`node_transport` export (schemaVersion 1) with
 `native.routeExchange = local-router`, the allocated host ASN, and the
 `internalLoadBalancer` + `nodePort` exposure capabilities; the
 provider-specific `routed_fabric` export carries ASN, topology, adjacencies,
@@ -310,7 +309,11 @@ fails at that moment, and never resolves it again, so after a power cut or
 a DNS outage the adjacency would stay down. A machine whose address
 changes (dynamic DNS) sets `endpoint = null` and dials out to a peer with
 a fixed address. Declared endpoints on an adjacency must share an address
-family. Full per-host underlay-family reachability is phase-5 work.
+family. A full per-host underlay-family reachability check is planned.
+
+`settings.port` (default 51820) is only published, as the base port in
+`node_transport`. No link listens on it: every adjacency port is
+allocated from `portRange`, or pinned with `adjacencies.<remote>.port`.
 
 Per-adjacency overrides bind both ends. Two different
 `adjacencies.<remote>.port` values on the two ends are an eval error; the
@@ -365,7 +368,7 @@ regenerate. At 100 it is about 22 % and 14 %.
 A host belongs to at most one routed-fabric instance; multiple instances
 segment trust domains. The cluster-side reference is
 `settings.network.fabric`; selective ClusterMesh peering through
-`mesh.peers` and the round-17 exposure profiles are described in
+`mesh.peers` and the exposure profiles are described in
 [Multi-cluster](../architecture/multi-cluster.md).
 
 See [Routed fabric architecture](../architecture/routed-fabric.md) and
@@ -375,19 +378,15 @@ endpoints.
 
 ## Status
 
-The `leaf`/`spine` topology (D59), generic `node_transport` schemaVersion 1
-(D58), and D60 ClusterMesh contract are implemented and VM-proven. IfState
-owns the loopback, per-adjacency WireGuard links, static routes/rules, and
-forwarding sysctls; FRR/Zebra owns dynamic routes. The hermetic
-two-spine/three-leaf suite passes handshakes, RIB/FIB, MTU, and HA
-failure/restore. The native data-plane and ClusterMesh matrices pass for
-both distros. The earlier implementation was delivered from
-[the implementation prompt](../guides/routed-fabric-mvp-prompt.md)
-(historical: written for the round-16 `member`/`hub` role names, renamed
-`leaf`/`spine` by D59).
+| What | Status | Suite |
+| --- | --- | --- |
+| `leaf`/`spine` graph, handshakes, RIB/FIB, MTU, spine HA failure and restore | proven | `routed-fabric` (`ROUTED_FABRIC_OK`) |
+| The guard: an outsider on the underlay and a rogue member | proven | `hostile-fabric` (`HOSTILE_FABRIC_OK`) |
+| Transit tunnels | proven | `routed-fabric-transit` (`ROUTED_FABRIC_TRANSIT_OK`) |
+| A member without its guard runs no routing daemon | proven | `routed-fabric-fail-closed` |
+| Native data plane and ClusterMesh on the fabric, both distros | proven | `<distro>-data-plane`, `<distro>-clustermesh*` |
+| A member join changes only its spines | built | nix-unit |
+| Per-host underlay-family reachability check | planned | none |
 
-The legacy `services/fleet-routing/` tree and its BIRD/VXLAN checkpoint at
-`2995ac3` (5 green / 7 red suites) were never accepted as this service's
-implementation. The obsolete tree, BIRD helpers, and BIRD-specific fixtures
-were deleted in the round-17 cleanup — no archiving or commented-out
-remnants; the historical docs record them.
+IfState owns the loopback, per-adjacency WireGuard links, static
+routes/rules, and forwarding sysctls; FRR/Zebra owns dynamic routes.

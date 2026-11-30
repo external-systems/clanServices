@@ -7,7 +7,7 @@ to the fabric and peering is rendered from exports; no CLI steps. Explicit
 
 ## Three graphs
 
-Round 15 keeps three graphs separate (D54):
+Three graphs stay separate (D54):
 
 1. the **`netif` underlay graph** — physical/logical links, addresses, and
    gateways;
@@ -29,11 +29,12 @@ node. For hard trust isolation, use separate routed-fabric instances
 
 ## Mesh groups and trust domains
 
-A mesh group is a set of mutually trusted cluster instances — and round 15
-**derives it from the fabric**: a cluster's `settings.network.fabric`
-reference supplies the mesh group (previously an explicit `meshGroup`
-string, default `meta.domain`). The trust domain also bounds control
-domains (D43): a hub and its spokes must share one fabric. But mesh ≠
+A mesh group is a set of mutually trusted cluster instances, and it is
+**derived from the fabric**: a cluster's `settings.network.fabric`
+reference supplies the mesh group (`meshGroup = null`, the default, is
+the fabric instance name; an explicit string names a group, and clusters
+of one group must use one fabric). The trust domain also bounds the
+planned control domains (D43): a hub and its spokes must share one fabric. But mesh ≠
 control domain — standalone clusters can be full mesh members with no hub
 relationship to anyone.
 
@@ -49,8 +50,8 @@ datapath interfaces keyed by Linux name with MTU, one
 and exposure capabilities — never the provider-specific `routed_fabric`
 export, and never a service name.
 
-Every cluster in a mesh group uses the same `maxConnectedClusters` (D54
-revised round 17); routing is always native (D72).
+Every cluster in a mesh group uses the same `maxConnectedClusters` (D54);
+routing is always native (D72).
 
 On a local-router member, routed-fabric owns FRR's `router bgp` ASN through its
 `routed-fabric-<inst>-asn` allocation. The cluster's `bgp.hostASN` setting is
@@ -63,9 +64,7 @@ fabric instance's `-asn` generator; pinning `bgp.hostASN` is not a remedy.
 
 Native members keep non-overlapping pod CIDRs: dual-stack
 native-routing CIDRs cover every pod CIDR of every peered cluster, and FRR
-must install cross-cluster pod routes before ClusterMesh is ready. Tunnel
-members need node connectivity instead. Native routing is the
-routed-fabric profile default, not a ClusterMesh mandate.
+must install cross-cluster pod routes before ClusterMesh is ready.
 
 Every eligible cluster runs clustermesh-apiserver and mesh certificates from
 first boot (a singleton's peer list is simply empty). Peering is rendered
@@ -84,8 +83,7 @@ Labels may be only clan-declared/generated labels; a selector matching zero
 nodes is an eval error.
 
 The **exposure enum** is `auto | internal-load-balancer | node-port |
-external-load-balancer`. The inventory surface (Round 17 target — not
-current config) is normalized as: `mesh.peers`, `mesh.placement`
+external-load-balancer`. The inventory surface is: `mesh.peers`, `mesh.placement`
 (default `voters`; `workers`/`all`/`labels`),
 `mesh.placementLabels`,
 `mesh.exposure` (default `auto`), `mesh.replicas`
@@ -152,6 +150,9 @@ design — blind regeneration is unsupported.
 
 ## Mirror Services (D30)
 
+!!! warning "Status: planned (D30)"
+    Decided, not built. No mirror Service is rendered today.
+
 The real `kubernetes.default` Service is never touched. Any cluster can
 export its kube-apiserver to mesh members — and for
 `controlDomain.role = "spoke"` this export is **mandatory**, because the
@@ -181,6 +182,9 @@ export and consume mirror Services.
 
 ## The control domain (D43)
 
+!!! warning "Status: planned (D43)"
+    Decided, not built. The `kube_cluster` export carries the fixed placeholder `controlDomain.role = "standalone"`; no cluster option, hub namespace, Secret or RBAC is rendered.
+
 `controlDomain.role = standalone | hub | spoke` is set per cluster instance
 (default `standalone`). Clan renders only the GitOps-neutral substrate —
 **clan never installs a GitOps controller**:
@@ -200,6 +204,9 @@ requires a hub in its group — all eval-asserted. Multiple mesh groups are
 multiple independent trust domains, each optionally with its own hub.
 
 ## Hub credentials: `gitops-hub` client-cert identities
+
+!!! warning "Status: planned (D43)"
+    Decided, not built. No `gitops-hub` generator exists.
 
 The hub authenticates to each spoke with a clan-minted client certificate
 signed by the **spoke's** cluster CA — CN=`gitops-hub-<spoke>`,
@@ -221,6 +228,9 @@ wiring is day-2, documented in the
 
 ## Read-only credential (D38)
 
+!!! warning "Status: planned (D38)"
+    Decided, not built. Only the admin kubeconfig generator (`rancher-admin-kubeconfig-<instance>`) exists.
+
 Every cluster also mints a read-only, no-secrets identity
 (CN=`readonly-<instance>`, O=`cluster-readers`) alongside its admin
 kubeconfig. The hub holds each spoke's read-only kubeconfig as Secret
@@ -231,26 +241,25 @@ and AI agents fleet-wide read access without admin keys. Details in
 ## Global Services
 
 ClusterMesh global Services are opt-in per Service; nothing becomes global
-implicitly. The mirror Services above are clan-rendered globals. MCS-API is
-reserved (disabled initially).
+implicitly. The planned mirror Services above would be clan-rendered
+globals. MCS-API is off.
 
 ## The `kube_cluster` export
 
 Both distro services publish a `kube_cluster` export per cluster member
-machine (identical content on every member; SPEC.md §6.2). It carries:
+machine (identical content on every member). It carries:
 
-- `schemaVersion` — **1** (reset in round 73), carrying the revised datapath/exposure facts;
-  breaking schema changes ship without compatibility shims;
+- `schemaVersion` — **1**; a breaking schema change bumps it and ships
+  without compatibility shims;
 - cluster identity: `name` (= instance name), the resolved `ciliumId`, and
   the resolved dual-stack `network.{podCIDRv4,podCIDRv6,serviceCIDRv4,serviceCIDRv6,clusterDNS}`;
 - `network.fabric` — the consumed routed-fabric `{service, instance}`
-  reference; it derives the mesh group and replaces the old explicit
-  `meshGroup` string;
+  reference; it derives the default mesh group;
 - `mesh.peers` — the explicit selective-peering list, or null for
   full-mesh-by-default; symmetry (A lists B iff B lists A) is eval-asserted;
 - `mesh.exposure` — the apiserver exposure choice (`auto` |
   `internal-load-balancer` | `node-port` | `external-load-balancer`, D60);
-- `controlDomain.role` — `"standalone"` placeholder until phase 6 (D43);
+- `controlDomain.role` — always `"standalone"` today (D43 is planned);
 - `members.<machine>` — per-member mesh endpoints: role, node v4/v6,
   endpoint/interface/MTU/port from the consumed generic `node_transport`
   export, and the effective `topology.{region,zone}` labels;
