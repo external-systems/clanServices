@@ -321,9 +321,11 @@ in {
             seen = machine.execute("cat /tmp/i24.txt")[1]
             finding("I24", f"{machine.name}: RA arrived: {'router advertisement' in seen}; hop limit 1 shown: {'hop limit 1,' in seen}; option 38 shown: {'38' in seen or 'pref64' in seen.lower()}")
             finding("I24", f"{machine.name} after: hop_limit eth3/all={one(machine, 'cat /proc/sys/net/ipv6/conf/eth3/hop_limit /proc/sys/net/ipv6/conf/all/hop_limit')}")
-            srv.succeed("systemd-run --unit i24hl sh -c \"PATH=/run/current-system/sw/bin; timeout 6 tcpdump -l -p -n -v -Q in -i eth3 'icmp6 and ip6[40] == 128' > /tmp/i24hl.txt 2>&1\"")
+            srv.execute(f"systemctl reset-failed i24hl-{machine.name} 2>/dev/null; rm -f /tmp/i24hl.txt")
+            srv.succeed(f"systemd-run --unit i24hl-{machine.name} sh -c \"PATH=/run/current-system/sw/bin; timeout 6 tcpdump -l -p -n -v -Q in -i eth3 'icmp6 and ip6[40] == 128' > /tmp/i24hl.txt 2>&1 || true\"")
             time.sleep(1)
-            machine.execute("ping -6 -c 2 -W 1 2001:db8:3::66")
+            srv_ll = srv.succeed("ip -6 -o addr show dev eth3 scope link | awk '{print $4}' | cut -d/ -f1").strip()
+            machine.execute(f"ping -6 -c 2 -W 1 {srv_ll}%eth3")
             time.sleep(6)
             finding("I24", f"{machine.name}: hop limit of its echo requests to srv on eth3: {one(srv, 'grep -oE \"hlim [0-9]+\" /tmp/i24hl.txt | sort | uniq -c')}")
         finding("I24 NM", f"PREF64 taken? {one(nm, 'nmcli -f IP6 device show eth3 | grep -i -e pref -e nat64 -e clat; ip -br link | grep -i clat; journalctl -b -u NetworkManager --no-pager | grep -i -e pref64 -e clat | tail -n 3')}")
