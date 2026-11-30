@@ -1122,7 +1122,7 @@ in {
             pod = f"$({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name)"
             return sh(alpha, f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
 
-        PROBE_PART = "s1"  # "s1": baseline, X-4, b4b, LBR; "s2": X-6 only
+        PROBE_PART = "s2"  # "s1": baseline, X-4, b4b, LBR; "s2": X-6 only
         RUN_ALL = False  # run A2/A3: the k3s-only option sweep is settled
         if PROBE_PART == "s1":
             with subtest("sender-truth probe S1: X-1 options and X-4"):
