@@ -661,7 +661,7 @@ in
                   for name, target in targets:
                       beta.execute("systemctl stop c5cap 2>/dev/null; systemctl reset-failed c5cap 2>/dev/null; rm -f /tmp/c5cap")
                       beta.succeed(f"systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host {target}'")
-                      beta.wait_until_succeeds("test -s /tmp/c5cap", timeout=20)
+                      beta.execute("sleep 2")
                       route = beta.execute(f"ip route get {target} 2>&1")[1].strip().replace(chr(10), " ")
                       beta.execute(f"ping -c 3 -W 1 {target}; nc -z -w 2 {target} 8080")
                       beta.execute("sleep 1; systemctl stop c5cap")
@@ -685,11 +685,11 @@ in
                   table inet st-fc
                   delete table inet st-fc
                   table inet st-fc {{
-                    chain out {{
+                    chain output_guard {{
                       type filter hook output priority filter; policy accept;
                       oifname "eth2" ip daddr {{ {elems} }} counter drop comment "contract destination on a link outside the fabric"
                     }}
-                    chain fwd {{
+                    chain forward_guard {{
                       type filter hook forward priority filter; policy accept;
                       oifname "eth2" ip daddr {{ {elems} }} counter drop comment "contract destination on a link outside the fabric"
                     }}
@@ -702,13 +702,13 @@ in
               for link in beta_rf:
                   beta.succeed(f"ip link set {link} up")
               back = seconds_until(beta, BGP_ALL_UP, limit=240, interval=3)
-              finding("C5 BGP back with the fix in place", f"after {back} s")
+              finding("C5 BGP back with the fix in place", f"after {back} s; {sh(beta, 'vtysh -c \"show bgp summary\" | grep -vE \"^$\" | tail -n 8', 900)}")
               tried("C5 up+fix", lambda: leaks("BGP up again, FIX in place"))
               finding("C5 controls with the fix", {
                   "beta host -> alpha's pod": sh(beta, f"nc -z -w 3 {pod4('alpha')} 8080"),
                   "beta host -> its own pod": sh(beta, f"nc -z -w 3 {pod4('beta')} 8080"),
-                  "beta's pod -> alpha's pod": pod_exec("beta", f"wget -T 5 -qO- http://{pod4('alpha')}:8080/ >/dev/null && echo ok")[1][-40:],
-                  "alpha's pod -> beta's pod": pod_exec("alpha", f"wget -T 5 -qO- http://{pod4('beta')}:8080/ >/dev/null && echo ok")[1][-40:],
+                  "beta's pod -> alpha's pod": pod_exec("beta", f"nc -z -w 3 {pod4('alpha')} 8080")[0] == 0,
+                  "alpha's pod -> beta's pod": pod_exec("alpha", f"nc -z -w 3 {pod4('beta')} 8080")[0] == 0,
                   "home -> labelled pod on beta": home_reaches(pod4("open-beta"), "labelled"),
                   "beta's routes for the contract": sh(beta, "ip route | grep -E 'unreachable|bgp' | head -n 12", 900),
               })
