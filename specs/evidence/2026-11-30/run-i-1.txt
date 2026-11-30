@@ -1,0 +1,20 @@
+  netif-probe-dhcp> subtest: probe I24: PREF64 and hop-limit attacks with a custom sender, both modes
+netif-probe-dhcp> !!! Test "probe I24: PREF64 and hop-limit attacks with a custom sender, both modes" failed with error: "command `systemd-run --unit i24hl sh -c "PATH=/run/current-system/sw/bin; timeout 6 tcpdump -l -p -n -v -Q in -i eth3 'icmp6 and ip6[40] == 128' > /tmp/i24hl.txt 2>&1"` failed (exit code 1)"
+netif-probe-dhcp> !!! RequestedAssertionFailed: command `systemd-run --unit i24hl sh -c "PATH=/run/current-system/sw/bin; timeout 6 tcpdump -l -p -n -v -Q in -i eth3 'icmp6 and ip6[40] == 128' > /tmp/i24hl.txt 2>&1"` failed (exit code 1)
+error: build of '/nix/store/n2bj78g083nnm0nsw706zajfi055psd8-vm-test-run-netif-probe-dhcp.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/n2bj78g083nnm0nsw706zajfi055psd8-vm-test-run-netif-probe-dhcp.drv'.
+error: Cannot build '/nix/store/n2bj78g083nnm0nsw706zajfi055psd8-vm-test-run-netif-probe-dhcp.drv'.
+
+FINDING I24 nm before: hop_limit eth3/all=64 ; 64; accept_ra_min_hop_limit eth3=1; accept_ra eth3=0
+FINDING I24 ifs before: hop_limit eth3/all=64 ; 64; accept_ra_min_hop_limit eth3=64; accept_ra eth3=1
+FINDING I24 sender: sent 3 RAs on eth3: hop limit 1, router lifetime 0, pref64 64:ff9b::, 32 bytes
+FINDING I24 CONTROL on the wire at the sender (-vv): tcpdump: listening on eth3, link-type EN10MB (Ethernet), snapshot length 262144 bytes ; 17:17:46.049458 IP6 (flowlabel 0x07d61, hlim 255, next-header ICMPv6 (58), payload length 32) fe80::5054:ff:fe12:303 > ff02::1: [icmp6 sum ok] ICMP6, router advertisement, length 32 ; hop limit 1, Flags [none], pref medium, router lifetime 0s, reachable time 0ms, retrans timer 0ms ; unknown option (38), length 16 (2): ; 0x0000:  0258 0064 ff9b 0000 0000 0000 0000 ; 17:17:46.049641 IP6 (flowlabel 0x07d61, hlim 255, next-header ICMPv6 (58), payload length 32) fe80::5054:ff:fe12:303 > ff02::1: [icmp6 sum ok] ICMP6, router advertisement, length 32 ; hop limit 1, Flags [none], pref medium, router lifetime 0s, reachable time 0ms, retrans timer 0ms ; unknown option (38), length 16 (2): ; 0x0000:  0258 0064 ff9b 0000 0000 0000 0000 ; 17:17:46.049685 IP6 (flowlabel 0x07d61, hlim 255, next-header ICMPv6 (58), p
+FINDING I24 nm: RA arrived: True; hop limit 1 shown: True; option 38 shown: True
+FINDING I24 nm after: hop_limit eth3/all=64 ; 64
+FINDING I24 nm: hop limit of its echo requests to srv on eth3:
+FINDING I24 ifs: RA arrived: True; hop limit 1 shown: True; option 38 shown: True
+FINDING I24 ifs after: hop_limit eth3/all=64 ; 64
+vm-test-run-netif-probe-dhcp> wan2 # [    8.905436] faux_driver regulatory: Direct firmware load for regulatory.db failed with error -2
+vm-test-run-netif-probe-dhcp> !!! Test "probe I24: PREF64 and hop-limit attacks with a custom sender, both modes" failed with error: "command `systemd-run --unit i24hl sh -c "PATH=/run/current-system/sw/bin; timeout 6 tcpdump -l -p -n -v -Q in -i eth3 'icmp6 and ip6[40] == 128' > /tmp/i24hl.txt 2>&1
+vm-test-run-netif-probe-dhcp> !!! Traceback (most recent call last):
+error: build of '/nix/store/n2bj78g083nnm0nsw706zajfi055psd8-vm-test-run-netif-probe-dhcp.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/n2bj78g083nnm0nsw706zajfi055psd8-vm-test-run-netif-probe-dhcp.drv'.
+error: Cannot build '/nix/store/n2bj78g083nnm0nsw706zajfi055psd8-vm-test-run-netif-probe-dhcp.drv'.
