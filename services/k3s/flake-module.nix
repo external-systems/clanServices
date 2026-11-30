@@ -80,6 +80,16 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
+    # probe G (2026-11-30): client leaves and a roaming leaf behind NAT
+    probe-clients = {
+      imports = [(import ./tests/vm/probe-clients.nix {inherit inputs;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
     # A single-node cluster that exists in one mode of its machine (N4, U2).
     k3s-modes = {
       imports = [./tests/vm/modes.nix];

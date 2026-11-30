@@ -31,6 +31,8 @@
   # netif proven under Cilium Kubernetes and FRR); the wrapper adds the
   # netif instance.
   underlay ? "fixture",
+  # probe G (2026-11-30): the client-leaf phase
+  probeG ? false,
 }: {
   lib,
   nodes,
@@ -349,7 +351,7 @@
     cilium.id = 1;
     # The upstream-facing underlay joins the complete fabric device set for
     # VIP ingress from the foreign router.
-    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1";
+    cilium.helmValues = lib.optionalAttrs (!probeG) {devices = "${fabricLoopback} ${fabricLink} eth1";};
     # D78: the foreign router may be named in a Service's source ranges
     nodePorts.allowedSources = routerSources;
     pools = {
@@ -779,8 +781,14 @@ in {
             alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.install-iptables-rules}' | grep '^true$' >/dev/null")
 
             for m in [alpha, beta]:
-                m.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^5$' >/dev/null", timeout=300)
-                m.wait_until_succeeds("vtysh -c 'show bfd peers brief' | grep -c ' up ' | grep '^4$' >/dev/null", timeout=300)
+                # probe G: alpha has more leaves; require at least the stock counts there
+                cmp = "-ge" if ${
+      if probeG
+      then "True"
+      else "False"
+    } and m.name == "alpha" else "-eq"
+                m.wait_until_succeeds(f"test $(vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established') {cmp} 5", timeout=300)
+                m.wait_until_succeeds(f"test $(vtysh -c 'show bfd peers brief' | grep -c ' up ') {cmp} 4", timeout=300)
                 m.fail("ip link show cilium_vxlan")
                 m.succeed("command -v iptables && command -v crictl")
                 m.succeed("iptables --version | grep 'nf_tables' >/dev/null")
@@ -866,6 +874,7 @@ in {
                     timeout=120,
                 )
 
+    ${lib.optionalString probeG (builtins.readFile ./probe-clients.py)}
         with subtest("LB-IPAM pool allocation"):
             # --- Pool allocation (io.cilium/bgp-control-plane + selector) -------------
             alpha.wait_until_succeeds(
