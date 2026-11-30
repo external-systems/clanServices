@@ -1527,7 +1527,7 @@ in {
                     "apiVersion": "v1", "kind": "Service",
                     "metadata": {"name": "front", "labels": {"clan.lol/pool": "owned"}},
                     "spec": {"type": "LoadBalancer", "externalTrafficPolicy": "Local", "selector": {"app": "open-alpha"},
-                             "ports": [{"port": 8080, "targetPort": 8080}], "loadBalancerSourceRanges": [outsider_ip + "/32"]},
+                             "ports": [{"port": 18080, "targetPort": 8080}], "loadBalancerSourceRanges": [outsider_ip + "/32"]},
                 }
                 finding("setup front", sh(alpha, f"echo '{json.dumps(front)}' | {KUBECTL} apply -f -"))
                 tried("setup vip", lambda: alpha.wait_until_succeeds(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep . >/dev/null", timeout=120))
@@ -1536,17 +1536,17 @@ in {
                 for target in [alpha_pod4, open4, vip]:
                     outsider.succeed(f"ip route replace {target}/32 via {underlay['alpha']}")
                 finding("setup", f"vip {vip}; open-alpha {open4}; hostile-alpha {alpha_pod4}")
-                tried("setup front reachable", lambda: outsider.wait_until_succeeds(f"nc -z -w 2 {vip} 8080", timeout=120))
+                tried("setup front reachable", lambda: outsider.wait_until_succeeds(f"nc -z -w 2 {vip} 18080", timeout=120))
 
 
                 def lb_entry():
-                    out = agent(f"cilium-dbg bpf lb list | grep -F '{vip}:8080' | head -n 4", 600)
+                    out = agent(f"cilium-dbg bpf lb list | grep -F '{vip}:18080' | head -n 4", 600)
                     return out.replace("\n", " / ")[:300]
 
                 def timeline(limit=150):
                     t0, seen, first = time.time(), [], None
                     while time.time() - t0 < limit:
-                        up = ok(outsider, f"nc -z -w 1 {vip} 8080")
+                        up = ok(outsider, f"nc -z -w 1 {vip} 18080")
                         if up:
                             first = round(time.time() - t0, 1)
                             break
@@ -1573,7 +1573,7 @@ in {
                         finding(f"J2 [{n}] stuck state: agent log", sh(alpha, f"{KUBECTL} -n kube-system logs $({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent --since=4m | grep -iE 'front|{vip}|level=(warn|error)' | tail -n 12", 2500))
                         # remedies, one at a time
                         alpha.succeed(f"{KUBECTL} annotate svc front probe/touch=$(date +%s) --overwrite")
-                        t1 = seconds_until(outsider, f"nc -z -w 1 {vip} 8080", limit=30, interval=2)
+                        t1 = seconds_until(outsider, f"nc -z -w 1 {vip} 18080", limit=30, interval=2)
                         finding(f"J2 [{n}] remedy 1: touch the Service", f"front back after {t1} s")
                         if t1 is None:
                             alpha.succeed(f"{KUBECTL} delete pod open-alpha --wait=false; sleep 2")
@@ -1581,12 +1581,12 @@ in {
                                 f"{KUBECTL} run open-alpha --image=busybox:1.36.1 --restart=Always --labels=app=open-alpha,clan.lol/outside=allow "
                                 f"--overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- httpd -f -p 8080 -h /tmp 2>&1 || true"
                             )
-                            t2 = seconds_until(outsider, f"nc -z -w 1 {vip} 8080", limit=90, interval=2)
+                            t2 = seconds_until(outsider, f"nc -z -w 1 {vip} 18080", limit=90, interval=2)
                             finding(f"J2 [{n}] remedy 2: recreate the backend pod", f"front back after {t2} s")
                             if t2 is None:
                                 alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
                                 alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
-                                finding(f"J2 [{n}] remedy 3: another agent restart", f"front back after {seconds_until(outsider, f'nc -z -w 1 {vip} 8080', limit=120, interval=2)} s")
+                                finding(f"J2 [{n}] remedy 3: another agent restart", f"front back after {seconds_until(outsider, f'nc -z -w 1 {vip} 18080', limit=120, interval=2)} s")
                         open4 = pod_ips("open-alpha")[0]
                         outsider.succeed(f"ip route replace {open4}/32 via {underlay['alpha']}")
                     return first
@@ -1594,11 +1594,35 @@ in {
                 finding("J2 devices", agent("cilium-dbg status --verbose | grep -E 'Devices|KubeProxyReplacement'", 600))
                 results = []
                 n = 0
-                for flap, restart, count in [(True, True, 8), (False, True, 3), (True, False, 3)]:
+                finding("J3 every LoadBalancer Service: address and port", sh(alpha, f"{KUBECTL} get svc -A -o json | jq -c '[.items[] | select(.spec.type == \"LoadBalancer\") | {{n: .metadata.name, ip: [.status.loadBalancer.ingress[]?.ip], p: [.spec.ports[].port], etp: .spec.externalTrafficPolicy, cls: .spec.loadBalancerClass}}]'", 1500))
+                for flap, restart, count in [(True, True, 6)]:
                     for _ in range(count):
                         n += 1
                         results.append((flap, restart, tried(f"J2 [{n}]", lambda flap=flap, restart=restart, n=n: round_(n, flap, restart))))
-                finding("J2 summary (flap, restart, seconds)", results)
+                finding("J2 summary (flap, restart, seconds), front on its own port 18080", results)
+
+                # the collision: two classless Services on the same port get the same node addresses
+                clash = {
+                    "apiVersion": "v1", "kind": "Service",
+                    "metadata": {"name": "clash", "labels": {"clan.lol/pool": "owned"}},
+                    "spec": {"type": "LoadBalancer", "externalTrafficPolicy": "Local", "selector": {"app": "open-alpha"},
+                             "ports": [{"port": 8080, "targetPort": 8080}], "loadBalancerSourceRanges": [outsider_ip + "/32"]},
+                }
+                finding("J3 clash Service (same port 8080 as the stock Service web, backend on alpha)", sh(alpha, f"echo '{json.dumps(clash)}' | {KUBECTL} apply -f -"))
+                time.sleep(15)
+                finding("J3 addresses of web and clash", sh(alpha, f"{KUBECTL} get svc web clash -o jsonpath='{{range .items[*]}}{{.metadata.name}} {{.status.loadBalancer.ingress[*].ip}} {{.spec.ports[0].port}};{{end}}'"))
+                owners = []
+                for k in range(6):
+                    if k:
+                        alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
+                        alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
+                        time.sleep(20)
+                    entry = agent("cilium-dbg bpf lb list | grep -F '192.168.77.1:8080/TCP' | head -n 3", 600).replace(chr(10), " / ")
+                    reach = ok(outsider, "nc -z -w 2 192.168.77.1 8080")
+                    owners.append(reach)
+                    finding(f"J3 [{k}] {'after an agent restart' if k else 'before any restart'}: outsider -> 192.168.77.1:8080 (clash's backend is on alpha)", f"reached {reach}; lb map: {entry[:400]}")
+                finding("J3 summary: clash front answers per state", owners)
+                finding("J3 agent log about the duplicate frontend", sh(alpha, f"{KUBECTL} -n kube-system logs $({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent | grep -iE 'conflict|duplicate|already|clash|192.168.77.1:8080' | tail -n 6", 1500))
 
         if PROBE_PART == "x6":
             far4, far6 = "192.168.2.66", "fd00:2::66"
