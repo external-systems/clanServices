@@ -148,95 +148,15 @@ endpoint set is advertised. CA and cert material never appear in exports,
 Helm values, or the Nix store. CA rotation is a separate two-phase bundle
 design — blind regeneration is unsupported.
 
-## Mirror Services (D30)
+## The control domain (planned)
 
-!!! warning "Status: planned (D30)"
-    Decided, not built. No mirror Service is rendered today.
+!!! warning "Status: planned (D30, D38, D43)"
+    Decided, not built, and not part of the data plane contract.
 
-The real `kubernetes.default` Service is never touched. Any cluster can
-export its kube-apiserver to mesh members — and for
-`controlDomain.role = "spoke"` this export is **mandatory**, because the
-hub's GitOps tooling reconciles through it:
-
-- The exporting cluster renders a selectorless mirror Service
-  `kube-api-<cluster>` with an EndpointSlice of its API endpoints (the same
-  fan-in pattern as the ClusterMesh apiserver exposure, generalized),
-  annotated `service.cilium.io/global: "true"`, with `loadBalancerClass`
-  pinned per D41. Mirror-Service allocation is separate from D60 and never
-  uses the clustermesh-apiserver's offset-79 VIP.
-- A consumer (the hub, admin tooling) renders a same-named Service with no
-  local backends; ClusterMesh merges the remote endpoints, so consumer pods
-  reach the remote API through that ClusterIP.
-- Consumer CoreDNS rewrites `kubernetes.<cluster>.<meta.domain>` to
-  `kube-api-<cluster>.<ns>.svc.cluster.local` — the human/tooling path.
-- Kubeconfigs (D43/D38) use the mirror DNS name directly as `server`, with
-  no rewrite dependency; the cluster's API certificate SANs must include it
-  (eval-asserted, deterministic at bootstrap).
-- A NetworkPolicy restricts mirror-Service access to the GitOps namespaces.
-
-Mesh connectivity is symmetric: spokes reach the hub, and standalone mesh
-members reach both, through the same global-service mechanism whenever they
-export and consume mirror Services.
-
-![Hub and spoke delivery](../assets/hub-spoke.svg)
-
-## The control domain (D43)
-
-!!! warning "Status: planned (D43)"
-    Decided, not built. The `kube_cluster` export carries the fixed placeholder `controlDomain.role = "standalone"`; no cluster option, hub namespace, Secret or RBAC is rendered.
-
-`controlDomain.role = standalone | hub | spoke` is set per cluster instance
-(default `standalone`). Clan renders only the GitOps-neutral substrate —
-**clan never installs a GitOps controller**:
-
-- **`standalone`** — shares no kubeconfig with any cluster. A singleton
-  standalone cluster carries no hub config at all.
-- **`hub`** — holds a per-spoke namespace `gitops-spoke-<spoke>` with Secret
-  `kubeconfig` (admin) and Secret `kubeconfig-readonly` (D38), delivered via
-  vars → hub machines → in-cluster secret-sync, plus the NetworkPolicy.
-- **`spoke`** — exports its API via the mirror Service (mandatory), renders
-  a ClusterRoleBinding `gitops-hub` binding group `gitops-hub` to
-  `cluster-admin` (configurable role) plus optional per-tenant impersonation
-  ServiceAccounts, and accepts reconciliation from its group's hub.
-
-Hub and spokes must share one mesh group; at most one hub per group; a spoke
-requires a hub in its group — all eval-asserted. Multiple mesh groups are
-multiple independent trust domains, each optionally with its own hub.
-
-## Hub credentials: `gitops-hub` client-cert identities
-
-!!! warning "Status: planned (D43)"
-    Decided, not built. No `gitops-hub` generator exists.
-
-The hub authenticates to each spoke with a clan-minted client certificate
-signed by the **spoke's** cluster CA — CN=`gitops-hub-<spoke>`,
-O=`gitops-hub`, 365-day validity, from a shared dependent vars generator
-`gitops-hub-client-<spoke>` whose validation pins spoke and group. The
-kubeconfig Secrets live only on the hub; spoke machines never see the client
-key. These control-plane credentials are bootstrap plane (D35): clan is the
-issuer, so vars is the only declarative source.
-
-Rotation is `clan vars generate --regenerate` plus a secret-sync re-apply;
-spokes are untouched (same CA). Manual SA-token extraction survives only as
-the documented emergency runbook; offline-minted SA JWTs and expiring
-bearer-token kubeconfigs with refresh CronJobs are rejected.
-
-Any GitOps tool consumes this substrate: Flux via
-`Kustomization.spec.kubeConfig.secretRef`, Argo via cluster secrets. The
-wiring is day-2, documented in the
-[Day-2 GitOps guide](../guides/day-2-gitops.md), not rendered.
-
-## Read-only credential (D38)
-
-!!! warning "Status: planned (D38)"
-    Decided, not built. Only the admin kubeconfig generator (`rancher-admin-kubeconfig-<instance>`) exists.
-
-Every cluster also mints a read-only, no-secrets identity
-(CN=`readonly-<instance>`, O=`cluster-readers`) alongside its admin
-kubeconfig. The hub holds each spoke's read-only kubeconfig as Secret
-`kubeconfig-readonly` in `gitops-spoke-<spoke>`, giving hub-resident tooling
-and AI agents fleet-wide read access without admin keys. Details in
-[Security](security.md).
+One GitOps hub would manage several spoke clusters: an API mirror Service
+per spoke (D30), a `gitops-hub` identity per spoke (D43) and a read-only
+credential that cannot read Secrets (D38). Today every cluster is
+`standalone`. The decisions are in `specs/decisions.md`.
 
 ## Global Services
 

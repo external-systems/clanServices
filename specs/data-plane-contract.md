@@ -88,6 +88,22 @@ of other machines, do not protect the first Cilium node.
 | DP-F11 | A fabric link is judged by its source sets, not by reverse-path filtering. | routed-fabric | Fabric links are exempt from the reverse-path chain. An address-less transit link has kernel `rp_filter = 0`. | `built` (loose today; strict breaks with one best path) | `hostile-fabric`: asymmetric paths pass; a source outside the contract dies in WireGuard. |
 | DP-F12 | Without its guard table, FRR does not run and fabric prefixes stay unreachable. | routed-fabric | D75. | `proven` | `routed-fabric-fail-closed`. |
 
+### 4.1 Efficiency (owner, 2026-11-30)
+
+The owner's meaning of "performant" (`specs/use-cases.md` §1). Nothing
+here is measured yet. Numbers from VMs on one host are relative only.
+
+| Id | Clause | Owner | Mechanism | Status | Proof it needs |
+| --- | --- | --- | --- | --- | --- |
+| DP-F13 | The path between two fabric machines is bounded: leaf, spine, leaf; or leaf, spine, spine, leaf when the leaves share no spine. Never longer. | routed-fabric | The derived graph; next-hop-self on spines; no leaf transit (DP-F2). | `built`, not measured | `routed-fabric`: a hop-count matrix (TTL) between every pair equals the graph's shortest path. |
+| DP-F14 | Traffic between two machines of one site stays in that site when the site has a spine. | routed-fabric | `settings.spines` per leaf; BGP prefers the shorter path. | `planned` (needs the topology decision T1, T2) | A suite with two sites: a capture on the far spine sees 0 packets of a same-site flow. |
+| DP-F15 | A packet is encrypted once per fabric link and never encapsulated: no tunnel inside WireGuard, Cilium encryption off. | kube, routed-fabric | Native routing only (D72). | `built`, not asserted | `<distro>-data-plane`: a capture inside the link shows the pod addresses as outer addresses; the Cilium config has no encryption. |
+| DP-F16 | No fragmentation and no black hole by size: every path carries a full-size packet of the pod MTU. | netif, routed-fabric, kube | MTUs derived from the underlay. | `built`, proof partial | A do-not-fragment matrix: pod to pod, pod to member, client to Service, at the derived MTU. |
+| DP-F17 | The fabric is quiet when nothing changes: no route churn, a bounded idle cost. | routed-fabric | Timers from the profile; stable list names (DP-F4). | `planned`, not measured | 10 idle minutes: 0 BGP updates after convergence; FRR, BFD and WireGuard CPU recorded as a baseline. |
+| DP-F18 | A flow keeps one path, and a link loss moves it within the BFD bound. | routed-fabric | Per-flow ECMP hashing; BFD. | `built`, not measured | A long flow over two spines: 0 reordering; one spine cut: loss window within the bound. |
+| DP-F19 | The fast path is in use on every node: Cilium BPF host routing, no fallback. A packet between two pods of one node never leaves it. | kube | The Cilium profile; a startup check. | `built`, not asserted | `<distro>-single`, `<distro>-join`: the agent reports BPF host routing; a same-node flow shows 0 packets on any fabric link. |
+| DP-F20 | The fabric costs little against plain WireGuard between the same two machines. | routed-fabric | No extra hop on a direct link. | not measured | A relative run on one host: fabric against a hand-made WireGuard link, same VMs. Recorded, with a floor to be set by the owner. |
+
 ## 5. Kube: packets
 
 | Id | Promise | Owner | Mechanism | Today | Proof |
@@ -228,8 +244,14 @@ Decided by the owner (2026-11-29):
 | remote-builder | In scope. `home` gets its own PR afterwards. |
 | Specs | Living. Restructured now (this branch). |
 | Cloud controller (2026-11-30) | None. No `cloudController` option. Cilium owns routes and LoadBalancer Services always. Cloud CSI drivers are day-2 and run without a CCM. Mixed clusters are required (§6.1, U19, U20). |
+| Use cases (2026-11-30) | Six, in `specs/use-cases.md`. A clause serves one of them or goes. |
+| "Performant" | Means efficient: shortest path, no loops, no double work (§4.1). |
+| Public ingress | Node-bound and not highly available; `externalTrafficPolicy: Local`. Floating addresses are moved by their own service. |
+| Fabric | One per clan. `client` and `admin` access both stay. |
+| Modes | Reboot only. |
+| Deleted | Two-carrier site, backup WAN, owned address block, `external-class`, the history folder. |
 
-Proposed, waiting for the owner:
+Proposed, waiting for the owner (and T1 to T13 in `specs/use-cases.md` §5):
 
 | # | Question | Proposal |
 | --- | --- | --- |

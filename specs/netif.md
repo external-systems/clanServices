@@ -3,7 +3,7 @@
 The current contract for how a machine gets its network: `services/netif`, `services/modes`, the shared IfState base (`lib/ifstate.nix`), the mode mechanism (`lib/modes.nix`), the ownership registry (`lib/ownership.nix`) and the sysctl baseline (`lib/sysctl-baseline.nix`).
 
 - This file states what the code does today. Where text and code differ, the code is right and this file has a bug.
-- History (rounds, probe evidence, delivery phases, the retrospective, the full text of every decision) is `specs/history/netif.md`. It is not the contract.
+- History (rounds, probe evidence, delivery phases, the retrospective, the full text of every decision) is the old `specs/netif.md` (git commit `07b4427`). It is not the contract.
 - The repo-wide contract is `specs/data-plane-contract.md`. Repo-wide decisions `D..` are in `specs/decisions.md`. Gateway decisions `G..` are in `specs/gateway.md`.
 - Human pages: `documentation/docs/netif/` and `documentation/docs/services/netif.md`. Edit them with this file.
 - Ids: decisions `N1`–`N53`, use cases `U1`–`U20`, threat actors `T1`–`T8`, invariants `I1`–`I13` and `S1`–`S5`, eval checks `E1`–`E12`, known gaps `NETIF-n` and `X-n`. Ids never change.
@@ -64,6 +64,10 @@ No real machine runs netif yet. There are no consumers outside this repo.
 
 ## 2. Use cases
 
+The owner's six use cases are `specs/use-cases.md` (UC1 to UC6). The
+rows below are the machine classes under them. U15, U16 and U18 were
+deleted by the owner on 2026-11-30.
+
 Status is about this repo's VM suites. No use case is live on hardware.
 
 | Id | Use case | Needs from netif | Status |
@@ -82,10 +86,7 @@ Status is about this repo's VM suites. No use case is live on hardware.
 | U12 | Gaming desktop, no Wi-Fi: NetworkManager with a static link; `developer` on IfState. | N2, N3, N4, N24 | proven: `netif-desktop`. |
 | U13 | IPv6-only cloud machine. Reaches IPv4 through `nat-gateway`. | N45 | proven for netif's part: `netif-v6only`. |
 | U14 | Cloud gateway: a dual-stack machine with the `nat-gateway` role. | U6's list | proven: as U6. |
-| U15 | On-prem site with two carriers. | N10, N21 | planned (design only, `specs/gateway.md` G17). |
-| U16 | Router with a backup WAN. | N21, N51 | planned: netif renders no table default for a DHCP lease (NETIF-3). `gateway-dual-wan` runs with a fixture route. |
 | U17 | A public address for a Kubernetes Service at home. | N16 | netif's part (`prefixDelegation.reserve`) is planned. The router keeps the service prefix itself (`specs/gateway.md` G20). |
-| U18 | Owned address space announced by BGP. | none: a border is an ordinary machine | planned (design only, `specs/gateway.md` G21). |
 | U19 | Mixed Hetzner cluster: Robot bare-metal machines and Cloud VMs in one cluster. No cloud controller; the Hetzner CSI driver (day-2) on the Cloud VMs only. | U5, U6; kube: `specs/data-plane-contract.md` §6.1 | planned. |
 | U20 | Mixed on-prem cluster: bare-metal machines and Proxmox VMs in one cluster, no cloud controller. | U7, U8; kube: DP-K19 | planned as a named case: the parts are proven, no suite runs the mix. |
 
@@ -93,7 +94,7 @@ Across all: Tailscale works in every mode. WireGuard is `routed-fabric` only. Ne
 
 ## 3. Decisions
 
-One row per id. Later revisions are folded in. The full original text of each is in `specs/history/netif.md`.
+One row per id. Later revisions are folded in. The full original text of each is in the old `specs/netif.md` (git commit `07b4427`).
 
 | Id | Status | Current rule | Proof |
 |---|---|---|---|

@@ -72,16 +72,10 @@ Planned: a **publish-freshness gate** (the published manifest set must
 equal a fresh render) as a CI check. Nothing in this repo publishes the
 set or checks its freshness today.
 
-## The control domain substrate (D43)
+## The control domain (planned)
 
-!!! warning "Status: planned (D43, D30, D38)"
-    Decided, not built. Every cluster is standalone today.
-
-For hub/spoke fleets, clan would render the tool-agnostic substrate any GitOps
-tool consumes: mirror Services (D30), `gitops-hub` client-cert identities
-and in-spoke RBAC, and hub-side `gitops-spoke-<spoke>` namespaces holding
-`kubeconfig` + `kubeconfig-readonly` Secrets. Wiring a specific tool to that
-substrate is day-2. See [Multi-cluster](multi-cluster.md).
+Hub and spoke clusters (D43, D30, D38) are decided and not built. See
+[Multi-cluster](multi-cluster.md#the-control-domain-planned).
 
 ## Rendering pipeline (D26)
 

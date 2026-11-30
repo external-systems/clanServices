@@ -162,7 +162,7 @@ read the section of a component before changing code that touches it.
 
 Verified on prototypes of the target design, in VM suites on the remote
 builder. A suite named `*-probe-*` or `probe-*` was a throwaway probe;
-its lines are in `specs/history/round-61/probes/2026-11-27/`.
+its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 
 ### Cilium 1.20.3
 
@@ -461,7 +461,7 @@ its lines are in `specs/history/round-61/probes/2026-11-27/`.
 - Route and interface ignores match with Python `re.match`: anchored at
   the start only. `eth1` also covers `eth10` and `eth1.20`; a selector
   for one link is the escaped name anchored at both ends (`^eth1$`)
-  (`specs/history/netif.md` N8).
+  (the old `specs/netif.md` (git commit `07b4427`) N8).
 - Every bridge gets a generated MAC (`build_iface_mac`, from the
   interface name), not its member's. It is stable on one machine and
   differed between two builds of the same VM (`netif-vmhost`).

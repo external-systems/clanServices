@@ -105,10 +105,10 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   decision.
 - `specs/testing.md` — the testing contract: seams, rules, hostile
   suites and controls, what each suite proves.
-- `specs/history/` — old text moved verbatim: round summaries, the full
-  decision record, the old netif and gateway specs, the round-61 target
-  design and its probes (`round-61-status.md` says what was built of
-  it). History is never the contract and is never edited.
+- `specs/use-cases.md` — the owner's six use cases, the fleet shape and
+  the shared words. Every clause of the contract serves one of them.
+- There is no history folder. Old text lives in git (commit `07b4427`
+  holds the old `SPEC.md` and the round-61 design files).
 - The specs are living: bootstrap + data plane only. Ingress,
   certificates, Flux, storage and the like are day-2 GitOps patterns,
   never clan-rendered (D39–D45).

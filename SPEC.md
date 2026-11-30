@@ -9,7 +9,8 @@ The index. Start here, then read the one file your change touches.
 | The current design of one area: model, options, decisions, suites | `specs/kube.md`, `specs/routed-fabric.md`, `specs/netif.md`, `specs/gateway.md`, `specs/remote-builder.md` |
 | A repo-wide decision by id (D1 to D79, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, and what each suite proves | `specs/testing.md` |
-| Why something is the way it is (rounds, old text, old designs, probes) | `specs/history/` (moved verbatim; never the contract) |
+| The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
+| Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |
 | Upstream behaviour the design depends on | `documentation/docs/reference/upstream-facts.md` |
 
 Rules for these files:
@@ -17,7 +18,7 @@ Rules for these files:
 - They are living. A better design or a use case changes them. The
   safety behaviour of the contract never drops.
 - One home per fact. The contract holds promises. An area file holds
-  how its area is built. History holds everything else.
+  how its area is built. History lives in git, not in the tree.
 - Status words everywhere: `planned`, `built`, `proven`, `broken`
   (`specs/data-plane-contract.md` §1).
 - Change the spec first, then the code, then the suites that prove it.
@@ -27,8 +28,8 @@ them):
 
 | Old SPEC.md | Now |
 | --- | --- |
-| Round summaries, §8 delivery plan | `specs/history/spec-rounds.md` |
-| §4 decision record | `specs/decisions.md`; full text in `specs/history/decision-record.md` |
+| Round summaries, §8 delivery plan | removed (git `07b4427`) |
+| §4 decision record | `specs/decisions.md`; full text in git `07b4427` |
 | §5 invariants | §4 below (numbers kept); the contract supersedes them where they differ |
 | §6.1, §6.2, §6.4 to §6.12, §6.14 | `specs/kube.md` (its first table maps each) |
 | §6.3, §6.7 (FRR), §6.13, §6.15 | `specs/routed-fabric.md` |
@@ -36,7 +37,7 @@ them):
 | §9 out of scope | §5 below |
 | §10 glossary | `documentation/docs/reference/glossary.md` |
 | §11 upstream references | §6 below |
-| `specs/target-design.md`, `specs/design-*.md`, `specs/probes/` | `specs/history/round-61/`; what was built of them: `specs/history/round-61-status.md` |
+| `specs/target-design.md`, `specs/design-*.md`, `specs/probes/` | removed (git `07b4427`) |
 
 ## 1. Problem
 

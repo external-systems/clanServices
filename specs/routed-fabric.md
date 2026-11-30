@@ -2,7 +2,7 @@
 
 The contract of the `routed-fabric` service, the `node_transport` seam
 and the network facts. Decision ids point to `specs/decisions.md`.
-History is `specs/history/`. Status words: `planned`, `built`, `proven`
+History is git (git commit `07b4427` holds the old files). Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
 
 Code comments cite old `SPEC.md` sections. The map:

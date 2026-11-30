@@ -2,7 +2,7 @@
 
 The contract of `k3s`, `rke2` and their shared library
 `lib/kube-cluster/`. Decision ids point to `specs/decisions.md`. History
-is `specs/history/`. Status words: `planned`, `built`, `proven`
+is git (git commit `07b4427` holds the old files). Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
 
 Code comments cite old `SPEC.md` sections. The map:
@@ -169,7 +169,6 @@ Status: `proven` by `<distro>-data-plane`.
 | `node-bgp` | per machine | Only the owner advertises exact VIPs. No ECMP across nodes |
 | `shared-bgp` | cluster | Every healthy eligible node advertises. ECMP |
 | `floating` | cluster | A runtime controller moves one address. A blackhole window without it |
-| `external-class` | cluster | A cloud controller |
 
 - `node-bgp` needs exactly one owner that is a member.
 - `floating` needs candidates that are members.
@@ -178,7 +177,10 @@ Status: `proven` by `<distro>-data-plane`.
   (D10). Its IPv4 block holds at least 128 addresses (offset 79 exists).
 - ETP Local withdraws a VIP from a node with no local backend. One VIP
   is never advertised by two clusters.
-- The floating-address controller and provider CCMs are day-2.
+- The floating-address mover is its own service or a day-2 workload
+  (`specs/use-cases.md` §3). There is no cloud controller (contract §6.1).
+- `external-class` (a cloud controller delivers) is removed by the
+  owner, 2026-11-30. The code still has it; part 2 deletes it.
 
 ## 6. ClusterMesh
 

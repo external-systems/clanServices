@@ -2,8 +2,8 @@
 
 One row per decision. Each row states the CURRENT rule, after every
 revision. The full original text, with its reasons and its history, is
-`specs/history/decision-record.md` (verbatim). Round summaries are
-`specs/history/spec-rounds.md`.
+the old `SPEC.md` §4 (git commit `07b4427`) (verbatim). Round summaries are
+the old `SPEC.md` (git commit `07b4427`).
 
 ## 1. How to read this file
 
@@ -28,12 +28,12 @@ Where each id family lives:
 | D1 to D79 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
-| O1 to O11 | The owner's open questions, answered | `specs/history/round-61/target-design.md` §4 |
+| O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
 | N.., U.. | netif decisions and use cases | `specs/netif.md` |
 | G.., PR.., S.. | Gateway decisions, probes, slices | `specs/gateway.md` |
 | K05, K10n, K28 .. | Verdict ids of `<distro>-hostile` | the suite body, `lib/kube-cluster/tests/vm/hostile.nix` |
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `hostile-router`, `netif-hostile` | each suite's test script |
-| K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/history/round-61/design-*.md` |
+| K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
 ## 2. Decisions D1 to D79
 
@@ -46,7 +46,7 @@ Where each id family lives:
 | D5 | revoked | HAProxy edge proxy. Not the per-node kubeapi HAProxy, which stays (D76). | kube | none |
 | D6 | revoked | Three-layer Gateway ownership. | kube | none |
 | D7 | revoked | Default Gateway pair and `web` listener profile. | kube | none |
-| D8 | proven | Pools: two scopes (per-machine, cluster-global) and five delivery modes (`node-fate-bound`, `node-bgp`, `floating`, `shared-bgp`, `external-class`). Every explicit pool draw pins class `io.cilium/bgp-control-plane`. Only `node-bgp` and `shared-bgp` pools are announced. `node-bgp` has one owner. | kube | `<distro>-data-plane` |
+| D8 | proven | Pools: two scopes (per-machine, cluster-global) and four delivery modes (`external-class` removed 2026-11-30; part 2 deletes the code) (`node-fate-bound`, `node-bgp`, `floating`, `shared-bgp`, `external-class`). Every explicit pool draw pins class `io.cilium/bgp-control-plane`. Only `node-bgp` and `shared-bgp` pools are announced. `node-bgp` has one owner. | kube | `<distro>-data-plane` |
 | D9 | proven | Every fabric node runs FRR (bgpd, bfdd, Zebra). eBGP per adjacency with unique node ASNs, no iBGP. Cilium dials only its node-local FRR at `::1`, one session for both families. Foreign routers peer through `border.upstreamPeers`. | fabric, kube | `routed-fabric`, `<distro>-data-plane` |
 | D10 | proven | A private fabric pool `<instance>-fabric` is on by default (`172.16.<id>.0/24`, `fd11:<id>::/64`). The ClusterMesh API VIP is the IPv4 address at host offset 79. No CoreDNS VIP. | kube | `<distro>-clustermesh` |
 | D11 | proven | `routed-fabric` is the flat layer-3 fabric and one trust domain per instance. Revised by D72: it is the only transport. | fabric | `routed-fabric` |
@@ -121,7 +121,7 @@ Where each id family lives:
 
 ## 3. Owner decisions H1 to H23
 
-Defined in round 61 (`specs/history/spec-rounds.md`). Code comments cite
+Defined in round 61 (the old `SPEC.md` (git commit `07b4427`)). Code comments cite
 them as "SPEC.md H..".
 
 | Id | Status | Decision | Built as |
@@ -153,7 +153,7 @@ them as "SPEC.md H..".
 ## 4. Review findings K1 to K15 and R1 to R11
 
 Findings of the hardening review, round G11 (round 58 in
-`specs/history/spec-rounds.md`). All are fixed. Each fix is part of a
+the old `SPEC.md` (git commit `07b4427`)). All are fixed. Each fix is part of a
 decision above.
 
 | Id | Fix (current rule) | Lives in |

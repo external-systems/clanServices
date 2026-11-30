@@ -30,7 +30,7 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
 services make are one file, [the data plane contract](specs/data-plane-contract.md):
 each promise is a clause with its status today and its proof. The current
 design of each area is one file under `specs/`; history is in
-`specs/history/`. `documentation/` (the MkDocs site and the deck) is the
+git (git commit `07b4427` holds the old files). `documentation/` (the MkDocs site and the deck) is the
 human record; edit both together.
 
 The data plane is FRR, one WireGuard link per adjacency and native

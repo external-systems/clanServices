@@ -168,7 +168,7 @@ not an option. servicelb/klipper stays disabled. Cilium LB IPAM allocates
 addresses; Node IPAM, provider routing, a floating controller, or BGP
 delivers them.
 
-## Pool scopes and five delivery modes
+## Pool scopes and four delivery modes
 
 | Delivery | Scope | Delivery behavior |
 | --- | --- | --- |
@@ -176,7 +176,6 @@ delivers them.
 | `node-bgp` | per-machine | Only the owner advertises exact VIPs; no cross-node ECMP |
 | `shared-bgp` | cluster-global | Every healthy eligible node advertises; routers ECMP |
 | `floating` | cluster-global | A runtime controller moves the address; blackhole window without it |
-| `external-class` | cluster-global | A cloud CCM handles delivery |
 
 Use `node-bgp` for node-owned public IPv4 extras and carve-outs of the
 node's routed IPv6 subnet, where BGP delivery exists. Per-node

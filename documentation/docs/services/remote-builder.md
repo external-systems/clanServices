@@ -71,5 +71,5 @@ nix build --max-jobs 0 --rebuild nixpkgs#hello   # local jobs off: must build re
 ## Status
 
 Built and eval-tested; no VM suite. A redesign is planned (owner decision
-O8 of round 61, `specs/history/round-61-status.md`): its own sshd, one
+O8 of round 61): its own sshd, one
 host key per machine, and `ciKey` off by default.

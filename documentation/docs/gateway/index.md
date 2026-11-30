@@ -3,7 +3,7 @@
 Two services in this repo. Both are built and tested in VMs. The
 contract is `specs/gateway.md`: decisions G1 to G33, what is built, the
 options, the test suites and the known gaps. The history of the design
-is `specs/history/gateway.md`.
+is the old `specs/gateway.md` (git commit `07b4427`).
 
 | Service | What it is | Who uses it |
 |---|---|---|

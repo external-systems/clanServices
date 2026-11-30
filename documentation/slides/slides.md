@@ -416,7 +416,6 @@ test kills bgpd and feeds FRR a bad config to prove it recovers.
 <div class="kind"><img src="icons/lucide-route.svg" alt=""><code>node-bgp</code><span>exactly one owner advertises the /32 and /128</span><span class="who">per machine</span></div>
 <div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every healthy node advertises; upstream ECMP</span><span class="who">cluster-wide</span></div>
 <div class="kind"><img src="icons/lucide-refresh-cw.svg" alt=""><code>floating</code><span>a runtime controller moves one address</span><span class="who">cluster-wide</span></div>
-<div class="kind"><img src="icons/lucide-cloud.svg" alt=""><code>external-class</code><span>the cloud's controller manager does it</span><span class="who">cluster-wide</span></div>
 </div>
 
 <div class="takeaway">Cilium LB IPAM <strong>allocates</strong>; the pool's delivery mode decides <strong>how traffic arrives</strong>. Node IPAM covers the classless default.</div>

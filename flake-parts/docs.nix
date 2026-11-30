@@ -9,6 +9,7 @@ _: {
       nav = [
         {Home = "index.md";}
         {Presentation = "presentation.md";}
+        {"Use cases" = "use-cases.md";}
         {
           Architecture = [
             {Overview = "architecture/overview.md";}

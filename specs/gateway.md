@@ -11,10 +11,10 @@ The current contract of two clanServices and their private library.
 - Status: `planned` (decided, not built), `built` (in code, eval or unit
   checked), `proven` (a named suite or check), `superseded by <id>`,
   `revoked`.
-- History (rounds, probe evidence, reviews): `specs/history/gateway.md`.
+- History (rounds, probe evidence, reviews): the old `specs/gateway.md` (git commit `07b4427`).
 - Human pages: `documentation/docs/gateway/`. Edit them with this file.
 - Ids: `G..` are the decisions of §2. Use cases are in `specs/netif.md`
-  (U3, U13 to U18). `D..` and `H..` are repo-wide (`specs/decisions.md`).
+  (U3, U13, U14, U17). `D..` and `H..` are repo-wide (`specs/decisions.md`).
 - Old section numbers that code comments still cite: §11.
 
 ## 1. Principles and scope
@@ -48,7 +48,7 @@ Fixed shape:
 ## 2. Decisions
 
 One row per id, with later amendments and the owner's decisions folded
-in. Full text: `specs/history/gateway.md` §2 and §14.
+in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 
 | Id | Status | Current rule | Proof |
 |---|---|---|---|
@@ -67,12 +67,12 @@ in. Full text: `specs/history/gateway.md` §2 and §14.
 | G13 | planned | The VPN control server is Headscale, a systemd service on a cloud machine with a public IPv4. Its clanService is out of scope here. | none |
 | G14 | proven (part) | CoreDNS on the router: one resolver address per zone, answered in that zone only; forwards over TLS; static records; a hosts-file blocklist. Planned: the HaGeZi package and `blocklist.tier`. The `dns64` plugin is revoked. | `router` (G14 phases) |
 | G15 | proven | CoreRAD sends router advertisements: every /64 on the link, RDNSS, DNSSL, PREF64. It does not react to a prefix change (G22 does). | `router` `ROUTER_RA_OK` |
-| G16 | planned (frozen) | Two WANs on one router: failover changes one nft rule, no route. Locked criteria: move only when every target fails for several rounds, move back after minutes, zero moves at 30 % loss. The fixture does not meet them yet. | fixture: `gateway-dual-wan` `GATEWAY_DUAL_WAN_OK` |
-| G17 | planned | Several routers on one site (VRRP, kea HA; WAN modes `dhcp` and `bgp`). Design only, after G16. | none |
+| G16 | deleted (owner, 2026-11-30) | Two WANs on one router: failover changes one nft rule, no route. Locked criteria: move only when every target fails for several rounds, move back after minutes, zero moves at 30 % loss. The fixture does not meet them yet. | fixture: `gateway-dual-wan` `GATEWAY_DUAL_WAN_OK` |
+| G17 | deleted (owner, 2026-11-30) | Several routers on one site (VRRP, kea HA; WAN modes `dhcp` and `bgp`). Design only, after G16. | none |
 | G18 | planned | Metrics: expose on the fabric address, never host. Built: CoreDNS on `[::1]:9153`, CoreRAD on `[::1]:9430`, stable rule comments, `health.json`. | none |
 | G19 | planned | Flow records and capture are a later slice. | none |
 | G20 | proven (`translated`) | A public service prefix: one /64 of the delegation (`servicePrefix.subnet`) is rewritten to a stable /64 (`servicePrefix.stable`), host part kept. `expose` lists the pinholes; the WAN reaches nothing else there. A LAN host that calls a public service address is answered through the router (hairpin). Planned: `literal` mode. | `router` (G20 phase, `ROUTER_HOOK_OK`) |
-| G21 | planned | Owned address space is announced by a `routed-fabric` border only. Neither service renders a BGP session. Design only. | none |
+| G21 | deleted (owner, 2026-11-30) | Owned address space is announced by a `routed-fabric` border only. Neither service renders a BGP session. Design only. | none |
 | G22 | proven | A prefix change is handled, not waited out. A hook retires the old prefix (advertised deprecated, 2 h), replaces the service rule, keeps state on disk, and rejects a LAN source outside the delegation at once. Amended by G30, G31. | `router` `ROUTER_HOOK_OK` |
 | G23 | proven | Every client runs a CLAT: Jool SIIT in a namespace, `192.0.0.1` on the host, an IPv4 default route into it. A follower keeps its `pool6` on a live gateway: it moves after 60 s without its gateway's beacon, to a gateway that answered 5 of the last 10 rounds, never back, no hold. It keeps no state. | `checks.clat-follow` `CLAT_FOLLOW_SIM_OK`; `nat-gateway-failover`; `nat-gateway-loss` `NAT_GATEWAY_LOSSY_CANDIDATE_OK` |
 | G24 | proven | The health beacon: a CoreDNS that serves `ipv4only.arpa` only, started and stopped by the gateway's health check, reachable by declared clients only. An answer is proof only for that gateway's own /96. Address: superseded by G33. | `nat-gateway` `NAT_GATEWAY_FOREIGN_PREFIX_OK`; `nat-gateway-withdraw` |

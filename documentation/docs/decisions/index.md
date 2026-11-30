@@ -11,7 +11,7 @@ The full record is in the repository, not on this site.
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
-| old text | [`specs/history/`](https://github.com/external-systems/clanServices/tree/main/specs/history) | Rounds, superseded decisions, probes, the round-61 design files |
+| old text | git commit `07b4427` | The old `SPEC.md`, rounds and superseded designs. Not in the tree. |
 
 Rules:
 
