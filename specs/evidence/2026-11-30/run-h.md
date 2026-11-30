@@ -57,3 +57,4 @@
 - To scrape pods, the allowance also needs routes to the pod CIDR for that
   member (and the pod guard); `member` access sends none. Run 3 tests a
   forced route through the spine.
+| 3 | failed in the stock phase "ifstate, haproxy and the runtime up" (600 s timeout), beside two other suites | every node's k3s exits `failed to validate token: failed to get CA certs` (247 times): the cluster never formed; no probe phase ran. Run 2 passed the same phase on the same base. Rerun ALONE before it counts (rule). Raw: `run-h-3.txt` |

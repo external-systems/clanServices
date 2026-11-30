@@ -1,0 +1,8 @@
+  k3s-kubeoff> subtest: ifstate, haproxy and the runtime up on every manager
+k3s-kubeoff> !!! Test "ifstate, haproxy and the runtime up on every manager" failed with error: "action timed out after 600.56 seconds (timeout=600.0)"
+k3s-kubeoff> !!! RequestedAssertionFailed: action timed out after 600.56 seconds (timeout=600.0)
+error: build of '/nix/store/rnali20ahki1mdnnm5q1kh459hag82r9-vm-test-run-k3s-kubeoff.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/rnali20ahki1mdnnm5q1kh459hag82r9-vm-test-run-k3s-kubeoff.drv'.
+error: Cannot build '/nix/store/rnali20ahki1mdnnm5q1kh459hag82r9-vm-test-run-k3s-kubeoff.drv'.
+level=fatal msg="Error: preparing server: failed to bootstrap cluster data: failed to check if bootstrap data has been initialized: failed to validate token: failed to get CA certs: Get \
+level=fatal msg="Error: preparing server: failed to bootstrap cluster data: failed to check if bootstrap data has been initialized: failed to validate token: failed to get CA certs: Get \
+level=fatal msg="Error: preparing server: failed to bootstrap cluster data: failed to check if bootstrap data has been initialized: failed to validate token: failed to get CA certs: Get \
