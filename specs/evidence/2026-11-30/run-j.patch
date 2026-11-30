@@ -1,0 +1,219 @@
+diff --git a/lib/kube-cluster/tests/vm/hostile.nix b/lib/kube-cluster/tests/vm/hostile.nix
+index 1a800b7..ba38aca 100644
+--- a/lib/kube-cluster/tests/vm/hostile.nix
++++ b/lib/kube-cluster/tests/vm/hostile.nix
+@@ -1122,7 +1122,11 @@ in {
+             pod = f"$({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name)"
+             return sh(alpha, f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
+ 
+-        PROBE_PART = "s2"  # "s1": baseline, X-4, b4b, LBR; "s2": X-6 only
++        PROBE_PART = "${
++      if distro == "rke2"
++      then "x6"
++      else "lbr"
++    }"  # round 2: rke2 X-6 design L; k3s LB front diagnosis
+         RUN_ALL = False  # run A2/A3: the k3s-only option sweep is settled
+         if PROBE_PART == "s1":
+             with subtest("sender-truth probe S1: X-1 options and X-4"):
+@@ -1484,9 +1488,168 @@ in {
+                 finding("LBR summary", f"seconds to the LB front per repeat: {lb_times}; never reached: {sum(1 for t in lb_times if t is None)}/10")
+ 
+ 
+-        if PROBE_PART == "s2":
++        import time
++        if PROBE_PART == "lbr":
++            with subtest("probe J2: the LB front after a link flap and an agent restart: timeline, state, remedy"):
++                def finding(key, detail):
++                    print(f"FINDING {key}: {detail}")
++
++                def tried(key, fn):
++                    try:
++                        return fn()
++                    except Exception as error:
++                        finding(key, f"probe error: {str(error)[:900]}")
++                        return None
++
++                def sh(machine, cmd, limit=1800):
++                    code, out = machine.execute(f"( {cmd} ) 2>&1")
++                    return f"rc={code} {out.strip()[:limit]}"
++
++                def ok(machine, cmd):
++                    return machine.execute(cmd)[0] == 0
++
++                def put(machine, path, text, mode="0644"):
++                    blob = base64.b64encode(textwrap.dedent(text).lstrip("\n").encode()).decode()
++                    machine.succeed(f"mkdir -p $(dirname {path}) && echo {blob} | base64 -d > {path} && chmod {mode} {path}")
++
++                def agent(cmd, limit=1800, node="alpha"):
++                    pod = f"$({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={node} -o name)"
++                    return sh(alpha, f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
++
++                # own setup (round 1 borrowed it from S1 and failed twice)
++                alpha.succeed(
++                    f"{KUBECTL} run open-alpha --image=busybox:1.36.1 --restart=Always --labels=app=open-alpha,clan.lol/outside=allow "
++                    f"--overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- httpd -f -p 8080 -h /tmp"
++                )
++                alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/open-alpha --timeout=120s", timeout=300)
++                open4, open6 = pod_ips("open-alpha")
++                front = {
++                    "apiVersion": "v1", "kind": "Service",
++                    "metadata": {"name": "front", "labels": {"clan.lol/pool": "owned"}},
++                    "spec": {"type": "LoadBalancer", "externalTrafficPolicy": "Local", "selector": {"app": "open-alpha"},
++                             "ports": [{"port": 8080, "targetPort": 8080}], "loadBalancerSourceRanges": [outsider_ip + "/32"]},
++                }
++                finding("setup front", sh(alpha, f"echo '{json.dumps(front)}' | {KUBECTL} apply -f -"))
++                tried("setup vip", lambda: alpha.wait_until_succeeds(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep . >/dev/null", timeout=120))
++                vip = alpha.execute(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}'")[1].strip() or "192.0.2.145"
++                outsider.succeed("sysctl -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2")
++                for target in [alpha_pod4, open4, vip]:
++                    outsider.succeed(f"ip route replace {target}/32 via {underlay['alpha']}")
++                finding("setup", f"vip {vip}; open-alpha {open4}; hostile-alpha {alpha_pod4}")
++                tried("setup front reachable", lambda: outsider.wait_until_succeeds(f"nc -z -w 2 {vip} 8080", timeout=120))
++
++
++                def lb_entry():
++                    out = agent(f"cilium-dbg bpf lb list | grep -F '{vip}:8080' | head -n 4", 600)
++                    return out.replace("\n", " / ")[:300]
++
++                def timeline(limit=150):
++                    t0, seen, first = time.time(), [], None
++                    while time.time() - t0 < limit:
++                        up = ok(outsider, f"nc -z -w 1 {vip} 8080")
++                        if up:
++                            first = round(time.time() - t0, 1)
++                            break
++                        if len(seen) < 6 and int(time.time() - t0) % 20 < 3:
++                            seen.append(f"+{round(time.time() - t0)}s {lb_entry()}")
++                        time.sleep(2)
++                    return first, seen
++
++                def round_(n, flap, restart):
++                    global open4
++                    if flap:
++                        alpha.succeed("ip link set eth1 down; sleep 1; ip link set eth1 up; sleep 3")
++                    if restart:
++                        alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
++                        alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
++                    first, seen = timeline()
++                    direct = ok(outsider, f"nc -z -w 2 {open4} 8080")
++                    finding(f"J2 [{n}] flap={flap} restart={restart}", f"LB front after {first} s (limit 150); direct pod now {direct}; while down: {seen}")
++                    if first is None:
++                        finding(f"J2 [{n}] stuck state: lb map", lb_entry())
++                        finding(f"J2 [{n}] stuck state: service list", agent(f"cilium-dbg service list | grep -E -B1 -A3 '{vip}' | head -n 12", 1200))
++                        finding(f"J2 [{n}] stuck state: endpoint of open-alpha", agent(f"cilium-dbg endpoint list | grep -E '{open4}' | head -n 3", 600))
++                        finding(f"J2 [{n}] stuck state: EndpointSlice", sh(alpha, f"{KUBECTL} get endpointslices -l kubernetes.io/service-name=front -o json | jq -c '[.items[].endpoints[] | {{a: .addresses, c: .conditions, n: .nodeName}}]'", 800))
++                        finding(f"J2 [{n}] stuck state: agent log", sh(alpha, f"{KUBECTL} -n kube-system logs $({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent --since=4m | grep -iE 'front|{vip}|level=(warn|error)' | tail -n 12", 2500))
++                        # remedies, one at a time
++                        alpha.succeed(f"{KUBECTL} annotate svc front probe/touch=$(date +%s) --overwrite")
++                        t1 = seconds_until(outsider, f"nc -z -w 1 {vip} 8080", limit=30, interval=2)
++                        finding(f"J2 [{n}] remedy 1: touch the Service", f"front back after {t1} s")
++                        if t1 is None:
++                            alpha.succeed(f"{KUBECTL} delete pod open-alpha --wait=false; sleep 2")
++                            alpha.succeed(
++                                f"{KUBECTL} run open-alpha --image=busybox:1.36.1 --restart=Always --labels=app=open-alpha,clan.lol/outside=allow "
++                                f"--overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- httpd -f -p 8080 -h /tmp 2>&1 || true"
++                            )
++                            t2 = seconds_until(outsider, f"nc -z -w 1 {vip} 8080", limit=90, interval=2)
++                            finding(f"J2 [{n}] remedy 2: recreate the backend pod", f"front back after {t2} s")
++                            if t2 is None:
++                                alpha.succeed(f"{KUBECTL} -n kube-system rollout restart daemonset/cilium")
++                                alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=420)
++                                finding(f"J2 [{n}] remedy 3: another agent restart", f"front back after {seconds_until(outsider, f'nc -z -w 1 {vip} 8080', limit=120, interval=2)} s")
++                        open4 = pod_ips("open-alpha")[0]
++                        outsider.succeed(f"ip route replace {open4}/32 via {underlay['alpha']}")
++                    return first
++
++                finding("J2 devices", agent("cilium-dbg status --verbose | grep -E 'Devices|KubeProxyReplacement'", 600))
++                results = []
++                n = 0
++                for flap, restart, count in [(True, True, 8), (False, True, 3), (True, False, 3)]:
++                    for _ in range(count):
++                        n += 1
++                        results.append((flap, restart, tried(f"J2 [{n}]", lambda flap=flap, restart=restart, n=n: round_(n, flap, restart))))
++                finding("J2 summary (flap, restart, seconds)", results)
++
++        if PROBE_PART == "x6":
+             far4, far6 = "192.168.2.66", "fd00:2::66"
+-            with subtest("sender-truth probe S2: X-6 guard presence"):
++            with subtest("probe J1: X-6 guard presence on rke2, design L (lockdown verifier)"):
++                def finding(key, detail):
++                    print(f"FINDING {key}: {detail}")
++
++                def tried(key, fn):
++                    try:
++                        return fn()
++                    except Exception as error:
++                        finding(key, f"probe error: {str(error)[:900]}")
++                        return None
++
++                def sh(machine, cmd, limit=1800):
++                    code, out = machine.execute(f"( {cmd} ) 2>&1")
++                    return f"rc={code} {out.strip()[:limit]}"
++
++                def ok(machine, cmd):
++                    return machine.execute(cmd)[0] == 0
++
++                def put(machine, path, text, mode="0644"):
++                    blob = base64.b64encode(textwrap.dedent(text).lstrip("\n").encode()).decode()
++                    machine.succeed(f"mkdir -p $(dirname {path}) && echo {blob} | base64 -d > {path} && chmod {mode} {path}")
++
++                def agent(cmd, limit=1800, node="alpha"):
++                    pod = f"$({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={node} -o name)"
++                    return sh(alpha, f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- {cmd}", limit)
++
++                # own setup (round 1 borrowed it from S1 and failed twice)
++                alpha.succeed(
++                    f"{KUBECTL} run open-alpha --image=busybox:1.36.1 --restart=Always --labels=app=open-alpha,clan.lol/outside=allow "
++                    f"--overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"tolerations\":[{{\"operator\":\"Exists\"}}]}}}}' -- httpd -f -p 8080 -h /tmp"
++                )
++                alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/open-alpha --timeout=120s", timeout=300)
++                open4, open6 = pod_ips("open-alpha")
++                front = {
++                    "apiVersion": "v1", "kind": "Service",
++                    "metadata": {"name": "front", "labels": {"clan.lol/pool": "owned"}},
++                    "spec": {"type": "LoadBalancer", "externalTrafficPolicy": "Local", "selector": {"app": "open-alpha"},
++                             "ports": [{"port": 8080, "targetPort": 8080}], "loadBalancerSourceRanges": [outsider_ip + "/32"]},
++                }
++                finding("setup front", sh(alpha, f"echo '{json.dumps(front)}' | {KUBECTL} apply -f -"))
++                tried("setup vip", lambda: alpha.wait_until_succeeds(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep . >/dev/null", timeout=120))
++                vip = alpha.execute(f"{KUBECTL} get svc front -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}'")[1].strip() or "192.0.2.145"
++                outsider.succeed("sysctl -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2")
++                for target in [alpha_pod4, open4, vip]:
++                    outsider.succeed(f"ip route replace {target}/32 via {underlay['alpha']}")
++                finding("setup", f"vip {vip}; open-alpha {open4}; hostile-alpha {alpha_pod4}")
++                tried("setup front reachable", lambda: outsider.wait_until_succeeds(f"nc -z -w 2 {vip} 8080", timeout=120))
++
+                 GUARD_UNITS = "${serverUnit} frr haproxy"
+                 WATCHED = [22, 179, 6443, 10250]
+                 put(alpha, "/run/st/guard-check", """
+@@ -1664,30 +1827,6 @@ in {
+                 x6_case("0 today: stop nftables", "systemctl stop nftables", "systemctl start nftables", wait=3)
+                 x6_case("0 today: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables", wait=3)
+ 
+-                # B: the listeners bound to nftables.service itself
+-                bind("nftables.service")
+-                x6_case("B BindsTo=nftables.service: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables", wait=3)
+-                reload_case("B BindsTo=nftables.service")
+-                x6_case("B BindsTo=nftables.service: stop nftables", "systemctl stop nftables", "systemctl start nftables")
+-                bind(None)
+-
+-                # A: the verifier unit
+-                alpha.succeed("cp /run/st/st-guard.service /run/systemd/system/st-guard.service && systemctl daemon-reload")
+-                finding("X6 [A] start the verifier", sh(alpha, "systemctl start st-guard; sleep 3; systemctl is-active st-guard"))
+-                before_a = pids()
+-                bind("st-guard.service")
+-                alpha.execute("sleep 8")
+-                finding("X6 [A] binding running units to the running verifier bounced", f"{[u for u, a, b in zip(GUARD_UNITS.split(), before_a, pids()) if a != b]}; now [{units_now()}]")
+-                reload_case("A verifier unit")
+-                x6_case("A verifier unit + BindsTo + Upholds: stop nftables", "systemctl stop nftables", "systemctl start nftables")
+-                x6_case("A verifier unit + BindsTo + Upholds: nft flush ruleset", "nft flush ruleset", "systemctl reload nftables")
+-                x6_case("A verifier unit + BindsTo + Upholds: one guard table deleted", f"nft delete table {KUBE_TABLE}", "systemctl reload nftables")
+-                finding("X6 [A] journal", sh(alpha, "journalctl -b -u st-guard --no-pager -o short-precise | grep -vE 'Scheduled restart|Starting|sysctl' | tail -n 30 | cut -c1-180", 5000))
+-                finding("X6 [A] failed units and restarts", sh(alpha, "systemctl --failed --no-legend | cut -c1-120; systemctl show -p NRestarts ${serverUnit} frr haproxy st-guard"))
+-                alpha.execute("systemctl stop st-guard; rm -f /run/systemd/system/st-guard.service")
+-                bind(None)
+-                finding("X6 [A] removed", started())
+-
+                 # L: the lockdown verifier (nothing bound to it)
+                 for mode in ["plain", "restore"]:
+                     alpha.succeed(f"cp /run/st/st-lockdown-{mode}.service /run/systemd/system/ && systemctl daemon-reload && systemctl start st-lockdown-{mode}")
