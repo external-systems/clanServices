@@ -380,50 +380,45 @@ in {
             args = " ".join(f"-c '{line}'" for line in ["configure terminal", f"router bgp {asn(machine)}"] + lines)
             return sh(machine, f"vtysh {args}", 600)
 
-        with subtest("probe K5b: a fabric link flap: addresses, the IPv6 session, and what brings it back"):
-            def v6state(machine):
-                return sh(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -c '[.[] | {s: .bgpState, last: .lastResetDueTo, code: .lastErrorCodeSubcode, notif: .lastNotificationReason}]'", 500)
+        with subtest("probe K5c: link-flap fixes: random link-local, a link watcher that reapplies IfState"):
+            def v6up(machine):
+                return seconds_until(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=60, interval=1)
 
             def addrs(machine, dev):
-                return sh(machine, f"ip -6 -o addr show dev {dev} | awk '{{print $4, $5, $6}}'; ip -4 -o addr show dev {dev} | awk '{{print $4}}'", 400)
+                return sh(machine, f"ip -6 -o addr show dev {dev} | awk '{{print $4, $6}}' | tr '\\n' ' '", 300)
 
-            def flap(machine, name, label, keep):
-                dev = links[name]["home"]["interface"]
-                machine.succeed(f"sysctl -w net.ipv6.conf.{dev}.keep_addr_on_down={keep}")
-                before = addrs(machine, dev)
+            def flap(machine, dev):
                 machine.succeed(f"ip link set {dev} down; sleep 1; ip link set {dev} up")
-                time.sleep(3)
-                after = addrs(machine, dev)
-                v6 = seconds_until(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=60, interval=2)
-                finding(f"K5b [{label}]", f"before {before} | after {after} | v6 Established after {v6} s | {v6state(machine)}")
-                finding(f"K5b [{label}] peer home's view", v6state(home))
-                finding(f"K5b [{label}] journal", sh(machine, "journalctl -u frr --since -70s --no-pager -o cat | grep -iE 'notif|error|fsm|bind|address' | sort | uniq -c | sort -rn | head -n 6", 900))
-                return dev
+                time.sleep(2)
+                return addrs(machine, dev)
 
-            finding("K5b netif or drift units on h1", sh(h1, "systemctl list-units --all --no-pager | grep -iE 'netif|drift|ifstate' | head; systemctl list-timers --all --no-pager | grep -iE 'netif|drift|ifstate'"))
-            dev = flap(h1, "h1", "h1 keep_addr_on_down=0", 0)
-            r = sh(h1, "timeout 120 systemctl restart ifstate.service; sleep 3", 300)
-            back = seconds_until(h1, all_up("h1"), limit=60, interval=2)
-            finding("K5b h1 after an IfState restart", f"{r}; all sessions up after {back} s; {addrs(h1, dev)}")
-            dev = flap(h2, "h2", "h2 keep_addr_on_down=1", 1)
-            finding("K5b h2 link-local and route to the peer", sh(h2, f"ip -6 route show dev {dev}; ip -6 neigh show dev {dev}"))
-            r = sh(h2, "vtysh -c 'clear bgp ipv6 *'; sleep 15", 300)
-            finding("K5b h2 keep=1 after 'clear bgp ipv6 *'", f"{r} {v6state(h2)}")
-            h2.execute("timeout 120 systemctl restart ifstate.service")
-            back = seconds_until(h2, all_up("h2"), limit=90, interval=2)
-            finding("K5b h2 after an IfState restart", f"all sessions up after {back} s; {v6state(h2)}")
-            h2.execute(f"sysctl -w net.ipv6.conf.{dev}.keep_addr_on_down=0")
-            # variant: reapply the link only (IfState) on a link-up event
-            dev1 = links["h1"]["home"]["interface"]
-            h1.succeed(f"ip link set {dev1} down; sleep 1; ip link set {dev1} up")
+            def restore(machine, name):
+                if seconds_until(machine, all_up(name), limit=3) is None:
+                    machine.execute("timeout 120 systemctl restart ifstate.service")
+                return seconds_until(machine, all_up(name), limit=120, interval=2)
+
+            d2 = links["h2"]["home"]["interface"]
+            finding("K5c h2 addr_gen_mode and keep_addr_on_down today", sh(h2, f"sysctl net.ipv6.conf.{d2}.addr_gen_mode net.ipv6.conf.{d2}.keep_addr_on_down"))
+            for mode, keep in [(2, 1), (3, 1)]:
+                h2.execute(f"sysctl -w net.ipv6.conf.{d2}.stable_secret=::1234:5678:9abc:def0 >/dev/null 2>&1")
+                h2.succeed(f"sysctl -w net.ipv6.conf.{d2}.addr_gen_mode={mode} net.ipv6.conf.{d2}.keep_addr_on_down={keep}")
+                after = flap(h2, d2)
+                finding(f"K5c [h2 addr_gen_mode={mode} keep_addr_on_down={keep}]", f"after flap: {after}; v6 Established after {v6up(h2)} s; peer home: {sh(home, 'vtysh -c \"show bgp ipv6 summary\" | grep -E \"Active|Idle|Connect\" | head -n 3', 300)}")
+                finding(f"K5c [h2 mode {mode}] restored", restore(h2, "h2"))
+            h2.execute(f"sysctl -w net.ipv6.conf.{d2}.addr_gen_mode=1 net.ipv6.conf.{d2}.keep_addr_on_down=0")
+            finding("K5c h2 back to the defaults", restore(h2, "h2"))
+            # a link watcher: on a fabric link coming up, reapply IfState (debounced)
+            d1 = links["h1"]["home"]["interface"]
+            h1.succeed("cat > /tmp/watch.sh <<'EOS'\nPATH=/run/current-system/sw/bin:$PATH\nip -o monitor link | while read -r line; do\n  case \"$line\" in\n    *rf*state\\ UP*|*rf*\\<*UP,*) now=$(date +%s); [ $((now - ''${last:-0})) -lt 10 ] && continue; sleep 1; systemctl restart ifstate.service; last=$(date +%s); echo \"reapplied: $line\" ;;\n  esac\ndone\nEOS")
+            h1.succeed("systemd-run --unit=rfwatch -p StandardOutput=file:/tmp/rfwatch $(command -v bash) /tmp/watch.sh")
             time.sleep(2)
-            r = sh(h1, "timeout 120 systemctl reload-or-restart ifstate.service; systemctl show ifstate -p ExecReload | head -c 300", 400)
-            back = seconds_until(h1, all_up("h1"), limit=60, interval=2)
-            finding("K5b h1 second flap, IfState reload-or-restart", f"{r}; all sessions up after {back} s")
-            for m, n in [(h1, "h1"), (h2, "h2")]:
-                if seconds_until(m, all_up(n), limit=5) is None:
-                    m.execute("timeout 120 systemctl restart ifstate.service")
-                    finding(f"K5b {n} restored", seconds_until(m, all_up(n), limit=120, interval=2))
+            after = flap(h1, d1)
+            took = v6up(h1)
+            finding("K5c [h1 link watcher reapplies IfState on link up]", f"right after flap: {after}; v6 Established after {took} s; all sessions {seconds_until(h1, all_up('h1'), limit=60)} s; watcher log: {sh(h1, 'head -c 400 /tmp/rfwatch', 500)}")
+            after = flap(h1, d1)
+            finding("K5c [h1 watcher, second flap]", f"{after}; v6 Established after {v6up(h1)} s")
+            h1.execute("systemctl stop rfwatch")
+            finding("K5c h1 restored", restore(h1, "h1"))
 
         with subtest("probe K8b: the systemd start limit of frr.service"):
             finding("K8b unit settings", sh(h1, "systemctl show frr -p StartLimitBurst -p StartLimitIntervalUSec -p Restart -p RestartUSec"))
@@ -445,7 +440,11 @@ in {
 
         with subtest("probe K8: a full FRR restart on the spine: who drops the route, and variants"):
             ip_h2 = lo("h2")
-            poll = f"for i in $(seq 1 140); do echo \"$(date +%s.%N | cut -c1-14) $(ip -o route get {ip_h2} 2>&1 | head -c 70) | $(ip route show {ip_h2} | head -c 80)\"; sleep 0.2; done"
+            poll = f"PATH=/run/current-system/sw/bin:$PATH\nfor i in $(seq 1 140); do echo \"$(date +%s.%N | cut -c1-14) $(ip -o route get {ip_h2} 2>&1 | head -c 70) | $(ip route show {ip_h2} | head -c 80)\"; sleep 0.2; done"
+            for m in [home, h1, h2]:
+                m.succeed("mkdir -p /run/systemd/system/frr.service.d; printf '[Unit]\\nStartLimitIntervalSec=0\\n' > /run/systemd/system/frr.service.d/probe.conf; systemctl daemon-reload; systemctl reset-failed frr; systemctl start frr")
+            for m, n in [(home, "home"), (h1, "h1"), (h2, "h2")]:
+                finding(f"K8 {n} sessions up before", seconds_until(m, all_up(n), limit=120, interval=2))
             finding("K8 GR state h1<-home", sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | head -n 40", 1500))
 
             def spine_restart(label, n, prepare=None):
@@ -476,20 +475,31 @@ in {
                     lost.append(r["lost"] if r else None)
                 finding(f"K8 [{label}] summary", f"lost packets (20 ms apart): {lost}")
 
-            spine_restart("today", 4)
+            spine_restart("today", 2)
+
+            def no_cbit_on_spine():
+                lines = [f"no neighbor {n} bfd check-control-plane-failure" for n in neighbors(home)]
+                return "home: " + vty(home, lines) + " | " + sh(home, "vtysh -c 'show bfd peers' | grep -iE 'control plane|cbit' | sort | uniq -c", 300)
+            spine_restart("C-bit check off on the restarting spine only (helpers keep it)", 3, no_cbit_on_spine)
+
+            def no_cbit_anywhere():
+                out = []
+                for m in [home, h1, h2]:
+                    out.append(f"{m.name}: " + vty(m, [f"no neighbor {n} bfd check-control-plane-failure" for n in neighbors(m)]))
+                return " / ".join(out)
+            spine_restart("C-bit check off everywhere", 2, no_cbit_anywhere)
 
             def gr_notification():
                 out = []
                 for m in [home, h1, h2]:
-                    out.append(f"{m.name}: " + vty(m, ["no bgp hard-administrative-reset", "bgp graceful-restart notification"]))
+                    out.append(f"{m.name}: " + vty(m, ["no bgp hard-administrative-reset", "bgp graceful-restart notification"] + [f"neighbor {n} bfd check-control-plane-failure" for n in neighbors(m)]))
                 return " / ".join(out)
-            spine_restart("N-bit on, no hard admin reset", 4, gr_notification)
+            spine_restart("C-bit check back on, N-bit on, no hard admin reset", 2, gr_notification)
 
             def no_bfd():
                 out = []
                 for m in [home, h1, h2]:
-                    lines = [f"no neighbor {n} bfd" for n in neighbors(m)]
-                    out.append(f"{m.name}: " + vty(m, lines))
+                    out.append(f"{m.name}: " + vty(m, [f"no neighbor {n} bfd" for n in neighbors(m)]))
                 return " / ".join(out)
             spine_restart("BFD off on every session (diagnostic)", 3, no_bfd)
             finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
