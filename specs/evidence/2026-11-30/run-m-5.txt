@@ -1,0 +1,77 @@
+subtest: underlay, FRR and WireGuard come up
+(finished: subtest: underlay, FRR and WireGuard come up, in 14.77 seconds)
+subtest: dual-stack addresses and fabric transport
+(finished: subtest: dual-stack addresses and fabric transport, in 14.68 seconds)
+subtest: cluster starts and the bootstrap bundle applies
+(finished: subtest: cluster starts and the bootstrap bundle applies, in 63.36 seconds)
+subtest: nodes Ready, native-routed Cilium and BGP sessions up
+(finished: subtest: nodes Ready, native-routed Cilium and BGP sessions up, in 7.29 seconds)
+subtest: probe workload and pod routes over the fabric
+(finished: subtest: probe workload and pod routes over the fabric, in 19.36 seconds)
+subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+FINDING pod MTU 1404
+(finished: subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families, in 17.13 seconds)
+subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+(finished: subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS, in 4.28 seconds)
+subtest: probe M setup: leaves up; admission of the client source class
+FINDING M admission: client + admin leaf /32s (must be accepted): rc=0 service/m-private created
+FINDING M admission: the member leaf /32 (must be refused: member is no source class): rc=1 The services "m-member" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING M admission: the whole leaf range /24 (must be refused): rc=1 The services "m-wide" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING M admission: the rendered allowed set: rc=0 [{"expression":"['192.168.77.1/32', 'fd77::1/128', '192.168.77.2/32', 'fd77::2/128', '10.1.0.0/16', 'fd10:1::/56', '192.168.77.23/32', 'fd77::23/128', '192.168.77.22/32', 'fd77::22/128', '192.168.1.3/32', '2001:db8:1::3/128']","name":"allowed"},{"expression":"has(object.spec.loadBalancerSourceRanges) ? object.spec.loadBalancerSourceRanges : []","name":"ranges"}]
+FINDING M setup targets: private VIP 172.16.1.90; pod on beta 10.1.0.168; ClusterIP 10.2.1.33
+(finished: subtest: probe M setup: leaves up; admission of the client source class, in 21.78 seconds)
+subtest: probe M21: routes and reach per access level with the prototype
+FINDING M21 [member]: {'routes v4 (bgp)': '192.168.77.1 192.168.77.2 192.168.77.22 192.168.77.23', 'routes v6 (bgp)': 'fd77::1 fd77::2 fd77::22 fd77::23', 'node loopback alpha': True, 'private LB VIP (http)': False, 'pod on beta (http)': False, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False}
+FINDING M21 [client]: {'routes v4 (bgp)': '172.16.1.79 172.16.1.80 172.16.1.90 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.23', 'routes v6 (bgp)': 'fd11:1::80 fd77::1 fd77::2 fd77::21 fd77::23', 'node loopback alpha': True, 'private LB VIP (http)': True, 'pod on beta (http)': False, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False}
+FINDING M21 [admin]: {'routes v4 (bgp)': '10.1.0.0/24 10.1.1.0/24 172.16.1.79 172.16.1.80 172.16.1.90 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.22', 'routes v6 (bgp)': 'fd10:1:0:1::/64 fd10:1::/64 fd11:1::80 fd77::1 fd77::2 fd77::21 fd77::22', 'node loopback alpha': True, 'private LB VIP (http)': True, 'pod on beta (http)': True, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False}
+FINDING M21 [member] private VIP with a forced route (must fail): False
+FINDING M21 [member] its WireGuard allowed-ips: rc=0 bgUKyhvqGt9WmdUvUknklhYbPkowyZbAf92pyV6nWHU=    198.19.190.16/32 fd77::/64 fdab:e41c:abad::/64 192.168.77.0/24 fdab:e41c:abad:1:6c9b:5bd8:f02c:33c8/128
+FINDING M21 VIP route on client v6 (fabric pool v6 block): rc=0 fd11:1::80 nhid 20 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::1 nhid 20 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::2 nhid 20 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::21 nhid 20 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::23 nhid 20 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+(finished: subtest: probe M21: routes and reach per access level with the prototype, in 12.91 seconds)
+subtest: probe M23c: a scrape allowance for the member leaf: routes, both contracts, the guard
+FINDING M23c targets: labelled pod 10.1.0.38; httpbin pod 10.1.0.168; member links rc=0 rfcd98a1fcb4f69
+FINDING M23c [today] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped): (7, 7, 7)
+FINDING M23c leaf: allowed-ips, source contract, route on: ['rfcd98a1fcb4f69']
+FINDING M23c [leaf opened] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped): (28, 28, 28)
+FINDING M23c spines: destination contract toward the member on: ['alpha:rfcd98a1fcb4f69']
+FINDING M23c [+ spine contracts (the labelled pod must answer now)] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped): (0, 0, 7)
+FINDING M23c on the member: the SYN and what comes back: rc=0 22:51:58.622390 rfcd98a1fcb4f69 Out IP 192.168.77.21.43712 > 10.1.0.38.8080: Flags [S], seq 3761160873, win 65472, options [mss 1364,sackOK,TS val 2322896566 ecr 0,nop,wscale 7], length 0
+    22:51:58.624116 rfcd98a1fcb4f69 In  IP 10.1.0.38.8080 > 192.168.77.21.43712: Flags [S.], seq 3824255770, ack 3761160874, win 64896, options [mss 1364,sackOK,TS val 287663816 ecr 2322896566,nop,wscale 9], length 0
+    22:51:58.624173 rfcd98a1fcb4f69 Out IP 192.168.77.21.43712 > 10.1.0.38.8080: Flags [.], ack 1, win 512, options [nop,nop,TS val 2322896567 ecr 287663816], length 0
+    22:51:58.624307 rfcd98a1fcb4f69 Out IP 192.168.77.21.43712 > 10.1.0.38.8080: Flags [P.], seq 1:79, ack 1, win 512, options [nop,nop,TS val 2322896567 ecr 287663816], length 78: HTTP: GET / HTTP/1.1
+    22:51:58.626544 rfcd98a1fcb4f69 In  IP 10.1.0.38.8080 > 192.168.77.21.43712: Flags [.], ack 79, win 127, options [nop,nop,TS val 287663818 ecr 2322896567], length 0
+    22:51:58.627669 rfcd98a1fcb4f69 In  IP 10.1.0.38.8080 > 192.168.77.21.43712: Flags [P.], seq 1:232, ack 79, win 127, options [nop,nop,TS val 287663820 ecr 2322896567], length 231: HTTP: HTTP/1.1 404 Not Found
+FINDING M23c ip-masq-agent on (pods keep their address toward the fabric pool): rc=0 configmap/ip-masq-agent created
+    configmap/cilium-config patched
+    daemonset.apps/cilium patched
+    Waiting for daemon set "cilium" rollout to finish: 0 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium
+FINDING M23c [+ ip-masq-agent (the labelled pod must answer now)] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped): (0, 0, 7)
+FINDING M23c drop counters (alpha, beta, member): rc=0 packets 12 bytes 720 drop comment "xmember: destination outside its contract" | rc=1  | rc=1
+FINDING M23c traceroute member -> labelled pod: rc=0 1  192.168.77.1  1.132 ms; 2  *; 3  10.1.0.38  2.095 ms;
+FINDING M23c guard with the scrape row: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-outside-to-pods replaced
+FINDING M23c [+ guard row (httpbin 8080 must answer: 0; 8081 must be dropped: 28)] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped): (0, 0, 7)
+FINDING M23c controls: {'pod (alpha) -> httpbin pod on beta': True, 'beta host -> httpbin pod': True}
+FINDING M23c control leaf: client opened the same way, no guard row: ['rf5c31236fe2380'] ['alpha:rf5c31236fe2380']
+FINDING M23c control: client -> labelled pod (0) / httpbin 8080 (must be 28): (0, 0)
+FINDING M23c the guard 30 s later (reconciled back?): rc=0 [{"fromCIDRSet":[{"cidr":"0.0.0.0/0","except":["192.168.77.21/32"]},{"cidr":"::/0","except":["fd77::21/128"]}]},{"fromCIDR":["192.168.77.21/32","fd77::21/128"],"toPorts":[{"ports":[{"endPort":8079,"port":"1","protocol":"TCP"},{"endPort":65535,"port":"8081","protocol":"TCP"},{"endPort":65535,"port":"1","protocol":"UDP"}]}]}]
+FINDING M23c [30 s later] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped): (0, 0, 7)
+FINDING M23c a pod pushes to the member's loopback 9091: True
+(finished: subtest: probe M23c: a scrape allowance for the member leaf: routes, both contracts, the guard, in 121.43 seconds)
+subtest: LB-IPAM pool allocation
+(finished: subtest: LB-IPAM pool allocation, in 0.41 seconds)
+subtest: classless Service gets Node IPAM node IPs
+(finished: subtest: classless Service gets Node IPAM node IPs, in 1.21 seconds)
+subtest: shared-bgp ECMP to the foreign router
+!!! Test "shared-bgp ECMP to the foreign router" failed with error: "action timed out after 126.17 seconds (timeout=120.0)"
+!!! Traceback (most recent call last):
+!!!   File "<string>", line 600, in <module>
+!!!     router.wait_until_succeeds(
+!!! 
+!!! RequestedAssertionFailed: action timed out after 126.17 seconds (timeout=120.0)
