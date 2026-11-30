@@ -57,7 +57,7 @@
     finding("F setup Service public6 (node-bgp, beta's routed /64)", apply(svc("public6", "public6", PUBLIC6_VIP)))
     finding("F setup Service float6 (floating pool)", apply(svc("float6", "floaty", FLOAT6_VIP)))
     alpha.execute("sleep 10")
-    finding("F setup Services", sh(alpha, f"{K} kubectl get svc public6 float6 -o wide"))
+    finding("F setup Services", sh(alpha, f"{K} kubectl get svc public6 float6 -o wide | tr -s ' ' | tr '\\n' ';'"))
 
     def from_client(vip, port=80):
         code, out = client6.execute(f"curl -6 -sg --max-time 5 http://[{vip}]:{port}/")
@@ -65,8 +65,8 @@
 
     def source_seen(node, vip):
         node.execute("systemctl stop fsrc 2>/dev/null; systemctl reset-failed fsrc 2>/dev/null; rm -f /tmp/fsrc")
-        node.succeed("systemd-run --unit=fsrc $(command -v tcpdump) -pni any -w /tmp/fsrc 'ip6 and tcp dst port 8080'")
-        node.wait_until_succeeds("test -s /tmp/fsrc", timeout=20)
+        node.succeed("systemd-run --unit=fsrc $(command -v tcpdump) -pUni any -w /tmp/fsrc 'ip6 and tcp dst port 8080'")
+        node.execute("sleep 2")
         reply = from_client(vip)
         node.execute("sleep 1; systemctl stop fsrc")
         srcs = sorted({line.split()[2].rsplit(".", 1)[0] for line in node.succeed("tcpdump -nr /tmp/fsrc 2>/dev/null || true").splitlines() if len(line.split()) > 2})
