@@ -380,38 +380,6 @@ in {
             args = " ".join(f"-c '{line}'" for line in ["configure terminal", f"router bgp {asn(machine)}"] + lines)
             return sh(machine, f"vtysh {args}", 600)
 
-        with subtest("probe K5c: link-flap fixes: random link-local, a link watcher that reapplies IfState"):
-            def v6up(machine):
-                return seconds_until(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=60, interval=1)
-
-            def addrs(machine, dev):
-                return sh(machine, f"ip -6 -o addr show dev {dev} | awk '{{print $4, $6}}' | tr '\\n' ' '", 300)
-
-            def flap(machine, dev):
-                machine.succeed(f"ip link set {dev} down; sleep 1; ip link set {dev} up")
-                time.sleep(2)
-                return addrs(machine, dev)
-
-            def restore(machine, name):
-                if seconds_until(machine, all_up(name), limit=3) is None:
-                    machine.execute("timeout 120 systemctl restart ifstate.service")
-                return seconds_until(machine, all_up(name), limit=120, interval=2)
-
-            # a link watcher: on a fabric link coming up, reapply IfState (debounced)
-            d1 = links["h1"]["home"]["interface"]
-            h1.succeed("cat > /tmp/watch.sh <<'EOS'\nPATH=/run/current-system/sw/bin:$PATH\nip -o monitor link | while read -r line; do\n  case \"$line\" in\n    *rf*state\\ UP*|*rf*\\<*UP,*) now=$(date +%s); [ $((now - ''${last:-0})) -lt 10 ] && continue; sleep 1; systemctl restart ifstate.service; last=$(date +%s); echo \"reapplied: $line\" ;;\n  esac\ndone\nEOS")
-            h1.succeed("systemd-run --unit=rfwatch -p StandardOutput=file:/tmp/rfwatch $(command -v bash) /tmp/watch.sh")
-            time.sleep(2)
-            after = flap(h1, d1)
-            took = v6up(h1)
-            finding("K5c [h1 link watcher reapplies IfState on link up]", f"right after flap: {after}; v6 Established after {took} s; all sessions {seconds_until(h1, all_up('h1'), limit=60)} s; watcher log: {sh(h1, 'head -c 400 /tmp/rfwatch', 500)}")
-            for k in range(2, 4):
-                time.sleep(15)
-                after = flap(h1, d1)
-                finding(f"K5c [h1 watcher, flap {k}, 15 s after the last]", f"{after}; v6 Established after {v6up(h1)} s")
-            h1.execute("systemctl stop rfwatch")
-            finding("K5c h1 restored", restore(h1, "h1"))
-
         with subtest("probe K8: a full FRR restart on the spine: who drops the route, and variants"):
             ip_h2 = lo("h2")
             poll = f"PATH=/run/current-system/sw/bin:$PATH\nfor i in $(seq 1 140); do echo \"$(date +%s.%N | cut -c1-14) $(ip -o route get {ip_h2} 2>&1 | head -c 70) | $(ip route show {ip_h2} | head -c 80)\"; sleep 0.2; done"
@@ -426,9 +394,9 @@ in {
                 for i in range(n):
                     if prepare:
                         finding(f"K8 [{label}] prepare #{i + 1}", prepare())
-                    for m in [h1, home]:
+                    for m, tgt in [(h1, ip_h2), (home, ip_h2), (h2, lo("h1"))]:
                         m.execute("systemctl stop kp 2>/dev/null; systemctl reset-failed kp 2>/dev/null; rm -f /tmp/kp")
-                        m.succeed(f"cat > /tmp/kp.sh <<'EOS'\n{poll}\nEOS")
+                        m.succeed(f"cat > /tmp/kp.sh <<'EOS'\n{poll.replace(ip_h2, tgt)}\nEOS")
                         m.succeed("systemd-run --unit=kp -p StandardOutput=file:/tmp/kp $(command -v bash) /tmp/kp.sh")
                     t0 = h1.succeed("date +%s").strip()
                     r = tried(f"K8 {label}", lambda: loss_run(h1, ip_h2, 25, lambda: (home.succeed("systemctl restart frr"), "restarted")[1]))
@@ -441,10 +409,13 @@ in {
                             if body != last:
                                 out.append(line[:170])
                                 last = body
-                        return out[:14]
+                        return out[:14] if len(out) > 1 else ["no change: " + (out[0][:120] if out else "")]
                     finding(f"K8 [{label}] #{i + 1}", f"{r}; home up after {back} s")
                     finding(f"K8 [{label}] #{i + 1} h1 route changes", changes(h1))
                     finding(f"K8 [{label}] #{i + 1} home route changes", changes(home))
+                    finding(f"K8 [{label}] #{i + 1} h2 route changes (toward h1)", changes(h2))
+                    finding(f"K8 [{label}] #{i + 1} h2 journal", sh(h2, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'bfd|graceful|stale|notification|ADJCHANGE|restart' | head -n 8", 1200))
+                    finding(f"K8 [{label}] #{i + 1} home journal", sh(home, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'h1|h2|stale|EOR|End-of-RIB|deferral|sweep' | head -n 8", 1200))
                     finding(f"K8 [{label}] #{i + 1} h1 journal", sh(h1, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'bfd|graceful|stale|notification|state change|Established|down|restart' | head -n 14", 1800))
                     lost.append(r["lost"] if r else None)
                 finding(f"K8 [{label}] summary", f"lost packets (20 ms apart): {lost}")
@@ -452,13 +423,13 @@ in {
             def fbit():
                 return sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | grep -E 'IPv4 Unicast\\(|F bit|R bit' | head -n 4 | tr -s ' ' | tr '\\n' ';'", 300)
 
-            spine_restart("today", 2)
+            spine_restart("today", 1)
             finding("K8 F bit and preserved state after a restart (h1's view of home)", fbit())
 
             def bfd_admin_down():
                 out = sh(home, "vtysh -c 'configure terminal' -c 'bfd' -c 'profile site' -c 'shutdown' -c 'exit' -c 'profile wan' -c 'shutdown'; sleep 1; vtysh -c 'show bfd peers brief' | tail -n +3 | awk '{print $NF, $(NF-1)}' | sort | uniq -c | tr '\\n' ';'", 300)
                 return f"home BFD profiles shut (peers see Admin Down), then restart: {out}; h1 BGP: {sh(h1, 'vtysh -c \"show bgp summary\" | grep -c fleet', 50)} sessions listed; F bit before: {fbit()}"
-            spine_restart("BFD admin down on the spine, then restart (ExecStop pre-step candidate)", 6, bfd_admin_down)
+            spine_restart("BFD admin down on the spine, then restart (ExecStop pre-step candidate)", 8, bfd_admin_down)
             finding("K8 F bit after the admin-down restarts", fbit())
             finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
 
