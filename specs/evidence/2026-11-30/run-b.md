@@ -44,3 +44,24 @@ once its node is deleted. Kube §9.1 is proven on both distros.
   = pod CIDRs + the fabric pool range, so a pod keeps its pod address to a
   peer's fabric VIP (pod CIDRs are already in D78's ranges). Fix A fallback.
 | 4 | `rke2-probe-mesh-cis`, fix 3 | failed (2487 s), probe defect | I set `enable-ip-masq-agent` without mounting its ConfigMap: agents exit `failed to start ip-masq-agent: failed to add "/etc/config" dir to fsnotify watcher: no such file or directory`. The Helm value `ipMasqAgent.enabled` adds that mount; a config key alone does not. Not a result for fix 3. Raw: `run-b-mesh-4.txt` |
+| 5 | `rke2-probe-mesh-cis`, fix 3 with the ConfigMap mounted | failed (1349 s) at the stock "cross-cluster pod ping" (the CIS profile's default network policy, KUBE-6) | raw: `run-b-mesh-5.txt` |
+
+### Probe 4, run 5: fix 3 makes the address true; a policy then denies by identity
+
+- ip-masq-agent on (`nonMasqueradeCIDRs` 10.0.0.0/8, 172.16.0.0/12; agent
+  list shows those plus link-local): every agent Running.
+- **KVStoreMesh connects**: alpha after 0.3 s, gamma after 6.1 s;
+  `1/1 remote clusters ready | rke2-b: ready, 2 nodes, 8 endpoints,
+  6 identities`.
+- Minutes later both sides are `0/1 ... Waiting for initial connection` again
+  (`1 reconnections`). The drops changed kind: no more `LB src range check`;
+  now `drop (Policy denied) ... identity 132608->106495:
+  10.3.1.231 -> 10.1.0.198:2379` (the peer's KVStoreMesh pod, by its pod
+  address, to the local clustermesh-apiserver pod).
+- Reading: with the pod address kept, the Service's ranges admit it; once
+  the mesh has synced the peer's identities, the source is a REMOTE identity,
+  and the clustermesh-apiserver's policy (CIDR-based) does not admit it.
+  Fix 3 needs the identity rule beside it (admit the peer cluster's
+  `k8s-app=clustermesh-apiserver` by `io.cilium.k8s.policy.cluster`), which
+  run 1 of 2026-11-29 could not show (the source was a link address then).
+- Run 6: fix 3 + the identity rule, then a 3-minute hold check.
