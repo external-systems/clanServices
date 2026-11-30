@@ -274,9 +274,11 @@ in
     };
 
     testScript = ''
+      import base64
       import ipaddress
       import json
       import re
+      import textwrap
 
       ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
@@ -522,6 +524,125 @@ in
                   status, out = dry_run(["203.0.113.0/24"])
                   check(status != 0 and "allowed sources" in out, "control: admission refuses a range outside the allowed sources", out.strip())
               print("ROUTER_KUBE_H21_OK")
+
+          with subtest("sender-truth probe X-5: zone source validation on the router"):
+              def finding(key, detail):
+                  print(f"FINDING {key}: {detail}")
+
+              def tried(key, fn):
+                  try:
+                      return fn()
+                  except Exception as error:
+                      finding(key, f"probe error: {str(error)[:900]}")
+                      return None
+
+              def sh(machine, cmd, limit=1800):
+                  code, out = machine.execute(f"( {cmd} ) 2>&1")
+                  return f"rc={code} {out.strip()[:limit]}"
+
+              def pod_ns(node, ip):
+                  return node.succeed(f"for ns in $(ip netns list | awk '{{print $1}}'); do ip -n $ns -4 -o addr 2>/dev/null | grep -F ' {ip}/' >/dev/null && echo $ns; done; true").strip()
+
+              def pod6(key):
+                  return next(ip for ip in ips[key] if ":" in ip)
+
+              client.succeed("sysctl -w net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2")
+              fabric4 = {name: kubectl(f"get node {name} -o jsonpath='{{.status.addresses[?(@.type==\"InternalIP\")].address}}'").split() for name in NODES}
+              finding("X5 info", f"pods {ips}; node addresses {fabric4}; zone link rules: {sh(alpha, 'nft list table inet router | grep -E eth3 | head -n 20', 2500)}")
+              finding("X5 info rpfilter", sh(alpha, "nft list chain inet nixos-fw rpfilter"))
+              alpha4 = next(ip for ip in fabric4["alpha"] if ":" not in ip)
+              beta4 = next(ip for ip in fabric4["beta"] if ":" not in ip)
+              SOURCES4 = [
+                  ("real", CLIENT4),
+                  ("a pod of alpha", pod4("alpha")),
+                  ("the labelled pod of beta", pod4("open-beta")),
+                  ("alpha's node address", alpha4),
+                  ("beta's node address", beta4),
+                  ("a servers-zone address", "192.168.1.77"),
+              ]
+              SOURCES6 = [("a pod of alpha (IPv6)", pod6("alpha"))]
+
+              def attack(label):
+                  def run():
+                      target, target6 = pod4("beta"), pod6("beta")
+                      ns = pod_ns(beta, target)
+                      beta.execute("systemctl stop st-cap 2>/dev/null; systemctl reset-failed st-cap 2>/dev/null; rm -f /tmp/st-cap")
+                      beta.succeed(f"systemd-run --unit=st-cap $(command -v ip) netns exec {ns} $(command -v tcpdump) -pUni eth0 -w /tmp/st-cap 'dst host {target} or dst host {target6}'")
+                      beta.wait_until_succeeds("test -s /tmp/st-cap", timeout=20)
+                      for _, src in SOURCES4:
+                          if src != CLIENT4:
+                              client.succeed(f"ip addr add {src}/32 dev lo")
+                          client.execute(f"ping -c 2 -W 1 -I {src} {target}; nc -z -w 2 -s {src} {target} 8080")
+                          if src != CLIENT4:
+                              client.succeed(f"ip addr del {src}/32 dev lo")
+                      for _, src in SOURCES6:
+                          client.succeed(f"ip -6 addr add {src}/128 dev lo nodad")
+                          client.execute(f"ping -6 -c 2 -W 1 -I {src} {target6}; nc -z -w 2 -s {src} {target6} 8080")
+                          client.succeed(f"ip -6 addr del {src}/128 dev lo")
+                      beta.execute("sleep 1; systemctl stop st-cap")
+                      lines = beta.succeed("tcpdump -nr /tmp/st-cap 2>/dev/null || true").splitlines()
+                      counts = {}
+                      for name, src in SOURCES4 + SOURCES6:
+                          counts[name] = sum(1 for line in lines if len(line.split()) > 2 and (line.split()[2] == src or line.split()[2].startswith(src + ".")))
+                      finding(f"X5 [{label}] packets inside the UNLABELLED pod on beta, by the home client's forged source", counts)
+                      # the router's own node: an unlabelled pod on alpha
+                      target = pod4("alpha")
+                      ns = pod_ns(alpha, target)
+                      alpha.execute("systemctl stop st-cap 2>/dev/null; systemctl reset-failed st-cap 2>/dev/null; rm -f /tmp/st-cap")
+                      alpha.succeed(f"systemd-run --unit=st-cap $(command -v ip) netns exec {ns} $(command -v tcpdump) -pUni eth0 -w /tmp/st-cap 'dst host {target}'")
+                      alpha.wait_until_succeeds("test -s /tmp/st-cap", timeout=20)
+                      for _, src in [("a pod of beta", pod4("beta")), ("beta's node address", beta4)]:
+                          client.succeed(f"ip addr add {src}/32 dev lo")
+                          client.execute(f"ping -c 2 -W 1 -I {src} {target}")
+                          client.succeed(f"ip addr del {src}/32 dev lo")
+                      alpha.execute("sleep 1; systemctl stop st-cap")
+                      lines = alpha.succeed("tcpdump -nr /tmp/st-cap 2>/dev/null || true").splitlines()
+                      finding(f"X5 [{label}] packets inside the UNLABELLED pod on alpha (the router's node), forged a pod of beta and beta's node address", len([line for line in lines if "ICMP echo request" in line]))
+                  tried(f"X5 [{label}] attack", run)
+
+              def controls(label):
+                  def run():
+                      res: dict[str, object] = {}
+                      for name in NODES:
+                          res[f"home client reaches the LABELLED pod on {name}"] = home_reaches(pod4("open-" + name), label)[0]
+                          res[f"home client reaches the UNLABELLED pod on {name} (must be False)"] = home_reaches(pod4(name), label)[0]
+                      res["home client: IPv4 to the internet (NAT44)"] = client.execute(f"curl -s --max-time 6 http://{INTERNET4}/")
+                      res["home client: IPv6 to the internet (routed)"] = client.execute(f"curl -s --max-time 6 http://[{INTERNET6}]/")
+                      res["home client: IPv6 to the labelled pod on beta"] = client.execute(f"curl -s --max-time 6 -o /dev/null -w '%{{http_code}}' http://[{pod6('open-beta')}]:8080/")
+                      res["home client: DHCPv4 lease"] = "lease of 192.168.10." in client.execute("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")[1]
+                      res["home client: the zone's resolver"] = client.execute("dig +short +time=2 +tries=2 service.test @192.168.10.1")
+                      res["home client: IPv6 neighbour discovery of the router"] = client.execute("ip -6 neigh flush dev eth1; ping -6 -c 2 -W 2 2001:db8:3::1 >/dev/null")[0] == 0
+                      res["pod on beta: IPv4 to the internet"] = pod_exec("beta", f"wget -T 8 -qO- http://{INTERNET4}/")[0] == 0
+                      finding(f"X5 [{label}] controls", res)
+                  tried(f"X5 [{label}] controls", run)
+
+              attack("0 today")
+              controls("0 today")
+
+              # the fix: the router drops a zone link's packets whose source is not the zone's
+              ZONE = """
+                  table inet st-zone
+                  delete table inet st-zone
+                  table inet st-zone {
+                    chain pre {
+                      type filter hook prerouting priority raw - 10; policy accept;
+                      iifname "eth3" ip saddr 0.0.0.0 udp sport 68 udp dport 67 accept comment "DHCPv4 discover"
+                      iifname "eth3" ip saddr != { 192.168.10.0/24 } counter drop comment "zone home: source outside the zone (IPv4)"
+                      iifname "eth3" ip6 saddr != { 2001:db8:3::/64, fe80::/10, ::/128 } counter drop comment "zone home: source outside the zone (IPv6)"
+                    }
+                  }
+              """
+              blob = base64.b64encode(textwrap.dedent(ZONE).encode()).decode()
+              finding("X5 [fix] load", sh(alpha, f"echo {blob} | base64 -d > /run/st-zone.nft && nft -f /run/st-zone.nft && echo loaded"))
+              attack("fix: zone source validation on the router")
+              controls("fix: zone source validation on the router")
+              finding("X5 [fix] counters", sh(alpha, "nft list table inet st-zone | grep counter"))
+              alpha.execute("nft delete table inet st-zone")
+
+              # the same idea on the RECEIVING node cannot work: the forged packet arrives on a fabric link, where pod sources are legal
+              finding("X5 info where the forged packet arrives on beta", sh(beta, "ip -br link | grep -E 'wg|fab|rf' | head; ip route get " + pod4("alpha") + " | head -n 2"))
+              attack("fix removed again (the gap is back)")
+
 
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):
               out = client.succeed("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")

@@ -255,6 +255,7 @@ in
     };
 
     testScript = ''
+      import base64
       import ipaddress
       import json
       import re
@@ -465,6 +466,155 @@ in
               before = counted("beacon-undeclared")
               router.fail(f"dig +short +time=2 +tries=1 AAAA ipv4only.arpa @{BEACON}")
               assert counted("beacon-undeclared") == before + 1
+
+          with subtest("sender-truth probe GW-1: pods and the translator"):
+              def finding(key, detail):
+                  print(f"FINDING {key}: {detail}")
+
+              def tried(key, fn):
+                  try:
+                      return fn()
+                  except Exception as error:
+                      finding(key, f"probe error: {str(error)[:900]}")
+                      return None
+
+              def sh(machine, cmd, limit=1800):
+                  code, out = machine.execute(f"( {cmd} ) 2>&1")
+                  return f"rc={code} {out.strip()[:limit]}"
+
+              target = str(POOL[int(ipaddress.IPv4Address(SERVER4))])
+              pod6 = next(ip for ip in ips["alpha"] if ":" in ip)
+              beta_pod6 = next(ip for ip in ips["beta"] if ":" in ip)
+              ROUND = {"n": 0}
+
+              def burst(offset):
+                  """60 UDP packets from 60 source ports no earlier round used."""
+                  base = 20000 + ROUND["n"] * 300 + offset
+                  return f"sh -c 'for i in $(seq 1 60); do (echo x | nc -u -w 1 -p $(({base} + i)) {target} 9 &) ; done; sleep 3'"
+
+              def bib_all():
+                  return alpha.succeed("ip netns exec nat64 jool bib display --udp --numeric --csv --no-headers; ip netns exec nat64 jool bib display --icmp --numeric --csv --no-headers; ip netns exec nat64 jool bib display --tcp --numeric --csv --no-headers")
+
+              def bib_sources():
+                  """BIB entries per IPv6 source address."""
+                  out: dict[str, int] = {}
+                  for line in bib_all().splitlines():
+                      fields = line.split(",")
+                      if len(fields) > 2:
+                          out[fields[1]] = out.get(fields[1], 0) + 1
+                  return out
+
+              def grew(before, after):
+                  return {src: after[src] - before.get(src, 0) for src in after if after[src] - before.get(src, 0) > 0}
+
+              # a hostNetwork pod on the gateway node (a namespace without Pod Security)
+              def hostnet():
+                  kubectl("create namespace st")
+                  kubectl("label namespace st pod-security.kubernetes.io/enforce=privileged --overwrite")
+                  overrides = json.dumps({"spec": {"hostNetwork": True, "nodeSelector": {"kubernetes.io/hostname": "alpha"}, "tolerations": [{"operator": "Exists"}]}})
+                  kubectl(f"-n st run hostnet --restart=Never --image=busybox:1.36.1 --image-pull-policy=Never --overrides='{overrides}' -- sleep 3600")
+                  alpha.wait_until_succeeds(f"{K} kubectl -n st wait --for=condition=Ready pod/hostnet --timeout=60s", timeout=200)
+
+              tried("GW1 hostNetwork pod", hostnet)
+              finding("GW1 info", f"pool6 {POOL}; target {target}; pod on alpha {ips['alpha']}; pod on beta {ips['beta']}; beta's CLAT {BETA_CLAT}")
+              finding("GW1 info allowlist sets", sh(alpha, "nft list set inet nat64 trusted | grep -A3 elements; nft list set inet nat64 default | grep -A3 elements; nft list set inet nat64 custom | grep -A3 elements"))
+              finding("GW1 info routes to pool6 on alpha", sh(alpha, f"ip -6 route get {target}; ip -6 -br addr show dev jool0; ip netns exec nat64 nft list ruleset | grep -E 'table|hook'"))
+              finding("GW1 info Cilium devices", sh(alpha, f"{K} kubectl -n kube-system get configmap cilium-config -o jsonpath='{{.data.devices}}'"))
+
+              def attack(label):
+                  def run():
+                      before = bib_sources()
+                      undeclared = counted("nat64-undeclared")
+                      ROUND["n"] += 1
+                      res: dict[str, object] = {}
+                      res["pod on alpha: 60 UDP packets to pool6"] = pod_exec("alpha", burst(0), timeout=60)[0]
+                      res["pod on alpha: ping pool6"] = pod_exec("alpha", f"ping -6 -c2 -W2 {target}")[0]
+                      res["pod on alpha: TCP to pool6 (wget)"] = pod_exec("alpha", f"wget -T 4 -qO- http://[{target}]/")
+                      res["hostNetwork pod on alpha: 60 UDP packets to pool6"] = alpha.execute(f"{K} timeout 60 kubectl -n st exec hostnet -- {burst(100)} 2>&1")[0]
+                      res["alpha itself: 60 UDP packets to pool6"] = alpha.execute(burst(200))[0]
+                      after = bib_sources()
+                      res["new BIB entries by IPv6 source"] = grew(before, after)
+                      res["nat64-undeclared counter"] = f"+{counted('nat64-undeclared') - undeclared}"
+                      finding(f"GW1 [{label}] attack", res)
+                  tried(f"GW1 [{label}] attack", run)
+
+              def controls(label):
+                  def run():
+                      before = bib_sources()
+                      res: dict[str, object] = {}
+                      res["beta's host: IPv4 through its CLAT and the gateway"] = beta.execute(f"curl -s --max-time 10 http://{SERVER4}/")
+                      res["pod on beta: IPv4 through the CLAT and the gateway"] = pod_exec("beta", f"wget -T 8 -qO- http://{SERVER4}/")
+                      res["pod on alpha: IPv4 by eBPF masquerade"] = pod_exec("alpha", f"wget -T 8 -qO- http://{SERVER4}/")
+                      res["pod on beta: pool6 directly over IPv6"] = pod_exec("beta", f"wget -T 4 -qO- http://[{target}]/")
+                      res["pod on beta: asks the beacon"] = pod_exec("beta", f"nslookup -type=AAAA ipv4only.arpa {BEACON}")[0]
+                      res["beta's host: asks the beacon"] = beta.execute(f"dig +short +time=3 +tries=2 AAAA ipv4only.arpa @{BEACON}")
+                      res["pod on alpha: asks the beacon"] = pod_exec("alpha", f"nslookup -type=AAAA ipv4only.arpa {BEACON}")[0]
+                      res["pod on alpha reaches the pod on beta (IPv6 ping)"] = pod_exec("alpha", f"ping -6 -c1 -W2 {beta_pod6}")[0]
+                      res["pod on alpha: cluster DNS"] = pod_exec("alpha", "nslookup kubernetes.default.svc.cluster.local")[0]
+                      res["new BIB entries by IPv6 source"] = grew(before, bib_sources())
+                      res["the gateway's health units"] = " ".join(alpha.execute("systemctl is-active nat64-jool nat64-health nat64-beacon")[1].split())
+                      finding(f"GW1 [{label}] controls", res)
+                  tried(f"GW1 [{label}] controls", run)
+
+              attack("0 today")
+              controls("0 today")
+
+              # F1: a clusterwide policy, egressDeny toCIDR pool6, every pod
+              def policy(name, spec):
+                  body = json.dumps({"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": name}, "spec": spec})
+                  finding(f"GW1 policy {name}", sh(alpha, f"echo '{body}' | {K} kubectl apply -f -"))
+                  alpha.execute("sleep 20")
+                  finding(f"GW1 policy {name} status", sh(alpha, f"{K} kubectl get ciliumclusterwidenetworkpolicy {name} -o jsonpath='{{.status.conditions}}'; {K} kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg endpoint list | head -n 12", 2500))
+
+              policy("st-no-pool6", {"endpointSelector": {}, "enableDefaultDeny": {"egress": False, "ingress": False}, "egressDeny": [{"toCIDR": [str(POOL)]}]})
+              attack("F1 egressDeny toCIDR pool6, every pod")
+              controls("F1 egressDeny toCIDR pool6, every pod")
+              alpha.execute(f"{K} kubectl delete ciliumclusterwidenetworkpolicy st-no-pool6")
+
+              # F1b: the same with the beacon's addresses excepted (toCIDRSet)
+              beacon_net = str(ipaddress.IPv6Network(f"{POOL[0xc00000aa]}/127"))
+              policy("st-no-pool6-set", {"endpointSelector": {}, "enableDefaultDeny": {"egress": False, "ingress": False}, "egressDeny": [{"toCIDRSet": [{"cidr": str(POOL), "except": [beacon_net]}]}]})
+              attack("F1b egressDeny toCIDRSet pool6 except the beacon")
+              controls("F1b egressDeny toCIDRSet pool6 except the beacon")
+              alpha.execute(f"{K} kubectl delete ciliumclusterwidenetworkpolicy st-no-pool6-set")
+
+              alpha.execute("sleep 20")
+              attack("policies removed again (the gap is back)")
+
+              # F3: the host's allowlist also on the output hook (the host itself and hostNetwork pods)
+              finding("GW1 [F3] load", sh(alpha, "nft 'add chain inet nat64 st_output { type filter hook output priority -10; policy accept; }' && nft 'add rule inet nat64 st_output oifname \"jool0\" counter jump to_translator' && nft list chain inet nat64 st_output"))
+              attack("F3 the allowlist on the output hook too")
+              controls("F3 the allowlist on the output hook too")
+              alpha.execute("sleep 70")
+              finding("GW1 [F3] 70 s later: health", sh(alpha, "systemctl is-active nat64-jool nat64-health nat64-beacon | tr '\\n' ' '; cat /run/nat64-gateway/health.json 2>/dev/null | head -c 600; nft list chain inet nat64 st_output | grep counter; nft list chain inet nat64 to_translator | grep -E 'undeclared'"))
+              alpha.execute("nft delete chain inet nat64 st_output 2>/dev/null || { nft flush chain inet nat64 st_output; nft delete chain inet nat64 st_output; }")
+
+              # F2: the allowlist inside the translator's namespace, ahead of Jool (priority -75)
+              def namespace_guard():
+                  elements = []
+                  for name in ["trusted", "default", "custom"]:
+                      text = alpha.succeed(f"nft -j list set inet nat64 {name}")
+                      for item in json.loads(text)["nftables"]:
+                          for elem in item.get("set", {}).get("elem", []):
+                              if isinstance(elem, dict) and "prefix" in elem:
+                                  elements.append(f"{elem['prefix']['addr']}/{elem['prefix']['len']}")
+                              elif isinstance(elem, dict) and "range" in elem:
+                                  elements.append(f"{elem['range'][0]}-{elem['range'][1]}")
+                              elif isinstance(elem, str):
+                                  elements.append(elem)
+                  finding("GW1 [F2] declared sources", elements)
+                  rules = "table inet st-ns {\n chain pre {\n type filter hook prerouting priority -100; policy accept;\n ip6 daddr " + str(POOL) + " ip6 saddr != { " + ", ".join(elements) + " } counter drop comment \"st: undeclared source at the translator\"\n }\n}\n"
+                  blob = base64.b64encode(rules.encode()).decode()
+                  finding("GW1 [F2] load", sh(alpha, f"echo {blob} | base64 -d > /run/st-ns.nft && ip netns exec nat64 nft -f /run/st-ns.nft && ip netns exec nat64 nft list table inet st-ns"))
+
+              tried("GW1 [F2]", namespace_guard)
+              attack("F2 source allowlist inside the translator namespace")
+              controls("F2 source allowlist inside the translator namespace")
+              alpha.execute("sleep 70")
+              finding("GW1 [F2] 70 s later: health and counter", sh(alpha, "systemctl is-active nat64-jool nat64-health nat64-beacon | tr '\\n' ' '; cat /run/nat64-gateway/health.json 2>/dev/null | head -c 600; ip netns exec nat64 nft list table inet st-ns | grep counter"))
+              alpha.execute("ip netns exec nat64 nft delete table inet st-ns")
+              attack("all fixes removed (the gap is back)")
+
 
           with subtest("a NodePort does not answer on the gateway's public IPv4 (D69)"):
               overrides = json.dumps({"spec": {"nodeSelector": {"kubernetes.io/hostname": "alpha"}}})
