@@ -2292,6 +2292,75 @@ in {
     };
   };
 
+  # Review probe 2 (KUBE-3, KUBE-2, KUBE-7): what evaluates today.
+  test_probe2 = let
+    overrides = {
+      data-dir = "/srv/elsewhere";
+      write-kubeconfig-mode = "0644";
+      kube-apiserver-arg = [
+        "disable-admission-plugins=ValidatingAdmissionPolicy,MutatingAdmissionPolicy"
+        "anonymous-auth=true"
+        "authorization-mode=AlwaysAllow"
+      ];
+      kubelet-arg = ["anonymous-auth=true" "authorization-mode=AlwaysAllow" "read-only-port=10255"];
+      node-name = "another-name";
+      node-external-ip = "203.0.113.9";
+      bind-address = "0.0.0.0";
+      advertise-address = "203.0.113.9";
+      kube-controller-manager-arg = ["bind-address=0.0.0.0"];
+      etcd-expose-metrics = true;
+      secrets-encryption = false;
+      protect-kernel-defaults = false;
+      datastore-endpoint = "http://elsewhere:2379";
+      disable-network-policy = true;
+      egress-selector-mode = "disabled";
+      kubelet-certificate-authority = "";
+      embedded-registry = true;
+      supervisor-metrics = true;
+      enable-pprof = true;
+      disable-cloud-controller = false;
+      node-taint = ["x=y:NoSchedule"];
+      tls-san-security = false;
+      kube-proxy-arg = ["x"];
+      flannel-iface = "eth0";
+    };
+    evaled = mkEvaled (lib.recursiveUpdate pairInventory {instances.k3s.roles.server.settings.configOverrides = overrides;});
+    alpha = evaled.config.nixosConfigurations.alpha.config;
+    rendered = alpha.clan.kubeClusters.k3s.renderedDistroConfig;
+    noApply = (mkEvaled (lib.recursiveUpdate pairInventory {instances.k3s.roles.server.settings.bootstrap.apply = false;})).config.nixosConfigurations.alpha.config;
+    units = config: lib.filter (n: lib.hasInfix "bootstrap" n || lib.hasInfix "clustermesh-secrets" n) (builtins.attrNames config.systemd.services);
+    etc = config: lib.filter (lib.hasInfix "clan-bootstrap") (builtins.attrNames config.environment.etc);
+  in {
+    expr = {
+      failed = map (a: a.message) (lib.filter (a: !a.assertion) alpha.assertions);
+      passed = lib.genAttrs (builtins.attrNames overrides) (k: rendered.${k} or "NOT RENDERED");
+      ownedKeys = builtins.attrNames alphaPair.clan.kubeClusters.k3s.renderedDistroConfig;
+      applyOff = {
+        failed = map (a: a.message) (lib.filter (a: !a.assertion) noApply.assertions);
+        inherit (noApply) warnings;
+        units = units noApply;
+        etc = etc noApply;
+      };
+      whoApplies = {
+        alphaInit = {
+          units = units alphaTransport;
+          etc = etc alphaTransport;
+        };
+        betaServer = {
+          units = units betaTransport;
+          etc = etc betaTransport;
+          role = betaTransport.services.k3s.role;
+        };
+        gamma = {
+          units = units gammaTransport;
+          etc = etc gammaTransport;
+          role = gammaTransport.services.k3s.role;
+        };
+      };
+    };
+    expected = {};
+  };
+
   # D78 (owner decision O4): every namespace enforces `baseline` unless
   # labelled; the API server writes a metadata audit log. The service's
   # API server flags come first; an operator entry for what it owns is

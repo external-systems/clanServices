@@ -28,6 +28,8 @@
   lib,
   inputs,
   distro,
+  # review probe: rke2 `profile = "cis"` on both clusters
+  profile ? null,
 }: let
   k3s = distro == "k3s";
   clusterA = "${distro}-a";
@@ -44,18 +46,24 @@
   marker = lib.toUpper distro;
   # One server and one agent per cluster (SPEC.md §6.12: two servers are
   # refused); the mesh apiserver runs on both nodes.
-  clusterSettings = id: {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
-    cilium.id = id;
-    mesh.placement = "all";
-  };
+  clusterSettings = id:
+    {
+      network.fabric = {
+        service = "routed-fabric";
+        instance = "mesh";
+      };
+      cilium.id = id;
+      mesh.placement = "all";
+    }
+    // lib.optionalAttrs (profile != null) {inherit profile;};
   # k3s-only FRR debug line in fail_dump.
   frrDump = lib.optionalString k3s "\n        \"vtysh -c 'show bgp neighbors ::1' >&2 || true\",";
 in {
-  name = "${distro}-clustermesh";
+  name = "${distro}-${
+    if profile != null
+    then "probe-mesh-cis"
+    else "clustermesh"
+  }";
 
   clan = {
     directory = ./.;
@@ -220,6 +228,8 @@ in {
         pkgs.kubectl
         pkgs.cilium-cli
         pkgs.socat
+        pkgs.tcpdump
+        pkgs.jq
       ];
       services.${distro}.images = [(busyboxImage pkgs)];
     };
@@ -231,6 +241,8 @@ in {
   };
 
   testScript = ''
+    import json
+
     def fail_dump(m):
         for cmd in [
             "ip -br addr >&2",
@@ -362,6 +374,8 @@ in {
             alpha.wait_until_succeeds("cilium clustermesh status | grep '${clusterB}' >/dev/null", timeout=300)
             gamma.wait_until_succeeds("cilium clustermesh status | grep '${clusterA}' >/dev/null", timeout=300)
 
+    ${lib.optionalString (profile != null) (builtins.readFile ./probe-mesh3.py)}
+    ${lib.optionalString (profile == null) (builtins.readFile ./probe-mesh2.py)}
         with subtest("cross-cluster pod ping over native routed paths"):
             # --- cross-cluster pod connectivity (native routed pod paths) ------
             alpha.succeed("kubectl run pinger-a --image=busybox:1.36.1 --restart=Never --command -- sleep 3600")

@@ -39,6 +39,8 @@
   inputs,
   nodes,
   distro,
+  # review probe: the distro's stock add-ons (Traefik on k3s)
+  distroDefaults ? false,
 }: let
   k3s = distro == "k3s";
   nodeAddress = {
@@ -117,7 +119,11 @@
   # every port a hostile actor would try first
   interesting = "22,179,2379-2381,4240,4244,4245,6443,7443,8404,8443,9345,9963,10248-10259";
 in {
-  name = "${distro}-hostile";
+  name = "${distro}-${
+    if distroDefaults
+    then "probe-open"
+    else "hostile"
+  }";
 
   clan = {
     directory = ./.;
@@ -181,6 +187,7 @@ in {
               };
               cilium.id = 1;
               inherit pools nodePorts;
+              distroDefaults.enable = distroDefaults;
             };
             machines.alpha.settings.clusterInit = true;
           };
@@ -192,6 +199,7 @@ in {
               };
               cilium.id = 1;
               inherit pools nodePorts;
+              distroDefaults.enable = distroDefaults;
             };
             machines.beta = {};
           };
@@ -235,9 +243,13 @@ in {
         pkgs.netcat-openbsd
         pkgs.conntrack-tools
         pkgs.openssl
+        pkgs.jq
+        pkgs.python3
       ];
+      environment.etc."probe-send.py".source = ./probe-send.py;
     };
     tools = pkgs: [
+      pkgs.python3
       pkgs.nmap
       pkgs.netcat-openbsd
       pkgs.curl
@@ -249,6 +261,7 @@ in {
     mallory = {pkgs, ...}: {
       imports = [(fixture nodeAddress.mallory {})];
       environment.systemPackages = tools pkgs;
+      environment.etc."probe-send.py".source = ./probe-send.py;
       virtualisation = {
         cores = 1;
         memorySize = 1536;
@@ -258,6 +271,7 @@ in {
       imports = [(fixture outsider {withBase = true;})];
       networking.firewall.enable = false;
       environment.systemPackages = tools pkgs;
+      environment.etc."probe-send.py".source = ./probe-send.py;
       virtualisation = {
         cores = 2;
         memorySize = 1024;
@@ -266,6 +280,7 @@ in {
   };
 
   testScript = ''
+    import base64
     import json
     import re
 
@@ -1071,6 +1086,9 @@ in {
             closed = seconds_until(outsider, f"! nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
             verdict("K05d the pod on alpha refuses the outsider again once the namespace label is gone", closed is not None, f"refused after {closed} s")
 
+    ${builtins.readFile ./probe-setup.py}
+    ${lib.optionalString (!distroDefaults) (builtins.readFile ./probe2.py + builtins.readFile ./probe4.py)}
+    ${lib.optionalString distroDefaults (builtins.readFile ./probe3.py)}
         print("HOSTILE SUMMARY")
         for key, safe, detail in RESULTS:
             print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))

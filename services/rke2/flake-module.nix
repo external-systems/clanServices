@@ -85,6 +85,10 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
+    rke2-probe-mesh-cis = {
+      imports = [./tests/vm/probe-mesh-cis.nix];
+      inherit clan;
+    };
     rke2-clustermesh = {
       imports = [./tests/vm/clustermesh.nix];
       inherit clan;
