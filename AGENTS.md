@@ -35,8 +35,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   Python helpers (health check, CLAT follower, prefix hook) and the
   fixed names (`names.nix`). One translator, one CLAT and one router per
   machine; the services assert it. It also holds the fixture suites
-  (`tests/vm/*.nix`, registered in its `flake-module.nix`): dual WAN
-  (frozen), the WAN link, IPv6-only hosts and clusters behind a
+  (`tests/vm/*.nix`, registered in its `flake-module.nix`): the WAN link, IPv6-only hosts and clusters behind a
   provider's NAT64 and DNS64, `<distro>-clat` and `nat-gateway-kube`,
   which run on the services (`k3s-clat-mapped` keeps its fixtures). Our
   own DNS64 is removed (`specs/gateway.md` G4). A new design
@@ -71,7 +70,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `observe`, `print_versions`, `seconds_until`, `holds_for`,
   `state_dump_on_failure`; use them in new suites).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (57 in all; `vm-test --list` counts them)
+  `flake-module.nix` (56 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`
@@ -107,6 +106,9 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   suites and controls, what each suite proves.
 - `specs/use-cases.md` — the owner's six use cases, the fleet shape and
   the shared words. Every clause of the contract serves one of them.
+- `specs/evidence/<date>/` — probe reports, raw result lines and
+  prototype patches. Facts only, never the contract. `specs/probe-plan.md`
+  lists the probes still to run and the rules for running them.
 - There is no history folder. Old text lives in git (commit `07b4427`
   holds the old `SPEC.md` and the round-61 design files).
 - The specs are living: bootstrap + data plane only. Ingress,

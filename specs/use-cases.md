@@ -93,7 +93,7 @@ It is not a raw throughput number.
 | T9 | "Kubernetes off" mode | Agents always. Servers while the others keep quorum: the operator's duty, a stated limit. N4 changes. |
 | T10 | Scrape allowance (UC6) | A typed list of source machine and ports, rendered into the firewall matrix and the pod guards. No blanket `admin`. |
 | T11 | `mesh.exposure = external-load-balancer` | Deleted. ClusterMesh is reached on a private fabric address (or node ports). |
-| T12 | Dual WAN | Not now. Needed later for an office site with two carriers: G16 and G17 stay `planned`, the `gateway-dual-wan` suite stays frozen. |
+| T12 | Dual WAN | Not now. Needed later for an office site with two carriers: G16 and G17 stay `planned`. The `gateway-dual-wan` suite is deleted (git keeps it: `lib/gateway/tests/vm/dual-wan.nix` at `07b4427`). |
 | T13 | Steam Deck `developer` mode | IfState with iwd. |
 
 Also decided: Q1 to Q7 of the contract §13 are accepted as proposed.

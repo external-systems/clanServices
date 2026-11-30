@@ -254,8 +254,8 @@ large sites, not at home.
 ## A second WAN
 
 Planned, not built. The service takes exactly one WAN port. The
-mechanism below runs in the suite `gateway-dual-wan` on a test
-stand-in, not on the service.
+mechanism below was proven once on a test stand-in (the deleted suite
+`gateway-dual-wan`, in git), not on the service.
 
 **One router, two WANs** (fiber plus a SIM or satellite modem):
 

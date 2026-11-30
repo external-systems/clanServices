@@ -493,7 +493,6 @@ Fixtures (`lib/gateway/tests/vm/`) prove a mechanism, not service code.
 
 | Suite | Fixture | Proves | Marker |
 |---|---|---|---|
-| `gateway-dual-wan` | `dual-wan.nix` (frozen) | G16's mechanism: two DHCPv4 WANs, failover without a route change | `GATEWAY_DUAL_WAN_OK` |
 | `gateway-wan` | `wan.nix` | netif N43 (MAC override), N44 (VLAN 0) | `GATEWAY_WAN_OK` |
 | `netif-v6only` | `v6only-host.nix`, `nat64-gateway.nix` (a provider's NAT64 and DNS64, a fixture CLAT) | netif N45 on a provider network. Not the `nat-gateway` service (gap GW-2) | `NETIF_V6ONLY_OK` |
 | `k3s-v6only`, `rke2-v6only` | `v6only-join.nix` | D67: the `join` contract on IPv6-only NICs behind a provider's NAT64 and DNS64 | `<DISTRO>_V6ONLY_OK` |

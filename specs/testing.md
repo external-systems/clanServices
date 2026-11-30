@@ -17,7 +17,7 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 57 suites are registered (§4). `vm-test --list` prints them.
+- 56 suites are registered (§4). `vm-test --list` prints them.
 - Test vars are generated during evaluation. There is no update-vars
   step and nothing to commit.
 - k3s and rke2 suites that test one contract share a body in
@@ -145,7 +145,6 @@ Authority: `specs/gateway.md` §5.
 | `nat-gateway-hostile` | What an attacker cannot make it do |
 | `router` | The router service: zones, WAN, prefix delegation |
 | `hostile-router` | Hostile actors against the router |
-| `gateway-dual-wan` | Two WANs, upstream failure with the cable in (fixture suite, frozen) |
 | `gateway-wan` | The WAN link: MAC override, VLAN 0 |
 | `netif-v6only` | A host with IPv6 only behind a provider's NAT64 |
 | `k3s-v6only`, `rke2-v6only` | The join suite on an IPv6-only underlay (D67) |

@@ -510,7 +510,6 @@ Each suite's final marker is `<SUITE>_OK`. Suites live under `legacyPackages.<sy
 | `netif-desktop` | KDE on NetworkManager with a static dual-stack profile; an unknown wired network behind the declared link; Tailscale; the same link on IfState after a reboot. |
 | `netif-v6only` (in `lib/gateway`) | An IPv6-only machine: boot, apply, reboot, path MTU discovery, the guard over IPv6. |
 | `gateway-wan` (in `lib/gateway`) | `mac` on a physical WAN link and a VLAN 0 child. |
-| `gateway-dual-wan` (in `lib/gateway`, frozen) | A router with one dead WAN commits; both dead fail. Runs with the fixture route `wan-routes` (NETIF-3). |
 
 ### 9.2 Checks
 

@@ -5,7 +5,8 @@ The index. Start here, then read the one file your change touches.
 | You want | Read |
 | --- | --- |
 | What the services promise about packets, guards and network changes | `specs/data-plane-contract.md` (the contract: clause ids `DP-…`, status today, proof) |
-| The facts behind the contract (review and VM probes of 2026-11-29) | `specs/review-2026-11-29.md` |
+| The facts behind the contract (review and VM probes of 2026-11-29) | `specs/review-2026-11-29.md`; the reports, raw lines and prototype patches: `specs/evidence/` |
+| The probes still to run before the build, and how to run them | `specs/probe-plan.md` |
 | The current design of one area: model, options, decisions, suites | `specs/kube.md`, `specs/routed-fabric.md`, `specs/netif.md`, `specs/gateway.md`, `specs/remote-builder.md` |
 | A repo-wide decision by id (D1 to D79, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, and what each suite proves | `specs/testing.md` |

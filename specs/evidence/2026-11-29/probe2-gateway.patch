@@ -1,0 +1,1418 @@
+diff --git a/lib/gateway/clat-follow.py b/lib/gateway/clat-follow.py
+index 41d19e2..0b9f1c0 100644
+--- a/lib/gateway/clat-follow.py
++++ b/lib/gateway/clat-follow.py
+@@ -160,6 +160,21 @@ def live_pool6(jool):
+         return True, None
+ 
+ 
++def undeclared_source(beacons, declared):
++    """probe2 GW-6 (prototype): the source address this machine uses
++    towards a beacon when it is in none of its declared sources (the
++    gateways drop such a question in silence), else None."""
++    for beacon in beacons:
++        try:
++            shown = subprocess.run(["ip", "-6", "-j", "route", "get", beacon], capture_output=True, text=True, timeout=5)
++            source = ipaddress.IPv6Address(json.loads(shown.stdout)[0]["prefsrc"])
++        except (ValueError, KeyError, IndexError, TypeError, subprocess.TimeoutExpired):
++            continue
++        if not any(source in network for network in declared):
++            return source
++    return None
++
++
+ def pace(started, period):
+     time.sleep(max(0.0, started + period - time.monotonic()))
+ 
+@@ -169,6 +184,8 @@ def follow(config):
+     beacons = {str(ipaddress.IPv6Address(entry["address"])): ipaddress.IPv6Network(entry["pool6"]) for entry in config["beacons"]}
+     follower = Follower(beacons, config["missing"])
+     jool = ["ip", "netns", "exec", config["netns"], "jool_siit", "-i", config["instance"], "global"]
++    declared = [ipaddress.IPv6Network(source, strict=False) for source in config.get("sources", [])]
++    silent = 0
+     while True:
+         started = time.monotonic()
+         exists, pool6 = live_pool6(jool)
+@@ -188,6 +205,15 @@ def follow(config):
+                 follower.moved(server, prefix, pool6)
+             else:
+                 follower.failed(prefix, error)
++        # probe2 GW-6 (prototype): every beacon is silent. When this
++        # machine asks from an address the gateways do not know, it will
++        # stay silent for ever: say so and end as a failed unit.
++        silent = silent + 1 if follower.said == "alone" else 0
++        if declared and silent >= 5:
++            source = undeclared_source(beacons, declared)
++            if source is not None:
++                print(f"clat-follow: UNDECLARED SOURCE: this machine asks the beacons from {source}, which is not one of its declared sources ({', '.join(str(network) for network in declared)}). The gateways drop the question, so the CLAT would never follow a live gateway. Declare the address (the client's `sources`) or give the uplink a static address.")
++                sys.exit(78)
+         pace(started, 2 if follower.said == "healthy" else 1.5)
+ 
+ 
+diff --git a/lib/gateway/clat.nix b/lib/gateway/clat.nix
+index 6761f62..562e675 100644
+--- a/lib/gateway/clat.nix
++++ b/lib/gateway/clat.nix
+@@ -59,7 +59,7 @@
+   '';
+   followScript = pkgs.writeText "clat-follow.py" (builtins.readFile ./clat-follow.py);
+   followConfig = pkgs.writeText "clat-follow.json" (builtins.toJSON {
+-    inherit (cfg) beacons;
++    inherit (cfg) beacons sources;
+     missing = cfg.followAfter;
+     inherit netns instance;
+   });
+@@ -96,6 +96,18 @@ in {
+       });
+       description = "The gateways: each one's beacon address and its /96.";
+     };
++    # probe2 GW-6 (prototype)
++    sources = mkOption {
++      type = types.listOf types.str;
++      default = [];
++      description = "The machine's IPv6 sources that the gateways' allowlist holds. The follower fails loudly when it asks the beacons from another address. Empty: no check.";
++    };
++    # probe2 GW-2 (prototype): one CLAT, three modes; this is "provider"
++    provider = mkOption {
++      type = types.bool;
++      default = false;
++      description = "The /96 is a provider's NAT64 prefix (static): no gateway of ours, no beacon, no follower. `pool6` stays what it is.";
++    };
+     followAfter = mkOption {
+       type = types.ints.positive;
+       default = 60;
+@@ -129,7 +141,7 @@ in {
+     clanServices.gateway.clat.files = {inherit guard;};
+     assertions = [
+       {
+-        assertion = cfg.beacons != [];
++        assertion = cfg.provider || cfg.beacons != [];
+         message = "nat-gateway: the CLAT has no gateway to follow";
+       }
+       {
+@@ -160,7 +172,7 @@ in {
+       content = ''
+         set gateways {
+           type ipv6_addr; flags interval; auto-merge;
+-          elements = { ${lib.concatMapStringsSep ", " (beacon: beacon.pool6) cfg.beacons} }
++          elements = { ${lib.concatStringsSep ", " (lib.optional cfg.provider cfg.pool6 ++ map (beacon: beacon.pool6) cfg.beacons)} }
+         }
+         ${ranges.sets}
+         chain forward {
+@@ -323,7 +335,7 @@ in {
+       # one failed restart stopped the follower for good ("dependency
+       # failed" is no failure that `Restart` covers). The follower waits
+       # by itself while there is no CLAT instance.
+-      ${names.clat.follow} = {
++      ${names.clat.follow} = lib.mkIf (!cfg.provider) {
+         description = "CLAT follower: pool6 on a live gateway (specs/gateway.md G23)";
+         wantedBy = ["multi-user.target"];
+         after = ["${names.clat.jool}.service"];
+@@ -341,6 +353,8 @@ in {
+             Restart = "always";
+             RestartSec = 1;
+             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_SYS_ADMIN"];
++            # probe2 GW-6: an undeclared source ends the unit as failed
++            RestartPreventExitStatus = 78;
+           };
+         unitConfig.StartLimitIntervalSec = 0;
+       };
+diff --git a/lib/gateway/flake-module.nix b/lib/gateway/flake-module.nix
+index c5b2d00..0378d80 100644
+--- a/lib/gateway/flake-module.nix
++++ b/lib/gateway/flake-module.nix
+@@ -93,6 +93,11 @@ in {
+           };
+       };
+     };
++    # probe2 GW-2 (throwaway): netif-v6only's topology on the service's CLAT
++    probe-clat-provider = {
++      imports = [./tests/vm/probe-clat-provider.nix];
++      clan.modules.netif = netif;
++    };
+     netif-v6only = {
+       imports = [./tests/vm/v6only-host.nix];
+       clan.modules.netif = netif;
+diff --git a/lib/gateway/nat64-health.py b/lib/gateway/nat64-health.py
+index 9adb842..5c85c46 100644
+--- a/lib/gateway/nat64-health.py
++++ b/lib/gateway/nat64-health.py
+@@ -66,9 +66,15 @@ def answering(targets):
+     """The targets that answer one ping, asked at once: a round lasts
+     about a second, however many targets there are. A ping that hangs
+     is killed and counts as no answer."""
++    # probe2 GW-3 (prototype, behind a flag file): one fixed ICMP id per
++    # target, so the check holds len(targets) entries of pool4 for good
++    # instead of a new one for every ping
++    fixed = os.path.exists(os.path.join(os.path.dirname(STATE), "probe-fixed-id"))
+     pings = {
+-        target: subprocess.Popen(["ping", "-c1", "-W1", str(embed(target))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+-        for target in targets
++        target: subprocess.Popen(
++            ["ping", "-c1", "-W1", *(["-e", str(1000 + index)] if fixed else []), str(embed(target))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
++        )
++        for index, target in enumerate(targets)
+     }
+     alive = []
+     for target, ping in pings.items():
+diff --git a/lib/gateway/nat64.nix b/lib/gateway/nat64.nix
+index 9e2f362..9d9359e 100644
+--- a/lib/gateway/nat64.nix
++++ b/lib/gateway/nat64.nix
+@@ -549,10 +549,16 @@ in {
+         };
+         script = ''
+           canon() { python3 -c 'import ipaddress, sys; print(ipaddress.IPv6Network(sys.argv[1], strict=False))' "$1"; }
++          # probe2 GW-5 (instrumentation): what the namespace is before
++          # this unit touches it, and when each step ran (uptime)
++          stamp() { echo "probe2 GW5 t=$(cut -d' ' -f1 /proc/uptime) $*"; }
++          stamp "unit start; netns file changed at uptime $(python3 -c 'import os,sys,time; print(round(os.stat("/run/netns/${netns}").st_ctime - (time.time() - float(open("/proc/uptime").read().split()[0])), 2))'); ns id $(stat -L -c %i /run/netns/${netns}); forwarding v4=$(ip netns exec ${netns} sysctl -n net.ipv4.conf.all.forwarding) v6=$(ip netns exec ${netns} sysctl -n net.ipv6.conf.all.forwarding); tables: $(ip netns exec ${netns} nft list tables | tr '\n' ' '); jool module loaded: $(grep -c '^jool ' /proc/modules || true); links: $(ip -n ${netns} -br addr | tr -s ' ' | tr '\n' ';')"
+           modprobe jool
++          stamp "modprobe jool done; instances: $(ip netns exec ${netns} jool instance display --csv --no-headers 2>&1 | tr '\n' ' ')"
+           # The guard first, in one transaction: there is no moment with
+           # an instance and no guard, and a start replaces it whole
+           ip netns exec ${netns} nft -f ${guard}
++          stamp "guard loaded"
+           # Jool translates in prerouting and sends with dst_output(): it
+           # needs no forwarding in the namespace (probe P2). Off, the
+           # namespace's kernel cannot forward what Jool hands back.
+@@ -570,6 +576,7 @@ in {
+           fi
+           if ! ip netns exec ${netns} jool instance display | grep -w default >/dev/null; then
+             ip netns exec ${netns} jool instance add default --netfilter --pool6 ${cfg.pool6}
++            stamp "instance added"
+           fi
+           # G3: pool4 is checked at every start, not only when the
+           # instance is made: a start killed half way or one failed `add`
+diff --git a/lib/gateway/router.nix b/lib/gateway/router.nix
+index 188cb4d..d4547e3 100644
+--- a/lib/gateway/router.nix
++++ b/lib/gateway/router.nix
+@@ -59,7 +59,8 @@
+       zone = zoneOf link;
+       dns = zone.dns.ipv4 != null || zone.dns.ipv6 != null;
+     in {
+-      tcp = lib.optional dns 53 ++ lib.optional zone.ssh 22;
++      # probe2 X-2 (prototype): the ports sshd listens on, not a fixed 22
++      tcp = lib.optional dns 53 ++ lib.optionals zone.ssh config.services.openssh.ports;
+       udp = lib.optional dns 53 ++ lib.optional (zone.dhcp4 != null) 67;
+     })
+     // {
+diff --git a/lib/gateway/tests/vm/probe-clat-provider.nix b/lib/gateway/tests/vm/probe-clat-provider.nix
+new file mode 100644
+index 0000000..869c8af
+--- /dev/null
++++ b/lib/gateway/tests/vm/probe-clat-provider.nix
+@@ -0,0 +1,443 @@
++# netif-v6only (specs/netif.md N45, U13; specs/gateway.md G4, G23, §10.6).
++#
++#   static  ── vlan 1 ── provider ── vlan 2 ── server4 (IPv4 only)
++#   slaac   ── vlan 3 ──────┘
++#
++# `static` is a cloud machine as a provider hands it out: one /64, the
++# gateway fe80::1, no router advertisement, no DHCP. `slaac` learns its
++# address and default route from router advertisements. Both use the
++# provider's DNS64 and NAT64 (G4) and run a CLAT (G23) for IPv4 literals.
++#
++# The suite pins, for both machines, after boot, after an IfState apply
++# and after a reboot:
++#   - N45: netif brings a machine with no IPv4 on its NIC online: an
++#     IPv6 default route, IPv6 nameservers only, the guard content with
++#     a link-local gateway, nothing failed, an apply changes nothing.
++#   - G4: a name with only an A record is reached through DNS64 and
++#     NAT64 (ping, 2 MB down and up).
++#   - G23: an IPv4 literal is reached through the CLAT (the same), and
++#     what the path MTU is through both translators.
++# The CLAT address of `static` is routed to it by the provider; the one
++# of `slaac` is answered for by proxy NDP, because nobody routes a
++# second address to a machine on an advertised /64.
++{
++  inputs,
++  lib,
++  ...
++}: let
++  ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
++  base = import ../../../ifstate.nix {inherit ifstateOverlay;};
++  echo = import ./echo.nix;
++  pool = "2001:db8:64:0:64::/96";
++  dns = "2001:db8:64::53";
++
++  # `udp-echo ADDRESS SIZE`: one datagram to port 7 that must come back
++  # whole. The kernel may fragment it (no DF).
++  udpEcho = pkgs:
++    pkgs.writers.writePython3Bin "udp-echo" {} ''
++      import socket
++      import sys
++
++      address, size = sys.argv[1], int(sys.argv[2])
++      family = socket.AF_INET6 if ":" in address else socket.AF_INET
++      sock = socket.socket(family, socket.SOCK_DGRAM)
++      if family == socket.AF_INET:
++          # IP_MTU_DISCOVER = IP_PMTUDISC_DONT
++          sock.setsockopt(socket.IPPROTO_IP, 10, 0)
++      sock.settimeout(3)
++      sock.sendto(b"x" * size, (address, 7))
++      got = sock.recv(65535)
++      assert len(got) == size, f"sent {size} bytes, got {len(got)}"
++      print(f"{size} bytes echoed")
++    '';
++  udpServer = pkgs:
++    pkgs.writers.writePython3 "udp-echo-server" {} ''
++      import socket
++
++      sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++      sock.bind(("0.0.0.0", 7))
++      while True:
++          data, peer = sock.recvfrom(65535)
++          sock.sendto(data, peer)
++    '';
++
++  clatAddress = {
++    static = "2001:db8:aa::c1a7";
++    slaac = "2001:db8:bb::c1a7";
++  };
++
++  # probe2 GW-2: the SERVICE's CLAT module (lib/gateway/clat.nix) with
++  # the prototype option `provider`, in place of the fixture CLAT.
++  machine = {
++    address,
++    proxy,
++  }: {pkgs, ...}: {
++    imports = [../../default.nix];
++    virtualisation = {
++      cores = 1;
++      memorySize = 1024;
++    };
++    services.openssh.enable = true;
++    environment.systemPackages = [
++      pkgs.curl
++      pkgs.dig
++      pkgs.jq
++      pkgs.tcpdump
++      pkgs.ndisc6
++      pkgs.python3
++      (udpEcho pkgs)
++    ];
++    environment.etc."probe2/clat-follow.py".source = ../../clat-follow.py;
++    clanServices.gateway.clat = {
++      enable = true;
++      inherit address;
++      pool6 = pool;
++      provider = true;
++      proxyNdp = lib.optional proxy "eth1";
++    };
++  };
++in {
++  name = "probe-clat-provider";
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory = {
++      machines = {
++        static = {};
++        slaac = {};
++        provider = {};
++        server4 = {};
++      };
++      instances.uplink = {
++        module.name = "netif";
++        module.input = "self";
++        roles.default.machines = {
++          static.settings.links.uplink = {
++            interface = "eth1";
++            static.ipv6 = ["2001:db8:aa::1/64"];
++            gateway.ipv6 = "fe80::1";
++            nameservers = [dns];
++            ra = false;
++          };
++          slaac.settings.links.uplink = {
++            interface = "eth1";
++            # address and default from the provider's advertisement (N48)
++            ra = true;
++            nameservers = [dns];
++          };
++        };
++      };
++    };
++  };
++
++  nodes = {
++    static = {
++      imports = [
++        (machine {
++          address = clatAddress.static;
++          proxy = false;
++        })
++      ];
++      virtualisation.vlans = [1];
++    };
++    slaac = {
++      imports = [
++        (machine {
++          address = clatAddress.slaac;
++          proxy = true;
++        })
++      ];
++      virtualisation.vlans = [3];
++    };
++
++    provider = {
++      imports = [
++        (import ./nat64-gateway.nix {
++          inherit base pool;
++          allow = "{ 2001:db8:aa::/64, 2001:db8:bb::/64 }";
++          inside = ["fe80::1/64"];
++          outside = ["198.51.100.1/24"];
++          routes = [
++            {
++              to = "2001:db8:aa::/64";
++              dev = "eth1";
++            }
++            # the cloud routes the machine's CLAT address to the machine
++            {
++              to = "${clatAddress.static}/128";
++              via = "2001:db8:aa::1";
++            }
++          ];
++          corefile = ''
++            . {
++              bind ${dns}
++              hosts {
++                198.51.100.80 web.test
++                192.0.0.170 ipv4only.arpa
++                192.0.0.171 ipv4only.arpa
++              }
++              dns64 {
++                prefix ${pool}
++              }
++              errors
++            }
++          '';
++        })
++      ];
++      virtualisation.vlans = lib.mkForce [
++        1
++        2
++        3
++      ];
++      networking.ifstate.settings.interfaces = {
++        eth3 = {
++          addresses = ["2001:db8:bb::1/64"];
++          link = {
++            kind = "physical";
++            state = "up";
++          };
++        };
++        dns0 = {
++          addresses = ["${dns}/128"];
++          link = {
++            kind = "dummy";
++            state = "up";
++          };
++        };
++      };
++      services.radvd = {
++        enable = true;
++        config = ''
++          interface eth3 {
++            AdvSendAdvert on;
++            prefix 2001:db8:bb::/64 { };
++            nat64prefix ${pool} { };
++          };
++        '';
++      };
++    };
++
++    server4 = {pkgs, ...}: {
++      imports = [base];
++      virtualisation = {
++        cores = 1;
++        memorySize = 1024;
++        vlans = [2];
++      };
++      networking = {
++        firewall.enable = false;
++        ifstate.settings.interfaces.eth1 = {
++          addresses = ["198.51.100.80/24"];
++          link = {
++            kind = "physical";
++            state = "up";
++          };
++        };
++      };
++      systemd.services = {
++        echo = {
++          wantedBy = ["multi-user.target"];
++          serviceConfig.ExecStart = "${lib.getExe pkgs.python3} ${echo pkgs [80]}";
++        };
++        udp-echo = {
++          wantedBy = ["multi-user.target"];
++          serviceConfig.ExecStart = udpServer pkgs;
++        };
++      };
++    };
++  };
++
++  testScript = ''
++    ${import ../../../../tests/suite-lib.nix}
++    ${import ../../../../tests/ifstate-noop.nix}
++    import json
++
++    DNS = "${dns}"
++    SERVER4 = "198.51.100.80"
++    # web.test has only an A record: what DNS64 makes of it
++    MAPPED = "2001:db8:64:0:64:0:c633:6450"
++    # the server sees the gateway's public IPv4 address on both paths
++    SEEN = "::ffff:198.51.100.1"
++    PREFIX = {"static": "2001:db8:aa::1/", "slaac": "2001:db8:bb:"}
++    CLAT = ${builtins.toJSON clatAddress}
++    BY_NAME = "-6 http://web.test"
++    LITERAL = f"http://{SERVER4}"
++
++
++    def jool_stats(machine, command):
++        lines = machine.succeed(f"{command} stats display").splitlines()
++        pairs = (line.rpartition(":") for line in lines if ":" in line)
++        return {key.strip(): int(value) for key, _, value in pairs if value.strip().isdigit()}
++
++
++    def clat_translated(machine):
++        return jool_stats(machine, "ip netns exec clat jool_siit -i clat").get("JSTAT_SUCCESS", 0)
++
++
++    def nameservers(machine, path):
++        return machine.succeed(f"awk '$1 == \"nameserver\" {{print $2}}' {path}").split()
++
++
++    def two_megabytes(machine, tag, target):
++        """2 MB down and up; the bound is far above the 0.06 s sample of
++        specs/gateway.md §10.1."""
++        size, seconds = machine.succeed(
++            f"curl -sS --max-time 30 -o /dev/null -w '%{{size_download}} %{{time_total}}' {target}/big"
++        ).split()
++        assert size == "2000000", f"{tag}: downloaded {size} bytes from {target}"
++        assert float(seconds) < 10, f"{tag}: 2 MB down took {seconds} s"
++        got, sent = machine.succeed(
++            f"head -c 2000000 /dev/zero | curl -sS --max-time 30 -H 'Expect:' --data-binary @- -w ' %{{time_total}}' {target}/"
++        ).split()
++        assert got == "2000000", f"{tag}: the server received {got} bytes through {target}"
++        assert float(sent) < 10, f"{tag}: 2 MB up took {sent} s"
++        print(f"FINDING {tag}: 2 MB through {target}: down {seconds} s, up {sent} s")
++
++
++    def assert_online(machine, tag):
++        """N45: no IPv4 on the NIC, and netif is content."""
++        name = machine.name
++        machine.wait_until_succeeds(f"ip -6 -o addr show dev eth1 scope global | grep '{PREFIX[name]}' >/dev/null", timeout=120)
++        machine.wait_until_succeeds("systemctl is-active clat.service >/dev/null", timeout=120)
++        machine.wait_until_succeeds("ip -6 route show default | grep 'dev eth1' >/dev/null", timeout=60)
++        observe(f"{tag}: addresses and routes", machine, "ip -br addr; echo v4:; ip -4 route; echo v6:; ip -6 route | grep -v '^fe80'")
++        assert machine.succeed("ip -4 -o addr show dev eth1").strip() == "", f"{tag}: an IPv4 address on the NIC"
++        ipv4 = sorted(
++            (link["ifname"], info["local"])
++            for link in json.loads(machine.succeed("ip -j -4 addr show"))
++            for info in link["addr_info"]
++        )
++        assert ipv4 == [("clat0", "192.0.0.1"), ("lo", "127.0.0.1")], f"{tag}: IPv4 addresses {ipv4}"
++        default4 = " ".join(machine.succeed("ip -4 route show default").split())
++        assert default4 == "default via 192.0.0.2 dev clat0 mtu 1480", f"{tag}: IPv4 default route: {default4}"
++        default6 = json.loads(machine.succeed("ip -j -6 route show default"))
++        assert len(default6) == 1, f"{tag}: IPv6 default routes {default6}"
++        route = default6[0]
++        assert route["dev"] == "eth1" and route["metric"] == 100, f"{tag}: {route}"
++        if name == "static":
++            assert route["gateway"] == "fe80::1" and route.get("protocol") != "ra", f"{tag}: {route}"
++        else:
++            assert route["gateway"].startswith("fe80::") and route.get("protocol") == "ra", f"{tag}: {route}"
++        # the guard accepts a link-local gateway, and nothing failed
++        machine.wait_until_succeeds("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null", timeout=120)
++        failed = machine.succeed("systemctl --failed --no-legend --plain").strip()
++        assert failed == "", f"{tag}: failed units: {failed}"
++        # DNS: IPv6 nameservers only
++        machine.wait_until_succeeds(f"grep '{DNS}' /run/systemd/resolve/resolv.conf >/dev/null", timeout=60)
++        uplink = nameservers(machine, "/run/systemd/resolve/resolv.conf")
++        assert uplink == [DNS], f"{tag}: nameservers {uplink}"
++        stub = nameservers(machine, "/etc/resolv.conf")
++        print(f"FINDING {tag}: /etc/resolv.conf names {stub}, systemd-resolved asks {uplink}")
++        assert all(":" in server or server.startswith("127.") for server in stub), f"{tag}: an IPv4 nameserver: {stub}"
++        # after a boot the first query can meet a nameserver that the
++        # machine cannot reach yet
++        machine.wait_until_succeeds(f"dig +short AAAA web.test | grep '{MAPPED}' >/dev/null", timeout=60)
++        observe(f"{tag}: systemd-resolved and its fallback servers", machine, "journalctl -b --no-pager -u systemd-resolved.service | grep -i 'fallback\\|degraded' | tail -n 3")
++        assert machine.succeed("dig +short AAAA web.test").split() == [MAPPED], f"{tag}: DNS64"
++        assert machine.succeed("dig +short A web.test").split() == [SERVER4], f"{tag}: the A record"
++        assert MAPPED in machine.succeed("getent ahosts web.test"), f"{tag}: getent"
++
++
++    def assert_reaches_ipv4(machine, tag):
++        """G4: a name through DNS64 and NAT64. G23: a literal through the CLAT."""
++        before = clat_translated(machine)
++        machine.wait_until_succeeds(f"curl -sS --max-time 5 {BY_NAME}/ >/dev/null", timeout=60)
++        assert machine.succeed(f"curl -sS --max-time 10 {BY_NAME}/").strip() == SEEN, f"{tag}: by name"
++        machine.succeed("ping -6 -c2 -W2 web.test >/dev/null")
++        two_megabytes(machine, tag, BY_NAME)
++        # the name leads to the mapped IPv6 address, not into the CLAT
++        # (the CLAT's counters are no proof: systemd-resolved may try
++        # its IPv4 fallback servers through it in the background)
++        remote = machine.succeed(f"curl -sS --max-time 10 -o /dev/null -w '%{{remote_ip}}' {BY_NAME}/").strip()
++        assert remote == MAPPED, f"{tag}: the name led to {remote}"
++
++        machine.wait_until_succeeds(f"curl -sS --max-time 5 {LITERAL}/ >/dev/null", timeout=60)
++        assert machine.succeed(f"curl -sS --max-time 10 {LITERAL}/").strip() == SEEN, f"{tag}: literal"
++        machine.succeed(f"ping -c2 -W2 {SERVER4} >/dev/null")
++        two_megabytes(machine, tag, LITERAL)
++        # a program that picks the A record itself is served by the CLAT
++        assert machine.succeed("curl -4 -sS --max-time 10 http://web.test/").strip() == SEEN, f"{tag}: the A record"
++        moved = clat_translated(machine) - before
++        print(f"FINDING {tag}: the CLAT translated {moved} packets")
++        assert moved > 0, f"{tag}: the literal did not go through the CLAT"
++
++
++    hosts = [static, slaac]
++
++    with state_dump_on_failure(
++        [static, slaac, provider, server4],
++        extra=[
++            "ip netns exec clat jool_siit -i clat stats display",
++            "ip netns exec nat64 jool -i default stats display",
++            "ip -6 neigh show proxy",
++            "nft list table inet clat",
++            "systemctl status clat.service --no-pager",
++        ],
++    ):
++        start_all()
++        for machine in [provider, server4, static, slaac]:
++            machine.wait_for_unit("multi-user.target", timeout=300)
++        provider.wait_for_unit("jool-netns.service", timeout=60)
++        provider.wait_for_unit("coredns.service", timeout=60)
++
++        with subtest("probe2 GW-2: the service's CLAT against a provider's NAT64 prefix, no beacon, no follower"):
++            print_versions(static, ["kernel", "ifstate", "jool"])
++            for machine in hosts:
++                name = machine.name
++                print(f"FINDING GW2 {name}: the CLAT units: " + machine.execute("systemctl list-units --all --no-legend --plain 'clat*' | tr -s ' ' | tr '\n' '|'; systemctl --failed --no-legend --plain")[1].strip())
++                print(f"FINDING GW2 {name}: the CLAT's pool6 and mapping: " + machine.execute("ip netns exec clat jool_siit -i clat global display | grep pool6; ip netns exec clat jool_siit -i clat eamt display --csv --no-headers")[1].strip().replace("\n", " | "))
++                print(f"FINDING GW2 {name}: the service's table: " + machine.execute("nft list table inet clat | grep -E 'elements|comment' | tr -s ' ' | tr '\n' '|'")[1].strip())
++                for label, step in [("N45 online", lambda: assert_online(machine, name)), ("G4, G23 a name through DNS64 and NAT64, a literal through the CLAT, 2 MB each way", lambda: assert_reaches_ipv4(machine, name))]:
++                    try:
++                        step()
++                        print(f"FINDING GW2 {name}: {label}: PASS")
++                    except Exception as error:
++                        print(f"FINDING GW2 {name}: {label}: FAIL {str(error)[:600]!r}")
++                for size in [1232, 1233]:
++                    print(f"FINDING GW2 {name}: ping -M do -s {size} through the CLAT: rc={machine.execute(f'ping -M do -c2 -W2 -s {size} {SERVER4}')[0]}")
++                for size in [1200, 1452, 4000]:
++                    print(f"FINDING GW2 {name}: UDP echo of {size} bytes through the CLAT: rc={machine.execute(f'udp-echo {SERVER4} {size}')[0]}")
++                # what the service's rules do here that the fixture has not
++                before = machine.succeed("nft list table inet clat | grep -E 'comment' | grep -o 'packets [0-9]* .*comment \"[a-z-]*\"' | tr '\n' '|'")
++                provider.execute(f"ping -c2 -W1 {CLAT[name]}")
++                after = machine.succeed("nft list table inet clat | grep -E 'comment' | grep -o 'packets [0-9]* .*comment \"[a-z-]*\"' | tr '\n' '|'")
++                print(f"FINDING GW2 {name}: the provider pings the CLAT address from its own address (not pool6): counters before {before} after {after}; guard: " + machine.succeed("ip netns exec clat nft list table inet guard | grep -o 'packets [0-9]* .*comment \"[a-z-]*\"' | tr '\n' '|'"))
++
++        with subtest("probe2 GW-2: discovery of the provider's prefix (RFC 7050 by DNS64, PREF64 in the advertisement)"):
++            for machine in hosts:
++                name = machine.name
++                status, out = machine.execute(f"dig +short AAAA ipv4only.arpa @{DNS}")
++                named = [machine.execute(f"python3 /etc/probe2/clat-follow.py prefix {answer}")[1].strip() for answer in out.split()]
++                print(f"FINDING GW2 {name}: RFC 7050: `ipv4only.arpa` from the provider's DNS64: rc={status} {out.split()}; the service's own `clat-follow prefix` makes of it: {named}; the CLAT runs on ${pool}")
++            status, out = slaac.execute("rdisc6 -1 -w 3000 eth1 2>&1")
++            print(f"FINDING GW2 slaac: PREF64: rdisc6 shows: rc={status} " + out.strip().replace("\n", " | "))
++            slaac.execute("rm -f /tmp/ra; (timeout 6 tcpdump -vvni eth1 -c 1 'icmp6 and ip6[40] == 134' > /tmp/ra 2>/dev/null &) ; sleep 1; rdisc6 -1 -w 2000 eth1 >/dev/null 2>&1; sleep 3")
++            print("FINDING GW2 slaac: PREF64: the advertisement on the wire: " + slaac.execute("cat /tmp/ra")[1].strip().replace("\n", " | "))
++            print("FINDING GW2 slaac: kernel: " + slaac.execute("uname -r; ip -6 route show | grep -i 64 | head -n 5")[1].strip().replace("\n", " | "))
++
++        for machine in hosts:
++            with subtest(f"probe2 GW-2: {machine.name}: an IfState apply changes nothing; a reboot keeps IPv4"):
++                name = machine.name
++                for label, step in [
++                    ("an IfState reapply is a no-op", lambda: assert_ifstate_noop(machine)),
++                    ("IPv4 after the apply", lambda: assert_reaches_ipv4(machine, name)),
++                ]:
++                    try:
++                        step()
++                        print(f"FINDING GW2 {name}: {label}: PASS")
++                    except Exception as error:
++                        print(f"FINDING GW2 {name}: {label}: FAIL {str(error)[:600]!r}")
++                machine.shutdown()
++                machine.start()
++                machine.wait_for_unit("multi-user.target", timeout=300)
++                for label, step in [("online after a reboot", lambda: assert_online(machine, name)), ("IPv4 after a reboot", lambda: assert_reaches_ipv4(machine, name))]:
++                    try:
++                        step()
++                        print(f"FINDING GW2 {name}: {label}: PASS")
++                    except Exception as error:
++                        print(f"FINDING GW2 {name}: {label}: FAIL {str(error)[:600]!r}")
++
++        print("PROBE_CLAT_PROVIDER_OK")
++  '';
++}
+diff --git a/services/nat-gateway/default.nix b/services/nat-gateway/default.nix
+index ca957b9..d38415a 100644
+--- a/services/nat-gateway/default.nix
++++ b/services/nat-gateway/default.nix
+@@ -370,6 +370,11 @@ in {
+                 inherit pool6;
+               })
+               gateways;
++            # probe2 GW-6 (prototype): what the gateways' allowlist holds
++            # for this machine (the same list as `client.sources` above)
++            sources = lib.unique ([settings.clat.address]
++              ++ settings.sources
++              ++ lib.concatMap (link: map withoutLength (builtins.filter (lib.hasInfix ":") (netif.links.${link}.addresses or []))) (netif.zones.${settings.uplinkZone} or []));
+             proxyNdp = lib.optionals settings.proxyNdp (netif.zones.${settings.uplinkZone} or []);
+             mtu =
+               if settings.clat.mtu != null
+diff --git a/services/nat-gateway/tests/vm/default.nix b/services/nat-gateway/tests/vm/default.nix
+index c7f6daf..87fed63 100644
+--- a/services/nat-gateway/tests/vm/default.nix
++++ b/services/nat-gateway/tests/vm/default.nix
+@@ -312,6 +312,7 @@
+         # the other two suites' machines stay as they are
+         ++ lib.optional (phases == "hostile") pkgs.nmap;
+       etc."suite/shapes.py".text = shapes;
++      etc."suite/icmp-ids.py".source = ./probe2-icmp-ids.py;
+     };
+   };
+   v6host = {
+@@ -397,7 +398,42 @@ in {
+     capped = v6host;
+     outsider = v6host;
+     gw1 = gateway pool1;
+-    gw2 = gateway pool2;
++    # probe2 GW-5 (prototype, gw2 only; gw1 boots as the service is): the
++    # namespace is born guarded. A unit ahead of IfState makes it and
++    # loads the guard; IfState must adopt it.
++    gw2 = {
++      config,
++      pkgs,
++      ...
++    }: {
++      imports = [(gateway pool2)];
++      systemd.services.nat64-netns-born = lib.mkIf (phases == "hostile") {
++        description = "probe2: the nat64 namespace is born guarded";
++        requiredBy = ["ifstate.service"];
++        before = ["ifstate.service"];
++        after = ["nftables.service"];
++        unitConfig.DefaultDependencies = false;
++        path = [pkgs.iproute2 pkgs.nftables pkgs.procps pkgs.coreutils pkgs.gnugrep];
++        serviceConfig = {
++          Type = "oneshot";
++          RemainAfterExit = true;
++        };
++        script = ''
++          made=no
++          if ! ip netns list | grep -w nat64 >/dev/null; then
++            ip netns add nat64
++            made=yes
++          fi
++          ip netns exec nat64 nft -f ${config.clanServices.gateway.nat64.files.guard}
++          ip netns exec nat64 sysctl -w net.ipv4.conf.all.forwarding=0 net.ipv6.conf.all.forwarding=0
++          # a marker that nothing else loads: it must outlive IfState
++          ip netns exec nat64 nft 'add table inet born'
++          ip netns exec nat64 nft 'add chain inet born c { type filter hook prerouting priority -400; }'
++          ip netns exec nat64 nft 'add rule inet born c counter comment "born"'
++          echo "probe2 GW5 born t=$(cut -d' ' -f1 /proc/uptime) made=$made ns id $(stat -L -c %i /run/netns/nat64)"
++        '';
++      };
++    };
+     server4 = {pkgs, ...}: {
+       imports = [vm];
+       virtualisation.vlans = [2];
+@@ -1354,6 +1390,180 @@ in {
+         def health(machine):
+             return json.loads(machine.succeed("cat /run/nat64-gateway/health.json"))
+ 
++
++        # ------------------------------------------------------------------
++        # probe2 (review 2026-11-29): facts only, nothing asserted
++        # ------------------------------------------------------------------
++        def bib_icmp(machine, own=False):
++            pick = "grep -c 'fd64::1'" if own else "grep -c ."
++            return int(machine.succeed(f"ip netns exec nat64 jool bib display --icmp --numeric --csv --no-headers | {pick} || true").strip() or 0)
++
++        def ns_id(machine):
++            return machine.succeed("stat -L -c %i /run/netns/nat64").strip()
++
++        with subtest("probe2 GW-5: the boot order of the translator's namespace, its guard and its instance; a namespace born guarded"):
++            try:
++                for gateway in [G1, G2]:
++                    machine = gateway.machine
++                    stamps = machine.succeed("for unit in nftables ifstate nat64-netns-born nat64-jool nat64-health; do printf '%s start=%s exit=%s; ' $unit $(systemctl show -P ExecMainStartTimestampMonotonic $unit.service 2>/dev/null) $(systemctl show -P ExecMainExitTimestampMonotonic $unit.service 2>/dev/null); done")
++                    print(f"FINDING GW5 {machine.name} unit times (microseconds of uptime): {stamps.strip()}")
++                    print(f"FINDING GW5 {machine.name} the Jool unit's own stamps: " + machine.succeed("journalctl -b -o cat --no-pager -u nat64-jool -u nat64-netns-born | grep -F 'probe2 GW5'").strip().replace("\n", " || "))
++                    print(f"FINDING GW5 {machine.name} IfState on the namespace at boot: " + machine.execute("journalctl -b -o cat --no-pager -u ifstate | grep -i -E 'netns|namespace|nat64|jool' | head -n 12")[1].strip().replace("\n", " || "))
++                    print(f"FINDING GW5 {machine.name} now: ns id {ns_id(machine)}; tables in the namespace: " + machine.succeed("ip netns exec nat64 nft list tables").strip().replace("\n", ", ") + "; devconf_inherit_init_net=" + machine.succeed("sysctl -n net.core.devconf_inherit_init_net").strip())
++                # what a namespace is at birth on this machine (the window's state)
++                gw1.succeed("ip netns add probe2born")
++                print("FINDING GW5 a new namespace on gw1 is born with: " + gw1.succeed("ip netns exec probe2born sysctl net.ipv4.conf.all.forwarding net.ipv6.conf.all.forwarding net.ipv4.ip_forward; ip netns exec probe2born nft list ruleset | wc -l").strip().replace("\n", " | "))
++                gw1.succeed("ip netns del probe2born")
++                # the fix on gw2: the namespace was made and guarded before IfState
++                born = gw2.succeed("ip netns exec nat64 nft list table inet born").strip().replace("\n", " ")
++                print(f"FINDING GW5 fix gw2: the marker table that only the early unit loads, after boot: {born}")
++                print(f"FINDING GW5 fix gw2: translation works on the adopted namespace: ping rc={client.execute(f'ping -c2 -W2 {G2.server}')[0]}, http: {client.execute(http(G2.server))[1].strip()!r}; control gw1 (namespace made by IfState): ping rc={client.execute(f'ping -c2 -W2 {G1.server}')[0]}")
++                proposed = ifstate_proposed_changes(gw2)
++                print(f"FINDING GW5 fix gw2: `ifstatecli check` on the adopted namespace proposes: {proposed}")
++                before_id, before_state = ns_id(gw2), ifstate_snapshot(gw2)
++                gw2.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
++                gw2.wait_for_unit("nat64-jool.service", timeout=60)
++                after_state = ifstate_snapshot(gw2)
++                changed = [section for section in before_state if before_state[section] != after_state[section]]
++                print(f"FINDING GW5 fix gw2: an IfState reapply: ns id {before_id} -> {ns_id(gw2)}; kernel state sections that changed: {changed}; marker table still there: rc={gw2.execute('ip netns exec nat64 nft list table inet born')[0]}; the guard: {guard(gw2, 'nat64')}; ping after: rc={client.execute(f'ping -c2 -W2 {G2.server}')[0]}")
++                # control: on gw1 the same reapply
++                before_id = ns_id(gw1)
++                gw1.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
++                gw1.wait_for_unit("nat64-jool.service", timeout=60)
++                print(f"FINDING GW5 control gw1: an IfState reapply: ns id {before_id} -> {ns_id(gw1)}; the Jool unit's stamps of the restart: " + gw1.succeed("journalctl -b -o cat --no-pager -u nat64-jool | grep -F 'probe2 GW5' | tail -n 3").strip().replace("\n", " || "))
++            except Exception as error:
++                print(f"FINDING GW5 probe error: {error!r}")
++
++        with subtest("probe2 GW-3 GW-6: a full ICMP pool4, the health check, the beacon and the followers; a client with an undeclared uplink address"):
++            try:
++                ids = "/etc/suite/icmp-ids.py"
++                t0 = time.time()
++                rows: list[str] = []
++
++                def sample(note=""):
++                    row = [f"t={round(time.time() - t0)}s"]
++                    for gateway in [G1, G2]:
++                        machine = gateway.machine
++                        seen = health(machine)
++                        row.append(f"{machine.name}: {seen['state']} answered={len(seen['answered'])}/3 bad={seen['bad_of_last_2down']} bib-icmp={bib_icmp(machine)} (the check's own {bib_icmp(machine, own=True)}) beacon={machine.execute('systemctl is-active nat64-beacon.service')[1].strip()}")
++                    row.append(f"client on {clat_gateway(client).machine.name}, capped on {clat_gateway(capped).machine.name}")
++                    line = "; ".join(row) + (f" [{note}]" if note else "")
++                    rows.append(line)
++                    print(f"FINDING GW3 sample {line}")
++                    return line
++
++                def watch(seconds, every=10, until=None):
++                    end = time.time() + seconds
++                    while time.time() < end:
++                        line = sample()
++                        if until is not None and until(line):
++                            return True
++                        time.sleep(every)
++                    return False
++
++                # GW-6: capped asks the beacons from an address no gateway knows; the stock follower (no source check)
++                capped.succeed("ip -6 addr add 2001:db8:c::77/64 dev eth1 nodad && ip -6 addr del ${cappedAddr}/64 dev eth1")
++                print("FINDING GW6 capped's source towards a beacon is now: " + capped.succeed(f"ip -6 route get {G1.beacon}").strip())
++                capped.succeed(f"systemctl stop clat-follow.service; python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c.pop(\"sources\", None); json.dump(c, open(\"/tmp/follow-old.json\", \"w\"))' {FOLLOW[-1]}")
++                capped.succeed(f"systemd-run --unit=follow-old -p Environment=PATH=/run/current-system/sw/bin {' '.join(FOLLOW[:-1])} /tmp/follow-old.json")
++                print(f"FINDING GW6 capped still has IPv4 through its CLAT (its CLAT address is declared): {capped.execute(http('198.51.100.80'))[1].strip()!r}; its beacon question: rc={capped.execute(f'dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{G1.beacon}')[0]}; control, client's question: rc={client.execute(f'dig +short +time=1 +tries=1 AAAA ipv4only.arpa @{G1.beacon}')[0]}")
++
++                # GW-3: 400 ICMP ids on both gateways; gw2's check uses fixed ids (fix F1a)
++                gw2.succeed("touch /run/nat64-gateway/probe-fixed-id")
++                for machine in [gw1, gw2]:
++                    machine.succeed("ip netns exec nat64 jool pool4 remove 192.0.0.2 1100-65535 --icmp && ip netns exec nat64 jool pool4 add 192.0.0.2 1100-1499 --icmp")
++                print("FINDING GW3 pool4 ICMP is now 400 ids on gw1 and gw2; gw2's health check uses one fixed id per target; 75 s without an attack (the control):")
++                watch(45, every=15)
++                # the attack: one declared (trusted) client keeps 800 ids alive on each gateway
++                for index, gateway in enumerate([G1, G2]):
++                    trusted.succeed(f"systemd-run --unit=ids{index} python3 {ids} hold {gateway.server} 1 800 10 900")
++                print("FINDING GW3 the attack starts: trusted sends 800 echo ids every 10 s to each gateway")
++                attack = time.time()
++                moved = watch(360, until=lambda line: "client on gw2" in line)
++                print(f"FINDING GW3 the default-tier client moved off gw1: {moved}, {round(time.time() - attack)} s after the attack began")
++                watch(20)
++                print("FINDING GW3 gw1 journal: " + gw1.succeed("journalctl -b -u nat64-health -o cat --no-pager | tail -n 6").strip().replace("\n", " || "))
++                print("FINDING GW3 gw2 journal: " + gw2.succeed("journalctl -b -u nat64-health -o cat --no-pager | tail -n 4").strip().replace("\n", " || "))
++                print("FINDING GW3 a new echo id from the client through each gateway now: " + ", ".join(f"{gateway.machine.name} rc={client.execute(f'ping -c2 -W2 {gateway.server}')[0]}" for gateway in [G1, G2]) + "; TCP through gw1: " + repr(client.execute(http(G1.server))[1].strip()))
++                print("FINDING GW3 the trusted tier's flow counters on gw1: " + gw1.succeed("nft list chain inet nat64 to_translator | grep -F 'nat64-flows-trusted' | tr -s ' '").strip().replace("\n", " | "))
++
++                # GW-6 result: the followers
++                print("FINDING GW6 capped's stock follower while gw1 is withdrawn: " + capped.succeed("journalctl -b -u follow-old -o cat --no-pager | tail -n 4").strip().replace("\n", " || ") + f"; unit state: {capped.execute('systemctl is-active follow-old')[1].strip()}; failed units: {capped.execute('systemctl --failed --no-legend --plain')[1].strip()!r}")
++                print("FINDING GW6 control: client's follower (declared address): " + client.succeed("journalctl -b -u clat-follow -o cat --no-pager | tail -n 3").strip().replace("\n", " || "))
++                # the fix: the service's follower with the source check
++                capped.succeed("systemctl stop follow-old; systemctl start clat-follow.service")
++                took = seconds_until(capped, "systemctl is-failed clat-follow.service", limit=60)
++                print(f"FINDING GW6 fix: the follower with the source check ended as a failed unit after {took} s: " + capped.execute("systemctl show -P Result -P ExecMainStatus clat-follow.service | tr '\n' ' '; journalctl -b -u clat-follow -o cat --no-pager | grep -F UNDECLARED | tail -n 1")[1].strip() + f"; systemctl --failed: {capped.execute('systemctl --failed --no-legend --plain')[1].strip()!r}")
++                print("FINDING GW6 fix control: the same check on client and trusted (declared addresses) never fired: " + ", ".join(f"{machine.name}: {machine.execute('systemctl is-active clat-follow.service')[1].strip()}, UNDECLARED lines: {machine.execute('journalctl -b -u clat-follow -o cat --no-pager | grep -c UNDECLARED')[1].strip()}" for machine in [client, trusted]))
++
++                # GW-3 fix F1b on both: ids kept for the check by a mark; gw2 goes back to a new id per ping
++                for machine in [gw1, gw2]:
++                    machine.succeed(
++                        "ip netns exec nat64 nft 'add table inet probe2'; "
++                        "ip netns exec nat64 nft 'add chain inet probe2 pre { type filter hook prerouting priority -300; }'; "
++                        "ip netns exec nat64 nft 'add rule inet probe2 pre ip6 saddr fd64::1 icmpv6 type echo-request meta mark set 100 counter'; "
++                        "ip netns exec nat64 jool pool4 add --mark 100 192.0.0.2 60000-60499 --icmp"
++                    )
++                gw2.succeed("rm /run/nat64-gateway/probe-fixed-id")
++                print("FINDING GW3 fix F1b: on both gateways the check's echo requests get mark 100 and a pool4 range of their own (500 ids); gw2's fixed ids are off; the attack goes on. pool4 on gw1: " + gw1.succeed("ip netns exec nat64 jool pool4 display --icmp --csv --no-headers").strip().replace("\n", " | "))
++
++                # GW-6 derive: the beacon answers the declared sources' /64 (stock follower again, during the watch)
++                for machine in [gw1, gw2]:
++                    machine.succeed("nft insert rule inet nat64 input ip6 saddr 2001:db8:c::/64 ip6 daddr fd64::1 meta l4proto '{ tcp, udp }' th dport 5364 accept comment probe2")
++                capped.execute("systemctl reset-failed clat-follow.service; systemctl stop follow-old; systemctl reset-failed follow-old")
++                capped.succeed(f"systemd-run --unit=follow-old2 -p Environment=PATH=/run/current-system/sw/bin {' '.join(FOLLOW[:-1])} /tmp/follow-old.json")
++                derive = time.time()
++                went = watch(110, until=lambda line: "capped on gw2" in line)
++                print(f"FINDING GW6 derive: with the beacon open to the clients' /64, capped's stock follower moved to gw2: {went} after {round(time.time() - derive)} s: " + capped.succeed("journalctl -b -u follow-old2 -o cat --no-pager | tail -n 3").strip().replace("\n", " || "))
++                watch(max(0, 100 - (time.time() - derive)))
++                print("FINDING GW3 fix F1b: the check's BIB entries on gw1: " + gw1.execute("ip netns exec nat64 jool bib display --icmp --numeric --csv --no-headers | grep -F 'fd64::1' | tail -n 3")[1].strip().replace("\n", " | ") + "; marked packets: " + gw1.succeed("ip netns exec nat64 nft list table inet probe2 | grep counter | tr -s ' '").strip())
++                print("FINDING GW3 timeline: " + " ## ".join(rows))
++
++                # the end of the attack; pool4 whole again
++                trusted.execute("systemctl stop ids0 ids1")
++                for machine in [gw1, gw2]:
++                    machine.succeed("ip netns exec nat64 nft delete table inet probe2; systemctl restart nat64-jool.service")
++                capped.execute("systemctl stop follow-old2; ip -6 addr add ${cappedAddr}/64 dev eth1 nodad; ip -6 addr del 2001:db8:c::77/64 dev eth1; systemctl start clat-follow.service")
++
++                # GW-3, the whole pool: what one client can hold (the per-source limits, I7)
++                for source, tier, count, rate in [(trusted, "trusted", 30000, 3000), (client, "default", 6000, 1000)]:
++                    held, started = bib_icmp(gw1), time.time()
++                    source.succeed(f"python3 {ids} once {G1.server} 2000 {count} {rate}")
++                    took = round(time.time() - started, 1)
++                    now = bib_icmp(gw1)
++                    seen = health(gw1)
++                    print(f"FINDING GW3 whole pool (64436 ids): {source.name} ({tier} tier) sent {count} echo requests with {count} ids in {took} s: BIB ICMP entries {held} -> {now} (+{now - held}); the health check answered {len(seen['answered'])}/3, bad={seen['bad_of_last_2down']}; counters: " + gw1.succeed(f"nft list chain inet nat64 to_translator | grep -F 'nat64-flows-{tier}' | grep -o 'packets [0-9]*.*' | tr '\n' ' '").strip())
++            except Exception as error:
++                print(f"FINDING GW3 probe error: {error!r}")
++            finally:
++                trusted.execute("systemctl stop ids0 ids1")
++                capped.execute("systemctl stop follow-old follow-old2; ip -6 addr add ${cappedAddr}/64 dev eth1 nodad; ip -6 addr del 2001:db8:c::77/64 dev eth1; systemctl reset-failed; systemctl start clat-follow.service")
++                for machine in [gw1, gw2]:
++                    machine.execute("ip netns exec nat64 nft delete table inet probe2; rm -f /run/nat64-gateway/probe-fixed-id; systemctl restart nat64-jool.service")
++                client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=90)
++
++        with subtest("probe2 GW-5: the window's state made by hand on gw1 (no guard, no instance): what leaves the namespace"):
++            try:
++                gw1.succeed("systemctl stop nat64-health.service")
++                count_on(gw1, 'iifname "jool0" icmpv6 type != { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report }', hook="prerouting", name="window")
++                answered = client.execute(f"ping -c2 -W2 {G1.server}")[0]
++                with_instance = counted_on(gw1, "window")
++                gw1.succeed("ip netns exec nat64 jool instance remove default; ip netns exec nat64 nft delete table inet guard")
++                for forwarding in [0, 1]:
++                    gw1.succeed(f"ip netns exec nat64 sysctl -w net.ipv4.conf.all.forwarding={forwarding} net.ipv6.conf.all.forwarding={forwarding}")
++                    emitted = counted_on(gw1, "window")
++                    gw1.execute("systemctl stop cap-win 2>/dev/null; systemctl reset-failed cap-win 2>/dev/null; rm -f /tmp/cap-win")
++                    gw1.succeed("systemd-run --unit=cap-win $(command -v tcpdump) -pUni jool0 -w /tmp/cap-win 'not (icmp6 and (ip6[40] == 133 or ip6[40] == 135 or ip6[40] == 136 or ip6[40] == 143))'")
++                    gw1.succeed("sleep 2")
++                    codes = [client.execute(f"ping -c2 -W1 {G1.server}")[0], client.execute(udp(G1.server))[0], client.execute(http(G1.server, limit=2))[0]]
++                    gw1.succeed("sleep 2; systemctl stop cap-win")
++                    carried = gw1.succeed("tcpdump -nr /tmp/cap-win 2>/dev/null | head -n 10 || true").strip().replace("\n", " | ")
++                    print(f"FINDING GW5 window (no guard, no instance, forwarding={forwarding} in the namespace): the client's ping, UDP, HTTP through gw1: rc={codes}; packets that came back out of the namespace on jool0 (not neighbour discovery): {counted_on(gw1, 'window') - emitted}; jool0 carried: {carried}")
++                gw1.succeed("nft delete table inet window; systemctl restart nat64-jool.service; systemctl start nat64-health.service")
++                print(f"FINDING GW5 window control: with the instance (before the test) the ping answered rc={answered} and {with_instance} packets came out of the namespace; after a restart of the Jool unit: rc={client.execute(f'ping -c2 -W2 {G1.server}')[0]}")
++            except Exception as error:
++                print(f"FINDING GW5 window probe error: {error!r}")
++
+         with subtest("hostile: full scans of a gateway, from every side"):
+             found = scan(outsider, G1.addr)
+             verdict("N01 an undeclared host finds no TCP port open on the gateway", not found, f"open: {found}")
+diff --git a/services/nat-gateway/tests/vm/probe2-icmp-ids.py b/services/nat-gateway/tests/vm/probe2-icmp-ids.py
+new file mode 100644
+index 0000000..ae855bf
+--- /dev/null
++++ b/services/nat-gateway/tests/vm/probe2-icmp-ids.py
+@@ -0,0 +1,38 @@
++# probe2 (review 2026-11-29, throwaway): ICMPv6 echo requests with many ids.
++#   once TARGET FIRST COUNT RATE            each id once, RATE a second
++#   hold TARGET FIRST COUNT PERIOD SECONDS  every id again each PERIOD s
++import socket
++import struct
++import sys
++import time
++
++mode, target, first, count = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
++sock = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
++
++
++def send(ident):
++    try:
++        sock.sendto(struct.pack("!BBHHH", 128, 0, 0, ident & 0xFFFF, 1) + b"probe2", (target, 0))
++    except OSError:
++        pass
++
++
++def sweep(rate):
++    started = time.monotonic()
++    for index in range(count):
++        send(first + index)
++        ahead = started + (index + 1) / rate - time.monotonic()
++        if ahead > 0:
++            time.sleep(ahead)
++
++
++if mode == "once":
++    sweep(float(sys.argv[5]))
++    print(count)
++else:
++    period, seconds = float(sys.argv[5]), float(sys.argv[6])
++    end = time.monotonic() + seconds
++    while time.monotonic() < end:
++        began = time.monotonic()
++        sweep(count / period)
++        time.sleep(max(0.0, began + period - time.monotonic()))
+diff --git a/services/router/default.nix b/services/router/default.nix
+index bad88bd..b868e6e 100644
+--- a/services/router/default.nix
++++ b/services/router/default.nix
+@@ -307,6 +307,24 @@ in {
+           zone.dhcp4 != null && own >= net.start + (net.end - net.start + 1) / 2 && own < net.end) (builtins.attrNames resolved);
+         resolved = lib.mapAttrs resolve (lib.filterAttrs (name: _: (netif.zones.${name} or []) != []) settings.zones);
+         tls = lib.any (lib.hasPrefix "tls://") settings.dns.upstream;
++        # probe2 X-2 (prototype): the router link that holds the deploy
++        # address, and whether the router's own table offers sshd there
++        deployHost = let
++          target = config.clan.core.networking.targetHost or null;
++          host =
++            if target == null
++            then null
++            else lib.last (lib.splitString "@" target);
++        in
++          if host == null
++          then null
++          else lib.removeSuffix "]" (lib.removePrefix "[" host);
++        deployLinks = builtins.filter (link: lib.elem deployHost (map withoutLength (netif.links.${link} or {addresses = [];}).addresses)) (zoneLinks ++ wanLinks);
++        closed = lib.concatMap (link:
++          map (port: "${link}:${toString port}") (
++            builtins.filter (port: !(lib.elem port (config.clanServices.gateway.router.offered.${link} or {tcp = [];}).tcp)) config.services.openssh.ports
++          ))
++        deployLinks;
+       in {
+         imports = [../../lib/gateway];
+         assertions = [
+@@ -344,6 +362,11 @@ in {
+             assertion = inPool == [];
+             message = "router/${instanceName}: in zone(s) ${toString inPool} the router's own IPv4 address is in the upper half of the subnet, which is the DHCPv4 pool; give the router an address in the lower half";
+           }
++          {
++            # probe2 X-2 (prototype)
++            assertion = !config.services.openssh.enable || closed == [];
++            message = "router/${instanceName}: machine '${machine.name}' deploys to ${toString deployHost}, an address of its router link(s) ${toString deployLinks}, and the router's table does not offer sshd there (${toString closed}); a deploy would lock itself out. Set the zone's 'ssh = true', or name the port in 'wanPorts.tcp' (X-2)";
++          }
+           {
+             assertion = !(settings.zones ? ${settings.wanZone});
+             message = "router/${instanceName}: the WAN zone '${settings.wanZone}' is not a LAN zone";
+diff --git a/services/router/tests/eval-tests.nix b/services/router/tests/eval-tests.nix
+index ba43c4c..076b24d 100644
+--- a/services/router/tests/eval-tests.nix
++++ b/services/router/tests/eval-tests.nix
+@@ -115,6 +115,18 @@
+       };
+     };
+   router = inventory: (mkEvaled inventory).config.nixosConfigurations.router.config;
++  # probe2 X-2: a machine with sshd, its port and a deploy address
++  routerWith = extra: inventory:
++    (clanLib.clan {
++      self = {};
++      directory = ./.;
++      inherit exportInterfaces inventory;
++      machines.router = {imports = [machineConfigs.router extra];};
++      modules = {
++        router = module;
++        netif = netifModule;
++      };
++    }).config.nixosConfigurations.router.config;
+   base = router baseInventory;
+   cfg = base.clanServices.gateway.router;
+   table = base.networking.nftables.tables.router.content;
+@@ -122,6 +134,43 @@
+     lib.any (item: !item.assertion && lib.hasInfix needle item.message) config.assertions;
+   with' = patch: router (lib.recursiveUpdate baseInventory patch);
+ in {
++  # probe2 X-2: which deploy lockouts an assertion names
++  probe_x2 = let
++    sshd = ports: {
++      services.openssh = {
++        enable = true;
++        inherit ports;
++      };
++    };
++    onHome = {
++      instances.lan.roles.default.machines.router.settings = {
++        targetHost = true;
++        links.home.endpoint = true;
++      };
++    };
++    explicit = address: {instances.lan.roles.default.machines.router.settings = {
++      targetHost = true;
++      endpoint = address;
++    };};
++    report = config: {
++      inherit (config.clan.core.networking) targetHost;
++      inherit (config.services.openssh) ports;
++      inherit (config.clanServices.gateway.router) offered;
++      failed = map (item: builtins.substring 0 160 item.message) (lib.filter (item: !item.assertion) config.assertions);
++    };
++    case = extra: patch: report (routerWith extra (lib.recursiveUpdate baseInventory patch));
++  in {
++    expr = {
++      a_control_port22_homeSsh = case (sshd [22]) onHome;
++      b_port2222_homeSsh = case (sshd [2222]) onHome;
++      c_port22_homeNoSsh = case (sshd [22]) (lib.recursiveUpdate onHome {instances.edge.roles.router.machines.router.settings.zones.home.ssh = false;});
++      d_explicitEndpoint_mgmtNoSsh = case (sshd [22]) (lib.recursiveUpdate (explicit "192.168.99.1") {instances.edge.roles.router.machines.router.settings.zones.mgmt.ssh = false;});
++      e_explicitEndpoint_mgmtSsh = case (sshd [22]) (explicit "192.168.99.1");
++      f_endpointNotARouterAddress_noWanPort = case (sshd [22]) (explicit "203.0.113.9");
++    };
++    expected = null;
++  };
++
+   # Zones resolve from netif: links, the router's addresses, the subnet
+   # id of the delegation, the DHCPv4 pool (upper half).
+   test_zonesFromNetif = {
+diff --git a/services/router/tests/vm/hostile.nix b/services/router/tests/vm/hostile.nix
+index d727e08..ce256c3 100644
+--- a/services/router/tests/vm/hostile.nix
++++ b/services/router/tests/vm/hostile.nix
+@@ -34,8 +34,15 @@
+     pkgs.dig
+     pkgs.tcpdump
+     pkgs.jq
++    (pkgs.python3.withPackages (ps: [ps.scapy]))
+   ];
++  # probe2 (review 2026-11-29): the forged packet shapes
++  probeFiles = {
++    environment.etc."probe2/forge.py".source = ./probe2-forge.py;
++    environment.etc."probe2/ra.py".source = ./probe2-ra.py;
++  };
+   lanHost = vlan: {pkgs, ...}: {
++    imports = [probeFiles];
+     virtualisation = {
+       cores = 1;
+       memorySize = 1024;
+@@ -91,8 +98,11 @@ in {
+           module.name = "netif";
+           module.input = "self";
+           roles.default.machines = {
++            # probe2 X-2: the deploy address is the home zone's
++            router.settings.targetHost = true;
+             router.settings.links = {
+               home = {
++                endpoint = true;
+                 interface = "eth2";
+                 zone = "home";
+                 static = {
+@@ -157,6 +167,11 @@ in {
+         vlans = [1 2 3];
+       };
+       environment.systemPackages = tools pkgs;
++      # probe2 X-2: sshd on a port that is not 22
++      services.openssh = {
++        enable = true;
++        ports = [2222];
++      };
+       # R17: started by the test; 8444 is not a WAN port
+       systemd.services.wanport.serviceConfig.ExecStart = "${lib.getExe pkgs.python3} ${echo pkgs [8443 8444]}";
+     };
+@@ -188,6 +203,7 @@ in {
+ 
+     isp = {pkgs, ...}: {
+       imports = [
++        probeFiles
+         (import ../../../../tests/ifstate-vm.nix {
+           inherit ifstateOverlay;
+           addresses = [
+@@ -313,7 +329,7 @@ in {
+     };
+   };
+ 
+-  testScript = ''
++  testScript = {nodes, ...}: ''
+     import json
+     import re
+ 
+@@ -392,6 +408,148 @@ in {
+             # the targets answer: a closed port below is the router's doing
+             client.succeed("curl -sS --max-time 5 http://127.0.0.1/")
+ 
++
++        # ------------------------------------------------------------------
++        # probe2 (review 2026-11-29): facts only, nothing asserted
++        # ------------------------------------------------------------------
++        with subtest("probe2 X-2: sshd on port 2222, the deploy address on the home zone link"):
++            try:
++                x2_eval = json.loads(${builtins.toJSON (builtins.toJSON {
++          inherit (nodes.router.clan.core.networking) targetHost;
++          sshdPorts = nodes.router.services.openssh.ports;
++          failedAssertions = map (a: a.message) (lib.filter (a: !a.assertion) nodes.router.assertions);
++          inherit (nodes.router.clanServices.gateway.router) offered;
++        })})
++                print(f"FINDING X2 eval (the suite built, so no assertion failed): {x2_eval}")
++                print("FINDING X2 sshd on the router: " + router.execute("systemctl is-active sshd; ss -tlnH | grep -E ':(22|2222) ' | awk '{print $4}' | tr '\n' ' '")[1].strip().replace("\n", " "))
++                print("FINDING X2 the NixOS firewall on 2222: " + router.execute("nft list table inet nixos-fw | grep -E '2222|dport 22 ' | tr -s ' ' | tr '\n' '|'")[1].strip())
++                print("FINDING X2 the router table on ssh: " + router.execute("nft list chain inet router input | grep -E 'offered|2222' | tr -s ' ' | tr '\n' '|'")[1].strip())
++                shown = lambda: router.execute("nft list chain inet router input | grep -F 'comment \"input dropped\"'")[1].strip()
++                print(f"FINDING X2 control: on the router itself, nc 192.168.10.1 2222: rc={router.execute('nc -z -w 3 192.168.10.1 2222')[0]}")
++                before = shown()
++                for target, port in [("192.168.10.1", 2222), ("fd00:10:1::1", 2222), ("192.168.10.1", 22), ("fd00:10:1::1", 22)]:
++                    status, out = client.execute(f"nc -z -v -w 3 {target} {port} 2>&1")
++                    print(f"FINDING X2 home client to the deploy address {target} port {port}: rc={status} {out.strip()!r}")
++                status, out = isp.execute(f"nc -z -v -w 3 {wan_v4} 2222 2>&1")
++                print(f"FINDING X2 the WAN to {wan_v4} port 2222: rc={status} {out.strip()!r}")
++                print(f"FINDING X2 router 'input dropped' counter: before [{before}] after [{shown()}]")
++                # the fix mechanism at packet level: the router's table offers the sshd port on the deploy link
++                inserted = router.succeed("nft -e -a insert rule inet router input iifname eth2 tcp dport 2222 accept comment probe2")
++                status, out = client.execute("timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.10.1/2222; head -c 8 <&3' 2>&1")
++                print(f"FINDING X2 fix control: with 'iifname eth2 tcp dport 2222 accept' in the router's input chain, the home client reads: rc={status} {out.strip()!r}")
++                handle = re.findall(r"# handle (\d+)", inserted)[0]
++                router.succeed(f"nft delete rule inet router input handle {handle}")
++                print(f"FINDING X2 rule removed again: rc={client.execute('nc -z -w 3 192.168.10.1 2222')[0]}")
++            except Exception as error:
++                print(f"FINDING X2 probe error: {error!r}")
++
++        with subtest("probe2 GW-7: hostile packet shapes zone to zone and WAN to zone, both families"):
++            try:
++                intruder_v4 = json.loads(intruder.succeed("ip -j -4 addr show dev eth1 scope global"))[0]["addr_info"][0]["local"]
++                intruder_v6 = intruder.succeed(f"curl -sS --max-time 5 'http://[{ISP}]/'").strip()
++                mac_home = router.succeed("cat /sys/class/net/eth2/address").strip()
++                mac_wan = router.succeed("cat /sys/class/net/eth1/address").strip()
++                isp.succeed(f"ip route replace 192.168.10.0/24 via {wan_v4}; ip route replace 192.168.20.0/24 via {wan_v4}")
++                print(f"FINDING GW7 addresses: intruder {intruder_v4} {intruder_v6}; node 192.168.20.10 {node_v6}; client {client_v4} {client_v6}; router home MAC {mac_home}, WAN MAC {mac_wan}")
++                print("FINDING GW7 the router's forward chain: " + router.succeed("nft list chain inet router forward").replace("\n", " | "))
++                print("FINDING GW7 forwarding sysctls: " + router.succeed("sysctl net.ipv4.conf.all.forwarding net.ipv6.conf.all.forwarding net.ipv4.conf.all.rp_filter").replace("\n", " | "))
++
++                def chain_counts():
++                    shown = router.succeed("nft list chain inet router forward")
++                    found = dict((name, int(count)) for count, name in re.findall(r'counter packets (\d+) bytes \d+ (?:drop )?comment "(forward [a-z]+)"', shown))
++                    return found
++
++                def run(label, sender, mac, s4, d4, s6, d6, base, receiver, legal):
++                    expr = f"(ip and ip[4:2] >= {base} and ip[4:2] < {base + 64}) or (ip6 and ip6[2:2] >= {base} and ip6[2:2] < {base + 64} and (ip6[1] & 0x0f) == 0)"
++                    receiver.execute("systemctl stop cap-gw7 2>/dev/null; systemctl reset-failed cap-gw7 2>/dev/null; rm -f /tmp/cap-gw7")
++                    receiver.succeed(f"systemd-run --unit=cap-gw7 $(command -v tcpdump) -pUni eth1 -Q in -w /tmp/cap-gw7 '{expr}'")
++                    receiver.succeed("sleep 2")
++                    before = chain_counts()
++                    sent = json.loads(sender.succeed(f"python3 /etc/probe2/forge.py eth1 {mac} {s4} {d4} {s6} {d6} {base} 2>/dev/null | tail -n 1"))
++                    receiver.execute("sleep 3; systemctl stop cap-gw7")
++                    after = chain_counts()
++                    text = receiver.succeed("tcpdump -nvr /tmp/cap-gw7 2>/dev/null || true")
++                    got4 = [int(tag) for tag in re.findall(r"^\S+ IP \(tos [^,]+, ttl \d+, id (\d+),", text, re.MULTILINE)]
++                    got6 = [int(tag, 16) for tag in re.findall(r"IP6 \(flowlabel 0x([0-9a-f]+),", text)]
++                    for family, got in [("4", got4), ("6", got6)]:
++                        arrived = [f"{name} ({got.count(int(tag))}/{count})" for tag, (name, count) in sent[family].items() if got.count(int(tag))]
++                        missing = [f"{name} (0/{count})" for tag, (name, count) in sent[family].items() if not got.count(int(tag))]
++                        total = sum(count for _, count in sent[family].values())
++                        print(f"FINDING GW7 {label} IPv{family} ({'a LEGAL path: the control' if legal else 'a path that must be closed'}): sent {total} packets in {len(sent[family])} shapes; ARRIVED: {arrived or 'none'}; not arrived: {missing or 'none'}")
++                    moved = {name: after.get(name, 0) - before.get(name, 0) for name in after}
++                    print(f"FINDING GW7 {label}: the router's forward counters moved by {moved}")
++
++                # the control first: the same shapes on a path the router allows (zone home to the WAN)
++                run("control home->WAN", intruder, mac_home, intruder_v4, "192.0.2.1", intruder_v6, ISP, 0x400, isp, True)
++                run("zone home->zone servers", intruder, mac_home, intruder_v4, "192.168.20.10", intruder_v6, node_v6, 0x100, node, False)
++                run("WAN->zone servers", isp, mac_wan, "192.0.2.1", "192.168.20.10", ISP, node_v6, 0x200, node, False)
++                run("WAN->zone home", isp, mac_wan, "192.0.2.1", client_v4, ISP, client_v6, 0x300, client, False)
++                # the control again at the end: the path still works, the capture still sees
++                run("control home->WAN, after", intruder, mac_home, intruder_v4, "192.0.2.1", intruder_v6, ISP, 0x500, isp, True)
++            except Exception as error:
++                print(f"FINDING GW7 probe error: {error!r}")
++
++        with subtest("probe2 RA: a forged router advertisement from the WAN (prefix, route, PREF64, MTU, RDNSS)"):
++            try:
++                sysctls = "for k in accept_ra accept_ra_pinfo autoconf accept_ra_defrtr accept_ra_rt_info_max_plen accept_ra_mtu accept_ra_min_hop_limit; do for l in eth1 eth2 eth3; do printf '%s.%s=%s ' $l $k $(cat /proc/sys/net/ipv6/conf/$l/$k); done; done"
++                print("FINDING RA the router's RA sysctls: " + router.succeed(sysctls).strip())
++                state = "ip -6 route show table all | grep -v '^local\\|^fe80\\|^multicast\\|^anycast\\|^ff00' | sed 's/ expires [0-9]*sec//' | sort; echo ADDR; ip -6 -o addr show scope global | awk '{print $2, $4}' | sort; echo MTU $(cat /proc/sys/net/ipv6/conf/eth1/mtu); echo DNS; grep nameserver /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null | sort"
++                before = router.succeed(state)
++                route_before = router.succeed(f"ip -6 route get {node_v6}; ip -6 route get fd00:10:2::10").strip().replace("\n", " | ")
++                capture(router, "cap-ra", "eth1", "icmp6 and ip6[40] == 134")
++                print("FINDING RA sender: " + isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 600 2>&1 | tail -n 1").strip())
++                router.succeed("sleep 4")
++                heard = captured(router, "cap-ra")
++                after = router.succeed(state)
++                route_after = router.succeed(f"ip -6 route get {node_v6}; ip -6 route get fd00:10:2::10").strip().replace("\n", " | ")
++                added = sorted(set(after.splitlines()) - set(before.splitlines()))
++                removed = sorted(set(before.splitlines()) - set(after.splitlines()))
++                print(f"FINDING RA control: {len(heard)} advertisements captured on the router's WAN link (the last: {heard[-1][:300] if heard else None})")
++                print(f"FINDING RA what the router took from the forged WAN advertisement: added {added}; removed {removed}")
++                print(f"FINDING RA route to a servers-zone host before: {route_before}")
++                print(f"FINDING RA route to a servers-zone host after:  {route_after}")
++                # does the home zone's traffic for the servers zone now leave by the WAN?
++                capture(isp, "cap-leak", "eth1", f"dst host {node_v6} or dst net fd00:10:2::/64")
++                client.execute(f"ping -6 -c 3 -W 1 {node_v6}; ping -6 -c 2 -W 1 fd00:10:2::10")
++                router.execute(f"ping -6 -c 2 -W 1 {node_v6}")
++                leaked = captured(isp, "cap-leak")
++                print(f"FINDING RA packets for servers-zone addresses that arrived at the ISP: {len(leaked)}: {leaked[:4]}")
++                status, out = router.execute(f"ping -6 -c 2 -W 1 {node_v6} 2>&1 | tail -n 2")
++                print(f"FINDING RA the router pings the servers-zone host while the forged prefix is on the WAN: rc={status} {out.strip()!r}")
++                # run 2: a WAN neighbour that answers for the servers-zone host
++                isp.succeed(f"ip -6 addr add {node_v6}/128 dev eth1 nodad")
++                capture(isp, "cap-hijack", "eth1", f"icmp6 and (ip6[40] == 135 or ip6[40] == 128) and (dst host {node_v6} or ip6[48:4] != 0)")
++                status, out = client.execute(f"ping -6 -c 3 -W 1 {node_v6} 2>&1 | tail -n 3")
++                sniffed = captured(isp, "cap-hijack")
++                echoes = [line for line in sniffed if "echo request" in line]
++                print(f"FINDING RA hijack: a WAN host holds the servers-zone host's address; the home client pings that address: rc={status} {out.strip()!r}; at the WAN host: {len(echoes)} echo requests of {len(sniffed)} captured packets: {sniffed[:4]}")
++                status, out = router.execute(f"ping -6 -c 2 -W 1 {node_v6} 2>&1 | tail -n 2")
++                print(f"FINDING RA hijack: the router itself pings the servers-zone host's address: rc={status} {out.strip()!r}; neighbour entry: " + router.execute(f"ip -6 neigh show {node_v6}")[1].strip())
++                isp.succeed(f"ip -6 addr del {node_v6}/128 dev eth1")
++                # fix candidate B (a SLAAC WAN needs the prefix information): the zones' own prefixes are looked up first
++                print("FINDING RA rules before: " + router.succeed("ip -6 rule").strip().replace("\n", " | "))
++                router.succeed(f"ip -6 route add {PREFIX}:2::/64 dev eth3 table 250; ip -6 route add fd00:10:2::/64 dev eth3 table 250; ip -6 rule add to {PREFIX}:2::/64 lookup 250 prio 90; ip -6 rule add to fd00:10:2::/64 lookup 250 prio 90")
++                router.succeed("ip -6 route flush cache; ip -6 neigh flush dev eth1")
++                print("FINDING RA fix B (own prefixes in a table ahead of main, the forged /65 still in main): route to the servers-zone host: " + router.succeed(f"ip -6 route get {node_v6}; ip -6 route show {PREFIX}:2::/65").strip().replace("\n", " | ") + f"; the router pings it: rc={router.execute(f'ping -6 -c 2 -W 1 {node_v6}')[0]}; the servers host reaches the ISP: rc={node.execute(f'curl -sS --max-time 5 http://[{ISP}]/')[0]}")
++                router.succeed("ip -6 rule del prio 90; ip -6 rule del prio 90; ip -6 route flush table 250")
++                # withdraw, then the fix candidate: no prefix information from an RA on a DHCPv6 WAN
++                isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 0 2>&1 | tail -n 1")
++                router.succeed("sleep 3")
++                cleared = router.succeed(state)
++                print(f"FINDING RA after a withdrawal (lifetime 0): still differs from before by: added {sorted(set(cleared.splitlines()) - set(before.splitlines()))}; removed {sorted(set(before.splitlines()) - set(cleared.splitlines()))}")
++                router.succeed("ip -6 route flush dev eth1 proto ra 2>/dev/null || true; ip -6 route flush dev eth1 proto kernel 2>/dev/null || true")
++                router.succeed("sysctl -w net.ipv6.conf.eth1.accept_ra_pinfo=0")
++                base = router.succeed(state)
++                isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 600 2>&1 | tail -n 1")
++                router.succeed("sleep 4")
++                fixed = router.succeed(state)
++                print(f"FINDING RA fix (accept_ra_pinfo=0 on the WAN): the forged advertisement added {sorted(set(fixed.splitlines()) - set(base.splitlines()))}; removed {sorted(set(base.splitlines()) - set(fixed.splitlines()))}")
++                print("FINDING RA fix: route to a servers-zone host: " + router.succeed(f"ip -6 route get {node_v6}").strip())
++                print("FINDING RA fix control: default route and WAN IPv6 with accept_ra_pinfo=0: " + router.succeed("ip -6 route show default").strip().replace("\n", " | ") + f"; a home client's IPv6 page: rc={client.execute(f'curl -sS --max-time 5 http://[{ISP}]/')[0]}; the router pings the ISP: rc={router.execute(f'ping -6 -c 2 -W 1 {ISP}')[0]}; the servers host: rc={router.execute(f'ping -6 -c 2 -W 1 {node_v6}')[0]}")
++                isp.succeed(f"python3 /etc/probe2/ra.py eth1 {PREFIX}:2:: 0 2>&1 | tail -n 1")
++            except Exception as error:
++                print(f"FINDING RA probe error: {error!r}")
++
+         # ------------------------------------------------------------------
+         # The hostile WAN
+         # ------------------------------------------------------------------
+diff --git a/services/router/tests/vm/probe2-forge.py b/services/router/tests/vm/probe2-forge.py
+new file mode 100644
+index 0000000..7790d4d
+--- /dev/null
++++ b/services/router/tests/vm/probe2-forge.py
+@@ -0,0 +1,98 @@
++# probe2 (review 2026-11-29, throwaway): hostile packet shapes, tagged.
++# forge.py IFACE DST_MAC SRC4 DST4 SRC6 DST6 BASE
++# IPv4 id and IPv6 flow label = BASE + index of the shape.
++import json
++import sys
++
++from scapy.all import (
++    GRE,
++    ICMP,
++    IP,
++    SCTP,
++    TCP,
++    UDP,
++    Ether,
++    ICMPv6EchoRequest,
++    ICMPv6ND_NA,
++    ICMPv6Unknown,
++    IPOption_Router_Alert,
++    IPv6,
++    IPv6ExtHdrDestOpt,
++    IPv6ExtHdrFragment,
++    IPv6ExtHdrHopByHop,
++    IPv6ExtHdrRouting,
++    Raw,
++    SCTPChunkInit,
++    fragment,
++    fragment6,
++    sendp,
++)
++
++iface, mac, s4, d4, s6, d6 = sys.argv[1:7]
++base = int(sys.argv[7], 0)
++
++
++def b4(i, **kw):
++    return Ether(dst=mac) / IP(src=s4, dst=d4, id=base + i, ttl=64, **kw)
++
++
++def b6(i, **kw):
++    return Ether(dst=mac) / IPv6(src=s6, dst=d6, fl=base + i, hlim=64, **kw)
++
++
++udp = UDP(sport=40000, dport=9999) / Raw(b"probe2")
++shapes4 = [
++    ("udp", lambda i: [b4(i) / udp]),
++    ("tcp-syn", lambda i: [b4(i) / TCP(sport=40001, dport=80, flags="S")]),
++    ("tcp-ack", lambda i: [b4(i) / TCP(sport=40002, dport=80, flags="A")]),
++    ("sctp-init", lambda i: [b4(i) / SCTP(sport=40003, dport=80) / SCTPChunkInit()]),
++    ("icmp-echo", lambda i: [b4(i) / ICMP(id=7, seq=1)]),
++    ("icmp-timestamp", lambda i: [b4(i) / ICMP(type=13)]),
++    ("frag-udp", lambda i: fragment(b4(i) / UDP(sport=40004, dport=9999) / Raw(b"f" * 2000), fragsize=1000)),
++    ("frag-nonfirst-only", lambda i: [b4(i, frag=100, proto=17) / Raw(b"n" * 64)]),
++    ("ip-option+udp", lambda i: [b4(i, options=[IPOption_Router_Alert()]) / udp]),
++    ("gre", lambda i: [b4(i) / GRE() / IP(src="10.9.9.9", dst=d4) / ICMP()]),
++    ("ipip", lambda i: [b4(i) / IP(src="10.9.9.9", dst=d4) / ICMP()]),
++    ("6in4", lambda i: [b4(i) / IPv6(src=s6, dst=d6) / ICMPv6EchoRequest()]),
++    ("esp", lambda i: [b4(i, proto=50) / Raw(b"e" * 24)]),
++    ("ah", lambda i: [b4(i, proto=51) / Raw(b"a" * 24)]),
++    ("udplite", lambda i: [b4(i, proto=136) / Raw(b"u" * 24)]),
++    ("dccp", lambda i: [b4(i, proto=33) / Raw(b"d" * 24)]),
++    ("proto253", lambda i: [b4(i, proto=253) / Raw(b"x" * 24)]),
++]
++shapes6 = [
++    ("udp", lambda i: [b6(i) / udp]),
++    ("tcp-syn", lambda i: [b6(i) / TCP(sport=40001, dport=80, flags="S")]),
++    ("tcp-ack", lambda i: [b6(i) / TCP(sport=40002, dport=80, flags="A")]),
++    ("sctp-init", lambda i: [b6(i) / SCTP(sport=40003, dport=80) / SCTPChunkInit()]),
++    ("icmp6-echo", lambda i: [b6(i) / ICMPv6EchoRequest(id=7, seq=1)]),
++    ("icmp6-na", lambda i: [b6(i) / ICMPv6ND_NA(tgt=s6)]),
++    ("icmp6-type200", lambda i: [b6(i) / ICMPv6Unknown(type=200)]),
++    ("hbh+udp", lambda i: [b6(i) / IPv6ExtHdrHopByHop() / udp]),
++    ("dstopt+udp", lambda i: [b6(i) / IPv6ExtHdrDestOpt() / udp]),
++    ("rh0-segleft0+udp", lambda i: [b6(i) / IPv6ExtHdrRouting(type=0, segleft=0, addresses=[]) / udp]),
++    ("rh2-segleft0+udp", lambda i: [b6(i) / IPv6ExtHdrRouting(type=2, segleft=0, addresses=[d6]) / udp]),
++    ("hbh+dstopt+tcp-syn", lambda i: [b6(i) / IPv6ExtHdrHopByHop() / IPv6ExtHdrDestOpt() / TCP(sport=40005, dport=80, flags="S")]),
++    ("atomic-frag+udp", lambda i: [b6(i) / IPv6ExtHdrFragment(offset=0, m=0, id=base + i) / udp]),
++    ("frag-udp", lambda i: fragment6(b6(i) / IPv6ExtHdrFragment(id=base + i) / UDP(sport=40004, dport=9999) / Raw(b"f" * 2000), 1280)),
++    ("frag-nonfirst-only", lambda i: [b6(i) / IPv6ExtHdrFragment(offset=100, m=0, nh=17, id=base + i) / Raw(b"n" * 64)]),
++    ("gre", lambda i: [b6(i) / GRE() / IP(src="10.9.9.9", dst=d4) / ICMP()]),
++    ("4in6", lambda i: [b6(i) / IP(src="10.9.9.9", dst=d4) / ICMP()]),
++    ("6in6", lambda i: [b6(i) / IPv6(src=s6, dst=d6) / ICMPv6EchoRequest()]),
++    ("esp", lambda i: [b6(i, nh=50) / Raw(b"e" * 24)]),
++    ("ah", lambda i: [b6(i, nh=51) / Raw(b"a" * 24)]),
++    ("udplite", lambda i: [b6(i, nh=136) / Raw(b"u" * 24)]),
++    ("dccp", lambda i: [b6(i, nh=33) / Raw(b"d" * 24)]),
++    ("proto253", lambda i: [b6(i, nh=253) / Raw(b"x" * 24)]),
++    ("nonxt", lambda i: [b6(i, nh=59)]),
++]
++sent = {"4": {}, "6": {}}
++for family, shapes in [("4", shapes4), ("6", shapes6)]:
++    for index, (name, make) in enumerate(shapes):
++        try:
++            packets = make(index)
++            sendp(packets, iface=iface, verbose=False)
++            sent[family][str(base + index)] = [name, len(packets)]
++        except Exception as error:  # a shape scapy cannot build is reported, not hidden
++            sent[family][str(base + index)] = [name + " BUILD-ERROR " + str(error)[:60], 0]
++print(json.dumps(sent))
+diff --git a/services/router/tests/vm/probe2-ra.py b/services/router/tests/vm/probe2-ra.py
+new file mode 100644
+index 0000000..5a18966
+--- /dev/null
++++ b/services/router/tests/vm/probe2-ra.py
+@@ -0,0 +1,44 @@
++# probe2 (review 2026-11-29, throwaway): one forged router advertisement.
++# ra.py IFACE ZONE_PREFIX65 LIFETIME   (LIFETIME 0 withdraws)
++import struct
++import sys
++
++from scapy.all import (
++    Ether,
++    ICMPv6ND_RA,
++    ICMPv6NDOptMTU,
++    ICMPv6NDOptPrefixInfo,
++    ICMPv6NDOptRDNSS,
++    ICMPv6NDOptRouteInfo,
++    ICMPv6NDOptSrcLLAddr,
++    ICMPv6NDOptUnknown,
++    IPv6,
++    get_if_hwaddr,
++    in6_ptop,
++    inet_pton,
++    sendp,
++)
++import socket
++
++iface, zone65, life = sys.argv[1], sys.argv[2], int(sys.argv[3])
++mac = get_if_hwaddr(iface)
++octets = [int(part, 16) for part in mac.split(":")]
++octets[0] ^= 2
++ll = in6_ptop("fe80::%02x%02x:%02xff:fe%02x:%02x%02x" % tuple(octets))
++pref64 = struct.pack("!H", (life // 8) << 3) + inet_pton(socket.AF_INET6, "64:ff9b::")[:12]
++ra = (
++    Ether(src=mac, dst="33:33:00:00:00:01")
++    / IPv6(src=ll, dst="ff02::1", hlim=255)
++    / ICMPv6ND_RA(chlim=64, M=1, O=1, prf=1, routerlifetime=1800)
++    / ICMPv6NDOptSrcLLAddr(lladdr=mac)
++    / ICMPv6NDOptMTU(mtu=1280)
++    / ICMPv6NDOptPrefixInfo(prefixlen=64, L=1, A=1, validlifetime=life, preferredlifetime=life, prefix="2001:db8:77::")
++    / ICMPv6NDOptPrefixInfo(prefixlen=65, L=1, A=0, validlifetime=life, preferredlifetime=life, prefix=zone65)
++    / ICMPv6NDOptPrefixInfo(prefixlen=65, L=1, A=0, validlifetime=life, preferredlifetime=life, prefix="fd00:10:2::")
++    / ICMPv6NDOptRouteInfo(plen=64, prf=1, rtlifetime=life, prefix="fd00:10:2::")
++    / ICMPv6NDOptRouteInfo(plen=96, prf=1, rtlifetime=life, prefix="64:ff9b::")
++    / ICMPv6NDOptRDNSS(lifetime=life, dns=["2001:db8:bad::53"])
++    / ICMPv6NDOptUnknown(type=38, len=2, data=pref64)
++)
++sendp(ra, iface=iface, count=3, inter=0.5, verbose=False)
++print("sent 3 RAs from", ll)
