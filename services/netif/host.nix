@@ -61,6 +61,11 @@
       name = "dhcpcd-hotplug.conf";
       path = hotplugConf;
     }
+    # PROBE (NETIF-4 fix): the static DNS of each link rides in the bundle
+    ++ lib.mapAttrsToList (interface: l: {
+      name = "dns/${interface}.dns";
+      path = pkgs.writeText "netif-dns-${interface}" (lib.concatLines l.nameservers);
+    }) (lib.filterAttrs (_: l: l.nameservers != []) links)
   );
 
   ifstateMode = config.clanServices.networking.mode.manager == "ifstate";
@@ -147,13 +152,16 @@
     export PATH=${path}
     # lease values are untrusted: no globbing of what a server sent
     set -f
+    # PROBE (NETIF-4 fix): read the static servers of the ACTIVE bundle
+    static=/etc/netif/dns
+    if [ -e /var/lib/netif/probe-dnsfix ]; then static=/run/netif/active/dns; fi
     declared=" ${lib.concatStringsSep " " dnsLinks} "
     # Does a declared link have carrier and DNS? Then a hot-plugged
     # link's DNS is no default route for names (N50, I11).
     declared_dns=no
     for l in ${lib.escapeShellArgs dnsLinks}; do
       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] \
-        && [ -n "$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
+        && [ -n "$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
         declared_dns=yes
       fi
     done
@@ -171,7 +179,7 @@
     # shellcheck disable=SC2086
     for l in ''${*:-${lib.escapeShellArgs dnsLinks}} $hotplugged; do
       [ -e "/sys/class/net/$l" ] || continue
-      dns="$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
+      dns="$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
       dom="$(cat "${runtimeDir}/$l.dhcp4.domain" "${runtimeDir}/$l.dhcp6.domain" 2>/dev/null | tr '\n' ' ')"
       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] && [ -n "''${dns// }" ]; then
         # shellcheck disable=SC2086
@@ -224,6 +232,45 @@
     # lease values are untrusted: no globbing of what a server sent
     set -f
     d=${runtimeDir}
+    # PROBE (NETIF-3): what the hook gets
+    # shellcheck disable=SC2154
+    if [ -e /var/lib/netif/probe-hookenv ]; then
+      env | LC_ALL=C sort > "$d/$interface.env.$reason"
+    fi
+    # PROBE (NETIF-3 fix, N21): the hook installs the lease's default in
+    # the link's own table, and removes it with the lease.
+    # shellcheck disable=SC2154,SC2086
+    if [ -e /var/lib/netif/probe-n21 ]; then
+      table=""
+      case "$interface" in
+        ${lib.concatStrings (
+      lib.mapAttrsToList (interface: l: lib.optionalString (l.dhcp4 && l.policyTable != null) "${interface}) table=${toString l.policyTable} ;;\n        ") links
+    )}*) ;;
+      esac
+      if [ -n "$table" ]; then
+        case "$reason" in
+          BOUND|RENEW|REBIND|REBOOT)
+            for router in $new_routers; do
+              ip -4 route replace default via "$router" dev "$interface" table "$table" proto dhcp onlink && break
+            done ;;
+          EXPIRE|NAK|RELEASE|STOP|NOCARRIER|STOPPED)
+            ip -4 route flush table "$table" dev "$interface" proto dhcp 2>/dev/null || true ;;
+        esac
+      fi
+    fi
+    # PROBE (NETIF-10 fix): the lease's own subnet is no route. Keep
+    # the address, drop the subnet route, keep host routes to the server
+    # and the routers.
+    # shellcheck disable=SC2154,SC2086
+    if [ -e /var/lib/netif/probe-mask ]; then
+      case "$reason" in
+        BOUND|RENEW|REBIND|REBOOT)
+          for host in $new_dhcp_server_identifier $new_routers; do
+            ip -4 route replace "$host/32" dev "$interface" proto dhcp src "$new_ip_address" || true
+          done
+          ip -4 route del "$new_network_number/$new_subnet_cidr" dev "$interface" 2>/dev/null || true ;;
+      esac
+    fi
     # shellcheck disable=SC2154,SC2086
     case "$reason" in
       BOUND|RENEW|REBIND|REBOOT|INFORM)

@@ -436,4 +436,47 @@ in {
       };
     };
   };
+  # PROBE NETIF-6 (review part 2): the pre-switch check of two
+  # configurations that differ in the manager only, and in the name only.
+  test_probeNetif6 = let
+    flipped = machine (mkEvaled (lib.recursiveUpdate baseInventory {
+      instances.modes.roles.default.machines.deck.settings.modes = lib.mkForce {default.manager = "ifstate";};
+    })) "deck";
+  in {
+    expr = {
+      deckDefault = {
+        inherit (deck.clanServices.networking.mode) name manager;
+        check = deck.system.preSwitchChecks.netif-mode;
+      };
+      deckFlipped = {
+        inherit (flipped.clanServices.networking.mode) name manager;
+        check = flipped.system.preSwitchChecks.netif-mode;
+        sameCheck = flipped.system.preSwitchChecks.netif-mode == deck.system.preSwitchChecks.netif-mode;
+      };
+      serverGaming = {inherit (serverGaming.clanServices.networking.mode) name manager;};
+      deckDeveloper = {inherit (deckDeveloper.clanServices.networking.mode) name manager;};
+    };
+    expected = null;
+  };
+  # PROBE NETIF-7: `required = false` on the deploy link
+  test_probeNetif7 = let
+    ev = mkEvaled (lib.recursiveUpdate baseInventory {
+      instances.home.roles.default.machines.server.settings = {
+        targetHost = true;
+        links.eth = {
+          required = false;
+          endpoint = true;
+        };
+      };
+    });
+    cfg = machine ev "server";
+  in {
+    expr = {
+      target = cfg.clan.core.networking.targetHost;
+      manifest = removeAttrs cfg.clanServices.netif.guard.manifest ["routeMetric" "guestBridges" "hotplug"];
+      failed = map (i: i.message) (lib.filter (i: !i.assertion && ours i.message) cfg.assertions);
+      inherit (cfg) warnings;
+    };
+    expected = null;
+  };
 }

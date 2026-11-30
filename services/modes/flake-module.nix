@@ -38,6 +38,10 @@ in {
       imports = [./tests/vm/wifi.nix];
       inherit clan;
     };
+    netif-probe-dhcp = {
+      imports = [./tests/vm/probe-dhcp.nix];
+      inherit clan;
+    };
     # netif-desktop: a KDE machine in a NetworkManager and an IfState mode (N14).
     netif-desktop = {
       imports = [./tests/vm/desktop.nix];

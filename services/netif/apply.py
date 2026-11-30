@@ -18,6 +18,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -29,6 +30,66 @@ STATUS_DIR = f"{RUN}/guard"
 STATE = "/var/lib/netif/guard"
 GCROOTS = "/nix/var/nix/gcroots"
 MANIFEST_VERSION = 1
+# PROBE (review part 2): a throwaway switch for the prototypes. Absent
+# file: the program behaves as on main.
+PROBE = "/var/lib/netif/probe.json"
+
+
+class Interrupted(Exception):
+    pass
+
+
+def probe_conf():
+    try:
+        with open(PROBE) as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return {}
+
+
+def key(o):
+    return json.dumps(o, sort_keys=True)
+
+
+def path_obligations(manifest, targets):
+    """Every path and target on its own: no `any`."""
+    out = []
+    for g in manifest.get("gateways", []):
+        out.append({"kind": "neigh", "dev": g["dev"], "address": g["address"]})
+    for d in manifest.get("defaults", []):
+        out.append({"kind": "default", **d})
+    for lease in manifest.get("leases", []):
+        out.append({"kind": "lease", **lease})
+    for t in targets:
+        out.append(dict(t))
+    return unique(out)
+
+
+def judged(manifest, targets, conf, before):
+    """PROBE rule sets.
+    strict:      every path and target must answer.
+    beforeafter: a path that did not answer before the switch is not
+                 judged; one that answered, or is new, must answer.
+    hybrid:      as beforeafter, but the paths of the deploy links are
+                 always judged; links named optional are exempt."""
+    rule = conf.get("rule")
+    deploy = set(conf.get("deploy", []))
+    optional = set(conf.get("optional", []))
+    out, skipped = [], []
+    for a in manifest.get("addresses", []):
+        if a["dev"] not in optional:
+            out.append({"kind": "address", **a})
+    for o in path_obligations(manifest, targets):
+        dev = o.get("dev")
+        if dev in optional:
+            skipped.append(f"optional: {describe(o)}")
+        elif rule == "strict" or (rule == "hybrid" and dev in deploy):
+            out.append(o)
+        elif before.get(key(o)) is False:
+            skipped.append(f"down before the switch, not judged: {describe(o)}")
+        else:
+            out.append(o)
+    return unique(out), skipped
 
 
 # ---------------------------------------------------------------- decisions
@@ -205,10 +266,11 @@ def test(o):
     raise ValueError(kind)
 
 
-def verify(manifest, targets, timeout):
+def verify(manifest, targets, timeout, pending=None):
     """One deadline for everything. Returns the descriptions of what failed."""
     deadline = time.monotonic() + timeout
-    pending = obligations(manifest, targets)
+    if pending is None:
+        pending = obligations(manifest, targets)
     while True:
         pending = unmet(pending, test)
         if not pending:
@@ -438,6 +500,35 @@ def transaction(bundle, runtime, guard_on):
     bad = (content(f"{state}/bad") or b"").decode().strip()
     next_step = "(specs/netif.md N25)"
 
+    conf = probe_conf()
+    pending_mark = f"{state}/pending"
+    if conf.get("fix5"):
+        left = (content(pending_mark) or b"").decode().strip()
+        if left:
+            log(f"PROBE fix5: the last transaction was interrupted while {left} was applied and not proven; this run proves or rolls back")
+
+        def on_term(_signum, _frame):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            raise Interrupted()
+
+        signal.signal(signal.SIGTERM, on_term)
+
+    def check(which, which_targets):
+        if conf.get("rule") in ("strict", "beforeafter", "hybrid"):
+            todo, skipped = judged(which, which_targets, conf, before)
+            for line in skipped:
+                log(f"PROBE {line}")
+            return verify(which, which_targets, timeout, todo)
+        return verify(which, which_targets, timeout)
+
+    before = {}
+    prior = readlink(ACTIVE)
+    if conf.get("rule") in ("beforeafter", "hybrid") and prior:
+        prior_manifest = read_manifest(prior) or {}
+        for o in path_obligations(prior_manifest, prior_manifest.get("targets", [])):
+            before[key(o)] = test(o) or test(o)
+        log(f"PROBE before the switch: {sum(before.values())} of {len(before)} paths answer")
+
     if not guard_on:
         clean = activate(bundle, runtime)
         write_status("unguarded", bundle, good, [])
@@ -445,14 +536,47 @@ def transaction(bundle, runtime, guard_on):
 
     if still_bad(bad, bundle, good):
         activate(good, runtime, running=bundle)
-        fail = verify(read_manifest(good), targets, timeout)
+        fail = check(read_manifest(good), targets)
         write_status("still-rolled-back", bundle, good, [], fail)
         log(f"still-rolled-back. {bundle} failed before while the last good network passed; it is not tried again. The last good network is applied{'' if not fail else ' (and: ' + '; '.join(fail) + ')'}. Deploy a corrected configuration, or try this one again: netif-guard retry {next_step}")
         return 1
 
+    if conf.get("fix5"):
+        with open(pending_mark, "w") as file:
+            file.write(bundle + "\n")
+        write_status("pending", bundle, good, [])
+    try:
+        return guarded(bundle, runtime, manifest, targets, good, state, mode, check, conf, prior)
+    except Interrupted:
+        log("PROBE fix5: SIGTERM during the transaction")
+        if good is not None and good != bundle:
+            applied = activate(good, runtime, running=bundle)
+            write_status("interrupted-rolled-back" if applied else "interrupted", bundle, good, ["the transaction was interrupted"])
+            log(f"PROBE fix5: interrupted-rolled-back. The last good network {good} is applied (clean={applied})")
+            if applied:
+                os.unlink(pending_mark)
+        else:
+            write_status("interrupted", bundle, good, ["the transaction was interrupted"])
+        return 1
+
+
+def guarded(bundle, runtime, manifest, targets, good, state, mode, check, conf, prior):
+    next_step = "(specs/netif.md N25)"
+    pending_mark = f"{state}/pending"
+
+    def done():
+        if os.path.exists(pending_mark):
+            os.unlink(pending_mark)
+
     clean = activate(bundle, runtime)
-    fail = verify(manifest, targets, timeout)
+    fail = check(manifest, targets)
     step = decide(clean, fail, bundle, good)
+    if step == "unverified" and conf.get("nochange_ok") and good == bundle and prior == bundle:
+        done()
+        write_status("unchanged-unproven", bundle, good, fail)
+        log(f"PROBE unchanged-unproven. {'; '.join(fail)}. This network was proven before and nothing in it changed: the fault is outside. Not a failure")
+        return 0
+    done()
     if step == "commit":
         symlink(bundle, f"{state}/good")
         symlink(bundle, f"{GCROOTS}/netif-guard-{mode}-good")
@@ -473,13 +597,16 @@ def transaction(bundle, runtime, guard_on):
 
     log(f"{'; '.join(fail)}. Applying the last good network: {good}")
     applied = activate(good, runtime, running=bundle)
-    fail_good = verify(read_manifest(good), targets, timeout) if applied else ["the rollback apply failed"]
+    fix2 = bool(conf.get("fix2"))
+    fail_good = check(read_manifest(good), targets) if applied or fix2 else ["the rollback apply failed"]
     leave = runtime.get("replaces")
-    step = decide_after_rollback(applied, fail_good, leave is not None and leave == good)
+    step = decide_after_rollback(applied or (fix2 and not fail_good), fail_good, leave is not None and leave == good)
     if step == "bad":
         with open(f"{state}/bad", "w") as file:
             file.write(bundle + "\n")
-        write_status("rolled-back", bundle, good, fail)
+        write_status("rolled-back" if applied else "rolled-back-unclean", bundle, good, fail)
+        if not applied:
+            log("PROBE fix2: rolled-back-unclean. The rollback apply was not clean (see above), and the last good network answers")
         log(f"rolled-back. With this generation: {'; '.join(fail)}. The last good network answers and stays applied. This generation's network is marked bad and is not tried again until it changes. Deploy a corrected configuration, or: netif-guard retry {next_step}")
         return 1
     if step == "undecided":

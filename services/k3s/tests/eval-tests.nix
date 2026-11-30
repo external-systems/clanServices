@@ -2387,4 +2387,23 @@ in {
       agent = false;
     };
   };
+  # PROBE X-3 (review part 2): firewall.trust on a link of a kube member
+  test_probeX3 = let
+    ev = mkEvaled (lib.recursiveUpdate d71Inventory {
+      instances.links.roles.default.machines.alpha.settings.links.wan.firewall.trust = true;
+    });
+    alpha = ev.config.nixosConfigurations.alpha.config;
+    fw = alpha.networking.firewall;
+  in {
+    expr = {
+      trusted = fw.trustedInterfaces;
+      failed = map (i: i.message) (lib.filter (i: !i.assertion) alpha.assertions);
+      warnings = lib.filter (w: lib.hasInfix "trust" w) alpha.warnings;
+      checks = builtins.attrNames (lib.filterAttrs (_: c: !(c.assertion or true)) (ev.config.clan.checks or {}));
+      devices = (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null (builtins.fromJSON alpha.clan.kubeClusters.k3s-a.bundleJson)).data.devices;
+      inherit (fw) extraInputRules allowedTCPPorts;
+      ruleset = alpha.networking.nftables.tables.nixos-fw.content or "none";
+    };
+    expected = null;
+  };
 }

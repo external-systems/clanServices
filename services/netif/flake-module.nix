@@ -67,6 +67,10 @@ in rec {
       imports = [./tests/vm/vmhost.nix];
       inherit clan;
     };
+    netif-probe-guard = {
+      imports = [./tests/vm/probe-guard.nix];
+      inherit clan;
+    };
     netif-registry = {
       imports = [./tests/vm/registry.nix];
       inherit clan;
