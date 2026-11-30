@@ -423,7 +423,7 @@ in {
         ip route replace default via "$gw" dev "$DEVICE_IFACE" proto dhcp metric 100 ;;
     esac
     """
-        nm.succeed("ls -ld /etc/NetworkManager/dispatcher.d; systemctl is-enabled NetworkManager-dispatcher.service || true")
+        nm.succeed("mkdir -p /etc/NetworkManager/dispatcher.d; ls -ld /etc/NetworkManager/dispatcher.d; systemctl is-enabled NetworkManager-dispatcher.service || true")
         nm.succeed("cat > /etc/NetworkManager/dispatcher.d/50-netif-default <<'EOF'\n" + "\n".join(line[4:] if line.startswith("    ") else line for line in hook.splitlines()) + "\nEOF\nchmod 0755 /etc/NetworkManager/dispatcher.d/50-netif-default; chown root:root /etc/NetworkManager/dispatcher.d/50-netif-default")
         nm.succeed("ip route del default via 192.168.1.1 dev eth1 || true")
         srv.succeed("systemctl restart radvd")
