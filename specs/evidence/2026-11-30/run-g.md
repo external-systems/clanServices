@@ -43,3 +43,22 @@
 - No ClusterIP is advertised in this fixture, so admin's False is expected.
 - Run 2: the private Service with the four leaf /32s as its ranges, and a
   forced route from the member to the VIP.
+| 2 | same refusal again with the four leaf /32s as ranges; the suite then failed at the stock phase as in run 1 | raw: `run-g-2.txt`; prototype `run-g.patch`. **Same error twice: stop.** Run 2 repeated run 1's route and reach results exactly |
+
+### Probe 21 verdict: VERIFIED-VM; two gaps
+
+- Pods: exact per level (admin only), enforced by the spine on the data path.
+  Node ports (6443, 10250): closed to every leaf. ClusterIPs: none advertised.
+- **Gap 1 (routes)**: `member` receives fabric-pool VIP routes and a node-bgp
+  VIP route, the same set as `client` (runs 1 and 2). §7.1: fabric
+  addresses only for `member`; fabric-pool VIPs only for `client`.
+- **Gap 2 (design conflict)**: admission (D78/D79 `clan-service-sources`)
+  refuses a LoadBalancer Service whose `loadBalancerSourceRanges` name a
+  non-node fabric leaf, as a range (`192.168.77.0/24`) and as /32s
+  (`192.168.77.21/32` ...): the allowed sources are "the members (cluster
+  nodes), the pods, the fabric's origins, `nodePorts.allowedSources`". So a
+  `client` leaf, which §7.1 sends the private VIP routes, can never be
+  admitted to a private LoadBalancer except through `nodePorts.allowedSources`
+  or the namespace opt-out `clan.lol/service-sources=any`. The VIP reach per
+  level stays NOT-RUN until the design says which source class `client`
+  leaves are (owner).
