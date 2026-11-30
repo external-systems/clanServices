@@ -113,30 +113,32 @@ of other machines, do not protect the first Cilium node.
 | DP-K14 | Exactly one cluster exists per instance. A server never founds a second one. | kube | The init decider (D78). `data-dir` and `node-name` are not settable (DP-K12). | `proven` on k3s; `built` on rke2 | `<distro>-decider`. |
 | DP-K15 | The distro runs only what the contract names: no helm-controller, no servicelb, no kube-proxy. | kube | Distro flags that the distro really reads. | `broken` on rke2 (the flag is ignored; a HelmChart is installed after 3 s) | `rke2-single`: a HelmChart object stays without a Job. |
 
-### 6.1 Cloud controller (owner, 2026-11-30)
+### 6.1 No cloud controller (owner, 2026-11-30)
 
 Use cases U19 and U20 (`specs/netif.md` §2). The owner's rule: Cilium
-and FRR always own routes and LoadBalancer Services. A provider cloud
-controller manager (CCM) gives node metadata and node lifecycle only.
-Hetzner comes first. The service renders the day-1 boot config; the CCM
-itself is deployed from GitOps. Nothing here is probed yet: every row
-needs a fake-CCM probe before part 2 builds it.
+and FRR always own routes and LoadBalancer Services. A cluster needs no
+provider cloud controller manager (CCM). What the owner wants from a
+cloud is its CSI driver (volumes), which is day-2 and runs without a
+CCM. There is no `cloudController` option.
 
 | Id | Clause | Owner | Mechanism | Status | Proof it needs |
 | --- | --- | --- | --- | --- | --- |
-| DP-K16 | A typed option picks the cloud controller per machine: `bundled` (the distro's own), `external`, `none`. A cluster with any `external` machine runs no bundled controller. | kube | `cloudController` on the cluster, overridable per machine; the distro's disable flag; kubelet `cloud-provider=external` only on `external` machines. | `planned` | nix-unit on the rendered config; `<distro>-ccm`: provider id set at first registration. |
-| DP-K17 | A cluster with `external` machines boots without the CCM: Cilium, CoreDNS and the bundle run on tainted nodes. | kube | Tolerations for the uninitialized taint on every bundle workload. | `planned` | `<distro>-ccm`: all bundle pods Ready before the fake CCM starts. |
-| DP-K18 | A CCM never owns a route or a LoadBalancer Service. | kube | An admission policy or an operator rule that refuses a Service claimed by a non-Cilium controller; the route controller has nothing to act on (no cloud allocator). | `planned` | `<distro>-ccm`: a fake CCM with its service and route controllers ON changes no route and no Service status. |
-| DP-K19 | A CCM does not change what the guards trust. Node addresses the guards and sender truth use come from the inventory, never from the Node object. | kube | Guards rendered from eval facts; kubelet `node-ip` stays service-owned. | `planned` | `<distro>-ccm`: the fake CCM rewrites node addresses; `<distro>-hostile` results are unchanged. |
-| DP-K20 | Mixed clusters work: `external` and `none` machines in one cluster. A CCM that does not know a `none` machine neither taints nor deletes it. | kube | Per-machine option; `none` machines carry no provider id and no cloud taint. | `planned` | `<distro>-ccm`: a fake CCM that knows half of the nodes; the other half stay Ready for the whole run. |
+| DP-K16 | No node waits for a cloud controller: the kubelet never runs with `cloud-provider=external`, and no node keeps a cloud startup taint. | kube | The service owns the kubelet's cloud flags; no option sets them. | `built` (no code sets the flag), not asserted | nix-unit on the rendered config; `<distro>-single`: no node carries the uninitialized taint. |
+| DP-K17 | A host-network pod on a cloud machine reaches the provider's link-local metadata address. Other pods do not. | netif, kube | The lease's route to the metadata address; guards admit it for the host only. | `planned`, not probed | A suite with a fake metadata server on the underlay link: host-network pod 200, ordinary pod 0. |
+| DP-K18 | The Kubernetes node name equals the machine name, so a cloud driver can map a node to its instance. | kube | Node name rendered from the inventory. | `built`, not asserted | nix-unit; `<distro>-join`: node names equal machine names. |
+| DP-K19 | Mixed clusters work: machines of several providers and bare metal in one cluster. A label tells a per-cloud driver where to run. | kube | `nodeLabels`, `region`, `zone` per machine; no cloud controller sets or removes them. | `built` (options), mix not proven | `<distro>-join` with two machine classes: labels present, both Ready. |
 
-Open facts to probe (before part 2):
+Not provable in VMs (metadata services and cloud volumes exist only on
+the real cloud). Needs a docs check per driver and a field test on one
+machine per provider:
 
-- Does each distro honour its disable flag for the bundled controller (compare DP-K15: one rke2 flag is ignored)?
-- With the bundled controller off, who clears the taint and sets addresses on a `none` machine?
-- Does a real lifecycle controller delete a node it cannot find, when that node has no provider id?
-- Does kubelet `node-ip` survive a CCM's address rewrite?
-- The Hetzner controller with both Cloud and Robot machines: its switches for "no load balancers" and "no routes" (to state the required day-2 config).
+- The Hetzner, AWS, GCP and Azure CSI drivers run without their CCM.
+- The Hetzner driver's label that keeps it off Robot machines.
+- Azure: the node name must equal the VM name (DP-K18).
+- AWS: the metadata hop limit lets the driver's pods reach it.
+
+Stated cost of no CCM: the Node object of a deleted VM stays until an
+operator removes it; no instance-type labels.
 
 ## 7. Routers and translators
 
@@ -225,16 +227,16 @@ Decided by the owner (2026-11-29):
 | Sender truth | Probe all three options. Result: none of the three is the best; the own tcx filter is (DP-S1). |
 | remote-builder | In scope. `home` gets its own PR afterwards. |
 | Specs | Living. Restructured now (this branch). |
-| Cloud controller (2026-11-30) | In part 2. Cilium owns routes and LoadBalancer Services always; a CCM is for metadata and lifecycle; Hetzner first; mixed clusters are required (§6.1, U19, U20). |
+| Cloud controller (2026-11-30) | None. No `cloudController` option. Cilium owns routes and LoadBalancer Services always. Cloud CSI drivers are day-2 and run without a CCM. Mixed clusters are required (§6.1, U19, U20). |
 
 Proposed, waiting for the owner:
 
 | # | Question | Proposal |
 | --- | --- | --- |
 | Q1 | netif guard rule | Hybrid: deploy and required links proven alone; other paths before and after; an unchanged bundle always passes (DP-N1 to DP-N3). Price: a real change during a deploy-side outage is refused. |
-| Q2 | `configOverrides`, `firewall.trust` | Delete both. Typed options, the cloud controller among them (DP-K16). No hatch. |
+| Q2 | `configOverrides`, `firewall.trust` | Delete both. Typed options. No hatch. |
 | Q3 | Builder trust per client class | `untrusted` for CI and for machines that do not build inputs themselves; `trusted` only inside one trust domain, named in the inventory. |
 | Q4 | k3s Traefik under `distroDefaults.enable = true` | Drop `distroDefaults`. The stock Service breaks DP-K2 and DP-K3, and no suite proves the option. |
 | Q5 | A deploy address the eval cannot map to a router link (DHCP address, DNS name) | Require a declared `deployZone`. |
-| Q6 | Control domain (D30, D38, D43) | Written as built in the old spec; no code exists. Mark `planned`, out of part 2. (`cloudController` is decided: §6.1.) |
+| Q6 | Control domain (D30, D38, D43) | Written as built in the old spec; no code exists. Mark `planned`, out of part 2. (`cloudController` is dropped: §6.1.) |
 | Q7 | rke2 `-decider` | Run it in part 2; it is `built` only. |

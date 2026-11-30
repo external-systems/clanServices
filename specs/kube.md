@@ -96,8 +96,8 @@ error.
 | `region`, `zone` | `null` (the instance name) | Topology labels; never empty |
 | `poolBlocks` | `[]` | Per-machine pool addresses (node pools) |
 
-`controlDomain`, `cloudController`, `security.cis` and mirror-Service
-options do not exist (§14).
+`controlDomain`, `security.cis` and mirror-Service options do not exist
+(§14). There is no `cloudController` option, by decision (contract §6.1).
 
 ## 3. Identity and CIDRs
 
@@ -467,7 +467,7 @@ Multus, provider CCMs, a floating-address controller, member-facing DNS
 | API mirror Services | D30 | A fact field only |
 | Read-only credential | D38 | Nothing |
 | `gitops-hub` identities, hub secret sync | D43 | Nothing |
-| `cloudController` option, fake-CCM suite | contract §6.1 (DP-K16 to DP-K20) | Nothing. In part 2 |
+| No cloud controller: assertions and the metadata-reach proof | contract §6.1 (DP-K16 to DP-K19) | The behaviour, unasserted. In part 2 |
 | RKE2 CIS by default | D25 | `profile = "cis"` opt-in, `rke2-cis` |
 | Upstream `kubernetes` distro | D23 | Nothing |
 | GitOps handoff proof | D40 | No suite |

@@ -24,7 +24,7 @@ machine. No real machine runs netif yet.
 | U16 | **Router with a backup WAN** | U3 plus a second WAN link; one default route per WAN | planned: netif does not yet install the backup WAN's DHCP default (known gap NETIF-3) |
 | U17 | **A public address for a Kubernetes Service at home** | one subnet of the ISP's block kept free of links. See [Exposing services](../gateway/exposure.md) | the router keeps that subnet itself; netif's own option is planned |
 | U18 | **Your own address block** | nothing new: the machine that announces it is an ordinary fabric border | planned, design only |
-| U19 | **Mixed Hetzner cluster** | Robot bare-metal machines and Cloud VMs in one Kubernetes cluster. The Hetzner cloud controller gives node metadata and lifecycle only; Cilium keeps routes and LoadBalancer Services | planned |
+| U19 | **Mixed Hetzner cluster** | Robot bare-metal machines and Cloud VMs in one Kubernetes cluster. No cloud controller; the Hetzner CSI driver runs on the Cloud VMs only | planned |
 | U20 | **Mixed on-prem cluster** | bare-metal machines and Proxmox VMs in one Kubernetes cluster, no cloud controller | planned: the parts are proven, the mix has no suite |
 
 ## What is proven, per machine

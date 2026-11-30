@@ -116,21 +116,31 @@ All three are ordinary GitOps-managed installs:
   against the cluster's public cert, commit the SealedSecret, let GitOps
   apply it. The unsealed Secret exists only inside the cluster.
 
-## Provider CCMs
+## Cloud volumes (CSI) and provider CCMs
 
-!!! warning "Status: planned"
-    Decided, not built. There is no `cloudController` option in the code.
+A cluster needs no provider cloud controller manager (CCM), and there is
+no `cloudController` option. Cilium and FRR own routes and LoadBalancer
+Services. Do not start the kubelet with `cloud-provider=external`: with
+no CCM, every node would stay tainted.
 
-A cloud controller manager (CCM) gives node metadata and node lifecycle
-only. Cilium and FRR always own routes and LoadBalancer Services, so turn
-the CCM's route and load-balancer controllers off.
+What you usually want from a cloud is its volumes. Deploy the provider's
+CSI driver from your GitOps repo. The Hetzner, AWS, GCP and Azure drivers
+read the machine's id and zone from the metadata service and call the
+cloud API with a credential you give them. They do not need the CCM.
 
-The plan: `cloudController = bundled | external | none`, set on the
-cluster and overridable per machine. With `external` the clanService
-renders the day-1 boot config (kubelet flags, tolerations for the startup
-taint) and nothing else. Deploy the CCM itself (Hetzner first) from your
-GitOps repo. Mixed clusters are part of the plan: Hetzner Robot machines
-beside Cloud VMs, or bare metal beside Proxmox VMs.
+!!! warning "Status: not field-tested"
+    No VM suite can prove this: metadata services and cloud volumes exist
+    only on the real cloud. Test one machine per provider first.
+
+- **Mixed clusters:** run the driver's node plugin only on that cloud's
+  machines. Label them with `nodeLabels` and select on the label. Hetzner
+  Robot machines cannot attach Cloud volumes.
+- **Node names:** the node name equals the machine name. Azure needs it
+  to equal the VM name.
+- **AWS:** the metadata hop limit must let the driver's pods reach it.
+- **The cost of no CCM:** the Node object of a deleted VM stays until you
+  delete it, and nodes get no instance-type label. `region` and `zone`
+  set the topology labels.
 
 ## Floating-IP movers
 

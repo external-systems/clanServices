@@ -86,8 +86,8 @@ Status is about this repo's VM suites. No use case is live on hardware.
 | U16 | Router with a backup WAN. | N21, N51 | planned: netif renders no table default for a DHCP lease (NETIF-3). `gateway-dual-wan` runs with a fixture route. |
 | U17 | A public address for a Kubernetes Service at home. | N16 | netif's part (`prefixDelegation.reserve`) is planned. The router keeps the service prefix itself (`specs/gateway.md` G20). |
 | U18 | Owned address space announced by BGP. | none: a border is an ordinary machine | planned (design only, `specs/gateway.md` G21). |
-| U19 | Mixed Hetzner cluster: Robot bare-metal machines and Cloud VMs in one cluster, with the Hetzner cloud controller for node metadata and lifecycle only. | U5, U6; kube: `specs/data-plane-contract.md` §6.1 | planned. |
-| U20 | Mixed on-prem cluster: bare-metal machines and Proxmox VMs in one cluster, no cloud controller. | U7, U8; kube: DP-K20 | planned as a named case: the parts are proven, no suite runs the mix. |
+| U19 | Mixed Hetzner cluster: Robot bare-metal machines and Cloud VMs in one cluster. No cloud controller; the Hetzner CSI driver (day-2) on the Cloud VMs only. | U5, U6; kube: `specs/data-plane-contract.md` §6.1 | planned. |
+| U20 | Mixed on-prem cluster: bare-metal machines and Proxmox VMs in one cluster, no cloud controller. | U7, U8; kube: DP-K19 | planned as a named case: the parts are proven, no suite runs the mix. |
 
 Across all: Tailscale works in every mode. WireGuard is `routed-fabric` only. NetBird and Cloudflare WARP presets are planned (N29).
 
