@@ -183,6 +183,19 @@
         machineName = name;
       }
       != null;
+    # PROBE M (round 2): the fabric's client and admin leaves (not
+    # nodes) as a Service source class, from their routed_fabric export
+    fabricClients = lib.unique (
+      lib.concatMap (
+        value:
+          lib.optionals (value ? routed_fabric && builtins.elem (value.routed_fabric.access or "member") ["client" "admin"]) [
+            "${value.routed_fabric.ipv4}/32"
+            "${value.routed_fabric.ipv6}/128"
+          ]
+      ) (
+        lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName && !(allMembers ? ${scope.machineName})) exports)
+      )
+    );
     fabricOrigins = lib.unique (
       lib.concatMap (value: value.fabric_origin.prefixes or []) (
         lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports)
@@ -680,7 +693,7 @@
             );
           in {
             inherit defaults;
-            allowed = lib.unique (defaults ++ fabricOrigins ++ settings.nodePorts.allowedSources);
+            allowed = lib.unique (defaults ++ fabricOrigins ++ fabricClients ++ settings.nodePorts.allowedSources);
           }
           else null;
       };

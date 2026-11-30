@@ -734,7 +734,14 @@
       # spine's import from a leaf) stays exact.
       hosts = [];
       hostPools = loopbackPools;
-      inherit (accessibleRoutes) vips;
+      # PROBE M (round 2): section 7.1 by level. A kube node gets every
+      # VIP; client and admin get the fabric pools' VIPs only; member none.
+      vips =
+        if isKubernetes name
+        then accessibleRoutes.vips
+        else if access == "member"
+        then []
+        else lib.unique (lib.concatMap (facts: lib.concatMap (pool: pool.blocks) (builtins.attrValues (lib.filterAttrs (pname: pool: pool.delivery == "shared-bgp" && lib.hasSuffix "-fabric" pname) facts.pools))) accessibleFacts);
       pods = lib.optionals includePods accessibleRoutes.pods;
       services = lib.optionals includeServices accessibleRoutes.services;
       # every other member's fabric origin: a pod that answers a router

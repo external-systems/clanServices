@@ -11,100 +11,96 @@
 
     LEAVES = {"member": xmember, "client": xclient, "admin": xadmin}
 
-    with subtest("probe G setup: leaves up, a private LoadBalancer on the fabric pool"):
-        for m in [xmember, xclient, xadmin, ynomad, znat1, znat2]:
+    with subtest("probe M setup: leaves up; admission of the client source class"):
+        for m in [xmember, xclient, xadmin]:
             m.wait_for_unit("multi-user.target", timeout=300)
         for name, m in LEAVES.items():
             m.wait_until_succeeds("vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null", timeout=300)
-        private = {
-            "apiVersion": "v1", "kind": "Service",
-            "metadata": {"name": "g-private", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.90"}},
-            "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
-                     "selector": {"app": "httpbin"}, "ports": [{"port": 80, "targetPort": 8080}],
-                     "loadBalancerSourceRanges": ["192.168.77.21/32", "192.168.77.22/32", "192.168.77.23/32", "192.168.77.31/32"]},
-        }
-        gfinding("G setup private Service (ranges = the fabric loopback pool)", gsh(alpha, f"echo '{json.dumps(private)}' | kubectl apply -f -"))
+
+        def svc(name, ranges, vip):
+            return {
+                "apiVersion": "v1", "kind": "Service",
+                "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": vip}},
+                "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                         "selector": {"app": "httpbin"}, "ports": [{"port": 80, "targetPort": 8080}],
+                         "loadBalancerSourceRanges": ranges},
+            }
+
+        def apply(obj):
+            alpha.succeed(f"cat > /tmp/{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+            return gsh(alpha, f"kubectl apply -f /tmp/{obj['metadata']['name']}.json")
+
+        gfinding("M admission: client + admin leaf /32s (must be accepted)", apply(svc("m-private", ["192.168.77.22/32", "192.168.77.23/32"], "172.16.1.90")))
+        gfinding("M admission: the member leaf /32 (must be refused: member is no source class)", apply(svc("m-member", ["192.168.77.21/32"], "172.16.1.91")))
+        gfinding("M admission: the whole leaf range /24 (must be refused)", apply(svc("m-wide", ["192.168.77.0/24"], "172.16.1.92")))
+        gfinding("M admission: the rendered allowed set", gsh(alpha, "kubectl get validatingadmissionpolicy clan-service-sources -o json | jq -c '.spec.variables // .spec' | head -c 1200"))
         gvip = None
         for _ in range(30):
-            gvip = alpha.execute("kubectl get svc g-private -o jsonpath='{.status.loadBalancer.ingress[0].ip}'")[1].strip() or None
+            gvip = alpha.execute("kubectl get svc m-private -o jsonpath='{.status.loadBalancer.ingress[0].ip}'")[1].strip() or None
             if gvip:
                 break
             time.sleep(3)
-        gfinding("G setup private VIP", gvip)
-        gpod = pod_ips(pod_on("beta", "app=httpbin"))[0]
+        gpod_name = pod_on("beta", "app=httpbin")
+        gpod = pod_ips(gpod_name)[0]
         gcip = alpha.succeed("kubectl get svc httpbin-cluster -o jsonpath='{.spec.clusterIP}'").strip()
-        gfinding("G setup targets", f"private VIP {gvip}; pod on beta {gpod}; ClusterIP {gcip}")
-        time.sleep(15)
+        gfinding("M setup targets", f"private VIP {gvip}; pod on beta {gpod}; ClusterIP {gcip}")
+        time.sleep(20)
 
-    with subtest("probe G21: member, client and admin leaves reach exactly what their level allows"):
+    with subtest("probe M21: routes and reach per access level with the prototype"):
         for level, m in LEAVES.items():
             routes = m.succeed("ip -4 route show proto bgp | cut -d' ' -f1 | sort | tr '\\n' ' '").strip()
+            routes6 = m.succeed("ip -6 route show proto bgp | cut -d' ' -f1 | sort | tr '\\n' ' '").strip()
             res = {
-                "routes (bgp)": routes,
+                "routes v4 (bgp)": routes,
+                "routes v6 (bgp)": routes6,
                 "node loopback alpha": greach(m, "ping -c 2 -W 2 192.168.77.1"),
-                "node loopback beta": greach(m, "ping -c 2 -W 2 192.168.77.2"),
                 "private LB VIP (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get") if gvip else None,
                 "pod on beta (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"),
                 "ClusterIP (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gcip}/get"),
                 "node API 6443 on alpha's loopback": greach(m, "nc -z -w 3 192.168.77.1 6443"),
-                "kubelet 10250 on beta's loopback": greach(m, "nc -z -w 3 192.168.77.2 10250"),
             }
-            gfinding(f"G21 [{level}]", res)
-        # forced routes: a member or client that installs a route by hand still cannot reach what its level excludes
-        for level in ["member", "client"]:
-            m = LEAVES[level]
-            spine_link = m.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
-            for dst in [gpod, gcip] + ([gvip] if level == "member" and gvip else []):
-                m.execute(f"ip route replace {dst}/32 dev {spine_link}")
-            forced = {
-                "pod (forced route)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"),
-                "ClusterIP (forced route)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gcip}/get"),
-            }
-            if level == "member" and gvip:
-                forced["private VIP (forced route)"] = greach(m, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get")
-            gfinding(f"G21 [{level}] with forced routes to the spine (the spine must refuse)", forced)
-        gfinding("G21 spine's access drops", gsh(alpha, "nft list ruleset | grep -E 'counter packets [1-9]' | grep -iE 'access|contract|destination' | head -n 10", 2500))
+            gfinding(f"M21 [{level}]", res)
+        m = LEAVES["member"]
+        spine_link = m.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
+        if gvip:
+            m.execute(f"ip route replace {gvip}/32 dev {spine_link}")
+            gfinding("M21 [member] private VIP with a forced route (must fail)", greach(m, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get"))
+            gfinding("M21 [member] its WireGuard allowed-ips", gsh(m, f"wg show {spine_link} allowed-ips"))
+            m.execute(f"ip route del {gvip}/32 dev {spine_link}")
+        gfinding("M21 VIP route on client v6 (fabric pool v6 block)", gsh(xclient, "ip -6 route show proto bgp"))
 
-    with subtest("probe G20: a leaf behind NAT on an unknown network, then roaming to a second"):
-        ylink = ynomad.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
-        up = "vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null"
-        t0 = time.time()
-        ok = False
-        for _ in range(60):
-            if ynomad.execute(up)[0] == 0:
-                ok = True
-                break
-            time.sleep(5)
-        gfinding("G20 nomad behind NAT A: BGP up", f"{ok} (checked for {round(time.time() - t0)} s after the cluster phases)")
-        gfinding("G20 alpha sees nomad's endpoint", gsh(alpha, "wg show all endpoints | grep -F 192.168.1.4"))
-        gfinding("G20 nomad -> alpha loopback, beta loopback, private VIP", {
-            "alpha": greach(ynomad, "ping -c 2 -W 2 192.168.77.1"),
-            "beta": greach(ynomad, "ping -c 2 -W 2 192.168.77.2"),
-            "private VIP": greach(ynomad, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get") if gvip else None,
-        })
-
-        def uptime():
-            data = json.loads(ynomad.succeed("vtysh -c 'show bgp neighbors json'"))
-            return {k: v.get("bgpTimerUpEstablishedEpoch", v.get("peerUptimeEstablishedEpoch")) for k, v in data.items()}
-
-        def roam(to_if, from_if, addr, gw):
-            ynomad.succeed(f"ip link set {from_if} down; ip link set {to_if} up; ip addr replace {addr}/24 dev {to_if}; ip route replace default via {gw} dev {to_if}")
-
-        for label, to_if, from_if, addr, gw, nat in [("A -> B", "eth2", "eth1", "10.6.0.10", "10.6.0.1", "192.168.1.42"), ("B -> A", "eth1", "eth2", "10.5.0.10", "10.5.0.1", "192.168.1.41")]:
-            before = uptime()
-            ynomad.execute("rm -f /tmp/gp; systemctl reset-failed gp 2>/dev/null")
-            ynomad.succeed("systemd-run --unit=gp -p StandardOutput=file:/tmp/gp $(command -v ping) -n -i 0.1 -c 600 -W 1 192.168.77.1")
-            time.sleep(5)
-            roam(to_if, from_if, addr, gw)
-            t_roam = time.time()
-            back = None
-            for _ in range(120):
-                if ynomad.execute("ping -c 1 -W 1 192.168.77.1")[0] == 0:
-                    back = round(time.time() - t_roam, 1)
-                    break
-            ynomad.wait_until_succeeds("grep 'packets transmitted' /tmp/gp >/dev/null", timeout=120)
-            stats = ynomad.succeed("grep -E 'packets transmitted' /tmp/gp").strip()
-            time.sleep(3)
-            after = uptime()
-            gfinding(f"G20 roam {label}", f"fabric reachable again {back} s after the move; ping (100 ms) {stats}; BGP session reset: {before != after} ({before} -> {after}); alpha's endpoint now: {gsh(alpha, 'wg show all endpoints | grep -F ' + nat, 200)}")
-            gfinding(f"G20 roam {label} wg on nomad", gsh(ynomad, f"wg show {ylink} | grep -E 'endpoint|handshake|keepalive'"))
+    with subtest("probe M23: a scrape allowance for the member leaf: pod routes, the spine's contract, the pod guard"):
+        m = xmember
+        mlink = m.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
+        alink = alpha.succeed("for l in $(ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u); do wg show $l endpoints | grep -F 192.168.1.21: >/dev/null && echo $l; done").strip()
+        gfinding("M23 links", f"member side {mlink}; alpha side {alink}")
+        sets = json.loads(alpha.succeed("nft -j list sets"))["nftables"]
+        dst = [x["set"] for x in sets if "set" in x and x["set"]["name"] == f"dst4_{alink}"]
+        gfinding("M23 the spine's destination set for the member", [(x["family"], x["table"], x["name"], x.get("elem", [])[:12]) for x in dst])
+        m.succeed("nft insert rule inet nixos-fw input-allow tcp dport 9091 accept 2>/dev/null || true")
+        m.succeed("systemd-run --unit=push $(command -v nc) -lk 9091")
+        gfinding("M23 today: member -> pod 8080 (no route)", greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"))
+        # layer 1: routes and WireGuard allowed-ips on the leaf
+        peer = m.succeed(f"wg show {mlink} peers").strip().splitlines()[0]
+        cur = m.succeed(f"wg show {mlink} allowed-ips | cut -f2").strip().replace(" ", ",")
+        m.succeed(f"wg set {mlink} peer {peer} allowed-ips {cur},10.1.0.0/16; ip route replace 10.1.0.0/16 dev {mlink}")
+        gfinding("M23 + leaf route and allowed-ips: member -> pod", greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"))
+        # layer 2: the spine's contract for that link
+        for x in dst:
+            gfinding("M23 add pod CIDR to the spine's contract", gsh(alpha, f"nft add element {x['family']} {x['table']} {x['name']} '{{ 10.1.0.0/16 }}'"))
+        gfinding("M23 + spine contract: member -> pod (pod guard decides now)", greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"))
+        gfinding("M23 drops on alpha", gsh(alpha, "nft list ruleset | grep -E 'counter packets [1-9]' | grep -iE 'contract|outside' | head -n 6", 1200))
+        # layer 3: the pod guard row (T10), only the named port and only that source
+        cnp = {"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "m-scrape"},
+               "spec": {"endpointSelector": {"matchLabels": {"app": "httpbin"}},
+                        "ingress": [{"fromCIDR": ["192.168.77.21/32"], "toPorts": [{"ports": [{"port": "8080", "protocol": "TCP"}]}]}]}}
+        alpha.succeed(f"cat > /tmp/m-scrape.json <<'EOF'\n{json.dumps(cnp)}\nEOF")
+        gfinding("M23 pod guard row", gsh(alpha, "kubectl apply -f /tmp/m-scrape.json"))
+        time.sleep(8)
+        gfinding("M23 + pod guard row: member -> pod 8080 (must work)", greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"))
+        gfinding("M23 + pod guard row: member -> pod 9999 other port (must fail)", greach(m, f"nc -z -w 3 {gpod} 9999"))
+        gfinding("M23 control: a pod still reaches other pods", alpha.execute(from_pod(shell["alpha"], url(gpod, 8080)) + " >/dev/null")[0] == 0)
+        gfinding("M23 control: the client leaf with the same forced route (no allowance) -> pod", (xclient.execute(f"ip route replace {gpod}/32 dev $(ip -o link | grep -oE 'rf[0-9a-f]{{13}}' | head -n1)")[0], greach(xclient, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get")))
+        # pods push to the member
+        gfinding("M23 a pod pushes to the member's loopback 9091", alpha.execute(f"kubectl exec {shell['alpha']} -- sh -c 'echo hi | nc -w 3 192.168.77.21 9091'")[0] == 0)
+        gfinding("M23 what the member saw", gsh(m, "journalctl -u push --no-pager -o cat | tail -n 3; ss -tn state established '( sport = :9091 )' | tail -n 2"))
