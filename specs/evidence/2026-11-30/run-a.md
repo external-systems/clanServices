@@ -75,3 +75,16 @@
   `rke2-server.service`. On rke2 a unit dependency alone does not close the
   API; the guard must also cover the containers (or the verifier must hold
   the packet path). Variant A (verifier unit + BindsTo + Upholds) did not run.
+| 4 | `rke2-hostile`, part s2 again | failed (2729 s), **same error class twice** | `open4`, another value from the skipped S1 setup (NameError), then the driver lost its console (`Bad file descriptor`). Rule: the same error twice is a stop. S2 on rke2 is skipped. Raw: `run-a-4.txt` |
+
+### Probe 1, X-6 on rke2: closed as "gap reproduced; fix NOT-RUN on rke2"
+
+- The gap: stopping nftables or flushing the ruleset leaves the kube units
+  running and opens 22, 179, 6443, 9345, 9963, 10250 to the outsider (run 3).
+- rke2 fact for the design: `BindsTo=nftables.service` stops the units but
+  6443 stays open: the kube-apiserver static pod outlives `rke2-server`
+  (run 3). The guard-presence design must close the packet path (or stop
+  the containers), not only the units, on rke2.
+- The verifier design (A) held on k3s (2026-11-29); on rke2 it is NOT-RUN.
+  To run it: give S2 its own setup (`open4`, `far4`, the forward fixtures)
+  instead of borrowing S1's.
