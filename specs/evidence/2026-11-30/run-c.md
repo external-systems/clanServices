@@ -12,6 +12,7 @@
 |---|---|---|---|
 | 1 | `router-kube-rke2` | **passed** (1293 s, script 789 s) | raw: `run-c-router-kube-rke2-1.txt`. C5 fix layer 2 did not load (`fwd` is an nft keyword); two controls defective (below) |
 | - | `router-kube` (k3s) | stopped by me 1 min in | same defects; restarted with the fix (`9849ff5`) |
+| 2 | `router-kube` (k3s) | **passed** (726 s) | raw: `run-c-router-kube-2.txt`. All controls clean |
 
 ### Probe 7 verdict: VERIFIED-VM, holds
 
@@ -57,3 +58,43 @@ Default-deny forward table on alpha (router + kube spine), pairs counted:
   controls used `wget` against an `httpd` with no index (404 = rc 1).
   "BGP all up" did not return within 240 s although the routes were back:
   the k3s run prints the BGP summary there.
+
+## Run 2 (k3s, fixed probe): results
+
+### Probe 6, router form: VERIFIED-VM on both distros
+
+Same counters on k3s: `servers-wan` 159, `home(fabric zone)-cluster` 26,
+`home-wan` 2, every pod and fabric pair 0, undeclared pair dropped (1, then 3).
+All controls hold with the table (egress, default deny, H21, beta to pod).
+
+### Probe 5, kube node: VERIFIED-VM; fix HELD (layer 1); layer 2 loaded, not exercised
+
+- **New gap, BGP up**: a fabric-pool address no Service announces
+  (`172.16.1.10`) has no BGP route, so it follows beta's LAN default:
+  **3 of 3 packets leave by the LAN while the fabric is healthy**. Pod and
+  origin addresses go by the fabric (0 on the LAN).
+- BGP down (links down; routes gone in 0.0 s): pod, VIP and origin all leave by
+  the LAN, 3 of 3 each (same as rke2).
+- Fix: unreachable aggregates for the whole contract + egress set
+  (`oifname "eth2" ip daddr { contract } drop`, output and forward hooks).
+  BGP down: 0 packets leave, `No route to host`, all three. The egress set
+  counted 0: layer 1 caught everything first (layer 2 alone was proven on a
+  fabric leaf in `2026-11-29/probe2-fabric.md`, FAB-1).
+- BGP back with the fix: pod and origin over the fabric (BGP's more specific
+  route wins); the unannounced VIP stays unreachable (closes the new gap).
+- Controls with the fix, all True: beta host to alpha's pod and to its own pod,
+  beta's pod to alpha's pod, alpha's pod to beta's pod, home to the labelled
+  pod on beta, egress (pods and hosts reach the internet with the WAN address).
+  Cilium's local pod routes are not shadowed.
+- **New gap (link flap, IPv6)**: after `ip link set <fabric link> down; up`
+  the IPv6 fabric session stays `Active` 4 min 31 s later; IPv4 is back. Cause
+  (hypothesis, not proven): the kernel drops IPv6 addresses on link down
+  (`keep_addr_on_down = 0`), and nothing re-adds them until IfState reapplies.
+  Candidate fix: `net.ipv6.conf.<fabric link>.keep_addr_on_down = 1`, or
+  netif's drift watch reapplies. Probe next: one flap, check `ip -6 addr` on
+  the link, then the sysctl.
+- DP-F3: `broken` for pod CIDRs, VIP blocks and origins confirmed on a kube
+  node (both distros); the fix holds with Cilium. Add: unannounced pool
+  addresses leak even with BGP up.
+
+### Probe 6, gateway form: pending (`nat-gateway-kube`)
