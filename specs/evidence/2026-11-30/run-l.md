@@ -11,6 +11,7 @@
 |---|---|---|
 | 1 | **passed** (611 s) | raw: `run-l-1.txt` |
 | 2 | **passed** (635 s) | raw: `run-l-2.txt`; probe code `run-l.patch` |
+| 3 | **passed** (628 s) | probe 2 fix candidate (LB-IPAM ownership). Raw: `run-l-3.txt`; probe code `run-l3.patch` |
 
 ### Probe 13 leftover: the real limit is 10 bytes below the pod MTU (VERIFIED-VM)
 
@@ -75,3 +76,26 @@ Source seen at the receiver:
 - Design input: the fabric link MTU is the underlay MTU minus 80 (the
   WireGuard worst case), and the pod MTU is at least 10 below it (16 here).
   DP-F16 host to remote pod: `fix-held`.
+
+### Probe 2 fix candidate (run 3): LB-IPAM keeps one owner per address and port (VERIFIED-VM)
+
+Services in the `k3s-fabric` pool asking for an address by annotation:
+
+| Service | Asked | Result |
+|---|---|---|
+| l2a | .95, port 80 | 172.16.1.95, `satisfied` |
+| l2b | .95, port 80, no sharing key | none: `already_allocated` |
+| l2c | .95, port 81, no sharing key | none: `already_allocated` |
+| l2d | .96, port 90, key k1 | 172.16.1.96 |
+| l2e | .96, port 91, key k1 | 172.16.1.96 (shared, other port) |
+| l2f | .96, port 90, key k1 | none: `already_allocated_incompatible_service ... same port and protocol` |
+
+- After an agent restart every Service keeps exactly the same result: the
+  owner does not flip (Node IPAM's front did, run J3).
+- The refusal is visible on the Service (a condition), not only a warning in
+  the agent log.
+- Reach from the router was not shown (False for all three: the router has
+  no route to these fabric-pool VIPs in this fixture); the ownership is.
+- Fix for probe 2: Services get their address from LB-IPAM pools (one owner
+  per address, sharing only with a key and on other ports), never two
+  classless Services on the node addresses. Node IPAM keeps the collision.

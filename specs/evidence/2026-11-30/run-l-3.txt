@@ -1,0 +1,101 @@
+subtest: underlay, FRR and WireGuard come up
+(finished: subtest: underlay, FRR and WireGuard come up, in 15.11 seconds)
+subtest: dual-stack addresses and fabric transport
+(finished: subtest: dual-stack addresses and fabric transport, in 11.61 seconds)
+subtest: cluster starts and the bootstrap bundle applies
+(finished: subtest: cluster starts and the bootstrap bundle applies, in 57.35 seconds)
+subtest: nodes Ready, native-routed Cilium and BGP sessions up
+(finished: subtest: nodes Ready, native-routed Cilium and BGP sessions up, in 7.93 seconds)
+subtest: probe workload and pod routes over the fabric
+(finished: subtest: probe workload and pod routes over the fabric, in 14.25 seconds)
+subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+FINDING pod MTU 1404
+(finished: subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families, in 16.18 seconds)
+subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+(finished: subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS, in 3.41 seconds)
+subtest: LB-IPAM pool allocation
+(finished: subtest: LB-IPAM pool allocation, in 0.33 seconds)
+subtest: classless Service gets Node IPAM node IPs
+(finished: subtest: classless Service gets Node IPAM node IPs, in 0.88 seconds)
+subtest: shared-bgp ECMP to the foreign router
+(finished: subtest: shared-bgp ECMP to the foreign router, in 0.80 seconds)
+subtest: node-bgp owner-only delivery
+(finished: subtest: node-bgp owner-only delivery, in 0.20 seconds)
+subtest: floating-pool placement
+(finished: subtest: floating-pool placement, in 0.16 seconds)
+subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+(finished: subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only, in 202.75 seconds)
+subtest: probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade
+FINDING L13 cilium mtu: 1404; fabric link and underlay: rc=0 mtu 1404
+    mtu 1500
+FINDING L13 MTUs on alpha: rc=0 3: eth1     mtu 1500
+FINDING L13 routes with an mtu on alpha: rc=1
+FINDING L13 MTUs on beta: rc=0 3: eth1      mtu 1500
+FINDING L13 routes with an mtu on beta: rc=1
+FINDING L13 alpha route get beta pod: rc=0 10.1.1.19 via 198.19.159.187 dev rf66cac445797bf src 192.168.77.1 uid 0
+        cache
+    fd10:1:0:1::ee1f from :: via fe80::ebcb:46f1:91d4:45b2 dev rf66cac445797bf proto bgp src fd77::1 metric 20 pref medium
+    10.1.0.0/24 via 10.1.0.213 dev cilium_host proto kernel src 10.1.0.213
+    10.1.0.213 dev cilium_host proto kernel scope link
+    10.1.1.0/24 nhid 19 via 198.19.159.187 dev rf66cac445797bf proto bgp src 192.168.77.1 metric 20
+FINDING L13 beta route get alpha fabric address: rc=0 192.168.77.1 from 10.1.1.19 via 198.19.159.186 dev rf66cac445797bf
+        cache iif lo
+    192.168.77.1 via 198.19.159.186 dev rf66cac445797bf src 192.168.77.2 uid 0
+        cache
+FINDING L13 client pod netns on alpha: rc=0 14: eth0@if15: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1404 qdisc noqueue state UP mode DEFAULT group default qlen 0\    link/ether 62:94:b0:2f:d1:0a brd ff:ff:ff:ff:ff:ff link-netnsid 0\    altname cilium_cni:eth0
+    default via 10.1.0.213 dev eth0 mtu 1404
+    10.1.0.213 dev eth0 scope link
+    fd10:1::33e2 dev eth0 metric 1024 pref medium
+    fd10:1::559b dev eth0 proto kernel metric 256 pref medium
+    fe80::/64 dev eth0 proto kernel metric 256 pref medium
+    default via fd10:1::33e2 dev eth0 metric 1024 mtu 1404 pref medium
+FINDING L13 cilium agent MTU view on beta: rc=0 KubeProxyReplacement:   True   [eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, rf66cac445797bf    198.19.159.187 fde6:4445:e8fa:1:19eb:a54f:67eb:60e7 fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::10b9:c8ff:fee8:8af2 (Direct Routing)]
+    Routing:                Network: Native   Host: BPF
+    Device Mode:            veth
+    Masquerading:           BPF   [eth1, rf66cac445797bf, rflod30ca7a7a3]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+      Devices:              eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, rf66cac445797bf    198.19.159.187 fde6:4445:e8fa:1:19eb:a54f:67eb:60e7 fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::10b9:c8ff:fee8:8af2 (Direct Routing)
+      IPv4 masquerading agent       16384
+      IPv6 masquerading agent       16384
+      │   │   └── observer-job-device-change-device-change-tracker      [OK] OK (21.232µs) [25] (3m24s, x1)
+      │   ├── device-reconciler
+      │   ├── mtu
+      │   │   └── job-endpoint-mtu-updater                            [OK] Endpoint MTU updated (4m8s, x1)
+FINDING L2 [first Service on .95:80] apply: rc=0 service/l2a created
+FINDING L2 [first Service on .95:80] address | condition: rc=0 172.16.1.95 | satisfied
+FINDING L2 [second Service, same address and port, no sharing key (must not get it)] apply: rc=0 service/l2b created
+FINDING L2 [second Service, same address and port, no sharing key (must not get it)] address | condition: rc=0 | already_allocated The IP '172.16.1.95' is already allocated to another service
+FINDING L2 [third Service, same address, other port, no sharing key] apply: rc=0 service/l2c created
+FINDING L2 [third Service, same address, other port, no sharing key] address | condition: rc=0 | already_allocated The IP '172.16.1.95' is already allocated to another service
+FINDING L2 [sharing key k1 on .96:90] apply: rc=0 service/l2d created
+FINDING L2 [sharing key k1 on .96:90] address | condition: rc=0 172.16.1.96 | satisfied
+FINDING L2 [sharing key k1, same address, other port (may share)] apply: rc=0 service/l2e created
+FINDING L2 [sharing key k1, same address, other port (may share)] address | condition: rc=0 172.16.1.96 | satisfied
+FINDING L2 [sharing key k1, same address and SAME port (must not get it)] apply: rc=0 service/l2f created
+FINDING L2 [sharing key k1, same address and SAME port (must not get it)] address | condition: rc=0 | already_allocated_incompatible_service The IP '172.16.1.96' is already allocated to an incompatible service. Reason: same port and protocol
+FINDING L2 restart the agents: owners stay?: rc=0 daemonset.apps/cilium restarted
+    Waiting for daemon set "cilium" rollout to finish: 0 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been upd
+FINDING L2 after the restart [l2a]: rc=0 172.16.1.95 | satisfied
+FINDING L2 after the restart [l2b]: rc=0 | already_allocated The IP '172.16.1.95' is already allocated to another service
+FINDING L2 after the restart [l2c]: rc=0 | already_allocated The IP '172.16.1.95' is already allocated to another service
+FINDING L2 after the restart [l2d]: rc=0 172.16.1.96 | satisfied
+FINDING L2 after the restart [l2e]: rc=0 172.16.1.96 | satisfied
+FINDING L2 after the restart [l2f]: rc=0 | already_allocated_incompatible_service The IP '172.16.1.96' is already allocated to an incompatible service. Reason: same port and protocol
+FINDING L2 router reaches .95:80 (l2a) and .96:90 (l2d), .96:91 (l2e): {'l2a': False, 'l2d': False, 'l2e': False}
+(finished: subtest: probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade, in 156.28 seconds)
+subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)
+(finished: subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14), in 7.87 seconds)
+subtest: beta dies: ETP-Local withdrawal and floating blackhole
+(finished: subtest: beta dies: ETP-Local withdrawal and floating blackhole, in 96.74 seconds)
+subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working
+FINDING node beta NotReady after 0.1 s
+FINDING httpbin-cluster endpoints on beta not ready 0.1 s after NotReady
+FINDING 10.2.248.215 served only by alpha's backend 2.7 s after the endpoints
+FINDING fd10:2::e400 served only by alpha's backend 2.6 s after the endpoints
+FINDING cluster DNS and the Service by name answer 0.1 s later
+FINDING Node IPAM withdrew beta 0.1 s after the endpoints
+(finished: subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working, in 7.43 seconds)
+FINDING guard drops on alpha at the end of the suite:
+FINDING guard drops on beta at the end of the suite:
+    K3S_DATA_PLANE_OK

@@ -64,7 +64,7 @@ Runs J to P; one run file each (`run-j.md` ... `run-p.md`).
 | Gap (probe) | Round 2 result | Run |
 |---|---|---|
 | X-6 guard presence on rke2 (1) | **fix-held**: lockdown verifier (design L, restore mode) closes 179, 6443 (the static-pod API too), 10250 within 0.6 s and puts the guard back; nothing bounces | `run-j.md` |
-| LB front dead after a restart (2) | **explained, new gap**: two classless Services on one port share the Node IPAM front; the owner flips at agent restarts (False, False, True, True, False, True). On its own port the front survives 6 of 6 flap+restart rounds. Fix (one owner per address and port) not probed | `run-j.md` |
+| LB front dead after a restart (2) | **explained, new gap**: two classless Services on one port share the Node IPAM front; the owner flips at agent restarts (False, False, True, True, False, True). On its own port the front survives 6 of 6 flap+restart rounds. **fix-held**: LB-IPAM refuses a second owner (`already_allocated`, `same port and protocol`), stable over a restart (`run-l.md` run 3); Node IPAM keeps the collision | `run-j.md` |
 | FRR restart on a spine (8) | cause: the leaf tears the session down on BFD down (C-bit check on both ends never holds). **fix-held, mostly**: BFD admin down before the stop, 12 of 14 restarts hitless (residual ~5.5 s, cause outside routing). Start limit: **fix-held** (`StartLimitIntervalSec=0`, 0 of 12 failed) | `run-k.md` |
 | IPv6 session after a link flap (5) | cause proven: the link-local and /127 go on link down (`keep_addr_on_down` keeps only the /127). **fix-held**: reapply the link on link up, IPv6 back in 5.3 s | `run-k.md` |
 | 8-flow retransmits (10) | not a fabric fault: the plain underlay retransmits more (8556 against 5322) | `run-k.md` |
@@ -94,8 +94,8 @@ Runs J to P; one run file each (`run-j.md` ... `run-p.md`).
 
 ### Open for the owner
 
-0. Probe 2's fix: how to keep one owner per address and port for classless
-   Services (a reconcile check, or a pool address per Service).
+0. Probe 2: LB-IPAM pools give one owner per address and port; Node IPAM
+   (the D41 default for classless Services) does not. Keep Node IPAM?
 
 1. DP-F20 floor (fabric 0.93 of plain WireGuard).
 2. FRR spine restart residual (~5.5 s in about 1 of 7 with the fix): accept
