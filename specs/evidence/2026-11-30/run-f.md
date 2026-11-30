@@ -24,3 +24,40 @@
 - Pod to pod across the classes: alpha pod to beta pod (v6) True, beta pod to
   alpha pod (v6) True, beta pod to alpha pod (v4, through the CLAT) True.
 - DP-K19 mix proven; DP-K18 (node name = machine name) holds in passing.
+| 2 | **passed** (674 s script) | raw: `run-f-2.txt`. F17 source and F19 host-network half not proven (method); F18 first round failed |
+
+### Probe 17 (run 2): VERIFIED-VM, holds; "source kept" NOT proven yet
+
+- `public6` (node-bgp, beta's routed /64) got `2001:db8:b::50`. The provider
+  routes beta's /64 to beta (`client6`: `via 2001:db8:1::2`).
+- client6 to the VIP: 3 of 3 answered by beta's pod. Inside the fabric the VIP
+  is a BGP /128 via beta (alpha: `proto bgp`); alpha's pod reaches it (beta).
+- Controls: port 81 refused (rc 28); beta's unlabelled anchor pod refused.
+- ETP Local: with the backend moved off beta, client6 gets `connection
+  refused` (rc 7): no detour through alpha. Restored afterwards.
+- Source: a capture `-i any` on beta saw 0 packets at the pod port: Cilium's
+  eBPF redirect skips it. Not a result. Run 3 reads `REMOTE_ADDR` in the pod.
+
+### Probe 18 (run 2): manual move works; first round failed
+
+- Provider route to beta: 4 of 4 answered by beta's pod. Back to alpha: 4 of 4
+  answered by alpha's pod. A move is one route change, no cluster action.
+- The FIRST round to alpha (right after the DaemonSet rollout of F17's
+  restore): 0 of 4 (`connection refused`). Cause not shown (likely the new
+  pod not ready). Run 3 repeats the first round with a readiness wait.
+- Inside the cluster the floating VIP answers from every node (beta's host
+  reached it through alpha while alpha held it). "Only the holder answers"
+  holds for outside traffic only because the provider sends it to one node.
+
+### Probe 19 (run 2): gap VERIFIED-VM; fix HELD; host-network half pending
+
+- beta's host reaches the metadata server (source `169.254.0.2`).
+- **Gap**: an ordinary pod on beta reaches it too (`::ffff:169.254.0.2`: the
+  pod is masqueraded to the node's link-local address). A pod on alpha does
+  not (no route).
+- **Fix HELD**: CCNP `endpointSelector: {}`, `enableDefaultDeny: {egress:
+  false, ingress: false}`, `egressDeny: toCIDR 169.254.169.254/32`: the pod on
+  beta times out. Controls with the fix: beta's pod to the internet over the
+  CLAT, alpha pod to beta pod, client6 to the public VIP: all work.
+- Host-network pod: refused by Pod Security baseline in `default`
+  (`host namespaces (hostNetwork=true)`). Run 3 uses a privileged namespace.
