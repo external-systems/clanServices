@@ -55,3 +55,47 @@ result (reason given).
   `/etc/config` (the Helm value does it); without it the agent exits.
 - NetworkManager 1.58.1: no `ipv6.clat`; it ignores the RA hop limit.
 - k3s/rke2 VMs under load: the run-A option sweep does not fit 55 min on rke2.
+
+## Round 2 (2026-11-30, owner: "find fixes for the gaps")
+
+The owner dropped the "Kubernetes off" mode (T9): probe 22 is withdrawn.
+Runs J to P; one run file each (`run-j.md` ... `run-p.md`).
+
+| Gap (probe) | Round 2 result | Run |
+|---|---|---|
+| X-6 guard presence on rke2 (1) | **fix-held**: lockdown verifier (design L, restore mode) closes 179, 6443 (the static-pod API too), 10250 within 0.6 s and puts the guard back; nothing bounces | `run-j.md` |
+| LB front dead after a restart (2) | PROBE2_PENDING | `run-j.md` |
+| FRR restart on a spine (8) | cause: the leaf tears the session down on BFD down (C-bit check on both ends never holds). **fix-held, mostly**: BFD admin down before the stop, 12 of 14 restarts hitless (residual ~5.5 s, cause outside routing). Start limit: **fix-held** (`StartLimitIntervalSec=0`, 0 of 12 failed) | `run-k.md` |
+| IPv6 session after a link flap (5) | cause proven: the link-local and /127 go on link down (`keep_addr_on_down` keeps only the /127). **fix-held**: reapply the link on link up, IPv6 back in 5.3 s | `run-k.md` |
+| 8-flow retransmits (10) | not a fabric fault: the plain underlay retransmits more (8556 against 5322) | `run-k.md` |
+| Pod MTU black hole (13) | cause: Cilium's FIB check drops pod packets over 1394 leaving the fabric link (`bpf_lxc.c`). **fix-held**: fabric link MTU 1420, pod MTU 1404: every path carries 1404 | `run-l.md` |
+| Pod egress masquerade (4) | **holds** with the BPF ip-masq-agent: outside masqueraded, contract kept | `run-l.md` |
+| Floating first move (18) | **not reproduced** on 4 fresh VIPs; round 1's refusal followed a backend change (folded into probe 2) | `run-p.md` |
+| `member` gets VIP routes (21) | **fix-held**: routes by level (member none, client and admin the fabric pools' VIPs) | `run-m.md` |
+| Client leaves as Service sources (21) | **fix-held**: client and admin leaves as their own source class; the client reaches the private LB; member and the /24 refused | `run-m.md` |
+| Scrape allowance (23) | **fix-held**: routes from the member's loopback + both link contracts + a port filter in the spine's link chain; the pod guard admits fabric members, so ports belong in the link contract | `run-m.md` |
+| NM default-owning DHCP link (25) | **fix-held**: a dispatcher hook adds only the lease default; rogue routes, DNS, MTU refused | `run-n.md` |
+
+### New facts of round 2
+
+1. FRR: `check-control-plane-failure` on both ends defeats itself (each end
+   sends C-bit 1); an Up -> Admin Down is always ignored (`bgp_bfd.c`).
+2. WireGuard links get no kernel link-local; FRR's IPv6 session waits for
+   one; `keep_addr_on_down` does not keep it.
+3. Cilium 1.20.3 BPF host routing: a pod packet larger than the fabric link
+   MTU minus 10 is dropped (`FIB lookup failed`), with no ICMP error.
+4. The pod guard `clan-outside-to-pods` does not refuse a non-node fabric
+   leaf that has routes (UC6 "pods accept members"): routes and the spine's
+   link contract are the gate for fabric leaves.
+5. NetworkManager's dispatcher gets `DHCP4_ROUTERS` (option 3) even when
+   option 121 is present.
+6. Node IPAM gives every classless LoadBalancer the node addresses: two
+   Services on one port share a front (probe 2).
+
+### Open for the owner
+
+1. DP-F20 floor (fabric 0.93 of plain WireGuard).
+2. FRR spine restart residual (~5.5 s in about 1 of 7 with the fix): accept
+   as a stated limit, or probe further.
+3. Answer proposed for question 1 (client leaves): their own source class,
+   as probed in run M.

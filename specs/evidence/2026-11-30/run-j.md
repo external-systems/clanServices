@@ -15,6 +15,7 @@
 |---|---|---|---|
 | 1a | `rke2-hostile` | no boot | SSH to euc-hel-0 failed while building (infrastructure), not a result |
 | 1 | `rke2-hostile` (x6) | **passed** (2290 s) | raw: `run-j-1.txt`; probe code `run-j.patch` |
+| 2 | `k3s-hostile` (lbr) | stopped by me in round 2 | the front was never reachable, even at setup: it shared `192.168.77.1:8080` with the stock Service `web` (below). Raw: `run-j-2.txt` |
 
 ### Probe 1, X-6 on rke2 (J1): design L HOLDS (VERIFIED-VM)
 
@@ -39,3 +40,21 @@ Outsider polls 22, 179, 6443, 10250 every 0.1 s from the break on:
 - The labelled pod stays reachable on the eBPF path while broken (Cilium's
   guards, not nftables, decide there; by design).
 - DP-H3: `fix-held` on k3s (2026-11-29) and rke2 (here), restore mode.
+
+### Probe 2 (J2): the LB front shares its address and port with another Service
+
+- Setup: `front` (classless LoadBalancer, port 8080, backend on alpha) got
+  `192.168.77.1`, alpha's fabric address, from Node IPAM. It never answered
+  the outsider, before any flap.
+- alpha's LB map for `192.168.77.1:8080` held backend `10.1.0.69:8080`: the
+  pod `web` on beta, from the stock Service `web` (`kubectl expose pod web
+  --type=LoadBalancer --port=8080`, line 467 of the hostile body), also
+  classless and so also on the node addresses, port 8080. Our pod
+  (`10.1.1.3`, ready in its EndpointSlice) was not in the map. Touching the
+  Service, recreating the pod and restarting the agent did not change it.
+- Round 1's `front` (run A) was the same: classless, port 8080, address
+  `192.168.77.1`, beside the same `web`. Its one dead repeat showed the
+  entry `192.168.77.1:8080 (0) 0.0.0.0:0 [LoadBalancer, check source-range]`
+  (no backend), the other nine a backend. Hypothesis: two Services own one
+  front, and the order in which the agent programs them decides the owner.
+  Run J3 tests it directly.

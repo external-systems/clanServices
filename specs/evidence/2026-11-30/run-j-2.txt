@@ -1,0 +1,79 @@
+subtest: the cluster is up before any attack
+(finished: subtest: the cluster is up before any attack, in 113.51 seconds)
+subtest: outsider: a full TCP scan of every node's underlay address, both families
+(finished: subtest: outsider: a full TCP scan of every node's underlay address, both families, in 264.32 seconds)
+subtest: outsider: the nodes' fabric addresses through a node's underlay address
+(finished: subtest: outsider: the nodes' fabric addresses through a node's underlay address, in 10.70 seconds)
+subtest: outsider: pods and services through a node's underlay address
+(finished: subtest: outsider: pods and services through a node's underlay address, in 86.46 seconds)
+subtest: mallory: the nodes' ports over the fabric
+(finished: subtest: mallory: the nodes' ports over the fabric, in 180.51 seconds)
+subtest: mallory: pods and services over the fabric
+(finished: subtest: mallory: pods and services over the fabric, in 0.10 seconds)
+subtest: mallory: Service fronts answer their source ranges only
+(finished: subtest: mallory: Service fronts answer their source ranges only, in 68.51 seconds)
+subtest: cluster user: admission refuses a Service that answers every source
+(finished: subtest: cluster user: admission refuses a Service that answers every source, in 0.52 seconds)
+subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted
+(finished: subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted, in 17.51 seconds)
+subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member
+(finished: subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member, in 15.48 seconds)
+subtest: mallory: a forced route to the pods through the spine
+(finished: subtest: mallory: a forced route to the pods through the spine, in 143.57 seconds)
+subtest: probe P5: conntrack and relayed fabric traffic on the kube spine
+FINDING P5 conntrack entries on the kube spine for 2000 relayed one-way UDP flows: 2000 (table size before: 275)
+FINDING P5 with notrack for fabric-link packets that are not local: conntrack entries for 2000 more flows: 0; relayed ping ok=True; pod->pod on beta ok=True; pod on beta->API ClusterIP (on alpha) ok=True; pod on alpha->pod on beta ok=True; rule counter packets 2006
+(finished: subtest: probe P5: conntrack and relayed fabric traffic on the kube spine, in 8.68 seconds)
+subtest: local user: BGP on the node's loopback is for root
+FINDING P6 the Cilium session to ::1:179 on alpha: ESTAB 0 0 [::1]:179 [::1]:40925 users:(("bgpd",pid=779,fd=34)) ESTAB 0 0 [::1]:40925 [::1]:179 users:(("cilium-agent",pid=2005,fd=73))
+(finished: subtest: local user: BGP on the node's loopback is for root, in 7.82 seconds)
+subtest: pod: what a pod reaches on the nodes
+(finished: subtest: pod: what a pod reaches on the nodes, in 444.28 seconds)
+subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data
+(finished: subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data, in 51.29 seconds)
+subtest: the load-balancer fronts listen on loopback only
+(finished: subtest: the load-balancer fronts listen on loopback only, in 25.02 seconds)
+subtest: the cluster still works: logs and exec on the agent, node health
+(finished: subtest: the cluster still works: logs and exec on the agent, node health, in 0.83 seconds)
+subtest: the state beacon answers the servers only, one word (K28)
+(finished: subtest: the state beacon answers the servers only, one word (K28), in 18.92 seconds)
+subtest: tokens carry the CA pin, and the pin is the root the servers serve
+(finished: subtest: tokens carry the CA pin, and the pin is the root the servers serve, in 0.32 seconds)
+subtest: Pod Security: a namespace enforces baseline unless its label says otherwise
+(finished: subtest: Pod Security: a namespace enforces baseline unless its label says otherwise, in 1.56 seconds)
+subtest: local user: no secret of the cluster is readable without root
+(finished: subtest: local user: no secret of the cluster is readable without root, in 2.23 seconds)
+subtest: outsider: the node LAN link as a Cilium device (D71 on a real node)
+(finished: subtest: outsider: the node LAN link as a Cilium device (D71 on a real node), in 142.76 seconds)
+subtest: probe J2: the LB front after a link flap and an agent restart: timeline, state, remedy
+FINDING setup front: rc=0 service/front created
+FINDING setup: vip 192.168.77.1; open-alpha 10.1.1.3; hostile-alpha 10.1.1.225
+FINDING setup front reachable: probe error: action timed out after 123.50 seconds (timeout=120.0)
+FINDING J2 devices: rc=0 KubeProxyReplacement:   True   [eth1   192.168.1.1 fe80::5054:ff:fe12:101, rf66cac445797bf    198.19.142.224 fdd6:b6d0:b7bd:1:9a:5858:2c92:76ee fe80::ef77:510b:29e9:c99a, rfd320c8ae624b3    198.19.81.230 fdd6:b6d0:b7bd:1:a0de:5a96:d967:aecc fe80::f71:cb8e:14e2:45d5, rflod30ca7a7a3    192.168.77.1 fd00:77::1 fe80::6c64:3bff:fe5b:5212 (Direct Routing)]
+    KubeProxyReplacement Details:
+      Devices:              eth1   192.168.1.1 fe80::5054:ff:fe12:101, rf66cac445797bf    198.19.142.224 fdd6:b6d0:b7bd:1:9a:5858:2c92:76ee fe80::ef77:510b:29e9:c99a, rfd320c8ae624b3    198.19.81.230 fdd6:b6d0:b7bd:1:a0de
+FINDING J2 [1] flap=True restart=True: LB front after None s (limit 150); direct pod now True; while down: ['+1s rc=0 192.168.77.1:8080/TCP (1)     10.1.0.69:8080/TCP (12) (1)                                                 / 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]', '+23s rc=0 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]                       / 192.168.77.1:8080/TCP (1)     10.1.0.69:8080/TCP (12) (1)', '+41s rc=0 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]                       / 192.168.77.1:8080/TCP (1)     10.1.0.69:8080/TCP (12) (1)', '+63s rc=0 192.168.77.1:8080/TCP (1)     10.1.0.69:8080/TCP (12) (1)                                                 / 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]', '+81s rc=0 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]                       / 192.168.77.1:8080/TCP (1)     10.1.0.69:8080/TCP (12) (1)', '+100s rc=0 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]                       / 192.168.77.1:8080/TCP (1)     10.1.0.69:8080/TCP (12) (1)']
+FINDING J2 [1] stuck state: lb map: rc=0 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]                       / 192.168.77.1:8080/TCP (1)     10.1.0.69:8080/TCP (12) (1)
+FINDING J2 [1] stuck state: service list: rc=0 3    10.2.186.50:2379/TCP      ClusterIP      1 => 10.1.1.218:2379/TCP (active)
+    4    10.2.0.1:443/TCP          ClusterIP      1 => 192.168.77.1:6443/TCP (active)
+    5    172.16.1.79:2379/TCP      LoadBalancer   1 => 10.1.1.218:2379/TCP (active)
+    6    172.16.1.79:2379/TCP/i    LoadBalancer   1 => 10.1.1.218:2379/TCP (active)
+    7    [::]:32300/TCP            NodePort       1 => [fd10:1::8089]:8080/TCP (active)
+    --
+    11   10.2.162.138:8080/TCP     ClusterIP      1 => 10.1.0.69:8080/TCP (active)
+    12   192.168.77.1:8080/TCP     LoadBalancer   1 => 10.1.0.69:8080/TCP (active)
+    13   192.168.77.2:8080/TCP     LoadBalancer   1 => 10.1.0.69:8080/TCP (active)
+    14   [fd00:77::1]:8080/TCP     LoadBalancer   1 => [fd10:1::8089]:8080/TCP (active)
+    15   [fd00:77::2]:8080/TCP     LoadBalancer   1 => [fd10:1::8089]:8080/TCP (active)
+FINDING J2 [1] stuck state: endpoint of open-alpha: rc=0 16         Disabled           Disabled          113411     k8s:app=open-alpha                                                                             fd10:1:0:1::2d9b   10.1.1.3     ready
+FINDING J2 [1] stuck state: EndpointSlice: rc=0 [{"a":["10.1.1.3"],"c":{"ready":true,"serving":true,"terminating":false},"n":"alpha"}]
+FINDING J2 [1] stuck state: agent log: rc=0 time=2026-11-30T22:57:00.996486642Z level=info msg="  --nodeport-addresses='192.168.77.1/32,fd00:77::1/128,192.168.77.2/32,fd00:77::2/128'"
+    time=2026-11-30T22:57:01.23451466Z level=warn msg="bgp-secrets-namespace not set, will not be able to use BGP control plane auth secrets" module=agent.controlplane.bgp-control-plane
+    time=2026-11-30T22:57:01.436574419Z level=info msg="Node addresses updated" module=agent.datapath.node-address addresses="192.168.77.1 (primary, nodeport), fd00:77::1 (primary, nodeport), fe80::6c64:3bff:fe5b:5212" device=rflod30ca7a7a3
+    time=2026-11-30T22:57:01.549055754Z level=info msg="Received own node information from API server" module=agent.controlplane.local-node-sync nodeName=alpha labels="map[beta.kubernetes.io/arch:amd64 beta.kubernetes.io/instance-type:k3s beta.kubernetes.io/os:linux cluster:k3s failure-domain.beta.kubernetes.io/region:k3s failure-domain.beta.kubernetes.io/zone:k3s kubernetes.io/arch:amd64 kubernetes.io/hostname:alpha kubernetes.io/os:linux machine:alpha node-role.kubernetes.io/control-plane:true node-role.kubernetes.io/etcd:true node.kubernetes.io/instance-type:k3s role:server topology.kubernetes.
+    time=2026-11-30T22:57:01.762168593Z level=info msg="Successfully registered BGP instance" module=agent.controlplane.bgp-control-plane instance=k3s-frr asn=4240343820 listen_port=-1 router_id=192.168.77.1
+    time=2026-11-30T22:57:01.945631575Z level=warn msg="Failure processing services" module=agent.controlplane.loadbalancer-reflectors.k8s-reflector error="frontend already owned by another service: 192.168.77.1:8080/TCP is owned by default/web"
+FINDING J2 [1] remedy 1: touch the Service: front back after None s
+FINDING J2 [1] remedy 2: recreate the backend pod: front back after None s
+FINDING J2 [1] remedy 3: another agent restart: front back after None s
+FINDING J2 [1]: probe error: command `KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl get pod open-alpha -o jsonpath='{.status.podIPs[*].ip}'` failed (exit code 1)
