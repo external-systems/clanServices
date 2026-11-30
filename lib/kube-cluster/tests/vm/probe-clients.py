@@ -70,52 +70,65 @@
             m.execute(f"ip route del {gvip}/32 dev {spine_link}")
         gfinding("M21 VIP route on client v6 (fabric pool v6 block)", gsh(xclient, "ip -6 route show proto bgp"))
 
-    with subtest("probe M23b: a scrape allowance for the member leaf: routes, both contracts, the guard"):
+    def leaf_open(leaf):
+        out = []
+        for l in leaf.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u").split():
+            if leaf.execute(f"wg show {l} peers")[0] != 0:
+                continue
+            for peer in leaf.succeed(f"wg show {l} peers").split():
+                cur = leaf.succeed(f"wg show {l} allowed-ips | grep -F {peer} | cut -f2").strip().replace(" ", ",")
+                leaf.succeed(f"wg set {l} peer {peer} allowed-ips {cur},10.1.0.0/16")
+            leaf.execute(f"nft add element inet routed-fabric-mesh src4_{l} '{{ 10.1.0.0/16 }}'")
+            out.append(l)
+        leaf.succeed(f"ip route replace 10.1.0.0/16 dev {out[0]}")
+        return out
+
+    def spine_open(endpoint):
+        out = []
+        for node in [alpha, beta]:
+            for l in node.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u").split():
+                if node.execute(f"wg show {l} endpoints | grep -F '{endpoint}:' >/dev/null")[0] == 0:
+                    node.execute(f"nft add element inet routed-fabric-mesh dst4_{l} '{{ 10.1.0.0/16 }}'")
+                    out.append(f"{node.name}:{l}")
+        return out
+
+    def code(machine, ip, port):
+        return machine.execute(f"curl -s -o /dev/null --connect-timeout 4 --max-time 6 http://{ip}:{port}/")[0]
+
+    with subtest("probe M23c: a scrape allowance for the member leaf: routes, both contracts, the guard"):
         m = xmember
-        mlink = m.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
-        alink = alpha.succeed("for l in $(ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u); do wg show $l endpoints | grep -F 192.168.1.21: >/dev/null && echo $l; done").strip()
         alpha.succeed("kubectl run m-open --image=busybox:1.36.1 --restart=Always --labels=app=m-open,clan.lol/outside=allow --overrides='{\"spec\":{\"nodeName\":\"beta\"}}' -- httpd -f -p 8080 -h /tmp")
         alpha.wait_until_succeeds("kubectl wait --for=condition=Ready pod/m-open --timeout=120s", timeout=200)
         mopen = pod_ips("m-open")[0]
-        def code(machine, ip, port):
-            return machine.execute(f"curl -s -o /dev/null --max-time 4 http://{ip}:{port}/")[0]
+
         def state(tag):
-            gfinding(f"M23b [{tag}] member -> labelled pod 8080 / httpbin pod 8080 / httpbin pod 8081 (curl rc: 0 ok, 7 refused = reached, 28 dropped)", (code(m, mopen, 8080), code(m, gpod, 8080), code(m, gpod, 8081)))
-        gfinding("M23b links", f"member side {mlink}; alpha side {alink}; labelled pod {mopen}; httpbin pod {gpod}")
+            gfinding(f"M23c [{tag}] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped)", (code(m, mopen, 8080), code(m, gpod, 8080), code(m, gpod, 8081)))
+
+        gfinding("M23c targets", f"labelled pod {mopen}; httpbin pod {gpod}; member links {gsh(m, 'ip -o link | grep -oE rf[0-9a-f]+ | sort -u | tr -s \"\\n\" \" \"', 200)}")
         state("today")
-        peer = m.succeed(f"wg show {mlink} peers").strip().splitlines()[0]
-        cur = m.succeed(f"wg show {mlink} allowed-ips | cut -f2").strip().replace(" ", ",")
-        m.succeed(f"wg set {mlink} peer {peer} allowed-ips {cur},10.1.0.0/16; ip route replace 10.1.0.0/16 dev {mlink}")
-        gfinding("M23b leaf contract", gsh(m, f"nft add element inet routed-fabric-mesh src4_{mlink} '{{ 10.1.0.0/16 }}'; nft list set inet routed-fabric-mesh src4_{mlink} | grep elements"))
-        state("leaf route, allowed-ips, leaf source contract")
-        gfinding("M23b spine contract", gsh(alpha, f"nft add element inet routed-fabric-mesh dst4_{alink} '{{ 10.1.0.0/16 }}'; nft list set inet routed-fabric-mesh dst4_{alink} | grep elements"))
-        state("+ spine destination contract")
-        gfinding("M23b drops on alpha and the member", gsh(alpha, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | head -n 5", 900) + " | " + gsh(m, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | head -n 5", 900))
-        gfinding("M23b the guard object and the static file", gsh(alpha, "kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec.ingressDeny}'; echo; kubectl -n kube-system get cm cilium-config -o jsonpath='{.data.static-cnp-path}'"))
-        guard = {"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "clan-outside-to-pods"}}
+        gfinding("M23c leaf: allowed-ips, source contract, route on", leaf_open(m))
+        state("leaf opened")
+        gfinding("M23c spines: destination contract toward the member on", spine_open("192.168.1.21"))
+        state("+ spine contracts (the labelled pod must answer now)")
+        gfinding("M23c drop counters (alpha, beta, member)", " | ".join(gsh(x, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | grep -oE 'packets [0-9]+ .*comment \"[^\"]+\"' | head -n 6", 900) for x in [alpha, beta, m]))
+        gfinding("M23c traceroute member -> labelled pod", gsh(m, f"traceroute -n -w 1 -q 1 -m 5 {mopen} 2>&1 | tail -n +2 | tr '\\n' ';'", 400))
         spec = json.loads(alpha.succeed("kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec}'"))
         spec["ingressDeny"] = [
             {"fromCIDRSet": [{"cidr": "0.0.0.0/0", "except": ["192.168.77.21/32"]}, {"cidr": "::/0", "except": ["fd77::21/128"]}]},
             {"fromCIDR": ["192.168.77.21/32", "fd77::21/128"], "toPorts": [{"ports": [{"port": "1", "endPort": 8079, "protocol": "TCP"}, {"port": "8081", "endPort": 65535, "protocol": "TCP"}, {"port": "1", "endPort": 65535, "protocol": "UDP"}]}]},
         ]
-        guard["spec"] = spec
+        guard = {"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "clan-outside-to-pods"}, "spec": spec}
         alpha.succeed(f"cat > /tmp/m-guard.json <<'EOF'\n{json.dumps(guard)}\nEOF")
-        gfinding("M23b guard with the scrape row (deny world except the scraper; the scraper's other ports denied)", gsh(alpha, "kubectl apply -f /tmp/m-guard.json"))
+        gfinding("M23c guard with the scrape row", gsh(alpha, "kubectl replace -f /tmp/m-guard.json"))
         time.sleep(10)
-        state("+ guard row (8080 must reach: rc 0; 8081 must be dropped: rc 28)")
-        gfinding("M23b controls", {
+        state("+ guard row (httpbin 8080 must answer: 0; 8081 must be dropped: 28)")
+        gfinding("M23c controls", {
             "pod (alpha) -> httpbin pod on beta": alpha.execute(from_pod(shell["alpha"], url(gpod, 8080)) + " >/dev/null")[0] == 0,
             "beta host -> httpbin pod": beta.execute(f"curl -s -o /dev/null --max-time 4 http://{gpod}:8080/")[0] == 0,
         })
-        xl = xclient.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
-        xp = xclient.succeed(f"wg show {xl} peers").strip().splitlines()[0]
-        xc = xclient.succeed(f"wg show {xl} allowed-ips | cut -f2").strip().replace(" ", ",")
-        xclient.succeed(f"wg set {xl} peer {xp} allowed-ips {xc},10.1.0.0/16; ip route replace 10.1.0.0/16 dev {xl}; nft add element inet routed-fabric-mesh src4_{xl} '{{ 10.1.0.0/16 }}'")
-        alink2 = alpha.succeed("for l in $(ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u); do wg show $l endpoints | grep -F 192.168.1.22: >/dev/null && echo $l; done").strip()
-        alpha.succeed(f"nft add element inet routed-fabric-mesh dst4_{alink2} '{{ 10.1.0.0/16 }}'")
-        gfinding("M23b control: the client leaf with routes and contracts but no guard row -> httpbin 8080 (must be dropped: 28) / labelled pod (0)", (code(xclient, gpod, 8080), code(xclient, mopen, 8080)))
+        gfinding("M23c control leaf: client opened the same way, no guard row", f"{leaf_open(xclient)} {spine_open('192.168.1.22')}")
+        gfinding("M23c control: client -> labelled pod (0) / httpbin 8080 (must be 28)", (code(xclient, mopen, 8080), code(xclient, gpod, 8080)))
         time.sleep(30)
-        gfinding("M23b the guard 30 s later (reconciled back?)", gsh(alpha, "kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec.ingressDeny}'"))
+        gfinding("M23c the guard 30 s later (reconciled back?)", gsh(alpha, "kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec.ingressDeny}'"))
         state("30 s later")
-        gfinding("M23b a pod pushes to the member's loopback 9091", alpha.execute(f"kubectl exec {shell['alpha']} -- sh -c 'echo hi | nc -w 3 192.168.77.21 9091'")[0] == 0)
-        gfinding("M23b the source the member saw", gsh(m, "conntrack -L -p tcp --dport 9091 2>/dev/null | tail -n 2; journalctl -u push --no-pager -o cat | tail -n 2"))
+        gfinding("M23c a pod pushes to the member's loopback 9091", alpha.execute(f"kubectl exec {shell['alpha']} -- sh -c 'echo hi | nc -w 3 192.168.77.21 9091'")[0] == 0)

@@ -21,6 +21,7 @@
       pkgs.netcat-openbsd
       pkgs.jq
       pkgs.wireguard-tools
+      pkgs.traceroute
     ];
   };
   leaf = n: access: {
