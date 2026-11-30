@@ -1,0 +1,27 @@
+  nat-gateway-kube> subtest: versions; the gateway on alpha, the CLAT on beta
+  nat-gateway-kube> subtest: the cluster comes up; alpha's uplink and beta's CLAT and NIC are Cilium devices (D71)
+  nat-gateway-kube> subtest: IPv4 egress: alpha's pod by eBPF masquerade, beta's host and pod through the CLAT and alpha's NAT64
+  nat-gateway-kube> subtest: G33: the beacon inside pool6 answers on a gateway that is a kube node (probe P4)
+  nat-gateway-kube> subtest: two masquerades on one public IPv4: long flows from alpha's pod, alpha's host, beta's pod and beta's host at once all complete, twice
+  nat-gateway-kube> subtest: the allowlist holds on a Cilium node: a machine that is no client does not reach the translator
+  nat-gateway-kube> subtest: a NodePort does not answer on the gateway's public IPv4 (D69)
+  nat-gateway-kube> subtest: a restart of nftables, then of the gateway's Jool, on the node: the cluster's egress still works
+  nat-gateway-kube> subtest: probe C6: a default-deny forward table on the gateway that is a kube node
+  nat-gateway-kube> test script finished in 188.30s
+
+FINDING C6gw load: rc=0 loaded
+FINDING C6gw egress_all with the table: PASS (alpha's pod by eBPF, beta's host and pod through CLAT and NAT64)
+FINDING C6gw long flows with the table: {'alpha pod': 150, 'beta pod': 150, 'alpha host': 150, 'beta host': 150}
+FINDING C6gw counters: rc=0 ct state established,related counter packets 7010 bytes 452792 accept comment "replies"
+FINDING C6gw forward chain of the gateway's own table: rc=0 type filter hook forward priority filter - 10; policy accept;
+alpha: must succeed: nft list ruleset | awk '/^table inet (routed-fabric|kube)-/,/^}/' | grep 'counter packets [1-9]' || true
+counter packets 0 bytes 0 drop comment "forward: no declared pair"
+FINDING C6gw counters: rc=0 ct state established,related counter packets 7010 bytes 452792 accept comment "replies"
+iifname { "cilium_*", "lxc*" } oifname { "cilium_*", "lxc*" } counter packets 0 bytes 0 accept comment "pair pods-pods"
+iifname { "cilium_*", "lxc*" } oifname "eth2" counter packets 0 bytes 0 accept comment "pair pods-uplink"
+iifname { "cilium_*", "lxc*" } oifname "rf66cac445797bf" counter packets 0 bytes 0 accept comment "pair pods-fabric"
+iifname { "eth1", "rf66cac445797bf" } oifname "jool0" counter packets 322 bytes 25460 accept comment "pair inside-translator"
+iifname "jool0" oifname "eth2" counter packets 352 bytes 21540 accept comment "pair translator-uplink"
+iifname "rf66cac445797bf" oifname { "cilium_*", "lxc*" } counter packets 0 bytes 0 accept comment "pair fabric-pods"
+iifname "rf66cac445797bf" oifname "rf66cac445797bf" counter packets 0 bytes 0 accept comment "pair fabric-fabric"
+meta l4proto { icmp, ipv6-icmp } counter packets 0 bytes 0 comment "seen: icmp about to drop"

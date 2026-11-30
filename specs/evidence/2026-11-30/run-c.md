@@ -13,6 +13,7 @@
 | 1 | `router-kube-rke2` | **passed** (1293 s, script 789 s) | raw: `run-c-router-kube-rke2-1.txt`. C5 fix layer 2 did not load (`fwd` is an nft keyword); two controls defective (below) |
 | - | `router-kube` (k3s) | stopped by me 1 min in | same defects; restarted with the fix (`9849ff5`) |
 | 2 | `router-kube` (k3s) | **passed** (726 s) | raw: `run-c-router-kube-2.txt`. All controls clean |
+| 3 | `nat-gateway-kube` (k3s) | **passed** (218 s script) | raw: `run-c-nat-gateway-kube-3.txt`; prototype `run-c.patch` |
 
 ### Probe 7 verdict: VERIFIED-VM, holds
 
@@ -97,4 +98,15 @@ All controls hold with the table (egress, default deny, H21, beta to pod).
   node (both distros); the fix holds with Cilium. Add: unannounced pool
   addresses leak even with BGP up.
 
-### Probe 6, gateway form: pending (`nat-gateway-kube`)
+### Probe 6, gateway form: VERIFIED-VM, holds (run 3)
+
+Default-deny forward table on alpha (gateway + kube node), pairs: pods,
+fabric, `inside(eth1, fabric) -> jool0`, `jool0 -> eth2`, replies.
+
+- With the table: `egress_all` PASS (alpha's pod by eBPF masquerade; beta's
+  host and pod through the CLAT and alpha's NAT64); long flows all complete:
+  alpha pod 150/150, beta pod 150/150, alpha host 150/150, beta host 150/150.
+- Counters: `inside-translator` 322, `translator-uplink` 352, `replies` 7010;
+  every pod and fabric pair 0; `no declared pair` 0 (nothing legal dropped).
+- DP-H1 on a gateway: `fix-held`. Same fact as the router: on a Cilium node the
+  forward table carries only host-routed pairs (here the translator's).
