@@ -380,49 +380,50 @@ in {
             args = " ".join(f"-c '{line}'" for line in ["configure terminal", f"router bgp {asn(machine)}"] + lines)
             return sh(machine, f"vtysh {args}", 600)
 
-        with subtest("probe K10: 8 parallel flows, retransmits on each path kind"):
-            for machine in [dual2, h2]:
-                machine.succeed("nft insert rule inet nixos-fw input-allow tcp dport 5201 accept")
-                machine.succeed("systemd-run --unit=iperf $(command -v iperf3) -s")
-                machine.wait_until_succeeds("ss -tln | grep ':5201 ' >/dev/null", timeout=30)
-            for label, src, target, bind in [
-                ("fabric dual->dual2 (two spines)", dual, lo("dual2"), lo("dual")),
-                ("underlay dual->dual2 (no fabric)", dual, UNDER["dual2"], UNDER["dual"]),
-                ("fabric h1->h2 (one spine)", h1, lo("h2"), lo("h1")),
-                ("underlay h1->h2", h1, UNDER["h2"], UNDER["h1"]),
-            ]:
-                for flows in [1, 8]:
-                    out = src.execute(f"iperf3 -c {target} -t 8 -P {flows} -B {bind} -J | jq -c '[.end.sum_received.bits_per_second, .end.sum_sent.retransmits]'")[1]
-                    finding(f"K10 {label} P{flows}", f"[bit/s, retransmits] {out.strip()[:120]}")
-            counts = which_spine("dual", "dual2", "tcp port 5201", seconds=6, start=lambda: dual.succeed(f"systemd-run --unit=p8 $(command -v iperf3) -c {lo('dual2')} -t 6 -P 8 -B {lo('dual')}"))
-            finding("K10 8 flows dual->dual2: packets per spine", counts)
-            finding("K10 drops and queue stats on home", sh(home, "nstat -az TcpExtTCPLostRetransmit TcpRetransSegs IpExtInNoRoutes 2>/dev/null; tc -s qdisc show dev eth1 | head -n 6; ip -s link show eth1 | tail -n 4"))
-            finding("K10 drops on dual", sh(dual, "ip -s link | grep -A5 -E '^[0-9]+: (eth1|rf)' | grep -E '^[0-9]+:|RX|TX|[0-9]' | head -n 30"))
+        with subtest("probe K5b: a fabric link flap: addresses, the IPv6 session, and what brings it back"):
+            def v6state(machine):
+                return sh(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -c '[.[] | {s: .bgpState, last: .lastResetDueTo, code: .lastErrorCodeSubcode, notif: .lastNotificationReason}]'", 500)
 
-        with subtest("probe K5: a fabric link flap, IPv6 addresses and the IPv6 session"):
-            def flap_check(machine, name, peer):
-                dev = links[name][peer]["interface"]
-                before = sh(machine, f"ip -6 addr show dev {dev} scope global; ip -4 addr show dev {dev}; sysctl net.ipv6.conf.{dev}.keep_addr_on_down", 600)
+            def addrs(machine, dev):
+                return sh(machine, f"ip -6 -o addr show dev {dev} | awk '{{print $4, $5, $6}}'; ip -4 -o addr show dev {dev} | awk '{{print $4}}'", 400)
+
+            def flap(machine, name, label, keep):
+                dev = links[name]["home"]["interface"]
+                machine.succeed(f"sysctl -w net.ipv6.conf.{dev}.keep_addr_on_down={keep}")
+                before = addrs(machine, dev)
                 machine.succeed(f"ip link set {dev} down; sleep 1; ip link set {dev} up")
-                after = sh(machine, f"sleep 2; ip -6 addr show dev {dev} scope global; ip -4 addr show dev {dev}", 600)
-                v6up = seconds_until(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=90, interval=2)
-                v4 = seconds_until(machine, "vtysh -c 'show bgp ipv4 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=90, interval=2)
-                states = sh(machine, "vtysh -c 'show bgp summary' | grep -E 'Active|Connect|Idle|[0-9]+:[0-9]+:[0-9]+' | head -n 6", 600)
-                return f"before: {before} | after flap: {after} | v4 session back after {v4} s, v6 after {v6up} s | {states}"
+                time.sleep(3)
+                after = addrs(machine, dev)
+                v6 = seconds_until(machine, "vtysh -c 'show bgp ipv6 neighbors json' | jq -e '[.[] | select(.bgpState == \"Established\")] | length >= 1' >/dev/null", limit=60, interval=2)
+                finding(f"K5b [{label}]", f"before {before} | after {after} | v6 Established after {v6} s | {v6state(machine)}")
+                finding(f"K5b [{label}] peer home's view", v6state(home))
+                finding(f"K5b [{label}] journal", sh(machine, "journalctl -u frr --since -70s --no-pager -o cat | grep -iE 'notif|error|fsm|bind|address' | sort | uniq -c | sort -rn | head -n 6", 900))
+                return dev
 
-            finding("K5 h1 flap, default sysctl", flap_check(h1, "h1", "home"))
-            finding("K5 h1 addresses 90 s later", sh(h1, f"ip -6 addr show dev {links['h1']['home']['interface']} scope global"))
-            r = sh(h1, "timeout 120 systemctl restart ifstate.service; sleep 3; systemctl is-active ifstate.service", 400)
-            back = seconds_until(h1, all_up("h1"), limit=120, interval=2)
-            finding("K5 h1 after an IfState restart", f"{r}; all sessions up after {back} s")
-            dev2 = links["h2"]["home"]["interface"]
-            h2.succeed(f"sysctl -w net.ipv6.conf.{dev2}.keep_addr_on_down=1")
-            finding("K5 h2 flap, keep_addr_on_down=1", flap_check(h2, "h2", "home"))
-            h2.succeed(f"sysctl -w net.ipv6.conf.{dev2}.keep_addr_on_down=0")
-            h2.wait_until_succeeds(all_up("h2"), timeout=120)
-            finding("K5 h2 second flap, keep_addr_on_down=0 (control)", flap_check(h2, "h2", "home"))
+            finding("K5b netif or drift units on h1", sh(h1, "systemctl list-units --all --no-pager | grep -iE 'netif|drift|ifstate' | head; systemctl list-timers --all --no-pager | grep -iE 'netif|drift|ifstate'"))
+            dev = flap(h1, "h1", "h1 keep_addr_on_down=0", 0)
+            r = sh(h1, "timeout 120 systemctl restart ifstate.service; sleep 3", 300)
+            back = seconds_until(h1, all_up("h1"), limit=60, interval=2)
+            finding("K5b h1 after an IfState restart", f"{r}; all sessions up after {back} s; {addrs(h1, dev)}")
+            dev = flap(h2, "h2", "h2 keep_addr_on_down=1", 1)
+            finding("K5b h2 link-local and route to the peer", sh(h2, f"ip -6 route show dev {dev}; ip -6 neigh show dev {dev}"))
+            r = sh(h2, "vtysh -c 'clear bgp ipv6 *'; sleep 15", 300)
+            finding("K5b h2 keep=1 after 'clear bgp ipv6 *'", f"{r} {v6state(h2)}")
             h2.execute("timeout 120 systemctl restart ifstate.service")
-            h2.wait_until_succeeds(all_up("h2"), timeout=180)
+            back = seconds_until(h2, all_up("h2"), limit=90, interval=2)
+            finding("K5b h2 after an IfState restart", f"all sessions up after {back} s; {v6state(h2)}")
+            h2.execute(f"sysctl -w net.ipv6.conf.{dev}.keep_addr_on_down=0")
+            # variant: reapply the link only (IfState) on a link-up event
+            dev1 = links["h1"]["home"]["interface"]
+            h1.succeed(f"ip link set {dev1} down; sleep 1; ip link set {dev1} up")
+            time.sleep(2)
+            r = sh(h1, "timeout 120 systemctl reload-or-restart ifstate.service; systemctl show ifstate -p ExecReload | head -c 300", 400)
+            back = seconds_until(h1, all_up("h1"), limit=60, interval=2)
+            finding("K5b h1 second flap, IfState reload-or-restart", f"{r}; all sessions up after {back} s")
+            for m, n in [(h1, "h1"), (h2, "h2")]:
+                if seconds_until(m, all_up(n), limit=5) is None:
+                    m.execute("timeout 120 systemctl restart ifstate.service")
+                    finding(f"K5b {n} restored", seconds_until(m, all_up(n), limit=120, interval=2))
 
         with subtest("probe K8b: the systemd start limit of frr.service"):
             finding("K8b unit settings", sh(h1, "systemctl show frr -p StartLimitBurst -p StartLimitIntervalUSec -p Restart -p RestartUSec"))
@@ -440,7 +441,7 @@ in {
             h1.succeed("mkdir -p /run/systemd/system/frr.service.d; printf '[Unit]\\nStartLimitIntervalSec=0\\n' > /run/systemd/system/frr.service.d/probe.conf; systemctl daemon-reload")
             fails, state = quick(h1, 12)
             finding("K8b 12 restarts 3 s apart, StartLimitIntervalSec=0", f"failed {fails}; frr {state}")
-            h1.wait_until_succeeds(all_up("h1"), timeout=180)
+            finding("K8b h1 all sessions up after", seconds_until(h1, all_up("h1"), limit=180, interval=2))
 
         with subtest("probe K8: a full FRR restart on the spine: who drops the route, and variants"):
             ip_h2 = lo("h2")
