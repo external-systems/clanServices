@@ -54,7 +54,7 @@
             # what a pod's flow to the peer looks like now: the peer's node sees which source?
             for machine, peer, target in [(alpha, gamma, "172.16.2.79")]:
                 sh(peer, "rm -f /tmp/b4cap; systemd-run --unit=b4cap $(command -v tcpdump) -pni any -c 20 -w /tmp/b4cap 'tcp port 2379 and tcp[tcpflags] & tcp-syn != 0'")
-                sh(machine, f"kubectl -n kube-system rollout restart deploy/clustermesh-apiserver; sleep 40")
+                sh(machine, "kubectl -n kube-system rollout restart deploy/clustermesh-apiserver; sleep 40")
                 sh(peer, "systemctl stop b4cap")
                 finding("B4 fix 2: SYN sources to :2379 on gamma", short(sh(peer, "tcpdump -nr /tmp/b4cap 2>/dev/null | awk '{print $3}' | sort | uniq -c")[1], 400))
             # masquerade of ordinary pod egress to a non-cluster host: the source after fix 2
