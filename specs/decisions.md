@@ -28,12 +28,12 @@ Where each id family lives:
 | D1 to D79 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
-| O1 to O11 | The owner's open questions, answered | `specs/target-design.md` §4 |
+| O1 to O11 | The owner's open questions, answered | `specs/history/round-61/target-design.md` §4 |
 | N.., U.. | netif decisions and use cases | `specs/netif.md` |
 | G.., PR.., S.. | Gateway decisions, probes, slices | `specs/gateway.md` |
 | K05, K10n, K28 .. | Verdict ids of `<distro>-hostile` | the suite body, `lib/kube-cluster/tests/vm/hostile.nix` |
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `hostile-router`, `netif-hostile` | each suite's test script |
-| K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` |
+| K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/history/round-61/design-*.md` |
 
 ## 2. Decisions D1 to D79
 

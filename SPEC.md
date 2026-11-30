@@ -1,28 +1,42 @@
 # clanServices: specification
 
-> **The lead rewrites this file.** It is what stayed after the split of
-> the old 4688-line SPEC.md: sections 1, 2, 3, 5, 9 and 11, renumbered
-> and trimmed. Decisions are in `specs/decisions.md`. The contract of an
-> area is in its file under `specs/`. History is in `specs/history/`,
-> moved verbatim. Nothing below is new policy.
+The index. Start here, then read the one file your change touches.
 
-Where the old sections went (code comments still cite them):
+| You want | Read |
+| --- | --- |
+| What the services promise about packets, guards and network changes | `specs/data-plane-contract.md` (the contract: clause ids `DP-…`, status today, proof) |
+| The facts behind the contract (review and VM probes of 2026-11-29) | `specs/review-2026-11-29.md` |
+| The current design of one area: model, options, decisions, suites | `specs/kube.md`, `specs/routed-fabric.md`, `specs/netif.md`, `specs/gateway.md`, `specs/remote-builder.md` |
+| A repo-wide decision by id (D1 to D79, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| How suites and checks work, and what each suite proves | `specs/testing.md` |
+| Why something is the way it is (rounds, old text, old designs, probes) | `specs/history/` (moved verbatim; never the contract) |
+| Upstream behaviour the design depends on | `documentation/docs/reference/upstream-facts.md` |
+
+Rules for these files:
+
+- They are living. A better design or a use case changes them. The
+  safety behaviour of the contract never drops.
+- One home per fact. The contract holds promises. An area file holds
+  how its area is built. History holds everything else.
+- Status words everywhere: `planned`, `built`, `proven`, `broken`
+  (`specs/data-plane-contract.md` §1).
+- Change the spec first, then the code, then the suites that prove it.
+
+Where the sections of the old SPEC.md went (code comments still cite
+them):
 
 | Old SPEC.md | Now |
 | --- | --- |
-| Round summaries (the top 1335 lines), §8 delivery plan | `specs/history/spec-rounds.md` |
-| §4 decision record, D1 to D79 | `specs/decisions.md` (one row each); full text in `specs/history/decision-record.md` |
-| H1 to H23, K1 to K15, R1 to R11 | `specs/decisions.md` §3, §4 |
-| §5 invariants | §4 below; per area in `specs/kube.md` §15, `specs/routed-fabric.md` §12 |
+| Round summaries, §8 delivery plan | `specs/history/spec-rounds.md` |
+| §4 decision record | `specs/decisions.md`; full text in `specs/history/decision-record.md` |
+| §5 invariants | §4 below (numbers kept); the contract supersedes them where they differ |
 | §6.1, §6.2, §6.4 to §6.12, §6.14 | `specs/kube.md` (its first table maps each) |
 | §6.3, §6.7 (FRR), §6.13, §6.15 | `specs/routed-fabric.md` |
 | §7 testing | `specs/testing.md` |
 | §9 out of scope | §5 below |
 | §10 glossary | `documentation/docs/reference/glossary.md` |
 | §11 upstream references | §6 below |
-| remote-builder (D65) | `specs/remote-builder.md` |
-
-Status words: `planned`, `built`, `proven` (`specs/decisions.md` §1).
+| `specs/target-design.md`, `specs/design-*.md`, `specs/probes/` | `specs/history/round-61/`; what was built of them: `specs/history/round-61-status.md` |
 
 ## 1. Problem
 
@@ -87,9 +101,9 @@ How the parts meet:
 
 ## 3. The two contracts
 
-Decision D39. The one data-plane contract is being written by the lead
-in `specs/data-plane-contract.md`; the bullets below are the old
-summary, made current.
+Decision D39. The data-plane contract is `specs/data-plane-contract.md`.
+The bullets below are a summary of what the services deliver; where
+they differ from the contract, the contract wins.
 
 ### 3.1 Bootstrap contract: the cluster exists and is reachable
 

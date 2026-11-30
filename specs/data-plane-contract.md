@@ -1,0 +1,214 @@
+# The data plane contract
+
+One file. Every promise the clan services make about packets, guards and
+network changes is a clause here. A promise that is not a clause is not
+promised.
+
+- Date: 2026-11-30. Code: main at `07b4427`. This file is ahead of the
+  code: it states the TARGET, and says for each clause what is true today.
+- It is a living document. The owner changes it when a better design or
+  a use case needs it. The safety behaviour itself never drops.
+- Evidence of the review that wrote it: `specs/review-2026-11-29.md`
+  (the facts of two probe rounds on VMs).
+
+## 1. How to read a clause
+
+| Column | Meaning |
+| --- | --- |
+| Id | Stable. `DP-<area><n>`. Code comments, suites and docs cite it. Never reused. |
+| Promise | The behaviour, in one or two sentences. What an actor can and cannot do. |
+| Owner | The service or library that must keep it. |
+| Mechanism | How the target design keeps it. A mechanism may change; the promise may not. |
+| Today | The status at `07b4427` (words below). |
+| Proof | The suite verdict or the check that proves it. For a clause that is not proven: the proof part 2 must add. |
+
+Status words:
+
+| Word | Meaning |
+| --- | --- |
+| `proven` | A VM suite verdict or a static check proves the promise today. |
+| `built` | In code. Checked by eval or nix-unit only. No VM proof. |
+| `planned` | Decided. Not in code. |
+| `broken` | A VM probe showed the promise FAILS today. The review file has the evidence. |
+| `fix-held` | Added to `broken` or `planned`: a prototype of the mechanism was probed on a VM and held, with its control. |
+
+Rules for proofs (enforced by `checks.contract`, DP-T1):
+
+1. Every clause names at least one proof, or one stated limit (§11).
+2. A "cannot" proof (a hostile verdict) has a positive control in the
+   same run: the same path works for the actor that is allowed.
+3. A verdict id in a suite belongs to one clause. A verdict that no
+   clause names fails the check.
+4. A proof on a fixture is not a proof of a service. The suite must run
+   the service's code.
+5. `k3s` and `rke2` are proven separately where the mechanism differs.
+
+## 2. Actors
+
+| Actor | Who | Trust |
+| --- | --- | --- |
+| Outsider | Any host on an underlay network, a LAN, the Internet, a WAN | None. |
+| Member | A machine of the fabric instance | Its own addresses only. A leaf is not trusted for other members' addresses. |
+| Spine | A member that relays | Can forge a member source (stated limit L1). TLS, tokens and mTLS hold against it. |
+| Pod | A workload in a cluster | None by default. A pod is a source like any other. |
+| Zone host | A host behind a `router` zone | Its zone's prefixes only. `fabric = true` lets its traffic into the fabric; it does not make its claims about source true. |
+| Translator client | A machine declared as a client of a NAT64 gateway | May use the translator, within its limits. |
+| Builder client | A machine or CI key allowed to build on a remote builder | Per trust domain (§9). |
+| Operator | Holds deploy access or a cluster-admin kubeconfig | Trusted. Mistakes by the operator are caught at eval where possible (§10). |
+
+## 3. Sender truth
+
+The root finding of the review. On a Cilium device, eBPF delivers a
+packet to a local pod before netfilter sees it, and Cilium decides who
+the sender is by source address. So nft guards, and the WireGuard ACLs
+of other machines, do not protect the first Cilium node.
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-S1 | A packet that arrives on a link that is no fabric link, with a source inside the fabric pools, a pod CIDR or a fabric origin, is dropped before any pod or guard sees it. Both families. | kube | An own tcx source filter, attached ahead of Cilium on every non-fabric Cilium device. Deny set from the consumed contract. Built at Nix build time. | `broken`, `fix-held` | `<distro>-hostile`: forged member source and forged pod source from the LAN reach no pod; controls: real member reaches a labelled pod, real outsider reaches a labelled front. |
+| DP-S2 | A zone host can only send with a source inside its zone's prefixes. | router | The router drops `iifname <zone> saddr != zone prefixes` (IPv6 also allows link-local and `::`; one accept for a DHCPv4 discover). | `broken`, `fix-held` | `router-kube`: a forged pod address from a fabric zone reaches no pod on any node; control: the real zone host reaches a labelled pod. |
+| DP-S3 | The upstream end of a transit tunnel cannot send a fabric source, an owned source or another member's origin into the fabric. | routed-fabric | A source set per transit link on the owner: never "ours". | `broken`, `fix-held` | `routed-fabric-transit`: three forged source kinds get no answer; control: a real outside source is answered. |
+| DP-S4 | A pod cannot send with a source address that is not its own. | kube | Admission refuses the Cilium annotations that switch source verification off (DP-K4). | `broken` | `<distro>-hostile`: an annotated pod's forged packets do not arrive; control: its real packets do. |
+| DP-S5 | A source filter that is missing is noticed, and the node closes (DP-H3). | kube | The guard-presence verifier counts the tcx filter as a guard. | `planned` | `<distro>-hostile`: detach the filter, the lockdown loads. |
+
+## 4. The fabric
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-F1 | A fabric link carries a packet only when its source is in the link's `sources` and its destination in its `destinations`. | routed-fabric | One link contract feeds WireGuard AllowedIPs, the FRR lists and the nft sets (D73). | `proven` | `hostile-fabric`. Probe: the three rendered artifacts agree on a running machine. |
+| DP-F2 | Only a spine relays between fabric links. A leaf never gives transit. | routed-fabric | Forwarding rules per link class. | `proven` | `routed-fabric`, `hostile-fabric`. |
+| DP-F3 | A destination of the consumed contract (fabric pools, pod CIDRs, Service VIP blocks, fabric origins, owned prefixes) never leaves by a link outside the fabric. Not at boot, not with BGP down, not during a partial deploy. | routed-fabric | Unreachable aggregates (rendered by IfState) and an egress set for the WHOLE contract. The owner of an origin accepts its declared inside link ahead of the drop. | `broken` for origins, VIPs and pod CIDRs; `proven` for pools. `fix-held` | `routed-fabric-fail-closed`: with links down, an origin address is unreachable and nothing reaches the LAN gateway; control: with BGP up the fabric route wins. One run on a kube node (pod CIDR and VIP aggregates beside Cilium's routes). |
+| DP-F4 | A route is accepted from a neighbour only when the neighbour's contract allows it. This holds during a reload of FRR. | routed-fabric | Prefix-list names are stable; entries are edited in place. `bgp route-map delay-timer 0` is never set. | `broken`: 455 hijacked routes installed in 12 reloads. `fix-held`: 0. | `hostile-fabric`: a rogue leaf announces in a loop while the contract changes and reloads; 0 installs; control: a route-map entry with no match line installs them. |
+| DP-F5 | A neighbour cannot fill the route table. | routed-fabric, kube | `maximum-prefix <N from the contract> restart <M>` per family, hard. | `broken` for a spine or kube peer (6003 routes installed fleet-wide). `fix-held` | `hostile-fabric`: a flooding spine is torn down, no other session restarts, honest traffic 0 % loss. |
+| DP-F6 | An unused address of an owned prefix is answered "unreachable" by the owner. It never loops. | routed-fabric | A discard route for owned prefixes on the owner. | `broken` (21 copies of one packet, both families). `fix-held` | `routed-fabric-transit`: one copy, ICMP unreachable; control: a live owned address answers. |
+| DP-F7 | Outside traffic for an owned address reaches it through the transit tunnel, also when a more specific route for it is announced in the fabric. A fabric member reaches the same address by the fabric. | routed-fabric | Route by link class: traffic from an outside link looks up the transit table. The return rule is keyed on the inbound link, not on the source alone. | `broken` (three cases). `fix-held` as literal rules | `routed-fabric-transit`: outside to an announced owned address 3/3; member to the same address 3/3; a border with both an upstream peer and a transit tunnel. |
+| DP-F8 | A border announces upstream only what it can deliver. | routed-fabric | The upstream export map takes own-originated routes only. | `broken`. `fix-held` | `routed-fabric-transit`: a fabric-learned prefix is not in the upstream peer's table; control: the border's own prefix is. |
+| DP-F9 | No option can widen a link contract to a default route, and no origin, VIP block or owned prefix can overlap an underlay network, a tunnel endpoint or a deploy target. | routed-fabric | `adjacencies.<r>.extraPrefixes` is deleted. Eval assertions against `underlayCidrs`, endpoints and deploy targets. | `broken` (eval: both evaluate clean today) | nix-unit: each case is refused. |
+| DP-F10 | Relayed traffic does not fill a spine's connection table. | routed-fabric | `notrack` for relayed fabric traffic. | `planned`, `fix-held` (earlier probe) | `routed-fabric`: conntrack count stays flat under relay. |
+| DP-F11 | A fabric link is judged by its source sets, not by reverse-path filtering. | routed-fabric | Fabric links are exempt from the reverse-path chain. An address-less transit link has kernel `rp_filter = 0`. | `built` (loose today; strict breaks with one best path) | `hostile-fabric`: asymmetric paths pass; a source outside the contract dies in WireGuard. |
+| DP-F12 | Without its guard table, FRR does not run and fabric prefixes stay unreachable. | routed-fabric | D75. | `proven` | `routed-fabric-fail-closed`. |
+
+## 5. Kube: packets
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-K1 | A pod refuses every sender that is no member, no pod of its cluster and no mesh peer, unless the pod or its namespace is labelled `clan.lol/outside=allow`. On every node, whichever node the packet entered by. | kube | The clusterwide policy `clan-outside-to-pods`, loaded from a file on every node (`static-cnp-path`) AND kept as an API object. With DP-S1 and DP-K2 the sender Cilium sees is the true one. | `proven` on the entry node for real sources; `broken` for forged sources (DP-S1) and across nodes (DP-K2) | `<distro>-hostile` K05 family, plus the forged and cross-node verdicts. |
+| DP-K2 | A Service front never hides the sender. Every outside-facing Service (NodePort, LoadBalancer, `externalIPs`) uses `externalTrafficPolicy: Local`. | kube | A MutatingAdmissionPolicy defaults it; a ValidatingAdmissionPolicy requires it. Owner decision 2026-11-29. | `broken` (with `Cluster` the front forwards as the node; an outsider reaches an unlabelled pod). `fix-held` | `<distro>-hostile`: `Cluster` is rewritten or refused; the gate holds through a node without the backend; control: with a backend on the node the true source is seen. |
+| DP-K3 | Every Service front carries source ranges inside the allowed set: members, pod CIDRs, the fabric's origins, the operator's `serviceSources` list. In every namespace, `kube-system` included. | kube | Admission policies `clan-service-sources`, bound to every namespace. No namespace exemption. | `proven` outside `kube-system`; `broken` inside it. `fix-held` | `<distro>-hostile`: NodePort, open LoadBalancer and `externalIPs` are refused in `kube-system`; every Service of the bundle still passes. |
+| DP-K4 | A Service or pod annotation cannot change what the guards mean. | kube | Admission allowlists the Cilium annotation keys on Services (`service.cilium.io/*`, `lbipam.cilium.io/*`, `io.cilium/*`) and refuses the pod and namespace keys that switch source verification off. | `broken` (`src-ranges-policy: deny` passes and inverts the ranges). `fix-held` for Services | `<distro>-hostile`: 14 annotation cases; control: a declared key is accepted. |
+| DP-K5 | A packet for the pod or Service CIDRs that arrives by a link that is no fabric link, pod link, loopback or declared inside link is dropped and counted. | kube | The kube guard table (D74). | `proven` | `<distro>-hostile`. Probe: 0 of 19 IPv4 and 0 of 21 IPv6 packet kinds pass. |
+| DP-K6 | A node port answers only the sources of the firewall matrix. No link is trusted. | kube, netif | `lib/kube-cluster/firewall.nix` (D76). netif `firewall.trust` is deleted. | `proven`; `broken` when `firewall.trust` is set (eval: an accept ahead of the whole matrix) | `<distro>-hostile`; nix-unit: no option exists that trusts a link. |
+| DP-K7 | Pods cannot use a NAT64 translator, a router's non-fabric zones or any range another service marks as off limits. | kube, gateway | Every service whose table is a boundary exports "ranges pods must not reach". Kube renders them as an egress deny. The translator also judges inside its own namespace (DP-G1). | `broken` (pods and hostNetwork pods create translator state). `fix-held` | `nat-gateway-kube`: a pod creates no mapping; control: a declared client translates. |
+| DP-K8 | ClusterMesh peers are connected: KVStoreMesh shows every peer ready. | kube | The mesh API Service's ranges include the address a peer's pods really arrive with (the fabric link range), or the path is changed so the listed address is true. | `broken` on main: 0 of 2 connected in every mesh; the suite only greps the peer's name. `fix-held` | `<distro>-clustermesh`: `kvstoremesh` status ready for every peer; cross-cluster pod traffic; under CIS on rke2. |
+| DP-K9 | A cluster node forwards only between declared link pairs (DP-H1). | kube | The shared forward table. | `broken` (a spine routes between two outside links). `fix-held` | `<distro>-hostile`: outside link to outside link 0; controls: pod, fabric relay, outside to a front. |
+
+## 6. Kube: the guards stay
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-K10 | The guards of §5 exist from the first pod on, on every node, and come back when deleted. | kube | Pod guard: a file on every node (`static-cnp-path`). Admission policies: delivered by EVERY server, reconciled on a timer, re-applied after a delete. | `broken` (delete: a pod is open after 1 s, never restored; only the init server delivers). `fix-held` for the file and for re-apply | `<distro>-hostile`: delete each guard object; the behaviour holds or returns within the stated time; the init server down. |
+| DP-K11 | The guards are verified by behaviour, not by presence. A node whose guards do not hold reports failure. | kube | A verify step on every server: a dry-run create of a forbidden Service must be refused. | `planned` | `<distro>-hostile`: admission plugins off, the verify unit fails. |
+| DP-K12 | No option can turn a guard off by accident or as a side effect. | kube | `configOverrides` is deleted. Typed options cover the real needs (`kubelet-arg`, `disable`, `kube-apiserver-arg` are the only keys in use). `bootstrap.apply = false` without a declared day-2 owner of the guards is refused. | `broken` (28 of 30 dangerous keys pass eval; one removes admission on a VM) | nix-unit: no free-form distro config exists; each typed option is checked. |
+| DP-K13 | A Service judged under an old member list, or admitted while a guard was away, is judged again. | kube | The default ranges do not list members (pod CIDRs and fabric ranges only), so a join changes nothing. The reconcile re-judges existing Services. | `broken` (an existing Service keeps the old list for ever) | `<distro>-join`: a late member reaches a Service made before it joined. |
+| DP-K14 | Exactly one cluster exists per instance. A server never founds a second one. | kube | The init decider (D78). `data-dir` and `node-name` are not settable (DP-K12). | `proven` on k3s; `built` on rke2 | `<distro>-decider`. |
+| DP-K15 | The distro runs only what the contract names: no helm-controller, no servicelb, no kube-proxy. | kube | Distro flags that the distro really reads. | `broken` on rke2 (the flag is ignored; a HelmChart is installed after 3 s) | `rke2-single`: a HelmChart object stays without a Job. |
+
+## 7. Routers and translators
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-G1 | Only declared clients create translator state. Not a pod, not a hostNetwork pod, not the gateway host. | nat-gateway | An allowlist inside the translator namespace, ahead of Jool. The health check sends from a source of its own. | `broken`. `fix-held` (the allowlist held; it cut the health check, so the check's own source is part of the fix) | `nat-gateway-hostile`, `nat-gateway-kube`. |
+| DP-G2 | A client cannot take a healthy gateway out of service. A full pool of one protocol does not withdraw the beacon. | nat-gateway | The health check uses one fixed ICMP id per target and a pool range of its own. Limits per client prefix. | `broken` for ICMP (beacon withdrawn after 30 s, clients move). `fix-held` | `nat-gateway-hostile`: ICMP ids exhausted, the gateway stays up; control: a second gateway. |
+| DP-G3 | The translator namespace is never up without its guard. | nat-gateway, CLAT | "Born guarded": a unit makes the namespace and loads the guard; IfState adopts it. | `built` (a 1.7 s window exists; nothing can be translated in it). `fix-held` | `nat-gateway`: order of the journal; reapply is a no-op. |
+| DP-G4 | A CLAT client keeps IPv4 when a gateway withdraws, from whichever of its addresses it asks. | nat-gateway | The beacon answers the clients' prefix, not one address. An undeclared source is reported loudly. | `broken` (silent, for good). `fix-held` | `nat-gateway-failover`: a client on a second address moves. |
+| DP-G5 | One CLAT, three modes: own gateways, a provider's NAT64 prefix, mapped. Every IPv6-only proof runs the service's code. | nat-gateway | `provider` mode in the service CLAT. The fixture CLAT and fixture translator are deleted. | `planned`, `fix-held` (the service CLAT passed every `netif-v6only` proof) | `netif-v6only`, `<distro>-v6only`, `k3s-clat-mapped` on the service. |
+| DP-G6 | A router forwards only what its zones declare: zone to zone and WAN to zone are refused, both families, every packet kind. | router | The router's forward chain. | `proven` (probe: 0 of 41 hostile shapes; 35 of 41 pass on the legal path) | `hostile-router`. |
+| DP-G7 | A router cannot lock out its own deploy path. | router, netif | The router opens the real `services.openssh.ports` on the deploy link and asserts it. | `broken` (sshd on another port: evaluates, boots, times out). `fix-held` | nix-unit (6 cases); `router`: the deploy address answers on the real port. |
+| DP-G8 | A forged router advertisement on the WAN cannot move a zone's addresses to the WAN. | router, netif | `accept_ra_pinfo = 0` on a DHCPv6 WAN; zone prefixes in a table ahead of `main`. | `broken` (half a zone moved; no takeover achieved). `fix-held` | `hostile-router`: the forged prefix changes no zone route. |
+| DP-G9 | A zone host's rogue advertisement or DHCP changes nothing on the router. | router | The router accepts no RA on zones. | `proven` (probe) | `hostile-router`. |
+
+## 8. Host networking (netif, modes)
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-N1 | A network change that breaks the deploy link is rolled back. Always, also on first boot, also when other links work. | netif | The guard proves the deploy link, and every link declared required, on its own. | `broken` (commits with `rc=0`; first boot records it as good). `fix-held` | `netif-guard`: the decision table of the review, every row a real switch. |
+| DP-N2 | A change does not break a path that worked before. A path that was already down does not block a deploy. | netif | Every other target is judged before and after. Roaming links are exempt. | `planned`, `fix-held` | `netif-guard`; `checks.netif-guard-logic`. |
+| DP-N3 | A deploy that does not change the network never fails because of the network. | netif | An unchanged bundle is not re-judged (`unchanged-unproven`, exit 0). A retry timer re-proves after `undecided`. | `broken` (exit 4, unit failed, system degraded). `fix-held` for the exit | `netif-guard`. |
+| DP-N4 | The status tells the truth. A rollback that worked is reported as a rollback; a bad bundle is marked bad and not applied again. | netif | Verify after an unclean rollback; status `rolled-back-unclean`; `passed` separate from `good`. | `broken` (`rollback-failed`; the bad bundle is applied again). `fix-held` | `netif-guard`, `netif-transaction`. |
+| DP-N5 | An interrupted change (stop, timeout, power loss) ends on the last good network. | netif | A pending marker written ahead; rollback on SIGTERM; recovery at the next start. | `broken` (bad network live, status `committed`). `fix-held` (old network back in 1 s) | `netif-transaction`: stop and kill mid-change. |
+| DP-N6 | A rollback restores everything the change touched: links, routes, DNS. | netif | DNS is in the bundle. | `broken` for DNS. `fix-held` | `netif-guard`. |
+| DP-N7 | A DHCP or RA server gives a machine an address and a gateway on its link, and nothing else: no route for other ranges, no DNS unless allowed, no smaller MTU, no wider subnet. In every mode. | netif, modes | IfState mode: the dhcpcd policy; lease addresses get host routes, not the lease's subnet. NetworkManager modes: the same policy as connection settings. | IfState mode `proven` except the lease mask (`broken`, `fix-held`). NetworkManager modes `broken` (all IPv4 left by the rogue link). `fix-held` | `netif-hostile` in both modes. |
+| DP-N8 | The DHCP lease path works on the service alone. | netif | The dhcpcd hook installs the table default. | `broken` (needs a fixture). `fix-held` | `netif-dhcp`, `gateway-dual-wan` on the service. |
+| DP-N9 | One network manager per boot. A switch between managers needs a reboot. | modes | The pre-switch check compares managers, not mode names. | `broken` (a live flip passes when the name stays). | `netif-modes`. |
+| DP-N10 | The deploy link cannot be exempt from the guard, and no link can be trusted by the firewall. | netif | Guard roles replace `required`. `firewall.trust` is deleted. | `broken` (eval) | nix-unit. |
+
+## 9. Hosts that forward, and the builder
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-H1 | A machine that forwards does so only between declared link pairs. Default deny, both families. | shared library | One forward table from `forwardLinks`, on every kube node, spine, transit end, router and gateway. | `broken` on kube nodes and spines. `fix-held` on a kube spine | Each area's hostile suite. Not yet run on a router or a gateway. |
+| DP-H2 | Relayed and forwarded traffic is counted where it is dropped. Every drop rule has a counter and an attack that moves it. | all | Counters with stable comments. | `built` (eight gateway counters have no attack) | The hostile suites. |
+| DP-H3 | A machine whose guard is gone closes within seconds and recovers by itself. Never by stopping sshd. | shared library | A verifier loop: when a guard table or the source filter is missing it loads a lockdown table and restores the guard. No unit is bound to `nftables.service`. | `broken` (ports 179, 6443, 10250 open in 0.2 s; a flush is not noticed). `fix-held` (closed in 0.3 s, back in about 1 s) | `<distro>-hostile`, `hostile-fabric`: stop and flush. |
+| DP-B1 | A builder client cannot change what another client receives. | remote-builder | Trust domains are separate machines or separate stores. Inside a domain the mode is named: `trusted` or `untrusted` (ssh-ng only). The CI key is off by default. | `broken` (a second client received the forged output). `fix-held` for untrusted mode | `remote-builder`: the forged path is refused; control: an honest build. |
+| DP-B2 | The builder service does not touch the machine's own sshd or host keys. Two instances work side by side. | remote-builder | An own sshd per instance: own port, own key, `HostKeyAlias`. | `broken`. `fix-held` | `remote-builder`: two instances and the machine sshd. |
+| DP-B3 | A client build cannot starve the builder machine. | remote-builder | A slice with CPU weight and a memory limit. Emulated systems are not advertised with `kvm`. | `broken`. `fix-held` | `remote-builder`. |
+
+## 10. Mistakes caught at evaluation
+
+| Id | Promise | Owner | Today | Proof |
+| --- | --- | --- | --- | --- |
+| DP-E1 | A fleet whose machines disagree (names, ids, CIDRs, schema versions, mesh groups) does not evaluate. For every consumer, not only this repo's test clan. | kube, all exporters | `built` for this flake only; schema versions checked by one reader of six | Exported fleet checks; nix-unit. |
+| DP-E2 | Every export and fact has one schema version, and every reader checks it. | all | `built` (version 1 everywhere) | nix-unit per reader. |
+| DP-E3 | The deploy target is an underlay address that no fabric, origin, VIP or zone change can capture. | netif, routed-fabric, router | `built` in part (DP-F9, DP-G7) | nix-unit. |
+
+## 11. Stated limits
+
+A limit is a promise we do NOT make. Each is deliberate.
+
+| Id | Limit | Why |
+| --- | --- | --- |
+| L1 | A spine can forge a member source inside the fabric. | A relay sees every packet. TLS, tokens and mTLS hold against it. |
+| L2 | Whoever holds a cluster-admin kubeconfig can remove the API-side guards for a moment. The node-side guards (DP-K10 file, DP-S1, DP-K5) stay. | An admission policy cannot protect itself. |
+| L3 | With `externalTrafficPolicy: Local`, a node without a backend has no front. | Owner decision: ingress controllers run on every node. |
+| L4 | One IPv4 "fragmentation needed" that quotes no flow reaches a closed pod. | One sample in the probe; harmless; to be re-measured. |
+| L5 | In untrusted builder mode a client cannot offload a build that needs something it built itself. | Signing by the client is trust (probe). |
+| L6 | Instances of `remote-builder` on one machine share one store: the trust domain is the machine. | A store per instance was not probed. |
+| L7 | Layer-2 attacks between hosts of one zone (rogue RA to a neighbour) are not stopped by the router. | A switch feature, not a router feature. |
+| L8 | Member-facing cluster DNS, ingress, certificates and every other in-cluster product are day-2. | D39 to D45. |
+
+## 12. Test honesty
+
+The contract is only as good as its proofs.
+
+| Id | Promise | Owner | Today | Proof |
+| --- | --- | --- | --- | --- |
+| DP-T1 | `checks.contract` fails when a clause has no proof and no limit, when a suite verdict names no clause, or when a hostile verdict group has no control. | this repo | `planned`. Prototype: all verdict ids of 64 suite files read in 0.4 s with no node evaluation. | The check itself, with a self-test. |
+| DP-T2 | One implementation of verdicts and controls. A suite that ran zero verdicts, or a control that failed or never ran, fails. | `tests/suite-lib.nix` | `broken` (seven private copies; two hostile suites have no control). `fix-held` | A self-test suite. |
+| DP-T3 | A partial run is recorded as partial, never as a pass. | this repo, pkgs runner | `broken` (a suite broken on purpose records `passed` under `VM_PHASES`). The phase filter also crashes on a `try:` body. | Runner self-test. |
+| DP-T4 | A service without tests, or with a mistyped test name, fails coverage. | this repo | `broken` (`{}` passes; "0/0 successful" exits 0) | `checks.coverage` self-test. |
+| DP-T5 | Every suite evaluates before a change merges, and one minimal config per service is built by `checks`. | this repo, pkgs CI | `planned` (measured: 4 s and 0.5 GiB per minimal config; a suite eval needs 2 to 7 GiB) | CI. |
+| DP-T6 | Versions written in the upstream-facts page equal the pins. Jool builds for every kernel a service can select. | this repo | `broken` (one drift: nftables) | A version gate check. |
+
+## 13. Open decisions
+
+Decided by the owner (2026-11-29):
+
+| Topic | Decision |
+| --- | --- |
+| Scope of part 2 | Everything, in one PR, with as few full VM runs as possible. |
+| Outside-facing Services | `externalTrafficPolicy: Local` (DP-K2, L3). |
+| Sender truth | Probe all three options. Result: none of the three is the best; the own tcx filter is (DP-S1). |
+| remote-builder | In scope. `home` gets its own PR afterwards. |
+| Specs | Living. Restructured now (this branch). |
+
+Proposed, waiting for the owner:
+
+| # | Question | Proposal |
+| --- | --- | --- |
+| Q1 | netif guard rule | Hybrid: deploy and required links proven alone; other paths before and after; an unchanged bundle always passes (DP-N1 to DP-N3). Price: a real change during a deploy-side outage is refused. |
+| Q2 | `configOverrides`, `firewall.trust` | Delete both. Typed options. No hatch. |
+| Q3 | Builder trust per client class | `untrusted` for CI and for machines that do not build inputs themselves; `trusted` only inside one trust domain, named in the inventory. |
+| Q4 | k3s Traefik under `distroDefaults.enable = true` | Drop `distroDefaults`. The stock Service breaks DP-K2 and DP-K3, and no suite proves the option. |
+| Q5 | A deploy address the eval cannot map to a router link (DHCP address, DNS name) | Require a declared `deployZone`. |
+| Q6 | Control domain (D30, D38, D43), `cloudController` | Written as built in the old spec; no code exists. Mark `planned`, out of part 2. |
+| Q7 | rke2 `-decider` | Run it in part 2; it is `built` only. |
