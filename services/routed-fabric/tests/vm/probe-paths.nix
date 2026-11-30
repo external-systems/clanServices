@@ -305,19 +305,20 @@ in {
             und = bench(UNDER["home"], "underlay, no encryption: h1 -> home")
             finding("E15 ratio", f"fabric/plain = {round(fab / raw, 3) if fab and raw else None}; plain/underlay = {round(raw / und, 3) if raw and und else None}")
 
-    if PART == "d":
-        with subtest("probe D9: idle quiet: BGP updates and CPU in 10 idle minutes"):
-            time.sleep(60)
-            before = {name: (tried(f"D9 u {name}", lambda m=m: updates(m)), tried(f"D9 c {name}", lambda m=m: cpu(m))) for name, m in M.items()}
-            time.sleep(600)
-            for name, m in M.items():
-                u0, c0 = before[name]
-                u1, c1_ = tried(f"D9 u {name}", lambda m=m: updates(m)), tried(f"D9 c {name}", lambda m=m: cpu(m))
-                if None in (u0, c0, u1, c1_):
-                    continue
-                ticks = {k: c1_[k] - c0[k] for k in c1_ if k in c0 and k not in ("busy", "total")}
-                busy = round(100 * (c1_["busy"] - c0["busy"]) / max(1, c1_["total"] - c0["total"]), 2)
-                finding(f"D9 {name}", f"BGP updates received in 600 s: {u1 - u0}; CPU ticks (1/100 s) per daemon: {ticks}; whole VM busy {busy} %")
+    if PART in ("d", "d2"):
+        if PART == "d":
+            with subtest("probe D9: idle quiet: BGP updates and CPU in 10 idle minutes"):
+                time.sleep(60)
+                before = {name: (tried(f"D9 u {name}", lambda m=m: updates(m)), tried(f"D9 c {name}", lambda m=m: cpu(m))) for name, m in M.items()}
+                time.sleep(600)
+                for name, m in M.items():
+                    u0, c0 = before[name]
+                    u1, c1_ = tried(f"D9 u {name}", lambda m=m: updates(m)), tried(f"D9 c {name}", lambda m=m: cpu(m))
+                    if None in (u0, c0, u1, c1_):
+                        continue
+                    ticks = {k: c1_[k] - c0[k] for k in c1_ if k in c0 and k not in ("busy", "total")}
+                    busy = round(100 * (c1_["busy"] - c0["busy"]) / max(1, c1_["total"] - c0["total"]), 2)
+                    finding(f"D9 {name}", f"BGP updates received in 600 s: {u1 - u0}; CPU ticks (1/100 s) per daemon: {ticks}; whole VM busy {busy} %")
 
         with subtest("probe D10: one flow keeps one path; a spine cut moves it within the BFD bound"):
             dual2.succeed("nft insert rule inet nixos-fw input-allow tcp dport 5201 accept")
@@ -334,7 +335,7 @@ in {
             for cut in ["home", "hrobot"]:
                 spine = M[cut]
                 def action(spine=spine):
-                    spine.succeed(f"nft add table inet cut; nft add chain inet cut i '{{ type filter hook input priority -300; }}'; nft add chain inet cut o '{{ type filter hook output priority -300; }}'; nft add rule inet cut i ip saddr {UNDER['dual']} udp counter drop; nft add rule inet cut o ip daddr {UNDER['dual']} udp counter drop")
+                    spine.succeed(f"nft add table inet cut; nft add chain inet cut i '{{ type filter hook input priority -300; }}'; nft add chain inet cut o '{{ type filter hook output priority -300; }}'; nft add rule inet cut i ip saddr {UNDER['dual']} meta l4proto udp counter drop; nft add rule inet cut o ip daddr {UNDER['dual']} meta l4proto udp counter drop")
                     return f"WireGuard of dual cut on {cut}"
                 first = which_spine("dual", "dual2", "icmp", seconds=2, start=lambda: dual.execute(f"ping -c 20 -i 0.05 {lo('dual2')}"))
                 result = loss_run(dual, lo("dual2"), 20, action)
