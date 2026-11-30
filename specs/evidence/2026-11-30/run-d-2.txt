@@ -1,0 +1,56 @@
+  probe-paths-d2> subtest: the fabric converges
+  probe-paths-d2> subtest: probe D10: one flow keeps one path; a spine cut moves it within the BFD bound
+  probe-paths-d2> subtest: probe D8: a full FRR restart, hitless or not (20 on the spine, 5 on a leaf)
+  probe-paths-d2> test script finished in 2112.83s
+
+FINDING D10 routes on dual to dual2: rc=0 198.18.127.107 via 198.19.77.11 dev rfabfe5eff5c2ae src 198.18.72.65 uid 0
+FINDING D10 one TCP flow #0 dual->dual2, packets per spine: {'home': 28058, 'hrobot': 0} one path: True
+FINDING D10 one TCP flow #1 dual->dual2, packets per spine: {'home': 27601, 'hrobot': 0} one path: True
+FINDING D10 one TCP flow #2 dual->dual2, packets per spine: {'home': 27356, 'hrobot': 0} one path: True
+FINDING D10 8 flows at once: retransmits: [6109]
+FINDING D10 cut home: ICMP path before {'home': 0, 'hrobot': 40}; {'sent': 1000, 'received': 958, 'lost': 42, 'window_s': 0.84, 'action': 'WireGuard of dual cut on home'}; BFD bound 0.9 s (site); route after: rc=0 198.18.127.107 nhid 25 via 198.19.77.11 dev rfabfe5eff5c2ae proto bgp src 198.18.72.65 metric 20
+FINDING D10 cut home restored: dual sessions all up after 6.2 s
+FINDING D10 cut hrobot: ICMP path before {'home': 0, 'hrobot': 40}; {'sent': 1000, 'received': 774, 'lost': 226, 'window_s': 4.52, 'action': 'WireGuard of dual cut on hrobot'}; BFD bound 5 s (wan); route after: rc=0 198.18.127.107 nhid 31 via 198.19.42.79 dev rf05f74e9e6ec53 proto bgp src 198.18.72.65 metric 20
+FINDING D10 cut hrobot restored: dual sessions all up after 8.3 s
+FINDING D8 spine restart #1: h1->h2 through home: {'sent': 1250, 'received': 634, 'lost': 616, 'window_s': 12.32, 'action': 'frr restarted on home'}; home all sessions up after 0.0 s
+FINDING D8 spine restart #2: h1->h2 through home: {'sent': 1250, 'received': 635, 'lost': 615, 'window_s': 12.3, 'action': 'frr restarted on home'}; home all sessions up after 0.1 s
+FINDING D8 spine 2: probe error: command `systemctl restart frr` failed (exit code 1)
+FINDING D8 spine restart #3: h1->h2 through home: None; home all sessions up after None s
+FINDING D8 spine 3: probe error: action timed out after 85.85 seconds (timeout=85.0)
+FINDING D8 spine restart #4: h1->h2 through home: None; home all sessions up after 0.1 s
+FINDING D8 spine restart #5: h1->h2 through home: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'frr restarted on home'}; home all sessions up after 0.1 s
+FINDING D8 spine restart #6: h1->h2 through home: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'frr restarted on home'}; home all sessions up after 0.1 s
+FINDING D8 spine 6: probe error: command `systemctl restart frr` failed (exit code 1)
+FINDING D8 spine restart #7: h1->h2 through home: None; home all sessions up after None s
+FINDING D8 spine 7: probe error: action timed out after 85.66 seconds (timeout=85.0)
+FINDING D8 spine restart #8: h1->h2 through home: None; home all sessions up after 0.1 s
+FINDING D8 spine restart #9: h1->h2 through home: {'sent': 1250, 'received': 1008, 'lost': 242, 'window_s': 4.84, 'action': 'frr restarted on home'}; home all sessions up after 0.1 s
+FINDING D8 spine restart #10: h1->h2 through home: {'sent': 1250, 'received': 643, 'lost': 607, 'window_s': 12.14, 'action': 'frr restarted on home'}; home all sessions up after 0.0 s
+FINDING D8 spine 10: probe error: command `systemctl restart frr` failed (exit code 1)
+FINDING D8 spine restart #11: h1->h2 through home: None; home all sessions up after None s
+FINDING D8 spine 11: probe error: action timed out after 85.67 seconds (timeout=85.0)
+FINDING D8 spine restart #12: h1->h2 through home: None; home all sessions up after 0.1 s
+FINDING D8 spine restart #13: h1->h2 through home: {'sent': 1250, 'received': 641, 'lost': 609, 'window_s': 12.18, 'action': 'frr restarted on home'}; home all sessions up after 0.0 s
+FINDING D8 spine restart #14: h1->h2 through home: {'sent': 1250, 'received': 637, 'lost': 613, 'window_s': 12.26, 'action': 'frr restarted on home'}; home all sessions up after 0.0 s
+FINDING D8 spine 14: probe error: command `systemctl restart frr` failed (exit code 1)
+FINDING D8 spine restart #15: h1->h2 through home: None; home all sessions up after None s
+FINDING D8 spine 15: probe error: action timed out after 85.78 seconds (timeout=85.0)
+FINDING D8 spine restart #16: h1->h2 through home: None; home all sessions up after 0.1 s
+FINDING D8 spine restart #17: h1->h2 through home: {'sent': 1250, 'received': 638, 'lost': 612, 'window_s': 12.24, 'action': 'frr restarted on home'}; home all sessions up after 0.0 s
+FINDING D8 spine restart #18: h1->h2 through home: {'sent': 1250, 'received': 635, 'lost': 615, 'window_s': 12.3, 'action': 'frr restarted on home'}; home all sessions up after 0.1 s
+FINDING D8 spine 18: probe error: command `systemctl restart frr` failed (exit code 1)
+FINDING D8 spine restart #19: h1->h2 through home: None; home all sessions up after None s
+FINDING D8 spine 19: probe error: action timed out after 85.82 seconds (timeout=85.0)
+FINDING D8 spine restart #20: h1->h2 through home: None; home all sessions up after 0.1 s
+FINDING D8 spine summary: lost packets (20 ms apart) per restart: [616, 615, None, None, 0, 0, None, None, 242, 607, None, None, 609, 613, None, None, 612, 615, None, None]
+FINDING D8 leaf restart #1: h2->h1 while h1's FRR restarts: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'frr restarted on h1'}; h1 up after 0.1 s
+FINDING D8 leaf restart #2: h2->h1 while h1's FRR restarts: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'frr restarted on h1'}; h1 up after 0.1 s
+FINDING D8 leaf restart #3: h2->h1 while h1's FRR restarts: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'frr restarted on h1'}; h1 up after 0.1 s
+FINDING D8 leaf 3: probe error: command `systemctl restart frr` failed (exit code 1)
+FINDING D8 leaf restart #4: h2->h1 while h1's FRR restarts: None; h1 up after None s
+FINDING D8 leaf 4: probe error: action timed out after 85.78 seconds (timeout=85.0)
+FINDING D8 leaf restart #5: h2->h1 while h1's FRR restarts: None; h1 up after 0.1 s
+FINDING D8 leaf summary: lost packets per restart: [0, 0, 0, None, None]
+FINDING D8 config: rc=0 bgp graceful-restart stalepath-time 60
+vm-test-run-probe-paths-d2> home # Job for frr.service failed because start of the service was attempted too often.
+vm-test-run-probe-paths-d2> home # Job for frr.service failed because start of the service was attempted too often.

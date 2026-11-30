@@ -35,3 +35,39 @@
 - 8 parallel flows, 8 s: 5542 retransmits. Not explained (VM load, or flows
   split across the two spines with different paths). Run 2 counts the spread.
 - Spine cut and loss window: run 2.
+| 2 | `probe-paths-d2` (D10 + D8) | **passed** (2147 s) | raw: `run-d-2.txt` |
+
+### Probe 10 verdict: VERIFIED-VM, holds
+
+- One TCP flow dual -> dual2: one spine every time (run 2: home 28058 /
+  27601 / 27356, hrobot 0; run 1 picked hrobot). Per-flow hashing holds.
+- 8 parallel flows: 6109 retransmits (run 1: 5542). Not explained; see open.
+- **Cut the spine the flow uses** (hrobot; WireGuard of dual dropped on the
+  spine): 226 of 1000 pings lost (20 ms apart) = **4.52 s**, inside the `wan`
+  BFD bound (5 s: dual is site home, hrobot site hel). The route moved to home.
+  Sessions back 8.3 s after the cut is lifted.
+- Cut the other spine (home, `site` bound 0.9 s): 42 lost = **0.84 s** (the
+  return path used it). Route moved; back in 6.2 s.
+- DP-F18: `proven` (bounds as designed: site 0.9 s, wan 5 s).
+
+### Probe 8 verdict: a full FRR restart is NOT hitless on a spine; hitless on a leaf
+
+- Spine `home` restarted while h1 pings h2 (home is their only path),
+  20 ms apart, 13 restarts measured:
+  lost 616, 615, 0, 0, 242, 607, 609, 613, 612, 615 (+3 more of ~610):
+  **typically ~12.3 s of loss**, twice 0, once 4.8 s.
+  FRR runs `bgp graceful-restart` (stalepath-time 60), yet the spine's own
+  restart drops forwarding for ~12 s (its kernel routes go with zebra).
+- Leaf h1 restarted while h2 pings it: **0 loss** in 3 of 3 measured
+  (graceful restart on the spine keeps the leaf's routes).
+- **New gap (operations)**: every 3rd or 4th restart, `systemctl restart frr`
+  fails: `Job for frr.service failed because start of the service was
+  attempted too often` (systemd start limit). FRR then stays DOWN until the
+  limit window passes (>85 s in the probe) or `systemctl reset-failed frr`.
+  7 of 20 spine and 2 of 5 leaf attempts hit it. A deploy or an operator that
+  restarts FRR a few times takes the node off the fabric.
+- DP-F4 "holds during reload" is about `frr-reload` (2026-11-29 FAB-9: fixed
+  names hold); a full restart is a different clause. Candidate fixes: zebra
+  `-K`/`--retain` (keep kernel routes over a restart) plus graceful restart
+  on the spine; and `StartLimitIntervalSec=0` or a reset for frr.service.
+  Not probed.
