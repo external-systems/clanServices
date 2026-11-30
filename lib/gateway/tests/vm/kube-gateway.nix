@@ -27,12 +27,52 @@
 #   - a NodePort does not answer on the public IPv4 (D69);
 #   - a restart of nftables or of the gateway's Jool on the node leaves
 #     the cluster's egress working.
-{inputs}: {
+{
+  inputs,
+  distro ? "k3s",
+  probe ? false,
+}: {
   lib,
   nodes,
   ...
 }: let
-  distro = "k3s";
+  serverUnit =
+    if distro == "k3s"
+    then "k3s"
+    else "rke2-server";
+  agentUnit =
+    if distro == "k3s"
+    then "k3s"
+    else "rke2-agent";
+  # probe F (2026-11-30): pools on both roles (cross-role parity)
+  probePools = {
+    public6 = {
+      blocks = ["2001:db8:b::/112"];
+      serviceSelector."clan.lol/pool" = "public6";
+      delivery = "node-bgp";
+      owner = "beta";
+    };
+  };
+  probeHost = addresses: routes: {pkgs, ...}: {
+    imports = [base];
+    virtualisation = {
+      cores = 1;
+      memorySize = 768;
+      vlans = [1];
+    };
+    networking = {
+      firewall.enable = false;
+      ifstate.settings = {
+        interfaces.eth1 = phys addresses;
+        routing.routes = routes;
+      };
+    };
+    environment.systemPackages = [pkgs.curl pkgs.netcat];
+    systemd.services.echo = {
+      wantedBy = ["multi-user.target"];
+      serviceConfig.ExecStart = "${lib.getExe pkgs.python3} ${echo pkgs [80]}";
+    };
+  };
   ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
   base = import ../../../ifstate.nix {inherit ifstateOverlay;};
   echo = import ./echo.nix;
@@ -161,8 +201,11 @@
     ];
   };
 in
-  lib.recursiveUpdate body {
-    name = "nat-gateway-kube";
+  lib.recursiveUpdate (lib.recursiveUpdate body {
+    name =
+      if probe
+      then "probe-ingress-${distro}"
+      else "nat-gateway-kube";
 
     clan.inventory = {
       machines.server4 = {};
@@ -403,8 +446,8 @@ in
               beta.wait_until_succeeds(f"dig +short AAAA ipv4only.arpa @{BEACON} | grep -F '{POOL[0xc00000aa]}' >/dev/null", timeout=60)
 
           with subtest("the cluster comes up; alpha's uplink and beta's CLAT and NIC are Cilium devices (D71)"):
-              alpha.wait_for_unit("k3s.service", timeout=600)
-              beta.wait_for_unit("k3s.service", timeout=600)
+              alpha.wait_for_unit("${serverUnit}.service", timeout=600)
+              beta.wait_for_unit("${agentUnit}.service", timeout=600)
               alpha.wait_until_succeeds(f"{K} kubectl wait --for=condition=Ready node/alpha node/beta --timeout=120s", timeout=900)
               alpha.wait_until_succeeds(f"{K} kubectl wait -n kube-system --for=condition=Ready pod -l k8s-app=cilium --timeout=120s", timeout=300)
               alpha.wait_until_succeeds(f"{K} kubectl get serviceaccount default", timeout=120)
@@ -503,8 +546,46 @@ in
               egress_all("after an IfState apply")
               alpha.succeed("systemctl is-active nat64-beacon.service")
 
+      ${lib.optionalString probe (builtins.readFile ./probe-ingress.py)}
       for machine in [alpha, beta]:
           print(f"FINDING guard drops on {machine.name} at the end of the suite: " + " | ".join(l.strip() for l in machine.succeed("nft list ruleset | awk '/^table inet (routed-fabric|kube)-/,/^}/' | grep 'counter packets [1-9]' || true").splitlines()))
       print("NAT_GATEWAY_KUBE_OK")
     '';
-  }
+  })
+  (lib.optionalAttrs probe {
+    clan.inventory = {
+      machines = {
+        client6 = {};
+        meta = {};
+      };
+      instances.${distro}.roles = {
+        server.settings.pools = probePools;
+        agent.settings.pools = probePools;
+        server.machines.alpha.settings = {
+          nodeLabels."clan.lol/class" = "hrobot";
+          topology = {
+            region = "hel1";
+            zone = "hel1-dc2";
+          };
+        };
+        agent.machines.beta.settings = {
+          nodeLabels."clan.lol/class" = "hcloud";
+          topology = {
+            region = "hel1";
+            zone = "hel1-dc3";
+          };
+        };
+      };
+    };
+    nodes = {
+      # an outside IPv6 host; the "provider" routes beta's public /64 to beta
+      client6 = probeHost ["2001:db8:1::66/64"] [
+        {
+          to = "2001:db8:b::/64";
+          via = "2001:db8:1::2";
+        }
+      ];
+      # the provider's metadata server on beta's link
+      meta = probeHost ["169.254.169.254/16"] [];
+    };
+  })

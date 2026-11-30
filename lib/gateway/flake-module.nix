@@ -75,6 +75,17 @@ in {
       imports = [(import ./tests/vm/kube-gateway.nix {inherit inputs;})];
       inherit ((clat "k3s" false)) clan;
     };
+    # probe F (2026-11-30): public ingress on an rke2 cluster of two classes
+    probe-ingress-rke2 = {
+      imports = [
+        (import ./tests/vm/kube-gateway.nix {
+          inherit inputs;
+          distro = "rke2";
+          probe = true;
+        })
+      ];
+      inherit ((clat "rke2" false)) clan;
+    };
     # specs/gateway.md G25: a router that is a kube node (the home box)
     router-kube = {
       imports = [(import ./tests/vm/kube-router.nix {inherit inputs;})];
