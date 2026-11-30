@@ -43,3 +43,4 @@ once its node is deleted. Kube §9.1 is proven on both distros.
 - Next (run 4): fix 3 = Cilium's BPF ip-masq-agent with `nonMasqueradeCIDRs`
   = pod CIDRs + the fabric pool range, so a pod keeps its pod address to a
   peer's fabric VIP (pod CIDRs are already in D78's ranges). Fix A fallback.
+| 4 | `rke2-probe-mesh-cis`, fix 3 | failed (2487 s), probe defect | I set `enable-ip-masq-agent` without mounting its ConfigMap: agents exit `failed to start ip-masq-agent: failed to add "/etc/config" dir to fsnotify watcher: no such file or directory`. The Helm value `ipMasqAgent.enabled` adds that mount; a config key alone does not. Not a result for fix 3. Raw: `run-b-mesh-4.txt` |
