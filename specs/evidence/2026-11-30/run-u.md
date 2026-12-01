@@ -10,7 +10,7 @@
 | # | Result | Note |
 |---|---|---|
 | 1 | **passed** (366 s; the probe prints, asserts nothing) | raw: `run-u-1.txt` |
-| 2 | pending | where the packet dies; candidate: zone links as Cilium devices |
+| 2 | **passed** (536 s) | raw: `run-u-2.txt`. The drop point and the candidate fix |
 
 ## Probe M (run 1): VERIFIED-VM: **gap**
 
@@ -36,3 +36,42 @@ three fabric-pool Services (ETP Local):
 - Run M's leaves reached a private VIP because they arrive on a fabric
   link (a Cilium device). A router that is NOT a kube node forwards the
   zone's packet into a fabric link toward a node, which is the same path.
+
+## Probe M (run 2): the drop point and a fix (VERIFIED-VM): fix HELD
+
+- Drop point: on alpha, `ip route get 172.16.1.96 from 192.168.10.10 iif
+  eth3` -> `dev rflod30ca7a7a3` (the loopback dummy). Cilium's `devices`
+  today: the fabric link, the loopback, the WAN (`eth2`); not the zones
+  (`eth1` servers, `eth3` home).
+- Candidate (at run time): the zone links join Cilium's `devices`, agents
+  restarted.
+
+| With the zone links as Cilium devices | Result |
+|---|---|
+| guest -> VIP, backend labelled `clan.lol/outside=allow`, ranges = the zone | **answered** (HTTP 404 from httpd: reached) |
+| guest -> VIP, unlabelled backend, ranges = the zone | dropped: the guest is `world`, the pod guard refuses it (H21, by design) |
+| guest -> VIP whose ranges do not name the zone | dropped (Cilium enforces the source ranges) |
+| servers-zone host -> the zone's VIP | dropped |
+| servers-zone host -> `172.16.1.97` (its own range: the control) | **answered** |
+| the router's refusals: zone to zone, WAN to router and cluster ports, H21 labelled pods | **all held** |
+| guest -> unlabelled pods on alpha and beta | dropped (H21 holds) |
+
+Design input (T20, UC2):
+
+- **A router that is a kube node puts its `fabric = true` zone links in
+  Cilium's `devices`.** Without it no zone host reaches any VIP (run 1).
+  The router's nftables policy still judges everything else; the VIP's
+  own source ranges and the pod guard judge VIP traffic.
+- A guest is `world` for Cilium: a Service meant for guests needs its
+  backend pods labelled `clan.lol/outside=allow`, and the zone in its
+  source ranges. Fabric leaves (run M) are fabric members and need
+  neither label.
+- With a zone link in `devices`, Cilium also masquerades pod traffic
+  leaving by it (shown in its status line). Pod-to-guest flows then carry
+  the router's zone address. To check in part 2: keep the zones out of
+  masquerading (`nonMasqueradeCIDRs`), or accept it.
+- A router that is not a kube node forwards the guest's packet into a
+  fabric link, a Cilium device of the node it reaches: the leaf path of
+  run M. Not booted together in this round.
+- Split DNS: the router's `dns.records` (G14) answers local names; no
+  public record needed.
