@@ -74,3 +74,32 @@
 - ECMP paths follow the backends: 2 (beta, zeta), 3 with the border's
   own pod through the self link (E8), 3 on beta after the move (E4).
 | 4 | suite passed; every setup step ran (rules in place, VRF ECMP routes to `.100`, `.113`, `.115` via `eo-beta` and `eo-zeta`, anchors learned); **entries still did not answer**; the v6 anchors were missing | raw: `run-e-4.txt`. Run 5 traces one request per hop (nftrace, Cilium drops, WireGuard counters, the static return tables) |
+| 5 | suite passed; the trace found two gaps; entries still silent | raw: `run-e-5.txt` |
+
+### Run 5: the trace (VERIFIED-VM): two gaps, fixes for run 6
+
+1. **The reverse-path filter drops the client's SYN on the border.**
+   nftrace on alpha: `inet nixos-fw rpfilter policy drop` for every
+   packet from `198.51.100.7`. The reverse lookup (to the client, from
+   the VIP, `iif eth1`) matches the border's own return rule (`from
+   172.16.1.100 lookup 4401`: the border is a backend too) and does not
+   resolve to `eth1`. The same holds for replies arriving on an edge
+   link from another backend (ECMP picks a different link). Fix: narrow
+   exemptions in NixOS's `rpfilter-allow` chain
+   (`networking.firewall.extraReversePathFilterRules`): `eth1` to an
+   entry, `eo-*` from an entry, `ei-*` to an entry. Not a loose filter
+   for everything.
+2. **The return table's floor won over the anchor route.** zebra counts
+   a kernel route as distance 0: the kernel `blackhole default metric
+   4000` beat the static `default via <anchor>` (distance 1; shown as
+   `S` not selected, `K>*` blackhole). Every reply was black-holed. Fix:
+   the floor is a static `blackhole` at distance 250 in FRR.
+- staticd `ip route 0.0.0.0/0 <anchor> table N` resolves recursively
+  through the BGP-learned anchor in the main table: `via 192.168.78.1
+  (recursive) via 10.250.x.0, ei-…` (doc check C3 confirmed in a VM).
+- On the backends the request never reaches netfilter (no nftrace: Cilium
+  serves it in eBPF at the edge link) and Cilium reports no drop; each
+  backend's Cilium has the LB frontend `172.16.1.100:80` with its local
+  backend.
+- IPv6 edge sessions stay `Idle` (never connect); run 6 prints the
+  neighbour detail.
