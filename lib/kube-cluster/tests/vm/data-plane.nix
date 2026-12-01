@@ -931,6 +931,17 @@ in {
                 finding(f"S1 {m.name} open the edge ports", sh(m, "nft add rule inet nixos-fw input-allow udp dport 52000-52199 accept"
                         " && for i in 'ei-*' 'eo-*' edge; do nft add rule inet nixos-fw input-allow iifname \"$i\" tcp dport 179 accept; done; nft list chain inet nixos-fw input-allow | grep -E '179|52000'"))
 
+            RPF = [
+                'iifname "eth1" ip daddr 172.16.1.96/27 accept',
+                'iifname "eth1" ip6 daddr { 2001:db8:5::100/120, fd11:1::100/120, fd11:1::200/120 } accept',
+                'iifname "eo-*" ip saddr 172.16.1.96/27 accept',
+                'iifname "eo-*" ip6 saddr { fd11:1::100/120, fd11:1::200/120 } accept',
+                'iifname "ei-*" ip daddr 172.16.1.96/27 accept',
+                'iifname "ei-*" ip6 daddr { fd11:1::100/120, fd11:1::200/120 } accept',
+            ]
+            for m in M.values():
+                finding(f"S1 {m.name} rpfilter exemptions", sh(m, "nft list chain inet nixos-fw rpfilter-allow >/dev/null && " + " && ".join(f"nft add rule inet nixos-fw rpfilter-allow {r}" for r in RPF) + "; nft list chain inet nixos-fw rpfilter | grep -E 'jump|policy|fib' | tr -s ' ' | tr '\\n' ';'"))
+
             pairs, i = [], 0
             for b in BORDERS:
                 for n in NODES:
@@ -1021,6 +1032,8 @@ in {
                 c += [" exit-address-family", "exit"]
                 # the return path: a default per entry, resolved through the entry's anchor
                 for e, d in ENTRY.items():
+                    c.append(f"ip route 0.0.0.0/0 blackhole 250 table {d['t']}")
+                    c.append(f"ipv6 route ::/0 blackhole 250 table {d['t']}")
                     if d["a4"]:
                         c.append(f"ip route 0.0.0.0/0 {d['a4']} table {d['t']}")
                     if d["a6"]:
@@ -1042,7 +1055,6 @@ in {
                 cmds = []
                 for e, d in ENTRY.items():
                     t = d["t"]
-                    cmds += [f"ip route add blackhole default metric 4000 table {t}", f"ip -6 route add blackhole default metric 4000 table {t}"]
                     cmds += [f"ip route add throw {p} table {t}" for p in THROW4] + [f"ip -6 route add throw {p} table {t}" for p in THROW6]
                     if e != "home":
                         cmds += [f"ip rule add pref 950 from {p} lookup {t}" for p in d["v4"]]
@@ -1077,6 +1089,9 @@ in {
                 finding(f"D1 {n} FRR static", sh(m, "vtysh -c 'show running-config' | grep -E 'table|ip route|ipv6 route'; vtysh -c 'show ip route table 4401' | tail -n 4"))
                 finding(f"D1 {n} rules", sh(m, "ip rule | grep -E '950|4401|4402' | tr -s ' \t' ' ' | tr '\n' ';'"))
                 finding(f"D1 {n} v6 edge sessions", sh(m, "vtysh -c 'show bgp all summary' | grep -E '^(fd00|10.250)' | tr -s ' ' | tr '\n' ';'"))
+                peer6 = next(tun(i)[2] for b, nn, i in pairs if nn == n and b != n)
+                finding(f"D1 {n} v6 peer {peer6} detail", sh(m, f"vtysh -c 'show bgp neighbors {peer6}' | grep -iE 'state|reset|connect|reason|nexthop|update-source|Address Family' | head -n 14", 2000))
+                finding(f"D1 {n} v6 FRR log", sh(m, "journalctl -u frr --no-pager -o cat | grep -iE 'fd00:250' | tail -n 6", 1500))
                 m.succeed("cat > /tmp/trace.nft <<'EOF'\ntable inet ptrace {\n chain pre {\n  type filter hook prerouting priority -350; policy accept;\n  ip saddr 198.51.100.7 meta nftrace set 1\n  ip daddr 198.51.100.7 meta nftrace set 1\n }\n chain out {\n  type filter hook output priority -350; policy accept;\n  ip daddr 198.51.100.7 meta nftrace set 1\n }\n}\nEOF")
                 m.succeed("nft -f /tmp/trace.nft")
                 m.execute("rm -f /tmp/trace.txt; (timeout 12 nft monitor trace > /tmp/trace.txt 2>&1 &)")
