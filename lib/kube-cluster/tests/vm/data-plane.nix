@@ -1421,7 +1421,8 @@ in {
                 finding(f"E12 {b} edge tunnel transfer", sh(M[b], "wg show all transfer | grep -E '^eo-' | tr '\\t' ' '"))
 
             # --- E15: pods' own internet traffic: a normal node uses its uplink; a border uses its VRF
-            router.execute("rm -f /tmp/srv.log; mkdir -p /tmp/www && echo ok > /tmp/www/index.html; (cd /tmp/www && timeout 120 python3 -m http.server --bind 198.51.100.7 8000 > /tmp/srv.log 2>&1 &)")
+            router.succeed("mkdir -p /tmp/www && echo ok > /tmp/www/index.html; systemd-run --unit=httpsrv -p WorkingDirectory=/tmp/www -p StandardError=file:/tmp/srv.log $(command -v timeout) 150 $(command -v python3) -m http.server --bind 198.51.100.7 8000")
+            router.wait_until_succeeds("ss -tln | grep ':8000 ' >/dev/null", timeout=30)
             time.sleep(2)
             finding("E15 server listening", sh(router, "ss -tln | grep 8000"))
             for n in ["zeta", "alpha"]:
