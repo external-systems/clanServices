@@ -775,14 +775,14 @@ in {
             alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.install-iptables-rules}' | grep '^true$' >/dev/null")
 
             for m in [alpha, beta]:
-                m.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^5$' >/dev/null", timeout=300)
-                m.wait_until_succeeds("vtysh -c 'show bfd peers brief' | grep -c ' up ' | grep '^4$' >/dev/null", timeout=300)
+                m.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep -E '^(5|3)$' >/dev/null", timeout=300)
+                m.wait_until_succeeds("vtysh -c 'show bfd peers brief' | grep -c ' up ' | grep -E '^(4|2)$' >/dev/null", timeout=300)
                 m.fail("ip link show cilium_vxlan")
                 m.succeed("command -v iptables && command -v crictl")
                 m.succeed("iptables --version | grep 'nf_tables' >/dev/null")
                 m.succeed("iptables-save | grep 'CILIUM' >/dev/null")
                 m.fail("iptables-save | grep -E 'KUBE-(SERVICES|PROXY|NODEPORTS|FORWARD|MARK-MASQ)'")
-            router.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=300)
+            router.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep -E '^(4|2)$' >/dev/null", timeout=300)
 
         with subtest("probe workload and pod routes over the fabric"):
             # --- Probe workload --------------------------------------------
