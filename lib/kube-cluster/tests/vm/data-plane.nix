@@ -504,16 +504,12 @@ in {
           # shared attrset for server and agent.
           roles.server = {
             settings = clusterSettings;
-            machines.alpha.settings = {
-              clusterInit = true;
-              # probe R: the node's own underlay addresses in its node pool
-              poolBlocks = ["192.168.1.1/32" "2001:db8:1::1/128"];
-            };
+            machines.alpha.settings.clusterInit = true;
           };
 
           roles.agent = {
             settings = clusterSettings;
-            machines.beta.settings.poolBlocks = ["192.168.1.2/32" "2001:db8:1::2/128"];
+            machines.beta = {};
           };
         };
       };
@@ -1102,7 +1098,8 @@ in {
                     ann["lbipam.cilium.io/sharing-key"] = key
                 spec = {"type": "LoadBalancer", "externalTrafficPolicy": etp, "ipFamilyPolicy": "PreferDualStack",
                         "ipFamilies": ["IPv4", "IPv6"], "selector": {"app": "httpbin"},
-                        "ports": [{"name": "p", "port": port, "targetPort": 8080}]}
+                        "ports": [{"name": "p", "port": port, "targetPort": 8080}],
+                        "loadBalancerSourceRanges": ["192.168.1.3/32", "2001:db8:1::3/128"]}
                 if lbclass:
                     spec["loadBalancerClass"] = "io.cilium/bgp-control-plane"
                 return {"apiVersion": "v1", "kind": "Service",
@@ -1124,11 +1121,34 @@ in {
 
             # ---- A: pools of node addresses (T15) -------------------------------------
             finding("A pools", sh(alpha, "kubectl get ciliumloadbalancerippools -o custom-columns=NAME:.metadata.name,BLOCKS:.spec.blocks,SEL:.spec.serviceSelector.matchLabels,DISABLED:.spec.disabled --no-headers"))
-            # A1: per-node pool (poolBlocks = the node's underlay addresses), one Service per node
-            finding("A1 apply ra-beta (pool beta, ask the underlay addresses)", put("ra-beta", lbsvc("ra-beta", 80, "beta", ips="192.168.1.2,2001:db8:1::2", key="pub")))
+            # A1: per-node pools of the node's own underlay addresses, one Service per node
+            for n, a4, a6 in [("alpha", "192.168.1.1", "2001:db8:1::1"), ("beta", "192.168.1.2", "2001:db8:1::2")]:
+                finding(f"A1 apply pool pn-{n}", put(f"pn-{n}", {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": f"pn-{n}"},
+                        "spec": {"blocks": [{"cidr": f"{a4}/32"}, {"cidr": f"{a6}/128"}], "serviceSelector": {"matchLabels": {"clan.lol/pool": f"pn-{n}"}}}}))
+            finding("A1 apply ra-beta (pool beta, ask the underlay addresses)", put("ra-beta", lbsvc("ra-beta", 80, "pn-beta", ips="192.168.1.2,2001:db8:1::2", key="pub")))
             finding("A1 ra-beta address", got("ra-beta"))
-            finding("A1 apply ra-beta-noask (pool beta, no address asked)", put("ra-beta-noask", lbsvc("ra-beta-noask", 8081, "beta", key="pub")))
+            finding("A1 apply ra-beta-noask (pool beta, no address asked)", put("ra-beta-noask", lbsvc("ra-beta-noask", 8081, "pn-beta", key="pub")))
             finding("A1 ra-beta-noask address (which block does LB-IPAM pick?)", got("ra-beta-noask"))
+            finding("A1 router -> ra-beta 192.168.1.2:80 and [2001:db8:1::2]:80 origin", (origin(router, "192.168.1.2", 80), origin(router, "2001:db8:1::2", 80)))
+            finding("A1 router -> ra-beta-noask 192.168.1.2:8081 origin", origin(router, "192.168.1.2", 8081))
+            finding("A1 router -> alpha 192.168.1.1:80 (no Service there: host port, must fail)", sh(router, "curl -s -o /dev/null --max-time 3 http://192.168.1.1/get"))
+            finding("A1 ETP Local: router -> 192.168.1.2:80 after the backend leaves beta", sh(alpha, "kubectl get pods -l app=httpbin -o wide --no-headers | awk '{print $1, $7}'"))
+            # A3 on the per-node pool: host ports taken by a Service
+            finding("A3 sshd on beta", sh(beta, "systemctl is-active sshd; ss -ltn | grep -E ':22 |:10250 ' | head -n 4"))
+            finding("A3 router -> beta:22 banner before", sh(router, "timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.1.2/22; head -c 40 <&3'"))
+            finding("A3 router -> beta:10250 before (node firewall)", sh(router, "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://192.168.1.2:10250/healthz"))
+            finding("A3 apply ra-beta-22 (port 22 on pn-beta)", put("ra-beta-22", lbsvc("ra-beta-22", 22, "pn-beta", ips="192.168.1.2", key="pub")))
+            finding("A3 apply ra-beta-10250 (port 10250 on pn-beta)", put("ra-beta-10250", lbsvc("ra-beta-10250", 10250, "pn-beta", ips="192.168.1.2", key="pub")))
+            finding("A3 addresses", (got("ra-beta-22"), got("ra-beta-10250", 2)))
+            finding("A3 router -> beta:22 with the Service (httpbin answers?)", sh(router, "curl -s --max-time 5 http://192.168.1.2:22/get | head -c 120"))
+            finding("A3 router -> beta:10250 plain http with the Service (node firewall bypassed?)", sh(router, "curl -s --max-time 5 http://192.168.1.2:10250/get | head -c 120"))
+            finding("A3 alpha -> beta:10250 kubelet (cluster path) with the Service", sh(alpha, "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://192.168.1.2:10250/healthz"))
+            finding("A3 delete", sh(alpha, "kubectl delete svc ra-beta-22 ra-beta-10250 --wait=true"))
+            time.sleep(5)
+            finding("A3 router -> beta:22 banner after the delete", sh(router, "timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.1.2/22; head -c 40 <&3'"))
+            finding("A3b 0.0.0.0/0 as source range of a public Service (admission today)", put("ra-any", {**lbsvc("ra-any", 8090, "pn-beta", ips="192.168.1.2", key="pub"), "spec": {**lbsvc("ra-any", 8090, "pn-beta")["spec"], "loadBalancerSourceRanges": ["0.0.0.0/0", "::/0"]}}))
+            finding("A1 cleanup per-node pools", sh(alpha, "kubectl delete svc ra-beta ra-beta-noask ra-any --ignore-not-found; kubectl delete ciliumloadbalancerippool pn-alpha pn-beta"))
+            time.sleep(5)
             # A2: one pool for all nodes' public addresses (a hand-made pool), one Service for all nodes
             pool = {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool",
                     "metadata": {"name": "public-nodes"},
@@ -1149,29 +1169,14 @@ in {
             for ip in ["192.168.1.1", "192.168.1.2", "2001:db8:1::1", "2001:db8:1::2"]:
                 finding(f"B router -> {ip}:80 (ra-all) origin", origin(router, ip, 80))
                 finding(f"B router -> {ip}:443 (ra-all-443, plain http) origin", origin(router, ip, 443))
-            finding("B router -> ra-beta 192.168.1.2:80 origin (two Services on beta:80?)", origin(router, "192.168.1.2", 80))
             finding("B router -> fabric pool VIP 172.16.1.80 origin", origin(router, "172.16.1.80", 80))
             finding("B cilium service list on beta (frontends on 192.168.1.2)", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg service list | grep -E '192.168.1.2|2001:db8:1::2' | head -n 20"))
-            # A3: other host ports on the node address still reach the host (ssh 22), then a Service on 22 hijacks it
-            finding("A3 router ssh banner from beta:22 before", sh(router, "timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.1.2/22; head -c 40 <&3'"))
-            finding("A3 apply ra-ssh (port 22 on public-nodes, key web)", put("ra-ssh", lbsvc("ra-ssh", 22, "public-nodes", ips="192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2", key="web")))
-            finding("A3 ra-ssh address", got("ra-ssh"))
-            finding("A3 router -> beta:22 with ra-ssh (httpbin answers?)", sh(router, "curl -s --max-time 5 http://192.168.1.2:22/get | head -c 200"))
-            finding("A3 router ssh banner from beta:22 with ra-ssh", sh(router, "timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.1.2/22; head -c 40 <&3'"))
-            finding("A3 node firewall: router -> beta:10250 today (underlay refused?)", sh(router, "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://192.168.1.2:10250/healthz"))
-            finding("A3 apply ra-kubelet (port 10250 on public-nodes)", put("ra-kubelet", lbsvc("ra-kubelet", 10250, "public-nodes", ips="192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2", key="web")))
-            finding("A3 ra-kubelet address", got("ra-kubelet"))
-            finding("A3 router -> beta:10250 plain http with ra-kubelet (the node firewall is bypassed?)", sh(router, "curl -s --max-time 5 http://192.168.1.2:10250/get | head -c 200"))
-            finding("A3 delete ra-ssh, ra-kubelet", sh(alpha, "kubectl delete svc ra-ssh ra-kubelet --wait=true"))
-            time.sleep(5)
-            finding("A3 router ssh banner from beta:22 after the delete", sh(router, "timeout 5 bash -c 'exec 3<>/dev/tcp/192.168.1.2/22; head -c 40 <&3'"))
-
             # ---- N: the admission rules (T16), as a prototype policy ------------------
-            public_pools = ["public-nodes", "alpha", "beta", "floaty", "nodepool"]
-            node_pools = ["public-nodes", "alpha", "beta"]
+            public_pools = ["public-nodes", "pn-alpha", "pn-beta", "floaty", "nodepool"]
+            node_pools = ["public-nodes", "pn-alpha", "pn-beta", "alpha", "beta"]
             blocks = {"public-nodes": ["192.168.1.1/32", "192.168.1.2/32", "2001:db8:1::1/128", "2001:db8:1::2/128"],
-                      "alpha": ["192.168.77.1/32", "fd77::1/128", "192.168.1.1/32", "2001:db8:1::1/128"],
-                      "beta": ["192.168.77.2/32", "fd77::2/128", "192.168.1.2/32", "2001:db8:1::2/128"],
+                      "pn-alpha": ["192.168.1.1/32", "2001:db8:1::1/128"],
+                      "pn-beta": ["192.168.1.2/32", "2001:db8:1::2/128"],
                       "nodepool": ["192.0.2.128/28", "fd20:db8:2::/112"],
                       "floaty": ["192.0.2.112/28"],
                       "k3s-fabric": ["172.16.1.0/24", "fd11:1::/64"],
@@ -1214,8 +1219,8 @@ in {
                 ("n1-nodepool-cluster", lbsvc("n1-nodepool-cluster", 9002, "nodepool", etp="Cluster"), "node-bgp public pool, ETP Cluster: refuse"),
                 ("n1-fabric-cluster", lbsvc("n1-fabric-cluster", 9003, "k3s-fabric", etp="Cluster"), "private fabric pool, ETP Cluster: admit"),
                 ("n2-ssh", lbsvc("n2-ssh", 22, "public-nodes", ips="192.168.1.1", key="web"), "node pool, port 22: refuse"),
-                ("n2-api", lbsvc("n2-api", 6443, "beta", ips="192.168.1.2", key="pub"), "per-node pool, port 6443: refuse"),
-                ("n2-bgp", lbsvc("n2-bgp", 179, "alpha"), "per-node pool, port 179: refuse"),
+                ("n2-api", lbsvc("n2-api", 6443, "pn-beta", ips="192.168.1.2", key="pub"), "per-node pool, port 6443: refuse"),
+                ("n2-bgp", lbsvc("n2-bgp", 179, "pn-alpha"), "per-node pool, port 179: refuse"),
                 ("n2-fabric-22", lbsvc("n2-fabric-22", 22, "k3s-fabric"), "private fabric pool, port 22: admit (not node addresses)"),
                 ("n3-outside", lbsvc("n3-outside", 9004, "public-nodes", ips="10.9.9.9", key="web"), "address outside the pool: refuse"),
                 ("n3-other-pool", lbsvc("n3-other-pool", 9005, "public-nodes", ips="172.16.1.99", key="web"), "address of another pool: refuse"),
@@ -1232,7 +1237,7 @@ in {
 
             # ---- K: node drain and VIP withdrawal (T18) -------------------------------
             def rroute(vip="172.16.1.80"):
-                return sh(router, f"ip route show {vip}; vtysh -c 'show bgp ipv4 unicast {vip}/32' | grep -E 'paths|from|Local|multipath|best|Community|localpref' | head -n 20", 1200)
+                return sh(router, f"ip route show {vip}; vtysh -c 'show bgp ipv4 unicast {vip}/32' | grep -vE '^ *$' | head -n 30", 1600)
 
             def aroute(vip="172.16.1.80"):
                 return sh(alpha, f"ip route show {vip}; vtysh -c 'show bgp ipv4 unicast {vip}/32' | grep -E 'paths|from|Local|multipath|best|Community|localpref' | head -n 20", 1200)
@@ -1283,26 +1288,27 @@ in {
             # K7: a full graceful drain with traffic: shut gracefully, then stop beta's FRR, then start it
             finding("K7 beta: graceful-shutdown", sh(beta, f"vtysh -c 'configure terminal' -c 'router bgp {beta_asn}' -c 'bgp graceful-shutdown'"))
             time.sleep(8)
-            router.succeed("rm -f /tmp/k7.log; systemd-run --unit=k7 bash -c 'for i in $(seq 1 300); do if curl -s -o /dev/null --max-time 1 http://172.16.1.80/get; then echo ok; else echo bad; fi; sleep 0.1; done > /tmp/k7.log'")
+            router.succeed("rm -f /tmp/k7.log; systemd-run --unit=k7 bash -c 'for i in $(seq 1 300); do if curl -s -o /dev/null --max-time 1 http://172.16.1.80/get; then echo ok; else echo bad; fi; ip route show 172.16.1.80 | tr -s ' ' | head -c 60; echo; sleep 0.1; done > /tmp/k7.log'")
             time.sleep(3)
             finding("K7 stop beta's FRR (after graceful-shutdown)", sh(beta, "systemctl stop frr"))
             time.sleep(15)
             finding("K7 start beta's FRR", sh(beta, "systemctl start frr"))
-            router.wait_until_succeeds("test $(wc -l < /tmp/k7.log) -ge 300", timeout=200)
-            finding("K7 requests during graceful-shutdown + FRR stop/start", sh(router, "sort /tmp/k7.log | uniq -c"))
+            router.wait_until_succeeds("test $(grep -cE '^(ok|bad)' /tmp/k7.log) -ge 300", timeout=420)
+            finding("K7 requests during graceful-shutdown + FRR stop/start", sh(router, "grep -E '^(ok|bad)' /tmp/k7.log | sort | uniq -c; grep -n bad /tmp/k7.log | head -n 3; grep -n bad /tmp/k7.log | tail -n 2"))
+            finding("K7 beta's FRR journal around the stop", sh(beta, "journalctl -u frr --no-pager -o cat | grep -iE 'graceful|shutdown|NSF|Deleted|stop' | tail -n 10", 1500))
             finding("K7 router route at the end", rroute())
             # K8 control: stop beta's FRR WITHOUT graceful-shutdown
-            router.succeed("rm -f /tmp/k8.log; systemd-run --unit=k8 bash -c 'for i in $(seq 1 300); do if curl -s -o /dev/null --max-time 1 http://172.16.1.80/get; then echo ok; else echo bad; fi; sleep 0.1; done > /tmp/k8.log'")
+            router.succeed("rm -f /tmp/k8.log; systemd-run --unit=k8 bash -c 'for i in $(seq 1 300); do if curl -s -o /dev/null --max-time 1 http://172.16.1.80/get; then echo ok; else echo bad; fi; ip route show 172.16.1.80 | tr -s ' ' | head -c 60; echo; sleep 0.1; done > /tmp/k8.log'")
             time.sleep(3)
             finding("K8 control: stop beta's FRR without graceful-shutdown", sh(beta, "systemctl stop frr"))
             time.sleep(15)
             sh(beta, "systemctl start frr")
-            router.wait_until_succeeds("test $(wc -l < /tmp/k8.log) -ge 300", timeout=200)
-            finding("K8 control requests", sh(router, "sort /tmp/k8.log | uniq -c"))
+            router.wait_until_succeeds("test $(grep -cE '^(ok|bad)' /tmp/k8.log) -ge 300", timeout=420)
+            finding("K8 control requests", sh(router, "grep -E '^(ok|bad)' /tmp/k8.log | sort | uniq -c; grep -n bad /tmp/k8.log | head -n 3; grep -n bad /tmp/k8.log | tail -n 2"))
             alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=180)
             router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=180)
             finding("K9 router route restored", rroute())
-            finding("R cleanup", sh(alpha, "kubectl delete validatingadmissionpolicybinding probe-public-pools; kubectl delete validatingadmissionpolicy probe-public-pools; kubectl delete svc ra-beta ra-beta-noask ra-all ra-all-443 ra-clash ra-nokey n1-cluster n1-nodepool-cluster n2-ssh n2-api n2-bgp n3-outside n3-other-pool n3-garbage n3-nolabel --ignore-not-found"))
+            finding("R cleanup", sh(alpha, "kubectl delete validatingadmissionpolicybinding probe-public-pools; kubectl delete validatingadmissionpolicy probe-public-pools; kubectl delete svc ra-all ra-all-443 ra-clash ra-nokey n1-cluster n1-nodepool-cluster n2-ssh n2-api n2-bgp n3-outside n3-other-pool n3-garbage n3-nolabel --ignore-not-found"))
 
     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
