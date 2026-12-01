@@ -1099,15 +1099,16 @@ in {
                 m.succeed("nft -f /tmp/trace.nft")
                 m.execute("rm -f /tmp/trace.txt; (timeout 12 nft monitor trace > /tmp/trace.txt 2>&1 &)")
                 alpha.execute(f"(timeout 14 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor --type drop > /tmp/cmon-{n}.txt 2>&1 &)")
-            zpod = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].metadata.name}'").strip()
             cri = "crictl --runtime-endpoint unix:///run/k3s/containerd/containerd.sock"
-            zpid = zeta.execute(f"{cri} inspect $({cri} ps -q --label io.kubernetes.pod.name={zpod} | head -n 1) | jq -r .info.pid")[1].strip()
-            finding("D3 zeta pod pid", zpid)
-            zeta.execute(f"rm -f /tmp/pod.txt; (timeout 12 nsenter -t {zpid} -n tcpdump -nn -i any -c 20 'tcp port 8080 or tcp port 80' > /tmp/pod.txt 2>&1 &)")
-            beta.execute("rm -f /tmp/podb.txt; true")
+            for n in ["beta", "zeta"]:
+                pod = alpha.succeed(f"kubectl get pods -l app=edgeweb --field-selector spec.nodeName={n} -o jsonpath='{{.items[0].metadata.name}}'").strip()
+                pid = M[n].execute(f"{cri} inspect $({cri} ps -q --label io.kubernetes.pod.name={pod} | head -n 1) | jq -r .info.pid")[1].strip()
+                finding(f"D3 {n} pod pid", pid)
+                M[n].execute(f"rm -f /tmp/pod.txt; (timeout 14 nsenter -t {pid} -n tcpdump -nn -i any -c 30 'tcp port 8080 or tcp port 80' > /tmp/pod.txt 2>&1 &)")
+                alpha.execute(f"(timeout 14 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor -v > /tmp/cev-{n}.txt 2>&1 &)")
             wg0 = {n: M[n].succeed("wg show all transfer | grep -E '^(eo|ei)-' | tr '\t' ' '").strip() for n in NODES}
             time.sleep(3)
-            finding("D2 one request", sh(router, f"curl -s -m 3 {CL} http://172.16.1.100/hostname; echo rc=$?"))
+            finding("D2 four requests from four ports", sh(router, f"for p in 41001 41002 41003 41004; do curl -s -m 3 {CL} --local-port $p http://172.16.1.100/hostname; echo rc=$?; done"))
             time.sleep(10)
             for n in NODES:
                 m = M[n]
@@ -1116,7 +1117,10 @@ in {
                 finding(f"D2 {n} trace lines", sh(m, "grep -E 'rule|verdict|policy' /tmp/trace.txt | sed -E 's/trace id [0-9a-f]+ //' | cut -c1-200 | head -n 30", 6000))
                 finding(f"D2 {n} trace verdicts", sh(m, "grep -cE 'rule|verdict' /tmp/trace.txt; grep -E 'verdict (drop|reject)|policy drop' /tmp/trace.txt | head -n 6; grep -oE 'iif \"[a-z0-9-]+\" oif \"[a-z0-9-]+\"' /tmp/trace.txt | sort | uniq -c | head -n 8", 2500))
                 m.execute("nft delete table inet ptrace")
-            finding("D3 zeta backend pod capture", sh(zeta, "cat /tmp/pod.txt | head -n 20", 3000))
+            for n in ["beta", "zeta"]:
+                finding(f"D3 {n} backend pod capture", sh(M[n], "grep -v '^tcpdump\\|^listening\\|^(Promisc' /tmp/pod.txt | head -n 12", 3000))
+                finding(f"D3 {n} cilium events for the client", sh(alpha, f"grep -B2 -A2 '198.51.100.7' /tmp/cev-{n}.txt | head -n 40", 5000))
+            finding("D3 alpha trace: where the SYN left", sh(alpha, "grep -oE '(iif|oif) \\\"[a-z0-9-]+\\\"' /tmp/trace.txt | sort | uniq -c"))
             finding("D3 zeta route for the reply", sh(zeta, f"ip route get {C4} from 172.16.1.100 iif lo; ip route get {C4} from 172.16.1.100"))
             for n in NODES:
                 finding(f"D2 {n} cilium drops", sh(alpha, f"grep -vE '^(Listening|Press)' /tmp/cmon-{n}.txt | head -n 8", 2000))
