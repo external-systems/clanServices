@@ -855,6 +855,28 @@ in {
                 router.execute(f"curl -s -o /dev/null --max-time 3 http://{V4}/bytes/20000")
             after = counters()
             finding("P1 WireGuard transfer (rx, tx) before -> after 20 requests of 20 kB to the VIP (the reply's way)", {k: (before[k], after[k]) for k in before})
+            # P1b: a VIP whose only backend is on beta (alpha, the upstream end, has none)
+            dep = json.loads(alpha.succeed("kubectl get deployment httpbin-pinned -o json"))
+            dep.pop("status", None)
+            dep["metadata"] = {"name": "p-pinned", "namespace": "default"}
+            dep["spec"]["selector"] = {"matchLabels": {"app": "p-pinned"}}
+            dep["spec"]["template"]["metadata"]["labels"] = {"app": "p-pinned", "clan.lol/outside": "allow"}
+            psvc = {"apiVersion": "v1", "kind": "Service",
+                    "metadata": {"name": "p-pin", "namespace": "default", "labels": {"clan.lol/pool": "nodepool"}, "annotations": {"lbipam.cilium.io/ips": "192.0.2.131"}},
+                    "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                             "loadBalancerSourceRanges": ["192.168.1.3/32"], "selector": {"app": "p-pinned"}, "ports": [{"port": 80, "targetPort": 8080}]}}
+            alpha.succeed(f"cat > /tmp/p-dep.json <<'EOF'\n{json.dumps(dep)}\nEOF")
+            alpha.succeed(f"cat > /tmp/p-svc.json <<'EOF'\n{json.dumps(psvc)}\nEOF")
+            finding("P1b apply", sh(alpha, "kubectl apply -f /tmp/p-dep.json -f /tmp/p-svc.json && kubectl rollout status deployment/p-pinned --timeout=120s", 400))
+            alpha.wait_until_succeeds("kubectl get svc p-pin -o jsonpath='{.status.loadBalancer.ingress[0].ip}' | grep 192.0.2.131 >/dev/null", timeout=120)
+            router.wait_until_succeeds("ip route show 192.0.2.131 | grep -q via", timeout=120)
+            finding("P1b routes to 192.0.2.131: router, alpha", sh(router, "ip route show 192.0.2.131") + " | " + sh(alpha, "ip route get 192.0.2.131"))
+            finding("P1b alpha's Cilium entry for 192.0.2.131 (local backends only, ETP Local)", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg service list | grep -A2 '192.0.2.131'"))
+            before = counters()
+            codes = [router.execute("curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/bytes/20000")[1].strip() for _ in range(20)]
+            after = counters()
+            finding("P1b router -> 192.0.2.131, 20 requests: HTTP codes", codes)
+            finding("P1b WireGuard transfer before -> after (the request's and the reply's ways)", {k: (before[k], after[k]) for k in before})
             finding("P1 route of the reply on beta", sh(beta, f"ip route get 192.168.1.3 from {V4} iif cilium_host 2>&1 | head -n 2; ip route get 192.168.1.3 from {V4} iif lxc+ 2>&1 | head -n 1"))
             # P2: the provider's anti-spoofing: an owned source is accepted only from the upstream end (alpha)
             amac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
