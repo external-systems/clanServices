@@ -895,6 +895,30 @@ in {
             finding("P1d origin seen by the backend", origin("192.0.2.131"))
             finding("P1d the shared VIP 192.0.2.130 with the rule (alpha has a local backend)", origin(V4))
             finding("P1d a fabric member (alpha's host) -> 192.0.2.131 still over the fabric", sh(alpha, "curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/get"))
+            finding("P1e cilium no-backend response; alpha's drop for 192.0.2.131", sh(alpha, "kubectl -n kube-system get configmap cilium-config -o jsonpath='{.data.service-no-backend-response}'") + " | " + sh(alpha, "timeout 8 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg monitor -t drop 2>&1 & sleep 3; curl -s -o /dev/null --max-time 2 --interface eth1 http://192.0.2.131/ ; wait", 1500) + " | " + sh(router, "curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/get; echo; ip route get 192.0.2.131"))
+            # P1f: emulate an upstream end that is no Cilium node: alpha's uplink leaves alpha's Cilium devices (CiliumNodeConfig)
+            cfg = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
+            devs = " ".join(d for d in (cfg.get("devices") or "").split() if d != "eth1")
+            cnc = {"apiVersion": "cilium.io/v2", "kind": "CiliumNodeConfig", "metadata": {"name": "alpha-no-uplink", "namespace": "kube-system"},
+                   "spec": {"nodeSelector": {"matchLabels": {"kubernetes.io/hostname": "alpha"}}, "defaults": {"devices": devs}}}
+            alpha.succeed(f"cat > /tmp/cnc.json <<'EOF'\n{json.dumps(cnc)}\nEOF")
+            finding("P1f CiliumNodeConfig for alpha (devices without eth1)", sh(alpha, "kubectl apply -f /tmp/cnc.json && kubectl -n kube-system delete pod -l k8s-app=cilium --field-selector spec.nodeName=alpha && sleep 5 && kubectl -n kube-system rollout status daemonset/cilium --timeout=240s", 600))
+            time.sleep(15)
+            finding("P1f alpha's Cilium devices now", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -E 'Devices|KubeProxyReplacement' | head -n 3", 1500))
+            alpha.succeed(f"ip rule del iif eth1 to 192.0.2.128/28 lookup {tbl} priority 900 || true")
+            before = counters()
+            codes = [router.execute("curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/get")[1].strip() for _ in range(10)]
+            after = counters()
+            finding("P1f no Cilium on the uplink, NO steering rule: router -> 192.0.2.131 codes", codes)
+            finding("P1f no steering rule: WireGuard transfer", {k: (before[k], after[k]) for k in before})
+            finding("P1f beta's fabric guard drops (an outside source on the fabric link)", sh(beta, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | head -n 12", 2500))
+            alpha.succeed(f"ip rule add iif eth1 to 192.0.2.128/28 lookup {tbl} priority 900")
+            before = counters()
+            codes = [router.execute("curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/bytes/20000")[1].strip() for _ in range(10)]
+            after = counters()
+            finding("P1f no Cilium on the uplink, WITH the steering rule: router -> 192.0.2.131 codes", codes)
+            finding("P1f with the steering rule: WireGuard transfer (the tunnel should carry both ways)", {k: (before[k], after[k]) for k in before})
+            finding("P1f origin seen by the backend", origin("192.0.2.131"))
             finding("P1 route of the reply on beta", sh(beta, f"ip route get 192.168.1.3 from {V4} iif cilium_host 2>&1 | head -n 2; ip route get 192.168.1.3 from {V4} iif lxc+ 2>&1 | head -n 1"))
             # P2: the provider's anti-spoofing: an owned source is accepted only from the upstream end (alpha)
             amac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
