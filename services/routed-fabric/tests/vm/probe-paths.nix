@@ -38,6 +38,16 @@ part: {
     dual = [];
     dual2 = [];
   };
+  # part "f": a jumbo LAN at home, a 1450 underlay at the cloud site
+  underlayMtus = {
+    home = 9000;
+    h1 = 9000;
+    h2 = 9000;
+    hrobot = 1450;
+    c1 = 1450;
+    dual = 1500;
+    dual2 = 1500;
+  };
   fleet = name: nodes.${name}.clan.networkFacts.fabric.fleet;
   stable = lib.mapAttrs (name: _: {inherit (fleet name) ipv4 ipv6;}) members;
   links = lib.mapAttrs (name: _:
@@ -70,13 +80,19 @@ in {
                 instance = "underlay";
               }
             ];
-            spine.machines = lib.genAttrs spines (name: {settings.site = site.${name};});
+            spine.machines = lib.genAttrs spines (name: {
+              settings =
+                {site = site.${name};}
+                // lib.optionalAttrs (part == "f") {underlayMtu = underlayMtus.${name};};
+            });
             leaf.machines =
               lib.mapAttrs (name: s: {
-                settings = {
-                  site = site.${name};
-                  spines = s;
-                };
+                settings =
+                  {
+                    site = site.${name};
+                    spines = s;
+                  }
+                  // lib.optionalAttrs (part == "f") {underlayMtu = underlayMtus.${name};};
               })
               leafSpines;
           };
@@ -103,6 +119,12 @@ in {
         pkgs.jq
         (pkgs.python3.withPackages (ps: [ps.pyyaml]))
       ];
+      systemd.services.probe-underlay-mtu = lib.mkIf (part == "f") {
+        wantedBy = ["multi-user.target"];
+        before = ["ifstate.service"];
+        serviceConfig.Type = "oneshot";
+        script = "${pkgs.iproute2}/bin/ip link set eth1 mtu ${toString underlayMtus.${name}} || true";
+      };
       virtualisation = {
         cores =
           if lib.elem name spines
@@ -755,6 +777,52 @@ in {
             finding("W1 watcher log", sh(dual, "tail -n 12 /tmp/watch1.log; tail -n 5 /tmp/watch1.err"))
             finding("W1 sessions: state and up-epoch before -> after (other link's must not change)", {k: (before.get(k), uptimes().get(k)) for k in before})
             dual.execute("systemctl stop watch1")
+
+
+    if PART == "f":
+        with subtest("probe F: the fabric MTU on mixed underlays (jumbo LAN at home, 1450 at the cloud site)"):
+            UMTU = {"home": 9000, "h1": 9000, "h2": 9000, "hrobot": 1450, "c1": 1450, "dual": 1500, "dual2": 1500}
+            finding("F0 underlay MTU set at boot (eth1)", {n: M[n].succeed("cat /sys/class/net/eth1/mtu").strip() for n in M})
+            finding("F0 underlay jumbo path home<->h1 (8972 bytes, DF)", sh(home, f"ping -c 2 -W 2 -M do -s 8972 {UNDER['h1']} | tail -n 2"))
+            finding("F0 underlay 1450 path hrobot<->c1 (1422 bytes, DF)", sh(hrobot, f"ping -c 2 -W 2 -M do -s 1422 {UNDER['c1']} | tail -n 2"))
+
+            def ping_ok(src, dst_ip, size):
+                return M[src].execute(f"ping -c 2 -i 0.3 -W 1 -M do -s {size} {dst_ip}")[0] == 0
+
+            def largest(src, dst_ip, lo_=1000, hi=9200):
+                if not ping_ok(src, dst_ip, lo_ - 28):
+                    return f"not even {lo_}"
+                lo_, hi = lo_ - 28, hi - 28
+                while lo_ < hi:
+                    mid = (lo_ + hi + 1) // 2
+                    if ping_ok(src, dst_ip, mid):
+                        lo_ = mid
+                    else:
+                        hi = mid - 1
+                return lo_ + 28
+
+            def link_mtus():
+                out = {}
+                for n in M:
+                    for remote, a in links[n].items():
+                        out[f"{n}->{remote}"] = int(M[n].succeed(f"cat /sys/class/net/{a['interface']}/mtu").strip())
+                return out
+
+            def sweep(tag):
+                mt = link_mtus()
+                finding(f"F1 [{tag}] fabric link MTUs", mt)
+                for src, dst in [("h1", "home"), ("h1", "h2"), ("hrobot", "c1"), ("home", "hrobot"), ("h1", "c1"), ("dual", "dual2"), ("dual", "c1")]:
+                    finding(f"F1 [{tag}] largest DF packet {src} -> {dst} (loopbacks)", largest(src, lo(dst)))
+                finding(f"F1 [{tag}] h1 -> c1 at 8000 DF (expect 'Frag needed' / message too long, not silence)", sh(h1, f"ping -c 2 -W 2 -M do -s 8000 {lo('c1')} 2>&1 | tail -n 3"))
+                finding(f"F1 [{tag}] h1 -> c1 TCP 4 MB (PMTU discovery)", sh(c1, "timeout 30 nc -l 5201 > /tmp/rx & sleep 1; echo") + " " + sh(h1, f"head -c 4194304 /dev/zero | timeout 25 nc -N {lo('c1')} 5201; echo sent") + " " + sh(c1, "sleep 2; wc -c < /tmp/rx"))
+                finding(f"F1 [{tag}] underlay packets above the underlay MTU on hrobot's eth1 (counters)", sh(hrobot, "ip -s link show eth1 | grep -A1 -E 'RX|TX' | tail -n 4"))
+
+            sweep("today: link = smaller underlay - 96")
+            for n in M:
+                for remote, a in links[n].items():
+                    want = min(UMTU[n], UMTU[remote]) - 80
+                    M[n].succeed(f"ip link set {a['interface']} mtu {want}")
+            sweep("T22: link = smaller underlay - 80")
 
 
     print("PROBE_PATHS_${lib.toUpper part}_OK")

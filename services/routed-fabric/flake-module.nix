@@ -75,6 +75,10 @@ in rec {
       imports = [(import ./tests/vm/probe-paths.nix "s2")];
       inherit clan;
     };
+    probe-paths-f = {
+      imports = [(import ./tests/vm/probe-paths.nix "f")];
+      inherit clan;
+    };
     probe-paths-s3 = {
       imports = [(import ./tests/vm/probe-paths.nix "s3")];
       inherit clan;
