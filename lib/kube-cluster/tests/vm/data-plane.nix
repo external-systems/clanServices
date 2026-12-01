@@ -1100,7 +1100,9 @@ in {
                 m.execute("rm -f /tmp/trace.txt; (timeout 12 nft monitor trace > /tmp/trace.txt 2>&1 &)")
                 alpha.execute(f"(timeout 14 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor --type drop > /tmp/cmon-{n}.txt 2>&1 &)")
             zpod = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].metadata.name}'").strip()
-            zpid = zeta.succeed(f"crictl inspect $(crictl ps -q --label io.kubernetes.pod.name={zpod} | head -n 1) | jq -r .info.pid").strip()
+            cri = "crictl --runtime-endpoint unix:///run/k3s/containerd/containerd.sock"
+            zpid = zeta.execute(f"{cri} inspect $({cri} ps -q --label io.kubernetes.pod.name={zpod} | head -n 1) | jq -r .info.pid")[1].strip()
+            finding("D3 zeta pod pid", zpid)
             zeta.execute(f"rm -f /tmp/pod.txt; (timeout 12 nsenter -t {zpid} -n tcpdump -nn -i any -c 20 'tcp port 8080 or tcp port 80' > /tmp/pod.txt 2>&1 &)")
             beta.execute("rm -f /tmp/podb.txt; true")
             wg0 = {n: M[n].succeed("wg show all transfer | grep -E '^(eo|ei)-' | tr '\t' ' '").strip() for n in NODES}
