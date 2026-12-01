@@ -139,3 +139,54 @@
   host routing. Run 10 tests (V1) a rule keyed on the pod source and
   (V2) BPF host routing, where Cilium reverse-NATs before its own FIB
   lookup.
+| 10 | suite passed; **edge ECMP works end to end with a return rule keyed on the pod source** (V1); BPF host routing (V2) did not change it (whether the agent switched is unverified) | raw: `run-e-10.txt` |
+
+### Run 10 (VERIFIED-VM): edge ECMP works
+
+V0 to V3 (six requests from six source ports to `172.16.1.100`, holder
+alpha, backends beta and zeta):
+
+| Variant | Result |
+|---|---|
+| V0 return rule `from <VIP>` (legacy host routing) | 6 of 6 fail |
+| **V1 return rule `from <pod CIDR> to <client>` → the entry's table** | **6 of 6 answered** (both backends) |
+| V2 `enable-host-legacy-routing: false`, agents restarted, rule `from <VIP>` | 6 of 6 fail (the agents' routing mode was not read back: run 11) |
+
+The rest of the run used V1's rule (a stand-in: it names the test
+client and one entry's table):
+
+| Probe | Result |
+|---|---|
+| E1 spread, v4 failover IP | beta 18, zeta 22 (holder alpha has no backend) |
+| E1 v4 failover subnet / v6 home (ISP prefix rewritten to the ULA) / v6 literal | 18/22, 16/24, 21/19 |
+| E1 the client's address at the backend | `198.51.100.7` |
+| E1 one keep-alive connection, 10 requests | one pod for all 10 |
+| E2 ETP Local | 2 paths; zeta's backend gone → 0 paths via zeta, all to beta; back → 2 |
+| E7 1 MB down (v4, v6 home), 1 MB up | 1000000, 1000000, HTTP 200 |
+| E7 UDP 64 / 1200 / 1472 / 1472 / 3000 bytes | 64, 1200, **0** (first 1472: path MTU learned), 1472, 3000 |
+| E8 the border's own pod in its ECMP set (self link) | 3 paths; alpha 23, zeta 21, beta 16; v6 home 13/6/11 |
+| E9 outside → pod, ClusterIP, fabric loopback, private VIP through the border | all refused |
+| E9 a non-public source into an edge tunnel | dropped (nothing at the router) |
+| E9 an unused entry address | without unreachable routes: a 3 s timeout; **with them: refused in 1 ms** |
+| E5 the border's own address | local, unchanged |
+| **E4 the failover IP moves alpha → beta under traffic** | **1 failed request of 91 (0.1 s)**; served by all three after; every node's return table now points at beta |
+| E11 two holders (fip on beta, fsub and home on alpha) | all spread over three nodes |
+| E14 on-link provider (asks ARP/NDP): no proxy | fails (as it must) |
+| **E14 proxy ARP / proxy NDP on the holder, no local address** | **answered** (v4 20 of 20, v6 20 of 20); the local table holds no entry address |
+| **E12 provider BGP (simulated): the router ECMPs to both borders, both announce the anchor** | **answered by all three backends**; both borders' edge tunnels carry traffic; the return table holds an ECMP default over both borders |
+
+Not valid this run: E3 (the control removed the VIP rule, but V1's
+rule carried the replies), E6 (`/drip` refused: 400, a wrong URL), E10
+(the result lines were cut).
+
+### What run 10 means for the design
+
+- The request path is proven: the border's steering rule, VRF ECMP
+  over edge tunnels, Cilium serving the VIP on an edge link with ETP
+  Local, the client's address kept, the self link.
+- **The return path is chosen by the pod's address, not the VIP**
+  (legacy host routing: Cilium reverse-NATs on the egress device after
+  the kernel's lookup). A per-entry return table keyed on the VIP
+  source never matches. Run 11 reads back BPF host routing; if it does
+  not help, the return design must not depend on knowing the entry
+  (one return set for all entries, or hub forwarding between borders).
