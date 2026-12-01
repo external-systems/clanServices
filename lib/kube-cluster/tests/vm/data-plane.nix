@@ -1209,7 +1209,7 @@ in {
             def loop_result(n, limit=400):
                 router.wait_until_succeeds(f"test $(wc -l < /tmp/qloop.log) -ge {n}", timeout=limit)
                 lines = router.succeed("cat /tmp/qloop.log").split("\n")
-                rows = [ln.split() for ln in lines if ln.strip()]
+                rows = [ln.split() for ln in lines if len(ln.split()) >= 2]
                 bad = [float(r[0]) for r in rows if r[1] == "bad"]
                 span = round(bad[-1] - bad[0], 1) if bad else 0
                 return {"requests": len(rows), "failed": len(bad), "first_to_last_failure_s": span}
