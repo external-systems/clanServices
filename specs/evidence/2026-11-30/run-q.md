@@ -82,7 +82,9 @@ Design consequences:
 | 4 | failed at the first move | raw: `run-q-4.txt`. Cause: my copied backend dropped the `clan.lol/outside=allow` label; the pod guard refused the outsider (the guard working, a probe defect) |
 | 5 | probe Q ran to the end; a stock netif phase failed after it (my `lo` address changed the node: expected) | raw: `run-q-5.txt` |
 | 6 | **passed** (1209 s) | raw: `run-q-6.txt`. The decider with debounce and incumbent preference |
-| 7 | pending | grace only after an own API outage, a surge rollout |
+| 7 | **passed** (1103 s) | raw: `run-q-7.txt`. Grace only after an own outage, surge rollout |
+| 8 | failed in probe Q after Q1c: my loop parser met a half-written line (probe defect) | raw: `run-q-8.txt`. Q1 to Q1c are results |
+| 9 | pending | the placed-on record cleared on takeover |
 
 ## Q1 to Q3, Q5 (runs 5 and 6): the decider (VERIFIED-VM)
 
@@ -127,3 +129,19 @@ Design input for `specs/floating-ip.md`:
 6. The address needs no host configuration on the candidates with
    Cilium (the LB-IPAM pool is enough). Robot's "configure it on every
    server" is met by the pool.
+
+## Q (runs 7 and 8): the refinements (VERIFIED-VM)
+
+| Case | Run 6 | Run 7 | Run 8 |
+|---|---|---|---|
+| holder crash: failures span | 32.5 s | **13.8 s** | 17.5 s |
+| backend gone on the holder | ~17 s | 17.2 s | 19.0 s |
+| rollout of the backend (surge `maxSurge: 1, maxUnavailable: 0`) | 0 moves, 218 failed requests (no surge) | **0 moves, 3 failed** | 0 moves, 8 failed |
+| partition of the holder | self-fenced, no move | self-fenced ("not the holder any more"), no move, 2 failed requests | - |
+| the holder's backend flaps 3 times | 0 moves | 0 moves | - |
+| Kubernetes API down 45 s | 1 extra move | **1 extra move**: alpha took the expired Lease at once because the `placed-on` record still named alpha (stale from its earlier holding) | (run 9) |
+
+- Run 7's extra move: the record named the previous holder. Fix (run 8
+  on): a new holder clears the record when it takes the Lease and writes
+  itself only after it verified or moved the provider; failed renews are
+  logged.
