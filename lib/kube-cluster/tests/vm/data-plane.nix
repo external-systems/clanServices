@@ -909,16 +909,24 @@ in {
             # --- edge setup ---------------------------------------------------
             for b in BORDERS:
                 m = M[b]
-                finding(f"S1 {b} vrf", sh(m, "ip link add edge type vrf table 4300 && ip link set edge up"
-                        " && ip route add default via 192.168.1.3 dev eth1 onlink vrf edge"
-                        " && ip -6 route add default via 2001:db8:1::3 dev eth1 onlink vrf edge"
-                        " && ip rule add pref 1 l3mdev && ip rule add pref 2 lookup local && ip rule del pref 0 lookup local"
-                        " && ip -6 rule add pref 1 l3mdev && ip -6 rule add pref 2 lookup local && ip -6 rule del pref 0 lookup local"
-                        " && sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1"
-                        f" && ip route replace {C4}/32 via 192.168.1.3 dev eth1 && ip -6 route replace {C6}/128 via 2001:db8:1::3 dev eth1"
-                        " && ip rule add pref 900 iif eth1 to 172.16.1.96/27 lookup 4300"
-                        " && ip -6 rule add pref 900 iif eth1 to fd11:1::100/120 lookup 4300"
-                        " && ip -6 rule add pref 900 iif eth1 to fd11:1::200/120 lookup 4300; ip rule; ip route show vrf edge"))
+                steps = [
+                    "ip link add edge type vrf table 4300",
+                    "ip link set edge up",
+                    "ip route add default via 192.168.1.3 dev eth1 onlink vrf edge",
+                    "ip -6 route add default via 2001:db8:1::3 dev eth1 onlink vrf edge",
+                    "ip rule add pref 1 l3mdev",
+                    "ip -6 rule add pref 1 l3mdev",
+                    "sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1",
+                    f"ip route replace {C4}/32 via 192.168.1.3 dev eth1",
+                    f"ip -6 route replace {C6}/128 via 2001:db8:1::3 dev eth1",
+                    "ip rule add pref 900 iif eth1 to 172.16.1.96/27 lookup 4300",
+                    "ip -6 rule add pref 900 iif eth1 to fd11:1::100/120 lookup 4300",
+                    "ip -6 rule add pref 900 iif eth1 to fd11:1::200/120 lookup 4300",
+                ]
+                done = [(c, sh(m, c)) for c in steps]
+                bad = [f"{c} -> {r}" for c, r in done if not r.startswith("rc=0")]
+                finding(f"S1 {b} vrf steps failed", bad)
+                finding(f"S1 {b} rules", sh(m, "ip rule | tr -s ' \t' ' ' | tr '\n' ';'; ip -6 rule | tr -s ' \t' ' ' | tr '\n' ';'", 2500))
             for m in M.values():
                 finding(f"S1 {m.name} open the edge ports", sh(m, "nft add rule inet nixos-fw input-allow udp dport 52000-52199 accept"
                         " && for i in 'ei-*' 'eo-*' edge; do nft add rule inet nixos-fw input-allow iifname \"$i\" tcp dport 179 accept; done; nft list chain inet nixos-fw input-allow | grep -E '179|52000'"))
