@@ -1078,7 +1078,7 @@ in {
             router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
             router.fail("nc -z -w3 192.168.1.1 4179")
 
-        with subtest("probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade"):
+        with subtest("probe L13/L4 (round 2; on rke2 in round 3, run V): pod MTU black hole, the 1420 fix, pod egress masquerade"):
             def finding(key, detail):
                 print(f"FINDING {key}: {detail}")
 
@@ -1101,7 +1101,12 @@ in {
 
             def netns_pid(node, pod):
                 m = M2[node]
-                pid = m.succeed(f"k3s crictl inspect $(k3s crictl ps --pod $(k3s crictl pods --name {pod} -q | head -n1) -q | head -n1) | jq -r .info.pid").strip()
+                cri = "${
+      if k3s
+      then "k3s crictl"
+      else "/var/lib/rancher/rke2/bin/crictl --config /var/lib/rancher/rke2/agent/etc/crictl.yaml"
+    }"
+                pid = m.succeed(f"{cri} inspect $({cri} ps --pod $({cri} pods --name {pod} -q | head -n1) -q | head -n1) | jq -r .info.pid").strip()
                 return pid
 
             def ping_ok(machine, target, size, v6=False, pid=None):
