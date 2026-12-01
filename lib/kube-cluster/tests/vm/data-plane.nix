@@ -1149,6 +1149,8 @@ in {
                 m.succeed(f"ip addr add {FIP4}/32 dev lo")
             finding("Q0b routed to beta, address on lo of every candidate (Robot: configured on all servers)", sh(router, f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 4 http://{FIP4}/get"))
             router.succeed(f"ip route del {FIP4}/32")
+            for m in NODES.values():
+                m.succeed(f"ip addr del {FIP4}/32 dev lo")
             # kubeconfigs: alpha's admin config; beta reaches the API through its agent's local balancer
             admin = alpha.succeed("cat /etc/rancher/k3s/k3s.yaml")
             beta_server = beta.succeed("grep -m1 'server:' /var/lib/rancher/k3s/agent/kubelet.kubeconfig | awk '{print $2}'").strip()
@@ -1270,12 +1272,26 @@ in {
             finding("Q1b backend gone on the holder: failover", {"loop": res, "moves": moves()[-1:], "served by": served_by(), "lease": holder_lease()})
             finding("Q1b alpha log", dlog("alpha", 5))
             finding("Q1b restore the backend everywhere", affinity(None))
+            time.sleep(20)
 
-            # Q2: a partition between the holder (beta) and the API
+            # Q1c: a rollout of the backend must not move the address (debounce)
+            n0 = len(moves())
+            loop_start(250)
+            finding("Q1c rollout restart of the backend", sh(alpha, "kubectl rollout restart ds/q-web && kubectl rollout status ds/q-web --timeout=180s", 300))
+            time.sleep(20)
+            finding("Q1c moves during a rollout (want 0)", {"moves": moves()[n0:], "loop": loop_result(250), "lease": holder_lease()})
+
+            # Q2: a partition between the holder (beta) and the API; first make beta the holder
+            if "beta" not in holder_lease():
+                affinity("alpha")
+                wait(router, "test $(curl -s http://127.0.0.1:8080/_log | jq -r '.moves[-1].caller') = floating-ip/beta", 120, "Q2pre")
+                affinity(None)
+                time.sleep(25)
+            finding("Q2 holder before the partition (want beta)", holder_lease())
             n0 = len(moves())
             beta.succeed("nft add table inet q2; nft add chain inet q2 out '{ type filter hook output priority 0; }'; nft add rule inet q2 out tcp dport 6443 counter drop")
             loop_start(300)
-            wait(alpha, "journalctl -u fipd --no-pager -o cat | grep -cE 'moved' | grep -x 2 >/dev/null", 150, "W")
+            wait(router, f"test $(curl -s http://127.0.0.1:8080/_log | jq '.moves | length') -gt {n0}", 150, "Q2")
             res = loop_result(300)
             finding("Q2 partition: beta cut from the API", {"loop": res, "moves since": moves()[n0:], "served by": served_by()})
             finding("Q2 beta log (must self-fence, never move)", dlog("beta", 8))
@@ -1314,9 +1330,9 @@ in {
             hold = holder_lease().split()[1] if len(holder_lease().split()) > 1 else "?"
             for i in range(3):
                 affinity(hold)
-                time.sleep(4)
+                time.sleep(3)
                 affinity(None)
-                time.sleep(4)
+                time.sleep(3)
             time.sleep(20)
             finding("Q3c holder's backend flapped 3 times: moves", {"holder at start": hold, "moves": [(m["server"], m["caller"]) for m in moves()[n0:]], "lease": holder_lease()})
 

@@ -23,6 +23,15 @@ Rules:
   verify_every seconds; `move` only when it differs from our target.
 - Fail static: a provider or API error never releases the address;
   retries back off up to 60 s.
+- Debounce (round 3, run Q5): a holder releases only after its backend
+  has been unhealthy for `release_after` seconds (a DaemonSet rollout
+  must not move the address); a candidate takes the Lease only after
+  being healthy for `healthy_for` seconds.
+- The incumbent first (run Q5): the holder records where the provider
+  points (`floating-ip.clan.lol/placed-on`). A lease that EXPIRED (not
+  released) goes at once only to that node; any other candidate waits
+  `takeover_grace` seconds more. So an API outage that stops every renew
+  does not move the address when the API returns.
 """
 
 import datetime
@@ -86,7 +95,12 @@ def read_lease():
     return obj, obj["metadata"]["resourceVersion"]
 
 
-def write_lease(obj, holder):
+PLACED = "floating-ip.clan.lol/placed-on"
+
+
+def write_lease(obj, holder, placed=None):
+    if placed is not None:
+        obj.setdefault("metadata", {}).setdefault("annotations", {})[PLACED] = placed
     spec = obj.setdefault("spec", {})
     if holder and spec.get("holderIdentity") != holder:
         spec["acquireTime"] = stamp(now())
@@ -109,53 +123,75 @@ def provider(*args):
 
 def main():
     tick = CFG["lease"]["tick"]
+    release_after = CFG.get("release_after", 10)
+    healthy_for = CFG.get("healthy_for", 4)
+    takeover_grace = CFG.get("takeover_grace", CFG["lease"]["duration"])
     holding = False
     last_renew = 0.0
     verified = {}
     backoff = 0
     next_try = 0.0
-    log(f"start: target {CFG['target']} addresses {CFG['addresses']}")
+    bad_since = None
+    good_since = None
+    placed_me = False
+    log(f"start: target {CFG['target']} addresses {CFG['addresses']} (release after {release_after} s, healthy for {healthy_for} s, takeover grace {takeover_grace} s)")
     while True:
         time.sleep(tick)
         try:
             ok, why = healthy()
         except Exception as error:
             ok, why = False, f"health check failed: {error}"
+        t = time.time()
+        if ok:
+            bad_since = None
+            good_since = good_since or t
+        else:
+            good_since = None
+            bad_since = bad_since or t
         try:
             lease, rv = read_lease()
         except Exception as error:
-            if holding and time.time() - last_renew > CFG["lease"]["renew_deadline"]:
+            if holding and t - last_renew > CFG["lease"]["renew_deadline"]:
                 holding = False
                 log(f"self-fence: cannot renew for {CFG['lease']['renew_deadline']} s ({error})")
             continue
-        holder = (lease or {}).get("spec", {}).get("holderIdentity")
-        renew = (lease or {}).get("spec", {}).get("renewTime")
-        expired = renew is None or (now() - parse(renew)).total_seconds() > CFG["lease"]["duration"]
+        spec = (lease or {}).get("spec", {})
+        holder = spec.get("holderIdentity")
+        renew = spec.get("renewTime")
+        age = None if renew is None else (now() - parse(renew)).total_seconds()
+        expired = age is None or age > CFG["lease"]["duration"]
+        placed = ((lease or {}).get("metadata", {}).get("annotations") or {}).get(PLACED)
         if holder == ME:
-            if not ok:
+            if not ok and t - bad_since >= release_after:
                 good, err = write_lease(lease, "")
                 holding = False
-                log(f"release: {why} (written: {good} {err})")
+                placed_me = False
+                log(f"release: {why} for {round(t - bad_since)} s (written: {good} {err})")
                 continue
-            good, err = write_lease(lease, ME)
+            if not ok:
+                log(f"unhealthy ({why}) for {round(t - bad_since)} s: holding on")
+            good, err = write_lease(lease, ME, ME if placed_me else None)
             if good:
-                last_renew = time.time()
+                last_renew = t
                 if not holding:
                     log("holding (renewed)")
                 holding = True
-            elif time.time() - last_renew > CFG["lease"]["renew_deadline"]:
+            elif t - last_renew > CFG["lease"]["renew_deadline"]:
                 holding = False
                 log(f"self-fence: renew failed: {err}")
                 continue
-        elif ok and (not holder or expired):
+        elif ok and t - good_since >= healthy_for and (not holder or expired):
+            if holder and placed and placed != ME and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
+                continue
             obj = lease or {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": {"name": LEASE, "namespace": NS}}
             prev = holder or "-"
             good, err = write_lease(obj, ME)
             if good:
                 holding = True
-                last_renew = time.time()
+                last_renew = t
                 verified = {}
-                log(f"acquired lease (previous holder {prev}, expired {expired})")
+                placed_me = False
+                log(f"acquired lease (previous holder {prev}, expired {expired}, placed on {placed or '-'})")
             else:
                 log(f"acquire lost the race: {err}")
             continue
@@ -180,6 +216,7 @@ def main():
             if current == CFG["target"]:
                 verified[addr] = time.time()
                 backoff = 0
+                placed_me = True
                 continue
             if time.time() - last_renew > CFG["lease"]["renew_deadline"]:
                 break
@@ -187,6 +224,7 @@ def main():
             if rc == 0:
                 verified[addr] = time.time()
                 backoff = 0
+                placed_me = True
                 log(f"moved {addr}: {current} -> {CFG['target']}")
             else:
                 backoff = min(60, max(2, backoff * 2))
