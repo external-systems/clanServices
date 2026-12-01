@@ -1170,8 +1170,15 @@ in {
                 M[b].succeed("cat > /tmp/rtrace.nft <<'EOF'\ntable inet rtrace {\n chain pre {\n  type filter hook prerouting priority -350; policy accept;\n  ip saddr 172.16.1.100 meta nftrace set 1\n  ip saddr 10.250.0.0/16 ip daddr 198.51.100.7 meta nftrace set 1\n }\n}\nEOF")
                 M[b].succeed("nft -f /tmp/rtrace.nft")
                 M[b].execute("rm -f /tmp/rtrace.txt; (timeout 25 nft monitor trace > /tmp/rtrace.txt 2>&1 &)")
+            for dev in ["ei-alpha", "ei-beta"]:
+                zeta.execute(f"rm -f /tmp/cap-{dev}.txt; (timeout 20 tcpdump -nn -i {dev} -c 40 host 198.51.100.7 > /tmp/cap-{dev}.txt 2>&1 &)")
+            time.sleep(1)
             wgz0 = zeta.succeed("wg show all transfer | tr '\\t' ' '")
             finding("T1 zeta only: 12 requests (replies ECMP over both borders)", count())
+            time.sleep(2)
+            for dev in ["ei-alpha", "ei-beta"]:
+                finding(f"T1 zeta capture on {dev} (after Cilium's egress program)", sh(zeta, f"grep -vE '^(tcpdump|listening)' /tmp/cap-{dev}.txt | cut -c1-150 | head -n 12", 3000))
+            finding("T1 zeta route for a reply by pod source", sh(zeta, "ip route get 198.51.100.7 from $(kubectl --kubeconfig /dev/null version >/dev/null 2>&1; echo 10.1.1.5) iif lo 2>&1 | head -n 2"))
             finding("T1 zeta wg before/after", wgz0 + " || " + zeta.succeed("wg show all transfer | tr '\\t' ' '"))
             for b in BORDERS:
                 finding(f"T1 {b} trace (replies)", sh(M[b], "grep -E 'packet:|verdict|policy' /tmp/rtrace.txt | sed -E 's/trace id [0-9a-f]+ //; s/ether [^ ]+ [^ ]+ //g' | cut -c1-170 | sort | uniq -c | sort -rn | head -n 14", 4000))
