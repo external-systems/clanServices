@@ -112,6 +112,7 @@
       pkgs.dig
       pkgs.netcat
       pkgs.busybox
+      pkgs.tcpdump
     ];
   };
 in
@@ -585,7 +586,15 @@ in
               mfind("U2 Cilium devices today", agent("alpha", "cilium-dbg status --verbose").split("Devices")[0][-10:] + [l for l in agent("alpha", "cilium-dbg status --verbose").splitlines() if "Devices" in l or "Masquerading" in l].__str__())
               cfg = json.loads(alpha.succeed(f"{K} kubectl -n kube-system get configmap cilium-config -o json"))["data"]
               mfind("U2 cilium-config devices", cfg.get("devices"))
-              newdev = " ".join(sorted(set((cfg.get("devices") or "").split() + [home_if, srv_if])))
+              # pod -> guest source before the change (the guest captures)
+              def pod_to_guest(tag):
+                  client.execute("rm -f /tmp/pg; systemd-run --unit=pg -p StandardOutput=file:/tmp/pg $(command -v tcpdump) -nli eth1 -c 3 tcp port 9999")
+                  client.execute("sleep 1")
+                  pod_exec("alpha", f"wget -T 3 -qO- http://{CLIENT4}:9999/ 2>&1")
+                  client.execute("sleep 2; systemctl stop pg 2>/dev/null")
+                  mfind(f"U4 [{tag}] pod on alpha -> guest: source seen by the guest", client.execute("cat /tmp/pg | head -n 2")[1].strip())
+              pod_to_guest("zones not devices")
+              newdev = " ".join(sorted(set((cfg.get("devices") or "").split() + [home_if])))
               patch = json.dumps({"data": {"devices": newdev}})
               alpha.succeed(f"{K} kubectl -n kube-system patch configmap cilium-config --type merge -p '{patch}'")
               alpha.succeed(f"{K} kubectl -n kube-system rollout restart daemonset/cilium && {K} kubectl -n kube-system rollout status daemonset/cilium --timeout=300s")
@@ -596,7 +605,6 @@ in
               mfind("U3 guest -> VIP whose ranges do not name the zone (must fail)", mcode(client, "172.16.1.97"))
               mfind("U3 servers-zone host -> 172.16.1.96 (must fail)", mcode(router, "172.16.1.96"))
               mfind("U3 servers-zone host -> 172.16.1.97 (its own range: control)", mcode(router, "172.16.1.97"))
-              mfind("U3 guest origin seen by the backend", client.execute("curl -s --max-time 6 http://172.16.1.96/ -o /dev/null -w '%{remote_ip}'")[1])
               # safety with the candidate: the router's own refusals and H21
               try:
                   refusals("zone links as Cilium devices")
@@ -606,7 +614,8 @@ in
               for name in NODES:
                   reached, detail = home_reaches(pod4(name), f"unlabelled pod on {name}")
                   mfind(f"U3 guest -> unlabelled pod on {name} (must fail)", f"{reached} {detail}")
-              mfind("U3 a pod's address seen by the guest (masqueraded on the zone link now?)", pod_exec("alpha", "wget -T 5 -qO- http://192.168.10.10:8080/ 2>&1 | head -c 80")[1] if False else "not measured")
+              pod_to_guest("the fabric zone a Cilium device")
+              mfind("U3 note", "only the fabric zone (home) joined the devices in run 3; servers stayed out")
               restore = json.dumps({"data": {"devices": cfg.get("devices") or str()}})
               alpha.succeed(f"{K} kubectl -n kube-system patch configmap cilium-config --type merge -p '{restore}'")
               alpha.succeed(f"{K} kubectl -n kube-system rollout restart daemonset/cilium && {K} kubectl -n kube-system rollout status daemonset/cilium --timeout=300s")
