@@ -23,7 +23,7 @@
 | 4 | probe ran; same stock failure after it | raw: `run-w-4.txt`. A VIP whose only backend is on beta |
 | 5 | failed in probe P: my table lookup loop returned non-zero (probe defect) | |
 | 6 | probe ran; same stock failure after it | raw: `run-w-6.txt` |
-| 7 | pending | the upstream end without Cilium on its uplink |
+| 7 | probe ran; same stock failure after it | raw: `run-w-7.txt`. **The small border holds** |
 
 ## Probe P (run 2): first look (CORRECTED by run 3)
 
@@ -106,3 +106,37 @@ labelled `clan.lol/outside=allow`:
   default `service-no-backend-response` is `reject`: an ICMP error, rc 7)
   before any routing. Run 7 checks this and emulates an upstream end
   without Cilium on its uplink.
+
+## Probe P (run 7): the small border with a non-Cilium uplink and the steering rule (VERIFIED-VM): fix HELD
+
+- Confirmed: Cilium's `service-no-backend-response` is `reject`; router ->
+  `192.0.2.131` via a Cilium uplink with no local backend: curl rc 7.
+- Emulated an upstream end without Cilium on its uplink: a
+  `CiliumNodeConfig` for alpha with `devices` minus eth1 (agent
+  restarted; alpha's devices: the fabric link, the loopback, the tunnel).
+
+| `192.0.2.131`, backend only on beta | router result | the tunnel (beta rx / tx) |
+|---|---|---|
+| no steering rule | **000** x10 (the SYN takes the fabric /32 route; the outside source dies there) | ~0 |
+| steering rule `iif eth1 to 192.0.2.128/28 lookup <tunnel table>` on alpha | **200** x10 | **+16 kB in / +214 kB out**: the requests came in by the tunnel, the replies left by it |
+| with the provider's anti-spoofing on the router | answered, origin kept (`192.168.1.3`); 0 drops | |
+
+- Cilium's reply path on beta honours the owner's return rule (`from
+  192.0.2.128/28 lookup 22095` -> `default dev rt64...`): the replies left
+  by the tunnel, never by beta's uplink.
+
+Design input (T25, the small border):
+
+1. On the owner: `border.ownedPrefixes` and `border.transit.<upstream>`
+   (the transit tunnel is the return path; it is a Cilium device). No
+   upstream BGP session on the owner.
+2. On the upstream end, routed-fabric adds a **steering rule**: traffic
+   that arrives on its uplink for an owned prefix uses a table whose route
+   for the prefix is the tunnel (today it only adds main-table routes,
+   which the fabric's /32 for the VIP beats).
+3. **The upstream end's uplink is not a Cilium device**, or the upstream
+   end serves the VIP with its own local backend (then the tunnel is not
+   used for that VIP). Cilium on the uplink rejects any VIP it cannot
+   serve locally (ETP Local, `reject`).
+4. A fabric member still reaches the VIP over the fabric (run 6: HTTP 200
+   from alpha's host).
