@@ -308,3 +308,16 @@ E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
   before; run 20 reads it after the answer.
 - **E15 pod egress:** no connection reached the test server from either
   pod; run 20 adds Cilium's event monitor (a policy drop is suspected).
+| 20 | suite passed; **E6 valid**, **E14 v6 holds**, **E15 holds on a normal node**; a border's pod egress fails | raw: `run-e-20.txt` |
+
+### Run 20 (VERIFIED-VM)
+
+| Probe | Result |
+|---|---|
+| E6 24 flows of 9 s, zeta's backend leaves after 3 s | 13 complete, **11 cut** |
+| E6 zeta's backend joins | 17 complete, **7 cut** |
+| E6 control, nothing changes | **24 of 24** complete |
+| **E14 proxy NDP** on the holder (v6, no local address) | **holds**: after a fresh solicitation the router's entry is `REACHABLE` (alpha's MAC) and the request is served; the earlier failures were the router's cached `FAILED` entry from the "no proxy" step |
+| **E15 a normal node's pod → the internet** | **holds**: the connection arrived from zeta (`zeta.test.clan`: Cilium's BPF masquerade on its uplink) |
+| E15 a border's pod → the internet | **fails**: the SYN leaves the pod on `ei-self` (Cilium: `-> network … ifindex ei-self`), no answer; run 21 traces it |
+| E1, E2, E4 (2 failed of 84, 1.2 s), E8, E11, E12, E14 v4 | hold again |

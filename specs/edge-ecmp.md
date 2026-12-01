@@ -38,43 +38,79 @@ spreads each connection over every node that has a ready backend.
 
 **Not an entry kind: the node's own address** (the address SSH, the
 API and WireGuard use). Linux delivers a packet to its own address
-locally, so it is never forwarded. Proposed (owner to confirm): drop
-node-address pools (T14) and replace T16 rule 2 (no host ports) with an
-eval assertion "no pool holds a node's own address". A machine with
-only one IPv4 address gets a floating IP for public IPv4.
+locally, so it is never forwarded. **Decided (owner, 2026-12-01): the
+node's own address is removed as a pool option** (T14 node-address
+pools go); T16 rule 2 (no host ports) becomes an eval assertion "no
+pool holds a node's own address". A machine with only one IPv4 address
+gets a floating IP for public IPv4.
 
-## 4. The border
+The owner's cases (2026-12-01): Hetzner failover IP or subnet + edge
+ECMP; home: a ULA pool translated from the ISP prefix (G20
+`translated`), or a routed slice of it, + edge ECMP. Provider BGP later.
+
+## 4. The border (proven in run E18)
 
 1. The uplink is not a Cilium device. The border may still be a kube
-   node: Cilium keeps its fabric links and loopback.
-2. One edge tunnel to each backend node of the clusters it serves
-   (`edge.backends`: a tag, so not every node needs one). MSS clamp on
-   each (D77).
-3. A BGP session over each edge tunnel in the edge VRF. A backend node
-   announces only the public VIPs it serves (Cilium already announces an
-   ETP Local VIP only where a backend is ready).
-4. `maximum-paths` in the edge VRF; `fib_multipath_hash_policy = 1`
-   (v4 and v6): ECMP by flow.
-5. A steering rule: from the uplink, to an entry address → the edge
-   table. The fabric's own routes never carry outside sources (I7).
-6. The edge table's default for replies points at the uplink's gateway.
-7. Health for `floating-ip` on a border: node Ready and at least one
-   ECMP path for the address (not "a local backend").
+   node: Cilium keeps its fabric links, loopback and edge tunnels.
+2. A VRF `edge` holds the border's edge tunnel ends (`eo-<node>`) and a
+   veth **self link** (`eo-self` ↔ `ei-self`, the `ei` end a Cilium
+   device), so the border's own pods join its ECMP set (run E8).
+3. BGP in the VRF over every edge tunnel; a backend announces only the
+   entry VIPs its own Cilium announced (the local Cilium session's
+   AS path). `maximum-paths`; `fib_multipath_hash_policy = 1`. The VRF
+   instance announces the anchor of every entry the border holds.
+4. Steering: `iif <uplink> to <entry> lookup <edge table>` (pref 900);
+   replies to masqueraded tunnel traffic: `iif <uplink> to <tunnel
+   range> lookup <edge table>`. `l3mdev` at pref 1 (Cilium already moves
+   `local` to pref 100; without it the self session goes over `lo` and
+   the fabric guard rejects it).
+5. The edge table: `default via <uplink gateway> dev <uplink> onlink`;
+   `unreachable <entry>` at a high metric (an unused entry address is
+   refused at once instead of looping, run E9).
+6. Reverse-path filter: exemptions in `rpfilter-allow` only (uplink to
+   an entry, `eo-*` from an entry, `ei-*` to an entry); strict
+   elsewhere (run E5).
+7. The border masquerades its own pods' internet traffic (it leaves
+   through the self link and the VRF): `oifname <uplink> saddr <tunnel
+   range> masquerade`.
+8. MSS clamp on the edge tunnels (D77); WireGuard edge tunnel ends need
+   an IPv6 link-local address (FRR resets v6 sessions without one,
+   run E6).
+9. On-link provider (asks ARP/NDP for the entry): proxy ARP/NDP on the
+   holder, no local address (run E14: v4 holds; v6 in run E20).
+10. Health for `floating-ip` on a border: node Ready and at least one
+    ECMP path for the address.
 
-## 5. The backend node
+## 5. The return path (proven: runs E9 to E18; Cilium source and PR 26638)
 
-1. Its edge tunnels are Cilium devices (run W7: Cilium serves the VIP on
-   the tunnel, the source kept).
-2. The return path: a reply from a public address goes back to a border
-   that may send it. Two candidates, round 4 picks one (E4):
-   - **R1, per-entry return VRF:** the edge tunnels of an entry's
-     candidate borders sit in that entry's VRF; only the current holder
-     (or the one `routed` border, or every `bgp` border) announces a
-     default into it; the rule `from <entry> lookup <that VRF>`.
-   - **R2, return by the tunnel it came in on:** mark the flow on entry
-     (conntrack mark per tunnel) and route the reply by the mark.
-3. Guard: an edge tunnel accepts outside sources only to public pool
-   addresses; never to pods, ClusterIPs, node or fabric addresses.
+Cilium 1.20 routes a local backend's reply **twice**: `bpf_lxc` by the
+pod's address; then, on the egress device if it is a Cilium device,
+`to-netdev` reverse-NATs to the VIP and looks up again **by the VIP**,
+redirecting to that route's device (or dropping when there is none:
+"FIB lookup failed"). No flag sends replies out the ingress interface
+(open upstream issues 49587, 50064).
+
+So every backend has:
+
+1. **Per-entry tables:** `default via <entry anchor>` (staticd,
+   recursive through the BGP-learned anchor; only the holder announces
+   it); throw routes for private, pod, Service, pool, fabric and
+   underlay ranges; the floor `blackhole` at distance 250 in FRR (a
+   kernel route counts as distance 0 and would win).
+2. **Rules `from <entry VIPs> lookup <entry table>`** (pref 950): Cilium's
+   second lookup uses them.
+3. **A first hop on a Cilium device:** a normal node's default route is
+   its uplink, which is a Cilium device (Cilium's usual setup); a
+   border's pods use `from <pod CIDR> lookup <border table>` with
+   `default via <eo-self address> dev ei-self` (the self link is a veth:
+   a route without a gateway needs a neighbour per client and dies).
+
+Pod egress stays on a normal node's own uplink; on a border it goes
+through the VRF, masqueraded at the uplink.
+
+Failover: the new holder announces the entry's anchor, the provider
+moves the route, the old holder withdraws: every backend's entry table
+follows (run E4: 1 failed request of 91, 0.1 s).
 
 ## 6. Safety rules that stay
 
@@ -86,12 +122,18 @@ only one IPv4 address gets a floating IP for public IPv4.
 - A backend node may send a public source only into an edge tunnel,
   never out of its own uplink.
 
-## 7. Limits (known now)
+## 7. Limits (measured)
 
 - All traffic of an entry address, both ways, passes its border.
-- One more hop over WireGuard; large UDP depends on path MTU (E7).
-- A change in the backend set moves some flows to another node, which
-  resets them; draining first (T18) avoids most (E6).
+- One more hop over WireGuard; the first large UDP packet is lost while
+  the client learns the path MTU (E7: 1472 bytes once, then fine).
+- A change in the backend set resets flows (FRR 10.7 cannot use
+  resilient nexthop groups for BGP; Cilium's FIB lookups hash L3 only,
+  PR 45608): a backend leaving cut 9 of 24 long flows (its own share
+  plus about one), one joining cut 9 of 24 (E6).
+- A holder's FRR restart loses a few requests for its entries (E10: 4
+  to 5 of about 180, gaps up to 2.4 s); a backend's restart with
+  graceful-shutdown loses none.
 - Edge tunnels grow with borders × backend nodes; `edge.backends`
   keeps it small.
 

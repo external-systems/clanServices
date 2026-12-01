@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..6fd7fa8 100644
+index e04874b..31ff075 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -499,7 +499,7 @@ index e04874b..6fd7fa8 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +802,662 @@ in {
+@@ -1086,169 +802,671 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -1264,10 +1264,19 @@ index e04874b..6fd7fa8 100644
 +            for n in ["zeta", "alpha"]:
 +                alpha.execute(f"(timeout 30 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor -v > /tmp/eg-{n}.txt 2>&1 &)")
 +            time.sleep(2)
++            alpha.succeed("cat > /tmp/etrace.nft <<'EOF'\ntable inet etrace {\n chain pre {\n  type filter hook prerouting priority -350; policy accept;\n  tcp dport 8000 meta nftrace set 1\n  tcp sport 8000 meta nftrace set 1\n }\n chain out {\n  type filter hook output priority -350; policy accept;\n  tcp dport 8000 meta nftrace set 1\n }\n}\nEOF")
++            alpha.succeed("nft -f /tmp/etrace.nft")
++            alpha.execute("rm -f /tmp/etrace.txt; (timeout 25 nft monitor trace > /tmp/etrace.txt 2>&1 &)")
++            router.execute("rm -f /tmp/ec.txt; (timeout 25 tcpdump -nn -i eth1 -c 20 tcp port 8000 > /tmp/ec.txt 2>&1 &)")
++            time.sleep(1)
 +            for n in ["zeta", "alpha"]:
 +                cpod = alpha.succeed(f"kubectl get pods -l app=client --field-selector spec.nodeName={n} -o jsonpath='{{.items[0].metadata.name}}'").strip()
 +                finding(f"E15 {n}'s pod -> 198.51.100.7:8000", sh(alpha, f"kubectl exec {cpod} -- wget -q -T 5 -O - http://198.51.100.7:8000/"))
-+                time.sleep(1)
++                time.sleep(2)
++            time.sleep(3)
++            finding("E15 alpha trace (border pod egress)", sh(alpha, "grep -E 'packet:|verdict|policy' /tmp/etrace.txt | sed -E 's/trace id [0-9a-f]+ //; s/ether [^ ]+ [^ ]+ //g' | cut -c1-170 | uniq -c | head -n 30", 6000))
++            finding("E15 router capture port 8000", sh(router, "grep IP /tmp/ec.txt | cut -c17-140 | head -n 12", 3000))
++            finding("E15 alpha conntrack for :8000", sh(alpha, "cat /proc/net/nf_conntrack 2>/dev/null | grep 'dport=8000' | head -n 4; conntrack -L -p tcp --dport 8000 2>/dev/null | head -n 4"))
 +            finding("E15 the sources the internet saw", sh(router, "cat /tmp/srv.log | head -n 6"))
 +            time.sleep(3)
 +            for n in ["zeta", "alpha"]:
