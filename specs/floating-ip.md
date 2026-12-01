@@ -1,7 +1,7 @@
 # floating-ip: the floating address mover (design)
 
 Status: `planned` (owner, 2026-11-30, `specs/use-cases.md` T24). Not
-built. Contract rows: DP-K22 (`specs/data-plane-contract.md`). Probes:
+built. A prototype holds in VMs (round 3, `specs/evidence/2026-11-30/run-q.md`). Contract rows: DP-K22 (`specs/data-plane-contract.md`). Probes:
 Q1 to Q4 (`specs/probe-plan.md` §5).
 
 ## 1. The job
@@ -31,7 +31,7 @@ decides anything.
 | Roles | `candidate`: a machine that may hold the address. |
 | Instance settings | `provider.package`, `provider.args` (never secrets), `provider.credentials` (clan var names), `addresses` (v4 /32, v6 /64), candidate order, hysteresis seconds. |
 | Per candidate | `target`: the provider's name or id for that server. It is account data: it comes from the private values repo through the fleet repo, never from this repo. |
-| Eval assertions | All candidates of an instance share one provider and one location. Candidates are members of the cluster that consumes the export. The address's link is a Cilium device on every candidate (probe 18: a first move to a non-device link was refused for about 5 s). |
+| Eval assertions | All candidates of an instance share one provider (hcloud addresses may move between locations; Robot's rule is not documented in its API). Candidates are members of the cluster that consumes the export. The link the provider routes to is a Cilium device on every candidate (probe 18). No host address is needed: Cilium serves the pool's address on its device (run Q, Q0b). |
 | Export | `floating_ip` (schema version 1): `addresses`, `subnets`, `candidates`, `provider`. The kube services render a `floating` pool from it; the pool is public (T16: `externalTrafficPolicy: Local`). |
 | Secrets | The provider token (a shared clan var, prompted once) and a small kubeconfig with rights to one Lease and node status only (clan owns bootstrap kubeconfigs, D35). Files only on candidates, given to the provider by systemd `LoadCredential`. Never in the store, never in `args`. |
 
@@ -44,8 +44,16 @@ decides anything.
    example the ingress proxy on localhost). A move goes only to a
    candidate with a ready local backend, so `externalTrafficPolicy: Local`
    always finds a pod.
-4. **Hysteresis:** move only after the current holder has been unhealthy
-   for N seconds (like the CLAT rule, G8). No flapping.
+4. **Debounce (run Q6):** the holder releases only after its backend has
+   been unhealthy for `release_after` (10 s); a candidate takes the Lease
+   only after being healthy for `healthy_for` (4 s). A rollout or a
+   flapping backend moves nothing (proven: 0 moves).
+4b. **The incumbent first (runs Q6, Q7):** the holder records where the
+   provider points in a Lease annotation (`floating-ip.clan.lol/placed-on`).
+   A candidate that read the Lease all along takes an expired Lease at
+   once (the holder died: failover = lease duration + one move). A
+   candidate whose own API reads failed in the window waits
+   `takeover_grace` (60 s): an API outage must not move the address.
 5. **The provider is the truth:** read `holder` first, move only when it
    differs.
 6. **Fail static:** the API or the cluster does not answer → the address
@@ -54,7 +62,9 @@ decides anything.
    its own rate limit under the provider's.
 
 Recommended workload shape: the ingress proxy as a DaemonSet on every
-candidate.
+candidate, rolled with `maxSurge: 1, maxUnavailable: 0` (ETP Local has
+one entry node: a plain rolling update drops traffic, run Q6), its pods
+labelled `clan.lol/outside=allow`.
 
 ## 5. The provider contract
 
@@ -95,22 +105,24 @@ Why one package in this repo:
   service's contract. The pkgs `hcloud-ip` binary is not needed (it
   cannot read the holder).
 
-## 7. Provider APIs (to verify in round 3)
+## 7. Provider APIs (verified in round 3)
 
-Verify every line against the provider's own documentation (round 3,
-probe Q4) before the mock is written:
+From the official documentation (`run-q.md`, Q4):
 
-- Hetzner Cloud: `GET /v1/floating_ips/{id}` (field `server`),
-  `POST /v1/floating_ips/{id}/actions/assign` with `{"server": <id>}`,
-  `GET /v1/actions/{id}` until `success` or `error`, bearer token.
-  Which servers an address may be assigned to (location, network zone).
-  Rate limits.
-- Hetzner Robot: `GET /failover/{ip}` (field `active_server_ip`),
-  `POST /failover/{ip}` with `active_server_ip`, basic auth with a web
-  service user. Which servers it may route to. Rate limits.
-- Cross-check of the mock: the official `hcloud` CLI pointed at the mock
-  must assign and describe a floating IP as it does against the real
-  API. Robot has no official CLI: the mock follows its documentation.
+| | Hetzner Cloud | Hetzner Robot |
+|---|---|---|
+| Read the holder | `GET /v1/floating_ips/{id}`: `server` (id or null) | `GET /failover/{ip}`: `active_server_ip` |
+| Move | `POST /v1/floating_ips/{id}/actions/assign` `{"server": id}` -> 201 action; wait on `GET /v1/floating_ips/actions/{id}` (the CLI waits with `GET /v1/actions?id=`) | `POST /failover/{ip}` form `active_server_ip=<main IP>` (an IPv6 subnet: the server's main IPv6 subnet) |
+| Already there | `422 floating_ip_assigned` | `409 FAILOVER_ALREADY_ROUTED` |
+| Busy / limit | `429`, `409 conflict` | `409 FAILOVER_LOCKED`, `403 RATE_LIMIT_EXCEEDED` |
+| Auth | bearer token | basic auth (web service user); 3 failures block the source IP 10 min |
+| Rate | 3600 per hour per project | 100 reads, 50 switches per hour |
+| The server's own id | metadata `instance-id`: no account data in the repo | its main IP (private values) |
+| An IPv6 floating address | a /64 | a subnet |
+
+The mock (`mock_api.py`) follows these shapes; the official `hcloud` CLI
+1.70.0 lists, describes, assigns and unassigns against it. The provider
+contract test passes 26 of 26 cases for both providers.
 
 ## 8. Not provable in VMs
 
