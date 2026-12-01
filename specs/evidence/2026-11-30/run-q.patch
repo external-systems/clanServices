@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e396275..03c3c4d 100644
+index e396275..3bdaaf3 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -536,7 +536,10 @@ in {
@@ -232,7 +232,7 @@ index e396275..03c3c4d 100644
 +            def loop_result(n, limit=400):
 +                router.wait_until_succeeds(f"test $(wc -l < /tmp/qloop.log) -ge {n}", timeout=limit)
 +                lines = router.succeed("cat /tmp/qloop.log").split("\n")
-+                rows = [ln.split() for ln in lines if ln.strip()]
++                rows = [ln.split() for ln in lines if len(ln.split()) >= 2]
 +                bad = [float(r[0]) for r in rows if r[1] == "bad"]
 +                span = round(bad[-1] - bad[0], 1) if bad else 0
 +                return {"requests": len(rows), "failed": len(bad), "first_to_last_failure_s": span}
@@ -557,10 +557,10 @@ index 0000000..ec7ef01
 +    main()
 diff --git a/services/floating-ip/floating_ip/decider.py b/services/floating-ip/floating_ip/decider.py
 new file mode 100644
-index 0000000..f1be00d
+index 0000000..2d2154f
 --- /dev/null
 +++ b/services/floating-ip/floating_ip/decider.py
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,244 @@
 +#!/usr/bin/env python3
 +"""floating-ip decider (PROTOTYPE, round 3, specs/floating-ip.md section 4).
 +
@@ -742,17 +742,20 @@ index 0000000..f1be00d
 +                if not holding:
 +                    log("holding (renewed)")
 +                holding = True
-+            elif t - last_renew > CFG["lease"]["renew_deadline"]:
-+                holding = False
-+                log(f"self-fence: renew failed: {err}")
-+                continue
++            else:
++                log(f"renew failed: {err}")
++                if t - last_renew > CFG["lease"]["renew_deadline"]:
++                    holding = False
++                    log(f"self-fence: renew failed: {err}")
++                    continue
 +        elif ok and t - good_since >= healthy_for and (not holder or expired):
 +            outage = t - last_read_fail <= CFG["lease"]["duration"] + takeover_grace
-+            if holder and placed and placed != ME and outage and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
++            if holder and placed != ME and outage and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
 +                continue
 +            obj = lease or {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": {"name": LEASE, "namespace": NS}}
 +            prev = holder or "-"
-+            good, err = write_lease(obj, ME)
++            # the provider may still point elsewhere: clear the record until we verify or move (run Q7)
++            good, err = write_lease(obj, ME, "")
 +            if good:
 +                holding = True
 +                last_renew = t

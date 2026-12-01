@@ -132,7 +132,7 @@ Runs Q to Y, E2, F; one run file each. Branches `probes-2026-11-30-{q,r,s,t,u,v,
 | F: MTU on other underlays (T22) | **holds** on 1450; jumbo frames not testable in VMs; a lying `underlayMtu` is a black hole (stated limit) | `run-f.md` |
 | G: rke2 with the 1420 fabric link | **fix-held**: 1394 today, 1404 on every path with 1420 | `run-v.md` |
 | H: netif sysctls on NetworkManager links | **gap**: no `arp_ignore`/`arp_announce` (ARP answered for another link's address). **fix-held**: per-link sysctl keys (systemd-sysctl, udev) | `run-y.md` |
-| Q1 to Q4: floating-ip | **fix-held** (prototype): API facts verified from the docs; the official `hcloud` CLI works against the mock; 26 of 26 contract cases; failover on crash (about 14 s) and backend loss (about 17 s); self-fencing under partition; fail static; debounce (0 moves on rollout and flapping); hcloud and hrobot | `run-q.md` |
+| Q1 to Q4: floating-ip | **fix-held** (prototype): API facts verified from the docs; the official `hcloud` CLI works against the mock; 26 of 26 contract cases; failover on crash (14 to 18 s) and backend loss (about 17 s); self-fencing under partition; fail static; debounce (0 moves on rollout, flapping and a Kubernetes API outage); hcloud and hrobot | `run-q.md` |
 | E: DP-F20 | **closed**: 0.99 of plain WireGuard over 5 alternating repeats | `run-e2.md` |
 | D: FRR 5.5 s residual | not seen in 28 drain-unit restarts; cause unproven | `run-e2.md` |
 | I: probe 18 order | not run: the floating design asserts the routed link is a Cilium device, and the decider proved moves need no host address (Q0b) | - |

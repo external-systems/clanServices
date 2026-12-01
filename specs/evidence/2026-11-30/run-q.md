@@ -84,7 +84,7 @@ Design consequences:
 | 6 | **passed** (1209 s) | raw: `run-q-6.txt`. The decider with debounce and incumbent preference |
 | 7 | **passed** (1103 s) | raw: `run-q-7.txt`. Grace only after an own outage, surge rollout |
 | 8 | failed in probe Q after Q1c: my loop parser met a half-written line (probe defect) | raw: `run-q-8.txt`. Q1 to Q1c are results |
-| 9 | pending | the placed-on record cleared on takeover |
+| 9 | **passed** (1093 s) | raw: `run-q-9.txt`. The final prototype: every case holds |
 
 ## Q1 to Q3, Q5 (runs 5 and 6): the decider (VERIFIED-VM)
 
@@ -145,3 +145,20 @@ Design input for `specs/floating-ip.md`:
   on): a new holder clears the record when it takes the Lease and writes
   itself only after it verified or moved the provider; failed renews are
   logged.
+
+## Q (run 9): the final prototype (VERIFIED-VM): fix HELD
+
+| Case | Result |
+|---|---|
+| holder crash | moved by the other candidate; failures span **17.5 s** (lease 15 s + one move) |
+| the holder's backend goes | released after 12 s, moved; span **16.8 s** |
+| backend rollout with a surge | **0 moves, 1 failed request** |
+| partition of the holder | self-fenced; the other took over; **1 failed request**; no move by the cut node, after healing either |
+| provider API down | 0 moves while down (backoff to 30 s); moved 21.3 s after it returned |
+| **Kubernetes API down 45 s** | **0 moves**: the incumbent (beta) renewed after the outage ("holding (renewed)"); alpha waited its grace |
+| the holder's backend flaps 3 times | 0 moves |
+| the hrobot provider | failover works |
+
+The decider prototype in `services/floating-ip/floating_ip/decider.py`
+(branch `probes-2026-11-30-q`) is the reference for part 2's
+`floating-ip` service.

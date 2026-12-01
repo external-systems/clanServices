@@ -54,6 +54,9 @@ decides anything.
    once (the holder died: failover = lease duration + one move). A
    candidate whose own API reads failed in the window waits
    `takeover_grace` (60 s): an API outage must not move the address.
+   A new holder clears the record when it takes the Lease and writes
+   itself only after it verified or moved the provider (run Q7: a stale
+   record caused an extra move; run Q9: 0 moves).
 5. **The provider is the truth:** read `holder` first, move only when it
    differs.
 6. **Fail static:** the API or the cluster does not answer → the address
