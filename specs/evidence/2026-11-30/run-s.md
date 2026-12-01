@@ -14,7 +14,8 @@
 | # | Result | Note |
 |---|---|---|
 | 1 | **passed** (693 s) | raw: `run-s-1.txt`. W (watcher) not a result: wrong config path |
-| 2 | running | S2: why single-spine leaves lose 12 s with the unit; the watcher with the right config |
+| 2 | **passed** (574 s) | raw: `run-s-2.txt`. W not a result: IfState's YAML has custom tags (`safe_load` failed) |
+| 3 | pending | S3: the watcher only, with a tag-tolerant loader |
 
 ## Probe J: BGP graceful-shutdown on a spine (VERIFIED-VM): HOLDS
 
@@ -60,3 +61,26 @@ The IfState config is a store path (`ifstatecli --config
 watcher reapplied nothing. Facts: after 3 flaps the home link kept its
 IPv4 /31, lost IPv6; the IPv6 session to home stayed `Active`; the
 sessions on the other link (hrobot) kept their up-time (no reset).
+
+## Probe C (run 2): the single-spine loss explained (VERIFIED-VM)
+
+h1 -> h2 through home, `systemctl restart frr` on home, no honour
+route-maps installed:
+
+| Variant | Lost (20 ms pings) |
+|---|---|
+| BFD admin down only (round 2) | 0, 0, 0, 0 |
+| graceful-shutdown only, 3 s | 0, 0 |
+| BFD admin down, then graceful-shutdown | 0, 0, 0 |
+| **the drain unit** (graceful-shutdown, 3 s, BFD admin down) | **0, 0, 0, 0** |
+
+- **The drain unit is hitless for single-spine leaves too** (16 of 16
+  restarts in run 2, plus round 2's ~5.5 s residual not seen here).
+- Run 1's 612 lost per restart came with the explicit honour route-map
+  entries installed on every machine (J2: `route-map ... permit 5`,
+  `set local-preference 0`, `on-match next`, then `clear bgp * soft in`).
+  Without them: 0. Correlated, not isolated; the entries are not needed
+  (FRR honours the community by default), so the design adds none.
+- Run 1's reboot and crash numbers for h1 -> h2 (612) also came with the
+  entries in place; a reboot of a single spine loses at least its boot
+  time anyway (a stated limit).

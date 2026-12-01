@@ -10,7 +10,8 @@
 | # | Result | Note |
 |---|---|---|
 | 1 | failed in probe R (883 s): K7's wait (200 s) was too short | raw: `run-r-1.txt`. A2, B, A3 not results (the Services had no source range for the router: the default ranges exclude outsiders; sshd not running) |
-| 2 | running | per-node pools by hand, the router as source, host ports on a node pool, K7/K8 timelines |
+| 2 | failed in probe R (1050 s): K7's loop did not finish in 420 s | raw: `run-r-2.txt`. A1, A2, A3, B, K0 to K6 are results |
+| 3 | pending | A4 (any-source public Services), K7/K8 with a robust loop |
 
 ## Probe N: the admission rules (VERIFIED-VM, run 1): fix HELD
 
@@ -61,3 +62,37 @@ the router (ECMP over alpha and beta):
   shutdown drains its VIPs too. Kubernetes drain moves pods only.
 - K7 (graceful shutdown, then stop beta's FRR): run 1's wait timed out;
   run 2 measures it.
+
+## Probe A and B (run 2): node-address pools, reach from outside (VERIFIED-VM)
+
+The Services carry `loadBalancerSourceRanges` = the router (an outsider).
+
+| Shape | Result |
+|---|---|
+| Per-node pool `pn-beta` (beta's underlay /32 and /128), one Service per node | `192.168.1.2`, `2001:db8:1::2`; router reaches both, **origin kept** (`192.168.1.3`, `2001:db8:1::3`). A second Service, same sharing key, port 8081: shares, reached |
+| alpha's address with no Service on it | not answered (host port, node firewall) |
+| One pool `public-nodes` with every node's underlay addresses (no other pool overlaps), one Service | gets all four addresses; router reaches each, origin kept. Port 443 with the same key: shares. Port 80 again: `already_allocated_incompatible_service ... same port and protocol`. No key: `already_allocated` |
+
+- Both shapes work. One address can live in one pool only (run 1:
+  `PoolConflict`), so a cluster picks per address: per-node pools or one
+  shared pool.
+
+## Probe A3 (run 2): a Service on a node address takes host ports (VERIFIED-VM): gap proven, T16 rule 2 needed
+
+| Port on beta's own address | Without a Service | With a LoadBalancer Service on it |
+|---|---|---|
+| 22 (no sshd in the VM) | no answer | **httpbin answers** |
+| 10250 (kubelet; the node firewall refuses the underlay) | dropped (`000`) | **httpbin answers the outsider**: Cilium's datapath runs before the node firewall |
+| 10250 from alpha (the cluster's own kubelet traffic) | kubelet | **broken** (TLS error: the Service took the port) |
+
+- So a Service on a node address can hijack SSH, the kubelet, the API and
+  BGP, bypassing the node firewall. The admission rule (T16 rule 2, probe
+  N) is required, not optional.
+
+## Probe A3b (run 2): any-source public Services (VERIFIED-VM): new gap
+
+- `loadBalancerSourceRanges: [0.0.0.0/0, ::/0]` on a public Service is
+  refused by today's policy (`clan-service-sources`: "every
+  loadBalancerSourceRanges entry must lie inside the cluster's allowed
+  sources"). A Service open to the internet cannot be admitted. Run 3
+  tests a per-pool allowance.

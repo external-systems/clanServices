@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e396275..7f80330 100644
+index e396275..12ec136 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -536,7 +536,10 @@ in {
@@ -32,7 +32,7 @@ index e396275..7f80330 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,93 +1091,223 @@ in {
+@@ -1086,93 +1091,237 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -56,7 +56,7 @@ index e396275..7f80330 100644
 +                     "floating_ips": {"7": {"name": "web4", "ip": FIP4, "type": "ipv4", "server": None}},
 +                     "route_hook": "ip route replace {ip} via {via}"}
 +            write(router, "/etc/fipmock/state.json", json.dumps(state))
-+            router.succeed("systemd-run --unit=fipmock -p StandardError=file:/tmp/fipmock.err $(command -v python3) -I /etc/floating-ip/mock_api.py 8080 /etc/fipmock/state.json")
++            router.succeed("systemd-run --unit=fipmock -p Environment=PATH=/run/current-system/sw/bin -p StandardError=file:/tmp/fipmock.err $(command -v python3) -I /etc/floating-ip/mock_api.py 8080 /etc/fipmock/state.json")
 +            router.wait_until_succeeds("curl -sf http://127.0.0.1:8080/_log >/dev/null", timeout=30)
  
 -            config = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
@@ -231,9 +231,23 @@ index e396275..7f80330 100644
 +            def holder_lease():
 +                return sh(alpha, "kubectl -n kube-system get lease floating-ip-web -o jsonpath='{.spec.holderIdentity} {.spec.renewTime}'", 200)
 +
++            def dump(label):
++                finding(f"{label} DUMP beta decider", sh(beta, "journalctl -u fipd --no-pager -o cat | tail -n 30", 3000))
++                finding(f"{label} DUMP alpha decider", sh(alpha, "journalctl -u fipd --no-pager -o cat | tail -n 30", 3000))
++                finding(f"{label} DUMP mock", sh(router, "curl -s http://127.0.0.1:8080/_log; tail -n 15 /tmp/fipmock.err; ip route show 203.0.113.10", 3000))
++                finding(f"{label} DUMP lease, endpoints", sh(alpha, "kubectl -n kube-system get lease floating-ip-web -o yaml | tail -n 12; kubectl get endpointslices -l kubernetes.io/service-name=q-web -o wide; kubectl get svc q-web -o wide", 3000))
++                finding(f"{label} DUMP beta kubeconfig reach", sh(beta, "KUBECONFIG=/etc/floating-ip/kubeconfig kubectl get node beta; ls -la /etc/floating-ip /etc/floating-ip/creds", 1500))
++
++            def wait(machine, cmd, timeout, label):
++                try:
++                    machine.wait_until_succeeds(cmd, timeout=timeout)
++                except Exception:
++                    dump(label)
++                    raise
++
 +            # Q1: first holder, then a crash of the holder
 +            start("beta")
-+            router.wait_until_succeeds(f"curl -s -o /dev/null --max-time 2 http://{FIP4}/get", timeout=90)
++            wait(router, f"curl -s -o /dev/null --max-time 2 http://{FIP4}/get", 90, "W")
 +            finding("Q1 first move", {"moves": moves(), "lease": holder_lease(), "served by": served_by()})
 +            finding("Q1 source address kept (origin seen by the backend)", sh(router, f"curl -s --max-time 3 http://{FIP4}/get | jq -c .origin"))
 +            start("alpha")
@@ -242,7 +256,7 @@ index e396275..7f80330 100644
 +            loop_start(450)
 +            time.sleep(3)
 +            beta.crash()
-+            alpha.wait_until_succeeds("journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", timeout=120)
++            wait(alpha, "journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", 120, "W")
 +            res = loop_result(450)
 +            finding("Q1 holder beta crashed: failover", {"loop": res, "moves": moves()[-2:], "served by": served_by()})
 +            finding("Q1 alpha log", dlog("alpha", 8))
@@ -260,7 +274,7 @@ index e396275..7f80330 100644
 +            loop_start(300)
 +            time.sleep(3)
 +            finding("Q1b exclude alpha from the backend", affinity("alpha"))
-+            beta.wait_until_succeeds("journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", timeout=120)
++            wait(beta, "journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", 120, "W")
 +            res = loop_result(300)
 +            finding("Q1b backend gone on the holder: failover", {"loop": res, "moves": moves()[-1:], "served by": served_by(), "lease": holder_lease()})
 +            finding("Q1b alpha log", dlog("alpha", 5))
@@ -270,7 +284,7 @@ index e396275..7f80330 100644
 +            n0 = len(moves())
 +            beta.succeed("nft add table inet q2; nft add chain inet q2 out '{ type filter hook output priority 0; }'; nft add rule inet q2 out tcp dport 6443 counter drop")
 +            loop_start(300)
-+            alpha.wait_until_succeeds("journalctl -u fipd --no-pager -o cat | grep -cE 'moved' | grep -x 2 >/dev/null", timeout=150)
++            wait(alpha, "journalctl -u fipd --no-pager -o cat | grep -cE 'moved' | grep -x 2 >/dev/null", 150, "W")
 +            res = loop_result(300)
 +            finding("Q2 partition: beta cut from the API", {"loop": res, "moves since": moves()[n0:], "served by": served_by()})
 +            finding("Q2 beta log (must self-fence, never move)", dlog("beta", 8))

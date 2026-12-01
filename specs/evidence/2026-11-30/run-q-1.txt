@@ -1,0 +1,18 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  k3s-data-plane> subtest: probe workload and pod routes over the fabric
+  k3s-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  k3s-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  k3s-data-plane> subtest: LB-IPAM pool allocation
+  k3s-data-plane> subtest: classless Service gets Node IPAM node IPs
+  k3s-data-plane> subtest: shared-bgp ECMP to the foreign router
+  k3s-data-plane> subtest: node-bgp owner-only delivery
+  k3s-data-plane> subtest: floating-pool placement
+  k3s-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  k3s-data-plane> subtest: probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider
+k3s-data-plane> !!! Test "probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider" failed with error: "action timed out after 90.64 seconds (timeout=90.0)"
+k3s-data-plane> !!! RequestedAssertionFailed: action timed out after 90.64 seconds (timeout=90.0)
+error: build of '/nix/store/2mmx6mnzrshq2s2rw8jmavzkvf2r8g06-vm-test-run-k3s-data-plane.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/2mmx6mnzrshq2s2rw8jmavzkvf2r8g06-vm-test-run-k3s-data-plane.drv'.
+error: Cannot build '/nix/store/2mmx6mnzrshq2s2rw8jmavzkvf2r8g06-vm-test-run-k3s-data-plane.drv'.
