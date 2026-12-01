@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..67bd8f5 100644
+index e04874b..24eedbc 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -499,7 +499,7 @@ index e04874b..67bd8f5 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +802,603 @@ in {
+@@ -1086,169 +802,632 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -890,6 +890,35 @@ index e04874b..67bd8f5 100644
 +            # --- R: the return design (D2): per-entry tables on every node; Cilium's second lookup by the VIP picks them
 +            for n in NODES:
 +                finding(f"R {n} entry tables", sh(M[n], "for t in 4400 4401 4402 4403; do echo T$t; ip route show table $t | grep -v throw; ip -6 route show table $t | grep -v throw; done; ip rule | grep -E '95[01]' | tr -s ' \\t' ' ' | tr '\\n' ';'", 2500))
++
++            # --- H: each backend alone, captures at every hop -----------------
++            def count(url="http://172.16.1.100/hostname", n=8, extra=CL):
++                out = router.execute(f"for p in $(seq 43001 {43000 + n}); do curl -sf -m 2 {extra} --local-port $p {url} -o /tmp/c.h && tr -d ' \\n{{}}\"' < /tmp/c.h | sed s/hostname:// || echo FAIL; echo; done")[1]
++                res = {}
++                for ln in out.splitlines():
++                    if ln.strip():
++                        res[ln.strip()] = res.get(ln.strip(), 0) + 1
++                return res
++            CAPS = {"beta": ["ei-self", "ei-alpha", "eo-self"], "alpha": ["eo-beta", "eo-zeta", "eth1"], "zeta": ["eth1", "ei-alpha"]}
++            for only, off in [("beta", "zeta"), ("zeta", "beta")]:
++                label(off, False)
++                alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 1", timeout=120)
++                time.sleep(6)
++                for n, devs in CAPS.items():
++                    for dev in devs:
++                        M[n].execute(f"rm -f /tmp/h-{dev}.txt; (timeout 14 tcpdump -nn -i {dev} -c 20 'host 198.51.100.7 and tcp' > /tmp/h-{dev}.txt 2>&1 &)")
++                alpha.execute(f"(timeout 16 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={only} -o name) -c cilium-agent -- cilium-dbg monitor -v > /tmp/hev.txt 2>&1 &)")
++                time.sleep(2)
++                finding(f"H {only} alone: 8 requests", count())
++                time.sleep(4)
++                for n, devs in CAPS.items():
++                    for dev in devs:
++                        finding(f"H {only} alone: {n} {dev}", sh(M[n], f"grep -E 'IP ' /tmp/h-{dev}.txt | cut -c17-120 | head -n 4", 1500))
++                finding(f"H {only} alone: cilium events on {only}", sh(alpha, "grep -B1 -A1 '198.51.100.7' /tmp/hev.txt | grep -vE 'health|4240' | cut -c1-220 | head -n 16", 4000))
++                finding(f"H {only} alone: {only} route by the VIP", sh(M[only], f"ip route get {C4} from 172.16.1.100 iif ei-self 2>&1 | head -n 2; ip route get {C4} from 172.16.1.100 iif eth1 2>&1 | head -n 2"))
++                label(off)
++                alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 2", timeout=180)
++                time.sleep(6)
 +
 +            # --- E1: spread, the client's address, one flow one node ---------
 +            def spread(url, n=40, extra=CL):

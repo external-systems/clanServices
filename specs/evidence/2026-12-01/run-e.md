@@ -255,3 +255,4 @@ is a Cilium device (Cilium's usual setup); a border, whose uplink is
 not, sends its pods' outside-bound traffic to the self link. Pod egress
 stays on the node's own uplink on normal nodes; on a border it goes
 through its VRF and is masqueraded at the uplink.
+| 16 | suite passed; D2 partly: **zeta (a normal node, uplink a Cilium device) answers** (keep-alive held, served requests); **beta (a border as backend) fails**: its pod's SYN-ACK goes "to network" on `ei-self` (the first hop works), no Cilium drop, but nothing reaches the client | raw: `run-e-16.txt`. Run 17 tests each backend alone with captures at every hop |
