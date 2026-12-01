@@ -1104,7 +1104,7 @@ in {
                      "floating_ips": {"7": {"name": "web4", "ip": FIP4, "type": "ipv4", "server": None}},
                      "route_hook": "ip route replace {ip} via {via}"}
             write(router, "/etc/fipmock/state.json", json.dumps(state))
-            router.succeed("systemd-run --unit=fipmock -p StandardError=file:/tmp/fipmock.err $(command -v python3) -I /etc/floating-ip/mock_api.py 8080 /etc/fipmock/state.json")
+            router.succeed("systemd-run --unit=fipmock -p Environment=PATH=/run/current-system/sw/bin -p StandardError=file:/tmp/fipmock.err $(command -v python3) -I /etc/floating-ip/mock_api.py 8080 /etc/fipmock/state.json")
             router.wait_until_succeeds("curl -sf http://127.0.0.1:8080/_log >/dev/null", timeout=30)
 
             def moves():
