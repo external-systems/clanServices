@@ -1,0 +1,16 @@
+  probe-paths-e2> subtest: the fabric converges
+  probe-paths-e2> subtest: probe E2: the fabric against plain WireGuard, 5 alternating repeats, at 1404 and 1420
+  probe-paths-e2> subtest: probe D2: 12 restarts of a spine with the drain unit (single-spine and two-spine leaves)
+  probe-paths-e2> test script finished in 453.71s
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+FINDING setup versions: rc=0 6.18.59
+FINDING E2 [link MTU 1404] fabric Gbit/s: [0.795, 0.721, 0.779, 0.725, 0.816]
+FINDING E2 [link MTU 1404] plain WireGuard Gbit/s: [0.716, 0.817, 0.783, 0.843, 0.704]
+FINDING E2 [link MTU 1404] fabric / plain (sum of 5): 0.993
+FINDING E2 [link MTU 1420] fabric Gbit/s: [0.76, 0.76, 0.815, 0.749, 0.72]
+FINDING E2 [link MTU 1420] plain WireGuard Gbit/s: [0.77, 0.788, 0.772, 0.728, 0.797]
+FINDING E2 [link MTU 1420] fabric / plain (sum of 5): 0.987
+FINDING E2 underlay, no encryption: [0.994, 1.002, 1.033]
+FINDING E2 nftables rule count on h1 and home (the per-packet cost candidates): rc=0 12 | rc=0 28
+FINDING D2 lost (h1->h2 single spine, dual->dual2 two spines) per restart, 20 ms pings: [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
