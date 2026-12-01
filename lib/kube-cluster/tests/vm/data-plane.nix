@@ -526,7 +526,9 @@ in {
         export PATH=/run/current-system/sw/bin:$PATH
         export KUBECONFIG=${adminKc}
         mkdir -p /var/lib/kube-drain
-        log() { echo "$(date +%s.%N | cut -c1-14) $*" >> /var/lib/kube-drain/log; logger -t kube-drain "$*"; }
+        log() { echo "$(date +%s.%N | cut -c1-14) $*" >> /var/lib/kube-drain/log; echo "kube-drain: $*" > /dev/kmsg; sync; }
+        alias kubectl="kubectl --request-timeout=10s"
+        shopt -s expand_aliases
         node=$(hostname)
       '';
     in {
@@ -558,6 +560,18 @@ in {
           fi
           log "pods left (non-DaemonSet): $(kubectl get pods -A --field-selector spec.nodeName=$node -o jsonpath='{range .items[*]}{.metadata.ownerReferences[0].kind}{" "}{.metadata.name}{"\n"}{end}' | grep -vc '^DaemonSet')"
           log "stop: end"
+        '';
+      # logind sends PrepareForShutdown before systemd stops any unit; a
+      # delay inhibitor holds the shutdown until the drain is done.
+      environment.etc."probe-drain/kube-watch.sh".text =
+        head
+        + ''
+          log "watch: armed"
+          while read -r line; do
+            case "$line" in
+              *true*) log "watch: PrepareForShutdown"; bash /etc/probe-drain/kube-stop.sh; log "watch: lock released"; exit 0 ;;
+            esac
+          done < <(busctl monitor --system --json=short --match "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForShutdown'")
         '';
       environment.etc."probe-drain/kube-start.sh".text =
         head
@@ -594,12 +608,32 @@ in {
             Type = "oneshot";
             RemainAfterExit = true;
             ExecStart = "${pkgs.bash}/bin/bash /etc/probe-drain/kube-start.sh";
-            ExecStop = "${pkgs.bash}/bin/bash /etc/probe-drain/kube-stop.sh";
             TimeoutStartSec = 420;
-            TimeoutStopSec = 150;
+          };
+        };
+        kube-drain-watch = {
+          after = [
+            "${distro}.service"
+            "haproxy.service"
+            "kube-drain.service"
+          ];
+          wantedBy = ["multi-user.target"];
+          unitConfig.ConditionPathExists = adminKc;
+          serviceConfig = {
+            ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=shutdown --mode=delay --who=kube-drain --why=drain ${pkgs.bash}/bin/bash /etc/probe-drain/kube-watch.sh";
+            Restart = "on-failure";
           };
         };
       };
+      services.logind.settings.Login.InhibitDelayMaxSec = 150;
+    };
+    # Probe Z7: the kubelet's own graceful node shutdown (no admin cert).
+    kubeletShutdown = {
+      environment.etc."rancher/${distro}/config.yaml.d/90-shutdown.yaml".text = ''
+        kubelet-arg+:
+          - shutdown-grace-period=60s
+          - shutdown-grace-period-critical-pods=10s
+      '';
     };
     commonNode = {pkgs, ...}: {
       virtualisation = {
@@ -641,7 +675,7 @@ in {
     };
     beta = {...}: {
       imports =
-        [commonNode drainModule]
+        [commonNode drainModule kubeletShutdown]
         ++ fixture [
           "192.168.1.2/24"
           "2001:db8:1::2/64"
@@ -1179,7 +1213,7 @@ in {
 
             # Z0: the units as installed
             for n, m in [("alpha", alpha), ("beta", beta)]:
-                finding(f"Z0 {n} units", sh(m, "systemctl show fabric-drain kube-drain -p Id -p ActiveState -p ConditionResult -p After | tr '\\n' ' '; echo; ls -l /etc/rancher/k3s/admin-kubeconfig", 900))
+                finding(f"Z0 {n} units", sh(m, "systemctl show fabric-drain kube-drain kube-drain-watch -p Id -p ActiveState -p ConditionResult -p After | tr '\\n' ' '; echo; ls -l /etc/rancher/k3s/admin-kubeconfig; systemd-inhibit --list --no-pager | grep -E 'shutdown' | tr -s ' '; busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager InhibitDelayMaxUSec", 1500))
 
             # Z1: an FRR restart on the server must not cordon or drain
             t0 = alpha.succeed("date +%s").strip()
@@ -1187,7 +1221,7 @@ in {
             time.sleep(8)
             finding("Z1 FRR restart on alpha: unschedulable", unsched())
             finding("Z1 fabric-drain ran", sh(alpha, f"journalctl --since @{t0} -t fabric-drain -o cat --no-pager | tail -n 2"))
-            finding("Z1 kube-drain untouched", sh(alpha, f"systemctl is-active kube-drain; journalctl --since @{t0} -t kube-drain -o cat --no-pager | wc -l"))
+            finding("Z1 kube-drain untouched", sh(alpha, f"systemctl is-active kube-drain kube-drain-watch; journalctl --since @{t0} -t kube-drain -o cat --no-pager | wc -l"))
 
             # The workload: one replica, alpha preferred, a fabric VIP the router imports
             dss = json.loads(alpha.succeed("kubectl get ds -n default -o json"))["items"]
@@ -1244,15 +1278,16 @@ in {
                         last = (r, h)
                 return {"requests": len(lines), "failed": len(bad), "fail_spans_s": spans, "timeline": timeline[:12]}
 
-            def reboot_alpha(tag):
+            def reboot_alpha(tag, m=None):
+                m = m or alpha
                 router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/{tag}.log")
                 router.succeed(f"systemd-run --unit={tag} -p StandardOutput=file:/tmp/{tag}.log $(command -v bash) /tmp/zloop.sh")
                 time.sleep(4)
                 ts = time.time()
-                alpha.shutdown()
+                m.shutdown()
                 down = round(time.time() - ts, 1)
-                alpha.start()
-                alpha.wait_for_unit("k3s.service", timeout=600)
+                m.start()
+                m.wait_for_unit("k3s.service", timeout=600)
                 alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready' | grep -x 2 >/dev/null", timeout=600)
                 alpha.wait_until_succeeds("systemctl is-active kube-drain >/dev/null || systemctl show kube-drain -p ConditionResult | grep no >/dev/null", timeout=480)
                 router.wait_until_succeeds("curl -sf --max-time 2 http://172.16.1.81/hostname >/dev/null", timeout=300)
@@ -1263,7 +1298,7 @@ in {
                 return down
 
             def after_boot(key):
-                finding(f"{key} shutdown order (previous boot)", sh(alpha, "journalctl -b -1 -o short-precise --no-pager -u kube-drain -u fabric-drain -u frr -u k3s -t kube-drain -t fabric-drain | grep -E 'Stopping|Stopped|kube-drain\\[|fabric-drain\\[|drained|cordon' | tail -n 16", 2500))
+                finding(f"{key} shutdown order (previous boot)", sh(alpha, "journalctl -b -1 -o short-monotonic --no-pager | grep -E 'kube-drain:|fabric-drain|Stopping (HAProxy|k3s|FRR|libcontainer container [0-9a-f]{6})|powering down|PrepareForShutdown' | head -n 14", 2500))
                 finding(f"{key} kube-drain log", sh(alpha, "grep -vE '^(evicting|pod/|WARNING)' /var/lib/kube-drain/log | tail -n 12", 1500))
                 finding(f"{key} after boot", f"unschedulable={unsched()} marker={sh(alpha, 'test -e /var/lib/kube-drain/cordoned && echo yes || echo no')} unit={sh(alpha, 'systemctl is-active kube-drain')}")
                 alpha.succeed("rm -f /var/lib/kube-drain/log")
@@ -1305,6 +1340,20 @@ in {
             # Z6: the agent has no admin kubeconfig: the kube step is skipped
             finding("Z6 beta kube-drain", sh(beta, "systemctl show kube-drain -p ActiveState -p ConditionResult; test -e /etc/rancher/k3s/admin-kubeconfig && echo has-admin || echo no-admin"))
 
+            # Z7: the agent reboots with the kubelet's graceful node shutdown (no admin cert)
+            finding("Z7 beta inhibitors", sh(beta, "systemd-inhibit --list --no-pager | tr -s ' ' | grep -iE 'shutdown|kubelet'"))
+            patch = [{"op": "replace", "path": "/spec/template/spec/affinity/nodeAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/preference/matchExpressions/0/values", "value": ["beta"]}]
+            alpha.succeed(f"cat > /tmp/z7.json <<'EOF'\n{json.dumps(patch)}\nEOF")
+            alpha.succeed("kubectl patch deploy drainweb --type json --patch-file /tmp/z7.json")
+            alpha.wait_until_succeeds("kubectl rollout status deploy/drainweb --timeout=10s >/dev/null", timeout=240)
+            alpha.wait_until_succeeds("test \"$(kubectl get pods -l app=drainweb -o jsonpath='{.items[*].spec.nodeName}')\" = beta", timeout=240)
+            router.wait_until_succeeds("curl -sf --max-time 2 http://172.16.1.81/hostname >/dev/null", timeout=240)
+            down = reboot_alpha("z7", beta)
+            finding("Z7 seconds for beta's shutdown", down)
+            finding("Z7 router -> 172.16.1.81 during beta's reboot (kubelet graceful shutdown)", summarize("z7"))
+            finding("Z7 drainweb after", pod_node())
+            finding("Z7 beta journal (previous boot)", sh(beta, "journalctl -b -1 -o short-monotonic --no-pager | grep -iE 'shutdown manager|graceful|node shutdown|PrepareForShutdown|Shutdown manager' | head -n 10", 2500))
+            finding("Z7 events", sh(alpha, "kubectl get events -A --sort-by=.lastTimestamp | grep -iE 'shutdown|drainweb' | tail -n 10", 2500))
             sh(alpha, "kubectl delete svc drainweb; kubectl delete deploy drainweb")
             router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=300)
 
