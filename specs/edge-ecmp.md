@@ -1,7 +1,8 @@
 # Edge ECMP: public addresses that spread over every backend (design)
 
 Status: `planned` (owner, 2026-12-01: "edge ECMP is my pick … it should
-be default"). Not built. Replaces the T25 small border as the public
+be default"). Not built. **The prototype holds on k3s and rke2** (round 4,
+`specs/evidence/2026-12-01/run-e.md`, runs 24 and rke2-3). Replaces the T25 small border as the public
 design (`specs/use-cases.md` T25). Proven parts: runs W4, W7 (one
 backend through a transit tunnel), R (Cilium announces an ETP Local VIP
 only from nodes with a ready backend). Probes: round 4, §8.
@@ -77,7 +78,7 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
    an IPv6 link-local address (FRR resets v6 sessions without one,
    run E6).
 9. On-link provider (asks ARP/NDP for the entry): proxy ARP/NDP on the
-   holder, no local address (run E14: v4 holds; v6 in run E20).
+   holder, no local address (run E14: v4 and v6 hold).
 10. Health for `floating-ip` on a border: node Ready and at least one
     ECMP path for the address.
 
@@ -106,7 +107,10 @@ So every backend has:
    a route without a gateway needs a neighbour per client and dies).
 
 Pod egress stays on a normal node's own uplink; on a border it goes
-through the VRF, masqueraded at the uplink.
+through the self link and the VRF, masqueraded at the uplink; the
+replies are steered into the VRF **before** Cilium's `local` rule
+(pref 50: the masqueraded address is the self link's own, a local
+address; run E21). Both proven (run E24: `ok` from both).
 
 Failover: the new holder announces the entry's anchor, the provider
 moves the route, the old holder withdraws: every backend's entry table
@@ -129,11 +133,15 @@ follows (run E4: 1 failed request of 91, 0.1 s).
   the client learns the path MTU (E7: 1472 bytes once, then fine).
 - A change in the backend set resets flows (FRR 10.7 cannot use
   resilient nexthop groups for BGP; Cilium's FIB lookups hash L3 only,
-  PR 45608): a backend leaving cut 9 of 24 long flows (its own share
-  plus about one), one joining cut 9 of 24 (E6).
+  PR 45608): of 24 long flows, a backend leaving cut 4 to 11, one
+  joining cut 5 to 13 (E6, seven runs; control 24 of 24).
 - A holder's FRR restart loses a few requests for its entries (E10: 4
-  to 5 of about 180, gaps up to 2.4 s); a backend's restart with
+  to 5 of about 180, gaps up to 4.7 s); a backend's restart with
   graceful-shutdown loses none.
+- Not provable in VMs (field checks): a Hetzner failover IP or subnet
+  routed without the address on an interface, and Hetzner's source
+  filtering (doc checks C1, C2: unclear); a real ISP's prefix change
+  with the G22 hook.
 - Edge tunnels grow with borders × backend nodes; `edge.backends`
   keeps it small.
 

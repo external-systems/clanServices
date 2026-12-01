@@ -119,3 +119,5 @@ Q1 to Q3 in one suite.
 
 The list and topology are `specs/edge-ecmp.md` §8 (E1 to E13, doc
 checks C1 to C3). Same rules as §1.
+
+Round 4 is done (2026-12-01): every E probe has a verdict (`specs/evidence/2026-12-01/run-e.md`); doc checks in `docs-c.md`, the Cilium research in `research-cilium-reply.md`.

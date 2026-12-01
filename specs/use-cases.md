@@ -118,7 +118,7 @@ Also decided: Q1 to Q7 of the contract §13 are accepted as proposed.
 
 | # | Question | Why it is open |
 | --- | --- | --- |
-| T25 | A routed public block at home or on hrobot (`shared-bgp`, ECMP over the fabric) | **Decided again (owner, 2026-12-01): edge ECMP is the default public design** (`specs/edge-ecmp.md`): a border forwards an entry address (routed block, floating or failover address or subnet, later provider BGP) over edge tunnels to every node with a ready backend, client address kept. Supersedes the small border. Round 4 probes it. Proposed: drop node-address pools (T14). |
+| T25 | A routed public block at home or on hrobot (`shared-bgp`, ECMP over the fabric) | **Decided (owner, 2026-12-01): edge ECMP is the default public design** (`specs/edge-ecmp.md`): a border forwards an entry address (routed block, Hetzner failover IP or subnet, the home ISP prefix rewritten to a ULA pool; provider BGP later) over edge tunnels to every node with a ready backend, client address kept. **Proven in round 4 on k3s and rke2** (`specs/evidence/2026-12-01/run-e.md`). **Decided: the node's own address is no pool option** (T14 node-address pools go; T16 rule 2 becomes an eval assertion). |
 
 ### 5.3 What round 3 changed in T14 to T25 (probes, 2026-12-01)
 

@@ -164,3 +164,52 @@ Runs Q to Y, E2, F; one run file each. Branches `probes-2026-11-30-{q,r,s,t,u,v,
 4. Not probed yet: the Kubernetes step of the drain unit (T18: cordon
    and drain before graceful-shutdown, uncordon at boot by a marker).
    Round 3 proved only the FRR step. A short probe can close it.
+
+## Round 4 (2026-12-01, owner: "edge ECMP is my pick … probe for these use cases")
+
+Owner decisions: edge ECMP is the default public design; the node's own
+address is no pool option; the drain unit's kube step runs on servers
+only (agents: an accepted limit). Evidence: `specs/evidence/2026-12-01/`
+(`run-e.md`, doc checks `docs-c.md`, research `research-cilium-reply.md`)
+and `specs/evidence/2026-11-30/run-z.md` (drain).
+
+| Probe | Verdict | Evidence |
+|---|---|---|
+| T18 drain on a server reboot | **gap, fix held**: an `ExecStop` cannot drain (systemd stops pods and HAProxy at once); a logind delay inhibitor drains on `PrepareForShutdown`: 1.7 s gap (control 160 s); a PDB is bounded by the drain timeout; a hand cordon is kept | `run-z.md` |
+| T18 drain on an agent | **holds** with the kubelet's graceful node shutdown (no admin cert): 1.6 s gap; no PDB awareness (accepted limit) | `run-z.md` |
+| Edge ECMP: spread, client address, ETP Local, the border's own pods | **holds** (k3s, rke2) | `run-e.md` runs 18 to 24, rke2-1, rke2-3 |
+| Edge ECMP: the return path | **gap, fix held**: Cilium routes a local backend's reply by the pod address, then (on a Cilium device) reverse-NATs and looks up again by the VIP; the design needs per-entry `from <VIP>` rules and a first hop on a Cilium device (D2) | `run-e.md` runs 9 to 18; `research-cilium-reply.md` |
+| Hetzner failover IP / subnet moving between borders | **holds**: 0 to 2 failed requests per move | `run-e.md` E4 |
+| Home ISP prefix rewritten to a ULA pool (G20 `translated`) | **holds** (v6 spread, client address kept) | `run-e.md` E1, E8, E11 |
+| Two holders, provider BGP (two tiers), on-link provider (proxy ARP/NDP) | **hold** | `run-e.md` E11, E12, E14 |
+| Hostile: outside to pods, ClusterIPs, fabric, private VIPs; spoofed sources; unused entry addresses | **hold** (unused: refused in 1 ms with unreachable routes) | `run-e.md` E9 |
+| Pod egress (normal node; border through its VRF) | **holds** (border: steering before Cilium's `local` rule) | `run-e.md` E15, runs 21 to 24 |
+| Flow resets on backend changes; holder FRR restart | **stated limits**: 4 to 13 of 24 long flows cut; a few requests lost | `run-e.md` E6, E10 |
+
+### New facts of round 4
+
+1. Cilium 1.20 routes a local backend's reply by the pod address
+   (`bpf_lxc`), then `to-netdev` on a Cilium device reverse-NATs and
+   looks up again by the VIP (PR 26638), redirecting or dropping ("FIB
+   lookup failed"); no flag sends replies out the ingress interface
+   (issues 49587, 50064 open).
+2. Cilium moves the `local` rule to pref 100; a VRF needs `l3mdev` at
+   pref 1, and steering for addresses local to the node goes before 100.
+3. zebra counts a kernel route as distance 0: a fail-closed floor must
+   be an FRR static at a high distance.
+4. FRR v6 sessions over WireGuard need a link-local on the link.
+5. NixOS's strict reverse-path filter needs narrow exemptions for entry
+   addresses on a border.
+6. A route without a gateway over a veth needs a neighbour per
+   destination: give it a gateway.
+7. logind's delay inhibitor runs before systemd stops any unit; the
+   kubelet's graceful shutdown drains agents.
+8. Hetzner Robot routes a server's /64 and extra subnets to the server;
+   a single extra IP is not routed (doc check C1).
+
+### Open for the owner (round 4)
+
+1. The go for part 2.
+2. Field checks after part 2: a Hetzner failover IP/subnet without the
+   address on an interface; Hetzner's source filtering; a Hetzner Cloud
+   floating IP (routed or on-link: proxy ARP proven for on-link).

@@ -365,3 +365,14 @@ E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
 | E12 provider BGP: the router ECMPs to both borders | 18/22/20 |
 | **E15 pods reach the internet** | **zeta (normal node, its uplink) `ok`, the server logged `192.168.1.4`; alpha (border, self link → VRF → masquerade) `ok`, conntrack `ASSURED` `10.250.1.1` → `192.168.1.1`** |
 | H2 beta alone | 8 of 8 per entry |
+| rke2-3 | suite passed (816 s); **the final rke2 run: every probe holds** | raw: `run-e-rke2-3.txt`: E1 27/13, 16/24, 23/17, 18/22; E3 drops 3; E8 21/20/19; E4 2 failed of 85; E6 15/9, 19/5, 24 ok; E14 proxy ARP 20 of 20, proxy NDP 20 of 20; E12 29/14/17; E15 both pods `ok` (the server logged `192.168.1.4`); H2 8 of 8 per entry |
+
+## Verdict (round 4)
+
+**Edge ECMP holds for the owner's cases on k3s and rke2** (runs 24 and
+rke2-3): a Hetzner failover IP and failover subnet that move between
+borders, and a home ISP prefix rewritten to a ULA pool, both spread over
+every node with a ready backend (the border's own pods too), the
+client's address kept, replies by the holder (the provider's
+anti-spoofing proves it), provider BGP as a second tier. The design and
+its measured limits are `specs/edge-ecmp.md` §4 to §7.
