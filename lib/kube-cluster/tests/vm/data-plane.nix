@@ -912,14 +912,16 @@ in {
                 finding(f"S1 {b} vrf", sh(m, "ip link add edge type vrf table 4300 && ip link set edge up"
                         " && ip route add default via 192.168.1.3 dev eth1 onlink vrf edge"
                         " && ip -6 route add default via 2001:db8:1::3 dev eth1 onlink vrf edge"
-                        " && ip rule add pref 940 l3mdev && ip -6 rule add pref 940 l3mdev"
+                        " && ip rule add pref 1 l3mdev && ip rule add pref 2 lookup local && ip rule del pref 0 lookup local"
+                        " && ip -6 rule add pref 1 l3mdev && ip -6 rule add pref 2 lookup local && ip -6 rule del pref 0 lookup local"
                         " && sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1"
                         f" && ip route replace {C4}/32 via 192.168.1.3 dev eth1 && ip -6 route replace {C6}/128 via 2001:db8:1::3 dev eth1"
                         " && ip rule add pref 900 iif eth1 to 172.16.1.96/27 lookup 4300"
                         " && ip -6 rule add pref 900 iif eth1 to fd11:1::100/120 lookup 4300"
                         " && ip -6 rule add pref 900 iif eth1 to fd11:1::200/120 lookup 4300; ip rule; ip route show vrf edge"))
             for m in M.values():
-                finding(f"S1 {m.name} open the edge ports", sh(m, "nft add rule inet nixos-fw input-allow udp dport 52000-52199 accept 2>&1 || iptables -I nixos-fw 1 -p udp --dport 52000:52199 -j ACCEPT"))
+                finding(f"S1 {m.name} open the edge ports", sh(m, "nft add rule inet nixos-fw input-allow udp dport 52000-52199 accept"
+                        " && for i in 'ei-*' 'eo-*' edge; do nft add rule inet nixos-fw input-allow iifname \"$i\" tcp dport 179 accept; done; nft list chain inet nixos-fw input-allow | grep -E '179|52000'"))
 
             pairs, i = [], 0
             for b in BORDERS:
@@ -953,6 +955,16 @@ in {
             for b, n, i in pairs:
                 v4b, v4n, v6b, v6n = tun(i)
                 finding(f"S2 ping {n}->{b} over the tunnel", sh(M[n], f"ping -c1 -W2 {v4b} >/dev/null && echo v4-ok; ping -6 -c1 -W2 {v6b} >/dev/null && echo v6-ok"))
+
+            v4b, v4n, v6b, v6n = tun(6)
+            zeta.execute("rm -f /tmp/d6.pcap; timeout 8 tcpdump -ni ei-beta -c 10 -w /tmp/d6.pcap ip6 >/dev/null 2>&1 &")
+            beta.execute("rm -f /tmp/d6.pcap; timeout 8 tcpdump -ni eo-zeta -c 10 -w /tmp/d6.pcap ip6 >/dev/null 2>&1 &")
+            time.sleep(1)
+            finding("S2 v6 diag zeta->beta ping", sh(zeta, f"ping -6 -c 3 -W 1 {v6b} | tail -n 2; ip -6 addr show dev ei-beta | grep inet6; ip -6 route get {v6b}"))
+            time.sleep(8)
+            finding("S2 v6 diag zeta pcap", sh(zeta, "tcpdump -nn -r /tmp/d6.pcap 2>/dev/null | head -n 6"))
+            finding("S2 v6 diag beta pcap", sh(beta, f"tcpdump -nn -r /tmp/d6.pcap 2>/dev/null | head -n 6; ip -6 addr show dev eo-zeta | grep inet6; ip -6 route show vrf edge | head; ip -6 route get {v6n} vrf edge"))
+            finding("S2 v6 diag beta fw drops", sh(beta, "nft list ruleset | grep -E 'counter packets [1-9].*(drop|reject)' | tr -s ' ' | head -n 10", 2000))
 
             # --- FRR: the border's VRF instance and the backends' sessions ---
             lists = (
@@ -1039,7 +1051,8 @@ in {
                 anchors("alpha", e, True)
                 provider(e, "alpha")
             # the home router's prefix rewrite (G20 translated): public /120 <-> ULA /120
-            finding("S3 alpha home rewrite", sh(alpha, "nft -f - <<'EOF'\ntable ip6 edgenat {\n chain pre {\n  type nat hook prerouting priority dstnat; policy accept;\n  iifname \"eth1\" ip6 daddr 2001:db8:5::100/120 dnat ip6 prefix to ip6 daddr map { 2001:db8:5::100/120 : fd11:1::100/120 }\n }\n}\nEOF"))
+            alpha.succeed("cat > /tmp/edgenat.nft <<'EOF'\ntable ip6 edgenat {\n chain pre {\n  type nat hook prerouting priority dstnat; policy accept;\n  iifname \"eth1\" ip6 daddr 2001:db8:5::100/120 dnat ip6 prefix to ip6 daddr map { 2001:db8:5::100/120 : fd11:1::100/120 }\n }\n}\nEOF")
+            finding("S3 alpha home rewrite", sh(alpha, "nft -f /tmp/edgenat.nft && nft list table ip6 edgenat | grep dnat"))
             time.sleep(15)
             for b in BORDERS:
                 finding(f"S4 {b} VRF sessions", sh(M[b], "vtysh -c 'show bgp vrf edge summary' | grep -E '^(10\\.250|fd00)' | tr -s ' ' | cut -d' ' -f1,3,9,10 | tr '\\n' ';'"))
