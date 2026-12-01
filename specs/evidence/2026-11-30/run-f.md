@@ -1,89 +1,39 @@
-# Run F: public ingress (probes 16 to 19), UC1 on rke2
+# Run F (round 3): the fabric MTU on mixed underlays (T22, probe F)
 
-- Branch `probes-2026-11-30-f` (from `data-plane-contract`). `nat-gateway-kube`
-  takes `distro` and `probe`; new suite `probe-ingress-rke2`: alpha (hrobot
-  class, IPv4 gateway, `node.kubernetes.io`, zone hel1-dc2), beta (hcloud
-  class, IPv6-only NIC, CLAT, zone hel1-dc3), `client6` (an outside IPv6
-  host; the "provider" routes beta's `2001:db8:b::/64` to beta), `meta` (a
-  metadata server at 169.254.169.254 on beta's link).
-- A `node-bgp` pool `public6` = `2001:db8:b::/112`, owner beta. The data-plane
-  `floaty` pool (`floating`, candidates alpha and beta) for probe 18.
+- Branch `probes-2026-11-30-s`, suite `probe-paths-f` (part "f" of
+  `probe-paths.nix`; prototype in `run-s.patch`). Per-machine
+  `underlayMtu`: home, h1, h2 9000 (a jumbo LAN); hrobot, c1 1450 (a
+  cloud site); dual, dual2 1500. eth1 set to the same MTU at boot.
 
 ## Runs
 
 | # | Result | Note |
 |---|---|---|
-| 1 | probe defect in F17 (failed, 375 s script) | capture without `-U`: the pcap stayed empty, a 20 s wait timed out. Raw: `run-f-1.txt`. Fixed in `aace83d` |
+| 1 | **passed** (314 s) | raw: `run-f-1.txt`. The TCP check (my `nc` use) and the 8000-byte check printed nothing useful: not results |
 
-### Probe 16 verdict: VERIFIED-VM, holds (rke2)
+## Probe F (VERIFIED-VM)
 
-- Labels per machine are rendered: alpha `clan.lol/class=hrobot`,
-  `topology.kubernetes.io/region=hel1`, `zone=hel1-dc2`; beta `hcloud`,
-  `hel1`, `hel1-dc3`. No cloud controller: no taints, both Ready.
-- beta has no IPv4 on its NIC; its IPv4 default is `via 192.0.0.2 dev clat0`.
-- Pod to pod across the classes: alpha pod to beta pod (v6) True, beta pod to
-  alpha pod (v6) True, beta pod to alpha pod (v4, through the CLAT) True.
-- DP-K19 mix proven; DP-K18 (node name = machine name) holds in passing.
-| 2 | **passed** (674 s script) | raw: `run-f-2.txt`. F17 source and F19 host-network half not proven (method); F18 first round failed |
+| Link (smaller end) | today: underlay - 96 | largest DF packet | T22: underlay - 80 | largest DF packet |
+|---|---|---|---|---|
+| 1450 (hrobot - c1, home - hrobot, dual - hrobot) | 1354 | **1354** | 1370 | **1370** |
+| 1500 (home - dual) | 1404 | - | 1420 | (run L: 1420 carries) |
+| 9000 (home - h1, home - h2) | 8904 | **1440** | 8920 | **1440** |
 
-### Probe 17 (run 2): VERIFIED-VM, holds; "source kept" NOT proven yet
+- **The 1450 underlay:** both rules carry exactly the link MTU. T22's 1370
+  plus 60 (IPv4 outer header) is 1430, plus 80 (IPv6 outer) is 1450: it
+  fits either way.
+- **Jumbo frames cannot be tested here:** the VM network carries 1500 at
+  most (an 8972-byte DF ping on the underlay fails). The fabric derived
+  8904/8920 from the declared 9000 and packets above the real path
+  (1440 = 1500 - 60) vanished: **a declared `underlayMtu` larger than the
+  real path is a black hole**. Not a rule bug; a declaration bug.
+- The adjacency takes the smaller end (`home - hrobot` = 1450's value), so
+  a jumbo LAN machine meeting a cloud machine is safe. Two jumbo machines
+  that meet over a smaller path (two VPCs over the internet) need the
+  per-adjacency `underlayMtu` override.
 
-- `public6` (node-bgp, beta's routed /64) got `2001:db8:b::50`. The provider
-  routes beta's /64 to beta (`client6`: `via 2001:db8:1::2`).
-- client6 to the VIP: 3 of 3 answered by beta's pod. Inside the fabric the VIP
-  is a BGP /128 via beta (alpha: `proto bgp`); alpha's pod reaches it (beta).
-- Controls: port 81 refused (rc 28); beta's unlabelled anchor pod refused.
-- ETP Local: with the backend moved off beta, client6 gets `connection
-  refused` (rc 7): no detour through alpha. Restored afterwards.
-- Source: a capture `-i any` on beta saw 0 packets at the pod port: Cilium's
-  eBPF redirect skips it. Not a result. Run 3 reads `REMOTE_ADDR` in the pod.
-
-### Probe 18 (run 2): manual move works; first round failed
-
-- Provider route to beta: 4 of 4 answered by beta's pod. Back to alpha: 4 of 4
-  answered by alpha's pod. A move is one route change, no cluster action.
-- The FIRST round to alpha (right after the DaemonSet rollout of F17's
-  restore): 0 of 4 (`connection refused`). Cause not shown (likely the new
-  pod not ready). Run 3 repeats the first round with a readiness wait.
-- Inside the cluster the floating VIP answers from every node (beta's host
-  reached it through alpha while alpha held it). "Only the holder answers"
-  holds for outside traffic only because the provider sends it to one node.
-
-### Probe 19 (run 2): gap VERIFIED-VM; fix HELD; host-network half pending
-
-- beta's host reaches the metadata server (source `169.254.0.2`).
-- **Gap**: an ordinary pod on beta reaches it too (`::ffff:169.254.0.2`: the
-  pod is masqueraded to the node's link-local address). A pod on alpha does
-  not (no route).
-- **Fix HELD**: CCNP `endpointSelector: {}`, `enableDefaultDeny: {egress:
-  false, ingress: false}`, `egressDeny: toCIDR 169.254.169.254/32`: the pod on
-  beta times out. Controls with the fix: beta's pod to the internet over the
-  CLAT, alpha pod to beta pod, client6 to the public VIP: all work.
-- Host-network pod: refused by Pod Security baseline in `default`
-  (`host namespaces (hostNetwork=true)`). Run 3 uses a privileged namespace.
-| 3 | **passed** (524 s script) | raw: `run-f-3.txt`; prototype `run-f.patch` |
-
-### Final verdicts (runs 2 and 3)
-
-- **Probe 17: VERIFIED-VM, holds.** The pod reads `REMOTE_ADDR =
-  2001:db8:1::66` (client6) on 3 of 3 requests: the source is kept through a
-  node-bgp VIP on beta's own routed /64 with ETP Local. No detour when the
-  local backend is gone (connection refused). DP-K19 and the public-ingress
-  clause hold for a node-bound IPv6 subnet.
-- **Probe 18: works, with a first-move gap on alpha (2 of 2 runs).** After the
-  DaemonSet is ready, the FIRST time the provider routes the floating VIP to
-  alpha, 4 of 4 requests are refused (`connection refused`). 5 s later alpha
-  answers 4 of 4; moves to beta and back answer at once, source kept
-  (`2001:db8:1::66`). Only alpha shows it; alpha's `eth1` (the inside zone)
-  is not one of its Cilium devices (D71 picks eth2 and the fabric), beta's is.
-  Hypothesis (not proven): until something primes the path, the packet on a
-  non-device link meets the host stack, which refuses. Probe next: capture
-  on alpha's eth1 and the host's RST source on the first move.
-- **Probe 19: gap intermittent, fix HELD.** Host-network pod on beta (in a
-  namespace labelled `pod-security.kubernetes.io/enforce=privileged`):
-  reaches the metadata server, with and without the fix (right). Ordinary
-  pod on beta: reached it in run 2 (`::ffff:169.254.0.2`), timed out in run 3
-  before any fix. Pods on alpha never (no route). The CCNP `egressDeny`
-  (default deny off) blocks it in both runs; controls hold. Note: Pod
-  Security baseline refuses host-network pods in ordinary namespaces, so a
-  cloud CSI driver needs a privileged namespace (day-2).
+Design input (T22): keep the derivation (smaller end, minus 80, pod MTU
+16 below the cluster's smallest link). Document as a stated limit:
+`underlayMtu` must be the real path MTU; set the per-adjacency override
+where two jumbo ends meet over a smaller path. Jumbo frames themselves
+are a field check (not provable in these VMs).
