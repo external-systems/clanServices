@@ -120,3 +120,4 @@
 - The rpfilter exemptions removed the drop verdicts on the border
   (no `policy drop` in the trace); requests still time out. Run 7
   prints the raw trace and captures inside the backend pod.
+| 7 | failed in probe E at the pod capture: `crictl` needs the k3s containerd socket (probe defect) | not a result |
