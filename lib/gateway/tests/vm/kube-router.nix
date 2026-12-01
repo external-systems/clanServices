@@ -1,5 +1,6 @@
 # router-kube (specs/gateway.md G25, §14.5 point 7): a `router` that is
-# also a Kubernetes node, the owner's home box.
+# also a Kubernetes node, the owner's home box. PROBE (round 3, run U):
+# a guest of the fabric zone reaches a private LoadBalancer (T20).
 #
 #   internet (IPv4 and IPv6) ── vlan 2, WAN ── alpha ── vlan 3, zone home ── client
 #                                               │
@@ -522,6 +523,57 @@ in
                   status, out = dry_run(["203.0.113.0/24"])
                   check(status != 0 and "allowed sources" in out, "control: admission refuses a range outside the allowed sources", out.strip())
               print("ROUTER_KUBE_H21_OK")
+
+          with subtest("probe M (round 3, T20): a guest in the fabric zone reaches a private LoadBalancer"):
+              def mfind(key, detail):
+                  print(f"FINDING {key}: {detail}")
+
+              def ds(name, labels):
+                  return {"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": name, "namespace": "default"},
+                          "spec": {"selector": {"matchLabels": {"app": name}},
+                                   "template": {"metadata": {"labels": {"app": name, **labels}},
+                                                "spec": {"containers": [{"name": "web", "image": "busybox:1.36.1", "imagePullPolicy": "Never",
+                                                                         "command": ["httpd", "-f", "-p", "8080", "-h", "/tmp"]}]}}}}
+
+              def svc(name, sel, vip, ranges):
+                  return {"apiVersion": "v1", "kind": "Service",
+                          "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "${distro}-fabric"}, "annotations": {"lbipam.cilium.io/ips": vip}},
+                          "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                                   "selector": {"app": sel}, "ports": [{"port": 80, "targetPort": 8080}], "loadBalancerSourceRanges": ranges}}
+
+              def apply(obj):
+                  alpha.succeed(f"cat > /tmp/m-{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+                  return alpha.execute(f"{K} kubectl apply -f /tmp/m-{obj['metadata']['name']}.json 2>&1")[1].strip()
+
+              def mcode(machine, vip):
+                  status, out = machine.execute(f"curl -s --max-time 6 -o /dev/null -w '%{{http_code}}' http://{vip}/")
+                  return f"rc={status} http={out.strip()}"
+
+              zone = ["192.168.10.0/24", "2001:db8:3::/64"]
+              mfind("M0 apply", [apply(ds("m-web", {})), apply(ds("m-open", {"clan.lol/outside": "allow"})),
+                                 apply(svc("m-zone-plain", "m-web", "172.16.1.95", zone)),
+                                 apply(svc("m-zone-open", "m-open", "172.16.1.96", zone)),
+                                 apply(svc("m-other", "m-open", "172.16.1.97", ["192.168.1.3/32"]))])
+              alpha.wait_until_succeeds(f"{K} kubectl rollout status ds/m-web --timeout=10s && {K} kubectl rollout status ds/m-open --timeout=10s", timeout=240)
+              alpha.wait_until_succeeds(f"{K} kubectl get svc m-zone-open -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep 172.16.1.96 >/dev/null", timeout=120)
+              alpha.execute("sleep 10")
+              mfind("M0 routes on alpha and beta for the VIPs", {n: m.execute("ip route show 172.16.1.96; ip route show 172.16.1.95")[1].strip() for n, m in [("alpha", alpha), ("beta", beta)]})
+              mfind("M0 the client's route to the VIP", client.execute("ip route get 172.16.1.96")[1].strip())
+              alpha.succeed("rm -f /tmp/mtrace; systemd-run --unit=mtrace -p StandardOutput=file:/tmp/mtrace /run/current-system/sw/bin/timeout 20 /run/current-system/sw/bin/tcpdump -nli any -c 30 host " + CLIENT4 + " and tcp port 80")
+              alpha.execute("sleep 1")
+              mfind("M1 fabric-zone guest -> private VIP, unlabelled backend (ranges: the zone)", mcode(client, "172.16.1.95"))
+              mfind("M1 fabric-zone guest -> private VIP, labelled backend (ranges: the zone)", mcode(client, "172.16.1.96"))
+              mfind("M2 fabric-zone guest -> a private VIP whose ranges do not name the zone (must fail)", mcode(client, "172.16.1.97"))
+              alpha.execute("sleep 2; systemctl stop mtrace 2>/dev/null")
+              mfind("M1 alpha's trace of the guest's requests", alpha.execute("cat /tmp/mtrace | head -n 12")[1].strip())
+              for vip in ["172.16.1.95", "172.16.1.96"]:
+                  router.execute(f"ip route replace {vip}/32 via 192.168.1.1")
+              mfind("M3 a host of zone servers (no fabric) with a route -> 172.16.1.96 (must fail)", mcode(router, "172.16.1.96"))
+              mfind("M3 the same host -> 172.16.1.97 (its own range: the control)", mcode(router, "172.16.1.97") if router.execute("ip route replace 172.16.1.97/32 via 192.168.1.1")[0] == 0 else "no route")
+              mfind("M4 the guest's resolver answers a static record (split DNS)", client.execute("dig +short +time=2 +tries=2 service.test @192.168.10.1")[1].strip())
+              mfind("M5 Cilium on alpha: the frontend for 172.16.1.96", agent("alpha", "cilium-dbg service list").split("172.16.1.96")[1][:200] if "172.16.1.96" in agent("alpha", "cilium-dbg service list") else "none")
+              alpha.execute(f"{K} kubectl delete svc m-zone-plain m-zone-open m-other; {K} kubectl delete ds m-web m-open")
+
 
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):
               out = client.succeed("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")
