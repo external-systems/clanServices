@@ -15,7 +15,8 @@
 |---|---|---|
 | 1 | **passed** (693 s) | raw: `run-s-1.txt`. W (watcher) not a result: wrong config path |
 | 2 | **passed** (574 s) | raw: `run-s-2.txt`. W not a result: IfState's YAML has custom tags (`safe_load` failed) |
-| 3 | pending | S3: the watcher only, with a tag-tolerant loader |
+| 3 | **passed** (296 s) | raw: `run-s-3.txt`. W not a result: the config's `interfaces` is a mapping, my loader expected a list |
+| 4 | **passed** (259 s) | raw: `run-s-4.txt`. W: the one-link watcher |
 
 ## Probe J: BGP graceful-shutdown on a spine (VERIFIED-VM): HOLDS
 
@@ -84,3 +85,29 @@ route-maps installed:
 - Run 1's reboot and crash numbers for h1 -> h2 (612) also came with the
   entries in place; a reboot of a single spine loses at least its boot
   time anyway (a stated limit).
+
+## Probe W (run 4): reapply one fabric link's addresses on link up (VERIFIED-VM): fix HELD
+
+Watcher prototype on dual: `ip -o monitor link dev <home link>`; on
+`LOWER_UP` it reads the link's entry from IfState's config (the store
+path from `ifstate.service`'s `--config`; YAML with `!include` tags for
+the keys; `interfaces` is a mapping by name; an address is a string or
+`{address, scope}`) and runs `ip addr replace` for each (IPv6 with
+`nodad`). Nothing else is touched.
+
+| Flap of the home link (down 1 s, up) | all sessions back | addresses after |
+|---|---|---|
+| 1 | **5.6 s** | IPv4 /31, IPv6 /127, link-local: all back |
+| 2 | **5.5 s** | all back |
+| 3 | **5.6 s** | all back |
+
+- The other link's sessions (hrobot, v4 and v6) keep their up-time
+  (same epoch before and after): only the flapped link is touched.
+- Without the watcher (runs 1 to 3): the IPv6 session stays `Active`.
+- Round 2's watcher restarted all of IfState; this one reapplies one
+  link, the design of `run-k.md`.
+
+Design input (netif): netif owns a link watcher for fabric (WireGuard)
+links: on link up it reapplies that link's addresses from the rendered
+config. In the real form it reads the netif-rendered config (not the
+store path by grep) and logs each reapply.
