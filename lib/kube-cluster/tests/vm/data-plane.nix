@@ -1126,6 +1126,29 @@ in {
                 finding(f"D2 {n} cilium drops", sh(alpha, f"grep -vE '^(Listening|Press)' /tmp/cmon-{n}.txt | head -n 8", 2000))
                 finding(f"D2 {n} cilium service .100", sh(alpha, f"kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg service list | grep -A3 '172.16.1.100:80'", 1500))
 
+            # --- V: where Cilium does the reverse NAT decides the return rule
+            def four(url="http://172.16.1.100/hostname", extra=CL):
+                out = router.execute(f"for p in 41011 41012 41013 41014 41015 41016; do curl -sf -m 3 {extra} --local-port $p {url} -o /tmp/four.h && tr -d ' \\n{{}}\"' < /tmp/four.h | sed s/hostname:// || echo FAIL; echo; done")[1]
+                return [ln for ln in out.splitlines() if ln.strip()]
+            finding("V0 host routing mode", sh(alpha, "for n in alpha beta zeta; do kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=$n -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -E 'Host Routing|Masquerading' | tr -s ' ' | tr '\\n' ' '; echo; done"))
+            finding("V0 baseline (return rule by the VIP source)", four())
+            for n in NODES:
+                M[n].succeed(f"ip rule add pref 951 from 10.1.0.0/16 to {C4} lookup 4401")
+            finding("V1 legacy routing + a rule by the pod source", four())
+            for n in NODES:
+                M[n].succeed(f"ip rule del pref 951 from 10.1.0.0/16 to {C4} lookup 4401")
+            finding("V2 switch to BPF host routing", sh(alpha, "kubectl -n kube-system patch cm cilium-config --type merge -p '{\"data\":{\"enable-host-legacy-routing\":\"false\"}}' && kubectl -n kube-system rollout restart ds/cilium && kubectl -n kube-system rollout status ds/cilium --timeout=240s"))
+            time.sleep(40)
+            finding("V2 host routing mode", sh(alpha, "for n in alpha beta zeta; do kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=$n -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -E 'Host Routing' | tr -s ' '; done | tr '\\n' ' '"))
+            finding("V2 alpha paths to .100", sh(alpha, "ip route show vrf edge 172.16.1.100 | grep -c nexthop"))
+            finding("V2 BPF host routing, rule by the VIP source", four())
+            HOSTROUTING_OK = "FAIL" not in four()
+            if not HOSTROUTING_OK:
+                for n in NODES:
+                    M[n].succeed(f"ip rule add pref 951 from 10.1.0.0/16 to {C4} lookup 4401")
+                    M[n].succeed(f"ip -6 rule add pref 951 from fd10:1::/56 to {C6} lookup 4403")
+                finding("V3 fallback for the rest of the run: pod-source rules to the client (fip table v4, home table v6)", four())
+
             # --- E1: spread, the client's address, one flow one node ---------
             def spread(url, n=40, extra=CL):
                 out = router.succeed(f"for i in $(seq 1 {n}); do curl -s --max-time 2 {extra} {url} | tr -d ' \\n{{}}\"' | sed s/hostname://; echo; done")
