@@ -1,0 +1,28 @@
+RESULT PASS hcloud check
+RESULT PASS hcloud holder unassigned {"target": null}
+RESULT PASS hcloud move (action polled to success)
+RESULT PASS hcloud holder after move {"target": "102"}
+RESULT PASS hcloud move to the current holder does nothing
+RESULT PASS hcloud holder of an address inside an IPv6 /64 {"target": "101"}
+RESULT PASS hcloud move to an unknown server fails (1) floating-ip-hcloud: assign: 404 {'error': {'code': 'not_found', 'message': 'server not found', 'details': {}}}
+RESULT PASS hcloud holder of an unknown address fails (1) floating-ip-hcloud: no floating IP holds 192.0.2.99
+RESULT PASS hcloud bad token fails (1) floating-ip-hcloud: check: 401 {'error': {'code': 'unauthorized', 'message': 'unable to authenticate', 'details': {}}}
+RESULT PASS hcloud missing credential is a usage error (2) floating-ip-hcloud: credential 'token' not readable: [Errno 2] No such file or directory: '/tmp/tmp26wyfqvo/none/token'
+RESULT PASS hcloud API down: try later (75), no move floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}}
+RESULT PASS hcloud API unreachable: try later (75) floating-ip-hcloud: GET http://127.0.0.1:1/v1/floating_ips?page=1&per_page=50: <urlopen error [Errno 111] Connection refused>
+RESULT PASS hcloud usage error (2) usage: floating-ip-hcloud holder <address> | move <address> <target> | check
+RESULT PASS hrobot check
+RESULT PASS hrobot holder (main IP of the routed server) {"target": "198.51.100.2"}
+RESULT PASS hrobot move
+RESULT PASS hrobot holder after move {"target": "198.51.100.1"}
+RESULT PASS hrobot move to the current server: FAILOVER_ALREADY_ROUTED is done (0)
+RESULT PASS hrobot move to an unknown server fails (1) floating-ip-hrobot: switch 203.0.113.10 -> 198.51.100.77: 404 {'error': {'status': 404, 'code': 'FAILOVER_NEW_SERVER_NOT_FOUND', 'message': 'Destination server not found'}}
+RESULT PASS hrobot API down: try later (75) floating-ip-hrobot: POST /failover/203.0.113.10: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}}
+RESULT PASS hcloud CLI: floating-ip list ID   NAME   IP                  SERVER | 7    web4   203.0.113.10        alpha | 8    web6   2001:db8:f00::/64   alpha
+RESULT PASS hcloud CLI: floating-ip describe (by name) shows the provider's move {   "id": 7,   "description": "",   "created": "2026-11-30T00:00:00Z",   "ip": "203.0.113.10",   "type": "ipv4",   "server": 101,   "dns_ptr": [],   "home_location": {     "id": 1,     "name": "fsn1",
+RESULT PASS hcloud CLI: floating-ip assign (server by name, waits for the action) Floating IP 7 assigned to Server 102 | Waiting for assign_floating_ip (floating_ip: 7, server: 102) ... | Waiting for assign_floating_ip (floating_ip: 7, server: 102) ... done
+RESULT PASS provider sees the CLI's move {"target": "102"}
+RESULT PASS hcloud CLI: floating-ip unassign Floating IP 7 unassigned | Waiting for unassign_floating_ip (floating_ip: 7) ... | Waiting for unassign_floating_ip (floating_ip: 7) ... done
+RESULT PASS hcloud CLI: server list ID    NAME    IPV4 | 101   alpha   198.51.100.1 | 102   beta    198.51.100.2
+moves logged: 4
+CONTRACT_OK
