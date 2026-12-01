@@ -321,3 +321,4 @@ E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
 | **E15 a normal node's pod → the internet** | **holds**: the connection arrived from zeta (`zeta.test.clan`: Cilium's BPF masquerade on its uplink) |
 | E15 a border's pod → the internet | **fails**: the SYN leaves the pod on `ei-self` (Cilium: `-> network … ifindex ei-self`), no answer; run 21 traces it |
 | E1, E2, E4 (2 failed of 84, 1.2 s), E8, E11, E12, E14 v4 | hold again |
+| 21 | suite passed; a border's pod egress traced: masqueraded correctly (the router sees `192.168.1.1` and answers), **alpha answers the SYN-ACK with a reset** | raw: `run-e-21.txt`. Cause: after the reverse NAT the destination is `10.250.1.1`, the self link's own address, a local address of the border; Cilium's `local` rule (pref 100) delivers it before the steering rule (pref 901). Fix (run 22): steer `iif <uplink> to <tunnel range>` at pref 50, before `local` |
