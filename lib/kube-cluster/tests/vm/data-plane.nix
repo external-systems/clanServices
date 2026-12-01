@@ -1120,7 +1120,9 @@ in {
             meta = ds["metadata"]
             ds["metadata"] = {"name": "q-web", "namespace": meta.get("namespace", "default")}
             ds["spec"]["selector"] = {"matchLabels": {"app": "q-web"}}
-            ds["spec"]["template"]["metadata"]["labels"] = {"app": "q-web"}
+            # keep the template's labels (clan.lol/outside=allow: the router is world for Cilium, H21), only the app changes
+            ds["spec"]["template"]["metadata"]["labels"] = {**ds["spec"]["template"]["metadata"].get("labels", {}), "app": "q-web"}
+            finding("Q0 backend labels", ds["spec"]["template"]["metadata"]["labels"])
             write(alpha, "/tmp/q-ds.json", json.dumps(ds))
             finding("Q0 backend DaemonSet", sh(alpha, "kubectl apply -f /tmp/q-ds.json && kubectl rollout status ds/q-web --timeout=180s", 400))
             pool = {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": "fip-web"},
