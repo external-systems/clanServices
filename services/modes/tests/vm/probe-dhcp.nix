@@ -1,5 +1,6 @@
 # netif-probe-dhcp: THROWAWAY probe suite of the repo-wide review, part 2
-# (NETIF-3, NETIF-8, NETIF-10). FINDING lines only.
+# (NETIF-3, NETIF-8, NETIF-10). FINDING lines only. Round 3 adds probe H
+# (the sysctl baseline and ARP on NetworkManager links).
 #
 #   srv   VLAN 1 the real gateway 192.168.1.1; VLAN 2 a rogue DHCP server
 #         (options 121, 33, 249, 26, 6); VLAN 3 rogue router
@@ -445,6 +446,64 @@ in {
         nm.succeed("nmcli connection modify netif-eth2 ipv4.never-default yes; nmcli connection up netif-eth2 || true")
         nm.succeed("ip route replace default via 192.168.1.1 dev eth1")
         srv.succeed("systemctl stop radvd")
+
+    with subtest("probe H (round 3): the netif sysctl baseline on NetworkManager links"):
+        KEYS4 = ["accept_redirects", "secure_redirects", "send_redirects", "accept_source_route", "arp_ignore", "arp_announce", "rp_filter"]
+        KEYS6 = ["accept_redirects", "accept_source_route", "accept_ra", "autoconf", "accept_ra_defrtr", "accept_ra_pinfo", "accept_ra_rt_info_max_plen", "accept_ra_mtu", "accept_ra_min_hop_limit"]
+
+        def table(machine, links):
+            out = {}
+            for l in links:
+                v4 = one(machine, " ; ".join(f"cat /proc/sys/net/ipv4/conf/{l}/{k}" for k in KEYS4))
+                v6 = one(machine, " ; ".join(f"cat /proc/sys/net/ipv6/conf/{l}/{k}" for k in KEYS6))
+                out[l] = {"v4 " + ",".join(KEYS4): v4, "v6 " + ",".join(KEYS6): v6}
+            return out
+
+        finding("H1", f"nm (NetworkManager) per-link values: {table(nm, ['eth1', 'eth2', 'eth3'])}")
+        finding("H1", f"ifs (IfState) per-link values (control): {table(ifs, ['eth1', 'eth2', 'eth3'])}")
+        finding("H1", f"nm default/all: {table(nm, ['default', 'all'])}")
+        finding("H1", f"nm sysctl.d files with the baseline: {one(nm, 'grep -rhE \"arp_ignore|min_hop_limit|accept_redirects\" /etc/sysctl.d/ 2>/dev/null | head -n 8')}")
+
+        def addr4(machine, dev):
+            return machine.succeed(f"ip -4 -o addr show dev {dev} | awk '{{print $4}}' | cut -d/ -f1 | head -n1").strip()
+
+        arp = (
+            "import sys\n"
+            "from scapy.all import ARP, Ether, srp, conf\n"
+            "conf.verb = 0\n"
+            "iface, target, src = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+            "ans, _ = srp(Ether(dst='ff:ff:ff:ff:ff:ff') / ARP(pdst=target, psrc=src), iface=iface, timeout=2, retry=1)\n"
+            "print(len(ans), [r.hwsrc for _, r in ans])\n"
+        )
+        srv.succeed(f"cat > /tmp/arp.py <<'EOF'\n{arp}EOF")
+
+        def arp_ask(target, label):
+            return one(srv, f"python3 /tmp/arp.py eth1 {target} 192.168.1.1")
+
+        nm_eth2, ifs_eth2 = addr4(nm, "eth2"), addr4(ifs, "eth2")
+        finding("H2", f"addresses: nm eth2 {nm_eth2}, ifs eth2 {ifs_eth2}; nm eth1 mac {one(nm, 'cat /sys/class/net/eth1/address')}, ifs eth1 mac {one(ifs, 'cat /sys/class/net/eth1/address')}")
+        finding("H2", f"ARP on VLAN 1 for nm's eth2 address (another link's; replies, macs): {arp_ask(nm_eth2, 'nm')}")
+        finding("H2", f"ARP on VLAN 1 for ifs's eth2 address (control, IfState): {arp_ask(ifs_eth2, 'ifs')}")
+        finding("H2", f"ARP on VLAN 1 for nm's eth1 address (its own: must answer): {arp_ask(addr4(nm, 'eth1'), 'nm')}")
+        # fix candidate A: per-link keys in sysctl.d for the links netif knows, applied by systemd-sysctl (also on link add via udev)
+        conf = "\n".join(
+            [f"net.ipv4.conf.{l}.arp_ignore = 1\nnet.ipv4.conf.{l}.arp_announce = 2" for l in ["eth1", "eth2", "eth3"]]
+            + [f"net.ipv6.conf.{l}.accept_ra_min_hop_limit = 64\nnet.ipv6.conf.{l}.accept_ra_rt_info_max_plen = 0\nnet.ipv6.conf.{l}.accept_ra_mtu = 0" for l in ["eth1", "eth2", "eth3"]]
+        )
+        nm.succeed(f"cat > /etc/sysctl.d/90-netif-links.conf <<'EOF'\n{conf}\nEOF")
+        finding("H3", f"systemd-sysctl restart: {one(nm, 'systemctl restart systemd-sysctl && echo ok')}")
+        finding("H3", f"nm values after systemd-sysctl: {table(nm, ['eth2', 'eth3'])}")
+        finding("H3", f"nm values after NetworkManager reconnects eth2 and eth3: {one(nm, 'nmcli connection up netif-eth2 >/dev/null; nmcli connection up netif-eth3 >/dev/null; sleep 5; echo done')} {table(nm, ['eth2', 'eth3'])}")
+        finding("H3", f"nm values after a NetworkManager restart: {one(nm, 'systemctl restart NetworkManager; sleep 10; echo done')} {table(nm, ['eth2', 'eth3'])}")
+        nm.wait_until_succeeds("ip -4 -o addr show dev eth2 | grep -E 'inet ' >/dev/null", timeout=60)
+        finding("H3", f"ARP on VLAN 1 for nm's eth2 address with the fix (must not answer): {arp_ask(addr4(nm, 'eth2'), 'nm')}")
+        finding("H3", f"ARP on VLAN 1 for nm's eth1 address with the fix (must answer): {arp_ask(addr4(nm, 'eth1'), 'nm')}")
+        finding("H3", f"controls: nm reaches the gateway {nm.execute('ping -c 2 -W 2 192.168.1.1')[0] == 0}; eth3 IPv6 (RA link) {one(nm, 'ip -6 -br addr show dev eth3')}")
+        # hot plug: the same keys on a link that appears later (udev runs systemd-sysctl --prefix for the new link)
+        nm.succeed("printf 'net.ipv4.conf.hp0.arp_ignore = 1\\n' >> /etc/sysctl.d/90-netif-links.conf; ip link add hp0 type dummy")
+        time.sleep(3)
+        finding("H4", f"a link added later (dummy hp0) gets its key through udev: arp_ignore={one(nm, 'cat /proc/sys/net/ipv4/conf/hp0/arp_ignore')}")
+        nm.succeed("ip link del hp0; rm -f /etc/sysctl.d/90-netif-links.conf")
 
     with subtest("netif10: the mask of a lease is a route"):
         finding("NETIF-10", f"CONTROL before the lease: route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}; ping={ifs.execute('ping -c1 -W2 10.9.0.200')[0] == 0}; route get 10.77.1.1: {one(ifs, 'ip route get 10.77.1.1 | head -n1')}")
