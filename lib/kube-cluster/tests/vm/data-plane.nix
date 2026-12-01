@@ -926,8 +926,8 @@ in {
                     "ip rule add pref 900 iif eth1 to 172.16.1.96/27 lookup 4300",
                     "ip -6 rule add pref 900 iif eth1 to fd11:1::100/120 lookup 4300",
                     "ip -6 rule add pref 900 iif eth1 to fd11:1::200/120 lookup 4300",
-                    "ip rule add pref 901 iif eth1 to 10.250.0.0/16 lookup 4300",
-                    "ip -6 rule add pref 901 iif eth1 to fd00:250::/32 lookup 4300",
+                    "ip rule add pref 50 iif eth1 to 10.250.0.0/16 lookup 4300",
+                    "ip -6 rule add pref 50 iif eth1 to fd00:250::/32 lookup 4300",
                 ]
                 done = [(c, sh(m, c)) for c in steps]
                 bad = [f"{c} -> {r}" for c, r in done if not r.startswith("rc=0")]
