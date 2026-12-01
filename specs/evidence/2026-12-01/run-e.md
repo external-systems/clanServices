@@ -233,3 +233,25 @@ rule carried the replies), E6 (`/drip` refused: 400, a wrong URL), E10
 | 12 | suite passed; D1 partly works: about a quarter of new connections answered, a keep-alive connection held; the return anchor gives every backend an ECMP default over both borders; the relay through the non-holder fails; pod egress through a border timed out | raw: `run-e-12.txt`. Run 13: relay rules at pref 0 (before `l3mdev` at pref 1, which the self session needs), a trace of the relay hop and of pod egress |
 | 13 | suite passed; relay routes right on both borders (`route get … iif eo-zeta`: alpha → `eth1` table 4401, beta → `ei-alpha`); but **no reply with the VIP source reached either border** (nftrace empty) while zeta was the only backend; pod egress reached alpha masqueraded to the tunnel address (`10.250.3.1`) and was masqueraded again at `eth1` | raw: `run-e-13.txt`. Run 14 captures zeta's outgoing edge traffic (after Cilium's egress program) |
 | 14 | suite passed; zeta (the only backend) **receives the SYNs on `ei-alpha` and sends nothing back on either tunnel**; the kernel's route for the reply is right (`from 10.1.1.5` → `via 10.250.3.0 dev ei-alpha table 4400`) | raw: `run-e-14.txt`. The reply dies inside zeta; table 4400's default is an ECMP route resolved through the return anchor (a nexthop group). Run 15 isolates it: single path, plain kernel ECMP, Cilium drops |
+| 15 | suite passed; **the route's shape is not the cause**: an FRR nexthop-group ECMP default, a single-path kernel default and a plain kernel ECMP default all fail; Cilium drops every reply at **`nodeport_egress.h:605`, "FIB lookup failed, 4"**: the second FIB lookup after the reverse NAT, by the VIP source, found no route (runs 12 to 14 had no `from <VIP>` rule) | raw: `run-e-15.txt`; research: `research-cilium-reply.md` |
+
+### Runs 12 to 15 explained (VERIFIED-VM + Cilium source and PR 26638)
+
+Cilium's reply path for a local backend behind an external router:
+
+1. `bpf_lxc` looks up by the **pod** source (ip rules honoured) and
+   sends the reply to that route's device.
+2. On that device, if it is a **Cilium device**, `to-netdev`
+   reverse-NATs to the VIP and **looks up again by the VIP source**
+   (ip rules honoured, `nodeport_egress.h`); if the result is another
+   device it redirects there; if there is no route it drops ("FIB
+   lookup failed").
+
+So D1's shared return path was not needed and its missing VIP rules
+broke it. **Design D2** (run 16): the per-entry tables and `from <VIP>`
+rules on every backend (the original anchor design), plus a first hop
+to a Cilium device: a normal node's default route is its uplink, which
+is a Cilium device (Cilium's usual setup); a border, whose uplink is
+not, sends its pods' outside-bound traffic to the self link. Pod egress
+stays on the node's own uplink on normal nodes; on a border it goes
+through its VRF and is masqueraded at the uplink.
