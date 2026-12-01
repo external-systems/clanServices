@@ -633,7 +633,7 @@ in {
             dual.execute("systemctl stop watch1")
 
 
-    if PART == "s2":
+    if PART in ("s2", "s3"):
         with subtest("probe S2-D: why a single-spine leaf loses 12 s when the drain unit runs"):
             ip_h2, ip_h1 = lo("h2"), lo("h1")
             poll = "PATH=/run/current-system/sw/bin:$PATH\nfor i in $(seq 1 150); do echo \"$(date +%s.%N | cut -c1-14) $(ip -o route get TARGET 2>&1 | head -c 70) | $(ip route show TARGET | head -c 90)\"; sleep 0.2; done"
@@ -687,10 +687,10 @@ in {
                         home.succeed("systemctl stop fabric-drain 2>/dev/null; true")
                 finding(f"D [{label}] summary h1->h2 lost", lost)
 
-            variant("BFD admin down only (round 2)", 4, bfd_down)
-            variant("graceful-shutdown only, 3 s", 2, lambda: (gshut(home), time.sleep(3), "gshut")[2])
-            variant("BFD admin down, then graceful-shutdown", 3, lambda: (bfd_down(), gshut(home), time.sleep(3), "both, reversed")[3])
-            variant("the drain unit (graceful-shutdown, 3 s, BFD admin down)", 4, None, use_unit=True)
+            variant("BFD admin down only (round 2)", 4 if PART == "s2" else 0, bfd_down)
+            variant("graceful-shutdown only, 3 s", 2 if PART == "s2" else 0, lambda: (gshut(home), time.sleep(3), "gshut")[2])
+            variant("BFD admin down, then graceful-shutdown", 3 if PART == "s2" else 0, lambda: (bfd_down(), gshut(home), time.sleep(3), "both, reversed")[3])
+            variant("the drain unit (graceful-shutdown, 3 s, BFD admin down)", 4 if PART == "s2" else 0, None, use_unit=True)
             finding("D GR settings", sh(home, "vtysh -c 'show running-config' | grep -iE 'graceful|restart|bfd|profile' | head -n 20"))
             finding("D h1's GR view of home", sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | head -n 30", 1500))
 
@@ -700,7 +700,9 @@ in {
             finding("W0 config path", cfgpath)
             dump = (
                 "import json, sys, yaml\n"
-                "cfg = yaml.safe_load(open(sys.argv[1]))\n"
+                "class L(yaml.SafeLoader):\n    pass\n"
+                "L.add_multi_constructor(chr(33), lambda loader, suffix, node: loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode) else None)\n"
+                "cfg = yaml.load(open(sys.argv[1]), Loader=L)\n"
                 "print('top keys', list(cfg))\n"
                 "for i in cfg.get('interfaces', []):\n"
                 "    if i.get('name') == sys.argv[2]:\n"
@@ -710,7 +712,9 @@ in {
             finding("W0 the link in the config", sh(dual, f"python3 /tmp/dump.py {cfgpath} {home_if}", 2000))
             relink = (
                 "import subprocess, sys, yaml\n"
-                "cfg = yaml.safe_load(open(sys.argv[1]))\n"
+                "class L(yaml.SafeLoader):\n    pass\n"
+                "L.add_multi_constructor(chr(33), lambda loader, suffix, node: loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode) else None)\n"
+                "cfg = yaml.load(open(sys.argv[1]), Loader=L)\n"
                 "iface = sys.argv[2]\n"
                 "for i in cfg.get('interfaces', []):\n"
                 "    if i.get('name') != iface:\n"
