@@ -21,7 +21,9 @@
 | 2 | probe P ran; the stock phase `shared-bgp ECMP to the foreign router` failed after it (beta has no upstream session: expected) | raw: `run-w-2.txt` |
 | 3 | probe P ran (WireGuard counters); same stock failure after it | raw: `run-w-3.txt` |
 | 4 | probe ran; same stock failure after it | raw: `run-w-4.txt`. A VIP whose only backend is on beta |
-| 5 | pending | the upstream end steers outside traffic for the owned block into the tunnel |
+| 5 | failed in probe P: my table lookup loop returned non-zero (probe defect) | |
+| 6 | probe ran; same stock failure after it | raw: `run-w-6.txt` |
+| 7 | pending | the upstream end without Cilium on its uplink |
 
 ## Probe P (run 2): first look (CORRECTED by run 3)
 
@@ -87,3 +89,20 @@ labelled `clan.lol/outside=allow`:
 - So the small border is not finished by `border.transit` alone. Run 5
   tests a policy rule on the upstream end: traffic that arrives from
   outside (`iif <uplink>`) for an owned prefix uses the tunnel's table.
+
+## Probe P (run 6): the steering rule on a Cilium upstream end (VERIFIED-VM)
+
+- alpha has no route table into the tunnel; the upstream end gets
+  main-table routes `192.0.2.128/28 dev rt64...` (the fabric's BGP /32 for
+  the VIP beats them). The probe made table 4242 (`192.0.2.128/28 dev
+  rt64...`) and the rule `iif eth1 to 192.0.2.128/28 lookup 4242`.
+- With the rule: router -> `192.0.2.131` still fails (curl rc 7: refused),
+  **0 bytes** in the tunnel, the fabric link quiet. A fabric member
+  (alpha's host) reaches `192.0.2.131` over the fabric (HTTP 200); the
+  shared VIP `.130` answers (alpha's local backend).
+- Reading: alpha's uplink is one of Cilium's devices, so Cilium sees the
+  packet first. `192.0.2.131` has a frontend on every node; with ETP
+  Local and no backend on alpha, Cilium answers "no backend" (its
+  default `service-no-backend-response` is `reject`: an ICMP error, rc 7)
+  before any routing. Run 7 checks this and emulates an upstream end
+  without Cilium on its uplink.

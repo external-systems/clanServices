@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e396275..059b208 100644
+index e396275..cfee013 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -349,7 +349,8 @@
@@ -58,7 +58,7 @@ index e396275..059b208 100644
  
          with subtest("probe workload and pod routes over the fabric"):
              # --- Probe workload --------------------------------------------
-@@ -819,6 +814,107 @@ in {
+@@ -819,6 +814,131 @@ in {
              alpha.wait_until_succeeds(f"curl -sf --max-time 5 http://{pinned4}:8080/get | grep '\"url\"' >/dev/null", timeout=120)
              alpha.wait_until_succeeds(f"curl -sf --max-time 5 http://[{pinned6}]:8080/get | grep '\"url\"' >/dev/null", timeout=120)
  
@@ -128,7 +128,7 @@ index e396275..059b208 100644
 +            finding("P1c beta's fabric guard drop counters (outside source on a fabric link?)", sh(beta, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | grep -iE 'drop|reject' | head -n 12", 2500))
 +            finding("P1c alpha's tables and rules for the transit tunnel", sh(alpha, "ip rule; for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do echo table $t; ip route show table $t | head -n 4; done", 2500))
 +            # P1d: candidate: the upstream end sends outside traffic for the owned block into the tunnel
-+            tbl = alpha.succeed("for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do ip route show table $t | grep -q rt64f64e1700726 && echo $t; done | head -n1").strip()
++            tbl = alpha.execute("for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do ip route show table $t | grep rt64f64e1700726 >/dev/null && echo $t; done; true")[1].strip().split("\n")[0].strip()
 +            if not tbl:
 +                alpha.succeed("ip route replace 192.0.2.128/28 dev rt64f64e1700726 table 4242")
 +                tbl = "4242"
@@ -143,6 +143,30 @@ index e396275..059b208 100644
 +            finding("P1d origin seen by the backend", origin("192.0.2.131"))
 +            finding("P1d the shared VIP 192.0.2.130 with the rule (alpha has a local backend)", origin(V4))
 +            finding("P1d a fabric member (alpha's host) -> 192.0.2.131 still over the fabric", sh(alpha, "curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/get"))
++            finding("P1e cilium no-backend response; alpha's drop for 192.0.2.131", sh(alpha, "kubectl -n kube-system get configmap cilium-config -o jsonpath='{.data.service-no-backend-response}'") + " | " + sh(alpha, "timeout 8 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg monitor -t drop 2>&1 & sleep 3; curl -s -o /dev/null --max-time 2 --interface eth1 http://192.0.2.131/ ; wait", 1500) + " | " + sh(router, "curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/get; echo; ip route get 192.0.2.131"))
++            # P1f: emulate an upstream end that is no Cilium node: alpha's uplink leaves alpha's Cilium devices (CiliumNodeConfig)
++            cfg = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
++            devs = " ".join(d for d in (cfg.get("devices") or "").split() if d != "eth1")
++            cnc = {"apiVersion": "cilium.io/v2", "kind": "CiliumNodeConfig", "metadata": {"name": "alpha-no-uplink", "namespace": "kube-system"},
++                   "spec": {"nodeSelector": {"matchLabels": {"kubernetes.io/hostname": "alpha"}}, "defaults": {"devices": devs}}}
++            alpha.succeed(f"cat > /tmp/cnc.json <<'EOF'\n{json.dumps(cnc)}\nEOF")
++            finding("P1f CiliumNodeConfig for alpha (devices without eth1)", sh(alpha, "kubectl apply -f /tmp/cnc.json && kubectl -n kube-system delete pod -l k8s-app=cilium --field-selector spec.nodeName=alpha && sleep 5 && kubectl -n kube-system rollout status daemonset/cilium --timeout=240s", 600))
++            time.sleep(15)
++            finding("P1f alpha's Cilium devices now", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -E 'Devices|KubeProxyReplacement' | head -n 3", 1500))
++            alpha.succeed(f"ip rule del iif eth1 to 192.0.2.128/28 lookup {tbl} priority 900 || true")
++            before = counters()
++            codes = [router.execute("curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/get")[1].strip() for _ in range(10)]
++            after = counters()
++            finding("P1f no Cilium on the uplink, NO steering rule: router -> 192.0.2.131 codes", codes)
++            finding("P1f no steering rule: WireGuard transfer", {k: (before[k], after[k]) for k in before})
++            finding("P1f beta's fabric guard drops (an outside source on the fabric link)", sh(beta, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | head -n 12", 2500))
++            alpha.succeed(f"ip rule add iif eth1 to 192.0.2.128/28 lookup {tbl} priority 900")
++            before = counters()
++            codes = [router.execute("curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/bytes/20000")[1].strip() for _ in range(10)]
++            after = counters()
++            finding("P1f no Cilium on the uplink, WITH the steering rule: router -> 192.0.2.131 codes", codes)
++            finding("P1f with the steering rule: WireGuard transfer (the tunnel should carry both ways)", {k: (before[k], after[k]) for k in before})
++            finding("P1f origin seen by the backend", origin("192.0.2.131"))
 +            finding("P1 route of the reply on beta", sh(beta, f"ip route get 192.168.1.3 from {V4} iif cilium_host 2>&1 | head -n 2; ip route get 192.168.1.3 from {V4} iif lxc+ 2>&1 | head -n 1"))
 +            # P2: the provider's anti-spoofing: an owned source is accepted only from the upstream end (alpha)
 +            amac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
@@ -166,7 +190,7 @@ index e396275..059b208 100644
          with subtest("pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families"):
              # Ported from the tunnel suite (D72). The body is larger than
              # one packet: a pod MTU above the fabric path drops it.
-@@ -1078,102 +1174,6 @@ in {
+@@ -1078,102 +1198,6 @@ in {
              router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
              router.fail("nc -z -w3 192.168.1.1 4179")
  
