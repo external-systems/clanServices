@@ -343,3 +343,5 @@ E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
 | H2 beta alone | 8 of 8 per entry |
 | E14 proxy NDP (v6, after a fresh solicitation) | `REACHABLE`, served |
 | E14 proxy ARP (v4) | failed in this run: the router kept the `FAILED` entry from the "no proxy" step (the same artefact as v6 before a flush); run 24 flushes the router's neighbour entry after adding the proxy |
+| 23 | suite passed; E1 spread v4/v6, keep-alive, **E4 the failover IP moves under traffic: 0 failed of 98**; the HTTP test server did not start, yet both pods (zeta: uplink; alpha: border, VRF and masquerade) got "connection refused" from `198.51.100.7`: the reset made the round trip | raw: `run-e-23.txt` |
+| rke2-2 | not a result: the remote builder's SSH connection failed (`failed to start SSH connection`) | infrastructure |

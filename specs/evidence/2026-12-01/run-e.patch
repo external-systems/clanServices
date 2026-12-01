@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..d39c1a8 100644
+index e04874b..02f81d0 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -500,7 +500,7 @@ index e04874b..d39c1a8 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +803,672 @@ in {
+@@ -1086,169 +803,673 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -1260,7 +1260,8 @@ index e04874b..d39c1a8 100644
 +                finding(f"E12 {b} edge tunnel transfer", sh(M[b], "wg show all transfer | grep -E '^eo-' | tr '\\t' ' '"))
 +
 +            # --- E15: pods' own internet traffic: a normal node uses its uplink; a border uses its VRF
-+            router.execute("rm -f /tmp/srv.log; mkdir -p /tmp/www && echo ok > /tmp/www/index.html; (cd /tmp/www && timeout 120 python3 -m http.server --bind 198.51.100.7 8000 > /tmp/srv.log 2>&1 &)")
++            router.succeed("mkdir -p /tmp/www && echo ok > /tmp/www/index.html; systemd-run --unit=httpsrv -p WorkingDirectory=/tmp/www -p StandardError=file:/tmp/srv.log $(command -v timeout) 150 $(command -v python3) -m http.server --bind 198.51.100.7 8000")
++            router.wait_until_succeeds("ss -tln | grep ':8000 ' >/dev/null", timeout=30)
 +            time.sleep(2)
 +            finding("E15 server listening", sh(router, "ss -tln | grep 8000"))
 +            for n in ["zeta", "alpha"]:
