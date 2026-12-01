@@ -122,3 +122,20 @@
   prints the raw trace and captures inside the backend pod.
 | 7 | failed in probe E at the pod capture: `crictl` needs the k3s containerd socket (probe defect) | not a result |
 | 8 | suite passed; **IPv6 edge sessions Established** (link-locals on the tunnels); the border accepts and forwards the SYN (rpfilter `accept`, FORWARD, POSTROUTING); the reply route on zeta is right (`via ei-alpha table 4401`); zeta's pod saw no packet for the one request (it may have hashed to beta) | raw: `run-e-8.txt`. Run 9: four source ports, captures in both backend pods, Cilium event monitors |
+| 9 | suite passed; **the request reaches the backend pod and the pod answers; the reply dies on the backend** | raw: `run-e-9.txt` |
+
+### Run 9: the reply path (VERIFIED-VM): design gap
+
+- The border sent the SYN out `eo-zeta` (nftrace: `iif eth1` → `oif
+  eo-zeta`); zeta's pod received it from `198.51.100.7` (client
+  address kept) and answered `SYN, ACK`.
+- Cilium on zeta handed the reply **to the stack with the pod address
+  as source** (`-> stack … 10.1.1.34:8080 -> 198.51.100.7`, ifindex 0:
+  legacy host routing). The stack's lookup for `from 10.1.1.34` matches
+  no return rule (they match the VIP source) and zeta has no default
+  route: `ICMP DestinationUnreachable(Net)` back to the pod. Cilium's
+  reverse NAT to the VIP happens later, at the egress device.
+- So a return rule keyed on the VIP source never matches under legacy
+  host routing. Run 10 tests (V1) a rule keyed on the pod source and
+  (V2) BPF host routing, where Cilium reverse-NATs before its own FIB
+  lookup.
