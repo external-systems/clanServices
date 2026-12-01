@@ -257,3 +257,33 @@ stays on the node's own uplink on normal nodes; on a border it goes
 through its VRF and is masqueraded at the uplink.
 | 16 | suite passed; D2 partly: **zeta (a normal node, uplink a Cilium device) answers** (keep-alive held, served requests); **beta (a border as backend) fails**: its pod's SYN-ACK goes "to network" on `ei-self` (the first hop works), no Cilium drop, but nothing reaches the client | raw: `run-e-16.txt`. Run 17 tests each backend alone with captures at every hop |
 | 17 | suite passed; each backend alone: **zeta 8 of 8**: Cilium's events show the mechanism (`-> network … ifindex eth1 10.1.0.167:8080 -> client` then `-> network … ifindex ei-alpha 172.16.1.100:80 -> client`: the pod-source first hop, then the redirect by the VIP lookup); **beta 0 of 8**: its SYN-ACK goes "to network" on `ei-self` and no packet appears on any device after | raw: `run-e-17.txt`. Cause: the border's first-hop route was `default dev ei-self` without a gateway; `ei-self` is a veth (L2), so the kernel needs a neighbour for the client's address, nobody answers, the packet waits in the neighbour queue and dies. Fix (run 18): `default via <eo-self address> dev ei-self` |
+| 18 | suite passed; **design D2 holds** (table below) | raw: `run-e-18.txt` |
+
+### Run 18: design D2 (VERIFIED-VM): fix HELD
+
+Return path: per-entry tables (`default via <entry anchor>`) and `from
+<entry VIPs>` rules on every node; the first hop by pod source is a
+Cilium device (zeta: its uplink, by a per-node `CiliumNodeConfig`;
+borders: the self link, `default via <eo-self address> dev ei-self`).
+Cilium's `to-netdev` reverse-NATs and redirects by the VIP lookup.
+
+| Probe | Result |
+|---|---|
+| E1 v4 failover IP / v4 failover subnet / v6 home (rewritten to the ULA) / v6 literal | zeta 18 beta 22 / beta 26 zeta 14 / 20 20 / 22 18; client address kept; one keep-alive connection on one pod |
+| E2 ETP Local | paths follow the backends (2, then 1, then 2) |
+| **E3 control: zeta without its entry rule** (the VIP lookup falls to its uplink) | requests fail, the provider's anti-spoofing **drops 3**; restored: zeta 10, beta 10 |
+| E7 MTU | 1 MB both ways; UDP 64 to 3000 bytes (the first 1472 lost while the path MTU is learned) |
+| E8 the border's own pod | alpha 23, beta 17, zeta 20; v6 home 11/10/9 |
+| E9 hostile | all refused; unused entry address refused in 1 ms |
+| **E4 the failover IP moves alpha → beta under traffic** | **1 failed of 93 (0.1 s)**; the provider's anti-spoofing counted 2 replies from the old holder in the switch |
+| E11 two holders | all three backends serve both entries |
+| E10 zeta's FRR restarts (graceful-shutdown) | 0 failed of 185 |
+| E10 the holder of the failover subnet (alpha) restarts FRR (graceful-shutdown) | 5 failed of 185 (1.2 s, 2.4 s) |
+| E10 the holder of the failover IP (beta) restarts FRR (no graceful-shutdown) | 4 failed of 169 |
+| E14 on-link provider, proxy ARP (v4) | 20 of 20 |
+| E12 provider BGP (simulated): ECMP to both borders | beta 20, alpha 17, zeta 23 |
+
+Not yet good: H "beta alone" right after setup (the router answered
+beta's SYN-ACK with a reset; beta serves normally later in the run),
+E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
+(go-httpbin refuses a 20 s drip: its limit is 10 s). Run 19.

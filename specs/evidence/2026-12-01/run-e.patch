@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..b6b75ec 100644
+index e04874b..8e44390 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -499,7 +499,7 @@ index e04874b..b6b75ec 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +802,634 @@ in {
+@@ -1086,169 +802,654 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -1062,6 +1062,16 @@ index e04874b..b6b75ec 100644
 -            asn_b = beta.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
 -            def gshut_stop():
 -                sh(beta, f"vtysh -c 'configure terminal' -c 'router bgp {asn_b}' -c 'bgp graceful-shutdown'")
+-                time.sleep(6)
+-                return sh(beta, "systemctl stop frr; sleep 15; systemctl start frr")
+-            finding("K7 graceful-shutdown, stop beta's FRR 15 s, start", run_loop("k7", 200, gshut_stop, settle=20))
+-            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=240)
+-            finding("K7 beta journal (frr)", sh(beta, "journalctl -u frr --no-pager -o cat | grep -iE 'graceful|NSF|BFD|stop|Started' | tail -n 8", 1500))
+-            finding("K7 alpha view of 172.16.1.80 after", sh(alpha, "vtysh -c 'show bgp ipv4 unicast 172.16.1.80/32' | head -n 20; kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg service list | grep -A2 '172.16.1.80:80'", 2500))
+-            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
+-            finding("K8 control: stop beta's FRR 15 s without graceful-shutdown", run_loop("k8", 200, lambda: sh(beta, "systemctl stop frr; sleep 15; systemctl start frr"), settle=20))
+-            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
+-            finding("K9 control: no action (baseline)", run_loop("k9", 100, lambda: "none", settle=0))
 +            def move(entry, old, new):
 +                anchors(new, entry, True)
 +                holder_route(new, entry, True)
@@ -1076,48 +1086,6 @@ index e04874b..b6b75ec 100644
 +                finding(f"E4 {n} relay table 4401 after the move", sh(M[n], "ip route show table 4401 | grep -vE 'throw|blackhole'; ip route | grep 192.168.78.1"))
 +            finding("E4 beta paths to .100", nexthops("beta", "172.16.1.100"))
 +            finding("E4 drops", spoof_drops())
-+
-+            # --- E11: two holders at once (fip on beta, fsub and home on alpha)
-+            finding("E11 fip via beta", tried("E11a", lambda: spread("http://172.16.1.100/hostname", 30)))
-+            finding("E11 fsub via alpha", tried("E11b", lambda: spread("http://172.16.1.113/hostname", 30)))
-+            finding("E11 home via alpha", tried("E11c", lambda: spread("http://[2001:db8:5::101]/hostname", 30, CL6)))
-+            finding("E11 drops", spoof_drops())
-+
-+            # --- E6: long flows while a backend leaves, and when one joins ---
-+            flows = (
-+                "PATH=/run/current-system/sw/bin:$PATH\n"
-+                "for i in $(seq 1 $2); do\n"
-+                "  curl -s --max-time 60 --interface 198.51.100.7 -o /dev/null -w '%{http_code}:%{size_download}\\n' \"$1\" >> /tmp/flows.out &\n"
-+                "done\n"
-+                "wait\n"
-+            )
-+            router.succeed(f"cat > /tmp/flows.sh <<'EOF'\n{flows}EOF")
-+
-+            def flow_run(tag, url, count, action, wait_s):
-+                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/flows.out")
-+                router.succeed(f"systemd-run --unit={tag} $(command -v bash) /tmp/flows.sh '{url}' {count}")
-                 time.sleep(6)
--                return sh(beta, "systemctl stop frr; sleep 15; systemctl start frr")
--            finding("K7 graceful-shutdown, stop beta's FRR 15 s, start", run_loop("k7", 200, gshut_stop, settle=20))
--            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=240)
--            finding("K7 beta journal (frr)", sh(beta, "journalctl -u frr --no-pager -o cat | grep -iE 'graceful|NSF|BFD|stop|Started' | tail -n 8", 1500))
--            finding("K7 alpha view of 172.16.1.80 after", sh(alpha, "vtysh -c 'show bgp ipv4 unicast 172.16.1.80/32' | head -n 20; kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg service list | grep -A2 '172.16.1.80:80'", 2500))
--            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
--            finding("K8 control: stop beta's FRR 15 s without graceful-shutdown", run_loop("k8", 200, lambda: sh(beta, "systemctl stop frr; sleep 15; systemctl start frr"), settle=20))
--            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
--            finding("K9 control: no action (baseline)", run_loop("k9", 100, lambda: "none", settle=0))
-+                detail = tried(f"{tag} action", action)
-+                router.wait_until_succeeds(f"test $(wc -l < /tmp/flows.out) -ge {count}", timeout=wait_s)
-+                res = router.succeed("sort /tmp/flows.out | uniq -c | tr -s ' ' | tr '\\n' ';'").strip()
-+                return {"action": detail, "results": res}
-+            drip = "http://172.16.1.100/drip?duration=20s&numbytes=20&code=200&delay=0s"
-+            finding("E6 24 flows (fip on beta; backends alpha beta zeta), zeta's backend leaves", flow_run("e6a", drip, 24, lambda: label("zeta", False), 120))
-+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 2", timeout=120)
-+            time.sleep(6)
-+            finding("E6 24 flows (backends alpha beta), zeta's backend joins", flow_run("e6b", drip, 24, lambda: label("zeta"), 120))
-+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=180)
-+            time.sleep(8)
-+            finding("E6 24 flows, nothing changes (control)", flow_run("e6c", drip, 24, lambda: "none", 120))
  
 -    ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
 -            # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
@@ -1144,15 +1112,11 @@ index e04874b..b6b75ec 100644
 -            # The floating VIP blackholes: no controller re-homes it. This
 -            # assertion DOCUMENTS the window (D8) — it must keep failing.
 -            router.fail("curl -sf --max-time 5 http://192.0.2.100:82/get")
-+            # --- E10: FRR restarts (the runtime edge config is re-applied after each)
-+            def reapply(n):
-+                out = [backend_conf_apply(n)]
-+                if n in BORDERS:
-+                    out.append(vty(M[n], border_conf(n)))
-+                    for e, h in HOLDER.items():
-+                        if h == n:
-+                            anchors(n, e, True)
-+                return out
++            # --- E11: two holders at once (fip on beta, fsub and home on alpha)
++            finding("E11 fip via beta", tried("E11a", lambda: spread("http://172.16.1.100/hostname", 30)))
++            finding("E11 fsub via alpha", tried("E11b", lambda: spread("http://172.16.1.113/hostname", 30)))
++            finding("E11 home via alpha", tried("E11c", lambda: spread("http://[2001:db8:5::101]/hostname", 30, CL6)))
++            finding("E11 drops", spoof_drops())
  
 -        with subtest("beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working"):
 -            # Ported from the tunnel suite (D72).
@@ -1161,7 +1125,14 @@ index e04874b..b6b75ec 100644
 -            noticed = seconds_until(
 -                "kubectl get node beta -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' | grep -x -E 'Unknown|False'",
 -                limit=180,
--            )
++            # --- E6: long flows while a backend leaves, and when one joins ---
++            flows = (
++                "PATH=/run/current-system/sw/bin:$PATH\n"
++                "for i in $(seq 1 $2); do\n"
++                "  curl -s --max-time 60 --interface 198.51.100.7 -o /dev/null -w '%{http_code}:%{size_download}\\n' \"$1\" >> /tmp/flows.out &\n"
++                "done\n"
++                "wait\n"
+             )
 -            print(f"FINDING node beta NotReady after {noticed} s")
 -            assert noticed is not None, "the cluster did not notice the dead node"
 -            withdrawn = seconds_until(
@@ -1200,6 +1171,35 @@ index e04874b..b6b75ec 100644
 -            for ip in cluster_ips:
 -                alpha.succeed(from_pod("after", url(ip)) + " >/dev/null")
 -        for machine in [alpha, beta]:
++            router.succeed(f"cat > /tmp/flows.sh <<'EOF'\n{flows}EOF")
++
++            def flow_run(tag, url, count, action, wait_s):
++                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/flows.out")
++                router.succeed(f"systemd-run --unit={tag} $(command -v bash) /tmp/flows.sh '{url}' {count}")
++                time.sleep(3)
++                detail = tried(f"{tag} action", action)
++                router.wait_until_succeeds(f"test $(wc -l < /tmp/flows.out) -ge {count}", timeout=wait_s)
++                res = router.succeed("sort /tmp/flows.out | uniq -c | tr -s ' ' | tr '\\n' ';'").strip()
++                return {"action": detail, "results": res}
++            drip = "http://172.16.1.100/drip?duration=9s&numbytes=20&code=200&delay=0s"
++            finding("E6 24 flows (fip on beta; backends alpha beta zeta), zeta's backend leaves", flow_run("e6a", drip, 24, lambda: label("zeta", False), 120))
++            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 2", timeout=120)
++            time.sleep(6)
++            finding("E6 24 flows (backends alpha beta), zeta's backend joins", flow_run("e6b", drip, 24, lambda: label("zeta"), 120))
++            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=180)
++            time.sleep(8)
++            finding("E6 24 flows, nothing changes (control)", flow_run("e6c", drip, 24, lambda: "none", 120))
++
++            # --- E10: FRR restarts (the runtime edge config is re-applied after each)
++            def reapply(n):
++                out = [backend_conf_apply(n)]
++                if n in BORDERS:
++                    out.append(vty(M[n], border_conf(n)))
++                    for e, h in HOLDER.items():
++                        if h == n:
++                            anchors(n, e, True)
++                return out
++
 +            def backend_conf_apply(n):
 +                return vty(M[n], backend_conf(n))
 +
@@ -1228,6 +1228,12 @@ index e04874b..b6b75ec 100644
 +            finding("E14 v6 on-link, no proxy entry (must fail)", tried("E14c", lambda: spread("http://[2001:db8:5::101]/hostname", 6, CL6)))
 +            alpha.succeed("sysctl -qw net.ipv6.conf.eth1.proxy_ndp=1; ip -6 neigh add proxy 2001:db8:5::101 dev eth1")
 +            finding("E14 v6 on-link, proxy NDP for 2001:db8:5::101", tried("E14d", lambda: spread("http://[2001:db8:5::101]/hostname", 20, CL6)))
++            finding("E14 v6 diag: router neighbour, alpha proxy entries and sysctls", sh(router, "ip -6 neigh show 2001:db8:5::101; ip -6 route get 2001:db8:5::101") + " || " + sh(alpha, "ip -6 neigh show proxy; sysctl net.ipv6.conf.eth1.proxy_ndp net.ipv6.conf.eth1.forwarding net.ipv6.conf.all.forwarding"))
++            alpha.execute("rm -f /tmp/nd.txt; (timeout 8 tcpdump -nn -i eth1 -c 10 icmp6 > /tmp/nd.txt 2>&1 &)")
++            time.sleep(1)
++            router.execute(f"ip -6 neigh flush to 2001:db8:5::100/120 dev eth1; curl -s -m 3 {CL6} http://[2001:db8:5::101]/hostname")
++            time.sleep(5)
++            finding("E14 v6 diag: ND on alpha's uplink", sh(alpha, "grep -E 'IP6' /tmp/nd.txt | cut -c17-140 | head -n 8", 2000))
 +            finding("E14 alpha local table untouched (no local entry address)", sh(alpha, "ip route show table local | grep -cE '172.16.1.11|2001:db8:5' ; ip -6 route show table local | grep -c 2001:db8:5"))
 +            alpha.succeed("ip neigh del proxy 172.16.1.113 dev eth1; ip -6 neigh del proxy 2001:db8:5::101 dev eth1")
 +            provider("fsub", "alpha")
@@ -1250,13 +1256,27 @@ index e04874b..b6b75ec 100644
 +                finding(f"E12 {b} edge tunnel transfer", sh(M[b], "wg show all transfer | grep -E '^eo-' | tr '\\t' ' '"))
 +
 +            # --- E15: pods' own internet traffic: a normal node uses its uplink; a border uses its VRF
-+            router.execute("rm -f /tmp/srv.log; (timeout 90 sh -c 'for i in 1 2 3 4 5 6; do printf \"HTTP/1.0 200 OK\\r\\n\\r\\nok\" | nc -v -l -N 198.51.100.7 8000; done' > /tmp/srv.log 2>&1 &)")
-+            time.sleep(1)
++            router.succeed("cat > /tmp/srv.sh <<'EOF'\nfor i in 1 2 3 4 5 6; do\n  printf 'HTTP/1.0 200 OK\\r\\n\\r\\nok\\n' | nc -v -l -N 198.51.100.7 8000\ndone\nEOF")
++            router.execute("rm -f /tmp/srv.log; (timeout 90 bash /tmp/srv.sh > /tmp/srv.log 2>&1 &)")
++            time.sleep(2)
++            finding("E15 server listening", sh(router, "ss -tln | grep 8000"))
 +            for n in ["zeta", "alpha"]:
 +                cpod = alpha.succeed(f"kubectl get pods -l app=client --field-selector spec.nodeName={n} -o jsonpath='{{.items[0].metadata.name}}'").strip()
 +                finding(f"E15 {n}'s pod -> 198.51.100.7:8000", sh(alpha, f"kubectl exec {cpod} -- wget -q -T 5 -O - http://198.51.100.7:8000/"))
 +                time.sleep(1)
-+            finding("E15 the sources the internet saw", sh(router, "grep -iE 'connection' /tmp/srv.log | head -n 4"))
++            finding("E15 the sources the internet saw", sh(router, "cat /tmp/srv.log | head -n 6"))
++
++            # --- H2: beta alone again (after everything), with a capture at the router
++            label("zeta", False)
++            label("alpha", False)
++            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 1", timeout=120)
++            time.sleep(12)
++            router.execute("rm -f /tmp/rc.txt; (timeout 14 tcpdump -nn -i eth1 -c 24 'host 198.51.100.7 and tcp port 80' > /tmp/rc.txt 2>&1 &)")
++            time.sleep(1)
++            finding("H2 beta alone (fip on beta, fsub on alpha): fip", tried("H2a", lambda: spread("http://172.16.1.100/hostname", 8)))
++            finding("H2 beta alone: fsub", tried("H2b", lambda: spread("http://172.16.1.113/hostname", 8)))
++            time.sleep(3)
++            finding("H2 router capture", sh(router, "grep IP /tmp/rc.txt | cut -c17-150 | head -n 12", 3000))
 +
 +            # --- end: drops and counters --------------------------------------
 +            for n in NODES:
