@@ -435,7 +435,7 @@ in {
             finding("K8 F bit after the admin-down restarts", fbit())
             finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
 
-    if PART == "s":
+    if PART in ("s", "s2"):
         def asn(machine):
             return machine.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
 
@@ -502,6 +502,7 @@ in {
         for m in M.values():
             m.succeed("mkdir -p /run/systemd/system/frr.service.d; printf '[Unit]\\nStartLimitIntervalSec=0\\n' > /run/systemd/system/frr.service.d/probe.conf; systemctl daemon-reload")
 
+    if PART == "s":
         with subtest("probe S-J: BGP graceful-shutdown on a spine"):
             finding("J0 dual->dual2 per spine (baseline)", which_spine("dual", "dual2", "icmp", seconds=2, start=flow("dual", "dual2")))
             finding("J0 dual's entry for dual2", entry(dual, "dual2"))
@@ -629,6 +630,125 @@ in {
             hr = {k: (before.get(k), after.get(k)) for k in before if any(hrobot_if in str(x) for x in [k])}
             finding("W1 neighbor state and up-epoch before and after (the hrobot sessions must not reset)", {k: (before.get(k), after.get(k)) for k in before})
             finding("W1 hrobot-link sessions", hr)
+            dual.execute("systemctl stop watch1")
+
+
+    if PART == "s2":
+        with subtest("probe S2-D: why a single-spine leaf loses 12 s when the drain unit runs"):
+            ip_h2, ip_h1 = lo("h2"), lo("h1")
+            poll = "PATH=/run/current-system/sw/bin:$PATH\nfor i in $(seq 1 150); do echo \"$(date +%s.%N | cut -c1-14) $(ip -o route get TARGET 2>&1 | head -c 70) | $(ip route show TARGET | head -c 90)\"; sleep 0.2; done"
+            install_drain(home)
+            home.succeed("systemctl stop fabric-drain")
+
+            def polls_start():
+                for m, tgt in [(h1, ip_h2), (home, ip_h2), (h2, ip_h1)]:
+                    m.execute("systemctl stop kp 2>/dev/null; systemctl reset-failed kp 2>/dev/null; rm -f /tmp/kp")
+                    m.succeed(f"cat > /tmp/kp.sh <<'EOS'\n{poll.replace('TARGET', tgt)}\nEOS")
+                    m.succeed("systemd-run --unit=kp -p StandardOutput=file:/tmp/kp $(command -v bash) /tmp/kp.sh")
+
+            def changes(machine):
+                lines = machine.succeed("cat /tmp/kp").splitlines()
+                out, last = [], None
+                for line in lines:
+                    body = line.split(" ", 1)[1] if " " in line else line
+                    if body != last:
+                        out.append(line[:180])
+                        last = body
+                return out[:12] if len(out) > 1 else ["no change: " + (out[0][:140] if out else "")]
+
+            def bfd_down():
+                return sh(home, "vtysh -c 'configure terminal' -c 'bfd' -c 'profile site' -c 'shutdown' -c 'exit' -c 'profile wan' -c 'shutdown'", 200)
+
+            def variant(label, n, before_restart, use_unit=False):
+                lost = []
+                for i in range(n):
+                    if use_unit:
+                        home.succeed("systemctl start fabric-drain")
+                    polls_start()
+                    pings_start([("h1", "h2")], 30)
+                    time.sleep(2)
+                    t0 = home.succeed("date +%s").strip()
+                    if before_restart:
+                        finding(f"D [{label}] #{i + 1} pre-step", before_restart())
+                    home.succeed("systemctl restart frr")
+                    res = pings_collect([("h1", "h2")], 30)
+                    conv = all_converged()
+                    if use_unit:
+                        home.succeed("systemctl stop fabric-drain 2>/dev/null || true")
+                    lost.append(res["h1-h2"]["lost"])
+                    finding(f"D [{label}] #{i + 1} h1->h2", f"{res}; converged home {conv['home']}")
+                    finding(f"D [{label}] #{i + 1} h1 route", changes(h1))
+                    finding(f"D [{label}] #{i + 1} home route", changes(home))
+                    finding(f"D [{label}] #{i + 1} h2 route", changes(h2))
+                    for m in [h1, h2]:
+                        finding(f"D [{label}] #{i + 1} {m.name} journal", sh(m, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'bfd|graceful|NSF|stale|ADJCHANGE|notification|EOR|deferral' | head -n 10", 1600))
+                    finding(f"D [{label}] #{i + 1} home journal", sh(home, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'graceful|shutdown|EOR|End-of-RIB|deferral|stale|sweep|zebra.*(remove|delete)' | head -n 10", 1600))
+                    if use_unit:
+                        home.succeed("systemctl stop fabric-drain 2>/dev/null; true")
+                finding(f"D [{label}] summary h1->h2 lost", lost)
+
+            variant("BFD admin down only (round 2)", 4, bfd_down)
+            variant("graceful-shutdown only, 3 s", 2, lambda: (gshut(home), time.sleep(3), "gshut")[2])
+            variant("BFD admin down, then graceful-shutdown", 3, lambda: (bfd_down(), gshut(home), time.sleep(3), "both, reversed")[3])
+            variant("the drain unit (graceful-shutdown, 3 s, BFD admin down)", 4, None, use_unit=True)
+            finding("D GR settings", sh(home, "vtysh -c 'show running-config' | grep -iE 'graceful|restart|bfd|profile' | head -n 20"))
+            finding("D h1's GR view of home", sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | head -n 30", 1500))
+
+        with subtest("probe S2-W: reapply one fabric link's addresses when it comes up (config from the unit)"):
+            cfgpath = dual.succeed("systemctl show -p ExecStart ifstate.service | grep -oE -- '--config [^ ;]+' | head -n1 | cut -d' ' -f2").strip()
+            home_if = links["dual"]["home"]["interface"]
+            finding("W0 config path", cfgpath)
+            dump = (
+                "import json, sys, yaml\n"
+                "cfg = yaml.safe_load(open(sys.argv[1]))\n"
+                "print('top keys', list(cfg))\n"
+                "for i in cfg.get('interfaces', []):\n"
+                "    if i.get('name') == sys.argv[2]:\n"
+                "        print(json.dumps(i)[:1500])\n"
+            )
+            dual.succeed(f"cat > /tmp/dump.py <<'EOS'\n{dump}EOS")
+            finding("W0 the link in the config", sh(dual, f"python3 /tmp/dump.py {cfgpath} {home_if}", 2000))
+            relink = (
+                "import subprocess, sys, yaml\n"
+                "cfg = yaml.safe_load(open(sys.argv[1]))\n"
+                "iface = sys.argv[2]\n"
+                "for i in cfg.get('interfaces', []):\n"
+                "    if i.get('name') != iface:\n"
+                "        continue\n"
+                "    for a in i.get('addresses', []):\n"
+                "        a = a if isinstance(a, str) else a.get('address', str())\n"
+                "        fam = '-6' if ':' in a else '-4'\n"
+                "        extra = ['nodad'] if ':' in a else []\n"
+                "        r = subprocess.run(['ip', fam, 'addr', 'replace', a, 'dev', iface] + extra, capture_output=True, text=True)\n"
+                "        print('replace', a, r.returncode, r.stderr.strip())\n"
+            )
+            dual.succeed(f"cat > /tmp/relink.py <<'EOS'\n{relink}EOS")
+            watch = (
+                "PATH=/run/current-system/sw/bin:$PATH\n"
+                f"ip -o monitor link dev {home_if} | while read -r line; do\n"
+                "  case \"$line\" in\n"
+                "    *LOWER_UP*) echo \"$(date +%s.%N | cut -c1-14) up\"; python3 /tmp/relink.py " + cfgpath + " " + home_if + " ;;\n"
+                "  esac\n"
+                "done\n"
+            )
+            dual.succeed(f"cat > /tmp/watch1.sh <<'EOS'\n{watch}EOS")
+            dual.succeed("systemd-run --unit=watch1 -p StandardOutput=file:/tmp/watch1.log -p StandardError=file:/tmp/watch1.err $(command -v bash) /tmp/watch1.sh")
+            time.sleep(2)
+
+            def uptimes():
+                data = json.loads(dual.succeed("vtysh -c 'show bgp neighbors json'"))
+                return {k: (v.get("bgpState"), v.get("bgpTimerUpEstablishedEpoch")) for k, v in data.items()}
+
+            before = uptimes()
+            finding("W1 addresses before", sh(dual, f"ip -o addr show dev {home_if} | awk '{{print $4}}' | tr '\\n' ' '"))
+            for i in range(3):
+                dual.succeed(f"ip link set {home_if} down; sleep 1; ip link set {home_if} up")
+                back = seconds_until(dual, all_up("dual"), limit=60, interval=0.5)
+                finding(f"W1 flap #{i + 1}: all sessions back after", back)
+                finding(f"W1 flap #{i + 1} addresses", sh(dual, f"ip -o addr show dev {home_if} | awk '{{print $4}}' | tr '\\n' ' '"))
+                time.sleep(12)
+            finding("W1 watcher log", sh(dual, "tail -n 12 /tmp/watch1.log; tail -n 5 /tmp/watch1.err"))
+            finding("W1 sessions: state and up-epoch before -> after (other link's must not change)", {k: (before.get(k), uptimes().get(k)) for k in before})
             dual.execute("systemctl stop watch1")
 
 
