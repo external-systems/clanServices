@@ -287,3 +287,24 @@ Not yet good: H "beta alone" right after setup (the router answered
 beta's SYN-ACK with a reset; beta serves normally later in the run),
 E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
 (go-httpbin refuses a 20 s drip: its limit is 10 s). Run 19.
+| 19 | suite passed; D2 again holds (E1 spread v4/v6, E4 move 1 failed of 91, keep-alive); leftovers below | raw: `run-e-19.txt` |
+
+### Run 19 (VERIFIED-VM)
+
+- **"beta alone" right after setup:** the router answered beta's SYN-ACK
+  with a reset (the client socket was gone); repeated at the end of the
+  run (H2: beta alone, the failover IP on beta and the failover subnet
+  on alpha) **8 of 8 for both entries**, a clean handshake in the
+  router's capture. A start-up transient, not a path fault.
+- **E6 flow stability (FRR 10.7, no resilient hashing):** 24 downloads
+  of 9 s each; zeta's backend leaves after 3 s: **15 complete, 9 cut**
+  (zeta's own share plus about one moved flow); zeta's backend joins:
+  **15 complete, 9 cut** (adding a nexthop re-spreads the hash). The
+  control in this run was mixed with the previous runs' output (one
+  file for all runs; fixed in run 20).
+- **E14 proxy NDP:** alpha answers the router's solicitation for
+  `2001:db8:5::101` by proxy (`neighbor advertisement, tgt is
+  2001:db8:5::101`); the router's entry stayed `FAILED` in the check
+  before; run 20 reads it after the answer.
+- **E15 pod egress:** no connection reached the test server from either
+  pod; run 20 adds Cilium's event monitor (a policy drop is suspected).
