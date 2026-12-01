@@ -877,6 +877,24 @@ in {
             after = counters()
             finding("P1b router -> 192.0.2.131, 20 requests: HTTP codes", codes)
             finding("P1b WireGuard transfer before -> after (the request's and the reply's ways)", {k: (before[k], after[k]) for k in before})
+            finding("P1c beta's fabric guard drop counters (outside source on a fabric link?)", sh(beta, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | grep -iE 'drop|reject' | head -n 12", 2500))
+            finding("P1c alpha's tables and rules for the transit tunnel", sh(alpha, "ip rule; for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do echo table $t; ip route show table $t | head -n 4; done", 2500))
+            # P1d: candidate: the upstream end sends outside traffic for the owned block into the tunnel
+            tbl = alpha.succeed("for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do ip route show table $t | grep -q rt64f64e1700726 && echo $t; done | head -n1").strip()
+            if not tbl:
+                alpha.succeed("ip route replace 192.0.2.128/28 dev rt64f64e1700726 table 4242")
+                tbl = "4242"
+            finding("P1d the tunnel's table on alpha", f"{tbl}: " + sh(alpha, f"ip route show table {tbl}"))
+            alpha.succeed(f"ip rule add iif eth1 to 192.0.2.128/28 lookup {tbl} priority 900")
+            alpha.succeed(f"ip -6 route replace fd20:db8:2::/112 dev rt64f64e1700726 table {tbl}; ip -6 rule add iif eth1 to fd20:db8:2::/112 lookup {tbl} priority 900")
+            before = counters()
+            codes = [router.execute("curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/bytes/20000")[1].strip() for _ in range(20)]
+            after = counters()
+            finding("P1d with the rule: router -> 192.0.2.131, 20 requests: HTTP codes", codes)
+            finding("P1d with the rule: WireGuard transfer before -> after", {k: (before[k], after[k]) for k in before})
+            finding("P1d origin seen by the backend", origin("192.0.2.131"))
+            finding("P1d the shared VIP 192.0.2.130 with the rule (alpha has a local backend)", origin(V4))
+            finding("P1d a fabric member (alpha's host) -> 192.0.2.131 still over the fabric", sh(alpha, "curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://192.0.2.131/get"))
             finding("P1 route of the reply on beta", sh(beta, f"ip route get 192.168.1.3 from {V4} iif cilium_host 2>&1 | head -n 2; ip route get 192.168.1.3 from {V4} iif lxc+ 2>&1 | head -n 1"))
             # P2: the provider's anti-spoofing: an owned source is accepted only from the upstream end (alpha)
             amac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
@@ -885,6 +903,7 @@ in {
             router.succeed(f"nft add rule inet as pre ip6 saddr fd20:db8:2::/112 ether saddr != {amac} counter drop comment spoof6")
             finding("P2 router -> VIP v4 with anti-spoofing", origin(V4))
             finding("P2 router -> VIP v6 with anti-spoofing", origin(V6))
+            finding("P2 router -> 192.0.2.131 (backend on beta only) with anti-spoofing and the rule", origin("192.0.2.131"))
             finding("P2 anti-spoofing counters", sh(router, "nft list chain inet as pre | grep -E 'spoof'"))
             # P3: a host-network answer from the VIP (not through Cilium's pod path)
             finding("P3 beta host -> router from the VIP as source (policy routing of the host)", sh(beta, f"ip route get 192.168.1.3 from {V4}; ping -c 2 -W 2 -I {V4} 192.168.1.3 | tail -n 2"))
