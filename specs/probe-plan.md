@@ -84,3 +84,32 @@ gamescope on the Steam Deck.
 Every probe has a verdict line in `specs/evidence/2026-11-30/`, the
 contract's statuses match, `fmt` and `check` pass, everything is
 pushed, and the handoff names part 2 as the next step.
+
+## 5. Round 3 (owner, 2026-11-30)
+
+Decisions T14 to T25 (`specs/use-cases.md` §5.1, §5.2). Same rules as
+§1. Results go to `specs/evidence/2026-11-30/run-r*.md`. Not started
+until the owner says go.
+
+| Probe | What | Feeds | Size |
+| --- | --- | --- | --- |
+| A | A pool of node addresses: `externalTrafficPolicy: Local`, a DaemonSet on 80 and 443, v4 and v6, a sharing key; a second owner of a port refused | DP-K21, T15 | must |
+| B | LB-IPAM reach from the router and from outside, the source address kept | DP-K21 | must |
+| N | The admission rules: no `Local` refused, a reserved port refused, an address outside its pool refused; each with an admitted control | DP-K21, T16 | must |
+| J | BGP graceful-shutdown honoured by the peers; a two-spine drain loses nothing; a `fabric-drain` prototype unit at reboot | DP-F22, T18 | must |
+| K | A kube node drain: the VIP is withdrawn; uncordon only with the marker | DP-F22, T18 | must |
+| L | `admin` reaches ClusterIPs (`bpf-lb-external-clusterip` plus routes); `client` does not | DP-F21, T19 | must |
+| M | A guest in a router zone with `fabric = true` reaches an allowed private LoadBalancer through the router at `client`; another zone and a non-allowed Service refused; the router's resolver answers | T20 | must |
+| P | A minimal border for a routed public block (owned prefix plus return rule, no upstream BGP): `shared-bgp` VIPs reach and replies leave by the border | T25 (open) | should |
+| C | Round-2 fixes in their real form: the FRR `ExecStop` step; the link watcher reapplying one link | DP-F18, DP-F17 | should |
+| F | MTU on smaller underlays (1450, 1460) and a jumbo underlay, T22 rule | DP-F16, T22 | should |
+| G | rke2 with the T22 MTU | DP-F16 | should |
+| H | netif sysctls on NetworkManager links (round-1 gap, probe 24) | DP-N | should |
+| Q1 | `floating-ip` with the fake provider: the holder dies, the address moves to a healthy candidate with a ready pod; source kept | DP-K22 | should |
+| Q2 | Cut the network between candidates: never two holders | DP-K22 | should |
+| Q3 | Provider API down: the address stays; no flapping | DP-K22 | should |
+| Q4 | Provider fidelity: research the hcloud and Robot APIs from their docs; the official `hcloud` CLI works against the mock; both providers pass the contract test | DP-K22, `specs/floating-ip.md` §7 | should |
+| D, E, I | FRR ~5.5 s residual cause; DP-F20 re-measure after T22; probe 18 in round 1's order | DP-F18, DP-F20 | optional |
+
+Shared fixtures where possible: A with B and N; J with K; L with M;
+Q1 to Q3 in one suite.

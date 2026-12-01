@@ -43,7 +43,7 @@ Rules:
 | D59, D56 | A fabric has two roles: `leaf` and `spine`. The graph is derived: every spine pair is linked, every leaf links to its spines, leaves never link to leaves. `access` (what a machine may reach) and `border` (outside traffic) are separate switches. |
 | D47, D51 | Each link between two machines is its own WireGuard interface with one peer. Routing is eBGP with BFD in FRR. There is no iBGP and no route reflector. |
 | D64 | Fabric addresses, ASNs, ports and transfer prefixes are allocated by clan vars, not derived from names. |
-| D1, D41, D42 | Cilium does networking only. Its Gateway and Ingress controllers stay off. Node IPAM serves LoadBalancer Services without a class. servicelb stays off. |
+| D1, D42, T14 | Cilium does networking only. Its Gateway and Ingress controllers stay off. LoadBalancer addresses come from LB-IPAM pools only (T14 replaces D41's Node IPAM): private by default, public by a pool label, public Services always `externalTrafficPolicy: Local`. servicelb stays off. |
 | D58 | The cluster services read one neutral export, `node_transport`, and never ask which service made it. |
 
 ### Safety

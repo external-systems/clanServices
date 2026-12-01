@@ -102,3 +102,13 @@ Runs J to P; one run file each (`run-j.md` ... `run-p.md`).
    as a stated limit, or probe further.
 3. Answer proposed for question 1 (client leaves): their own source class,
    as probed in run M.
+
+### Owner answers after round 2
+
+Recorded as T14 to T25 in `specs/use-cases.md` §5.1 and §5.2: LB-IPAM
+pools only (D41 superseded), every public pool option, two admission
+rules, the FRR restart design, the `fabric-drain` unit, all three access
+levels with ClusterIPs for `admin`, guests through a router zone,
+OpenWrt as a dumb access point, the MTU rule, no DP-F20 floor, and the
+`floating-ip` service (`specs/floating-ip.md`). Open: T25 (a routed
+public block against T8). Round 3 probes: `specs/probe-plan.md` §5.

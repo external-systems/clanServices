@@ -79,7 +79,7 @@ Where each id family lives:
 | D38 | planned | A read-only, no-secrets credential per cluster (`cluster-readonly`). Not in code. | kube | none |
 | D39 | built | Two contracts: bootstrap and data plane. Everything else in the cluster is day-2 and never clan-rendered. | all | scope of the code |
 | D40 | proven | One bootstrap bundle per cluster. A oneshot on the `clusterInit` server applies it with server-side apply at every server start and on every deploy that changes it. It prunes only its own labelled objects. `bootstrap.apply = false` removes the unit. | kube | `<distro>-single`. The GitOps handoff no-op is not proven |
-| D41 | proven | Node IPAM is the default for classless LoadBalancer Services. Explicit pools keep the VIP plane. | kube | `<distro>-data-plane` |
+| D41 | superseded by T14 | Node IPAM is the default for classless LoadBalancer Services. Explicit pools keep the VIP plane. Replaced by LB-IPAM pools only (`specs/use-cases.md` T14, probe 2). | kube | `<distro>-data-plane` |
 | D42 | built | `distroDefaults.enable = false` gives a minimal base: no helm-controller, no Traefik, no distro add-ons. servicelb is off in both modes. | kube | nix-unit; no suite for `true` |
 | D43 | planned | GitOps-neutral control domain (`controlDomain.role = standalone, hub, spoke`). Only a placeholder is in code: the export always says `standalone`. | kube | none |
 | D44 | superseded by specs/testing.md | Test-surface list. Several suites it names never existed (`specs/testing.md` §6). | testing | `specs/testing.md` |
@@ -89,7 +89,7 @@ Where each id family lives:
 | D48 | proven | FRR and Zebra own the routing control plane and the kernel routes. Cilium advertises to local FRR only. No BIRD. | fabric, kube | `routed-fabric`, `<distro>-data-plane` |
 | D49 | proven | Cilium runs native routing, multi-pool, `auto-direct-node-routes = false`. The tunnel half is revoked by D72. | kube | `<distro>-data-plane` |
 | D50 | superseded by specs/netif.md | The inventory owns host networking through `netif`. `specs/netif.md` is the authority where they differ. | netif | `specs/netif.md` |
-| D51 | proven | Derived spine/leaf is the only topology. Spines relay with next-hop-self; leaves never relay. Two spines are the HA profile. No VRRP, no shared gateway VIP. MTU: underlay minus 96, floor 1280. | fabric | `routed-fabric` (spine failure and restore) |
+| D51 | proven | Derived spine/leaf is the only topology. Spines relay with next-hop-self; leaves never relay. Two spines are the HA profile. No VRRP, no shared gateway VIP. MTU: underlay minus 96, floor 1280 (to become minus 80 with the pod MTU 16 below: T22). | fabric | `routed-fabric` (spine failure and restore) |
 | D52 | built | The service name is `routed-fabric`. Its topology rules are D33, D56, D59. | fabric | the tree |
 | D53 | superseded by specs/netif.md | netif is multi-link and multi-instance. Still current here: a machine joins at most one `routed-fabric` instance. | netif, fabric | `specs/netif.md`; eval assertion |
 | D54 | proven | ClusterMesh: full peering by default inside one fabric instance. Selective peers are explicit, symmetric, not transitive, and bound the route policy. Separate fabric instances never mesh. | kube | `<distro>-clustermesh-selective` |
