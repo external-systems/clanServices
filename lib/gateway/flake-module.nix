@@ -101,5 +101,7 @@ in {
       imports = [./tests/vm/wan.nix];
       clan.modules.netif = netif;
     };
+    # round 5: a throwaway probe (edge ECMP to host services)
+    probe-edge-hosts.imports = [(import ./tests/vm/probe-edge-hosts.nix {inherit inputs;})];
   };
 }

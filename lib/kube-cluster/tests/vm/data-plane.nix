@@ -328,7 +328,7 @@
     # tunnels (ei-*) and the border's self link are
     cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} ${fabricLinkZ} ei+";
     # D78: the foreign router may be named in a Service's source ranges
-    nodePorts.allowedSources = routerSources ++ ["198.51.100.7/32" "2001:db8:ff::7/128"];
+    nodePorts.allowedSources = routerSources ++ ["198.51.100.7/32" "2001:db8:ff::7/128" "198.51.100.64/26" "2001:db8:ff::100/120"];
     pools = {
       inherit (fixtures.pools) dataplane floaty;
       nodepool = {
@@ -849,7 +849,7 @@ in {
                         "metadata": {"labels": {"app": "edgeudp", "clan.lol/outside": "allow"}},
                         "spec": {"nodeSelector": {"edge-backend": "yes"}, "terminationGracePeriodSeconds": 1,
                                  "containers": [{"name": "u", "image": "busybox:1.36.1", "command": ["udpsvd", "-E", "0.0.0.0", "9000", "cat"]}]}}}}))
-            ranges = [C4 + "/32", C6 + "/128", "192.168.1.3/32", "2001:db8:1::3/128"]
+            ranges = [C4 + "/32", C6 + "/128", "192.168.1.3/32", "2001:db8:1::3/128", "198.51.100.64/26", "2001:db8:ff::100/120"]
 
             def svc(name, ips, port, target, app, proto="TCP", dual=True):
                 spec = {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
@@ -1245,30 +1245,6 @@ in {
             finding("E8 spread with the border's own pod", tried("E8", lambda: spread("http://172.16.1.100/hostname", 60)))
             finding("E8 v6 home spread", tried("E8b", lambda: spread("http://[2001:db8:5::101]/hostname", 30, CL6)))
 
-            # --- E9: hostile --------------------------------------------------
-            pod_ip = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=beta -o jsonpath='{.items[0].status.podIP}'").strip()
-            cip = alpha.succeed("kubectl get svc edge-a -o jsonpath='{.spec.clusterIP}'").strip()
-            for name, dst, how in [("a pod", pod_ip, f"curl -s --max-time 3 {CL} http://{pod_ip}:8080/get"),
-                                   ("a ClusterIP", cip, f"curl -s --max-time 3 {CL} http://{cip}/get"),
-                                   ("a fabric loopback", "192.168.77.2", f"ping -c 2 -W 1 -I {C4} 192.168.77.2"),
-                                   ("a private VIP", "172.16.1.80", f"curl -s --max-time 3 {CL} http://172.16.1.80/get")]:
-                router.succeed(f"ip route replace {dst}/32 via 192.168.1.1 dev eth1")
-                finding(f"E9 outside -> {name} {dst} through the border (must fail)", sh(router, how + " | head -c 120"))
-                router.succeed(f"ip route del {dst}/32 via 192.168.1.1 dev eth1")
-            before = spoof_drops()
-            zeta.succeed(f"ip route add default dev ei-alpha table 999; ip rule add pref 800 from 192.168.77.3 to {C4} lookup 999")
-            finding("E9 zeta sends a non-public source into its edge tunnel", sh(zeta, f"ping -c 3 -W 1 -I 192.168.77.3 {C4} | tail -n 2"))
-            zeta.succeed(f"ip rule del pref 800 from 192.168.77.3 to {C4} lookup 999; ip route flush table 999")
-            finding("E9 router counters before / after (192.168.77.0/24 seen)", f"{before} || {spoof_drops()}")
-            router.succeed("ip route replace 172.16.1.120/32 via 192.168.1.1 dev eth1")
-            finding("E9 an unused entry address, no unreachable route", sh(router, f"curl -s --max-time 3 {CL} http://172.16.1.120/ -o /dev/null -w '%{{http_code}}'; nft list chain inet spoof pre | grep -o 'packets [0-9]*'"))
-            for b in BORDERS:
-                M[b].succeed("ip route add unreachable 172.16.1.96/27 metric 4000 vrf edge; ip -6 route add unreachable fd11:1::100/120 metric 4000 vrf edge; ip -6 route add unreachable fd11:1::200/120 metric 4000 vrf edge")
-            finding("E9 an unused entry address, with unreachable routes", sh(router, f"curl -s --max-time 3 {CL} http://172.16.1.120/ -o /dev/null -w '%{{http_code}} %{{time_total}}'; nft list chain inet spoof pre | grep -o 'packets [0-9]*'"))
-            router.succeed("ip route del 172.16.1.120/32 via 192.168.1.1 dev eth1")
-            finding("E5 the border's own address still local", sh(router, "ping -c 2 -W 1 192.168.1.1 | tail -n 1; ping -6 -c 2 -W 1 2001:db8:1::1 | tail -n 1"))
-
-            # --- E4: the floating address moves alpha -> beta, with traffic ---
             loop = (
                 "PATH=/run/current-system/sw/bin:$PATH\n"
                 "for i in $(seq 1 $3); do\n"
@@ -1304,28 +1280,6 @@ in {
                     spans.append(round(cur[1] - cur[0] + 0.1, 1))
                 return {"action": str(detail)[:60], "requests": len(rows), "failed": sum(1 for r in rows if r[0] == "bad"), "fail_spans_s": spans, "served_by": nodes}
 
-            def move(entry, old, new):
-                anchors(new, entry, True)
-                holder_route(new, entry, True)
-                provider(entry, new)
-                time.sleep(1)
-                holder_route(old, entry, False)
-                anchors(old, entry, False)
-                return f"{entry}: {old} -> {new}"
-            finding("E4 fip moves alpha -> beta under traffic", loop_run("e4", "http://172.16.1.100/hostname", lambda: move("fip", "alpha", "beta")))
-            time.sleep(5)
-            for n in NODES:
-                finding(f"E4 {n} relay table 4401 after the move", sh(M[n], "ip route show table 4401 | grep -vE 'throw|blackhole'; ip route | grep 192.168.78.1"))
-            finding("E4 beta paths to .100", nexthops("beta", "172.16.1.100"))
-            finding("E4 drops", spoof_drops())
-
-            # --- E11: two holders at once (fip on beta, fsub and home on alpha)
-            finding("E11 fip via beta", tried("E11a", lambda: spread("http://172.16.1.100/hostname", 30)))
-            finding("E11 fsub via alpha", tried("E11b", lambda: spread("http://172.16.1.113/hostname", 30)))
-            finding("E11 home via alpha", tried("E11c", lambda: spread("http://[2001:db8:5::101]/hostname", 30, CL6)))
-            finding("E11 drops", spoof_drops())
-
-            # --- E6: long flows while a backend leaves, and when one joins ---
             flows = (
                 "PATH=/run/current-system/sw/bin:$PATH\n"
                 "for i in $(seq 1 $2); do\n"
@@ -1344,120 +1298,262 @@ in {
                 res = router.succeed(f"sort /tmp/flows-{tag}.out | uniq -c | tr -s ' ' | tr '\\n' ';'").strip()
                 return {"action": detail, "results": res}
             drip = "http://172.16.1.100/drip?duration=9s&numbytes=20&code=200&delay=0s"
-            finding("E6 24 flows (fip on beta; backends alpha beta zeta), zeta's backend leaves", flow_run("e6a", drip, 24, lambda: label("zeta", False), 120))
-            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 2", timeout=120)
-            time.sleep(6)
-            finding("E6 24 flows (backends alpha beta), zeta's backend joins", flow_run("e6b", drip, 24, lambda: label("zeta"), 120))
-            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=180)
-            time.sleep(8)
-            finding("E6 24 flows, nothing changes (control)", flow_run("e6c", drip, 24, lambda: "none", 120))
 
-            # --- E10: FRR restarts (the runtime edge config is re-applied after each)
-            def reapply(n):
-                out = [backend_conf_apply(n)]
-                if n in BORDERS:
-                    out.append(vty(M[n], border_conf(n)))
-                    for e, h in HOLDER.items():
-                        if h == n:
-                            anchors(n, e, True)
-                return out
+            # === round 5 (probe G): what round 4 did not ask ====================
+            # state here: every entry on alpha; backends on alpha (self link), beta, zeta
+            def cpodname(n):
+                return alpha.succeed(f"kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name").strip()
 
-            def backend_conf_apply(n):
-                return vty(M[n], backend_conf(n))
-
-            def gshut_restart(n):
-                M[n].succeed(f"vtysh -c 'configure terminal' -c 'router bgp {asn[n]}' -c 'bgp graceful-shutdown'")
-                if n in BORDERS:
-                    M[n].succeed(f"vtysh -c 'configure terminal' -c 'router bgp {VRF_ASN[n]} vrf edge' -c 'bgp graceful-shutdown'")
-                time.sleep(3)
-                M[n].succeed("systemctl restart frr")
-                M[n].wait_until_succeeds("vtysh -c 'show bgp summary' >/dev/null", timeout=60)
-                return reapply(n)
-            finding("E10 zeta (backend) FRR restart with graceful-shutdown, fip traffic", loop_run("e10a", "http://172.16.1.100/hostname", lambda: gshut_restart("zeta"), settle=20))
-            finding("E10 alpha (holder of fsub) FRR restart with graceful-shutdown, fsub traffic", loop_run("e10b", "http://172.16.1.113/hostname", lambda: gshut_restart("alpha"), settle=25))
-            time.sleep(5)
-            finding("E10 alpha VRF paths after", nexthops("alpha", "172.16.1.113"))
-            finding("E10 beta (holder of fip) FRR restart without graceful-shutdown, fip traffic", loop_run("e10c", "http://172.16.1.100/hostname",
-                    lambda: (M["beta"].succeed("systemctl restart frr"), M["beta"].wait_until_succeeds("vtysh -c 'show bgp summary' >/dev/null", timeout=60), reapply("beta")), settle=25))
-
-            # --- E14: an on-link provider (asks ARP/NDP for the entry): proxy answers
-            router.succeed("ip route replace 172.16.1.112/28 dev eth1; ip neigh flush to 172.16.1.112/28 dev eth1")
-            finding("E14 v4 on-link, no proxy entry (must fail)", tried("E14a", lambda: spread("http://172.16.1.113/hostname", 6)))
-            alpha.succeed("ip neigh add proxy 172.16.1.113 dev eth1")
-            router.succeed("ip neigh flush to 172.16.1.112/28 dev eth1")
-            finding("E14 v4 on-link, proxy ARP for 172.16.1.113 on the holder", tried("E14b", lambda: spread("http://172.16.1.113/hostname", 20)))
-            finding("E14 router's neighbour entry", sh(router, "ip neigh show 172.16.1.113"))
-            router.succeed("ip -6 route replace 2001:db8:5::100/120 dev eth1; ip -6 neigh flush to 2001:db8:5::100/120 dev eth1")
-            finding("E14 v6 on-link, no proxy entry (must fail)", tried("E14c", lambda: spread("http://[2001:db8:5::101]/hostname", 6, CL6)))
-            alpha.succeed("sysctl -qw net.ipv6.conf.eth1.proxy_ndp=1; ip -6 neigh add proxy 2001:db8:5::101 dev eth1")
-            router.succeed("ip -6 neigh flush to 2001:db8:5::100/120 dev eth1")
-            finding("E14 v6 on-link, proxy NDP for 2001:db8:5::101", tried("E14d", lambda: spread("http://[2001:db8:5::101]/hostname", 20, CL6)))
-            finding("E14 v6 diag: router neighbour, alpha proxy entries and sysctls", sh(router, "ip -6 neigh show 2001:db8:5::101; ip -6 route get 2001:db8:5::101") + " || " + sh(alpha, "ip -6 neigh show proxy; sysctl net.ipv6.conf.eth1.proxy_ndp net.ipv6.conf.eth1.forwarding net.ipv6.conf.all.forwarding"))
-            alpha.execute("rm -f /tmp/nd.txt; (timeout 8 tcpdump -nn -i eth1 -c 10 icmp6 > /tmp/nd.txt 2>&1 &)")
-            time.sleep(1)
-            router.execute(f"ip -6 neigh flush to 2001:db8:5::100/120 dev eth1; curl -s -m 3 {CL6} http://[2001:db8:5::101]/hostname")
-            time.sleep(5)
-            finding("E14 v6 diag: ND on alpha's uplink", sh(alpha, "grep -E 'IP6' /tmp/nd.txt | grep -v 3784 | cut -c17-140 | head -n 8", 2000))
-            finding("E14 v6 diag: the router after the answer", sh(router, f"ip -6 neigh show 2001:db8:5::101; curl -s -m 3 {CL6} http://[2001:db8:5::101]/hostname; echo; ip -6 neigh show 2001:db8:5::101"))
-            finding("E14 alpha local table untouched (no local entry address)", sh(alpha, "ip route show table local | grep -cE '172.16.1.11|2001:db8:5' ; ip -6 route show table local | grep -c 2001:db8:5"))
-            alpha.succeed("ip neigh del proxy 172.16.1.113 dev eth1; ip -6 neigh del proxy 2001:db8:5::101 dev eth1")
-            provider("fsub", "alpha")
-            provider("home", "alpha")
-
-            # --- E12: a provider with BGP (simulated): ECMP to both borders ---
-            SPOOF_OFF.add("fsub")
-            anchors("beta", "fsub", True)
-            holder_route("beta", "fsub", True)
-            router.succeed("ip route del 172.16.1.112/28 via 192.168.1.1 dev eth1 || true; ip -6 route del fd11:1::200/120 || true")
-            spoof_apply()
-            router.succeed("systemctl start frr")
-            router.wait_until_succeeds("ip route show 172.16.1.113 | grep -c nexthop | grep -x 2 >/dev/null", timeout=180)
-            finding("E12 router's route to 172.16.1.113", sh(router, "ip route show 172.16.1.113"))
-            for n in NODES:
-                finding(f"E12 {n} return table {RET_T}", sh(M[n], f"ip route show table {RET_T} | grep -vE 'throw|blackhole'"))
-            finding("E12 spread through both borders", tried("E12", lambda: spread("http://172.16.1.113/hostname", 60)))
-            finding("E12 border counters (packets in on eth1 to the entry)", sh(router, "true"))
             for b in BORDERS:
-                finding(f"E12 {b} edge tunnel transfer", sh(M[b], "wg show all transfer | grep -E '^eo-' | tr '\\t' ' '"))
+                M[b].succeed("ip route replace 198.51.100.64/26 via 192.168.1.3 dev eth1; ip -6 route replace 2001:db8:ff::100/120 via 2001:db8:1::3 dev eth1")
 
-            # --- E15: pods' own internet traffic: a normal node uses its uplink; a border uses its VRF
-            router.succeed("mkdir -p /tmp/www && echo ok > /tmp/www/index.html; systemd-run --unit=httpsrv -p WorkingDirectory=/tmp/www -p StandardError=file:/tmp/srv.log $(command -v timeout) 150 $(command -v python3) -m http.server --bind 198.51.100.7 8000")
-            router.wait_until_succeeds("ss -tln | grep ':8000 ' >/dev/null", timeout=30)
-            time.sleep(2)
-            finding("E15 server listening", sh(router, "ss -tln | grep 8000"))
-            for n in ["zeta", "alpha"]:
-                alpha.execute(f"(timeout 30 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor -v > /tmp/eg-{n}.txt 2>&1 &)")
-            time.sleep(2)
-            alpha.succeed("cat > /tmp/etrace.nft <<'EOF'\ntable inet etrace {\n chain pre {\n  type filter hook prerouting priority -350; policy accept;\n  tcp dport 8000 meta nftrace set 1\n  tcp sport 8000 meta nftrace set 1\n }\n chain out {\n  type filter hook output priority -350; policy accept;\n  tcp dport 8000 meta nftrace set 1\n }\n}\nEOF")
-            alpha.succeed("nft -f /tmp/etrace.nft")
-            alpha.execute("rm -f /tmp/etrace.txt; (timeout 25 nft monitor trace > /tmp/etrace.txt 2>&1 &)")
-            router.execute("rm -f /tmp/ec.txt; (timeout 25 tcpdump -nn -i eth1 -c 20 tcp port 8000 > /tmp/ec.txt 2>&1 &)")
-            time.sleep(1)
-            for n in ["zeta", "alpha"]:
-                cpod = alpha.succeed(f"kubectl get pods -l app=client --field-selector spec.nodeName={n} -o jsonpath='{{.items[0].metadata.name}}'").strip()
-                finding(f"E15 {n}'s pod -> 198.51.100.7:8000", sh(alpha, f"kubectl exec {cpod} -- wget -q -T 5 -O - http://198.51.100.7:8000/"))
-                time.sleep(2)
-            time.sleep(3)
-            finding("E15 alpha trace (border pod egress)", sh(alpha, "grep -E 'packet:|verdict|policy' /tmp/etrace.txt | sed -E 's/trace id [0-9a-f]+ //; s/ether [^ ]+ [^ ]+ //g' | cut -c1-170 | uniq -c | head -n 30", 6000))
-            finding("E15 router capture port 8000", sh(router, "grep IP /tmp/ec.txt | cut -c17-140 | head -n 12", 3000))
-            finding("E15 alpha conntrack for :8000", sh(alpha, "cat /proc/net/nf_conntrack 2>/dev/null | grep 'dport=8000' | head -n 4; conntrack -L -p tcp --dport 8000 2>/dev/null | head -n 4"))
-            finding("E15 the sources the internet saw", sh(router, "cat /tmp/srv.log | head -n 6"))
-            time.sleep(3)
-            for n in ["zeta", "alpha"]:
-                finding(f"E15 {n} cilium events for :8000", sh(alpha, f"grep -B1 -A1 ':8000' /tmp/eg-{n}.txt | cut -c1-220 | head -n 12", 3000))
-            finding("E15 policies that select the client pods", sh(alpha, "kubectl get cnp,ccnp,netpol -A --no-headers 2>/dev/null | head -n 12"))
+            def ctl(m, pat):
+                return sh(m, f"(conntrack -L 2>/dev/null || cat /proc/net/nf_conntrack) | grep -c '{pat}'")
 
-            # --- H2: beta alone again (after everything), with a capture at the router
-            label("zeta", False)
-            label("alpha", False)
+            def nft_load(m, name, conf):
+                m.succeed(f"cat > /tmp/{name}.nft <<'EOF'\n{conf}EOF")
+                return sh(m, f"nft -f /tmp/{name}.nft")
+
+            def counters(m, table):
+                return sh(m, f"nft list table {table} | grep counter | sed -E 's/counter packets ([0-9]+) bytes [0-9]+/=\\1/' | tr -s ' ' | tr '\\n' ';'", 1200)
+
+            SELF = {b: [tun(i) for bb, n, i in pairs if bb == b and n == b][0] for b in BORDERS}
+            TUN = {(b, n): tun(i) for b, n, i in pairs}
+
+            # --- G2: does the border track entry flows? ------------------------
+            finding("G2 alpha conntrack max, count", sh(alpha, "sysctl -n net.netfilter.nf_conntrack_max net.netfilter.nf_conntrack_count | tr '\\n' ' '"))
+            finding("G2 alpha conntrack entries dst .100 before", ctl(alpha, "dst=172.16.1.100 "))
+            finding("G2 40 requests to .100 (tracked)", tried("G2a", lambda: spread("http://172.16.1.100/hostname", 40)))
+            finding("G2 alpha conntrack entries dst .100 after 40 requests", ctl(alpha, "dst=172.16.1.100 "))
+            finding("G2 alpha conntrack sample", sh(alpha, "(conntrack -L 2>/dev/null || cat /proc/net/nf_conntrack) | grep 'dst=172.16.1.100 ' | head -n 3", 900))
+            finding("G2 alpha forward hooks", sh(alpha, "nft list ruleset | grep -E 'hook forward' | tr -s ' ' | tr '\\n' ';'", 900))
+            notrack = (
+                "table inet edgenotrack\ndelete table inet edgenotrack\ntable inet edgenotrack {\n chain pre {\n  type filter hook prerouting priority raw; policy accept;\n"
+                "  iifname \"eth1\" ip daddr 172.16.1.96/27 counter notrack\n"
+                "  iifname { \"eo-beta\", \"eo-zeta\", \"eo-alpha\", \"eo-self\", \"edge\" } ip saddr 172.16.1.96/27 counter notrack\n"
+                "  iifname \"eth1\" ip6 daddr fd11:1::200/120 counter notrack\n"
+                "  iifname { \"eo-beta\", \"eo-zeta\", \"eo-alpha\", \"eo-self\", \"edge\" } ip6 saddr fd11:1::200/120 counter notrack\n }\n}\n"
+            )
+            finding("G2 alpha notrack table", nft_load(alpha, "edgenotrack", notrack))
+            g2b = tried("G2b", lambda: spread("http://172.16.1.113/hostname", 40))
+            finding("G2 40 requests to .113 (notrack)", g2b)
+            finding("G2 alpha conntrack entries dst .113 after 40 requests (notrack)", ctl(alpha, "dst=172.16.1.113 "))
+            finding("G2 alpha conntrack sample for .113 (notrack)", sh(alpha, "(conntrack -L 2>/dev/null || cat /proc/net/nf_conntrack) | grep '172.16.1.113' | head -n 4", 1400))
+            finding("G2 alpha: hooks that could track", sh(alpha, "nft list ruleset | grep -E 'hook (prerouting|output) priority' | sort | uniq -c | tr -s ' ' | tr '\\n' ';'; iptables-save -t raw 2>/dev/null | grep -E 'CILIUM|NOTRACK|CT' | head -n 8 | tr '\\n' ';'", 2400))
+            finding("G2 v6 fsub with notrack", tried("G2c", lambda: spread("http://[fd11:1::201]/hostname", 20, CL6)))
+            finding("G2 v6 home (rewritten, still tracked) with notrack", tried("G2d", lambda: spread("http://[2001:db8:5::101]/hostname", 20, CL6)))
+            finding("G2 1 MB TCP and UDP with notrack", sh(router, f"curl -s --max-time 20 {CL} http://172.16.1.113/bytes/1000000 | wc -c; head -c 1200 /dev/zero | tr '\\0' a | timeout 5 nc -u -w 2 -s {C4} 172.16.1.115 9000 | wc -c"))
+            finding("G2 notrack counters", counters(alpha, "inet edgenotrack"))
+            if not g2b or "FAIL" in g2b:
+                finding("G2 notrack removed (it broke the path)", sh(alpha, "nft delete table inet edgenotrack"))
+
+            # --- G1: a forged inside source through an entry address -----------
+            finding("G1 logger", put("edgelog", {"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "edgelog", "namespace": "default"},
+                    "spec": {"selector": {"matchLabels": {"app": "edgelog"}}, "template": {
+                        "metadata": {"labels": {"app": "edgelog", "clan.lol/outside": "allow"}},
+                        "spec": {"nodeSelector": {"edge-backend": "yes"}, "terminationGracePeriodSeconds": 1,
+                                 "containers": [{"name": "u", "image": "busybox:1.36.1", "command": ["udpsvd", "-c", "200", "0.0.0.0", "9001", "sh", "-c", "echo got $(env | grep ADDR | tr '\\n' ' ') >&2"]}]}}}}))
+            lsvc: Any = svc("edge-l", "172.16.1.116", 9001, 9001, "edgelog", "UDP", False)
+            lpod0 = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=beta -o jsonpath='{.items[0].status.podIP}'").strip()
+            lsvc["spec"]["loadBalancerSourceRanges"] = ranges + ["192.168.77.3/32", lpod0 + "/32"]
+            finding("G1 Service that admits the client, one member and one pod", put("edge-l", lsvc))
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgelog --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=300)
+            time.sleep(8)
+            router.succeed("cat > /tmp/udpsend.py <<'EOF'\nimport socket\nimport sys\nfor p in range(46001, 46013):\n    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n    s.bind((sys.argv[1], p))\n    s.sendto(b'x', (sys.argv[2], 9001))\n    s.close()\nEOF")
+            lpod = lpod0
+            finding("G1 the Service", sh(alpha, "kubectl get svc edge-l -o wide --no-headers; kubectl get pods -l app=edgelog -o wide --no-headers | tr -s ' ' | cut -d' ' -f1,3,6,7"))
+            FORGED = {"client (control)": C4, "member fabric address": "192.168.77.3", "pod address": lpod, "outsider not in the ranges (control)": "192.0.2.99"}
+
+            def logged(src):
+                return alpha.succeed(f"kubectl logs -l app=edgelog --prefix --tail=400 2>/dev/null | grep -c 'REMOTEADDR={src}:' || true").strip()
+
+            def forged_round(tag):
+                for what, src in FORGED.items():
+                    if src != C4:
+                        router.succeed(f"ip addr add {src}/32 dev lo")
+                    before = logged(src)
+                    router.succeed(f"python3 /tmp/udpsend.py {src} 172.16.1.116")
+                    time.sleep(3)
+                    finding(f"G1 {tag}: 12 datagrams from {what} {src}: logged by the pods", f"{before} -> {logged(src)}")
+                    if src != C4:
+                        router.succeed(f"ip addr del {src}/32 dev lo")
+            finding("G1 logger sample", sh(alpha, "kubectl logs -l app=edgelog --prefix --tail=3 2>&1 | cut -c1-200"))
+            forged_round("no border guard")
+            finding("G1 logger sample after", sh(alpha, "kubectl logs -l app=edgelog --prefix --tail=4 2>&1 | cut -c1-200"))
+            guard = (
+                "table inet edgeguard\ndelete table inet edgeguard\ntable inet edgeguard {\n chain pre {\n  type filter hook prerouting priority -310; policy accept;\n"
+                "  iifname \"eth1\" ip daddr 172.16.1.96/27 ip saddr { 192.168.77.0/24, 10.0.0.0/8, 172.16.0.0/12, 198.19.0.0/16 } counter drop\n"
+                "  iifname \"eth1\" ip6 daddr { fd11:1::100/120, fd11:1::200/120, 2001:db8:5::100/120 } ip6 saddr fd00::/8 counter drop\n }\n}\n"
+            )
+            finding("G1 alpha border guard", nft_load(alpha, "edgeguard", guard))
+            forged_round("border guard")
+            finding("G1 border guard counters", counters(alpha, "inet edgeguard"))
+            finding("G1 spread with the guard (control)", tried("G1c", lambda: spread("http://172.16.1.100/hostname", 20)))
+
+            # --- G6: resilient next-hop group on the border ---------------------
+            nh = {"beta": (900011, TUN[("alpha", "beta")][1], "eo-beta"), "zeta": (900012, TUN[("alpha", "zeta")][1], "eo-zeta"), "alpha": (900013, SELF["alpha"][1], "eo-self")}
+            for n, (i, gw, dev) in nh.items():
+                finding(f"G6 nexthop {n}", sh(alpha, f"ip nexthop add id {i} via {gw} dev {dev}"))
+            RES = "type resilient buckets 128 idle_timer 60 unbalanced_timer 0"
+            finding("G6 resilient group", sh(alpha, f"ip nexthop add id 900100 group 900011/900012/900013 {RES}; ip nexthop add id 900101 group 900011/900012/900013; ip nexthop show | tr '\\n' ';'", 900))
+            g6code = alpha.execute("ip route add 172.16.1.100/32 nhid 900100 table 4299 && ip rule add pref 890 iif eth1 to 172.16.1.100 lookup 4299")[0]
+            RT = "table 4299" if g6code == 0 else "table 4300 metric 1"
+            RTS = RT.split(" metric")[0]
+            if g6code != 0:
+                finding("G6 a table outside the VRF refused the group; route in the VRF table instead", sh(alpha, f"ip route add 172.16.1.100/32 nhid 900100 {RT}"))
+            finding("G6 route", sh(alpha, f"ip route show {RTS} | grep 172.16.1.100; ip route get 172.16.1.100 from 198.51.100.7 iif eth1"))
+            finding("G6 spread over the resilient group", tried("G6s", lambda: spread("http://172.16.1.100/hostname", 60)))
+            finding("G6 buckets per nexthop", sh(alpha, "ip nexthop bucket show id 900100 | grep -oE 'nhid [0-9]+' | sort | uniq -c | tr '\\n' ';'"))
+            finding("G6 resilient: 24 flows, nothing changes (control)", flow_run("g6c", drip, 24, lambda: "none", 120))
+            finding("G6 resilient: 24 flows, zeta leaves the group (its pod stays)", flow_run("g6a", drip, 24, lambda: sh(alpha, f"ip nexthop replace id 900100 group 900011/900013 {RES}"), 120))
+            finding("G6 buckets per nexthop after the leave", sh(alpha, "ip nexthop bucket show id 900100 | grep -oE 'nhid [0-9]+' | sort | uniq -c | tr '\\n' ';'"))
+            finding("G6 resilient: 24 flows, zeta joins the group", flow_run("g6b", drip, 24, lambda: sh(alpha, f"ip nexthop replace id 900100 group 900011/900012/900013 {RES}"), 120))
+            time.sleep(3)
+            finding("G6 buckets per nexthop after the join, flows ended", sh(alpha, "ip nexthop bucket show id 900100 | grep -oE 'nhid [0-9]+' | sort | uniq -c | tr '\\n' ';'"))
+            finding("G6 switch to the plain group", sh(alpha, f"ip route replace 172.16.1.100/32 nhid 900101 {RT}; ip route show {RTS} | grep 172.16.1.100"))
+            finding("G6 plain: 24 flows, nothing changes (control)", flow_run("g6f", drip, 24, lambda: "none", 120))
+            finding("G6 plain: 24 flows, zeta leaves the group (its pod stays)", flow_run("g6d", drip, 24, lambda: sh(alpha, "ip nexthop replace id 900101 group 900011/900013"), 120))
+            finding("G6 plain: 24 flows, zeta joins the group", flow_run("g6e", drip, 24, lambda: sh(alpha, "ip nexthop replace id 900101 group 900011/900012/900013"), 120))
+            finding("G6 cleanup", sh(alpha, f"ip rule del pref 890; ip route del 172.16.1.100/32 {RT}; ip nexthop del id 900100; ip nexthop del id 900101; for i in 900011 900012 900013; do ip nexthop del id $i; done; ip nexthop show | wc -l"))
+
+            # --- G4: path MTU discovery through the border's ECMP ---------------
+            router.succeed(
+                "ip netns add cl && ip link add cl0 type veth peer name cl1 netns cl && ip addr add 198.51.100.65/26 dev cl0 && ip -6 addr add 2001:db8:ff::101/120 dev cl0 nodad && ip link set cl0 up"
+                " && ip netns exec cl ip link set lo up && ip netns exec cl ip link set cl1 up"
+                " && for i in 71 72 73 74 75 76; do ip netns exec cl ip addr add 198.51.100.$i/26 dev cl1; ip netns exec cl ip -6 addr add 2001:db8:ff::1$i/120 dev cl1 nodad; done"
+                " && ip netns exec cl ip route add default via 198.51.100.65 && ip netns exec cl ip -6 route add default via 2001:db8:ff::101"
+                " && sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1"
+            )
+            router.succeed("cat > /tmp/icmpcount.nft <<'EOF'\ntable inet icmpcount {\n chain out {\n  type filter hook output priority 0; policy accept;\n  icmp type destination-unreachable icmp code 4 counter\n  icmpv6 type packet-too-big counter\n }\n}\nEOF")
+            router.succeed("nft -f /tmp/icmpcount.nft")
+
+            def limit(i):
+                router.succeed(f"ip route replace 198.51.100.{i}/32 dev cl0 mtu 1300 && ip -6 route replace 2001:db8:ff::1{i}/128 dev cl0 mtu 1300")
+
+            def downloads(i, count=9, v6=False):
+                src = f"2001:db8:ff::1{i}" if v6 else f"198.51.100.{i}"
+                url = "http://[fd11:1::201]/bytes/300000" if v6 else "http://172.16.1.100/bytes/300000"
+                out = router.execute(f"for p in $(seq 47001 {47000 + count}); do ip netns exec cl curl -s --max-time 6 --interface {src} --local-port $p -o /dev/null -w '%{{size_download}} ' {url}; done")[1].split()
+                return {"complete": sum(1 for s in out if s == "300000"), "of": count, "sizes": sorted(set(out))[:6], "router icmp": counters(router, "inet icmpcount")}
+
+            finding("G4 control, no small hop: v4", downloads(71))
+            finding("G4 control, no small hop: v6", downloads(71, v6=True))
+            finding("G4 the client's SYN and the backend's packets (capture at the router)", sh(router, "(timeout 6 tcpdump -nn -i cl0 -c 6 'tcp[tcpflags] & tcp-syn != 0 or greater 1300' 2>/dev/null &) ; sleep 1; ip netns exec cl curl -s --max-time 4 --interface 198.51.100.71 -o /dev/null http://172.16.1.100/bytes/100000; sleep 5", 1500))
+            for n in ["alpha", "beta"]:
+                label(n, False)
             alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 1", timeout=120)
+            time.sleep(8)
+            limit(72)
+            alpha.execute(f"(timeout 40 kubectl -n kube-system exec {cpodname('zeta')} -c cilium-agent -- cilium-dbg monitor --type drop > /tmp/g4-drop.txt 2>&1 &)")
+            time.sleep(2)
+            finding("G4 a 1300 hop, one backend (zeta): v4", downloads(72, 5))
+            finding("G4 a 1300 hop, one backend (zeta): v6", downloads(72, 5, v6=True))
+            finding("G4 zeta cilium drops", sh(alpha, "grep -vE '^(Listening|Press)' /tmp/g4-drop.txt | grep -iE 'icmp|198.51.100|2001:db8:ff' | cut -c1-220 | head -n 8", 2400))
+            zpod = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].metadata.name}'").strip()
+            zpid = zeta.execute(f"{cri} inspect $({cri} ps -q --label io.kubernetes.pod.name={zpod} | head -n 1) | jq -r .info.pid")[1].strip()
+            finding("G4 zeta's pod: learned path MTU", sh(zeta, f"nsenter -t {zpid} -n ip route get 198.51.100.72; nsenter -t {zpid} -n ip -6 route get 2001:db8:ff::172; nsenter -t {zpid} -n ip link show eth0 | grep -o 'mtu [0-9]*'", 900))
+            for n in ["alpha", "beta"]:
+                label(n)
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=180)
+            time.sleep(10)
+            limit(73)
+            finding("G4 a 1300 hop, three backends, L4 hash: v4", downloads(73))
+            finding("G4 a 1300 hop, three backends, L4 hash: v6", downloads(73, v6=True))
+            dup = "table ip edgepmtu\ndelete table ip edgepmtu\ntable ip edgepmtu {\n chain pre {\n  type filter hook prerouting priority -150; policy accept;\n"
+            dup6 = "table ip6 edgepmtu\ndelete table ip6 edgepmtu\ntable ip6 edgepmtu {\n chain pre {\n  type filter hook prerouting priority -150; policy accept;\n"
+            for n, (i, gw, dev) in nh.items():
+                gw6 = (SELF["alpha"] if n == "alpha" else TUN[("alpha", n)])[3]
+                dup += f"  iifname \"eth1\" ip daddr 172.16.1.96/27 icmp type destination-unreachable icmp code 4 counter dup to {gw} device \"{dev}\"\n"
+                dup6 += f"  iifname \"eth1\" ip6 daddr fd11:1::200/120 icmpv6 type packet-too-big counter dup to {gw6} device \"{dev}\"\n"
+            finding("G4 alpha: copy 'too big' errors to every backend", nft_load(alpha, "edgepmtu", dup + " }\n}\n") + " " + nft_load(alpha, "edgepmtu6", dup6 + " }\n}\n"))
+            limit(74)
+            finding("G4 a 1300 hop, three backends, errors copied: v4", downloads(74))
+            finding("G4 a 1300 hop, three backends, errors copied: v6", downloads(74, v6=True))
+            finding("G4 copy counters", counters(alpha, "ip edgepmtu") + " " + counters(alpha, "ip6 edgepmtu"))
+            alpha.execute("nft delete table ip edgepmtu; nft delete table ip6 edgepmtu")
+            finding("G4 alpha: L3 hash (policy 0)", sh(alpha, "sysctl -w net.ipv4.fib_multipath_hash_policy=0 net.ipv6.fib_multipath_hash_policy=0 | tr '\\n' ' '"))
+            limit(75)
+            finding("G4 a 1300 hop, three backends, L3 hash: v4", downloads(75))
+            finding("G4 a 1300 hop, three backends, L3 hash: v6", downloads(75, v6=True))
+            finding("G4 L3 hash: spread of one client", tried("G4s", lambda: spread("http://172.16.1.100/hostname", 30)))
+            alpha.succeed("sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1")
+            clamp = (
+                "table inet edgemss\ndelete table inet edgemss\ntable inet edgemss {\n chain fw {\n  type filter hook forward priority mangle; policy accept;\n"
+                "  iifname \"eth1\" ip daddr 172.16.1.96/27 tcp flags syn tcp option maxseg size set 1240 counter\n"
+                "  iifname \"eth1\" ip6 daddr fd11:1::200/120 tcp flags syn tcp option maxseg size set 1220 counter\n }\n}\n"
+            )
+            finding("G4 alpha: clamp the client's MSS to 1240 / 1220", nft_load(alpha, "edgemss", clamp))
+            limit(76)
+            finding("G4 a 1300 hop, three backends, L4 hash, MSS clamped at the border: v4", downloads(76))
+            finding("G4 a 1300 hop, three backends, L4 hash, MSS clamped at the border: v6", downloads(76, v6=True))
+            finding("G4 clamp counters", counters(alpha, "inet edgemss"))
+            alpha.execute("nft delete table inet edgemss")
+
+            # --- G3: a backend dies hard (no goodbye) ---------------------------
+            zeta.succeed("cat > /tmp/dead.nft <<'EOF'\ntable inet dead {\n chain pre {\n  type filter hook prerouting priority -500; policy accept;\n  iifname \"eth1\" counter drop\n }\n chain post {\n  type filter hook postrouting priority 500; policy accept;\n  oifname \"eth1\" counter drop\n }\n}\nEOF")
+
+            def cut_off(seconds):
+                # the driver's block() does not cut this NIC: drop everything on the uplink instead
+                zeta.succeed("nft -f /tmp/dead.nft")
+                time.sleep(seconds)
+                out = zeta.succeed("nft list table inet dead | grep -oE 'packets [0-9]+' | tr '\\n' ' '; nft delete table inet dead").strip()
+                return f"zeta cut off for {seconds} s (dropped: {out})"
+
+            # --- G7: a border that sends what it should not (a compromised or misconfigured border)
+            zt = TUN[("alpha", "zeta")]
+            zpodip = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].status.podIP}'").strip()
+            ptmpl = json.loads(json.dumps(tmpl))
+            ptmpl["metadata"]["labels"]["app"] = "edgeplain"
+            ptmpl["metadata"]["labels"].pop("clan.lol/outside", None)
+            finding("G7 a workload without the outside label", put("edgeplain", {"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "edgeplain", "namespace": "default"},
+                    "spec": {"selector": {"matchLabels": {"app": "edgeplain"}}, "template": ptmpl}}))
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeplain --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=300)
+            time.sleep(6)
+            plain = alpha.succeed("kubectl get pods -l app=edgeplain --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].status.podIP}'").strip()
+            finding("G7 pod labels (edgeweb, edgeplain)", sh(alpha, "kubectl get pods -l 'app in (edgeweb,edgeplain)' --field-selector spec.nodeName=zeta -o jsonpath='{range .items[*]}{.metadata.labels}{\"\\n\"}{end}'", 900))
+            finding("G7 the border widens its own allowed-ips (a compromised border can)", sh(alpha, "wg set eo-zeta peer $(wg show eo-zeta peers) allowed-ips 0.0.0.0/0,::/0; wg show eo-zeta allowed-ips | cut -f2"))
+            cip = alpha.succeed("kubectl get svc edge-a -o jsonpath='{.spec.clusterIP}'").strip()
+            for what, dst, port in [("zeta's public backend pod (labelled outside=allow)", zpodip, 8080), ("zeta's unlabelled pod", plain, 8080), ("a ClusterIP", cip, 80), ("zeta's fabric address, the kubelet", FAB4["zeta"], 10250), ("zeta's fabric address, ssh", FAB4["zeta"], 22)]:
+                alpha.execute(f"ip route replace {dst}/32 via {zt[1]} dev eo-zeta table 4300")
+                finding(f"G7 the border sends into the edge tunnel to {what} {dst}:{port}", sh(alpha, f"ip vrf exec edge curl -sk -o /dev/null --max-time 3 --interface eo-zeta -w '%{{http_code}} %{{errormsg}}' http://{dst}:{port}/ | cut -c1-80"))
+                alpha.execute(f"ip route del {dst}/32 table 4300")
+            alpha.execute(f"ip route replace 172.16.1.113/32 via {zt[1]} dev eo-zeta table 4299; ip rule add pref 889 oif eo-zeta to 172.16.1.113 lookup 4299")
+            finding("G7 control: the border reaches the entry address the same way", sh(alpha, "ip vrf exec edge curl -s --max-time 3 --interface eo-zeta http://172.16.1.113/hostname | cut -c1-60"))
+            alpha.execute("ip rule del pref 889; ip route flush table 4299")
+            finding("G7 allowed-ips restored", sh(alpha, f"wg set eo-zeta peer $(wg show eo-zeta peers) allowed-ips {zt[1]}/32,{zt[3]}/128,172.16.1.96/27,fd11:1::100/120,fd11:1::200/120; wg show eo-zeta allowed-ips | cut -f2"))
+
+            # --- G8: a backend's Cilium agent restarts --------------------------
+            def agent_restart():
+                alpha.succeed("kubectl -n kube-system delete pod -l k8s-app=cilium --field-selector spec.nodeName=zeta --wait=false")
+                rows = []
+                for sec in range(0, 30, 3):
+                    rows.append(f"t+{sec}s paths=" + alpha.succeed("ip route show vrf edge 172.16.1.113 | grep -c nexthop || true").strip())
+                    time.sleep(3)
+                return " ".join(rows)
+
+            finding("G8 zeta's Cilium agent restarts under traffic", loop_run("g8a", "http://172.16.1.113/hostname", agent_restart, 600, 10))
+            alpha.wait_until_succeeds("kubectl -n kube-system rollout status ds/cilium --timeout=20s", timeout=300)
+            time.sleep(10)
+            finding("G8 24 flows while zeta's agent restarts", flow_run("g8b", "http://172.16.1.113/drip?duration=9s&numbytes=20&code=200&delay=0s", 24, lambda: alpha.succeed("kubectl -n kube-system delete pod -l k8s-app=cilium --field-selector spec.nodeName=zeta --wait=false").strip(), 120))
+            alpha.wait_until_succeeds("kubectl -n kube-system rollout status ds/cilium --timeout=20s", timeout=300)
+            time.sleep(15)
+            finding("G8 spread after the restarts", tried("G8s", lambda: spread("http://172.16.1.113/hostname", 30)))
+
+            finding("G3 paths before", nexthops("alpha", "172.16.1.113"))
+            finding("G3 zeta cut off, edge sessions with timers 3 9", loop_run("g3a", "http://172.16.1.113/hostname", lambda: cut_off(14), 600, 14))
+            time.sleep(25)
+            finding("G3 paths after zeta is back", nexthops("alpha", "172.16.1.113"))
+            for m in M.values():
+                sh(m, "for i in 'ei-*' 'eo-*' edge; do nft add rule inet nixos-fw input-allow iifname \"$i\" udp dport { 3784, 4784 } accept; done")
+            zb = TUN[("alpha", "zeta")]
+            finding("G3 BFD on alpha's sessions to zeta", vty(alpha, f"router bgp {VRF_ASN['alpha']} vrf edge\n neighbor {zb[1]} bfd\n neighbor {zb[3]} bfd\nexit"))
+            finding("G3 BFD on zeta's sessions to alpha", vty(zeta, f"router bgp {asn['zeta']}\n neighbor {zb[0]} bfd\n neighbor {zb[2]} bfd\nexit"))
             time.sleep(12)
-            router.execute("rm -f /tmp/rc.txt; (timeout 14 tcpdump -nn -i eth1 -c 24 'host 198.51.100.7 and tcp port 80' > /tmp/rc.txt 2>&1 &)")
-            time.sleep(1)
-            finding("H2 beta alone (fip on beta, fsub on alpha): fip", tried("H2a", lambda: spread("http://172.16.1.100/hostname", 8)))
-            finding("H2 beta alone: fsub", tried("H2b", lambda: spread("http://172.16.1.113/hostname", 8)))
-            time.sleep(3)
-            finding("H2 router capture", sh(router, "grep IP /tmp/rc.txt | cut -c17-150 | head -n 12", 3000))
+            finding("G3 alpha BFD peers", sh(alpha, f"vtysh -c 'show bfd peers brief' | grep -E '10.250|fd00:250' | head -n 6; vtysh -c 'show bgp vrf edge neighbors {zb[1]}' | grep -iE 'bfd|Detect' | head -n 4", 1500))
+            finding("G3 zeta cut off, edge sessions with BFD", loop_run("g3b", "http://172.16.1.113/hostname", lambda: cut_off(14), 600, 14))
+            time.sleep(25)
+            finding("G3 paths after zeta is back (BFD)", nexthops("alpha", "172.16.1.113"))
+            finding("G3 spread at the end", tried("G3s", lambda: spread("http://172.16.1.113/hostname", 30)))
 
             # --- end: drops and counters --------------------------------------
             for n in NODES:
