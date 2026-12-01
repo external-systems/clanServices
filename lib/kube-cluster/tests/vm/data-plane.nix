@@ -1328,19 +1328,19 @@ in {
             flows = (
                 "PATH=/run/current-system/sw/bin:$PATH\n"
                 "for i in $(seq 1 $2); do\n"
-                "  curl -s --max-time 60 --interface 198.51.100.7 -o /dev/null -w '%{http_code}:%{size_download}\\n' \"$1\" >> /tmp/flows.out &\n"
+                "  curl -s --max-time 60 --interface 198.51.100.7 -o /dev/null -w '%{http_code}:%{size_download}\\n' \"$1\" >> /tmp/flows-$3.out &\n"
                 "done\n"
                 "wait\n"
             )
             router.succeed(f"cat > /tmp/flows.sh <<'EOF'\n{flows}EOF")
 
             def flow_run(tag, url, count, action, wait_s):
-                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/flows.out")
-                router.succeed(f"systemd-run --unit={tag} $(command -v bash) /tmp/flows.sh '{url}' {count}")
+                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/flows-{tag}.out")
+                router.succeed(f"systemd-run --unit={tag} $(command -v bash) /tmp/flows.sh '{url}' {count} {tag}")
                 time.sleep(3)
                 detail = tried(f"{tag} action", action)
-                router.wait_until_succeeds(f"test $(wc -l < /tmp/flows.out) -ge {count}", timeout=wait_s)
-                res = router.succeed("sort /tmp/flows.out | uniq -c | tr -s ' ' | tr '\\n' ';'").strip()
+                router.wait_until_succeeds(f"test $(wc -l < /tmp/flows-{tag}.out) -ge {count}", timeout=wait_s)
+                res = router.succeed(f"sort /tmp/flows-{tag}.out | uniq -c | tr -s ' ' | tr '\\n' ';'").strip()
                 return {"action": detail, "results": res}
             drip = "http://172.16.1.100/drip?duration=9s&numbytes=20&code=200&delay=0s"
             finding("E6 24 flows (fip on beta; backends alpha beta zeta), zeta's backend leaves", flow_run("e6a", drip, 24, lambda: label("zeta", False), 120))
@@ -1394,7 +1394,8 @@ in {
             time.sleep(1)
             router.execute(f"ip -6 neigh flush to 2001:db8:5::100/120 dev eth1; curl -s -m 3 {CL6} http://[2001:db8:5::101]/hostname")
             time.sleep(5)
-            finding("E14 v6 diag: ND on alpha's uplink", sh(alpha, "grep -E 'IP6' /tmp/nd.txt | cut -c17-140 | head -n 8", 2000))
+            finding("E14 v6 diag: ND on alpha's uplink", sh(alpha, "grep -E 'IP6' /tmp/nd.txt | grep -v 3784 | cut -c17-140 | head -n 8", 2000))
+            finding("E14 v6 diag: the router after the answer", sh(router, f"ip -6 neigh show 2001:db8:5::101; curl -s -m 3 {CL6} http://[2001:db8:5::101]/hostname; echo; ip -6 neigh show 2001:db8:5::101"))
             finding("E14 alpha local table untouched (no local entry address)", sh(alpha, "ip route show table local | grep -cE '172.16.1.11|2001:db8:5' ; ip -6 route show table local | grep -c 2001:db8:5"))
             alpha.succeed("ip neigh del proxy 172.16.1.113 dev eth1; ip -6 neigh del proxy 2001:db8:5::101 dev eth1")
             provider("fsub", "alpha")
@@ -1422,10 +1423,17 @@ in {
             time.sleep(2)
             finding("E15 server listening", sh(router, "ss -tln | grep 8000"))
             for n in ["zeta", "alpha"]:
+                alpha.execute(f"(timeout 30 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor -v > /tmp/eg-{n}.txt 2>&1 &)")
+            time.sleep(2)
+            for n in ["zeta", "alpha"]:
                 cpod = alpha.succeed(f"kubectl get pods -l app=client --field-selector spec.nodeName={n} -o jsonpath='{{.items[0].metadata.name}}'").strip()
                 finding(f"E15 {n}'s pod -> 198.51.100.7:8000", sh(alpha, f"kubectl exec {cpod} -- wget -q -T 5 -O - http://198.51.100.7:8000/"))
                 time.sleep(1)
             finding("E15 the sources the internet saw", sh(router, "cat /tmp/srv.log | head -n 6"))
+            time.sleep(3)
+            for n in ["zeta", "alpha"]:
+                finding(f"E15 {n} cilium events for :8000", sh(alpha, f"grep -B1 -A1 ':8000' /tmp/eg-{n}.txt | cut -c1-220 | head -n 12", 3000))
+            finding("E15 policies that select the client pods", sh(alpha, "kubectl get cnp,ccnp,netpol -A --no-headers 2>/dev/null | head -n 12"))
 
             # --- H2: beta alone again (after everything), with a capture at the router
             label("zeta", False)
