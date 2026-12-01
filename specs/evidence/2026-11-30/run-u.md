@@ -10,7 +10,8 @@
 | # | Result | Note |
 |---|---|---|
 | 1 | **passed** (366 s; the probe prints, asserts nothing) | raw: `run-u-1.txt` |
-| 2 | **passed** (536 s) | raw: `run-u-2.txt`. The drop point and the candidate fix |
+| 2 | **passed** (536 s) | raw: `run-u-2.txt`. The drop point and the candidate fix (both zones as devices) |
+| 3 | **passed** (541 s) | raw: `run-u-3.txt`. Only the fabric zone as a device |
 
 ## Probe M (run 1): VERIFIED-VM: **gap**
 
@@ -75,3 +76,21 @@ Design input (T20, UC2):
   run M. Not booted together in this round.
 - Split DNS: the router's `dns.records` (G14) answers local names; no
   public record needed.
+
+## Probe M (run 3): only the `fabric = true` zone as a Cilium device (VERIFIED-VM): fix HELD
+
+| With only eth3 (home, `fabric = true`) added | Result |
+|---|---|
+| guest -> VIP, labelled backend, ranges = the zone | **answered** |
+| guest -> VIP, unlabelled backend | dropped (H21) |
+| guest -> VIP whose ranges do not name the zone | dropped |
+| servers-zone host -> its own VIP (`.97`) | dropped: zone `servers` is no fabric zone and not a device, so no VIP service there (consistent: only fabric zones are inside) |
+| the router's refusals, H21 | **all held** |
+
+- The pod-to-guest source check (U4) captured nothing (the guest's
+  tcpdump saw no SYN from the pod's `wget`): not a result. Part 2 checks
+  whether pods leaving by a fabric zone link are masqueraded (Cilium
+  lists eth3 under `Masquerading`).
+
+Design input (T20): on a router that is a kube node, each `fabric = true`
+zone link is a Cilium device; other zones are not.
