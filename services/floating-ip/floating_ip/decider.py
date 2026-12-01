@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""floating-ip decider (PROTOTYPE, round 3, specs/floating-ip.md section 4).
+
+    decider.py <config.json>
+
+config.json:
+  {"instance": "web", "node": "beta", "target": "102",
+   "addresses": ["203.0.113.10"],
+   "provider": ["python3", "/etc/floating-ip/providers.py", "hcloud"],
+   "service": {"namespace": "default", "name": "web"},
+   "lease": {"namespace": "kube-system", "duration": 15, "renew_deadline": 10, "tick": 2},
+   "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/etc/floating-ip/kubeconfig"}
+
+Rules:
+- Only the Lease holder calls `move`, and only within renew_deadline of
+  its last successful renew (self-fencing: a holder that lost the API
+  never acts on a stale view).
+- A candidate takes the Lease only when it is healthy (node Ready and a
+  ready local endpoint of the Service) and the Lease is free or expired
+  (hysteresis = the lease duration). A holder that turns unhealthy
+  releases the Lease.
+- The provider is the truth: read `holder` at takeover, then every
+  verify_every seconds; `move` only when it differs from our target.
+- Fail static: a provider or API error never releases the address;
+  retries back off up to 60 s.
+"""
+
+import datetime
+import json
+import os
+import subprocess
+import sys
+import time
+
+CFG = json.load(open(sys.argv[1], encoding="utf-8"))
+LEASE = f"floating-ip-{CFG['instance']}"
+NS = CFG["lease"]["namespace"]
+ME = CFG["node"]
+
+
+def log(msg):
+    print(f"{time.strftime('%H:%M:%S')} {ME} {msg}", flush=True)
+
+
+def kubectl(*args, stdin=None, timeout=8):
+    env = dict(os.environ, KUBECONFIG=CFG["kubeconfig"])
+    proc = subprocess.run(["kubectl", "--request-timeout=5s", *args], input=stdin, capture_output=True, text=True,
+                          env=env, timeout=timeout)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def stamp(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def parse(s):
+    return datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
+
+
+def healthy():
+    rc, out, _ = kubectl("get", "node", ME, "-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
+    if rc != 0 or out.strip() != "True":
+        return False, f"node not Ready ({out.strip() or rc})"
+    svc = CFG["service"]
+    rc, out, _ = kubectl("-n", svc["namespace"], "get", "endpointslices", "-l", f"kubernetes.io/service-name={svc['name']}", "-o", "json")
+    if rc != 0:
+        return False, "endpointslices unreadable"
+    for item in json.loads(out).get("items", []):
+        for ep in item.get("endpoints") or []:
+            if ep.get("nodeName") == ME and (ep.get("conditions") or {}).get("ready"):
+                return True, "ok"
+    return False, "no ready local endpoint"
+
+
+def read_lease():
+    rc, out, err = kubectl("-n", NS, "get", "lease", LEASE, "-o", "json")
+    if rc != 0:
+        if "NotFound" in err:
+            return None, None
+        raise RuntimeError(f"lease unreadable: {err.strip()[:120]}")
+    obj = json.loads(out)
+    return obj, obj["metadata"]["resourceVersion"]
+
+
+def write_lease(obj, holder):
+    spec = obj.setdefault("spec", {})
+    if holder and spec.get("holderIdentity") != holder:
+        spec["acquireTime"] = stamp(now())
+    spec["holderIdentity"] = holder
+    spec["leaseDurationSeconds"] = CFG["lease"]["duration"]
+    spec["renewTime"] = stamp(now())
+    verb = "replace" if obj.get("metadata", {}).get("resourceVersion") else "create"
+    rc, _, err = kubectl(verb, "-f", "-", stdin=json.dumps(obj))
+    return rc == 0, err.strip()[:160]
+
+
+def provider(*args):
+    cmd = CFG["provider"] + list(args)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=CFG["provider_timeout"])
+    except subprocess.TimeoutExpired:
+        return 75, "", "timeout"
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[:200]
+
+
+def main():
+    tick = CFG["lease"]["tick"]
+    holding = False
+    last_renew = 0.0
+    verified = {}
+    backoff = 0
+    next_try = 0.0
+    log(f"start: target {CFG['target']} addresses {CFG['addresses']}")
+    while True:
+        time.sleep(tick)
+        try:
+            ok, why = healthy()
+        except Exception as error:
+            ok, why = False, f"health check failed: {error}"
+        try:
+            lease, rv = read_lease()
+        except Exception as error:
+            if holding and time.time() - last_renew > CFG["lease"]["renew_deadline"]:
+                holding = False
+                log(f"self-fence: cannot renew for {CFG['lease']['renew_deadline']} s ({error})")
+            continue
+        holder = (lease or {}).get("spec", {}).get("holderIdentity")
+        renew = (lease or {}).get("spec", {}).get("renewTime")
+        expired = renew is None or (now() - parse(renew)).total_seconds() > CFG["lease"]["duration"]
+        if holder == ME:
+            if not ok:
+                good, err = write_lease(lease, "")
+                holding = False
+                log(f"release: {why} (written: {good} {err})")
+                continue
+            good, err = write_lease(lease, ME)
+            if good:
+                last_renew = time.time()
+                if not holding:
+                    log("holding (renewed)")
+                holding = True
+            elif time.time() - last_renew > CFG["lease"]["renew_deadline"]:
+                holding = False
+                log(f"self-fence: renew failed: {err}")
+                continue
+        elif ok and (not holder or expired):
+            obj = lease or {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": {"name": LEASE, "namespace": NS}}
+            prev = holder or "-"
+            good, err = write_lease(obj, ME)
+            if good:
+                holding = True
+                last_renew = time.time()
+                verified = {}
+                log(f"acquired lease (previous holder {prev}, expired {expired})")
+            else:
+                log(f"acquire lost the race: {err}")
+            continue
+        else:
+            if holding:
+                log(f"not the holder any more (holder {holder})")
+            holding = False
+            continue
+        # the holder: make the provider point at us
+        if not holding or time.time() - last_renew > CFG["lease"]["renew_deadline"] or time.time() < next_try:
+            continue
+        for addr in CFG["addresses"]:
+            if time.time() - verified.get(addr, 0) < CFG["verify_every"]:
+                continue
+            rc, out, err = provider("holder", addr)
+            if rc != 0:
+                backoff = min(60, max(2, backoff * 2))
+                next_try = time.time() + backoff
+                log(f"provider holder {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
+                break
+            current = json.loads(out).get("target")
+            if current == CFG["target"]:
+                verified[addr] = time.time()
+                backoff = 0
+                continue
+            if time.time() - last_renew > CFG["lease"]["renew_deadline"]:
+                break
+            rc, _, err = provider("move", addr, CFG["target"])
+            if rc == 0:
+                verified[addr] = time.time()
+                backoff = 0
+                log(f"moved {addr}: {current} -> {CFG['target']}")
+            else:
+                backoff = min(60, max(2, backoff * 2))
+                next_try = time.time() + backoff
+                log(f"provider move {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
+                break
+
+
+if __name__ == "__main__":
+    main()

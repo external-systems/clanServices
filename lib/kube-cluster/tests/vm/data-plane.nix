@@ -536,7 +536,10 @@ in {
         pkgs.tcpdump
         pkgs.curl
         pkgs.jq
+        pkgs.python3
       ];
+      environment.etc."floating-ip/providers.py".source = ../../../../services/floating-ip/floating_ip/providers.py;
+      environment.etc."floating-ip/decider.py".source = ../../../../services/floating-ip/floating_ip/decider.py;
       services.${distro}.images = [(busyboxImage pkgs)];
       systemd.tmpfiles.rules = lib.optionals (!k3s) [(fixtures.rke2ImageLink (busyboxImage pkgs))];
     };
@@ -590,7 +593,9 @@ in {
         pkgs.curl
         pkgs.dnsutils
         pkgs.tcpdump
+        pkgs.python3
       ];
+      environment.etc."floating-ip/mock_api.py".source = ../../../../services/floating-ip/floating_ip/mock_api.py;
       services.frr = {
         bgpd.enable = true;
         bfdd.enable = true;
@@ -1078,7 +1083,7 @@ in {
             router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
             router.fail("nc -z -w3 192.168.1.1 4179")
 
-        with subtest("probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade"):
+        with subtest("probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider"):
             def finding(key, detail):
                 print(f"FINDING {key}: {detail}")
 
@@ -1086,93 +1091,223 @@ in {
                 code, out = machine.execute(f"( {cmd} ) 2>&1")
                 return f"rc={code} {out.strip()[:limit]}"
 
-            def cap_start(machine, unit, iface, expr):
-                machine.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
-                machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pUni {iface} -w /tmp/{unit} '{expr}'")
-                machine.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
+            def write(machine, path, text):
+                machine.succeed(f"mkdir -p $(dirname {path}); cat > {path} <<'EOF'\n{text}\nEOF")
 
-            def cap_count(machine, unit):
-                machine.execute(f"sleep 1; systemctl stop {unit}")
-                return len(machine.succeed(f"tcpdump -nr /tmp/{unit} 2>/dev/null || true").strip().splitlines())
+            NODES = {"alpha": alpha, "beta": beta}
+            SID = {"alpha": "101", "beta": "102"}
+            MAINIP = {"alpha": "192.168.1.1", "beta": "192.168.1.2"}
+            FIP4, FIP6 = "203.0.113.10", "2001:db8:f00::1"
+            state = {"token": "tok-1", "robot_user": "ws-user", "robot_password": "ws-pass",
+                     "servers": {"101": {"name": "alpha", "ip": "192.168.1.1", "route_via": "192.168.1.1"},
+                                 "102": {"name": "beta", "ip": "192.168.1.2", "route_via": "192.168.1.2"}},
+                     "floating_ips": {"7": {"name": "web4", "ip": FIP4, "type": "ipv4", "server": None}},
+                     "route_hook": "ip route replace {ip} via {via}"}
+            write(router, "/etc/fipmock/state.json", json.dumps(state))
+            router.succeed("systemd-run --unit=fipmock -p StandardError=file:/tmp/fipmock.err $(command -v python3) -I /etc/floating-ip/mock_api.py 8080 /etc/fipmock/state.json")
+            router.wait_until_succeeds("curl -sf http://127.0.0.1:8080/_log >/dev/null", timeout=30)
 
-            config = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
-            pmtu = int(config.get("mtu", "0") or 0)
-            M2 = {"alpha": alpha, "beta": beta}
+            def moves():
+                return json.loads(router.succeed("curl -s http://127.0.0.1:8080/_log"))["moves"]
 
-            def netns_pid(node, pod):
-                m = M2[node]
-                pid = m.succeed(f"k3s crictl inspect $(k3s crictl ps --pod $(k3s crictl pods --name {pod} -q | head -n1) -q | head -n1) | jq -r .info.pid").strip()
-                return pid
+            def mock(**kw):
+                return router.succeed(f"curl -s -X POST -d '{json.dumps(kw)}' http://127.0.0.1:8080/_control")
 
-            def ping_ok(machine, target, size, v6=False, pid=None):
-                pre = f"nsenter -t {pid} -n " if pid else ""
-                fam = "-6 " if v6 else ""
-                return machine.execute(f"{pre}ping {fam}-c 2 -i 0.3 -W 1 -M do -s {size} {target}")[0] == 0
+            # a backend DaemonSet of its own, a pool for the floating address, the Service
+            ds = json.loads(alpha.succeed("kubectl get ds httpbin -o json"))
+            for k in ["status"]:
+                ds.pop(k, None)
+            meta = ds["metadata"]
+            ds["metadata"] = {"name": "q-web", "namespace": meta.get("namespace", "default")}
+            ds["spec"]["selector"] = {"matchLabels": {"app": "q-web"}}
+            ds["spec"]["template"]["metadata"]["labels"] = {"app": "q-web"}
+            write(alpha, "/tmp/q-ds.json", json.dumps(ds))
+            finding("Q0 backend DaemonSet", sh(alpha, "kubectl apply -f /tmp/q-ds.json && kubectl rollout status ds/q-web --timeout=180s", 400))
+            pool = {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": "fip-web"},
+                    "spec": {"blocks": [{"cidr": f"{FIP4}/32"}], "serviceSelector": {"matchLabels": {"clan.lol/pool": "fip-web"}}}}
+            svc = {"apiVersion": "v1", "kind": "Service",
+                   "metadata": {"name": "q-web", "namespace": "default", "labels": {"clan.lol/pool": "fip-web"}, "annotations": {"lbipam.cilium.io/ips": FIP4}},
+                   "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                            "loadBalancerSourceRanges": ["192.168.1.3/32"],
+                            "selector": {"app": "q-web"}, "ports": [{"port": 80, "targetPort": 8080}]}}
+            write(alpha, "/tmp/q-pool.json", json.dumps(pool))
+            write(alpha, "/tmp/q-svc.json", json.dumps(svc))
+            finding("Q0 pool and Service", sh(alpha, "kubectl apply -f /tmp/q-pool.json && kubectl apply -f /tmp/q-svc.json", 600))
+            alpha.wait_until_succeeds(f"kubectl get svc q-web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep {FIP4} >/dev/null", timeout=120)
+            finding("Q0 router -> floating address before any move (no route: must fail)", sh(router, f"curl -s -o /dev/null --max-time 3 http://{FIP4}/get"))
+            # kubeconfigs: alpha's admin config; beta reaches the API through its agent's local balancer
+            admin = alpha.succeed("cat /etc/rancher/k3s/k3s.yaml")
+            beta_server = beta.succeed("grep -m1 'server:' /var/lib/rancher/k3s/agent/kubelet.kubeconfig | awk '{print $2}'").strip()
+            finding("Q0 beta's API address", beta_server)
+            write(alpha, "/etc/floating-ip/kubeconfig", admin)
+            write(beta, "/etc/floating-ip/kubeconfig", admin.replace("https://127.0.0.1:6443", beta_server))
 
-            def largest(machine, target, v6=False, pid=None):
-                hdr = 48 if v6 else 28
-                lo_, hi = 1000 - hdr, 1500 - hdr
-                if not ping_ok(machine, target, lo_, v6, pid):
-                    return f"not even {lo_ + hdr}"
-                while lo_ < hi:
-                    mid = (lo_ + hi + 1) // 2
-                    if ping_ok(machine, target, mid, v6, pid):
-                        lo_ = mid
-                    else:
-                        hi = mid - 1
-                return lo_ + hdr
+            def config(node, provider="hcloud"):
+                target = SID[node] if provider == "hcloud" else MAINIP[node]
+                endpoint = "http://192.168.1.3:8080/v1" if provider == "hcloud" else "http://192.168.1.3:8080"
+                cfg = {"instance": "web", "node": node, "target": target, "addresses": [FIP4],
+                       "provider": ["env", "CREDENTIALS_DIRECTORY=/etc/floating-ip/creds", f"FLOATING_IP_ENDPOINT={endpoint}",
+                                    "python3", "-I", "/etc/floating-ip/providers.py", provider],
+                       "service": {"namespace": "default", "name": "q-web"},
+                       "lease": {"namespace": "kube-system", "duration": 15, "renew_deadline": 10, "tick": 2},
+                       "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/etc/floating-ip/kubeconfig"}
+                return json.dumps(cfg)
 
-            a4, b4 = ips["alpha"][0], ips["beta"][0]
-            a6, b6 = ips["alpha"][1], ips["beta"][1]
-            pid_a = netns_pid("alpha", shell["alpha"])
-            pid_b = netns_pid("beta", shell["beta"])
-            ca4, ca6 = pod_ips(shell["alpha"])
-            finding("L13 cilium mtu", f"{pmtu}; fabric link and underlay: {sh(alpha, 'ip -o link show ${fabricLink} | grep -oE \"mtu [0-9]+\"; ip -o link show eth1 | grep -oE \"mtu [0-9]+\"')}")
-            for m in [alpha, beta]:
-                finding(f"L13 MTUs on {m.name}", sh(m, "ip -o link | grep -E 'cilium|lxc|rf|eth1' | grep -oE '^[0-9]+: [^:]+|mtu [0-9]+' | paste - - | head -n 12"))
-                finding(f"L13 routes with an mtu on {m.name}", sh(m, "ip route show table all | grep -E 'mtu' | head -n 12; ip -6 route show table all | grep -E 'mtu' | head -n 8"))
-            finding("L13 alpha route get beta pod", sh(alpha, f"ip route get {b4}; ip -6 route get {b6}; ip route show | grep -E '10[.]1[.]' | head"))
-            finding("L13 beta route get alpha fabric address", sh(beta, f"ip route get {FABRIC['alpha'][0]} from {b4} iif lo 2>&1 | head -n 2; ip route get {FABRIC['alpha'][0]}"))
-            finding("L13 client pod netns on alpha", sh(alpha, f"nsenter -t {pid_a} -n sh -c 'ip -o link show eth0; ip route; ip -6 route'"))
-            finding("L13 cilium agent MTU view on beta", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'mtu|Routing|Masquerad|Device' | head -n 12"))
-            # L2 (probe 2 fix candidate): LB-IPAM gives one owner per address and port
-            def lbsvc(name, port, vip, key=None):
-                ann = {"lbipam.cilium.io/ips": vip}
-                if key:
-                    ann["lbipam.cilium.io/sharing-key"] = key
-                return {"apiVersion": "v1", "kind": "Service",
-                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": ann},
-                        "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
-                                 "selector": {"app": "httpbin"}, "ports": [{"port": port, "targetPort": 8080}]}}
+            def start(node, provider="hcloud"):
+                m = NODES[node]
+                m.execute("systemctl stop fipd 2>/dev/null; systemctl reset-failed fipd 2>/dev/null")
+                write(m, "/etc/floating-ip/creds/token", "tok-1")
+                write(m, "/etc/floating-ip/creds/user", "ws-user")
+                write(m, "/etc/floating-ip/creds/password", "ws-pass")
+                write(m, "/etc/floating-ip/config.json", config(node, provider))
+                m.succeed("systemd-run --unit=fipd -p Environment=PATH=/run/current-system/sw/bin $(command -v python3) -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json")
 
-            def put_svc(obj):
-                alpha.succeed(f"cat > /tmp/{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
-                return sh(alpha, f"kubectl apply -f /tmp/{obj['metadata']['name']}.json", 400)
+            def dlog(node, n=12):
+                return sh(NODES[node], f"journalctl -u fipd --no-pager -o cat | tail -n {n}", 2000)
 
-            def got(name):
-                time.sleep(8)
-                return sh(alpha, f"kubectl get svc {name} -o jsonpath='{{.status.loadBalancer.ingress[*].ip}} | {{.status.conditions[*].reason}} {{.status.conditions[*].message}}'", 400)
+            def served_by():
+                code, out = router.execute(f"curl -s --max-time 3 http://{FIP4}/hostname")
+                if code != 0:
+                    return f"rc={code}"
+                try:
+                    pod = json.loads(out)["hostname"]
+                except Exception:
+                    return out[:80]
+                return alpha.succeed(f"kubectl get pod {pod} -o jsonpath='{{.spec.nodeName}}'").strip()
 
-            cases = [
-                ("l2a", 80, "172.16.1.95", None, "first Service on .95:80"),
-                ("l2b", 80, "172.16.1.95", None, "second Service, same address and port, no sharing key (must not get it)"),
-                ("l2c", 81, "172.16.1.95", None, "third Service, same address, other port, no sharing key"),
-                ("l2d", 90, "172.16.1.96", "k1", "sharing key k1 on .96:90"),
-                ("l2e", 91, "172.16.1.96", "k1", "sharing key k1, same address, other port (may share)"),
-                ("l2f", 90, "172.16.1.96", "k1", "sharing key k1, same address and SAME port (must not get it)"),
-            ]
-            for name, port, vip, key, label in cases:
-                finding(f"L2 [{label}] apply", put_svc(lbsvc(name, port, vip, key)))
-                finding(f"L2 [{label}] address | condition", got(name))
-            finding("L2 restart the agents: owners stay?", sh(alpha, "kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 300))
-            time.sleep(15)
-            for name, _, _, _, label in cases:
-                finding(f"L2 after the restart [{name}]", got(name))
-            finding("L2 router reaches .95:80 (l2a) and .96:90 (l2d), .96:91 (l2e)", {
-                "l2a": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.95/get")[0] == 0,
-                "l2d": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:90/get")[0] == 0,
-                "l2e": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:91/get")[0] == 0,
-            })
+            LOOP = (
+                "PATH=/run/current-system/sw/bin:$PATH\n"
+                "for i in $(seq 1 $1); do\n"
+                "  if curl -s -o /dev/null --max-time 1 http://" + FIP4 + "/get; then echo \"$(date +%s.%N | cut -c1-14) ok\"; else echo \"$(date +%s.%N | cut -c1-14) bad\"; fi\n"
+                "  sleep 0.2\n"
+                "done\n"
+            )
+            write(router, "/tmp/qloop.sh", LOOP)
+
+            def loop_start(n):
+                router.execute("systemctl stop qloop 2>/dev/null; systemctl reset-failed qloop 2>/dev/null; rm -f /tmp/qloop.log")
+                router.succeed(f"systemd-run --unit=qloop -p StandardOutput=file:/tmp/qloop.log $(command -v bash) /tmp/qloop.sh {n}")
+
+            def loop_result(n, limit=400):
+                router.wait_until_succeeds(f"test $(wc -l < /tmp/qloop.log) -ge {n}", timeout=limit)
+                lines = router.succeed("cat /tmp/qloop.log").split("\n")
+                rows = [ln.split() for ln in lines if ln.strip()]
+                bad = [float(r[0]) for r in rows if r[1] == "bad"]
+                span = round(bad[-1] - bad[0], 1) if bad else 0
+                return {"requests": len(rows), "failed": len(bad), "first_to_last_failure_s": span}
+
+            def affinity(exclude):
+                if exclude:
+                    patch = {"spec": {"template": {"spec": {"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
+                        "nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "NotIn", "values": [exclude]}]}]}}}}}}}
+                else:
+                    patch = {"spec": {"template": {"spec": {"affinity": None}}}}
+                write(alpha, "/tmp/q-aff.json", json.dumps(patch))
+                return sh(alpha, "kubectl patch ds q-web --type merge --patch-file /tmp/q-aff.json && kubectl rollout status ds/q-web --timeout=120s", 300)
+
+            def holder_lease():
+                return sh(alpha, "kubectl -n kube-system get lease floating-ip-web -o jsonpath='{.spec.holderIdentity} {.spec.renewTime}'", 200)
+
+            # Q1: first holder, then a crash of the holder
+            start("beta")
+            router.wait_until_succeeds(f"curl -s -o /dev/null --max-time 2 http://{FIP4}/get", timeout=90)
+            finding("Q1 first move", {"moves": moves(), "lease": holder_lease(), "served by": served_by()})
+            finding("Q1 source address kept (origin seen by the backend)", sh(router, f"curl -s --max-time 3 http://{FIP4}/get | jq -c .origin"))
+            start("alpha")
+            time.sleep(8)
+            finding("Q1 alpha joined, address stays (no move)", {"moves": len(moves()), "alpha log": dlog("alpha", 4)})
+            loop_start(450)
+            time.sleep(3)
+            beta.crash()
+            alpha.wait_until_succeeds("journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", timeout=120)
+            res = loop_result(450)
+            finding("Q1 holder beta crashed: failover", {"loop": res, "moves": moves()[-2:], "served by": served_by()})
+            finding("Q1 alpha log", dlog("alpha", 8))
+            beta.start()
+            beta.wait_for_unit("multi-user.target", timeout=300)
+            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=300)
+            alpha.wait_until_succeeds("kubectl rollout status ds/q-web --timeout=10s", timeout=300)
+            write(beta, "/etc/floating-ip/kubeconfig", admin.replace("https://127.0.0.1:6443", beta_server))
+            n0 = len(moves())
+            start("beta")
+            time.sleep(20)
+            finding("Q1 beta back with its decider: no flip back", {"moves since": len(moves()) - n0, "lease": holder_lease(), "beta log": dlog("beta", 4)})
+
+            # Q1b: the holder (alpha) loses its local backend
+            loop_start(300)
+            time.sleep(3)
+            finding("Q1b exclude alpha from the backend", affinity("alpha"))
+            beta.wait_until_succeeds("journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", timeout=120)
+            res = loop_result(300)
+            finding("Q1b backend gone on the holder: failover", {"loop": res, "moves": moves()[-1:], "served by": served_by(), "lease": holder_lease()})
+            finding("Q1b alpha log", dlog("alpha", 5))
+            finding("Q1b restore the backend everywhere", affinity(None))
+
+            # Q2: a partition between the holder (beta) and the API
+            n0 = len(moves())
+            beta.succeed("nft add table inet q2; nft add chain inet q2 out '{ type filter hook output priority 0; }'; nft add rule inet q2 out tcp dport 6443 counter drop")
+            loop_start(300)
+            alpha.wait_until_succeeds("journalctl -u fipd --no-pager -o cat | grep -cE 'moved' | grep -x 2 >/dev/null", timeout=150)
+            res = loop_result(300)
+            finding("Q2 partition: beta cut from the API", {"loop": res, "moves since": moves()[n0:], "served by": served_by()})
+            finding("Q2 beta log (must self-fence, never move)", dlog("beta", 8))
+            beta.succeed("nft delete table inet q2")
+            time.sleep(40)
+            finding("Q2 healed: beta must not move the address back", {"moves since": [m["caller"] for m in moves()[n0:]], "lease": holder_lease(), "beta log": dlog("beta", 4)})
+
+            # Q3a: the provider API is down while a move is needed
+            n0 = len(moves())
+            mock(down=True)
+            finding("Q3a exclude alpha (the holder) while the API is down", affinity("alpha"))
+            time.sleep(60)
+            finding("Q3a after 60 s with the API down", {"moves": len(moves()) - n0, "beta log": dlog("beta", 10), "router reach": router.execute(f"curl -s -o /dev/null --max-time 2 http://{FIP4}/get")[0] == 0, "router route": sh(router, f"ip route show {FIP4}")})
+            finding("Q3a mock access log (attempts while down)", sh(router, "grep -c 'POST /v1/floating_ips' /tmp/fipmock.err; grep -c 'GET /v1/floating_ips' /tmp/fipmock.err"))
+            t_up = time.time()
+            mock(down=False)
+            beta.wait_until_succeeds(f"journalctl -u fipd --no-pager -o cat | grep -cE 'moved' | grep -vx 0 >/dev/null && test $(curl -s http://192.168.1.3:8080/_log | jq '.moves | length') -gt {n0}", timeout=120)
+            finding("Q3a API back: seconds until the move", round(time.time() - t_up, 1))
+            finding("Q3a restore the backend", affinity(None))
+
+            # Q3b: the Kubernetes API is down: nothing moves, traffic goes on
+            n0 = len(moves())
+            loop_start(300)
+            time.sleep(2)
+            alpha.succeed("systemctl stop k3s")
+            time.sleep(45)
+            alpha.succeed("systemctl start k3s")
+            res = loop_result(300)
+            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=300)
+            time.sleep(20)
+            finding("Q3b Kubernetes API stopped 45 s: traffic and moves", {"loop": res, "moves since": len(moves()) - n0, "lease": holder_lease()})
+            finding("Q3b logs", {"alpha": dlog("alpha", 5), "beta": dlog("beta", 5)})
+
+            # Q3c: flapping backend on the holder: few moves
+            n0 = len(moves())
+            hold = holder_lease().split()[1] if len(holder_lease().split()) > 1 else "?"
+            for i in range(3):
+                affinity(hold)
+                time.sleep(4)
+                affinity(None)
+                time.sleep(4)
+            time.sleep(20)
+            finding("Q3c holder's backend flapped 3 times: moves", {"holder at start": hold, "moves": [(m["server"], m["caller"]) for m in moves()[n0:]], "lease": holder_lease()})
+
+            # Q5: the same decider with the hrobot provider (Robot API on the mock)
+            start("alpha", "hrobot")
+            start("beta", "hrobot")
+            time.sleep(10)
+            n0 = len(moves())
+            hold = holder_lease().split()[1] if len(holder_lease().split()) > 1 else "?"
+            loop_start(250)
+            finding(f"Q5 hrobot: exclude the holder {hold}", affinity(hold))
+            time.sleep(40)
+            res = loop_result(250)
+            finding("Q5 hrobot failover", {"loop": res, "moves": moves()[n0:], "served by": served_by()})
+            finding("Q5 logs", {"alpha": dlog("alpha", 4), "beta": dlog("beta", 4)})
+            affinity(None)
+            for m in NODES.values():
+                m.execute("systemctl stop fipd")
+            sh(alpha, "kubectl delete svc q-web; kubectl delete ds q-web; kubectl delete ciliumloadbalancerippool fip-web")
 
     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
