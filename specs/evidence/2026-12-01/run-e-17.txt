@@ -1,0 +1,69 @@
+FINDING H beta alone: 8 requests: {'FAIL': 8}
+FINDING H beta alone: beta ei-self: rc=1
+FINDING H beta alone: beta ei-alpha: rc=1
+FINDING H beta alone: beta eo-self: rc=1
+FINDING H beta alone: alpha eo-beta: rc=1
+FINDING H beta alone: alpha eo-zeta: rc=1
+FINDING H beta alone: alpha eth1: rc=1
+FINDING H beta alone: zeta eth1: rc=1
+FINDING H beta alone: zeta ei-alpha: rc=1
+FINDING H beta alone: cilium events on beta: rc=0 -> network flow 0xab32049e , identity 73445->world-ipv4 state new ifindex ei-self orig-ip 0.0.0.0: 10.1.1.23:36991 -> 9.9.9.9:53 udp
+-> endpoint 2632 flow 0x0 , identity world-ipv4->103457 state new ifindex lxc68635502c9a8 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.1.76:8080 tcp SYN
+-> network flow 0x8b5328a7 , identity 103457->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.1.76:8080 -> 198.51.100.7:43001 tcp SYN, ACK
+-> network flow 0x67bb7f67 , identity 73445->world-ipv4 state new ifindex ei-self orig-ip 0.0.0.0: 10.1.1.23:46681 -> 1.1.1.1:53 udp
+-> endpoint 2632 flow 0x0 , identity world-ipv4->103457 state new ifindex lxc68635502c9a8 orig-ip 198.51.100.7: 198.51.100.7:43002 -> 10.1.1.76:8080 tcp SYN
+-> network flow 0x3ca53e3 , identity 103457->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.1.76:8080 -> 198.51.100.7:43002 tcp SYN, ACK
+-> network flow 0xc4fab16c , identity 73445->world-ipv4 state new ifindex ei-self orig-ip 0.0.0.0: 10.1.1.23:37932 -> 8.8.8.8:53 udp
+-> endpoint 2632 flow 0x0 , identity world-ipv4->103457 state new ifindex lxc68635502c9a8 orig-ip 198.51.100.7: 198.51.100.7:43003 -> 10.1.1.76:8080 tcp SYN
+-> network flow 0x7d965543 , identity 103457->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.1.76:8080 -> 198.51.100.7:43003 tcp SYN, ACK
+-> endpoint 2632 flow 0x0 , identity world-ipv4->103457 state new ifindex lxc68635502c9a8 orig-ip 198.51.100.7: 198.51.100.7:43004 -> 10.1.1.76:8080 tcp SYN
+-> network flow 0xad268e6 , identity 103457->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.1.76:8080 -> 198.51.100.7:43004 tcp SYN, ACK
+-> endpoint 2632 flow 0x0 , identity world-ipv4->103457 state new ifindex lxc68635502c9a8 orig-ip 198.51.100.7: 198.51.100.7:43005 -> 10.1.1.76:8080 tcp SYN
+-> network flow 0x643e97e7 , identity 103457->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.1.76:8080 -> 198.51.100.7:43005 tcp SYN, ACK
+-> endpoint 2632 flow 0x0 , identity world-ipv4->103457 state new ifindex lxc68635502c9a8 orig-ip 198.51.100.7: 198.51.100.7:43006 -> 10.1.1.76:8080 tcp SYN
+-> network flow 0xf2f70d4b , identity 103457->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.1.76:8080 -> 198.51.100.7:43006 tcp SYN, ACK
+-> endpoint 2632 flow 0x0 , identity world-ipv4->103457 state new ifindex lxc68635502c9a8 orig-ip 198.51.100.7: 198.51.100.7:43007 -> 10.1.1.76:8080 tcp SYN
+FINDING H beta alone: beta route by the VIP: rc=0 198.51.100.7 from 172.16.1.100 via 10.250.2.0 dev ei-alpha table 4401
+    cache iif ei-self
+198.51.100.7 from 172.16.1.100 via 10.250.2.0 dev ei-alpha table 4401
+    cache iif eth1
+--
+FINDING H zeta alone: 8 requests: {'edgeweb-kmsh8': 8}
+FINDING H zeta alone: beta ei-self: rc=1
+FINDING H zeta alone: beta ei-alpha: rc=1
+FINDING H zeta alone: beta eo-self: rc=1
+FINDING H zeta alone: alpha eo-beta: rc=1
+FINDING H zeta alone: alpha eo-zeta: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 640098567, win 64240, options [mss 1460,sackOK,T
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 1347631037 e
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+FINDING H zeta alone: alpha eth1: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 640098567, win 64240, options [mss 1460,sackOK,T
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 1347631037 e
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+FINDING H zeta alone: zeta eth1: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 640098567, win 64240, options [mss 1460,sackOK,T
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 1347631037 e
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+FINDING H zeta alone: zeta ei-alpha: rc=0 IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 640098567, win 64240, options [mss 1460,sackOK,T
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1896590632, ack 640098568, win 64896, options [
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 1347631037 e
+FINDING H zeta alone: cilium events on zeta: rc=1 -> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state new ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.167:8080 
+-> network flow 0x427c5c59 , identity 103457->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.0.167:8080 -> 198.51.100.7:43001 tcp SYN, ACK
+-> network flow 0x427c5c59 , identity 103457->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp SYN, ACK
+-> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state established ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.167:8080 tcp ACK
+-> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state established ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.167:8080 tcp ACK
+-> network flow 0xf7178557 , identity 103457->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.0.167:8080 -> 198.51.100.7:43001 tcp ACK
+-> network flow 0xf7178557 , identity 103457->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp ACK
+-> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state established ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.167:8080 tcp ACK, FIN
+-> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state established ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.167:8080 tcp ACK, FIN
+-> network flow 0xf7178557 , identity 103457->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.0.167:8080 -> 198.51.100.7:43001 tcp ACK, FIN
+-> network flow 0xf7178557 , identity 103457->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp ACK, FIN
+-> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state established ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.167:8080 tcp ACK
+-> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state established ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.167:8080 tcp ACK
+-> network flow 0x0 , identity 103457->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.0.167:8080 -> 198.51.100.7:43001 tcp RST
+-> network flow 0x0 , identity 103457->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp RST
+-> endpoint 3075 flow 0x0 , identity world-ipv4->103457 state new ifindex lxcf30b1e8fcf51 orig-ip 198.51.100.7: 198.51.100.7:43002 -> 10.1.0.167:8080 tcp SYN
+cut: write error: Broken pipe
+FINDING H zeta alone: zeta route by the VIP: rc=1 Cannot find device "ei-self"
