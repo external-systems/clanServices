@@ -121,3 +121,4 @@
   (no `policy drop` in the trace); requests still time out. Run 7
   prints the raw trace and captures inside the backend pod.
 | 7 | failed in probe E at the pod capture: `crictl` needs the k3s containerd socket (probe defect) | not a result |
+| 8 | suite passed; **IPv6 edge sessions Established** (link-locals on the tunnels); the border accepts and forwards the SYN (rpfilter `accept`, FORWARD, POSTROUTING); the reply route on zeta is right (`via ei-alpha table 4401`); zeta's pod saw no packet for the one request (it may have hashed to beta) | raw: `run-e-8.txt`. Run 9: four source ports, captures in both backend pods, Cilium event monitors |
