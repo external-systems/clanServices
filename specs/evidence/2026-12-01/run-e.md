@@ -323,3 +323,23 @@ E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
 | E1, E2, E4 (2 failed of 84, 1.2 s), E8, E11, E12, E14 v4 | hold again |
 | 21 | suite passed; a border's pod egress traced: masqueraded correctly (the router sees `192.168.1.1` and answers), **alpha answers the SYN-ACK with a reset** | raw: `run-e-21.txt`. Cause: after the reverse NAT the destination is `10.250.1.1`, the self link's own address, a local address of the border; Cilium's `local` rule (pref 100) delivers it before the steering rule (pref 901). Fix (run 22): steer `iif <uplink> to <tunnel range>` at pref 50, before `local` |
 | 22 | suite passed; D2 holds again (E1, E4 1 failed of 93, E8, E11, E12, H2); **a border's pod egress now completes the handshake** (alpha's conntrack `ASSURED`: `10.250.1.1` → masqueraded `192.168.1.1`, reply un-NATed into the VRF) | raw: `run-e-22.txt`. The one-shot `nc` test server reset or stalled the HTTP exchange for both pods (zeta's connection arrived too); run 23 uses a real HTTP server. E6 this run: leave 20/4 cut, join 11/13 cut, control 24/24 |
+
+## rke2 parity (E13): suite `rke2-data-plane`, same probe (VERIFIED-VM)
+
+| # | Result | Note |
+|---|---|---|
+| rke2-1 | suite passed (711 s); **D2 holds on rke2** | raw: `run-e-rke2-1.txt` |
+
+| Probe | rke2 result |
+|---|---|
+| E1 v4 failover IP / subnet, v6 home (ULA) / literal | 21/19, 22/18, 19/21, 18/22 |
+| E3 control (a backend without its entry rule) | provider anti-spoofing drops 2 |
+| E8 the border's own pod | beta 26, alpha 17, zeta 17 |
+| E9 unused entry address | refused in 1 ms |
+| E4 failover IP moves under traffic | 2 failed of 89 (1.2 s) |
+| E11 two holders | all three backends serve each entry |
+| E6 leave / join / control | 20 ok 4 cut / 16 ok 8 cut / 24 ok |
+| E12 provider BGP | 18/21/21 |
+| H2 beta alone | 8 of 8 per entry |
+| E14 proxy NDP (v6, after a fresh solicitation) | `REACHABLE`, served |
+| E14 proxy ARP (v4) | failed in this run: the router kept the `FAILED` entry from the "no proxy" step (the same artefact as v6 before a flush); run 24 flushes the router's neighbour entry after adding the proxy |

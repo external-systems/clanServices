@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..fb4bc15 100644
+index e04874b..d39c1a8 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -500,7 +500,7 @@ index e04874b..fb4bc15 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +803,670 @@ in {
+@@ -1086,169 +803,672 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -1223,11 +1223,13 @@ index e04874b..fb4bc15 100644
 +            router.succeed("ip route replace 172.16.1.112/28 dev eth1; ip neigh flush to 172.16.1.112/28 dev eth1")
 +            finding("E14 v4 on-link, no proxy entry (must fail)", tried("E14a", lambda: spread("http://172.16.1.113/hostname", 6)))
 +            alpha.succeed("ip neigh add proxy 172.16.1.113 dev eth1")
++            router.succeed("ip neigh flush to 172.16.1.112/28 dev eth1")
 +            finding("E14 v4 on-link, proxy ARP for 172.16.1.113 on the holder", tried("E14b", lambda: spread("http://172.16.1.113/hostname", 20)))
 +            finding("E14 router's neighbour entry", sh(router, "ip neigh show 172.16.1.113"))
 +            router.succeed("ip -6 route replace 2001:db8:5::100/120 dev eth1; ip -6 neigh flush to 2001:db8:5::100/120 dev eth1")
 +            finding("E14 v6 on-link, no proxy entry (must fail)", tried("E14c", lambda: spread("http://[2001:db8:5::101]/hostname", 6, CL6)))
 +            alpha.succeed("sysctl -qw net.ipv6.conf.eth1.proxy_ndp=1; ip -6 neigh add proxy 2001:db8:5::101 dev eth1")
++            router.succeed("ip -6 neigh flush to 2001:db8:5::100/120 dev eth1")
 +            finding("E14 v6 on-link, proxy NDP for 2001:db8:5::101", tried("E14d", lambda: spread("http://[2001:db8:5::101]/hostname", 20, CL6)))
 +            finding("E14 v6 diag: router neighbour, alpha proxy entries and sysctls", sh(router, "ip -6 neigh show 2001:db8:5::101; ip -6 route get 2001:db8:5::101") + " || " + sh(alpha, "ip -6 neigh show proxy; sysctl net.ipv6.conf.eth1.proxy_ndp net.ipv6.conf.eth1.forwarding net.ipv6.conf.all.forwarding"))
 +            alpha.execute("rm -f /tmp/nd.txt; (timeout 8 tcpdump -nn -i eth1 -c 10 icmp6 > /tmp/nd.txt 2>&1 &)")
