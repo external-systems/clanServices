@@ -1,4 +1,4 @@
-# THROWAWAY probe G/M (2026-11-30, specs/probe-plan.md runs G21, M):
+# THROWAWAY probe G/M/T (2026-11-30, specs/probe-plan.md runs G21, M, T):
 # k3s-data-plane plus three fabric leaves outside the cluster (member,
 # client, admin) and a roaming leaf without an endpoint behind two NAT
 # routers. Node names sort after `router`, addresses are explicit.

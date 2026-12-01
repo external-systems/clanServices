@@ -47,87 +47,83 @@
         gfinding("M setup targets", f"private VIP {gvip}; pod on beta {gpod}; ClusterIP {gcip}")
         time.sleep(20)
 
-    with subtest("probe M21: routes and reach per access level with the prototype"):
-        for level, m in LEAVES.items():
-            routes = m.succeed("ip -4 route show proto bgp | cut -d' ' -f1 | sort | tr '\\n' ' '").strip()
-            routes6 = m.succeed("ip -6 route show proto bgp | cut -d' ' -f1 | sort | tr '\\n' ' '").strip()
-            res = {
-                "routes v4 (bgp)": routes,
-                "routes v6 (bgp)": routes6,
-                "node loopback alpha": greach(m, "ping -c 2 -W 2 192.168.77.1"),
-                "private LB VIP (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get") if gvip else None,
-                "pod on beta (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"),
-                "ClusterIP (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gcip}/get"),
-                "node API 6443 on alpha's loopback": greach(m, "nc -z -w 3 192.168.77.1 6443"),
-            }
-            gfinding(f"M21 [{level}]", res)
-        m = LEAVES["member"]
-        spine_link = m.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
-        if gvip:
-            m.execute(f"ip route replace {gvip}/32 dev {spine_link}")
-            gfinding("M21 [member] private VIP with a forced route (must fail)", greach(m, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get"))
-            gfinding("M21 [member] its WireGuard allowed-ips", gsh(m, f"wg show {spine_link} allowed-ips"))
-            m.execute(f"ip route del {gvip}/32 dev {spine_link}")
-        gfinding("M21 VIP route on client v6 (fabric pool v6 block)", gsh(xclient, "ip -6 route show proto bgp"))
-
-    def leaf_open(leaf, src):
+    # ---------------- probe L (round 3, 2026-11-30): admin reaches ClusterIPs ----------------
+    def leaf_open_cidr(leaf, cidr, src):
         out = []
         for l in leaf.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u").split():
             if leaf.execute(f"wg show {l} peers")[0] != 0:
                 continue
             for peer in leaf.succeed(f"wg show {l} peers").split():
                 cur = leaf.succeed(f"wg show {l} allowed-ips | grep -F {peer} | cut -f2").strip().replace(" ", ",")
-                leaf.succeed(f"wg set {l} peer {peer} allowed-ips {cur},10.1.0.0/16")
-            leaf.execute(f"nft add element inet routed-fabric-mesh src4_{l} '{{ 10.1.0.0/16 }}'")
+                leaf.succeed(f"wg set {l} peer {peer} allowed-ips {cur},{cidr}")
+            leaf.execute(f"nft add element inet routed-fabric-mesh src4_{l} '{{ {cidr} }}'")
             out.append(l)
-        leaf.succeed(f"ip route replace 10.1.0.0/16 dev {out[0]} src {src}")
+        leaf.succeed(f"ip route replace {cidr} dev {out[0]} src {src}")
         return out
 
-    def spine_open(endpoint):
+    def spine_open_cidr(endpoint, cidr):
         out = []
         for node in [alpha, beta]:
             for l in node.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | sort -u").split():
                 if node.execute(f"wg show {l} endpoints | grep -F '{endpoint}:' >/dev/null")[0] == 0:
-                    node.execute(f"nft add element inet routed-fabric-mesh dst4_{l} '{{ 10.1.0.0/16 }}'")
+                    node.execute(f"nft add element inet routed-fabric-mesh dst4_{l} '{{ {cidr} }}'")
                     out.append(f"{node.name}:{l}")
         return out
 
-    def code(machine, ip, port):
-        return machine.execute(f"curl -s -o /dev/null --connect-timeout 4 --max-time 6 http://{ip}:{port}/")[0]
+    def rc(machine, ip, port=80, path="/get"):
+        return machine.execute(f"curl -s -o /dev/null --connect-timeout 4 --max-time 6 http://{ip}:{port}{path}")[0]
 
-    with subtest("probe M23c: a scrape allowance for the member leaf: routes, both contracts, the guard"):
-        m = xmember
-        alpha.succeed("kubectl run m-open --image=busybox:1.36.1 --restart=Always --labels=app=m-open,clan.lol/outside=allow --overrides='{\"spec\":{\"nodeName\":\"beta\"}}' -- httpd -f -p 8080 -h /tmp")
-        alpha.wait_until_succeeds("kubectl wait --for=condition=Ready pod/m-open --timeout=120s", timeout=200)
-        mopen = pod_ips("m-open")[0]
+    def agents_restart():
+        alpha.succeed("kubectl -n kube-system rollout restart daemonset/cilium")
+        return gsh(alpha, "kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 300)
 
-        def state(tag):
-            gfinding(f"M23c [{tag}] member -> labelled pod 8080 / httpbin 8080 / httpbin 8081 (curl rc: 0 ok, 7 refused or no route, 28 dropped)", (code(m, mopen, 8080), code(m, gpod, 8080), code(m, gpod, 8081)))
-
-        gfinding("M23c targets", f"labelled pod {mopen}; httpbin pod {gpod}; member links {gsh(m, 'ip -o link | grep -oE rf[0-9a-f]+ | sort -u | tr -s \"\\n\" \" \"', 200)}")
-        state("today")
-        gfinding("M23c leaf: allowed-ips, source contract, route on", leaf_open(m, "192.168.77.21"))
-        state("leaf opened")
-        gfinding("M23c spines: destination contract toward the member on", spine_open("192.168.1.21"))
-        state("+ spine contracts (the labelled pod must answer now)")
-        agent_b = alpha.succeed("kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name").strip()
-        for ip in ["192.168.77.21", "192.168.77.22", "192.168.77.1", "192.168.1.21"]:
-            gfinding(f"M23c beta's Cilium identity for {ip}", gsh(alpha, f"kubectl -n kube-system exec {agent_b} -c cilium-agent -- cilium-dbg ip get {ip} 2>&1 | tail -n +2 | head -n 3"))
-        gfinding("M23c beta's ipcache prefixes covering the fabric pool", gsh(alpha, f"kubectl -n kube-system exec {agent_b} -c cilium-agent -- cilium-dbg bpf ipcache list | grep -E '^192[.]168[.]77' | head -n 8"))
-        gfinding("M23c the guard spec", gsh(alpha, "kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec}'"))
-        # the port rule in the spine's link contract: toward pods only the named port
-        alink = [x.split(":")[1] for x in spine_open("192.168.1.21") if x.startswith("alpha:")][0]
-        gfinding("M23c spine port rule (pods: tcp 8080 only)", gsh(alpha, f"nft insert rule inet routed-fabric-mesh link_{alink} ip daddr 10.1.0.0/16 tcp dport != 8080 counter drop comment probe-scrape-port; nft insert rule inet routed-fabric-mesh link_{alink} ip daddr 10.1.0.0/16 meta l4proto != tcp counter drop comment probe-scrape-proto; nft list chain inet routed-fabric-mesh link_{alink} | head -n 6"))
-        state("+ spine port rule (8080 must answer: 0; 8081 must be dropped: 28)")
-        gfinding("M23c port rule counters", gsh(alpha, f"nft list chain inet routed-fabric-mesh link_{alink} | grep probe-scrape"))
-        gfinding("M23c member ping to the pod (other protocol, must fail)", greach(m, f"ping -c 2 -W 2 {gpod}"))
-        gfinding("M23c controls", {
-            "pod (alpha) -> httpbin pod on beta": alpha.execute(from_pod(shell["alpha"], url(gpod, 8080)) + " >/dev/null")[0] == 0,
-            "beta host -> httpbin pod": beta.execute(f"curl -s -o /dev/null --max-time 4 http://{gpod}:8080/")[0] == 0,
+    with subtest("probe L: admin reaches ClusterIPs, client and outsiders do not"):
+        cfg = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
+        gfinding("L0 cilium config", {k: cfg.get(k) for k in ["bpf-lb-external-clusterip", "kube-proxy-replacement", "service-cidr", "enable-bgp-control-plane", "bpf-lb-sock", "bpf-lb-sock-hostns-only"]})
+        gfinding("L0 BGP advertisements (ClusterIP advertised?)", gsh(alpha, "kubectl get ciliumbgpadvertisements -o json | jq -c '[.items[] | {name: .metadata.name, ads: .spec.advertisements}]' | head -c 1500"))
+        svc_cidr = alpha.succeed("kubectl get svc kubernetes -o jsonpath='{.spec.clusterIP}'").strip()
+        gfinding("L0 targets", f"ClusterIP httpbin-cluster {gcip}; kubernetes {svc_cidr}")
+        for level, m in LEAVES.items():
+            gfinding(f"L1 [{level}] bgp routes v4 and ClusterIP reach today", {
+                "routes": m.succeed("ip -4 route show proto bgp | cut -d' ' -f1 | sort | tr '\\n' ' '").strip(),
+                "ClusterIP": rc(m, gcip),
+            })
+        cidr = f"{gcip}/32"
+        gfinding("L2 admin: route, allowed-ips and source contract for the ClusterIP", leaf_open_cidr(xadmin, cidr, "192.168.77.23"))
+        gfinding("L2 spines: destination contract toward admin", spine_open_cidr("192.168.1.23", cidr))
+        gfinding("L2 admin -> ClusterIP (rc: 0 ok, 7 refused, 28 dropped) with routes, setting off", rc(xadmin, gcip))
+        alpha.succeed(f"systemd-run --unit=capl $(command -v tcpdump) -pUni any -w /tmp/capl 'host {gcip}'")
+        time.sleep(2)
+        rc(xadmin, gcip)
+        alpha.execute("sleep 1; systemctl stop capl")
+        gfinding("L2 alpha capture of admin -> ClusterIP (setting off)", gsh(alpha, "tcpdump -nr /tmp/capl 2>/dev/null | head -n 8"))
+        gfinding("L2 alpha drops (setting off)", gsh(alpha, f"timeout 8 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg monitor -t drop 2>&1 & sleep 2; curl -s -o /dev/null --max-time 3 http://{gcip}/get --interface 192.168.77.1 || true; wait", 900))
+        # the router (an outsider on a Cilium device) with a forced route, setting off
+        router.execute(f"ip route replace {cidr} via 192.168.1.1")
+        gfinding("L3 outsider router -> ClusterIP via alpha's underlay, setting off", rc(router, gcip))
+        # turn the Cilium setting on
+        alpha.succeed("kubectl -n kube-system patch configmap cilium-config --type merge -p '{\"data\":{\"bpf-lb-external-clusterip\":\"true\"}}'")
+        gfinding("L4 restart agents with bpf-lb-external-clusterip=true", agents_restart())
+        time.sleep(15)
+        gfinding("L4 admin -> ClusterIP with the setting on", rc(xadmin, gcip))
+        gfinding("L4 admin -> ClusterIP, kubernetes API 443 (TLS port check)", xadmin.execute(f"nc -z -w 4 {svc_cidr} 443")[0] == 0)
+        gfinding("L4 admin -> ClusterIP origin (source kept?)", gsh(xadmin, f"curl -s --max-time 5 http://{gcip}/get | jq -c .origin"))
+        gfinding("L4 OUTSIDER router -> ClusterIP via alpha's underlay with the setting on (must fail)", rc(router, gcip))
+        router.execute(f"ip route replace {cidr} via 192.168.1.2")
+        gfinding("L4 OUTSIDER router -> ClusterIP via beta's underlay with the setting on (must fail)", rc(router, gcip))
+        gfinding("L4 kube guard table counters on alpha", gsh(alpha, "nft list ruleset 2>/dev/null | grep -B2 -A2 -iE 'service|10[.]43|svc' | grep -iE 'counter|chain' | head -n 20"))
+        for level in ["member", "client"]:
+            m = LEAVES[level]
+            gfinding(f"L5 [{level}] -> ClusterIP with the setting on, no route (must fail)", rc(m, gcip))
+            link = m.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
+            m.execute(f"ip route replace {cidr} dev {link}")
+            gfinding(f"L5 [{level}] -> ClusterIP with a FORCED route (must fail: spine contract)", rc(m, gcip))
+            m.execute(f"ip route del {cidr} dev {link}")
+        gfinding("L6 controls with the setting on", {
+            "pod (alpha) -> ClusterIP": alpha.execute(from_pod(shell["alpha"], f"http://{gcip}/get") + " >/dev/null")[0] == 0,
+            "beta host -> ClusterIP": rc(beta, gcip) == 0,
+            "admin -> private VIP": rc(xadmin, gvip) == 0 if gvip else None,
+            "client -> private VIP": rc(xclient, gvip) == 0 if gvip else None,
+            "router -> fabric VIP 172.16.1.80": rc(router, "172.16.1.80") == 0,
         })
-        gfinding("M23c control leaf: client opened the same way, no guard row", f"{leaf_open(xclient, "192.168.77.22")} {spine_open('192.168.1.22')}")
-        gfinding("M23c control: client -> labelled pod (0) / httpbin 8080 (must be 28)", (code(xclient, mopen, 8080), code(xclient, gpod, 8080)))
-        time.sleep(30)
-        gfinding("M23c the guard 30 s later (reconciled back?)", gsh(alpha, "kubectl get ccnp clan-outside-to-pods -o jsonpath='{.spec.ingressDeny}'"))
-        state("30 s later")
-        gfinding("M23c a pod pushes to the member's loopback 9091", alpha.execute(f"kubectl exec {shell['alpha']} -- sh -c 'echo hi | nc -w 3 192.168.77.21 9091'")[0] == 0)
+        router.execute(f"ip route del {cidr}")
