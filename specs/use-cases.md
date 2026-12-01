@@ -137,7 +137,7 @@ three corrections. Evidence: `specs/evidence/2026-11-30/run-q.md` to
 | T23 | The fabric runs at 0.99 of plain WireGuard (5 alternating repeats); round 1's 0.93 was noise. (`run-e2.md`) |
 | T24 | The decider's rules are proven and refined: debounce (release after 10 s unhealthy, acquire after 4 s healthy), self-fencing, fail static with backoff to 30 s, the incumbent first only after an own API outage (60 s grace), the record cleared on takeover; the ingress DaemonSet rolls with `maxSurge: 1, maxUnavailable: 0`; no host address is needed on candidates. Crash failover about 14 s, backend loss about 17 s. (`run-q.md`) |
 | T25 | **Correction:** the transit tunnel stays: it IS the return path; only the owner's upstream BGP session goes. **Added:** the upstream end needs a steering rule (outside traffic for an owned prefix goes to the tunnel's table; the fabric's /32 for the VIP would win otherwise), and its uplink must not be a Cilium device (Cilium rejects a VIP it cannot serve locally) unless it serves the VIP with its own backend. (`run-w.md`) |
-| UC2 | The home router as a kube node needs the T20 fix for guests. |
+| UC2 | The home router as a kube node needs the T20 fix for guests. **Decided (owner, 2026-12-01): the home router may be a kube node, with the fix.** |
 
 ## 6. Not in this repo's part 2
 

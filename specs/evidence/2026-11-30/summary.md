@@ -154,11 +154,13 @@ Runs Q to Y, E2, F; one run file each. Branches `probes-2026-11-30-{q,r,s,t,u,v,
 
 ### Open for the owner (round 3)
 
-1. T20: the home router as a kube node puts its fabric zones in Cilium's
-   devices (proven), or the home router stays a plain router (the leaf
-   path, not booted together). Recommended: the devices fix (UC2 keeps
-   the router a node).
+1. T20: **decided (owner, 2026-12-01): the home router may be a kube
+   node.** Its `fabric = true` zone links are Cilium devices (the proven
+   fix).
 2. T25: the small border's upstream end has no Cilium on its uplink (or
    serves the VIP itself). Confirm the shape: upstream end = a spine that
    is not a cluster node, or a node with its own backend.
 3. Part 2 may start when the owner says so.
+4. Not probed yet: the Kubernetes step of the drain unit (T18: cordon
+   and drain before graceful-shutdown, uncordon at boot by a marker).
+   Round 3 proved only the FRR step. A short probe can close it.
