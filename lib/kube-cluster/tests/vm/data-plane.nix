@@ -857,7 +857,7 @@ in {
                 if dual:
                     spec["ipFamilyPolicy"] = "RequireDualStack"
                     spec["ipFamilies"] = ["IPv4", "IPv6"]
-                return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"},
+                return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "${distro}-fabric"},
                         "annotations": {"lbipam.cilium.io/ips": ips}}, "spec": spec}
             finding("W edge-a", put("edge-a", svc("edge-a", "172.16.1.100,fd11:1::101", 80, 8080, "edgeweb")))
             finding("W edge-b", put("edge-b", svc("edge-b", "172.16.1.113,fd11:1::201", 80, 8080, "edgeweb")))
