@@ -32,3 +32,31 @@
 | # | Result | Note |
 |---|---|---|
 | 1 | failed before the probe: zeta had no uplink (the k3s wrapper's netif instance lacked zeta; IfState left `eth1` an orphan, down) | probe defect, not a result |
+| 2 | suite passed; probe E ran to the end but **no edge BGP session came up** (all `Connect`), so no entry answered | raw: `run-e-2.txt`. Causes below; E9 and E5 are results |
+
+### Run 2: what it showed (VERIFIED-VM)
+
+- **Self link blocked by the shared local table:** the border's VRF
+  instance connected to the border's own default-side address
+  (`ei-self`). Rule 0 (`lookup local`) comes before the VRF's `l3mdev`
+  rule, so the kernel delivered it over `lo`, and the fabric guard's
+  "BGP on the loopback is for root" rule rejected it (`bgpd` runs as
+  `frr`): 180 rejects on alpha, 164 on beta. Fix: `l3mdev` at pref 1,
+  `local` at pref 2 (the usual VRF order); default-VRF traffic is
+  unchanged (no `l3mdev` master: it falls to `local`).
+- **Remote sessions:** the host firewall opens BGP only on fabric
+  links; the edge links need `tcp dport 179` (on `ei-*`, `eo-*`, the
+  VRF device).
+- IPv4 over every edge tunnel answers ping; IPv6 over none (run 3
+  diagnoses).
+- **E9 holds** without the edge path: outside → a pod, a ClusterIP, a
+  fabric loopback or a private VIP through the border's uplink is
+  dropped by the existing guards (`outside to the cluster's pods and
+  Services`: 6, `outside to a fabric address`: 2 on alpha). A backend
+  sending a non-public source into its edge tunnel: nothing reached the
+  router (WireGuard's allowed IPs on the border end).
+- E5: the border's own address answers as before.
+- Cilium picks up `ei+` devices created at run time (`ei-self`,
+  `ei-alpha`, `ei-beta` listed as devices).
+- Probe defect: the home rewrite's heredoc ended inside the shell
+  wrapper (rc=2).
