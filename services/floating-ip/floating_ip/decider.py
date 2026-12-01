@@ -22,16 +22,17 @@ Rules:
 - The provider is the truth: read `holder` at takeover, then every
   verify_every seconds; `move` only when it differs from our target.
 - Fail static: a provider or API error never releases the address;
-  retries back off up to 60 s.
+  retries back off up to 30 s.
 - Debounce (round 3, run Q5): a holder releases only after its backend
   has been unhealthy for `release_after` seconds (a DaemonSet rollout
   must not move the address); a candidate takes the Lease only after
   being healthy for `healthy_for` seconds.
 - The incumbent first (run Q5): the holder records where the provider
   points (`floating-ip.clan.lol/placed-on`). A lease that EXPIRED (not
-  released) goes at once only to that node; any other candidate waits
-  `takeover_grace` seconds more. So an API outage that stops every renew
-  does not move the address when the API returns.
+  released) goes at once to that node. Another candidate waits
+  `takeover_grace` seconds more ONLY when its own API reads failed in the
+  window (an API outage, run Q6); when it read the lease all along and
+  saw the renewals stop, the holder died and it takes over at once.
 """
 
 import datetime
@@ -125,7 +126,8 @@ def main():
     tick = CFG["lease"]["tick"]
     release_after = CFG.get("release_after", 10)
     healthy_for = CFG.get("healthy_for", 4)
-    takeover_grace = CFG.get("takeover_grace", CFG["lease"]["duration"])
+    takeover_grace = CFG.get("takeover_grace", 60)
+    last_read_fail = 0.0
     holding = False
     last_renew = 0.0
     verified = {}
@@ -151,6 +153,7 @@ def main():
         try:
             lease, rv = read_lease()
         except Exception as error:
+            last_read_fail = t
             if holding and t - last_renew > CFG["lease"]["renew_deadline"]:
                 holding = False
                 log(f"self-fence: cannot renew for {CFG['lease']['renew_deadline']} s ({error})")
@@ -181,7 +184,8 @@ def main():
                 log(f"self-fence: renew failed: {err}")
                 continue
         elif ok and t - good_since >= healthy_for and (not holder or expired):
-            if holder and placed and placed != ME and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
+            outage = t - last_read_fail <= CFG["lease"]["duration"] + takeover_grace
+            if holder and placed and placed != ME and outage and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
                 continue
             obj = lease or {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": {"name": LEASE, "namespace": NS}}
             prev = holder or "-"
@@ -208,7 +212,7 @@ def main():
                 continue
             rc, out, err = provider("holder", addr)
             if rc != 0:
-                backoff = min(60, max(2, backoff * 2))
+                backoff = min(30, max(2, backoff * 2))
                 next_try = time.time() + backoff
                 log(f"provider holder {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
                 break
@@ -227,7 +231,7 @@ def main():
                 placed_me = True
                 log(f"moved {addr}: {current} -> {CFG['target']}")
             else:
-                backoff = min(60, max(2, backoff * 2))
+                backoff = min(30, max(2, backoff * 2))
                 next_try = time.time() + backoff
                 log(f"provider move {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
                 break
