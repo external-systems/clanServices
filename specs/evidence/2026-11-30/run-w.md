@@ -19,8 +19,10 @@
 |---|---|---|
 | 1 | failed in a stock phase before the probe (`nodes Ready ... BGP sessions up`: it counts beta's upstream sessions) | raw: `run-w-1.txt`. Not a result |
 | 2 | probe P ran; the stock phase `shared-bgp ECMP to the foreign router` failed after it (beta has no upstream session: expected) | raw: `run-w-2.txt` |
+| 3 | probe P ran (WireGuard counters); same stock failure after it | raw: `run-w-3.txt` |
+| 4 | pending | a VIP whose only backend is on beta |
 
-## Probe P (run 2): the small border (VERIFIED-VM): HOLDS (the reply path is proven in run 3)
+## Probe P (run 2): first look (CORRECTED by run 3)
 
 | Check | Result |
 |---|---|
@@ -30,9 +32,8 @@
 | router -> VIP v4 / v6, no anti-spoofing | answered, origin kept (`192.168.1.3`, `2001:db8:1::3`) |
 | router with the provider's anti-spoofing (an owned source accepted only from alpha's MAC) | **still answered, v4 and v6; 0 drops** |
 
-- So no reply left beta's own uplink with the VIP as source: replies went
-  back through alpha, as the provider requires. Cilium's ETP Local reply
-  path honours the border's return rule.
+- ~~So replies went back through alpha~~: wrong, see run 3. alpha
+  served the VIP itself.
 - `tcpdump -i any` on beta saw nothing (Cilium's eBPF redirects skip it):
   run 3 counts the tunnel's WireGuard bytes instead.
 
@@ -42,3 +43,25 @@ no `upstreamPeers` on it. So T25's "no transit tunnel" is wrong: **the
 transit tunnel is the return path** and stays; what goes is the owner's
 upstream BGP session. The upstream end keeps its own session (or a
 static route from the provider). The transit tunnel is a Cilium device.
+
+## Probe P (run 3): the counters correct run 2 (VERIFIED-VM)
+
+20 requests of 20 kB from the router to `192.0.2.130`:
+
+| WireGuard link | bytes moved |
+|---|---|
+| the transit tunnel (beta and alpha) | **0** |
+| the fabric link alpha - beta | about 670 bytes (BGP keepalives) |
+
+- The requests never reached beta. alpha's uplink is one of Cilium's
+  devices and alpha runs a backend of `httpbin-node`, so alpha's Cilium
+  served the VIP itself (ETP Local: a local backend), and the reply left
+  alpha with alpha's MAC: that is why the anti-spoofing counted 0 drops.
+  beta's return path was not used.
+- beta's return route itself is right: `ip route get 192.168.1.3 from
+  192.0.2.130 iif cilium_host` -> `dev rt64f64e1700726 table 22095` (the
+  transit tunnel).
+- Fact for the design: **when the upstream end is a Cilium node, it
+  serves the owned VIPs with its own local backends**; the transit tunnel
+  carries only what it does not serve. Run 4 checks a VIP with no backend
+  on alpha.
