@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..140ad68 100644
+index e04874b..3c4ce82 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -498,7 +498,7 @@ index e04874b..140ad68 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +801,544 @@ in {
+@@ -1086,169 +801,554 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -693,6 +693,9 @@ index e04874b..140ad68 100644
 +                    N.succeed(f"ip link add {ei} type wireguard && wg set {ei} private-key /run/{ei}.key listen-port {52100 + i} peer {pb} endpoint {UL[b]}:{52000 + i} allowed-ips 0.0.0.0/0,::/0 persistent-keepalive 15 && ip link set {ei} mtu 1420")
 +                B.succeed(f"ip addr add {v4b}/31 dev {eo} && ip addr add {v6b}/126 dev {eo} nodad && ip link set {eo} up")
 +                N.succeed(f"ip addr add {v4n}/31 dev {ei} && ip addr add {v6n}/126 dev {ei} nodad && ip link set {ei} up")
++                if b != n:
++                    B.succeed(f"ip addr add fe80::{i}:1/64 dev {eo} nodad")
++                    N.succeed(f"ip addr add fe80::{i}:2/64 dev {ei} nodad")
 +                return eo, ei
 +
 +            for b, n, i in pairs:
@@ -829,6 +832,10 @@ index e04874b..140ad68 100644
 +                m.succeed("nft -f /tmp/trace.nft")
 +                m.execute("rm -f /tmp/trace.txt; (timeout 12 nft monitor trace > /tmp/trace.txt 2>&1 &)")
 +                alpha.execute(f"(timeout 14 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor --type drop > /tmp/cmon-{n}.txt 2>&1 &)")
++            zpod = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].metadata.name}'").strip()
++            zpid = zeta.succeed(f"crictl inspect $(crictl ps -q --label io.kubernetes.pod.name={zpod} | head -n 1) | jq -r .info.pid").strip()
++            zeta.execute(f"rm -f /tmp/pod.txt; (timeout 12 nsenter -t {zpid} -n tcpdump -nn -i any -c 20 'tcp port 8080 or tcp port 80' > /tmp/pod.txt 2>&1 &)")
++            beta.execute("rm -f /tmp/podb.txt; true")
 +            wg0 = {n: M[n].succeed("wg show all transfer | grep -E '^(eo|ei)-' | tr '\t' ' '").strip() for n in NODES}
 +            time.sleep(3)
 +            finding("D2 one request", sh(router, f"curl -s -m 3 {CL} http://172.16.1.100/hostname; echo rc=$?"))
@@ -837,8 +844,11 @@ index e04874b..140ad68 100644
 +                m = M[n]
 +                finding(f"D2 {n} wg before", wg0[n])
 +                finding(f"D2 {n} wg after", sh(m, "wg show all transfer | grep -E '^(eo|ei)-' | tr '\t' ' '"))
++                finding(f"D2 {n} trace lines", sh(m, "grep -E 'rule|verdict|policy' /tmp/trace.txt | sed -E 's/trace id [0-9a-f]+ //' | cut -c1-200 | head -n 30", 6000))
 +                finding(f"D2 {n} trace verdicts", sh(m, "grep -cE 'rule|verdict' /tmp/trace.txt; grep -E 'verdict (drop|reject)|policy drop' /tmp/trace.txt | head -n 6; grep -oE 'iif \"[a-z0-9-]+\" oif \"[a-z0-9-]+\"' /tmp/trace.txt | sort | uniq -c | head -n 8", 2500))
 +                m.execute("nft delete table inet ptrace")
++            finding("D3 zeta backend pod capture", sh(zeta, "cat /tmp/pod.txt | head -n 20", 3000))
++            finding("D3 zeta route for the reply", sh(zeta, f"ip route get {C4} from 172.16.1.100 iif lo; ip route get {C4} from 172.16.1.100"))
 +            for n in NODES:
 +                finding(f"D2 {n} cilium drops", sh(alpha, f"grep -vE '^(Listening|Press)' /tmp/cmon-{n}.txt | head -n 8", 2000))
 +                finding(f"D2 {n} cilium service .100", sh(alpha, f"kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg service list | grep -A3 '172.16.1.100:80'", 1500))

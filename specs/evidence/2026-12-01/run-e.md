@@ -103,3 +103,20 @@
   backend.
 - IPv6 edge sessions stay `Idle` (never connect); run 6 prints the
   neighbour detail.
+| 6 | suite passed; the return tables are right now; entries still silent; v6 sessions fail | raw: `run-e-6.txt` |
+
+### Run 6 (VERIFIED-VM)
+
+- **Return tables fixed:** with the floor as a static blackhole at
+  distance 250, every node's per-entry table holds `default via
+  <tunnel> dev ei-<holder>` resolved through the anchor (`proto 196`,
+  staticd).
+- **IPv6 edge sessions need a link-local address on the tunnel:** FRR
+  resets them (`nexthop_set failed … update_if: (None)`; `Nexthop
+  local: ::`). WireGuard links have no IPv6 link-local of their own; the
+  fabric's links get one from IfState; the veth self link has one and
+  its v6 session works (the v6 anchors arrive over it). Fix: a
+  link-local on each edge tunnel end.
+- The rpfilter exemptions removed the drop verdicts on the border
+  (no `policy drop` in the trace); requests still time out. Run 7
+  prints the raw trace and captures inside the backend pod.
