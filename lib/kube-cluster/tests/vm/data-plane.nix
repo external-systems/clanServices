@@ -918,6 +918,8 @@ in {
                     "ip link set edge up",
                     "ip route add default via 192.168.1.3 dev eth1 onlink vrf edge",
                     "ip -6 route add default via 2001:db8:1::3 dev eth1 onlink vrf edge",
+                    "ip rule add pref 1 l3mdev",
+                    "ip -6 rule add pref 1 l3mdev",
                     "sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1",
                     f"ip route replace {C4}/32 via 192.168.1.3 dev eth1",
                     f"ip -6 route replace {C6}/128 via 2001:db8:1::3 dev eth1",
@@ -1013,8 +1015,6 @@ in {
                 nbr = [tun(i) for bb, n, i in pairs if bb == b]
                 for v4b, v4n, v6b, v6n in nbr:
                     c += [f" neighbor {v4n} remote-as external", f" neighbor {v4n} timers 3 9", f" neighbor {v6n} remote-as external", f" neighbor {v6n} timers 3 9"]
-                selfv = [tun(i) for bb, n, i in pairs if bb == b and n == b][0]
-                c += [f" neighbor {selfv[1]} passive", f" neighbor {selfv[3]} passive"]
                 c += [" address-family ipv4 unicast", "  maximum-paths 8", f"  network {RET4}/32"]
                 for v4b, v4n, v6b, v6n in nbr:
                     c += [f"  neighbor {v4n} activate", f"  neighbor {v4n} route-map EDGE-IN4 in", f"  neighbor {v4n} route-map EDGE-OUT4 out"]
@@ -1069,8 +1069,8 @@ in {
                 if n in BORDERS:
                     for e, d in ENTRY.items():
                         t = d["t"]
-                        cmds += [f"ip rule add pref 950 from {p} lookup {t}" for p in d["v4"] if e != "home"]
-                        cmds += [f"ip -6 rule add pref 950 from {p} lookup {t}" for p in d["ret6"]]
+                        cmds += [f"ip rule add pref 0 from {p} lookup {t}" for p in d["v4"] if e != "home"]
+                        cmds += [f"ip -6 rule add pref 0 from {p} lookup {t}" for p in d["ret6"]]
                     cmds += ["nft -f /tmp/edgemasq.nft"]
                     m.succeed("cat > /tmp/edgemasq.nft <<'EOF'\ntable inet edgemasq {\n chain post {\n  type nat hook postrouting priority srcnat; policy accept;\n  oifname \"eth1\" ip saddr 10.250.0.0/16 masquerade\n  oifname \"eth1\" ip6 saddr fd00:250::/32 masquerade\n }\n}\nEOF")
                 return sh(m, "; ".join(cmds), 600)
@@ -1154,6 +1154,37 @@ in {
             for b in BORDERS:
                 finding(f"R {b} relay tables", sh(M[b], "for t in 4401 4402 4403; do echo T$t; ip route show table $t | grep -v throw; ip -6 route show table $t | grep -v throw; done"))
                 finding(f"R {b} self session", sh(M[b], "vtysh -c 'show bgp vrf edge summary' | grep -E '^(10.250|fd00)' | tr -s ' ' | cut -d' ' -f1,9,10 | tr '\\n' ';'"))
+
+            # --- T: the relay hop (zeta the only backend; holder alpha) -------
+            def count(url="http://172.16.1.100/hostname", n=12, extra=CL):
+                out = router.execute(f"for p in $(seq 42001 {42000 + n}); do curl -sf -m 2 {extra} --local-port $p {url} -o /tmp/c.h && tr -d ' \\n{{}}\"' < /tmp/c.h | sed s/hostname:// || echo FAIL; echo; done")[1]
+                res = {}
+                for ln in out.splitlines():
+                    if ln.strip():
+                        res[ln.strip()] = res.get(ln.strip(), 0) + 1
+                return res
+            label("beta", False)
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 1", timeout=120)
+            time.sleep(6)
+            for b in BORDERS:
+                M[b].succeed("cat > /tmp/rtrace.nft <<'EOF'\ntable inet rtrace {\n chain pre {\n  type filter hook prerouting priority -350; policy accept;\n  ip saddr 172.16.1.100 meta nftrace set 1\n  ip saddr 10.250.0.0/16 ip daddr 198.51.100.7 meta nftrace set 1\n }\n}\nEOF")
+                M[b].succeed("nft -f /tmp/rtrace.nft")
+                M[b].execute("rm -f /tmp/rtrace.txt; (timeout 25 nft monitor trace > /tmp/rtrace.txt 2>&1 &)")
+            wgz0 = zeta.succeed("wg show all transfer | tr '\\t' ' '")
+            finding("T1 zeta only: 12 requests (replies ECMP over both borders)", count())
+            finding("T1 zeta wg before/after", wgz0 + " || " + zeta.succeed("wg show all transfer | tr '\\t' ' '"))
+            for b in BORDERS:
+                finding(f"T1 {b} trace (replies)", sh(M[b], "grep -E 'packet:|verdict|policy' /tmp/rtrace.txt | sed -E 's/trace id [0-9a-f]+ //; s/ether [^ ]+ [^ ]+ //g' | cut -c1-170 | sort | uniq -c | sort -rn | head -n 14", 4000))
+                finding(f"T1 {b} route for a reply from an edge link", sh(M[b], "for i in eo-zeta eo-beta eo-alpha; do ip link show $i >/dev/null 2>&1 && ip route get 198.51.100.7 from 172.16.1.100 iif $i; done"))
+            cpod = alpha.succeed("kubectl get pods -l app=client --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].metadata.name}'").strip()
+            finding("T2 zeta pod egress (to the router's sshd-less port 22: expect refused, not timeout)", sh(alpha, f"kubectl exec {cpod} -- sh -c 'for i in 1 2 3 4; do nc -w 2 198.51.100.7 22 </dev/null; echo rc=$?; done'"))
+            for b in BORDERS:
+                finding(f"T2 {b} trace (pod egress)", sh(M[b], "grep -E 'packet:|verdict|policy' /tmp/rtrace.txt | grep 'saddr 10.250' | sed -E 's/trace id [0-9a-f]+ //; s/ether [^ ]+ [^ ]+ //g' | cut -c1-170 | sort | uniq -c | sort -rn | head -n 10", 3000))
+                M[b].execute("nft delete table inet rtrace")
+            finding("T2 router conntrack/observed sources", sh(router, "nft list ruleset >/dev/null; timeout 3 tcpdump -nn -i eth1 -c 4 tcp port 22 2>/dev/null & sleep 0.2; true"))
+            label("beta")
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 2", timeout=180)
+            time.sleep(6)
 
             # --- E1: spread, the client's address, one flow one node ---------
             def spread(url, n=40, extra=CL):
