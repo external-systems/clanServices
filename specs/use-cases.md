@@ -103,7 +103,7 @@ Also decided: Q1 to Q7 of the contract §13 are accepted as proposed.
 | # | Topic | Decision |
 | --- | --- | --- |
 | T14 | Load balancer addresses | **LB-IPAM pools only.** Node IPAM goes (D41 superseded). Probe 2: Node IPAM let two Services own one address and port; LB-IPAM refuses a second owner. Private is the default (the fabric pool, D10). Public is opt-in: a Service carries the label of one public pool (`clan.lol/pool: <pool>`), which is the only thing that pool's `serviceSelector` matches. |
-| T15 | Public pool options | Every option the environment supports, chosen per cluster: the node's own address (`node-fate-bound`, v4 /32 and v6 /128), blocks of the node's own subnet (`node-fate-bound`, v6 /64), a floating address (`floating`, moved by `floating-ip`, T24), one owner (`node-bgp`). A routed public block (`shared-bgp`) is **open: it conflicts with T8** (see §5.2). |
+| T15 | Public pool options | Every option the environment supports, chosen per cluster: the node's own address (`node-fate-bound`, v4 /32 and v6 /128), blocks of the node's own subnet (`node-fate-bound`, v6 /64), a floating address (`floating`, moved by `floating-ip`, T24), one owner (`node-bgp`). A routed public block (`shared-bgp`) through a small border (T25). |
 | T16 | Admission rules for public Services | Two new checks in the Service admission policy (`lib/kube-cluster/bundle.nix`): (1) a Service that names a public pool must set `externalTrafficPolicy: Local`; (2) a Service on a pool of node addresses must not take a host port. The reserved list is built from the cluster firewall matrix (`lib/kube-cluster/firewall.nix`): 22, 6443, 9345, 2379, 2380, 10250, 179, 4240, 4244 and the fabric's WireGuard ports at least. Also: a requested address (`lbipam.cilium.io/ips`) must lie in the named pool. |
 | T17 | FRR restart on a spine | Accept the round-2 design: an `ExecStop` step puts the BFD profiles admin down before FRR stops; `StartLimitIntervalSec=0`. Two spines per site for anything important. The ~5.5 s residual (about 1 restart in 7) is a stated limit for a single-spine site. |
 | T18 | Drain | A `fabric-drain` unit on every fabric machine. At shutdown, before FRR stops: on a kube node cordon and drain (strict timeout), then BGP graceful-shutdown, then wait until peers show another path (timeout). Every fabric machine honours the graceful-shutdown community. At boot FRR starts clean; a kube node is uncordoned once Ready only when the unit itself cordoned it (marker file). By hand: `fabric-drain on`, `off`, `status`. Kernel or initrd change: drain and reboot. Config change: a deploy (FRR reloads, no drain). |
@@ -114,11 +114,11 @@ Also decided: Q1 to Q7 of the contract §13 are accepted as proposed.
 | T23 | DP-F20 floor | No floor; 0.93 of plain WireGuard is fine. Optional: re-measure after T22 with repeats. |
 | T24 | Floating mover | Its own clanService, `floating-ip`, designed now (`specs/floating-ip.md`): one tested decider (Kubernetes Lease, health, hysteresis, fail static) and a pluggable provider program (hcloud, hrobot, a fake for VM suites). It exports the addresses and subnets; the kube services render a `floating` pool from the export. |
 
-### 5.2 Open after round 2
+### 5.2 Open after round 2, then decided
 
 | # | Question | Why it is open |
 | --- | --- | --- |
-| T25 | A routed public block at home or on hrobot (`shared-bgp`, ECMP over the fabric) | T8 deleted the fabric border and §4 deleted the owned address block. Replies from a public VIP must leave through the machine the block is routed to, or the provider drops them as spoofed; that return path was the border's job. The owner wants every option (T15). Choices: keep T8 and drop this option, or keep a minimal border (owned prefix plus return rule, no upstream BGP, no transit tunnel). Probe P tests the minimal border before part 2. |
+| T25 | A routed public block at home or on hrobot (`shared-bgp`, ECMP over the fabric) | **Decided (owner, 2026-11-30): keep a small border.** The owned block plus a return rule only: no upstream BGP peers, no transit tunnel (the rest of T8 stays deleted). Replies from a public VIP leave by the machine the block is routed to. Probe P proves it before part 2. |
 
 ## 6. Not in this repo's part 2
 

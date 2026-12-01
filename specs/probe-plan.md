@@ -88,7 +88,7 @@ pushed, and the handoff names part 2 as the next step.
 ## 5. Round 3 (owner, 2026-11-30)
 
 Decisions T14 to T25 (`specs/use-cases.md` §5.1, §5.2). Same rules as
-§1. Results go to `specs/evidence/2026-11-30/run-r*.md`. Not started
+§1. Results go to `specs/evidence/2026-11-30/run-q.md` and later letters. Not started
 until the owner says go.
 
 | Probe | What | Feeds | Size |
@@ -100,7 +100,7 @@ until the owner says go.
 | K | A kube node drain: the VIP is withdrawn; uncordon only with the marker | DP-F22, T18 | must |
 | L | `admin` reaches ClusterIPs (`bpf-lb-external-clusterip` plus routes); `client` does not | DP-F21, T19 | must |
 | M | A guest in a router zone with `fabric = true` reaches an allowed private LoadBalancer through the router at `client`; another zone and a non-allowed Service refused; the router's resolver answers | T20 | must |
-| P | A minimal border for a routed public block (owned prefix plus return rule, no upstream BGP): `shared-bgp` VIPs reach and replies leave by the border | T25 (open) | should |
+| P | The small border for a routed public block (owned prefix plus return rule, no upstream BGP): `shared-bgp` VIPs reach and replies leave by the border | T25 | must |
 | C | Round-2 fixes in their real form: the FRR `ExecStop` step; the link watcher reapplying one link | DP-F18, DP-F17 | should |
 | F | MTU on smaller underlays (1450, 1460) and a jumbo underlay, T22 rule | DP-F16, T22 | should |
 | G | rke2 with the T22 MTU | DP-F16 | should |
