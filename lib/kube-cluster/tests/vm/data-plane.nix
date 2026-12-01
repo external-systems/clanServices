@@ -880,7 +880,7 @@ in {
             finding("P1c beta's fabric guard drop counters (outside source on a fabric link?)", sh(beta, "nft list table inet routed-fabric-mesh | grep -E 'counter packets [1-9]' | grep -iE 'drop|reject' | head -n 12", 2500))
             finding("P1c alpha's tables and rules for the transit tunnel", sh(alpha, "ip rule; for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do echo table $t; ip route show table $t | head -n 4; done", 2500))
             # P1d: candidate: the upstream end sends outside traffic for the owned block into the tunnel
-            tbl = alpha.succeed("for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do ip route show table $t | grep -q rt64f64e1700726 && echo $t; done | head -n1").strip()
+            tbl = alpha.execute("for t in $(ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u); do ip route show table $t | grep rt64f64e1700726 >/dev/null && echo $t; done; true")[1].strip().split("\n")[0].strip()
             if not tbl:
                 alpha.succeed("ip route replace 192.0.2.128/28 dev rt64f64e1700726 table 4242")
                 tbl = "4242"
