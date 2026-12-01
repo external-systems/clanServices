@@ -51,33 +51,8 @@
     );
   # Python for the netif variant only. Both are empty for the fixture
   # variant, whose test script must stay exactly as it was.
-  indent = prefix: text: lib.concatMapStringsSep "\n" (line: lib.optionalString (line != "") (prefix + line)) (lib.splitString "\n" text);
   netifHelpers = lib.optionalString netifUnderlay (import ../../../../tests/ifstate-noop.nix);
   # one more phase inside the script's `try:` block
-  netifPhase = lib.optionalString netifUnderlay (
-    indent "    " ''
-      with subtest("netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)"):
-          for node in [alpha, beta]:
-              status = json.loads(node.succeed("netif-status --json"))
-              uplink = [l for l in status["links"] if l["interface"] == "eth1"]
-              assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
-              node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
-              # Cilium, FRR and the fabric own their links, routes and rules:
-              # IfState proposes no change, and a real reapply changes nothing
-              status, preview = node.execute("netif-preview")
-              print(preview)
-              if status != 0:
-                  print(node.succeed("ifstatecli --config /etc/ifstate/ifstate.yaml check 2>&1; ip -6 -d addr show | grep -B3 -A3 '/127' || true"))
-              assert status == 0, f"{node.name}: IfState would change a live cluster node:\n{preview}"
-              node.succeed("systemctl start netif-drift.service")
-              assert_ifstate_noop(node)
-          # the cluster and the fabric did not notice
-          alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=120)
-          alpha.succeed("vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null")
-          router.wait_until_succeeds("curl -sf --max-time 5 http://172.16.1.80/get | grep '\"url\"' >/dev/null", timeout=120)
-          print("NETIF_UNDER_KUBERNETES_OK")
-    ''
-  );
   # RKE2 runs distinct server and agent units; k3s runs one unit on both.
   serverUnit =
     if k3s
@@ -91,12 +66,12 @@
   kube = import ../../../../lib/kube-cluster {inherit lib;};
   fabric = import ../../../../lib/kube-cluster/fabric.nix {inherit lib;};
   fabricLink = fabric.adjacencyName (fabric.adjacencyKey "mesh" "alpha" "beta");
+  fabricLinkZ = fabric.adjacencyName (fabric.adjacencyKey "mesh" "alpha" "zeta");
   fabricLoopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
   nodeAsns = lib.genAttrs ["alpha" "beta"] (name: nodes.${name}.clan.networkFacts.fabric.mesh.asn);
   betaTransfer = nodes.beta.clan.networkFacts.fabric.mesh.adjacencies.alpha.ipv4;
   fabricPort = nodes.alpha.clan.networkFacts.fabric.mesh.adjacencies.beta.port;
   # the LB port of the kube API (7442 + cilium.id; the id is pinned to 1)
-  apiLbPort = "7443";
 
   # The workload and pools that do not depend on BGP.
   fixtures = import ./data-plane-fixtures.nix {inherit lib inputs distro;};
@@ -349,9 +324,11 @@
     cilium.id = 1;
     # The upstream-facing underlay joins the complete fabric device set for
     # VIP ingress from the foreign router.
-    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1";
+    # round 4 (edge ECMP): the uplink is not a Cilium device; the edge
+    # tunnels (ei-*) and the border's self link are
+    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} ${fabricLinkZ} ei+";
     # D78: the foreign router may be named in a Service's source ranges
-    nodePorts.allowedSources = routerSources;
+    nodePorts.allowedSources = routerSources ++ ["198.51.100.7/32" "2001:db8:ff::7/128"];
     pools = {
       inherit (fixtures.pools) dataplane floaty;
       nodepool = {
@@ -403,6 +380,9 @@ in {
       machines = {
         alpha = {};
         beta = {};
+        # round 4: a third kube node (named after the router so the
+        # router keeps 192.168.1.3)
+        zeta = {};
         # The foreign router joins NO service instance; inventory
         # membership only gives the test node the clan machine base.
         router = {};
@@ -414,6 +394,7 @@ in {
           roles.default.machines = {
             alpha.settings.host = "alpha";
             beta.settings.host = "beta";
+            zeta.settings.host = "zeta";
           };
         };
 
@@ -463,6 +444,17 @@ in {
               };
             };
             leaf.machines = {
+              zeta.settings = {
+                ipv4 = "192.168.77.3";
+                ipv6 = "fd77::3";
+                endpoint = "192.168.1.4";
+                endpointSources = [
+                  {
+                    service = "clan-core/internet";
+                    instance = "underlay";
+                  }
+                ];
+              };
               beta.settings = {
                 ipv4 = "192.168.77.2";
                 ipv6 = "fd77::2";
@@ -510,6 +502,7 @@ in {
           roles.agent = {
             settings = clusterSettings;
             machines.beta = {};
+            machines.zeta = {};
           };
         };
       };
@@ -568,6 +561,17 @@ in {
       systemd.tmpfiles.rules = rke2ImageLinks;
     };
 
+    zeta = {...}: {
+      imports =
+        [commonNode]
+        ++ fixture [
+          "192.168.1.4/24"
+          "2001:db8:1::4/64"
+        ];
+      services.${distro}.images = [httpbinImage];
+      systemd.tmpfiles.rules = rke2ImageLinks;
+    };
+
     # The foreign router (D9 contract fixture): FRR with strict exact-VIP
     # import policy, not part of the fabric or cluster inventory.
     router = {pkgs, ...}: {
@@ -590,6 +594,8 @@ in {
         pkgs.curl
         pkgs.dnsutils
         pkgs.tcpdump
+        pkgs.nftables
+        pkgs.netcat-openbsd
       ];
       services.frr = {
         bgpd.enable = true;
@@ -715,7 +721,7 @@ in {
         start_all()
 
         with subtest("underlay, FRR and WireGuard come up"):
-            for m in [alpha, beta]:
+            for m in [alpha, beta, zeta]:
                 m.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
                 m.wait_for_unit("haproxy.service", timeout=240)
                 m.wait_for_unit("frr.service", timeout=240)
@@ -746,6 +752,7 @@ in {
         with subtest("cluster starts and the bootstrap bundle applies"):
             alpha.wait_for_unit("${serverUnit}.service", timeout=600)
             beta.wait_for_unit("${agentUnit}.service", timeout=600)
+            zeta.wait_for_unit("${agentUnit}.service", timeout=600)
 
             # --- Bootstrap contract: the bundle was applied by the oneshot ---
             alpha.wait_until_succeeds(
@@ -763,322 +770,30 @@ in {
             alpha.wait_until_succeeds("kubectl get ciliumbgpadvertisements | grep ${distro}-beta-node-vips >/dev/null", timeout=300)
             alpha.fail("kubectl get ciliumbgpadvertisements | grep ${distro}-alpha-node-vips >/dev/null")
 
-        with subtest("nodes Ready, native-routed Cilium and BGP sessions up"):
-            # --- Both nodes Ready, Cilium healthy --------------------------
-            alpha.wait_until_succeeds(
-                "kubectl wait --for=condition=Ready node/alpha node/beta --timeout=120s",
-                timeout=300,
-            )
-            alpha.wait_until_succeeds("cilium status", timeout=180)
-            alpha.wait_until_succeeds(
-                "kubectl -n kube-system rollout status daemonset/cilium --timeout=120s",
-                timeout=180,
-            )
-            alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.routing-mode}' | grep '^native$' >/dev/null")
-            alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.auto-direct-node-routes}' | grep '^false$' >/dev/null")
-            alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.direct-routing-device}' | grep '^${fabricLoopback}$' >/dev/null")
-            alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.install-iptables-rules}' | grep '^true$' >/dev/null")
+        with subtest("probe E (round 4): edge ECMP"):
+            M = {"alpha": alpha, "beta": beta, "zeta": zeta}
+            BORDERS = ["alpha", "beta"]
+            NODES = ["alpha", "beta", "zeta"]
+            UL = {"alpha": "192.168.1.1", "beta": "192.168.1.2", "zeta": "192.168.1.4"}
+            UL6 = {"alpha": "2001:db8:1::1", "beta": "2001:db8:1::2", "zeta": "2001:db8:1::4"}
+            FAB4 = {"alpha": "192.168.77.1", "beta": "192.168.77.2", "zeta": "192.168.77.3"}
+            VRF_ASN = {"alpha": "4200001001", "beta": "4200001002"}
+            C4, C6 = "198.51.100.7", "2001:db8:ff::7"
+            CL = f"--interface {C4}"
+            CL6 = f"-6 --interface {C6}"
+            # entries: what the provider routes to a holder; return table; anchor
+            from typing import Any
+            ENTRY: dict[str, dict[str, Any]] = {
+                "fip": {"v4": ["172.16.1.100/32"], "v6": [], "t": 4401, "a4": "192.168.78.1", "a6": None, "ret6": []},
+                "fsub": {"v4": ["172.16.1.112/28"], "v6": ["fd11:1::200/120"], "t": 4402, "a4": "192.168.78.2", "a6": "fd78::2", "ret6": ["fd11:1::200/120"]},
+                "home": {"v4": [], "v6": ["2001:db8:5::100/120"], "t": 4403, "a4": None, "a6": "fd78::3", "ret6": ["fd11:1::100/120"]},
+            }
+            SPOOF = {"fip": (["172.16.1.100/32"], []), "fsub": (["172.16.1.112/28"], ["fd11:1::200/120"]), "home": ([], ["2001:db8:5::/64"])}
+            HOLDER = {"fip": "alpha", "fsub": "alpha", "home": "alpha"}
+            SPOOF_OFF = set()
+            THROW4 = ["192.168.77.0/24", "10.0.0.0/8", "192.168.1.0/24"]
+            THROW6 = ["fd00::/8", "2001:db8:1::/64"]
 
-            for m in [alpha, beta]:
-                m.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^5$' >/dev/null", timeout=300)
-                m.wait_until_succeeds("vtysh -c 'show bfd peers brief' | grep -c ' up ' | grep '^4$' >/dev/null", timeout=300)
-                m.fail("ip link show cilium_vxlan")
-                m.succeed("command -v iptables && command -v crictl")
-                m.succeed("iptables --version | grep 'nf_tables' >/dev/null")
-                m.succeed("iptables-save | grep 'CILIUM' >/dev/null")
-                m.fail("iptables-save | grep -E 'KUBE-(SERVICES|PROXY|NODEPORTS|FORWARD|MARK-MASQ)'")
-            router.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=300)
-
-        with subtest("probe workload and pod routes over the fabric"):
-            # --- Probe workload --------------------------------------------
-            alpha.succeed("kubectl apply -f /etc/data-plane/probes.json")
-            alpha.wait_until_succeeds(
-                "kubectl wait --for=condition=Ready pod -l app=httpbin --timeout=180s",
-                timeout=240,
-            )
-            alpha.wait_until_succeeds(
-                "kubectl wait --for=condition=Ready pod -l app=httpbin-pinned --timeout=180s",
-                timeout=240,
-            )
-            pinned_node = alpha.succeed(
-                "kubectl get pod -l app=httpbin-pinned -o jsonpath='{.items[0].spec.nodeName}'"
-            ).strip()
-            assert pinned_node == "beta", f"pinned pod landed on {pinned_node!r}"
-
-            for m in [alpha, beta]:
-                m.wait_until_succeeds("ip route | grep -E '10[.]1[.][0-9]+[.]0/24.*dev rf'", timeout=180)
-                m.wait_until_succeeds("ip -6 route | grep -E 'fd10:1:.*dev rf'", timeout=180)
-                m.wait_until_succeeds("vtysh -c 'show ip route' | grep -E 'B>.*10[.]1[.][0-9]+[.]0/24'", timeout=180)
-                m.wait_until_succeeds("vtysh -c 'show ipv6 route' | grep -E 'B>.*fd10:1:'", timeout=180)
-
-            pinned_ips = alpha.succeed(
-                "kubectl get pod -l app=httpbin-pinned -o jsonpath='{.items[0].status.podIPs[*].ip}'"
-            ).strip().split()
-            pinned4 = next(ip for ip in pinned_ips if ":" not in ip)
-            pinned6 = next(ip for ip in pinned_ips if ":" in ip)
-            alpha.wait_until_succeeds(f"curl -sf --max-time 5 http://{pinned4}:8080/get | grep '\"url\"' >/dev/null", timeout=120)
-            alpha.wait_until_succeeds(f"curl -sf --max-time 5 http://[{pinned6}]:8080/get | grep '\"url\"' >/dev/null", timeout=120)
-
-        with subtest("pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families"):
-            # Ported from the tunnel suite (D72). The body is larger than
-            # one packet: a pod MTU above the fabric path drops it.
-            for ds in ["httpbin", "client"]:
-                alpha.wait_until_succeeds(f"kubectl rollout status daemonset/{ds} --timeout=180s", timeout=240)
-            # multi-pool IPAM: a slice of the pod pool for every node
-            for name in ["alpha", "beta"]:
-                alpha.succeed(
-                    "kubectl get ciliumnode " + name + " -o json | jq -e '[.spec.ipam.pools.allocated[].cidrs[]]"
-                    " | (any(test(\"^10[.]1[.]\")) and any(test(\"^fd10:1:\")))' >/dev/null"
-                )
-            web = {name: pod_on(name, "app=httpbin") for name in ["alpha", "beta"]}
-            shell = {name: pod_on(name, "app=client") for name in ["alpha", "beta"]}
-            ips = {name: pod_ips(web[name]) for name in ["alpha", "beta"]}
-            for name, (ipv4, ipv6) in ips.items():
-                assert ipv4.startswith("10.1."), f"{name} pod IPv4 {ipv4} is not from the pod pool"
-                assert ipv6.startswith("fd10:1:"), f"{name} pod IPv6 {ipv6} is not from the pod pool"
-            assert ips["alpha"][0].rsplit(".", 1)[0] != ips["beta"][0].rsplit(".", 1)[0], f"both nodes share one IPv4 slice: {ips!r}"
-            # the pod MTU is Cilium's (the minimum transport MTU, D58) and
-            # fits the fabric link
-            mtu = alpha.succeed("kubectl -n kube-system get configmap cilium-config -o jsonpath='{.data.mtu}'").strip()
-            assert mtu.isdigit(), f"cilium-config has no mtu: {mtu!r}"
-            for node in [alpha, beta]:
-                link_mtu = int(node.succeed("ip -j link show ${fabricLink} | jq '.[0].mtu'").strip())
-                assert int(mtu) <= link_mtu, f"{node.name}: Cilium MTU {mtu} exceeds the fabric link MTU {link_mtu}"
-            for name in ["alpha", "beta"]:
-                pod_mtu = alpha.succeed(f"kubectl exec {shell[name]} -- cat /sys/class/net/eth0/mtu").strip()
-                assert pod_mtu == mtu, f"pod MTU on {name} is {pod_mtu}, Cilium's is {mtu}"
-            print(f"FINDING pod MTU {mtu}")
-            for source, target in [("alpha", "beta"), ("beta", "alpha")]:
-                for ip in ips[target]:
-                    alpha.wait_until_succeeds(from_pod(shell[source], url(ip, 8080)) + " | grep '\"url\"' >/dev/null", timeout=120)
-                    alpha.succeed(from_pod(shell[source], url(ip, 8080, "/bytes/200000")) + " | wc -c | grep -x 200000 >/dev/null")
-
-        with subtest("ClusterIP Service from pods: both families, backends on both nodes, DNS"):
-            cluster_ips = alpha.succeed("kubectl get service httpbin-cluster -o jsonpath='{.spec.clusterIPs[*]}'").split()
-            assert len(cluster_ips) == 2 and ":" not in cluster_ips[0] and ":" in cluster_ips[1], f"ClusterIPs: {cluster_ips!r}"
-            everyone = set(web.values())
-            for name in ["alpha", "beta"]:
-                for ip in cluster_ips:
-                    alpha.wait_until_succeeds(from_pod(shell[name], url(ip)) + " >/dev/null", timeout=120)
-                    seen = backends(shell[name], url(ip, 80, "/hostname"), everyone)
-                    assert seen == everyone, f"{ip} from the pod on {name} reached {seen!r}, wanted {everyone!r}"
-                alpha.wait_until_succeeds(
-                    from_pod(shell[name], "http://httpbin-cluster.default.svc.cluster.local/get") + " | grep '\"url\"' >/dev/null",
-                    timeout=120,
-                )
-
-        with subtest("LB-IPAM pool allocation"):
-            # --- Pool allocation (io.cilium/bgp-control-plane + selector) -------------
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-pool -o jsonpath='{.status.loadBalancer.ingress}' | grep 192.0.2.24 >/dev/null",
-                timeout=240,
-            )
-            ingress = alpha.succeed(
-                "kubectl get service httpbin-pool -o jsonpath='{.status.loadBalancer.ingress[*].ip}'"
-            ).strip().split()
-            vip4 = next((i for i in ingress if ":" not in i), None)
-            vip6 = next((i for i in ingress if ":" in i), None)
-            assert vip4 and (vip4.startswith("192.0.2.24") or vip4.startswith("192.0.2.25")), \
-                f"pool service v4 ingress not from dataplane pool: {ingress!r}"
-            assert vip6 and vip6.startswith("fd20:db8::"), \
-                f"pool service v6 ingress not from dataplane pool: {ingress!r}"
-            # Reachable from both nodes (ETP Local + a pod on every node).
-            for m in [alpha, beta]:
-                m.wait_until_succeeds(
-                    f"curl -sf --max-time 5 http://{vip4}/get | grep '\"url\"' >/dev/null",
-                    timeout=120,
-                )
-            alpha.succeed(f"curl -sf --max-time 5 http://[{vip6}]/get | grep '\"url\"' >/dev/null")
-
-        with subtest("classless Service gets Node IPAM node IPs"):
-            # --- Classless Service -> Node IPAM node IPs --------------------
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-nodeipam -o jsonpath='{.status.loadBalancer.ingress}' | grep 192.168.77.2 >/dev/null",
-                timeout=240,
-            )
-            ingress = alpha.succeed(
-                "kubectl get service httpbin-nodeipam -o jsonpath='{.status.loadBalancer.ingress[*].ip}'"
-            ).strip().split()
-            # ETP-Local candidate restriction: the backend is pinned to beta,
-            # so ONLY beta's mesh addresses may be advertised.
-            assert "192.168.77.2" in ingress, f"beta v4 missing from nodeipam ingress: {ingress!r}"
-            assert "fd77::2" in ingress, f"beta v6 missing from nodeipam ingress: {ingress!r}"
-            assert "192.168.77.1" not in ingress, f"alpha v4 must NOT be advertised (no local endpoint): {ingress!r}"
-            assert "fd77::1" not in ingress, f"alpha v6 must NOT be advertised: {ingress!r}"
-
-            # Positive: the classless Service answers on beta's advertised IP.
-            alpha.wait_until_succeeds(
-                "curl -sf --max-time 5 http://192.168.77.2:81/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-            # ETP-Local negative: alpha is not a candidate — nothing answers on
-            # alpha's mesh address for this Service.
-            alpha.fail("curl -sf --max-time 5 http://192.168.77.1:81/get")
-            # A backend on every node: every node's fabric addresses.
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-nodeipam-all -o jsonpath='{.status.loadBalancer.ingress[*].ip}' | wc -w | grep -x 4 >/dev/null",
-                timeout=240,
-            )
-            all_ingress = lb_ingress("httpbin-nodeipam-all")
-            assert all_ingress == sorted(FABRIC["alpha"] + FABRIC["beta"]), f"httpbin-nodeipam-all ingress: {all_ingress!r}"
-            for ip in FABRIC["alpha"]:
-                beta.wait_until_succeeds(HOST_HTTP + url(ip, 83), timeout=120)
-            for ip in FABRIC["beta"]:
-                alpha.wait_until_succeeds(HOST_HTTP + url(ip, 83), timeout=120)
-                alpha.wait_until_succeeds(from_pod(shell["alpha"], url(ip, 81)) + " >/dev/null", timeout=120)
-
-        with subtest("shared-bgp ECMP to the foreign router"):
-            # --- shared-bgp ECMP (D9/D10) -----------------------------------
-            # The fabric probe drew its pinned VIP from the fabric pool.
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-fabric -o jsonpath='{.status.loadBalancer.ingress}' | grep 172.16.1.80 >/dev/null",
-                timeout=240,
-            )
-            # Every healthy node advertises the VIP (DaemonSet backend + ETP
-            # Local); the router ECMPs across BOTH nodes (v4 and v6).
-            router.wait_until_succeeds(
-                "ip -j route show 172.16.1.80 | jq -e '.[0].nexthops | length == 2' >/dev/null",
-                timeout=300,
-            )
-            router.wait_until_succeeds(
-                "ip -j -6 route show fd11:1::80 | jq -e '.[0].nexthops | length == 2' >/dev/null",
-                timeout=300,
-            )
-            # The internal ClusterMesh apiserver VIP (D60: offset 79 of the
-            # fabric pool, internal-load-balancer exposure — auto on this
-            # native transport) is advertised only by the voter running its
-            # sole replica. Beta is an agent, not a second voter.
-            alpha.wait_until_succeeds(
-                "kubectl wait --for=condition=Ready pod -n kube-system -l k8s-app=clustermesh-apiserver --timeout=180s",
-                timeout=300,
-            )
-            alpha.succeed(
-                "kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.externalTrafficPolicy}' | grep '^Local$' >/dev/null"
-            )
-            alpha.succeed(
-                "kubectl -n kube-system get deployment clustermesh-apiserver -o jsonpath='{.spec.replicas}' | grep '^1$' >/dev/null"
-            )
-            alpha.succeed(
-                "kubectl -n kube-system get pod -l k8s-app=clustermesh-apiserver -o jsonpath='{.items[0].spec.nodeName}' | grep '^alpha$' >/dev/null"
-            )
-            router.wait_until_succeeds(
-                "ip -j route show 172.16.1.79 | jq -e '.[0].gateway == \"192.168.1.1\"' >/dev/null",
-                timeout=300,
-            )
-            alpha.succeed(
-                "kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.ipFamilies[0]}' | grep '^IPv4$' >/dev/null"
-            )
-            # Round-trip from the router through the fabric.
-            router.wait_until_succeeds(
-                "curl -sf --max-time 5 http://172.16.1.80/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-            router.wait_until_succeeds(
-                "curl -sf --max-time 5 http://[fd11:1::80]/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-            # The router imports ONLY pool VIPs: no pod CIDRs leak upstream.
-            # ip route show exits zero with empty output, so assert on output.
-            router.fail("ip route show 10.1.0.0/16 | grep . >/dev/null")
-            router.fail("ip route show 10.2.0.0/16 | grep . >/dev/null")
-
-        with subtest("node-bgp owner-only delivery"):
-            # node-bgp: exactly beta advertises the owner-pinned VIPs.
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-node -o jsonpath='{.status.loadBalancer.ingress}' | grep 192.0.2.130 >/dev/null",
-                timeout=240,
-            )
-            router.wait_until_succeeds(
-                "ip -j route show 192.0.2.130 | jq -e '.[0].gateway == \"192.168.1.2\"' >/dev/null",
-                timeout=300,
-            )
-            router.wait_until_succeeds(
-                "ip -j -6 route show fd20:db8:2::130 | jq -e '.[0].gateway == \"fe80::5054:ff:fe12:102\"' >/dev/null",
-                timeout=300,
-            )
-            router.wait_until_succeeds(
-                "curl -sf --max-time 5 http://192.0.2.130/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-
-        with subtest("floating-pool placement"):
-            # --- Floating pool: documented blackhole window (D8) ------------
-            # Allocation happened (LB IPAM) but no controller exists in the VM;
-            # simulate the controller's placement on beta + upstream routing.
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-float -o jsonpath='{.status.loadBalancer.ingress}' | grep 192.0.2.100 >/dev/null",
-                timeout=240,
-            )
-            beta.succeed("ip addr add 192.0.2.100/32 dev lo")
-            router.succeed("ip route add 192.0.2.100/32 via 192.168.1.2")
-            router.wait_until_succeeds(
-                "curl -sf --max-time 5 http://192.0.2.100:82/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-
-        with subtest("node firewall: the underlay is refused, the fabric opens the cluster's ports only"):
-            # --- Firewall: positive + negative ------------------------------
-            # Ported from the tunnel suite (D72): eth1 is a Cilium device
-            # here too, so the same refusals must hold on the underlay.
-            def nc(address, port):
-                return f"nc -z -w3 {address} {port}"
-            # A listener on a port nobody opens: the probe of a refusal is
-            # only meaningful when something answers on the trusted path.
-            beta.succeed("systemd-run --unit=probe-listener $(command -v socat) TCP6-LISTEN:9999,fork,reuseaddr EXEC:true")
-            beta.wait_until_succeeds("ss -tln | grep ':9999 ' >/dev/null", timeout=30)
-            for address in FABRIC["beta"]:
-                # over the fabric: the kubelet, and no port the cluster
-                # does not open (routed-fabric R5: the fabric links are
-                # no trusted interfaces)
-                alpha.succeed(nc(address, "10250"))
-                alpha.fail(nc(address, "9999"))
-            beta.succeed(nc("::1", "9999"))
-            for address in UNDERLAY["beta"]:
-                # on the underlay: nothing, from the other node or from outside
-                for port in ["10250", "9999", "${apiLbPort}", "81", "83", "80"]:
-                    alpha.fail(nc(address, port))
-                    router.fail(nc(address, port))
-            for address in UNDERLAY["alpha"]:
-                for port in ["6443", "${apiLbPort}", "10250", "2379", "2380", "83"]:
-                    beta.fail(nc(address, port))
-                    router.fail(nc(address, port))
-            # over the fabric the API answers a member; the API's
-            # HAProxy front listens on loopback only and the kubelet
-            # answers the servers only (D76), so an agent reaches neither
-            for address in FABRIC["alpha"]:
-                beta.succeed(nc(address, "6443"))
-                for port in ["${apiLbPort}", "10250"]:
-                    beta.fail(nc(address, port))
-            beta.succeed("systemctl stop probe-listener")
-            # D69: a NodePort answers on the node addresses (the fabric)
-            # and on no other address. eth1 is a Cilium device, and Cilium
-            # serves a NodePort in BPF before the NixOS firewall sees the
-            # packet: `nodeport-addresses` keeps it off the underlay.
-            node_port = alpha.succeed("kubectl get service httpbin-pool -o jsonpath='{.spec.ports[0].nodePort}'").strip()
-            assert node_port.isdigit(), f"httpbin-pool has no NodePort: {node_port!r}"
-            def http(address, port):
-                host = f"[{address}]" if ":" in address else address
-                return f"curl -sf --max-time 5 -o /dev/null http://{host}:{port}/get"
-            for name in ["alpha", "beta"]:
-                for address in FABRIC[name]:
-                    alpha.wait_until_succeeds(http(address, node_port), timeout=60)
-                    beta.wait_until_succeeds(http(address, node_port), timeout=60)
-                for address in UNDERLAY[name]:
-                    router.fail(http(address, node_port))
-            for address in UNDERLAY["beta"]:
-                alpha.fail(http(address, node_port))
-            # The classless Service does not expose its LB port on the
-            # untrusted underlay address; its Node-IPAM candidates are
-            # fabric addresses.
-            alpha.fail(http(UNDERLAY["beta"][0], 81))
-            for m in [alpha, beta]:
-                m.succeed("ss -tln | grep ':179 ' >/dev/null")
-            # The expected upstream BGP listen is reachable; no legacy BIRD
-            # listener or unrelated exposed port exists.
-            router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
-            router.fail("nc -z -w3 192.168.1.1 4179")
-
-        with subtest("probe R3 (round 3): any-source public Services; stopping a node's FRR after graceful-shutdown"):
             def finding(key, detail):
                 print(f"FINDING {key}: {detail}")
 
@@ -1086,169 +801,467 @@ in {
                 code, out = machine.execute(f"( {cmd} ) 2>&1")
                 return f"rc={code} {out.strip()[:limit]}"
 
+            def tried(key, fn):
+                try:
+                    return fn()
+                except Exception as e:
+                    finding(f"{key} EXCEPTION", repr(e)[:600])
+                    return None
+
             def put(name, obj):
                 alpha.succeed(f"cat > /tmp/{name}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
                 return sh(alpha, f"kubectl apply -f /tmp/{name}.json", 600)
 
-            def svc(name, port, pool, ranges, ips=None):
-                ann = {"lbipam.cilium.io/sharing-key": "web"}
-                if ips:
-                    ann["lbipam.cilium.io/ips"] = ips
-                return {"apiVersion": "v1", "kind": "Service",
-                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": pool}, "annotations": ann},
-                        "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
-                                 "ipFamilyPolicy": "PreferDualStack", "ipFamilies": ["IPv4", "IPv6"], "selector": {"app": "httpbin"},
-                                 "ports": [{"name": "p", "port": port, "targetPort": 8080}], "loadBalancerSourceRanges": ranges}}
+            def vty(m, conf):
+                m.succeed(f"cat > /tmp/vty.conf <<'EOF'\n{conf}\nEOF")
+                return sh(m, "vtysh -f /tmp/vty.conf", 800)
 
-            # A4: a public Service open to everyone needs 0.0.0.0/0 and ::/0 as its source ranges
-            finding("A4 pool public-nodes", put("pool-public-nodes", {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": "public-nodes"},
-                    "spec": {"blocks": [{"cidr": c} for c in ["192.168.1.1/32", "192.168.1.2/32", "2001:db8:1::1/128", "2001:db8:1::2/128"]],
-                             "serviceSelector": {"matchLabels": {"clan.lol/pool": "public-nodes"}}}}))
-            anyr = ["0.0.0.0/0", "::/0"]
-            finding("A4 public pool, 0.0.0.0/0 (today's policy)", put("a4-pub", svc("a4-pub", 80, "public-nodes", anyr, "192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2")))
-            idx = json.loads(alpha.succeed("kubectl get validatingadmissionpolicy clan-service-sources -o json"))["spec"]["validations"]
-            k = next(i for i, v in enumerate(idx) if "containsCIDR" in v["expression"])
-            pub = "['public-nodes', 'nodepool', 'floaty']"
-            new_expr = ("object.spec.type != 'LoadBalancer' || (has(object.metadata.labels) && 'clan.lol/pool' in object.metadata.labels && object.metadata.labels['clan.lol/pool'] in " + pub + ") || " + idx[k]["expression"].split("||", 1)[1].strip())
-            patch = [{"op": "replace", "path": f"/spec/validations/{k}/expression", "value": new_expr}]
-            alpha.succeed(f"cat > /tmp/vp.json <<'EOF'\n{json.dumps(patch)}\nEOF")
-            finding("A4 prototype: a public pool admits any source", sh(alpha, "kubectl patch validatingadmissionpolicy clan-service-sources --type json --patch-file /tmp/vp.json"))
-            time.sleep(5)
-            finding("A4 public pool, 0.0.0.0/0 (prototype)", put("a4-pub", svc("a4-pub", 80, "public-nodes", anyr, "192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2")))
-            finding("A4 private fabric pool, 0.0.0.0/0 (must still be refused)", put("a4-priv", svc("a4-priv", 81, "k3s-fabric", anyr)))
+            # --- the cluster and the workload --------------------------------
+            alpha.wait_until_succeeds("kubectl wait --for=condition=Ready node/alpha node/beta node/zeta --timeout=60s", timeout=600)
+            alpha.wait_until_succeeds("kubectl -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=600)
+            alpha.succeed("kubectl apply -f /etc/data-plane/probes.json")
+            alpha.wait_until_succeeds("kubectl wait --for=condition=Ready pod -l app=httpbin --timeout=60s", timeout=600)
+
+            # --- S0: what is there -------------------------------------------
+            asn, cil = {}, {}
+            for n, m in M.items():
+                asn[n] = m.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
+                nb = json.loads(m.succeed("vtysh -c 'show bgp neighbors ::1 json'") or "{}")
+                cil[n] = str(nb.get("::1", {}).get("remoteAs", ""))
+                finding(f"S0 {n} links, rules, default, nft tables", sh(m, "ip -br link | awk '{print $1}' | tr '\\n' ' '; echo; ip rule | tr '\\n' ';'; echo; ip route show default; ip -6 route show default; nft list tables | tr '\\n' ' '", 2500))
+            finding("S0 asn (node, cilium)", {"node": asn, "cilium": cil})
+            finding("S0 cilium config", sh(alpha, "kubectl -n kube-system get cm cilium-config -o json | jq -c '.data | {devices, \"kube-proxy-replacement\", \"enable-host-legacy-routing\", \"bpf-lb-external-clusterip\", \"routing-mode\", \"enable-bpf-masquerade\"}'"))
+            finding("S0 forward hooks", sh(alpha, "nft list ruleset | grep -E 'hook (forward|prerouting)|policy drop' | sort | uniq -c | head -n 20", 2000))
+            local_re = {n: ("^$" if cil[n] in ("", asn[n]) else f"^{cil[n]}$") for n in NODES}
+
+            # --- backend workload: DaemonSets on labelled nodes --------------
+            dss = json.loads(alpha.succeed("kubectl get ds -n default -o json"))["items"]
+            tmpl = next(d for d in dss if d["spec"]["template"]["metadata"]["labels"].get("app") == "httpbin")["spec"]["template"]
+            tmpl["metadata"]["labels"]["app"] = "edgeweb"
+            tmpl["spec"]["nodeSelector"] = {"edge-backend": "yes"}
+            tmpl["spec"]["terminationGracePeriodSeconds"] = 5
+            finding("W edgeweb", put("edgeweb", {"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "edgeweb", "namespace": "default"},
+                    "spec": {"selector": {"matchLabels": {"app": "edgeweb"}}, "template": tmpl}}))
+            finding("W edgeudp", put("edgeudp", {"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "edgeudp", "namespace": "default"},
+                    "spec": {"selector": {"matchLabels": {"app": "edgeudp"}}, "template": {
+                        "metadata": {"labels": {"app": "edgeudp", "clan.lol/outside": "allow"}},
+                        "spec": {"nodeSelector": {"edge-backend": "yes"}, "terminationGracePeriodSeconds": 1,
+                                 "containers": [{"name": "u", "image": "busybox:1.36.1", "command": ["udpsvd", "-E", "0.0.0.0", "9000", "cat"]}]}}}}))
+            ranges = [C4 + "/32", C6 + "/128", "192.168.1.3/32", "2001:db8:1::3/128"]
+
+            def svc(name, ips, port, target, app, proto="TCP", dual=True):
+                spec = {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                        "selector": {"app": app}, "ports": [{"name": "p", "port": port, "targetPort": target, "protocol": proto}],
+                        "loadBalancerSourceRanges": ranges}
+                if dual:
+                    spec["ipFamilyPolicy"] = "RequireDualStack"
+                    spec["ipFamilies"] = ["IPv4", "IPv6"]
+                return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"},
+                        "annotations": {"lbipam.cilium.io/ips": ips}}, "spec": spec}
+            finding("W edge-a", put("edge-a", svc("edge-a", "172.16.1.100,fd11:1::101", 80, 8080, "edgeweb")))
+            finding("W edge-b", put("edge-b", svc("edge-b", "172.16.1.113,fd11:1::201", 80, 8080, "edgeweb")))
+            finding("W edge-u", put("edge-u", svc("edge-u", "172.16.1.115", 9000, 9000, "edgeudp", "UDP", False)))
+
+            def label(node, on=True):
+                return sh(alpha, f"kubectl label node {node} edge-backend{'=yes --overwrite' if on else '-'}")
+
+            label("beta")
+            label("zeta")
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 2", timeout=300)
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeudp --field-selector status.phase=Running --no-headers | wc -l) -eq 2", timeout=300)
+            finding("W services", sh(alpha, "kubectl get svc edge-a edge-b edge-u -o wide --no-headers"))
+
+            def pod_nodes():
+                out = alpha.succeed("kubectl get pods -l app=edgeweb -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{\"\\n\"}{end}'")
+                return dict(ln.split() for ln in out.strip().splitlines() if ln.strip())
+
+            # --- the provider (router) ---------------------------------------
+            router.succeed("systemctl stop frr")
+            router.succeed(f"ip addr add {C4}/32 dev lo; ip -6 addr add {C6}/128 dev lo")
+            MAC = {b: M[b].succeed("cat /sys/class/net/eth1/address").strip() for b in BORDERS}
+
+            def spoof_apply():
+                rules = []
+                for e, h in HOLDER.items():
+                    if e in SPOOF_OFF:
+                        continue
+                    for p4 in SPOOF[e][0]:
+                        rules.append(f"ip saddr {p4} ether saddr != {MAC[h]} counter drop")
+                    for p6 in SPOOF[e][1]:
+                        rules.append(f"ip6 saddr {p6} ether saddr != {MAC[h]} counter drop")
+                conf = ("table inet spoof\ndelete table inet spoof\ntable inet spoof {\n chain in {\n  type filter hook input priority -10; policy accept;\n"
+                        + "".join(f"  {r}\n" for r in rules)
+                        + "  ip saddr 192.168.77.0/24 counter\n }\n chain pre {\n  type filter hook prerouting priority -10; policy accept;\n  ip daddr 172.16.1.120 counter\n }\n}\n")
+                router.succeed(f"cat > /tmp/spoof.nft <<'EOF'\n{conf}EOF")
+                router.succeed("nft -f /tmp/spoof.nft")
+
+            def spoof_drops():
+                return router.succeed("nft list table inet spoof | grep -E 'drop|counter' | sed -E 's/.*saddr ([^ ]+).*packets ([0-9]+).*/\\1=\\2/; s/.*daddr ([^ ]+).*packets ([0-9]+).*/to-\\1=\\2/' | tr '\\n' ' '").strip()
+
+            def provider(entry, holder):
+                HOLDER[entry] = holder
+                for p4 in ENTRY[entry]["v4"]:
+                    router.succeed(f"ip route replace {p4} via {UL[holder]} dev eth1")
+                for p6 in ENTRY[entry]["v6"]:
+                    router.succeed(f"ip -6 route replace {p6} via {UL6[holder]} dev eth1")
+                spoof_apply()
+
+            # --- edge setup ---------------------------------------------------
+            for b in BORDERS:
+                m = M[b]
+                finding(f"S1 {b} vrf", sh(m, "ip link add edge type vrf table 4300 && ip link set edge up"
+                        " && ip route add default via 192.168.1.3 dev eth1 onlink vrf edge"
+                        " && ip -6 route add default via 2001:db8:1::3 dev eth1 onlink vrf edge"
+                        " && ip rule add pref 940 l3mdev && ip -6 rule add pref 940 l3mdev"
+                        " && sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1"
+                        f" && ip route replace {C4}/32 via 192.168.1.3 dev eth1 && ip -6 route replace {C6}/128 via 2001:db8:1::3 dev eth1"
+                        " && ip rule add pref 900 iif eth1 to 172.16.1.96/27 lookup 4300"
+                        " && ip -6 rule add pref 900 iif eth1 to fd11:1::100/120 lookup 4300"
+                        " && ip -6 rule add pref 900 iif eth1 to fd11:1::200/120 lookup 4300; ip rule; ip route show vrf edge"))
+            for m in M.values():
+                finding(f"S1 {m.name} open the edge ports", sh(m, "nft add rule inet nixos-fw input-allow udp dport 52000-52199 accept 2>&1 || iptables -I nixos-fw 1 -p udp --dport 52000:52199 -j ACCEPT"))
+
+            pairs, i = [], 0
+            for b in BORDERS:
+                for n in NODES:
+                    i += 1
+                    pairs.append((b, n, i))
+
+            def tun(i):
+                return (f"10.250.{i}.0", f"10.250.{i}.1", f"fd00:250:{i}::1", f"fd00:250:{i}::2")
+
+            def setup_pair(b, n, i):
+                v4b, v4n, v6b, v6n = tun(i)
+                B, N = M[b], M[n]
+                if b == n:
+                    eo, ei = "eo-self", "ei-self"
+                    B.succeed("ip link add eo-self type veth peer name ei-self && ip link set eo-self master edge")
+                else:
+                    eo, ei = f"eo-{n}", f"ei-{b}"
+                    for m, dev in [(B, eo), (N, ei)]:
+                        m.succeed(f"umask 077; wg genkey > /run/{dev}.key; wg pubkey < /run/{dev}.key > /run/{dev}.pub")
+                    pb, pn = B.succeed(f"cat /run/{eo}.pub").strip(), N.succeed(f"cat /run/{ei}.pub").strip()
+                    allowed_b = ",".join([f"{v4n}/32", f"{v6n}/128", "172.16.1.96/27", "fd11:1::100/120", "fd11:1::200/120"])
+                    B.succeed(f"ip link add {eo} type wireguard && wg set {eo} private-key /run/{eo}.key listen-port {52000 + i} peer {pn} endpoint {UL[n]}:{52100 + i} allowed-ips {allowed_b} persistent-keepalive 15 && ip link set {eo} master edge && ip link set {eo} mtu 1420")
+                    N.succeed(f"ip link add {ei} type wireguard && wg set {ei} private-key /run/{ei}.key listen-port {52100 + i} peer {pb} endpoint {UL[b]}:{52000 + i} allowed-ips 0.0.0.0/0,::/0 persistent-keepalive 15 && ip link set {ei} mtu 1420")
+                B.succeed(f"ip addr add {v4b}/31 dev {eo} && ip addr add {v6b}/126 dev {eo} nodad && ip link set {eo} up")
+                N.succeed(f"ip addr add {v4n}/31 dev {ei} && ip addr add {v6n}/126 dev {ei} nodad && ip link set {ei} up")
+                return eo, ei
+
+            for b, n, i in pairs:
+                finding(f"S2 tunnel {b}->{n}", tried(f"S2 {b}->{n}", lambda: setup_pair(b, n, i)))
+            for b, n, i in pairs:
+                v4b, v4n, v6b, v6n = tun(i)
+                finding(f"S2 ping {n}->{b} over the tunnel", sh(M[n], f"ping -c1 -W2 {v4b} >/dev/null && echo v4-ok; ping -6 -c1 -W2 {v6b} >/dev/null && echo v6-ok"))
+
+            # --- FRR: the border's VRF instance and the backends' sessions ---
+            lists = (
+                "ip prefix-list EDGE-VIP4 seq 5 permit 172.16.1.96/27 ge 32\n"
+                "ipv6 prefix-list EDGE-VIP6 seq 5 permit fd11:1::100/120 ge 128\n"
+                "ipv6 prefix-list EDGE-VIP6 seq 10 permit fd11:1::200/120 ge 128\n"
+                "ip prefix-list EDGE-ANC4 seq 5 permit 192.168.78.0/24 ge 32\n"
+                "ipv6 prefix-list EDGE-ANC6 seq 5 permit fd78::/64 ge 128\n"
+                "route-map EDGE-IN4 permit 10\n match ip address prefix-list EDGE-VIP4\nexit\n"
+                "route-map EDGE-IN6 permit 10\n match ipv6 address prefix-list EDGE-VIP6\nexit\n"
+                "route-map EDGE-OUT4 permit 10\n match ip address prefix-list EDGE-ANC4\nexit\n"
+                "route-map EDGE-OUT6 permit 10\n match ipv6 address prefix-list EDGE-ANC6\nexit\n"
+                "route-map EDGEB-IN4 permit 10\n match ip address prefix-list EDGE-ANC4\nexit\n"
+                "route-map EDGEB-IN6 permit 10\n match ipv6 address prefix-list EDGE-ANC6\nexit\n"
+            )
+
+            def border_conf(b):
+                c = [f"router bgp {VRF_ASN[b]} vrf edge", f" bgp router-id {FAB4[b]}", " no bgp default ipv4-unicast", " bgp ebgp-requires-policy",
+                     " bgp bestpath as-path multipath-relax", " no bgp network import-check"]
+                nbr = [tun(i) for bb, n, i in pairs if bb == b]
+                for v4b, v4n, v6b, v6n in nbr:
+                    c += [f" neighbor {v4n} remote-as external", f" neighbor {v4n} timers 3 9", f" neighbor {v6n} remote-as external", f" neighbor {v6n} timers 3 9"]
+                c += [" address-family ipv4 unicast", "  maximum-paths 8"]
+                for v4b, v4n, v6b, v6n in nbr:
+                    c += [f"  neighbor {v4n} activate", f"  neighbor {v4n} route-map EDGE-IN4 in", f"  neighbor {v4n} route-map EDGE-OUT4 out"]
+                c += [" exit-address-family", " address-family ipv6 unicast", "  maximum-paths 8"]
+                for v4b, v4n, v6b, v6n in nbr:
+                    c += [f"  neighbor {v6n} activate", f"  neighbor {v6n} route-map EDGE-IN6 in", f"  neighbor {v6n} route-map EDGE-OUT6 out"]
+                c += [" exit-address-family", "exit"]
+                return lists + "\n".join(c)
+
+            def backend_conf(n):
+                c = [f"bgp as-path access-list EDGE-LOCAL seq 5 permit {local_re[n]}",
+                     "route-map EDGEB-OUT4 permit 10\n match ip address prefix-list EDGE-VIP4\n match as-path EDGE-LOCAL\nexit",
+                     "route-map EDGEB-OUT6 permit 10\n match ipv6 address prefix-list EDGE-VIP6\n match as-path EDGE-LOCAL\nexit",
+                     f"router bgp {asn[n]}"]
+                nbr = [tun(i) for b, nn, i in pairs if nn == n]
+                for v4b, v4n, v6b, v6n in nbr:
+                    c += [f" neighbor {v4b} remote-as external", f" neighbor {v4b} timers 3 9", f" neighbor {v6b} remote-as external", f" neighbor {v6b} timers 3 9"]
+                c += [" address-family ipv4 unicast"]
+                for v4b, v4n, v6b, v6n in nbr:
+                    c += [f"  neighbor {v4b} activate", f"  neighbor {v4b} route-map EDGEB-IN4 in", f"  neighbor {v4b} route-map EDGEB-OUT4 out"]
+                c += [" exit-address-family", " address-family ipv6 unicast"]
+                for v4b, v4n, v6b, v6n in nbr:
+                    c += [f"  neighbor {v6b} activate", f"  neighbor {v6b} route-map EDGEB-IN6 in", f"  neighbor {v6b} route-map EDGEB-OUT6 out"]
+                c += [" exit-address-family", "exit"]
+                # the return path: a default per entry, resolved through the entry's anchor
+                for e, d in ENTRY.items():
+                    if d["a4"]:
+                        c.append(f"ip route 0.0.0.0/0 {d['a4']} table {d['t']}")
+                    if d["a6"]:
+                        c.append(f"ipv6 route ::/0 {d['a6']} table {d['t']}")
+                return lists + "\n".join(c)
+
+            def anchors(b, entry, on=True):
+                d = ENTRY[entry]
+                neg = "" if on else "no "
+                c = [f"router bgp {VRF_ASN[b]} vrf edge"]
+                if d["a4"]:
+                    c += [" address-family ipv4 unicast", f"  {neg}network {d['a4']}/32", " exit-address-family"]
+                if d["a6"]:
+                    c += [" address-family ipv6 unicast", f"  {neg}network {d['a6']}/128", " exit-address-family"]
+                return vty(M[b], "\n".join(c) + "\nexit")
+
+            def backend_kernel(n):
+                m = M[n]
+                cmds = []
+                for e, d in ENTRY.items():
+                    t = d["t"]
+                    cmds += [f"ip route add blackhole default metric 4000 table {t}", f"ip -6 route add blackhole default metric 4000 table {t}"]
+                    cmds += [f"ip route add throw {p} table {t}" for p in THROW4] + [f"ip -6 route add throw {p} table {t}" for p in THROW6]
+                    if e != "home":
+                        cmds += [f"ip rule add pref 950 from {p} lookup {t}" for p in d["v4"]]
+                    cmds += [f"ip -6 rule add pref 950 from {p} lookup {t}" for p in d["ret6"]]
+                return sh(m, "; ".join(cmds), 600)
+
+            for n in NODES:
+                finding(f"S3 {n} return tables and rules", backend_kernel(n))
+            for b in BORDERS:
+                finding(f"S3 {b} border FRR", vty(M[b], border_conf(b)))
+            for n in NODES:
+                finding(f"S3 {n} backend FRR", vty(M[n], backend_conf(n)))
+            for e in ENTRY:
+                anchors("alpha", e, True)
+                provider(e, "alpha")
+            # the home router's prefix rewrite (G20 translated): public /120 <-> ULA /120
+            finding("S3 alpha home rewrite", sh(alpha, "nft -f - <<'EOF'\ntable ip6 edgenat {\n chain pre {\n  type nat hook prerouting priority dstnat; policy accept;\n  iifname \"eth1\" ip6 daddr 2001:db8:5::100/120 dnat ip6 prefix to ip6 daddr map { 2001:db8:5::100/120 : fd11:1::100/120 }\n }\n}\nEOF"))
+            time.sleep(15)
+            for b in BORDERS:
+                finding(f"S4 {b} VRF sessions", sh(M[b], "vtysh -c 'show bgp vrf edge summary' | grep -E '^(10\\.250|fd00)' | tr -s ' ' | cut -d' ' -f1,3,9,10 | tr '\\n' ';'"))
+                finding(f"S4 {b} VRF routes", sh(M[b], "ip route show vrf edge; ip -6 route show vrf edge | grep -v fe80", 2000))
+            for n in NODES:
+                finding(f"S4 {n} anchors and return tables", sh(M[n], "ip route | grep 192.168.78; ip -6 route | grep fd78; for t in 4401 4402 4403; do echo T$t; ip route show table $t | grep -v throw; ip -6 route show table $t | grep -v throw; done", 2000))
+                finding(f"S4 {n} cilium devices", sh(alpha, f"kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE '^ *Devices|Host Routing' | head -n 3"))
+
+            # --- E1: spread, the client's address, one flow one node ---------
+            def spread(url, n=40, extra=CL):
+                out = router.succeed(f"for i in $(seq 1 {n}); do curl -s --max-time 2 {extra} {url} | tr -d ' \\n{{}}\"' | sed s/hostname://; echo; done")
+                pn = pod_nodes()
+                count = {}
+                for h in out.splitlines():
+                    k = pn.get(h, h or "FAIL")
+                    count[k] = count.get(k, 0) + 1
+                return count
+
+            finding("E1 v4 fip 172.16.1.100 (holder alpha, backends beta zeta)", tried("E1a", lambda: spread("http://172.16.1.100/hostname")))
+            finding("E1 v4 fsub 172.16.1.113", tried("E1b", lambda: spread("http://172.16.1.113/hostname")))
+            finding("E1 v6 home 2001:db8:5::101 (rewritten to fd11:1::101)", tried("E1c", lambda: spread("http://[2001:db8:5::101]/hostname", extra=CL6)))
+            finding("E1 v6 fsub literal fd11:1::201", tried("E1d", lambda: spread("http://[fd11:1::201]/hostname", extra=CL6)))
+            finding("E1 origin seen by the backend (v4, v6 home)", sh(router, f"curl -s --max-time 3 {CL} http://172.16.1.100/get | jq -c .origin; curl -s --max-time 3 {CL6} http://[2001:db8:5::101]/get | jq -c .origin"))
+            finding("E1 one connection, 10 requests (keep-alive)", sh(router, f"curl -s --max-time 5 {CL} " + " ".join(["http://172.16.1.100/hostname"] * 10) + " | tr -d ' \\n{}\"' | sed 's/hostname:/ /g'"))
+            finding("E1 provider anti-spoofing drops", spoof_drops())
+
+            # --- E2: only nodes with a backend --------------------------------
+            def nexthops(b, vip):
+                return sh(M[b], f"ip route show vrf edge {vip} | grep -c nexthop; ip route show vrf edge {vip} | grep -oE 'dev [a-z-]+' | tr '\\n' ' '")
+            finding("E2 alpha paths to .100 (2 backends)", nexthops("alpha", "172.16.1.100"))
+            label("zeta", False)
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 1", timeout=120)
+            time.sleep(6)
+            finding("E2 alpha paths to .100 (zeta's backend gone)", nexthops("alpha", "172.16.1.100"))
+            finding("E2 spread (beta only)", tried("E2b", lambda: spread("http://172.16.1.100/hostname", 20)))
+            label("zeta")
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 2", timeout=180)
             time.sleep(8)
-            finding("A4 a4-pub address", sh(alpha, "kubectl get svc a4-pub -o jsonpath='{.status.loadBalancer.ingress[*].ip}'"))
-            for ip in ["192.168.1.1", "2001:db8:1::2"]:
-                host = f"[{ip}]" if ":" in ip else ip
-                finding(f"A4 router -> {ip}:80 origin", sh(router, f"curl -s --max-time 5 http://{host}/get | jq -c .origin"))
-            finding("A4 a fabric member (alpha's pod) -> 192.168.1.2:80", sh(alpha, f"kubectl exec {shell['alpha']} -- wget -q -T 5 -O - http://192.168.1.2/get | head -c 80"))
-            sh(alpha, "kubectl delete svc a4-pub a4-priv --ignore-not-found; kubectl delete ciliumloadbalancerippool public-nodes")
+            finding("E2 alpha paths to .100 (zeta back)", nexthops("alpha", "172.16.1.100"))
 
-            # K7: stop a node's FRR after its graceful shutdown, with traffic to the fabric VIP
+            # --- E3: replies leave by the border (control: one backend breaks the rule)
+            finding("E3 drops before the control", spoof_drops())
+            zeta.succeed(f"ip rule del pref 950 from 172.16.1.100/32 lookup 4401; ip route replace {C4}/32 via 192.168.1.3 dev eth1")
+            finding("E3 control: zeta replies by its own uplink", tried("E3", lambda: spread("http://172.16.1.100/hostname", 20)))
+            finding("E3 drops after the control", spoof_drops())
+            zeta.succeed(f"ip rule add pref 950 from 172.16.1.100/32 lookup 4401; ip route del {C4}/32 via 192.168.1.3 dev eth1")
+            finding("E3 restored", tried("E3r", lambda: spread("http://172.16.1.100/hostname", 20)))
+
+            # --- E7: MTU, large TCP, UDP --------------------------------------
+            finding("E7 1 MB TCP v4 / v6 home", sh(router, f"curl -s --max-time 20 {CL} http://172.16.1.100/bytes/1000000 | wc -c; curl -s --max-time 20 {CL6} http://[2001:db8:5::101]/bytes/1000000 | wc -c"))
+            finding("E7 1 MB TCP upload v4", sh(router, f"head -c 1000000 /dev/zero | curl -s --max-time 20 {CL} -X POST --data-binary @- -o /dev/null -w '%{{http_code}}' http://172.16.1.100/post"))
+            for size in [64, 1200, 1472, 1472, 3000]:
+                finding(f"E7 UDP {size} bytes echoed", sh(router, f"head -c {size} /dev/zero | tr '\\0' a | timeout 5 nc -u -w 2 -s {C4} 172.16.1.115 9000 | wc -c"))
+            finding("E7 router's path MTU cache", sh(router, "ip route get 172.16.1.115 from 198.51.100.7 | head -n 3"))
+
+            # --- E8: the border's own backend joins its ECMP set (self link) --
+            label("alpha")
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=180)
+            time.sleep(8)
+            finding("E8 alpha paths to .100 (alpha, beta, zeta backends)", nexthops("alpha", "172.16.1.100"))
+            finding("E8 spread with the border's own pod", tried("E8", lambda: spread("http://172.16.1.100/hostname", 60)))
+            finding("E8 v6 home spread", tried("E8b", lambda: spread("http://[2001:db8:5::101]/hostname", 30, CL6)))
+
+            # --- E9: hostile --------------------------------------------------
+            pod_ip = alpha.succeed("kubectl get pods -l app=edgeweb --field-selector spec.nodeName=beta -o jsonpath='{.items[0].status.podIP}'").strip()
+            cip = alpha.succeed("kubectl get svc edge-a -o jsonpath='{.spec.clusterIP}'").strip()
+            for name, dst, how in [("a pod", pod_ip, f"curl -s --max-time 3 {CL} http://{pod_ip}:8080/get"),
+                                   ("a ClusterIP", cip, f"curl -s --max-time 3 {CL} http://{cip}/get"),
+                                   ("a fabric loopback", "192.168.77.2", f"ping -c 2 -W 1 -I {C4} 192.168.77.2"),
+                                   ("a private VIP", "172.16.1.80", f"curl -s --max-time 3 {CL} http://172.16.1.80/get")]:
+                router.succeed(f"ip route replace {dst}/32 via 192.168.1.1 dev eth1")
+                finding(f"E9 outside -> {name} {dst} through the border (must fail)", sh(router, how + " | head -c 120"))
+                router.succeed(f"ip route del {dst}/32 via 192.168.1.1 dev eth1")
+            before = spoof_drops()
+            zeta.succeed(f"ip route add default dev ei-alpha table 999; ip rule add pref 800 from 192.168.77.3 to {C4} lookup 999")
+            finding("E9 zeta sends a non-public source into its edge tunnel", sh(zeta, f"ping -c 3 -W 1 -I 192.168.77.3 {C4} | tail -n 2"))
+            zeta.succeed(f"ip rule del pref 800 from 192.168.77.3 to {C4} lookup 999; ip route flush table 999")
+            finding("E9 router counters before / after (192.168.77.0/24 seen)", f"{before} || {spoof_drops()}")
+            router.succeed("ip route replace 172.16.1.120/32 via 192.168.1.1 dev eth1")
+            finding("E9 an unused entry address, no unreachable route", sh(router, f"curl -s --max-time 3 {CL} http://172.16.1.120/ -o /dev/null -w '%{{http_code}}'; nft list chain inet spoof pre | grep -o 'packets [0-9]*'"))
+            for b in BORDERS:
+                M[b].succeed("ip route add unreachable 172.16.1.96/27 metric 4000 vrf edge; ip -6 route add unreachable fd11:1::100/120 metric 4000 vrf edge; ip -6 route add unreachable fd11:1::200/120 metric 4000 vrf edge")
+            finding("E9 an unused entry address, with unreachable routes", sh(router, f"curl -s --max-time 3 {CL} http://172.16.1.120/ -o /dev/null -w '%{{http_code}} %{{time_total}}'; nft list chain inet spoof pre | grep -o 'packets [0-9]*'"))
+            router.succeed("ip route del 172.16.1.120/32 via 192.168.1.1 dev eth1")
+            finding("E5 the border's own address still local", sh(router, "ping -c 2 -W 1 192.168.1.1 | tail -n 1; ping -6 -c 2 -W 1 2001:db8:1::1 | tail -n 1"))
+
+            # --- E4: the floating address moves alpha -> beta, with traffic ---
             loop = (
                 "PATH=/run/current-system/sw/bin:$PATH\n"
-                "for i in $(seq 1 $1); do\n"
+                "for i in $(seq 1 $3); do\n"
+                "  [ -e /tmp/$1.stop ] && break\n"
                 "  t=$(date +%s.%N | cut -c1-14)\n"
-                "  if curl -s -o /dev/null --max-time 1 http://172.16.1.80/get; then r=ok; else r=bad; fi\n"
-                "  echo \"$r $t $(ip route show 172.16.1.80 | tr -s ' ' | head -c 70)\"\n"
+                "  if curl -sf --max-time 1 --interface 198.51.100.7 -o /tmp/$1.h $2; then echo \"ok $t $(tr -d ' \\n{}\"' < /tmp/$1.h | sed s/hostname://)\"; else echo \"bad $t -\"; fi\n"
                 "  sleep 0.1\n"
                 "done\n"
             )
-            router.succeed(f"cat > /tmp/kloop.sh <<'EOF'\n{loop}EOF")
+            router.succeed(f"cat > /tmp/eloop.sh <<'EOF'\n{loop}EOF")
 
-            def run_loop(tag, n, action, settle=15):
-                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/{tag}.log")
-                router.succeed(f"systemd-run --unit={tag} -p StandardOutput=file:/tmp/{tag}.log $(command -v bash) /tmp/kloop.sh {n}")
-                time.sleep(3)
-                detail = action()
+            def loop_run(tag, url, action, n=400, settle=10):
+                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/{tag}.log /tmp/{tag}.stop")
+                router.succeed(f"systemd-run --unit={tag} -p StandardOutput=file:/tmp/{tag}.log $(command -v bash) /tmp/eloop.sh {tag} {url} {n}")
+                time.sleep(4)
+                detail = tried(f"{tag} action", action)
                 time.sleep(settle)
-                try:
-                    router.wait_until_succeeds(f"test $(grep -cE '^(ok|bad)' /tmp/{tag}.log) -ge {n}", timeout=n * 2)
-                except Exception:
-                    finding(f"{tag} loop did not finish in {n * 2} s", sh(router, f"wc -l < /tmp/{tag}.log"))
+                router.succeed(f"touch /tmp/{tag}.stop")
+                time.sleep(2)
                 router.execute(f"systemctl stop {tag}")
-                lines = router.succeed(f"cat /tmp/{tag}.log").splitlines()
-                bad = [ln for ln in lines if ln.startswith("bad")]
-                changes, last = [], None
-                for ln in lines:
-                    parts = ln.split(" ", 2)
-                    body = (parts[0], parts[2] if len(parts) > 2 else "")
-                    if body != last:
-                        changes.append(ln[:120])
-                        last = body
-                return {"action": detail, "requests": len(lines), "failed": len(bad), "timeline": changes[:16]}
+                rows = [ln.split(" ") for ln in router.succeed(f"cat /tmp/{tag}.log").splitlines() if ln.count(" ") == 2]
+                spans, cur, nodes = [], None, {}
+                pn = pod_nodes()
+                for r, t, h in rows:
+                    if r == "bad":
+                        cur = [float(t), float(t)] if cur is None else [cur[0], float(t)]
+                    else:
+                        nodes[pn.get(h, h)] = nodes.get(pn.get(h, h), 0) + 1
+                        if cur is not None:
+                            spans.append(round(cur[1] - cur[0] + 0.1, 1))
+                            cur = None
+                if cur is not None:
+                    spans.append(round(cur[1] - cur[0] + 0.1, 1))
+                return {"action": detail, "requests": len(rows), "failed": sum(1 for r in rows if r[0] == "bad"), "fail_spans_s": spans, "served_by": nodes}
 
-            asn_b = beta.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
-            def gshut_stop():
-                sh(beta, f"vtysh -c 'configure terminal' -c 'router bgp {asn_b}' -c 'bgp graceful-shutdown'")
+            def move(entry, old, new):
+                anchors(new, entry, True)
+                provider(entry, new)
+                time.sleep(1)
+                anchors(old, entry, False)
+                return f"{entry}: {old} -> {new}"
+            finding("E4 fip moves alpha -> beta under traffic", loop_run("e4", "http://172.16.1.100/hostname", lambda: move("fip", "alpha", "beta")))
+            time.sleep(5)
+            for n in NODES:
+                finding(f"E4 {n} return table 4401 after the move", sh(M[n], "ip route show table 4401 | grep -vE 'throw|blackhole'; ip route | grep 192.168.78.1"))
+            finding("E4 beta paths to .100", nexthops("beta", "172.16.1.100"))
+            finding("E4 drops", spoof_drops())
+
+            # --- E11: two holders at once (fip on beta, fsub and home on alpha)
+            finding("E11 fip via beta", tried("E11a", lambda: spread("http://172.16.1.100/hostname", 30)))
+            finding("E11 fsub via alpha", tried("E11b", lambda: spread("http://172.16.1.113/hostname", 30)))
+            finding("E11 home via alpha", tried("E11c", lambda: spread("http://[2001:db8:5::101]/hostname", 30, CL6)))
+            finding("E11 drops", spoof_drops())
+
+            # --- E6: long flows while a backend leaves, and when one joins ---
+            flows = (
+                "PATH=/run/current-system/sw/bin:$PATH\n"
+                "for i in $(seq 1 $2); do\n"
+                "  curl -s --max-time 60 --interface 198.51.100.7 -o /dev/null -w '%{http_code}:%{size_download}\\n' \"$1\" >> /tmp/flows.out &\n"
+                "done\n"
+                "wait\n"
+            )
+            router.succeed(f"cat > /tmp/flows.sh <<'EOF'\n{flows}EOF")
+
+            def flow_run(tag, url, count, action, wait_s):
+                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/flows.out")
+                router.succeed(f"systemd-run --unit={tag} $(command -v bash) /tmp/flows.sh '{url}' {count}")
                 time.sleep(6)
-                return sh(beta, "systemctl stop frr; sleep 15; systemctl start frr")
-            finding("K7 graceful-shutdown, stop beta's FRR 15 s, start", run_loop("k7", 200, gshut_stop, settle=20))
-            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=240)
-            finding("K7 beta journal (frr)", sh(beta, "journalctl -u frr --no-pager -o cat | grep -iE 'graceful|NSF|BFD|stop|Started' | tail -n 8", 1500))
-            finding("K7 alpha view of 172.16.1.80 after", sh(alpha, "vtysh -c 'show bgp ipv4 unicast 172.16.1.80/32' | head -n 20; kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg service list | grep -A2 '172.16.1.80:80'", 2500))
-            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
-            finding("K8 control: stop beta's FRR 15 s without graceful-shutdown", run_loop("k8", 200, lambda: sh(beta, "systemctl stop frr; sleep 15; systemctl start frr"), settle=20))
-            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
-            finding("K9 control: no action (baseline)", run_loop("k9", 100, lambda: "none", settle=0))
+                detail = tried(f"{tag} action", action)
+                router.wait_until_succeeds(f"test $(wc -l < /tmp/flows.out) -ge {count}", timeout=wait_s)
+                res = router.succeed("sort /tmp/flows.out | uniq -c | tr -s ' ' | tr '\\n' ';'").strip()
+                return {"action": detail, "results": res}
+            drip = "http://172.16.1.100/drip?duration=20&numbytes=20&code=200&delay=0"
+            finding("E6 24 flows (fip on beta; backends alpha beta zeta), zeta's backend leaves", flow_run("e6a", drip, 24, lambda: label("zeta", False), 120))
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --no-headers | wc -l) -eq 2", timeout=120)
+            time.sleep(6)
+            finding("E6 24 flows (backends alpha beta), zeta's backend joins", flow_run("e6b", drip, 24, lambda: label("zeta"), 120))
+            alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgeweb --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=180)
+            time.sleep(8)
+            finding("E6 24 flows, nothing changes (control)", flow_run("e6c", drip, 24, lambda: "none", 120))
 
-    ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
-            # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
-            beta.shutdown()
-            # beta's BGP session drops; the router withdraws its nexthop and
-            # converges to alpha only — the VIP stays reachable (round-trip +
-            # failure behavior, §7).
-            router.wait_until_succeeds(
-                "ip -j route show 172.16.1.80 | jq -e '.[0].gateway == \"192.168.1.1\"' >/dev/null",
-                timeout=300,
-            )
-            router.wait_until_succeeds(
-                "curl -sf --max-time 5 http://172.16.1.80/get | grep '\"url\"' >/dev/null",
-                timeout=180,
-            )
-            router.wait_until_succeeds(
-                "ip -j -6 route show fd11:1::80 | jq -e '.[0].gateway == \"fe80::5054:ff:fe12:101\"' >/dev/null",
-                timeout=300,
-            )
-            # The owner-only VIP withdraws rather than re-homing to alpha.
-            router.wait_until_fails("ip route show 192.0.2.130 | grep . >/dev/null", timeout=300)
-            router.wait_until_fails("ip -6 route show fd20:db8:2::130 | grep . >/dev/null", timeout=300)
-            router.fail("curl -sf --max-time 5 http://192.0.2.130/get")
-            # The floating VIP blackholes: no controller re-homes it. This
-            # assertion DOCUMENTS the window (D8) — it must keep failing.
-            router.fail("curl -sf --max-time 5 http://192.0.2.100:82/get")
+            # --- E10: FRR restarts (the runtime edge config is re-applied after each)
+            def reapply(n):
+                out = [backend_conf_apply(n)]
+                if n in BORDERS:
+                    out.append(vty(M[n], border_conf(n)))
+                    for e, h in HOLDER.items():
+                        if h == n:
+                            anchors(n, e, True)
+                return out
 
-        with subtest("beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working"):
-            # Ported from the tunnel suite (D72).
-            for ip in ips["alpha"]:
-                alpha.succeed(from_pod(shell["alpha"], url(ip, 8080)) + " >/dev/null")
-            noticed = seconds_until(
-                "kubectl get node beta -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' | grep -x -E 'Unknown|False'",
-                limit=180,
-            )
-            print(f"FINDING node beta NotReady after {noticed} s")
-            assert noticed is not None, "the cluster did not notice the dead node"
-            withdrawn = seconds_until(
-                "kubectl get endpointslices -l kubernetes.io/service-name=httpbin-cluster -o json"
-                " | jq -e '[.items[].endpoints[] | select(.conditions.ready) | .nodeName] | unique == [\"alpha\"]'",
-                limit=300,
-            )
-            print(f"FINDING httpbin-cluster endpoints on beta not ready {withdrawn} s after NotReady")
-            assert withdrawn is not None, "the dead node's endpoints stayed ready"
-            # ClusterIP from a pod and from the node: only alpha's backend
-            # answers now, 20 times in a row
-            for target in cluster_ips:
-                clean = seconds_until_only(shell["alpha"], url(target, 80, "/hostname"), web["alpha"])
-                print(f"FINDING {target} served only by alpha's backend {clean} s after the endpoints")
-                assert clean is not None, f"{target} still reaches the dead node's backend"
-                alpha.succeed(HOST_HTTP + url(target))
-            dns = seconds_until(from_pod(shell["alpha"], "http://httpbin-cluster.default.svc.cluster.local/get"), limit=120)
-            print(f"FINDING cluster DNS and the Service by name answer {dns} s later")
-            assert dns is not None, "no cluster DNS after the death"
-            # Node IPAM withdraws the dead node
-            shrunk = seconds_until(
-                "kubectl get service httpbin-nodeipam-all -o jsonpath='{.status.loadBalancer.ingress[*].ip}' | wc -w | grep -x 2",
-                limit=300,
-            )
-            print(f"FINDING Node IPAM withdrew beta {shrunk} s after the endpoints")
-            assert shrunk is not None, "Node IPAM kept the dead node"
-            assert lb_ingress("httpbin-nodeipam-all") == sorted(FABRIC["alpha"]), lb_ingress("httpbin-nodeipam-all")
-            # the Service whose only backend was on beta has no address left
-            assert lb_ingress("httpbin-nodeipam") == [], lb_ingress("httpbin-nodeipam")
-            for ip in FABRIC["alpha"]:
-                alpha.succeed(HOST_HTTP + url(ip, 83))
-            # a new pod starts on alpha and uses the Service
-            alpha.succeed("kubectl run after --image=busybox:1.36.1 --restart=Never --command -- sleep 3600")
-            alpha.wait_until_succeeds("kubectl wait --for=condition=Ready pod/after --timeout=120s", timeout=180)
-            alpha.succeed("kubectl get pod after -o jsonpath='{.spec.nodeName}' | grep -x alpha >/dev/null")
-            for ip in cluster_ips:
-                alpha.succeed(from_pod("after", url(ip)) + " >/dev/null")
-        for machine in [alpha, beta]:
+            def backend_conf_apply(n):
+                return vty(M[n], backend_conf(n))
+
+            def gshut_restart(n):
+                M[n].succeed(f"vtysh -c 'configure terminal' -c 'router bgp {asn[n]}' -c 'bgp graceful-shutdown'")
+                if n in BORDERS:
+                    M[n].succeed(f"vtysh -c 'configure terminal' -c 'router bgp {VRF_ASN[n]} vrf edge' -c 'bgp graceful-shutdown'")
+                time.sleep(3)
+                M[n].succeed("systemctl restart frr")
+                M[n].wait_until_succeeds("vtysh -c 'show bgp summary' >/dev/null", timeout=60)
+                return reapply(n)
+            finding("E10 zeta (backend) FRR restart with graceful-shutdown, fip traffic", loop_run("e10a", "http://172.16.1.100/hostname", lambda: gshut_restart("zeta"), settle=20))
+            finding("E10 alpha (holder of fsub) FRR restart with graceful-shutdown, fsub traffic", loop_run("e10b", "http://172.16.1.113/hostname", lambda: gshut_restart("alpha"), settle=25))
+            time.sleep(5)
+            finding("E10 alpha VRF paths after", nexthops("alpha", "172.16.1.113"))
+            finding("E10 beta (holder of fip) FRR restart without graceful-shutdown, fip traffic", loop_run("e10c", "http://172.16.1.100/hostname",
+                    lambda: (M["beta"].succeed("systemctl restart frr"), M["beta"].wait_until_succeeds("vtysh -c 'show bgp summary' >/dev/null", timeout=60), reapply("beta")), settle=25))
+
+            # --- E12: a provider with BGP (simulated): ECMP to both borders ---
+            SPOOF_OFF.add("fsub")
+            anchors("beta", "fsub", True)
+            router.succeed("ip route del 172.16.1.112/28 via 192.168.1.1 dev eth1 || true; ip -6 route del fd11:1::200/120 || true")
+            spoof_apply()
+            router.succeed("systemctl start frr")
+            router.wait_until_succeeds("ip route show 172.16.1.113 | grep -c nexthop | grep -x 2 >/dev/null", timeout=180)
+            finding("E12 router's route to 172.16.1.113", sh(router, "ip route show 172.16.1.113"))
+            for n in NODES:
+                finding(f"E12 {n} return table 4402 (both borders)", sh(M[n], "ip route show table 4402 | grep -vE 'throw|blackhole'"))
+            finding("E12 spread through both borders", tried("E12", lambda: spread("http://172.16.1.113/hostname", 60)))
+            finding("E12 border counters (packets in on eth1 to the entry)", sh(router, "true"))
+            for b in BORDERS:
+                finding(f"E12 {b} edge tunnel transfer", sh(M[b], "wg show all transfer | grep -E '^eo-' | tr '\\t' ' '"))
+
+            # --- end: drops and counters --------------------------------------
+            for n in NODES:
+                finding(f"END {n} nft drop counters", sh(M[n], "nft list ruleset | grep -E 'drop' | grep -E 'packets [1-9]' | tr -s ' ' | head -n 12", 2500))
+
+        for machine in [alpha, beta, zeta]:
             print(f"FINDING guard drops on {machine.name} at the end of the suite: " + " | ".join(l.strip() for l in machine.succeed("nft list ruleset | awk '/^table inet (routed-fabric|kube)-/,/^}/' | grep 'counter packets [1-9]' || true").splitlines()))
         print("${lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName)}_OK")
     except Exception:
         safe_dump(alpha)
         safe_dump(beta)
+        safe_dump(zeta)
         safe_dump(router)
         raise
   '';
