@@ -76,4 +76,54 @@ Design consequences:
 
 | # | Result | Note |
 |---|---|---|
-| 1 | running | |
+| 1 | failed at the first move; no diagnostics | raw: `run-q-1.txt`. Probe defect: no dump |
+| 2 | failed at the first move | raw: `run-q-2.txt`. The decider worked (Lease, move in 5 s); the mock's route hook had no `ip` in its PATH (probe defect) |
+| 3 | failed at the first move | raw: `run-q-3.txt`. The route moved; the router still got no answer |
+| 4 | failed at the first move | raw: `run-q-4.txt`. Cause: my copied backend dropped the `clan.lol/outside=allow` label; the pod guard refused the outsider (the guard working, a probe defect) |
+| 5 | probe Q ran to the end; a stock netif phase failed after it (my `lo` address changed the node: expected) | raw: `run-q-5.txt` |
+| 6 | **passed** (1209 s) | raw: `run-q-6.txt`. The decider with debounce and incumbent preference |
+| 7 | pending | grace only after an own API outage, a surge rollout |
+
+## Q1 to Q3, Q5 (runs 5 and 6): the decider (VERIFIED-VM)
+
+The floating address `203.0.113.10` is routed by the mock provider (a
+route on the router) to alpha (`101`, `192.168.1.1`) or beta (`102`).
+Backend: a DaemonSet labelled `clan.lol/outside=allow`, a Service from a
+`fip-web` LB-IPAM pool, ETP Local. The router curls the address every
+0.2 s (1 s limit).
+
+**The address on the node (Q0b):** routed to beta with no address on any
+node: answered (HTTP 200). With the address on `lo` of every candidate:
+answered too. Cilium serves the LB-IPAM address on its device; nothing
+on the host is needed. (Run 4's failure was the label, not this.)
+
+| Case | Run 5 (no debounce) | Run 6 (debounce 10 s, healthy 4 s, incumbent first) |
+|---|---|---|
+| first move (Lease taken, provider `assign`, action polled) | 5 s; source kept (`192.168.1.3`) | same |
+| a second candidate joins | no move | no move |
+| **the holder crashes** | moved by alpha; failures over 18.8 s (lease 15 s + move) | moved; 32.5 s (the incumbent grace delayed it: fixed in run 7) |
+| the crashed holder returns | no flip back | no flip back |
+| **the holder's backend goes** | moved in about 9 s | released after 12 s unhealthy, moved 5 s later |
+| **a rollout of the backend DaemonSet** | (not run) | **0 moves**; traffic failed during the rollout (ETP Local: one entry node): run 7 rolls with a surge |
+| **partition: the holder (beta) cut from the API** | not a result (the holder had changed) | beta **self-fenced** after 10 s and never moved; alpha took over; never two holders; after healing beta moved nothing |
+| **the provider API down while a move is needed** | address stays; backoff 2, 4, 8, 16, 32 s (4 reads in 60 s); moved 13.8 s after the API returned | same; 25.6 s (backoff cap now 30 s) |
+| **the Kubernetes API down 45 s** | an extra move after the API returned (a non-incumbent took the expired Lease) | still one extra move: the incumbent on the agent node reached the API later than 30 s (fixed in run 7: grace 60 s, only after an own outage) |
+| **the holder's backend flaps 3 times** | **3 moves** | **0 moves** |
+| the hrobot provider (Robot API on the mock) | failover works | failover works |
+
+Design input for `specs/floating-ip.md`:
+
+1. Debounce: release only after the backend has been unhealthy for
+   `release_after` (10 s); acquire only after `healthy_for` (4 s).
+2. The incumbent first: the holder records where the provider points
+   (a Lease annotation). A candidate that read the Lease all along takes
+   an expired Lease at once (the holder died); one whose own API reads
+   failed in the window waits `takeover_grace` (60 s), so an API outage
+   does not move the address.
+3. Self-fencing: never `move` more than `renew_deadline` after the last
+   renew. Proven by the partition.
+4. Fail static with a capped backoff (30 s).
+5. The ingress DaemonSet rolls with `maxSurge: 1, maxUnavailable: 0`.
+6. The address needs no host configuration on the candidates with
+   Cilium (the LB-IPAM pool is enough). Robot's "configure it on every
+   server" is met by the pool.

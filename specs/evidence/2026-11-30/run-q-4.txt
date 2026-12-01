@@ -1,0 +1,32 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  k3s-data-plane> subtest: probe workload and pod routes over the fabric
+  k3s-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  k3s-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  k3s-data-plane> subtest: LB-IPAM pool allocation
+  k3s-data-plane> subtest: classless Service gets Node IPAM node IPs
+  k3s-data-plane> subtest: shared-bgp ECMP to the foreign router
+  k3s-data-plane> subtest: node-bgp owner-only delivery
+  k3s-data-plane> subtest: floating-pool placement
+  k3s-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  k3s-data-plane> subtest: probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider
+k3s-data-plane> !!! Test "probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider" failed with error: "action timed out after 93.60 seconds (timeout=90.0)"
+k3s-data-plane> !!! RequestedAssertionFailed: action timed out after 93.60 seconds (timeout=90.0)
+error: build of '/nix/store/1a0w7ci3whlnn3bxx0q6757sic6fbwxp-vm-test-run-k3s-data-plane.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/1a0w7ci3whlnn3bxx0q6757sic6fbwxp-vm-test-run-k3s-data-plane.drv'.
+error: Cannot build '/nix/store/1a0w7ci3whlnn3bxx0q6757sic6fbwxp-vm-test-run-k3s-data-plane.drv'.
+FINDING pod MTU 1404
+FINDING Q0 backend DaemonSet: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "httpbin" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "htt
+FINDING Q0 pool and Service: rc=0 ciliumloadbalancerippool.cilium.io/fip-web created
+FINDING Q0 router -> floating address before any move (no route: must fail): rc=7
+FINDING Q0b routed to beta, address on no node: rc=28 000
+FINDING Q0b beta capture: rc=0 05:05:04.858350 eth1  In  IP 192.168.1.3.51654 > 203.0.113.10.80: Flags [S], seq 2271048653, win 64240, options [mss 1460,sackOK,TS val 4165855473 ecr 0,nop,wscale 7], length 0
+FINDING Q0b beta: route get, cilium service entry: rc=2 RTNETLINK answers: Network is unreachable | rc=0 102   203.0.113.10:80/TCP          LoadBalancer   1 => 10.1.0.240:8080/TCP (active)
+FINDING Q0b routed to beta, address on lo of every candidate (Robot: configured on all servers): rc=28 000
+FINDING Q0 beta's API address: https://kubeapi-k3s.test.clan:7443
+FINDING W DUMP beta decider: rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.
+FINDING W DUMP alpha decider: rc=0
+FINDING W DUMP mock: rc=0 {"moves": [{"t": 1796101519.92, "api": "hcloud", "ip": "203.0.113.10", "server": 102, "caller": "floating-ip/beta"}], "ctrl": {"down": false, "slow": 0, "action_polls": 2}}::ffff:127.0.0.1 "GET /_log HTTP/1.1" 200 -
+FINDING W DUMP lease, endpoints: rc=0 kind: Lease
+FINDING W DUMP beta kubeconfig reach: rc=0 NAME   STATUS   ROLES    AGE     VERSION

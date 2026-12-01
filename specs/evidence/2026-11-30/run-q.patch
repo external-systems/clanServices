@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e396275..c87f81b 100644
+index e396275..03c3c4d 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -536,7 +536,10 @@ in {
@@ -32,7 +32,7 @@ index e396275..c87f81b 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,93 +1091,249 @@ in {
+@@ -1086,93 +1091,269 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -83,7 +83,11 @@ index e396275..c87f81b 100644
 +            meta = ds["metadata"]
 +            ds["metadata"] = {"name": "q-web", "namespace": meta.get("namespace", "default")}
 +            ds["spec"]["selector"] = {"matchLabels": {"app": "q-web"}}
-+            ds["spec"]["template"]["metadata"]["labels"] = {"app": "q-web"}
++            # keep the template's labels (clan.lol/outside=allow: the router is world for Cilium, H21), only the app changes
++            ds["spec"]["template"]["metadata"]["labels"] = {**ds["spec"]["template"]["metadata"].get("labels", {}), "app": "q-web"}
++            finding("Q0 backend labels", ds["spec"]["template"]["metadata"]["labels"])
++            # an ingress DaemonSet rolls with a surge: the new pod is ready before the old one goes (ETP Local has one entry node)
++            ds["spec"]["updateStrategy"] = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
 +            write(alpha, "/tmp/q-ds.json", json.dumps(ds))
 +            finding("Q0 backend DaemonSet", sh(alpha, "kubectl apply -f /tmp/q-ds.json && kubectl rollout status ds/q-web --timeout=180s", 400))
 +            pool = {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": "fip-web"},
@@ -110,6 +114,8 @@ index e396275..c87f81b 100644
 +                m.succeed(f"ip addr add {FIP4}/32 dev lo")
 +            finding("Q0b routed to beta, address on lo of every candidate (Robot: configured on all servers)", sh(router, f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 4 http://{FIP4}/get"))
 +            router.succeed(f"ip route del {FIP4}/32")
++            for m in NODES.values():
++                m.succeed(f"ip addr del {FIP4}/32 dev lo")
 +            # kubeconfigs: alpha's admin config; beta reaches the API through its agent's local balancer
 +            admin = alpha.succeed("cat /etc/rancher/k3s/k3s.yaml")
 +            beta_server = beta.succeed("grep -m1 'server:' /var/lib/rancher/k3s/agent/kubelet.kubeconfig | awk '{print $2}'").strip()
@@ -291,12 +297,26 @@ index e396275..c87f81b 100644
 +            finding("Q1b backend gone on the holder: failover", {"loop": res, "moves": moves()[-1:], "served by": served_by(), "lease": holder_lease()})
 +            finding("Q1b alpha log", dlog("alpha", 5))
 +            finding("Q1b restore the backend everywhere", affinity(None))
++            time.sleep(20)
 +
-+            # Q2: a partition between the holder (beta) and the API
++            # Q1c: a rollout of the backend must not move the address (debounce)
++            n0 = len(moves())
++            loop_start(250)
++            finding("Q1c rollout restart of the backend", sh(alpha, "kubectl rollout restart ds/q-web && kubectl rollout status ds/q-web --timeout=180s", 300))
++            time.sleep(20)
++            finding("Q1c moves during a rollout (want 0)", {"moves": moves()[n0:], "loop": loop_result(250), "lease": holder_lease()})
++
++            # Q2: a partition between the holder (beta) and the API; first make beta the holder
++            if "beta" not in holder_lease():
++                affinity("alpha")
++                wait(router, "test $(curl -s http://127.0.0.1:8080/_log | jq -r '.moves[-1].caller') = floating-ip/beta", 120, "Q2pre")
++                affinity(None)
++                time.sleep(25)
++            finding("Q2 holder before the partition (want beta)", holder_lease())
 +            n0 = len(moves())
 +            beta.succeed("nft add table inet q2; nft add chain inet q2 out '{ type filter hook output priority 0; }'; nft add rule inet q2 out tcp dport 6443 counter drop")
 +            loop_start(300)
-+            wait(alpha, "journalctl -u fipd --no-pager -o cat | grep -cE 'moved' | grep -x 2 >/dev/null", 150, "W")
++            wait(router, f"test $(curl -s http://127.0.0.1:8080/_log | jq '.moves | length') -gt {n0}", 150, "Q2")
 +            res = loop_result(300)
 +            finding("Q2 partition: beta cut from the API", {"loop": res, "moves since": moves()[n0:], "served by": served_by()})
 +            finding("Q2 beta log (must self-fence, never move)", dlog("beta", 8))
@@ -335,9 +355,9 @@ index e396275..c87f81b 100644
 +            hold = holder_lease().split()[1] if len(holder_lease().split()) > 1 else "?"
 +            for i in range(3):
 +                affinity(hold)
-+                time.sleep(4)
++                time.sleep(3)
 +                affinity(None)
-+                time.sleep(4)
++                time.sleep(3)
 +            time.sleep(20)
 +            finding("Q3c holder's backend flapped 3 times: moves", {"holder at start": hold, "moves": [(m["server"], m["caller"]) for m in moves()[n0:]], "lease": holder_lease()})
 +
@@ -537,10 +557,10 @@ index 0000000..ec7ef01
 +    main()
 diff --git a/services/floating-ip/floating_ip/decider.py b/services/floating-ip/floating_ip/decider.py
 new file mode 100644
-index 0000000..3ce4bc9
+index 0000000..f1be00d
 --- /dev/null
 +++ b/services/floating-ip/floating_ip/decider.py
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,241 @@
 +#!/usr/bin/env python3
 +"""floating-ip decider (PROTOTYPE, round 3, specs/floating-ip.md section 4).
 +
@@ -565,7 +585,17 @@ index 0000000..3ce4bc9
 +- The provider is the truth: read `holder` at takeover, then every
 +  verify_every seconds; `move` only when it differs from our target.
 +- Fail static: a provider or API error never releases the address;
-+  retries back off up to 60 s.
++  retries back off up to 30 s.
++- Debounce (round 3, run Q5): a holder releases only after its backend
++  has been unhealthy for `release_after` seconds (a DaemonSet rollout
++  must not move the address); a candidate takes the Lease only after
++  being healthy for `healthy_for` seconds.
++- The incumbent first (run Q5): the holder records where the provider
++  points (`floating-ip.clan.lol/placed-on`). A lease that EXPIRED (not
++  released) goes at once to that node. Another candidate waits
++  `takeover_grace` seconds more ONLY when its own API reads failed in the
++  window (an API outage, run Q6); when it read the lease all along and
++  saw the renewals stop, the holder died and it takes over at once.
 +"""
 +
 +import datetime
@@ -629,7 +659,12 @@ index 0000000..3ce4bc9
 +    return obj, obj["metadata"]["resourceVersion"]
 +
 +
-+def write_lease(obj, holder):
++PLACED = "floating-ip.clan.lol/placed-on"
++
++
++def write_lease(obj, holder, placed=None):
++    if placed is not None:
++        obj.setdefault("metadata", {}).setdefault("annotations", {})[PLACED] = placed
 +    spec = obj.setdefault("spec", {})
 +    if holder and spec.get("holderIdentity") != holder:
 +        spec["acquireTime"] = stamp(now())
@@ -652,53 +687,78 @@ index 0000000..3ce4bc9
 +
 +def main():
 +    tick = CFG["lease"]["tick"]
++    release_after = CFG.get("release_after", 10)
++    healthy_for = CFG.get("healthy_for", 4)
++    takeover_grace = CFG.get("takeover_grace", 60)
++    last_read_fail = 0.0
 +    holding = False
 +    last_renew = 0.0
 +    verified = {}
 +    backoff = 0
 +    next_try = 0.0
-+    log(f"start: target {CFG['target']} addresses {CFG['addresses']}")
++    bad_since = None
++    good_since = None
++    placed_me = False
++    log(f"start: target {CFG['target']} addresses {CFG['addresses']} (release after {release_after} s, healthy for {healthy_for} s, takeover grace {takeover_grace} s)")
 +    while True:
 +        time.sleep(tick)
 +        try:
 +            ok, why = healthy()
 +        except Exception as error:
 +            ok, why = False, f"health check failed: {error}"
++        t = time.time()
++        if ok:
++            bad_since = None
++            good_since = good_since or t
++        else:
++            good_since = None
++            bad_since = bad_since or t
 +        try:
 +            lease, rv = read_lease()
 +        except Exception as error:
-+            if holding and time.time() - last_renew > CFG["lease"]["renew_deadline"]:
++            last_read_fail = t
++            if holding and t - last_renew > CFG["lease"]["renew_deadline"]:
 +                holding = False
 +                log(f"self-fence: cannot renew for {CFG['lease']['renew_deadline']} s ({error})")
 +            continue
-+        holder = (lease or {}).get("spec", {}).get("holderIdentity")
-+        renew = (lease or {}).get("spec", {}).get("renewTime")
-+        expired = renew is None or (now() - parse(renew)).total_seconds() > CFG["lease"]["duration"]
++        spec = (lease or {}).get("spec", {})
++        holder = spec.get("holderIdentity")
++        renew = spec.get("renewTime")
++        age = None if renew is None else (now() - parse(renew)).total_seconds()
++        expired = age is None or age > CFG["lease"]["duration"]
++        placed = ((lease or {}).get("metadata", {}).get("annotations") or {}).get(PLACED)
 +        if holder == ME:
-+            if not ok:
++            if not ok and t - bad_since >= release_after:
 +                good, err = write_lease(lease, "")
 +                holding = False
-+                log(f"release: {why} (written: {good} {err})")
++                placed_me = False
++                log(f"release: {why} for {round(t - bad_since)} s (written: {good} {err})")
 +                continue
-+            good, err = write_lease(lease, ME)
++            if not ok:
++                log(f"unhealthy ({why}) for {round(t - bad_since)} s: holding on")
++            good, err = write_lease(lease, ME, ME if placed_me else None)
 +            if good:
-+                last_renew = time.time()
++                last_renew = t
 +                if not holding:
 +                    log("holding (renewed)")
 +                holding = True
-+            elif time.time() - last_renew > CFG["lease"]["renew_deadline"]:
++            elif t - last_renew > CFG["lease"]["renew_deadline"]:
 +                holding = False
 +                log(f"self-fence: renew failed: {err}")
 +                continue
-+        elif ok and (not holder or expired):
++        elif ok and t - good_since >= healthy_for and (not holder or expired):
++            outage = t - last_read_fail <= CFG["lease"]["duration"] + takeover_grace
++            if holder and placed and placed != ME and outage and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
++                continue
 +            obj = lease or {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": {"name": LEASE, "namespace": NS}}
 +            prev = holder or "-"
 +            good, err = write_lease(obj, ME)
 +            if good:
 +                holding = True
-+                last_renew = time.time()
++                last_renew = t
 +                verified = {}
-+                log(f"acquired lease (previous holder {prev}, expired {expired})")
++                placed_me = False
++                log(f"acquired lease (previous holder {prev}, expired {expired}, placed on {placed or '-'})")
 +            else:
 +                log(f"acquire lost the race: {err}")
 +            continue
@@ -715,7 +775,7 @@ index 0000000..3ce4bc9
 +                continue
 +            rc, out, err = provider("holder", addr)
 +            if rc != 0:
-+                backoff = min(60, max(2, backoff * 2))
++                backoff = min(30, max(2, backoff * 2))
 +                next_try = time.time() + backoff
 +                log(f"provider holder {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
 +                break
@@ -723,6 +783,7 @@ index 0000000..3ce4bc9
 +            if current == CFG["target"]:
 +                verified[addr] = time.time()
 +                backoff = 0
++                placed_me = True
 +                continue
 +            if time.time() - last_renew > CFG["lease"]["renew_deadline"]:
 +                break
@@ -730,9 +791,10 @@ index 0000000..3ce4bc9
 +            if rc == 0:
 +                verified[addr] = time.time()
 +                backoff = 0
++                placed_me = True
 +                log(f"moved {addr}: {current} -> {CFG['target']}")
 +            else:
-+                backoff = min(60, max(2, backoff * 2))
++                backoff = min(30, max(2, backoff * 2))
 +                next_try = time.time() + backoff
 +                log(f"provider move {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
 +                break
