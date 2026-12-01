@@ -1071,7 +1071,9 @@ in {
                 if n in BORDERS:
                     # the uplink is no Cilium device: the pods' first hop to outside is the self link (a Cilium device)
                     cmds += [f"ip route add throw {p} table {RET_T}" for p in THROW4] + [f"ip -6 route add throw {p} table {RET_T}" for p in THROW6]
-                    cmds += [f"ip route add default dev ei-self table {RET_T}", f"ip -6 route add default dev ei-self table {RET_T}"]
+                    sv4b, sv4n, sv6b, sv6n = [tun(i) for b, nn, i in pairs if b == n and nn == n][0]
+                    # a gateway on the self link: it is a veth (L2), a route without one needs a neighbour for every client
+                    cmds += [f"ip route add default via {sv4b} dev ei-self table {RET_T}", f"ip -6 route add default via {sv6b} dev ei-self table {RET_T}"]
                     cmds += [f"ip rule add pref 951 from 10.1.0.0/16 lookup {RET_T}", f"ip -6 rule add pref 951 from fd10:1::/56 lookup {RET_T}"]
                     cmds += ["nft -f /tmp/edgemasq.nft"]
                     m.succeed("cat > /tmp/edgemasq.nft <<'EOF'\ntable inet edgemasq {\n chain post {\n  type nat hook postrouting priority srcnat; policy accept;\n  oifname \"eth1\" ip saddr 10.250.0.0/16 masquerade\n  oifname \"eth1\" ip6 saddr fd00:250::/32 masquerade\n }\n}\nEOF")
