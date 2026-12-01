@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e396275..12ec136 100644
+index e396275..c87f81b 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -536,7 +536,10 @@ in {
@@ -32,7 +32,7 @@ index e396275..12ec136 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,93 +1091,237 @@ in {
+@@ -1086,93 +1091,249 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -98,6 +98,18 @@ index e396275..12ec136 100644
 +            finding("Q0 pool and Service", sh(alpha, "kubectl apply -f /tmp/q-pool.json && kubectl apply -f /tmp/q-svc.json", 600))
 +            alpha.wait_until_succeeds(f"kubectl get svc q-web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep {FIP4} >/dev/null", timeout=120)
 +            finding("Q0 router -> floating address before any move (no route: must fail)", sh(router, f"curl -s -o /dev/null --max-time 3 http://{FIP4}/get"))
++            # Q0b: the provider routes the address to beta; is the address needed on the node?
++            router.succeed(f"ip route replace {FIP4}/32 via 192.168.1.2")
++            beta.succeed(f"systemd-run --unit=capq $(command -v tcpdump) -pUni any -w /tmp/capq 'host {FIP4}'")
++            beta.wait_until_succeeds("test -s /tmp/capq", timeout=20)
++            finding("Q0b routed to beta, address on no node", sh(router, f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 4 http://{FIP4}/get"))
++            beta.execute("sleep 1; systemctl stop capq")
++            finding("Q0b beta capture", sh(beta, "tcpdump -nr /tmp/capq 2>/dev/null | head -n 8"))
++            finding("Q0b beta: route get, cilium service entry", sh(beta, f"ip route get {FIP4}; ip route get 192.168.1.3 from {FIP4} 2>&1 | head -n 2") + " | " + sh(alpha, f"kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg service list | grep -A1 {FIP4}"))
++            for m in NODES.values():
++                m.succeed(f"ip addr add {FIP4}/32 dev lo")
++            finding("Q0b routed to beta, address on lo of every candidate (Robot: configured on all servers)", sh(router, f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 4 http://{FIP4}/get"))
++            router.succeed(f"ip route del {FIP4}/32")
 +            # kubeconfigs: alpha's admin config; beta reaches the API through its agent's local balancer
 +            admin = alpha.succeed("cat /etc/rancher/k3s/k3s.yaml")
 +            beta_server = beta.succeed("grep -m1 'server:' /var/lib/rancher/k3s/agent/kubelet.kubeconfig | awk '{print $2}'").strip()

@@ -1,0 +1,230 @@
+diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
+index e396275..f5d2ee1 100644
+--- a/lib/kube-cluster/tests/vm/data-plane.nix
++++ b/lib/kube-cluster/tests/vm/data-plane.nix
+@@ -349,7 +349,8 @@
+     cilium.id = 1;
+     # The upstream-facing underlay joins the complete fabric device set for
+     # VIP ingress from the foreign router.
+-    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1";
++    # probe P: the transit tunnel is a datapath interface too (D58, D77)
++    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1 rt64f64e1700726";
+     # D78: the foreign router may be named in a Service's source ranges
+     nodePorts.allowedSources = routerSources;
+     pools = {
+@@ -480,16 +481,9 @@ in {
+                     "192.0.2.128/28"
+                     "fd20:db8:2::/112"
+                   ];
+-                  upstreamPeers = [
+-                    {
+-                      address = "192.168.1.3";
+-                      asn = 65001;
+-                    }
+-                    {
+-                      address = "2001:db8:1::3";
+-                      asn = 65001;
+-                    }
+-                  ];
++                  # probe P (T25): the small border: owned block, return through a
++                  # transit tunnel to alpha (the public path), no upstream session
++                  transit.alpha = {};
+                 };
+               };
+             };
+@@ -590,6 +584,7 @@ in {
+         pkgs.curl
+         pkgs.dnsutils
+         pkgs.tcpdump
++        pkgs.nftables
+       ];
+       services.frr = {
+         bgpd.enable = true;
+@@ -780,14 +775,14 @@ in {
+             alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.install-iptables-rules}' | grep '^true$' >/dev/null")
+ 
+             for m in [alpha, beta]:
+-                m.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^5$' >/dev/null", timeout=300)
+-                m.wait_until_succeeds("vtysh -c 'show bfd peers brief' | grep -c ' up ' | grep '^4$' >/dev/null", timeout=300)
++                m.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep -E '^(5|3)$' >/dev/null", timeout=300)
++                m.wait_until_succeeds("vtysh -c 'show bfd peers brief' | grep -c ' up ' | grep -E '^(4|2)$' >/dev/null", timeout=300)
+                 m.fail("ip link show cilium_vxlan")
+                 m.succeed("command -v iptables && command -v crictl")
+                 m.succeed("iptables --version | grep 'nf_tables' >/dev/null")
+                 m.succeed("iptables-save | grep 'CILIUM' >/dev/null")
+                 m.fail("iptables-save | grep -E 'KUBE-(SERVICES|PROXY|NODEPORTS|FORWARD|MARK-MASQ)'")
+-            router.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=300)
++            router.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep -E '^(4|2)$' >/dev/null", timeout=300)
+ 
+         with subtest("probe workload and pod routes over the fabric"):
+             # --- Probe workload --------------------------------------------
+@@ -819,6 +814,66 @@ in {
+             alpha.wait_until_succeeds(f"curl -sf --max-time 5 http://{pinned4}:8080/get | grep '\"url\"' >/dev/null", timeout=120)
+             alpha.wait_until_succeeds(f"curl -sf --max-time 5 http://[{pinned6}]:8080/get | grep '\"url\"' >/dev/null", timeout=120)
+ 
++        with subtest("probe P (round 3, T25): the small border: owned block, a transit tunnel for the return, no upstream session on the owner"):
++            def finding(key, detail):
++                print(f"FINDING {key}: {detail}")
++
++            def sh(machine, cmd, limit=1500):
++                code, out = machine.execute(f"( {cmd} ) 2>&1")
++                return f"rc={code} {out.strip()[:limit]}"
++
++            def origin(target):
++                host = f"[{target}]" if ":" in target else target
++                code, out = router.execute(f"curl -s --max-time 5 http://{host}/get")
++                if code != 0:
++                    return f"rc={code}"
++                try:
++                    return json.loads(out).get("origin")
++                except Exception:
++                    return out[:100]
++
++            V4, V6 = "192.0.2.130", "fd20:db8:2::130"
++            alpha.wait_until_succeeds(f"kubectl get svc httpbin-node -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep {V4} >/dev/null", timeout=240)
++            finding("P0 httpbin-node", sh(alpha, "kubectl get svc httpbin-node -o jsonpath='{.spec.externalTrafficPolicy} {.status.loadBalancer.ingress[*].ip}'"))
++            finding("P0 beta links (the transit tunnel)", sh(beta, "ip -br link | grep -E 'rf|rt|wg'; wg show all | grep -E 'interface|allowed ips|endpoint' | head -n 12"))
++            finding("P0 beta return rules and tables", sh(beta, "ip rule; ip -6 rule", 3000))
++            for tbl in beta.succeed("ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u").split():
++                finding(f"P0 beta table {tbl}", sh(beta, f"ip route show table {tbl}; ip -6 route show table {tbl}"))
++            finding("P0 alpha routes to the owned block", sh(alpha, f"ip route get {V4}; ip route show | grep -E '192.0.2.1(2[89]|3)' ; ip -6 route get {V6}"))
++            finding("P0 router routes to the VIP (BGP from alpha only?)", sh(router, f"ip route show {V4}; ip -6 route show {V6}; vtysh -c 'show bgp summary' | tail -n 6"))
++            # P1: reach, source kept, which way the reply leaves beta
++            beta.succeed(f"systemd-run --unit=capp $(command -v tcpdump) -pUni any -w /tmp/capp 'host {V4} or host {V6}'")
++            beta.wait_until_succeeds("test -s /tmp/capp", timeout=20)
++            finding("P1 router -> VIP v4 origin (no anti-spoof yet)", origin(V4))
++            finding("P1 router -> VIP v6 origin (no anti-spoof yet)", origin(V6))
++            beta.execute("sleep 1; systemctl stop capp")
++            def counters():
++                return {"beta tunnel": beta.succeed("wg show rt64f64e1700726 transfer").strip(), "beta fabric link": beta.succeed("wg show rf66cac445797bf transfer").strip(),
++                        "alpha tunnel": alpha.succeed("wg show rt64f64e1700726 transfer").strip(), "alpha fabric link": alpha.succeed("wg show rf66cac445797bf transfer").strip()}
++            before = counters()
++            for _ in range(20):
++                router.execute(f"curl -s -o /dev/null --max-time 3 http://{V4}/bytes/20000")
++            after = counters()
++            finding("P1 WireGuard transfer (rx, tx) before -> after 20 requests of 20 kB to the VIP (the reply's way)", {k: (before[k], after[k]) for k in before})
++            finding("P1 route of the reply on beta", sh(beta, f"ip route get 192.168.1.3 from {V4} iif cilium_host 2>&1 | head -n 2; ip route get 192.168.1.3 from {V4} iif lxc+ 2>&1 | head -n 1"))
++            # P2: the provider's anti-spoofing: an owned source is accepted only from the upstream end (alpha)
++            amac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
++            router.succeed("nft add table inet as; nft add chain inet as pre '{ type filter hook prerouting priority -300; }'")
++            router.succeed(f"nft add rule inet as pre ip saddr 192.0.2.128/28 ether saddr != {amac} counter drop comment spoof4")
++            router.succeed(f"nft add rule inet as pre ip6 saddr fd20:db8:2::/112 ether saddr != {amac} counter drop comment spoof6")
++            finding("P2 router -> VIP v4 with anti-spoofing", origin(V4))
++            finding("P2 router -> VIP v6 with anti-spoofing", origin(V6))
++            finding("P2 anti-spoofing counters", sh(router, "nft list chain inet as pre | grep -E 'spoof'"))
++            # P3: a host-network answer from the VIP (not through Cilium's pod path)
++            finding("P3 beta host -> router from the VIP as source (policy routing of the host)", sh(beta, f"ip route get 192.168.1.3 from {V4}; ping -c 2 -W 2 -I {V4} 192.168.1.3 | tail -n 2"))
++            finding("P3 anti-spoofing counters after", sh(router, "nft list chain inet as pre | grep -E 'spoof'"))
++            # P4: the upstream end's guard and forward counters for the tunnel
++            finding("P4 alpha guard transit counters", sh(alpha, "nft list ruleset | grep -iE 'transit' | grep -E 'counter' | head -n 12", 2500))
++            finding("P4 beta guard transit counters", sh(beta, "nft list ruleset | grep -iE 'transit' | grep -E 'counter' | head -n 12", 2500))
++            finding("P4 cilium on beta: devices and the tunnel", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'Devices|Routing|Masquerad' | head -n 6"))
++            router.succeed("nft delete table inet as")
++
++
+         with subtest("pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families"):
+             # Ported from the tunnel suite (D72). The body is larger than
+             # one packet: a pod MTU above the fabric path drops it.
+@@ -1078,102 +1133,6 @@ in {
+             router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
+             router.fail("nc -z -w3 192.168.1.1 4179")
+ 
+-        with subtest("probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade"):
+-            def finding(key, detail):
+-                print(f"FINDING {key}: {detail}")
+-
+-            def sh(machine, cmd, limit=1500):
+-                code, out = machine.execute(f"( {cmd} ) 2>&1")
+-                return f"rc={code} {out.strip()[:limit]}"
+-
+-            def cap_start(machine, unit, iface, expr):
+-                machine.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
+-                machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pUni {iface} -w /tmp/{unit} '{expr}'")
+-                machine.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
+-
+-            def cap_count(machine, unit):
+-                machine.execute(f"sleep 1; systemctl stop {unit}")
+-                return len(machine.succeed(f"tcpdump -nr /tmp/{unit} 2>/dev/null || true").strip().splitlines())
+-
+-            config = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
+-            pmtu = int(config.get("mtu", "0") or 0)
+-            M2 = {"alpha": alpha, "beta": beta}
+-
+-            def netns_pid(node, pod):
+-                m = M2[node]
+-                pid = m.succeed(f"k3s crictl inspect $(k3s crictl ps --pod $(k3s crictl pods --name {pod} -q | head -n1) -q | head -n1) | jq -r .info.pid").strip()
+-                return pid
+-
+-            def ping_ok(machine, target, size, v6=False, pid=None):
+-                pre = f"nsenter -t {pid} -n " if pid else ""
+-                fam = "-6 " if v6 else ""
+-                return machine.execute(f"{pre}ping {fam}-c 2 -i 0.3 -W 1 -M do -s {size} {target}")[0] == 0
+-
+-            def largest(machine, target, v6=False, pid=None):
+-                hdr = 48 if v6 else 28
+-                lo_, hi = 1000 - hdr, 1500 - hdr
+-                if not ping_ok(machine, target, lo_, v6, pid):
+-                    return f"not even {lo_ + hdr}"
+-                while lo_ < hi:
+-                    mid = (lo_ + hi + 1) // 2
+-                    if ping_ok(machine, target, mid, v6, pid):
+-                        lo_ = mid
+-                    else:
+-                        hi = mid - 1
+-                return lo_ + hdr
+-
+-            a4, b4 = ips["alpha"][0], ips["beta"][0]
+-            a6, b6 = ips["alpha"][1], ips["beta"][1]
+-            pid_a = netns_pid("alpha", shell["alpha"])
+-            pid_b = netns_pid("beta", shell["beta"])
+-            ca4, ca6 = pod_ips(shell["alpha"])
+-            finding("L13 cilium mtu", f"{pmtu}; fabric link and underlay: {sh(alpha, 'ip -o link show ${fabricLink} | grep -oE \"mtu [0-9]+\"; ip -o link show eth1 | grep -oE \"mtu [0-9]+\"')}")
+-            for m in [alpha, beta]:
+-                finding(f"L13 MTUs on {m.name}", sh(m, "ip -o link | grep -E 'cilium|lxc|rf|eth1' | grep -oE '^[0-9]+: [^:]+|mtu [0-9]+' | paste - - | head -n 12"))
+-                finding(f"L13 routes with an mtu on {m.name}", sh(m, "ip route show table all | grep -E 'mtu' | head -n 12; ip -6 route show table all | grep -E 'mtu' | head -n 8"))
+-            finding("L13 alpha route get beta pod", sh(alpha, f"ip route get {b4}; ip -6 route get {b6}; ip route show | grep -E '10[.]1[.]' | head"))
+-            finding("L13 beta route get alpha fabric address", sh(beta, f"ip route get {FABRIC['alpha'][0]} from {b4} iif lo 2>&1 | head -n 2; ip route get {FABRIC['alpha'][0]}"))
+-            finding("L13 client pod netns on alpha", sh(alpha, f"nsenter -t {pid_a} -n sh -c 'ip -o link show eth0; ip route; ip -6 route'"))
+-            finding("L13 cilium agent MTU view on beta", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'mtu|Routing|Masquerad|Device' | head -n 12"))
+-            # L2 (probe 2 fix candidate): LB-IPAM gives one owner per address and port
+-            def lbsvc(name, port, vip, key=None):
+-                ann = {"lbipam.cilium.io/ips": vip}
+-                if key:
+-                    ann["lbipam.cilium.io/sharing-key"] = key
+-                return {"apiVersion": "v1", "kind": "Service",
+-                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": ann},
+-                        "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+-                                 "selector": {"app": "httpbin"}, "ports": [{"port": port, "targetPort": 8080}]}}
+-
+-            def put_svc(obj):
+-                alpha.succeed(f"cat > /tmp/{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+-                return sh(alpha, f"kubectl apply -f /tmp/{obj['metadata']['name']}.json", 400)
+-
+-            def got(name):
+-                time.sleep(8)
+-                return sh(alpha, f"kubectl get svc {name} -o jsonpath='{{.status.loadBalancer.ingress[*].ip}} | {{.status.conditions[*].reason}} {{.status.conditions[*].message}}'", 400)
+-
+-            cases = [
+-                ("l2a", 80, "172.16.1.95", None, "first Service on .95:80"),
+-                ("l2b", 80, "172.16.1.95", None, "second Service, same address and port, no sharing key (must not get it)"),
+-                ("l2c", 81, "172.16.1.95", None, "third Service, same address, other port, no sharing key"),
+-                ("l2d", 90, "172.16.1.96", "k1", "sharing key k1 on .96:90"),
+-                ("l2e", 91, "172.16.1.96", "k1", "sharing key k1, same address, other port (may share)"),
+-                ("l2f", 90, "172.16.1.96", "k1", "sharing key k1, same address and SAME port (must not get it)"),
+-            ]
+-            for name, port, vip, key, label in cases:
+-                finding(f"L2 [{label}] apply", put_svc(lbsvc(name, port, vip, key)))
+-                finding(f"L2 [{label}] address | condition", got(name))
+-            finding("L2 restart the agents: owners stay?", sh(alpha, "kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 300))
+-            time.sleep(15)
+-            for name, _, _, _, label in cases:
+-                finding(f"L2 after the restart [{name}]", got(name))
+-            finding("L2 router reaches .95:80 (l2a) and .96:90 (l2d), .96:91 (l2e)", {
+-                "l2a": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.95/get")[0] == 0,
+-                "l2d": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:90/get")[0] == 0,
+-                "l2e": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:91/get")[0] == 0,
+-            })
+-
+     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
+             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
+             beta.shutdown()

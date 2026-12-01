@@ -11,7 +11,7 @@
 |---|---|---|
 | 1 | failed in probe R (883 s): K7's wait (200 s) was too short | raw: `run-r-1.txt`. A2, B, A3 not results (the Services had no source range for the router: the default ranges exclude outsiders; sshd not running) |
 | 2 | failed in probe R (1050 s): K7's loop did not finish in 420 s | raw: `run-r-2.txt`. A1, A2, A3, B, K0 to K6 are results |
-| 3 | pending | A4 (any-source public Services), K7/K8 with a robust loop |
+| 3 | **passed** (603 s) | raw: `run-r-3.txt`. A4, K7, K8, K9 |
 
 ## Probe N: the admission rules (VERIFIED-VM, run 1): fix HELD
 
@@ -96,3 +96,41 @@ The Services carry `loadBalancerSourceRanges` = the router (an outsider).
   loadBalancerSourceRanges entry must lie inside the cluster's allowed
   sources"). A Service open to the internet cannot be admitted. Run 3
   tests a per-pool allowance.
+
+## Probe A4 (run 3): any-source public Services, a per-pool allowance (VERIFIED-VM): fix HELD
+
+Prototype: the last check of `clan-service-sources` gets one more
+branch: a Service whose `clan.lol/pool` names a public pool may carry any
+range.
+
+| Case | Result |
+|---|---|
+| public pool, `[0.0.0.0/0, ::/0]`, today's policy | refused |
+| public pool, `[0.0.0.0/0, ::/0]`, prototype | admitted; gets all four node addresses |
+| private fabric pool, `[0.0.0.0/0, ::/0]`, prototype | **still refused** |
+| router (an outsider) -> `192.168.1.1:80`, `[2001:db8:1::2]:80` | answered, origin kept (`192.168.1.3`, `2001:db8:1::3`) |
+| a fabric member (alpha's pod) -> `192.168.1.2:80` | answered |
+
+Design input (T16): the admission policy lets a Service in a public pool
+take any source range (0.0.0.0/0, ::/0); everything else keeps today's
+allowed set. With rules 1 and 2 (`Local`, no host ports) that is the
+whole public-Service policy.
+
+## Probe K7/K8 (run 3): stopping a node's FRR (VERIFIED-VM)
+
+Router -> `172.16.1.80` (ETP Local, a backend on both nodes, ECMP at the
+router), a request every 0.1 s with a 1 s limit:
+
+| Action on beta | failed requests |
+|---|---|
+| graceful-shutdown, then FRR stopped 15 s, then started | **0** |
+| FRR stopped 15 s without graceful-shutdown (control) | **0** |
+| nothing (baseline) | 0 |
+
+- Cilium on beta keeps serving the VIP on eth1 while beta's FRR is down:
+  the datapath does not depend on FRR, and the router's BFD drops beta's
+  next hop within its bound. For a VIP with a backend on several nodes a
+  node's FRR restart costs nothing; graceful shutdown moves traffic
+  before anything stops (K4).
+- Runs 1 and 2's K7 timeouts were my loop (a wait that counted the wrong
+  lines and too short a limit), not a gap.

@@ -1,0 +1,38 @@
+  router-kube> subtest: versions; both firewalls are loaded on the router
+  router-kube> subtest: the cluster comes up through the router's firewall; the WAN is a Cilium device (D71)
+  router-kube> subtest: IPv4 leaves with the WAN address: pods, nodes and a LAN client; IPv6 is routed
+  router-kube> subtest: default deny holds with a cluster on the router: zones, the WAN, pods
+  router-kube> subtest: H21: a host of the fabric zone is world for Cilium: labelled pods only
+  router-kube> subtest: probe M (round 3, T20): a guest in the fabric zone reaches a private LoadBalancer
+  router-kube> subtest: DHCPv4 and the zone's resolver answer through both firewalls
+  router-kube> subtest: a NodePort does not answer on the WAN address (D69)
+  router-kube> subtest: a restart of nftables and an IfState apply on the router: the cluster and the zones still work
+  router-kube> test script finished in 339.87s
+FINDING nftables tables on a router that is a node: ['table inet kube-k3s', 'table inet nixos-fw', 'table inet routed-fabric-mesh', 'table inet router', 'table ip filter', 'table ip mangle', 'table ip nat', 'table ip raw', 'table ip6 filter', 'table ip6 mangle', 'table ip6 nat', 'table ip6 raw']
+FINDING the router's table: rc=0
+FINDING Cilium devices: ['rf66cac445797bf', 'rflod30ca7a7a3', 'eth2']
+FINDING beta: Masquerading:           BPF   [eth2, rf66cac445797bf, rflod30ca7a7a3]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+FINDING alpha: Masquerading:           BPF   [eth2, rf66cac445797bf, rflod30ca7a7a3]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+FINDING the router's host-port rules:
+FINDING pod addresses: {'alpha': ['10.1.0.25', 'fd10:1::2919'], 'open-alpha': ['10.1.0.168', 'fd10:1::15f8'], 'beta': ['10.1.1.216', 'fd10:1:0:1::ac55'], 'open-beta': ['10.1.1.160', 'fd10:1:0:1::3cf']}
+FINDING alpha's conntrack entries towards the internet host:
+FINDING IPv6 from the pod on alpha: rc=0, the internet saw '2001:db8:2::1'
+FINDING IPv6 from the pod on beta: rc=0, the internet saw '2001:db8:1::2'
+FINDING Cilium's clusterwide policies: 'ciliumclusterwidenetworkpolicy.cilium.io/clan-outside-to-pods'
+FINDING M0 apply: ['Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "web" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "web" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "web" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "web" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")\ndaemonset.apps/m-web created', 'Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "web" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "web" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "web" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "web" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")\ndaemonset.apps/m-open created', 'service/m-zone-plain created', 'service/m-zone-open created', 'service/m-other created']
+FINDING M0 routes on alpha and beta for the VIPs: {'alpha': '172.16.1.96 nhid 45 via 192.168.77.1 dev rflod30ca7a7a3 proto bgp src 192.168.77.1 metric 20 \n172.16.1.95 nhid 45 via 192.168.77.1 dev rflod30ca7a7a3 proto bgp src 192.168.77.1 metric 20', 'beta': '172.16.1.96 nhid 37 via 192.168.77.2 dev rflod30ca7a7a3 proto bgp src 192.168.77.2 metric 20 \n172.16.1.95 nhid 37 via 192.168.77.2 dev rflod30ca7a7a3 proto bgp src 192.168.77.2 metric 20'}
+FINDING M0 the client's route to the VIP: 172.16.1.96 via 192.168.10.1 dev eth1 src 192.168.10.10 uid 0
+FINDING M1 fabric-zone guest -> private VIP, unlabelled backend (ranges: the zone): rc=28 http=000
+FINDING M1 fabric-zone guest -> private VIP, labelled backend (ranges: the zone): rc=28 http=000
+FINDING M2 fabric-zone guest -> a private VIP whose ranges do not name the zone (must fail): rc=28 http=000
+FINDING M1 alpha's trace of the guest's requests: tcpdump: WARNING: any: That device doesn't support promiscuous mode
+FINDING M3 a host of zone servers (no fabric) with a route -> 172.16.1.96 (must fail): rc=28 http=000
+FINDING M3 the same host -> 172.16.1.97 (its own range: the control): rc=28 http=000
+FINDING M4 the guest's resolver answers a static record (split DNS): 198.51.100.80
+FINDING M5 Cilium on alpha: the frontend for 172.16.1.96: :80/TCP       LoadBalancer   1 => 10.1.0.16:8080/TCP (active)
+FINDING udhcpc on the home zone:
+FINDING Cilium nodeport-addresses: '192.168.77.1/32,fd77::1/128,192.168.77.2/32,fd77::2/128'
+FINDING the NodePort on 192.168.77.1 answered beta with HTTP 404
+FINDING the NodePort on the WAN address from the internet: rc=28 code='000'
+FINDING guard drops on alpha at the end of the suite: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 8 bytes 480 drop comment "outside to the cluster's pods and Services"
+FINDING guard drops on beta at the end of the suite:
