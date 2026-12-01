@@ -179,17 +179,20 @@ def main():
                 if not holding:
                     log("holding (renewed)")
                 holding = True
-            elif t - last_renew > CFG["lease"]["renew_deadline"]:
-                holding = False
-                log(f"self-fence: renew failed: {err}")
-                continue
+            else:
+                log(f"renew failed: {err}")
+                if t - last_renew > CFG["lease"]["renew_deadline"]:
+                    holding = False
+                    log(f"self-fence: renew failed: {err}")
+                    continue
         elif ok and t - good_since >= healthy_for and (not holder or expired):
             outage = t - last_read_fail <= CFG["lease"]["duration"] + takeover_grace
-            if holder and placed and placed != ME and outage and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
+            if holder and placed != ME and outage and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
                 continue
             obj = lease or {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": {"name": LEASE, "namespace": NS}}
             prev = holder or "-"
-            good, err = write_lease(obj, ME)
+            # the provider may still point elsewhere: clear the record until we verify or move (run Q7)
+            good, err = write_lease(obj, ME, "")
             if good:
                 holding = True
                 last_renew = t
