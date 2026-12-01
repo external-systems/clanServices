@@ -345,3 +345,23 @@ E14 proxy NDP (v6), E15 pod egress (the test server's quoting), E6
 | E14 proxy ARP (v4) | failed in this run: the router kept the `FAILED` entry from the "no proxy" step (the same artefact as v6 before a flush); run 24 flushes the router's neighbour entry after adding the proxy |
 | 23 | suite passed; E1 spread v4/v6, keep-alive, **E4 the failover IP moves under traffic: 0 failed of 98**; the HTTP test server did not start, yet both pods (zeta: uplink; alpha: border, VRF and masquerade) got "connection refused" from `198.51.100.7`: the reset made the round trip | raw: `run-e-23.txt` |
 | rke2-2 | not a result: the remote builder's SSH connection failed (`failed to start SSH connection`) | infrastructure |
+| 24 | suite passed (571 s); **the final k3s run: every probe holds** (table below) | raw: `run-e-24.txt` |
+
+### Run 24: the final k3s run (VERIFIED-VM): design D2, every case
+
+| Probe | Result |
+|---|---|
+| E1 v4 failover IP / subnet, v6 home (ISP prefix rewritten to the ULA) / literal | 24/16, 21/19, 20/20, 25/15; client address kept (v4, v6); keep-alive on one pod |
+| E2 ETP Local | paths follow the backends |
+| E3 control (a backend without its entry rule) | the provider's anti-spoofing drops 3; restored |
+| E7 MTU | 1 MB both ways; UDP 64 to 3000 bytes |
+| E8 the border's own pod | zeta 25, beta 15, alpha 20 |
+| E9 hostile; unused entry address | all refused; refused in 1 ms |
+| E4 the failover IP moves under traffic | 1 failed of 96 (0.1 s) |
+| E11 two holders | all three backends serve each entry |
+| E6 24 flows: a backend leaves / joins / control | 18 ok 6 cut / 16 ok 8 cut / 24 ok |
+| E10 FRR restart: backend (graceful-shutdown) / holder (graceful-shutdown) / holder (none) | 0 of 186 / 5 of 186 / 5 of 163 (4.7 s) |
+| E14 on-link provider: proxy ARP / proxy NDP on the holder | 20 of 20 / 20 of 20 |
+| E12 provider BGP: the router ECMPs to both borders | 18/22/20 |
+| **E15 pods reach the internet** | **zeta (normal node, its uplink) `ok`, the server logged `192.168.1.4`; alpha (border, self link → VRF → masquerade) `ok`, conntrack `ASSURED` `10.250.1.1` → `192.168.1.1`** |
+| H2 beta alone | 8 of 8 per entry |
