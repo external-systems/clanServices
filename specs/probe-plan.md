@@ -93,6 +93,7 @@ until the owner says go.
 
 | Probe | What | Feeds | Size |
 | --- | --- | --- | --- |
+| (status) | Round 3 ran 2026-11-30 to 12-01; verdicts in `specs/evidence/2026-11-30/summary.md`, Round 3 | | |
 | A | A pool of node addresses: `externalTrafficPolicy: Local`, a DaemonSet on 80 and 443, v4 and v6, a sharing key; a second owner of a port refused | DP-K21, T15 | must |
 | B | LB-IPAM reach from the router and from outside, the source address kept | DP-K21 | must |
 | N | The admission rules: no `Local` refused, a reserved port refused, an address outside its pool refused; each with an admitted control | DP-K21, T16 | must |

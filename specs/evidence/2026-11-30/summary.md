@@ -112,3 +112,53 @@ levels with ClusterIPs for `admin`, guests through a router zone,
 OpenWrt as a dumb access point, the MTU rule, no DP-F20 floor, and the
 `floating-ip` service (`specs/floating-ip.md`). Open: T25 (a routed
 public block against T8). Round 3 probes: `specs/probe-plan.md` §5.
+
+## Round 3 (2026-11-30 to 12-01, owner: decisions T14 to T25, then "run round 3")
+
+Runs Q to Y, E2, F; one run file each. Branches `probes-2026-11-30-{q,r,s,t,u,v,w,y}` (pushed, no PR).
+
+| Probe | Round 3 result | Run |
+|---|---|---|
+| A, B: node-address pools, reach from outside | **holds**: per-node pools and a shared node-address pool, source kept (v4, v6); overlapping pools refused (`PoolConflict`) | `run-r.md` |
+| N: admission rules (T16) | **fix-held**: 17 of 17 cases (ETP Local, no host ports, address in its pool, updates too). Without the host-port rule a Service on a node address hijacks SSH and the kubelet past the node firewall (proven) | `run-r.md` |
+| A4: public Services open to all | **gap, fix-held**: `0.0.0.0/0` is refused today; a per-pool allowance admits it for public pools only | `run-r.md` |
+| J: BGP graceful-shutdown | **holds**: honoured by FRR receivers with no rule; traffic moves to the other spine with 0 lost, both directions | `run-s.md` |
+| K: drain a kube node | cordon, drain and the exclude label do not withdraw a VIP (Cilium ignores the label); the node's graceful shutdown does, 0 lost. Stopping a node's FRR costs a multi-node VIP nothing | `run-r.md` |
+| C: the drain unit, real form | **fix-held**: `PartOf=frr.service` unit, `ExecStop` graceful-shutdown + BFD admin down: **28 of 28 restarts hitless** (single- and two-spine leaves); two-spine leaves hitless on reboot and crash too | `run-s.md`, `run-e2.md` |
+| C: one-link watcher | **fix-held**: reapplies only the flapped link from IfState's config; all sessions back in 5.5 s; the other link untouched | `run-s.md` |
+| L: `admin` reaches ClusterIPs | **gap, fix-held**: routes + contracts + Cilium `bpf-lb-external-clusterip`; outsiders still refused | `run-t.md` |
+| M: guest on the home LAN (T20) | **gap**: a router that is a kube node blackholes a zone's packet to a VIP. **fix-held**: its `fabric = true` zone links as Cilium devices; the router's refusals hold | `run-u.md` |
+| P: the small border (T25) | **gap**: the fabric's /32 beats the tunnel and a Cilium uplink rejects VIPs it cannot serve. **fix-held**: a steering rule on the upstream end and no Cilium on its uplink; replies return by the tunnel; anti-spoofing passes | `run-w.md` |
+| F: MTU on other underlays (T22) | **holds** on 1450; jumbo frames not testable in VMs; a lying `underlayMtu` is a black hole (stated limit) | `run-f.md` |
+| G: rke2 with the 1420 fabric link | **fix-held**: 1394 today, 1404 on every path with 1420 | `run-v.md` |
+| H: netif sysctls on NetworkManager links | **gap**: no `arp_ignore`/`arp_announce` (ARP answered for another link's address). **fix-held**: per-link sysctl keys (systemd-sysctl, udev) | `run-y.md` |
+| Q1 to Q4: floating-ip | **fix-held** (prototype): API facts verified from the docs; the official `hcloud` CLI works against the mock; 26 of 26 contract cases; failover on crash (about 14 s) and backend loss (about 17 s); self-fencing under partition; fail static; debounce (0 moves on rollout and flapping); hcloud and hrobot | `run-q.md` |
+| E: DP-F20 | **closed**: 0.99 of plain WireGuard over 5 alternating repeats | `run-e2.md` |
+| D: FRR 5.5 s residual | not seen in 28 drain-unit restarts; cause unproven | `run-e2.md` |
+| I: probe 18 order | not run: the floating design asserts the routed link is a Cilium device, and the decider proved moves need no host address (Q0b) | - |
+
+### New facts of round 3
+
+1. FRR 10 applies `localpref 0` to routes carrying the graceful-shutdown community by default; an explicit honour route-map is not needed.
+2. Cilium 1.20.3 BGP ignores `node.kubernetes.io/exclude-from-external-load-balancers`.
+3. Cilium's datapath serves a LoadBalancer on a node's own address before the node firewall: any host port can be taken.
+4. Cilium's default `service-no-backend-response` is `reject`: a node with Cilium on its uplink rejects an ETP-Local VIP it has no backend for.
+5. Cilium serves a ClusterIP to outside sources only with `bpf-lb-external-clusterip: true`; the kube guard still refuses the underlay.
+6. Cilium serves a VIP only on its devices: a router that is a kube node blackholes zone traffic to a VIP when its zone links are not devices.
+7. LB-IPAM refuses overlapping pools (`PoolConflict`) and keeps one owner per address and port.
+8. A `CiliumNodeConfig` can change one node's `devices`.
+9. The official `hcloud` CLI waits on actions with `GET /v1/actions?id=`.
+10. Hetzner Robot: 100 reads and 50 switches per hour; Hetzner Cloud: 3600 requests per hour; hcloud floating IPs may move between locations.
+11. IfState's config is a YAML store path with `!include` tags; `interfaces` is a mapping by name.
+12. In these VMs, tcpdump `-i any` misses Cilium's eBPF redirects: count WireGuard bytes instead.
+
+### Open for the owner (round 3)
+
+1. T20: the home router as a kube node puts its fabric zones in Cilium's
+   devices (proven), or the home router stays a plain router (the leaf
+   path, not booted together). Recommended: the devices fix (UC2 keeps
+   the router a node).
+2. T25: the small border's upstream end has no Cilium on its uplink (or
+   serves the VIP itself). Confirm the shape: upstream end = a spine that
+   is not a cluster node, or a node with its own backend.
+3. Part 2 may start when the owner says so.

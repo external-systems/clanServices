@@ -120,6 +120,25 @@ Also decided: Q1 to Q7 of the contract §13 are accepted as proposed.
 | --- | --- | --- |
 | T25 | A routed public block at home or on hrobot (`shared-bgp`, ECMP over the fabric) | **Decided (owner, 2026-11-30): keep a small border.** The owned block plus a return rule only: no upstream BGP peers, no transit tunnel (the rest of T8 stays deleted). Replies from a public VIP leave by the machine the block is routed to. Probe P proves it before part 2. |
 
+### 5.3 What round 3 changed in T14 to T25 (probes, 2026-12-01)
+
+The decisions stand; these are the mechanisms the probes proved, and
+three corrections. Evidence: `specs/evidence/2026-11-30/run-q.md` to
+`run-y.md`, `run-e2.md`, `run-f.md`.
+
+| # | Proven mechanism or correction |
+|---|---|
+| T14, T15 | Per-node pools of the node's own addresses and a shared node-address pool both work; the source is kept (v4, v6). One address lives in one pool only (`PoolConflict`): a cluster picks per address. (`run-r.md`) |
+| T16 | The three admission rules hold (17 cases). **Added:** a Service in a public pool may take any source range (`0.0.0.0/0`, `::/0`); private pools keep today's allowed set. Without rule 2 a Service on a node address hijacks SSH and the kubelet past the node firewall (proven). (`run-r.md`) |
+| T17, T18 | FRR receivers honour the graceful-shutdown community **with no rule of ours** (an explicit honour route-map is not needed and is left out). The drain unit (`After=`, `PartOf=frr.service`; `ExecStop`: graceful-shutdown, 3 s, BFD admin down) was hitless in 28 of 28 restarts. A node's graceful shutdown drains its VIPs too; Kubernetes cordon, drain and the `exclude-from-external-load-balancers` label do not (Cilium ignores the label). Round 2's ~5.5 s residual did not come back. (`run-s.md`, `run-e2.md`, `run-r.md`) |
+| T19 | `admin` reaches ClusterIPs with: Service CIDR routes for `admin` (always, not tied to advertising ClusterIPs), both link contracts, and Cilium `bpf-lb-external-clusterip: true`. Outsiders stay refused by the kube guard. (`run-t.md`) |
+| T20 | **Correction:** a router that is a kube node does not forward a zone's packet to a VIP (it ends in the loopback dummy). Fix proven: its `fabric = true` zone links are Cilium devices. A guest is `world`: the Service names the zone in its ranges and its backends carry `clan.lol/outside=allow`. Split DNS: the router's `dns.records`. (`run-u.md`) |
+| T22 | Holds on rke2 and on a 1450 underlay. Stated limit: `underlayMtu` must be the real path MTU (a larger declaration is a black hole); two jumbo ends over a smaller path need the per-adjacency override. Jumbo frames are a field check. (`run-v.md`, `run-f.md`) |
+| T23 | The fabric runs at 0.99 of plain WireGuard (5 alternating repeats); round 1's 0.93 was noise. (`run-e2.md`) |
+| T24 | The decider's rules are proven and refined: debounce (release after 10 s unhealthy, acquire after 4 s healthy), self-fencing, fail static with backoff to 30 s, the incumbent first only after an own API outage (60 s grace), the record cleared on takeover; the ingress DaemonSet rolls with `maxSurge: 1, maxUnavailable: 0`; no host address is needed on candidates. Crash failover about 14 s, backend loss about 17 s. (`run-q.md`) |
+| T25 | **Correction:** the transit tunnel stays: it IS the return path; only the owner's upstream BGP session goes. **Added:** the upstream end needs a steering rule (outside traffic for an owned prefix goes to the tunnel's table; the fabric's /32 for the VIP would win otherwise), and its uplink must not be a Cilium device (Cilium rejects a VIP it cannot serve locally) unless it serves the VIP with its own backend. (`run-w.md`) |
+| UC2 | The home router as a kube node needs the T20 fix for guests. |
+
 ## 6. Not in this repo's part 2
 
 - A monitoring service (Prometheus, Grafana) and a Headscale service.
