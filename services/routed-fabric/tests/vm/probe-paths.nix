@@ -457,7 +457,7 @@ in {
             finding("K8 F bit after the admin-down restarts", fbit())
             finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
 
-    if PART in ("s", "s2", "s3"):
+    if PART in ("s", "s2", "s3", "e2"):
         def asn(machine):
             return machine.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
 
@@ -823,6 +823,55 @@ in {
                     want = min(UMTU[n], UMTU[remote]) - 80
                     M[n].succeed(f"ip link set {a['interface']} mtu {want}")
             sweep("T22: link = smaller underlay - 80")
+
+
+    if PART == "e2":
+        with subtest("probe E2: the fabric against plain WireGuard, 5 alternating repeats, at 1404 and 1420"):
+            for machine in [home, h1]:
+                machine.succeed("nft insert rule inet nixos-fw input-allow tcp dport 5201 accept; nft insert rule inet nixos-fw input-allow udp dport 51999 accept")
+            home.succeed("systemd-run --unit=iperf $(command -v iperf3) -s")
+            home.wait_until_succeeds("ss -tln | grep ':5201 ' >/dev/null", timeout=30)
+            h1_if, home_if = links["h1"]["home"]["interface"], links["home"]["h1"]["interface"]
+            for machine, mine in [(h1, "10.99.0.1"), (home, "10.99.0.2")]:
+                machine.succeed(f"wg genkey > /tmp/k; wg pubkey < /tmp/k > /tmp/p; ip link add wgp type wireguard; wg set wgp listen-port 51999 private-key /tmp/k; ip addr add {mine}/30 dev wgp; ip link set wgp up")
+            hp, kp = home.succeed("cat /tmp/p").strip(), h1.succeed("cat /tmp/p").strip()
+            h1.succeed(f"wg set wgp peer {hp} endpoint {UNDER['home']}:51999 allowed-ips 10.99.0.2/32")
+            home.succeed(f"wg set wgp peer {kp} endpoint {UNDER['h1']}:51999 allowed-ips 10.99.0.1/32")
+
+            def gbit(target):
+                out = h1.execute(f"iperf3 -c {target} -t 8 -J")[1]
+                try:
+                    return round(json.loads(out)["end"]["sum_received"]["bits_per_second"] / 1e9, 3)
+                except Exception:
+                    return None
+
+            for mtu in [1404, 1420]:
+                for m, ifname in [(h1, h1_if), (home, home_if)]:
+                    m.succeed(f"ip link set {ifname} mtu {mtu}; ip link set wgp mtu {mtu}")
+                fab, raw = [], []
+                for i in range(5):
+                    fab.append(gbit(lo("home")))
+                    raw.append(gbit("10.99.0.2"))
+                ok = [(f, r) for f, r in zip(fab, raw) if f and r]
+                ratio = round(sum(f for f, _ in ok) / sum(r for _, r in ok), 3) if ok else None
+                finding(f"E2 [link MTU {mtu}] fabric Gbit/s", fab)
+                finding(f"E2 [link MTU {mtu}] plain WireGuard Gbit/s", raw)
+                finding(f"E2 [link MTU {mtu}] fabric / plain (sum of 5)", ratio)
+            und = [gbit(UNDER["home"]) for _ in range(3)]
+            finding("E2 underlay, no encryption", und)
+            finding("E2 nftables rule count on h1 and home (the per-packet cost candidates)", sh(h1, "nft list ruleset | grep -c counter") + " | " + sh(home, "nft list ruleset | grep -c counter"))
+
+        with subtest("probe D2: 12 restarts of a spine with the drain unit (single-spine and two-spine leaves)"):
+            install_drain(home)
+            lost = []
+            for i in range(12):
+                pings_start(PAIRS, 30)
+                time.sleep(2)
+                home.succeed("systemctl restart frr")
+                res = pings_collect(PAIRS, 30)
+                all_converged()
+                lost.append((res["h1-h2"]["lost"], res["dual-dual2"]["lost"]))
+            finding("D2 lost (h1->h2 single spine, dual->dual2 two spines) per restart, 20 ms pings", lost)
 
 
     print("PROBE_PATHS_${lib.toUpper part}_OK")
