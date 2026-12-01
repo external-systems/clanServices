@@ -1,0 +1,18 @@
+  rke2-data-plane> subtest: underlay, FRR and WireGuard come up
+  rke2-data-plane> subtest: dual-stack addresses and fabric transport
+  rke2-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  rke2-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  rke2-data-plane> subtest: probe workload and pod routes over the fabric
+  rke2-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  rke2-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  rke2-data-plane> subtest: LB-IPAM pool allocation
+  rke2-data-plane> subtest: classless Service gets Node IPAM node IPs
+  rke2-data-plane> subtest: shared-bgp ECMP to the foreign router
+  rke2-data-plane> subtest: node-bgp owner-only delivery
+  rke2-data-plane> subtest: floating-pool placement
+  rke2-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  rke2-data-plane> subtest: probe L13/L4 (round 2; on rke2 in round 3, run V): pod MTU black hole, the 1420 fix, pod egress masquerade
+  rke2-data-plane> subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)
+  rke2-data-plane> subtest: beta dies: ETP-Local withdrawal and floating blackhole
+  rke2-data-plane> subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working
+  rke2-data-plane> test script finished in 745.83s
