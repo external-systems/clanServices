@@ -60,3 +60,16 @@
   `ei-alpha`, `ei-beta` listed as devices).
 - Probe defect: the home rewrite's heredoc ended inside the shell
   wrapper (rc=2).
+| 3 | suite passed; **IPv4 edge sessions up** (anchors learned on every node, the borders' VRF holds 2 then 3 ECMP paths to `.100`); entries still did not answer | raw: `run-e-3.txt`. Cause: the border setup ran as one `&&` chain; `ip rule del pref 0 lookup local` failed (Cilium had already moved `local` to pref 100), so the steering rules and the rest never ran (probe defect). E2 path counts, E8 (3 paths with the self link) and E9 again hold |
+
+### Run 3 facts (VERIFIED-VM)
+
+- Cilium moves the `local` rule to pref 100 (its proxy rule sits at
+  pref 9). The VRF rule `l3mdev` at pref 1 is enough for the self link:
+  it matches only traffic with a VRF master, so default traffic keeps
+  Cilium's order. The edge design must not touch `local`.
+- IPv6 over the edge tunnels works (run 2's failure was the chain).
+- With `l3mdev` only at pref 1000 (v6 in this run), the v6 self session
+  again went over `lo` (82 "BGP on the loopback is for root" rejects).
+- ECMP paths follow the backends: 2 (beta, zeta), 3 with the border's
+  own pod through the self link (E8), 3 on beta after the move (E4).
