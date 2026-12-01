@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..27f5958 100644
+index e04874b..2aa7534 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -152,7 +152,7 @@ index e04874b..27f5958 100644
  
              # --- Bootstrap contract: the bundle was applied by the oneshot ---
              alpha.wait_until_succeeds(
-@@ -763,322 +770,30 @@ in {
+@@ -763,322 +770,31 @@ in {
              alpha.wait_until_succeeds("kubectl get ciliumbgpadvertisements | grep ${distro}-beta-node-vips >/dev/null", timeout=300)
              alpha.fail("kubectl get ciliumbgpadvertisements | grep ${distro}-alpha-node-vips >/dev/null")
  
@@ -192,7 +192,8 @@ index e04874b..27f5958 100644
 +            SPOOF = {"fip": (["172.16.1.100/32"], []), "fsub": (["172.16.1.112/28"], ["fd11:1::200/120"]), "home": ([], ["2001:db8:5::/64"])}
 +            HOLDER = {"fip": "alpha", "fsub": "alpha", "home": "alpha"}
 +            SPOOF_OFF = set()
-+            THROW4 = ["192.168.77.0/24", "10.0.0.0/8", "192.168.1.0/24"]
++            THROW4 = ["192.168.77.0/24", "10.0.0.0/8", "192.168.1.0/24", "172.16.0.0/12", "198.19.0.0/16", "192.0.2.128/28"]
++            RET4, RET6, RET_T = "192.168.78.254", "fd78::254", 4400
 +            THROW6 = ["fd00::/8", "2001:db8:1::/64"]
  
 -            for m in [alpha, beta]:
@@ -498,7 +499,7 @@ index e04874b..27f5958 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +801,593 @@ in {
+@@ -1086,169 +802,598 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -643,14 +644,14 @@ index e04874b..27f5958 100644
 +                    "ip link set edge up",
 +                    "ip route add default via 192.168.1.3 dev eth1 onlink vrf edge",
 +                    "ip -6 route add default via 2001:db8:1::3 dev eth1 onlink vrf edge",
-+                    "ip rule add pref 1 l3mdev",
-+                    "ip -6 rule add pref 1 l3mdev",
 +                    "sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1",
 +                    f"ip route replace {C4}/32 via 192.168.1.3 dev eth1",
 +                    f"ip -6 route replace {C6}/128 via 2001:db8:1::3 dev eth1",
 +                    "ip rule add pref 900 iif eth1 to 172.16.1.96/27 lookup 4300",
 +                    "ip -6 rule add pref 900 iif eth1 to fd11:1::100/120 lookup 4300",
 +                    "ip -6 rule add pref 900 iif eth1 to fd11:1::200/120 lookup 4300",
++                    "ip rule add pref 901 iif eth1 to 10.250.0.0/16 lookup 4300",
++                    "ip -6 rule add pref 901 iif eth1 to fd00:250::/32 lookup 4300",
 +                ]
 +                done = [(c, sh(m, c)) for c in steps]
 +                bad = [f"{c} -> {r}" for c, r in done if not r.startswith("rc=0")]
@@ -745,10 +746,12 @@ index e04874b..27f5958 100644
 +                nbr = [tun(i) for bb, n, i in pairs if bb == b]
 +                for v4b, v4n, v6b, v6n in nbr:
 +                    c += [f" neighbor {v4n} remote-as external", f" neighbor {v4n} timers 3 9", f" neighbor {v6n} remote-as external", f" neighbor {v6n} timers 3 9"]
-+                c += [" address-family ipv4 unicast", "  maximum-paths 8"]
++                selfv = [tun(i) for bb, n, i in pairs if bb == b and n == b][0]
++                c += [f" neighbor {selfv[1]} passive", f" neighbor {selfv[3]} passive"]
++                c += [" address-family ipv4 unicast", "  maximum-paths 8", f"  network {RET4}/32"]
 +                for v4b, v4n, v6b, v6n in nbr:
 +                    c += [f"  neighbor {v4n} activate", f"  neighbor {v4n} route-map EDGE-IN4 in", f"  neighbor {v4n} route-map EDGE-OUT4 out"]
-+                c += [" exit-address-family", " address-family ipv6 unicast", "  maximum-paths 8"]
++                c += [" exit-address-family", " address-family ipv6 unicast", "  maximum-paths 8", f"  network {RET6}/128"]
 +                for v4b, v4n, v6b, v6n in nbr:
 +                    c += [f"  neighbor {v6n} activate", f"  neighbor {v6n} route-map EDGE-IN6 in", f"  neighbor {v6n} route-map EDGE-OUT6 out"]
 +                c += [" exit-address-family", "exit"]
@@ -769,8 +772,11 @@ index e04874b..27f5958 100644
 +                for v4b, v4n, v6b, v6n in nbr:
 +                    c += [f"  neighbor {v6b} activate", f"  neighbor {v6b} route-map EDGEB-IN6 in", f"  neighbor {v6b} route-map EDGEB-OUT6 out"]
 +                c += [" exit-address-family", "exit"]
-+                # the return path: a default per entry, resolved through the entry's anchor
-+                for e, d in ENTRY.items():
++                # every node: replies (and pod egress) to outside go to any border (the shared return anchor)
++                c += [f"ip route 0.0.0.0/0 blackhole 250 table {RET_T}", f"ipv6 route ::/0 blackhole 250 table {RET_T}",
++                      f"ip route 0.0.0.0/0 {RET4} table {RET_T}", f"ipv6 route ::/0 {RET6} table {RET_T}"]
++                # borders: a relay table per entry (to the holder through its anchor; the holder has a direct route)
++                for e, d in (ENTRY.items() if n in BORDERS else []):
 +                    c.append(f"ip route 0.0.0.0/0 blackhole 250 table {d['t']}")
 +                    c.append(f"ipv6 route ::/0 blackhole 250 table {d['t']}")
 +                    if d["a4"]:
@@ -791,14 +797,26 @@ index e04874b..27f5958 100644
 +
 +            def backend_kernel(n):
 +                m = M[n]
-+                cmds = []
-+                for e, d in ENTRY.items():
-+                    t = d["t"]
-+                    cmds += [f"ip route add throw {p} table {t}" for p in THROW4] + [f"ip -6 route add throw {p} table {t}" for p in THROW6]
-+                    if e != "home":
-+                        cmds += [f"ip rule add pref 950 from {p} lookup {t}" for p in d["v4"]]
-+                    cmds += [f"ip -6 rule add pref 950 from {p} lookup {t}" for p in d["ret6"]]
++                cmds = [f"ip route add throw {p} table {RET_T}" for p in THROW4] + [f"ip -6 route add throw {p} table {RET_T}" for p in THROW6]
++                cmds += [f"ip rule add pref 951 from 10.1.0.0/16 lookup {RET_T}", f"ip -6 rule add pref 951 from fd10:1::/56 lookup {RET_T}"]
++                if n in BORDERS:
++                    for e, d in ENTRY.items():
++                        t = d["t"]
++                        cmds += [f"ip rule add pref 950 from {p} lookup {t}" for p in d["v4"] if e != "home"]
++                        cmds += [f"ip -6 rule add pref 950 from {p} lookup {t}" for p in d["ret6"]]
++                    cmds += ["nft -f /tmp/edgemasq.nft"]
++                    m.succeed("cat > /tmp/edgemasq.nft <<'EOF'\ntable inet edgemasq {\n chain post {\n  type nat hook postrouting priority srcnat; policy accept;\n  oifname \"eth1\" ip saddr 10.250.0.0/16 masquerade\n  oifname \"eth1\" ip6 saddr fd00:250::/32 masquerade\n }\n}\nEOF")
 +                return sh(m, "; ".join(cmds), 600)
++
++            def holder_route(b, entry, on=True):
++                d = ENTRY[entry]
++                op = "replace" if on else "del"
++                cmds = []
++                if d["v4"] and entry != "home":
++                    cmds.append(f"ip route {op} default via 192.168.1.3 dev eth1 onlink table {d['t']}")
++                if d["ret6"]:
++                    cmds.append(f"ip -6 route {op} default via 2001:db8:1::3 dev eth1 onlink table {d['t']}")
++                return sh(M[b], "; ".join(cmds))
 +
 +            for n in NODES:
 +                finding(f"S3 {n} return tables and rules", backend_kernel(n))
@@ -808,6 +826,7 @@ index e04874b..27f5958 100644
 +                finding(f"S3 {n} backend FRR", vty(M[n], backend_conf(n)))
 +            for e in ENTRY:
 +                anchors("alpha", e, True)
++                holder_route("alpha", e, True)
 +                provider(e, "alpha")
 +            # the home router's prefix rewrite (G20 translated): public /120 <-> ULA /120
 +            alpha.succeed("cat > /tmp/edgenat.nft <<'EOF'\ntable ip6 edgenat {\n chain pre {\n  type nat hook prerouting priority dstnat; policy accept;\n  iifname \"eth1\" ip6 daddr 2001:db8:5::100/120 dnat ip6 prefix to ip6 daddr map { 2001:db8:5::100/120 : fd11:1::100/120 }\n }\n}\nEOF")
@@ -862,33 +881,12 @@ index e04874b..27f5958 100644
 +                finding(f"D2 {n} cilium drops", sh(alpha, f"grep -vE '^(Listening|Press)' /tmp/cmon-{n}.txt | head -n 8", 2000))
 +                finding(f"D2 {n} cilium service .100", sh(alpha, f"kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg service list | grep -A3 '172.16.1.100:80'", 1500))
 +
-+            # --- V: where Cilium does the reverse NAT decides the return rule
-+            def four(url="http://172.16.1.100/hostname", extra=CL):
-+                out = router.execute(f"for p in 41011 41012 41013 41014 41015 41016; do curl -sf -m 3 {extra} --local-port $p {url} -o /tmp/four.h && tr -d ' \\n{{}}\"' < /tmp/four.h | sed s/hostname:// || echo FAIL; echo; done")[1]
-+                return [ln for ln in out.splitlines() if ln.strip()]
-+            finding("V0 host routing mode", sh(alpha, "for n in alpha beta zeta; do kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=$n -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'routing' | tr -s ' ' | tr '\\n' ' '; echo; done"))
-+            finding("V0 why legacy (agent log)", sh(alpha, "kubectl -n kube-system logs ds/cilium -c cilium-agent | grep -iE 'host.?routing|legacy' | head -n 6", 2500))
-+            finding("V0 baseline (return rule by the VIP source)", four())
++            # --- R: the return design (D1): replies go to any border, the border relays to the holder
 +            for n in NODES:
-+                M[n].succeed(f"ip rule add pref 951 from 10.1.0.0/16 to {C4} lookup 4401")
-+            finding("V1 legacy routing + a rule by the pod source", four())
-+            for n in NODES:
-+                M[n].succeed(f"ip rule del pref 951 from 10.1.0.0/16 to {C4} lookup 4401")
-+            finding("V2 switch to BPF host routing", sh(alpha, "kubectl -n kube-system patch cm cilium-config --type merge -p '{\"data\":{\"enable-host-legacy-routing\":\"false\"}}' && kubectl -n kube-system rollout restart ds/cilium && kubectl -n kube-system rollout status ds/cilium --timeout=240s"))
-+            time.sleep(40)
-+            finding("V2 host routing mode", sh(alpha, "for n in alpha beta zeta; do kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=$n -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'routing' | tr -s ' '; done | tr '\\n' ' '"))
-+            for n in ["zeta"]:
-+                alpha.execute(f"(timeout 12 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={n} -o name) -c cilium-agent -- cilium-dbg monitor -v > /tmp/cev2-{n}.txt 2>&1 &)")
-+            finding("V2 alpha paths to .100", sh(alpha, "ip route show vrf edge 172.16.1.100 | grep -c nexthop"))
-+            finding("V2 BPF host routing, rule by the VIP source", four())
-+            time.sleep(10)
-+            finding("V2 zeta cilium events (BPF host routing)", sh(alpha, "grep -B1 -A1 '198.51.100.7' /tmp/cev2-zeta.txt | grep -vE 'health|4240' | head -n 24", 5000))
-+            HOSTROUTING_OK = "FAIL" not in four()
-+            if not HOSTROUTING_OK:
-+                for n in NODES:
-+                    M[n].succeed(f"ip rule add pref 951 from 10.1.0.0/16 to {C4} lookup 4401")
-+                    M[n].succeed(f"ip -6 rule add pref 951 from fd10:1::/56 to {C6} lookup 4403")
-+                finding("V3 fallback for the rest of the run: pod-source rules to the client (fip table v4, home table v6)", four())
++                finding(f"R {n} return table {RET_T}", sh(M[n], f"ip route show table {RET_T} | grep -v throw; ip -6 route show table {RET_T} | grep -v throw"))
++            for b in BORDERS:
++                finding(f"R {b} relay tables", sh(M[b], "for t in 4401 4402 4403; do echo T$t; ip route show table $t | grep -v throw; ip -6 route show table $t | grep -v throw; done"))
++                finding(f"R {b} self session", sh(M[b], "vtysh -c 'show bgp vrf edge summary' | grep -E '^(10.250|fd00)' | tr -s ' ' | cut -d' ' -f1,9,10 | tr '\\n' ';'"))
 +
 +            # --- E1: spread, the client's address, one flow one node ---------
 +            def spread(url, n=40, extra=CL):
@@ -922,14 +920,12 @@ index e04874b..27f5958 100644
 +            time.sleep(8)
 +            finding("E2 alpha paths to .100 (zeta back)", nexthops("alpha", "172.16.1.100"))
 +
-+            # --- E3: replies leave by the border (control: one backend breaks the rule)
++            # --- E3: replies leave by the border (control: one backend sends them by its own uplink)
 +            finding("E3 drops before the control", spoof_drops())
-+            zeta.succeed(f"ip rule del pref 950 from 172.16.1.100/32 lookup 4401; ip rule del pref 951 from 10.1.0.0/16 to {C4} lookup 4401 || true; ip route replace {C4}/32 via 192.168.1.3 dev eth1")
++            zeta.succeed(f"ip rule del pref 951 from 10.1.0.0/16 lookup {RET_T}; ip route replace {C4}/32 via 192.168.1.3 dev eth1")
 +            finding("E3 control: zeta replies by its own uplink", tried("E3", lambda: spread("http://172.16.1.100/hostname", 20)))
 +            finding("E3 drops after the control", spoof_drops())
-+            zeta.succeed(f"ip rule add pref 950 from 172.16.1.100/32 lookup 4401; ip route del {C4}/32 via 192.168.1.3 dev eth1")
-+            if not HOSTROUTING_OK:
-+                zeta.succeed(f"ip rule add pref 951 from 10.1.0.0/16 to {C4} lookup 4401")
++            zeta.succeed(f"ip rule add pref 951 from 10.1.0.0/16 lookup {RET_T}; ip route del {C4}/32 via 192.168.1.3 dev eth1")
 +            finding("E3 restored", tried("E3r", lambda: spread("http://172.16.1.100/hostname", 20)))
 +
 +            # --- E7: MTU, large TCP, UDP --------------------------------------
@@ -1034,14 +1030,16 @@ index e04874b..27f5958 100644
 -                sh(beta, f"vtysh -c 'configure terminal' -c 'router bgp {asn_b}' -c 'bgp graceful-shutdown'")
 +            def move(entry, old, new):
 +                anchors(new, entry, True)
++                holder_route(new, entry, True)
 +                provider(entry, new)
 +                time.sleep(1)
++                holder_route(old, entry, False)
 +                anchors(old, entry, False)
 +                return f"{entry}: {old} -> {new}"
 +            finding("E4 fip moves alpha -> beta under traffic", loop_run("e4", "http://172.16.1.100/hostname", lambda: move("fip", "alpha", "beta")))
 +            time.sleep(5)
 +            for n in NODES:
-+                finding(f"E4 {n} return table 4401 after the move", sh(M[n], "ip route show table 4401 | grep -vE 'throw|blackhole'; ip route | grep 192.168.78.1"))
++                finding(f"E4 {n} relay table 4401 after the move", sh(M[n], "ip route show table 4401 | grep -vE 'throw|blackhole'; ip route | grep 192.168.78.1"))
 +            finding("E4 beta paths to .100", nexthops("beta", "172.16.1.100"))
 +            finding("E4 drops", spoof_drops())
 +
@@ -1204,17 +1202,25 @@ index e04874b..27f5958 100644
 +            # --- E12: a provider with BGP (simulated): ECMP to both borders ---
 +            SPOOF_OFF.add("fsub")
 +            anchors("beta", "fsub", True)
++            holder_route("beta", "fsub", True)
 +            router.succeed("ip route del 172.16.1.112/28 via 192.168.1.1 dev eth1 || true; ip -6 route del fd11:1::200/120 || true")
 +            spoof_apply()
 +            router.succeed("systemctl start frr")
 +            router.wait_until_succeeds("ip route show 172.16.1.113 | grep -c nexthop | grep -x 2 >/dev/null", timeout=180)
 +            finding("E12 router's route to 172.16.1.113", sh(router, "ip route show 172.16.1.113"))
 +            for n in NODES:
-+                finding(f"E12 {n} return table 4402 (both borders)", sh(M[n], "ip route show table 4402 | grep -vE 'throw|blackhole'"))
++                finding(f"E12 {n} return table {RET_T}", sh(M[n], f"ip route show table {RET_T} | grep -vE 'throw|blackhole'"))
 +            finding("E12 spread through both borders", tried("E12", lambda: spread("http://172.16.1.113/hostname", 60)))
 +            finding("E12 border counters (packets in on eth1 to the entry)", sh(router, "true"))
 +            for b in BORDERS:
 +                finding(f"E12 {b} edge tunnel transfer", sh(M[b], "wg show all transfer | grep -E '^eo-' | tr '\\t' ' '"))
++
++            # --- E15: a pod's own internet traffic leaves through a border (masqueraded there)
++            router.execute("rm -f /tmp/srv.log; (timeout 60 sh -c 'for i in 1 2 3 4; do printf \"HTTP/1.0 200 OK\\r\\n\\r\\nok\" | nc -v -l -N 198.51.100.7 8000; done' > /tmp/srv.log 2>&1 &)")
++            time.sleep(1)
++            cpod = alpha.succeed("kubectl get pods -l app=client --field-selector spec.nodeName=zeta -o jsonpath='{.items[0].metadata.name}'").strip()
++            finding("E15 zeta's pod -> 198.51.100.7:8000", sh(alpha, f"kubectl exec {cpod} -- wget -q -T 5 -O - http://198.51.100.7:8000/"))
++            finding("E15 the source the internet saw", sh(router, "grep -iE 'connection|received' /tmp/srv.log | head -n 3"))
 +
 +            # --- end: drops and counters --------------------------------------
 +            for n in NODES:

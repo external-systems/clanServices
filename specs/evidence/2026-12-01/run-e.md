@@ -190,3 +190,43 @@ rule carried the replies), E6 (`/drip` refused: 400, a wrong URL), E10
   source never matches. Run 11 reads back BPF host routing; if it does
   not help, the return design must not depend on knowing the entry
   (one return set for all entries, or hub forwarding between borders).
+| 11 | suite passed; **BPF host routing was already on** (`Routing: Network: Native Host: BPF`) and the reply still went to the stack with the pod's address | raw: `run-e-11.txt`. Cilium source read (below) |
+
+### Run 11 and Cilium 1.20.3's source: the return path is chosen by the pod's address (VERIFIED-VM, source)
+
+- `cilium-dbg status`: `Routing: Network: Native Host: BPF` before
+  and after V2; V0 and V2 both fail with a VIP-keyed rule; V1 (pod
+  source) works again.
+- Source (`bpf/bpf_lxc.c`, `bpf/lib/nodeport.h` at v1.20.3): a local
+  backend's reply takes the reverse-NAT tail call only when its CT entry
+  has `node_port` set. The pod's own ingress CT entry sets `node_port`
+  only with SRv6 (`#if defined(ENABLE_NODEPORT) && defined(ENABLE_SRV6)`),
+  so the reply is handed to the stack (or the FIB) **with the pod's
+  address**, and the reverse NAT to the VIP happens on the egress
+  device (`to-netdev`). There is no "reply by the ingress interface"
+  path (no stored ifindex is used).
+- Consequence: the backend cannot pick a return path per entry (it only
+  sees pod → client). The return design must be entry-agnostic on the
+  backend.
+
+### Design fix D1 (run 12 probes it)
+
+1. **Backend:** all pod traffic to outside addresses (`from <pod CIDR>`,
+   throw routes for private, pod, Service, pool, fabric and underlay
+   ranges) goes to a shared return table: `default via <return anchor>`,
+   an address every border announces → ECMP over the edge tunnels. The
+   reverse NAT happens on the edge tunnel (a Cilium device), so the
+   border receives the VIP as source.
+2. **Border relay:** `from <entry> lookup <relay table>` (pref 950,
+   before the VRF's `l3mdev` rule at 1000): on the holder a direct route
+   to the uplink's gateway; on any other border `default via <entry
+   anchor>`, which leads into the holder's VRF over the edge tunnel.
+3. **Pod egress from edge backends leaves through the borders**,
+   masqueraded at the border's uplink (`10.250.0.0/16`, `fd00:250::/32`
+   are the tunnel ranges); replies to the masqueraded traffic are
+   steered into the VRF (`iif eth1 to <tunnel range>`). At home the
+   router is the gateway anyway; on a cloud this gives one egress
+   address. **Owner decision** (it changes egress for edge backends).
+4. The VRF's `l3mdev` rule stays at pref 1000; the border's self session
+   is passive on the VRF side (the default side connects into the VRF,
+   so nothing is delivered over `lo`).
