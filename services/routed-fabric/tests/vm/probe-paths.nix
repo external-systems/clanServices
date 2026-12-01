@@ -435,7 +435,7 @@ in {
             finding("K8 F bit after the admin-down restarts", fbit())
             finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
 
-    if PART in ("s", "s2"):
+    if PART in ("s", "s2", "s3"):
         def asn(machine):
             return machine.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
 
