@@ -628,12 +628,18 @@ in {
       services.logind.settings.Login.InhibitDelayMaxSec = 150;
     };
     # Probe Z7: the kubelet's own graceful node shutdown (no admin cert).
-    kubeletShutdown = {
-      environment.etc."rancher/${distro}/config.yaml.d/90-shutdown.yaml".text = ''
-        kubelet-arg+:
-          - shutdown-grace-period=60s
-          - shutdown-grace-period-critical-pods=10s
-      '';
+    kubeletShutdown = {pkgs, ...}: {
+      systemd.tmpfiles.rules = let
+        conf = pkgs.writeText "90-shutdown.conf" (builtins.toJSON {
+          apiVersion = "kubelet.config.k8s.io/v1beta1";
+          kind = "KubeletConfiguration";
+          shutdownGracePeriod = "60s";
+          shutdownGracePeriodCriticalPods = "10s";
+        });
+      in [
+        "d /var/lib/rancher/${distro}/agent/etc/kubelet.conf.d 0755 root root -"
+        "C+ /var/lib/rancher/${distro}/agent/etc/kubelet.conf.d/90-shutdown.conf - - - - ${conf}"
+      ];
     };
     commonNode = {pkgs, ...}: {
       virtualisation = {
