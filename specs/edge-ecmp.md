@@ -82,6 +82,37 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
 10. Health for `floating-ip` on a border: node Ready and at least one
     ECMP path for the address.
 
+Added by round 5 (`specs/evidence/2026-12-01/run-g.md`, `run-h.md`;
+proposed, each held as a prototype):
+
+11. **Border guard:** `iifname <uplink> daddr <entries> saddr <inside
+    sets> drop` in prerouting, ahead of the reverse-path exemption of
+    item 6. The inside sets are the consumed contract (fabric pools, pod
+    and Service CIDRs, fabric origins, the tunnel range, the entries
+    themselves). Without it a forged pod address reaches a public
+    backend as if it were a pod (run G1), and the exemption of item 6
+    lets every forged source through.
+12. **No connection tracking for entry traffic:** `notrack` for
+    `iifname <uplink> daddr <entries>` and `iifname eo-* saddr
+    <entries>`. A border otherwise holds one conntrack entry per client
+    connection (runs G2, H5), so a flood of new connections can fill the
+    border's table and cut its own SSH and fabric sessions. The border's
+    forward rules for entries are therefore stateless (interface pair
+    and entry set). The `translated` kind (G20 prefix rewrite) and the
+    masquerade of item 7 stay tracked.
+13. **MSS clamp at the uplink, not only on the tunnels:** the border
+    sets the MSS of a client's SYN for an entry (proposed default 1240
+    for IPv4, 1220 for IPv6; an option per entry). See §7: path MTU
+    discovery does not reach an IPv4 backend behind Cilium.
+14. **BFD on every edge session**, both ends, and `maximum-prefix` on
+    the border (one prefix per entry address at most). Without BFD a
+    backend that dies hard keeps a third of new connections failing for
+    the hold time (9 s with `timers 3 9`; runs G3, H7).
+15. **The sender-truth filter (DP-S1) covers edge tunnels:** `ei-*` and
+    the self link are non-fabric Cilium devices. The round-2 prototype
+    reads an Ethernet header; a WireGuard link has none. The filter must
+    read the source address relative to the network header (run G9).
+
 ## 5. The return path (proven: runs E9 to E18; Cilium source and PR 26638)
 
 Cilium 1.20 routes a local backend's reply **twice**: `bpf_lxc` by the
@@ -145,7 +176,40 @@ follows (run E4: 1 failed request of 91, 0.1 s).
 - Edge tunnels grow with borders × backend nodes; `edge.backends`
   keeps it small.
 
+Added by round 5:
+
+- **Path MTU discovery.** With the L4 hash an ICMP "fragmentation
+  needed" or "packet too big" error has no ports and hashes on its outer
+  addresses: every error for an entry goes to one backend (run H6: 0 or
+  1 of 9 downloads through a 1300 byte hop). Behind Cilium an IPv4 error
+  is not delivered to the pod at all, also with one backend (run G4: 0
+  of 5; upstream cilium issue 34380, open; PR 46993 covers DSR with
+  Maglev only). IPv6 completed in every run (9 of 9; the mechanism was
+  not traced). The fix that holds for every backend kind is the MSS
+  clamp of §4 item 13 (9 of 9, IPv4 and IPv6). It covers TCP only.
+- **UDP.** No clamp exists for UDP. A UDP service that answers with
+  datagrams larger than the smallest hop to a client depends on path MTU
+  discovery, which an IPv4 pod does not get. QUIC and WireGuard size
+  their own packets. A datagram a client fragments itself hashes on
+  addresses only, so it may reach another backend than the flow's
+  unfragmented datagrams (kernel behaviour, read, not probed; a 3000
+  byte echo holds, runs E7, H1).
+- **Resilient hashing cannot be added beside FRR.** zebra reverts every
+  outside change to a kernel next-hop group that a route uses (run H8).
+  The flow-reset limit stays until FRR ships it (zebra, PR 22330, after
+  10.7). With host backends about half of 30 long flows are cut when a
+  backend leaves or joins (run H8: 14 to 18).
+- **Hetzner Robot: a failover IP or subnet takes 90 to 110 seconds to
+  switch** (docs.hetzner.com, Robot, Failover). A dead border costs its
+  entries about two minutes, whatever the decider does. A Hetzner Cloud
+  floating IP has no stated time. The provider's `move` timeout must be
+  longer than 110 s for Robot.
+
 ## 8. Round 4 probes
+
+Round 5 (2026-12-01, the review before part 2) added runs G and H:
+`specs/evidence/2026-12-01/run-g.md`, `run-h.md`,
+`specs/review-2026-12-01.md`.
 
 Topology (VM suite, k3s, then one run on rke2): `router` (the provider:
 routes entry addresses, anti-spoofing, the client, the mock floating
@@ -175,3 +239,22 @@ Doc checks (no VM):
 | C1 | Hetzner Robot and Cloud: is a server's IPv6 /64 routed to the server, or on-link (NDP per address)? On-link needs an NDP answer on the border for pool addresses |
 | C2 | Hetzner Cloud floating IP and Robot failover: must the address sit on the server's interface, or is forwarding enough? (Run Q emulated routing only) |
 | C3 | FRR 10: can BGP routes use the kernel's resilient nexthop groups? |
+
+## 9. Backends that are not kube nodes (proposed, round 5)
+
+Not decided. The mechanism holds in a VM (run H): TCP and UDP to a NixOS
+systemd service and to a Docker container, the client's address kept.
+
+| Part | Rule |
+|---|---|
+| Role | A machine that is no kube node may be an edge backend of an entry. It gets one edge tunnel per border, like a backend node. |
+| The entry address | On a dummy link, only while the service is ready. Added after readiness (`Type=notify`, or a check), removed before the stop. An address added before the service listens is announced at once and refuses connections (run H4: 30 to 35 failed requests in 15 s). |
+| The announcement | FRR announces connected addresses of the entry range to the border; nothing else. |
+| The reply path | The per-entry table and the rule `from <entry> lookup <table>` of §5. No Cilium, so no second lookup and no first-hop rule. |
+| Sockets | The service binds the entry address. A UDP socket bound to every address answers from the host's own address and the client drops the answer (run H1b: 0 of 6). |
+| Containers (Docker, Podman bridge) | Published ports are NAT: the reply is routed with the container's address, so the `from <entry>` rule does not match and it leaves by the host's uplink (run H3: 0 of 6). The host marks the connection on the edge tunnel and routes replies by the mark (6 of 6, TCP and UDP). |
+| Firewall | Service ports open on the edge tunnel for the entry range only; a reverse-path exemption for `iifname ei-* daddr <entry>`. |
+| Path MTU | A host backend takes the copied errors or the MSS clamp (run H6: both 9 of 9). |
+
+Open: whether part 2 builds this role or a later round does.
+

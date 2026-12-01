@@ -1,0 +1,44 @@
+# k3s-data-plane run 4, node zeta: the lines of its bgpd around the abort
+zeta # [  755.922108] bgpd[654]: [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor 198.19.50.68 6/10 (Cease/BFD Down) 0 bytes
+zeta # [  755.925380] bgpd[654]: [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.50.68(alpha) in vrf default Down BFD down initiated
+zeta # [  756.010912] bgpd[654]: [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea 6/10 (Cease/BFD Down) 0 bytes
+zeta # [  756.017574] bgpd[654]: [PXVXG-TFNNT] %ADJCHANGE: neighbor fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea(alpha) in vrf default Down BFD down initiated
+zeta # [  763.268331] bgpd[654]: [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor fd00:250:6::1 4/0 (Hold Timer Expired) 0 bytes
+zeta # [  763.272763] bgpd[654]: [PXVXG-TFNNT] %ADJCHANGE: neighbor fd00:250:6::1(beta) in vrf default Down BGP Notification send
+zeta # [  763.277210] bgpd[654]: [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor 10.250.6.0 4/0 (Hold Timer Expired) 0 bytes
+zeta # [  763.280618] bgpd[654]: [PXVXG-TFNNT] %ADJCHANGE: neighbor 10.250.6.0(beta) in vrf default Down BGP Notification send
+zeta # [  763.742801] bgpd[654]: [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor fd00:250:3::1 4/0 (Hold Timer Expired) 0 bytes
+zeta # [  763.745737] bgpd[654]: [PXVXG-TFNNT] %ADJCHANGE: neighbor fd00:250:3::1(alpha) in vrf default Down BGP Notification send
+zeta # [  763.748742] bgpd[654]: [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor 10.250.3.0 4/0 (Hold Timer Expired) 0 bytes
+zeta # [  763.752982] bgpd[654]: [PXVXG-TFNNT] %ADJCHANGE: neighbor 10.250.3.0(alpha) in vrf default Down BGP Notification send
+zeta # [  769.390177] bgpd[654]: [N9HHH-F8H1M] %ADJCHANGE: neighbor 10.250.6.0(beta) in vrf default Up
+zeta # [  769.394980] bgpd[654]: [N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:6::1(beta) in vrf default Up
+zeta # [  769.431683] bgpd[654]: [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 10.250.6.0 in vrf default
+zeta # [  769.438104] bgpd[654]: [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:6::1 in vrf default
+zeta # [  769.841182] bgpd[654]: [N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:3::1(alpha) in vrf default Up
+zeta # [  769.881174] bgpd[654]: [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:3::1 in vrf default
+zeta # [  769.900231] bgpd[654]: [N9HHH-F8H1M] %ADJCHANGE: neighbor 10.250.3.0(alpha) in vrf default Up
+zeta # [  769.911118] bgpd[654]: [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 10.250.3.0 in vrf default
+zeta # [  769.937146] bgpd[654]: [VZAKA-JDPA8][EC 33554466] 198.19.50.68(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events BGP_Start, BGP_Start, fd 30
+zeta # [  770.260125] bgpd[654]: [VZAKA-JDPA8][EC 33554466] fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events TCP_connection_open_w_delay, BGP_Start, fd 31
+zeta # [  773.036288] bgpd[654]: bgpd/bgp_fsm.c:541: bgp_connect_timer(): assertion (!connection->t_read) failed
+zeta # [  773.041152] BGP[654]: Received signal 6 at 1796168136 (si_addr 0x3e70000028e, PC 0x7c0310c5c8ac); aborting...
+zeta # [  773.045922] BGP[654]: zlog_signal+0xf0                   7c03113aabe0     7ffc1b8ab880 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/lib/libfrr.so.0 (mapped at 0x7c03112cd000)
+zeta # [  773.061377] BGP[654]: core_handler+0xe6                  7c03113f5b66     7ffc1b8ab9b0 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/lib/libfrr.so.0 (mapped at 0x7c03112cd000)
+zeta # [  773.067964] BGP[654]: ?                                  7c0310bfd9f0     7ffc1b8abb00 /nix/store/pqyiidz5mi73wv5f91d48s9plcqyj5bz-glibc-2.44-57/lib/libc.so.6 (mapped at 0x7c0310bbb000)
+zeta # [  773.079361] systemd-coredump[6787]: Process 654 (bgpd) of user 999 terminated abnormally with signal 6/ABRT, processing...
+zeta # [  773.086900] BGP[654]:     ---- signal ----
+zeta # [  773.090081] systemd[1]: Created slice Slice /system/systemd-coredump.
+zeta # [  773.094125] BGP[654]: __pthread_kill_implementation+0x11c     7c0310c5c8ac     7ffc1b8ac800 /nix/store/pqyiidz5mi73wv5f91d48s9plcqyj5bz-glibc-2.44-57/lib/libc.so.6 (mapped at 0x7c0310bbb000)
+zeta # [  773.103372] BGP[654]: gsignal+0x1e                       7c0310bfd8be     7ffc1b8ac840 /nix/store/pqyiidz5mi73wv5f91d48s9plcqyj5bz-glibc-2.44-57/lib/libc.so.6 (mapped at 0x7c0310bbb000)
+zeta # [  773.104812] BGP[654]: abort+0x26                         7c0310be443f     7ffc1b8ac860 /nix/store/pqyiidz5mi73wv5f91d48s9plcqyj5bz-glibc-2.44-57/lib/libc.so.6 (mapped at 0x7c0310bbb000)
+zeta # [  773.114208] BGP[654]: _zlog_assert_failed+0xe9           7c031142d849     7ffc1b8ac920 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/lib/libfrr.so.0 (mapped at 0x7c03112cd000)
+zeta # [  773.124464] BGP[654]: bgp_connect_timer+0x110            5c4e75d266d0     7ffc1b8aca10 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/libexec/frr/bgpd (mapped at 0x5c4e75bc4000)
+zeta # [  773.125417] BGP[654]: event_call+0x9d                    7c031140c3bd     7ffc1b8aca40 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/lib/libfrr.so.0 (mapped at 0x7c03112cd000)
+zeta # [  773.128540] BGP[654]: frr_run+0xb4                       7c03113a0224     7ffc1b8acb60 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/lib/libfrr.so.0 (mapped at 0x7c03112cd000)
+zeta # [  773.131498] BGP[654]: main+0x3e3                         5c4e75cc9f73     7ffc1b8acc80 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/libexec/frr/bgpd (mapped at 0x5c4e75bc4000)
+zeta # [  773.133167] BGP[654]: __libc_start_call_main+0x81        7c0310be6391     7ffc1b8acd10 /nix/store/pqyiidz5mi73wv5f91d48s9plcqyj5bz-glibc-2.44-57/lib/libc.so.6 (mapped at 0x7c0310bbb000)
+zeta # [  773.135250] BGP[654]: __libc_start_main+0x88             7c0310be64a8     7ffc1b8acdc0 /nix/store/pqyiidz5mi73wv5f91d48s9plcqyj5bz-glibc-2.44-57/lib/libc.so.6 (mapped at 0x7c0310bbb000)
+zeta # [  773.138212] BGP[654]: _start+0x25                        5c4e75ccca65     7ffc1b8ace20 /nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/libexec/frr/bgpd (mapped at 0x5c4e75bc4000)
+zeta # [  773.140268] BGP[654]: in thread (bgp_connect_timer) scheduled from bgpd/bgp_fsm.c:396 bgp_timer_set()
+zeta # [  773.378120] systemd-coredump[6791]: Process 654 (bgpd) of user 999 dumped core.

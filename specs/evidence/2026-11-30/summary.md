@@ -213,3 +213,32 @@ and `specs/evidence/2026-11-30/run-z.md` (drain).
 2. Field checks after part 2: a Hetzner failover IP/subnet without the
    address on an interface; Hetzner's source filtering; a Hetzner Cloud
    floating IP (routed or on-link: proxy ARP proven for on-link).
+
+## Round 5 (2026-12-01, owner: "final design review before I approve part 2")
+
+The review: `specs/review-2026-12-01.md`. Evidence:
+`specs/evidence/2026-12-01/run-g.md` (edge ECMP behind Cilium, four
+runs), `run-h.md` (edge ECMP to systemd services and a Docker container,
+three runs), `run-r.md` (the bgpd abort, one run). Branch
+`probes-2026-12-01-g` (pushed, no PR); prototype `run-gh.patch`.
+
+| Probe | Verdict | Evidence |
+|---|---|---|
+| A forged pod address through an entry address | **gap, fix held**: served like the real client (12 of 12); a border guard stops it (0 of 12) | `run-g.md` G1, `run-h.md` H9 |
+| The round-2 source filter (DP-S1) on edge tunnels | **gap, fix held**: it reads an Ethernet header and is blind on WireGuard links (8 of 12 delivered); a network-header variant holds (0 of 12) | `run-g.md` G9 |
+| Connection tracking on the border | **gap, fix held**: one entry per client connection; `notrack` holds, also on a kube border | `run-g.md` G2, `run-h.md` H5 |
+| Path MTU discovery through the border | **gap, fix held**: L4 hash sends every ICMP error to one backend; behind Cilium an IPv4 error never reaches the pod (0 of 5 with one backend); an MSS clamp at the border holds (9 of 9, both families) | `run-g.md` G4, `run-h.md` H6 |
+| A backend dies hard | measured: failures for the hold time (9 s); BFD holds on host backends (1 failed request); behind Cilium NOT-RUN | `run-g.md` G3, `run-h.md` H7 |
+| **bgpd aborts when a peer comes back** (FRR 10.7.1, the fabric as built) | **gap, fix held**: 9 aborts in 13 cuts with `timers connect 10` and `timers delayopen 5`; 0 without DelayOpen; 8 aborts unseen in earlier logs | `run-r.md` |
+| A resilient next-hop group beside FRR | **REFUTED**: zebra reverts outside changes | `run-h.md` H8, `run-g.md` G6 |
+| A border that misbehaves; a Cilium agent restart | **hold** | `run-g.md` G7, G8 |
+| Edge ECMP to a systemd service (TCP, UDP) | **holds**; a wildcard UDP socket does not (0 of 6); the address must follow readiness | `run-h.md` H1, H1b, H4 |
+| Edge ECMP to a Docker container | **gap, fix held**: replies leave by the host's uplink; a connection-mark rule holds (6 of 6, TCP and UDP) | `run-h.md` H3 |
+| Hetzner Robot failover time | doc fact: 90 to 110 s per switch | `specs/review-2026-12-01.md` R5-8 |
+
+### Open for the owner (round 5)
+
+1. O1 to O4 of `specs/review-2026-12-01.md` §6: the clamp value, host
+   backends now or later, the bgpd fix and an upstream report, the build
+   order of part 2.
+2. The go for part 2.

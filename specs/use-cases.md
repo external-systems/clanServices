@@ -139,6 +139,14 @@ three corrections. Evidence: `specs/evidence/2026-11-30/run-q.md` to
 | T25 | **Correction:** the transit tunnel stays: it IS the return path; only the owner's upstream BGP session goes. **Added:** the upstream end needs a steering rule (outside traffic for an owned prefix goes to the tunnel's table; the fabric's /32 for the VIP would win otherwise), and its uplink must not be a Cilium device (Cilium rejects a VIP it cannot serve locally) unless it serves the VIP with its own backend. (`run-w.md`) |
 | UC2 | The home router as a kube node needs the T20 fix for guests. **Decided (owner, 2026-12-01): the home router may be a kube node, with the fix.** |
 
+### 5.4 Round 5 (2026-12-01)
+
+The final review before part 2: `specs/review-2026-12-01.md`. It adds
+no decision. It asks four (O1 to O4): the MSS clamp at the border, edge
+ECMP to systemd services and containers (the owner's question: the
+mechanism holds, `specs/edge-ecmp.md` §9), the bgpd fix, the build
+order.
+
 ## 6. Not in this repo's part 2
 
 - A monitoring service (Prometheus, Grafana) and a Headscale service.

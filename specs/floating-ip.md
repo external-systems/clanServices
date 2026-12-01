@@ -4,6 +4,12 @@ Status: `planned` (owner, 2026-11-30, `specs/use-cases.md` T24). Not
 built. A prototype holds in VMs (round 3, `specs/evidence/2026-11-30/run-q.md`). Contract rows: DP-K22 (`specs/data-plane-contract.md`). Probes:
 Q1 to Q4 (`specs/probe-plan.md` §5).
 
+Round 5 (2026-12-01): four statements of this file are wrong since
+edge ECMP became the public design (the Cilium-device assertion of §3,
+the health rule of §4, "with or without Kubernetes" in §1, the failover
+times). They are listed in `specs/review-2026-12-01.md` §4; part 2's
+spec commit corrects them. A Robot failover switch takes 90 to 110 s.
+
 ## 1. The job
 
 Move a provider's floating address (or subnet) to a healthy machine,

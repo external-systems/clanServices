@@ -1,0 +1,132 @@
+FINDING E8 alpha paths to .100 (alpha, beta, zeta backends): rc=0 3
+FINDING E8 spread with the border's own pod: {'beta': 26, 'zeta': 19, 'alpha': 15}
+FINDING E8 v6 home spread: {'zeta': 9, 'alpha': 10, 'beta': 11}
+FINDING G2 alpha conntrack max, count: rc=0 131072 627
+FINDING G2 alpha conntrack entries dst .100 before: rc=0 151
+FINDING G2 40 requests to .100 (tracked): {'beta': 13, 'zeta': 10, 'alpha': 17}
+FINDING G2 alpha conntrack entries dst .100 after 40 requests: rc=0 191
+FINDING G2 alpha conntrack sample: rc=2 ipv4     2 tcp      6 118 TIME_WAIT src=198.51.100.7 dst=172.16.1.100 sport=48582 dport=80 src=172.16.1.100 dst=198.51.100.7 sport=80 dport=48582 [ASSURED] mark=0 zone=0 use=2
+FINDING G2 alpha forward hooks: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING G2 alpha notrack table: rc=0
+FINDING G2 alpha conntrack entries dst .113 before (left over from the round-4 probes): rc=0 40
+FINDING G2 alpha conntrack entries dst .113 from source port 44xxx before: rc=1 0
+FINDING G2 40 requests to .113 from source ports 44001 to 44040 (notrack): rc=0 40 200;
+FINDING G2 alpha conntrack entries dst .113 from source port 44xxx after (notrack): rc=1 0
+FINDING G2 alpha prerouting hooks in order: rc=0 hook prerouting {; -0000000400 ipv4_conntrack_defrag [nf_defrag_ipv4]; -0000000300 chain inet edgenotrack pre [nf_tables]; -0000000300 chain ip raw PREROUTING [nf_tables]; -0000000300 chain inet routed-fabric-mesh ingress [nf_tables]; -0000000300 chain inet kube-k3s ingress [nf_tables]; -0000000200 ipv4_conntrack_in [nf_conntrack]; -0000000150 chain ip mangle PREROUTING [nf_tables]; -0000000140 chain inet nixos-fw rpfilter [nf_tables]; -0000000100 nf_nat_ipv4_pre_routing [nf_nat]; }; hook input {;
+FINDING G2 40 requests to .113 (notrack): {'alpha': 17, 'beta': 13, 'zeta': 10}
+FINDING G2 alpha conntrack entries dst .113 after 40 requests (notrack): rc=0 40
+FINDING G2 alpha conntrack sample for .113 (notrack): rc=2 ipv4     2 tcp      6 70 TIME_WAIT src=198.51.100.7 dst=172.16.1.113 sport=45346 dport=80 src=172.16.1.113 dst=198.51.100.7 sport=80 dport=45346 [ASSURED] mark=0 zone=0 use=2
+FINDING G2 alpha: hooks that could track: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING G2 v6 fsub with notrack: {'alpha': 8, 'zeta': 8, 'beta': 4}
+FINDING G2 v6 home (rewritten, still tracked) with notrack: {'beta': 6, 'alpha': 9, 'zeta': 5}
+FINDING G2 1 MB TCP and UDP with notrack: rc=0 1000000
+FINDING G2 notrack counters: rc=0 iifname "eth1" ip daddr 172.16.1.96/27 =890 notrack;              iifname { "edge", "eo-alpha", "eo-beta", "eo-self", "eo-zeta" } ip saddr 172.16.1.96/27 =758 notrack;           iifname "eth1" ip6 daddr fd11:1::200/120 =120 notrack;          iifname { "edge", "eo-alpha", "eo-beta", "eo-self", "eo-zeta" } ip6 saddr fd11:1::200/120 =160 notrack;
+FINDING G1 logger: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "u" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "u" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "u" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "u" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+FINDING G1 Service that admits the client, one member and one pod: rc=0 service/edge-l created
+FINDING G1 the Service: rc=0 edge-l   LoadBalancer   10.2.155.178   172.16.1.116   9001:30342/UDP   10s   app=edgelog
+FINDING G1 logger sample: rc=0
+FINDING G1 no border guard: 12 datagrams from client (control) 198.51.100.7: logged by the pods: 0 -> 12
+FINDING G1 no border guard: 12 datagrams from member fabric address 192.168.77.3: logged by the pods: 0 -> 0
+FINDING G1 no border guard: 12 datagrams from pod address 10.1.0.6: logged by the pods: 0 -> 12
+FINDING G1 no border guard: 12 datagrams from outsider not in the ranges (control) 192.0.2.99: logged by the pods: 0 -> 0
+FINDING G1 logger sample after: rc=0 [pod/edgelog-s94rf/u] got HTTPBIN_NODE_PORT_80_TCP_ADDR=10.2.54.6 EDGE_L_PORT_9001_UDP_ADDR=10.2.155.178 HTTPBIN_FLOAT_PORT_82_TCP_ADDR=10.2.189.232 UDPLOCALADDR=10.1.2.96:9001 EDGE_A_PORT_80_TCP_ADDR
+FINDING G9 alpha load: rc=0 st_tcx st_tcx_net st_xdp
+FINDING G9 beta load: rc=0 st_tcx st_tcx_net st_xdp
+FINDING G9 zeta load: rc=0 st_tcx st_tcx_net st_xdp
+FINDING G9 alpha: st_tcx on ['ei-beta', 'ei-self']: ['rc=240 ', 'rc=240 '] | rc=0 ei-beta(22) tcx/ingress cil_from_netdev prog_id 1723 link_id 36 ;ei-beta(22) tcx/egress cil_to_netdev prog_id 1732 link_id 37 ;
+FINDING G9 beta: st_tcx on ['ei-alpha', 'ei-self']: ['rc=240 ', 'rc=240 '] | rc=0 ei-alpha(23) tcx/ingress cil_from_netdev prog_id 1998 link_id 39 ;ei-alpha(23) tcx/egress cil_to_netdev prog_id 1996 link_id 40 ;
+FINDING G9 zeta: st_tcx on ['ei-alpha', 'ei-beta']: ['rc=240 ', 'rc=240 '] | rc=0 ei-alpha(20) tcx/ingress cil_from_netdev prog_id 2793 link_id 36 ;ei-alpha(20) tcx/egress cil_to_netdev prog_id 2810 link_id 37 ;
+FINDING G1 the round-2 filter (reads an Ethernet header) on the edge tunnels: 12 datagrams from client (control) 198.51.100.7: logged by the pods: 12 -> 24
+FINDING G1 the round-2 filter (reads an Ethernet header) on the edge tunnels: 12 datagrams from member fabric address 192.168.77.3: logged by the pods: 0 -> 0
+FINDING G1 the round-2 filter (reads an Ethernet header) on the edge tunnels: 12 datagrams from pod address 10.1.0.6: logged by the pods: 12 -> 24
+FINDING G1 the round-2 filter (reads an Ethernet header) on the edge tunnels: 12 datagrams from outsider not in the ranges (control) 192.0.2.99: logged by the pods: 0 -> 0
+FINDING G9 alpha hits (Ethernet-header filter): rc=0 "value": 0 "value": 0
+FINDING G9 beta hits (Ethernet-header filter): rc=0 "value": 0 "value": 0
+FINDING G9 zeta hits (Ethernet-header filter): rc=0 "value": 0 "value": 0
+FINDING G9 alpha: st_tcx_net on ['ei-beta', 'ei-self']: ['rc=240 ', 'rc=240 '] | rc=0 ei-beta(22) tcx/ingress cil_from_netdev prog_id 1723 link_id 36 ;ei-beta(22) tcx/egress cil_to_netdev prog_id 1732 link_id 37 ;
+FINDING G9 beta: st_tcx_net on ['ei-alpha', 'ei-self']: ['rc=240 ', 'rc=240 '] | rc=0 ei-alpha(23) tcx/ingress cil_from_netdev prog_id 1998 link_id 39 ;ei-alpha(23) tcx/egress cil_to_netdev prog_id 1996 link_id 40 ;
+FINDING G9 zeta: st_tcx_net on ['ei-alpha', 'ei-beta']: ['rc=240 ', 'rc=240 '] | rc=0 ei-alpha(20) tcx/ingress cil_from_netdev prog_id 2793 link_id 36 ;ei-alpha(20) tcx/egress cil_to_netdev prog_id 2810 link_id 37 ;
+FINDING G1 the network-header filter on the edge tunnels: 12 datagrams from client (control) 198.51.100.7: logged by the pods: 24 -> 36
+FINDING G1 the network-header filter on the edge tunnels: 12 datagrams from member fabric address 192.168.77.3: logged by the pods: 0 -> 0
+FINDING G1 the network-header filter on the edge tunnels: 12 datagrams from pod address 10.1.0.6: logged by the pods: 24 -> 36
+FINDING G1 the network-header filter on the edge tunnels: 12 datagrams from outsider not in the ranges (control) 192.0.2.99: logged by the pods: 0 -> 0
+FINDING G9 alpha hits (network-header filter): rc=0 "value": 0 "value": 0
+FINDING G9 beta hits (network-header filter): rc=0 "value": 0 "value": 0
+FINDING G9 zeta hits (network-header filter): rc=0 "value": 0 "value": 0
+FINDING G9 spread with the filter on every edge tunnel (control): {'beta': 11, 'zeta': 10, 'alpha': 9}
+FINDING G9 v6 and UDP with the filter (control): {'alpha': 5, 'zeta': 5, 'beta': 5} rc=0 1200
+FINDING G9 the deny set emptied (the filter stays attached): the forged sources pass again, so the border guard is judged alone: ok
+FINDING G1 alpha border guard: rc=0
+FINDING G1 border guard: 12 datagrams from client (control) 198.51.100.7: logged by the pods: 36 -> 48
+FINDING G1 border guard: 12 datagrams from member fabric address 192.168.77.3: logged by the pods: 0 -> 0
+FINDING G1 border guard: 12 datagrams from pod address 10.1.0.6: logged by the pods: 36 -> 36
+FINDING G1 border guard: 12 datagrams from outsider not in the ranges (control) 192.0.2.99: logged by the pods: 0 -> 0
+FINDING G1 border guard counters: rc=0 iifname "eth1" ip daddr 172.16.1.96/27 ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.77.0/24, 198.19.0.0/16 } =24 drop;              iifname "eth1" ip6 daddr { 2001:db8:5::100/120, fd11:1::100-fd11:1::2ff } ip6 saddr fd00::/8 =0 drop;
+FINDING G1 spread with the guard (control): {'alpha': 6, 'beta': 4, 'zeta': 10}
+FINDING G6 nexthop beta: rc=0
+FINDING G6 nexthop zeta: rc=0
+FINDING G6 nexthop alpha: rc=0
+FINDING G6 resilient group: rc=0 id 22 via 198.19.50.69 dev rf295118858cb92 scope link proto zebra ;id 25 via 198.19.152.165 dev rf66cac445797bf scope link proto zebra ;id 26 via fe80::ebcb:46f1:91d4:45b2 dev rf66cac445797bf scope link proto zebra ;id 29 via fe80::84b0:2cc8:95c8:58ed dev rf295118858cb92 scope link proto zebra ;id 44 via 192.168.77.1 dev rflod30ca7a7a3 scope host proto zebra ;id 64 group 22/25 proto zebra ;id 65 group 26/29 proto zebra ;id 119 via 10.250.1.0 dev ei-self scope link proto zebra ;id 122 blackhole proto zebra ;id 124 via fe80::2441:eaff:fee5:8a38 dev ei-self scope link proto zebra ;id 128 via fe80::2441:eaff:fee5:8a38 dev ei-self scope link proto zebra ;id 131 via 10.250.1.0 dev ei-self scope link proto zebra ;id 138 via fe80::2:2 dev eo-beta scope link proto zebra ;id 139 via 10.250.2.1 dev eo-beta scope link proto zebra ;id 146 group 138/147 proto zebra ;id 147 via fe80::3:2 dev eo-zeta sc
+FINDING G6 route: rc=0 172.16.1.100 nhid 900100
+FINDING G6 spread over the resilient group: {'alpha': 22, 'zeta': 19, 'beta': 19}
+FINDING G6 buckets per nexthop: rc=0 43 nhid 900011;     42 nhid 900012;     43 nhid 900013;
+FINDING G6 resilient: 24 flows, nothing changes (control): {'action': 'none', 'results': '24 200:20;'}
+FINDING G6 resilient: 24 flows, zeta leaves the group (its pod stays): {'action': 'rc=0 ', 'results': '19 200:20; 5 200:8;'}
+FINDING G6 buckets per nexthop after the leave: rc=0 43 nhid 900011;     42 nhid 900012;     43 nhid 900013;
+FINDING G6 resilient: 24 flows, zeta joins the group: {'action': 'rc=0 ', 'results': '24 200:20;'}
+FINDING G6 buckets per nexthop after the join, flows ended: rc=0 43 nhid 900011;     42 nhid 900012;     43 nhid 900013;
+FINDING G6 switch to the plain group: rc=0 172.16.1.100 nhid 900101
+FINDING G6 plain: 24 flows, nothing changes (control): {'action': 'none', 'results': '24 200:20;'}
+FINDING G6 plain: 24 flows, zeta leaves the group (its pod stays): {'action': 'rc=0 ', 'results': '24 200:20;'}
+FINDING G6 plain: 24 flows, zeta joins the group: {'action': 'rc=0 ', 'results': '24 200:20;'}
+FINDING G6 cleanup: rc=0 25
+FINDING G4 control, no small hop: v4: {'complete': 9, 'of': 9, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =0;\t\ticmpv6 type packet-too-big =0;'}
+FINDING G4 control, no small hop: v6: {'complete': 9, 'of': 9, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =0;\t\ticmpv6 type packet-too-big =0;'}
+FINDING G4 the client's SYN and the backend's packets (capture at the router): rc=0 23:10:07.955618 IP 198.51.100.71.35942 > 172.16.1.100.80: Flags [S], seq 859801351, win 64240, options [mss 1460,sackOK,TS val 520096028 ecr 0,nop,wscale 7], length 0
+FINDING G4 a 1300 hop, one backend (zeta): v4: {'complete': 0, 'of': 5, 'sizes': ['0'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =9;\t\ticmpv6 type packet-too-big =0;'}
+FINDING G4 a 1300 hop, one backend (zeta): v6: {'complete': 5, 'of': 5, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =9;\t\ticmpv6 type packet-too-big =83;'}
+FINDING G4 zeta cilium drops: rc=1
+FINDING G4 zeta's pod: learned path MTU: rc=0 198.51.100.72 via 10.1.2.211 dev eth0 src 10.1.2.49 uid 0
+FINDING G4 a 1300 hop, three backends, L4 hash: v4: {'complete': 0, 'of': 9, 'sizes': ['0'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =21;\t\ticmpv6 type packet-too-big =83;'}
+FINDING G4 a 1300 hop, three backends, L4 hash: v6: {'complete': 9, 'of': 9, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =21;\t\ticmpv6 type packet-too-big =234;'}
+FINDING G4 alpha: copy 'too big' errors to every backend: rc=0  rc=0
+FINDING G4 a 1300 hop, three backends, errors copied: v4: {'complete': 0, 'of': 9, 'sizes': ['0'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =30;\t\ticmpv6 type packet-too-big =234;'}
+FINDING G4 a 1300 hop, three backends, errors copied: v6: {'complete': 9, 'of': 9, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =30;\t\ticmpv6 type packet-too-big =386;'}
+FINDING G4 copy counters: rc=0 iifname "eth1" ip daddr 172.16.1.96/27 icmp type destination-unreachable icmp code 4 =9 dup to 10.250.2.1 device "eo-beta";          iifname "eth1" ip daddr 172.16.1.96/27 icmp type destination-unreachable icmp code 4 =9 dup to 10.250.3.1 device "eo-zeta";             iifname "eth1" ip daddr 172.16.1.96/27 icmp type destination-unreachable icmp code 4 =9 dup to 10.250.1.1 device "eo-self"; rc=0 iifname "eth1" ip6 daddr fd11:1::200/120 icmpv6 type packet-too-big =152 dup to fd00:250:2::2 device "eo-beta";                iifname "eth1" ip6 daddr fd11:1::200/120 icmpv6 type packet-too-big =152 dup to fd00:250:3::2 device "eo-zeta";         iifname "eth1" ip6 daddr fd11:1::200/120 icmpv6 type packet-too-big =152 dup to fd00:250:1::2 device "eo-self";
+FINDING G4 alpha: L3 hash (policy 0): rc=0 net.ipv4.fib_multipath_hash_policy = 0 net.ipv6.fib_multipath_hash_policy = 0
+FINDING G4 a 1300 hop, three backends, L3 hash: v4: {'complete': 0, 'of': 9, 'sizes': ['0'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =41;\t\ticmpv6 type packet-too-big =386;'}
+FINDING G4 a 1300 hop, three backends, L3 hash: v6: {'complete': 9, 'of': 9, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =41;\t\ticmpv6 type packet-too-big =533;'}
+FINDING G4 L3 hash: spread of one client: {'zeta': 30}
+FINDING G4 alpha: clamp the client's MSS to 1240 / 1220: rc=0
+FINDING G4 a 1300 hop, three backends, L4 hash, MSS clamped at the border: v4: {'complete': 9, 'of': 9, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =41;\t\ticmpv6 type packet-too-big =533;'}
+FINDING G4 a 1300 hop, three backends, L4 hash, MSS clamped at the border: v6: {'complete': 9, 'of': 9, 'sizes': ['300000'], 'router icmp': 'rc=0 icmp type destination-unreachable icmp code 4 =41;\t\ticmpv6 type packet-too-big =533;'}
+FINDING G4 clamp counters: rc=0 iifname "eth1" ip daddr 172.16.1.96/27 tcp flags syn tcp option maxseg size set 1240 =9;            iifname "eth1" ip6 daddr fd11:1::200/120 tcp flags syn tcp option maxseg size set 1220 =9;
+FINDING G7 a workload without the outside label: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "httpbin" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "httpbin" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+FINDING G7 pod labels (edgeweb, edgeplain): rc=0 {"app":"edgeplain","controller-revision-hash":"74b9d8b469","pod-template-generation":"1","topology.kubernetes.io/region":"k3s","topology.kubernetes.io/zone":"k3s"}
+FINDING G7 the border widens its own allowed-ips (a compromised border can): rc=0 0.0.0.0/0 ::/0
+FINDING G7 the border sends into the edge tunnel to zeta's public backend pod (labelled outside=allow) 10.1.2.49:8080: rc=0 200
+FINDING G7 the border sends into the edge tunnel to zeta's unlabelled pod 10.1.2.154:8080: rc=28 000 Connection timed out after 3000 milliseconds
+FINDING G7 the border sends into the edge tunnel to a ClusterIP 10.2.210.137:80: rc=7 000 Failed to connect to 10.2.210.137:80 after 0 ms: Could not connect to server
+FINDING G7 the border sends into the edge tunnel to zeta's fabric address, the kubelet 192.168.77.3:10250: rc=28 000 Connection timed out after 3000 milliseconds
+FINDING G7 the border sends into the edge tunnel to zeta's fabric address, ssh 192.168.77.3:22: rc=28 000 Connection timed out after 3001 milliseconds
+FINDING G7 control: the border reaches the entry address the same way: rc=7
+FINDING G7 allowed-ips restored: rc=0 10.250.3.1/32 fd00:250:3::2/128 172.16.1.96/27 fd11:1::100/120 fd11:1::200/120
+FINDING G8 zeta's Cilium agent restarts under traffic: {'action': 't+0s paths=3 t+3s paths=3 t+6s paths=3 t+9s paths=3 t+12s pa', 'requests': 287, 'failed': 0, 'fail_spans_s': [], 'served_by': {'beta': 97, 'zeta': 86, 'alpha': 104}}
+FINDING G8 24 flows while zeta's agent restarts: {'action': 'pod "cilium-bbjqp" deleted from kube-system namespace', 'results': '24 200:20;'}
+FINDING G8 spread after the restarts: {'beta': 9, 'alpha': 11, 'zeta': 10}
+FINDING G3 paths before: rc=0 3
+FINDING G3 zeta cut off, edge sessions with timers 3 9: {'action': 'zeta cut off for 14 s (dropped: packets 135 packets 136)', 'requests': 95, 'failed': 18, 'fail_spans_s': [1.2, 0.1, 0.1, 3.5, 0.1, 1.3, 0.1, 0.1, 0.1, 0.1, 1.2, 0.1], 'served_by': {'zeta': 23, 'beta': 24, 'alpha': 30}}
+FINDING G3 paths after zeta is back: rc=1 0
+FINDING G3 zeta's BGP instances and edge neighbours: rc=0 150:router bgp 4236195293;
+FINDING G3 BFD on zeta's sessions to alpha: rc=13 [7391|mgmtd] sending configuration | [7392|zebra] sending configuration | [7391|mgmtd] done | [7392|zebra] done | [7398|bgpd] sending configuration | % Specify remote-as or peer-group commands first | line 2: Failure to communicate[13] to bgpd, line:  neighbor 10.250.3.0 bfd |  | % Specify remote-as or peer-group commands first | line 3: Failure to communicate[13] to bgpd, line:  neighbor fd00:250:3::1 bfd |  | [7398|bgpd] Configuration file[/etc/frr/frr.conf] processing failure: 13 | [7407|staticd] sending configuration | [7408|bfdd] sending configuration | [7412|watchfrr] sending configuration | Waiting for children to finish applying config... | [7408|bfdd] done | [7407|staticd] don
+FINDING G3 alpha BFD peers: rc=1
+FINDING G3 zeta cut off, edge sessions with BFD: {'action': 'zeta cut off for 14 s (dropped: packets 74 packets 99)', 'requests': 28, 'failed': 28, 'fail_spans_s': [31.2], 'served_by': {}}
+FINDING G3 paths after zeta is back (BFD): rc=1 0
+FINDING G3s EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 30); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.113/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING G3 spread at the end: None
+FINDING END alpha nft drop counters: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING END beta nft drop counters: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING END zeta nft drop counters: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING guard drops on alpha at the end of the suite: ip saddr @fabric4 counter packets 36 bytes 1044 drop comment "fabric source from outside the fabric" | counter packets 208 bytes 266240 drop comment "from outside into a fabric link" | ip daddr @fabric4 counter packets 6 bytes 360 drop comment "fabric destination on a link outside the fabric"
+FINDING guard drops on beta at the end of the suite: counter packets 214 bytes 273920 drop comment "from outside into a fabric link"
+FINDING guard drops on zeta at the end of the suite: counter packets 567 bytes 725760 drop comment "from outside into a fabric link"
