@@ -1,8 +1,8 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..cbc52e4 100644
+index e04874b..d489d35 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
-@@ -517,6 +517,124 @@ in {
+@@ -517,6 +517,130 @@ in {
    };
  
    nodes = let
@@ -117,17 +117,23 @@ index e04874b..cbc52e4 100644
 +      services.logind.settings.Login.InhibitDelayMaxSec = 150;
 +    };
 +    # Probe Z7: the kubelet's own graceful node shutdown (no admin cert).
-+    kubeletShutdown = {
-+      environment.etc."rancher/${distro}/config.yaml.d/90-shutdown.yaml".text = ''
-+        kubelet-arg+:
-+          - shutdown-grace-period=60s
-+          - shutdown-grace-period-critical-pods=10s
-+      '';
++    kubeletShutdown = {pkgs, ...}: {
++      systemd.tmpfiles.rules = let
++        conf = pkgs.writeText "90-shutdown.conf" (builtins.toJSON {
++          apiVersion = "kubelet.config.k8s.io/v1beta1";
++          kind = "KubeletConfiguration";
++          shutdownGracePeriod = "60s";
++          shutdownGracePeriodCriticalPods = "10s";
++        });
++      in [
++        "d /var/lib/rancher/${distro}/agent/etc/kubelet.conf.d 0755 root root -"
++        "C+ /var/lib/rancher/${distro}/agent/etc/kubelet.conf.d/90-shutdown.conf - - - - ${conf}"
++      ];
 +    };
      commonNode = {pkgs, ...}: {
        virtualisation = {
          cores = 2;
-@@ -543,7 +661,7 @@ in {
+@@ -543,7 +667,7 @@ in {
    in {
      alpha = {...}: {
        imports =
@@ -136,7 +142,7 @@ index e04874b..cbc52e4 100644
          ++ fixture [
            "192.168.1.1/24"
            "2001:db8:1::1/64"
-@@ -557,7 +675,7 @@ in {
+@@ -557,7 +681,7 @@ in {
      };
      beta = {...}: {
        imports =
@@ -145,7 +151,7 @@ index e04874b..cbc52e4 100644
          ++ fixture [
            "192.168.1.2/24"
            "2001:db8:1::2/64"
-@@ -1078,7 +1196,7 @@ in {
+@@ -1078,7 +1202,7 @@ in {
              router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
              router.fail("nc -z -w3 192.168.1.1 4179")
  
@@ -154,7 +160,7 @@ index e04874b..cbc52e4 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1090,87 +1208,154 @@ in {
+@@ -1090,87 +1214,154 @@ in {
                  alpha.succeed(f"cat > /tmp/{name}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
                  return sh(alpha, f"kubectl apply -f /tmp/{name}.json", 600)
  

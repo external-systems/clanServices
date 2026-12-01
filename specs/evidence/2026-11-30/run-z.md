@@ -14,6 +14,7 @@
 | # | Result | Note |
 |---|---|---|
 | 1 | probe Z ran to the end; a stock phase after it failed (`beta is gone`: a pod IP from before alpha's reboots) | raw: `run-z-1.txt`. **The kube step did not drain** (below) |
+| 2 | failed before the probe: beta's kubelet refused `--shutdown-grace-period` (probe defect: the kubelet takes it only from a config file; k3s reads `agent/etc/kubelet.conf.d`) | not a result |
 
 ## Run 1: the kube step as an `ExecStop` (VERIFIED-VM): gap
 
