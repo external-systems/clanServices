@@ -230,3 +230,4 @@ rule carried the replies), E6 (`/drip` refused: 400, a wrong URL), E10
 4. The VRF's `l3mdev` rule stays at pref 1000; the border's self session
    is passive on the VRF side (the default side connects into the VRF,
    so nothing is delivered over `lo`).
+| 12 | suite passed; D1 partly works: about a quarter of new connections answered, a keep-alive connection held; the return anchor gives every backend an ECMP default over both borders; the relay through the non-holder fails; pod egress through a border timed out | raw: `run-e-12.txt`. Run 13: relay rules at pref 0 (before `l3mdev` at pref 1, which the self session needs), a trace of the relay hop and of pod egress |
