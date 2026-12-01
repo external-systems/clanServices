@@ -1,5 +1,5 @@
 diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
-index e04874b..e2f984f 100644
+index e04874b..3e81367 100644
 --- a/lib/kube-cluster/tests/vm/data-plane.nix
 +++ b/lib/kube-cluster/tests/vm/data-plane.nix
 @@ -51,33 +51,8 @@
@@ -499,7 +499,7 @@ index e04874b..e2f984f 100644
              def finding(key, detail):
                  print(f"FINDING {key}: {detail}")
  
-@@ -1086,169 +802,636 @@ in {
+@@ -1086,169 +802,648 @@ in {
                  code, out = machine.execute(f"( {cmd} ) 2>&1")
                  return f"rc={code} {out.strip()[:limit]}"
  
@@ -912,6 +912,18 @@ index e04874b..e2f984f 100644
 +            for dev in ["ei-alpha", "ei-beta"]:
 +                finding(f"T1 zeta capture on {dev} (after Cilium's egress program)", sh(zeta, f"grep -vE '^(tcpdump|listening)' /tmp/cap-{dev}.txt | cut -c1-150 | head -n 12", 3000))
 +            finding("T1 zeta route for a reply by pod source", sh(zeta, "ip route get 198.51.100.7 from $(kubectl --kubeconfig /dev/null version >/dev/null 2>&1; echo 10.1.1.5) iif lo 2>&1 | head -n 2"))
++            alpha.execute("(timeout 70 kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=zeta -o name) -c cilium-agent -- cilium-dbg monitor --type drop > /tmp/zdrop.txt 2>&1 &)")
++            time.sleep(3)
++            finding("T1a zeta, the FRR ECMP default (recursive, nexthop group)", count(n=6))
++            finding("T1a zeta table 4400", sh(zeta, "ip route show table 4400 | grep -v throw; ip nexthop show | head -n 8"))
++            zeta.succeed("ip route add default via 10.250.3.0 dev ei-alpha metric 1 table 4400 || ip route replace default via 10.250.3.0 dev ei-alpha table 4400")
++            finding("T1b zeta, a single-path kernel default via ei-alpha", count(n=6))
++            zeta.execute("ip route del default via 10.250.3.0 dev ei-alpha metric 1 table 4400")
++            zeta.succeed("ip route add default metric 1 table 4400 nexthop via 10.250.3.0 dev ei-alpha nexthop via 10.250.6.0 dev ei-beta")
++            finding("T1c zeta, a plain kernel ECMP default (no nexthop object)", count(n=12))
++            zeta.execute("ip route del default metric 1 table 4400")
++            time.sleep(2)
++            finding("T1 zeta cilium drops", sh(alpha, "grep -vE '^(Listening|Press)' /tmp/zdrop.txt | cut -c1-200 | sort | uniq -c | sort -rn | head -n 10", 3000))
 +            finding("T1 zeta wg before/after", wgz0 + " || " + zeta.succeed("wg show all transfer | tr '\\t' ' '"))
 +            for b in BORDERS:
 +                finding(f"T1 {b} trace (replies)", sh(M[b], "grep -E 'packet:|verdict|policy' /tmp/rtrace.txt | sed -E 's/trace id [0-9a-f]+ //; s/ether [^ ]+ [^ ]+ //g' | cut -c1-170 | sort | uniq -c | sort -rn | head -n 14", 4000))
