@@ -20,7 +20,8 @@
 | 1 | failed in a stock phase before the probe (`nodes Ready ... BGP sessions up`: it counts beta's upstream sessions) | raw: `run-w-1.txt`. Not a result |
 | 2 | probe P ran; the stock phase `shared-bgp ECMP to the foreign router` failed after it (beta has no upstream session: expected) | raw: `run-w-2.txt` |
 | 3 | probe P ran (WireGuard counters); same stock failure after it | raw: `run-w-3.txt` |
-| 4 | pending | a VIP whose only backend is on beta |
+| 4 | probe ran; same stock failure after it | raw: `run-w-4.txt`. A VIP whose only backend is on beta |
+| 5 | pending | the upstream end steers outside traffic for the owned block into the tunnel |
 
 ## Probe P (run 2): first look (CORRECTED by run 3)
 
@@ -65,3 +66,24 @@ static route from the provider). The transit tunnel is a Cilium device.
   serves the owned VIPs with its own local backends**; the transit tunnel
   carries only what it does not serve. Run 4 checks a VIP with no backend
   on alpha.
+
+## Probe P (run 4): a VIP whose only backend is on the owner (VERIFIED-VM): **gap**
+
+`192.0.2.131` (`node-bgp` pool, ETP Local), backend pinned to beta,
+labelled `clan.lol/outside=allow`:
+
+| Check | Result |
+|---|---|
+| router's route | via alpha (BGP) |
+| alpha's route | **via the fabric link** to beta (the fabric's BGP /32 beats the /28 that goes into the transit tunnel) |
+| router -> VIP, 20 requests | **all fail** (`000`) |
+| WireGuard bytes | the tunnel 0; the fabric link about 4.5 kB (the SYNs crossed it) |
+
+- The SYNs arrive at beta on a **fabric link with an outside source**:
+  D77 ("a fabric link never carries outside sources") drops them there.
+  The tunnel exists, but the upstream end never puts the outside traffic
+  into it, because the fabric announces the VIP /32 and the most
+  specific route wins.
+- So the small border is not finished by `border.transit` alone. Run 5
+  tests a policy rule on the upstream end: traffic that arrives from
+  outside (`iif <uplink>`) for an owned prefix uses the tunnel's table.
