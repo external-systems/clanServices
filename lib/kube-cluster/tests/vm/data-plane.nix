@@ -836,7 +836,7 @@ in {
             alpha.wait_until_succeeds(f"kubectl get svc httpbin-node -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep {V4} >/dev/null", timeout=240)
             finding("P0 httpbin-node", sh(alpha, "kubectl get svc httpbin-node -o jsonpath='{.spec.externalTrafficPolicy} {.status.loadBalancer.ingress[*].ip}'"))
             finding("P0 beta links (the transit tunnel)", sh(beta, "ip -br link | grep -E 'rf|rt|wg'; wg show all | grep -E 'interface|allowed ips|endpoint' | head -n 12"))
-            finding("P0 beta return rules and tables", sh(beta, "ip rule; ip -6 rule | head -n 12"))
+            finding("P0 beta return rules and tables", sh(beta, "ip rule; ip -6 rule", 3000))
             for tbl in beta.succeed("ip rule | grep -oE 'lookup [0-9]+' | awk '{print $2}' | sort -u").split():
                 finding(f"P0 beta table {tbl}", sh(beta, f"ip route show table {tbl}; ip -6 route show table {tbl}"))
             finding("P0 alpha routes to the owned block", sh(alpha, f"ip route get {V4}; ip route show | grep -E '192.0.2.1(2[89]|3)' ; ip -6 route get {V6}"))
@@ -847,7 +847,15 @@ in {
             finding("P1 router -> VIP v4 origin (no anti-spoof yet)", origin(V4))
             finding("P1 router -> VIP v6 origin (no anti-spoof yet)", origin(V6))
             beta.execute("sleep 1; systemctl stop capp")
-            finding("P1 beta capture: in and out interfaces", sh(beta, "tcpdump -nr /tmp/capp 2>/dev/null | awk '{print $2, $3, $4, $5, $6}' | sort | uniq -c | head -n 20", 2500))
+            def counters():
+                return {"beta tunnel": beta.succeed("wg show rt64f64e1700726 transfer").strip(), "beta fabric link": beta.succeed("wg show rf66cac445797bf transfer").strip(),
+                        "alpha tunnel": alpha.succeed("wg show rt64f64e1700726 transfer").strip(), "alpha fabric link": alpha.succeed("wg show rf66cac445797bf transfer").strip()}
+            before = counters()
+            for _ in range(20):
+                router.execute(f"curl -s -o /dev/null --max-time 3 http://{V4}/bytes/20000")
+            after = counters()
+            finding("P1 WireGuard transfer (rx, tx) before -> after 20 requests of 20 kB to the VIP (the reply's way)", {k: (before[k], after[k]) for k in before})
+            finding("P1 route of the reply on beta", sh(beta, f"ip route get 192.168.1.3 from {V4} iif cilium_host 2>&1 | head -n 2; ip route get 192.168.1.3 from {V4} iif lxc+ 2>&1 | head -n 1"))
             # P2: the provider's anti-spoofing: an owned source is accepted only from the upstream end (alpha)
             amac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
             router.succeed("nft add table inet as; nft add chain inet as pre '{ type filter hook prerouting priority -300; }'")
