@@ -1236,6 +1236,21 @@ in {
             finding("E10 beta (holder of fip) FRR restart without graceful-shutdown, fip traffic", loop_run("e10c", "http://172.16.1.100/hostname",
                     lambda: (M["beta"].succeed("systemctl restart frr"), M["beta"].wait_until_succeeds("vtysh -c 'show bgp summary' >/dev/null", timeout=60), reapply("beta")), settle=25))
 
+            # --- E14: an on-link provider (asks ARP/NDP for the entry): proxy answers
+            router.succeed("ip route replace 172.16.1.112/28 dev eth1; ip neigh flush to 172.16.1.112/28 dev eth1")
+            finding("E14 v4 on-link, no proxy entry (must fail)", tried("E14a", lambda: spread("http://172.16.1.113/hostname", 6)))
+            alpha.succeed("ip neigh add proxy 172.16.1.113 dev eth1")
+            finding("E14 v4 on-link, proxy ARP for 172.16.1.113 on the holder", tried("E14b", lambda: spread("http://172.16.1.113/hostname", 20)))
+            finding("E14 router's neighbour entry", sh(router, "ip neigh show 172.16.1.113"))
+            router.succeed("ip -6 route replace 2001:db8:5::100/120 dev eth1; ip -6 neigh flush to 2001:db8:5::100/120 dev eth1")
+            finding("E14 v6 on-link, no proxy entry (must fail)", tried("E14c", lambda: spread("http://[2001:db8:5::101]/hostname", 6, CL6)))
+            alpha.succeed("sysctl -qw net.ipv6.conf.eth1.proxy_ndp=1; ip -6 neigh add proxy 2001:db8:5::101 dev eth1")
+            finding("E14 v6 on-link, proxy NDP for 2001:db8:5::101", tried("E14d", lambda: spread("http://[2001:db8:5::101]/hostname", 20, CL6)))
+            finding("E14 alpha local table untouched (no local entry address)", sh(alpha, "ip route show table local | grep -cE '172.16.1.11|2001:db8:5' ; ip -6 route show table local | grep -c 2001:db8:5"))
+            alpha.succeed("ip neigh del proxy 172.16.1.113 dev eth1; ip -6 neigh del proxy 2001:db8:5::101 dev eth1")
+            provider("fsub", "alpha")
+            provider("home", "alpha")
+
             # --- E12: a provider with BGP (simulated): ECMP to both borders ---
             SPOOF_OFF.add("fsub")
             anchors("beta", "fsub", True)

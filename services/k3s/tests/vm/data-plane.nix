@@ -29,6 +29,13 @@
           ipv6 = ["2001:db8:1::2/64"];
         };
       };
+      zeta.settings.links.uplink = {
+        interface = "eth1";
+        static = {
+          ipv4 = ["192.168.1.4/24"];
+          ipv6 = ["2001:db8:1::4/64"];
+        };
+      };
     };
   };
 }
