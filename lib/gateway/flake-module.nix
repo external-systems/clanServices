@@ -103,5 +103,7 @@ in {
     };
     # round 5: a throwaway probe (edge ECMP to host services)
     probe-edge-hosts.imports = [(import ./tests/vm/probe-edge-hosts.nix {inherit inputs;})];
+    # round 5: a throwaway probe (FRR bgpd abort when a peer comes back)
+    probe-bgp-return.imports = [(import ./tests/vm/probe-bgp-return.nix {inherit inputs lib;})];
   };
 }

@@ -529,7 +529,12 @@ in {
         pkgs.tcpdump
         pkgs.curl
         pkgs.jq
+        pkgs.bpftools
       ];
+      # round 5 (probe G9): the sender-truth source filter (specs DP-S1)
+      environment.etc."sender-truth.o".source = pkgs.runCommand "sender-truth-bpf" {nativeBuildInputs = [pkgs.llvmPackages.clang-unwrapped];} ''
+        clang -O2 -g -target bpf -I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include -c ${../../../../tests/probe/sender-truth.bpf.c} -o $out
+      '';
       services.${distro}.images = [(busyboxImage pkgs)];
       systemd.tmpfiles.rules = lib.optionals (!k3s) [(fixtures.rke2ImageLink (busyboxImage pkgs))];
     };
@@ -1335,6 +1340,11 @@ in {
                 "  iifname { \"eo-beta\", \"eo-zeta\", \"eo-alpha\", \"eo-self\", \"edge\" } ip6 saddr fd11:1::200/120 counter notrack\n }\n}\n"
             )
             finding("G2 alpha notrack table", nft_load(alpha, "edgenotrack", notrack))
+            finding("G2 alpha conntrack entries dst .113 before (left over from the round-4 probes)", ctl(alpha, "dst=172.16.1.113 "))
+            finding("G2 alpha conntrack entries dst .113 from source port 44xxx before", ctl(alpha, "dst=172.16.1.113 sport=44"))
+            finding("G2 40 requests to .113 from source ports 44001 to 44040 (notrack)", sh(router, f"for p in $(seq 44001 44040); do curl -s --max-time 2 {CL} --local-port $p -o /dev/null -w '%{{http_code}} ' http://172.16.1.113/hostname; done | tr ' ' '\\n' | sort | uniq -c | tr '\\n' ';'"))
+            finding("G2 alpha conntrack entries dst .113 from source port 44xxx after (notrack)", ctl(alpha, "dst=172.16.1.113 sport=44"))
+            finding("G2 alpha prerouting hooks in order", sh(alpha, "nft list hooks ip 2>&1 | sed -n '/prerouting/,/hook input/p' | tr -s ' \\t' ' ' | tr '\\n' ';'", 1500))
             g2b = tried("G2b", lambda: spread("http://172.16.1.113/hostname", 40))
             finding("G2 40 requests to .113 (notrack)", g2b)
             finding("G2 alpha conntrack entries dst .113 after 40 requests (notrack)", ctl(alpha, "dst=172.16.1.113 "))
@@ -1359,7 +1369,7 @@ in {
             finding("G1 Service that admits the client, one member and one pod", put("edge-l", lsvc))
             alpha.wait_until_succeeds("test $(kubectl get pods -l app=edgelog --field-selector status.phase=Running --no-headers | wc -l) -eq 3", timeout=300)
             time.sleep(8)
-            router.succeed("cat > /tmp/udpsend.py <<'EOF'\nimport socket\nimport sys\nfor p in range(46001, 46013):\n    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n    s.bind((sys.argv[1], p))\n    s.sendto(b'x', (sys.argv[2], 9001))\n    s.close()\nEOF")
+            router.succeed("cat > /tmp/udpsend.py <<'EOF'\nimport socket\nimport sys\nimport time\nfor p in range(46001, 46013):\n    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n    s.bind((sys.argv[1], p))\n    s.sendto(b'x', (sys.argv[2], 9001))\n    s.close()\n    time.sleep(0.2)\nEOF")
             lpod = lpod0
             finding("G1 the Service", sh(alpha, "kubectl get svc edge-l -o wide --no-headers; kubectl get pods -l app=edgelog -o wide --no-headers | tr -s ' ' | cut -d' ' -f1,3,6,7"))
             FORGED = {"client (control)": C4, "member fabric address": "192.168.77.3", "pod address": lpod, "outsider not in the ranges (control)": "192.0.2.99"}
@@ -1380,6 +1390,42 @@ in {
             finding("G1 logger sample", sh(alpha, "kubectl logs -l app=edgelog --prefix --tail=3 2>&1 | cut -c1-200"))
             forged_round("no border guard")
             finding("G1 logger sample after", sh(alpha, "kubectl logs -l app=edgelog --prefix --tail=4 2>&1 | cut -c1-200"))
+            # --- G9: the DP-S1 source filter on the edge tunnels (integration) ---
+            import ipaddress
+
+            def st_key(cidr):
+                net = ipaddress.ip_network(cidr)
+                raw = net.prefixlen.to_bytes(4, "little") + net.network_address.packed
+                return " ".join(f"{b:02x}" for b in raw)
+
+            def st_hits(m):
+                return sh(m, "bpftool map dump pinned /sys/fs/bpf/stmaps/deny4 | grep -oE '\"value\": [0-9]+|value: ([0-9a-f]{2} ?)+' | tr '\\n' ' '", 600)
+
+            def st_attach(prog):
+                for n, m in M.items():
+                    devs = m.succeed("ls /sys/class/net | grep '^ei-' | tr '\\n' ' '").split()
+                    done = [sh(m, f"bpftool net attach tcx_ingress pinned /sys/fs/bpf/st/{prog} dev {d} prepend") for d in devs]
+                    finding(f"G9 {n}: {prog} on {devs}", str(done)[:400] + " | " + sh(m, f"bpftool net show dev {devs[0]} | grep -E 'tcx/ingress' | tr -s ' ' | tr '\\n' ';'; ip -d link show {devs[0]} | grep -oE 'link/[a-z]+|wireguard|veth' | tr '\\n' ' '", 700))
+
+            for n, m in M.items():
+                finding(f"G9 {n} load", sh(m, "bpftool prog loadall /etc/sender-truth.o /sys/fs/bpf/st pinmaps /sys/fs/bpf/stmaps && ls /sys/fs/bpf/st | tr '\\n' ' '"))
+                for c4 in ["192.168.77.0/24", "10.1.0.0/16"]:
+                    m.succeed(f"bpftool map update pinned /sys/fs/bpf/stmaps/deny4 key hex {st_key(c4)} value hex 00 00 00 00 00 00 00 00")
+            st_attach("st_tcx")
+            forged_round("the round-2 filter (reads an Ethernet header) on the edge tunnels")
+            for n, m in M.items():
+                finding(f"G9 {n} hits (Ethernet-header filter)", st_hits(m))
+            st_attach("st_tcx_net")
+            forged_round("the network-header filter too (both attached) on the edge tunnels")
+            for n, m in M.items():
+                finding(f"G9 {n} hits (network-header filter)", st_hits(m))
+            finding("G9 spread with the filter on every edge tunnel (control)", tried("G9c", lambda: spread("http://172.16.1.100/hostname", 30)))
+            finding("G9 v6 and UDP with the filter (control)", str(tried("G9d", lambda: spread("http://[fd11:1::201]/hostname", 15, CL6))) + " " + sh(router, f"head -c 1200 /dev/zero | tr '\\0' a | timeout 5 nc -u -w 2 -s {C4} 172.16.1.115 9000 | wc -c"))
+            for m in M.values():
+                for c4 in ["192.168.77.0/24", "10.1.0.0/16"]:
+                    m.succeed(f"bpftool map delete pinned /sys/fs/bpf/stmaps/deny4 key hex {st_key(c4)}")
+            finding("G9 the deny set emptied (the filter stays attached): the forged sources pass again, so the border guard is judged alone", "ok")
+
             guard = (
                 "table inet edgeguard\ndelete table inet edgeguard\ntable inet edgeguard {\n chain pre {\n  type filter hook prerouting priority -310; policy accept;\n"
                 "  iifname \"eth1\" ip daddr 172.16.1.96/27 ip saddr { 192.168.77.0/24, 10.0.0.0/8, 172.16.0.0/12, 198.19.0.0/16 } counter drop\n"
@@ -1546,8 +1592,12 @@ in {
             for m in M.values():
                 sh(m, "for i in 'ei-*' 'eo-*' edge; do nft add rule inet nixos-fw input-allow iifname \"$i\" udp dport { 3784, 4784 } accept; done")
             zb = TUN[("alpha", "zeta")]
-            finding("G3 BFD on alpha's sessions to zeta", vty(alpha, f"router bgp {VRF_ASN['alpha']} vrf edge\n neighbor {zb[1]} bfd\n neighbor {zb[3]} bfd\nexit"))
-            finding("G3 BFD on zeta's sessions to alpha", vty(zeta, f"router bgp {asn['zeta']}\n neighbor {zb[0]} bfd\n neighbor {zb[2]} bfd\nexit"))
+            finding("G3 zeta's BGP instances and edge neighbours", sh(zeta, "vtysh -c 'show running-config' | grep -nE '^router bgp|neighbor (10.250|fd00:250).* remote-as' | tr '\\n' ';'", 900))
+            zasn = zeta.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
+            zres = vty(zeta, f"router bgp {zasn}\n neighbor {zb[0]} bfd\n neighbor {zb[2]} bfd\nexit")
+            finding("G3 BFD on zeta's sessions to alpha", zres.replace("\n", " | ")[:700])
+            if zres.startswith("rc=0"):
+                finding("G3 BFD on alpha's sessions to zeta", vty(alpha, f"router bgp {VRF_ASN['alpha']} vrf edge\n neighbor {zb[1]} bfd\n neighbor {zb[3]} bfd\nexit").replace("\n", " | ")[:400])
             time.sleep(12)
             finding("G3 alpha BFD peers", sh(alpha, f"vtysh -c 'show bfd peers brief' | grep -E '10.250|fd00:250' | head -n 6; vtysh -c 'show bgp vrf edge neighbors {zb[1]}' | grep -iE 'bfd|Detect' | head -n 4", 1500))
             finding("G3 zeta cut off, edge sessions with BFD", loop_run("g3b", "http://172.16.1.113/hostname", lambda: cut_off(14), 600, 14))
