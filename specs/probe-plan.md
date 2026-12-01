@@ -114,3 +114,8 @@ until the owner says go.
 
 Shared fixtures where possible: A with B and N; J with K; L with M;
 Q1 to Q3 in one suite.
+
+## 6. Round 4: edge ECMP (owner, 2026-12-01)
+
+The list and topology are `specs/edge-ecmp.md` §8 (E1 to E13, doc
+checks C1 to C3). Same rules as §1.

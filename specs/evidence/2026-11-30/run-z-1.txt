@@ -1,0 +1,28 @@
+FINDING Z0 alpha units: rc=0 Id=fabric-drain.service After=systemd-journald.socket basic.target frr.service sysinit.target system.slice ActiveState=active ConditionResult=yes  Id=kube-drain.service After=k3s.service systemd-journald.socket fabric-drain.service sysinit.target system.slice basic.target ActiveState=active ConditionResult=yes
+FINDING Z0 beta units: rc=2 Id=fabric-drain.service After=frr.service system.slice sysinit.target basic.target systemd-journald.socket ActiveState=active ConditionResult=yes  Id=kube-drain.service After=basic.target fabric-drain.service k3s.service sysinit.target system.slice systemd-journald.socket ActiveState=inactive ConditionResult=no
+FINDING Z1 FRR restart on alpha: unschedulable: false
+FINDING Z1 fabric-drain ran: rc=0 drained
+FINDING Z1 kube-drain untouched: rc=0 active
+FINDING Z2 deployment: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "httpbin" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "httpbin" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+FINDING Z2 service: rc=0 service/drainweb created
+FINDING Z2 drainweb before: alpha
+FINDING Z2 seconds for alpha's shutdown: 91.6
+FINDING Z2 router -> 172.16.1.81 during the reboot: {'requests': 501, 'failed': 461, 'fail_spans_s': [158.4], 'timeline': ['ok 1796139574.301 drainweb-7c7bc5ff78-lsfs5', 'bad 1796139578.512 -', 'ok 1796139736.994 drainweb-7c7bc5ff78-lsfs5']}
+FINDING Z2 drainweb after: alpha
+FINDING Z2 shutdown order (previous boot): rc=0 Dec 01 15:34:24.400571 alpha kube-drain[1126]: start: no marker, nothing to undo
+FINDING Z2 kube-drain log: rc=0 1796139264.390 start: no marker, nothing to undo
+FINDING Z2 after boot: unschedulable=false marker=rc=0 no unit=rc=0 active
+FINDING Z3 seconds for alpha's shutdown (kube step off): 91.5
+FINDING Z3 router -> 172.16.1.81 during the reboot (kube step off): {'requests': 503, 'failed': 463, 'fail_spans_s': [159.1], 'timeline': ['ok 1796139747.275 drainweb-7c5d8f7fdc-2qjxc', 'bad 1796139751.506 -', 'ok 1796139910.619 drainweb-7c5d8f7fdc-2qjxc']}
+FINDING Z3 shutdown order (previous boot): rc=0 Dec 01 15:41:33.933864 alpha kube-drain[954]: start: no marker, nothing to undo
+FINDING Z3 kube-drain log: rc=0 1796139751.297 off: kube step skipped
+FINDING Z3 after boot: unschedulable=false marker=rc=0 no unit=rc=0 active
+FINDING Z4 pdb: rc=0 poddisruptionbudget.policy/drainweb created
+FINDING Z4 seconds for alpha's shutdown (PDB blocks): 91.5
+FINDING Z4 router -> 172.16.1.81 during the reboot (PDB blocks): {'requests': 501, 'failed': 464, 'fail_spans_s': [159.1], 'timeline': ['ok 1796139921.182 drainweb-64f8f68d59-cr6zn', 'bad 1796139925.276 -', 'ok 1796140084.430 drainweb-64f8f68d59-cr6zn']}
+FINDING Z4 shutdown order (previous boot): rc=0 Dec 01 15:44:24.806023 alpha kube-drain[951]: start: no marker, nothing to undo
+FINDING Z4 kube-drain log: rc=0 1796139925.168 stop: begin
+FINDING Z4 after boot: unschedulable=false marker=rc=0 no unit=rc=0 active
+FINDING Z5 start script with a hand cordon: rc=0 1796140091.952 start: no marker, nothing to undo
+FINDING Z5 still cordoned: true
+FINDING Z6 beta kube-drain: rc=0 ActiveState=inactive

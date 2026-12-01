@@ -118,7 +118,7 @@ Also decided: Q1 to Q7 of the contract §13 are accepted as proposed.
 
 | # | Question | Why it is open |
 | --- | --- | --- |
-| T25 | A routed public block at home or on hrobot (`shared-bgp`, ECMP over the fabric) | **Decided (owner, 2026-11-30): keep a small border.** The owned block plus a return rule only: no upstream BGP peers, no transit tunnel (the rest of T8 stays deleted). Replies from a public VIP leave by the machine the block is routed to. Probe P proves it before part 2. |
+| T25 | A routed public block at home or on hrobot (`shared-bgp`, ECMP over the fabric) | **Decided again (owner, 2026-12-01): edge ECMP is the default public design** (`specs/edge-ecmp.md`): a border forwards an entry address (routed block, floating or failover address or subnet, later provider BGP) over edge tunnels to every node with a ready backend, client address kept. Supersedes the small border. Round 4 probes it. Proposed: drop node-address pools (T14). |
 
 ### 5.3 What round 3 changed in T14 to T25 (probes, 2026-12-01)
 
