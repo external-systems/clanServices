@@ -73,3 +73,4 @@
   again went over `lo` (82 "BGP on the loopback is for root" rejects).
 - ECMP paths follow the backends: 2 (beta, zeta), 3 with the border's
   own pod through the self link (E8), 3 on beta after the move (E4).
+| 4 | suite passed; every setup step ran (rules in place, VRF ECMP routes to `.100`, `.113`, `.115` via `eo-beta` and `eo-zeta`, anchors learned); **entries still did not answer**; the v6 anchors were missing | raw: `run-e-4.txt`. Run 5 traces one request per hop (nftrace, Cilium drops, WireGuard counters, the static return tables) |
