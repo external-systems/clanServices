@@ -572,6 +572,44 @@ in
               mfind("M3 the same host -> 172.16.1.97 (its own range: the control)", mcode(router, "172.16.1.97") if router.execute("ip route replace 172.16.1.97/32 via 192.168.1.1")[0] == 0 else "no route")
               mfind("M4 the guest's resolver answers a static record (split DNS)", client.execute("dig +short +time=2 +tries=2 service.test @192.168.10.1")[1].strip())
               mfind("M5 Cilium on alpha: the frontend for 172.16.1.96", agent("alpha", "cilium-dbg service list").split("172.16.1.96")[1][:200] if "172.16.1.96" in agent("alpha", "cilium-dbg service list") else "none")
+              # U2: where the guest's packet dies, then a candidate: the zone links as Cilium devices
+              home_if = alpha.succeed("ip -o -4 addr show | awk '$4 ~ /^192.168.10.1\\// {print $2}'").strip()
+              srv_if = alpha.succeed("ip -o -4 addr show | awk '$4 ~ /^192.168.1.1\\// {print $2}'").strip()
+              mfind("U2 zone links on alpha", {"home": home_if, "servers": srv_if})
+              mfind("U2 alpha: route for the guest's packet to the VIP", alpha.execute(f"ip route get 172.16.1.96 from {CLIENT4} iif {home_if} 2>&1; ip route show table all | grep -E '172.16.1.96' | head -n 4")[1].strip())
+              alpha.succeed("rm -f /tmp/u2; systemd-run --unit=u2 -p StandardOutput=file:/tmp/u2 /run/current-system/sw/bin/timeout 12 /run/current-system/sw/bin/tcpdump -nli any -c 20 host 172.16.1.96")
+              alpha.execute("sleep 1")
+              mfind("U2 guest -> 172.16.1.96 (traced)", mcode(client, "172.16.1.96"))
+              alpha.execute("sleep 3; systemctl stop u2 2>/dev/null")
+              mfind("U2 alpha trace", alpha.execute("cat /tmp/u2")[1].strip()[:1500])
+              mfind("U2 Cilium devices today", agent("alpha", "cilium-dbg status --verbose").split("Devices")[0][-10:] + [l for l in agent("alpha", "cilium-dbg status --verbose").splitlines() if "Devices" in l or "Masquerading" in l].__str__())
+              cfg = json.loads(alpha.succeed(f"{K} kubectl -n kube-system get configmap cilium-config -o json"))["data"]
+              mfind("U2 cilium-config devices", cfg.get("devices"))
+              newdev = " ".join(sorted(set((cfg.get("devices") or "").split() + [home_if, srv_if])))
+              patch = json.dumps({"data": {"devices": newdev}})
+              alpha.succeed(f"{K} kubectl -n kube-system patch configmap cilium-config --type merge -p '{patch}'")
+              alpha.succeed(f"{K} kubectl -n kube-system rollout restart daemonset/cilium && {K} kubectl -n kube-system rollout status daemonset/cilium --timeout=300s")
+              alpha.execute("sleep 20")
+              mfind("U3 candidate: zone links as Cilium devices", [l for l in agent("alpha", "cilium-dbg status --verbose").splitlines() if "Devices" in l or "Masquerading" in l])
+              mfind("U3 guest -> private VIP, unlabelled backend (ranges: the zone)", mcode(client, "172.16.1.95"))
+              mfind("U3 guest -> private VIP, labelled backend (ranges: the zone)", mcode(client, "172.16.1.96"))
+              mfind("U3 guest -> VIP whose ranges do not name the zone (must fail)", mcode(client, "172.16.1.97"))
+              mfind("U3 servers-zone host -> 172.16.1.96 (must fail)", mcode(router, "172.16.1.96"))
+              mfind("U3 servers-zone host -> 172.16.1.97 (its own range: control)", mcode(router, "172.16.1.97"))
+              mfind("U3 guest origin seen by the backend", client.execute("curl -s --max-time 6 http://172.16.1.96/ -o /dev/null -w '%{remote_ip}'")[1])
+              # safety with the candidate: the router's own refusals and H21
+              try:
+                  refusals("zone links as Cilium devices")
+                  mfind("U3 router refusals (zone to zone, WAN, cluster ports, H21 labelled pods)", "all held")
+              except Exception as error:
+                  mfind("U3 router refusals FAILED", str(error)[:600])
+              for name in NODES:
+                  reached, detail = home_reaches(pod4(name), f"unlabelled pod on {name}")
+                  mfind(f"U3 guest -> unlabelled pod on {name} (must fail)", f"{reached} {detail}")
+              mfind("U3 a pod's address seen by the guest (masqueraded on the zone link now?)", pod_exec("alpha", "wget -T 5 -qO- http://192.168.10.10:8080/ 2>&1 | head -c 80")[1] if False else "not measured")
+              restore = json.dumps({"data": {"devices": cfg.get("devices") or str()}})
+              alpha.succeed(f"{K} kubectl -n kube-system patch configmap cilium-config --type merge -p '{restore}'")
+              alpha.succeed(f"{K} kubectl -n kube-system rollout restart daemonset/cilium && {K} kubectl -n kube-system rollout status daemonset/cilium --timeout=300s")
               alpha.execute(f"{K} kubectl delete svc m-zone-plain m-zone-open m-other; {K} kubectl delete ds m-web m-open")
 
 
