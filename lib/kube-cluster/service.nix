@@ -80,10 +80,11 @@
         transport = exportValue.node_transport or null;
       };
 
-  # Artifact-flake Cilium facts (chart version -> committed manifest path;
-  # image set -> airgap tarball packages). Pure: committed source files.
+  # Artifact-flake Cilium facts: the releases org-pkgs ships (chart
+  # version -> committed manifest, pinned image triples, airgap tarball
+  # packages). Pure: committed source files.
   ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
-  ciliumManifest = inputs.org-pkgs.lib.cilium.manifest;
+  ciliumLib = inputs.org-pkgs.lib.cilium;
 
   # Artifact-flake CoreDNS pin (D46): the uniform clan-rendered
   # cluster.local DNS image. Pure: committed source file.
@@ -96,6 +97,22 @@
     imports = [
       kube.interfaces.cluster
       kube.interfaces.node
+      # The Cilium release: an enum of what org-pkgs ships, so it lives
+      # here (the shared interface files do not see the inputs).
+      {
+        options.cilium.version = lib.mkOption {
+          type = lib.types.enum ciliumLib.versions;
+          inherit (ciliumLib) default;
+          defaultText = lib.literalMD "the org-pkgs default release (`lib.cilium.default`)";
+          description = ''
+            The Cilium release of the cluster, one of the releases org-pkgs
+            ships. Cluster-wide: set it on the instance, not per machine.
+            An upgrade is staged by changing it and deploying machine by
+            machine; every node preloads its release's images, and the
+            clusterInit server applies its release's manifest.
+          '';
+        };
+      }
     ];
 
     options =
@@ -644,7 +661,7 @@
           ;
         settings = effectiveSettings;
         kubenixSrc = inputs.kubenix;
-        baseManifest = ciliumManifest;
+        baseManifest = ciliumRelease.manifest;
         profile = ciliumProfile;
         pools = resolvedPools;
         podIPCidr = resolvedCidrs.clusterCidr;
@@ -692,6 +709,14 @@
 
       artifactPackages = inputs.org-pkgs.packages.${pkgs.stdenv.hostPlatform.system};
 
+      # The Cilium release this machine runs: the instance's
+      # cilium.version, through the per-machine seam
+      # clan.kubeClusters.<instance>.ciliumVersion (an upgrade test sets
+      # the seam in a specialisation).
+      ciliumVersion = config.clan.kubeClusters.${instanceName}.ciliumVersion;
+      ciliumRelease = ciliumLib.release ciliumVersion;
+      ciliumPins = ciliumVersions.releases.${ciliumVersion};
+
       imageArchSuffix =
         if pkgs.stdenv.hostPlatform.isx86_64
         then "amd64"
@@ -701,7 +726,7 @@
 
       # The artifact flake publishes the digest-pinned Cilium tarballs
       # matching the bundle's manifest for each supported system.
-      ciliumImages = map (name: artifactPackages.${name}) inputs.org-pkgs.lib.cilium.imagePackageNames;
+      ciliumImages = map (name: artifactPackages.${name}) ciliumRelease.imagePackageNames;
 
       coreDNSImages = [artifactPackages.image-coredns];
 
@@ -720,7 +745,7 @@
       # (repo:tag@digest), which containerd only resolves via a
       # name@digest alias (mkImageDigestAliases).
       pinnedImageTriples =
-        map (img: {inherit (img) repo tag digest;}) ciliumVersions.images
+        map (img: {inherit (img) repo tag digest;}) ciliumPins.images
         ++ [
           {inherit (corednsVersions) repo tag digest;}
         ];
@@ -950,6 +975,15 @@
                 internal = true;
                 default = null;
               };
+              # Per-machine seam of cilium.version: the release whose
+              # images this machine preloads and, on the clusterInit
+              # server, whose manifest it applies. Set from the instance
+              # setting; a specialisation may override it to stage an
+              # upgrade on one machine.
+              ciliumVersion = lib.mkOption {
+                type = lib.types.enum ciliumLib.versions;
+                internal = true;
+              };
             };
           }
         );
@@ -958,6 +992,8 @@
       };
 
       config = lib.mkMerge [
+        # Outside the mode scope: the seam always has a value.
+        {clan.kubeClusters.${instanceName}.ciliumVersion = lib.mkDefault settings.cilium.version;}
         (modeScope.scope modeActive {
           nixpkgs.overlays = lib.mkAfter [inputs.org-pkgs.overlays.kubernetes];
 

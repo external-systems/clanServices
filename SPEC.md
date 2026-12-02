@@ -1524,7 +1524,7 @@ policies `clan-service-sources` (every Service front carries source
 ranges). They stay inside D1: Cilium remains networking-only; every
 other network policy is day-2.
 
-## 4. Decision record (D1–D79)
+## 4. Decision record (D1–D80)
 
 Statuses: **active** | **REVISED** (round noted) | **REVOKED** (round 13
 unless noted) — revoked entries keep one-line reasons for history.
@@ -3248,6 +3248,41 @@ unless noted) — revoked entries keep one-line reasons for history.
   - **Not booted yet:** a ClusterMesh between rke2 clusters under the
     CIS profile (open item; `rke2-cis` runs one cluster).
 
+### Round 74 decisions (2026-12-02) — proposed
+
+- **D80 The Cilium release is a typed, cluster-wide option; an upgrade
+  deploys the agents first and the clusterInit server last**
+  *(round 74, proposed in the PR that adds it; owner decision pending)*.
+  - **Option.** `cilium.version`: an enum of the releases org-pkgs ships
+    (`lib.cilium.versions`; 1.20.3, 1.20.4, 1.20.5), default the
+    org-pkgs default (`lib.cilium.default`, 1.20.5). Cluster-wide: set
+    on the instance. It picks the committed manifest the clusterInit
+    server applies and the airgap images every node preloads. The
+    per-machine seam `clan.kubeClusters.<instance>.ciliumVersion`
+    (internal) carries it into each machine's config; the upgrade suite
+    sets it in a specialisation.
+  - **Why the order.** The images are airgap tarballs per node (no
+    registry); only the clusterInit server applies the manifest (D40).
+    Deploying the clusterInit server first rolls the new manifest out to
+    nodes that do not hold the new images yet: the operator and Envoy
+    pods sit in `ErrImagePull`, an agent node's new agent cannot start,
+    and that node's pods lose their network until it is deployed
+    (`k3s-cilium-upgrade` run 1, `specs/evidence/2026-12-02/run-up.md`).
+    Deploying every other node first only stages the images (nothing
+    restarts; k3s and rke2 import the new tarballs without a restart);
+    the clusterInit server's deploy then rolls the cluster. k3s: 0 failed
+    requests (run 2). rke2: the outside path and the pod guard lost
+    nothing, but pod traffic to and from the clusterInit server's pods
+    stopped for up to 58 s: its new agent needed 117 s to restore its BGP
+    session, and FRR keeps a restarting peer's routes only
+    `stalepath-time 60` against Cilium's `restartTimeSeconds = 120`
+    (run 4; a separate fix, not in this PR).
+  - **Open for the owner:** keep the order as a documented rule, or make
+    it impossible to get wrong: the clusterInit server's apply of a new
+    release waits until every member reports its images (a gate), or
+    every node preloads the next release before the version flips.
+  - **Proof:** `<distro>-cilium-upgrade`.
+
 ## 5. Invariants (target; eval-asserted or VM-proven)
 
 1. One declarative fleet: instance declaration ⇒ stable identity,
@@ -3619,6 +3654,9 @@ validated against the native-routing/no-contradiction/IPAM/
 dual-stack/device/CNI/artifact/ETP invariants. Multus follows D42.
 Lifecycle: bootstrap bundle
 apply → GitOps adoption (D40); publish-freshness gated in CI.
+The release is `cilium.version` (D80, proposed): one of the releases
+org-pkgs ships; an upgrade deploys the agents first and the
+clusterInit server last.
 
 ### 6.5 ClusterMesh (full peering default, selective peers supported)
 Mesh groups default from the fabric instance: the clusters under one

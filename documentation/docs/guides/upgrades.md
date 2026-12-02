@@ -35,6 +35,16 @@ matrices in your GitOps repos.
   left it; post adoption (`bootstrap.apply = false`) your GitOps owns the
   bundle's lifecycle, and a publish-freshness
   CI gate keeps the published manifests equal to a fresh render.
+- **Cilium patch upgrades before handoff (D80, proposed).** pkgs ships
+  several Cilium releases side by side. Set `cilium.version` on the
+  instance (one of `lib.cilium.versions`; the default is the newest), then
+  deploy **every machine except the clusterInit server first**, and the
+  clusterInit server **last**. An agent's deploy only stages the new
+  airgap images; the clusterInit server's deploy applies the new manifest
+  and the whole cluster rolls. The other order breaks an airgapped
+  cluster: the new manifest reaches nodes without the new images
+  (`ErrImagePull`; a node's pods lose their network until it is deployed).
+  `<distro>-cilium-upgrade` proves the order.
 - **Day-2 component upgrades.** Entirely your GitOps repos' concern — pin,
   review, roll out.
 - **Stock distro components under `distroDefaults`.** Upgrade through the
