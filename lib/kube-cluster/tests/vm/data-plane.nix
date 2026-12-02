@@ -566,7 +566,7 @@ in {
       systemd.tmpfiles.rules = rke2ImageLinks;
     };
 
-    zeta = {...}: {
+    zeta = {pkgs, ...}: {
       imports =
         [commonNode]
         ++ fixture [
@@ -575,6 +575,15 @@ in {
         ];
       services.${distro}.images = [httpbinImage];
       systemd.tmpfiles.rules = rke2ImageLinks;
+      # round 6 (probe K3 to K5): a host service and a container on a
+      # kube node behind an entry address. Docker is installed but not
+      # started at boot: K5 starts it late and removes it again.
+      environment.etc."edge-server.py".source = ../../../../tests/probe/edge-server.py;
+      environment.etc."busybox.tar".source = busyboxImage pkgs;
+      environment.systemPackages = [pkgs.python3];
+      virtualisation.docker.enable = true;
+      systemd.services.docker.wantedBy = lib.mkForce [];
+      systemd.sockets.docker.wantedBy = lib.mkForce [];
     };
 
     # The foreign router (D9 contract fixture): FRR with strict exact-VIP
@@ -1604,6 +1613,114 @@ in {
             time.sleep(25)
             finding("G3 paths after zeta is back (BFD)", nexthops("alpha", "172.16.1.113"))
             finding("G3 spread at the end", tried("G3s", lambda: spread("http://172.16.1.113/hostname", 30)))
+
+            # === round 6 (probe K): host services on a kube node ===============
+            # K1, K2 and K6 are the G3, G4, G1/G7/G8/G9 steps above, now on
+            # Cilium 1.20.5 and without `timers delayopen` (run-k.md).
+            finding("K0 versions", sh(alpha, "kubectl -n kube-system get ds cilium -o jsonpath='{.spec.template.spec.containers[0].image}'; echo; vtysh -c 'show version' | head -n 1; grep -c delayopen /etc/frr/frr.conf || true"))
+            HV, DV = "172.16.1.104", "172.16.1.105"
+            zasn6 = zeta.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
+            zeta.succeed("cat > /tmp/k3diag.nft <<'EOF'\ntable inet k3diag {\n chain pre {\n  type filter hook prerouting priority -400; policy accept;\n"
+                         "  iifname \"ei-*\" ip daddr { 172.16.1.104, 172.16.1.105 } counter comment \"arrives\"\n }\n"
+                         " chain inp {\n  type filter hook input priority 10; policy accept;\n  iifname \"ei-*\" ip daddr 172.16.1.104 counter comment \"past-the-input-hooks\"\n }\n"
+                         " chain out {\n  type filter hook output priority 10; policy accept;\n"
+                         "  ip saddr 172.16.1.104 oifname \"ei-*\" counter comment \"reply-by-the-tunnel\"\n  ip saddr 172.16.1.104 oifname != \"ei-*\" counter comment \"reply-elsewhere\"\n }\n}\nEOF")
+
+            def k3diag():
+                return sh(zeta, "nft list table inet k3diag | grep -oE 'packets [0-9]+ bytes [0-9]+ comment \"[a-z-]+\"' | sed -E 's/packets ([0-9]+) bytes [0-9]+ comment \"([a-z-]+)\"/\\2=\\1/' | tr '\\n' ' '")
+
+            def drop_counters(m):
+                return sh(m, "nft list ruleset | grep -E 'counter packets [1-9].*(drop|reject)' | tr -s ' ' | head -n 12 | tr '\\n' ';'", 2500)
+
+            def host_requests(vip, n=6, port=80):
+                out = router.execute(f"for i in $(seq 1 {n}); do curl -s --max-time 2 {CL} http://{vip}:{port}/ || echo FAIL; done")[1]
+                return " | ".join(sorted(set(out.strip().splitlines())))[:400] + f" ({sum(1 for line in out.splitlines() if 'FAIL' not in line)} of {n})"
+
+            # --- K3: a systemd service on a kube node, behind an entry address -
+            k3 = [
+                "ip link add edge0 type dummy 2>/dev/null || true",
+                "ip link set edge0 up",
+                f"ip addr replace {HV}/32 dev edge0",
+                f"ip rule add pref 950 from {HV} lookup 4401",
+                f"nft add rule inet nixos-fw input-allow iifname \"ei-*\" ip daddr {HV} tcp dport 80 accept",
+                f"nft add rule inet nixos-fw input-allow iifname \"ei-*\" ip daddr {HV} udp dport 9000 accept",
+                "nft -f /tmp/k3diag.nft",
+                f"systemd-run --unit=k3web python3 /etc/edge-server.py zeta-host {HV} 80 9000",
+            ]
+            finding("K3 zeta: the address on edge0, the reply rule, the firewall rows, the service", sh(zeta, " && ".join(k3)))
+            zeta.wait_until_succeeds(f"curl -s --max-time 2 http://{HV}/ | grep zeta-host >/dev/null", timeout=60)
+            finding("K3 zeta FRR: announce the connected entry address on the edge sessions", vty(zeta, "\n".join([
+                f"ip prefix-list K3-HOST seq 5 permit {HV}/32",
+                "route-map K3-HOST permit 10\n match ip address prefix-list K3-HOST\nexit",
+                "bgp as-path access-list EDGE-LOCAL seq 10 permit ^$",
+                f"router bgp {zasn6}\n address-family ipv4 unicast\n  redistribute connected route-map K3-HOST\n exit-address-family\nexit"])))
+            router.succeed(f"ip route replace {HV}/32 via {UL['alpha']} dev eth1")
+            time.sleep(10)
+            finding("K3 alpha paths to the host entry", nexthops("alpha", HV))
+            finding("K3 zeta: is edge0 a Cilium device; programs on ei-alpha", sh(alpha, f"kubectl -n kube-system exec {cpodname('zeta')} -c cilium-agent -- cilium-dbg status --verbose 2>&1 | grep -iE '^ *(devices|Host Routing|KubeProxyReplacement)' | head -n 4") + " | " + sh(zeta, "bpftool net show dev ei-alpha 2>/dev/null | tr -s ' ' | tr '\\n' ';'"))
+            drops_before = drop_counters(zeta)
+            alpha.execute(f"rm -f /tmp/k3-drop.txt; (timeout 14 kubectl -n kube-system exec {cpodname('zeta')} -c cilium-agent -- cilium-dbg monitor --type drop > /tmp/k3-drop.txt 2>&1 &)")
+            time.sleep(2)
+            finding("K3 TCP from the outside client to the host service (6 requests)", host_requests(HV))
+            finding("K3 UDP from the outside client to the host service", sh(router, f"echo x | timeout 5 nc -u -w 2 -s {C4} {HV} 9000"))
+            time.sleep(10)
+            finding("K3 zeta counters", k3diag())
+            finding("K3 zeta drop counters before / after", drops_before + " || " + drop_counters(zeta))
+            finding("K3 cilium drops on zeta", sh(alpha, f"grep -vE '^(Listening|Press)' /tmp/k3-drop.txt | grep -E '{HV}' | cut -c1-220 | head -n 6", 1400))
+            k3ok = "zeta-host 198.51.100.7" in host_requests(HV, 3)
+            finding("K3 verdict input", {"answers with the client address kept": k3ok})
+            if not k3ok:
+                zeta.execute("rm -f /tmp/k3.pcap; (timeout 8 tcpdump -U -ni ei-alpha -c 20 -w /tmp/k3.pcap host 172.16.1.104 >/dev/null 2>&1 &)")
+                time.sleep(1)
+                host_requests(HV, 2)
+                time.sleep(8)
+                finding("K3 capture on zeta's ei-alpha", sh(zeta, "tcpdump -nn -r /tmp/k3.pcap 2>/dev/null | head -n 10", 1500))
+                finding("K3 zeta route for the reply", sh(zeta, f"ip route get {C4} from {HV} iif lo; ip route get {HV} from {C4} iif ei-alpha"))
+
+            # --- K4: one entry address and port claimed twice ----------------
+            # .113:80 is the Kubernetes Service edge-b; a host socket on zeta
+            # binds the same address and port. Print only.
+            k4 = tried("K4 setup", lambda: sh(zeta, " && ".join([
+                "ip addr replace 172.16.1.113/32 dev edge0",
+                "nft add rule inet nixos-fw input-allow iifname \"ei-*\" ip daddr 172.16.1.113 tcp dport 80 accept",
+                "systemd-run --unit=k4web python3 /etc/edge-server.py zeta-host-k4 172.16.1.113 80 9010",
+                "sleep 3", "ss -Hltn 'sport = :80' | tr -s ' ' | tr '\\n' ';'"])))
+            finding("K4 zeta: a host socket on the Service's entry address and port", k4)
+            finding("K4 who answers 172.16.1.113:80 (30 requests)", tried("K4a", lambda: spread("http://172.16.1.113/hostname", 30)))
+            finding("K4 raw answers", sh(router, f"for i in $(seq 1 8); do curl -s --max-time 2 {CL} http://172.16.1.113/ | head -c 60; echo; done | sort | uniq -c | tr -s ' ' | tr '\\n' ';'"))
+            finding("K4 from zeta itself", sh(zeta, "curl -s --max-time 2 http://172.16.1.113/ | head -c 80"))
+            zeta.execute("systemctl stop k4web; ip addr del 172.16.1.113/32 dev edge0")
+            finding("K4 after the host socket is gone (control)", tried("K4c", lambda: spread("http://172.16.1.113/hostname", 20)))
+
+            # --- K5: a Docker container on a kube node behind an entry address -
+            if k3ok:
+                before = tried("K5 pods through zeta before Docker", lambda: spread("http://172.16.1.100/hostname", 20))
+                finding("K5 pods before Docker (control)", before)
+                k5 = [
+                    "systemctl start docker.service",
+                    "docker load -i /etc/busybox.tar",
+                    f"ip addr replace {DV}/32 dev edge0",
+                    f"docker run -d --name k5 -p {DV}:80:8080 busybox:1.36.1 sh -c 'mkdir -p /w && echo zeta-docker > /w/index.html && exec httpd -f -p 8080 -h /w'",
+                    f"ip rule add pref 950 from {DV} lookup 4401",
+                ]
+                finding("K5 zeta: Docker, the container on the entry address", sh(zeta, " && ".join(k5), 1500))
+                mark = ("table inet edgemark {\n chain pre {\n  type filter hook prerouting priority mangle; policy accept;\n"
+                        "  iifname \"ei-*\" ct state new ct mark set 0x4401\n  iifname != \"ei-*\" ct mark 0x4401 meta mark set 0x4401\n }\n}\n")
+                finding("K5 zeta: mark on the edge tunnel, replies by the mark (run H3)", nft_load(zeta, "edgemark", mark) + " " + sh(zeta, "ip rule add pref 949 fwmark 0x4401 lookup 4401; nft add rule inet nixos-fw rpfilter-allow iifname docker0 accept"))
+                vty(zeta, f"ip prefix-list K3-HOST seq 10 permit {DV}/32")
+                router.succeed(f"ip route replace {DV}/32 via {UL['alpha']} dev eth1")
+                time.sleep(10)
+                finding("K5 docker's tables on zeta", sh(zeta, "nft list tables | tr '\\n' ' '; iptables -S FORWARD 2>/dev/null | head -n 4 | tr '\\n' ';'", 900))
+                finding("K5 TCP from the outside client to the container (6 requests)", host_requests(DV))
+                finding("K5 zeta drop counters", drop_counters(zeta))
+                finding("K5 node health with Docker: pods through zeta", tried("K5p", lambda: spread("http://172.16.1.100/hostname", 20)))
+                finding("K5 node health with Docker: node, agent", sh(alpha, f"kubectl get node zeta --no-headers | tr -s ' '; kubectl -n kube-system exec {cpodname('zeta')} -c cilium-agent -- cilium-dbg status --brief 2>&1 | head -n 2"))
+                finding("K5 node health with Docker: pod to pod", sh(alpha, "kubectl get pods -l app=httpbin -o wide --no-headers | awk '{print $6}' | head -n 3 | while read ip; do curl -s -o /dev/null -w \"$ip %{http_code};\" --max-time 2 http://$ip:8080/get; done"))
+                zeta.execute("docker rm -f k5; systemctl stop docker.service docker.socket; ip link del docker0; iptables -P FORWARD ACCEPT; nft delete table inet edgemark; ip rule del pref 949")
+                time.sleep(5)
+                finding("K5 after Docker is removed: pods through zeta", tried("K5r", lambda: spread("http://172.16.1.100/hostname", 20)))
+            else:
+                finding("K5 NOT-RUN", "K3 did not answer: no container probe")
 
             # --- end: drops and counters --------------------------------------
             for n in NODES:

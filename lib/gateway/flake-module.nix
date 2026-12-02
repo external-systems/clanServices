@@ -105,5 +105,7 @@ in {
     probe-edge-hosts.imports = [(import ./tests/vm/probe-edge-hosts.nix {inherit inputs;})];
     # round 5: a throwaway probe (FRR bgpd abort when a peer comes back)
     probe-bgp-return.imports = [(import ./tests/vm/probe-bgp-return.nix {inherit inputs lib;})];
+    # round 6: a throwaway probe (pods reach host services, hosts scrape pods)
+    probe-host-services.imports = [(import ./tests/vm/probe-host-services.nix {inherit inputs lib;})];
   };
 }

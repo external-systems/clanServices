@@ -1330,13 +1330,14 @@ in {
         plainBfd = true;
         wanBfd = true;
         wanTimers = true;
-        delayOpen = true;
+        # probe round 6: no `timers delayopen` (run-r.md, run-k.md K1)
+        delayOpen = false;
         connectOutlastsDelayOpen = true;
         fabricRouteLimitWarns = true;
         upstreamWan = true;
         upstreamPlainBfd = true;
         upstreamTimers = true;
-        upstreamDelayOpen = true;
+        upstreamDelayOpen = false;
       };
     };
     # R3: a fabric session past its prefix limit warns and stays up;

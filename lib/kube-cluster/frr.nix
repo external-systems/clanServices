@@ -164,10 +164,9 @@
     );
   };
 
-  # `timers connect` (10) outlasts `timers delayopen` (5): FRR 10.7.1
-  # aborts when ConnectRetry expires while DelayOpen runs
-  # (bgp_fsm.c bgp_connect_timer, "assertion (!connection->t_read)";
-  # upstream-facts.md). Equal timers made that a race at every connect.
+  # PROBE ROUND 6 (not part 2): no `timers delayopen`. FRR 10.7.1
+  # aborts when ConnectRetry expires while DelayOpen runs (run-r.md:
+  # 9 aborts in 13 cuts with it, 0 without).
   mkNeighbor = {
     adjacency,
     localAsn,
@@ -230,7 +229,6 @@
        neighbor ${adjacency.remote.ipv4} bfd check-control-plane-failure
        neighbor ${adjacency.remote.ipv4} timers ${bgpTimers}
        neighbor ${adjacency.remote.ipv4} timers connect 10
-       neighbor ${adjacency.remote.ipv4} timers delayopen 5
        neighbor ${adjacency.remote.ipv6} remote-as ${toString adjacency.remoteAsn}
        neighbor ${adjacency.remote.ipv6} description ${adjacency.key}
        neighbor ${adjacency.remote.ipv6} bfd
@@ -238,7 +236,6 @@
        neighbor ${adjacency.remote.ipv6} bfd check-control-plane-failure
        neighbor ${adjacency.remote.ipv6} timers ${bgpTimers}
        neighbor ${adjacency.remote.ipv6} timers connect 10
-       neighbor ${adjacency.remote.ipv6} timers delayopen 5
       ${mkAf {
         family = 4;
         peer = adjacency.remote.ipv4;
@@ -400,7 +397,6 @@ in rec {
              neighbor ${peer.address} bfd profile wan
              neighbor ${peer.address} timers 10 30
              neighbor ${peer.address} timers connect 10
-             neighbor ${peer.address} timers delayopen 5
              ${lib.optionalString (peer.ttlSecurity or false) "neighbor ${peer.address} ttl-security hops 1"}
              address-family ipv${suffix} unicast
               neighbor ${peer.address} activate
