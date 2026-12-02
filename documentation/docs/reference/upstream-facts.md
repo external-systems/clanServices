@@ -59,9 +59,13 @@ read the section of a component before changing code that touches it.
   seen in suite logs since 2026-11-18 (`rke2-clustermesh`,
   `netif-modes`, `k3s-clat`), about one boot in some dozens. watchfrr
   starts bgpd again, so most suites passed. This repo renders
-  `timers connect 10` on every neighbor with DelayOpen. Whether that
-  closes it is a claim from the timer arithmetic and one full run
-  without the assertion, not a proof.
+  `timers connect 10` on every neighbor with DelayOpen. That guard is
+  refuted: 9 aborts in 13 link cuts of 11 to 25 s, 0 without
+  DelayOpen (`specs/evidence/2026-12-01/run-r.md`). The cause, in our
+  reading of `bgp_fsm.c`: a TCP connect that completes with DelayOpen
+  arms reads but leaves ConnectRetry running (RFC 4271 §8.2.2 says
+  stop it). Still on FRR `master` on 2026-12-02. A draft upstream
+  report, not filed: `specs/upstream-reports/frr-bgpd-delayopen-abort.md`.
 - FRR 10.7.1 graceful restart: with `bgp graceful-restart` on both
   ends, a peer keeps the routes of a bgpd that was killed
   (`k3s-frr-failure`); with `neighbor … bfd

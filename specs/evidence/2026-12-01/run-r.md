@@ -76,3 +76,10 @@ not run. That is a result, not a probe defect.
    (`tests/suite-lib.nix`). Eight aborts passed unseen.
 4. Not found in FRR's tracker (searched 2026-12-01): worth an upstream
    report with the backtrace of `run-g-4-bgpd-abort.txt`.
+
+## 5. Upstream report (round 6)
+
+A draft, not filed (the owner files it):
+`specs/upstream-reports/frr-bgpd-delayopen-abort.md`. It holds the
+repro, RFC 4271 §8.2.2, the code path in `bgp_fsm.c` at `frr-10.7.1`,
+and what `master` still has (searched 2026-12-02).
