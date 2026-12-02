@@ -56,6 +56,38 @@ in rec {
       imports = [./tests/vm/upgrade.nix];
       inherit clan;
     };
+    # PROBE (round 6, run U): three servers, then a rollback
+    rke2-cilium-upgrade-ha-rollback = {
+      imports = [
+        ({
+          lib,
+          inputs,
+          ...
+        }:
+          import ../../lib/kube-cluster/tests/vm/upgrade.nix {
+            inherit lib inputs;
+            distro = "rke2";
+            servers = 3;
+            rollback = true;
+          })
+      ];
+      inherit clan;
+    };
+    rke2-cilium-upgrade-rollback = {
+      imports = [
+        ({
+          lib,
+          inputs,
+          ...
+        }:
+          import ../../lib/kube-cluster/tests/vm/upgrade.nix {
+            inherit lib inputs;
+            distro = "rke2";
+            rollback = true;
+          })
+      ];
+      inherit clan;
+    };
     rke2-hostile = {
       imports = [./tests/vm/hostile.nix];
       inherit clan;

@@ -883,7 +883,7 @@ in {
         # D40 (G11): bounded retries; a changed deployed bundle re-runs it
         && u.unitConfig.StartLimitBurst == 12
         && u.restartTriggers == [alphaTransport.environment.etc."clan-bootstrap/rke2/bundle.yaml".source]
-        && u.after == ["rke2-server.service"];
+        && u.after == ["rke2-server.service" "kube-cluster-rke2-image-digest-aliases.service"];
       noManifests = alphaTransport.services.rke2.manifests == {};
       agentNoBundle = !(gammaTransport.environment.etc ? "clan-bootstrap/rke2/bundle.yaml");
       agentNoUnit = !(gammaTransport.systemd.services ? rke2-rke2-bootstrap-apply);
@@ -1987,7 +1987,7 @@ in {
     expected = {
       ciliumGracefulRestart = {
         enabled = true;
-        restartTimeSeconds = 120;
+        restartTimeSeconds = 300;
       };
       configHash = true;
       rollout = 1;

@@ -129,7 +129,9 @@
     systemd.services."${unitName}" = {
       description = "Apply the ${instanceName} kubenix bootstrap bundle (SSA, idempotent, prunes its own objects)";
       wantedBy = ["multi-user.target"];
-      after = [serverUnit];
+      # PROBE (R6-2): apply only once this node's own images are imported
+      # and tagged, so a new release's pods do not start before its images.
+      after = [serverUnit "kube-cluster-${instanceName}-image-digest-aliases.service"];
       requires = [serverUnit];
       # D40 (K4): a deploy that changes the deployed bundle re-runs the
       # apply; the server keeps running.

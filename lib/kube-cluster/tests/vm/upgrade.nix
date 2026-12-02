@@ -54,9 +54,14 @@
   inputs,
   distro,
   initLast ? true,
+  # PROBE (round 6, run U): three servers instead of one server and two
+  # agents; roll back to the old release after the upgrade.
+  servers ? 1,
+  rollback ? false,
 }: let
+  ha = servers == 3;
   k3s = distro == "k3s";
-  suiteName = "${distro}-cilium-upgrade";
+  suiteName = "${distro}-cilium-upgrade" + lib.optionalString ha "-ha" + lib.optionalString rollback "-rollback";
   marker = lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName) + "_OK";
   ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
   oldVersion = builtins.head (builtins.attrNames ciliumVersions.releases);
@@ -178,9 +183,16 @@ in {
           module.input = "self";
           roles.server = {
             settings = clusterSettings;
-            machines.alpha.settings.clusterInit = true;
+            machines =
+              {
+                alpha.settings.clusterInit = true;
+              }
+              // lib.optionalAttrs ha {
+                beta = {};
+                gamma = {};
+              };
           };
-          roles.agent = {
+          roles.agent = lib.mkIf (!ha) {
             settings = clusterSettings;
             machines = {
               beta = {};
@@ -219,7 +231,10 @@ in {
       };
       virtualisation = {
         cores = 2;
-        memorySize = 3584;
+        memorySize =
+          if ha
+          then 4608
+          else 3584;
         diskSize = 10240;
       };
       environment.systemPackages = [
@@ -262,6 +277,11 @@ in {
     new_images = ${builtins.toJSON (imageRefs newVersion)}
     init_last = ${
       if initLast
+      then "True"
+      else "False"
+    }
+    ROLLBACK = ${
+      if rollback
       then "True"
       else "False"
     }
@@ -470,7 +490,11 @@ in {
                     print_versions(node, ["kernel", "frr", "${distro}"])
                 alpha.wait_for_unit("${serverUnit}.service", timeout=600)
                 for node in [beta, gamma]:
-                    node.wait_for_unit("${agentUnit}.service", timeout=600)
+                    node.wait_for_unit("${
+      if ha
+      then serverUnit
+      else agentUnit
+    }.service", timeout=900)
                 alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta node/gamma --timeout=60s", timeout=900)
                 alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status ds/cilium --timeout=60s", timeout=900)
                 for node in cluster:
@@ -614,7 +638,7 @@ in {
                     assert any(r[2] == new_images[kind] for r in rows), f"no {kind} pod runs {new_images[kind]}"
                 for node in cluster:
                     pod = [r[0] for r in agent_on(node.name)][0]
-                    status = alpha.succeed(f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status --brief 2>&1; {KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status 2>&1 | head -n 12")
+                    status = alpha.succeed(f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status --brief 2>&1; {KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status 2>&1 | sed -n '1,12p'")
                     finding(f"cilium-dbg status on {node.name}", status)
                     assert status.splitlines()[0].strip() == "OK", f"{node.name}: cilium-dbg status is not OK: {status}"
                     alpha.succeed(f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg version | grep -F '{NEW}' >/dev/null")
@@ -625,6 +649,39 @@ in {
                 assert all(s["failed"] == 0 for s in guard.values()), f"the outside reached an unlabelled pod: {guard}"
                 finding("outside loop, whole run", spans_of(loop_rows("oloop"), "bad"))
                 print("UPGRADE_END_ON_NEW_OK")
+
+            if ROLLBACK:
+                with subtest(f"probe: roll back to {OLD} in the same order (prints only)"):
+                    start_unit("oloop2", "loop.sh", web_urls)
+                    start_unit("gloop2", "guard.sh", guard_targets)
+                    time.sleep(10)
+                    for node in order:
+                        tag = f"rollback-{node.name}"
+                        step_start = now()
+                        code, out = node.execute("/run/booted-system/bin/switch-to-configuration test 2>&1")
+                        finding(f"{tag} switch rc={code}", out.strip()[-700:])
+                        node.execute("for i in $(seq 1 60); do systemctl is-active kube-cluster-${distro}-image-digest-aliases.service >/dev/null && break; sleep 5; done")
+                        finding(f"{tag} alias unit", sh(node, "systemctl is-active kube-cluster-${distro}-image-digest-aliases.service"))
+                        for i in range(6):
+                            time.sleep(10)
+                            finding(f"{tag} +{(i + 1) * 10}s cilium pods", [(r[0], r[1], r[2].split("@")[0].split("/")[-1], r[3], r[4]) for r in cilium_pods()])
+                        if node.name == "alpha":
+                            for n in ["alpha", "beta", "gamma"]:
+                                finding(f"{tag} agent of {n} back on {OLD} Ready after", wait_agent(n, old_images["agent"], 900))
+                            time.sleep(30)
+                        else:
+                            finding(f"{tag} agent of {node.name} stayed on {NEW}", agent_ready_on(node.name, new_images["agent"]))
+                        finding(f"{tag} guard loop", spans_of([r for r in loop_rows("gloop2") if r[1] >= step_start], "open"))
+                        finding(f"{tag} outside loop", spans_of([r for r in loop_rows("oloop2") if r[1] >= step_start], "bad"))
+                        finding(f"{tag} pod loop", spans_of(inloop_rows(step_start), "bad"))
+                    finding("rollback: cilium pods after", cilium_pods())
+                    finding("rollback: every Cilium image is an old one", all(r[2] in old_images.values() for r in cilium_pods()))
+                    for node in cluster:
+                        finding(f"rollback: BGP on {node.name}", sh(node, PEERS))
+                    stop_unit("oloop2")
+                    stop_unit("gloop2")
+                    finding("rollback: guard loop, whole rollback", spans_of(loop_rows("gloop2"), "open"))
+                    finding("rollback: outside loop, whole rollback", spans_of(loop_rows("oloop2"), "bad"))
 
             print("${marker}")
     finally:

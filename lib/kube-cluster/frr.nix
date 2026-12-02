@@ -1,4 +1,5 @@
 {lib}: let
+  gracefulRestartSeconds = import ./graceful-restart.nix;
   # A route set: `hosts` exact host routes (/32, /128), `hostPools`
   # the pools whose host routes (/32, /128) are consumed by pool (SPEC.md
   # D77: a member that joins changes no other member's lists), `vips` host
@@ -433,6 +434,12 @@ in rec {
   # too, and whether the peers drop the node at once, as for a dead
   # node, or hold its routes stale is a race (upstream-facts.md, FRR). A deploy reloads FRR
   # and restarts nothing (nixpkgs `reloadIfChanged`).
+  #
+  # `stalepath-time` is one value with the Cilium session's restart
+  # time (`gracefulRestartSeconds`, SPEC.md D80): FRR drops a
+  # restarting peer's routes at the smaller of the peer's advertised
+  # restart time and its own stale-path time. A fabric peer advertises
+  # `restart-time 60`, so the fabric sessions keep 60 s.
   mkConfig = {
     routerId,
     sourceAddresses,
@@ -480,7 +487,7 @@ in rec {
      bgp graceful-restart
      bgp graceful-restart preserve-fw-state
      bgp graceful-restart restart-time 60
-     bgp graceful-restart stalepath-time 60
+     bgp graceful-restart stalepath-time ${toString gracefulRestartSeconds}
      bgp graceful-restart select-defer-time 0
      no bgp default ipv4-unicast
      bgp ebgp-requires-policy

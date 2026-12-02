@@ -965,7 +965,7 @@ in {
         # D40 (G11): bounded retries; a changed deployed bundle re-runs it
         && u.unitConfig.StartLimitBurst == 12
         && u.restartTriggers == [alphaTransport.environment.etc."clan-bootstrap/k3s/bundle.yaml".source]
-        && u.after == ["k3s.service"];
+        && u.after == ["k3s.service" "kube-cluster-k3s-image-digest-aliases.service"];
       noManifests = alphaTransport.services.k3s.manifests == {};
       noCharts = alphaTransport.services.k3s.charts == {};
       agentNoBundle = !(gammaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml");
@@ -2017,7 +2017,7 @@ in {
     expected = {
       ciliumGracefulRestart = {
         enabled = true;
-        restartTimeSeconds = 120;
+        restartTimeSeconds = 300;
       };
       configHash = true;
       rollout = 1;

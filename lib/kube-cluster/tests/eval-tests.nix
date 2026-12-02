@@ -2247,7 +2247,7 @@ in {
     };
     expected = {
       etcSource = "/nix/store/fake-bundle.yaml";
-      after = ["k3s.service"];
+      after = ["k3s.service" "kube-cluster-test-image-digest-aliases.service"];
       requires = ["k3s.service"];
       restartTriggers = ["/nix/store/deployed-bundle.yaml"];
       Type = "oneshot";
