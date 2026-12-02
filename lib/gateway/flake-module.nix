@@ -106,6 +106,37 @@ in {
     # round 5: a throwaway probe (FRR bgpd abort when a peer comes back)
     probe-bgp-return.imports = [(import ./tests/vm/probe-bgp-return.nix {inherit inputs lib;})];
     # round 6: a throwaway probe (pods reach host services, hosts scrape pods)
-    probe-host-services.imports = [(import ./tests/vm/probe-host-services.nix {inherit inputs lib;})];
+    probe-host-services.imports = [
+      (import ./tests/vm/probe-host-services.nix {
+        inherit inputs lib;
+        part = "net";
+      })
+    ];
+    probe-host-services-rke2.imports = [
+      (import ./tests/vm/probe-host-services.nix {
+        inherit inputs lib;
+        part = "net";
+        distro = "rke2";
+      })
+    ];
+    probe-coexist.imports = [
+      (import ./tests/vm/probe-host-services.nix {
+        inherit inputs lib;
+        part = "coexist";
+      })
+    ];
+    probe-coexist-rke2.imports = [
+      (import ./tests/vm/probe-host-services.nix {
+        inherit inputs lib;
+        part = "coexist";
+        distro = "rke2";
+      })
+    ];
+    probe-monitoring.imports = [
+      (import ./tests/vm/probe-host-services.nix {
+        inherit inputs lib;
+        part = "monitoring";
+      })
+    ];
   };
 }

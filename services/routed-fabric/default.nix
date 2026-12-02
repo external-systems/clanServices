@@ -155,6 +155,14 @@
         default = "member";
         description = "What this member is sent routes for: member, fabric VIP client, or pod/ClusterIP admin. Enforced on the spine: a member reaches only what it is sent routes for (the link's destinations in the guard).";
       };
+      # PROBE (round 6, run S): the scrape allowance's route half. A
+      # `member` leaf with this set is sent the pod blocks (as `admin`
+      # is) and no Service routes.
+      podRoutes = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Probe: send this member the clusters' pod routes without making it admin.";
+      };
       maximumPaths = lib.mkOption {
         type = lib.types.ints.positive;
         default = 8;
@@ -708,7 +716,7 @@
 
     consumptionRoutes = name: let
       access = allMachines.${name}.settings.access;
-      includePods = isKubernetes name || access == "admin";
+      includePods = isKubernetes name || access == "admin" || (allMachines.${name}.settings.podRoutes or false);
       includeServices = access == "admin" && !isKubernetes name;
       localFacts = builtins.filter (facts: facts.members ? ${name}) clusterList;
       fullPeering = lib.all (facts: (facts.mesh.peers or null) == null) localFacts;
