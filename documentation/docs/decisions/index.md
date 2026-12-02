@@ -300,9 +300,10 @@ FRR is the only data plane.
   checks: cross-node pod traffic with a 200 KB body (the MTU proof),
   ClusterIP from pods, and Node IPAM dropping a dead node.
 
-### D80 — The Cilium release is an option; upgrade the agents first, the clusterInit server last (2026-12-02, proposed)
+### D80 — The Cilium release is an option; upgrade the agents first, the clusterInit server last (2026-12-02)
 
-Round 74, proposed in the PR that adds it.
+Round 74. Decided by the owner on 2026-12-02: the order is a rule of
+the upgrade procedure. The operator follows it; no check enforces it.
 
 - `cilium.version` picks one of the Cilium releases pkgs ships
   (1.20.3, 1.20.4, 1.20.5; the default is the newest). It is set on

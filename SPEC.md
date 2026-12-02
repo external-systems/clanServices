@@ -3248,11 +3248,11 @@ unless noted) — revoked entries keep one-line reasons for history.
   - **Not booted yet:** a ClusterMesh between rke2 clusters under the
     CIS profile (open item; `rke2-cis` runs one cluster).
 
-### Round 74 decisions (2026-12-02) — proposed
+### Round 74 decisions (2026-12-02)
 
 - **D80 The Cilium release is a typed, cluster-wide option; an upgrade
   deploys the agents first and the clusterInit server last**
-  *(round 74, proposed in the PR that adds it; owner decision pending)*.
+  *(round 74; decided by the owner, 2026-12-02)*.
   - **Option.** `cilium.version`: an enum of the releases org-pkgs ships
     (`lib.cilium.versions`; 1.20.3, 1.20.4, 1.20.5), default the
     org-pkgs default (`lib.cilium.default`, 1.20.5). Cluster-wide: set
@@ -3277,10 +3277,10 @@ unless noted) — revoked entries keep one-line reasons for history.
     session, and FRR keeps a restarting peer's routes only
     `stalepath-time 60` against Cilium's `restartTimeSeconds = 120`
     (run 4; a separate fix, not in this PR).
-  - **Open for the owner:** keep the order as a documented rule, or make
-    it impossible to get wrong: the clusterInit server's apply of a new
-    release waits until every member reports its images (a gate), or
-    every node preloads the next release before the version flips.
+  - **The order is a rule of the upgrade procedure, not a check**
+    (owner, 2026-12-02). A deploy is procedural: the operator, a person
+    or an agent, follows the order. No gate in `bootstrap-apply` and no
+    two-step preload is built.
   - **Proof:** `<distro>-cilium-upgrade`.
 
 ## 5. Invariants (target; eval-asserted or VM-proven)
@@ -3654,7 +3654,7 @@ validated against the native-routing/no-contradiction/IPAM/
 dual-stack/device/CNI/artifact/ETP invariants. Multus follows D42.
 Lifecycle: bootstrap bundle
 apply → GitOps adoption (D40); publish-freshness gated in CI.
-The release is `cilium.version` (D80, proposed): one of the releases
+The release is `cilium.version` (D80): one of the releases
 org-pkgs ships; an upgrade deploys the agents first and the
 clusterInit server last.
 

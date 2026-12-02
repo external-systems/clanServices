@@ -35,7 +35,7 @@ matrices in your GitOps repos.
   left it; post adoption (`bootstrap.apply = false`) your GitOps owns the
   bundle's lifecycle, and a publish-freshness
   CI gate keeps the published manifests equal to a fresh render.
-- **Cilium patch upgrades before handoff (D80, proposed).** pkgs ships
+- **Cilium patch upgrades before handoff (D80).** pkgs ships
   several Cilium releases side by side. Set `cilium.version` on the
   instance (one of `lib.cilium.versions`; the default is the newest), then
   deploy **every machine except the clusterInit server first**, and the
