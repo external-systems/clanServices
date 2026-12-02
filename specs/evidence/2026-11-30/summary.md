@@ -242,3 +242,45 @@ three runs), `run-r.md` (the bgpd abort, one run). Branch
    backends now or later, the bgpd fix and an upstream report, the build
    order of part 2.
 2. The go for part 2.
+
+## Round 6 (2026-12-02, owner: "add cilium 1.20.4 and 1.20.5 … a suite that tests cilium upgrade … probe host services … a draft FRR report")
+
+Decisions O1 to O5 recorded in `specs/review-2026-12-01.md` §6; the
+round's gaps are its §6.1 (R6-1 to R6-13). Evidence in
+`specs/evidence/2026-12-02/`: `cilium-1.20.5.md` (release notes),
+`run-up.md` (the upgrade suite, k3s and rke2), `run-k.md` (edge ECMP on
+1.20.5, host services on a kube node), `run-p.md` (pods and host
+services, scraping). Probe branch `probes-2026-12-02-k` (pushed, no
+PR); prototype `run-kp.patch`. Upgrade suite and option: clanServices
+branch `cilium-upgrade` (PR, not merged). pkgs PR #50 (Cilium 1.20.3,
+1.20.4, 1.20.5). FRR draft report, not filed:
+`specs/upstream-reports/frr-bgpd-delayopen-abort.md`.
+
+| Probe | Verdict | Evidence |
+|---|---|---|
+| Upgrade 1.20.3 → 1.20.5, clusterInit server first | **gap**: nodes without the new images break (`ErrImagePull`; a node's pods lose their network) | `run-up.md` run 1 |
+| Upgrade, agents first, clusterInit server last | **holds**: k3s 0 failed requests; rke2 the outside path and the guard intact, pod traffic to the server's pods cut up to 58 s (FRR `stalepath-time 60` < Cilium restart 120) | `run-up.md` runs 2, 4 |
+| The pod guard through every agent restart (upstream 49091) | **holds** on 1.20.5, both distros | `run-up.md` |
+| BFD behind Cilium without DelayOpen | **holds**: 1 failed of 202; no bgpd abort | `run-k.md` K1 |
+| IPv4 path MTU on 1.20.5 | **still broken** (cilium#34380 open); MSS clamp 9 of 9 | `run-k.md` K2 |
+| A host service / a container on a kube node behind an entry | **holds** (6 of 6, client address kept) | `run-k.md` K3, K5 |
+| One entry address claimed by a Service and a host socket | Cilium wins every time; the socket is dead | `run-k.md` K4 |
+| Pod → host service on a node of its cluster | **holds with one firewall row**; the service sees the pod address; the row cannot tell namespaces | `run-p.md` P1, P3 |
+| Pod → host service on a non-node member | **gap**: the source arrives as the spine's link address (Cilium masquerade) | `run-p.md` P2 |
+| An inside /32 announced by a host | refused by the fabric's per-peer filters (by design) | `run-p.md` P4 |
+| A non-node member scrapes pods | dropped (DP-K20 still needed) | `run-p.md` P5 |
+| A node of the cluster scrapes pods | reaches every port of every pod (wider than wanted) | `run-p.md` P6 |
+| The outside to a pod labelled for scraping | **holds** (dropped) | `run-p.md` P7 |
+
+### Open for the owner (round 6)
+
+1. Merge pkgs#50 (auto-merge was refused by the session's permission
+   check) and review the clanServices PR (D80).
+2. D80: keep "agents first, clusterInit server last" as a rule, or a
+   gate that makes the other order safe.
+3. `stalepath-time` against Cilium's restart time (R6-13).
+4. Pin `envoy.xdsMode` (R6-8): `split` (1.20.5's) or `ads` (1.20.3's).
+5. DP-K24 to DP-K26 (`run-p.md`): pods to host services, the
+   masquerade toward members, nodes reaching every pod port.
+6. File the FRR report.
+7. The go for part 2.

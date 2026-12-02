@@ -274,5 +274,20 @@ Use cases: Grafana, Prometheus, Headscale, Netbird, Pangolin.
 | Firewall | Service ports open on the edge tunnel for the entry range only; a reverse-path exemption for `iifname ei-* daddr <entry>`. |
 | Path MTU | The border clamps the MSS (review O1: 1240 IPv4, 1220 IPv6 by default). A host backend also takes the copied errors (run H6: both 9 of 9). |
 
-Round 6 probes the same backend on a machine that is also a kube node
-(`specs/evidence/2026-12-02/run-k.md`, K3 to K5).
+### 9.3 On a kube node (round 6, `specs/evidence/2026-12-02/run-k.md`)
+
+- A host service on a kube node behind an entry address works with the
+  pieces of §9.2 (K3: TCP 6 of 6, UDP, client address kept). The edge
+  tunnels are Cilium devices there; Cilium hands a packet for a host
+  address to the stack. No Cilium change, no kube-table change.
+- The announcement: `redistribute connected` of the entry /32 on the
+  edge sessions; the backend's AS-path list must also permit `^$`.
+- One owner per entry address and port is required: when a Kubernetes
+  Service and a host socket claim the same one, Cilium answers every
+  request and the host socket never sees one (K4). §9.1's evaluation
+  error stands.
+- A container on a kube node worked with the mark rule (K5: 6 of 6);
+  the node stayed healthy and Docker's `FORWARD` policy stayed `ACCEPT`.
+  The `edge` service should refuse `kind = container` on a node whose
+  forward policy is not `ACCEPT`.
+- The MSS clamp is required on Cilium 1.20.5 too (K2).

@@ -162,6 +162,70 @@ read the section of a component before changing code that touches it.
   manager sees nothing without it. The bootstrap prune (D40) passes it
   (`k3s-single`, 2026-11-26).
 
+## Probe round of 2026-12-02 (round 6)
+
+Evidence: `specs/evidence/2026-12-02/` (`run-up.md`, `run-k.md`,
+`run-p.md`, `cilium-1.20.5.md`).
+
+### Cilium 1.20.5
+
+- A patch upgrade 1.20.3 → 1.20.5 under load, with the agents' images
+  preloaded on every node before the manifest changes, costs 0 failed
+  requests (outside, pod to pod, pod to ClusterIP), 18 of 18 long flows
+  complete, and the pod guard holds through every agent restart
+  (`k3s-cilium-upgrade` run 2).
+- With airgap images, a node that does not hold the new release's images
+  when the new manifest is applied cannot start its new agent
+  (`ErrImagePull`); its old agent is already deleted, and its pods lose
+  their network until the images arrive (`k3s-cilium-upgrade` run 1).
+- The 1.20.3 chart renders `envoy-xds-mode: "ads"`; the 1.20.4 and
+  1.20.5 charts render no key, and the agent then uses `split`. The
+  switch during an upgrade cost no request (run 2).
+- IPv4 path MTU discovery for a LoadBalancer entry is still broken
+  (cilium#34380 open): 2 of 9 downloads through a 1300 byte hop. IPv6 9
+  of 9. An MSS clamp at the border: 9 of 9 (`k3s-data-plane` K2).
+- A packet for a host address that arrives on a Cilium device (an edge
+  tunnel) reaches the host socket; the reply leaves by the routing rules
+  (`k3s-data-plane` K3).
+- When a LoadBalancer Service and a host socket use the same address and
+  port, Cilium answers every request; the host socket gets none, also
+  from the node itself (`k3s-data-plane` K4).
+- A node's host reaches every port of every pod in its cluster, on its
+  own node (`reserved:host`) and others (`remote-node`); a CCNP that
+  denies only `world` admits it (`probe-host-services` P6).
+- A pod's connection to a fabric address outside
+  `ipv4-native-routing-cidr` that crosses another kube node arrives with
+  that node's link address as its source (a capture at the receiver).
+  Our reading: Cilium's BPF masquerade on the transit node
+  (`probe-host-services` P2).
+- A pod's connection to a host address of a node of its own cluster
+  keeps the pod's address (`probe-host-services` P1).
+
+### k3s 1.37.1, rke2 1.37.1, Docker
+
+- k3s and rke2 import new airgap tarballs that a NixOS switch links into
+  the agent's images directory without a restart of the distro service
+  (`k3s-cilium-upgrade`, `rke2-cilium-upgrade`).
+- On an rke2 server under an upgrade, the new Cilium agent took about
+  117 s to bring its BGP session to the local FRR back (k3s and rke2
+  agents: under 60 s) (`rke2-cilium-upgrade`).
+- Pod Security `baseline` refuses a `hostNetwork` pod in `default`;
+  `kube-system` admits it (`probe-host-services` P6).
+- Docker beside k3s and Cilium on one node: a container behind an entry
+  address answered 6 of 6; the node stayed Ready, pods kept working;
+  Docker's `FORWARD` policy stayed `ACCEPT` (`k3s-data-plane` K5, one
+  try).
+
+### FRR 10.7.1
+
+- As graceful-restart helper, FRR dropped a restarting peer's routes
+  about 60 s after the session went down with `bgp graceful-restart
+  stalepath-time 60`, although Cilium had advertised a restart time of
+  120 s (timing in `rke2-cilium-upgrade`; our reading).
+- Without `timers delayopen`, BFD on edge sessions behind Cilium works:
+  a hard-dead backend costs 1 failed request of 202, and no bgpd abort
+  happened in the run (`k3s-data-plane` K1).
+
 ## Probe round of 2026-11-27 (SPEC.md round 61)
 
 Verified on prototypes of the target design, in VM suites on the remote
