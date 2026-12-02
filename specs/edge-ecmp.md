@@ -240,21 +240,39 @@ Doc checks (no VM):
 | C2 | Hetzner Cloud floating IP and Robot failover: must the address sit on the server's interface, or is forwarding enough? (Run Q emulated routing only) |
 | C3 | FRR 10: can BGP routes use the kernel's resilient nexthop groups? |
 
-## 9. Backends that are not kube nodes (proposed, round 5)
+## 9. Backends that are not kube nodes (decided 2026-12-02, not built)
 
-Not decided. The mechanism holds in a VM (run H): TCP and UDP to a NixOS
+Decided by the owner (review O2, 2026-12-02). Built after part 2, in its
+own round. The mechanism holds in a VM (run H): TCP and UDP to a NixOS
 systemd service and to a Docker container, the client's address kept.
+Use cases: Grafana, Prometheus, Headscale, Netbird, Pangolin.
+
+### 9.1 The export contract
+
+- An app service (Grafana, Headscale, ...) EXPORTS one endpoint per
+  entry it serves: entry name, protocol (`tcp`, `udp`), ports, the unit
+  to follow, and the kind (`host` or `container`).
+- ONE `edge` clan service, roles `border` and `backend`, CONSUMES the
+  exports. It alone owns the edge tunnels, the BGP sessions, the reply
+  tables and rules, the connection marks and the firewall openings.
+- An app service never writes a tunnel, a route, a rule or a firewall
+  row. An export without an `edge` backend role on that machine is an
+  evaluation error.
+- An entry address and port has one owner: a Kubernetes Service and a
+  host export on the same address and port is an evaluation error.
+
+### 9.2 The backend side
 
 | Part | Rule |
 |---|---|
 | Role | A machine that is no kube node may be an edge backend of an entry. It gets one edge tunnel per border, like a backend node. |
-| The entry address | On a dummy link, only while the service is ready. Added after readiness (`Type=notify`, or a check), removed before the stop. An address added before the service listens is announced at once and refuses connections (run H4: 30 to 35 failed requests in 15 s). |
+| The entry address | On a dummy link, only while the followed unit is ready. Added after readiness (`Type=notify`, or a check), removed before the stop. An address added before the service listens is announced at once and refuses connections (run H4: 30 to 35 failed requests in 15 s). |
 | The announcement | FRR announces connected addresses of the entry range to the border; nothing else. |
 | The reply path | The per-entry table and the rule `from <entry> lookup <table>` of §5. No Cilium, so no second lookup and no first-hop rule. |
 | Sockets | The service binds the entry address. A UDP socket bound to every address answers from the host's own address and the client drops the answer (run H1b: 0 of 6). |
-| Containers (Docker, Podman bridge) | Published ports are NAT: the reply is routed with the container's address, so the `from <entry>` rule does not match and it leaves by the host's uplink (run H3: 0 of 6). The host marks the connection on the edge tunnel and routes replies by the mark (6 of 6, TCP and UDP). |
+| Containers (`kind = container`) | Published ports are NAT: the reply is routed with the container's address, so the `from <entry>` rule does not match and it leaves by the host's uplink (run H3: 0 of 6). The host marks the connection on the edge tunnel and routes replies by the mark (6 of 6, TCP and UDP). |
 | Firewall | Service ports open on the edge tunnel for the entry range only; a reverse-path exemption for `iifname ei-* daddr <entry>`. |
-| Path MTU | A host backend takes the copied errors or the MSS clamp (run H6: both 9 of 9). |
+| Path MTU | The border clamps the MSS (review O1: 1240 IPv4, 1220 IPv6 by default). A host backend also takes the copied errors (run H6: both 9 of 9). |
 
-Open: whether part 2 builds this role or a later round does.
-
+Round 6 probes the same backend on a machine that is also a kube node
+(`specs/evidence/2026-12-02/run-k.md`, K3 to K5).
