@@ -165,7 +165,7 @@ read the section of a component before changing code that touches it.
 ## Probe round of 2026-12-02 (round 6)
 
 Evidence: `specs/evidence/2026-12-02/` (`run-up.md`, `run-k.md`,
-`run-p.md`, `cilium-1.20.5.md`).
+`run-p.md`, `run-q.md`, `cilium-1.20.5.md`).
 
 ### Cilium 1.20.5
 
@@ -193,11 +193,6 @@ Evidence: `specs/evidence/2026-12-02/` (`run-up.md`, `run-k.md`,
 - A node's host reaches every port of every pod in its cluster, on its
   own node (`reserved:host`) and others (`remote-node`); a CCNP that
   denies only `world` admits it (`probe-host-services` P6).
-- A pod's connection to a fabric address outside
-  `ipv4-native-routing-cidr` that crosses another kube node arrives with
-  that node's link address as its source (a capture at the receiver).
-  Our reading: Cilium's BPF masquerade on the transit node
-  (`probe-host-services` P2).
 - A pod's connection to a host address of a node of its own cluster
   keeps the pod's address (`probe-host-services` P1).
 
@@ -215,6 +210,33 @@ Evidence: `specs/evidence/2026-12-02/` (`run-up.md`, `run-k.md`,
   address answered 6 of 6; the node stayed Ready, pods kept working;
   Docker's `FORWARD` policy stayed `ACCEPT` (`k3s-data-plane` K5, one
   try).
+
+- A fabric member that is no node is `world` to Cilium (ipcache
+  identity `world-ipv4`): a `ingressDeny: fromEntities: world` rule
+  drops it at the pod's link (`drop (Policy denied by denylist)`). An
+  earlier probe on 1.20.3 saw the opposite, likely upstream issue 49019
+  (a restored endpoint loses label-selected rules, 1.20.2 to 1.20.4)
+  (`probe-host-services` Q1).
+- `ingressDeny: fromCIDRSet: 0.0.0.0/0 except <address>/32` (and the
+  `::/0` twin) denies the world but not that address, which then gets
+  its own identity (`cidr:<address>/32`) (`probe-host-services` Q2).
+- A deny rule takes port ranges (`port` with `endPort`) and `icmps`;
+  with `enableDefaultDeny` off for both directions it changes nothing
+  else for the selected pods (`probe-host-services` Q3, Q4, Q8).
+- `egressDeny` to the entities `host` and `remote-node` on one port
+  stops a pod from reaching that port on its own node and on other
+  nodes; a namespace label in the selector exempts a namespace
+  (`probe-host-services` Q4).
+- Kubelet readiness probes arrive as `host`: an `ingressDeny` from
+  `host` on the probe's port makes the pod `Ready=False`
+  (`probe-host-services` Q8).
+- A pod's packet to an address outside `ipv4-native-routing-cidr` is
+  masqueraded by the pod's own node with the address of the link it
+  leaves by. The BPF ip-masq-agent with that range in
+  `nonMasqueradeCIDRs` keeps the pod address (`probe-host-services` P2,
+  Q5).
+- A node's host reaches a ClusterIP with `bpf-lb-sock: false`
+  (`probe-host-services` Q6).
 
 ### FRR 10.7.1
 

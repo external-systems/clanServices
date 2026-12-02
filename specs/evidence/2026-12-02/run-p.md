@@ -39,6 +39,16 @@ No FRR abort in either run.
 | P6 | Prometheus as a `hostNetwork` pod | refused by Pod Security `baseline` in `default`; admitted in `kube-system` (exempt), and then reaches every pod port as above | `P6 a hostNetwork pod in default / kube-system` |
 | P7 | A pod labelled for scraping stays closed to the outside | **holds**: the outside sender times out on both pods; `beta`'s kube table drops it (`outside to the cluster's pods and Services`, 6 packets). Control: `beta`'s host reaches `metrics-beta:8080` | `P7 …` |
 
+## Corrected by run Q (2026-12-02, `run-q.md`)
+
+- P5: the pod guard drops `mon` (Cilium: `Policy denied by denylist`,
+  identity `world-ipv4`). Traced in Q1.
+- P2: each node masquerades its own pods. The one captured packet came
+  from a pod on the spine; the spine does not masquerade transit
+  traffic. The fix held in Q5.
+- DP-K24 and DP-K25 held (Q4, Q5). DP-K26 is withdrawn (Q8). The
+  design is `specs/host-services.md`.
+
 ## Proposed contract rows (not built)
 
 - **DP-K24 (proposed, round 6).** A pod reaches a host service on a node

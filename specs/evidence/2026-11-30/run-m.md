@@ -1,5 +1,11 @@
 # Run M (round 2): access levels, the client source class, the scrape allowance
 
+> Corrected 2026-12-02 (`../2026-12-02/run-q.md` Q1): on Cilium 1.20.5
+> the pod guard DOES drop a fabric leaf that is no node. Probe 23's
+> verdict below ("the guard does not refuse a fabric leaf") was
+> measured on 1.20.3 and is likely upstream issue 49019. Its own
+> control failed the same way. The routes and contracts still stand.
+
 - Branch `probes-2026-11-30-m` (from `probes-2026-11-30-g`). Suite
   `probe-clients` (k3s-data-plane + leaves xmember, xclient, xadmin; the
   roaming machines removed, probe 20 is done). Prototype `run-m.patch`:

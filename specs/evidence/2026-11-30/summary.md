@@ -284,3 +284,34 @@ branch `cilium-upgrade` (PR, not merged). pkgs PR #50 (Cilium 1.20.3,
    masquerade toward members, nodes reaching every pod port.
 6. File the FRR report.
 7. The go for part 2.
+
+## Round 6 follow-up (2026-12-02, owner: "review the probes … a safe option to expose pods and Services to host services and vice versa … prometheus first")
+
+The owner's answers, the evidence review (R6-14 to R6-27) and the
+recommendation for `stalepath-time` are in
+`specs/review-2026-12-01.md` §6.2. The design is
+`specs/host-services.md` (proposed, not built). Probe branch
+`probes-2026-12-02-q` (pushed, no PR); prototype `run-q.patch`. One
+boot.
+
+| Probe | Verdict | Evidence |
+|---|---|---|
+| Who drops a member that scrapes pods | the pod guard (`world`); run M's opposite verdict (1.20.3) is corrected | `run-q.md` Q1 |
+| The guard with an exception for the scraper | works, alone too wide: every pod, every port | Q2 |
+| Plus two deny rules: labelled pods only, declared ports only | **holds**: exactly the labelled pods' declared port, both families, on the spine too, after agent restarts; the outside stays closed | Q3, Q5 |
+| Pods to a host service, by namespace label (egress deny) and one firewall row | **holds** on a node and on a member | Q4 |
+| Pods keep their address toward a member (ip-masq-agent) | **holds** | Q5 |
+| A member scrapes node targets through one row | **holds**; the kubelet answers 401 (wants a token); the API port stays closed | Q7 |
+| A node's host reaches a ClusterIP | yes; a member does not (private LoadBalancer instead) | Q6 |
+| Narrow nodes to declared pod ports (DP-K26) | possible, breaks kubelet probes on a denied port: withdrawn | Q8 |
+
+pkgs#50 merged (`26f84da`); clanServices#54 is locked to it and D80 is
+decided (a rule, no gate).
+
+### Open for the owner (after the follow-up)
+
+1. `specs/host-services.md`: accept the design; §9's three questions
+   (push first or direct scrape, a scrape identity, Cilium metrics on).
+2. R6-13: both timers at 300 s (recommended).
+3. The go for part 2.
+
