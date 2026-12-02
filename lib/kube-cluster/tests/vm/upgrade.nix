@@ -614,7 +614,7 @@ in {
                     assert any(r[2] == new_images[kind] for r in rows), f"no {kind} pod runs {new_images[kind]}"
                 for node in cluster:
                     pod = [r[0] for r in agent_on(node.name)][0]
-                    status = alpha.succeed(f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status --brief 2>&1; {KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status 2>&1 | head -n 12")
+                    status = alpha.succeed(f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status --brief 2>&1; {KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg status 2>&1 | sed -n '1,12p'")
                     finding(f"cilium-dbg status on {node.name}", status)
                     assert status.splitlines()[0].strip() == "OK", f"{node.name}: cilium-dbg status is not OK: {status}"
                     alpha.succeed(f"{KUBECTL} -n kube-system exec {pod} -c cilium-agent -- cilium-dbg version | grep -F '{NEW}' >/dev/null")

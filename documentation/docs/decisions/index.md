@@ -310,10 +310,12 @@ the upgrade procedure. The operator follows it; no check enforces it.
   the cluster, not per machine.
 - An upgrade deploys every other machine first: that only stages the
   new images. The clusterInit server goes last: its deploy applies the
-  new manifest and the cluster rolls. On k3s no request failed. On
-  rke2 pod traffic to the clusterInit server's pods stopped for up to
-  58 s: FRR drops a restarting Cilium's routes after 60 s, and that
-  agent needed 117 s (a separate fix).
+  new manifest and the cluster rolls. No request failed on k3s or
+  rke2.
+- FRR keeps a restarting Cilium agent's routes for 300 s, the time
+  Cilium advertises (one value for both). It was 60 s against 120 s:
+  an rke2 server whose agent needed 117 s lost pod traffic for up to
+  58 s. With 300 s nothing was lost.
 - The other order breaks an airgapped cluster: the new manifest reaches
   nodes without the new images, and a node's pods lose their network
   until that node is deployed (run 1).

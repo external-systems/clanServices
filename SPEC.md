@@ -3270,13 +3270,18 @@ unless noted) — revoked entries keep one-line reasons for history.
     (`k3s-cilium-upgrade` run 1, `specs/evidence/2026-12-02/run-up.md`).
     Deploying every other node first only stages the images (nothing
     restarts; k3s and rke2 import the new tarballs without a restart);
-    the clusterInit server's deploy then rolls the cluster. k3s: 0 failed
-    requests (run 2). rke2: the outside path and the pod guard lost
-    nothing, but pod traffic to and from the clusterInit server's pods
-    stopped for up to 58 s: its new agent needed 117 s to restore its BGP
-    session, and FRR keeps a restarting peer's routes only
-    `stalepath-time 60` against Cilium's `restartTimeSeconds = 120`
-    (run 4; a separate fix, not in this PR).
+    the clusterInit server's deploy then rolls the cluster. k3s and
+    rke2: 0 failed requests.
+  - **One restart time, 300 s** (owner, 2026-12-02;
+    `lib/kube-cluster/graceful-restart.nix`). Cilium advertises it as
+    its restart time and FRR uses it as `stalepath-time`. FRR drops a
+    restarting peer's routes at the smaller of the two. With 60 against
+    120, an rke2 server whose new agent needed 117 s to restore its BGP
+    session lost pod traffic to and from its pods for up to 58 s (155
+    of 5124 requests). With 300 for both the session was down 119 s and
+    0 of 7438 requests failed. Keeping the routes is safe: the peer is
+    the node's own agent, and its pods forward without it. The fabric
+    sessions keep 60 s (a fabric peer advertises `restart-time 60`).
   - **The order is a rule of the upgrade procedure, not a check**
     (owner, 2026-12-02). A deploy is procedural: the operator, a person
     or an agent, follows the order. No gate in `bootstrap-apply` and no
