@@ -138,8 +138,10 @@ in {
       imports = [(node 12)];
       virtualisation = {
         docker.enable = true;
+        podman.enable = true;
         diskSize = 4096;
       };
+      environment.etc."cnet-guard.py".source = ./probe-cnet-guard.py;
       environment.etc."edge-image".source = pkgs.dockerTools.buildLayeredImage {
         name = "edge-server";
         tag = "1";
@@ -626,6 +628,43 @@ in {
         time.sleep(25)
         finding("H7 border paths after h3 is back (BFD)", sh(border, f"ip route show vrf edge {VIP} | grep -c nexthop"))
         finding("H7 spread at the end", spread())
+
+        # --- H10 (probe X): maximum-prefix on the border's edge sessions ----
+        summary = "vtysh -c 'show bgp vrf edge summary' | grep -E '^10\\.250' | tr -s ' ' | cut -d' ' -f1,9,10 | tr '\\n' ';'"
+        finding("H10 border: maximum-prefix 1 restart 1 for h3", vty(border, f"router bgp 4200001001 vrf edge\n address-family ipv4 unicast\n  neighbor {tun(3)[1]} maximum-prefix 1 restart 1\n exit-address-family\nexit"))
+        time.sleep(5)
+        finding("H10 sessions with the limit, honest h3 (neighbour, up/down, prefixes)", sh(border, summary))
+        finding("H10 border paths before", sh(border, f"ip route show vrf edge {VIP} | grep -c nexthop"))
+
+        def flood():
+            out = sh(h3, "for i in 110 111 112; do ip addr add 172.16.1.$i/32 dev edge0; done; ip -br addr show edge0")
+            time.sleep(8)
+            return out + " || border: " + sh(border, summary) + " || flood routes installed: " + sh(border, "ip route show vrf edge | grep -c -E '172.16.1.11[0-2]'") + " || " + sh(border, "journalctl -u frr --since -15s -o cat | grep -i -m2 -E 'MAXPFX|maximum' | cut -c1-200")
+
+        finding("H10 h3 announces 3 more entry addresses", loop_run("h10a", flood, 400, 8))
+        finding("H10 border paths while h3 is torn down", sh(border, f"ip route show vrf edge {VIP} | grep -c nexthop"))
+        finding("H10 h3 removes them", sh(h3, "for i in 110 111 112; do ip addr del 172.16.1.$i/32 dev edge0; done; echo done"))
+        time.sleep(75)
+        finding("H10 75 s later (restart 1): sessions", sh(border, summary))
+        finding("H10 border paths after", sh(border, f"ip route show vrf edge {VIP} | grep -c nexthop"))
+        finding("H10 spread after", spread())
+        for m in [border, h1, h2, h3]:
+            finding(f"H10 {m.name} bgpd aborts", sh(m, "journalctl -u frr --no-pager -o cat | grep -c -E 'assertion|SIGABRT' || true"))
+
+        # --- H11 (probe X): a guard for container networks made by hand -----
+        RANGES = "10.42.0.0/16 10.43.0.0/16 198.18.0.0/17 10.250.0.0/16 172.16.1.96/27 fd10::/16"
+        guard = f"python3 /etc/cnet-guard.py {RANGES}"
+        finding("H11 baseline (Docker's and Podman's own networks)", sh(h2, guard))
+        finding("H11 docker: a network on a pod block by hand", sh(h2, "docker network create --subnet 10.42.7.0/24 hand"))
+        finding("H11 the damage: the route to that pod block", sh(h2, "ip route get 10.42.7.9 | head -n 1"))
+        finding("H11 guard with the Docker network", sh(h2, f"time -p {guard}"))
+        finding("H11 docker events show the create (a trigger for the unit)", sh(h2, "timeout 5 docker events --filter type=network --since 60s --until 0s --format '{{.Action}} {{.Actor.Attributes.name}}' | tr '\\n' ';'"))
+        finding("H11 docker network rm", sh(h2, f"docker network rm hand; {guard}"))
+        finding("H11 podman: a network on the fabric pool by hand", sh(h2, "podman network create --subnet 198.18.5.0/24 handp"))
+        finding("H11 guard with the Podman network (no container started)", sh(h2, guard))
+        finding("H11 podman: a route exists only once a container runs", sh(h2, "ip route get 198.18.5.9 | head -n 1"))
+        finding("H11 podman network rm", sh(h2, f"podman network rm handp; {guard}"))
+        finding("H11 podman default network", sh(h2, "podman network inspect podman | grep -E 'subnet|name' | tr -s ' ' | tr '\\n' ' '"))
 
         for m in [border, h1, h2, h3]:
             finding(f"END {m.name} drop counters", sh(m, "nft list ruleset | grep -E 'drop|reject' | grep -E 'packets [1-9]' | tr -s ' ' | head -n 8", 1500))
