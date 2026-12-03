@@ -1524,7 +1524,7 @@ policies `clan-service-sources` (every Service front carries source
 ranges). They stay inside D1: Cilium remains networking-only; every
 other network policy is day-2.
 
-## 4. Decision record (D1–D80)
+## 4. Decision record (D1–D81)
 
 Statuses: **active** | **REVISED** (round noted) | **REVOKED** (round 13
 unless noted) — revoked entries keep one-line reasons for history.
@@ -3286,7 +3286,38 @@ unless noted) — revoked entries keep one-line reasons for history.
     (owner, 2026-12-02). A deploy is procedural: the operator, a person
     or an agent, follows the order. No gate in `bootstrap-apply` and no
     two-step preload is built.
-  - **Proof:** `<distro>-cilium-upgrade`.
+  - **Proof:** `<distro>-cilium-upgrade`. The suite names no release
+    (owner, 2026-12-03): it upgrades from the release just below the
+    org-pkgs default to the default, so each new default tests its own
+    step (1.20.4 to 1.20.5 today; 1.20.5 to 1.20.6 when org-pkgs ships
+    1.20.6). Its `from` parameter names another shipped release for a
+    longer step. org-pkgs must keep the previous release beside a new
+    default, or the suite fails its evaluation.
+
+### Round 75 decisions (2026-12-03)
+
+- **D81 Cilium serves its metrics; the node firewall keeps them closed**
+  *(round 75; decided by the owner, 2026-12-03)*.
+  - **What is on.** The org-pkgs profile sets `prometheus.enabled`: the
+    agent serves Prometheus metrics on port 9962 on every node. The
+    operator (9963) and Envoy (9964) already did. All three are host
+    ports. D1 holds: metrics are no L7 feature and Hubble stays off.
+  - **No CRD.** The chart renders no `ServiceMonitor` and no Service
+    for them; the pods carry `prometheus.io/scrape` and
+    `prometheus.io/port` annotations. A scraper outside the cluster
+    uses a static list of node ports; one inside uses the annotations.
+    No Prometheus Operator is needed.
+  - **Who reaches them.** Nobody until a firewall row says so: a fabric
+    member, a pod and an outside host are all dropped (probe run V,
+    M6). The `monitoring` service (planned, `specs/host-services.md`
+    §9 on branch `probes-2026-11-30`) adds the row for its server.
+    A row for the pod CIDR lets every pod read them, so the push path
+    adds an egress deny for other namespaces.
+  - **The reader.** The chart writes `controller-group-metrics` as a
+    plain scalar on the lines after its key. `lib/kube-cluster/yaml.nix`
+    folds it (`test_yamlPlainScalarOverLines`).
+  - **Proof:** probe `probe-monitoring` (run V, not a repo suite); the
+    upgrade suites run with the metrics on.
 
 ## 5. Invariants (target; eval-asserted or VM-proven)
 

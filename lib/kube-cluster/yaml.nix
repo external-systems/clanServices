@@ -11,6 +11,7 @@
 #   - int/float/true/false/null scalar resolution
 #   - literal (|) and folded (>) block scalars with -/+/clip chomping
 #   - empty flow collections {} and []
+#   - a plain scalar on the lines after its key, folded with spaces
 #   - full-line and trailing (# ...) comments
 #   - multi-document streams split on column-0 "---"
 #
@@ -275,9 +276,28 @@
         # A block sequence may sit at the SAME indent as its parent key
         # (helm emits `rules:` + `- apiGroups:` at equal indentation).
         j = skipIgnored (li + 1);
+        # A plain scalar that starts on the next line and runs over
+        # several (the Cilium chart writes `controller-group-metrics:`
+        # this way): deeper lines that are neither a sequence item nor a
+        # mapping line. YAML folds them with one space.
+        isPlainLine = k: k < n && indentAt k > parentInd && !isSeqLine (contentAt k) && scanOutsideQuotes (stringToCharacters (contentAt k)) true == -1;
+        plainFold = cur: acc: let
+          k = skipIgnored cur;
+        in
+          if k < n && indentAt k > parentInd
+          then
+            if isPlainLine k
+            then plainFold (k + 1) (acc ++ [(lib.trim (contentAt k))])
+            else throw "yaml.nix: line ${toString (k + 1)} is no part of the plain scalar of '${key}'"
+          else {
+            v = concatStringsSep " " acc;
+            i = k;
+          };
         child =
           if j < n && indentAt j == parentInd && isSeqLine (contentAt j)
           then parseSeq j parentInd
+          else if isPlainLine j
+          then plainFold j []
           else parseNode (li + 1) (parentInd + 1);
       in {
         inherit key;

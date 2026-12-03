@@ -3585,6 +3585,19 @@ in {
     };
   };
 
+  # The Cilium chart writes `controller-group-metrics` as a plain scalar
+  # on the lines after its key (agent metrics on). The reader folds it.
+  test_yamlPlainScalarOverLines = {
+    expr = (import ../yaml.nix {inherit lib;}).fromYAML "data:\n  a: \"1\"\n  groups:\n    one\n    two\n  # a comment\n  b: x\nkind: ConfigMap\n";
+    expected = {
+      data = {
+        a = "1";
+        groups = "one two";
+        b = "x";
+      };
+      kind = "ConfigMap";
+    };
+  };
   # K14: configOverrides cannot replace a key the service renders, nor
   # carry a token.
   test_configOverrideDenyList = let

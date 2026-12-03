@@ -25,6 +25,13 @@ read the section of a component before changing code that touches it.
   for classless LoadBalancer Services; its ETP-Local EndpointSlice caveat
   affects only Cilium's own Gateway/Ingress (dummy Endpoints), which stay
   disabled (D1/D41). The chart ships no `crds/` dir.
+- Cilium 1.20 metrics: `prometheus.enabled` adds `prometheus-serve-addr`
+  (`:9962`), `controller-group-metrics`, the `prometheus.io` pod
+  annotations and the agent's port; no Service and no `ServiceMonitor`
+  unless `serviceMonitor.enabled`. The operator (9963) and Envoy (9964)
+  serve metrics by default. All are host-network ports. With three
+  nodes an agent exposes about 1,800 series, Envoy about 1,900, the
+  leading operator about 1,000 (probe run V, 2026-12-03).
 - FRR 10.7: one integrated `services.frr.config`; Zebra installs routes;
   eBGP ECMP needs `maximum-paths` and often multipath-relax; Cilium's
   loopback next hop needs reserved-range/martian handling and rewrite;

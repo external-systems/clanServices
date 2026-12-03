@@ -7,11 +7,16 @@
 #   outside  a fabric leaf with `access = "client"`, no cluster member
 #            (Cilium sees it as `world`); named in nodePorts.allowedSources
 #
-# The cluster starts on the oldest Cilium release org-pkgs ships. Every
-# node carries the next system as the specialisation `upgraded`, which
-# sets the per-machine seam clan.kubeClusters.<instance>.ciliumVersion to
-# the default release: a deploy of that machine. The suite switches one
-# node after the other (`switch-to-configuration test`).
+# The suite follows org-pkgs, it names no release. The cluster starts on
+# the release just below the org-pkgs default (`from`), the step an owner
+# takes when a new release lands: with 1.20.5 the default that is 1.20.4
+# to 1.20.5; when org-pkgs ships 1.20.6 as its default the same suite
+# tests 1.20.5 to 1.20.6 with no edit here. `from` names another shipped
+# release for a longer step. Every node carries the next system as the
+# specialisation `upgraded`, which sets the per-machine seam
+# clan.kubeClusters.<instance>.ciliumVersion to the default release: a
+# deploy of that machine. The suite switches one node after the other
+# (`switch-to-configuration test`).
 #
 # Workload, started before the first switch:
 #   - DaemonSet `web` (labelled clan.lol/outside=allow) and DaemonSet
@@ -54,13 +59,26 @@
   inputs,
   distro,
   initLast ? true,
+  from ? null,
 }: let
   k3s = distro == "k3s";
   suiteName = "${distro}-cilium-upgrade";
   marker = lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName) + "_OK";
   ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
-  oldVersion = builtins.head (builtins.attrNames ciliumVersions.releases);
   newVersion = ciliumVersions.default;
+  # by version, not by name: "1.20.10" sorts after "1.20.9"
+  olderReleases =
+    lib.sort (a: b: builtins.compareVersions a b < 0)
+    (lib.filter (v: builtins.compareVersions v newVersion < 0) (builtins.attrNames ciliumVersions.releases));
+  oldVersion =
+    if from != null
+    then
+      if lib.elem from olderReleases
+      then from
+      else throw "${distro}-cilium-upgrade: `from` (${from}) is no release below the default ${newVersion}; org-pkgs ships ${toString olderReleases} below it"
+    else if olderReleases == []
+    then throw "${distro}-cilium-upgrade: org-pkgs ships no Cilium release below its default ${newVersion}, so there is no upgrade to test"
+    else lib.last olderReleases;
   imageRefs = version:
     builtins.listToAttrs (map (img: {
         inherit (img) name;
