@@ -70,6 +70,10 @@ in rec {
       imports = [./tests/vm/decider.nix];
       inherit clan;
     };
+    probe-guards-k3s = {
+      imports = [./tests/vm/probe-guards.nix];
+      inherit clan;
+    };
     # FRR failure on a cluster node: bgpd crash, refused bad reload (D72).
     k3s-frr-failure = {
       imports = [./tests/vm/frr-failure.nix];

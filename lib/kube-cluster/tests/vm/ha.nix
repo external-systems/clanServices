@@ -35,6 +35,9 @@
   distro,
   # "failover" (<distro>-ha) or "decider" (<distro>-decider)
   part ? "failover",
+  # part = "guards" (probe W): extra distro config for the no-helm variant
+  probeConfig ? {},
+  probeName ? "probe-guards-${distro}",
 }: let
   k3s = distro == "k3s";
   serverUnit =
@@ -275,7 +278,12 @@
   suiteName =
     if part == "failover"
     then "${distro}-ha"
+    else if part == "guards"
+    then probeName
     else "${distro}-decider";
+  guardsProbe =
+    builtins.replaceStrings ["@distro@" "@serverUnit@"] [distro serverUnit]
+    (builtins.readFile ./probe-guards.py);
   # The fabric loopback that holds the node addresses.
   loopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
   member = n: {
@@ -358,6 +366,7 @@ in {
               };
               # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
               cilium.id = 1;
+              configOverrides = probeConfig;
             };
             machines = {
               alpha.settings.clusterInit = true;
@@ -411,6 +420,7 @@ in {
           pkgs.cilium-cli
         ]
         ++ lib.optional k3s pkgs.etcd
+        ++ lib.optionals (part == "guards") [pkgs.yq-go pkgs.jq]
         ++ [pkgs.socat];
       environment.sessionVariables.KUBECONFIG = "/etc/rancher/${distro}/${distro}.yaml";
 
@@ -429,7 +439,7 @@ in {
 
   testScript = ''
     ${import ../../../../tests/suite-lib.nix}
-
+    ${lib.optionalString (part == "guards") guardsProbe}
     machines = [alpha, beta, gamma]
     mesh_ips = {
         "alpha": "192.168.77.1",
@@ -583,6 +593,8 @@ in {
         ${indent 4 (
       if part == "failover"
       then failoverPhases
+      else if part == "guards"
+      then "probe_guards()\n"
       else deciderPhases
     )}
         print("${lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName)}_OK")

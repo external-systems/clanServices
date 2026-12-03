@@ -80,6 +80,14 @@ in rec {
       imports = [./tests/vm/decider.nix];
       inherit clan;
     };
+    probe-guards-rke2 = {
+      imports = [./tests/vm/probe-guards.nix];
+      inherit clan;
+    };
+    probe-guards-rke2-nohelm = {
+      imports = [./tests/vm/probe-guards-nohelm.nix];
+      inherit clan;
+    };
     # The nodes' underlay is a netif link (the data-plane-netif suite
     # was folded in, D78).
     rke2-data-plane = {
