@@ -279,8 +279,10 @@
         # A plain scalar that starts on the next line and runs over
         # several (the Cilium chart writes `controller-group-metrics:`
         # this way): deeper lines that are neither a sequence item nor a
-        # mapping line. YAML folds them with one space.
-        isPlainLine = k: k < n && indentAt k > parentInd && !isSeqLine (contentAt k) && scanOutsideQuotes (stringToCharacters (contentAt k)) true == -1;
+        # mapping line. YAML folds them with one space. The test is one
+        # regex (no ':' at all): it runs for every key with a nested
+        # value, and a scan by character there costs evaluation memory.
+        isPlainLine = k: k < n && indentAt k > parentInd && !isSeqLine (contentAt k) && match "[^:]*" (contentAt k) != null;
         plainFold = cur: acc: let
           k = skipIgnored cur;
         in
