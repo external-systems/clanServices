@@ -71,6 +71,13 @@ with subtest("M3: push (step 1): an agent in the cluster writes to mon"):
                  {"source_labels": ["__meta_kubernetes_namespace"], "target_label": "namespace"},
                  {"source_labels": ["__meta_kubernetes_pod_name"], "target_label": "pod"},
              ]},
+            {"job_name": "cilium-annotated", "kubernetes_sd_configs": [{"role": "pod", "namespaces": {"names": ["kube-system"]}}],
+             "relabel_configs": [
+                 {"source_labels": ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"], "action": "keep", "regex": "true"},
+                 {"source_labels": ["__meta_kubernetes_pod_ip", "__meta_kubernetes_pod_annotation_prometheus_io_port"], "action": "replace", "regex": "(.+);(\\d+)", "replacement": "$1:$2", "target_label": "__address__"},
+                 {"source_labels": ["__meta_kubernetes_pod_name"], "target_label": "pod"},
+             ],
+             "metric_relabel_configs": [{"source_labels": ["__name__"], "action": "keep", "regex": "up|cilium_version|cilium_operator_version|envoy_server_live"}]},
             {"job_name": "kubelet", "scheme": "https", "kubernetes_sd_configs": [{"role": "node"}],
              "tls_config": {"insecure_skip_verify": True}, "authorization": {"credentials_file": "/var/run/secrets/kubernetes.io/serviceaccount/token"}},
         ],
@@ -128,3 +135,49 @@ with subtest("M5: direct scrape (step 2): mon pulls a pod"):
     finding("M5 cost: mon's Prometheus", q('process_resident_memory_bytes{job="prometheus"} / 1048576'))
     finding("M5 mon's memory at the end (MiB): prometheus, alertmanager, grafana", sh(mon, "for u in prometheus alertmanager grafana; do echo $(( $(systemctl show $u -p MemoryCurrent --value) / 1048576 )); done | tr '\\n' ' '"))
     controls("M5", ip4)
+
+with subtest("M6: Cilium's own metrics, no Prometheus CRD"):
+    finding("M6 Prometheus Operator CRDs in the cluster (monitoring.coreos.com)", sh(alpha, f"{KUBECTL} get crd -o name | grep -c monitoring.coreos"))
+    finding("M6 cilium-config keys", sh(alpha, f"{KUBECTL} -n kube-system get cm cilium-config -o json | jq -c '.data | with_entries(select(.key | test(\"prometheus|metrics\")))'"))
+    finding("M6 Services in kube-system", sh(alpha, f"{KUBECTL} -n kube-system get svc --no-headers | tr -s ' ' | cut -d' ' -f1,2,3,5 | tr '\\n' ';'", 1500))
+    finding("M6 annotated pods in kube-system", sh(alpha, f"{KUBECTL} -n kube-system get pods -o json | jq -c '[.items[] | select(.metadata.annotations[\"prometheus.io/scrape\"] == \"true\") | {{p: .metadata.name, port: .metadata.annotations[\"prometheus.io/port\"], host: (.spec.hostNetwork // false)}}]'", 1500))
+    for m in cluster:
+        finding(f"M6 listeners on {m.name}", sh(m, "ss -ltnpH | grep -E ':(9962|9963|9964) ' | awk '{print $4, $6}' | sed -E 's/users:\\(\\(\"([^\"]+)\".*/\\1/' | sort -u | tr '\\n' ';'"))
+    b4 = fabric["beta"]["ipv4"]
+    finding("M6 before any row: who reaches beta's agent metrics :9962", {
+        "mon (fabric address)": code(mon, f"http://{b4}:9962/metrics")[:12],
+        "outside (underlay address)": code(outside, f"http://{underlay['beta']}:9962/metrics")[:12],
+        "pod client-gamma": pod_wget("client-gamma", f"http://{b4}:9962/metrics")[:12],
+        "pod client-beta, its own node": pod_wget("client-beta", f"http://{b4}:9962/metrics")[:12],
+        "beta itself": code(beta, "http://127.0.0.1:9962/metrics")[:12],
+    })
+    finding("M6 before the rows: up{job=cilium}", q('up{job="cilium"}'))
+    finding("M6 before the rows: the agent in the cluster, up{job=cilium-annotated}", q('up{job="cilium-annotated"}'))
+    for m in cluster:
+        fw_row(m, f"ip saddr {MON4} tcp dport {{ 9962, 9963, 9964 }}")
+    time.sleep(20)
+    finding("M6 with a row for mon: up{job=cilium} (9963 answers only where the operator runs)", q('up{job="cilium"}'))
+    finding("M6 direct: series per target", q('scrape_samples_scraped{job="cilium"}'))
+    finding("M6 direct: cilium_version", q('count by (version) (cilium_version)'))
+    finding("M6 direct: a datapath metric", q('sum by (instance) (cilium_endpoint)'))
+    finding("M6 direct: BGP and policy metric names", sh(mon, f"curl -s {PROM}/api/v1/label/__name__/values | jq -r '.data[]' | grep -cE '^cilium_'; curl -s {PROM}/api/v1/label/__name__/values | jq -r '.data[]' | grep -E '^cilium_(bgp|policy_endpoint|drop_count|forward_count)' | head -n 8 | tr '\\n' ' '"))
+    finding("M6 direct: controls", {
+        "outside -> beta :9962 (must stay 28)": code(outside, f"http://{underlay['beta']}:9962/metrics")[:12],
+        "pod client-gamma -> beta :9962 (no row for pods)": pod_wget("client-gamma", f"http://{b4}:9962/metrics")[:12],
+    })
+    # push: the agent in the cluster needs a row for pods on the nodes
+    for m in cluster:
+        fw_row(m, f"ip saddr {{ {', '.join(POD4)} }} tcp dport {{ 9962, 9963, 9964 }}")
+    time.sleep(25)
+    finding("M6 push, with a row for the pod CIDR: up{job=cilium-annotated}", q('up{job="cilium-annotated"}'))
+    finding("M6 push: the row is by pod CIDR, so any pod now reads the metrics", pod_wget("client-gamma", f"http://{b4}:9962/metrics")[:12])
+    hs2 = host_service_policy("cilium-metrics", 9962, "clan.lol/to-remote-write")
+    finding("M6 push: the egress deny for 9962 (only the monitoring namespace)", kube_try(hs2))
+    time.sleep(25)
+    finding("M6 push, with the egress deny", {
+        "pod client-gamma (default) -> beta :9962 (wanted: 1)": pod_wget("client-gamma", f"http://{b4}:9962/metrics")[:12],
+        "the agent still scrapes": q('up{job="cilium-annotated",pod=~"cilium-[a-z0-9]+"}'),
+    })
+    finding("M6 the agent's cost now", {"MiB": q('process_resident_memory_bytes{job="agent"} / 1048576'), "series": q('prometheus_agent_active_series{job="agent"}')})
+    finding("M6 mon's Prometheus (MiB) and head series", {"MiB": q('process_resident_memory_bytes{job="prometheus"} / 1048576'), "series": q('prometheus_tsdb_head_series')})
+    controls("M6", ip4)

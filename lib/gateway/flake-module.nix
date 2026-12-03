@@ -138,5 +138,18 @@ in {
         part = "monitoring";
       })
     ];
+    probe-podman.imports = [
+      (import ./tests/vm/probe-host-services.nix {
+        inherit inputs lib;
+        part = "podman";
+      })
+    ];
+    probe-podman-rke2.imports = [
+      (import ./tests/vm/probe-host-services.nix {
+        inherit inputs lib;
+        part = "podman";
+        distro = "rke2";
+      })
+    ];
   };
 }

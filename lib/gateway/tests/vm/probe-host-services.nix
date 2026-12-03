@@ -17,7 +17,10 @@
 #   coexist     Docker at boot on kube nodes, host sockets, admission
 #               (probe-hs/coexist.py)
 #   monitoring  Prometheus, Alertmanager, Grafana and node exporters as
-#               host services, push and direct scrape (probe-hs/monitoring.py)
+#               host services, push and direct scrape, Cilium's own
+#               metrics (probe-hs/monitoring.py)
+#   podman      Podman at boot on kube nodes, beside Docker on one of
+#               them: rootful, rootless, oci-containers (probe-hs/podman.py)
 {
   inputs,
   lib,
@@ -30,6 +33,7 @@
     net = "probe-host-services";
     coexist = "probe-coexist";
     monitoring = "probe-monitoring";
+    podman = "probe-podman";
   };
   suiteName = partName.${part} + lib.optionalString (!k3s) "-rke2";
   marker = lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName) + "_OK";
@@ -233,6 +237,13 @@ in {
       systemd.tmpfiles.rules = lib.mkIf (!k3s) [
         "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf (busybox pkgs))} - - - - ${busybox pkgs}"
       ];
+      # rootless Podman: a plain user with a lingering session
+      users.users = lib.mkIf (part == "podman" && name == "beta") {
+        alice = {
+          isNormalUser = true;
+          linger = true;
+        };
+      };
       environment = {
         etc."who.py".source = server;
         etc."busybox.tar".source = busybox pkgs;
@@ -240,7 +251,18 @@ in {
       };
       virtualisation = {
         # coexist: Docker starts at boot on the spine and on one leaf
-        docker.enable = part == "coexist" && lib.elem name ["alpha" "beta"];
+        docker.enable = (part == "coexist" && lib.elem name ["alpha" "beta"]) || (part == "podman" && name == "beta");
+        # podman: alone on the spine, beside Docker on one leaf
+        podman.enable = part == "podman" && lib.elem name ["alpha" "beta"];
+        # the declared way on NixOS: a container as a systemd unit
+        oci-containers.containers = lib.mkIf (part == "podman" && name == "beta") {
+          web-oci = {
+            image = "busybox:1.36.1";
+            imageFile = busybox pkgs;
+            extraOptions = ["--network=host"];
+            cmd = ["sh" "-c" "mkdir -p /w && echo beta-oci > /w/index.html && exec httpd -f -p 8090 -h /w"];
+          };
+        };
         # alpha: published ports bind loopback unless a run names an address
         docker.daemon.settings = lib.mkIf (part == "coexist" && name == "alpha") {ip = "127.0.0.1";};
         cores = 2;
@@ -279,6 +301,11 @@ in {
               # direction A: node targets from the inventory
               job_name = "node";
               static_configs = [{targets = map (n: "${fabricAddress.${n}.ipv4}:9100") ["alpha" "beta" "gamma" "mon"];}];
+            }
+            {
+              # Cilium's own metrics: agent, operator, Envoy (host network)
+              job_name = "cilium";
+              static_configs = [{targets = lib.concatMap (n: map (p: "${fabricAddress.${n}.ipv4}:${toString p}") [9962 9963 9964]) ["alpha" "beta" "gamma"];}];
             }
             {
               # step 2: pods pulled directly (targets written by the probe)
