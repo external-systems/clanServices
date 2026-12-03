@@ -1,0 +1,49 @@
+FINDING versions: cilium: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+FINDING mon routes: pod blocks (member + podRoutes): 10.1.0.0/24 nhid 19;10.1.1.0/24 nhid 19;10.1.2.0/24 nhid 19;fd10:1::/64 nhid 20;fd10:1:0:1::/64 nhid 20;fd10:1:0:2::/64 nhid 20;
+FINDING mon BGP routes by kind: 6
+FINDING M0 listeners on mon: *:3000 *:9090 *:9093 *:9100
+FINDING M0 mon's memory (MiB): prometheus, alertmanager, grafana: 110 39 382
+FINDING M1 before the rows: up{job=node}: [({'instance': '192.168.77.9:9100', 'job': 'node'}, '1'), ({'instance': '192.168.77.3:9100', 'job': 'node'}, '0'), ({'instance': '192.168.77.2:9100', 'job': 'node'}, '0'), ({'instance': '192.168.77.1:9100', 'job': 'node'}, '0')]
+FINDING M1 with the rows: up{job=node}: [({'instance': '192.168.77.9:9100', 'job': 'node'}, '1'), ({'instance': '192.168.77.3:9100', 'job': 'node'}, '1'), ({'instance': '192.168.77.2:9100', 'job': 'node'}, '1'), ({'instance': '192.168.77.1:9100', 'job': 'node'}, '1')]
+FINDING M1 a node metric through the stack: [({'instance': '192.168.77.9:9100'}, '2'), ({'instance': '192.168.77.1:9100'}, '2'), ({'instance': '192.168.77.2:9100'}, '2'), ({'instance': '192.168.77.3:9100'}, '2')]
+FINDING M1 control: outside -> beta :9100: rc=28
+FINDING M1 control: a pod -> beta :9100 (no row for pods): rc=1 wget: download timed out
+FINDING M2 the always-firing rule: [({'alertname': 'ProbeAlways'}, '1')]
+FINDING M2 Alertmanager holds the alert: [{"a":"ProbeAlways","s":"active"}]
+FINDING M2 Grafana health: rc=0 { "database": "ok", "version": "13.2.4", "commit": "NA" }
+FINDING M2 Grafana unit: active
+FINDING M2 Grafana's datasource answers a query:
+    message = Unable to find datasource plugin
+FINDING M2 control: Grafana, Prometheus and Alertmanager from another member (no row): {'beta -> mon :3000': 'rc=28 ', 'beta -> mon :9090': 'rc=28 ', 'beta -> mon :9093': 'rc=28 ', 'outside -> mon :9090 (underlay)': 'rc=28 '}
+FINDING M3: ip-masq-agent ConfigMap: rc=0 configmap/ip-masq-agent created
+FINDING M3: config: configmap/cilium-config patched daemonset.apps/cilium patched
+FINDING M3: agents rolled: rc=0 daemon set "cilium" successfully rolled out
+FINDING M3 the egress deny: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-host-service-remote-write created
+FINDING M3 apply ServiceAccount: rc=0 serviceaccount/agent created
+FINDING M3 apply ClusterRole: rc=0 clusterrole.rbac.authorization.k8s.io/probe-agent created
+FINDING M3 apply ClusterRoleBinding: rc=0 clusterrolebinding.rbac.authorization.k8s.io/probe-agent created
+FINDING M3 apply ConfigMap: rc=0 configmap/agent created
+FINDING M3 apply Pod: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "c" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "c" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "c" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "c" must set securityC
+FINDING M3 the agent pod: rc=0 pod/agent condition met agent 1/1 Running 0 2s 10.1.0.26 gamma <none> <none>
+FINDING M3 the agent's log (tail): time=2026-12-02T22:36:37.399Z level=INFO source=watcher.go:311 msg="Replaying WAL" component=remote remote_name=e0a183 url=http://192.168.77.9:9090/api/v1/write queue=e0a183
+FINDING M3 on mon: the agent's own series (pushed): [({'instance': '127.0.0.1:9090', 'job': 'agent'}, '1')]
+FINDING M3 on mon: pods found in the cluster and pushed: [({'instance': '10.1.0.149', 'job': 'kubernetes-pods', 'namespace': 'default', 'pod': 'metrics-gamma'}, '0'), ({'instance': '10.1.0.26:9090', 'job': 'kubernetes-pods', 'namespace': 'monitoring', 'pod': 'agent'}, '1'), ({'instance': '10.1.2.176', 'job': 'kubernetes-pods', 'namespace': 'default', 'pod': 'metrics-alpha'}, '0'), ({'instance': '10.1.1.177', 'job': 'kubernetes-pods', 'namespace': 'default', 'pod': 'metrics-beta'}, '0')]
+FINDING M3 on mon: kubelets scraped inside the cluster with the agent's own token, pushed: [({'instance': 'gamma', 'job': 'kubelet'}, '1'), ({'instance': 'beta', 'job': 'kubelet'}, '1'), ({'instance': 'alpha', 'job': 'kubelet'}, '1')]
+FINDING M3 on mon: container metrics by node: [({'instance': 'gamma'}, '1'), ({'instance': 'beta'}, '1'), ({'instance': 'alpha'}, '1')]
+FINDING M3 who mon's Prometheus saw writing (peers of established connections to :9090): [::ffff:10.1.0.26] [::ffff:127.0.0.1]
+FINDING M3 control: an unlabelled namespace cannot write: rc=1 wget: download timed out
+FINDING M3 control: mon holds no cluster credential: ls: cannot access '/etc/rancher': No such file or directory
+FINDING M3 cost: the agent in the cluster: [({'instance': '127.0.0.1:9090', 'job': 'agent'}, '198.66796875')]
+FINDING M3 cost: the agent's CPU (cores): [({'instance': '127.0.0.1:9090', 'job': 'agent'}, '0.061409999999999985')]
+FINDING M3 cost: the agent's active series: [({'instance': '127.0.0.1:9090', 'job': 'agent'}, '48962')]
+FINDING M4 samples of the agent's series in the last 2 min (5 s interval: 24 if nothing was lost): [({'instance': '127.0.0.1:9090', 'job': 'agent'}, '24')]
+FINDING M4 samples of a node series in the last 2 min (pulled by mon itself: the gap stays): [({'instance': '192.168.77.2:9100', 'job': 'node'}, '14')]
+FINDING M5 before the scrape objects: up{job=pods-direct}: [({'instance': '10.1.1.91:8080', 'job': 'pods-direct'}, '0'), ({'instance': '10.1.0.26:9090', 'job': 'pods-direct'}, '0')]
+FINDING M5 apply clan-outside-to-pods: rc=0 Warning: resource ciliumclusterwidenetworkpolicies/clan-outside-to-pods is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. kubectl apply should only be used on resources created declaratively by either kubectl create --save-config or kubectl apply. The missing annotation will be patched automatically.
+FINDING M5 apply clan-scrape-pods: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-scrape-pods created
+FINDING M5 apply clan-scrape-ports: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-scrape-ports created
+FINDING M5 with the scrape objects: up{job=pods-direct} (wanted: the agent 1, the unlabelled pod 0): [({'instance': '10.1.1.91:8080', 'job': 'pods-direct'}, '0'), ({'instance': '10.1.0.26:9090', 'job': 'pods-direct'}, '1')]
+FINDING M5 what direct scrape still lacks: discovery needs the API: 000
+FINDING M5 cost: mon's Prometheus: [({'instance': '127.0.0.1:9090', 'job': 'prometheus'}, '192.8203125')]
+FINDING M5 mon's memory at the end (MiB): prometheus, alertmanager, grafana: 142 38 343
+FINDING M5: controls: {'pod client-gamma -> plain-beta:8081': 'rc=0 port8081', 'pod client-alpha -> metrics-beta:8080': 'rc=0 metrics-beta', 'alpha host -> plain-beta:8081': 'rc=0 port8081', 'outside -> metrics-beta:8080 (must stay 28)': 'rc=28 ', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}

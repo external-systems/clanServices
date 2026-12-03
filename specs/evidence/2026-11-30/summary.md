@@ -315,3 +315,38 @@ decided (a rule, no gate).
 2. R6-13: both timers at 300 s (recommended).
 3. The go for part 2.
 
+## Round 6 follow-up 2 (2026-12-02, owner: "close the remaining gaps … no boot cap … next session is the part 2 plan")
+
+The owner's second answers, the xDS recommendation and the gap status
+are in `specs/review-2026-12-01.md` §6.3. The design
+`specs/host-services.md` is accepted and updated (the fabric rule,
+Docker's rules, the admission rules, the monitoring service, push
+against scrape). Evidence: `2026-12-02/run-s.md` (9 boots) and
+`run-up.md` "Follow-up" (5 boots). Probe branches
+`probes-2026-12-02-s` and `probes-2026-12-02-u` (pushed, no PR).
+
+| Probe | Verdict | Evidence |
+|---|---|---|
+| The host-services design end to end: a `member` scraper, IPv4 and IPv6, the policies as files only, k3s and rke2 | **holds** | `run-s.md` S1 to S7 |
+| Pod traffic to the outside with ip-masq-agent on | still masqueraded | S3, S4 |
+| Docker at boot on kube nodes, restarts, a reboot | the node stays healthy | C0, C6 |
+| A Docker published port on a fabric machine | **gap**: open to the outside past the firewall; closed by the daemon default `ip = 127.0.0.1` and by our own forward table | C1, C7 |
+| A bridge container and the cluster | reaches nothing inside; a host-network container is a host socket and the gates apply | C1, C2 |
+| A Docker network on a pod block or the fabric pool | **gap**: accepted; the node loses those routes and stays Ready | C3 |
+| A Service on a host socket's port or nodePort | the Service wins silently; admission rules refuse it | C4, C5 |
+| A monitoring stack as host services; push from an in-cluster agent | **holds**: no credential on the host, nothing lost in an outage | M1 to M4 |
+| Direct pod scrape from the host | works on the network; needs the API for discovery | M5 |
+| One graceful-restart time, 300 s | **fixed** (PR #54): rke2 0 of 7438 failed | `run-up.md` run 5 |
+| An upgrade with three servers; a rollback | **holds**, 0 failed requests, k3s and rke2 | runs 7, 8 |
+| Every suite on Cilium 1.20.5 | NOT-RUN: stopped during preparation (the workstation ran low on memory) | review R6-27 |
+
+### Open for the owner (after follow-up 2)
+
+1. Merge clanServices PR #54 to make 1.20.5 the default on `main`.
+2. The full run of all suites on 1.20.5 (R6-27): restart it, or leave
+   it to part 2's one full run.
+3. Direct pod scrape: a scrape identity as a clan var and an API row,
+   or push only.
+4. Cilium's own metrics on (a pkgs change).
+5. The go for the part 2 plan.
+

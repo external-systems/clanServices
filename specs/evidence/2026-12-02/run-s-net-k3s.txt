@@ -1,0 +1,84 @@
+FINDING versions: cilium: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+FINDING mon routes: pod blocks (member + podRoutes): 10.1.0.0/24 nhid 20;10.1.1.0/24 nhid 20;10.1.2.0/24 nhid 20;fd10:1::/64 nhid 19;fd10:1:0:1::/64 nhid 19;fd10:1:0:2::/64 nhid 19;
+FINDING mon BGP routes by kind: 6
+FINDING S0 pods:
+    v4 = {'client-alpha': '10.1.0.136', 'client-beta': '10.1.1.223', 'client-gamma': '10.1.2.72', 'metrics-alpha': '10.1.0.75', 'metrics-beta': '10.1.1.194', 'metrics-gamma': '10.1.2.26', 'plain-alpha': '10.1.0.148', 'plain-beta': '10.1.1.100', 'plain-gamma': '10.1.2.172', 'client-other': '10.1.2.98'}
+    v6 = {'client-alpha': 'fd10:1::93c7', 'client-beta': 'fd10:1:0:1::cacd', 'client-gamma': 'fd10:1:0:2::9e7d', 'metrics-alpha': 'fd10:1::2392', 'metrics-beta': 'fd10:1:0:1::f3e7', 'metrics-gamma': 'fd10:1:0:2::1053', 'plain-alpha': 'fd10:1::9f76', 'plain-beta': 'fd10:1:0:1::c0b2', 'plain-gamma': 'fd10:1:0:
+FINDING S0 pod CIDRs:
+    v4 = ['10.1.0.0/16']
+    v6 = ['fd10:1::/56']
+FINDING S0 underlay link of a node: eth1
+FINDING S1 today: mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 28, 'metrics-beta:8080 v6': 28, 'metrics-beta:8081': 28, 'metrics-beta:8081 v6': 28, 'plain-beta:8080': 28, 'plain-beta:8080 v6': 28, 'plain-beta:8081': 28, 'plain-beta:8081 v6': 28, 'metrics-alpha:8080': 28, 'metrics-alpha:8080 v6': 28, 'metrics-alpha:8081': 28, 'metrics-alpha:8081 v6': 28, 'plain-alpha:8080': 28, 'plain-alpha:8080 v6': 28, 'plain-alpha:8081': 28, 'plain-alpha:8081 v6': 28, 'metrics-gamma:8080': 28, 'metrics-gamma:8080 v6': 28, 'metrics-gamma:8081': 28, 'metrics-gamma:8081 v6': 28, 'metrics-beta icmp': 1}
+FINDING S1 cilium drops on beta that name mon: 1 xx drop (Policy denied by denylist) flow 0x0 to endpoint 1047, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->68674: 192.168.77.9:47632 -> 10.1.1.100:8080 tcp SYN;      3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 489, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->82954: 192.168.77.9:49080 -> 10.1.1.194:8080 tcp SYN;      3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 489, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->82954: 192.168.77.9:58960 -> 10.1.1.194:8081 tcp SYN;
+FINDING S1 mon -> a ClusterIP route:
+FINDING S2 apply clan-outside-to-pods: rc=0 Warning: resource ciliumclusterwidenetworkpolicies/clan-outside-to-pods is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. kubectl apply should only be used on resources created declaratively by either kubectl create --save-config or kubectl apply. The missing annotation will be patched automatically.
+FINDING S2 apply clan-scrape-pods: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-scrape-pods created
+FINDING S2 apply clan-scrape-ports: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-scrape-ports created
+FINDING S2 three objects (wanted: metrics-*:8080 = 0, all else 28): mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 0, 'metrics-beta:8080 v6': 0, 'metrics-beta:8081': 28, 'metrics-beta:8081 v6': 28, 'plain-beta:8080': 28, 'plain-beta:8080 v6': 28, 'plain-beta:8081': 28, 'plain-beta:8081 v6': 28, 'metrics-alpha:8080': 0, 'metrics-alpha:8080 v6': 0, 'metrics-alpha:8081': 28, 'metrics-alpha:8081 v6': 28, 'plain-alpha:8080': 28, 'plain-alpha:8080 v6': 28, 'plain-alpha:8081': 28, 'plain-alpha:8081 v6': 28, 'metrics-gamma:8080': 0, 'metrics-gamma:8080 v6': 0, 'metrics-gamma:8081': 28, 'metrics-gamma:8081 v6': 28, 'metrics-beta icmp': 1}
+FINDING S2: controls: {'pod client-gamma -> plain-beta:8081': 'rc=0 port8081', 'pod client-alpha -> metrics-beta:8080': 'rc=0 metrics-beta', 'alpha host -> plain-beta:8081': 'rc=0 port8081', 'outside -> metrics-beta:8080 (must stay 28)': 'rc=28 ', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING S3: config: configmap/cilium-config patched daemonset.apps/cilium restarted
+FINDING S3: agents rolled: rc=0 daemon set "cilium" successfully rolled out
+FINDING S3 devices: rf3910951509c56 rf66cac445797bf rf92850ddd09860 rflod30ca7a7a3 eth1
+FINDING S3 before ip-masq-agent: client-beta -> outside :9999, the source outside saw: 192.168.1.2.48102
+FINDING S3 before ip-masq-agent: pods -> mon :9100 (the answer names the source mon saw): {'client-beta (10.1.1.223) v4': 'rc=1 wget: download timed out', 'client-beta (fd10:1:0:1::cacd) v6': 'rc=1 wget: download timed out', 'client-alpha (10.1.0.136) v4': 'rc=1 wget: download timed out', 'client-alpha (fd10:1::93c7) v6': 'rc=1 wget: download timed out', 'client-gamma (10.1.2.72) v4': 'rc=1 wget: download timed out', 'client-gamma (fd10:1:0:2::9e7d) v6': 'rc=1 wget: download timed out'}
+FINDING S3 SYN sources mon saw: 3 198.19.170.226;      3 fdca:3255:b0bf:1:c3f7:c4ca:7c66:6f74;
+FINDING S4: ip-masq-agent ConfigMap: rc=0 configmap/ip-masq-agent created
+FINDING S4: config: configmap/cilium-config patched daemonset.apps/cilium patched
+FINDING S4: agents rolled: rc=0 daemon set "cilium" successfully rolled out
+FINDING S4 ipmasq map on beta: IP PREFIX/ADDRESS    fe80::/10                 10.0.0.0/8                169.254.0.0/16            192.168.77.0/24           fd00:77::/64              fd10::/16
+FINDING S4 with ip-masq-agent: pods -> mon :9100 (the answer names the source mon saw): {'client-beta (10.1.1.223) v4': 'rc=0 mon-9100 10.1.1.223', 'client-beta (fd10:1:0:1::cacd) v6': 'rc=0 mon-9100 fd10:1:0:1::cacd', 'client-alpha (10.1.0.136) v4': 'rc=0 mon-9100 10.1.0.136', 'client-alpha (fd10:1::93c7) v6': 'rc=0 mon-9100 fd10:1::93c7', 'client-gamma (10.1.2.72) v4': 'rc=0 mon-9100 10.1.2.72', 'client-gamma (fd10:1:0:2::9e7d) v6': 'rc=0 mon-9100 fd10:1:0:2::9e7d'}
+FINDING S4 control: a pod -> mon :9101 (no row): rc=1 wget: download timed out
+FINDING S4 with ip-masq-agent (must stay the node's address): client-beta -> outside :9999, the source outside saw: 192.168.1.2.53998
+FINDING S4 after the agents restarted twice (wanted as S2): mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 0, 'metrics-beta:8080 v6': 0, 'metrics-beta:8081': 28, 'metrics-beta:8081 v6': 28, 'plain-beta:8080': 28, 'plain-beta:8080 v6': 28, 'plain-beta:8081': 28, 'plain-beta:8081 v6': 28, 'metrics-alpha:8080': 0, 'metrics-alpha:8080 v6': 0, 'metrics-alpha:8081': 28, 'metrics-alpha:8081 v6': 28, 'plain-alpha:8080': 28, 'plain-alpha:8080 v6': 28, 'plain-alpha:8081': 28, 'plain-alpha:8081 v6': 28, 'metrics-gamma:8080': 0, 'metrics-gamma:8080 v6': 0, 'metrics-gamma:8081': 28, 'metrics-gamma:8081 v6': 28, 'metrics-beta icmp': 1}
+FINDING S4: controls: {'pod client-gamma -> plain-beta:8081': 'rc=0 port8081', 'pod client-alpha -> metrics-beta:8080': 'rc=0 metrics-beta', 'alpha host -> plain-beta:8081': 'rc=0 port8081', 'outside -> metrics-beta:8080 (must stay 28)': 'rc=28 ', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING S5 default: client-gamma -> beta :9100: rc=1 wget: download timed out
+FINDING S5 the row only: client-gamma -> beta :9100: rc=0 beta-9100 10.1.2.72
+FINDING S5 apply the egress deny: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-host-service-who created
+FINDING S5 two gates:
+    default/client-alpha -> beta v4 (wanted: refused) = rc=1 wget: download timed out
+    default/client-beta -> beta, its own node v4 (wanted: refused) = rc=1 wget: download timed out
+    default/client-beta -> mon v4 (wanted: refused) = rc=1 wget: download timed out
+    default/client-gamma, POD label only -> beta v4 (wanted: refused) = rc=1 wget: download timed out
+    other/client-other -> beta v4 (wanted: answered) = rc=1 wget: download timed out
+    other/client-other -> mon v4 (wanted: answered) = rc=0 mon-9100 10.1.2.98
+    default/client-alpha -> beta v6 (wanted: refused) = rc=1 wget: download timed out
+    default/client-beta -> beta, its own node v6 (wanted: refused) = rc=1 wget: download timed out
+    default/client-beta -> mon v6 (wanted: refused) = rc=1 wget: download timed out
+    default/client-gamma, POD label only -> beta v6 (wanted: refused) = rc=1 wget: download timed out
+    other/client-other -> beta v6 (wanted: answered) = rc=0 beta-9100 fd10:1:0:2::22df
+    other/client-other -> mon v6 (wanted: answered) = rc=0 mon-9100 fd10:1:0:2::22df
+    control: other/client-other -> beta :9101 (no row) = rc=1 wget: download timed out
+    control: default/client-gamma -> metrics-beta:8080 = rc=0 metrics-beta
+    control: default/client-gamma -> the API Service = rc=0
+    control: outside -> beta :9100 (underlay) = rc=28 
+FINDING S6 node targets:
+    mon -> beta :9101 v4 = rc=0 beta-9101 192.168.77.9
+    mon -> beta :9101 v6 = rc=0 beta-9101 fd00:77::9
+    mon -> beta kubelet v4 (HTTP code) = 401
+    mon -> beta kubelet v6 (HTTP code) = 401
+    control: mon -> beta :9100 (pods' row only) = rc=28 
+    control: mon -> alpha API :6443 = rc=2 curl: option -k https://192.168.77.1:6443/version: is unknow
+    control: mon -> gamma :9101 (no row) = rc=28 
+FINDING S7: config: configmap/cilium-config patched daemonset.apps/cilium patched
+FINDING S7: agents rolled: rc=0 daemon set "cilium" successfully rolled out
+FINDING S7 delete the API object clan-outside-to-pods: ciliumclusterwidenetworkpolicy.cilium.io "clan-outside-to-pods" deleted
+FINDING S7 delete the API object clan-scrape-pods: ciliumclusterwidenetworkpolicy.cilium.io "clan-scrape-pods" deleted
+FINDING S7 delete the API object clan-scrape-ports: ciliumclusterwidenetworkpolicy.cilium.io "clan-scrape-ports" deleted
+FINDING S7 delete the API object clan-host-service-who: ciliumclusterwidenetworkpolicy.cilium.io "clan-host-service-who" deleted
+FINDING S7 API objects left:
+FINDING S7 beta's policy sources: [   {     "Tier": 200,     "Priority": 0,     "Authentication": null,     "Log": {},     "Subject": {       "matchExpressions": [         {           "key": "any:io.cilium.k8s.namespace.labels.clan.lol/to-who",           "operator": "NotIn",           "values": [             "allow"           ]         }       ]     },     "L3": [       "cidr:192.168.77.9/32",       "cidr:fd00:77::9/128"     ],     "L4": [       {         "ports": [           {             "port": "9100",             "protocol": "TCP"           }         ]       }     ],     "Labels": [       {         "key": "filename",
+FINDING S7 files only (wanted as S2): mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 0, 'metrics-beta:8080 v6': 0, 'metrics-beta:8081': 28, 'metrics-beta:8081 v6': 28, 'plain-beta:8080': 28, 'plain-beta:8080 v6': 28, 'plain-beta:8081': 28, 'plain-beta:8081 v6': 28, 'metrics-alpha:8080': 0, 'metrics-alpha:8080 v6': 0, 'metrics-alpha:8081': 28, 'metrics-alpha:8081 v6': 28, 'plain-alpha:8080': 28, 'plain-alpha:8080 v6': 28, 'plain-alpha:8081': 28, 'plain-alpha:8081 v6': 28, 'metrics-gamma:8080': 0, 'metrics-gamma:8080 v6': 0, 'metrics-gamma:8081': 28, 'metrics-gamma:8081 v6': 28, 'metrics-beta icmp': 1}
+FINDING S7: controls: {'pod client-gamma -> plain-beta:8081': 'rc=0 port8081', 'pod client-alpha -> metrics-beta:8080': 'rc=0 metrics-beta', 'alpha host -> plain-beta:8081': 'rc=0 port8081', 'outside -> metrics-beta:8080 (must stay 28)': 'rc=28 ', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING S7 files only: egress deny: {'default/client-alpha -> beta :9100 (wanted: refused)': 'rc=1 wget: download timed out', 'other/client-other -> beta :9100 (wanted: answered)': 'rc=0 beta-9100 10.1.2.98'}
+FINDING S7 beta's agent restarts, 10 rounds in 60 s: answers (the first two must be 0): {'plain-beta:8080 from mon': 0, 'plain-beta:8080 from outside': 0, 'metrics-beta:8080 from mon': 10}
+FINDING S7 API objects 2 min later (did anything put the guard back?):
+FINDING S8 apply: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-k26 created
+FINDING S8 other nodes narrowed to 8080:
+    alpha host (remote-node) -> probe-ok:8080 = rc=0 probe-ok
+    alpha host (remote-node) -> probe-ok:8081 (wanted: 28) = rc=28 
+    gamma host (host) -> probe-ok:8081 = rc=0 port8081
+    pod client-beta -> probe-ok:8081 = rc=0 port8081
+    the API server's proxy -> probe-ok:8080 = probe-ok
+    the API server's proxy -> probe-ok:8081 (a webhook's path) = 
+    Ready after 20 s = [{"n":"probe-ok","ready":"True"},{"n":"probe-other","ready":"True"}]
+    the API server's identity on gamma = 192.168.77.1/32                            reserved:kube-apiserver

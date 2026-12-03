@@ -165,7 +165,7 @@ read the section of a component before changing code that touches it.
 ## Probe round of 2026-12-02 (round 6)
 
 Evidence: `specs/evidence/2026-12-02/` (`run-up.md`, `run-k.md`,
-`run-p.md`, `run-q.md`, `cilium-1.20.5.md`).
+`run-p.md`, `run-q.md`, `run-s.md`, `cilium-1.20.5.md`).
 
 ### Cilium 1.20.5
 
@@ -238,12 +238,57 @@ Evidence: `specs/evidence/2026-12-02/` (`run-up.md`, `run-k.md`,
 - A node's host reaches a ClusterIP with `bpf-lb-sock: false`
   (`probe-host-services` Q6).
 
+- The policies of `static-cnp-path` (files on the node) hold with no API
+  object, and from the first moment of an agent restart
+  (`probe-host-services` S7, k3s and rke2).
+- A namespace label that a policy selector reads takes about 20 s to
+  take effect on that namespace's pods (`probe-host-services` S5).
+- The BPF ip-masq-agent takes IPv6 ranges in `nonMasqueradeCIDRs`; pod
+  traffic to other destinations is still masqueraded
+  (`probe-host-services` S4).
+- The API server reaches a pod on another node as `kube-apiserver`,
+  which a deny from `remote-node` also matches (`probe-host-services`
+  S8).
+- A Service wins over a host socket on the same node address and port:
+  a LoadBalancer port (Node IPAM hands out node addresses) and a
+  nodePort, also on the node's own `127.0.0.1` (`probe-coexist` C4).
+- A `ValidatingAdmissionPolicy` can refuse a Service by nodePort, by
+  port and by the `lbipam.cilium.io/ips` annotation, and a pod by
+  `hostPort` (`probe-coexist` C5).
+
+### Docker 29.9.1 beside Kubernetes
+
+- Docker enabled at boot on a kube node (k3s and rke2, a spine and a
+  leaf): the node works. Docker's `FORWARD` policy stays `accept` when
+  forwarding is already on (`probe-coexist` C0, C6).
+- A published port is forwarded before the input hook: the NixOS
+  firewall has no say, and the port answers on every address of the
+  host (`probe-coexist` C1).
+- The daemon setting `ip = "127.0.0.1"` makes a published port bind
+  loopback unless the run names an address (`probe-coexist` C1).
+- A container on the host network is a host socket: the NixOS firewall
+  judges it (`probe-coexist` C1).
+- Docker's automatic network pools start at `172.17.0.0/16` and go up
+  one /16 per network. `docker network create --subnet` accepts a range
+  that the host already routes elsewhere; the new connected route wins
+  (`probe-coexist` C3).
+- `fwd` is a keyword in nft: a chain cannot have that name.
+
+### Prometheus 3.15.1
+
+- An agent (`--agent`) in a pod with `remote_write` replays what it
+  could not deliver: a 45 s outage of the receiver lost no sample
+  (`probe-monitoring` M4).
+
 ### FRR 10.7.1
 
 - As graceful-restart helper, FRR dropped a restarting peer's routes
   about 60 s after the session went down with `bgp graceful-restart
   stalepath-time 60`, although Cilium had advertised a restart time of
   120 s (timing in `rke2-cilium-upgrade`; our reading).
+  With `stalepath-time 300` and a restart time of 300 s it kept them
+  through a session that was down 119 s: 0 failed requests
+  (`rke2-cilium-upgrade`, run UP 5).
 - Without `timers delayopen`, BFD on edge sessions behind Cilium works:
   a hard-dead backend costs 1 failed request of 202, and no bgpd abort
   happened in the run (`k3s-data-plane` K1).

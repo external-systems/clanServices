@@ -78,6 +78,32 @@ agent restart, on 1.20.3 → 1.20.5. The suite restarts each agent once.
 7. The xDS mode flip (`ads` → `split`, `cilium-1.20.5.md` §3) cost
    nothing visible: Envoy restarted on every node with 0 failed requests.
 
+## Follow-up (2026-12-02, after the owner's answers)
+
+The owner decided 300 s for both graceful-restart timers. No boot cap.
+
+| # | Suite | Change | Result | Raw |
+|---|---|---|---|---|
+| 5 | `rke2-cilium-upgrade` (branch `cilium-upgrade`) | Cilium `restartTimeSeconds` and FRR `stalepath-time` both 300 (`lib/kube-cluster/graceful-restart.nix`) | **pass.** The server's session to its own Cilium was down 119 s again (490 s to 609 s) and **0 of 7438 pod-loop requests failed** in that step (run 4: 155 of 5124). Outside loop 0 of 4200, the guard held, 18 of 18 long flows | `run-up-5-rke2-300s.txt` |
+| — | `k3s-cilium-upgrade` | the same | every upgrade step passed with 0 failed requests; the run then stopped on a suite defect: the final status check piped into `head` and the writer got SIGPIPE (exit 141) | not kept |
+| 6 | `k3s-cilium-upgrade` | the status check reads through `sed` | **pass.** 0 failed: pod loop 3 × about 4600, outside 3897, guard 698 | `run-up-6-k3s-300s.txt` |
+| 7 | `k3s-cilium-upgrade-ha-rollback` (branch `probes-2026-12-02-u`) | three servers; `bootstrap-apply` ordered after the image alias unit (R6-2); then a rollback to 1.20.3 in the same order | **pass.** Upgrade: 0 failed requests in every step. A server that is not the clusterInit server only stages images, like an agent. No `ErrImagePull` on the clusterInit server at +10 s (run 2 had one). Rollback: 0 failed requests, the guard held, every pod back on 1.20.3 | `run-up-7-k3s-ha-rollback.txt` |
+| 8 | `rke2-cilium-upgrade-ha-rollback` | the same | **pass.** The same results on rke2: 0 failed requests in the upgrade and in the rollback, no `ErrImagePull` | `run-up-8-rke2-ha-rollback.txt` |
+
+What it adds:
+
+1. R6-13 is fixed and proven: one restart time, 300 s. In PR #54.
+2. The order rule holds with three servers: every machine except the
+   clusterInit server first (servers and agents alike), that server
+   last.
+3. A rollback is the same procedure with the old release: the same
+   order, 0 failed requests. The old images are still on the nodes
+   (the deploy of the old configuration stages them again).
+4. R6-2's fix (order `bootstrap-apply` after the node's own image
+   import) holds on both distros. It is on the probe branch only; it
+   belongs in part 2.
+5. Not proven: a minor upgrade (no 1.21 release exists yet).
+
 ## Probe defects
 
 - Run 3: `cilium_pods()` read a full `kubectl get pods -o json` of

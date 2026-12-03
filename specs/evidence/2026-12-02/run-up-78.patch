@@ -1,0 +1,213 @@
+diff --git a/lib/kube-cluster/bootstrap.nix b/lib/kube-cluster/bootstrap.nix
+index ffe5f45..3a17259 100644
+--- a/lib/kube-cluster/bootstrap.nix
++++ b/lib/kube-cluster/bootstrap.nix
+@@ -129,7 +129,9 @@
+     systemd.services."${unitName}" = {
+       description = "Apply the ${instanceName} kubenix bootstrap bundle (SSA, idempotent, prunes its own objects)";
+       wantedBy = ["multi-user.target"];
+-      after = [serverUnit];
++      # PROBE (R6-2): apply only once this node's own images are imported
++      # and tagged, so a new release's pods do not start before its images.
++      after = [serverUnit "kube-cluster-${instanceName}-image-digest-aliases.service"];
+       requires = [serverUnit];
+       # D40 (K4): a deploy that changes the deployed bundle re-runs the
+       # apply; the server keeps running.
+diff --git a/lib/kube-cluster/tests/vm/upgrade.nix b/lib/kube-cluster/tests/vm/upgrade.nix
+index 42f3bb6..e3913ed 100644
+--- a/lib/kube-cluster/tests/vm/upgrade.nix
++++ b/lib/kube-cluster/tests/vm/upgrade.nix
+@@ -54,9 +54,14 @@
+   inputs,
+   distro,
+   initLast ? true,
++  # PROBE (round 6, run U): three servers instead of one server and two
++  # agents; roll back to the old release after the upgrade.
++  servers ? 1,
++  rollback ? false,
+ }: let
++  ha = servers == 3;
+   k3s = distro == "k3s";
+-  suiteName = "${distro}-cilium-upgrade";
++  suiteName = "${distro}-cilium-upgrade" + lib.optionalString ha "-ha" + lib.optionalString rollback "-rollback";
+   marker = lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName) + "_OK";
+   ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
+   oldVersion = builtins.head (builtins.attrNames ciliumVersions.releases);
+@@ -178,9 +183,16 @@ in {
+           module.input = "self";
+           roles.server = {
+             settings = clusterSettings;
+-            machines.alpha.settings.clusterInit = true;
++            machines =
++              {
++                alpha.settings.clusterInit = true;
++              }
++              // lib.optionalAttrs ha {
++                beta = {};
++                gamma = {};
++              };
+           };
+-          roles.agent = {
++          roles.agent = lib.mkIf (!ha) {
+             settings = clusterSettings;
+             machines = {
+               beta = {};
+@@ -219,7 +231,10 @@ in {
+       };
+       virtualisation = {
+         cores = 2;
+-        memorySize = 3584;
++        memorySize =
++          if ha
++          then 4608
++          else 3584;
+         diskSize = 10240;
+       };
+       environment.systemPackages = [
+@@ -265,6 +280,11 @@ in {
+       then "True"
+       else "False"
+     }
++    ROLLBACK = ${
++      if rollback
++      then "True"
++      else "False"
++    }
+     # seconds a target may stay down after its node's agent is Ready
+     RECOVER = 120
+     PEERS = "vtysh -c 'show bgp summary json' | jq -c '[.[] | (.peers // {}) | to_entries[] | [.key, .value.state]] | unique'"
+@@ -470,7 +490,7 @@ in {
+                     print_versions(node, ["kernel", "frr", "${distro}"])
+                 alpha.wait_for_unit("${serverUnit}.service", timeout=600)
+                 for node in [beta, gamma]:
+-                    node.wait_for_unit("${agentUnit}.service", timeout=600)
++                    node.wait_for_unit("${if ha then serverUnit else agentUnit}.service", timeout=900)
+                 alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta node/gamma --timeout=60s", timeout=900)
+                 alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status ds/cilium --timeout=60s", timeout=900)
+                 for node in cluster:
+@@ -626,6 +646,39 @@ in {
+                 finding("outside loop, whole run", spans_of(loop_rows("oloop"), "bad"))
+                 print("UPGRADE_END_ON_NEW_OK")
+ 
++            if ROLLBACK:
++                with subtest(f"probe: roll back to {OLD} in the same order (prints only)"):
++                    start_unit("oloop2", "loop.sh", web_urls)
++                    start_unit("gloop2", "guard.sh", guard_targets)
++                    time.sleep(10)
++                    for node in order:
++                        tag = f"rollback-{node.name}"
++                        step_start = now()
++                        code, out = node.execute("/run/booted-system/bin/switch-to-configuration test 2>&1")
++                        finding(f"{tag} switch rc={code}", out.strip()[-700:])
++                        node.execute("for i in $(seq 1 60); do systemctl is-active kube-cluster-${distro}-image-digest-aliases.service >/dev/null && break; sleep 5; done")
++                        finding(f"{tag} alias unit", sh(node, "systemctl is-active kube-cluster-${distro}-image-digest-aliases.service"))
++                        for i in range(6):
++                            time.sleep(10)
++                            finding(f"{tag} +{(i + 1) * 10}s cilium pods", [(r[0], r[1], r[2].split("@")[0].split("/")[-1], r[3], r[4]) for r in cilium_pods()])
++                        if node.name == "alpha":
++                            for n in ["alpha", "beta", "gamma"]:
++                                finding(f"{tag} agent of {n} back on {OLD} Ready after", wait_agent(n, old_images["agent"], 900))
++                            time.sleep(30)
++                        else:
++                            finding(f"{tag} agent of {node.name} stayed on {NEW}", agent_ready_on(node.name, new_images["agent"]))
++                        finding(f"{tag} guard loop", spans_of([r for r in loop_rows("gloop2") if r[1] >= step_start], "open"))
++                        finding(f"{tag} outside loop", spans_of([r for r in loop_rows("oloop2") if r[1] >= step_start], "bad"))
++                        finding(f"{tag} pod loop", spans_of(inloop_rows(step_start), "bad"))
++                    finding("rollback: cilium pods after", cilium_pods())
++                    finding("rollback: every Cilium image is an old one", all(r[2] in old_images.values() for r in cilium_pods()))
++                    for node in cluster:
++                        finding(f"rollback: BGP on {node.name}", sh(node, PEERS))
++                    stop_unit("oloop2")
++                    stop_unit("gloop2")
++                    finding("rollback: guard loop, whole rollback", spans_of(loop_rows("gloop2"), "open"))
++                    finding("rollback: outside loop, whole rollback", spans_of(loop_rows("oloop2"), "bad"))
++
+             print("${marker}")
+     finally:
+         for node in cluster:
+diff --git a/services/k3s/flake-module.nix b/services/k3s/flake-module.nix
+index c8360e3..9d9da7c 100644
+--- a/services/k3s/flake-module.nix
++++ b/services/k3s/flake-module.nix
+@@ -56,6 +56,38 @@ in rec {
+       imports = [./tests/vm/upgrade.nix];
+       inherit clan;
+     };
++    # PROBE (round 6, run U): three servers, then a rollback
++    k3s-cilium-upgrade-ha-rollback = {
++      imports = [
++        ({
++          lib,
++          inputs,
++          ...
++        }:
++          import ../../lib/kube-cluster/tests/vm/upgrade.nix {
++            inherit lib inputs;
++            distro = "k3s";
++            servers = 3;
++            rollback = true;
++          })
++      ];
++      inherit clan;
++    };
++    k3s-cilium-upgrade-rollback = {
++      imports = [
++        ({
++          lib,
++          inputs,
++          ...
++        }:
++          import ../../lib/kube-cluster/tests/vm/upgrade.nix {
++            inherit lib inputs;
++            distro = "k3s";
++            rollback = true;
++          })
++      ];
++      inherit clan;
++    };
+     k3s-hostile = {
+       imports = [./tests/vm/hostile.nix];
+       inherit clan;
+diff --git a/services/rke2/flake-module.nix b/services/rke2/flake-module.nix
+index b419f7c..042d7de 100644
+--- a/services/rke2/flake-module.nix
++++ b/services/rke2/flake-module.nix
+@@ -56,6 +56,38 @@ in rec {
+       imports = [./tests/vm/upgrade.nix];
+       inherit clan;
+     };
++    # PROBE (round 6, run U): three servers, then a rollback
++    rke2-cilium-upgrade-ha-rollback = {
++      imports = [
++        ({
++          lib,
++          inputs,
++          ...
++        }:
++          import ../../lib/kube-cluster/tests/vm/upgrade.nix {
++            inherit lib inputs;
++            distro = "rke2";
++            servers = 3;
++            rollback = true;
++          })
++      ];
++      inherit clan;
++    };
++    rke2-cilium-upgrade-rollback = {
++      imports = [
++        ({
++          lib,
++          inputs,
++          ...
++        }:
++          import ../../lib/kube-cluster/tests/vm/upgrade.nix {
++            inherit lib inputs;
++            distro = "rke2";
++            rollback = true;
++          })
++      ];
++      inherit clan;
++    };
+     rke2-hostile = {
+       imports = [./tests/vm/hostile.nix];
+       inherit clan;
