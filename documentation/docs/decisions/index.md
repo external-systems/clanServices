@@ -1,4 +1,4 @@
-# Decision record (D1–D80)
+# Decision record (D1–D81)
 
 Every normative choice in the project. SPEC.md §4 is authoritative; this is
 the human rendering. Revoked entries remain for history. D64 (allocations in
@@ -319,8 +319,21 @@ the upgrade procedure. The operator follows it; no check enforces it.
 - The other order breaks an airgapped cluster: the new manifest reaches
   nodes without the new images, and a node's pods lose their network
   until that node is deployed (run 1).
-- Open: keep the order as a rule, or add a gate that makes the wrong
-  order safe.
+- The suite `<distro>-cilium-upgrade` follows pkgs: it upgrades from
+  the release just below the default to the default. A new default
+  tests its own step with no edit (owner, 2026-12-03).
+
+### D81 — Cilium serves its metrics; the node firewall keeps them closed (2026-12-03)
+
+Round 75. Decided by the owner on 2026-12-03.
+
+- The Cilium agent serves Prometheus metrics on port 9962 on every
+  node. The operator (9963) and Envoy (9964) already did.
+- No Prometheus Operator and no CRD is needed. A Prometheus outside the
+  cluster scrapes the node ports from a static list.
+- The ports are closed in the node firewall. A fabric member, a pod and
+  an outside host are all dropped until a row names the scraper.
+- Hubble stays off (D1).
 
 ### D79 — A router's fabric zones may reach Service fronts; ClusterMesh under CIS (2026-11-28, implemented)
 

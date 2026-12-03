@@ -44,7 +44,10 @@ matrices in your GitOps repos.
   and the whole cluster rolls. The other order breaks an airgapped
   cluster: the new manifest reaches nodes without the new images
   (`ErrImagePull`; a node's pods lose their network until it is deployed).
-  `<distro>-cilium-upgrade` proves the order.
+  `<distro>-cilium-upgrade` proves the order. The suite follows pkgs:
+  it upgrades from the release just below the pkgs default to the
+  default. When pkgs ships a new default, run the suite before you
+  deploy: it then tests exactly the step you are about to take.
 - **Day-2 component upgrades.** Entirely your GitOps repos' concern — pin,
   review, roll out.
 - **Stock distro components under `distroDefaults`.** Upgrade through the
