@@ -350,3 +350,24 @@ against scrape). Evidence: `2026-12-02/run-s.md` (9 boots) and
 4. Cilium's own metrics on (a pkgs change).
 5. The go for the part 2 plan.
 
+
+## Follow-up 3 (2026-12-03): runs V and UP 9, 10
+
+Evidence: `../2026-12-03/run-v.md`, `../2026-12-03/run-up-9-10.md`.
+Design: `specs/host-services.md` §7.3, §9.2 to §9.4. Decisions:
+`specs/review-2026-12-01.md` §6.4.
+
+| Question | Result | Evidence |
+|---|---|---|
+| Cilium 1.20.5 the default on clanServices `main` | **done**: PR #54 merged (`872fcfa`) | |
+| Cilium's own metrics: are Prometheus CRDs needed | **no.** Three node ports, closed until a firewall row; on in pkgs (PR 51) | run V, M6 |
+| Podman beside Docker, Kubernetes, host services and the fabric | **coexists**; the Docker checks can be built for Podman | run V, V0 to V5 |
+| A rootful Podman published port | **gap**: open to the outside past the firewall; closed by our own forward table | V1 |
+| Podman's default ranges | **gap**: inside `10.0.0.0/8`; a network on a remote pod block is accepted | V4 |
+| Rootless Podman | in: a host socket, the firewall applies. Out: the node's reach | V2 |
+| The upgrade suite follows pkgs (previous release to the default) | **holds**: 1.20.4 to 1.20.5, 0 failed, k3s and rke2 | runs 9, 10 |
+| Every suite on Cilium 1.20.5 | NOT-RUN by the owner's decision: the one full run at the end of part 2 | review §6.4 |
+
+### Open for the owner (after follow-up 3)
+
+1. The go for the part 2 plan.

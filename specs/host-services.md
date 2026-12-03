@@ -197,7 +197,23 @@ because forwarding is already on when it starts.
 | Docker accepts a network on a pod block or on the fabric loopback pool; the node then loses those routes and still reports Ready (C3) | Evaluation error when a declared Docker range (`bip`, `fixed-cidr`, `default-address-pools`, a declared network) overlaps the pod CIDRs, the Service CIDR, the native ranges, the fabric pools and link ranges, the LoadBalancer pools or the underlay. `default-address-pools` must be set on such a machine: Docker's own pools walk `172.17.0.0/16` to `172.31.0.0/16` and then pieces of `192.168.0.0/16` |
 | A network made by hand (`docker network create --subnet`) is invisible to evaluation | A guard unit that compares Docker's networks with the same ranges and fails loudly. NOT-RUN |
 
-Podman is NOT-RUN.
+### 7.3 Podman on a fabric machine or a node (owner's question, 2026-12-03)
+
+Run V (`specs/evidence/2026-12-03/run-v.md`): Podman 6.1.4 at boot on a
+spine that is a server, and beside Docker on a leaf, k3s. The node
+stays healthy across boot, a firewall restart, a Docker restart, a
+kube-agent restart and a reboot. **The same checks can be built.**
+
+| Fact | Rule |
+|---|---|
+| A rootful **bridge** container reaches nothing inside (V3), as with Docker | The same rule: `kind = container` means **host network**. A declared container (`virtualisation.oci-containers`, `--network=host`) is a host socket and every gate applies (V1) |
+| A rootful **published port** is open to the outside past `nixos-fw` (V1) | Podman has no machine-wide default bind address. So: our own forward table (`oifname "podman*" ct state new drop`; V1: held) and an evaluation error for a declared container that publishes on a non-loopback address |
+| Podman's default network is `10.88.0.0/16` and new networks get `10.89.x.0/24` (V4): inside `10.0.0.0/8`, the cluster's native-routing range | The range check of §7.2 reads Podman's ranges too (`default_subnet`, `default_subnet_pools`, declared networks). On a kube or fabric machine with Podman they must be set, outside every cluster and fabric range |
+| Podman refuses a network on a range the host holds an address in. It accepts one on another node's pod block; the node then loses those pods and stays Ready (V4) | The same evaluation check, and the same runtime guard for hand-made networks (NOT-RUN) |
+| A **rootless** published port is a host socket of the user (pasta); `nixos-fw` gates it (V2) | No extra rule on the way in |
+| A **rootless** container sends from the host's own stack: it reached a pod and a host service as the node (V2) | Document it: a rootless user on a kube node has the node's network reach. Nothing to render |
+| Only a declared container comes back after a reboot (V5) | A host service in a container is declared (`oci-containers`), never started by hand |
+| Docker and Podman together on one node work (V1, V5) | One range check over both; their ranges must not overlap each other either |
 
 ## 8. The typed surface (sketch)
 
@@ -280,21 +296,59 @@ A clan service `monitoring`. Built after §8 exists.
 | Scale | per cluster; shard the agent when one is not enough | one server walks every cluster |
 | `up` for a target | measured by the agent | measured by the server itself |
 
-**Recommendation: push is the default and is built first.** It is the
-safer one (no credential, no way from the host into pods) and the one
-that scales by cluster. The cost is the agent's memory in each cluster.
+**Decision (owner, 2026-12-03): both are built.** Push is the default
+(no cluster credential on the monitoring host). Direct pod scrape is
+built too, off by default: it costs no CPU and no memory in the
+cluster.
 
-- **Always direct, no credential:** node exporters, and Cilium's agent
-  metrics once they are on. They are host ports on the nodes; a
-  firewall row is the whole opening (direction A).
-- **Direct pod scrape** stays an option (`podPorts`, off by default).
-  The network side is proven (S2, M5). It needs the owner's yes for a
-  scrape identity as a clan var and an API row.
+- **Always direct, no credential:** node exporters and Cilium's own
+  metrics (agent 9962, operator 9963, Envoy 9964; V-M6). They are host
+  ports on the nodes; a firewall row for the server is the whole
+  opening (direction A). No agent in the cluster is needed for them.
+- **Direct pod scrape** (`podPorts`, off by default). The network side
+  is proven (S2, M5). It needs a scrape identity as a clan var (a
+  read-only token) and an API row for the server.
 
-### 9.3 Open for the plan
+### 9.3 What runs in the cluster, and are CRDs needed (owner's question, 2026-12-03)
 
-1. Cilium's own metrics are off in the profile
-   (`prometheus-serve-addr` unset). Turning them on is a pkgs change.
+**No Prometheus Operator CRD is needed, for any path.** `ServiceMonitor`
+and `PodMonitor` only tell a Prometheus Operator *inside* the cluster
+what to scrape. Our Prometheus is configured by NixOS; nothing reads
+those objects. Cilium's chart renders none unless asked
+(`serviceMonitor.enabled`, off). Run V counted 0 such CRDs with the
+metrics on.
+
+| What is watched | Push (default) | Direct scrape | In the cluster |
+|---|---|---|---|
+| Node exporter on every machine | not involved | the server pulls it, one firewall row | nothing (a host service) |
+| Cilium agent, operator, Envoy | the agent finds them by their `prometheus.io` annotations (V-M6); a row for the pod CIDR plus the egress deny | the server pulls the node ports, one firewall row (V-M6) | nothing new: the ports are on with the pkgs profile |
+| Kubelet and container metrics (10250) | the agent, with its own ServiceAccount token | the server, with the scrape token | push: nothing more. Direct: the token |
+| Pods' own metrics | the agent finds labelled pods through the API | the server finds them through the API, reaches them through the three scrape objects (§3) | the label `clan.lol/scrape=true` |
+| API server, etcd | day-2: the agent with its token; etcd's port is loopback only | not built | |
+| Object state (`kube-state-metrics`) | day-2: a Deployment the owner adds; the agent scrapes it like any pod | the same pod, scraped directly | a Deployment, GitOps-owned |
+
+What each path deploys in the cluster:
+
+- **Push:** one Prometheus in agent mode (a Deployment), its
+  ServiceAccount, a read-only ClusterRole and binding, its config, and
+  the namespace label `clan.lol/to-remote-write=allow`. GitOps-owned;
+  the service ships it as a reference manifest. No CRD.
+- **Direct scrape:** no workload at all. A ServiceAccount, the same
+  read-only ClusterRole, and a token for the server (a clan var). Clan
+  renders the guards (§3) and the API row. No CRD.
+- **Neither** (node exporters and Cilium metrics only): nothing in the
+  cluster.
+
+### 9.4 Open for the plan
+
+1. Cilium's own metrics: **decided on** (owner, 2026-12-03). The pkgs
+   profile sets `prometheus.enabled` (pkgs PR 51). The ports stay
+   closed in the node firewall until the monitoring service's row
+   names its server (V-M6: a member, a pod and the outside are all
+   dropped without a row). The push path opens them to the pod CIDR,
+   so it also needs the egress deny for those ports (V-M6: with the
+   deny, a pod of another namespace is refused and the agent still
+   scrapes).
 2. `firewall.kubeletFromPods` opens the kubelet port to every pod (the
    kubelet still wants a token). A narrower row needs the agent's
    namespace, which a host firewall cannot see.
@@ -324,8 +378,10 @@ that scales by cluster. The cost is the agent's memory in each cluster.
 4. The egress deny and the scrape objects as files on every node
    (§3, §4).
 5. routed-fabric: pod routes and contracts for a named member.
-6. Docker on a fabric machine: the daemon default, the range check,
-   the table (§7.2).
+6. Docker and Podman on a fabric machine: the daemon default
+   (Docker), the range check over both, the table (§7.2, §7.3).
 7. One suite, `<distro>-host-services`: run S's matrices as
    assertions, both distros, both families.
-8. The `monitoring` service (push first) and its suite.
+8. The `monitoring` service and its suite: node exporters and
+   Cilium's metrics direct, push for pods (default), direct pod scrape
+   (off by default). Both are built (owner, 2026-12-03).
