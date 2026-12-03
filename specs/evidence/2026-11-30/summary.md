@@ -371,3 +371,25 @@ Design: `specs/host-services.md` §7.3, §9.2 to §9.4. Decisions:
 ### Open for the owner (after follow-up 3)
 
 1. The go for the part 2 plan.
+
+
+## Probes W and X (2026-12-03, before part 2; owner: "run remaining needed probes")
+
+The plan and the owner's decisions P1 to P10: `specs/part2-plan.md`.
+Evidence: `../2026-12-03/run-w.md`, `../2026-12-03/run-x.md`. Branches
+`probes-2026-12-03-w`, `probes-2026-12-03-x` (pushed, no PR). Four boots.
+
+| Probe | Verdict | Evidence |
+|---|---|---|
+| The helm controller on k3s | off (no CRD) | run W 1 |
+| The helm controller on rke2 | **gap**: rke2 has no flag to disable it and installs four of its own charts through it; **fix held**: every packaged chart disabled plus an admission policy that refuses `helm.cattle.io` objects | run W 2, 3 |
+| The verify step (a refused dry-run) | **holds**, both distros | W2 |
+| Any server restores a deleted guard | **holds** (about 1 s); a timer must create only what is absent, never apply | W3 |
+| Re-judging Services admitted while a guard was away | **holds** | W4 |
+| `maximum-prefix` on edge sessions | **holds**: 0 failed of 128 | run X, H10 |
+| A guard for container networks made by hand | **holds** as detection, Docker and Podman | run X, H11 |
+| New: k3s keeps its `ccm`, `gateway-api-crd` and `runtimes` add-ons; `disable-apiserver-lb` (k3s) and `cluster-init` (rke2) are ignored keys | facts | run W 1, 2 |
+
+### Open for the owner
+
+1. The go for part 2.
