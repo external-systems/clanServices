@@ -1987,7 +1987,7 @@ in {
     expected = {
       ciliumGracefulRestart = {
         enabled = true;
-        restartTimeSeconds = 120;
+        restartTimeSeconds = 300;
       };
       configHash = true;
       rollout = 1;

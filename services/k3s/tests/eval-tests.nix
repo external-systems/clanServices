@@ -2017,7 +2017,7 @@ in {
     expected = {
       ciliumGracefulRestart = {
         enabled = true;
-        restartTimeSeconds = 120;
+        restartTimeSeconds = 300;
       };
       configHash = true;
       rollout = 1;
@@ -2375,6 +2375,52 @@ in {
 
   # K9: Secrets are encrypted at rest in etcd on every k3s server (rke2
   # does it by default).
+  # cilium.version (round 6, proposed): the release is an enum of what
+  # org-pkgs ships, the default is the org-pkgs default, and it picks
+  # the manifest the clusterInit server applies and the images every
+  # node preloads. The per-machine seam clan.kubeClusters.<i>.ciliumVersion
+  # stages an upgrade on one machine (a specialisation sets it).
+  test_ciliumVersion = let
+    ciliumLib = self.inputs.org-pkgs.lib.cilium;
+    oldest = builtins.head ciliumLib.versions;
+    oldPins = (import (self.inputs.org-pkgs + "/pkgs/cilium/versions.nix")).releases.${oldest};
+    withVersion = v:
+      mkEvaled (lib.recursiveUpdate pairInventory {
+        instances.k3s.roles.server.settings.cilium.version = v;
+      });
+    agentImageOf = cfg: let
+      objs = builtins.fromJSON cfg.clan.kubeClusters.k3s.bundleJson;
+      ds = lib.findFirst (o: o.kind == "DaemonSet" && o.metadata.name == "cilium") null objs;
+    in
+      (lib.findFirst (c: c.name == "cilium-agent") null ds.spec.template.spec.containers).image;
+    aliasesOf = cfg: map (a: a.alias) cfg.systemd.services.kube-cluster-k3s-image-digest-aliases.serviceConfig.ExecStart.passthru.aliases;
+    oldAlpha = (withVersion oldest).config.nixosConfigurations.alpha;
+    # the seam, set the way the upgrade suite's specialisation sets it
+    staged =
+      (oldAlpha.extendModules {
+        modules = [{clan.kubeClusters.k3s.ciliumVersion = ciliumLib.default;}];
+      }).config;
+  in {
+    expr = {
+      default = alphaTransport.clan.kubeClusters.k3s.ciliumVersion;
+      defaultImage = lib.hasInfix ":v${ciliumLib.default}@" (agentImageOf alphaTransport);
+      oldImage = lib.hasInfix ":v${oldest}@" (agentImageOf oldAlpha.config);
+      oldAliases = lib.all (img: lib.elem "${img.repo}@${img.digest}" (aliasesOf oldAlpha.config)) oldPins.images;
+      stagedImage = lib.hasInfix ":v${ciliumLib.default}@" (agentImageOf staged);
+      stagedAliases = aliasesOf staged == aliasesOf alphaTransport;
+      unknownRefused = !(builtins.tryEval (builtins.deepSeq (withVersion "1.19.0").config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.bundleJson true)).success;
+    };
+    expected = {
+      inherit (ciliumLib) default;
+      defaultImage = true;
+      oldImage = true;
+      oldAliases = true;
+      stagedImage = true;
+      stagedAliases = true;
+      unknownRefused = true;
+    };
+  };
+
   test_secretsEncryption = {
     expr = {
       init = alphaRenderedConfig.secrets-encryption;

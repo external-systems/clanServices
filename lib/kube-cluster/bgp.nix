@@ -20,6 +20,7 @@
 # ASN arrives from routed_fabric's export, which wins). Router ids: Cilium's
 # default allocation (the node's IPv4 address).
 {lib}: let
+  gracefulRestartSeconds = import ./graceful-restart.nix;
   # First 8 hex chars of sha256(s) as a 32-bit int (same scheme as the
   # cilium id hash in default.nix; pure Nix, no IFD).
   hash32 = s: let
@@ -252,10 +253,11 @@ in rec {
             # agent keeps forwarding (eBPF), so FRR keeps the node's
             # routes while the session is away instead of withdrawing
             # them everywhere. FRR is a graceful-restart helper by
-            # default.
+            # default. The time is FRR's `stalepath-time` too
+            # (`graceful-restart.nix`, SPEC.md D80).
             gracefulRestart = {
               enabled = true;
-              restartTimeSeconds = 120;
+              restartTimeSeconds = gracefulRestartSeconds;
             };
             families = [
               {

@@ -1,4 +1,4 @@
-# Decision record (D1–D79)
+# Decision record (D1–D80)
 
 Every normative choice in the project. SPEC.md §4 is authoritative; this is
 the human rendering. Revoked entries remain for history. D64 (allocations in
@@ -299,6 +299,28 @@ FRR is the only data plane.
   node addresses (D69). It also carries the tunnel suite's Kubernetes
   checks: cross-node pod traffic with a 200 KB body (the MTU proof),
   ClusterIP from pods, and Node IPAM dropping a dead node.
+
+### D80 — The Cilium release is an option; upgrade the agents first, the clusterInit server last (2026-12-02)
+
+Round 74. Decided by the owner on 2026-12-02: the order is a rule of
+the upgrade procedure. The operator follows it; no check enforces it.
+
+- `cilium.version` picks one of the Cilium releases pkgs ships
+  (1.20.3, 1.20.4, 1.20.5; the default is the newest). It is set on
+  the cluster, not per machine.
+- An upgrade deploys every other machine first: that only stages the
+  new images. The clusterInit server goes last: its deploy applies the
+  new manifest and the cluster rolls. No request failed on k3s or
+  rke2.
+- FRR keeps a restarting Cilium agent's routes for 300 s, the time
+  Cilium advertises (one value for both). It was 60 s against 120 s:
+  an rke2 server whose agent needed 117 s lost pod traffic for up to
+  58 s. With 300 s nothing was lost.
+- The other order breaks an airgapped cluster: the new manifest reaches
+  nodes without the new images, and a node's pods lose their network
+  until that node is deployed (run 1).
+- Open: keep the order as a rule, or add a gate that makes the wrong
+  order safe.
 
 ### D79 — A router's fabric zones may reach Service fronts; ClusterMesh under CIS (2026-11-28, implemented)
 

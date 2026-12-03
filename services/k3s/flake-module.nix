@@ -50,6 +50,12 @@ in rec {
     # Hostile actors against the cluster: an outsider on the node LAN,
     # a fabric leaf outside the cluster, a pod, a local user
     # (specs/design-kube.md §6). Every verdict has a positive control.
+    # A Cilium patch upgrade under load, one node at a time, through the
+    # proposed cilium.version (round 6).
+    k3s-cilium-upgrade = {
+      imports = [./tests/vm/upgrade.nix];
+      inherit clan;
+    };
     k3s-hostile = {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
