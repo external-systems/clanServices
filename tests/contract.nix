@@ -51,6 +51,11 @@
     "services/floating-ip/tests/vm/default.nix" = {
       "DP-K22" = ["F01" "F02" "F03" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
     };
+    "lib/kube-cluster/tests/vm/host-services.nix" = {
+      "DP-K20" = ["H01" "H02" "H03" "H04" "H05"];
+      "DP-K24" = ["H10" "H12" "H13" "H14" "H20" "H21"];
+      "DP-K25" = ["H11"];
+    };
     "lib/kube-cluster/tests/vm/edge.nix" = {
       "DP-F23" = ["E01" "E02" "E03"];
       "DP-F24" = ["E10" "E11" "E12" "E13"];

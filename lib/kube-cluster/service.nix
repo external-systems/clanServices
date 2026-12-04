@@ -727,9 +727,18 @@
       );
       # The guard policies: a file on every node and an API object
       # (DP-K1, DP-K10)
+      # specs/host-services.md (DP-K20, DP-K24): what the fleet's host
+      # services ask of this cluster
+      hostServices = kube.hostServices.resolve {
+        inherit clanLib exports;
+        clusterName = instanceName;
+        members = builtins.attrNames allMembers;
+      };
       guardPolicies = kube.render.mkGuardPolicies {
         inherit manifestLabels offLimits;
         outsidePolicy = settings.outsideIngress.policy;
+        inherit (hostServices) podScrapers podPorts;
+        hostEndpoints = builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints;
       };
 
       # The kubenix bootstrap bundle (D26 layer 2, D40). Evaluated only
@@ -754,6 +763,9 @@
         bgp = dp.bgpBundle;
         mesh = meshResolved;
         inherit guardPolicies;
+        # DP-K24: no Service and no pod takes a port a host service owns
+        # on a node
+        hostPorts = lib.unique (map (endpoint: endpoint.port) (builtins.filter (endpoint: endpoint.onNode && endpoint.protocol == "tcp") hostServices.endpoints));
         # DP-K22: the Leases of the floating-ip instances whose
         # candidates are members of this cluster
         nodeLeases = lib.unique (
@@ -1167,6 +1179,11 @@
                 then "an etcd voter of a cluster with other machines"
                 else null;
             }
+            # specs/host-services.md §1 rule 1, §7.1
+            ++ map (message: {
+              assertion = false;
+              message = "${name}/${instanceName}: host services: ${message}";
+            }) (hostServices.withoutFabric ++ hostServices.duplicates)
             ++ map (message: {
               assertion = false;
               message = "${name}/${instanceName}: Cilium devices: ${message}";
@@ -1461,15 +1478,37 @@
                     inherit isServer kubeapiPort supervisorPort beaconPort;
                     inherit (distro) supervisor;
                     inherit (settings.firewall) kubeletFromPods;
+                    # DP-K20: a scraper reads the declared node ports;
+                    # DP-K24: pods reach a host service of THIS node
+                    hostServiceRows =
+                      map (scraper: {
+                        name = "scrape-${scraper.machine}";
+                        ports = scraper.nodePorts;
+                        from = ["scraper-${scraper.machine}"];
+                      }) (builtins.filter (scraper: scraper.nodePorts != [] && scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
+                      ++ map (endpoint: {
+                        name = "host-service-${endpoint.name}";
+                        ports = [endpoint.port];
+                        from = ["pods"];
+                        inherit (endpoint) protocol;
+                      }) (builtins.filter (endpoint: endpoint.machine == machine.name) hostServices.endpoints);
                   };
-                  sources = {
-                    members = addrs roleMembers;
-                    servers = addrs serverMembers;
-                    pods = {
-                      v4 = nonNull [resolvedCidrs.podCIDRv4];
-                      v6 = nonNull [resolvedCidrs.podCIDRv6];
-                    };
-                  };
+                  sources =
+                    {
+                      members = addrs roleMembers;
+                      servers = addrs serverMembers;
+                      pods = {
+                        v4 = nonNull [resolvedCidrs.podCIDRv4];
+                        v6 = nonNull [resolvedCidrs.podCIDRv6];
+                      };
+                    }
+                    // lib.listToAttrs (map (scraper: {
+                      name = "scraper-${scraper.machine}";
+                      value = {
+                        v4 = [scraper.address.ipv4];
+                        v6 = [scraper.address.ipv6];
+                      };
+                    }) (builtins.filter (scraper: scraper.address != null) hostServices.scrapers));
                 };
               extraForwardRules = ''
                 iifname { "cilium*", "lxc*" } accept
@@ -1668,6 +1707,8 @@ in {
         "edge"
         # DP-K22: the Lease of a floating-ip instance on this cluster
         "floating_ip"
+        # DP-K20, DP-K24: what the fleet's host services ask and offer
+        "host_service"
       ];
       out = ["kube_cluster"];
     };

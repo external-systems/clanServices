@@ -329,15 +329,15 @@ in {
         provider.succeed(f"curl -s -X POST -d '{json.dumps(settings)}' {MOCK}/_control >/dev/null")
 
     def lease():
-        out = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get lease floating-ip-web-ip -o json"))
-        return out.get("spec", {}).get("holderIdentity") or "", (out["metadata"].get("annotations") or {}).get("floating-ip.clan.lol/placed-on") or ""
+        data = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o json")).get("data") or {}
+        return data.get("holderIdentity") or "", data.get("placedOn") or ""
 
     def holds():
         """Which borders announce the entry."""
         return sorted(name for name, node in nodes.items() if node.is_up() and "held" in node.succeed("edge-entry status web"))
 
     def served(count=10):
-        out = provider.succeed(f"for i in $(seq {count}); do curl -s -m 3 -o /dev/null -w '%{{http_code}}\\n' --interface {C4} {URL}/hostname; done; true")
+        out = provider.succeed(f"for i in $(seq {count}); do curl -s -m 3 -o /dev/null -w '%{{http_code}}\\n' --interface {C4} {URL}/hostname || true; done")
         return out.split().count("200")
 
     def placed_on(name, limit):
@@ -381,7 +381,7 @@ in {
             beta.succeed(f"systemctl stop {UNIT}")
             alpha.wait_until_succeeds(f"test $({KUBECTL} get nodes --no-headers | grep -c ' Ready ') -eq 2", timeout=900)
             alpha.wait_until_succeeds(f"{KUBECTL} get ciliumloadbalancerippools public", timeout=600)
-            alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system get lease floating-ip-web-ip", timeout=300)
+            alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip", timeout=300)
             print_versions(alpha, ["kernel", "k3s", "cilium", "frr"])
             alpha.succeed(f"{KUBECTL} apply -f /etc/floating-ip/workload.json")
             alpha.wait_until_succeeds(f"test $({KUBECTL} get pods -l app=web --field-selector status.phase=Running --no-headers | wc -l) -eq 2", timeout=600)
@@ -391,7 +391,7 @@ in {
             beta.succeed(f"systemctl start {UNIT}")
             time.sleep(20)
             fact("F02 a second healthy candidate takes nothing from a healthy holder", moves() == ["alpha"] and lease() == ("alpha", "alpha") and holds() == ["alpha"], f"moves {moves()}; lease {lease()}; held by {holds()}")
-            fact("F03 the node's own identity reads the Lease and nothing else of the kind", beta.succeed("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get lease floating-ip-web-ip -o name").strip() == "lease.coordination.k8s.io/floating-ip-web-ip" and beta.execute("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get leases")[0] != 0)
+            fact("F03 the node's own identity reads the lock and no other object of the kind", beta.succeed("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get configmap floating-ip-web-ip -o name").strip() == "configmap/floating-ip-web-ip" and beta.execute("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get configmap cilium-config")[0] != 0)
             print("FLOATING_IP_UP_OK")
 
         with subtest("a rollout of the backends moves nothing"):
@@ -423,7 +423,7 @@ in {
             # alpha's border loses every backend: its edge sessions go
             alpha.succeed("systemctl stop frr.service")
             # past the debounce, the Lease goes to beta; the move fails
-            got = seconds_until(alpha, f"{KUBECTL} -n kube-system get lease floating-ip-web-ip -o jsonpath='{{.spec.holderIdentity}}' | grep -x beta", limit=90)
+            got = seconds_until(alpha, f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o jsonpath='{{.data.holderIdentity}}' | grep -x beta", limit=90)
             time.sleep(15)
             verdict("F30 with the provider down nothing moves, whoever holds the Lease", moves() == before and "beta" not in holds(), f"lease to beta after {got} s; moves {moves()}; held by {holds()}; lease {lease()}")
             mock(down=False)

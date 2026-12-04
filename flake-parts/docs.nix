@@ -53,6 +53,7 @@ _: {
             {netif = "services/netif.md";}
             {routed-fabric = "services/routed-fabric.md";}
             {edge = "services/edge.md";}
+            {floating-ip = "services/floating-ip.md";}
             {remote-builder = "services/remote-builder.md";}
           ];
         }

@@ -1,9 +1,12 @@
-# floating-ip: the floating address mover (design)
+# floating-ip: the floating address mover
 
-Status: `planned` (owner, 2026-11-30, `specs/use-cases.md` T24); built
-in part 2 (`specs/part2-plan.md` slice 9). A prototype holds in VMs
-(round 3, `specs/evidence/2026-11-30/run-q.md`). Contract row: DP-K22
-(`specs/data-plane-contract.md`); limit L11.
+Status: `built` as the `floating-ip` clan service
+(`services/floating-ip/`, part 2 slice 9; owner, 2026-11-30,
+`specs/use-cases.md` T24). The proofs are the `floating-ip` suite and
+`checks.floating-ip-contract` (§9). The prototype held in VMs before
+the build (round 3, `specs/evidence/2026-11-30/run-q.md`). Contract
+row: DP-K22 (`specs/data-plane-contract.md`); limit L11. §9 says what
+the service does differently from §3 to §6.
 
 ## 1. The job
 
@@ -137,3 +140,37 @@ move on real machines after part 2 (field check, `specs/part2-plan.md`
 Times: the decider's part of a failover is 14 to 18 s (crash, backend
 loss; run Q). The provider's switch comes on top: Hetzner Robot takes
 90 to 110 s (limit L11), so `move` gets a timeout above 110 s there.
+
+## 9. As built (part 2, slice 9)
+
+| Item | How the service does it |
+|---|---|
+| Role and settings (§3) | Role `candidate`. `entry` (the `floating` entry of the machine's `edge` instance), `addresses` (as the provider names them), `target` per candidate, `provider.kind` (`hcloud`, `hrobot`) or `provider.command` (any program of the contract), `provider.endpoint`, `provider.credentials`, `provider.timeout`, `lease.*`, `releaseAfter`, `healthyFor`, `takeoverGrace`, `verifyEvery`. Inventory settings are JSON, so a provider is a kind or a command, not a package |
+| Eval assertions | A candidate is a border of an edge instance; the entry is `floating` there and names the candidate; the candidates agree on provider, entry, addresses and lease; `renewDeadline` is below `duration` |
+| The lock | A ConfigMap `floating-ip-<instance>` in `kube-system` whose data holds a Lease's fields (`holderIdentity`, `renewTime`, `leaseDurationSeconds`, `leaseTransitions`, `placedOn`). Written with `replace`, which carries the resource version: of two writers one loses, as with a Lease. **Not a Lease:** the API server's NodeRestriction admission plugin refuses a node identity every Lease outside `kube-node-lease`, whatever RBAC says (found by the first boot of the suite) |
+| The cluster's side | The kube services read the `floating_ip` export and render, in the bundle, that ConfigMap (no data) and a Role and RoleBinding in `kube-system`: the candidate nodes may `get` and `update` exactly that object. Nobody may create one |
+| The decider's identity | The node's own kubelet identity (`system:node:<name>`). No kubeconfig is minted and no secret is added: §3's "small kubeconfig" is not needed |
+| Health (§4 item 3) | The node is Ready (the node reads its own object) and the border's edge table holds at least one BGP route inside the entry |
+| The entry follows the provider | The border holds the entry (`edge-entry hold`) once the provider points at it, and just before its own `move`. It releases it when the lock's `placedOn` names another node. A border that cannot read the lock asks the provider itself, at most once a minute, and releases only when the provider answers and points elsewhere. Nobody answers: it stays (fail static) |
+| Credentials | A shared clan var per instance with prompts (hcloud: `token`; hrobot: `user`, `password`), handed to the provider by `LoadCredential`. `provider.credentials` names other files |
+| Programs (§6) | `floating-ip-decider`, `floating-ip-hcloud` or `floating-ip-hrobot` (one source, `providers.py`). The mock API (`mock_api.py`) is test code: the suite runs it on the provider machine and points `hcloud` at it. There is no separate `floating-ip-fake` program |
+| The pool | The cluster declares the entry's blocks as a pool with `public = true` by hand, as for every edge entry. The kube services do not derive a pool from the export |
+
+Proofs:
+
+| Id | What (`floating-ip` suite, mock provider) |
+|---|---|
+| F01, F02 | The first healthy candidate takes the Lease, moves the address and holds the entry; a second healthy candidate takes nothing |
+| F03 | The node's identity reads its lock and no other ConfigMap of the namespace |
+| F10 | A rollout of the backends moves nothing |
+| F20, F21 | The cluster does not answer for 45 s: no move, the address is served; afterwards the incumbent keeps it |
+| F30, F31, F32 | Holder unhealthy and provider down: nothing moves; provider back: one move to the healthy candidate, one border holds the entry; the old holder takes nothing back |
+| F40 | The holder dies: the other candidate serves the address after one move |
+
+`checks.floating-ip-contract`: every command and failure case of both
+providers against the mock (26 cases).
+
+Open: the real API calls (§8); a partition in which the old holder
+keeps its edge tunnels and reaches neither the cluster nor the provider
+keeps announcing the entry until one of them answers.
+

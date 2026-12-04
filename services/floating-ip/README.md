@@ -6,7 +6,7 @@ Service keeps one address when a node dies. Contract:
 
 A floating address is an `edge` entry of kind `floating`
 (`services/edge`). A candidate is a border of that edge instance and a
-node of a cluster: the lock is a Kubernetes Lease.
+node of a cluster: the lock lives in the cluster.
 
 ```nix
 inventory.instances.web-ip = {
@@ -29,16 +29,16 @@ inventory.instances.web-ip = {
 
 | Rule | Meaning |
 |---|---|
-| Lock | Only the holder of the Lease `floating-ip-<instance>` moves the address. Two holders cannot exist |
+| Lock | Only the holder of the lock `floating-ip-<instance>` moves the address. Two holders cannot exist. The lock is a ConfigMap with a Lease's fields: a node's own identity may not write a Lease |
 | Health | The node is Ready and a backend announces the entry to this border |
 | Debounce | A holder gives up after `releaseAfter` (10 s) of bad health; a candidate takes over after `healthyFor` (4 s) of good health |
 | Fail static | The provider or the cluster does not answer: the address stays |
 | The provider is the truth | The holder reads where the address points and moves it only when that differs |
-| The entry follows | The border holds the entry (`edge-entry hold`) while the provider points at it, and releases it when the Lease says it points elsewhere |
+| The entry follows | The border holds the entry (`edge-entry hold`) while the provider points at it, and releases it when the lock says it points elsewhere |
 
 The decider needs no secret for the cluster: the node's own kubelet
-identity may read and update exactly its instance's Lease. The cluster's
-bundle holds the Lease and that right.
+identity may read and update exactly its instance's lock. The cluster's
+bundle holds the lock and that right.
 
 ## Providers
 

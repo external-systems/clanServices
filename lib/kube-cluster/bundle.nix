@@ -21,6 +21,7 @@
   yaml = import ./yaml.nix {inherit lib;};
   bgpLib = import ./bgp.nix {inherit lib;};
   meshLib = import ./mesh.nix {inherit lib;};
+  hostServices = import ./host-services.nix {inherit lib;};
 
   boolStr = b:
     if b
@@ -585,7 +586,11 @@ in rec {
   # connections and their replies pass). It is the guard on a link that
   # is a Cilium device, where eBPF hands a packet to a local pod before
   # netfilter sees it (probe P1). Probe P2 proved this exact object.
-  mkOutsidePolicyResource = {manifestLabels}: {
+  mkOutsidePolicyResource = {
+    manifestLabels,
+    # DP-K20: the members that scrape pods directly, as /32 and /128
+    podScrapers ? [],
+  }: {
     metadata.labels = manifestLabels;
     spec = {
       description = "No pod takes traffic from outside the cluster unless it, or its namespace, is labelled ${outsideLabel.key}=${outsideLabel.value}.";
@@ -605,7 +610,28 @@ in rec {
         ingress = false;
         egress = false;
       };
-      ingressDeny = [{fromEntities = ["world"];}];
+      # With a scraper the guard names every address but the
+      # scrapers'; `clan-scrape-pods` and `clan-scrape-ports` then
+      # narrow them. The three are rendered together or not at all: the
+      # exception alone opens every pod to the scraper
+      # (specs/host-services.md §3).
+      ingressDeny =
+        if podScrapers == []
+        then [{fromEntities = ["world"];}]
+        else [
+          {
+            fromCIDRSet = [
+              {
+                cidr = "0.0.0.0/0";
+                except = builtins.filter (range: !(lib.hasInfix ":" range)) podScrapers;
+              }
+              {
+                cidr = "::/0";
+                except = builtins.filter (lib.hasInfix ":") podScrapers;
+              }
+            ];
+          }
+        ];
     };
   };
 
@@ -625,12 +651,142 @@ in rec {
   #     limits (a NAT64 translator's /96, a router's zones that are no
   #     part of the fabric). A pod with the host's network is the host,
   #     not a pod: it is not selected.
+  #   - clan-scrape-pods, clan-scrape-ports (DP-K20): with a member
+  #     that scrapes pods, only pods labelled `clan.lol/scrape=true` (or
+  #     in a namespace so labelled) answer it, on the declared ports
+  #     only; no UDP, no ping;
+  #   - clan-host-service-<name> (DP-K24): no pod reaches a host
+  #     service unless its NAMESPACE is labelled `clan.lol/to-<name>=allow`
+  #     (a pod label alone does not pass: whoever may create a pod could
+  #     set it).
   mkGuardPolicies = {
     manifestLabels,
     outsidePolicy ? true,
     offLimits ? [],
-  }:
-    lib.optional outsidePolicy ({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels;})
+    podScrapers ? [],
+    podPorts ? [],
+    # [{ name; port; protocol; onNode; address = { ipv4; ipv6; }; }]
+    hostEndpoints ? [],
+  }: let
+    noDeny = {
+      ingress = false;
+      egress = false;
+    };
+    scraping = outsidePolicy && podScrapers != [];
+  in
+    lib.optional outsidePolicy ({name = "clan-outside-to-pods";}
+      // mkOutsidePolicyResource {
+        inherit manifestLabels;
+        podScrapers = lib.optionals scraping podScrapers;
+      })
+    ++ lib.optionals scraping [
+      {
+        name = "clan-scrape-pods";
+        metadata.labels = manifestLabels;
+        spec = {
+          description = "A scraper reaches only pods labelled clan.lol/scrape=true (pod or namespace).";
+          endpointSelector.matchExpressions = [
+            {
+              key = "clan.lol/scrape";
+              operator = "NotIn";
+              values = ["true"];
+            }
+            {
+              key = "io.cilium.k8s.namespace.labels.clan.lol/scrape";
+              operator = "NotIn";
+              values = ["true"];
+            }
+          ];
+          enableDefaultDeny = noDeny;
+          ingressDeny = [{fromCIDR = podScrapers;}];
+        };
+      }
+      {
+        name = "clan-scrape-ports";
+        metadata.labels = manifestLabels;
+        spec = {
+          description = "A scraper reaches only the declared pod ports.";
+          endpointSelector = {};
+          enableDefaultDeny = noDeny;
+          ingressDeny = [
+            {
+              fromCIDR = podScrapers;
+              toPorts = [
+                {
+                  ports =
+                    hostServices.outsidePorts podPorts
+                    ++ [
+                      {
+                        port = "1";
+                        endPort = 65535;
+                        protocol = "UDP";
+                      }
+                    ];
+                }
+              ];
+            }
+            {
+              fromCIDR = podScrapers;
+              icmps = [
+                {
+                  fields = [
+                    {
+                      type = 8;
+                      family = "IPv4";
+                    }
+                    {
+                      type = 128;
+                      family = "IPv6";
+                    }
+                  ];
+                }
+              ];
+            }
+          ];
+        };
+      }
+    ]
+    ++ map (endpoint: let
+      ports = [
+        {
+          ports = [
+            {
+              port = toString endpoint.port;
+              protocol = lib.toUpper endpoint.protocol;
+            }
+          ];
+        }
+      ];
+    in {
+      name = "clan-host-service-${endpoint.name}";
+      metadata.labels = manifestLabels;
+      spec = {
+        description = "No pod reaches the host service ${endpoint.name} unless its namespace is labelled clan.lol/to-${endpoint.name}=allow.";
+        endpointSelector.matchExpressions = [
+          {
+            key = "io.cilium.k8s.namespace.labels.clan.lol/to-${endpoint.name}";
+            operator = "NotIn";
+            values = ["allow"];
+          }
+        ];
+        enableDefaultDeny = noDeny;
+        egressDeny =
+          if endpoint.onNode
+          then [
+            {
+              toEntities = ["host" "remote-node"];
+              toPorts = ports;
+            }
+          ]
+          else [
+            {
+              toCIDR = ["${endpoint.address.ipv4}/32" "${endpoint.address.ipv6}/128"];
+              toPorts = ports;
+            }
+          ];
+      };
+    })
+    hostEndpoints
     ++ [
       {
         name = "clan-pods-off-limits";
@@ -757,7 +913,12 @@ in rec {
     pools ? {},
     # rke2: refuse `helm.cattle.io` objects
     refuseHelmCharts ? false,
+    # DP-K24 (specs/host-services.md §7.1): the TCP ports host services
+    # own on the nodes. A Service or a pod that claimed one would take
+    # every packet from the host socket, silently.
+    hostPorts ? [],
   }: let
+    portList = "[${lib.concatMapStringsSep ", " toString hostPorts}]";
     celOf = values: "[${lib.concatMapStringsSep ", " (value: "'${value}'") values}]";
     # Upstream's own match for "a Cilium annotation", and the `io.cilium`
     # aliases (pkg/annotation/k8s.go)
@@ -899,6 +1060,24 @@ in rec {
               messageExpression = "'Cilium annotations are not allowed on a pod or a namespace (they can switch source verification off): ' + variables.foreign.join(', ')";
             }
           ])
+      ]
+      ++ lib.optionals (hostPorts != []) [
+        (validating "clan-host-ports-services" services [] [
+          {
+            expression = "!has(object.spec.ports) || object.spec.ports.all(p, !has(p.nodePort) || !(p.nodePort in ${portList}))";
+            message = "a nodePort of this Service is a port a host service owns on the nodes (${portList}): the Service would take its packets";
+          }
+          {
+            expression = "!(${isLb}) || !has(object.spec.ports) || object.spec.ports.all(p, !(p.port in ${portList}))";
+            message = "a port of this LoadBalancer Service is a port a host service owns on the nodes (${portList})";
+          }
+        ])
+        (validating "clan-host-ports-pods" (rules ["pods"]) [] [
+          {
+            expression = "(object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])).all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || !(p.hostPort in ${portList})))";
+            message = "a hostPort of this pod is a port a host service owns on the nodes (${portList})";
+          }
+        ])
       ]
       ++ lib.optional refuseHelmCharts (validating noHelmName [
           {
@@ -1287,6 +1466,8 @@ in rec {
     admissionPools ? {},
     # DP-K15: rke2 cannot switch its helm controller off
     refuseHelmCharts ? false,
+    # DP-K24: the TCP ports host services own on the nodes
+    hostPorts ? [],
     # DP-K25, DP-K8: the destinations toward which a pod keeps its own
     # address (the BPF ip-masq-agent's `nonMasqueradeCIDRs`): the native
     # ranges and the fabric's ranges, both families. Toward everything
@@ -1296,7 +1477,7 @@ in rec {
     nonMasqueradeCIDRs ? null,
     # the ConfigMap the shipped manifest reads (org-pkgs lib.cilium)
     ipMasqConfigMap ? "ip-masq-agent",
-    # DP-K22: the Leases of the `floating-ip` instances whose candidates
+    # DP-K22: the locks of the `floating-ip` instances whose candidates
     # are nodes of this cluster, [{ name; nodes; }]. Each is rendered
     # with the right of exactly those nodes to hold it.
     nodeLeases ? [],
@@ -1446,12 +1627,15 @@ in rec {
               data.config = builtins.toJSON {inherit nonMasqueradeCIDRs;};
             };
           }
-          # DP-K22: a Lease per floating-ip instance. It exists from the
-          # bundle (no spec: the holder's fields are the decider's), so
-          # no node needs the right to create one; the named nodes may
-          # read and update exactly this Lease.
+          # DP-K22: the lock of a floating-ip instance, a ConfigMap whose
+          # data holds a Lease's fields. A node's own identity may not
+          # write a Lease outside `kube-node-lease` (the NodeRestriction
+          # admission plugin refuses it whatever RBAC says); a ConfigMap
+          # it may. It exists from the bundle (no data: the fields are
+          # the decider's), so no node needs the right to create one; the
+          # named nodes may read and update exactly this object.
           ++ map (lease: {
-            "coordination.k8s.io"."v1".Lease.${lease.name}.metadata = {
+            "core"."v1".ConfigMap.${lease.name}.metadata = {
               namespace = "kube-system";
               labels = manifestLabels;
             };
@@ -1462,8 +1646,8 @@ in rec {
               };
               rules = [
                 {
-                  apiGroups = ["coordination.k8s.io"];
-                  resources = ["leases"];
+                  apiGroups = [""];
+                  resources = ["configmaps"];
                   resourceNames = [lease.name];
                   verbs = ["get" "update"];
                 }
@@ -1501,7 +1685,7 @@ in rec {
           }
           # D78: every Service front carries source ranges
           ++ lib.optional (serviceSources != null) (mkServiceSourceResources {
-            inherit manifestLabels refuseHelmCharts;
+            inherit manifestLabels refuseHelmCharts hostPorts;
             sources = serviceSources;
             pools = admissionPools;
           })

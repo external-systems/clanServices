@@ -32,54 +32,58 @@ in {
     kubeletFromPods ? false,
     # the state beacon (D78); null: no row
     beaconPort ? null,
+    # DP-K20, DP-K24: rows for the fleet's host services, each with its
+    # own source class: [{ name; ports; from; protocol ? "tcp"; }]
+    hostServiceRows ? [],
   }:
-    lib.filter (row: row.on) [
-      {
-        # every member's HAProxy; pods through the `kubernetes` ClusterIP
-        # (the translation keeps the pod source)
-        name = "api";
-        ports = [kubeapiPort];
-        from = ["members" "pods"];
-        on = isServer;
-      }
-      {
-        # joins through the joiner's loopback HAProxy, and an rke2
-        # agent's tunnel (`kubectl logs` and `exec` ride it)
-        name = "supervisor";
-        ports = [supervisorPort];
-        from = ["members"];
-        on = isServer && supervisor;
-      }
-      {
-        # the API server reads logs and runs exec
-        name = "kubelet";
-        ports = [10250];
-        from = ["servers"] ++ lib.optional kubeletFromPods "pods";
-        on = true;
-      }
-      {
-        # Cilium's node-to-node health probe
-        name = "cilium-health";
-        ports = [4240];
-        from = ["members"];
-        on = true;
-      }
-      {
-        # etcd client and peer
-        name = "etcd";
-        ports = [2379 2380];
-        from = ["servers"];
-        on = isServer;
-      }
-      {
-        # the state beacon: the init decider on a server asks every
-        # member (D78)
-        name = "state-beacon";
-        ports = [beaconPort];
-        from = ["servers"];
-        on = beaconPort != null;
-      }
-    ];
+    lib.filter (row: row.on) (map (row: row // {on = true;}) hostServiceRows
+      ++ [
+        {
+          # every member's HAProxy; pods through the `kubernetes` ClusterIP
+          # (the translation keeps the pod source)
+          name = "api";
+          ports = [kubeapiPort];
+          from = ["members" "pods"];
+          on = isServer;
+        }
+        {
+          # joins through the joiner's loopback HAProxy, and an rke2
+          # agent's tunnel (`kubectl logs` and `exec` ride it)
+          name = "supervisor";
+          ports = [supervisorPort];
+          from = ["members"];
+          on = isServer && supervisor;
+        }
+        {
+          # the API server reads logs and runs exec
+          name = "kubelet";
+          ports = [10250];
+          from = ["servers"] ++ lib.optional kubeletFromPods "pods";
+          on = true;
+        }
+        {
+          # Cilium's node-to-node health probe
+          name = "cilium-health";
+          ports = [4240];
+          from = ["members"];
+          on = true;
+        }
+        {
+          # etcd client and peer
+          name = "etcd";
+          ports = [2379 2380];
+          from = ["servers"];
+          on = isServer;
+        }
+        {
+          # the state beacon: the init decider on a server asks every
+          # member (D78)
+          name = "state-beacon";
+          ports = [beaconPort];
+          from = ["servers"];
+          on = beaconPort != null;
+        }
+      ]);
 
   # The nft rules of the rows. sources = { <class> = { v4 = [..]; v6 = [..]; }; }.
   renderMatrix = {
@@ -95,7 +99,7 @@ in {
         from = lib.unique (lib.concatMap (class: sources.${class}.${key}) row.from);
       in
         lib.optionalString (from != [])
-        "${guard}${family} saddr ${setOf from} tcp dport ${portSet row.ports} accept";
+        "${guard}${family} saddr ${setOf from} ${row.protocol or "tcp"} dport ${portSet row.ports} accept";
     in
       lib.concatStringsSep "\n" (
         lib.filter (l: l != "") (lib.concatMap (row: [(line "ip" "v4" row) (line "ip6" "v6" row)]) rows)

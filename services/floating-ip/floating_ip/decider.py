@@ -8,7 +8,7 @@ config.json:
    "entry": "web", "entry_prefixes": ["203.0.113.10/32"], "vrf": "edge",
    "provider": ["/nix/store/...-floating-ip-hcloud/bin/floating-ip-hcloud"],
    "hold": ["edge-entry", "hold", "web"], "release": ["edge-entry", "release", "web"],
-   "lease": {"namespace": "kube-system", "name": "floating-ip-web",
+   "lease": {"namespace": "kube-system", "name": "floating-ip-web",  # a ConfigMap
              "duration": 15, "renew_deadline": 10, "tick": 2},
    "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/path",
    "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
@@ -30,7 +30,7 @@ Rules:
   `release_after` seconds; a candidate takes the Lease only after being
   healthy for `healthy_for` seconds.
 - The incumbent first: the holder records where the provider points
-  (`floating-ip.clan.lol/placed-on`). A lease that EXPIRED (not
+  (`placedOn` in the lock). A lease that EXPIRED (not
   released) goes at once to a candidate that read it all along; a
   candidate whose own API reads failed in the window waits
   `takeover_grace` seconds more (an API outage moves nothing).
@@ -54,7 +54,6 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 LEASE = CFG["lease"]["name"]
 NS = CFG["lease"]["namespace"]
 ME = CFG["node"]
-PLACED = "floating-ip.clan.lol/placed-on"
 PREFIXES = [ipaddress.ip_network(prefix, strict=False) for prefix in CFG["entry_prefixes"]]
 
 
@@ -117,22 +116,27 @@ def healthy():
 
 
 def read_lease():
-    code, out, err = kubectl("-n", NS, "get", "lease", LEASE, "-o", "json")
+    """The lock: a ConfigMap whose data holds a Lease's fields. A node's
+    own identity may not write a Lease outside `kube-node-lease` (the
+    NodeRestriction admission plugin), whatever RBAC says; a ConfigMap
+    it may, with a Role that names exactly this one."""
+    code, out, err = kubectl("-n", NS, "get", "configmap", LEASE, "-o", "json")
     if code != 0:
-        raise RuntimeError(f"lease unreadable: {err.strip()[:120]}")
+        raise RuntimeError(f"lock unreadable: {err.strip()[:120]}")
     return json.loads(out)
 
 
 def write_lease(obj, holder, placed=None):
+    data = obj.get("data") or {}
     if placed is not None:
-        obj.setdefault("metadata", {}).setdefault("annotations", {})[PLACED] = placed
-    spec = obj.setdefault("spec", {})
-    if holder and spec.get("holderIdentity") != holder:
-        spec["acquireTime"] = stamp(now())
-        spec["leaseTransitions"] = int(spec.get("leaseTransitions") or 0) + 1
-    spec["holderIdentity"] = holder
-    spec["leaseDurationSeconds"] = CFG["lease"]["duration"]
-    spec["renewTime"] = stamp(now())
+        data["placedOn"] = placed
+    if holder and data.get("holderIdentity") != holder:
+        data["acquireTime"] = stamp(now())
+        data["leaseTransitions"] = str(int(data.get("leaseTransitions") or 0) + 1)
+    data["holderIdentity"] = holder
+    data["leaseDurationSeconds"] = str(CFG["lease"]["duration"])
+    data["renewTime"] = stamp(now())
+    obj["data"] = data
     # `replace` carries the resourceVersion: a second writer loses
     code, _, err = kubectl("replace", "-f", "-", stdin=json.dumps(obj))
     return code == 0, err.strip()[:160]
@@ -211,12 +215,12 @@ def main():
                 if code == 0 and json.loads(out).get("target") != CFG["target"]:
                     anchor.release("the provider points elsewhere")
             continue
-        spec = lease.get("spec") or {}
-        holder = spec.get("holderIdentity")
+        spec = lease.get("data") or {}
+        holder = spec.get("holderIdentity") or None
         renew = spec.get("renewTime")
         age = None if renew is None else (now() - parse(renew)).total_seconds()
         expired = age is None or age > lease_cfg["duration"]
-        placed = (lease.get("metadata", {}).get("annotations") or {}).get(PLACED)
+        placed = spec.get("placedOn")
         if holder == ME:
             if not ok and t - bad_since >= release_after:
                 good, err = write_lease(lease, "")

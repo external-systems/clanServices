@@ -17,6 +17,9 @@ in rec {
       kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
       routed_fabric = ./routed-fabric-interface.nix;
       fabric_origin = ./fabric-origin-interface.nix;
+      # specs/host-services.md §8: what a service on a machine asks of
+      # a cluster and offers to it
+      host_service = ../../lib/host-service-interface.nix;
     };
   };
 

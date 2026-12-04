@@ -1010,3 +1010,14 @@ fabric and the IfState base existed. Each one is still relied on.
   generator's `$in` and `$out` exist only while it runs.
 - `kubectl apply -f` refuses a bare JSON array; it takes multi-document
   YAML or a `v1/List`.
+
+## Kubernetes: what a node's own identity may write
+
+- The NodeRestriction admission plugin refuses a node identity
+  (`system:node:<name>`) every Lease outside the namespace
+  `kube-node-lease`: "can only access leases in the kube-node-lease
+  namespace". A Role that names the Lease does not help: admission
+  runs after authorization (the `floating-ip` suite's first boot).
+- A ConfigMap is not restricted that way: with a Role that names it, a
+  node reads and updates exactly that ConfigMap and no other (suite
+  `floating-ip`, F01, F03). The `floating-ip` lock is such a ConfigMap.

@@ -17,6 +17,9 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `lib/gateway/`), `edge` (edge ECMP, `specs/edge-ecmp.md` §10: roles
   `border` and `backend`; the kube services read its export for
   Cilium's `devices`; a public pool is no fabric space)).
+  `floating-ip` (`specs/floating-ip.md` §9: role `candidate`, the
+  decider and providers in `floating_ip/*.py`; the kube bundle holds its
+  Lease and the candidate nodes' right to it).
   `remote-builder` has an own sshd per instance and is untrusted by
   default (`specs/remote-builder.md`).
   netif's network step is one transaction, `services/netif/apply.py`

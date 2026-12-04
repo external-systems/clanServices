@@ -60,6 +60,12 @@ in rec {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
     };
+    # Host services and the cluster: a member that scrapes, pods that
+    # push to a member and to a node (specs/host-services.md).
+    rke2-host-services = {
+      imports = [./tests/vm/host-services.nix];
+      inherit clan;
+    };
     # Edge ECMP on the service code: a floating entry on two borders,
     # spread over the backends (specs/edge-ecmp.md).
     rke2-edge = {

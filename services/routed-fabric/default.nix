@@ -732,9 +732,26 @@
         ];
       };
 
+    # specs/host-services.md §3, §5 (DP-K20, DP-K25): a member that
+    # scrapes pods, or that pods push to, needs the way back to those
+    # pods: the pod routes of the clusters its `host_service` export
+    # names, and nothing else of them (no Service route, no `admin`).
+    hostServicesOf = name:
+      builtins.filter (value: value != null) (
+        map (value: value.host_service or null) (lib.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports))
+      );
+    hostServiceClusters = name:
+      lib.unique (
+        lib.concatMap (
+          hostService:
+            lib.optionals (hostService.scrape.podPorts != []) hostService.scrape.clusters
+            ++ lib.concatMap (endpoint: endpoint.fromClusters) (lib.attrValues hostService.endpoints)
+        ) (hostServicesOf name)
+      );
     consumptionRoutes = name: let
       access = allMachines.${name}.settings.access;
       includePods = isKubernetes name || access == "admin";
+      hostServicePods = lib.concatMap (facts: (clusterRoutes facts).pods) (builtins.filter (facts: lib.elem facts.name (hostServiceClusters name)) clusterList);
       includeServices = access == "admin" && !isKubernetes name;
       localFacts = builtins.filter (facts: facts.members ? ${name}) clusterList;
       fullPeering = lib.all (facts: (facts.mesh.peers or null) == null) localFacts;
@@ -774,7 +791,10 @@
       hosts = [];
       hostPools = loopbackPools;
       inherit vips;
-      pods = lib.optionals includePods accessibleRoutes.pods;
+      pods =
+        if includePods
+        then accessibleRoutes.pods
+        else hostServicePods;
       services = lib.optionals includeServices accessibleRoutes.services;
       # every other member's fabric origin: a pod that answers a router
       # zone's host needs the route back; and for an `admin` leaf the
@@ -1697,6 +1717,28 @@
       upstream6 = map (peer: peer.address) (
         builtins.filter (peer: ip.isIpv6 peer.address) upstreamPeers
       );
+      # DP-K24 (specs/host-services.md §4): what this machine offers to
+      # a cluster's pods, when it is a member and no node of it. One row
+      # per endpoint: the cluster's pod CIDRs, the port, on the fabric
+      # links only. (On a node the kube service renders the row.)
+      hostServiceRules = lib.concatMapStrings (
+        hostService:
+          lib.concatStrings (
+            lib.mapAttrsToList (
+              _: endpoint: let
+                pods = lib.concatMap (facts: [facts.network.podCIDRv4 facts.network.podCIDRv6]) (
+                  builtins.filter (facts: lib.elem facts.name endpoint.fromClusters && !(facts.members ? ${machine.name})) clusterList
+                );
+                rule = family: ranges:
+                  lib.optionalString (ranges != [] && interfaceNames != []) ''
+                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } ${endpoint.protocol} dport ${toString endpoint.port} accept
+                  '';
+              in
+                rule "ip" (builtins.filter (range: range != null && !(isV6 range)) pods) + rule "ip6" (builtins.filter (range: range != null && isV6 range) pods)
+            )
+            hostService.endpoints
+          )
+      ) (hostServicesOf machine.name);
       upstreamFirewallRules =
         lib.optionalString (upstream4 != []) ''
           ip saddr { ${lib.concatStringsSep ", " upstream4} } tcp dport 179 accept
@@ -2665,6 +2707,7 @@
             # `probe-fabric-session`.
             extraInputRules =
               upstreamFirewallRules
+              + hostServiceRules
               + lib.concatMapStrings (adjacency: ''
                 iifname "${adjacency.name}" ip saddr ${adjacency.remote.ipv4} ip daddr ${adjacency.local.ipv4} tcp dport 179 accept
                 iifname "${adjacency.name}" ip saddr ${adjacency.remote.ipv4} ip daddr ${adjacency.local.ipv4} udp dport 3784 ip ttl 255 accept
@@ -2821,6 +2864,7 @@ in {
         "netif"
         "kube_cluster"
         "fabric_origin"
+        "host_service"
       ];
       out = [
         "networking"
