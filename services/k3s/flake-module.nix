@@ -105,10 +105,6 @@ in rec {
       imports = [./tests/vm/clustermesh-nodeport.nix];
       inherit clan;
     };
-    k3s-clustermesh-external = {
-      imports = [./tests/vm/clustermesh-external.nix];
-      inherit clan;
-    };
     k3s-clustermesh-selective = {
       imports = [./tests/vm/clustermesh-selective.nix];
       inherit clan;

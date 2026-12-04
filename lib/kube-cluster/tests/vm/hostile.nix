@@ -73,7 +73,6 @@
       "192.0.2.144/28"
       "fd20:db8:3::/112"
     ];
-    serviceSelector."clan.lol/pool" = "owned";
     delivery = "node-bgp";
     owner = "alpha";
   };

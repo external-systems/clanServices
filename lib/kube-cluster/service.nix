@@ -262,7 +262,6 @@
       map (m: {
         inherit (m) machineName;
         inherit (memberAddr m.machineName) ipv4 ipv6;
-        inherit (m.settings) poolBlocks;
       })
       roleMembers
     );
@@ -416,7 +415,7 @@
     };
 
     # The cert SANs (D60) — every exported member address, the published
-    # endpoint set, the fan-in name and the external dnsName.
+    # endpoint set and the fan-in name.
     meshSans = {
       dns = meshResolved.sanDns;
       ip = meshResolved.sanIps;
@@ -459,21 +458,13 @@
             inherit (p) blocks serviceSelector;
             owner = null;
           }
-          // (
-            if dp.effectivePools ? ${name}
-            then {
-              scope = "cluster-global";
-              inherit (dp.effectivePools.${name}) delivery;
-              # D75: routed-fabric lets only the owner originate a
-              # node-bgp pool. resolvePools keeps blocks and selector
-              # only, so the owner comes from the declared pool.
-              owner = dp.effectivePools.${name}.owner or null;
-            }
-            else {
-              scope = "per-machine";
-              delivery = "node-fate-bound";
-            }
-          )
+          // {
+            inherit (dp.effectivePools.${name}) delivery;
+            # D75: routed-fabric lets only the owner originate a
+            # node-bgp pool. resolvePools keeps blocks and selector
+            # only, so the owner comes from the declared pool.
+            owner = dp.effectivePools.${name}.owner or null;
+          }
       )
       resolvedPools;
   in {
@@ -786,9 +777,8 @@
           else null;
         # DP-K21: a requested address lies in the pool the Service names
         admissionPools = lib.mapAttrs' (poolName: pool:
-          lib.nameValuePair (pool.serviceSelector."clan.lol/pool" or poolName) {
-            inherit (pool) blocks;
-            public = pool.public or false;
+          lib.nameValuePair poolName {
+            inherit (pool) blocks public;
           })
         resolvedPools;
         refuseHelmCharts = distro.refuseHelmCharts or false;
@@ -1199,6 +1189,29 @@
                 resolvedCidrs.serviceCIDRv4
                 resolvedCidrs.serviceCIDRv6
               ];
+              # DP-K21: what the members hold themselves: their node
+              # addresses and every static address of their netif links
+              nodeAddresses = let
+                host = address: let
+                  plain = builtins.head (lib.splitString "/" address);
+                in "${plain}/${
+                  if lib.hasInfix ":" plain
+                  then "128"
+                  else "32"
+                }";
+              in
+                lib.unique (
+                  lib.concatMap (
+                    m: let
+                      addr = memberAddr m.machineName;
+                    in
+                      map host (lib.filter (a: a != null) [addr.ipv4 addr.ipv6])
+                      ++ lib.concatMap (
+                        value: lib.concatMap (link: map host (link.addresses or [])) (builtins.attrValues (value.netif.links or {}))
+                      ) (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "netif" && scope.machineName == m.machineName) exports))
+                  )
+                  roleMembers
+                );
             })
             # D9: a fabric-allocated node ASN equal to the cluster's Cilium
             # ASN makes the Cilium→FRR `::1` session accidental iBGP.

@@ -1036,8 +1036,9 @@ in {
       defaultLbIpam = ciliumConfigData."default-lb-service-ipam";
     };
     expected = {
-      nodeIpam = "true";
-      defaultLbIpam = "nodeipam";
+      # DP-K21: LB-IPAM pools only
+      nodeIpam = "false";
+      defaultLbIpam = "lbipam";
     };
   };
 
@@ -1342,7 +1343,7 @@ in {
       alphaMember = kubeClusterExport.members.alpha;
       betaTopology = kubeClusterExport.members.beta.topology;
       poolNames = builtins.attrNames kubeClusterExport.pools;
-      alphaPool = kubeClusterExport.pools.alpha;
+      fabricPool = removeAttrs kubeClusterExport.pools.rke2-fabric ["blocks"];
     };
     expected = {
       schemaVersion = 1;
@@ -1359,7 +1360,6 @@ in {
         nodePort = null;
         replicas = 2;
         vip4 = "172.16.1.79";
-        dnsName = null;
         loadBalancerClass = "io.cilium/bgp-control-plane";
         published = ["https://172.16.1.79:2379"];
       };
@@ -1414,21 +1414,12 @@ in {
         region = "rke2";
         zone = "dc2";
       };
-      poolNames = [
-        "alpha"
-        "beta"
-        "gamma"
-        "rke2-fabric"
-      ];
-      alphaPool = {
-        blocks = [
-          "10.42.0.1/32"
-          "fd10:42::1/128"
-        ];
-        serviceSelector."clan.lol/pool" = "alpha";
+      # DP-K21: no pool of node addresses; the fabric pool only
+      poolNames = ["rke2-fabric"];
+      fabricPool = {
+        serviceSelector."clan.lol/pool" = "rke2-fabric";
         owner = null;
-        scope = "per-machine";
-        delivery = "node-fate-bound";
+        delivery = "shared-bgp";
       };
     };
   };
@@ -1781,7 +1772,6 @@ in {
           nodePort = null;
           replicas = 2;
           vip4 = "172.16.1.79";
-          dnsName = null;
           loadBalancerClass = "io.cilium/bgp-control-plane";
           published = ["https://172.16.1.79:2379"];
         };
@@ -1791,7 +1781,6 @@ in {
         nodePort = null;
         replicas = 2;
         vip4 = "172.16.2.79";
-        dnsName = null;
         loadBalancerClass = "io.cilium/bgp-control-plane";
         published = ["https://172.16.2.79:2379"];
       };

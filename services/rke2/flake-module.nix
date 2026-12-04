@@ -100,10 +100,6 @@ in rec {
       imports = [./tests/vm/clustermesh-nodeport.nix];
       inherit clan;
     };
-    rke2-clustermesh-external = {
-      imports = [./tests/vm/clustermesh-external.nix];
-      inherit clan;
-    };
     rke2-clustermesh-selective = {
       imports = [./tests/vm/clustermesh-selective.nix];
       inherit clan;

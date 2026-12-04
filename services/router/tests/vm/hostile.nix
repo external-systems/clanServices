@@ -536,8 +536,10 @@ in {
                 # its last advertisement (lifetime 0) withdraws the
                 # default router. The ISP's own sender announces again.
                 isp.succeed("systemctl stop rogue-ra; systemctl restart radvd")
-            # the default route and the delegation still work
-            client.wait_until_succeeds(f"ping -6 -c 1 -W 3 {ISP}", timeout=90)
+            # The default route and the delegation still work. Asked from
+            # the servers zone: the home client took the intruder's rogue
+            # advertisement in an earlier phase (R16).
+            node.wait_until_succeeds(f"curl -sS --max-time 5 'http://[{ISP}]/'", timeout=90)
 
         with subtest("wan: a declared WAN port answers; its neighbour, odd ICMP types and an echo flood do not"):
             router.succeed("systemctl start wanport.service")

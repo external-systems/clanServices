@@ -299,13 +299,11 @@
       (mkEvaled (lib.recursiveUpdate transportInventory {
         instances.k3s.roles.server.settings.pools.owned = {
           blocks = ["192.0.2.128/28"];
-          serviceSelector."clan.lol/pool" = "owned";
           delivery = "node-bgp";
           owner = "beta";
         };
         instances.k3s.roles.agent.settings.pools.owned = {
           blocks = ["192.0.2.128/28"];
-          serviceSelector."clan.lol/pool" = "owned";
           delivery = "node-bgp";
           owner = "beta";
         };
@@ -1132,8 +1130,9 @@ in {
       defaultLbIpam = ciliumConfigData."default-lb-service-ipam";
     };
     expected = {
-      nodeIpam = "true";
-      defaultLbIpam = "nodeipam";
+      # DP-K21: LB-IPAM pools only
+      nodeIpam = "false";
+      defaultLbIpam = "lbipam";
     };
   };
 
@@ -1360,7 +1359,7 @@ in {
       alphaMember = kubeClusterExport.members.alpha;
       betaTopology = kubeClusterExport.members.beta.topology;
       poolNames = builtins.attrNames kubeClusterExport.pools;
-      gammaPool = kubeClusterExport.pools.gamma;
+      fabricPool = removeAttrs kubeClusterExport.pools.k3s-fabric ["blocks"];
     };
     expected = {
       schemaVersion = 1;
@@ -1377,7 +1376,6 @@ in {
         nodePort = null;
         replicas = 2;
         vip4 = "172.16.1.79";
-        dnsName = null;
         loadBalancerClass = "io.cilium/bgp-control-plane";
         published = ["https://172.16.1.79:2379"];
       };
@@ -1432,31 +1430,21 @@ in {
         region = "k3s";
         zone = "dc2";
       };
-      poolNames = [
-        "alpha"
-        "beta"
-        "gamma"
-        "k3s-fabric"
-      ];
-      gammaPool = {
-        blocks = [
-          "10.42.0.3/32"
-          "fd10:42::3/128"
-        ];
-        serviceSelector."clan.lol/pool" = "gamma";
+      # DP-K21: no pool of node addresses; the fabric pool only
+      poolNames = ["k3s-fabric"];
+      fabricPool = {
+        serviceSelector."clan.lol/pool" = "k3s-fabric";
         owner = null;
-        scope = "per-machine";
-        delivery = "node-fate-bound";
+        delivery = "shared-bgp";
       };
     };
   };
 
   test_nodeBgpOwnerExported = {
-    expr = {inherit (ownedPoolExport) owner delivery scope;};
+    expr = {inherit (ownedPoolExport) owner delivery;};
     expected = {
       owner = "beta";
       delivery = "node-bgp";
-      scope = "cluster-global";
     };
   };
 
@@ -1809,7 +1797,6 @@ in {
           nodePort = null;
           replicas = 2;
           vip4 = "172.16.1.79";
-          dnsName = null;
           loadBalancerClass = "io.cilium/bgp-control-plane";
           published = ["https://172.16.1.79:2379"];
         };
@@ -1819,7 +1806,6 @@ in {
         nodePort = null;
         replicas = 2;
         vip4 = "172.16.2.79";
-        dnsName = null;
         loadBalancerClass = "io.cilium/bgp-control-plane";
         published = ["https://172.16.2.79:2379"];
       };

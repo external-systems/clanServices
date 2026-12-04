@@ -107,13 +107,11 @@
       machineName = "node-1";
       ipv4 = "10.0.0.1";
       ipv6 = "fd00::1";
-      poolBlocks = [];
     }
     {
       machineName = "node-2";
       ipv4 = "10.0.0.2";
       ipv6 = "fd00::2";
-      poolBlocks = ["192.168.9.0/24"];
     }
   ];
 
@@ -255,8 +253,7 @@
         "203.0.113.0/28"
         "fd20:99::/64"
       ];
-      serviceSelector."clan.lol/pool" = "ingress";
-      delivery = "external-class";
+      delivery = "shared-bgp";
     };
     coredns.rewrites = ["name suffix svc.test.example.org svc.cluster.local answer auto"];
   });
@@ -498,18 +495,6 @@
       mesh.exposure = "node-port";
     })).json;
 
-  # External exposure bundle (no internal capability needed, D60).
-  bundleExternalObjects =
-    builtins.fromJSON
-    (mkTestBundle (evalSettings {
-      mesh.exposure = "external-load-balancer";
-      mesh.external = {
-        loadBalancerClass = "cloud.example/mesh-lb";
-        dnsName = "mesh.test.example.org";
-        annotations."external-dns.alpha.kubernetes.io/hostname" = "mesh.test.example.org";
-      };
-    })).json;
-
   # BGP ASN collision via the export facts (phase-5 schema).
   fleetExportsAsnCollision = {
     "rke2:prod:server:alpha".kube_cluster =
@@ -558,7 +543,6 @@
             "172.16.1.0/24"
             "fd11:1::/64"
           ];
-          serviceSelector = {};
         };
       };
     "routed-fabric:fleet:member:gw1".routed_fabric = {
@@ -1002,8 +986,9 @@ in {
       inherit (ciliumValues.nodeIPAM) enabled;
     };
     expected = {
-      defaultLBServiceIPAM = "nodeipam";
-      enabled = true;
+      # DP-K21: LB-IPAM pools only
+      defaultLBServiceIPAM = "lbipam";
+      enabled = false;
     };
   };
 
@@ -1052,14 +1037,14 @@ in {
     expected = true;
   };
 
-  # Node IPAM (D41) is patched into the rendered cilium-config ConfigMap.
+  # DP-K21: Node IPAM is off in the rendered cilium-config ConfigMap.
   test_bundleNodeIpamInConfigMap = {
     expr = {
       inherit (ciliumConfig) enable-node-ipam default-lb-service-ipam;
     };
     expected = {
-      enable-node-ipam = "true";
-      default-lb-service-ipam = "nodeipam";
+      enable-node-ipam = "false";
+      default-lb-service-ipam = "lbipam";
     };
   };
 
@@ -1115,33 +1100,21 @@ in {
     };
   };
 
-  # Auto per-machine node pools (join /32+/128 + poolBlocks) and declared
-  # cluster-global pools render as CiliumLoadBalancerIPPool CRs (D8).
+  # DP-K21: only declared pools (and the fabric pool) render as
+  # CiliumLoadBalancerIPPool CRs: no pool of a node's own addresses. A
+  # Service draws from a pool by the label clan.lol/pool = <pool name>.
   test_bundlePools = {
     expr = let
       objects = builtins.fromJSON bundleWithPools.json;
-      find = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objects;
-      node1 = find "CiliumLoadBalancerIPPool" "node-1";
-      node2 = find "CiliumLoadBalancerIPPool" "node-2";
-      ingress = find "CiliumLoadBalancerIPPool" "ingress";
+      pools = lib.filter (o: o.kind == "CiliumLoadBalancerIPPool") objects;
+      ingress = lib.findFirst (o: o.metadata.name == "ingress") null pools;
     in {
-      node1Blocks = node1.spec.blocks;
-      node2Blocks = node2.spec.blocks;
-      node1Selector = node1.spec.serviceSelector.matchLabels;
+      names = lib.sort builtins.lessThan (map (o: o.metadata.name) pools);
       ingressBlocks = ingress.spec.blocks;
       ingressSelector = ingress.spec.serviceSelector.matchLabels;
     };
     expected = {
-      node1Blocks = [
-        {cidr = "10.0.0.1/32";}
-        {cidr = "fd00::1/128";}
-      ];
-      node2Blocks = [
-        {cidr = "10.0.0.2/32";}
-        {cidr = "fd00::2/128";}
-        {cidr = "192.168.9.0/24";}
-      ];
-      node1Selector."clan.lol/pool" = "node-1";
+      names = ["ingress" "test-fabric"];
       ingressBlocks = [
         {cidr = "203.0.113.0/28";}
         {cidr = "fd20:99::/64";}
@@ -1358,36 +1331,69 @@ in {
     };
   };
 
-  # Pool assertions (D8): overlap, scope⇒mode, floating coverage, name
-  # collisions with auto node pools.
+  # Pool assertions (D8, DP-K21): overlap, a node's own address, the
+  # removed deliveries, floating coverage.
   test_poolOverlapAssertion = {
     expr = failedAssertion (kube.assertions.mkPoolAssertions {
       inherit instanceName members;
       ciliumId = 1;
       settings = evalSettings {
-        pools.bad = {
-          blocks = ["10.0.0.1/32"];
-          serviceSelector."clan.lol/pool" = "bad";
-          delivery = "external-class";
+        pools.one = {
+          blocks = ["198.51.100.0/28"];
+          delivery = "shared-bgp";
+        };
+        pools.two = {
+          blocks = ["198.51.100.8/29"];
+          delivery = "shared-bgp";
         };
       };
     }) "overlapping pool blocks";
     expected = true;
   };
 
-  test_poolScopeModeAssertion = {
-    expr = failedAssertion (kube.assertions.mkPoolAssertions {
-      inherit instanceName members;
-      ciliumId = 1;
-      settings = evalSettings {
-        pools.bound = {
-          blocks = ["198.51.100.0/28"];
-          serviceSelector."clan.lol/pool" = "bound";
-          delivery = "node-fate-bound";
+  # DP-K21: a Service on a node's own address takes the node's ports
+  # past its firewall; no pool block may hold one.
+  test_poolHoldsNodeAddress = let
+    with' = blocks:
+      failedAssertion (kube.assertions.mkPoolAssertions {
+        inherit instanceName members;
+        ciliumId = 1;
+        nodeAddresses = ["10.0.0.1/32" "fd00::1/128" "192.168.1.2/32"];
+        settings = evalSettings {
+          pools.nodes = {
+            inherit blocks;
+            delivery = "shared-bgp";
+          };
         };
-      };
-    }) "node-fate-bound delivery is per-machine scope";
-    expected = true;
+      }) "holds a node's own address";
+  in {
+    expr = {
+      exact = with' ["10.0.0.1/32"];
+      inside = with' ["192.168.1.0/24"];
+      v6 = with' ["fd00::/64"];
+      free = with' ["198.51.100.0/28"];
+    };
+    expected = {
+      exact = true;
+      inside = true;
+      v6 = true;
+      free = false;
+    };
+  };
+
+  # DP-K21: the deliveries that needed Node IPAM or a cloud controller
+  # are gone: the option type refuses them.
+  test_poolScopeModeAssertion = {
+    expr = map (delivery:
+      (builtins.tryEval (builtins.deepSeq
+        (evalSettings {
+          pools.bound = {
+            blocks = ["198.51.100.0/28"];
+            inherit delivery;
+          };
+        }).pools
+        true)).success) ["node-fate-bound" "external-class" "shared-bgp"];
+    expected = [false false true];
   };
 
   test_poolFloatingCoverageAssertion = {
@@ -1397,7 +1403,6 @@ in {
       settings = evalSettings {
         pools.float = {
           blocks = ["198.51.100.16/28"];
-          serviceSelector."clan.lol/pool" = "float";
           delivery = "floating";
           candidates = [
             "node-1"
@@ -1409,19 +1414,20 @@ in {
     expected = true;
   };
 
+  # No pool is made for a machine any more, so a pool may carry a
+  # machine's name.
   test_poolNameCollisionAssertion = {
-    expr = failedAssertion (kube.assertions.mkPoolAssertions {
+    expr = lib.filter (item: !item.assertion) (kube.assertions.mkPoolAssertions {
       inherit instanceName members;
       ciliumId = 1;
       settings = evalSettings {
         pools.node-1 = {
           blocks = ["198.51.100.32/28"];
-          serviceSelector."clan.lol/pool" = "node-1";
           delivery = "shared-bgp";
         };
       };
-    }) "collide with auto per-machine node pools";
-    expected = true;
+    });
+    expected = [];
   };
 
   # DP-K12, DP-K15: `distroDefaults` is gone; the cluster interface
@@ -2587,7 +2593,6 @@ in {
         (mkTestBundle (evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
             owner = "node-1";
           };
@@ -2700,7 +2705,6 @@ in {
           bgp.enable = false;
           pools.public = {
             blocks = ["203.0.113.0/28"];
-            serviceSelector."clan.lol/pool" = "public";
             delivery = "shared-bgp";
           };
         };
@@ -2863,32 +2867,11 @@ in {
     };
   };
 
-  # External exposure wins on every overlay: explicit non-clan class +
-  # dnsName (DNS only), provider annotations, no internal capability or
-  # pool draw needed, ETP Local.
+  # The provider's balancer as a mesh exposure is gone (part 2 §3.2): the
+  # option type refuses it.
   test_clustermeshExternalExposure = {
-    expr = let
-      d = findObjKind bundleExternalObjects "Deployment" "clustermesh-apiserver";
-      s = findObjKind bundleExternalObjects "Service" "clustermesh-apiserver";
-    in {
-      type = s.spec.type;
-      etp = s.spec.externalTrafficPolicy;
-      class = s.spec.loadBalancerClass;
-      dnsAnnotation = s.metadata.annotations."external-dns.alpha.kubernetes.io/hostname";
-      noLbipam = !(s.metadata.annotations ? "lbipam.cilium.io/ips");
-      replicas = d.spec.replicas;
-      # the provider's balancer: its sources are the operator's (day-2)
-      noRanges = !(s.spec ? loadBalancerSourceRanges);
-    };
-    expected = {
-      type = "LoadBalancer";
-      etp = "Local";
-      class = "cloud.example/mesh-lb";
-      dnsAnnotation = "mesh.test.example.org";
-      noLbipam = true;
-      replicas = 2;
-      noRanges = true;
-    };
+    expr = (builtins.tryEval (builtins.deepSeq (evalSettings {mesh.exposure = "external-load-balancer";}).mesh true)).success;
+    expected = false;
   };
 
   # The peer remote configs: one cilium-clustermesh + cilium-kvstoremesh
@@ -3001,31 +2984,6 @@ in {
         internalLoadBalancer = false;
         nodePort = true;
       };
-      # external without a non-clan class.
-      externalNoClass = meshThrows {
-        exposure = "external-load-balancer";
-      };
-      # external with a clan class.
-      externalClanClass = meshThrows {
-        exposure = "external-load-balancer";
-        mesh.external = {
-          loadBalancerClass = "io.cilium/bgp-control-plane";
-          dnsName = "mesh.test.example.org";
-        };
-      };
-      # external without a dnsName.
-      externalNoDns = meshThrows {
-        exposure = "external-load-balancer";
-        mesh.external.loadBalancerClass = "cloud.example/mesh-lb";
-      };
-      # external with a LITERAL IP dnsName (DNS only).
-      externalIpDns = meshThrows {
-        exposure = "external-load-balancer";
-        mesh.external = {
-          loadBalancerClass = "cloud.example/mesh-lb";
-          dnsName = "203.0.113.10";
-        };
-      };
       # explicit internal LB without the fabric pool.
       internalNoPool = meshThrowsWithTransport {exposure = "internal-load-balancer";} {
         internalLoadBalancer = true;
@@ -3034,10 +2992,6 @@ in {
     };
     expected = {
       internalNotCapable = true;
-      externalNoClass = true;
-      externalClanClass = true;
-      externalNoDns = true;
-      externalIpDns = true;
       internalNoPool = true;
     };
   };
@@ -3361,7 +3315,6 @@ in {
         settings = evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
           };
         };
@@ -3372,7 +3325,6 @@ in {
         settings = evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
             owner = "not-a-member";
           };
@@ -3384,7 +3336,6 @@ in {
         settings = evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
             owner = "node-1";
           };

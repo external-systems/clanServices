@@ -112,10 +112,9 @@ in {
       };
     };
 
-    # LB-IPAM pools (D8): cluster-global, generic-named pools rendered into
-    # the bootstrap bundle as CiliumLoadBalancerIPPool CRs. Per-machine
-    # node-named pools (node-fate-bound) are auto-rendered for every member
-    # from its join addresses + poolBlocks — they are NOT declared here.
+    # LB-IPAM pools (D8, DP-K21): rendered into the bootstrap bundle as
+    # CiliumLoadBalancerIPPool CRs. Every LoadBalancer address comes from
+    # one of them; no pool holds a node's own address.
     pools = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {
@@ -124,26 +123,27 @@ in {
               type = lib.types.listOf lib.types.str;
               description = "Address inventory: CIDR blocks served by this pool.";
             };
-            serviceSelector = lib.mkOption {
-              type = lib.types.attrsOf lib.types.str;
+            public = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
               description = ''
-                matchLabels of the pool's serviceSelector. Every explicit
-                pool draw pins io.cilium/bgp-control-plane; only BGP pools
-                are selected for advertisement.
+                The pool's addresses are reached from outside the fabric
+                (the internet, a provider's network). A Service that
+                names a public pool may take any source range; every
+                other Service stays inside the cluster's allowed sources
+                (DP-K21). A Service draws from a pool by the label
+                `clan.lol/pool: <pool name>`.
               '';
             };
             delivery = lib.mkOption {
               type = lib.types.enum [
-                "node-fate-bound"
                 "node-bgp"
                 "floating"
                 "shared-bgp"
-                "external-class"
               ];
               description = ''
                 How traffic reaches pool addresses + failure semantics
-                (D8). node-fate-bound is per-machine scope and is rejected
-                for declared (cluster-global) pools. node-bgp is the
+                (D8). node-bgp is the
                 owner-only BGP delivery: exactly one `owner` machine
                 advertises the pool's exact /32+/128 VIPs (no cross-node
                 ECMP), requiring the BGP plane (bgp.enable — locked
@@ -180,9 +180,10 @@ in {
       );
       default = {};
       description = ''
-        Cluster-global CiliumLoadBalancerIPPool definitions (D8). Explicit
-        pool draws pin io.cilium/bgp-control-plane; classless Services go
-        to Node IPAM (D41).
+        CiliumLoadBalancerIPPool definitions (D8, DP-K21). A Service
+        draws from a pool by the label `clan.lol/pool: <name>` and the
+        class io.cilium/bgp-control-plane; a Service that names no pool
+        gets no address.
       '';
     };
 
@@ -333,17 +334,13 @@ in {
           "auto"
           "internal-load-balancer"
           "node-port"
-          "external-load-balancer"
         ];
         default = "auto";
         description = ''
           clustermesh-apiserver exposure (D60): auto (default) picks
           internal-load-balancer when the transport exposes that
           capability, else node-port; unsupported or no-method selections
-          are eval errors. external-load-balancer always wins on every
-          overlay: it needs no internal capability, but requires an
-          explicit non-clan loadBalancerClass and a dnsName (mesh.external).
-          ETP Local on every method.
+          are eval errors. ETP Local on every method.
         '';
       };
 
@@ -381,36 +378,6 @@ in {
           group (fleet-asserted, D60) — changing it live disrupts
           connectivity and policy enforcement.
         '';
-      };
-
-      external = {
-        loadBalancerClass = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = ''
-            External exposure ONLY: an explicit non-clan LoadBalancerClass
-            (io.cilium/* classes are clan-internal and rejected). The
-            class needs no internal transport capability — external
-            exposure wins on every overlay (D60).
-          '';
-        };
-        dnsName = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = ''
-            External exposure ONLY: the DNS name peers dial and the
-            certificate carries (DNS ONLY — a literal IP is rejected).
-            DNS resolution is a runtime prerequisite (D60).
-          '';
-        };
-        annotations = lib.mkOption {
-          type = lib.types.attrsOf lib.types.str;
-          default = {};
-          description = ''
-            External exposure ONLY: provider Service annotations
-            (external-dns is day-2 and never clan-rendered).
-          '';
-        };
       };
     };
 

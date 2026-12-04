@@ -238,7 +238,6 @@
             pools =
               lib.optionalAttrs split {
                 owned = {
-                  scope = "cluster-global";
                   delivery = "node-bgp";
                   owner = "isolated-a";
                   blocks = ["172.16.9.0/24" "fd11:9::/64"];
@@ -246,7 +245,6 @@
               }
               // {
                 fabric = {
-                  scope = "cluster-global";
                   delivery = "shared-bgp";
                   blocks = [
                     (

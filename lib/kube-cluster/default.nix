@@ -81,25 +81,15 @@
   # serviceSelector }.
   resolvePools = {
     settings,
-    members,
     extraPools ? {},
+    ...
   }:
-    lib.listToAttrs (
-      map (m: {
-        name = m.machineName;
-        value = {
-          blocks =
-            [
-              "${m.ipv4}/32"
-              "${m.ipv6}/128"
-            ]
-            ++ m.poolBlocks;
-          serviceSelector."clan.lol/pool" = m.machineName;
-        };
-      })
-      members
-    )
-    // lib.mapAttrs (_: p: {inherit (p) blocks serviceSelector;}) (settings.pools // extraPools);
+    lib.mapAttrs (name: pool: {
+      inherit (pool) blocks;
+      public = pool.public or false;
+      # DP-K21: a Service draws from a pool by naming it
+      serviceSelector."clan.lol/pool" = name;
+    }) (settings.pools // extraPools);
 
   # The data plane in one resolution seam (D9/D10/D19/D49/D55): shared by
   # both distro services and the eval tests so the bundle, the assertions,

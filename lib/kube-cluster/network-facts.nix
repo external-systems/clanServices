@@ -174,7 +174,6 @@
               service = nullableStr "Fabric service name.";
               instance = nullableStr "Fabric instance and trust-domain name.";
             };
-            nodeIPAM = fact t.bool true "Whether classless LoadBalancer Services use Node IPAM.";
             pools = attrs "Declared pool scope, delivery, owner, blocks, and selectors.";
             meshPeers =
               fact (t.nullOr (

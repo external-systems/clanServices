@@ -148,7 +148,7 @@ in rec {
         "direct-routing-device" = profile.nodePort.directRoutingDevice;
         "mtu" = toString profile.MTU;
         "ipam" = profile.ipam.mode;
-        # D41: Node IPAM is the default classless LoadBalancer mechanism.
+        # DP-K21: LB-IPAM pools only, no Node IPAM
         "default-lb-service-ipam" = profile.defaultLBServiceIPAM;
         "enable-node-ipam" = boolStr profile.nodeIPAM.enabled;
         # D9: BGP v2 control plane (locked to shared-bgp pool presence).
@@ -448,12 +448,9 @@ in rec {
         msg = "bpf-lb-source-range-all-types=true: a Service's source ranges guard its NodePort too (D78)";
       }
       {
-        # D78: every exposure method but the provider's balancer carries
-        # the members' (and peers') ranges
-        ok =
-          apiserverSvc
-          != null
-          && (mesh.method == "external-load-balancer" || (apiserverSvc.spec.loadBalancerSourceRanges or []) != []);
+        # D78: every exposure method carries the members' (and peers')
+        # ranges
+        ok = apiserverSvc != null && (apiserverSvc.spec.loadBalancerSourceRanges or []) != [];
         msg = "clustermesh-apiserver Service must carry loadBalancerSourceRanges on ${mesh.method} exposure (D78)";
       }
       {
@@ -476,8 +473,8 @@ in rec {
         msg = "gatewayAPI/ingressController stay disabled (D1)";
       }
       {
-        ok = cmData."enable-node-ipam" == "true" && cmData."default-lb-service-ipam" == "nodeipam";
-        msg = "Node IPAM stays enabled and the default classless LB IPAM (D41)";
+        ok = cmData."enable-node-ipam" == "false" && cmData."default-lb-service-ipam" == "lbipam";
+        msg = "Node IPAM stays off: every LoadBalancer address comes from an LB-IPAM pool (DP-K21)";
       }
       {
         # D41: the BGP class is the explicit-pool LB-IPAM class even when

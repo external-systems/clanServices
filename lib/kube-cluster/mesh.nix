@@ -5,16 +5,14 @@
 # vars), and the kube_cluster export all see the same facts.
 #
 #   placement = voters (default) | workers | all | labels
-#   exposure  = auto (default) | internal-load-balancer | node-port |
-#               external-load-balancer   (ETP Local on EVERY method)
+#   exposure  = auto (default) | internal-load-balancer | node-port
+#               (ETP Local on EVERY method)
 #
 # Full peering within one mesh group is the default; explicit mesh.peers is
 # selective (symmetric + same-group, fleet-asserted in fleet-checks.nix).
 # Peers dial a cluster through its PUBLISHED endpoints:
 #   internal-load-balancer → the pinned IPv4 VIP at fabric-pool offset 79
 #   node-port              → every selected node's stable IPv4 address
-#   external-load-balancer → the explicit dnsName (DNS resolution is a
-#                            runtime prerequisite)
 #
 # Group uniformity (maxConnectedClusters) is
 # NOT checked here — it needs every group member's export and lives in
@@ -49,8 +47,6 @@
         else instanceName;
     }
     // settings.nodeLabels;
-
-  isIp = s: builtins.match "[0-9.]+" s != null || builtins.match "[0-9a-fA-F:]+" s != null;
 in rec {
   inherit effectiveLabels defaultNodePort;
 
@@ -124,25 +120,8 @@ in rec {
     who = "kube-cluster/${instanceName}";
 
     # --- exposure ------------------------------------------------------
-    externalClassOk =
-      mesh.external.loadBalancerClass
-      != null
-      && !(lib.hasPrefix "io.cilium/" mesh.external.loadBalancerClass);
-    dnsNameOk =
-      mesh.external.dnsName
-      != null
-      && !(isIp mesh.external.dnsName)
-      && builtins.match "^[a-zA-Z0-9.-]+$" mesh.external.dnsName != null;
-
     method =
-      if mesh.exposure == "external-load-balancer"
-      then
-        if !externalClassOk
-        then throw "${who}: mesh.exposure = external-load-balancer requires mesh.external.loadBalancerClass naming a non-clan class (io.cilium/* is clan-internal, D60)"
-        else if !dnsNameOk
-        then throw "${who}: mesh.exposure = external-load-balancer requires mesh.external.dnsName (DNS name ONLY — literal IPs are rejected, D60)"
-        else "external-load-balancer"
-      else if mesh.exposure == "internal-load-balancer"
+      if mesh.exposure == "internal-load-balancer"
       then
         if !transport.internalLoadBalancer
         then throw "${who}: mesh.exposure = internal-load-balancer requires the internalLoadBalancer transport capability (D58/D60); use auto or node-port on this transport"
@@ -168,7 +147,6 @@ in rec {
 
     internal = method == "internal-load-balancer";
     nodePort = method == "node-port";
-    external = method == "external-load-balancer";
 
     # --- placement / replicas ------------------------------------------
     eligible' =
@@ -229,8 +207,6 @@ in rec {
     published =
       if internal
       then ["https://${vips.ipv4}:2379"]
-      else if external
-      then ["https://${mesh.external.dnsName}:2379"]
       else map (a: "https://${a}:${toString port}") eligibleAddrs;
 
     sanIps = lib.unique (
@@ -246,9 +222,7 @@ in rec {
         else []
       )
     );
-    sanDns = lib.unique (
-      ["${instanceName}.mesh.${domain}"] ++ lib.optional external mesh.external.dnsName
-    );
+    sanDns = ["${instanceName}.mesh.${domain}"];
 
     # --- peers (defensive lookup; fleet-checks diagnoses the details) ----
     peerConfigs = lib.filter (p: p != null) (
@@ -301,23 +275,12 @@ in rec {
         if internal
         then "${instanceName}-fabric"
         else null;
-      dnsName =
-        if external
-        then mesh.external.dnsName
-        else null;
       loadBalancerClass =
-        if external
-        then mesh.external.loadBalancerClass
-        else if internal
+        if internal
         then "io.cilium/bgp-control-plane"
         else null;
       annotations =
-        if external
-        then
-          # external-dns is day-2 (D60): the dnsName renders into the
-          # export/cert SANs, never into a clan-managed DNS record.
-          mesh.external.annotations
-        else if internal
+        if internal
         then {"lbipam.cilium.io/ips" = vips.ipv4;}
         else {};
       # Pod scheduling: exact nodeSelector for the uniform placements;
@@ -457,8 +420,6 @@ in rec {
   #   - node-port: the class `clan.lol/node-port` names no controller, so
   #     the Service gets no address and answers on its fixed NodePort
   #     only, to its ranges;
-  #   - external-load-balancer: the provider's balancer is the
-  #     operator's, and so are its sources (day-2): no ranges.
   apiserverServicePatch = {mesh}: {
     "core"."v1".Service."clustermesh-apiserver" = {
       metadata = {
@@ -497,7 +458,7 @@ in rec {
         // lib.optionalAttrs (mesh.method == "internal-load-balancer") {
           allocateLoadBalancerNodePorts = lib.mkForce false;
         }
-        // lib.optionalAttrs (mesh.method != "external-load-balancer") {
+        // {
           loadBalancerSourceRanges = lib.mkForce mesh.sourceRanges;
         };
     };
@@ -579,7 +540,6 @@ in rec {
       method
       replicas
       vip4
-      dnsName
       loadBalancerClass
       published
       ;

@@ -177,10 +177,13 @@ in {
         nodePort.addresses = map hostCidr nodeAddresses;
         MTU = transportFacts.mtu;
         ipam.mode = "multi-pool";
-        # D41: Node IPAM is the default classless LoadBalancer mechanism
-        # (replaces servicelb, which stays permanently disabled — D42).
-        defaultLBServiceIPAM = "nodeipam";
-        nodeIPAM.enabled = true;
+        # DP-K21: every LoadBalancer address comes from an LB-IPAM pool.
+        # No Node IPAM: two Services shared one node address and port
+        # there, and a Service on a node address takes the node's own
+        # ports past its firewall. A Service that names no pool gets no
+        # address. servicelb stays disabled (D42).
+        defaultLBServiceIPAM = "lbipam";
+        nodeIPAM.enabled = false;
         # D41: explicit pools use the BGP class for LB-IPAM allocation even
         # without BGP resources; D9's bgp.enable controls those resources.
         bgpControlPlane.enabled = true;

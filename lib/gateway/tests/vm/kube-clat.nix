@@ -1188,13 +1188,17 @@ in
                   "apiVersion": "v1",
                   "kind": "Service",
                   "metadata": {"name": "web-nodeport"},
-                  "spec": {"type": "NodePort", "ipFamilyPolicy": "RequireDualStack", "selector": {"app": "web"}, "ports": [{"port": 8080, "nodePort": NODEPORT}]},
+                  "spec": {"type": "LoadBalancer", "ipFamilyPolicy": "RequireDualStack", "selector": {"app": "web"}, "ports": [{"port": 8080, "nodePort": NODEPORT}]},
               }
-              # about D69, not source ranges: the namespace opts out of
-              # the admission policy that refuses type NodePort (D78)
-              alpha.succeed(f"{K} kubectl label --overwrite namespace default clan.lol/service-sources=any")
+              # Type LoadBalancer: admission refuses type NodePort in
+              # every namespace (DP-K3). It names no pool, so it gets no
+              # address and answers on its NodePort only, to the default
+              # ranges (the pods and the fabric), with the traffic policy
+              # Local: every node here runs a `web` pod.
               alpha.succeed(f"{K} kubectl apply -f - <<'EOF'\n{json.dumps(service)}\nEOF")
-              for source, target in [("alpha", "beta"), ("beta", "alpha")]:
+              # the traffic policy is Local (DP-K2): the node that runs the
+              # pod answers, beta
+              for source, target in [("alpha", "beta")]:
                   assert sorted(address(ip).version for ip in node_ips[target]) == [4, 6], node_ips
                   for ip in node_ips[target]:
                       host = f"[{ip}]" if ":" in ip else ip

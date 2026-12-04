@@ -144,14 +144,13 @@ in rec {
   };
 
   pools = {
-    # external-class needs no delivery machinery for an allocation proof.
+    # an allocation proof: a pool every node advertises
     dataplane = {
       blocks = [
         "192.0.2.240/28"
         "fd20:db8::/120"
       ];
-      serviceSelector."clan.lol/pool" = "dataplane";
-      delivery = "external-class";
+      delivery = "shared-bgp";
     };
     # No runtime controller: the VM proves the floating blackhole window.
     floaty = {
@@ -159,7 +158,6 @@ in rec {
         "192.0.2.96/28"
         "fd20:db8:1::/112"
       ];
-      serviceSelector."clan.lol/pool" = "floaty";
       delivery = "floating";
       candidates = [
         "alpha"
