@@ -89,19 +89,26 @@ def parse(text):
 
 
 def entry_paths():
-    """How many routes the border's edge table holds for the entry: a
-    backend somewhere announces an address of it."""
+    """How many routes FRR holds for the entry in the border's edge
+    table: a backend somewhere announces an address of it. FRR is asked,
+    not the kernel: zebra leaves its routes in the kernel while it is
+    stopped, and a border whose routing daemon is down delivers nothing
+    new."""
     found = 0
-    for family in ("-4", "-6"):
-        code, out, _ = run(["ip", family, "-j", "route", "show", "vrf", CFG["vrf"], "proto", "bgp"])
+    for family in ("ip", "ipv6"):
+        code, out, _ = run(["vtysh", "-c", f"show {family} route vrf {CFG['vrf']} bgp json"])
         if code != 0:
-            continue
-        for route in json.loads(out or "[]"):
+            return 0
+        try:
+            routes = json.loads(out or "{}")
+        except ValueError:
+            return 0
+        for dst in routes:
             try:
-                dst = ipaddress.ip_network(route.get("dst", ""), strict=False)
+                network = ipaddress.ip_network(dst, strict=False)
             except ValueError:
                 continue
-            if any(dst.version == prefix.version and dst.subnet_of(prefix) for prefix in PREFIXES):
+            if any(network.version == prefix.version and network.subnet_of(prefix) for prefix in PREFIXES):
                 found += 1
     return found
 
