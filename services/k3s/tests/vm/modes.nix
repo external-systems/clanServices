@@ -337,6 +337,10 @@ in {
             kubernetes_mode()
             assert alpha.succeed("kubectl get node alpha -o jsonpath='{.metadata.uid}'").strip() == uid
             assert alpha.succeed("kubectl get configmap -n modes survives -o jsonpath='{.data.boot}'").strip() == "first"
+            # a bare pod ended at the planned shutdown and nothing owns
+            # it: made again (the ConfigMap above is what survived)
+            alpha.succeed("kubectl delete pod -n modes probe --ignore-not-found --wait=true --timeout=120s")
+            alpha.succeed("kubectl run -n modes probe --image=busybox:1.36.1 --restart=Always --labels=clan.lol/outside=allow -- sleep infinity")
             alpha.wait_until_succeeds("kubectl wait -n modes --for=condition=Ready pod/probe --timeout=120s", timeout=300)
             alpha.wait_until_succeeds("kubectl exec -n modes probe -- nc -z -w 3 10.2.0.1 443", timeout=120)
     ${indent "        " ''
