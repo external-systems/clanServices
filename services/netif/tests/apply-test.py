@@ -213,6 +213,16 @@ class Roles(unittest.TestCase):
         self.assertIn({"kind": "tcp", "address": "192.0.2.10", "port": 22}, judged)
         print("FINDING roles: a declared target is judged before and after")
 
+    def test_required_target_is_always_judged(self):
+        """A target declared `required` blocks a change while it is down
+        (the proof against a spoofed gateway, H21)."""
+        new = manifest()
+        new["targets"] = [{**target, "required": True} for target in new["targets"]]
+        down_before = apply.snapshot(new, new["targets"], answers("192.0.2.10"))
+        judged, skipped = apply.obligations(new, new["targets"], down_before)
+        self.assertIn({"kind": "tcp", "address": "192.0.2.10", "port": 22, "required": True}, judged)
+        self.assertFalse([line for line in skipped if "192.0.2.10" in line])
+
     def test_every_path_on_its_own(self):
         # no pooled "any": one dead path of the deploy link fails though another link answers
         judged, _ = apply.obligations(manifest(), manifest()["targets"], None)

@@ -17,6 +17,11 @@ in {
       default = null;
       description = "The netif zone of the router's WAN link.";
     };
+    offLimits = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "Ranges that pods must not reach (DP-K7): this service's table is a boundary there. The kube services render them as an egress deny.";
+    };
     zones = mkOption {
       type = types.listOf types.str;
       default = [];

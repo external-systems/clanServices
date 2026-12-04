@@ -535,11 +535,11 @@ in {
         attacker.succeed("ping -c 2 -W 1 192.168.1.2")
         attacker.succeed(
             "python3 -c \"from scapy.all import *; "
-            "sendp(Ether(dst=getmacbyip('192.168.1.2'))/IP(src='198.51.100.10', dst='192.168.1.2')/ICMP(), iface='eth1', count=3, verbose=0)\""
+            "sendp(Ether(dst=getmacbyip('192.168.1.2'))/IP(src='198.51.100.66', dst='192.168.1.2')/ICMP(), iface='eth1', count=3, verbose=0)\""
         )
         seen = captured("h14")
         control("H14 an honest echo is answered", "192.168.1.2 > 192.168.1.66" in seen, seen.strip()[-300:])
-        verdict("H14 a packet with a source of another link gets no answer (reverse path)", "> 198.51.100.10" not in seen, seen.strip().replace("\n", " | ")[-300:])
+        verdict("H14 a packet with a source of another link gets no answer (reverse path)", "> 198.51.100.66" not in seen, seen.strip().replace("\n", " | ")[-300:])
 
     with subtest("an ARP question for the address of another link (H19)"):
         def ask(address):

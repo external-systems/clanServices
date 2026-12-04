@@ -17,16 +17,16 @@ The words the netif pages use. One word per thing.
 | **Hot-plug link** | A wired link that comes and goes while the machine runs, such as a dock. |
 | **Instance** | One netif entry in the inventory: one network segment and the machines on it. |
 | **Interface** | The Linux name of a link, such as `eth1` or `wan`. At most 15 characters. |
-| **Known gap** | A weakness the review of 2026-11-29 found and that is not fixed yet: `NETIF-1` to `NETIF-11`, `X-2`, `X-3`. |
+| **Known gap** | A weakness the review of 2026-11-29 found. Most are closed; open: `NETIF-9`, `X-2`, `X-3`. |
 | **Last good** | The last bundle that passed the guard after a clean apply. Kept per mode. |
 | **Link** | One network attachment of one machine: a NIC, a VLAN, a bond or a bridge. Its inventory key is its logical name. |
 | **Manager** | The software that configures links in a mode: IfState or NetworkManager. One per mode. |
 | **Mode** | A NixOS specialisation, or the parent configuration (`default`). You switch by rebooting. |
 | **Owner** | A daemon in the ownership registry, with the kernel objects that are its. |
-| **Path (way out)** | A gateway, a default route or a lease with its route that the guard can test. One working path per address family is enough. |
+| **Path (way out)** | A gateway, a default route, a lease route or a target the guard tests. Each is judged on its own. |
 | **Preset** | An owner that switches on when its daemon is enabled. |
 | **Renderer** | The part of netif that writes one manager's configuration. |
-| **Required** | A link the machine needs (the default). "Online" waits for its DHCP address and the guard tests it. |
+| **Guard role** | How the lockout guard judges a link: deploy, `required`, watched (the default) or `exempt`. |
 | **Runtime fact** | A value that only exists on the running machine, such as a delegated prefix. |
 | **Segment** | The network an instance describes. Its settings are defaults for its links. |
 | **Session unit** | A daemon with a long-lived connection. It starts after the network is online. |

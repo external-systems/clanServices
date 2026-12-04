@@ -104,21 +104,25 @@
     targets =
       map (
         t:
-          if t.port != null
-          then {
-            kind = "tcp";
-            inherit (t) address port;
-          }
-          else if t.interface != null
-          then {
-            kind = "neigh";
-            inherit (t) address;
-            dev = t.interface;
-          }
-          else {
-            kind = "ping";
-            inherit (t) address;
-          }
+          (
+            if t.port != null
+            then {
+              kind = "tcp";
+              inherit (t) address port;
+            }
+            else if t.interface != null
+            then {
+              kind = "neigh";
+              inherit (t) address;
+              dev = t.interface;
+            }
+            else {
+              kind = "ping";
+              inherit (t) address;
+            }
+          )
+          # judged in every run, like a required link (apply.py: role_of)
+          // lib.optionalAttrs t.required {required = true;}
       )
       guard.targets;
     dhcp = lib.attrNames (lib.filterAttrs (_: l: l.dhcp4 || l.dhcp6) cfg.links);
@@ -237,6 +241,18 @@ in {
               type = types.nullOr types.port;
               default = null;
               description = "TCP port that must accept a connection.";
+            };
+            required = mkOption {
+              type = types.bool;
+              default = false;
+              description = ''
+                Judge this target in every run, like a required link.
+                Off: the target is watched, so one that was already down
+                before a change does not block it. On: a change is
+                refused while the target is down. The proof against a
+                neighbour that answers ARP for the gateway's address is a
+                required TCP target (specs/netif.md §4.8).
+              '';
             };
           };
         }

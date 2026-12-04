@@ -39,6 +39,8 @@ QUORUM = min(int(config["quorum"]), len(TARGETS))
 DOWN = int(config["down"])
 UP = int(config["up"])
 RESUME = float(config["resume"])
+FIRST_ID = int(config.get("firstId", 1000))
+SOURCE = config["source"]
 HOSTS = config["hosts"]
 STATE = config["state"]
 BEACON = config["beacon"]
@@ -67,8 +69,12 @@ def answering(targets):
     about a second, however many targets there are. A ping that hangs
     is killed and counts as no answer."""
     pings = {
-        target: subprocess.Popen(["ping", "-c1", "-W1", str(embed(target))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for target in targets
+        # DP-G2: one fixed ICMP id per target (`-e`). The check then
+        # holds one mapping per target for good and refreshes it every
+        # second: it never needs a free id, so a full ICMP pool cannot
+        # make a healthy gateway look sick.
+        target: subprocess.Popen(["ping", "-c1", "-W1", "-I", SOURCE, "-e", str(FIRST_ID + index), str(embed(target))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for index, target in enumerate(targets)
     }
     alive = []
     for target, ping in pings.items():

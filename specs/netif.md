@@ -106,7 +106,7 @@ One row per id. Later revisions are folded in. The full original text of each is
 | N6 | proven | `clanServices.networking.owners.<name>` declares interfaces, netns, address ranges, tables, rule priorities, selectors and session units of another daemon. The base renders them into IfState `parameters.ignore` and NetworkManager `unmanaged`. Presets: `iwd`, `tailscale`, `cilium`, `containers`, `vm`, `wired-hotplug`. Eval errors: IfState declares an owned object; NetBird, WARP, ZeroTier or scripted WireGuard is on without an owner. | `netif-registry` `NETIF_REGISTRY_OK`, `NETIF_REGISTRY_CONTROL_OK`; `netif-guard` `NETIF_GUARD_OWNERS_OK` |
 | N7 | proven | `ifstate.service` is `Before=` and `WantedBy=network-online.target`. Every owner's `sessionUnits` get `After=` and `Wants=network-online.target`. In a NetworkManager mode "online" is NetworkManager's own (built, not asserted). | `netif-registry` `NETIF_REGISTRY_ORDER_OK` |
 | N8 | proven | netif relies on these IfState 2.5.1 reconcile facts: undeclared virtual links and named netns are deleted, undeclared NICs set down, undeclared rules deleted once any is declared; `proto dhcp` and `proto ra` routes and addresses with a lifetime are kept; a reapply of an unchanged configuration changes nothing. So every NIC is declared or owned. | `tests/ifstate-noop.nix` in `netif`, `netif-dhcp`, `netif-registry`; `upstream-facts.md` |
-| N9 | proven | DNS goes through systemd-resolved in every mode. `netif-dns.service` is the one writer for netif links: static servers (`/etc/netif/dns/`) joined with lease files (`/run/netif-dns/`), set per link while it has carrier, reverted otherwise. No global DNS from netif. Scope rules are N50. RA DNS is not read (N39). | `netif-dhcp` `NETIF_DHCP_DNS_BOOT_OK`, `NETIF_DHCP_RENEW_OK`, `NETIF_DHCP_DNS_FLAP_OK` |
+| N9 | proven | DNS goes through systemd-resolved in every mode. `netif-dns.service` is the one writer for netif links: static servers (the active bundle's `dns/`, DP-N6) joined with lease files (`/run/netif-dns/`), set per link while it has carrier, reverted otherwise. No global DNS from netif. Scope rules are N50. RA DNS is not read (N39). | `netif-dhcp` `NETIF_DHCP_DNS_BOOT_OK`, `NETIF_DHCP_RENEW_OK`, `NETIF_DHCP_DNS_FLAP_OK` |
 | N10 | proven | The seam for router and gateway services: `links.<n>.zone` (a label), `clanServices.networking.links.<instance>.<logical>`, `clanServices.netif.zones.<zone>`, `clanServices.netif.links.<interface>`, `/run/netif/pd/<wan>`. Consumers never declare a link. NAT, the DHCP server, RAs and DNS serving are `services/router`. | nix-unit `test_zoneSeam`, `test_zoneNameChecked`; `router` `ROUTER_OK` |
 | N11 | built | With the `tailscale` owner on, a declared range that overlaps `100.64.0.0/10` or `fd7a:115c:a1e0::/48` is an eval error. A fabric member that accepts Tailscale routes gets a warning. | nix-unit (`services/netif/tests/eval-tests.nix`) |
 | N12 | proven | `clanServices.netif.hotplug.interfaces` lists `^prefix` names of wired links that come and go. In an IfState mode the `wired-hotplug` owner claims them and `netif-hotplug@<link>` runs dhcpcd while plugged in, default at `routeMetric` + 100. A pattern that is not a plain `^prefix` is an eval error. NetworkManager modes need nothing. | `netif-hotplug` `NETIF_HOTPLUG_OK` |
@@ -118,7 +118,7 @@ One row per id. Later revisions are folded in. The full original text of each is
 | N18 | proven | Every default route has a fixed metric; lower wins. netif links 100 (`clanServices.netif.routeMetric`: IfState `preference`, dhcpcd `metric`, `ra_defrtr_metric` written before each apply). Hot-plug links 200. iwd 300 and up. NetworkManager modes: netif profiles 100, other wired 200, Wi-Fi 600. | `netif-dhcp` `NETIF_DHCP_DEFAULT_OK`; `netif` `NETIF_SWITCH_OK`; `netif-hotplug` `NETIF_HOTPLUG_PLUG_OK`; `netif-wifi` `NETIF_WIFI_IFSTATE_OK`; `netif-desktop` `NETIF_DESKTOP_ADHOC_OK` |
 | N19 | proven | No link is trusted. There is no `firewall.trust` option, and a declared link in `networking.firewall.trustedInterfaces` is an eval error (DP-N10, DP-K6). Services open their own ports by source. netif opens only UDP 546 on DHCPv6 links. | `netif-dhcp` `NETIF_DHCP_TRUST_OK`; `netif-hostile` H01; nix-unit `test_noLinkIsTrusted` |
 | N20 | built | §1.1 and §1.2 are normative. | review; N6's eval errors |
-| N21 | proven | Per machine and family at most one netif link owns the main-table default. A link is a source when `defaultRoute.<family>` is true (default) and it has: a static gateway outside a policy table, DHCPv4, or `ra = true` with no static IPv6 gateway (N48). With `false`: the lease stays and the router is dropped (`nogateway`); RAs give no default router. One default per WAN in its own table for a DHCP lease is planned (NETIF-3). | `netif-dhcp` `NETIF_DHCP_DEFAULT_OK`; nix-unit |
+| N21 | proven | Per machine and family at most one netif link owns the main-table default. A link is a source when `defaultRoute.<family>` is true (default) and it has: a static gateway outside a policy table, DHCPv4, or `ra = true` with no static IPv6 gateway (N48). With `false`: the lease stays and the router is dropped (`nogateway`); RAs give no default router. A DHCPv4 link with its own table and no main default gets the lease's router as that table's default from the dhcpcd hook (DP-N8). | `netif-dhcp` `NETIF_DHCP_DEFAULT_OK`; nix-unit |
 | N22 | proven | The `containers` preset (Docker or Podman on) owns `^docker`, `^br-`, `^podman`, `^veth` and netns `^netns-`. Docker's and Podman's address pools must not overlap a declared range (eval error). Docker with IPv6 sets `clan.networkFacts.forwarding`. | `netif-containers` `NETIF_CONTAINERS_OK` (`_NOOP_OK`, `_CHURN_OK`) |
 | N23 | proven | A bridge over exactly one physical member declared by `match.mac` takes that MAC; `mac` sets one by hand. Members are physical, VLAN or bond links, never a bridge. A member takes no addressing and no segment defaults. `bridge.guestPorts = true`: before every apply netif names the bridge's undeclared ports to IfState (`!include /run/netif/guest-ports.yaml`) so they are never deleted. Guest addresses are not netif's. | `netif-vmhost` `NETIF_VMHOST_OK` (`_MAC_OK`, `_VLAN_OK`, `_GUEST_PORTS_OK`, `_PLAIN_BRIDGE_OK`, `_SHRINK_OK`) |
 | N24 | proven | The `modes` service holds, per machine, `modes.<name>.manager`. `default` must be present. `lib/modes.nix` creates `specialisation.<name>` for the others and sets the read-only `clanServices.networking.mode = {name; manager;}` in each configuration (§5). | `netif-modes` `NETIF_MODES_OK`; nix-unit `modes.mechanism.*` |
@@ -129,11 +129,11 @@ One row per id. Later revisions are folded in. The full original text of each is
 | N29 | planned | NetBird preset (VM-proven against a self-hosted server). Cloudflare WARP preset, checked on a real machine because it cannot run offline. | none |
 | N30 | built | Networking packages come from the `org-pkgs` overlay `overlays.ifstate`: IfState 2.5.1 and dhcpcd 10.5.2 as `pkgs.dhcpcd_latest`. A broken package is fixed in pkgs: upstream release first, a patch second. netif asserts IfState ≥ 2.5 and `dhcpcd_latest` ≥ 10.5.0. | assertions in `lib/ifstate.nix`, `services/netif/host.nix`; `netif-dhcp` `NETIF_DHCP_UNIT_OK` |
 | N31 | proven | One template unit `netif-dhcpcd@<link>` runs `dhcpcd -B` on `/run/netif/active/dhcpcd/<link>.conf`. It is bound to the link's device, sandboxed, `Restart=on-failure`, and flushes dynamic IPv4 addresses and lease files after every stop. It has no `After=` or `Wants=` on `ifstate.service`: a client restart never starts an apply. `netif-apply` and `netif-dhcp-reconcile.service` start it. | `netif-dhcp` `NETIF_DHCP_UNIT_OK`, `NETIF_DHCP_SUPERVISED_OK`; `netif-transaction` `NETIF_TRANSACTION_NAMES_OK`, `_RENAME_OK`, `_ONE_CLIENT_OK` |
-| N32 | proven | `netif-online.service` holds `network-online.target` until every `required` DHCP link has a global address of each requested family, for at most `onlineTimeout` (30 s). Then it warns and continues. Static links never delay "online". | `netif-dhcp` `NETIF_DHCP_ONLINE_OK` |
+| N32 | proven | `netif-online.service` holds `network-online.target` until every DHCP link that is not `guardRole = "exempt"` has a global address of each requested family, for at most `onlineTimeout` (30 s). Then it warns and continues. Static links never delay "online". | `netif-dhcp` `NETIF_DHCP_ONLINE_OK` |
 | N33 | built | A link's DHCP IAID is derived from its instance and link name, not its MAC. A DUID from a clan var is planned. | nix-unit |
 | N34 | built | dhcpcd runs with `backoff_cutoff` 16 s (`clanServices.netif.dhcpBackoffCutoff`). | nix-unit |
 | N35 | built | In an IfState mode the base warns when IfState is ≥ 2.6 or dhcpcd is ≥ 10.6: newer than the suites last passed with. | `lib/ifstate.nix` |
-| N36 | proven | `guard.targets` adds addresses that must answer: `{address; port}` is a TCP connect, `{address; interface}` a layer-2 answer, `{address}` a ping. Pick targets as available as the gateway: a silent target fails every deploy. | `netif-guard` `NETIF_GUARD_TARGET_OK`, `NETIF_GUARD_SPOOF_OK`, `NETIF_GUARD_FIREWALL_OK` |
+| N36 | proven | `guard.targets` adds addresses that must answer: `{address; port}` is a TCP connect, `{address; interface}` a layer-2 answer, `{address}` a ping. A target is watched (§4.4); `required = true` makes it judged in every run. Pick required targets as available as the gateway: a silent one fails every network change. | `netif-guard` `NETIF_GUARD_TARGET_OK`, `NETIF_GUARD_SPOOF_OK`, `NETIF_GUARD_FIREWALL_OK` |
 | N37 | proven | After each apply every guest port listed before it must still be on its bridge. A lost port makes the run "not clean" and the journal names it. | `netif-vmhost` `NETIF_VMHOST_CHECK_OK` |
 | N38 | proven | `netif-drift.timer` runs the dry run every `driftInterval` (1 h; first 15 min after boot). `netif-drift.service` fails when IfState would change something. It never applies. A run during an apply is skipped. | `netif` `NETIF_TOOLS_OK` |
 | N39 | built | DNS from router advertisements (RDNSS) is not read. A machine whose IPv6 default comes from RAs and that has no DNS source gets an eval warning. | nix-unit `test_raOnlyWithoutDnsWarned` |
@@ -147,9 +147,9 @@ One row per id. Later revisions are folded in. The full original text of each is
 | N47 | proven | One sysctl baseline for every link in every mode: no ICMP redirect taken or sent, no source route (`lib/sysctl-baseline.nix`). `boot.kernel.sysctl` writes `all`, `default` and the glob `*` (`mkDefault`); IfState writes the same keys per declared link and restores them on every apply. | `netif-hostile` (H05–H08, H20); nix-unit `test_sysctlBaseline` |
 | N48 | proven | A link takes router advertisements only with `ra = true` (default false): prefixes and SLAAC always; a default router only when the link may own the IPv6 default and has no static IPv6 gateway; never a route-information route, an MTU or a hop limit below 64. `default` scope has RAs off. Hot-plug links turn them on. `use_tempaddr = 0` on declared links. Eval: E3, E4, E5. | `netif-hostile` (H02–H04, H15, H16a–d, H23); nix-unit `test_ra*`, `test_dhcp6NeedsRouter` |
 | N49 | built | Evaluation checks E1–E12 (§6.4). A configuration that cannot work or can lock the owner out fails the build. Known gap X-2: E10 reads only the NixOS firewall. | nix-unit `test_gatewayChecks`, `test_routeGatewayChecks`, `test_networkAddressRejected`, `test_twoTargetHostsRejected`, `test_deployLinkOpensSsh`, `test_checkWarnings` |
-| N50 | proven | A lease sets a closed list: address, mask, and the router on the link that owns the IPv4 default. Routes (options 33, 121, 249) only with `dhcp.classlessRoutes`; never the MTU; lease DNS only on a link that owns a default route or says `dhcp.dns = true`. A hot-plug link's DNS is no default route for names while a declared link has carrier and DNS. Known gap NETIF-8. | `netif-hostile` (H09–H13, H18a–c); nix-unit `test_dhcpOptionPolicy`, `test_dhcpOptInsNeedDhcp` |
-| N51 | proven | One network transaction, `netif-apply`, is `ifstate.service` (§4). A new configuration must prove itself or the last good one is applied again. Every run re-proves the network. Known gaps NETIF-1 to NETIF-5, NETIF-7, NETIF-9 to NETIF-11. | `checks.netif-guard-logic` `NETIF_GUARD_LOGIC_OK`; `netif-guard` `NETIF_GUARD_OK`; `netif-transaction` `NETIF_TRANSACTION_OK`; `netif-dhcp` `NETIF_DHCP_GUARD_*_OK` |
-| N52 | proven | One manager per boot: `/run/netif/mode` keeps the mode the boot started in, and a `switch` or `test` into a configuration of another mode is refused before any unit is touched (`boot` is allowed). Guard state is per mode. Known gap NETIF-6. | `netif-modes` `NETIF_MODES_SWITCH_REFUSED_OK`; nix-unit `mechanism.test_oneManagerPerBoot` |
+| N50 | proven | A lease sets a closed list: the address, host routes to the lease's server and router, and the router as default on the link that owns the IPv4 default. The lease's mask is no route unless `dhcp.subnetRoute` (DP-N7). Routes (options 33, 121, 249) only with `dhcp.classlessRoutes`; never the MTU; lease DNS only on a link that owns a default route or says `dhcp.dns = true`. A hot-plug link's DNS is no default route for names while a declared link has carrier and DNS. NetworkManager modes apply the same list as connection settings (§5). | `netif-hostile` (H09–H13, H18a–c, H24); nix-unit `test_dhcpOptionPolicy`, `test_dhcpOptInsNeedDhcp` |
+| N51 | proven | One network transaction, `netif-apply`, is `ifstate.service` (§4). A new configuration must prove itself or the last good one is applied again. The deploy link and required links are proven alone, other paths before and after, and an unchanged network never fails a deploy (§4.4, §4.5). Known gap NETIF-9. | `checks.netif-guard-logic` `NETIF_GUARD_LOGIC_OK`; `netif-guard` `NETIF_GUARD_OK`; `netif-transaction` `NETIF_TRANSACTION_OK`; `netif-dhcp` `NETIF_DHCP_GUARD_*_OK` |
+| N52 | proven | One manager per boot: `/run/netif/mode` keeps the mode the boot started in, and a `switch` or `test` into a configuration of another mode is refused before any unit is touched (`boot` is allowed). A changed manager under the same mode name is refused too (DP-N9). Guard state is per mode. | `netif-modes` `NETIF_MODES_SWITCH_REFUSED_OK`; nix-unit `mechanism.test_oneManagerPerBoot` |
 | N53 | proven | Every declared link carries `arp_ignore = 1` and `arp_announce = 2`, through IfState's per-link `sysctl`. A host on one LAN cannot map the machine's addresses on other links. | `netif-hostile` (H19 with two controls) |
 
 ## 4. The network transaction
@@ -172,13 +172,14 @@ The bundle is one store path, `netif-bundle`. Its path changes exactly when some
 | File | Content |
 |---|---|
 | `ifstate.yaml` | this generation's IfState configuration |
-| `manifest.json` | what the guard tests (version 1), §4.4 |
+| `manifest.json` | what the guard tests (version 2), §4.4 |
 | `dhcpcd/<link>.conf` | one per DHCP link |
+| `dns/<link>.dns` | the static DNS servers of a link that declares some (DP-N6) |
 | `dhcpcd-hotplug.conf` | only with hot-plug prefixes |
 
 The runtime file is not network state and never changes the bundle: `mode`, `timeout`, `replaces`, the pre-apply hooks (`preApply`), the DNS writer (`dnsApply`), the guest-port check (`guestCheck`), and `raOff` (the declared IfState links and the owners' name patterns).
 
-Not in the bundle: static nameservers (`/etc/netif/dns/`, NETIF-4), the firewall, the sysctl baseline of `boot.kernel.sysctl`.
+Not in the bundle: the firewall, the sysctl baseline of `boot.kernel.sysctl`, and `networking.nameservers` (resolved's global servers).
 
 ### 4.3 One activation
 
@@ -190,49 +191,66 @@ Not in the bundle: static nameservers (`/etc/netif/dns/`, NETIF-4), the firewall
 4. `ifstatecli --config <yaml> apply`.
 5. Point `/run/netif/active` at the bundle (atomic rename).
 6. Reconcile DHCP: start the client of each DHCP link that exists; stop and start a client only when its file changed (S1); stop the clients of links that are no longer DHCP links; start `netif-hotplug@` for present hot-plug links.
-7. Run the DNS writer.
+7. Run the DNS writer. It reads the static servers of the active bundle (`/run/netif/active/dns/`), so a rollback puts them back (DP-N6).
 8. Check that every declared physical NIC exists and that guest ports are still attached.
 
 No step is skipped when an earlier one fails. The activation is **clean** when IfState exited 0, no physical NIC is missing and the guest-port check passed.
 
 ### 4.4 What the guard tests
 
-The manifest names only netif's own declarations (I5), and only of links with `required` true (the default). A default route, gateway or neighbour of another owner (BGP, Cilium, Tailscale) never passes or fails it.
+The manifest names only netif's own declarations (I5). A default route, gateway or neighbour of another owner (BGP, Cilium, Tailscale) never passes or fails it. Every link has a guard role (`roles` in the manifest):
+
+| Role | Which link | How its paths are judged |
+|---|---|---|
+| `deploy` | the link that holds the address of `clan.core.networking.targetHost`. When the target is a name or a leased address, every link that owns a default route. | Proven on its own, always (DP-N1). It cannot be `exempt`: eval error (DP-N10). |
+| `required` | `guardRole = "required"` | Proven on its own, always. |
+| `watched` | the default | Judged before and after (DP-N2): a path that answered just before the change must answer after it. A path that was already down is not judged, and the log says so. At first boot every path is judged. |
+| `exempt` | `guardRole = "exempt"` (a roaming link) | Not in the manifest. Nothing of it is tested. |
+
+A declared target has the role of its `interface`; without one it is watched. A target with `required = true` is judged in every run, like a required link.
 
 | Manifest key | Entries | Test |
 |---|---|---|
-| `addresses` | every static address of a required link | the address is on the link, not `dadfailed`, not tentative (tentative passes on a link without carrier). Each must pass. |
-| `gateways` | every static gateway of a required link, also one in a policy table | a layer-2 answer (`arping`, `ndisc6`). A path. |
-| `defaults` | per family, the link that owns the default: `static` always, `dhcp` or `ra` on a required link | static: the route is there and its gateway answers at layer 2. dhcp, ra: a default of that protocol on the link, and its gateway answers. A path. |
-| `leases` | a required DHCPv4 link with a policy table and no main default | a global dynamic address with carrier, and a `proto dhcp` default on the link in any table whose gateway answers. A path. |
-| `targets` | `guard.targets` | `tcp` connect, `neigh` layer-2 answer, or `ping`. Each must pass. |
-| `physical`, `dhcp`, `hotplug`, `guestBridges`, `routeMetric` | used by the activation, not tested | |
+| `addresses` | every static address of a link that is not exempt | the address is on the link, not `dadfailed`, not tentative (tentative passes on a link without carrier). Each must pass, always. |
+| `gateways` | every static gateway of such a link, also one in a policy table | a layer-2 answer (`arping`, `ndisc6`). A path. |
+| `defaults` | per family, the link that owns the default | static: the route is there and its gateway answers at layer 2. dhcp, ra: a default of that protocol on the link, and its gateway answers. A path. |
+| `leases` | a DHCPv4 link with a policy table and no main default | a global dynamic address with carrier, and a `proto dhcp` default on the link in any table whose gateway answers. The dhcpcd hook installs that default in the link's table (DP-N8). A path. |
+| `targets` | `guard.targets` | `tcp` connect, `neigh` layer-2 answer, or `ping`. A path. |
+| `roles`, `physical`, `dhcp`, `hotplug`, `guestBridges`, `routeMetric` | used by the rule and the activation, not tested | |
 
-- All **paths** of one family form one `any` obligation: the family passes when at least one path works. A family with no declared path needs nothing (NETIF-1).
+- Every path is judged on its own. There is no pool per family: a broken deploy link fails the run though another link answers (NETIF-1, closed).
+- Just before the first apply the guard asks every path of the active network once (two tries). That answer is the reference for the watched paths of B and of L.
 - One deadline for everything: `guard.timeout` (45 s, 5 to 300). The checks repeat once a second. A good run returns as soon as all pass.
 - `ifstate.service` runs at the end of a switch, after the new firewall is loaded, so the targets are judged with it (`NETIF_GUARD_FIREWALL_OK`).
 
 ### 4.5 Outcomes
 
-B is this generation's bundle. L is the last good bundle of this mode.
+B is this generation's bundle. L is the last good bundle of this mode. A is the bundle that was active when the run began.
 
-| Row | Apply of B | Obligations of B | L | Outcome (`status.json`) | Exit | Kernel holds | Recorded |
+| Row | Apply of B | Obligations of B | L and A | Outcome (`status.json`) | Exit | Kernel holds | Recorded |
 |---|---|---|---|---|---|---|---|
 | 1 | clean | pass | any | `committed` | 0 | B | `good := B`, GC root, `bad` removed |
 | 2 | not clean | pass | any | `unclean` | 1 | B | nothing |
-| 3 | any | fail | none, or L = B | `unverified` | 1 | B | nothing |
+| 1a | any | fail | L = B and A = B: nothing changed | `unchanged-unproven` | 0 | B | nothing |
+| 3 | any | fail | no L, or L = B applied over another network | `unverified` | 1 | B | nothing |
 | 4 | any | fail | L ≠ B, L applies clean and passes | `rolled-back` | 1 | L | `bad := B` |
+| 4u | any | fail | L ≠ B, the apply of L is not clean, L passes | `rolled-back-unclean` | 1 | L | `bad := B` |
 | 5 | any | fail | L ≠ B, L applies clean and fails too | `undecided` | 1 | L | nothing |
 | 5o | any | fail | as 5, and `guard.replaces` = L | `committed-unproven` | 0 | B | `good := B`, `bad` removed |
-| 6 | any | fail | L ≠ B, the activation of L is not clean | `rollback-failed` | 1 | whatever L's apply left | nothing |
+| 6 | any | fail | L ≠ B, the apply of L is not clean and L fails | `rollback-failed` | 1 | whatever L's apply left | nothing |
 | 7 | not tried | not tried | `bad` = B, L ≠ B | `still-rolled-back` | 1 | L | nothing |
+| i | interrupted (SIGTERM) | – | L ≠ B | `interrupted-rolled-back` | 1 | L, not verified | nothing |
+| i0 | interrupted (SIGTERM) | – | no other L | `interrupted` | 1 | B, unproven | nothing |
 | – | any | not tested (`--no-guard`) | – | `unguarded` | 0 clean, 1 not | B | nothing |
 
-- A bundle with no readable manifest of version 1 exits 1 before anything is applied. A last good bundle with no readable manifest counts as none.
-- `ifstate.service` fails on every outcome but `committed`, `committed-unproven` and a clean `unguarded`. `switch-to-configuration` then exits 4 and the deploy reports a failure.
-- **Every run re-proves the network.** A deploy during an outage (the gateway rebooting, a target down) fails, also one that changed nothing (row 3 when nothing changed, row 5 when something did). Repeat it, or `systemctl restart ifstate.service`, after the outage.
-- Row 6 fires whenever the activation of L is not clean, also when IfState applied L and only a NIC is missing or a guest stopped (NETIF-2). L is then not verified.
-- The rollback restores the network only (IfState YAML, DHCP clients), never the NixOS generation, the firewall or static DNS.
+- A bundle with no readable manifest of version 2 exits 1 before anything is applied. A last good bundle with no readable manifest counts as none.
+- L is judged by its own manifest and its own targets (DP-N4). A new target of B that never answers is B's fault: row 4.
+- `ifstate.service` fails on every outcome but `committed`, `committed-unproven`, `unchanged-unproven` and a clean `unguarded`. `switch-to-configuration` then exits 4 and the deploy reports a failure.
+- **A deploy that changes nothing in the network never fails because of the network (DP-N3).** Row 1a: the bundle was proven before and is still applied, so the fault is outside the machine. The price of the rule (Q1): a real change during an outage of the deploy link is refused (row 5).
+- **An interrupted run ends on the last good network (DP-N5).** Before the first apply the run writes the marker `pending` (the path of B) and the status `pending`. SIGTERM (a stop, the unit's timeout) applies L at once and ends as row i; L is not verified, there is no time. A run that finds the marker (after a kill, a power loss, a reboot) applies L first and then judges B as always.
+- **The retry round (DP-N3, DP-N5).** `netif-guard-retry.timer` runs `netif-apply --retry` every two minutes. After `undecided` or `unchanged-unproven` it asks the paths of the active network (at most 10 s); only when they answer it restarts `ifstate.service`. With a marker and no run it restarts `ifstate.service` at once. It never acts on another outcome, and it applies nothing while the fault is still there. `ifstate.service` has no `Restart=`: its timeout ends in a rollback, and a restart would apply the same network again.
+- Row 6 needs both: an apply of L that is not clean AND an L that does not answer. An apply that is only not clean (a missing NIC, a stopped guest) is row 4u (NETIF-2, closed).
+- The rollback restores the network (IfState YAML, DHCP clients, static DNS), never the NixOS generation or the firewall.
 - Time bound (S3): a failing run ends within two timeouts plus two applies.
 
 ### 4.6 State
@@ -242,11 +260,12 @@ B is this generation's bundle. L is the last good bundle of this mode.
 | `/var/lib/netif/guard/<mode>/good` | symlink to L |
 | `/nix/var/nix/gcroots/netif-guard-<mode>-good` | GC root for L |
 | `/var/lib/netif/guard/<mode>/bad` | the path of the bundle marked bad |
+| `/var/lib/netif/guard/<mode>/pending` | the path of the bundle a run applied and has not judged yet; removed when the run ends |
 | `/run/netif/active` | the bundle the kernel holds |
-| `/run/netif/guard/status.json` | the last finished run of this boot: `outcome`, `bundle`, `good`, `active`, `failed`, `failedWithLastGood`, `time` |
+| `/run/netif/guard/status.json` | this boot's last run: `outcome`, `bundle`, `good`, `active`, `failed`, `failedWithLastGood`, `time` |
 | `/run/netif/guard/rollback.yaml` | the merged YAML of the last rollback |
 
-`status.json` is written only when a run ends. An interrupted run leaves the status of the run before it (NETIF-5).
+`status.json` is written twice: `pending` before the first apply, the outcome when the run ends. A killed run leaves `pending`.
 
 ### 4.7 The override and the command
 
@@ -259,7 +278,7 @@ B is this generation's bundle. L is the last good bundle of this mode.
 ### 4.8 Limits
 
 - The guard proves outbound reachability only. A firewall rule that closes inbound SSH is invisible to it (E10 is the static half; X-2).
-- A spoofed ARP or ND answer passes a layer-2 probe. A TCP target does not (`NETIF_GUARD_SPOOF_OK`).
+- A spoofed ARP or ND answer passes a layer-2 probe. A TCP target that is `required` does not (`NETIF_GUARD_SPOOF_OK`, H21). A watched TCP target that was already down before the change is not judged, so it is no proof then: during an outage of the real gateway a neighbour that answers for its address lets a change pass. The machine was cut off before that change; the deploy did not lock it out.
 - A machine whose only default comes from Wi-Fi has no netif default to judge.
 - A last good YAML that names a runtime `!include` the running generation no longer provides makes the rollback fail (`rollback-failed`).
 
@@ -278,8 +297,9 @@ As built in `services/modes/default.nix` and `lib/modes.nix`.
 
 - In the `default` configuration every other mode becomes `specialisation.<name>` that sets only `currentMode`.
 - The shared base follows the mode: `networking.ifstate.enable` and `networking.networkmanager.enable` are forced from `mode.manager`; systemd-networkd, `networking.useDHCP` and `networking.interfaces` are forced off in every mode.
-- **One manager per boot (N52).** A tmpfiles `f` line writes `/run/netif/mode` once per boot. `system.preSwitchChecks.netif-mode` refuses a `switch` or `test` when the booted mode's name differs from the new configuration's; `boot` passes. It compares names, not managers (NETIF-6).
-- **What a `networkmanager` mode gets.** One profile `netif-<interface>` per physical netif link (method, addresses, gateway on the first address, routes, DNS, MTU, metric 100, `never-default` from `defaultRoute`); `no-auto-default` for netif's links; other wired links at metric 200; iwd as the Wi-Fi backend; registry owners unmanaged (an owner pattern that is not `^prefix` is an eval error); NICs of other modes unmanaged; a udev `.link` rename for `match.mac`. No dhcpcd units, no DNS writer, no transaction, no guard, no tools, no DHCP option policy (NETIF-8).
+- **One manager per boot (N52, DP-N9).** Two tmpfiles `f` lines write `/run/netif/mode` and `/run/netif/manager` once per boot. `system.preSwitchChecks.netif-mode` refuses a `switch` or `test` when the booted mode's name differs from the new configuration's, and also when the name is the same and the manager differs (a mode whose `manager` was edited); `boot` passes.
+- **What a `networkmanager` mode gets.** One profile `netif-<interface>` per physical netif link (method, addresses, gateway on the first address, routes, DNS, metric 100, `never-default` from `defaultRoute`); `no-auto-default` for netif's links; other wired links at metric 200; iwd as the Wi-Fi backend; registry owners unmanaged (an owner pattern that is not `^prefix` is an eval error); NICs of other modes unmanaged; a udev `.link` rename for `match.mac`. No dhcpcd units, no DNS writer, no transaction, no guard, no tools.
+- **The lease policy in a `networkmanager` mode (DP-N7, DP-N11).** The same closed list as N50, as connection settings: `ipv4.ignore-auto-routes` unless `dhcp.classlessRoutes`; `ignore-auto-dns` unless the link takes lease DNS; `ethernet.mtu` and `ipv6.mtu` always explicit (1500 when the link sets none); `ipv6.ignore-auto-routes` unless the link owns the RA default; `addr-gen-mode = eui64` and `ip6-privacy = 0` (S5). `ignore-auto-routes` also drops the lease's router, so on a DHCP link that owns the IPv4 default one dispatcher script (`netif-nm-lease-default`, on `up` and `dhcp4-change`) adds only `default via <first lease router>` at netif's metric. Every declared link gets the per-link sysctl baseline through `boot.kernel.sysctl` (`arp_ignore = 1`, `arp_announce = 2`, `accept_ra_min_hop_limit = 64`, `accept_ra_rt_info_max_plen = 0`, `accept_ra_mtu = 0`): systemd-sysctl at boot, udev when the link appears. Limits: the lease's own subnet stays a connected route (the kernel's prefix route); a link that owns the RA default takes the advertisement's routes; undeclared links keep NetworkManager's default profile (N12).
 - **Mode scoping (N4).** `settings.modes` on a netif instance; empty means every mode. The same NIC may belong to one instance per mode.
 
 ## 6. Options
@@ -316,11 +336,12 @@ As built in `services/modes/default.nix` and `lib/modes.nix`.
 | `static.ipv4`, `static.ipv6` | list of CIDR | `[]` | Static addresses with prefix length. |
 | `dhcp.ipv4`, `dhcp.ipv6` | null or bool | null | DHCP on the link. Null inherits the segment. |
 | `dhcp.classlessRoutes` | bool | false | Install the routes of a DHCPv4 lease (N50). |
+| `dhcp.subnetRoute` | bool | false | Keep the on-link route of the subnet a DHCPv4 lease names. Off: host routes to the lease's server and router only (DP-N7). |
 | `dhcp.dns` | null or bool | null | Use lease DNS. Null: only when the link owns a default route (N50). |
 | `dhcp.prefixDelegation.enable` | bool | false | Ask for a delegated prefix (needs `dhcp.ipv6`). |
 | `dhcp.prefixDelegation.hint` | 48–64 | 56 | Requested prefix length. |
 | `dhcp.prefixDelegation.assign` | list of `{instance; link; subnet; length;}` | `[]` | Links that each get one subnet. `instance` null: this one. `length` default 64. |
-| `required` | null or bool | null (true) | The machine needs this link: "online" waits for its DHCP address, and the guard tests it. With false the guard tests nothing of the link (NETIF-7). |
+| `guardRole` | `required`, `watched`, `exempt` | `watched` | How the lockout guard judges the link (§4.4). `required`: proven on its own in every run. `watched`: what answered before a change must answer after it. `exempt`: nothing of the link is tested, and "online" does not wait for it (a roaming link). The deploy link is always proven and cannot be exempt (DP-N10). |
 | `ra` | bool | false | Accept router advertisements (N48). |
 | `defaultRoute.ipv4`, `defaultRoute.ipv6` | null or bool | null | May the link install the main-table default (N21). Null inherits the segment. |
 | `gateway.ipv4`, `gateway.ipv6` | null or address | null | Default gateway. Null inherits the segment. |
@@ -342,7 +363,7 @@ As built in `services/modes/default.nix` and `lib/modes.nix`.
 |---|---|---|---|
 | `clanServices.netif.guard.enable` | bool | true without a display manager or gamescope | Run the guard (§4). |
 | `clanServices.netif.guard.timeout` | 5–300 | 45 | Seconds to wait for every obligation. |
-| `clanServices.netif.guard.targets` | list of `{address; interface; port;}` | `[]` | Extra addresses that must answer (N36). |
+| `clanServices.netif.guard.targets` | list of `{address; interface; port; required;}` | `[]` | Extra addresses that must answer (N36). `required` (false): judged in every run. |
 | `clanServices.netif.guard.replaces` | null or bundle path | null | The one-shot override (§4.7). |
 | `clanServices.netif.routeMetric` | positive int | 100 | Metric of netif's default routes (N18). |
 | `clanServices.netif.dhcpBackoffCutoff` | 1–64 | 16 | dhcpcd `backoff_cutoff` (N34). |
@@ -365,7 +386,7 @@ Errors unless marked. Each message names the instance, link, machine and fix.
 | E3 | A DHCPv6 link that may own the IPv6 default with neither `ra` nor a static gateway. |
 | E4 | `ra = true` on a bond or bridge member. |
 | E5 | Warning: `ra = true` on a bridge with `bridge.guestPorts`. |
-| E6 | `dhcp.classlessRoutes` without `dhcp.ipv4`; `dhcp.dns` without DHCP. |
+| E6 | `dhcp.classlessRoutes` or `dhcp.subnetRoute` without `dhcp.ipv4`; `dhcp.dns` without DHCP. |
 | E7 | More than one netif instance sets `targetHost` on one machine. |
 | E8 | Warning: the guard has nothing to test. |
 | E9 | Warning: netif declares links and `networking.firewall.enable` is false. |
@@ -413,7 +434,7 @@ Consumers: `routed-fabric` (endpoints, tunnel MTU), `nat-gateway` (a client's up
 | `clan.networkFacts.graphs.underlay` | one edge per link: machine to interface |
 | `clanServices.networking.links.<instance>.<logical>` | read-only `{interface; zone; kind;}` |
 | `clanServices.netif.zones.<zone>` | read-only sorted interface names |
-| `clanServices.netif.links.<interface>` | resolved host facts of every non-member link of the active instances: `instance`, `logical`, `kind`, `zone`, `trusted`, `required`, `dhcp4`, `dhcp6`, `ra`, `static4`, `static6`, `addresses`, `gateway4`, `gateway6`, `onLink`, `default4`, `default6`, `defaultSource4` (`static`, `dhcp`), `defaultSource6` (`static`, `ra`), `policyTable`, `mtu`, `nameservers`, `routes`, `classlessRoutes`, `dhcpDns`, `matchMac`, `prefixDelegation`. Set by netif only; other modules read it. |
+| `clanServices.netif.links.<interface>` | resolved host facts of every non-member link of the active instances: `instance`, `logical`, `kind`, `zone`, `guardRole`, `dhcp4`, `dhcp6`, `ra`, `static4`, `static6`, `addresses`, `gateway4`, `gateway6`, `onLink`, `default4`, `default6`, `defaultSource4` (`static`, `dhcp`), `defaultSource6` (`static`, `ra`), `policyTable`, `mtu`, `nameservers`, `routes`, `classlessRoutes`, `subnetRoute`, `dhcpDns`, `matchMac`, `prefixDelegation`. Set by netif only; other modules read it. |
 | `clan.core.networking.targetHost` | `<targetUser>@<address>` (`mkDefault`) when `targetHost` is set |
 
 ### 7.3 Runtime files
@@ -422,7 +443,7 @@ Consumers: `routed-fabric` (endpoints, tunnel MTU), `nat-gateway` (a client's up
 |---|---|
 | `/run/netif/pd/<interface>` | Delegated prefixes of the last DHCPv6 reply with non-zero preferred and valid lifetimes, one per line, sorted. Absent: no delegation in this boot yet. Empty: lost. Written by rename, only on change, never removed. |
 | `/run/netif-dns/<link>.dhcp{4,6}.{dns,domain}` | lease DNS, written by dhcpcd's script |
-| `/etc/netif/dns/<link>.dns` | static servers of this generation |
+| `/etc/netif/dns/<link>.dns` | static servers of this generation (the DNS writer reads the active bundle's copy) |
 | `/run/netif/guest-ports.yaml`, `.list` | the ignore regex and the port list of the last apply |
 | `/run/netif/mode` | the mode this boot started in |
 
@@ -449,7 +470,7 @@ Stated limits: on the link that owns the default, its DHCP server (and with `ra`
 
 | Id | Invariant | Decision | Proof |
 |---|---|---|---|
-| I1 | No lockout by deploy: after a run with an L, the kernel holds B only if B's obligations passed in that run, or the owner named L in `guard.replaces` and L failed too. Otherwise L. | N51 | `netif-guard`; gaps NETIF-1, NETIF-2, NETIF-5 |
+| I1 | No lockout by deploy: after a run with an L, the kernel holds B only if B's obligations passed in that run, or the owner named L in `guard.replaces` and L failed too. Otherwise L. Also after a stop or a kill mid-change (DP-N5). | N51 | `netif-guard` (`NETIF_GUARD_INTERRUPTED_OK`, H22) |
 | I2 | Do no harm: the guard changes the network only when an obligation failed. | N51 | `netif-guard` (row 2) |
 | I3 | Only proven bundles are recorded as good; the override records `committed-unproven`. | N51 | `checks.netif-guard-logic` |
 | I4 | A bad bundle is not retried until it changes or `netif-guard retry`. | N51 | `netif-guard` `NETIF_GUARD_ROLLBACK_OK` |
@@ -457,10 +478,10 @@ Stated limits: on the link that owns the default, its DHCP server (and with `ra`
 | I6 | A missing NIC blocks nothing: every other link gets addresses, DHCP and DNS; the unit fails afterwards. | N15, N51 | `netif-transaction` `NETIF_TRANSACTION_MISSING_BOOT_OK` |
 | I7 | No redirect, no source route on any link, in any mode. | N47 | `netif-hostile` H05–H08, H20 |
 | I8 | RAs only where declared, and there no route information, MTU or low hop limit. | N48 | `netif-hostile` H02–H04, H15, H16, H23 |
-| I9 | A lease sets a closed list. | N50 | `netif-hostile` H09–H13; gaps NETIF-8, NETIF-10 |
+| I9 | A lease sets a closed list. | N50 | `netif-hostile` H09–H13, H24; NetworkManager modes: nix-unit `modes.netifRendering.test_networkManagerLinkPolicy` |
 | I10 | One main-table default per family from netif. | N21 | nix-unit; `netif-dhcp` |
 | I11 | Lease DNS from a link with no default route never answers; a hot-plug link's DNS is no default while a declared link has DNS. | N50 | `netif-hostile` H18 |
-| I12 | One manager per boot. | N52 | `netif-modes`; gap NETIF-6 |
+| I12 | One manager per boot. | N52 | `netif-modes`; nix-unit `test_networkManagerLinkPolicy` (the manager check) |
 | I13 | No link is trusted. netif opens only UDP 546 on DHCPv6 links. | N19 | `netif-hostile` (TCP scan); nix-unit `test_noLinkIsTrusted` |
 | S1 | A deploy that does not change a link's dhcpcd file does not restart its client. | N31 | `netif-transaction` `NETIF_TRANSACTION_NOCHANGE_OK`, `_ONE_CLIENT_OK` |
 | S2 | A reapply of an unchanged configuration changes nothing (§9.3). | N8 | `tests/ifstate-noop.nix` |
@@ -513,7 +534,7 @@ Each suite's final marker is `<SUITE>_OK`. Suites live under `legacyPackages.<sy
 
 | Check | Proves |
 |---|---|
-| `checks.netif-guard-logic` | The pure decision functions of `apply.py`: every row of §4.5 (row 6 only here), the obligations and their texts, an unknown manifest version. Marker `NETIF_GUARD_LOGIC_OK`. |
+| `checks.netif-guard-logic` | The pure decision functions of `apply.py`: every row of §4.5 (rows 4u and 6 only here), the guard roles, the retry round, the obligations and their texts, an unknown manifest version. Marker `NETIF_GUARD_LOGIC_OK`. |
 | `checks.nix-unit` (`netif.*`, `modes.*`) | Rendering, the eval checks of §6.4, the exports, the manifest, mode scoping, the registry. |
 | `checks.coverage` | `netif` and `modes` each have a nix-unit test. |
 
@@ -545,16 +566,16 @@ Found by reading the code. None is fixed. Each line states what the code does to
 
 | Id | Gap |
 |---|---|
-| NETIF-1 | The guard pools every path of a family into one `any`. A broken deploy link commits when any other required link's gateway answers. |
-| NETIF-2 | `rollback-failed` fires when the rollback was only not clean (a missing NIC, a stopped guest). L is then never verified and B is never marked bad. `guard.replaces` is not consulted in that row. |
-| NETIF-3 | The lease path has no producer: netif renders no table default for a DHCP lease, so no machine passes it without a fixture route such as `wan-routes`. |
-| NETIF-4 | Static DNS is not in the bundle. A rollback keeps B's nameservers. |
-| NETIF-5 | An interrupted transaction (timeout, SIGTERM) leaves the unproven B applied with the earlier run's status, for example a stale `committed`. There is no pending marker. |
-| NETIF-6 | One-manager-per-boot compares mode names, not managers. |
-| NETIF-7 | `required = false` exempts a link in full, static addresses and static gateway included. The option text says they are always checked. The deploy link may be exempt. |
-| NETIF-8 | NetworkManager modes do not apply the DHCP and RA policy (N48, N50). `netif-hostile` runs in an IfState mode only. |
+| NETIF-1 | Closed (part 2, slice 5). Was: the guard pooled every path of a family into one `any`. Now every path is judged on its own and the deploy link is proven alone (§4.4). |
+| NETIF-2 | Closed. Was: `rollback-failed` fired when the rollback was only not clean. Now L is verified after an apply that was not clean: `rolled-back-unclean` (row 4u). |
+| NETIF-3 | Closed. Was: the lease path had no producer. Now the dhcpcd hook installs the lease's router as the default of the link's table (DP-N8). |
+| NETIF-4 | Closed. Was: static DNS was not in the bundle. Now `dns/<link>.dns` rides in it and a rollback puts the servers back (DP-N6). |
+| NETIF-5 | Closed. Was: an interrupted transaction left the unproven B applied with a stale status. Now: the `pending` marker, a rollback on SIGTERM, recovery at the next run, the retry round (DP-N5). |
+| NETIF-6 | Closed. Was: one-manager-per-boot compared mode names only. Now it compares managers too (DP-N9). |
+| NETIF-7 | Closed. Was: `required = false` exempted a link in full, the deploy link too. Now guard roles; the deploy link cannot be exempt (DP-N10). |
+| NETIF-8 | Closed for the settings. Was: NetworkManager modes did not apply the DHCP and RA policy. Now §5 "The lease policy". `netif-hostile` still runs in an IfState mode only: the NetworkManager policy is proven by nix-unit and by the probes of 2026-11-30 (`run-i`, `run-n`, `run-y`). |
 | NETIF-9 | `unclean` runs are never recorded as good, so the last good bundle goes stale on a machine that is never clean. |
-| NETIF-10 | A lease's own subnet mask is an unfiltered connected route. It can be more specific than a route of a declared link. Not probed. |
-| NETIF-11 | Nothing re-proves the network after `undecided`. The machine stays on L until someone deploys again or restarts `ifstate.service`. A no-change deploy during an outage fails. |
+| NETIF-10 | Closed in IfState modes. Was: a lease's mask was an unfiltered connected route. Now host routes only unless `dhcp.subnetRoute` (`netif-hostile` H24). NetworkManager modes keep the kernel's prefix route (stated limit). |
+| NETIF-11 | Closed. Was: nothing re-proved the network after `undecided`, and a no-change deploy during an outage failed. Now `unchanged-unproven` (exit 0) and the retry round (DP-N3). |
 | X-2 | The deploy-link check (N49, E10) reads only the NixOS firewall. A service with its own `policy drop` input table (the router) can still close sshd on the deploy link. |
 | X-3 | Closed (part 2): `firewall.trust` is removed, and a declared link in `trustedInterfaces` is an eval error (N19). |

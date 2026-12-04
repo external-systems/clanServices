@@ -103,7 +103,10 @@ def retry_step(outcome, pending, answers):
 
 
 def role_of(manifest, o):
-    """deploy | required | watched | exempt. A target without a link is watched."""
+    """deploy | required | watched | exempt. A target without a link is
+    watched, unless it is declared required."""
+    if o.get("required"):
+        return "required"
     return manifest.get("roles", {}).get(o.get("dev"), "watched")
 
 

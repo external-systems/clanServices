@@ -62,9 +62,16 @@ WireGuard and the fabric. Declaring one of them in a NetworkManager mode
 fails the build.
 
 What a NetworkManager mode does **not** get: netif's dhcpcd units, the DNS
-writer, the lockout guard, `netif-status`, `netif-preview`, and netif's
-rules for DHCP leases and router advertisements (known gap NETIF-8).
-NetworkManager handles those its own way.
+writer, the lockout guard, `netif-status` and `netif-preview`.
+
+What it does get is netif's rules for DHCP leases and router
+advertisements, as connection settings: a lease gives an address and, on
+the link that owns the default route, a router. No other route, no MTU,
+DNS only where the link may take it. Every declared link also gets the
+per-link kernel settings of an IfState link (it answers ARP only for its
+own addresses). Two limits: the subnet a lease names stays an on-link
+route, and a link that owns the IPv6 default takes the routes of the
+advertisement.
 
 ## Switch by reboot
 
@@ -82,8 +89,9 @@ configuration is mode 'default'. Modes change by reboot only
 
 So two managers never run at once.
 
-The check compares mode names, not managers (known gap NETIF-6): a switch
-between two modes that both use IfState is refused too.
+The check compares the mode's name and its manager. A switch between two
+modes that both use IfState is refused too, and so is a mode whose
+manager was changed: that needs a reboot as well.
 
 ## Deploying to a machine with modes
 

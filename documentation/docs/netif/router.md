@@ -98,19 +98,31 @@ The router is headless, and a bad network change cuts the only way in.
 One program, `netif-apply`, is the whole network step of a deploy. It runs
 as `ifstate.service` and does, in this order:
 
-1. apply the new network configuration with IfState;
-2. start the DHCP clients whose file changed (the others keep running);
-3. write DNS;
-4. check what netif declared on the links you marked `required` (the
-   default): the static addresses, the addresses in `guard.targets`, and
-   at least one way out per family (a gateway that answers ARP or
-   neighbour discovery, so a gateway that ignores ping still passes; the
-   default route; the DHCP default of a second WAN in its own table);
-5. keep the new configuration, or go back to the last one that passed.
+1. ask every path of the running network once: what answers now?
+2. apply the new network configuration with IfState;
+3. start the DHCP clients whose file changed (the others keep running);
+4. write DNS;
+5. check what netif declared (below);
+6. keep the new configuration, or go back to the last one that passed.
 
 The check is on by default on a machine without a desktop
 (`clanServices.netif.guard.enable`). It waits up to 45 seconds
 (`guard.timeout`).
+
+### What is checked
+
+Every path is judged on its own: a static address, a gateway (it must
+answer ARP or neighbour discovery, so a gateway that ignores ping still
+passes), a default route, the DHCP default of a second WAN in its own
+table, an address in `guard.targets`. How strictly depends on the link's
+role:
+
+| Role | Which link | The rule |
+|---|---|---|
+| deploy | the link that holds the machine's deploy address (`targetHost`); if that is a name, every link with a default route | must work after every change. Always. |
+| `guardRole = "required"` | a link you name | must work after every change. |
+| watched (the default) | every other link, and every target | what answered before the change must answer after it. What was already down does not block the change. |
+| `guardRole = "exempt"` | a roaming link | not checked. The deploy link cannot be exempt. |
 
 **A new configuration must prove itself.** If it fails the check, the last
 good configuration is applied again:
@@ -118,13 +130,12 @@ good configuration is applied again:
 - it passes: the new one is marked bad and is not tried again, also not at
   the next boot, until you deploy a changed one or run `netif-guard retry`;
 - it fails too (an outage outside the machine): the machine **stays on the
-  last good configuration**. It never goes back to the failed new one.
-  Deploy again, or run `systemctl restart ifstate.service`, when the
-  outage is over.
+  last good configuration**. It never goes back to the failed new one. A
+  timer tries the new one again when the outage is over.
 
-Only the network is rolled back: IfState's configuration and the DHCP
-clients. The NixOS generation, the firewall and static DNS servers stay
-those of the new deploy.
+The network is rolled back as a whole: IfState's configuration, the DHCP
+clients and the links' static DNS servers. The NixOS generation and the
+firewall stay those of the new deploy.
 
 ### What the deploy tells you
 
@@ -132,29 +143,40 @@ those of the new deploy.
 |---|---|---|---|
 | `committed` | ok | the new network | everything answered |
 | `committed-unproven` | ok | the new network | the override below was used |
+| `unchanged-unproven` | ok | the same network | nothing changed in the network and something outside does not answer; a timer checks again |
 | `unclean` | fails | the new network | everything answered, but the apply had an error (a missing NIC, a lost guest port) |
-| `unverified` | fails | the new network | the check failed and there is nothing else to go back to (first boot, or nothing changed) |
+| `unverified` | fails | the new network | the check failed and there is nothing else to go back to (first boot) |
 | `rolled-back` | fails | the last good network | the new one failed, the old one works; the new one is marked bad |
+| `rolled-back-unclean` | fails | the last good network | as above; the apply of the old one had an error, and it answers |
 | `still-rolled-back` | fails | the last good network | this configuration is marked bad and was not tried |
-| `undecided` | fails | the last good network | both failed: an outage outside the machine |
-| `rollback-failed` | fails | unknown, read the journal | the last good network could not be applied cleanly |
+| `undecided` | fails | the last good network | both failed: an outage outside the machine; a timer tries again |
+| `interrupted-rolled-back` | fails | the last good network | the step was stopped or timed out half-way |
+| `interrupted` | fails | the new network | stopped half-way with nothing to go back to |
+| `pending` | – | the new network, unproven | a step is running, or it was killed; the timer recovers it |
+| `rollback-failed` | fails | unknown, read the journal | the last good network could not be applied and does not answer |
 
 A failed deploy exits 4. It means "not proven", not always "broken".
 
-### Every deploy re-proves the network
+### Outages and interruptions
 
-`ifstate.service` runs at the end of every deploy, also one that changed
-nothing in the network, and the deploy waits for its verdict. So:
-
-- **a deploy during an outage fails**, even when it did not touch the
-  network. Nothing is changed then;
-- a good deploy during an outage is refused and must be repeated after
-  the outage;
-- a guard target that is down for its own reasons blocks every network
-  change. Pick targets that are as available as the gateway.
+- **A deploy that changes nothing in the network never fails because of
+  the network.** During an outage it ends `unchanged-unproven` and the
+  deploy succeeds.
+- A real network change during an outage of the deploy link is refused
+  (`undecided`): the machine cannot tell a bad change from a dead
+  gateway. Nothing is lost, and nobody has to repeat the deploy:
+  `netif-guard-retry.timer` looks every two minutes and tries the new
+  network again once the old one answers.
+- A step that is stopped, times out or is killed ends on the last good
+  network. A stop rolls back at once. After a kill or a power loss the
+  next run (the timer, or the boot) puts the last good network back
+  first.
+- A guard target that is down before a change does not block it. One
+  that worked before and not after does. Pick targets that are as
+  available as the gateway.
 
 The check proves that the machine can reach out, not that every path
-works. A link with `required = false` is not checked at all.
+works.
 
 ### A planned renumbering
 
@@ -187,22 +209,17 @@ Tests: `netif-guard`, `netif-transaction`, and the check
   seen. A build check catches the usual case: the deploy link's NixOS
   firewall must let an sshd port in.
 - A neighbour that answers ARP for the gateway's address fools a layer-2
-  check. A TCP target (for example the deploy machine's SSH port) is not
-  fooled.
+  check. A TCP target with `required = true` (for example the deploy
+  machine's SSH port) is not fooled: it must answer after every change.
+  The price: no network change passes while that target is down.
 - A first boot has nothing to roll back to: the check only fails loudly.
 
 ### Known gaps
 
-Found in the review of 2026-11-29. Not fixed yet. Full list:
-`specs/netif.md` §11.
+The gaps the review of 2026-11-29 found in this step (NETIF-1 to NETIF-7,
+NETIF-10, NETIF-11) are closed. What they were: `specs/netif.md` §11.
 
 | Id | What happens today |
 |---|---|
-| NETIF-1 | All ways out of one family count as one. If the deploy link breaks but another required link's gateway still answers, the change is kept. Add a `guard.targets` entry for the machine you deploy from. |
-| NETIF-2 | `rollback-failed` is also reported when the rollback worked but was not clean (a missing NIC). The old network is then not checked. |
-| NETIF-3 | A backup WAN by DHCP gets no default route from netif in its own table. Dual WAN needs a hand-made route today. |
-| NETIF-4 | Static DNS servers are not rolled back. |
-| NETIF-5 | A deploy that is killed half-way leaves the new network applied and the old verdict in `netif-guard status`. |
-| NETIF-7 | `required = false` also skips a link's static addresses and gateway. Never set it on the deploy link. |
-| NETIF-11 | After `undecided` nothing checks again by itself. |
+| NETIF-9 | A machine whose apply is never clean (a NIC that is always missing) never records a new last good network. |
 | X-2 | The build check for sshd reads only the NixOS firewall. The `router` service has its own input table: open SSH there with `zone.ssh` or `wanPorts`. |

@@ -132,11 +132,14 @@ in {
       ];
       clanServices.netif.guard = {
         timeout = 8;
-        # the machine one deploys from must still accept SSH
+        # the machine one deploys from must still accept SSH: judged
+        # in every run, so a neighbour that answers ARP for the
+        # gateway's address cannot pass for it (H21)
         targets = [
           {
             address = "192.168.1.1";
             port = 22;
+            required = true;
           }
         ];
       };
@@ -584,11 +587,11 @@ in {
                 host.succeed("ip neigh flush dev eth1")
                 control("H21 the spoofer answers ARP for the gateway's address while the gateway is down", host.execute("arping -c1 -w2 -I eth1 192.168.1.1")[0] == 0)
                 code, output = switch("good3")
-                verdict("H21 a spoofed layer-2 answer does not pass the guard when a TCP target is declared", code != 0 and outcome() == "undecided" and not has("192.168.1.5"), f"rc={code} outcome={outcome()}")
+                verdict("H21 a spoofed layer-2 answer does not pass the guard when a required TCP target is declared", code != 0 and outcome() == "undecided" and not has("192.168.1.5"), f"rc={code} outcome={outcome()}")
                 code, output = switch("spoofed")
                 # the attack is real: a guard that asks layer 2 only is fooled
-                control("H21 without a TCP target the spoofed answer passes (the stated limit)", code == 0 and outcome() == "committed", f"rc={code} outcome={outcome()}")
-                print(f"HOSTILE LIMIT H21 without a TCP target the spoofed answer passes: rc={code} outcome={outcome()}")
+                control("H21 without a required TCP target the spoofed answer passes (the stated limit)", code == 0 and outcome() == "committed", f"rc={code} outcome={outcome()}")
+                print(f"HOSTILE LIMIT H21 without a required TCP target the spoofed answer passes: rc={code} outcome={outcome()}")
             finally:
                 spoof.succeed("ip addr del 192.168.1.1/24 dev eth1; ip addr del 2001:db8:1::1/64 dev eth1")
                 gw.succeed("ip link set eth1 up && systemctl restart ifstate.service")

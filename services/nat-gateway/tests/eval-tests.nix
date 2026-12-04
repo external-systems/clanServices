@@ -414,7 +414,8 @@ in {
         trustedSet = lib.hasInfix "elements = { 2001:db8:d::c1a7, 2001:db8:d::/64 }" (table gw1);
       };
       expected = {
-        merged = 3;
+        # trusted, default, custom, and the beacon's /64 set (DP-G4)
+        merged = 4;
         trustedSet = true;
       };
     };
@@ -566,6 +567,97 @@ in {
   guards = {
     # the namespace's guard: two chains with policy drop, its link, the
     # gateway's own pool6 and pool4 address as the only sources out
+    # DP-G1, DP-G2: the allowlist inside the namespace, ahead of Jool. The
+    # health check has one source, reaches its targets only, and its
+    # echo requests are marked for a pool4 range of their own.
+    test_namespaceAllowlist = let
+      inherit (gw1.clanServices.gateway.nat64.files.guard) text;
+      health = builtins.fromJSON gw1.clanServices.gateway.nat64.files.health.text;
+      inherit (gw1.systemd.services.nat64-jool) script;
+    in {
+      expr = {
+        ahead = lib.hasInfix "type filter hook prerouting priority -300; policy accept;" text;
+        clients = lib.hasInfix "ip6 saddr @clients accept" text && lib.hasInfix "2001:db8:c::c1a7" text;
+        drops = lib.hasInfix ''counter drop comment "guard-undeclared"'' text;
+        check = lib.hasInfix "ip6 saddr fd64::1 ip6 daddr & ::ffff:ffff {" text && lib.hasInfix "icmpv6 type echo-request meta mark set 100 accept" text;
+        inherit (health) firstId source;
+        ownRange = lib.hasInfix "pool4 add --mark 100 192.0.0.2 65436-65535 --icmp" script;
+        clientRange = lib.hasInfix "pool4 add 192.0.0.2 1100-65435 --icmp" script;
+        offLimits = lib.concatMap (value: value.nat_gateway.offLimits) (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "nat-gateway" && scope.machineName == "gw1") evaled.config.exports));
+      };
+      expected = {
+        ahead = true;
+        clients = true;
+        drops = true;
+        check = true;
+        firstId = 1000;
+        source = "fd64::1";
+        ownRange = true;
+        clientRange = true;
+        offLimits = [gw1.clanServices.gateway.nat64.pool6];
+      };
+    };
+    # DP-G3: both namespaces are born with their guard, before IfState
+    test_bornGuarded = {
+      expr =
+        map (unit: {
+          inherit (unit) requiredBy before after;
+          loads = lib.hasInfix "nft -f" unit.script;
+          forwardingOff = lib.hasInfix "forwarding=0" unit.script;
+        }) [
+          gw1.systemd.services.nat64-jool-born
+          node.systemd.services.clat-born
+        ];
+      expected =
+        lib.genList (_: {
+          requiredBy = ["ifstate.service"];
+          before = ["ifstate.service"];
+          after = ["nftables.service"];
+          loads = true;
+          forwardingOff = true;
+        })
+        2;
+    };
+    # DP-G4: the beacon answers the /64 of a declared source; the
+    # follower knows the machine's declared sources and ends as a failed
+    # unit when it asks from outside them
+    test_beaconAnswersThePrefix = {
+      expr = {
+        set = lib.hasInfix "2001:db8:c:0:0:0:0:0/64" (table gw1);
+        rule = lib.hasInfix ''ip6 saddr != @beacon counter drop comment "beacon-undeclared"'' (table gw1);
+        declared = lib.elem "2001:db8:c::c1a7" node.clanServices.gateway.clat.sources;
+        stays = node.systemd.services.clat-follow.serviceConfig.RestartPreventExitStatus;
+      };
+      expected = {
+        set = true;
+        rule = true;
+        declared = true;
+        stays = 78;
+      };
+    };
+    # DP-G5: a client on a provider's NAT64 prefix: a static pool6, no
+    # follower, no gateway needed, and the gateways do not list it
+    test_providerMode = let
+      provided = with' {instances.nat64.roles.client.machines.node.settings.provider.pool6 = "64:ff9b::/96";};
+      client = machine provided "node";
+    in {
+      expr = {
+        inherit (client.clanServices.gateway.clat) provider pool6 beacons;
+        follower = client.systemd.services ? clat-follow;
+        clat = client.systemd.services ? clat;
+        gateways = lib.hasInfix "elements = { 64:ff9b::/96 }" client.networking.nftables.tables.clat.content;
+        listed = lib.hasInfix "2001:db8:c::c1a7" (table (machine provided "gw1"));
+      };
+      expected = {
+        provider = true;
+        pool6 = "64:ff9b::/96";
+        beacons = [];
+        follower = false;
+        clat = true;
+        gateways = true;
+        listed = false;
+      };
+    };
     test_guardText = let
       nat64 = gw1.clanServices.gateway.nat64.files.guard.text;
       clat = node.clanServices.gateway.clat.files.guard.text;
@@ -747,6 +839,7 @@ in {
           };
           uplinkZone = "wan";
           gateway = false;
+          offLimits = [];
         }
       ];
     };

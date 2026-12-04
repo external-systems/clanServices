@@ -51,6 +51,7 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `static.ipv4`, `static.ipv6` | `[]` | Static addresses with prefix length. |
 | `dhcp.ipv4`, `dhcp.ipv6` | segment | DHCP on the link. Not together with static addresses of the same family. |
 | `dhcp.classlessRoutes` | false | Install the routes a DHCPv4 lease carries. |
+| `dhcp.subnetRoute` | false | Keep the on-link route of the subnet a DHCPv4 lease names. Off: host routes to the lease's server and router only. |
 | `dhcp.dns` | null | Use the lease's DNS servers. Null: only when the link owns a default route. |
 | `dhcp.prefixDelegation` | off | `enable`, `hint` (56), `assign = [{ instance; link; subnet; length; }]`. See [Home router](../netif/router.md#prefix-delegation). |
 | `ra` | false | Accept IPv6 router advertisements. |
@@ -63,7 +64,7 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `pathMtu` | null | The largest packet the path really carries, when below the MTU. Tunnels are sized from it. |
 | `nameservers` | segment | DNS servers for this link. |
 | `zone` | null | A free label (`wan`, `lan`) other services read. |
-| `required` | true | The machine needs this link: "online" waits for its DHCP address and the lockout guard tests it. With `false` the guard skips the link in full (known gap NETIF-7). |
+| `guardRole` | `watched` | How the lockout guard judges the link: `required` (must work after every change), `watched` (what answered before must answer after), `exempt` (not checked, and "online" does not wait for it). The deploy link is always checked and cannot be exempt. |
 | `endpoint` | false | Publish the link's static addresses as peer hosts for the fabric. |
 | `extraSettings` | `{}` | Extra IfState settings for the link. A key netif already renders fails the build. |
 
@@ -75,7 +76,7 @@ Set in the machine's NixOS configuration.
 |---|---|---|
 | `clanServices.netif.guard.enable` | on without a desktop | The lockout guard. |
 | `clanServices.netif.guard.timeout` | 45 | Seconds the guard waits. |
-| `clanServices.netif.guard.targets` | `[]` | Extra addresses that must answer: `{ address; port; }` (TCP), `{ address; interface; }` (ARP or neighbour discovery), `{ address; }` (ping). |
+| `clanServices.netif.guard.targets` | `[]` | Extra addresses that must answer: `{ address; port; }` (TCP), `{ address; interface; }` (ARP or neighbour discovery), `{ address; }` (ping). A target is watched: one that was down before a change does not block it. With `required = true` it must answer after every change. |
 | `clanServices.netif.guard.replaces` | null | The one-shot override for a planned renumbering. |
 | `clanServices.netif.routeMetric` | 100 | Metric of netif's default routes. |
 | `clanServices.netif.hotplug.interfaces` | `[]` | Name prefixes (`^enx`) of docks and USB adapters. |
@@ -94,7 +95,8 @@ In an IfState mode:
 | `netif-dhcpcd@<link>.service` | One dhcpcd per DHCP link, sandboxed, restarted after a crash. A deploy restarts it only when its own file changed. Its restart never re-runs the apply. |
 | `netif-hotplug@<link>.service` | dhcpcd on a plugged-in dock. |
 | `netif-dns.service` | Sets each link's DNS in systemd-resolved: the link's `nameservers` plus what its leases bring. |
-| `netif-online.service` | "Online" means the required DHCP links have an address. Gives up with a warning after 30 seconds. |
+| `netif-online.service` | "Online" means the DHCP links that are not exempt have an address. Gives up with a warning after 30 seconds. |
+| `netif-guard-retry.timer` | Every two minutes: try an unproven network again once the outage is over, and recover a step that was killed. |
 | `netif-drift.timer` | Every hour: fails `netif-drift.service` when something else changed the network. Never applies. |
 | `netif-guard status\|retry\|force` | The guard's state and controls. |
 | `netif-status [--json]` | Every link with its live state, the guard's verdict, default routes, the owner of every kernel link. |

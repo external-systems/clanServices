@@ -51,8 +51,10 @@ trusted. It does not do NAT, tunnels, Wi-Fi or cluster networking: see
   it may own the IPv6 default and has no static IPv6 gateway. No link takes
   a route, an MTU or a low hop limit from an advertisement. A DHCPv6 link
   that owns the IPv6 default needs `ra = true`: DHCPv6 carries no router.
-- **DHCP.** A lease sets the address, the mask and, on the link that owns
-  the default route, the router. Its routes only with
+- **DHCP.** A lease sets an address and, on the link that owns the
+  default route, the router. The mask of a lease is no route: the link
+  keeps host routes to the lease's server and router only, unless
+  `dhcp.subnetRoute = true`. The lease's routes only with
   `dhcp.classlessRoutes = true`. Never its MTU. Its DNS servers only on a
   link that owns a default route or says `dhcp.dns = true`.
 - **Redirects and source routes.** No link takes or sends an ICMP redirect
@@ -66,13 +68,14 @@ trusted. It does not do NAT, tunnels, Wi-Fi or cluster networking: see
   sshd port in. It warns when the guard has nothing to test or the
   firewall is off.
 - **No lockout.** On a headless machine a new network configuration must
-  prove itself, or the last good one is applied again. A deploy during an
-  outage fails (exit 4). See [Home router](router.md#the-network-step-of-a-deploy).
+  prove itself, or the last good one is applied again. A deploy that
+  changes nothing in the network never fails because of the network.
+  See [Home router](router.md#the-network-step-of-a-deploy).
 
 The test suite `netif-hostile` attacks a netif machine to prove the
-hostile-network defaults. It runs in an IfState mode. In a NetworkManager
-mode the DHCP and advertisement rules above are NetworkManager's own
-(known gap NETIF-8).
+hostile-network defaults. It runs in an IfState mode. A NetworkManager
+mode applies the same DHCP and advertisement rules as connection
+settings ([Modes](modes.md)).
 
 ## Pages
 
