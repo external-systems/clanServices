@@ -19,6 +19,7 @@ IfState 2.5.1 is the exclusive static networking renderer.
 | [nat-gateway](../gateway/nat-gateway.md) | NAT64 gateway and CLAT for IPv6-only machines | proven (`nat-gateway`, `nat-gateway-hostile`, `nat-gateway-kube`) |
 | [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |
 | [floating-ip](floating-ip.md) | moves a provider's floating address to a healthy edge border | built (part 2, slice 9); suite `floating-ip`, `checks.floating-ip-contract` |
+| [monitoring](monitoring.md) | Prometheus, Alertmanager and Grafana on a fabric member; node exporters; pods push | built (part 2, slice 11); suite `monitoring` |
 | [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | an own sshd per instance, untrusted by default; VM suite `remote-builder`; outside the cluster contracts (D65) |
 
 Native routing on `routed-fabric` is the only data plane (D72). There

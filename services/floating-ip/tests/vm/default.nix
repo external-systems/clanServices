@@ -387,11 +387,14 @@ in {
             alpha.wait_until_succeeds(f"test $({KUBECTL} get pods -l app=web --field-selector status.phase=Running --no-headers | wc -l) -eq 2", timeout=600)
             took = placed_on("alpha", 300)
             observe("alpha's decider", alpha, f"journalctl -u {UNIT} --no-pager | tail -n 15")
+            observe("alpha: the edge table and the sessions", alpha, "ip route show vrf edge; vtysh -c 'show bgp vrf edge summary' | tail -n 6; ip rule")
+            observe("the provider: its route and one request", provider, f"ip route get {V4} from {C4} iif lo 2>&1; ip route show ${entry4}; curl -sv -m 4 --interface {C4} {URL}/hostname 2>&1 | tail -n 12")
+            observe("the Service", alpha, f"{KUBECTL} get svc web -o wide; {KUBECTL} get pods -l app=web -o wide; {KUBECTL} get ciliumloadbalancerippools")
             fact("F01 the first healthy candidate takes the Lease, moves the address and holds the entry", took is not None and moves() == ["alpha"], f"after {took} s; moves {moves()}; lease {lease()}; entry held by {holds()}")
             beta.succeed(f"systemctl start {UNIT}")
             time.sleep(20)
             fact("F02 a second healthy candidate takes nothing from a healthy holder", moves() == ["alpha"] and lease() == ("alpha", "alpha") and holds() == ["alpha"], f"moves {moves()}; lease {lease()}; held by {holds()}")
-            fact("F03 the node's own identity reads the lock and no other object of the kind", beta.succeed("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get configmap floating-ip-web-ip -o name").strip() == "configmap/floating-ip-web-ip" and beta.execute("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get configmap cilium-config")[0] != 0)
+            fact("F03 the node's own identity reads the lock and no other object of the kind", beta.succeed("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get configmap floating-ip-web-ip -o name").strip() == "configmap/floating-ip-web-ip" and beta.execute("KUBECONFIG=/var/lib/rancher/k3s/agent/kubelet.kubeconfig kubectl -n kube-system get configmap extension-apiserver-authentication")[0] != 0)
             print("FLOATING_IP_UP_OK")
 
         with subtest("a rollout of the backends moves nothing"):

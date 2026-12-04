@@ -56,6 +56,10 @@
       "DP-K24" = ["H10" "H12" "H13" "H14" "H20" "H21"];
       "DP-K25" = ["H11"];
     };
+    "services/monitoring/tests/vm/default.nix" = {
+      "DP-K20" = ["M01" "M13"];
+      "DP-K24" = ["M02" "M03" "M10" "M11" "M12" "M14"];
+    };
     "lib/kube-cluster/tests/vm/edge.nix" = {
       "DP-F23" = ["E01" "E02" "E03"];
       "DP-F24" = ["E10" "E11" "E12" "E13"];

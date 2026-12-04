@@ -54,6 +54,7 @@ _: {
             {routed-fabric = "services/routed-fabric.md";}
             {edge = "services/edge.md";}
             {floating-ip = "services/floating-ip.md";}
+            {monitoring = "services/monitoring.md";}
             {remote-builder = "services/remote-builder.md";}
           ];
         }
