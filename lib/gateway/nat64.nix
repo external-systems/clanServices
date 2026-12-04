@@ -33,6 +33,13 @@
   inherit (ranges) private;
   # the translator's own addresses on its link (IfState, below)
   inner4 = "192.0.0.2";
+  # The host's IPv4 address on that link. The gateway sends its own ICMP
+  # errors about translated flows from it ("fragmentation needed" when
+  # its uplink is the small hop). Never 192.0.0.1: that is every CLAT
+  # host's own address, and a client drops an error that seems to come
+  # from itself, so path MTU discovery was a black hole (found by
+  # `netif-v6only` on the service's translator).
+  outer4 = "192.0.0.3";
   inner6 = "fd64::2";
   # the host's own address on that link
   outer6 = "fd64::1";
@@ -548,7 +555,7 @@ in {
       ifstate.settings = {
         interfaces.${host} = {
           addresses = [
-            "192.0.0.1/30"
+            "${outer4}/29"
             "fd64::1/64"
           ];
           link = {
@@ -561,7 +568,7 @@ in {
         namespaces.${netns} = {
           interfaces.${inside} = {
             addresses = [
-              "${inner4}/30"
+              "${inner4}/29"
               "${inner6}/64"
             ];
             link = {
@@ -578,7 +585,7 @@ in {
             }
             {
               to = "0.0.0.0/0";
-              via = "192.0.0.1";
+              via = outer4;
             }
             # The second layer under the guard: a packet to pool6 that
             # Jool did not translate ends here, never back on the link

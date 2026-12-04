@@ -34,6 +34,7 @@
     pkgs.dig
     pkgs.tcpdump
     pkgs.jq
+    pkgs.radvd
   ];
   lanHost = vlan: {pkgs, ...}: {
     virtualisation = {
@@ -484,6 +485,56 @@ in {
             rogue = client.succeed("ip -6 route show default; ip -6 -o addr show dev eth1 scope global | grep 2001:db8:bad || true")
             info("R16 what a LAN neighbour took from the rogue advertisement (layer 2; a switch's RA guard stops it)", rogue.strip().replace("\n", " | "))
             intruder.succeed("systemctl stop radvd")
+
+        with subtest("intruder: a forged source of another zone towards the router itself (DP-S2)"):
+            def spoofed():
+                return int(re.findall(r'counter packets (\d+) bytes \d+ drop comment "zone spoofed source"', router.succeed("nft list table inet router"))[0])
+
+            control("R26 the router answers the intruder's honest echo", intruder.execute("ping -c 1 -W 2 192.168.10.1")[0] == 0)
+            intruder.succeed("ip addr add 192.168.20.77/32 dev lo; ip -6 addr add fd00:10:2::77/128 dev lo")
+            capture(node, "cap-r26", "eth1", "(icmp or icmp6) and (dst host 192.168.20.77 or dst host fd00:10:2::77)")
+            before = spoofed()
+            answered = [intruder.execute("ping -c 2 -W 1 -I 192.168.20.77 192.168.10.1")[0], intruder.execute("ping -6 -c 2 -W 1 -I fd00:10:2::77 fd00:10:1::1")[0]]
+            reflected = captured(node, "cap-r26")
+            verdict(
+                "R26 a zone host that speaks with a source of another zone is dropped at the router's source check: no answer, nothing reflected into that zone",
+                answered == [1, 1] and not reflected and spoofed() >= before + 4,
+                f"rc {answered}; zone spoofed source +{spoofed() - before}; reflected: {reflected[:2]}",
+            )
+            intruder.succeed("ip addr del 192.168.20.77/32 dev lo; ip -6 addr del fd00:10:2::77/128 dev lo")
+
+        with subtest("wan: a forged router advertisement with an on-link prefix inside a zone (DP-G8)"):
+            import ipaddress
+
+            delegated = global6(node, "eth1", PREFIX)
+            half = ipaddress.IPv6Network((delegated, 65), strict=False)
+            isp.succeed(
+                "cat > /tmp/rogue-ra.conf <<'EOF'\n"
+                "interface eth1 {\n  AdvSendAdvert on;\n  AdvManagedFlag on;\n  AdvOtherConfigFlag on;\n  MinRtrAdvInterval 3;\n  MaxRtrAdvInterval 4;\n"
+                f"  prefix {half} {{ AdvOnLink on; AdvAutonomous off; }};\n"
+                "  prefix fd00:10:2::/65 { AdvOnLink on; AdvAutonomous off; };\n"
+                "  prefix 2001:db8:77::/64 { AdvOnLink on; AdvAutonomous on; };\n};\nEOF"
+            )
+            routes = lambda: router.succeed(f"ip -6 route get {delegated} | head -n1; ip -6 route get fd00:10:2::10 | head -n1").strip().replace("\n", " | ")
+            before = routes()
+            router.succeed("rm -f /tmp/cap-r25; systemd-run --unit=cap-r25 $(command -v tcpdump) -pUni eth1 -Q in -w /tmp/cap-r25 'icmp6 and ip6[40] == 134'")
+            isp.succeed("systemd-run --unit rogue-ra $(command -v radvd) -n -C /tmp/rogue-ra.conf -p /run/rogue-ra.pid")
+            try:
+                router.succeed("sleep 15")
+                router.succeed("systemctl stop cap-r25")
+                heard = router.succeed("tcpdump -vnr /tmp/cap-r25 2>/dev/null | grep -c '2001:db8:77::/64' || true").strip()
+                control("R25 the forged advertisement, with its prefixes, reached the router's WAN link", int(heard) >= 1, f"{heard} advertisements with the forged prefix")
+                after = routes()
+                taken = router.succeed("ip -6 -o addr show dev eth1 scope global | grep 2001:db8:77: || true; ip -6 route show dev eth1 | grep -E '2001:db8:77::/64|/65' || true").strip()
+                verdict(
+                    "R25 a forged on-link prefix on the WAN moves no zone route and gives the router no address",
+                    before == after and "dev eth3" in after and taken == "" and router.execute(f"ping -6 -c 1 -W 2 {delegated}")[0] == 0,
+                    f"before: {before}; after: {after}; taken: {taken!r}",
+                )
+            finally:
+                isp.succeed("systemctl stop rogue-ra")
+            # the default route and the delegation still work
+            assert client.execute(f"ping -6 -c 1 -W 3 {ISP}")[0] == 0, "IPv6 from a LAN host to the ISP after the forged advertisement"
 
         with subtest("wan: a declared WAN port answers; its neighbour, odd ICMP types and an echo flood do not"):
             router.succeed("systemctl start wanport.service")

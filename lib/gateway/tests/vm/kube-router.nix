@@ -452,8 +452,12 @@ in
               devices = config["devices"].split()
               print(f"FINDING Cilium devices: {devices}")
               assert "eth2" in devices, devices
-              # a zone link is not the cluster's: the router judges it
-              assert "eth1" not in devices and "eth3" not in devices, devices
+              # A zone link is not the cluster's: the router judges it.
+              # But for a zone with `fabric = true` (home, eth3): its
+              # guests reach the private LoadBalancers that name the
+              # zone, and Cilium serves a VIP only on its devices
+              # (DP-K23).
+              assert "eth1" not in devices and "eth3" in devices, devices
               # beta's default-route link (eth2 there) carries its pods
               assert "eth2" in masquerade_devices("beta")
               assert "eth2" in masquerade_devices("alpha")
@@ -521,6 +525,67 @@ in
                   status, out = dry_run(["203.0.113.0/24"])
                   check(status != 0 and "allowed sources" in out, "control: admission refuses a range outside the allowed sources", out.strip())
               print("ROUTER_KUBE_H21_OK")
+
+          with subtest("DP-K23: a guest of the fabric zone reaches the private LoadBalancers that name its zone, and nothing else"):
+              # Two DaemonSets (one labelled for the outside) and three
+              # LoadBalancers from the fabric pool. The guest is `world`
+              # for Cilium: a Service meant for guests names the zone in
+              # its source ranges and its backends carry the label.
+              def workload(name, labels):
+                  return {"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": name, "namespace": "default"},
+                          "spec": {"selector": {"matchLabels": {"app": name}},
+                                   "template": {"metadata": {"labels": {"app": name, **labels}},
+                                                "spec": {"containers": [{"name": "web", "image": "busybox:1.36.1", "imagePullPolicy": "Never",
+                                                                         "command": ["httpd", "-f", "-p", "8080", "-h", "/tmp"]}]}}}}
+
+              def balancer(name, selector, vip, ranges):
+                  return {"apiVersion": "v1", "kind": "Service",
+                          "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": vip}},
+                          "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                                   "selector": {"app": selector}, "ports": [{"port": 80, "targetPort": 8080}], "loadBalancerSourceRanges": ranges}}
+
+              def applied(obj):
+                  alpha.succeed(f"cat > /tmp/k23-{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+                  alpha.succeed(f"{K} kubectl apply -f /tmp/k23-{obj['metadata']['name']}.json")
+
+              def http_code(machine, vip):
+                  status, out = machine.execute(f"curl -s --max-time 6 -o /dev/null -w '%{{http_code}}' http://{vip}/")
+                  return status, out.strip()
+
+              zone = ["192.168.10.0/24", "2001:db8:3::/64"]
+              for obj in [
+                  workload("k23-web", {}),
+                  workload("k23-open", {"clan.lol/outside": "allow"}),
+                  balancer("k23-zone-plain", "k23-web", "172.16.1.95", zone),
+                  balancer("k23-zone-open", "k23-open", "172.16.1.96", zone),
+                  balancer("k23-other", "k23-open", "172.16.1.97", ["192.168.1.3/32"]),
+              ]:
+                  applied(obj)
+              alpha.wait_until_succeeds(f"{K} kubectl rollout status ds/k23-web --timeout=10s && {K} kubectl rollout status ds/k23-open --timeout=10s", timeout=240)
+              alpha.wait_until_succeeds(f"{K} kubectl get svc k23-zone-open -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep 172.16.1.96 >/dev/null", timeout=120)
+              alpha.wait_until_succeeds(f"{K} kubectl get svc k23-other -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep 172.16.1.97 >/dev/null", timeout=120)
+              client.wait_until_succeeds("curl -s --max-time 6 -o /dev/null http://172.16.1.96/", timeout=90)
+              for vip in ["172.16.1.95", "172.16.1.96", "172.16.1.97"]:
+                  router.succeed(f"ip route replace {vip}/32 via 192.168.1.1")
+              with soft_checks("K23") as check:
+                  status, code = http_code(client, "172.16.1.96")
+                  check(status == 0 and code in ("200", "404"), "the guest reaches the LoadBalancer that names its zone (labelled backends)", f"rc={status} http={code}")
+                  status, code = http_code(client, "172.16.1.95")
+                  check(status != 0, "the same Service shape with unlabelled backends is refused: a guest is `world` (H21)", f"rc={status} http={code}")
+                  status, code = http_code(client, "172.16.1.97")
+                  check(status != 0, "a LoadBalancer whose source ranges do not name the zone is refused", f"rc={status} http={code}")
+                  status, code = http_code(router, "172.16.1.96")
+                  check(status != 0, "a host of a zone without `fabric` reaches no LoadBalancer, also with a route", f"rc={status} http={code}")
+                  for name in NODES:
+                      reached, detail = home_reaches(pod4(name), f"unlabelled pod on {name}, the zone link a Cilium device")
+                      check(not reached, f"the guest still reaches no unlabelled pod on {name}", detail)
+                  devices = [line.strip() for line in agent("alpha", "cilium-dbg status --verbose").splitlines() if "Devices" in line or "Masquerading" in line]
+                  print(f"FINDING K23 Cilium on the router: {devices}")
+              refusals("the fabric zone's link is a Cilium device")
+              for vip in ["172.16.1.95", "172.16.1.96", "172.16.1.97"]:
+                  router.succeed(f"ip route del {vip}/32")
+              alpha.succeed(f"{K} kubectl delete svc k23-zone-plain k23-zone-open k23-other; {K} kubectl delete ds k23-web k23-open")
+              print("ROUTER_KUBE_GUEST_LB_OK")
 
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):
               out = client.succeed("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")

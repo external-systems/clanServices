@@ -724,7 +724,7 @@ in {
             outsider.fail(http(SERVER_HOST, limit=3))
             outsider.fail(http(G1.server, limit=3))
 
-        with subtest("G2 negative proof: the NixOS forward chain alone lets an undeclared source ping through the translator"):
+        with subtest("G2 negative proof: without the gateway's table and the namespace's allowlist, the NixOS forward chain lets an undeclared source ping through the translator"):
             # the allowlist goes, the masquerade of the same table stays
             gw1.succeed("nft flush chain inet nat64 to_translator")
             try:
@@ -734,9 +734,15 @@ in {
                 outsider.fail(f"ping -c2 -W1 {G1.server}")
                 assert counted(gw1, "nat64-return-undeclared") == before + 2
                 gw1.succeed("nft flush chain inet nat64 from_translator")
+                # DP-G1: the allowlist inside the namespace refuses it still
+                inside = guard(gw1, "nat64")["guard-undeclared"]
+                outsider.fail(f"ping -c2 -W1 {G1.server}")
+                assert guard(gw1, "nat64")["guard-undeclared"] == inside + 2
+                # without that one too, the NixOS chain alone lets it pass
+                gw1.succeed("ip netns exec nat64 nft flush chain inet guard clients")
                 outsider.succeed(f"ping -c2 -W2 {G1.server}")
             finally:
-                gw1.succeed("systemctl restart nftables.service")
+                gw1.succeed("systemctl restart nftables.service nat64-jool.service")
             before = counted(gw1, "nat64-undeclared")
             outsider.fail(f"ping -c2 -W1 {G1.server}")
             assert counted(gw1, "nat64-undeclared") == before + 2

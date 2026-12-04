@@ -255,6 +255,13 @@ in {
         ];
       };
     in {
+      # DP-G7: sshd on a port of its own, and the machine is deployed
+      # over the home zone: the zone's `ssh` must open that port
+      services.openssh = {
+        enable = true;
+        ports = [2222];
+      };
+      clan.core.networking.targetHost = "root@192.168.10.1";
       virtualisation = {
         cores = 2;
         memorySize = 2048;
@@ -842,6 +849,16 @@ in {
             peak = int(router.succeed("systemctl show coredns.service -P MemoryPeak"))
             print(f"FINDING CoreDNS with 300 000 blocked names: a blocked name answered in {millis} ms (bound 100 ms), memory peak {peak >> 20} MiB (bound 420 MiB)")
             assert millis < 100 and peak < 420 << 20, (millis, peak)
+
+        with subtest("DP-G7: the deploy address answers on the port sshd really listens on"):
+            # sshd listens on 2222; the machine is deployed over the home zone
+            for deploy in ["192.168.10.1", "fd00:10:1::1"]:
+                banner = client.succeed(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{deploy}/2222; head -c 8 <&3'")
+                assert banner.startswith("SSH-2.0"), f"{deploy}: {banner!r}"
+                # 22 is open to nothing: no rule accepts it
+                assert client.execute(f"timeout 3 bash -c 'exec 3<>/dev/tcp/{deploy}/22'")[0] != 0, f"{deploy}: port 22 answers"
+            assert router.succeed("nft list table inet router | grep 'offered on eth2'").count("2222") >= 1
+            print("ROUTER_DEPLOY_PATH_OK")
 
         with subtest("G11: default deny between zones, one allowed and one refused flow per direction"):
             client_v4 = json.loads(client.succeed("ip -j -4 addr show dev eth1 scope global"))[0]["addr_info"][0]["local"]
