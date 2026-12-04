@@ -3633,6 +3633,88 @@ in {
 
   # The Cilium chart writes `controller-group-metrics` as a plain scalar
   # on the lines after its key (agent metrics on). The reader folds it.
+  # specs/host-services.md §8: what one cluster reads from the fleet's
+  # `host_service` exports. A scraper that is a node opens no pod (a
+  # node's host reaches every pod already); a machine with no fabric
+  # role, two endpoints on one port and two of one name are errors.
+  test_hostServiceResolve = let
+    transport = index: {
+      schemaVersion = 1;
+      ipv4 = "192.168.77.${toString index}";
+      ipv6 = "fd00:77::${toString index}";
+    };
+    resolved = kube.hostServices.resolve {
+      inherit clanLib;
+      clusterName = "k3s";
+      members = ["alpha" "beta"];
+      exports = {
+        "routed-fabric:mesh:leaf:mon".node_transport = transport 3;
+        "routed-fabric:mesh:spine:alpha".node_transport = transport 1;
+        "app:apps:default:mon".host_service = {
+          scrape = {
+            clusters = ["k3s"];
+            nodePorts = [9100];
+            podPorts = [8080];
+          };
+          endpoints.remote-write = {
+            port = 9090;
+            protocol = "tcp";
+            kind = "host";
+            fromClusters = ["k3s" "other"];
+          };
+        };
+        "app:apps:default:alpha".host_service = {
+          scrape = {
+            clusters = ["k3s"];
+            nodePorts = [];
+            podPorts = [9999];
+          };
+          endpoints.remote-write = {
+            port = 9191;
+            protocol = "tcp";
+            kind = "host";
+            fromClusters = ["k3s"];
+          };
+        };
+        "app:apps:default:lost".host_service = {
+          scrape = {
+            clusters = ["other"];
+            nodePorts = [1];
+            podPorts = [];
+          };
+          endpoints.stray = {
+            port = 7;
+            protocol = "udp";
+            kind = "host";
+            fromClusters = ["k3s"];
+          };
+        };
+      };
+    };
+  in {
+    expr = {
+      scrapers = map (scraper: scraper.machine) resolved.scrapers;
+      inherit (resolved) podScrapers podPorts;
+      endpoints =
+        map (endpoint: "${endpoint.machine}:${endpoint.name}:${toString endpoint.port}:${
+          if endpoint.onNode
+          then "node"
+          else "member"
+        }")
+        resolved.endpoints;
+      inherit (resolved) withoutFabric duplicates;
+    };
+    expected = {
+      scrapers = ["alpha" "mon"];
+      # alpha is a node: its host reaches every pod already
+      podScrapers = ["192.168.77.3/32" "fd00:77::3/128"];
+      podPorts = [8080];
+      endpoints = ["alpha:remote-write:9191:node" "lost:stray:7:member" "mon:remote-write:9090:member"];
+      withoutFabric = ["'lost' offers 'stray' to k3s and holds no routed-fabric role"];
+      duplicates = ["two host endpoints are named 'remote-write': the name is the namespace label clan.lol/to-remote-write"];
+    };
+  };
+
   # DP-K20 (specs/host-services.md §3): the three scrape objects are
   # rendered together or not at all; the guard's exception alone would
   # open every pod to the scraper. DP-K24: one egress deny per endpoint,
