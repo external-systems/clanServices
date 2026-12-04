@@ -91,7 +91,6 @@ in {
   testScript = ''
     stable = ${builtins.toJSON stable}
 
-    ${import ../../../../tests/suite-lib.nix}
 
     start_all()
     hub.wait_for_unit("frr.service", timeout=180)

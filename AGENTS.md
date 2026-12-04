@@ -55,22 +55,32 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   - `clan-tests.nix`: the `clanTests` option and the org `vmTests` settings
     (limits, `parallel` budget, timeout, `flakeChecks`);
   - `nix-unit.nix`: `nix-unit.tests`, `tests.systems` and `checks.nix-unit`;
-  - `coverage.nix`: every `clan.modules` entry needs a nix-unit test;
+  - `coverage.nix`: every `clan.modules` entry needs a nix-unit suite
+    that runs tests (the leaves are counted);
+  - `contract.nix`: `checks.contract` (the contract, the suite files and
+    `tests/contract.nix` agree; a new verdict needs a clause and a
+    control);
   - `docs.nix`: the site nav and deck settings;
   - `overlays.nix`: re-exports the org-pkgs overlays.
   - `spec-checks.nix`: `checks.spec-headings` (section numbers of
-    `SPEC.md` and `specs/*.md` ascend) and `checks.jool-available`;
+    `SPEC.md` and `specs/*.md` ascend), `checks.jool-available` and
+    `checks.version-gate` (the versions table of `upstream-facts.md`
+    equals the pins: after a bump, read the component's facts again);
   - `frr-checks.nix`: `checks.frr-conf`, the self-test of the
     build-time `vtysh --dryrun` check (`lib/frr-check.nix`) that every
     `routed-fabric` machine runs on its rendered `frr.conf`.
 - `tests/` — fixtures shared by VM suites: `ifstate-vm.nix` (the
   IfState node), `ifstate-noop.nix` (the "a reapply changes nothing"
   helper), `headscale-vm.nix` (an offline Headscale), `wifi-ap.nix`
-  (simulated access points), `suite-lib.nix` (test-script helpers:
-  `observe`, `print_versions`, `seconds_until`, `holds_for`,
-  `state_dump_on_failure`; use them in new suites).
+  (simulated access points), `suite-lib.nix` (the test-script helpers
+  and the verdict kernel: `verdict`, `control`, `fact`,
+  `hostile_finish`, the suite end; `clan-tests.nix` puts it at the top
+  of every suite, never import it), `contract.nix` (every verdict id's
+  clause and the controls still owed; `checks.contract` reads it),
+  `config-clean.nix` (`test_configClean` of each service),
+  `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (58 in all; `vm-test --list` counts them)
+  `flake-module.nix` (59 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`

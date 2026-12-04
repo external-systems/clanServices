@@ -4,6 +4,33 @@ Upstream behaviour that the specs depend on. Each fact was verified by
 a probe or a VM suite; the place is named where it is known. Agents:
 read the section of a component before changing code that touches it.
 
+## Versions these facts hold for
+
+The pins of today. `checks.version-gate` compares this table with the
+packages the services run: a bump fails the check until someone reads
+that component's facts again and writes the new version here. A fact
+that names an older version was verified on that version.
+
+| Component | Version |
+| --- | --- |
+| Linux | 6.18.59 |
+| IfState | 2.5.1 |
+| dhcpcd | 10.5.2 |
+| FRR | 10.7.1 |
+| nftables | 1.1.7 |
+| Jool | 4.1.15 |
+| Cilium | 1.20.5 |
+| k3s | 1.37.1+k3s1 |
+| rke2 | 1.37.1+rke2r1 |
+| CoreDNS | 1.14.7 |
+| CoreRAD | 1.4.0 |
+| kea | 3.2.1 |
+| HAProxy | 3.4.7 |
+| iwd | 3.12 |
+| NetworkManager | 1.58.1 |
+
+## Facts from the suites
+
 - IfState 2.5.1 deletes every named network namespace it does not
   know, including the CNI's `cni-<uuid>` pod namespaces; the `cilium`
   registry owner claims `^cni-`. An address declared with a `scope`
@@ -135,7 +162,7 @@ read the section of a component before changing code that touches it.
   way; tests use `tests/ifstate-noop.nix`.
 - A test node that sends RAs must forward IPv6, or Linux hosts drop it
   as default router seconds after first use (`specs/netif.md` §7).
-- nftables 1.1.6: a named set with `flags interval` refuses two
+- nftables 1.1.6 (verified on that version; the pin is 1.1.7): a named set with `flags interval` refuses two
   elements that overlap (an address inside a prefix) with
   `conflicting intervals specified`; with `auto-merge` they load as one
   interval, and an anonymous set merges them by itself. A dynamic set

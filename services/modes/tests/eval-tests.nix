@@ -165,6 +165,9 @@
     )
     baseInventory) "deck";
 in {
+  # One whole configuration per machine evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [deck server plain];
+
   mechanism = {
     # One manager per boot (netif N52, I12): the booted mode is kept in
     # /run/netif/mode, and a switch into another mode's configuration

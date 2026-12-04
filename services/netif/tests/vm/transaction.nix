@@ -178,7 +178,6 @@ in {
   testScript = ''
     import json
 
-    ${import ../../../../tests/suite-lib.nix}
 
     WAN = "netif-dhcpcd@wan\\x2d0.service"
     SIDE = "netif-dhcpcd@eth2.service"

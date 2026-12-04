@@ -122,6 +122,9 @@
     lib.any (item: !item.assertion && lib.hasInfix needle item.message) config.assertions;
   with' = patch: router (lib.recursiveUpdate baseInventory patch);
 in {
+  # One whole configuration evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [base];
+
   # Zones resolve from netif: links, the router's addresses, the subnet
   # id of the delegation, the DHCPv4 pool (upper half).
   test_zonesFromNetif = {

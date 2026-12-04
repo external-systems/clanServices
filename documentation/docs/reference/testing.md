@@ -88,14 +88,31 @@ design is frozen for the 0.1.x release.
   (`flake-parts/clan-tests.nix` puts a filter in front of the test
   script). It is read only by an impure evaluation, so it needs
   `--rebuild`; unset, the suite derivation is unchanged. A phase-only
-  run proves the phase, not the suite: run the whole suite once at the
-  end. The gateway suites' `phases` argument (`nat-gateway`,
+  run proves the phase, not the suite: the runner records it as
+  `PARTIAL`, never as a pass, and `vm-test --all` exits non-zero with
+  one. Run the whole suite once at the end. A skipped body does not run
+  at all, also when it holds a `try:` or a `finally:`; write the body
+  on the lines after its `with`. The gateway suites' `phases` argument (`nat-gateway`,
   `-failover`, `-hostile`) is a different thing: it picks the suite.
 - **Soft checks.** Checks that do not depend on each other collect their
   failures and fail once at the end, so one run shows every broken
   check: `with soft_checks("label") as check:` then
-  `check(ok, "what", detail)` (`tests/suite-lib.nix`). The hostile
-  suites do the same with their `verdict` and `control` lists. Keep a
+  `check(ok, "what", detail)` (`tests/suite-lib.nix`). A block in
+  which no check ran fails.
+- **Verdicts, controls and facts.** One kernel for every suite, at the
+  top of every test script (no import): `verdict(key, safe)` for "this
+  cannot happen", `control(key, worked)` for its positive control (the
+  same path works for the actor that is allowed), `fact(key, ok)` for
+  "this works". `hostile_finish()` judges them: zero verdicts, a gap, a
+  failed fact, a control that did not work and a verdict without a
+  control all fail. A key starts with its id (`K05`, `K01/K02`,
+  `F05..F07`); `tests/contract.nix` maps each id to a clause of the
+  contract, and `checks.contract` reads the suite files against it
+  without a boot.
+- **The suite end.** Every suite ends with a check that no daemon
+  aborted on a machine that is up (a core dump, an FRR assertion, a
+  distro `Unknown flag`, a Cilium panic). A suite that aborts a daemon
+  on purpose says so first: `expect_daemon_abort(r"<pattern>")`. Keep a
   hard `assert` where a later step needs the state that a check proves.
 - **Pipes.** Test scripts read whole streams: `cmd | grep PAT >/dev/null`,
   never `grep -q`, whose early exit kills the writer with SIGPIPE under the

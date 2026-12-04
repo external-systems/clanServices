@@ -35,7 +35,7 @@
             gateway.ipv6 = "fe80::1";
           };
           laptop.settings.links.wan = {
-            interface = "wlp2s0";
+            interface = "enp2s0";
             zone = "wan";
           };
         };
@@ -98,6 +98,9 @@
 
   with' = patch: mkEvaled (lib.recursiveUpdate baseInventory patch);
 in {
+  # One whole configuration per role evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [gw1 gw2 node laptop];
+
   gateway = {
     # The allowlist is built from the clients: the CLAT address, the
     # static address netif declares on the uplink zone, `sources`.

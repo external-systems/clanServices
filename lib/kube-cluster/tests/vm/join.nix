@@ -46,7 +46,7 @@
   # The CIS phases (rke2-cis): the profile is in force, and the cluster
   # works under it (Pod Security, pods across nodes, cluster DNS,
   # kube-system, the audit log).
-  cisHelpers = lib.optionalString cis (import ../../../../tests/suite-lib.nix + "\nimport json\n\n");
+  cisHelpers = lib.optionalString cis "import json\n\n";
   cisPhase = lib.optionalString cis (
     indent "    " ''
       KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
@@ -113,7 +113,7 @@
   # variant, whose test script must stay exactly as it was.
   indent = prefix: text: lib.concatMapStringsSep "\n" (line: lib.optionalString (line != "") (prefix + line)) (lib.splitString "\n" text);
   netifHelpers = lib.optionalString netifUnderlay (
-    "import json\n\n" + import ../../../../tests/suite-lib.nix + "\n" + import ../../../../tests/ifstate-noop.nix + "\n"
+    "import json\n\n" + import ../../../../tests/ifstate-noop.nix + "\n"
   );
   # more phases inside the script's `try:` block
   # rke2-cis runs its own phases instead

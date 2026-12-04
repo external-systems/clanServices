@@ -100,6 +100,31 @@
   };
 
   pairEvaled = mkEvaled pairInventory;
+
+  # A cluster a fleet may run as it is: one server and one agent
+  # (`test_configClean`; the two servers of `pairInventory` are refused).
+  cleanEvaled = mkEvaled {
+    instances = {
+      mesh = mkMesh ["alpha" "beta"];
+      rke2 = let
+        settings = {
+          network.fabric = fakeFabric;
+          cilium.id = 1;
+        };
+      in {
+        module.name = "rke2";
+        module.input = "self";
+        roles.server = {
+          inherit settings;
+          machines.alpha.settings.clusterInit = true;
+        };
+        roles.agent = {
+          inherit settings;
+          machines.beta = {};
+        };
+      };
+    };
+  };
   alphaPair = pairEvaled.config.nixosConfigurations.alpha.config;
 
   # Inventory backed by a native node_transport instance (the fake
@@ -657,6 +682,9 @@
     };
   };
 in {
+  # A server's and an agent's whole configuration evaluate clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) (map (name: cleanEvaled.config.nixosConfigurations.${name}.config) ["alpha" "beta"]);
+
   test_serviceEnabled = {
     expr = alphaPair.services.rke2.enable;
     expected = true;

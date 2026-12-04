@@ -417,7 +417,6 @@ in {
     import re
     import time
 
-    ${import ../../../../tests/suite-lib.nix}
     ${import ../../../../tests/ifstate-noop.nix}
 
     def embed(gateway, ipv4):
@@ -1311,12 +1310,6 @@ in {
         """Hostile actors against the translator and the CLAT. Every attack
         ends in one verdict; all run, and any gap fails the suite. A new
         attack is a new verdict; never delete one to make the suite pass."""
-        results = []
-
-        def verdict(key, safe, detail=""):
-            results.append((key, bool(safe), detail))
-            print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
         def scan(machine, target):
             family = "-6" if ":" in target else ""
             out = machine.succeed(f"nmap {family} -n -Pn -sS -p- --min-rate 3000 --max-retries 1 -oG - {target} 2>&1")
@@ -1666,11 +1659,7 @@ in {
             final = {"gw1": guard(gw1, "nat64"), "gw2": guard(gw2, "nat64"), "client": guard(client, "clat"), "trusted": guard(trusted, "clat")}
             verdict("N17 no guard dropped a packet on its way out of a namespace: the host tables refused every attack first", all(found["guard-leaving"] == 0 for found in final.values()), f"{final}")
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in results:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        gaps = [key for key, safe, _ in results if not safe]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/nat-gateway/tests/vm/default.nix" or [])})
 
 
     with state_dump_on_failure([client, gw1, gw2, server4], extra=["ip netns exec nat64 jool instance display", "ip netns exec nat64 jool pool4 display", "ip netns exec clat jool_siit -i clat global display", "journalctl -b --no-pager -u clat-follow -u nat64-health -u nat64-jool -u nat64-beacon | tail -n 80"]):

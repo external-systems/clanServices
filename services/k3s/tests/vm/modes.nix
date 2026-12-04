@@ -188,7 +188,6 @@ in {
       import json
       import time
 
-      ${import ../../../../tests/suite-lib.nix}
 
       def spine_pod_routes():
           """The BGP routes in the spine's kernel table that lie inside the

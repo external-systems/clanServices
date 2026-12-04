@@ -187,23 +187,9 @@ in {
     import json
     import time
 
-    ${import ../../../../tests/suite-lib.nix}
 
     GOOD = "/var/lib/netif/guard/default/good"
     BAD = "/var/lib/netif/guard/default/bad"
-    RESULTS = []
-    CONTROLS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def good():
@@ -492,15 +478,7 @@ in {
                 check(host.execute(f"test -e {GOOD}")[0] != 0, "nothing recorded")
             print("NETIF_GUARD_FIRST_BOOT_OK")
 
-    print("HOSTILE SUMMARY")
-    for key, safe, detail in RESULTS:
-        print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-    for key, worked, detail in CONTROLS:
-        print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-    gaps = [key for key, safe, _ in RESULTS if not safe]
-    failed = [key for key, worked, _ in CONTROLS if not worked]
-    assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-    assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+    hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/netif/tests/vm/guard.nix" or [])})
     print("NETIF_GUARD_OK")
   '';
 }

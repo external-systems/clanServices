@@ -859,6 +859,9 @@
     };
   };
 in {
+  # One whole configuration per machine class evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [kam edge nasConfig];
+
   underlay = {
     test_matchMacRendersIdentify = {
       expr = {

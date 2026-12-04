@@ -462,7 +462,6 @@ in {
   };
 
   testScript = ''
-    ${import ../../../../tests/suite-lib.nix}
     ${import ../../../../tests/ifstate-noop.nix}
     import json
     import re

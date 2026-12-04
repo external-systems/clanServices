@@ -235,24 +235,10 @@ in {
   testScript = ''
     import json
 
-    ${import ../../../../tests/suite-lib.nix}
 
-    RESULTS = []
-    CONTROLS = []
     # a boot link of the VM that no instance declares (design §3.4
     # residual, closed by the transaction: N51)
     UNDECLARED_AT_BOOT = "eth0"
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict group is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def info(key, detail):
@@ -708,15 +694,7 @@ in {
         control("H20 an undeclared boot link set to take RAs by hand is seen taking them", planted == "1", planted)
         verdict("H20 the next transaction turns RAs off on an undeclared boot link", after == "0", f"{UNDECLARED_AT_BOOT}: {planted} -> {after}")
 
-    print("HOSTILE SUMMARY")
-    for key, safe, detail in RESULTS:
-        print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-    for key, worked, detail in CONTROLS:
-        print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-    gaps = [key for key, safe, _ in RESULTS if not safe]
-    failed = [key for key, worked, _ in CONTROLS if not worked]
-    assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-    assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+    hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/netif/tests/vm/hostile.nix" or [])})
     print("NETIF_HOSTILE_OK")
   '';
 }

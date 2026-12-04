@@ -1217,6 +1217,9 @@
     }
   );
 in {
+  # One whole configuration per role evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [portClient portSpine];
+
   rendering = {
     # D73 (I9): BGP and BFD answer a link's peer address only, sent to
     # this end's address on the link; no port is open per interface or

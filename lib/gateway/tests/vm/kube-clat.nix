@@ -511,7 +511,6 @@ in
       import re
       import time
 
-      ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
 
       K = "KUBECONFIG=${kubeconfig}"

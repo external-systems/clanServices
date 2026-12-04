@@ -46,6 +46,9 @@
   desk = cfg "desk";
   generatorNames = c: lib.sort lib.lessThan (lib.attrNames c.clan.core.vars.generators);
 in {
+  # One whole configuration per role evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [builder laptop desk];
+
   server = {
     test_generatorsNamespacedByInstance = {
       expr = lib.filter (n: lib.hasPrefix "remote-builder" n || lib.hasPrefix "ci-builders" n) (generatorNames builder);

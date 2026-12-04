@@ -162,7 +162,6 @@ in {
   testScript = ''
     import json
 
-    ${import ../../../../tests/suite-lib.nix}
 
     fabric = [hub, hub2, victim, rogue]
     underlay = ${builtins.toJSON members}
@@ -192,12 +191,6 @@ in {
     contract = ${builtins.toJSON (lib.genAttrs ["hub" "hub2" "victim" "rogue"] (name: lib.mapAttrs (_: a: {inherit (a) sources destinations allowedIPs;}) (fleet name).adjacencies))}
     outsider_ip = "${outsider}"
 
-    RESULTS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
 
 
     def capture(machine, unit, iface, direction, expr):
@@ -224,13 +217,6 @@ in {
         return found
 
 
-    CONTROLS = []
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict group is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def guard_drops(machine, comment):
@@ -863,15 +849,7 @@ in {
             print(f"FINDING S02 seconds with no bytes after the spine died: {stalled}; last intervals: {tail}; error: {result.get('error')}")
             verdict("S02 a TCP stream survives the loss of one spine", on_hub > 0 and "error" not in result and all(tail) and len(stalled) <= 5, f"{on_hub} packets of the stream crossed {dying.name} before it died; stalled seconds {stalled}")
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in RESULTS:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        for key, worked, detail in CONTROLS:
-            print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-        gaps = [key for key, safe, _ in RESULTS if not safe]
-        failed = [key for key, worked, _ in CONTROLS if not worked]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-        assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/routed-fabric/tests/vm/hostile.nix" or [])})
         print("HOSTILE_FABRIC_OK")
     except Exception:
         for machine in fabric:

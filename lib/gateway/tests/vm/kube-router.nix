@@ -278,7 +278,6 @@ in
       import json
       import re
 
-      ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
 
       K = "KUBECONFIG=${kubeconfig}"

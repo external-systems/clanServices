@@ -317,25 +317,11 @@ in {
     import json
     import re
 
-    ${import ../../../../tests/suite-lib.nix}
 
     ISP = "2001:db8::1"
     PREFIX = "${prefix}"
     ROUTER_WAN_LL = "${routerWanLinkLocal}"
     everyone = [isp, router, client, intruder, node]
-    RESULTS = []
-    CONTROLS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict group is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def info(key, detail):
@@ -645,15 +631,7 @@ in {
             router.succeed("systemctl restart 'netif-dhcpcd*eth1*.service'")
             router.wait_until_succeeds(f"grep -x '{want}' {pd} >/dev/null", timeout=120)
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in RESULTS:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        for key, worked, detail in CONTROLS:
-            print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-        gaps = [key for key, safe, _ in RESULTS if not safe]
-        failed = [key for key, worked, _ in CONTROLS if not worked]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-        assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/router/tests/vm/hostile.nix" or [])})
         print("HOSTILE_ROUTER_OK")
     except Exception:
         router.execute("nft list ruleset >&2; ip -br addr >&2; ip -6 route >&2")

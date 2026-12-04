@@ -357,7 +357,6 @@ in {
     import time
 
     ${noopHelper}
-    ${import ../../../../tests/suite-lib.nix}
 
     def dns(machine, link):
         return machine.succeed(f"resolvectl dns {link}").split(":", 1)[1].split()

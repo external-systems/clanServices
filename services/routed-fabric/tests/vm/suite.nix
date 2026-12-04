@@ -168,7 +168,6 @@ in {
   testScript = ''
     import json${netifHelpers}
 
-    ${import ../../../../tests/suite-lib.nix}
 
     machines = [spine_a, spine_b, alpha, beta, gamma]
     stable = ${builtins.toJSON stable}

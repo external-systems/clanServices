@@ -428,7 +428,6 @@ in {
   };
 
   testScript = ''
-    ${import ../../../../tests/suite-lib.nix}
 
     machines = [alpha, beta, gamma]
     mesh_ips = {

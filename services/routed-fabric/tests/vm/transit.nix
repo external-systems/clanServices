@@ -150,7 +150,6 @@ in {
     };
 
   testScript = ''
-    ${import ../../../../tests/suite-lib.nix}
 
     fabric = [cloud, home, far]
     stable = ${builtins.toJSON stable}
@@ -163,12 +162,6 @@ in {
     owned4, owned6 = "${owned4}", "${owned6}"
     guard = "inet routed-fabric-fleet"
 
-    RESULTS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
 
 
     def capture(machine, unit, iface, direction, expr):
@@ -321,11 +314,7 @@ in {
                 print(f"FINDING mss ({label}): connect rc={code}; SYN arriving on the owner has mss {syn_mss}; SYN-ACK arriving at the client has mss {synack_mss}; tunnel mtu {rt_mtu}")
                 verdict(f"T07 SYN and SYN-ACK carry an MSS that fits the tunnel ({label})", code == 0 and 0 < syn_mss <= rt_mtu - overhead and 0 < synack_mss <= rt_mtu - overhead, f"syn {syn_mss}, syn-ack {synack_mss}, limit {rt_mtu - overhead}")
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in RESULTS:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        gaps = [key for key, safe, _ in RESULTS if not safe]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/routed-fabric/tests/vm/transit.nix" or [])})
     print("ROUTED_FABRIC_TRANSIT_OK")
   '';
 }

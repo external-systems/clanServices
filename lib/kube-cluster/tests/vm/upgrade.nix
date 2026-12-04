@@ -269,7 +269,6 @@ in {
     import json
     import time
 
-    ${import ../../../../tests/suite-lib.nix}
 
     KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
     cluster = [alpha, beta, gamma]

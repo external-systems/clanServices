@@ -10,14 +10,15 @@ What the tests must prove and how to run them. The human page is
 | Seam | What it checks | Where |
 | --- | --- | --- |
 | nix-unit | Pure renderers, assertions, exports, facts | `services/<svc>/tests/eval-tests.nix`, `lib/kube-cluster/tests/eval-tests.nix`; run by `checks.nix-unit` |
-| Coverage | Every `clan.modules` entry has a nix-unit test | `checks.coverage` |
+| Coverage | Every `clan.modules` entry has a nix-unit suite that runs tests: the test leaves are counted, a mistyped name fails (DP-T4) | `checks.coverage`, `tests/coverage-lib.nix` |
+| Contract | The contract, the suite files and `tests/contract.nix` agree (DP-T1) | `checks.contract` |
 | Static checks | See §5 | `checks.*` |
 | VM suites | Behaviour on booted machines, hermetic and offline | `clanTests.<suite>`, exposed as `legacyPackages.<system>.vmTests` |
 
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 58 suites are registered (§4). `vm-test --list` prints them.
+- 59 suites are registered (§4). `vm-test --list` prints them.
 - Test vars are generated during evaluation. There is no update-vars
   step and nothing to commit.
 - k3s and rke2 suites that test one contract share a body in
@@ -26,9 +27,11 @@ What the tests must prove and how to run them. The human page is
   `external`, `selective`). The files in `services/{k3s,rke2}/tests/vm/`
   are thin wrappers. A distro difference is an explicit `distro` branch.
 - Shared fixtures are in `tests/`: `ifstate-vm.nix`, `ifstate-noop.nix`,
-  `headscale-vm.nix`, `wifi-ap.nix`, `suite-lib.nix` (`observe`,
-  `print_versions`, `seconds_until`, `holds_for`,
-  `state_dump_on_failure`). New suites use them.
+  `headscale-vm.nix`, `wifi-ap.nix`.
+- `tests/suite-lib.nix` is at the top of EVERY suite (`clan-tests.nix`
+  puts it there; a suite never imports it): `observe`,
+  `print_versions`, `seconds_until`, `holds_for`, `drops`,
+  `state_dump_on_failure`, `soft_checks`, and the verdict kernel (§3).
 - The HTTP test workload is go-httpbin, carried in the airgap set.
 
 ## 2. Rules for every suite
@@ -54,6 +57,17 @@ Mechanics:
 - The last statement of the `testScript` prints `<SUITE>_OK` (name in
   upper case, `-` as `_`). Intermediate markers stay. They help a
   reader; the runner does not check them.
+- After it, `clan-tests.nix` adds the suite end, `suite_end(...)`
+  (DP-T7). It fails the suite when a daemon aborted on a machine that
+  is up: a unit that dumped core or died of SIGABRT or SIGSEGV, an FRR
+  assertion, a distro `Unknown flag` line, a Cilium panic. A suite that
+  aborts a daemon on purpose calls `expect_daemon_abort(<pattern>)`.
+  It also fails when verdicts were collected and never judged.
+- A `soft_checks` block in which no check ran fails.
+- A run under `VM_PHASES` is PARTIAL, never a pass (DP-T3): the runner
+  reads the `PHASE SKIPPED (` lines. A skipped subtest's body does not
+  run at all, also when it holds a `try:` or a `finally:`. The body
+  starts on the line after its `with`.
 - Pipe into `grep PAT >/dev/null`. `vm-test --check` rejects
   `| grep -q`.
 - Every boot suite asserts both address families.
@@ -62,7 +76,32 @@ Mechanics:
 
 ## 3. Hostile suites and positive controls
 
-Status: `built` as a rule; the suites below are registered.
+Status: `proven` for the kernel (`suite-kernel`, `checks.contract`);
+the suites below are registered. 59 controls are still owed
+(`tests/contract.nix` `pendingControls`).
+
+The verdict kernel (`tests/suite-lib.nix`, DP-T2). One implementation
+for every suite:
+
+| Call | Meaning |
+| --- | --- |
+| `verdict(key, safe, detail)` | A "cannot" proof. `safe` is true when the system refused |
+| `control(key, worked, detail)` | The positive control: the same path works for the actor that is allowed |
+| `fact(key, ok, detail)` | A "can" proof. It needs no control |
+| `hostile_finish(pending=[...])` | Judges all of them. The step before the suite's marker |
+
+- A key starts with its ids: `K05`, `K01/K02`, `F05..F07`, `H09-H12`.
+  An id may end in a lower-case variant (`K05o`). A control covers the
+  verdicts that share an id with it, variants ignored.
+- `hostile_finish` fails on: zero verdicts, a gap, a failed fact, a
+  control that did not work, a verdict with no control.
+- `tests/contract.nix` maps every id of every suite file to one clause
+  (`DP-…`) or one decision row (D, N, G). `checks.contract` reads the
+  suite files against it, without a boot: an id no clause names fails;
+  a verdict without a control fails unless its id is in
+  `pendingControls`; an id there that has a control fails too. The
+  suite passes the same list to `hostile_finish`.
+- A positive proof is a `fact`, never a `verdict` without a control.
 
 - A hostile suite puts an attacker VM beside the system. It scans,
   spoofs and hijacks. It collects every verdict and fails at the end.
@@ -105,6 +144,13 @@ Source of this list: the `clanTests` registrations. A suite name is a
 | `k3s-frr-failure` | A killed bgpd recovers; a rejected FRR config is refused at reload; a deploy reloads; a full restart (D72) |
 | `k3s-modes` | A cluster that exists in one netif mode only (N4) |
 | `rke2-cis` | `profile = "cis"` on one cluster: Pod Security, DNS, the audit log |
+
+Beside the areas: `suite-kernel`, the self-test of the verdict kernel
+and the suite end (one small machine; every dishonest shape must fail).
+
+| Suite | Proves |
+| --- | --- |
+| `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite |
 
 ### 4.2 Fabric (`services/routed-fabric`): 4
 
@@ -162,10 +208,12 @@ All in `checks`, all without a VM.
 | --- | --- |
 | `checks.treefmt` | Formatting and lint |
 | `checks.nix-unit` | The nix-unit tests |
-| `checks.coverage` | Every service has a nix-unit test |
+| `checks.coverage` | Every service has a nix-unit suite that runs tests; no test leaf is mistyped (DP-T4) |
+| `checks.contract` | Every clause has a proof and a status; a `proven` clause names a suite that exists; every verdict id has a clause; every verdict has a control or is listed as owing one (DP-T1). Runs its own self-test: nine wrong trees must fail |
+| `checks.version-gate` | The versions table of `upstream-facts.md` equals the pins (DP-T6) |
 | `checks.lock-sync` | `flake.lock` and `devenv.lock` pin one nixpkgs |
 | `checks.spec-headings` | Section numbers of `SPEC.md` and `specs/*.md` ascend |
-| `checks.jool-available` | Jool builds for the pinned kernel |
+| `checks.jool-available` | Jool builds for the default and the latest kernel (the modules are build inputs) |
 | `checks.frr-conf` | The build-time `vtysh --dryrun` check rejects a bad `frr.conf` |
 | `checks.netif-guard-logic` | The decision table of netif's guard |
 | `checks.clat-follow` | The CLAT follower's move rule under loss |
@@ -173,6 +221,13 @@ All in `checks`, all without a VM.
 
 `check` fails on dangerous evaluation warnings (org-pkgs
 `evalWarnings.deny`).
+
+One whole machine configuration per service evaluates clean (DP-T5):
+`test_configClean` in each service's `eval-tests.nix`
+(`tests/config-clean.nix`). No failed assertion, no dangerous warning.
+It runs inside `checks.nix-unit`, so CI has it. Every suite evaluates
+before a merge by `vm-test --check`, a local gate stated in the PR
+(owner, P5): one suite needs 2 to 7 GiB, too much for CI.
 
 ## 6. Not tested
 
