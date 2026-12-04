@@ -998,6 +998,25 @@ in {
     };
   };
 
+  # DP-K18, probe Z: the node is named like the machine; every node
+  # carries the kubelet's graceful shutdown; a server drains itself
+  # before a planned shutdown (an agent has no admin credential).
+  test_drainAndNodeName = {
+    expr = {
+      nodeName = map (node: node.clan.kubeClusters.rke2.renderedDistroConfig.node-name) [alphaTransport gammaTransport];
+      shutdown = map (node: lib.any (lib.hasInfix "agent/etc/kubelet.conf.d/90-clan-shutdown.conf") node.systemd.tmpfiles.rules) [alphaTransport gammaTransport];
+      drain = map (node: node.systemd.services ? rke2-rke2-drain-watch && node.systemd.services ? rke2-rke2-drain) [alphaTransport gammaTransport];
+      inhibit = alphaTransport.services.logind.settings.Login.InhibitDelayMaxSec;
+    };
+    expected = {
+      nodeName = ["alpha" "gamma"];
+      shutdown = [true true];
+      # alpha is a server, gamma an agent
+      drain = [true false];
+      inhibit = 150;
+    };
+  };
+
   # DP-K15 (owner P7): the distro runs only what the contract names.
   # Every packaged add-on is disabled, and no key is rendered that the
   # distro does not know.

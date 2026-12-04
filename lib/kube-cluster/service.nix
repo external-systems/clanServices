@@ -997,12 +997,18 @@
           server = joinUrl;
           token-file = agentTokenPath;
           node-label = computedNodeLabels;
+          # DP-K18: the node is named like the machine
+          node-name = machine.name;
         }
         // distro.agentConfig {inherit settings nodeIPv4 nodeIPv6;};
 
       baseServerConfig =
         ownedServerConfig
-        // {disable = disabledAddons;}
+        // {
+          disable = disabledAddons;
+          # DP-K18: the node is named like the machine
+          node-name = machine.name;
+        }
         # the service's API server flags first, then the operator's
         # allowlisted ones (`apiServer.args`)
         // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.apiServer.args != {}) {
@@ -1543,6 +1549,19 @@
             etcdDir = "${dataDir}/server/db/etcd";
             tokenFile = serverTokenPath;
             stampFile = "${dataDir}/server/token-stamp-${instanceName}";
+          }
+        ))
+
+        # A planned reboot moves the pods away first (probe Z)
+        (lib.mkIf modeActive (
+          kube.nixos.mkDrain {
+            inherit pkgs dataDir kubeconfigPath isServer;
+            namePrefix = "${name}-${instanceName}";
+            nodeName = machine.name;
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
           }
         ))
 
