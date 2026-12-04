@@ -1290,6 +1290,15 @@ in rec {
     admissionPools ? {},
     # DP-K15: rke2 cannot switch its helm controller off
     refuseHelmCharts ? false,
+    # DP-K25, DP-K8: the destinations toward which a pod keeps its own
+    # address (the BPF ip-masq-agent's `nonMasqueradeCIDRs`): the native
+    # ranges and the fabric's ranges, both families. Toward everything
+    # else a pod leaves with its node's address. null renders no
+    # ConfigMap: the agent then runs on its built-in list (every private
+    # and documentation range).
+    nonMasqueradeCIDRs ? null,
+    # the ConfigMap the shipped manifest reads (org-pkgs lib.cilium)
+    ipMasqConfigMap ? "ip-masq-agent",
   }: let
     unsupported = unsupportedHelmValues settings.cilium.helmValues;
 
@@ -1427,6 +1436,15 @@ in rec {
               inherit (settings.coredns) rewrites;
             })
           ]
+          ++ lib.optional (nonMasqueradeCIDRs != null) {
+            "core"."v1".ConfigMap.${ipMasqConfigMap} = {
+              metadata = {
+                namespace = "kube-system";
+                labels = manifestLabels;
+              };
+              data.config = builtins.toJSON {inherit nonMasqueradeCIDRs;};
+            };
+          }
           # D78, DP-K7, DP-K17: the guard policies, also as API objects
           ++ lib.optional (guardPolicies != []) {
             ciliumClusterwideNetworkPolicies = lib.listToAttrs (map (policy: lib.nameValuePair policy.name {inherit (policy) metadata spec;}) guardPolicies);

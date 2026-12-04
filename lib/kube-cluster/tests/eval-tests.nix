@@ -867,6 +867,26 @@ in {
     };
   };
 
+  # DP-K25, DP-K8: the BPF ip-masq-agent's ConfigMap: a pod keeps its
+  # own address toward the listed ranges only; null renders none.
+  test_ipMasqAgent = let
+    objs = builtins.fromJSON (mkTestBundleWith {nonMasqueradeCIDRs = ["10.0.0.0/8" "fd10::/16" "198.19.0.0/16"];} baseSettings).json;
+    config = lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "ip-masq-agent") null objs;
+  in {
+    expr = {
+      inherit (config.metadata) namespace;
+      config = builtins.fromJSON config.data.config;
+      agent = ciliumConfig."enable-ip-masq-agent" or null;
+      noneByDefault = lib.all (o: o.metadata.name != "ip-masq-agent") bundleObjects;
+    };
+    expected = {
+      namespace = "kube-system";
+      config.nonMasqueradeCIDRs = ["10.0.0.0/8" "fd10::/16" "198.19.0.0/16"];
+      agent = "true";
+      noneByDefault = true;
+    };
+  };
+
   # D78, DP-K2, DP-K3, DP-K4, DP-K13, DP-K15, DP-K21, DP-S4: the admission
   # policies. Cilium judges source ranges on every front; the policies
   # refuse a Service that would answer every source, fill in the default
