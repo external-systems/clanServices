@@ -17,6 +17,7 @@ _: {
             {Multi-cluster = "architecture/multi-cluster.md";}
             {"Routed fabric" = "architecture/routed-fabric.md";}
             {"Data plane contract" = "architecture/data-plane-contract.md";}
+            {"Shared guards" = "architecture/guards.md";}
             {"Network diagrams" = "architecture/network-diagrams.md";}
             {GitOps = "architecture/gitops.md";}
             {Security = "architecture/security.md";}

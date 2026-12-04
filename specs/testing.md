@@ -18,7 +18,7 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 59 suites are registered (§4). `vm-test --list` prints them.
+- 60 suites are registered (§4). `vm-test --list` prints them.
 - Test vars are generated during evaluation. There is no update-vars
   step and nothing to commit.
 - k3s and rke2 suites that test one contract share a body in
@@ -150,6 +150,7 @@ and the suite end (one small machine; every dishonest shape must fail).
 
 | Suite | Proves |
 | --- | --- |
+| `guards` | The shared guards alone on one forwarding machine (`specs/guards.md` §6; DP-H1, DP-H3, DP-S1, DP-S5) |
 | `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite |
 
 ### 4.2 Fabric (`services/routed-fabric`): 4

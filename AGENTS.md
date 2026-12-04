@@ -42,6 +42,14 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   question starts as a probe (a throwaway suite that prints `FINDING`
   lines) and ends as assertions in a real suite. `checks.clat-follow`
   simulates the CLAT follower's move rule under loss (round G11).
+- `lib/guards/` — the shared guards, one NixOS module
+  (`clanServices.guards`, `specs/guards.md`): the forward table
+  (`inet clan-forward`, declared link pairs only), the tcx source filter
+  (`source-filter.bpf.c`, loader `clan-source-filter`) and the guard
+  verifier with its lockdown table. A service with a boundary turns it
+  on, registers its guard tables and declares its link groups and pairs;
+  it never writes a forward table or binds a unit to nftables.service
+  itself. Suite: `guards`.
 - `lib/kube-cluster/` — PRIVATE shared implementation for rke2+k3s
   (interfaces, renderers, vars, assertions, the cluster firewall
   rules in `firewall.nix`). Not a clan service. Renamed
@@ -80,7 +88,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `config-clean.nix` (`test_configClean` of each service),
   `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (59 in all; `vm-test --list` counts them)
+  `flake-module.nix` (60 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`

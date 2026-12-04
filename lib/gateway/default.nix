@@ -8,5 +8,7 @@
     ./nat64.nix
     ./clat.nix
     ./router.nix
+    # the forward table and the guard verifier
+    ../guards
   ];
 }

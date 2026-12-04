@@ -59,6 +59,7 @@
         ./services/flake-module.nix
         ./lib/kube-cluster/flake-module.nix
         ./lib/gateway/flake-module.nix
+        ./lib/guards/flake-module.nix
       ];
     };
 }

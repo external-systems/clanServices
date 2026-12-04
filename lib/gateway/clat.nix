@@ -149,6 +149,29 @@ in {
       # this machine (routed-fabric's guard reads the fact)
       fabricInside = [names.clat.host];
     };
+    # The shared guards (lib/guards). The forward table (DP-H1): a CLAT
+    # host forwards for its CLAT; `inet clat` judges what. Its table is
+    # verified (DP-H3).
+    clanServices.guards = {
+      enable = true;
+      tables = ["inet ${table}"];
+      forward = {
+        groups = {
+          clat = [host];
+          any = ["*"];
+        };
+        allow = [
+          {
+            from = "any";
+            to = "clat";
+          }
+          {
+            from = "clat";
+            to = "any";
+          }
+        ];
+      };
+    };
     environment.systemPackages = [pkgs.jool-cli];
 
     # specs/design-gateway.md §3.5. The forward chain has no conntrack:

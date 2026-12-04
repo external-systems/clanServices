@@ -1,0 +1,307 @@
+# The shared guards on one machine, with no service around them
+# (lib/guards; DP-H1, DP-H3, DP-S1, DP-S5).
+#
+#   inside  ── vlan 1 ──┐
+#   outside ── vlan 2 ──┤ gate (forwards; the guards)
+#   other   ── vlan 3 ──┘
+#
+# gate forwards inside -> outside and nothing else. Its eth2 carries
+# outside senders, so the source filter sits there: no sender on it may
+# claim an inside address. The verifier closes gate while a guard is
+# missing and puts the guard back.
+{lib, ...}: let
+  denied4 = "10.77.0.0/24";
+  denied6 = "fd77::/64";
+  peer = {
+    gateway4,
+    gateway6,
+    vlan,
+    web ? false,
+  }: {pkgs, ...}: {
+    virtualisation = {
+      cores = 1;
+      memorySize = 768;
+      vlans = [vlan];
+    };
+    networking.firewall.enable = false;
+    environment.systemPackages = [pkgs.python3 pkgs.netcat-openbsd pkgs.iproute2];
+    systemd.services = {
+      # everything beyond the own link goes through gate
+      routes = {
+        wantedBy = ["multi-user.target"];
+        after = ["network.target"];
+        path = [pkgs.iproute2];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          ip route replace 192.168.0.0/16 via ${gateway4}
+          ip -6 route replace 2001:db8::/32 via ${gateway6}
+        '';
+      };
+      # a listener for the forwarded flows
+      web = lib.mkIf web {
+        wantedBy = ["multi-user.target"];
+        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 8080 --bind ::";
+      };
+    };
+  };
+in {
+  name = "guards";
+
+  clan = {
+    directory = ./.;
+    test.useContainers = false;
+    inventory.machines = lib.genAttrs ["gate" "inside" "outside" "other"] (_: {});
+  };
+
+  nodes = {
+    gate = {pkgs, ...}: {
+      imports = [../../.];
+      virtualisation = {
+        cores = 2;
+        memorySize = 1536;
+        vlans = [1 2 3];
+      };
+      boot.kernel.sysctl = {
+        "net.ipv4.ip_forward" = 1;
+        "net.ipv6.conf.all.forwarding" = 1;
+      };
+      services.openssh.enable = true;
+      environment.systemPackages = [pkgs.python3 pkgs.netcat-openbsd pkgs.bpftools];
+      networking = {
+        nftables.enable = true;
+        firewall = {
+          enable = true;
+          # the filter, not reverse-path filtering, must be what drops a
+          # forged source: the control needs a foreign source to arrive
+          checkReversePath = false;
+          allowedUDPPorts = [5555];
+          # 9000 is closed by the firewall: it opens when the guard goes
+        };
+      };
+      clanServices.guards = {
+        enable = true;
+        forward = {
+          groups = {
+            inside = ["eth1"];
+            outside = ["eth2"];
+            other = ["eth3"];
+          };
+          allow = [
+            {
+              from = "inside";
+              to = "outside";
+            }
+          ];
+        };
+        sourceFilter = {
+          links = ["eth2" "eth3"];
+          deny = [denied4 denied6];
+          # a part of the inside range is at home on eth3
+          allow.eth3 = ["10.77.0.0/25" "fd77::/65"];
+        };
+      };
+      systemd.services = {
+        # every datagram's source, one per line
+        sink = {
+          wantedBy = ["multi-user.target"];
+          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${pkgs.writeText "sink.py" ''
+            import socket
+            s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            s.bind(("::", 5555))
+            while True:
+                data, source = s.recvfrom(64)
+                with open("/run/sink.log", "a") as log:
+                    log.write(f"{source[0]} {data.decode()}\n")
+          ''}";
+        };
+        # a port the firewall does not open
+        closed = {
+          wantedBy = ["multi-user.target"];
+          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 9000 --bind ::";
+        };
+      };
+    };
+
+    inside = peer {
+      gateway4 = "192.168.1.1";
+      gateway6 = "2001:db8:1::1";
+      vlan = 1;
+    };
+    outside = peer {
+      gateway4 = "192.168.2.1";
+      gateway6 = "2001:db8:2::1";
+      vlan = 2;
+      web = true;
+    };
+    other = peer {
+      gateway4 = "192.168.3.1";
+      gateway6 = "2001:db8:3::1";
+      vlan = 3;
+      web = true;
+    };
+  };
+
+  testScript = ''
+    import json
+    import time
+
+    start_all()
+    for machine in [gate, inside, outside, other]:
+        machine.wait_for_unit("multi-user.target")
+    gate.wait_for_unit("clan-guard-verifier.service")
+    gate.wait_for_unit("clan-source-filter.service")
+    outside.wait_for_unit("web.service")
+    other.wait_for_unit("web.service")
+    for machine in [inside, outside, other]:
+        machine.wait_for_unit("routes.service")
+
+
+    def address(machine, family, link="eth1"):
+        flag = "-4" if family == 4 else "-6"
+        found = json.loads(machine.succeed(f"ip -j {flag} addr show dev {link} scope global"))[0]["addr_info"]
+        # iproute2 prints an empty object for each address the scope filter left out
+        return [a["local"] for a in found if "local" in a and not a["local"].startswith("fe80")][0]
+
+
+    def connects(machine, target, port=8080):
+        family = "-6" if ":" in target else "-4"
+        return machine.execute(f"nc {family} -z -w 3 {target} {port}")[0] == 0
+
+
+    def send(machine, source, target, tag):
+        """One UDP datagram from `source` (an address the sender puts on
+        its loopback: a forged source needs no raw socket)."""
+        mask = "128" if ":" in source else "32"
+        machine.succeed(f"ip addr replace {source}/{mask} dev lo nodad 2>/dev/null || ip addr replace {source}/{mask} dev lo")
+        family = "AF_INET6" if ":" in source else "AF_INET"
+        machine.succeed(
+            "python3 -c 'import socket,sys; s = socket.socket(socket." + family + ", socket.SOCK_DGRAM); "
+            f"s.bind((\"{source}\", 0)); [s.sendto(b\"{tag}\", (\"{target}\", 5555)) for _ in range(5)]'"
+        )
+
+
+    def arrived(tag):
+        time.sleep(1)
+        return int(gate.succeed(f"grep -c ' {tag}$' /run/sink.log || true").strip() or 0)
+
+
+    def hits():
+        out = gate.succeed("clan-source-filter hits")
+        return sum(int(line.split()[1]) for line in out.splitlines() if line.strip())
+
+
+    with state_dump_on_failure([gate], extra=["bpftool net show", "clan-source-filter hits", "journalctl -b -u clan-guard-verifier -u clan-source-filter --no-pager | tail -n 40"]):
+        with subtest("versions and the guards as loaded"):
+            print_versions(gate, ["kernel", "nftables"])
+            observe("the forward table", gate, "nft list table inet clan-forward")
+            observe("the filter on eth2", gate, "bpftool net show dev eth2")
+            gate.succeed("nft list table inet clan-forward | grep 'pair inside-outside' >/dev/null")
+            gate.fail("nft list table inet clan-lockdown")
+
+        with subtest("DP-H1: gate forwards between declared pairs only"):
+            for family in [4, 6]:
+                web_out = address(outside, family)
+                web_other = address(other, family)
+                in_addr = address(inside, family)
+                before = drops(gate, "inet clan-forward", "forward: no declared pair")
+                control(f"G01/G02/G03 inside reaches outside through gate (IPv{family})", connects(inside, web_out))
+                verdict(f"G01 other does not reach outside through gate (IPv{family})", not connects(other, web_out))
+                verdict(f"G02 inside does not reach other through gate (IPv{family})", not connects(inside, web_other))
+                verdict(f"G03 outside opens no connection to inside (IPv{family})", not connects(outside, in_addr, 22))
+                moved = drops(gate, "inet clan-forward", "forward: no declared pair") - before
+                fact(f"G04 the refused packets are counted (IPv{family})", moved >= 3, f"{moved} drops")
+
+        with subtest("DP-S1: an outside sender cannot claim an inside address"):
+            gate4, gate6 = address(gate, 4, "eth2"), address(gate, 6, "eth2")
+            before = hits()
+            send(outside, "10.78.0.5", gate4, "foreign4")
+            send(outside, "fd78::5", gate6, "foreign6")
+            control("G10 a source outside the deny sets arrives (IPv4)", arrived("foreign4") == 5, f"{arrived('foreign4')} of 5")
+            control("G11 a source outside the deny sets arrives (IPv6)", arrived("foreign6") == 5, f"{arrived('foreign6')} of 5")
+            send(outside, "10.77.0.5", gate4, "forged4")
+            send(outside, "fd77::5", gate6, "forged6")
+            verdict("G10 a forged inside source does not arrive (IPv4)", arrived("forged4") == 0, f"{arrived('forged4')} of 5")
+            verdict("G11 a forged inside source does not arrive (IPv6)", arrived("forged6") == 0, f"{arrived('forged6')} of 5")
+            fact("G12 the filter counted the forged packets", hits() - before == 10, f"{hits() - before} hits")
+            # the same address on the inside link is the real owner: no filter there
+            send(inside, "10.77.0.5", address(gate, 4, "eth1"), "real4")
+            fact("G13 the inside link is not filtered: its own address arrives", arrived("real4") == 5, f"{arrived('real4')} of 5")
+
+        with subtest("DP-S2: a link's own sources pass on that link only"):
+            other4, other6 = address(gate, 4, "eth3"), address(gate, 6, "eth3")
+            send(other, "10.77.0.5", other4, "home4")
+            send(other, "fd77::5", other6, "home6")
+            control("G15 a source that is at home on eth3 arrives there (IPv4)", arrived("home4") == 5, f"{arrived('home4')} of 5")
+            control("G16 a source that is at home on eth3 arrives there (IPv6)", arrived("home6") == 5, f"{arrived('home6')} of 5")
+            send(other, "10.77.0.200", other4, "beyond4")
+            send(other, "fd77:0:0:0:8000::5", other6, "beyond6")
+            verdict("G15 an inside source beyond eth3's own range does not arrive there (IPv4)", arrived("beyond4") == 0, f"{arrived('beyond4')} of 5")
+            verdict("G16 an inside source beyond eth3's own range does not arrive there (IPv6)", arrived("beyond6") == 0, f"{arrived('beyond6')} of 5")
+            # eth3's own range is still forged on eth2
+            send(outside, "10.77.0.6", gate4, "elsewhere4")
+            verdict("G15 eth3's own range is refused on eth2 (IPv4)", arrived("elsewhere4") == 0, f"{arrived('elsewhere4')} of 5")
+
+        with subtest("DP-S5: a detached filter is back within seconds"):
+            config = gate.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
+            # control: with the verifier stopped, a detached filter lets the forged source in
+            gate.succeed("systemctl stop clan-guard-verifier.service")
+            gate.succeed("bpftool net detach tcx_ingress dev eth2")
+            gate.fail(f"clan-source-filter check {config}")
+            send(outside, "10.77.0.5", gate4, "detached4")
+            control("G14 without the filter the forged source arrives", arrived("detached4") == 5, f"{arrived('detached4')} of 5")
+            gate.succeed("systemctl start clan-guard-verifier.service")
+            back = seconds_until(gate, f"clan-source-filter check {config}", limit=10)
+            fact("G14 the verifier attached the filter again", back is not None, f"after {back} s")
+            send(outside, "10.77.0.5", gate4, "again4")
+            verdict("G14 a forged inside source does not arrive once the verifier runs", arrived("again4") == 0, f"{arrived('again4')} of 5")
+            gate.succeed("journalctl -b -u clan-guard-verifier --no-pager | grep 'source filter attached again' >/dev/null")
+            gate.fail("nft list table inet clan-lockdown")
+
+        with subtest("DP-H3: a machine whose guard is gone closes and recovers; sshd is never stopped"):
+            target = address(gate, 4, "eth2")
+            sshd = gate.succeed("systemctl show -p MainPID --value sshd.service").strip()
+
+            def window(breaker, seconds=12):
+                """Poll 22 and 9000 from outside every 0.2 s while the guard is broken."""
+                outside.succeed(
+                    f"( end=$(( $(date +%s) + {seconds} )); while [ $(date +%s) -lt $end ]; do "
+                    f"nc -z -w 1 {target} 9000 && echo open-9000; nc -z -w 1 {target} 22 || echo closed-22; sleep 0.2; done ) > /tmp/poll.log 2>&1 &"
+                )
+                time.sleep(1)
+                gate.succeed(breaker)
+                time.sleep(seconds + 2)
+                log = outside.succeed("cat /tmp/poll.log")
+                return log.count("open-9000"), log.count("closed-22")
+
+            # control: without the verifier the break opens the port for good
+            gate.succeed("systemctl stop clan-guard-verifier.service")
+            opened, _ = window("systemctl stop nftables.service", seconds=6)
+            control("G20 without the verifier a stopped nftables opens the closed port", opened >= 5, f"open {opened} times")
+            gate.succeed("systemctl start nftables.service && systemctl start clan-guard-verifier.service")
+            gate.wait_until_succeeds("nft list table inet nixos-fw >/dev/null && ! nft list table inet clan-lockdown 2>/dev/null", timeout=30)
+
+            # a key starts with a literal id: checks.contract reads the file
+            for what, breaker in [
+                ("nftables stopped", "systemctl stop nftables.service"),
+                ("the ruleset flushed", "nft flush ruleset"),
+                ("the forward table deleted", "nft delete table inet clan-forward"),
+            ]:
+                opened, ssh_closed = window(breaker)
+                # one poll may land before the loop sees the break
+                verdict(f"G20 {what}: the closed port opens for under two seconds", opened <= 4, f"open {opened} times")
+                fact(f"G21 {what}: SSH answers all the time", ssh_closed == 0, f"refused {ssh_closed} times")
+                gate.wait_until_succeeds("nft list table inet nixos-fw >/dev/null && nft list table inet clan-forward >/dev/null && ! nft list table inet clan-lockdown 2>/dev/null", timeout=30)
+                fact(f"G22 {what}: the guards are back and the lockdown is lifted", True)
+            fact("G23 sshd was never restarted", gate.succeed("systemctl show -p MainPID --value sshd.service").strip() == sshd)
+            gate.succeed("journalctl -b -u clan-guard-verifier --no-pager | grep 'lockdown loaded' >/dev/null")
+            # the forwarding of the declared pair works again
+            fact("G24 the declared pair forwards again", connects(inside, address(outside, 4)))
+
+    hostile_finish()
+    print("GUARDS_OK")
+  '';
+}

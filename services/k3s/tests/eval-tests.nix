@@ -700,6 +700,37 @@ in {
   # A server's and an agent's whole configuration evaluate clean (DP-T5).
   test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) (map (name: cleanEvaled.config.nixosConfigurations.${name}.config) ["alpha" "beta"]);
 
+  # The shared guards on a node (lib/guards; DP-H1, DP-H3, DP-K9, DP-S1).
+  test_sharedGuards = let
+    guards = alphaTransport.clanServices.guards;
+  in {
+    expr = {
+      inherit (guards) enable tables;
+      inherit (guards.forward) groups;
+      pairs = map (pair: "${pair.from}-${pair.to}") guards.forward.allow;
+      filter = guards.sourceFilter;
+      verifier = alphaTransport.systemd.services ? clan-guard-verifier;
+    };
+    expected = {
+      enable = true;
+      tables = ["inet kube-k3s"];
+      groups = {
+        fabric = ["fk-alpha-1" "fk-alpha-2"];
+        # the fake transport has no outside link: nothing to filter
+        outside = [];
+        pods = ["cilium*" "lxc*"];
+      };
+      pairs = ["pods-pods" "pods-fabric" "fabric-pods" "pods-outside"];
+      filter = {
+        allow = {};
+        # the members, then the pod CIDRs: no outside sender may claim them
+        deny = ["10.42.0.1/32" "fd10:42::1/128" "10.42.0.2/32" "fd10:42::2/128" "10.42.0.3/32" "fd10:42::3/128" "10.1.0.0/16" "fd10:1::/56"];
+        links = [];
+      };
+      verifier = true;
+    };
+  };
+
   test_serviceEnabled = {
     expr = alphaPair.services.k3s.enable;
     expected = true;
@@ -2309,7 +2340,8 @@ in {
       auditFlag = refused {apiServer.args.audit-log-maxage = "1";};
     };
     expected = {
-      kubelet = ["max-pods=200"];
+      # the service's own node address flag first (DP-K16), then the operator's
+      kubelet = ["node-ip=10.0.0.1,fd00::1" "max-pods=200"];
       configOverrides = true;
       distroDefaults = true;
       readOnlyPort = true;

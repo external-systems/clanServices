@@ -1233,6 +1233,9 @@
         instance = instanceName;
         asn = ownAsn;
         interfaces = transportInterfaces;
+        # DP-S1: a source in the fabric's pools is true on a fabric link
+        # only
+        insideRanges = fabricPools."4" ++ fabricPools."6";
         inherit directRoutingDevice;
         endpoint = endpointString (endpointOf machine.name) ownSettings.port;
         native.routeExchange = "local-router";
@@ -2400,6 +2403,40 @@
           "net.ipv4.conf.all.arp_ignore" = lib.mkDefault 1;
           "net.ipv4.conf.all.arp_announce" = lib.mkDefault 2;
         };
+        # The shared guards (lib/guards). The forward table (DP-H1): a
+        # spine relays between fabric links; a leaf declares no pair, so
+        # it gives no transit whatever its tables say (DP-F2). The end
+        # of a transit tunnel forwards between the tunnel and any link:
+        # the guard table judges the sources and destinations. The guard
+        # table is verified (DP-H3): while it is missing the machine is
+        # locked down and nftables is reloaded.
+        clanServices.guards = {
+          enable = true;
+          tables = lib.optional guard "inet routed-fabric-${instanceName}";
+          forward = {
+            groups =
+              {fabric = interfaceNames;}
+              // lib.optionalAttrs (transitNames != []) {
+                transit = transitNames;
+                any = ["*"];
+              };
+            allow =
+              lib.optional (ownRole == "spine") {
+                from = "fabric";
+                to = "fabric";
+              }
+              ++ lib.optionals (transitNames != []) [
+                {
+                  from = "any";
+                  to = "transit";
+                }
+                {
+                  from = "transit";
+                  to = "any";
+                }
+              ];
+          };
+        };
         networking = {
           ifstate.settings = {
             interfaces = ifstateInterfaces;
@@ -2555,6 +2592,8 @@ in {
       imports = [
         (import ../../lib/ifstate.nix {inherit ifstateOverlay;})
         ../../lib/frr-check.nix
+        # the forward table and the guard verifier
+        ../../lib/guards
       ];
 
       assertions = [

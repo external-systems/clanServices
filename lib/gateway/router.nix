@@ -387,6 +387,51 @@ in {
       # router that is also a CLAT host)
       forwardLinks = lanLinks ++ [cfg.wan];
     };
+    # The shared guards (lib/guards). The forward table (DP-H1): the
+    # router forwards between its zones and its WAN, and between a
+    # `fabric = true` zone and the links that are not the router's (a
+    # fabric's, a cluster's pods); `inet router` judges each flow. The
+    # router's table is verified (DP-H3).
+    clanServices.guards = {
+      enable = true;
+      tables = ["inet router"];
+      forward = {
+        groups =
+          {
+            zones = lanLinks;
+            wan = [cfg.wan];
+          }
+          // lib.optionalAttrs (fabricZones != []) {
+            fabricZones = zonesOf fabricZones;
+            any = ["*"];
+          };
+        allow =
+          [
+            {
+              from = "zones";
+              to = "zones";
+            }
+            {
+              from = "zones";
+              to = "wan";
+            }
+            {
+              from = "wan";
+              to = "zones";
+            }
+          ]
+          ++ lib.optionals (fabricZones != []) [
+            {
+              from = "fabricZones";
+              to = "any";
+            }
+            {
+              from = "any";
+              to = "fabricZones";
+            }
+          ];
+      };
+    };
     boot.kernel.sysctl = {
       "net.ipv4.conf.all.forwarding" = 1;
       "net.ipv6.conf.all.forwarding" = 1;

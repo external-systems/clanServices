@@ -603,6 +603,31 @@
         if ownTransport != null
         then ownTransport.fabricInterfaces
         else [];
+      # DP-S1: the Cilium devices that are no fabric link of any member
+      # (`devices` is one cluster-wide list; Cilium and the source
+      # filter skip a named link a node lacks): underlay and uplink
+      # links, a CLAT link, an edge tunnel. They carry outside senders.
+      outsideDevices = let
+        fabricOfAll = lib.concatMap (facts: lib.optionals (facts != null) facts.fabricInterfaces) (lib.attrValues allTransportFacts);
+      in
+        lib.subtractLists fabricOfAll (lib.filter (device: device != "") (lib.splitString " " (ciliumProfile.devices or "")));
+      # ... and what no sender on them may claim to be: a fabric
+      # address, a member, a pod, a fabric origin.
+      insideSources = lib.unique (
+        lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts)
+        ++ lib.concatMap (
+          m: let
+            addr = memberAddr m.machineName;
+          in
+            lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
+        )
+        roleMembers
+        ++ lib.filter (c: c != null) [
+          resolvedCidrs.podCIDRv4
+          resolvedCidrs.podCIDRv6
+        ]
+        ++ fabricOrigins
+      );
 
       # haproxy backend list: one entry per server-role member, both
       # families. Servers list THEMSELVES normally and the remote
@@ -822,7 +847,12 @@
       # the distro's own (services/<distro>).
       inherit (distro) disabledAddons;
       flagArgs = lib.mapAttrsToList (flag: value: "${flag}=${value}");
-      kubeletArgs = flagArgs settings.kubelet.args;
+      # the distro's own kubelet flags first, then the operator's
+      # allowlisted ones (`kubelet.args`)
+      kubeletArgConfig = owned:
+        lib.optionalAttrs (owned ? kubelet-arg || settings.kubelet.args != {}) {
+          kubelet-arg = (owned.kubelet-arg or []) ++ flagArgs settings.kubelet.args;
+        };
 
       # D78 (owner decision O4): the Pod Security default of every
       # namespace, and the audit policy. Real files (mode set), never
@@ -909,7 +939,7 @@
           server = joinUrl;
         }
         // distro.serverConfig {
-          inherit settings resolvedCidrs kubeapiPort podSecurityFile;
+          inherit settings resolvedCidrs kubeapiPort podSecurityFile nodeIPv4 nodeIPv6;
           audit = lib.optionalAttrs settings.audit.enable {
             policyFile = auditPolicyFile;
             logPath = auditLogPath;
@@ -922,7 +952,7 @@
           token-file = agentTokenPath;
           node-label = computedNodeLabels;
         }
-        // distro.agentConfig {inherit settings;};
+        // distro.agentConfig {inherit settings nodeIPv4 nodeIPv6;};
 
       baseServerConfig =
         ownedServerConfig
@@ -932,9 +962,9 @@
         // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.apiServer.args != {}) {
           kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ flagArgs settings.apiServer.args;
         }
-        // lib.optionalAttrs (kubeletArgs != []) {kubelet-arg = kubeletArgs;};
+        // kubeletArgConfig ownedServerConfig;
 
-      baseAgentConfig = ownedAgentConfig // lib.optionalAttrs (kubeletArgs != []) {kubelet-arg = kubeletArgs;};
+      baseAgentConfig = ownedAgentConfig // kubeletArgConfig ownedAgentConfig;
 
       cleanConfig = lib.filterAttrs (_: v: v != null) (
         {
@@ -984,6 +1014,8 @@
         # the ownership registry: this service declares what it owns
         ../../lib/ownership.nix
         ../../lib/modes.nix
+        # the forward table, the source filter and the guard verifier
+        ../../lib/guards
       ];
 
       # D19: the ONE host routing stack (FRR) is owned by
@@ -1236,6 +1268,49 @@
               builtins.attrValues dp.effectivePools
             )
           );
+
+          # The shared guards (lib/guards). The forward table: pods and
+          # the fabric, and pods out by an outside link; every other
+          # pair is refused (DP-K9), so a node never routes between two
+          # outside links. On a Cilium node with BPF host routing pod
+          # traffic does not pass the forward hook at all; the pairs are
+          # for the nodes and paths where it does. The source filter:
+          # first on every Cilium device that is no fabric link, so no
+          # outside sender is taken for a member, a pod or a fabric
+          # origin (DP-S1). The kube guard table is verified (DP-H3).
+          clanServices.guards = {
+            enable = true;
+            tables = ["inet kube-${instanceName}"];
+            forward = {
+              groups = {
+                pods = ["cilium*" "lxc*"];
+                fabric = transportInterfaces;
+                outside = outsideDevices;
+              };
+              allow = [
+                {
+                  from = "pods";
+                  to = "pods";
+                }
+                {
+                  from = "pods";
+                  to = "fabric";
+                }
+                {
+                  from = "fabric";
+                  to = "pods";
+                }
+                {
+                  from = "pods";
+                  to = "outside";
+                }
+              ];
+            };
+            sourceFilter = {
+              links = outsideDevices;
+              deny = insideSources;
+            };
+          };
 
           networking = {
             nftables = {

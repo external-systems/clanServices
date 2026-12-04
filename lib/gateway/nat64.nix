@@ -315,6 +315,31 @@ in {
       # this machine (routed-fabric's guard reads the fact)
       fabricInside = [names.nat64.host];
     };
+    # The shared guards (lib/guards). The forward table (DP-H1): the
+    # gateway forwards into its translator and from it out by its
+    # uplinks; `inet nat64` judges who may. Its table is verified
+    # (DP-H3).
+    clanServices.guards = {
+      enable = true;
+      tables = ["inet ${table}"];
+      forward = {
+        groups = {
+          translator = [host];
+          inherit (cfg) uplinks;
+          any = ["*"];
+        };
+        allow = [
+          {
+            from = "any";
+            to = "translator";
+          }
+          {
+            from = "translator";
+            to = "uplinks";
+          }
+        ];
+      };
+    };
 
     environment.systemPackages = [
       pkgs.jool-cli
