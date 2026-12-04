@@ -97,6 +97,16 @@
       pkgs.conntrack-tools
       pkgs.dig
       pkgs.netcat
+      # The control of the source filter phase: detach exactly the
+      # filter. `bpftool net detach` names no program, and Cilium's are
+      # on the same hook.
+      (pkgs.writeShellScriptBin "detach-source-filter" ''
+        exec ${pkgs.python3}/bin/python3 -c 'import importlib.util, sys
+        spec = importlib.util.spec_from_file_location("source_filter", "${../../../guards/source-filter.py}")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        tool.detach(tool.PROG, sys.argv[1])' "$1"
+      '')
     ];
   };
   host = {pkgs, ...}: {
@@ -586,6 +596,50 @@ in
                   router.succeed(f"ip route del {vip}/32")
               alpha.succeed(f"{K} kubectl delete svc k23-zone-plain k23-zone-open k23-other; {K} kubectl delete ds k23-web k23-open")
               print("ROUTER_KUBE_GUEST_LB_OK")
+
+          with subtest("DP-S1, DP-S2: a zone host that forges a pod's address reaches no pod: the source filter ahead of Cilium"):
+              # The home zone's link is a Cilium device (DP-K23): eBPF hands
+              # a packet for a local pod over before netfilter sees it. An
+              # own filter, first on that link's ingress, drops a source
+              # that only the inside may carry (a pod, a member, a fabric
+              # address). The zone's own networks are at home there.
+              filter_config = alpha.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
+              alpha.succeed(f"clan-source-filter check {filter_config}")
+              link = alpha.succeed("ip -o -4 addr show | awk '$4 ~ /^192.168.10.1\\// {print $2}'").strip()
+              forged, target = pod4("beta"), pod4("alpha")
+              pod_ns = alpha.succeed(f"for ns in $(ip netns list | awk '{{print $1}}'); do ip -n $ns -4 -o addr 2>/dev/null | grep -F ' {target}/' >/dev/null && echo $ns; done; true").strip()
+              assert pod_ns and "\n" not in pod_ns, f"no namespace for the pod {target}: {pod_ns!r}"
+
+              def forged_arrivals(tag):
+                  """Echo requests with a pod's source, sent by the zone host, seen inside the target pod."""
+                  alpha.succeed(f"rm -f /tmp/{tag}; systemd-run --unit={tag} ip netns exec {pod_ns} $(command -v tcpdump) -pUnli eth0 -w /tmp/{tag} 'icmp[icmptype] == icmp-echo and src host {forged}'")
+                  alpha.succeed("sleep 2")
+                  client.execute(f"ping -c 3 -W 1 -I {forged} {target}")
+                  alpha.succeed(f"sleep 2; systemctl stop {tag}")
+                  return int(alpha.succeed(f"tcpdump -nr /tmp/{tag} 2>/dev/null | wc -l").strip())
+
+              client.succeed(f"ip addr add {forged}/32 dev lo")
+              try:
+                  with soft_checks("source filter") as check:
+                      reached, detail = home_reaches(pod4("open-alpha"), "the labelled pod on alpha, the client's own address")
+                      check(reached, "control: the zone host reaches a labelled pod with its own address", detail)
+                      hits = alpha.succeed("clan-source-filter hits").strip()
+                      arrived = forged_arrivals("forged-filtered")
+                      check(arrived == 0, "with the filter no forged packet arrives in the pod", f"{arrived} packets; hits before: {hits}; after: {alpha.succeed('clan-source-filter hits').strip()}")
+                      # the attack is real: with the filter detached (the verifier
+                      # stopped, or it would put the filter back within a second)
+                      alpha.succeed(f"systemctl stop clan-guard-verifier.service && detach-source-filter {link}")
+                      arrived = forged_arrivals("forged-open")
+                      check(arrived >= 1, "control: without the filter the forged packets arrive in the pod", f"{arrived} packets")
+                      alpha.succeed("systemctl start clan-guard-verifier.service")
+                      back = seconds_until(alpha, f"clan-source-filter check {filter_config}", limit=20)
+                      check(back is not None, "the verifier attaches the filter again (DP-S5)", f"after {back} s")
+                      arrived = forged_arrivals("forged-again")
+                      check(arrived == 0, "and the forged source is refused again", f"{arrived} packets")
+              finally:
+                  alpha.execute("systemctl start clan-guard-verifier.service")
+                  client.succeed(f"ip addr del {forged}/32 dev lo")
+              print("ROUTER_KUBE_SOURCE_FILTER_OK")
 
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):
               out = client.succeed("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")
