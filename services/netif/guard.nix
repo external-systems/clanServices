@@ -246,6 +246,27 @@ in {
 
   config = lib.mkIf (cfg.transaction && guard.enable) {
     environment.systemPackages = [cli];
+    # DP-N3, DP-N5: nobody has to restart ifstate.service by hand after a
+    # fault outside the machine (`undecided`, `unchanged-unproven`) or a
+    # killed transaction. The timer never applies into a fault that is
+    # still there, and never touches a decided outcome (apply.py:
+    # retry_step). No `Restart=` on ifstate.service: the unit's timeout
+    # ends in a rollback, and a restart would apply the same network again.
+    systemd.services.netif-guard-retry = {
+      description = "netif: prove the network again after a fault outside, recover a killed transaction";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${cfg.applyCommand} --retry";
+      };
+    };
+    systemd.timers.netif-guard-retry = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitInactiveSec = "2min";
+        AccuracySec = "10s";
+      };
+    };
     assertions = [
       {
         # DP-N10

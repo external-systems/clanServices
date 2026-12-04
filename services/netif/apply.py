@@ -88,6 +88,20 @@ def decide_after_rollback(applied, failures, leave_allowed):
     return "commit-unproven" if leave_allowed else "undecided"
 
 
+def retry_step(outcome, pending, answers):
+    """What `netif-guard-retry.timer` does (DP-N3, DP-N5). `pending`: a
+    transaction left its marker and none is running (a kill). `answers`:
+    a function, whether the paths of the active network answer now. A
+    network that was not proven because of a fault outside is tried again
+    only when that fault is gone: a retry applies the new network, and a
+    retry into the same fault is one more outage for nothing."""
+    if pending:
+        return "recover"
+    if outcome in ("undecided", "unchanged-unproven"):
+        return "prove" if answers() else "wait"
+    return "nothing"
+
+
 def role_of(manifest, o):
     """deploy | required | watched | exempt. A target without a link is watched."""
     return manifest.get("roles", {}).get(o.get("dev"), "watched")
@@ -614,14 +628,56 @@ def guarded(bundle, runtime, manifest, good, state, mode, check, prior):
     return 1
 
 
+def retry(runtime):
+    """One round of the retry timer. The caller holds the lock: no
+    transaction is running. True: restart ifstate.service."""
+    state = f"{STATE}/{runtime.get('mode', 'default')}"
+    pending = (content(f"{state}/pending") or b"").decode().strip()
+    try:
+        with open(f"{STATUS_DIR}/status.json") as file:
+            outcome = json.load(file).get("outcome")
+    except (OSError, ValueError):
+        outcome = None
+
+    def answers():
+        active = read_manifest(readlink(ACTIVE) or "")
+        if active is None:
+            return False
+        judged, _skipped = obligations(active, active.get("targets", []))
+        return not verify(judged, min(runtime.get("timeout", 45), 10))
+
+    step = retry_step(outcome, pending, answers)
+    if step == "recover":
+        log(f"retry: a transaction was killed while {pending} was applied and not proven; starting ifstate.service, which puts the last good network back first")
+    elif step == "prove":
+        log(f"retry: the last run ended {outcome} and the active network answers again; starting ifstate.service to prove this generation's network")
+    elif step == "wait":
+        log(f"retry: the last run ended {outcome} and the active network still does not answer; nothing is applied")
+    return step in ("recover", "prove")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime")
     parser.add_argument("--no-guard", action="store_true")
     parser.add_argument("--reconcile-dhcp", action="store_true")
+    parser.add_argument("--retry", action="store_true")
     parser.add_argument("bundle", nargs="?")
     args = parser.parse_args()
     os.makedirs(RUN, exist_ok=True)
+    if args.retry:
+        with open(args.runtime) as file:
+            runtime = json.load(file)
+        with open(f"{RUN}/lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+            again = retry(runtime)
+        if again:
+            systemctl("reset-failed", "ifstate.service")
+            return systemctl("restart", "--no-block", "ifstate.service")
+        return 0
     with open(f"{RUN}/lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.reconcile_dhcp:

@@ -178,7 +178,7 @@
           if link.defaultRoute.ipv6 != null
           then link.defaultRoute.ipv6
           else site.defaultRoute.ipv6;
-        inherit (link.dhcp) prefixDelegation classlessRoutes;
+        inherit (link.dhcp) prefixDelegation classlessRoutes subnetRoute;
         dhcpDns = link.dhcp.dns;
         guardRole =
           if link.guardRole != null
@@ -432,6 +432,19 @@
         type = types.nullOr types.bool;
         default = null;
         description = "DHCPv6 on this link. Null inherits the segment default.";
+      };
+      subnetRoute = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Keep the on-link route of the subnet a DHCPv4 lease names. Off
+          by default: the mask is the server's word, and a wide mask
+          (a /8) pulls every address in it onto this link. Without it
+          the link keeps host routes to the lease's server and router
+          only, and other hosts of the subnet are reached through the
+          router or a declared 'routes' entry. A link on a LAN whose
+          hosts must be reached directly opts in (DP-N7).
+        '';
       };
       classlessRoutes = mkOption {
         type = types.bool;
@@ -813,6 +826,10 @@
           {
             assertion = !(r.classlessRoutes && !r.dhcp4);
             message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'dhcp.classlessRoutes' without 'dhcp.ipv4'; only a DHCPv4 lease carries those routes (N50)";
+          }
+          {
+            assertion = !(r.subnetRoute && !r.dhcp4);
+            message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'dhcp.subnetRoute' without 'dhcp.ipv4'; only a DHCPv4 lease names a subnet (DP-N7)";
           }
           {
             assertion = r.dhcpDns == null || r.dhcp4 || r.dhcp6;
@@ -1710,6 +1727,7 @@ in {
                       mtu
                       routes
                       classlessRoutes
+                      subnetRoute
                       ;
                     # Lease DNS only from a link that owns a default route,
                     # unless declared (N50).

@@ -269,6 +269,23 @@ class Describe(unittest.TestCase):
 
 
 class Manifest(unittest.TestCase):
+    def test_retry_timer(self):
+        """DP-N3, DP-N5: what the retry timer does."""
+
+        def never():
+            raise AssertionError("the network is not probed here")
+
+        # a killed transaction is recovered, whatever the status says
+        for outcome in (None, "pending", "committed", "undecided"):
+            self.assertEqual(apply.retry_step(outcome, B, never), "recover")
+        # a fault outside: tried again only when the active network answers
+        for outcome in ("undecided", "unchanged-unproven"):
+            self.assertEqual(apply.retry_step(outcome, "", lambda: True), "prove")
+            self.assertEqual(apply.retry_step(outcome, "", lambda: False), "wait")
+        # a decided outcome is the owner's: never applied again by a timer
+        for outcome in (None, "committed", "rolled-back", "rolled-back-unclean", "still-rolled-back", "unverified", "unclean", "rollback-failed", "interrupted", "interrupted-rolled-back", "committed-unproven", "unguarded"):
+            self.assertEqual(apply.retry_step(outcome, "", never), "nothing")
+
     def test_unknown_version_is_no_manifest(self):
         import json
         import os

@@ -430,11 +430,16 @@ in {
                 "test \"$(ip route show ${stable.alpha.ipv4} | grep -c 'via ')\" -eq 2", timeout=240
             )
             assert spine_b.succeed("fabric-drain status").strip() == "serving"
+            # FRR was stopped and started in an earlier phase: the drain
+            # unit came back with it
+            assert spine_b.succeed("systemctl is-active fabric-drain.service").strip() == "active"
+            drains = int(spine_b.succeed("journalctl -b -t fabric-drain --no-pager | grep -cE ': drained$' || true").strip())
             # 400 pings, 50 ms apart: 20 s around the restart
             beta.succeed("ping -i 0.05 -c 400 -W 1 ${stable.alpha.ipv4} > /tmp/drain.ping 2>&1 &")
             beta.succeed("sleep 3")
             spine_b.succeed("systemctl restart frr")
-            spine_b.succeed("journalctl -b -t fabric-drain --no-pager | grep drained >/dev/null")
+            drained = int(spine_b.succeed("journalctl -b -t fabric-drain --no-pager | grep -cE ': drained$' || true").strip())
+            assert drained == drains + 1, f"this restart of FRR did not drain first ({drains} drains before, {drained} after)"
             beta.succeed("sleep 22")
             summary = beta.succeed("grep 'packets transmitted' /tmp/drain.ping")
             received = int(summary.split(" received")[0].split()[-1])

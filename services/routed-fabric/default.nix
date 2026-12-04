@@ -2718,10 +2718,12 @@
           # BEFORE FRR on a restart, a stop and a shutdown, and its stop
           # is the drain (`fabric-drain on`). A reload of FRR (a deploy)
           # does not touch it. FRR comes back clean: the drain lives in
-          # the running configuration only.
+          # the running configuration only. FRR wants it: a stop of FRR
+          # stops it, and the next start of FRR must start it again, or
+          # the restart after that one would not drain.
           fabric-drain = lib.mkIf (adjacencies != []) {
             description = "Move fabric traffic away before FRR stops (DP-F22)";
-            wantedBy = ["multi-user.target"];
+            wantedBy = ["multi-user.target" "frr.service"];
             after = ["frr.service"];
             partOf = ["frr.service"];
             serviceConfig = {

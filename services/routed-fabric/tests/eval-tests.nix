@@ -2903,7 +2903,8 @@ in {
         drain = {
           after = ["frr.service"];
           partOf = ["frr.service"];
-          wantedBy = ["multi-user.target"];
+          # FRR wants it: a start of FRR starts the drain unit again
+          wantedBy = ["multi-user.target" "frr.service"];
           Type = "oneshot";
           RemainAfterExit = true;
           TimeoutStopSec = 30;

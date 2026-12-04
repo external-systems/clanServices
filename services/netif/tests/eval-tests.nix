@@ -1400,6 +1400,29 @@ in {
     # bundle (N16, N31, N51). No Wants= or After= on ifstate.service: a
     # restart of a client never starts an apply (which would delete the
     # network namespaces IfState does not know).
+    # DP-N3, DP-N5: the retry timer runs netif-apply's retry round; no
+    # `Restart=` on ifstate.service (the unit's timeout ends in a
+    # rollback, a restart would apply the same network again).
+    test_guardRetryTimer = {
+      expr = {
+        timer = kam.systemd.timers.netif-guard-retry.timerConfig;
+        inherit (kam.systemd.timers.netif-guard-retry) wantedBy;
+        retry = lib.hasSuffix " --retry" kam.systemd.services.netif-guard-retry.serviceConfig.ExecStart;
+        sameProgram = lib.hasPrefix kam.clanServices.netif.applyCommand kam.systemd.services.netif-guard-retry.serviceConfig.ExecStart;
+        restart = kam.systemd.services.ifstate.serviceConfig.Restart or null;
+      };
+      expected = {
+        timer = {
+          OnBootSec = "2min";
+          OnUnitInactiveSec = "2min";
+          AccuracySec = "10s";
+        };
+        wantedBy = ["timers.target"];
+        retry = true;
+        sameProgram = true;
+        restart = null;
+      };
+    };
     test_dhcpcdUnitPerDhcpLink = {
       expr = let
         unit = kam.systemd.services."netif-dhcpcd@";
@@ -1429,7 +1452,8 @@ in {
         condition = "/run/netif/active/dhcpcd/%I.conf";
         startsNoApply = [false false];
         hotplugConfig = true;
-        files = ["dhcpcd/enp4s0.conf" "ifstate.yaml" "manifest.json"];
+        # the static DNS servers ride in the bundle (DP-N6)
+        files = ["dhcpcd/enp4s0.conf" "dns/enp3s0.dns" "dns/enp4s0.dns" "ifstate.yaml" "manifest.json"];
         ifstateHooks = {};
       };
     };

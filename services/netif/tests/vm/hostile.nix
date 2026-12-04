@@ -353,7 +353,7 @@ in {
     # address from one, and the reverse-path check (H14) needs it.
     attacker.succeed(
         "systemd-run --unit rogue-side dnsmasq --keep-in-foreground --interface=eth2 --bind-interfaces"
-        " --dhcp-range=198.51.100.100,198.51.100.150,255.255.255.0,10m --dhcp-leasefile=/run/rogue-side.leases --pid-file=/run/rogue-side.pid"
+        " --dhcp-range=198.51.100.100,198.51.100.150,255.0.0.0,10m --dhcp-leasefile=/run/rogue-side.leases --pid-file=/run/rogue-side.pid"
         " --dhcp-option-force=121,0.0.0.0/1,198.51.100.66,128.0.0.0/1,198.51.100.66,192.168.1.1/32,198.51.100.66"
         " --dhcp-option-force=249,0.0.0.0/1,198.51.100.66,128.0.0.0/1,198.51.100.66"
         " --dhcp-option-force=33,203.0.113.9,198.51.100.66"
@@ -447,7 +447,12 @@ in {
         control("H09-H12 the rogue lease is on eth2", side.startswith("198.51.100.1") and side in leases, f"{side}; server: {leases}")
         routes = victim.succeed("ip -4 route show table all dev eth2 | grep -v '^local\\|^broadcast' || true").strip()
         out = " | ".join(victim.succeed(f"ip route get {target}").strip() for target in ["203.0.113.9", "192.168.1.1", "10.200.0.1"])
-        only_connected = [line for line in routes.splitlines() if not line.startswith("198.51.100.0/24")] == []
+        # DP-N7: the only route of the lease is the host route to its server
+        only_connected = [line for line in routes.splitlines() if not line.startswith("198.51.100.66 ")] == []
+        mask = victim.succeed("ip -4 -o addr show dev eth2 | awk '{print $4}'").strip()
+        wide = victim.succeed("ip route get 198.200.0.1").strip()
+        control("H24 the rogue lease carries a /8 mask", mask.endswith("/8"), mask)
+        verdict("H24 the mask of a lease is no route: an address of the rogue's /8 does not leave by the lease link", "eth2" not in wide and "198.0.0.0/8" not in routes, f"{wide}; routes on eth2: {routes!r}")
         verdict("H09 classless routes of a lease (option 121: two /1 and the gateway's /32) are not installed", only_connected and "eth2" not in out, f"routes on eth2: {routes!r}; {out}")
         verdict("H10 static routes of a lease (options 33, 249) are not installed", "203.0.113.9" not in routes and only_connected, routes)
         mtu = victim.succeed("cat /sys/class/net/eth2/mtu").strip()
@@ -628,7 +633,7 @@ in {
         default_route = victim.succeed("resolvectl default-route enxdock").strip()
         mtu = victim.succeed("cat /sys/class/net/enxdock/mtu").strip()
         redirects = [sysctl(victim, "ipv4/conf/enxdock/accept_redirects"), sysctl(victim, "ipv6/conf/enxdock/accept_redirects")]
-        extra = [line for line in routes.split("; ") if not line.startswith(("10.9.0.0/24", "default via 10.9.0.1"))]
+        extra = [line for line in routes.split("; ") if not line.startswith(("10.9.0.1 ", "default via 10.9.0.1"))]
         verdict("H18a a hot-plugged link takes the router at its metric and no other route", extra == [] and "metric 200" in routes, routes)
         verdict("H18b a hot-plugged link's DNS is no default route while a declared link has DNS", default_route.endswith("no"), default_route)
         verdict("H18c a hot-plugged link keeps its MTU and takes no redirects", mtu == "1500" and " mtu " not in routes + " " and redirects == ["0", "0"], f"mtu {mtu} redirects {redirects}")

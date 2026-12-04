@@ -57,6 +57,12 @@
       path = config.environment.etc."netif/dhcpcd/${interface}.conf".source;
     })
     dhcpLinks
+    # the static DNS servers: a rollback puts them back with the links
+    # (DP-N6); /etc/netif/dns/<link>.dns shows this generation's
+    ++ lib.mapAttrsToList (interface: _: {
+      name = "dns/${interface}.dns";
+      path = config.environment.etc."netif/dns/${interface}.dns".source;
+    }) (lib.filterAttrs (_: l: l.nameservers != []) links)
     ++ lib.optional (hotplug.interfaces != []) {
       name = "dhcpcd-hotplug.conf";
       path = hotplugConf;
@@ -148,12 +154,24 @@
     # lease values are untrusted: no globbing of what a server sent
     set -f
     declared=" ${lib.concatStringsSep " " dnsLinks} "
+    # The static servers come from the ACTIVE bundle, never from /etc
+    # (DP-N6): after a rollback the links are the last good network's,
+    # and so are their servers.
+    static=/run/netif/active/dns
+    rolled=""
+    set +f
+    for f in "$static"/*.dns; do
+      [ -e "$f" ] || continue
+      f=''${f##*/}
+      rolled="$rolled ''${f%.dns}"
+    done
+    set -f
     # Does a declared link have carrier and DNS? Then a hot-plugged
     # link's DNS is no default route for names (N50, I11).
     declared_dns=no
     for l in ${lib.escapeShellArgs dnsLinks}; do
       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] \
-        && [ -n "$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
+        && [ -n "$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
         declared_dns=yes
       fi
     done
@@ -169,9 +187,9 @@
       set -f
     ''}
     # shellcheck disable=SC2086
-    for l in ''${*:-${lib.escapeShellArgs dnsLinks}} $hotplugged; do
+    for l in ''${*:-${lib.escapeShellArgs dnsLinks} $rolled} $hotplugged; do
       [ -e "/sys/class/net/$l" ] || continue
-      dns="$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
+      dns="$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
       dom="$(cat "${runtimeDir}/$l.dhcp4.domain" "${runtimeDir}/$l.dhcp6.domain" 2>/dev/null | tr '\n' ' ')"
       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] && [ -n "''${dns// }" ]; then
         # shellcheck disable=SC2086
@@ -224,6 +242,54 @@
     # lease values are untrusted: no globbing of what a server sent
     set -f
     d=${runtimeDir}
+    # What a lease may route (DP-N7, DP-N8). `table`: the link's own
+    # routing table (a second WAN). `subnet`: the link keeps the lease's
+    # on-link subnet route (`dhcp.subnetRoute`). A hot-plugged link has
+    # neither.
+    table=""
+    subnet=no
+    # shellcheck disable=SC2154
+    case "$interface" in
+      ${lib.concatStrings (
+      lib.mapAttrsToList (interface: l: ''
+        ${interface}) table="${toString l.policyTable}"; subnet=${
+          if l.subnetRoute
+          then "yes"
+          else "no"
+        } ;;
+      '')
+      dhcpLinks
+    )}*) ;;
+    esac
+    # shellcheck disable=SC2154,SC2086
+    case "$reason" in
+      BOUND|RENEW|REBIND|REBOOT)
+        # The mask is the server's word: a /8 would pull every address
+        # in it onto this link. Keep the address, keep host routes to the
+        # server and the routers that are on this link, drop the subnet
+        # route (DP-N7). Asked before the subnet route goes: a server
+        # behind a relay is not on the link and gets no host route.
+        if [ "$subnet" = no ] && [ -n "$new_ip_address" ] && [ -n "$new_subnet_cidr" ] && [ "$new_subnet_cidr" != 32 ]; then
+          for host in $new_dhcp_server_identifier $new_routers; do
+            case "$(ip -4 route get "$host" oif "$interface" 2>/dev/null)" in
+              *" via "*) ;;
+              *" dev $interface "*) ip -4 route replace "$host/32" dev "$interface" proto dhcp scope link src "$new_ip_address" || true ;;
+            esac
+          done
+          ip -4 route del "$new_network_number/$new_subnet_cidr" dev "$interface" 2>/dev/null || true
+        fi
+        # A link with its own table and no main default (`nogateway`):
+        # the lease's router is that table's default (DP-N8, N21).
+        if [ -n "$table" ]; then
+          for router in $new_routers; do
+            ip -4 route replace default via "$router" dev "$interface" table "$table" proto dhcp onlink && break
+          done
+        fi ;;
+      EXPIRE|NAK|RELEASE|STOP|NOCARRIER|STOPPED)
+        if [ -n "$table" ]; then
+          ip -4 route flush table "$table" dev "$interface" proto dhcp 2>/dev/null || true
+        fi ;;
+    esac
     # shellcheck disable=SC2154,SC2086
     case "$reason" in
       BOUND|RENEW|REBIND|REBOOT|INFORM)
@@ -586,6 +652,7 @@ in {
             default6 = mkOption {type = types.bool;};
             ra = mkOption {type = types.bool;};
             classlessRoutes = mkOption {type = types.bool;};
+            subnetRoute = mkOption {type = types.bool;};
             dhcpDns = mkOption {type = types.bool;};
             static4 = mkOption {type = types.listOf types.str;};
             static6 = mkOption {type = types.listOf types.str;};
