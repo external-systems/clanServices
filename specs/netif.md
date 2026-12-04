@@ -6,7 +6,7 @@ The current contract for how a machine gets its network: `services/netif`, `serv
 - History (rounds, probe evidence, delivery phases, the retrospective, the full text of every decision) is the old `specs/netif.md` (git commit `07b4427`). It is not the contract.
 - The repo-wide contract is `specs/data-plane-contract.md`. Repo-wide decisions `D..` are in `specs/decisions.md`. Gateway decisions `G..` are in `specs/gateway.md`.
 - Human pages: `documentation/docs/netif/` and `documentation/docs/services/netif.md`. Edit them with this file.
-- Ids: decisions `N1`–`N53`, use cases `U1`–`U20`, threat actors `T1`–`T8`, invariants `I1`–`I13` and `S1`–`S5`, eval checks `E1`–`E12`, known gaps `NETIF-n` and `X-n`. Ids never change.
+- Ids: decisions `N1`–`N54`, use cases `U1`–`U20`, threat actors `T1`–`T8`, invariants `I1`–`I13` and `S1`–`S5`, eval checks `E1`–`E12`, known gaps `NETIF-n` and `X-n`. Ids never change.
 
 Status words: `planned` (decided, not built), `built` (in code, eval or unit checked), `proven` (a VM suite marker or a check proves the behaviour), `superseded by <id>`, `revoked`.
 
@@ -151,6 +151,7 @@ One row per id. Later revisions are folded in. The full original text of each is
 | N51 | proven | One network transaction, `netif-apply`, is `ifstate.service` (§4). A new configuration must prove itself or the last good one is applied again. The deploy link and required links are proven alone, other paths before and after, and an unchanged network never fails a deploy (§4.4, §4.5). Known gap NETIF-9. | `checks.netif-guard-logic` `NETIF_GUARD_LOGIC_OK`; `netif-guard` `NETIF_GUARD_OK`; `netif-transaction` `NETIF_TRANSACTION_OK`; `netif-dhcp` `NETIF_DHCP_GUARD_*_OK` |
 | N52 | proven | One manager per boot: `/run/netif/mode` keeps the mode the boot started in, and a `switch` or `test` into a configuration of another mode is refused before any unit is touched (`boot` is allowed). A changed manager under the same mode name is refused too (DP-N9). Guard state is per mode. | `netif-modes` `NETIF_MODES_SWITCH_REFUSED_OK`; nix-unit `mechanism.test_oneManagerPerBoot` |
 | N53 | proven | Every declared link carries `arp_ignore = 1` and `arp_announce = 2`, through IfState's per-link `sysctl`. A host on one LAN cannot map the machine's addresses on other links. | `netif-hostile` (H19 with two controls) |
+| N54 | proven | A strict reverse-path filter on every machine with netif links in an IfState mode (`networking.firewall.checkReversePath = "strict"`, weaker than `mkDefault`): a packet whose answer would leave by another link is dropped. NixOS's default is `loose`, which answers a neighbour that speaks with a source of another link, by that other link. A service that needs another filter sets its own: the kube services `loose` (Cilium), the router none (its own table); fabric links are exempt by routed-fabric's rule. With N50 a lease's subnet is no route, so hosts of that subnet are not answered on a link that does not own the default, unless `dhcp.subnetRoute`. Found in part 2: H14 had passed only because nobody held the forged address. | `netif-hostile` H14 (the source is the rogue DHCP server's real address); nix-unit `test_strictReversePath` |
 
 ## 4. The network transaction
 

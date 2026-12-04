@@ -57,6 +57,10 @@ trusted. It does not do NAT, tunnels, Wi-Fi or cluster networking: see
   `dhcp.subnetRoute = true`. The lease's routes only with
   `dhcp.classlessRoutes = true`. Never its MTU. Its DNS servers only on a
   link that owns a default route or says `dhcp.dns = true`.
+- **Spoofed sources.** In an IfState mode a packet is dropped when its
+  answer would leave by another link (a strict reverse-path filter). A
+  neighbour on one link cannot speak with an address of another link.
+  The kube services and the router set their own filter.
 - **Redirects and source routes.** No link takes or sends an ICMP redirect
   or accepts a source-routed packet, in every mode, also links netif does
   not declare.

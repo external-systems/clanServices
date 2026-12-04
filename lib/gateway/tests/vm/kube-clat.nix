@@ -298,21 +298,13 @@
 
   # --- the services (service = true) ---
   # Names the test script uses, the same text as before for the fixture.
-  gwJool =
-    if service
-    then "nat64-jool.service"
-    else "jool-netns.service";
+  # the gateway of both variants is the service's translator
+  gwJool = "nat64-jool.service";
   # the beacon (service); the fixture gateway runs no DNS
   gwUnits = [gwJool] ++ lib.optional service "nat64-beacon.service";
-  gwLink =
-    if service
-    then "jool0"
-    else "j0";
+  gwLink = "jool0";
   # Jool's private IPv4 address in its namespace
-  gwPool4 =
-    if service
-    then "192.0.0.2"
-    else "10.64.0.2";
+  gwPool4 = "192.0.0.2";
 
   serviceInstances = {
     links = {
@@ -427,7 +419,7 @@ in
           else
             import ./nat64-gateway.nix {
               inherit base pool;
-              allow = "{ 2001:db8:1::/64, 2001:db8:a0::/44 }";
+              allow = ["2001:db8:1::/64" "2001:db8:a0::/44"];
               inside = ["${gwInside}/64"];
               outside = ["198.51.100.1/24"];
               # an IPv4 default route, as a real gateway has: without one the

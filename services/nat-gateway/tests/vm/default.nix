@@ -594,7 +594,11 @@ in {
         machine.fail("jool -i default global display")
         for proto in ["tcp", "udp", "icmp"]:
             pool4 = machine.succeed(f"ip netns exec nat64 jool pool4 display --{proto} --csv")
-            assert pool4.count("192.0.0.2,1100,65535") == 1, pool4
+            if proto == "icmp":
+                # DP-G2: the clients' ids, and by mark the health check's own
+                assert pool4.count("0,ICMP,192.0.0.2,1100,65435") == 1 and pool4.count("100,ICMP,192.0.0.2,65436,65535") == 1, pool4
+            else:
+                assert pool4.count("192.0.0.2,1100,65535") == 1, pool4
         # a declared source is translated, behind the gateway's own IPv4:
         # TCP, ICMP and UDP, from both tiers
         for source in [client, trusted]:
@@ -1570,6 +1574,56 @@ in {
                 client.execute("systemctl stop talk-full.service")
             gw1.succeed("nft delete table inet hostile; nft delete table inet errors")
             client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=30)
+
+        with subtest("hostile: only declared clients create translator state; the gateway itself does not (DP-G1)"):
+            # The gateway's own packets never pass its forward chain: only
+            # the allowlist inside the namespace can refuse them. A pod
+            # with the host's network, or any local process, sends them.
+            bib = "ip netns exec nat64 jool -i default bib display --icmp --numeric --csv --no-headers"
+            before = guard(gw1, "nat64")["guard-undeclared"]
+            from_link = gw1.execute(f"ping -c1 -W1 -I fd64::1 {G1.server}")[0]
+            from_uplink = gw1.execute(f"ping -c1 -W1 -I {G1.addr} {G1.server}")[0]
+            grown = guard(gw1, "nat64")["guard-undeclared"] - before
+            held = [line for line in gw1.succeed(bib).splitlines() if "fd64::1" in line or f"{G1.addr}," in line]
+            # the check's mappings: its one source, one fixed id per target
+            own = [line for line in held if any(f"fd64::1,{1000 + index}," in line for index in range(len(G1.targets)))]
+            control("N18 a declared client translates the same request", client.execute(f"ping -c1 -W2 {G1.server}")[0] == 0)
+            verdict(
+                "N18 the gateway host creates no translator state: its own packets end at the allowlist inside the namespace",
+                from_link != 0 and from_uplink != 0 and grown >= 2 and held == own,
+                f"rc {from_link}, {from_uplink}; guard-undeclared +{grown}; mappings of the host: {held}",
+            )
+            fact(
+                "N19 the health check's source reaches its own targets through the translator, with one fixed id per target",
+                gw1.execute(f"ping -c1 -W1 -I fd64::1 -e 1000 {embed(G1, G1.targets[0])}")[0] == 0 and len(own) == len(G1.targets),
+                f"{own}",
+            )
+
+        with subtest("hostile: the clients' ICMP ids are used up; the gateway stays in service (DP-G2)"):
+            # the clients' ICMP range cut to 300 ids, so the test is short;
+            # the health check's own range (by mark) is left as it is
+            gw1.succeed("ip netns exec nat64 jool pool4 remove 192.0.0.2 1100-65435 --icmp && ip netns exec nat64 jool pool4 add 192.0.0.2 1100-1399 --icmp")
+            try:
+                trusted.succeed(
+                    "python3 -c 'import socket, struct; s = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6); "
+                    f"[s.sendto(struct.pack(\"!BBHHH\", 128, 0, 0, 2000 + i, 1), (\"{G1.server}\", 0)) for i in range(600)]'"
+                )
+                used = len([line for line in gw1.succeed("ip netns exec nat64 jool -i default bib display --icmp --numeric --csv --no-headers").splitlines() if "${trustedAddr}" in line])
+                control("N20 the clients' ICMP ids are used up: a new echo id of a client gets no answer", used >= 290 and client.execute(f"ping -c1 -W2 {G1.server}")[0] != 0, f"{used} ids held by the attacker")
+                # longer than the window that withdraws a sick gateway
+                samples = []
+                for _ in range(DOWN + 10):
+                    state = health(gw1)
+                    samples.append((len(state["answered"]), state["bad_of_last_2down"], state["state"]))
+                    gw1.succeed("sleep 1")
+                verdict(
+                    "N20 with the clients' ICMP ids used up the health check still answers and the beacon stays",
+                    all(answered == len(G1.targets) and state == "up" for answered, _bad, state in samples) and gw1.execute("systemctl is-active nat64-beacon.service")[0] == 0 and client.execute(names_prefix(G1))[0] == 0,
+                    f"worst sample: {min(samples)}; TCP through the gateway: rc={client.execute(http('198.51.100.80') + ' -o /dev/null')[0]}",
+                )
+            finally:
+                gw1.succeed("systemctl restart nat64-jool.service")
+            client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=90)
 
         with subtest("hostile: forged sources, forged router advertisements and other links against a CLAT host"):
             target = "${clatAddr}"

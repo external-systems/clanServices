@@ -66,27 +66,19 @@
     slaac = "2001:db8:bb::c1a7";
   };
 
-  # A machine that netif renders, plus the CLAT of specs/gateway.md G23:
-  # Jool SIIT in a namespace of its own, because Jool translates in
-  # PREROUTING and never sees packets the host itself generates.
+  # A machine that netif renders, plus the CLAT of the `nat-gateway`
+  # service (lib/gateway/clat.nix) in its `provider` mode: the /96 is the
+  # provider's, static, and there is no gateway of ours to follow
+  # (DP-G5). There is no fixture CLAT.
   machine = {
     address,
     proxy,
-  }: {
-    pkgs,
-    config,
-    ...
-  }: {
+  }: {pkgs, ...}: {
+    imports = [../../default.nix];
     virtualisation = {
       cores = 1;
       memorySize = 1024;
     };
-    boot = {
-      extraModulePackages = [config.boot.kernelPackages.jool];
-      kernel.sysctl."net.ipv6.conf.all.forwarding" = 1;
-    };
-    # the CLAT forwards IPv6, so netif renders accept_ra 2
-    clan._networkFacts.forwarding = true;
     services.openssh.enable = true;
     environment.systemPackages = [
       pkgs.curl
@@ -96,81 +88,12 @@
       pkgs.tcpdump
       (udpEcho pkgs)
     ];
-    networking.ifstate.settings = {
-      interfaces.clat0 = {
-        addresses = [
-          "192.0.0.1/29"
-          "fd00:c1a7::1/64"
-        ];
-        link = {
-          kind = "veth";
-          state = "up";
-          peer = "clat1";
-          peer_netns = "clat";
-        };
-      };
-      namespaces.clat = {
-        interfaces.clat1 = {
-          addresses = [
-            "192.0.0.2/29"
-            "fd00:c1a7::2/64"
-          ];
-          link = {
-            kind = "veth";
-            state = "up";
-            peer = "clat0";
-            peer_netns = null;
-          };
-        };
-        routing.routes = [
-          {
-            to = "::/0";
-            via = "fd00:c1a7::1";
-          }
-        ];
-      };
-      routing.routes = [
-        {
-          to = "0.0.0.0/0";
-          via = "192.0.0.2";
-        }
-        {
-          to = "${address}/128";
-          via = "fd00:c1a7::2";
-        }
-      ];
-    };
-    # Idempotent: an IfState apply restarts it (Requires), and the
-    # instance is still there.
-    systemd.services.clat = {
-      wantedBy = ["multi-user.target"];
-      after = ["ifstate.service"];
-      requires = ["ifstate.service"];
-      path = [
-        pkgs.iproute2
-        pkgs.kmod
-        pkgs.jool-cli
-        pkgs.procps
-        pkgs.gnugrep
-      ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-      };
-      script = ''
-        modprobe jool_siit
-        ip netns exec clat sysctl -w net.ipv4.conf.all.forwarding=1 net.ipv6.conf.all.forwarding=1
-        if ! ip netns exec clat jool_siit instance display | grep clat >/dev/null; then
-          ip netns exec clat jool_siit instance add clat --netfilter --pool6 ${pool}
-          ip netns exec clat jool_siit -i clat eamt add ${address} 192.0.0.1
-        fi
-        # an IPv4 packet grows by 20 bytes when it becomes IPv6
-        ip route replace default via 192.0.0.2 dev clat0 mtu 1480
-        ${lib.optionalString proxy ''
-          sysctl -w net.ipv6.conf.eth1.proxy_ndp=1
-          ip -6 neigh replace proxy ${address} dev eth1
-        ''}
-      '';
+    clanServices.gateway.clat = {
+      enable = true;
+      inherit address;
+      pool6 = pool;
+      provider = true;
+      proxyNdp = lib.optional proxy "eth1";
     };
   };
 in {
@@ -251,7 +174,7 @@ in {
       imports = [
         (import ./nat64-gateway.nix {
           inherit base pool;
-          allow = "{ 2001:db8:aa::/64, 2001:db8:bb::/64 }";
+          allow = ["2001:db8:aa::/64" "2001:db8:bb::/64"];
           inside = ["fe80::1/64"];
           outside = ["198.51.100.1/24"];
           routes = [
@@ -468,7 +391,7 @@ in {
         start_all()
         for machine in [provider, server4, static, slaac]:
             machine.wait_for_unit("multi-user.target", timeout=300)
-        provider.wait_for_unit("jool-netns.service", timeout=60)
+        provider.wait_for_unit("nat64-jool.service", timeout=60)
         provider.wait_for_unit("coredns.service", timeout=60)
 
         with subtest("versions"):
@@ -592,7 +515,7 @@ in {
             static.succeed("grep 'no answer from fe80::1 on eth1' /run/netif/guard/status.json >/dev/null")
             # a link that went down lost its addresses and routes: reapply
             provider.succeed("ip link set eth1 up; systemctl restart ifstate.service")
-            provider.wait_until_succeeds("systemctl is-active jool-netns.service >/dev/null", timeout=60)
+            provider.wait_until_succeeds("systemctl is-active nat64-jool.service >/dev/null", timeout=60)
             static.wait_until_succeeds("ping -c1 -W1 fe80::1%eth1 >/dev/null", timeout=60)
             static.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
             for machine in hosts:

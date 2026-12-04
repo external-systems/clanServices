@@ -1403,6 +1403,17 @@ in {
     # DP-N3, DP-N5: the retry timer runs netif-apply's retry round; no
     # `Restart=` on ifstate.service (the unit's timeout ends in a
     # rollback, a restart would apply the same network again).
+    # N54: strict, and weaker than a service's own `mkDefault`
+    test_strictReversePath = {
+      expr = {
+        filter = kam.networking.firewall.checkReversePath;
+        strict = lib.hasInfix "fib saddr . mark . iif oif exists accept" kam.networking.nftables.tables.nixos-fw.content;
+      };
+      expected = {
+        filter = "strict";
+        strict = true;
+      };
+    };
     test_guardRetryTimer = {
       expr = {
         timer = kam.systemd.timers.netif-guard-retry.timerConfig;

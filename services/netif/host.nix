@@ -799,6 +799,16 @@ in {
       };
       boot.kernel.sysctl."net.ipv6.conf.default.ra_defrtr_metric" = cfg.routeMetric;
 
+      # N54: a strict reverse-path filter. A packet whose answer would
+      # leave by another link is dropped: a neighbour on one link cannot
+      # speak with a source of another link and have the answer sent
+      # there (H14). NixOS's own default is "loose", which only asks
+      # for some route to the source. Weaker than `mkDefault`: a service
+      # that needs another filter (kube: loose under Cilium; the router:
+      # its own table) sets it and wins. Fabric links are exempt by
+      # routed-fabric's own rule.
+      networking.firewall.checkReversePath = lib.mkOverride 1400 "strict";
+
       # One included string in the ignore list: valid for the build-time
       # schema check, a regex at run time (N23).
       networking.ifstate.settings.parameters.ignore.ifname = lib.optional (cfg.guestBridges != {}) "!include ${guestPortsFile}";
