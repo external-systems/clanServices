@@ -23,6 +23,21 @@
       }
 
 
+  def kvstoremesh_diagnose(machine):
+      """What a failed connection leaves behind: the kvstoremesh logs,
+      the remote config it reads, the Service and the drops on 2379."""
+      for label, cmd in [
+          ("kvstoremesh logs", "kubectl -n kube-system logs deploy/clustermesh-apiserver -c kvstoremesh --tail=40"),
+          ("kvstoremesh remote config", "kubectl -n kube-system get secret cilium-kvstoremesh -o json | jq -r '.data | to_entries[] | .key + \": \" + (.value | @base64d | split(\"\\n\") | map(select(test(\"endpoints|^-\"))) | join(\" \"))'"),
+          ("mesh Services", "kubectl -n kube-system get svc clustermesh-apiserver -o wide; kubectl -n kube-system get svc clustermesh-apiserver -o jsonpath='{.spec.loadBalancerSourceRanges}'"),
+          ("mesh pods", "kubectl -n kube-system get pods -l k8s-app=clustermesh-apiserver -o wide"),
+          ("drops toward 2379", "timeout 25 kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg monitor --type drop 2>&1 | grep -E ':2379|2379 ' | head -n 12; true"),
+          ("policy verdicts on 2379", "timeout 15 kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg monitor --type policy-verdict 2>&1 | grep 2379 | head -n 8; true"),
+          ("masquerade list", "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg bpf ipmasq list 2>&1 | head -n 20"),
+      ]:
+          observe(f"{machine.name}: {label}", machine, cmd)
+
+
   def kvstoremesh_ready(machine, peers):
       """Every replica reports every peer ready, and no other."""
       wanted = len(peers)
@@ -53,6 +68,7 @@
       if took is None:
           for pod, text in kvstoremesh_status(machine).items():
               print(f"KVSTOREMESH {machine.name} {pod}:\n{text}")
+          kvstoremesh_diagnose(machine)
       assert took is not None, f"{machine.name}: KVStoreMesh did not report {peers} ready in {limit} s"
       # cilium-cli cannot read a mesh Service without an address
       # (node-port exposure): there the replicas' own status is the proof
