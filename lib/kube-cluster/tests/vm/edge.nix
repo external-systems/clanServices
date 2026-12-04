@@ -119,6 +119,9 @@
     ];
   };
   linksOf = name: prefix: builtins.filter (lib.hasPrefix prefix) (builtins.attrNames nodes.${name}.networking.ifstate.settings.interfaces);
+  # alpha's edge tunnel to beta, and beta's address on it
+  alphaTunnel = lib.findFirst (name: !(lib.elem name ["eo-self" "eo-hold"])) null (linksOf "alpha" "eo-");
+  betaOnTunnel = lib.head (lib.splitString "/" (lib.head nodes.beta.networking.ifstate.settings.interfaces."ei-${lib.removePrefix "eo-" alphaTunnel}".addresses));
   replyRule = lib.findFirst (rule: (rule.priority or 0) == 950 && rule.from == entry4) null nodes.beta.networking.ifstate.settings.routing.rules;
   busyboxImage = pkgs:
     pkgs.dockerTools.pullImage {
@@ -338,6 +341,7 @@ in {
     MAC = ${builtins.toJSON mac}
     ALPHA_OUT = ${builtins.toJSON (linksOf "alpha" "eo-")}
     BETA_TABLE = ${toString replyRule.table}
+    TUNNEL, BETA_ON_TUNNEL = "${alphaTunnel}", "${betaOnTunnel}"
     URL4, URL6 = f"http://{V4}", f"http://[{V6}]"
 
     def vtysh_json(machine, command):
@@ -528,6 +532,43 @@ in {
             served = by_node(requests(URL4, 10, C4))
             fact("E31 the real client is served after the guard is back", "FAILED" not in served, f"{served}")
             print("EDGE_BORDER_GUARD_OK")
+
+        with subtest("DP-F26: a border that sends something else into an edge tunnel reaches no unlabelled pod, no node port and no fabric address"):
+            alpha.succeed(
+                f"{KUBECTL} run plain --image=${fixtures.httpbinImageRef} --restart=Never "
+                "--overrides='{\"spec\":{\"nodeName\":\"beta\"}}'"
+            )
+            alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/plain --timeout=60s", timeout=300)
+            plain4 = alpha.succeed(f"{KUBECTL} get pod plain -o jsonpath='{{.status.podIP}}'").strip()
+            web4 = alpha.succeed(f"{KUBECTL} get pods -l app=web --field-selector spec.nodeName=beta -o jsonpath='{{.items[0].status.podIP}}'").strip()
+            # a border that is taken over widens what its own end of the
+            # tunnel may send
+            peer = alpha.succeed(f"wg show {TUNNEL} peers").strip()
+            allowed = alpha.succeed(f"wg show {TUNNEL} allowed-ips | cut -f2-").strip().replace(" ", ",")
+            alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips 0.0.0.0/0,::/0")
+
+            def through_tunnel(address, port, scheme="http"):
+                """A request of the border itself, sent into the tunnel: (answered, curl's exit code)."""
+                alpha.succeed(f"ip route replace {address}/32 via {BETA_ON_TUNNEL} dev {TUNNEL} table 4300")
+                code = alpha.execute(f"curl -sk -m 3 -o /dev/null --interface {TUNNEL} {scheme}://{address}:{port}/")[0]
+                alpha.succeed(f"ip route del {address}/32 table 4300")
+                # 7: refused or unreachable, 28: no answer in time
+                return code not in (7, 28), code
+
+            try:
+                answered, code = through_tunnel(web4, 8080)
+                control("E70 the border reaches a pod labelled for the outside through the tunnel", answered, f"curl exit {code}")
+                answered, code = through_tunnel(plain4, 8080)
+                verdict("E70 the border reaches no unlabelled pod through the tunnel", not answered, f"curl exit {code}")
+                kubelet = [through_tunnel(BETA_ON_TUNNEL, 10250, "https"), through_tunnel("192.168.77.2", 10250, "https")]
+                verdict("E71 the border reaches no node port, on the tunnel address or the fabric address", not any(answered for answered, _ in kubelet), f"{kubelet}")
+                verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} table 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; ip route del 192.168.77.2/32 table 4300; exit $code")[0] != 0)
+                control("E71/E72 the tunnel itself carries the border's own packets: the backend's tunnel address answers a ping", alpha.execute(f"ping -c 2 -W 2 -I {TUNNEL} {BETA_ON_TUNNEL}")[0] == 0)
+            finally:
+                alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips {allowed}")
+                alpha.succeed(f"{KUBECTL} delete pod plain --wait=false")
+            provider.wait_until_succeeds(f"curl -s -m 3 --interface {C4} {URL4}/hostname", timeout=60)
+            print("EDGE_TUNNEL_OK")
 
         with subtest("DP-F27: the border holds no state for entry traffic"):
             def tracked(machine):
