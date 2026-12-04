@@ -171,6 +171,8 @@ in {
   };
 
   testScript = ''
+    ${import ./mesh-checks.nix}
+
     def fail_dump(m):
         for cmd in [
             "ip -br addr >&2",
@@ -242,6 +244,11 @@ in {
             beta.wait_until_succeeds("cilium clustermesh status | grep '${clusterC}' >/dev/null", timeout=300)
             gamma.wait_until_succeeds("cilium clustermesh status | grep '${clusterB}' >/dev/null", timeout=300)
             gamma.fail("cilium clustermesh status | grep '${clusterA}' >/dev/null")
+
+        with subtest("DP-K8: KVStoreMesh connects to exactly the selected peers"):
+            assert_kvstoremesh(alpha, ["${clusterB}"], hold=60)
+            assert_kvstoremesh(beta, ["${clusterA}", "${clusterC}"], hold=60)
+            assert_kvstoremesh(gamma, ["${clusterB}"], hold=60)
 
         with subtest("datapath bounds remote clusters"):
             # Native peering also bounds remote pod-route policy. Cilium
