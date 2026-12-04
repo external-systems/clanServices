@@ -243,6 +243,10 @@
 
           with subtest("the agent reboots: netif, the fabric and the pod network come back"):
               boot_id = alpha.succeed(f"{KUBECTL} get node beta -o jsonpath='{{.status.nodeInfo.bootID}}'").strip()
+              # the Cilium operator of the node that goes down gives up
+              # its lease: an exit it means
+              expect_daemon_abort(r"Leader election lost, shutting down")
+              expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
               beta.shutdown()
               beta.start()
               # `Result` reads "success" before the unit ran: wait for what it renders

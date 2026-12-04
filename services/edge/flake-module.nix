@@ -1,0 +1,26 @@
+{
+  inputs,
+  lib,
+  ...
+}: let
+  module = lib.modules.importApply ./default.nix {
+    ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
+  };
+  clanLib = inputs.clan-core.lib;
+  exportInterfaces = {
+    edge = ./edge-interface.nix;
+    node_transport = ../../lib/node-transport-interface.nix;
+    kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+  };
+in {
+  clan = {
+    modules.edge = module;
+    exportInterfaces.edge = ./edge-interface.nix;
+  };
+
+  perSystem = _: {
+    nix-unit.tests.edge = import ./tests/eval-tests.nix {
+      inherit clanLib lib module exportInterfaces;
+    };
+  };
+}

@@ -50,32 +50,39 @@
     defaults = map (link: link.interface) (
       builtins.filter (link: (link.gatewayInMain or false) && (link.interface or null) != null && !(lib.elem (link.zone or null) vpnZones)) netifLinks
     );
+    # Edge ECMP (specs/edge-ecmp.md §4): a backend's edge tunnels and a
+    # border's self link are devices; a border's uplink never is.
+    edges = exportsOf clanLib exports "edge" machineName;
+    edgeUplinks = lib.concatMap (value: lib.optional ((value.edge.uplink or null) != null) value.edge.uplink) edges;
   in
-    defaults
-    ++ lib.concatMap (
-      client: let
-        zone = client.nat_gateway.uplinkZone or null;
-        underlay = builtins.filter (link: zone != null && (link.zone or null) == zone && !(hasIpv4 link) && (link.interface or null) != null) netifLinks;
-      in
-        [client.nat_gateway.clat.interface] ++ map (link: link.interface) underlay
-    )
-    clients
-    ++ lib.concatMap (
-      gateway: let
-        zone = gateway.nat_gateway.uplinkZone or null;
-      in
-        map (link: link.interface) (builtins.filter (link: zone != null && (link.zone or null) == zone && (link.interface or null) != null) netifLinks)
-    )
-    gateways
-    # the WAN, and the links of the zones with `fabric = true`
-    # (DP-K23): Cilium serves a LoadBalancer address only for traffic
-    # that enters on one of its devices, so without them a guest of
-    # such a zone reaches no VIP through a router that is a node
-    ++ lib.concatMap (
-      router:
-        map (link: link.interface) (builtins.filter (link: ((link.zone or null) == router.router.wanZone || lib.elem (link.zone or null) (router.router.fabricZones or [])) && (link.interface or null) != null) netifLinks)
-    )
-    routers;
+    lib.concatMap (value: value.edge.ciliumLinks or []) edges
+    ++ lib.subtractLists edgeUplinks (
+      defaults
+      ++ lib.concatMap (
+        client: let
+          zone = client.nat_gateway.uplinkZone or null;
+          underlay = builtins.filter (link: zone != null && (link.zone or null) == zone && !(hasIpv4 link) && (link.interface or null) != null) netifLinks;
+        in
+          [client.nat_gateway.clat.interface] ++ map (link: link.interface) underlay
+      )
+      clients
+      ++ lib.concatMap (
+        gateway: let
+          zone = gateway.nat_gateway.uplinkZone or null;
+        in
+          map (link: link.interface) (builtins.filter (link: zone != null && (link.zone or null) == zone && (link.interface or null) != null) netifLinks)
+      )
+      gateways
+      # the WAN, and the links of the zones with `fabric = true`
+      # (DP-K23): Cilium serves a LoadBalancer address only for traffic
+      # that enters on one of its devices, so without them a guest of
+      # such a zone reaches no VIP through a router that is a node
+      ++ lib.concatMap (
+        router:
+          map (link: link.interface) (builtins.filter (link: ((link.zone or null) == router.router.wanZone || lib.elem (link.zone or null) (router.router.fabricZones or [])) && (link.interface or null) != null) netifLinks)
+      )
+      routers
+    );
 
   vpnNames = clanLib: exports: machineName:
     map (link: link.interface) (
@@ -133,6 +140,24 @@ in {
       member:
         map (name: "'${name}' is a zone link of the router '${member}' and also a Cilium device (another member's uplink has that name): Cilium would pass the zone's traffic by the router's firewall. Give one of the two links another name (specs/gateway.md G25)") (
           builtins.filter (name: lib.elem name devices) (zoneLinks clanLib exports member)
+        )
+    )
+    members;
+
+  # Names in `devices` that are the uplink of a member that is an edge
+  # border: a list of messages. Cilium on a border's uplink would serve
+  # an entry there, on the one machine, and the border would spread
+  # nothing (specs/edge-ecmp.md §4 item 1).
+  edgeViolations = {
+    clanLib,
+    exports,
+    members,
+    devices,
+  }:
+    lib.concatMap (
+      member:
+        map (name: "'${name}' is the uplink of the edge border '${member}' and also a Cilium device (another member's default-route link has that name). Give the border's uplink a name of its own (netif 'match.mac')") (
+          builtins.filter (name: lib.elem name devices) (lib.concatMap (value: lib.optional ((value.edge.uplink or null) != null) value.edge.uplink) (exportsOf clanLib exports "edge" member))
         )
     )
     members;

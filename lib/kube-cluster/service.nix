@@ -1167,6 +1167,10 @@
                 inherit clanLib exports members;
                 devices = lib.splitString " " (ciliumProfile.devices or "");
               }
+              ++ kube.devices.edgeViolations {
+                inherit clanLib exports members;
+                devices = lib.splitString " " (ciliumProfile.devices or "");
+              }
               ++ kube.devices.underlayViolations {
                 inherit clanLib exports members;
                 nativeRoutingCidr = "10.0.0.0/8";
@@ -1648,6 +1652,8 @@ in {
         "nat_gateway"
         # D71: the WAN of a member that is a router
         "router"
+        # edge ECMP: a backend's edge tunnels, a border's uplink
+        "edge"
       ];
       out = ["kube_cluster"];
     };

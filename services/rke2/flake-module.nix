@@ -60,6 +60,22 @@ in rec {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
     };
+    # Edge ECMP on the service code: a floating entry on two borders,
+    # spread over the backends (specs/edge-ecmp.md).
+    rke2-edge = {
+      imports = [./tests/vm/edge.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif edge;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              edge = ../edge/edge-interface.nix;
+            };
+        };
+    };
     rke2-ha = {
       imports = [./tests/vm/ha.nix];
       inherit clan;
