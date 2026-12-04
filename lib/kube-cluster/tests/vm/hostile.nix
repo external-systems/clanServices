@@ -1181,11 +1181,16 @@ in {
             outsider.succeed("ip addr add 169.254.169.254/32 dev eth1 && systemd-run --unit metadata python3 -m http.server 80 --bind 0.0.0.0 --directory /var/empty")
             outsider.wait_until_succeeds("ss -tln | grep ':80 ' >/dev/null", timeout=30)
             alpha.succeed("ip route replace 169.254.169.254/32 dev eth1")
+            # A pod leaves this LAN with its own address (a private
+            # destination is not masqueraded): the answer needs a way
+            # back, or "no answer" would prove nothing.
+            outsider.succeed(f"ip route replace ${nodes.alpha.clan.networkFacts.clusters.${distro}.podCIDRv4 or "10.1.0.0/16"} via {underlay['alpha']}")
             control("K70 the node itself reaches the metadata address", alpha.execute("curl -s -m 5 -o /dev/null http://169.254.169.254/")[0] == 0)
             control("K70 a pod reaches another address of that machine: the way out is open", alpha.execute(f"{in_pod_alpha} wget -T 5 -qO /dev/null http://${outsider}/")[0] == 0)
             code = alpha.execute(f"{in_pod_alpha} wget -T 5 -qO /dev/null http://169.254.169.254/")[0]
             verdict("K70 a pod does not reach the metadata address", code != 0, f"rc={code}")
             alpha.succeed("ip route del 169.254.169.254/32 dev eth1")
+            outsider.succeed("ip route del ${nodes.alpha.clan.networkFacts.clusters.${distro}.podCIDRv4 or "10.1.0.0/16"}")
 
         hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."lib/kube-cluster/tests/vm/hostile.nix" or [])})
         print("${lib.toUpper distro}_HOSTILE_OK")

@@ -41,6 +41,11 @@
       "D78" = ["K25" "K26" "K34" "K50" "K51" "K52" "K53" "K54"];
       "D35" = ["K30" "K31" "K32" "K33"];
     };
+    "services/remote-builder/tests/vm/default.nix" = {
+      "DP-B2" = ["B01" "B02" "B03" "B04" "B05" "B06"];
+      "DP-B1" = ["B10" "B11"];
+      "DP-B3" = ["B20" "B21" "B22"];
+    };
     "lib/kube-cluster/tests/vm/edge.nix" = {
       "DP-F23" = ["E01" "E02" "E03"];
       "DP-F24" = ["E10" "E11" "E12" "E13"];

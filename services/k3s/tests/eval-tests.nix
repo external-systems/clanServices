@@ -1481,6 +1481,7 @@ in {
       fabricPool = {
         serviceSelector."clan.lol/pool" = "k3s-fabric";
         owner = null;
+        public = false;
         delivery = "shared-bgp";
       };
     };

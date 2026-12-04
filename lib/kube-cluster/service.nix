@@ -469,6 +469,7 @@
         name: p:
           {
             inherit (p) blocks serviceSelector;
+            public = p.public or false;
             owner = null;
           }
           // {

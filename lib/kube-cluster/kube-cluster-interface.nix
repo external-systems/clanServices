@@ -338,6 +338,11 @@ in {
               default = {};
               description = "matchLabels of the pool's serviceSelector.";
             };
+            public = lib.mkOption {
+              type = t.bool;
+              default = false;
+              description = "The pool's addresses are reached from outside the fabric (an edge entry). The fabric carries no route to them.";
+            };
           };
         }
       );

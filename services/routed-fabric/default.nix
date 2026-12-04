@@ -635,9 +635,12 @@
     ) (pairs allocationPools);
 
     clusterRoutes = facts: let
+      # A public pool (an edge entry, specs/edge-ecmp.md) is no part
+      # of the fabric: its addresses arrive on a border's uplink and
+      # reach a node over an edge tunnel, never over a fabric link.
       pools =
         lib.filterAttrs (
-          _: pool: pool.delivery == "shared-bgp" || pool.delivery == "node-bgp"
+          _: pool: !(pool.public or false) && (pool.delivery == "shared-bgp" || pool.delivery == "node-bgp")
         )
         facts.pools;
     in {
@@ -669,9 +672,12 @@
       pools =
         lib.filterAttrs (
           _: pool:
-            pool.delivery
-            == "shared-bgp"
-            || (pool.delivery == "node-bgp" && pool.owner == name)
+            !(pool.public or false)
+            && (
+              pool.delivery
+              == "shared-bgp"
+              || (pool.delivery == "node-bgp" && pool.owner == name)
+            )
         )
         facts.pools;
     in
@@ -679,6 +685,15 @@
       // {
         vips = lib.unique (lib.concatMap (pool: pool.blocks) (builtins.attrValues pools));
       };
+    # What the local Cilium may announce to this member's FRR: its
+    # origin routes, and the public pools. FRR sends those on over the
+    # edge sessions only (the `edge` service); no fabric session's
+    # filter names them.
+    ciliumRoutes = name: facts: let
+      origin = originRoutes name facts;
+      public = lib.filterAttrs (_: pool: (pool.public or false) && (pool.delivery == "shared-bgp" || (pool.delivery == "node-bgp" && pool.owner == name))) facts.pools;
+    in
+      origin // {vips = lib.unique (origin.vips ++ lib.concatMap (pool: pool.blocks) (builtins.attrValues public));};
     # D77 (fabric origin): networks a service on a member asks the
     # fabric to carry as that member's own routes and sources (a router's
     # fabric zones, specs/gateway.md G32), from the member's
@@ -1258,7 +1273,7 @@
             localAsn = ownAsn;
             sourceAddresses = ownAddress;
             cluster = facts;
-            routes = originRoutes machine.name facts;
+            routes = ciliumRoutes machine.name facts;
           }
       ) (builtins.filter (facts: facts.members ? ${machine.name}) clusterList);
     };
