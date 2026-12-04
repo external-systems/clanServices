@@ -1346,6 +1346,9 @@
         # DP-S1: a source in the fabric's pools is true on a fabric link
         # only
         insideRanges = fabricPools."4" ++ fabricPools."6";
+        # DP-F21: a cluster may admit a `client` or `admin` leaf as a
+        # Service source
+        inherit (ownSettings) access;
         inherit directRoutingDevice;
         endpoint = endpointString (endpointOf machine.name) ownSettings.port;
         native.routeExchange = "local-router";

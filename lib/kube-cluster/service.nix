@@ -236,6 +236,19 @@
         machineName = name;
       }
       != null;
+    # DP-F21: the `client` and `admin` leaves of the cluster's fabric, by
+    # their exact fabric addresses: a Service may name them. A `member`
+    # leaf is no source class.
+    leafSources = lib.unique (
+      lib.concatMap (
+        value: let
+          facts = value.node_transport or {};
+        in
+          lib.optionals (lib.elem (facts.access or "member") ["client" "admin"]) (
+            lib.optional ((facts.ipv4 or null) != null) "${facts.ipv4}/32" ++ lib.optional ((facts.ipv6 or null) != null) "${facts.ipv6}/128"
+          )
+      ) (lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports))
+    );
     fabricOrigins = lib.unique (
       lib.concatMap (value: value.fabric_origin.prefixes or []) (
         lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports)
@@ -746,11 +759,16 @@
         # the allowed sources: also the fabric origins of the cluster's
         # fabric (a router's fabric zones, D79) and
         # nodePorts.allowedSources.
-        # DP-K13: the defaults name no member. They are the pod CIDRs
-        # and the fabric's own ranges (the members' fabric addresses
-        # lie in them), so a machine that joins later changes nothing.
-        # The allowed set adds the members' node addresses, the fabric's
-        # origins, the mesh peers and the declared sources.
+        # DP-K13: the defaults name no member, so a machine that joins
+        # later changes nothing: they are the pod CIDRs. A member or a
+        # pod is translated at connect() and never judged by ranges, and
+        # with the traffic policy Local no front forwards through
+        # another member. No fabric range: it would admit every fabric
+        # member, also one that is no member of the cluster (K13).
+        # The allowed set adds what a Service may name: the members'
+        # node addresses, the `client` and `admin` leaves of the fabric
+        # (DP-F21; a `member` leaf never), the fabric's origins, the
+        # mesh peers and the declared sources.
         serviceSources =
           if settings.nodePorts.admission
           then let
@@ -762,17 +780,13 @@
                   lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
               )
               roleMembers;
-            fabricRanges = lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts);
-            defaults = lib.unique (
-              fabricRanges
-              ++ lib.filter (c: c != null) [
-                resolvedCidrs.podCIDRv4
-                resolvedCidrs.podCIDRv6
-              ]
-            );
+            defaults = lib.filter (c: c != null) [
+              resolvedCidrs.podCIDRv4
+              resolvedCidrs.podCIDRv6
+            ];
           in {
             inherit defaults;
-            allowed = lib.unique (defaults ++ members ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
+            allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
           }
           else null;
         # DP-K21: a requested address lies in the pool the Service names

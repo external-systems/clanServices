@@ -388,6 +388,11 @@
             type = lib.types.ints.u32;
             description = "Allocated host routing ASN on the fake overlay.";
           };
+          access = lib.mkOption {
+            type = lib.types.enum ["member" "client" "admin"];
+            default = "member";
+            description = "The member's access level, as routed-fabric exports it (DP-F21).";
+          };
         };
       };
       perInstance = {
@@ -407,7 +412,7 @@
         exports = mkExports {
           node_transport = {
             schemaVersion = 1;
-            inherit (own) ipv4 ipv6 asn;
+            inherit (own) ipv4 ipv6 asn access;
             service = "routed-fabric";
             instance = instanceName;
             endpoint = null;
@@ -928,20 +933,42 @@ in {
         };
       };
     });
+    leaf = last: access: {
+      settings = {
+        ipv4 = "10.42.0.${toString last}";
+        ipv6 = "fd10:42::${toString last}";
+        mtu = 1400;
+        asn = 4200000000 + last;
+        inherit access;
+      };
+    };
+    withLeaves = mkEvaled (lib.recursiveUpdate d71Inventory {
+      instances.fabric.roles.node.machines = {
+        laptop = leaf 21 "client";
+        ops = leaf 22 "admin";
+        guest = leaf 23 "member";
+      };
+    });
   in {
     expr = {
       origin = lib.hasInfix "'192.168.50.0/24'" (allowedOf fabricZone);
       plainZone = lib.hasInfix "'192.168.50.0/24'" (allowedOf d71Router);
       notDefault = lib.hasInfix "'192.168.50.0/24'" (defaultOf fabricZone);
-      # the allowed list starts with the defaults: its first entry (a
-      # member's address) is in the default patch
-      memberDefault = lib.hasInfix "'${builtins.head (builtins.match "\\['([^']*)'.*" (allowedOf fabricZone))}'" (defaultOf fabricZone);
+      # DP-K13: the defaults are the pod CIDRs, no member by name
+      defaults = defaultOf fabricZone;
+      # DP-F21: a `client` and an `admin` leaf of the fabric may be named
+      # by a Service; a `member` leaf never
+      leaves = map (address: lib.hasInfix "'${address}/32'" (allowedOf withLeaves)) ["10.42.0.21" "10.42.0.22" "10.42.0.23"];
+      leafNotDefault = lib.hasInfix "10.42.0.21" (defaultOf withLeaves);
     };
     expected = {
       origin = true;
       plainZone = false;
       notDefault = false;
-      memberDefault = true;
+      defaults = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ['10.1.0.0/16', 'fd10:1::/56']}]";
+      # client, admin, member
+      leaves = [true true false];
+      leafNotDefault = false;
     };
   };
 
