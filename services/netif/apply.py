@@ -473,7 +473,6 @@ def transaction(bundle, runtime, guard_on):
     if manifest is None:
         log(f"{bundle} has no manifest this program reads")
         return 1
-    targets = manifest.get("targets", [])
     good = readlink(f"{state}/good")
     if good is not None and read_manifest(good) is None:
         log(f"the last good bundle {good} has no manifest this program reads; it counts as none")
