@@ -1,0 +1,109 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  k3s-data-plane> subtest: probe workload and pod routes over the fabric
+  k3s-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  k3s-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  k3s-data-plane> subtest: LB-IPAM pool allocation
+  k3s-data-plane> subtest: classless Service gets Node IPAM node IPs
+  k3s-data-plane> subtest: shared-bgp ECMP to the foreign router
+  k3s-data-plane> subtest: node-bgp owner-only delivery
+  k3s-data-plane> subtest: floating-pool placement
+  k3s-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  k3s-data-plane> subtest: probe R (round 3, 2026-11-30): public node-address pools, admission rules, node drain
+k3s-data-plane> !!! Test "probe R (round 3, 2026-11-30): public node-address pools, admission rules, node drain" failed with error: "action timed out after 420.36 seconds (timeout=420.0)"
+k3s-data-plane> !!! RequestedAssertionFailed: action timed out after 420.36 seconds (timeout=420.0)
+error: build of '/nix/store/09gh59rkhx9ds9kmfz1mgckmrnvhnsir-vm-test-run-k3s-data-plane.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/09gh59rkhx9ds9kmfz1mgckmrnvhnsir-vm-test-run-k3s-data-plane.drv'.
+error: Cannot build '/nix/store/09gh59rkhx9ds9kmfz1mgckmrnvhnsir-vm-test-run-k3s-data-plane.drv'.
+FINDING pod MTU 1404
+FINDING A pools: rc=0 alpha        [map[cidr:192.168.77.1/32] map[cidr:fd77::1/128]]       map[clan.lol/pool:alpha]        false
+FINDING A1 apply pool pn-alpha: rc=0 ciliumloadbalancerippool.cilium.io/pn-alpha created
+FINDING A1 apply pool pn-beta: rc=0 ciliumloadbalancerippool.cilium.io/pn-beta created
+FINDING A1 apply ra-beta (pool beta, ask the underlay addresses): rc=0 service/ra-beta created
+FINDING A1 ra-beta address: rc=0 192.168.1.2 2001:db8:1::2 | satisfied
+FINDING A1 apply ra-beta-noask (pool beta, no address asked): rc=0 service/ra-beta-noask created
+FINDING A1 ra-beta-noask address (which block does LB-IPAM pick?): rc=0 192.168.1.2 2001:db8:1::2 | satisfied
+FINDING A1 router -> ra-beta 192.168.1.2:80 and [2001:db8:1::2]:80 origin: ('192.168.1.3', '2001:db8:1::3')
+FINDING A1 router -> ra-beta-noask 192.168.1.2:8081 origin: 192.168.1.3
+FINDING A1 router -> alpha 192.168.1.1:80 (no Service there: host port, must fail): rc=28
+FINDING A1 ETP Local: router -> 192.168.1.2:80 after the backend leaves beta: rc=0 httpbin-l257x beta
+FINDING A3 sshd on beta: rc=4 inactive
+FINDING A3 router -> beta:22 banner before: rc=124
+FINDING A3 router -> beta:10250 before (node firewall): rc=28 000
+FINDING A3 apply ra-beta-22 (port 22 on pn-beta): rc=0 service/ra-beta-22 created
+FINDING A3 apply ra-beta-10250 (port 10250 on pn-beta): rc=0 service/ra-beta-10250 created
+FINDING A3 addresses: ('rc=0 192.168.1.2 | satisfied', 'rc=0 192.168.1.2 | satisfied')
+FINDING A3 router -> beta:22 with the Service (httpbin answers?): rc=0 {
+FINDING A3 router -> beta:10250 plain http with the Service (node firewall bypassed?): rc=0 {
+FINDING A3 alpha -> beta:10250 kubelet (cluster path) with the Service: rc=35 000
+FINDING A3 delete: rc=0 service "ra-beta-22" deleted from default namespace
+FINDING A3 router -> beta:22 banner after the delete: rc=124
+FINDING A3b 0.0.0.0/0 as source range of a public Service (admission today): rc=1 The services "ra-any" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING A1 cleanup per-node pools: rc=0 service "ra-beta" deleted from default namespace
+FINDING A2 apply pool public-nodes: rc=0 ciliumloadbalancerippool.cilium.io/public-nodes created
+FINDING A2 pool public-nodes status: rc=0 cilium.io/PoolConflict cilium.io/IPsTotal cilium.io/IPsAvailable cilium.io/IPsUsed=False Unknown Unknown Unknown  4 4 0
+FINDING A2 apply ra-all (all four addresses, key web): rc=0 service/ra-all created
+FINDING A2 ra-all address: rc=0 192.168.1.1 192.168.1.2 2001:db8:1::1 2001:db8:1::2 | satisfied
+FINDING A2 apply ra-all-443 (same addresses, port 443, key web: may share): rc=0 service/ra-all-443 created
+FINDING A2 ra-all-443 address: rc=0 192.168.1.1 192.168.1.2 2001:db8:1::1 2001:db8:1::2 | satisfied
+FINDING A2 apply ra-clash (same addresses, port 80, key web: must be refused): rc=0 service/ra-clash created
+FINDING A2 ra-clash address: rc=0 | already_allocated_incompatible_service The IP '2001:db8:1::1' is already allocated to an incompatible service. Reason: same port and protocol
+FINDING A2 apply ra-nokey (same address, port 8443, no key: must be refused): rc=0 service/ra-nokey created
+FINDING A2 ra-nokey address: rc=0 | already_allocated The IP '192.168.1.1' is already allocated to another service
+FINDING B router -> 192.168.1.1:80 (ra-all) origin: 192.168.1.3
+FINDING B router -> 192.168.1.1:443 (ra-all-443, plain http) origin: 192.168.1.3
+FINDING B router -> 192.168.1.2:80 (ra-all) origin: 192.168.1.3
+FINDING B router -> 192.168.1.2:443 (ra-all-443, plain http) origin: 192.168.1.3
+FINDING B router -> 2001:db8:1::1:80 (ra-all) origin: 2001:db8:1::3
+FINDING B router -> 2001:db8:1::1:443 (ra-all-443, plain http) origin: 2001:db8:1::3
+FINDING B router -> 2001:db8:1::2:80 (ra-all) origin: 2001:db8:1::3
+FINDING B router -> 2001:db8:1::2:443 (ra-all-443, plain http) origin: 2001:db8:1::3
+FINDING B router -> fabric pool VIP 172.16.1.80 origin: 192.168.1.3
+FINDING B cilium service list on beta (frontends on 192.168.1.2): rc=0 160   192.168.1.2:80/TCP           LoadBalancer   1 => 10.1.0.133:8080/TCP (active)
+FINDING N apply policy: rc=0 validatingadmissionpolicy.admissionregistration.k8s.io/probe-public-pools created
+FINDING N apply binding: rc=0 validatingadmissionpolicybinding.admissionregistration.k8s.io/probe-public-pools created
+FINDING N policy status (type check): rc=0 {"observedGeneration":1,"typeChecking":{}}
+FINDING N [public pool, ETP Cluster: refuse]: rc=1 The services "n1-cluster" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service in a public pool must set externalTrafficPolicy: Local
+FINDING N [public pool, ETP Local: admit]: rc=0 service/n1-local created
+FINDING N [node-bgp public pool, ETP Cluster: refuse]: rc=1 The services "n1-nodepool-cluster" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service in a public pool must set externalTrafficPolicy: Local
+FINDING N [private fabric pool, ETP Cluster: admit]: rc=0 service/n1-fabric-cluster created
+FINDING N [node pool, port 22: refuse]: rc=1 The services "n2-ssh" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service on node addresses must not take a host port (22, 179, 2379, 2380, 4240, 4244, 6443, 9345, 10250, 10256, the fabric ports)
+FINDING N [per-node pool, port 6443: refuse]: rc=1 The services "n2-api" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service on node addresses must not take a host port (22, 179, 2379, 2380, 4240, 4244, 6443, 9345, 10250, 10256, the fabric ports)
+FINDING N [per-node pool, port 179: refuse]: rc=1 The services "n2-bgp" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service on node addresses must not take a host port (22, 179, 2379, 2380, 4240, 4244, 6443, 9345, 10250, 10256, the fabric ports)
+FINDING N [private fabric pool, port 22: admit (not node addresses)]: rc=0 service/n2-fabric-22 created
+FINDING N [address outside the pool: refuse]: rc=1 The services "n3-outside" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a requested address must lie in the pool the Service names
+FINDING N [address of another pool: refuse]: rc=1 The services "n3-other-pool" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a requested address must lie in the pool the Service names
+FINDING N [garbage address: refuse]: rc=1 The services "n3-garbage" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a requested address must lie in the pool the Service names
+FINDING N [addresses inside the pool: admit]: rc=0 service/n3-inside created
+FINDING N [no pool label but an address: refuse]: rc=1 The services "n3-nolabel" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a requested address must lie in the pool the Service names
+FINDING N [update n1-local to ETP Cluster: refuse]: rc=1 The services "n1-local" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service in a public pool must set externalTrafficPolicy: Local
+FINDING N [update n1-local to add port 22: refuse]: rc=1 The services "n1-local" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service on node addresses must not take a host port (22, 179, 2379, 2380, 4240, 4244, 6443, 9345, 10250, 10256, the fabric ports)
+FINDING N [label an existing private Service into a public pool with ETP Cluster: refuse]: rc=1 The services "n1-fabric-cluster" is invalid: : ValidatingAdmissionPolicy 'probe-public-pools' with binding 'probe-public-pools' denied request: a Service in a public pool must set externalTrafficPolicy: Local
+FINDING N cleanup: rc=0 service "n1-local" deleted from default namespace
+FINDING K0 router route to 172.16.1.80: rc=0 172.16.1.80 nhid 16 proto bgp metric 20
+FINDING K0 alpha route to 172.16.1.80: rc=0 172.16.1.80 nhid 35 via 192.168.77.1 dev rflod30ca7a7a3 proto bgp src 192.168.77.1 metric 20
+FINDING K1 cordon beta: rc=0 node/beta cordoned
+FINDING K1 router route after cordon: rc=0 172.16.1.80 nhid 16 proto bgp metric 20
+FINDING K2 drain beta: rc=0 node/beta already cordoned
+FINDING K2 router route after drain: rc=0 172.16.1.80 nhid 16 proto bgp metric 20
+FINDING K2 pods left on beta: rc=0 default client-rdbxp
+FINDING K3 label beta exclude-from-external-load-balancers: rc=0 node/beta labeled
+FINDING K3 router route after the exclude label: rc=0 172.16.1.80 nhid 16 proto bgp metric 20
+FINDING K3 cilium bgp routes advertised on beta: rc=0 Command "routes" is deprecated, Use the subcommand: "shell bgp/routes"
+FINDING K3 remove the label: rc=0 node/beta unlabeled
+FINDING K3 router route after removing the label: rc=0 172.16.1.80 nhid 16 proto bgp metric 20
+FINDING K4 beta FRR asn: 4274761199
+FINDING K4 beta: bgp graceful-shutdown: rc=0
+FINDING K4 router route after beta's graceful-shutdown (router honours nothing): rc=0 172.16.1.80 nhid 17 via 192.168.1.1 dev eth1 proto bgp metric 20
+FINDING K4 alpha route after beta's graceful-shutdown (fabric peer): rc=0 172.16.1.80 nhid 35 via 192.168.77.1 dev rflod30ca7a7a3 proto bgp src 192.168.77.1 metric 20
+FINDING K4 router: honour the graceful-shutdown community: rc=0
+FINDING K4 router route with the honour rule: rc=0 172.16.1.80 nhid 17 via 192.168.1.1 dev eth1 proto bgp metric 20
+FINDING K4 loss router -> VIP while beta is shut gracefully: 0 of 40 failed
+FINDING K5 beta: no bgp graceful-shutdown: rc=0
+FINDING K5 router route after undo: rc=0 172.16.1.80 nhid 16 proto bgp metric 20
+FINDING K5 uncordon beta: rc=0 node/beta uncordoned
+FINDING K6 loss router -> VIP baseline: 0 of 40 failed
+FINDING K7 beta: graceful-shutdown: rc=0
+FINDING K7 stop beta's FRR (after graceful-shutdown): rc=0
+FINDING K7 start beta's FRR: rc=0

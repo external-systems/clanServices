@@ -1,0 +1,307 @@
+# The data plane contract
+
+One file. Every promise the clan services make about packets, guards and
+network changes is a clause here. A promise that is not a clause is not
+promised.
+
+- Date: 2026-12-03. Code: main at `4214cb3`. This file is ahead of the
+  code: it states the TARGET, and says for each clause what is true today.
+  Part 2 (`specs/part2-plan.md`) builds it; a slice that lands a clause
+  changes its status here in the same commit.
+- It is a living document. The owner changes it when a better design or
+  a use case needs it. The safety behaviour itself never drops.
+- Evidence of the review that wrote it: `specs/review-2026-11-29.md`
+  (the facts of two probe rounds on VMs).
+
+## 1. How to read a clause
+
+| Column | Meaning |
+| --- | --- |
+| Id | Stable. `DP-<area><n>`. Code comments, suites and docs cite it. Never reused. |
+| Promise | The behaviour, in one or two sentences. What an actor can and cannot do. |
+| Owner | The service or library that must keep it. |
+| Mechanism | How the target design keeps it. A mechanism may change; the promise may not. |
+| Today | The status at `4214cb3` (words below). |
+| Proof | The suite verdict or the check that proves it. For a clause that is not proven: the proof part 2 must add. |
+
+Status words:
+
+| Word | Meaning |
+| --- | --- |
+| `proven` | A VM suite verdict or a static check proves the promise today. |
+| `built` | In code. Checked by eval or nix-unit only. No VM proof. |
+| `planned` | Decided. Not in code. |
+| `broken` | A VM probe showed the promise FAILS today. The review file has the evidence. |
+| `fix-held` | Added to `broken` or `planned`: a prototype of the mechanism was probed on a VM and held, with its control. |
+| `withdrawn` | The promise went with its mechanism. The row stays so the id is never reused. |
+
+Rules for proofs (enforced by `checks.contract`, DP-T1):
+
+1. Every clause names at least one proof, or one stated limit (§11).
+2. A "cannot" proof (a hostile verdict) has a positive control in the
+   same run: the same path works for the actor that is allowed.
+3. A verdict id in a suite belongs to one clause. A verdict that no
+   clause names fails the check.
+4. A proof on a fixture is not a proof of a service. The suite must run
+   the service's code.
+5. `k3s` and `rke2` are proven separately where the mechanism differs.
+
+## 2. Actors
+
+| Actor | Who | Trust |
+| --- | --- | --- |
+| Outsider | Any host on an underlay network, a LAN, the Internet, a WAN | None. |
+| Member | A machine of the fabric instance | Its own addresses only. A leaf is not trusted for other members' addresses. |
+| Spine | A member that relays | Can forge a member source (stated limit L1). TLS, tokens and mTLS hold against it. |
+| Pod | A workload in a cluster | None by default. A pod is a source like any other. |
+| Zone host | A host behind a `router` zone | Its zone's prefixes only. `fabric = true` lets its traffic into the fabric; it does not make its claims about source true. |
+| Translator client | A machine declared as a client of a NAT64 gateway | May use the translator, within its limits. |
+| Builder client | A machine or CI key allowed to build on a remote builder | Per trust domain (§9). |
+| Operator | Holds deploy access or a cluster-admin kubeconfig | Trusted. Mistakes by the operator are caught at eval where possible (§10). |
+
+## 3. Sender truth
+
+The root finding of the review. On a Cilium device, eBPF delivers a
+packet to a local pod before netfilter sees it, and Cilium decides who
+the sender is by source address. So nft guards, and the WireGuard ACLs
+of other machines, do not protect the first Cilium node.
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-S1 | A packet that arrives on a link that is no fabric link, with a source inside the fabric pools, a pod CIDR or a fabric origin, is dropped before any pod or guard sees it. Both families. | kube | An own tcx source filter, attached ahead of Cilium on every non-fabric Cilium device, of either link kind (Ethernet or WireGuard: the filter reads the network header). Deny set from the consumed contract. Built at Nix build time. | `broken`, `fix-held` on k3s and rke2 (own tcx filter ahead of Cilium; `2026-11-30/run-a.md`); round 5: the round-2 filter reads an Ethernet header and is blind on WireGuard edge tunnels (8 of 12 forged datagrams delivered, 0 hits there); `fix-held`: a filter that reads the network header (0 of 12, `2026-12-01/run-g.md` G9) | `<distro>-hostile`: forged member source and forged pod source from the LAN reach no pod; controls: real member reaches a labelled pod, real outsider reaches a labelled front. |
+| DP-S2 | A zone host can only send with a source inside its zone's prefixes. | router | The router drops `iifname <zone> saddr != zone prefixes` (IPv6 also allows link-local and `::`; one accept for a DHCPv4 discover). | `broken`, `fix-held` on k3s and rke2 (`2026-11-30/run-a.md`) | `router-kube`: a forged pod address from a fabric zone reaches no pod on any node; control: the real zone host reaches a labelled pod. |
+| DP-S3 | Withdrawn (owner, T8, T25). The transit tunnel of the fabric border is gone; the edge tunnel replaces it. Its promise lives in DP-S6 (the border end) and DP-F26 (the backend end). | routed-fabric | none | `withdrawn` | none |
+| DP-S4 | A pod cannot send with a source address that is not its own. | kube | Admission refuses the Cilium annotations that switch source verification off (DP-K4). | `broken` | `<distro>-hostile`: an annotated pod's forged packets do not arrive; control: its real packets do. |
+| DP-S5 | A source filter that is missing is noticed, and the node closes (DP-H3). | kube | The guard-presence verifier counts the tcx filter as a guard. | `planned` | `<distro>-hostile`: detach the filter, the lockdown loads. |
+| DP-S6 | A packet that arrives on a border's uplink for an entry address with an inside source is dropped at the border. | edge | The border guard, ahead of the reverse-path exemption for entries (`specs/edge-ecmp.md` §4 item 11). | `broken` on the prototype (a forged pod address is served like the client, 12 of 12); `fix-held` (0 of 12, `2026-12-01/run-g.md` G1; `run-h.md` H9) | The edge suite: forged pod, member and origin sources 0; control: the real client. |
+
+## 4. The fabric
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-F1 | A fabric link carries a packet only when its source is in the link's `sources` and its destination in its `destinations`. | routed-fabric | One link contract feeds WireGuard AllowedIPs, the FRR lists and the nft sets (D73). | `proven` | `hostile-fabric`. Probe: the three rendered artifacts agree on a running machine. |
+| DP-F2 | Only a spine relays between fabric links. A leaf never gives transit. | routed-fabric | Forwarding rules per link class. | `proven` | `routed-fabric`, `hostile-fabric`. |
+| DP-F3 | A destination of the consumed contract (fabric pools, pod CIDRs, Service VIP blocks, fabric origins, entry addresses) never leaves by a link outside the fabric. Not at boot, not with BGP down, not during a partial deploy. | routed-fabric | Unreachable aggregates (rendered by IfState) and an egress set for the WHOLE contract. The owner of an origin accepts its declared inside link ahead of the drop. | `broken` for origins, VIPs and pod CIDRs, on kube nodes too; unannounced pool addresses leak even with BGP up. `fix-held` (aggregates) with Cilium on k3s and rke2 (`2026-11-30/run-c.md`) | `routed-fabric-fail-closed`: with links down, an origin address is unreachable and nothing reaches the LAN gateway; control: with BGP up the fabric route wins. One run on a kube node (pod CIDR and VIP aggregates beside Cilium's routes). |
+| DP-F4 | A route is accepted from a neighbour only when the neighbour's contract allows it. This holds during a reload of FRR. | routed-fabric | Prefix-list names are stable; entries are edited in place. `bgp route-map delay-timer 0` is never set. | `broken`: 455 hijacked routes installed in 12 reloads. `fix-held`: 0. | `hostile-fabric`: a rogue leaf announces in a loop while the contract changes and reloads; 0 installs; control: a route-map entry with no match line installs them. |
+| DP-F5 | A neighbour cannot fill the route table. | routed-fabric, kube | `maximum-prefix <N from the contract> restart <M>` per family, hard. | `broken` for a spine or kube peer (6003 routes installed fleet-wide). `fix-held` | `hostile-fabric`: a flooding spine is torn down, no other session restarts, honest traffic 0 % loss. |
+| DP-F6 | Withdrawn with the fabric border (T8). An unused entry address is DP-F25. | routed-fabric | none | `withdrawn` | none |
+| DP-F7 | Withdrawn with the fabric border (T8). The path of outside traffic for an entry is DP-F23 and DP-F24. | routed-fabric | none | `withdrawn` | none |
+| DP-F8 | Withdrawn with the fabric border (T8): no fabric machine has an upstream BGP peer. Provider BGP entries stay `planned` (`specs/edge-ecmp.md` §3). | routed-fabric | none | `withdrawn` | none |
+| DP-F9 | No option can widen a link contract to a default route, and no origin, VIP block or entry address can overlap an underlay network, a tunnel endpoint or a deploy target. | routed-fabric | `adjacencies.<r>.extraPrefixes` is deleted. Eval assertions against `underlayCidrs`, endpoints and deploy targets. | `broken` (eval: both evaluate clean today) | nix-unit: each case is refused. |
+| DP-F10 | Relayed traffic does not fill a spine's connection table. | routed-fabric | `notrack` for relayed fabric traffic. | `planned`, `fix-held` (earlier probe) | `routed-fabric`: conntrack count stays flat under relay. |
+| DP-F11 | A fabric link is judged by its source sets, not by reverse-path filtering. | routed-fabric | Fabric links are exempt from the reverse-path chain. An address-less edge tunnel has kernel `rp_filter = 0`. | `built` (loose today; strict breaks with one best path) | `hostile-fabric`: asymmetric paths pass; a source outside the contract dies in WireGuard. |
+| DP-F12 | Without its guard table, FRR does not run and fabric prefixes stay unreachable. | routed-fabric | D75. | `proven` | `routed-fabric-fail-closed`. |
+
+### 4.1 Efficiency (owner, 2026-11-30)
+
+The owner's meaning of "performant" (`specs/use-cases.md` §1). Nothing
+here is measured yet. Numbers from VMs on one host are relative only.
+
+| Id | Clause | Owner | Mechanism | Status | Proof it needs |
+| --- | --- | --- | --- | --- | --- |
+| DP-F13 | The path between two fabric machines is bounded: leaf, spine, leaf; or leaf, spine, spine, leaf when the leaves share no spine. Never longer. | routed-fabric | The derived graph; next-hop-self on spines; no leaf transit (DP-F2). | `proven` (42 of 42 pairs, `2026-11-30/run-e.md`) | `routed-fabric`: a hop-count matrix (TTL) between every pair equals the graph's shortest path. |
+| DP-F14 | Traffic between two machines of one site stays in that site when the site has a spine. | routed-fabric | `settings.spines` per leaf; BGP prefers the shorter path. | `proven` with T1 (`2026-11-30/run-e.md`) | A suite with two sites: a capture on the far spine sees 0 packets of a same-site flow. |
+| DP-F15 | A packet is encrypted once per fabric link and never encapsulated: no tunnel inside WireGuard, Cilium encryption off. | kube, routed-fabric | Native routing only (D72). | `proven` on k3s (`2026-11-30/run-e.md`) | `<distro>-data-plane`: a capture inside the link shows the pod addresses as outer addresses; the Cilium config has no encryption. |
+| DP-F16 | No fragmentation and no black hole by size: every path carries a full-size packet of the pod MTU. | netif, routed-fabric, kube | MTUs derived from the underlay. | fabric `proven` (42 of 42); every cross-node pod path: the real limit is 1394 at pod MTU 1404 (Cilium's FIB check, `bpf_lxc.c`) `broken`; `fix-held`: fabric link MTU 1420 with pod MTU 1404 (`2026-11-30/run-l.md`); round 3: `fix-held` on rke2 too (`run-v.md`); the T22 rule on a 1450 underlay carries the link MTU (`run-f.md`); a declared `underlayMtu` above the real path is a black hole (stated limit) | A do-not-fragment matrix: pod to pod, pod to member, client to Service, at the derived MTU. |
+| DP-F17 | The fabric is quiet when nothing changes: no route churn, a bounded idle cost. | routed-fabric | Timers from the profile; stable list names (DP-F4). | `proven`: 0 updates in 10 idle minutes; baseline recorded (`2026-11-30/run-d.md`) | 10 idle minutes: 0 BGP updates after convergence; FRR, BFD and WireGuard CPU recorded as a baseline. |
+| DP-F18 | A flow keeps one path, and a link loss moves it within the BFD bound. | routed-fabric | Per-flow ECMP hashing; BFD. | `proven`: one path per flow; loss 0.84 s (site) and 4.52 s (wan) on a cut (`2026-11-30/run-d.md`); IPv6 session after a fabric link flap `broken` (the link-local is lost); `fix-held`: reapply the link on link up, 5.3 s (`run-k.md`). A full FRR restart of a spine: `fix-held` mostly, BFD admin down before the stop, 12 of 14 hitless, plus `StartLimitIntervalSec=0` (`run-k.md`) | A long flow over two spines: 0 reordering; one spine cut: loss window within the bound. |
+| DP-F19 | The fast path is in use on every node: Cilium BPF host routing, no fallback. A packet between two pods of one node never leaves it. | kube | The Cilium profile; a startup check. | `proven` on k3s (`2026-11-30/run-e.md`) | `<distro>-single`, `<distro>-join`: the agent reports BPF host routing; a same-node flow shows 0 packets on any fabric link. |
+| DP-F20 | The fabric costs little against plain WireGuard between the same two machines. | routed-fabric | No extra hop on a direct link. | measured: fabric 0.93 of plain WireGuard (`2026-11-30/run-e.md`); floor: owner; round 3: **0.99** of plain WireGuard over 5 alternating repeats (`run-e2.md`): closed, no floor (T23) | A relative run on one host: fabric against a hand-made WireGuard link, same VMs. Recorded, with a floor to be set by the owner. |
+| DP-F21 | A leaf is sent the routes of its access level and no more: `member` fabric addresses, `client` plus the fabric pools' VIPs, `admin` plus pod blocks. Kube nodes get every VIP. | routed-fabric, kube | `consumptionRoutes` by level; `client` and `admin` leaves are a Service source class of their own (exact addresses from the inventory). | `broken` (`member` got VIP routes; admission refused client leaves); `fix-held` (`2026-11-30/run-m.md`); round 3: `admin` reaches ClusterIPs with Service CIDR routes, both contracts and Cilium `bpf-lb-external-clusterip: true`; outsiders still refused by the kube guard (`run-t.md`) | `hostile-fabric` or a probe-clients suite: routes and reach per level; a member with a forced route is refused. |
+| DP-F22 | A planned restart or reboot of any fabric machine moves traffic away first, when another path exists. (T17, T18.) | routed-fabric, kube | `fabric-drain` unit: BGP graceful-shutdown honoured by every peer, BFD admin down before FRR stops, `StartLimitIntervalSec=0`; on a kube node cordon and drain, uncordon only by its own marker. | `planned`; BFD admin down `fix-held` (12 of 14 hitless, `2026-11-30/run-k.md`); graceful-shutdown not probed (probe J); round 3: graceful-shutdown honoured by FRR receivers with no rule; the drain unit (graceful-shutdown, 3 s, BFD admin down; `PartOf=frr.service`) **hitless in 28 of 28 restarts** for single- and two-spine leaves; two-spine leaves hitless also on reboot and crash; a node's own graceful-shutdown drains its VIPs (Cilium ignores `exclude-from-external-load-balancers`) (`run-s.md`, `run-e2.md`, `run-r.md`): `fix-held` | A two-spine suite: drain one spine, 0 lost; reboot with the unit, 0 lost; a single-spine leaf: the stated limit. |
+| DP-F23 | Edge ECMP (T25, `specs/edge-ecmp.md`): an entry address routed to a border reaches every node with a ready backend over edge tunnels, the client address kept; one flow stays on one backend; the border's own pods join. Entry kinds: `routed`, `floating`, `translated` (`specs/edge-ecmp.md` §3). | edge, kube | A VRF on the border, BGP over edge tunnels, L4 hash (`specs/edge-ecmp.md` §4). | `planned`; **prototype holds on k3s and rke2** (round 4, `2026-12-01/run-e.md` runs 24, rke2-3) | An edge suite per distro: spread, origin, keep-alive. |
+| DP-F24 | Replies to an entry's clients leave by the entry's holder, never by a backend's own uplink; a floating entry moves with at most a few failed requests. | edge | Per-entry tables and `from <entry>` rules (`specs/edge-ecmp.md` §5). | `planned`; prototype holds (run E3, E4) | The provider's anti-spoofing counts 0; control: a backend without its rule. |
+| DP-F25 | An unused entry address is refused at once; with no holder or no path a backend sends nothing. | edge | Unreachable routes in the edge table; the blackhole floor at distance 250. | `planned`; prototype holds (run E9) | Refusal in milliseconds; the floor. |
+| DP-F26 | An edge tunnel carries outside sources to entry addresses only. A border that sends anything else reaches no unlabelled pod, no node port and no fabric address. | kube, edge | The kube guards on the edge tunnels. | `planned`; holds on the prototype (`2026-12-01/run-g.md` G7) | `<distro>-hostile`: the G7 cases, with the public backend as control. |
+| DP-F27 | A border holds no state for entry traffic: a flood of new connections to an entry cannot fill its connection table. | edge | `notrack` for entry traffic, both directions; stateless forward rules for entries. | `broken` on the prototype (one entry per connection); `fix-held` (`run-g.md` G2, `run-h.md` H5) | The conntrack count stays flat under entry traffic; everything still served. |
+| DP-F28 | A TCP connection to an entry works for a client behind any hop of 1280 bytes or more. (Clamp value: owner, 2026-12-02, review O1.) | edge | The border clamps the MSS of a client's SYN for an entry: 1240 (IPv4) and 1220 (IPv6) by default ("works for everyone"); an option per entry may raise it. | `broken` (IPv4 behind Cilium: 0 of 5 with one backend, cilium issue 34380; L4 hash sends every ICMP error to one backend); `fix-held`: clamp 9 of 9, IPv4 and IPv6 (`run-g.md` G4, `run-h.md` H6); unchanged on Cilium 1.20.5: 2 of 9 without the clamp, 9 of 9 with it (`2026-12-02/run-k.md` K2) | Downloads through a 1300 byte hop, both families, three backends. |
+| DP-F29 | A backend that dies stops receiving new connections within the BFD bound. | edge | BFD on every edge session; `maximum-prefix` on the border: a flooding backend is torn down alone (`2026-12-03/run-x.md` H10). | `broken` on the prototype (9 s hold time: 11 and 18 failed requests); `fix-held` on host backends (1 failed, `run-h.md` H7) | A hard cut of a backend: failed requests within the bound. |
+| DP-F30 | A machine that is no kube node serves an entry while its service is ready, TCP and UDP, the client's address kept; a container too. (Owner, O2: wanted; built in its own round after part 2.) | edge | `specs/edge-ecmp.md` §9. | `planned`, not in part 2; the mechanism holds (`run-h.md` H1, H3, H4) | The probe H cases as a suite. |
+| DP-F31 | No BGP daemon aborts when a peer is lost or comes back. | routed-fabric, kube | No `timers delayopen` on any neighbour. | `broken`: FRR 10.7.1 bgpd aborts with the rendered `timers connect 10` and `timers delayopen 5` (9 aborts in 13 cuts; 8 aborts unseen in 4 of 39 earlier VM logs); `fix-held`: 0 aborts without DelayOpen, sessions back in 1.4 s instead of 6.6 s or more (`2026-12-01/run-r.md`) | A cut-and-return loop in `routed-fabric`: 0 aborts. |
+
+## 5. Kube: packets
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-K1 | A pod refuses every sender that is no member, no pod of its cluster and no mesh peer, unless the pod or its namespace is labelled `clan.lol/outside=allow`. On every node, whichever node the packet entered by. | kube | The clusterwide policy `clan-outside-to-pods`, loaded from a file on every node (`static-cnp-path`) AND kept as an API object. With DP-S1 and DP-K2 the sender Cilium sees is the true one. | `proven` on the entry node for real sources; `broken` for forged sources (DP-S1) and across nodes (DP-K2) | `<distro>-hostile` K05 family, plus the forged and cross-node verdicts. |
+| DP-K2 | A Service front never hides the sender. Every outside-facing Service (NodePort, LoadBalancer, `externalIPs`) uses `externalTrafficPolicy: Local`. | kube | A MutatingAdmissionPolicy defaults it; a ValidatingAdmissionPolicy requires it. Owner decision 2026-11-29. | `broken` (ETP Cluster), `fix-held`; the dead front of run A is explained: two classless Services shared one Node IPAM address and port; the owner flips at agent restarts (`2026-11-30/run-j.md`); one owner per address and port: `broken` with Node IPAM; `fix-held` with LB-IPAM pools (`run-l.md` run 3) | `<distro>-hostile`: `Cluster` is rewritten or refused; the gate holds through a node without the backend; control: with a backend on the node the true source is seen. |
+| DP-K3 | Every Service front carries source ranges inside the allowed set: members, pod CIDRs, the fabric's origins, the operator's `serviceSources` list. In every namespace, `kube-system` included. | kube | Admission policies `clan-service-sources`, bound to every namespace. No namespace exemption. | `proven` outside `kube-system`; `broken` inside it. `fix-held` | `<distro>-hostile`: NodePort, open LoadBalancer and `externalIPs` are refused in `kube-system`; every Service of the bundle still passes. |
+| DP-K4 | A Service or pod annotation cannot change what the guards mean. | kube | Admission allowlists the Cilium annotation keys on Services (`service.cilium.io/*`, `lbipam.cilium.io/*`, `io.cilium/*`) and refuses the pod and namespace keys that switch source verification off. | `broken` (`src-ranges-policy: deny` passes and inverts the ranges). `fix-held` for Services | `<distro>-hostile`: 14 annotation cases; control: a declared key is accepted. |
+| DP-K5 | A packet for the pod or Service CIDRs that arrives by a link that is no fabric link, pod link, loopback or declared inside link is dropped and counted. | kube | The kube guard table (D74). | `proven` | `<distro>-hostile`. Probe: 0 of 19 IPv4 and 0 of 21 IPv6 packet kinds pass. |
+| DP-K6 | A node port answers only the sources of the firewall matrix. No link is trusted. | kube, netif | `lib/kube-cluster/firewall.nix` (D76). netif `firewall.trust` is deleted. | `proven`; `broken` when `firewall.trust` is set (eval: an accept ahead of the whole matrix) | `<distro>-hostile`; nix-unit: no option exists that trusts a link. |
+| DP-K7 | Pods cannot use a NAT64 translator, a router's non-fabric zones or any range another service marks as off limits. | kube, gateway | Every service whose table is a boundary exports "ranges pods must not reach". Kube renders them as an egress deny. The translator also judges inside its own namespace (DP-G1). | `broken` (pods and hostNetwork pods create translator state). `fix-held` | `nat-gateway-kube`: a pod creates no mapping; control: a declared client translates. |
+| DP-K8 | ClusterMesh peers are connected: KVStoreMesh shows every peer ready. | kube | The mesh API Service's ranges include the address a peer's pods really arrive with (the fabric link range), or the path is changed so the listed address is true. | `broken` on main (also under CIS). `fix-held`: BPF ip-masq-agent + identity rule, 18 of 18 over 3 min (`2026-11-30/run-b.md`); `enable-masquerade-to-route-source` refuted; pod egress to the outside still masqueraded with the agent (`run-l.md`) | `<distro>-clustermesh`: `kvstoremesh` status ready for every peer; cross-cluster pod traffic; under CIS on rke2. |
+| DP-K9 | A cluster node forwards only between declared link pairs (DP-H1). | kube | The shared forward table. | `broken`, `fix-held` on k3s and rke2 (`2026-11-30/run-a.md`, `run-c.md`) | `<distro>-hostile`: outside link to outside link 0; controls: pod, fabric relay, outside to a front. |
+
+## 6. Kube: the guards stay
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-K10 | The guards of §5 exist from the first pod on, on every node, and come back when deleted. | kube | Pod guard: a file on every node (`static-cnp-path`). Admission policies: delivered by EVERY server, reconciled on a timer, re-applied after a delete. | `broken` (delete: a pod is open after 1 s, never restored; only the init server delivers). `fix-held` for the file and for re-apply | `<distro>-hostile`: delete each guard object; the behaviour holds or returns within the stated time; the init server down. |
+| DP-K11 | The guards are verified by behaviour, not by presence. A node whose guards do not hold reports failure. | kube | A verify step on every server: a dry-run create of a forbidden Service must be refused. | `planned` | `<distro>-hostile`: admission plugins off, the verify unit fails. |
+| DP-K12 | No option can turn a guard off by accident or as a side effect. | kube | `configOverrides` is deleted. Typed options cover the real needs (`kubelet-arg`, `disable`, `kube-apiserver-arg` are the only keys in use). `bootstrap.apply = false` without a declared day-2 owner of the guards is refused. | `broken` (28 of 30 dangerous keys pass eval; one removes admission on a VM) | nix-unit: no free-form distro config exists; each typed option is checked. |
+| DP-K13 | A Service judged under an old member list, or admitted while a guard was away, is judged again. | kube | The default ranges do not list members (pod CIDRs and fabric ranges only), so a join changes nothing. The reconcile re-judges existing Services. | `broken` (an existing Service keeps the old list for ever) | `<distro>-join`: a late member reaches a Service made before it joined. |
+| DP-K14 | Exactly one cluster exists per instance. A server never founds a second one. | kube | The init decider (D78). `data-dir` and `node-name` are not settable (DP-K12). | `proven` on k3s; `built` on rke2 | `<distro>-decider`. |
+| DP-K15 | The distro runs only what the contract names: no helm-controller work, no servicelb, no kube-proxy, no packaged add-on. | kube | Distro flags that the distro really reads; on rke2, which cannot switch the controller off, an empty chart set and an admission refusal. | `broken` on rke2 (rke2 has no flag; it installs four packaged charts through the controller; a HelmChart gets a Job after 1.3 s); `fix-held`: every packaged chart disabled and an admission policy that refuses `helm.cattle.io` objects (`2026-12-03/run-w.md`) | `rke2-single`: no HelmChart, no helm Job; `rke2-hostile`: a HelmChart is refused in every namespace and from the manifests directory. |
+
+### 6.1 No cloud controller (owner, 2026-11-30)
+
+Use cases U19 and U20 (`specs/netif.md` §2). The owner's rule: Cilium
+and FRR always own routes and LoadBalancer Services. A cluster needs no
+provider cloud controller manager (CCM). What the owner wants from a
+cloud is its CSI driver (volumes), which is day-2 and runs without a
+CCM. There is no `cloudController` option.
+
+| Id | Clause | Owner | Mechanism | Status | Proof it needs |
+| --- | --- | --- | --- | --- | --- |
+| DP-K16 | No node waits for a cloud controller: the kubelet never runs with `cloud-provider=external`, and no node keeps a cloud startup taint. | kube | The service owns the kubelet's cloud flags; no option sets them. | `built` (no code sets the flag), not asserted | nix-unit on the rendered config; `<distro>-single`: no node carries the uninitialized taint. |
+| DP-K17 | A host-network pod on a cloud machine reaches the provider's link-local metadata address. Other pods do not. | netif, kube | The lease's route to the metadata address; guards admit it for the host only. | `broken` (an ordinary pod reached the metadata server in 1 of 2 runs). `fix-held` (CCNP egressDeny) (`2026-11-30/run-f.md`) | A suite with a fake metadata server on the underlay link: host-network pod 200, ordinary pod 0. |
+| DP-K18 | The Kubernetes node name equals the machine name, so a cloud driver can map a node to its instance. | kube | Node name rendered from the inventory. | `built`; node names equal machine names in `probe-ingress-rke2` | nix-unit; `<distro>-join`: node names equal machine names. |
+| DP-K19 | Mixed clusters work: machines of several providers and bare metal in one cluster. A label tells a per-cloud driver where to run. | kube | `nodeLabels`, `region`, `zone` per machine; no cloud controller sets or removes them. | `proven` on rke2 (two classes, one IPv6-only node, `2026-11-30/run-f.md`); floating first move: not reproduced on 4 fresh VIPs (`run-p.md`) | `<distro>-join` with two machine classes: labels present, both Ready. |
+| DP-K20 | A typed scrape allowance (source machine, ports) opens exactly those ports on nodes and pods for that member, and nothing else. (T10.) | kube, routed-fabric | Node firewall row. For pods (`specs/host-services.md` §3): routes for that member from its loopback, its WireGuard allowed-ips and the fabric contracts; and three Cilium deny rules rendered together: the pod guard's exception for the scraper, no scraper on pods without `clan.lol/scrape=true`, no scraper on undeclared ports. Corrected 2026-12-02: the pod guard DOES drop a member that is no node (`world`); run M's opposite verdict was on 1.20.3. | `planned`; `fix-held` (nodes run H and `2026-12-02/run-q.md` Q7; pods run Q Q2, Q3; routes for a `member` leaf `2026-11-30/run-m.md`) | A probe-clients suite: the named port answers, another port and ICMP are dropped; control: a leaf without the row reaches nothing. |
+| DP-K21 | Every LoadBalancer address comes from an LB-IPAM pool with one owner per address and port (T14). A public pool only serves Services that name it (`clan.lol/pool`) and set `externalTrafficPolicy: Local`; a requested address lies in its pool (T16). No pool holds a node's own address. | kube | No Node IPAM. Pool `serviceSelector` by `clan.lol/pool`; the pool rules in the Service admission policy; a Service in a public pool may take any source range. An eval assertion refuses a pool block that holds a node address; one owner per entry address and port is an eval assertion too. | `planned`; LB-IPAM ownership `fix-held` (`2026-11-30/run-l.md` run 3); the admission rules `fix-held` (17 cases, `run-r.md`); a Service on a node address hijacks SSH and the kubelet past the node firewall (proven, `run-r.md`), hence the assertion | `<distro>-hostile`: each refusal, with a control that is admitted; nix-unit: a pool with a node address is refused. |
+| DP-K22 | A floating address moves only to a healthy candidate, never has two holders, and stays put when the provider or the cluster cannot answer. Healthy on a border: the node is Ready and the entry has at least one ECMP path. (T24.) | floating-ip | `specs/floating-ip.md`: a Kubernetes Lease lock (the service needs a cluster, P4), health, hysteresis, a pluggable provider. | `planned`; `fix-held` (prototype): failover on crash and on backend loss, self-fencing under partition, fail static, debounce, the hcloud and hrobot providers against a mock whose shape the official `hcloud` CLI accepts (`2026-11-30/run-q.md`) | The `floating-ip` suite with the fake provider (crash, backend loss, partition, API outage, rollout); `checks.floating-ip-contract`. |
+| DP-K23 | A guest of a router zone with `fabric = true` reaches the private LoadBalancers that name the zone, and nothing else. (T20.) | router, kube | On a router that is a kube node, each `fabric = true` zone link is a Cilium device; the Service names the zone in its source ranges; its backends carry `clan.lol/outside=allow` (a guest is `world`). | `broken` today (a zone's packet to a VIP ends in the loopback dummy); `fix-held` (`2026-11-30/run-u.md`) | `router-kube`: the guest reaches the VIP; another zone, another Service and unlabelled pods refused; the router's refusals hold. |
+| DP-K24 | A pod reaches a host service only when the service's owner exported it for that cluster AND the pod's namespace carries the service's label. The service sees the pod's own address. | kube, the exporting service | The `host_service` export (`specs/host-services.md` §4, §8): one firewall row on the host for the cluster's pod CIDRs and the port; in the cluster an egress deny for every namespace without `clan.lol/to-<name>=allow`, as a file on every node and as an API object. Two admission policies keep Services off exported host ports (§7.1). | `planned`; `fix-held` (`2026-12-02/run-q.md` Q3, Q4; `run-s.md` S5, S7, C5) | `<distro>-host-services`: a labelled namespace reaches the port with its pod address, an unlabelled one does not, both families; control: the same pod after the label. |
+| DP-K25 | A pod keeps its own address toward a fabric member and toward a mesh peer; toward the outside it is masqueraded as before. | kube | The BPF ip-masq-agent: `nonMasqueradeCIDRs` are the native ranges and the fabric loopback pools, both families. Members that pods push to get the pod routes (DP-K20's routes). One mechanism with DP-K8. | `planned`; `fix-held` (`2026-12-02/run-q.md` Q5, `run-s.md` S3, S4; `2026-11-30/run-b.md`) | `<distro>-host-services`: the member sees pod addresses; the outside still sees the node's address. |
+| DP-K26 | Withdrawn (`specs/host-services.md` §6): a node's host cannot be narrowed toward its pods, kubelet probes come from `host`. Stated as a limit there. | kube | none | `withdrawn` | none |
+
+Not provable in VMs (metadata services and cloud volumes exist only on
+the real cloud). Needs a docs check per driver and a field test on one
+machine per provider:
+
+- The Hetzner, AWS, GCP and Azure CSI drivers run without their CCM.
+- The Hetzner driver's label that keeps it off Robot machines.
+- Azure: the node name must equal the VM name (DP-K18).
+- AWS: the metadata hop limit lets the driver's pods reach it.
+
+Stated cost of no CCM: the Node object of a deleted VM stays until an
+operator removes it; no instance-type labels.
+
+## 7. Routers and translators
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-G1 | Only declared clients create translator state. Not a pod, not a hostNetwork pod, not the gateway host. | nat-gateway | An allowlist inside the translator namespace, ahead of Jool. The health check sends from a source of its own. | `broken`. `fix-held` (the allowlist held; it cut the health check, so the check's own source is part of the fix) | `nat-gateway-hostile`, `nat-gateway-kube`. |
+| DP-G2 | A client cannot take a healthy gateway out of service. A full pool of one protocol does not withdraw the beacon. | nat-gateway | The health check uses one fixed ICMP id per target and a pool range of its own. Limits per client prefix. | `broken` for ICMP (beacon withdrawn after 30 s, clients move). `fix-held` | `nat-gateway-hostile`: ICMP ids exhausted, the gateway stays up; control: a second gateway. |
+| DP-G3 | The translator namespace is never up without its guard. | nat-gateway, CLAT | "Born guarded": a unit makes the namespace and loads the guard; IfState adopts it. | `built` (a 1.7 s window exists; nothing can be translated in it). `fix-held` | `nat-gateway`: order of the journal; reapply is a no-op. |
+| DP-G4 | A CLAT client keeps IPv4 when a gateway withdraws, from whichever of its addresses it asks. | nat-gateway | The beacon answers the clients' prefix, not one address. An undeclared source is reported loudly. | `broken` (silent, for good). `fix-held` | `nat-gateway-failover`: a client on a second address moves. |
+| DP-G5 | One CLAT, three modes: own gateways, a provider's NAT64 prefix, mapped. Every IPv6-only proof runs the service's code. | nat-gateway | `provider` mode in the service CLAT. The fixture CLAT and fixture translator are deleted. | `planned`, `fix-held` (the service CLAT passed every `netif-v6only` proof) | `netif-v6only`, `<distro>-v6only`, `k3s-clat-mapped` on the service. |
+| DP-G6 | A router forwards only what its zones declare: zone to zone and WAN to zone are refused, both families, every packet kind. | router | The router's forward chain. | `proven` (probe: 0 of 41 hostile shapes; 35 of 41 pass on the legal path) | `hostile-router`. |
+| DP-G7 | A router cannot lock out its own deploy path. | router, netif | The router opens the real `services.openssh.ports` on the deploy link and asserts it. | `broken` (sshd on another port: evaluates, boots, times out). `fix-held` | nix-unit (6 cases); `router`: the deploy address answers on the real port. |
+| DP-G8 | A forged router advertisement on the WAN cannot move a zone's addresses to the WAN. | router, netif | `accept_ra_pinfo = 0` on a DHCPv6 WAN; zone prefixes in a table ahead of `main`. | `broken` (half a zone moved; no takeover achieved). `fix-held` | `hostile-router`: the forged prefix changes no zone route. |
+| DP-G9 | A zone host's rogue advertisement or DHCP changes nothing on the router. | router | The router accepts no RA on zones. | `proven` (probe) | `hostile-router`. |
+
+## 8. Host networking (netif, modes)
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-N1 | A network change that breaks the deploy link is rolled back. Always, also on first boot, also when other links work. | netif | The guard proves the deploy link, and every link declared required, on its own. | `broken` (commits with `rc=0`; first boot records it as good). `fix-held` | `netif-guard`: the decision table of the review, every row a real switch. |
+| DP-N2 | A change does not break a path that worked before. A path that was already down does not block a deploy. | netif | Every other target is judged before and after. Roaming links are exempt. | `planned`, `fix-held` | `netif-guard`; `checks.netif-guard-logic`. |
+| DP-N3 | A deploy that does not change the network never fails because of the network. | netif | An unchanged bundle is not re-judged (`unchanged-unproven`, exit 0). A retry timer re-proves after `undecided`. | `broken` (exit 4, unit failed, system degraded). `fix-held` for the exit | `netif-guard`. |
+| DP-N4 | The status tells the truth. A rollback that worked is reported as a rollback; a bad bundle is marked bad and not applied again. | netif | Verify after an unclean rollback; status `rolled-back-unclean`; `passed` separate from `good`. | `broken` (`rollback-failed`; the bad bundle is applied again). `fix-held` | `netif-guard`, `netif-transaction`. |
+| DP-N5 | An interrupted change (stop, timeout, power loss) ends on the last good network. | netif | A pending marker written ahead; rollback on SIGTERM; recovery at the next start. | `broken` (bad network live, status `committed`). `fix-held` (old network back in 1 s) | `netif-transaction`: stop and kill mid-change. |
+| DP-N6 | A rollback restores everything the change touched: links, routes, DNS. | netif | DNS is in the bundle. | `broken` for DNS. `fix-held` | `netif-guard`. |
+| DP-N7 | A DHCP or RA server gives a machine an address and a gateway on its link, and nothing else: no route for other ranges, no DNS unless allowed, no smaller MTU, no wider subnet. In every mode. | netif, modes | IfState mode: the dhcpcd policy; lease addresses get host routes, not the lease's subnet. NetworkManager modes: the same policy as connection settings. | IfState mode `proven` except the lease mask (`broken`, `fix-held`). NetworkManager modes `broken`; settings fix holds for no-default links, NOT for a default-owning DHCP link (`2026-11-30/run-i.md`); default-owning DHCP link: `fix-held` with a NetworkManager dispatcher hook that adds only the lease default (`run-n.md`) | `netif-hostile` in both modes. |
+| DP-N11 | Every link a NetworkManager mode declares carries the netif per-link baseline (`arp4`, the RA keys), as IfState links do. | netif, modes | Per-link `boot.kernel.sysctl` keys for the declared links: systemd-sysctl at boot, udev when a link appears; NetworkManager does not touch them. | `broken` (NetworkManager links answer ARP for other links' addresses); `fix-held` (`2026-11-30/run-y.md`) | A NetworkManager-mode suite: per-link values equal IfState's; ARP for another link's address unanswered; values kept over reconnects and a NetworkManager restart. |
+| DP-N8 | The DHCP lease path works on the service alone. | netif | The dhcpcd hook installs the table default. | `broken` (needs a fixture). `fix-held` | `netif-dhcp` on the service. |
+| DP-N9 | One network manager per boot. A switch between managers needs a reboot. | modes | The pre-switch check compares managers, not mode names. | `broken` (a live flip passes when the name stays). | `netif-modes`. |
+| DP-N10 | The deploy link cannot be exempt from the guard, and no link can be trusted by the firewall. | netif | Guard roles replace `required`. `firewall.trust` is deleted. | `broken` (eval) | nix-unit. |
+
+## 9. Hosts that forward, and the builder
+
+| Id | Promise | Owner | Mechanism | Today | Proof |
+| --- | --- | --- | --- | --- | --- |
+| DP-H1 | A machine that forwards does so only between declared link pairs. Default deny, both families. | shared library | One forward table from `forwardLinks`, on every kube node, spine, transit end, router and gateway. | `broken` on kube nodes and spines. `fix-held` on a kube spine, a router (both distros) and a gateway (`2026-11-30/run-c.md`) | Each area's hostile suite. Not yet run on a router or a gateway. |
+| DP-H2 | Relayed and forwarded traffic is counted where it is dropped. Every drop rule has a counter and an attack that moves it. | all | Counters with stable comments. | `built` (eight gateway counters have no attack) | The hostile suites. |
+| DP-H3 | A machine whose guard is gone closes within seconds and recovers by itself. Never by stopping sshd. | shared library | A verifier loop: when a guard table or the source filter is missing it loads a lockdown table and restores the guard. No unit is bound to `nftables.service`. | `broken` (ports 179, 6443, 10250 open in 0.2 s; a flush is not noticed). `fix-held` (closed in 0.3 s, back in about 1 s); `fix-held` on rke2 too, restore mode; 6443 of the static-pod API closes in 0.6 s (`2026-11-30/run-j.md`) | `<distro>-hostile`, `hostile-fabric`: stop and flush. |
+| DP-B1 | A builder client cannot change what another client receives. | remote-builder | Trust domains are separate machines or separate stores. Inside a domain the mode is named: `trusted` or `untrusted` (ssh-ng only). The CI key is off by default. | `broken` (a second client received the forged output). `fix-held` for untrusted mode | `remote-builder`: the forged path is refused; control: an honest build. |
+| DP-B2 | The builder service does not touch the machine's own sshd or host keys. Two instances work side by side. | remote-builder | An own sshd per instance: own port, own key, `HostKeyAlias`. | `broken`. `fix-held` | `remote-builder`: two instances and the machine sshd. |
+| DP-B3 | A client build cannot starve the builder machine. | remote-builder | A slice with CPU weight and a memory limit. Emulated systems are not advertised with `kvm`. | `broken`. `fix-held` | `remote-builder`. |
+
+## 10. Mistakes caught at evaluation
+
+| Id | Promise | Owner | Today | Proof |
+| --- | --- | --- | --- | --- |
+| DP-E1 | A fleet whose machines disagree (names, ids, CIDRs, schema versions, mesh groups) does not evaluate. For every consumer, not only this repo's test clan. | kube, all exporters | `built` for this flake only; schema versions checked by one reader of six | Exported fleet checks; nix-unit. |
+| DP-E2 | Every export and fact has one schema version, and every reader checks it. | all | `built` (version 1 everywhere) | nix-unit per reader. |
+| DP-E3 | The deploy target is an underlay address that no fabric, origin, VIP or zone change can capture. | netif, routed-fabric, router | `built` in part (DP-F9, DP-G7) | nix-unit. |
+
+## 11. Stated limits
+
+A limit is a promise we do NOT make. Each is deliberate.
+
+| Id | Limit | Why |
+| --- | --- | --- |
+| L1 | A spine can forge a member source inside the fabric. | A relay sees every packet. TLS, tokens and mTLS hold against it. |
+| L2 | Whoever holds a cluster-admin kubeconfig can remove the API-side guards for a moment. The node-side guards (DP-K10 file, DP-S1, DP-K5) stay. | An admission policy cannot protect itself. |
+| L3 | With `externalTrafficPolicy: Local`, a node without a backend has no front of its own. An entry (edge ECMP) reaches only nodes with a ready backend. | Owner decision: the sender is never hidden (DP-K2). Ingress controllers run on every node that should answer. |
+| L4 | One IPv4 "fragmentation needed" that quotes no flow reaches a closed pod. | One sample in the probe; harmless; to be re-measured. |
+| L5 | In untrusted builder mode a client cannot offload a build that needs something it built itself. | Signing by the client is trust (probe). |
+| L6 | Instances of `remote-builder` on one machine share one store: the trust domain is the machine. | A store per instance was not probed. |
+| L7 | Layer-2 attacks between hosts of one zone (rogue RA to a neighbour) are not stopped by the router. | A switch feature, not a router feature. |
+| L8 | Member-facing cluster DNS, ingress, certificates and every other in-cluster product are day-2. | D39 to D45. |
+| L9 | A change in an entry's backend set cuts some flows on backends that did not change. | FRR 10.7 has no resilient next-hop groups for BGP, and zebra reverts a helper's changes (`2026-12-01/run-h.md` H8). |
+| L10 | A UDP answer larger than the smallest hop to its client is lost for an IPv4 pod behind an entry. | Cilium does not hand an ICMP error for a LoadBalancer address to the backend (issue 34380); no clamp exists for UDP. |
+| L11 | A Hetzner Robot failover entry is down for about two minutes when its border dies. | The provider's switch takes 90 to 110 s. |
+
+## 12. Test honesty
+
+The contract is only as good as its proofs.
+
+| Id | Promise | Owner | Today | Proof |
+| --- | --- | --- | --- | --- |
+| DP-T1 | `checks.contract` fails when a clause has no proof and no limit, when a suite verdict names no clause, or when a hostile verdict group has no control. | this repo | `planned`. Prototype: all verdict ids of 64 suite files read in 0.4 s with no node evaluation. | The check itself, with a self-test. |
+| DP-T2 | One implementation of verdicts and controls. A suite that ran zero verdicts, or a control that failed or never ran, fails. | `tests/suite-lib.nix` | `broken` (seven private copies; two hostile suites have no control). `fix-held` | A self-test suite. |
+| DP-T3 | A partial run is recorded as partial, never as a pass. | this repo, pkgs runner | Runner: `proven` (org-pkgs `checks.vm-test-runner`: `PARTIAL` is never a pass, `--resume` runs it again). This repo's phase filter crashes on a `try:` body: `broken`. | Runner self-test. |
+| DP-T4 | A service without tests, or with a mistyped test name, fails coverage. | this repo | `broken` (`{}` passes; "0/0 successful" exits 0) | `checks.coverage` self-test. |
+| DP-T5 | Every suite evaluates before a change merges, and one minimal config per service is built by `checks`. | this repo, pkgs CI | `planned` (measured: 4 s and 0.5 GiB per minimal config; a suite eval needs 2 to 7 GiB) | CI. |
+| DP-T6 | Versions written in the upstream-facts page equal the pins. Jool builds for every kernel a service can select. | this repo | `broken` (one drift: nftables) | A version gate check. |
+| DP-T7 | A suite fails when a daemon aborted during its run (FRR, the Cilium agent, the distro). | `tests/suite-lib.nix` | `broken`: 8 bgpd aborts passed unseen in 4 of 39 VM logs (`2026-12-01/run-r.md`) | A self-test: a suite that kills bgpd with SIGABRT fails. |
+
+## 13. Open decisions
+
+Decided by the owner (2026-11-29):
+
+| Topic | Decision |
+| --- | --- |
+| Scope of part 2 | Everything, in one PR, with as few full VM runs as possible. |
+| Outside-facing Services | `externalTrafficPolicy: Local` (DP-K2, L3). |
+| Sender truth | Probe all three options. Result: none of the three is the best; the own tcx filter is (DP-S1). |
+| remote-builder | In scope. `home` gets its own PR afterwards. |
+| Specs | Living. Restructured now (this branch). |
+| Cloud controller (2026-11-30) | None. No `cloudController` option. Cilium owns routes and LoadBalancer Services always. Cloud CSI drivers are day-2 and run without a CCM. Mixed clusters are required (§6.1, U19, U20). |
+| Use cases (2026-11-30) | Six, in `specs/use-cases.md`. A clause serves one of them or goes. |
+| "Performant" | Means efficient: shortest path, no loops, no double work (§4.1). |
+| Public ingress | Edge ECMP (T25, `specs/edge-ecmp.md`): an entry address spreads over every node with a ready backend, client address kept; `externalTrafficPolicy: Local`. Its own `edge` service (P1). Floating addresses are moved by `floating-ip`. |
+| Fabric | One per clan. `client` and `admin` access both stay. |
+| Modes | Reboot only. |
+| Deleted | The fabric border's upstream BGP peers and owned prefixes (DP-F6 to DP-F8 and DP-S3 are `withdrawn`; its tunnel stays as the edge tunnel), the owned address block, `external-class`, ClusterMesh through a cloud load balancer, the history folder. Dual WAN is later, not deleted. |
+
+Decided after round 5 (owner, 2026-12-02 and 2026-12-03). The reviews
+are `specs/review-2026-12-01.md` (O1 to O5) and `specs/part2-plan.md`
+§4 (P1 to P10). No row of this file waits for a decision.
+
+| Topic | Decision |
+| --- | --- |
+| The MSS clamp (O1) | 1240 (IPv4) and 1220 (IPv6) at the border; an option per entry may raise it (DP-F28). |
+| Host and container backends (O2) | Wanted, in their own round after part 2 (DP-F30). |
+| The bgpd abort (O3) | No `timers delayopen` (DP-F31). The upstream report is the owner's. |
+| Build order (O4, P2) | One PR; slices are commits with static gates; one full VM run at the end. |
+| Host services (O5) | Pods reach exported host services; hosts scrape pods (DP-K20, DP-K24, DP-K25). |
+| Edge ECMP (P1) | Its own `edge` service, roles `border` and `backend`. Kube nodes are the first backends. |
+| `floating-ip` (P4) | Needs a cluster: the lock is a Kubernetes Lease (DP-K22). |
+| remote-builder (P6) | Untrusted by default, the CI key off, an own sshd. No old behaviour is kept. |
+| The helm controller (P7) | Used in no cluster (DP-K15). |
+
+Accepted by the owner on 2026-11-30 (as are T1 to T13, `specs/use-cases.md` §5):
+
+| # | Question | Decision |
+| --- | --- | --- |
+| Q1 | netif guard rule | Hybrid: deploy and required links proven alone; other paths before and after; an unchanged bundle always passes (DP-N1 to DP-N3). Price: a real change during a deploy-side outage is refused. |
+| Q2 | `configOverrides`, `firewall.trust` | Delete both. Typed options. No hatch. |
+| Q3 | Builder trust per client class | `untrusted` for CI and for machines that do not build inputs themselves; `trusted` only inside one trust domain, named in the inventory. |
+| Q4 | k3s Traefik under `distroDefaults.enable = true` | Drop `distroDefaults`. The stock Service breaks DP-K2 and DP-K3, and no suite proves the option. |
+| Q5 | A deploy address the eval cannot map to a router link (DHCP address, DNS name) | Require a declared `deployZone`. |
+| Q6 | Control domain (D30, D38, D43) | Written as built in the old spec; no code exists. Mark `planned`, out of part 2. (`cloudController` is dropped: §6.1.) |
+| Q7 | rke2 `-decider` | Run it in part 2; it is `built` only. |

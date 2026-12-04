@@ -1,0 +1,1823 @@
+diff --git a/lib/kube-cluster/tests/vm/clustermesh.nix b/lib/kube-cluster/tests/vm/clustermesh.nix
+index 89b5333..c1caa4a 100644
+--- a/lib/kube-cluster/tests/vm/clustermesh.nix
++++ b/lib/kube-cluster/tests/vm/clustermesh.nix
+@@ -28,6 +28,8 @@
+   lib,
+   inputs,
+   distro,
++  # review probe: rke2 `profile = "cis"` on both clusters
++  profile ? null,
+ }: let
+   k3s = distro == "k3s";
+   clusterA = "${distro}-a";
+@@ -44,18 +46,24 @@
+   marker = lib.toUpper distro;
+   # One server and one agent per cluster (SPEC.md §6.12: two servers are
+   # refused); the mesh apiserver runs on both nodes.
+-  clusterSettings = id: {
+-    network.fabric = {
+-      service = "routed-fabric";
+-      instance = "mesh";
+-    };
+-    cilium.id = id;
+-    mesh.placement = "all";
+-  };
++  clusterSettings = id:
++    {
++      network.fabric = {
++        service = "routed-fabric";
++        instance = "mesh";
++      };
++      cilium.id = id;
++      mesh.placement = "all";
++    }
++    // lib.optionalAttrs (profile != null) {inherit profile;};
+   # k3s-only FRR debug line in fail_dump.
+   frrDump = lib.optionalString k3s "\n        \"vtysh -c 'show bgp neighbors ::1' >&2 || true\",";
+ in {
+-  name = "${distro}-clustermesh";
++  name = "${distro}-${
++    if profile != null
++    then "probe-mesh-cis"
++    else "clustermesh"
++  }";
+ 
+   clan = {
+     directory = ./.;
+@@ -220,6 +228,8 @@ in {
+         pkgs.kubectl
+         pkgs.cilium-cli
+         pkgs.socat
++        pkgs.tcpdump
++        pkgs.jq
+       ];
+       services.${distro}.images = [(busyboxImage pkgs)];
+     };
+@@ -231,6 +241,8 @@ in {
+   };
+ 
+   testScript = ''
++    import json
++
+     def fail_dump(m):
+         for cmd in [
+             "ip -br addr >&2",
+@@ -362,6 +374,8 @@ in {
+             alpha.wait_until_succeeds("cilium clustermesh status | grep '${clusterB}' >/dev/null", timeout=300)
+             gamma.wait_until_succeeds("cilium clustermesh status | grep '${clusterA}' >/dev/null", timeout=300)
+ 
++    ${lib.optionalString (profile != null) (builtins.readFile ./probe-mesh3.py)}
++    ${lib.optionalString (profile == null) (builtins.readFile ./probe-mesh2.py)}
+         with subtest("cross-cluster pod ping over native routed paths"):
+             # --- cross-cluster pod connectivity (native routed pod paths) ------
+             alpha.succeed("kubectl run pinger-a --image=busybox:1.36.1 --restart=Never --command -- sleep 3600")
+diff --git a/lib/kube-cluster/tests/vm/hostile.nix b/lib/kube-cluster/tests/vm/hostile.nix
+index 3c47852..a8f72e6 100644
+--- a/lib/kube-cluster/tests/vm/hostile.nix
++++ b/lib/kube-cluster/tests/vm/hostile.nix
+@@ -39,6 +39,8 @@
+   inputs,
+   nodes,
+   distro,
++  # review probe: the distro's stock add-ons (Traefik on k3s)
++  distroDefaults ? false,
+ }: let
+   k3s = distro == "k3s";
+   nodeAddress = {
+@@ -117,7 +119,11 @@
+   # every port a hostile actor would try first
+   interesting = "22,179,2379-2381,4240,4244,4245,6443,7443,8404,8443,9345,9963,10248-10259";
+ in {
+-  name = "${distro}-hostile";
++  name = "${distro}-${
++    if distroDefaults
++    then "probe-open"
++    else "hostile"
++  }";
+ 
+   clan = {
+     directory = ./.;
+@@ -181,6 +187,7 @@ in {
+               };
+               cilium.id = 1;
+               inherit pools nodePorts;
++              distroDefaults.enable = distroDefaults;
+             };
+             machines.alpha.settings.clusterInit = true;
+           };
+@@ -192,6 +199,7 @@ in {
+               };
+               cilium.id = 1;
+               inherit pools nodePorts;
++              distroDefaults.enable = distroDefaults;
+             };
+             machines.beta = {};
+           };
+@@ -235,9 +243,13 @@ in {
+         pkgs.netcat-openbsd
+         pkgs.conntrack-tools
+         pkgs.openssl
++        pkgs.jq
++        pkgs.python3
+       ];
++      environment.etc."probe-send.py".source = ./probe-send.py;
+     };
+     tools = pkgs: [
++      pkgs.python3
+       pkgs.nmap
+       pkgs.netcat-openbsd
+       pkgs.curl
+@@ -249,6 +261,7 @@ in {
+     mallory = {pkgs, ...}: {
+       imports = [(fixture nodeAddress.mallory {})];
+       environment.systemPackages = tools pkgs;
++      environment.etc."probe-send.py".source = ./probe-send.py;
+       virtualisation = {
+         cores = 1;
+         memorySize = 1536;
+@@ -258,6 +271,7 @@ in {
+       imports = [(fixture outsider {withBase = true;})];
+       networking.firewall.enable = false;
+       environment.systemPackages = tools pkgs;
++      environment.etc."probe-send.py".source = ./probe-send.py;
+       virtualisation = {
+         cores = 2;
+         memorySize = 1024;
+@@ -266,6 +280,7 @@ in {
+   };
+ 
+   testScript = ''
++    import base64
+     import json
+     import re
+ 
+@@ -1071,6 +1086,9 @@ in {
+             closed = seconds_until(outsider, f"! nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
+             verdict("K05d the pod on alpha refuses the outsider again once the namespace label is gone", closed is not None, f"refused after {closed} s")
+ 
++    ${builtins.readFile ./probe-setup.py}
++    ${lib.optionalString (!distroDefaults) (builtins.readFile ./probe2.py + builtins.readFile ./probe4.py)}
++    ${lib.optionalString distroDefaults (builtins.readFile ./probe3.py)}
+         print("HOSTILE SUMMARY")
+         for key, safe, detail in RESULTS:
+             print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
+diff --git a/lib/kube-cluster/tests/vm/probe-mesh.py b/lib/kube-cluster/tests/vm/probe-mesh.py
+new file mode 100644
+index 0000000..f401eec
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe-mesh.py
+@@ -0,0 +1,105 @@
++    with subtest("probe2 KUBE-6: ClusterMesh under the CIS profile, KVStoreMesh and the peers' policy"):
++        pass
++        import time as probe_time
++
++        def finding(key, detail):
++            print(f"FINDING {key}: {detail}")
++
++        def sh(machine, cmd, limit=120):
++            try:
++                code, out = machine.execute(f"( {cmd} ) 2>&1", timeout=limit)
++            except Exception as error:
++                return 1, f"probe error: {error}"
++            return code, out.strip()
++
++        def short(text, size=500):
++            return " | ".join(line.strip() for line in text.strip().splitlines())[:size]
++
++        def until(machine, cmd, limit=120, interval=3):
++            began = probe_time.time()
++            while probe_time.time() - began < limit:
++                code, _ = sh(machine, cmd, 60)
++                if code == 0:
++                    return round(probe_time.time() - began, 1)
++                probe_time.sleep(interval)
++            return None
++
++        def cilium_pod(machine, node_name):
++            return sh(machine, f"kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={node_name} -o name")[1].splitlines()[0]
++
++        def kvstore(label):
++            for machine in [alpha, gamma]:
++                _, out = sh(machine, "kubectl -n kube-system exec deploy/clustermesh-apiserver -c kvstoremesh -- clustermesh-apiserver kvstoremesh-dbg status")
++                finding(f"KUBE6 {label}: kvstoremesh status on {machine.name}", short(out, 420))
++
++        PEER = {"alpha": ("rke2-b", gamma), "gamma": ("rke2-a", alpha)}
++        try:
++            kvstore("as booted under CIS")
++            for machine in [alpha, gamma]:
++                _, out = sh(machine, "kubectl -n kube-system logs deploy/clustermesh-apiserver -c kvstoremesh --tail=400 | grep -i -E 'error|timeout|deadline|refused|unreachable' | tail -n 3 | cut -c1-330")
++                finding(f"KUBE6 kvstoremesh log on {machine.name}", short(out, 900))
++                _, out = sh(machine, "kubectl -n kube-system get pod -l k8s-app=clustermesh-apiserver -o custom-columns=N:.metadata.name,IP:.status.podIP,NODE:.spec.nodeName --no-headers; kubectl -n kube-system get configmap cilium-config -o json | jq -c '.data | with_entries(select(.key | test(\"kvstoremesh|clustermesh|policy-default-local\")))'")
++                finding(f"KUBE6 the ClusterMesh API pods and config on {machine.name}", short(out, 700))
++                _, out = sh(machine, f"kubectl -n kube-system exec {cilium_pod(machine, machine.name)} -c cilium-agent -- cilium-dbg troubleshoot clustermesh | grep -i -E 'endpoint|dial|✅|❌|error' | head -n 12")
++                finding(f"KUBE6 what the agent on {machine.name} dials", short(out, 900))
++            # the peer's side: what its agents drop while this side's KVStoreMesh retries
++            a_pods = sh(alpha, "kubectl -n kube-system get pod -l k8s-app=clustermesh-apiserver -o jsonpath='{.items[*].status.podIP}'")[1].split()
++            for node, name in [(gamma, "gamma"), (delta, "delta")]:
++                _, out = sh(gamma, f"timeout 45 kubectl -n kube-system exec {cilium_pod(gamma, name)} -c cilium-agent -- cilium-dbg monitor --type drop --type policy-verdict | grep -E ':2379' | sed -E 's/^.*(Policy verdict|xx drop)/\\1/' | cut -c1-230 | sort | uniq -c | sort -rn | head -n 6", 90)
++                finding(f"KUBE6 45 s of drops and verdicts for port 2379 on {name} (cluster b); cluster a's ClusterMesh API pods are {a_pods}", short(out, 1400))
++            for ip in a_pods:
++                _, out = sh(gamma, f"kubectl -n kube-system exec {cilium_pod(gamma, 'gamma')} -c cilium-agent -- cilium-dbg bpf ipcache get {ip}")
++                finding(f"KUBE6 the identity gamma holds for cluster a's ClusterMesh API pod {ip}", short(out, 200))
++                ident = out.split("identity=")[1].split()[0] if "identity=" in out else ""
++                if ident:
++                    _, out = sh(gamma, f"kubectl -n kube-system exec {cilium_pod(gamma, 'gamma')} -c cilium-agent -- cilium-dbg identity get {ident} | tr -s ' \\n' ' '")
++                    finding(f"KUBE6 the labels of identity {ident}", out[:600])
++            # control and attribution: the same dial from a node (host network) and from a pod outside kube-system
++            for machine, target in [(alpha, "172.16.2.79"), (gamma, "172.16.1.79")]:
++                code, out = sh(machine, f"nc -zv -w 4 {target} 2379")
++                finding(f"KUBE6 control: the node {machine.name} dials the peer's ClusterMesh address {target}:2379", f"rc={code} {short(out, 100)}")
++                code, out = sh(machine, f"kubectl -n kube-system exec deploy/clustermesh-apiserver -c kvstoremesh -- /usr/bin/clustermesh-apiserver version; kubectl -n kube-system debug -q --image=busybox:1.36.1 --image-pull-policy=Never $(kubectl -n kube-system get pod -l k8s-app=clustermesh-apiserver -o name | head -n 1) --target=kvstoremesh --attach -- nc -zv -w 4 {target} 2379", 90)
++                finding(f"KUBE6 a container in {machine.name}'s ClusterMesh API pod dials {target}:2379", f"rc={code} {short(out, 300)}")
++
++            # the fix: admit the peers' ClusterMesh API pods by identity, not by CIDR
++            for machine in [alpha, gamma]:
++                peer = PEER[machine.name][0]
++                rule = {"fromEndpoints": [{"matchLabels": {"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "clustermesh-apiserver", "io.cilium.k8s.policy.cluster": peer}}], "toPorts": [{"ports": [{"port": "2379", "protocol": "TCP"}]}]}
++                patch = json.dumps([{"op": "add", "path": "/spec/ingress/-", "value": rule}])
++                code, out = sh(machine, f"kubectl -n kube-system patch cnp clan-clustermesh-apiserver --type json -p '{patch}'")
++                finding(f"KUBE6 fix: {machine.name} admits the pods k8s-app=clustermesh-apiserver of cluster {peer} by identity", f"rc={code} {short(out, 160)}")
++            for machine in [alpha, gamma]:
++                ready = until(machine, "kubectl -n kube-system exec deploy/clustermesh-apiserver -c kvstoremesh -- clustermesh-apiserver kvstoremesh-dbg status | grep '1/1 remote clusters ready' >/dev/null", limit=240, interval=5)
++                finding(f"KUBE6 fix: KVStoreMesh on {machine.name} connects", f"after {ready} s (None = not in 240 s)")
++            kvstore("with the identity rule")
++            for machine in [alpha, gamma]:
++                _, out = sh(machine, "timeout 60 cilium clustermesh status | grep -E 'KVStoreMesh|connected|Errors'")
++                finding(f"KUBE6 fix: cilium clustermesh status on {machine.name}", short(out, 500))
++
++            # pods across the clusters: a namespace without the profile's policy, and default
++            for machine, side in [(alpha, "a"), (gamma, "b")]:
++                sh(machine, "kubectl create namespace mesh-open")
++                for namespace in ["mesh-open", "default"]:
++                    sh(machine, f"kubectl -n {namespace} run probe-{side} --image=busybox:1.36.1 --restart=Never --command -- sleep 3600")
++            ips = {}
++            for machine, side in [(alpha, "a"), (gamma, "b")]:
++                for namespace in ["mesh-open", "default"]:
++                    until(machine, f"kubectl -n {namespace} get pod probe-{side} -o jsonpath='{{.status.phase}}' | grep Running >/dev/null", limit=180)
++                    ips[(side, namespace)] = sh(machine, f"kubectl -n {namespace} get pod probe-{side} -o jsonpath='{{.status.podIP}}'")[1]
++            probe_time.sleep(20)
++            results = {}
++            for src_machine, src, dst in [(alpha, "a", "b"), (gamma, "b", "a")]:
++                for src_ns in ["mesh-open", "default"]:
++                    for dst_ns in ["mesh-open", "default"]:
++                        code, _ = sh(src_machine, f"kubectl -n {src_ns} exec probe-{src} -- ping -c 2 -W 2 {ips[(dst, dst_ns)]}", 60)
++                        results[f"{src}/{src_ns} -> {dst}/{dst_ns}"] = f"rc={code}"
++            finding("KUBE6 cross-cluster pings (the profile puts default-network-policy into default, not into mesh-open)", results)
++            same = {}
++            for src_ns, dst_ns in [("mesh-open", "default"), ("default", "mesh-open"), ("default", "default")]:
++                code, _ = sh(alpha, f"kubectl -n {src_ns} exec probe-a -- ping -c 2 -W 2 {ips[('a', dst_ns)]}", 60)
++                same[f"a/{src_ns} -> a/{dst_ns}"] = f"rc={code}"
++            finding("KUBE6 control: the same pings inside cluster a", same)
++            finding("KUBE6 the profile's default-network-policy of default", short(sh(alpha, "kubectl -n default get networkpolicy default-network-policy -o json | jq -c .spec")[1], 400))
++        except Exception as error:
++            finding("KUBE6 probe error", error)
++
+diff --git a/lib/kube-cluster/tests/vm/probe-mesh2.py b/lib/kube-cluster/tests/vm/probe-mesh2.py
+new file mode 100644
+index 0000000..c02049d
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe-mesh2.py
+@@ -0,0 +1,52 @@
++    with subtest("probe5 KVStoreMesh without CIS: who the peer's front sees, and the fix"):
++        pass
++        import time as probe5_time
++
++        def finding5(key, detail):
++            print(f"FINDING {key}: {detail}")
++
++        def sh5(machine, cmd, limit=120):
++            try:
++                code, out = machine.execute(f"( {cmd} ) 2>&1", timeout=limit)
++            except Exception as error:
++                return 1, f"probe error: {error}"
++            return code, " | ".join(line.strip() for line in out.strip().splitlines())
++
++        def kv(machine):
++            return sh5(machine, "kubectl -n kube-system exec deploy/clustermesh-apiserver -c kvstoremesh -- clustermesh-apiserver kvstoremesh-dbg status")[1][:330]
++
++        def cilium5(machine, node_name):
++            return sh5(machine, f"kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={node_name} -o name")[1].split(" | ")[0]
++
++        try:
++            probe5_time.sleep(45)
++            for machine in [alpha, gamma]:
++                finding5(f"MESH kvstoremesh status on {machine.name}, as booted (no CIS profile)", kv(machine))
++                finding5(f"MESH cilium clustermesh status on {machine.name}", sh5(machine, "timeout 60 cilium clustermesh status | grep -E 'KVStoreMesh|connected'")[1][:400])
++                finding5(f"MESH the ClusterMesh API Service on {machine.name}", sh5(machine, "kubectl -n kube-system get svc clustermesh-apiserver -o json | jq -c '{ranges: .spec.loadBalancerSourceRanges, etp: .spec.externalTrafficPolicy, ip: .status.loadBalancer.ingress}'; kubectl -n kube-system get pod -l k8s-app=clustermesh-apiserver -o custom-columns=IP:.status.podIP,NODE:.spec.nodeName --no-headers")[1][:500])
++                finding5(f"MESH masquerade config on {machine.name}", sh5(machine, "kubectl -n kube-system get configmap cilium-config -o json | jq -c '.data | with_entries(select(.key | test(\"masq|native-routing|devices\")))'")[1][:500])
++            for name in ["gamma", "delta"]:
++                _, out = sh5(gamma, f"timeout 40 kubectl -n kube-system exec {cilium5(gamma, name)} -c cilium-agent -- cilium-dbg monitor --type drop | grep -E ':2379' | sed -E 's/^.*xx drop/drop/; s/:[0-9]+ -> / -> /' | sort | uniq -c | sort -rn | head -n 5", 90)
++                finding5(f"MESH 40 s of drops for port 2379 on {name} (cluster b)", out[:900])
++            for node in [alpha, beta]:
++                finding5(f"MESH addresses of {node.name} (cluster a)", sh5(node, "ip -4 -br addr | grep -v -E '^(lxc|cilium)' | tr -s ' '")[1][:600])
++                finding5(f"MESH route of {node.name} to the peer's ClusterMesh address", sh5(node, "ip route get 172.16.2.79")[1][:200])
++            # fix A: the peer admits the fabric's link range too
++            before = {machine.name: sh5(machine, "kubectl -n kube-system get svc clustermesh-apiserver -o jsonpath='{.spec.loadBalancerSourceRanges}'")[1] for machine in [alpha, gamma]}
++            for machine in [alpha, gamma]:
++                ranges = json.loads(before[machine.name]) + ["198.19.0.0/16"]
++                patch = json.dumps({"spec": {"loadBalancerSourceRanges": ranges}})
++                finding5(f"MESH fix A: {machine.name}'s Service also admits 198.19.0.0/16 (the fabric's link addresses)", sh5(machine, f"kubectl -n kube-system patch svc clustermesh-apiserver -p '{patch}'")[1][:160])
++            began = probe5_time.time()
++            ready = None
++            while probe5_time.time() - began < 180:
++                if "1/1 remote clusters ready" in kv(alpha) and "1/1 remote clusters ready" in kv(gamma):
++                    ready = round(probe5_time.time() - began, 1)
++                    break
++                probe5_time.sleep(5)
++            finding5("MESH fix A: KVStoreMesh connects on both sides", f"after {ready} s (None = not in 180 s)")
++            for machine in [alpha, gamma]:
++                finding5(f"MESH fix A: kvstoremesh status on {machine.name}", kv(machine))
++        except Exception as error:
++            finding5("MESH probe error", error)
++
+diff --git a/lib/kube-cluster/tests/vm/probe-mesh3.py b/lib/kube-cluster/tests/vm/probe-mesh3.py
+new file mode 100644
+index 0000000..d4190a1
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe-mesh3.py
+@@ -0,0 +1,86 @@
++    with subtest("probe B4: ClusterMesh under CIS, the mesh fix (BPF ip-masq-agent)"):
++        import time as probe_time
++
++        def finding(key, detail):
++            print(f"FINDING {key}: {detail}")
++
++        def sh(machine, cmd, limit=120):
++            try:
++                code, out = machine.execute(f"( {cmd} ) 2>&1", timeout=limit)
++            except Exception as error:
++                return 1, f"probe error: {error}"
++            return code, out.strip()
++
++        def short(text, size=500):
++            return " | ".join(line.strip() for line in text.strip().splitlines())[:size]
++
++        def until(machine, cmd, limit=120, interval=5):
++            began = probe_time.time()
++            while probe_time.time() - began < limit:
++                if sh(machine, cmd, 60)[0] == 0:
++                    return round(probe_time.time() - began, 1)
++                probe_time.sleep(interval)
++            return None
++
++        KV = "kubectl -n kube-system exec deploy/clustermesh-apiserver -c kvstoremesh -- clustermesh-apiserver kvstoremesh-dbg status"
++        READY = KV + " | grep '1/1 remote clusters ready' >/dev/null"
++
++        def kvstore(label):
++            for machine in [alpha, gamma]:
++                finding(f"B4 [{label}] kvstoremesh on {machine.name}", short(sh(machine, KV)[1], 420))
++                finding(f"B4 [{label}] cilium clustermesh status on {machine.name}", short(sh(machine, "timeout 60 cilium clustermesh status | grep -E 'KVStoreMesh|connected|Errors'", 90)[1], 400))
++
++        def drops(label):
++            for machine in [alpha, gamma]:
++                pod = sh(machine, f"kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={machine.name} -o name")[1].splitlines()[0]
++                _, out = sh(machine, f"timeout 30 kubectl -n kube-system exec {pod} -c cilium-agent -- cilium-dbg monitor --type drop | grep -E ':2379' | sed -E 's/^.*xx drop/drop/' | cut -c1-200 | sort | uniq -c | sort -rn | head -n 4", 60)
++                finding(f"B4 [{label}] 30 s of drops for :2379 on {machine.name}", short(out, 900))
++
++        try:
++            finding("B4 profile", short(sh(alpha, "grep -h -E '^profile' /etc/rancher/rke2/config.yaml* 2>/dev/null; ls /etc/rancher/rke2/")[1], 200))
++            kvstore("as booted under CIS")
++            drops("as booted")
++            for machine in [alpha, gamma]:
++                finding(f"B4 route to the peer VIP from {machine.name}", sh(machine, "ip route get 172.16.2.79; ip route get 172.16.1.79")[1].replace("\n", " | "))
++
++            # fix 3: Cilium's BPF ip-masq-agent; pods keep their pod address to pod and fabric ranges
++            masq = "nonMasqueradeCIDRs:\\n- 10.0.0.0/8\\n- 172.16.0.0/12\\nmasqLinkLocal: false\\n"
++            for machine in [alpha, gamma]:
++                code, out = sh(machine, "kubectl -n kube-system create configmap ip-masq-agent --from-literal=config=\"$(printf '" + masq + "')\" --dry-run=client -o yaml | kubectl apply -f - && kubectl -n kube-system patch configmap cilium-config --type merge -p '{\"data\":{\"enable-ip-masq-agent\":\"true\"}}' && kubectl -n kube-system patch daemonset cilium --type json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/volumes/-\",\"value\":{\"name\":\"ip-masq-agent\",\"configMap\":{\"name\":\"ip-masq-agent\",\"optional\":true,\"items\":[{\"key\":\"config\",\"path\":\"ip-masq-agent\"}]}}},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/volumeMounts/-\",\"value\":{\"name\":\"ip-masq-agent\",\"mountPath\":\"/etc/config\",\"readOnly\":true}}]' && kubectl -n kube-system get daemonset cilium -o jsonpath='{.spec.template.spec.containers[0].name}' && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s && kubectl -n kube-system rollout restart deploy/clustermesh-apiserver", 400)
++                finding(f"B4 fix 3 applied on {machine.name}", f"rc={code} {short(out, 400)}")
++            for machine in [alpha, gamma]:
++                finding(f"B4 fix 3: agents on {machine.name}", short(sh(machine, "kubectl -n kube-system get pods -l k8s-app=cilium -o wide --no-headers | awk '{print $1, $2, $3, $4}'")[1], 300))
++                finding(f"B4 fix 3: KVStoreMesh on {machine.name} connects", f"after {until(machine, READY, limit=300)} s (None = not in 300 s)")
++            kvstore("fix 3")
++            # the identity rule: admit the peer cluster's clustermesh-apiserver pods by identity
++            PEER = {"alpha": "rke2-b", "gamma": "rke2-a"}
++            for machine in [alpha, gamma]:
++                rule = {"fromEndpoints": [{"matchLabels": {"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "clustermesh-apiserver", "io.cilium.k8s.policy.cluster": PEER[machine.name]}}], "toPorts": [{"ports": [{"port": "2379", "protocol": "TCP"}]}]}
++                patch = json.dumps([{"op": "add", "path": "/spec/ingress/-", "value": rule}])
++                finding(f"B4 fix 3 + identity rule on {machine.name}", short(sh(machine, f"kubectl -n kube-system get cnp -o name; kubectl -n kube-system patch cnp clan-clustermesh-apiserver --type json -p '{patch}'")[1], 300))
++            for machine in [alpha, gamma]:
++                finding(f"B4 fix 3 + identity: KVStoreMesh on {machine.name} ready", f"after {until(machine, READY, limit=300)} s")
++            held = {}
++            for machine in [alpha, gamma]:
++                held[machine.name] = 0
++            for _ in range(18):
++                for machine in [alpha, gamma]:
++                    held[machine.name] += 1 if sh(machine, READY)[0] == 0 else 0
++                probe_time.sleep(10)
++            finding("B4 fix 3 + identity: ready in N of 18 checks over 3 min", held)
++            kvstore("fix 3 + identity, after 3 min")
++            drops("fix 3 + identity")
++            finding("B4 fix 3: ip-masq-agent state on alpha", short(sh(alpha, "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg bpf ipmasq list")[1], 400))
++            # pod egress to a non-fabric host keeps being masqueraded (the router's underlay address)
++            finding("B4 fix 3: pod egress to the upstream router (must still masquerade)", short(sh(alpha, "kubectl run b4egress --image=busybox:1.36.1 --image-pull-policy=Never --restart=Never --rm -i --command -- sh -c 'ping -c 2 -W 2 192.168.1.5' 2>&1 | tail -n 2", 120)[1], 300))
++
++            if sh(alpha, READY)[0] != 0 or sh(gamma, READY)[0] != 0:
++                # fix A: admit the fabric link range on both mesh Services
++                for machine in [alpha, gamma]:
++                    patch = json.dumps([{"op": "add", "path": "/spec/loadBalancerSourceRanges/-", "value": "198.19.0.0/16"}])
++                    finding(f"B4 fix A applied on {machine.name}", short(sh(machine, f"kubectl -n kube-system patch svc clustermesh-apiserver --type json -p '{patch}'")[1], 200))
++                for machine in [alpha, gamma]:
++                    finding(f"B4 fix A: KVStoreMesh on {machine.name} connects", f"after {until(machine, READY, limit=240)} s")
++                kvstore("fix A")
++        except Exception as error:
++            finding("B4 probe error", str(error)[:900])
+diff --git a/lib/kube-cluster/tests/vm/probe-send.py b/lib/kube-cluster/tests/vm/probe-send.py
+new file mode 100644
+index 0000000..6f1d0ca
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe-send.py
+@@ -0,0 +1,153 @@
++"""Review probe (KUBE-9, KUBE-10): one packet of every kind to one target.
++
++probe-send.py DST SRC [INNER_DST]
++Stdlib only. Every send is tried on its own; a line says what left.
++"""
++
++import socket
++import struct
++import sys
++
++spoof = sys.argv[1] == "spoof"
++dst = sys.argv[2] if spoof else sys.argv[1]
++src = sys.argv[3] if spoof else sys.argv[2]
++v6 = ":" in dst
++fam = socket.AF_INET6 if v6 else socket.AF_INET
++
++
++def csum(data):
++    if len(data) % 2:
++        data += b"\0"
++    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
++    while total >> 16:
++        total = (total & 0xFFFF) + (total >> 16)
++    return (~total) & 0xFFFF
++
++
++def addr(host, port=0):
++    return (host, port, 0, 0) if v6 else (host, port)
++
++
++def raw(proto, payload, name, hdrincl=False):
++    try:
++        s = socket.socket(fam, socket.SOCK_RAW, proto)
++        if hdrincl:
++            s.setsockopt(socket.IPPROTO_IP, socket.IP_HDRINCL, 1)
++        else:
++            s.bind(addr(src))
++        s.sendto(payload, addr(dst))
++        s.close()
++        print(f"sent {name}")
++    except OSError as error:
++        print(f"NOT sent {name}: {error}")
++
++
++def udp(port, size, name, opts=()):
++    try:
++        s = socket.socket(fam, socket.SOCK_DGRAM)
++        s.bind(addr(src))
++        for level, opt, value in opts:
++            s.setsockopt(level, opt, value)
++        s.sendto(b"p" * size, addr(dst, port))
++        s.close()
++        print(f"sent {name}")
++    except OSError as error:
++        print(f"NOT sent {name}: {error}")
++
++
++def tcp_syn(port, name, opts=()):
++    try:
++        s = socket.socket(fam, socket.SOCK_STREAM)
++        s.bind(addr(src))
++        for level, opt, value in opts:
++            s.setsockopt(level, opt, value)
++        s.settimeout(2)
++        try:
++            s.connect(addr(dst, port))
++            print(f"sent {name}: CONNECTED")
++        except OSError as error:
++            print(f"sent {name}: {error}")
++        s.close()
++    except OSError as error:
++        print(f"NOT sent {name}: {error}")
++
++
++def tcp_segment(port, flags):
++    """A TCP header with no payload and a valid checksum."""
++    sport = 40000 + port % 1000
++    head = struct.pack("!HHIIBBHHH", sport, port, 1000, 2000 if flags & 0x10 else 0, 5 << 4, flags, 1024, 0, 0)
++    a, b = socket.inet_pton(fam, src), socket.inet_pton(fam, dst)
++    pseudo = a + b + (struct.pack("!IHBB", len(head), 0, 0, 6) if v6 else struct.pack("!BBH", 0, 6, len(head)))
++    return head[:16] + struct.pack("!H", csum(pseudo + head)) + head[18:]
++
++
++def inner_udp4(inner_src, inner_dst):
++    """An IPv4 header plus 8 bytes of UDP: the quote of an ICMP error."""
++    head = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 28, 7, 0, 64, 17, 0, socket.inet_aton(inner_src), socket.inet_aton(inner_dst))
++    head = head[:10] + struct.pack("!H", csum(head)) + head[12:]
++    return head + struct.pack("!HHHH", 33333, 9, 8, 0)
++
++
++def inner_udp6(inner_src, inner_dst):
++    head = struct.pack("!IHBB", 6 << 28, 8, 17, 64) + socket.inet_pton(socket.AF_INET6, inner_src) + socket.inet_pton(socket.AF_INET6, inner_dst)
++    return head + struct.pack("!HHHH", 33333, 9, 8, 0)
++
++
++def icmp4(kind, code, rest, body):
++    packet = struct.pack("!BBH", kind, code, 0) + rest + body
++    return packet[:2] + struct.pack("!H", csum(packet)) + packet[4:]
++
++
++if spoof:
++    # echo requests whose IPv4 source is forged (CAP_NET_RAW is enough)
++    body = icmp4(8, 0, struct.pack("!HH", 7, 1), b"probe-spoof")
++    head = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(body), 9, 0, 64, 1, 0, socket.inet_aton(src), socket.inet_aton(dst))
++    try:
++        s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
++        for _ in range(3):
++            s.sendto(head + body, (dst, 0))
++        print("sent 3 forged echo requests")
++    except OSError as error:
++        print(f"NOT sent: {error}")
++    sys.exit(0)
++
++# an SCTP INIT chunk (the checksum is not valid: the capture inside the
++# pod shows delivery, not acceptance)
++sctp = struct.pack("!HHII", 40132, 8080, 0, 0) + struct.pack("!BBHIIHHI", 1, 0, 20, 1, 65535, 1, 1, 1)
++PAD8 = b"\x00\x00\x01\x04\x00\x00\x00\x00"
++
++tcp_syn(8080, "tcp-syn")
++udp(9001, 16, "udp")
++udp(9002, 3000, "udp-fragmented")
++raw(6, tcp_segment(9004, 0x10), "tcp-ack-only")
++raw(6, tcp_segment(9005, 0x00), "tcp-null")
++raw(6, tcp_segment(9006, 0x04), "tcp-rst")
++raw(132, sctp, "sctp-init")
++raw(253, b"probe-253", "proto-253")
++raw(47, struct.pack("!HH", 0, 0x86DD if v6 else 0x0800) + b"probe-gre", "gre")
++raw(136, struct.pack("!HHHH", 40136, 9001, 8, 0) + b"udplite", "udplite")
++raw(33, struct.pack("!HHBBHBBH", 40033, 9001, 4, 0, 0, 0, 0, 0) + b"\0" * 8, "dccp")
++raw(50, struct.pack("!II", 0x1000, 1) + b"\0" * 16, "esp")
++if v6:
++    quote = inner_udp6(dst, src)
++    raw(58, struct.pack("!BBHI", 128, 0, 0, 0x00010001) + b"probe-echo", "icmp6-echo")
++    raw(58, struct.pack("!BBHI", 1, 4, 0, 0) + quote, "icmp6-unreachable")
++    raw(58, struct.pack("!BBHI", 2, 0, 0, 1280) + quote, "icmp6-too-big")
++    raw(58, struct.pack("!BBHI", 3, 0, 0, 0) + quote, "icmp6-time-exceeded")
++    raw(41, quote, "ip6-in-ip6")
++    udp(9003, 16, "udp-hop-by-hop", [(socket.IPPROTO_IPV6, socket.IPV6_HOPOPTS, PAD8)])
++    udp(9007, 16, "udp-destination-options", [(socket.IPPROTO_IPV6, socket.IPV6_DSTOPTS, PAD8)])
++    route2 = struct.pack("!BBBBI", 0, 2, 2, 1, 0) + socket.inet_pton(socket.AF_INET6, dst)
++    udp(9008, 16, "udp-routing-header-2", [(socket.IPPROTO_IPV6, socket.IPV6_RTHDR, route2)])
++    tcp_syn(8080, "tcp-syn-destination-options", [(socket.IPPROTO_IPV6, socket.IPV6_DSTOPTS, PAD8)])
++    udp(9009, 3000, "udp-fragmented-hop-by-hop", [(socket.IPPROTO_IPV6, socket.IPV6_HOPOPTS, PAD8)])
++else:
++    quote = inner_udp4(dst, src)
++    raw(1, icmp4(8, 0, struct.pack("!HH", 1, 1), b"probe-echo"), "icmp-echo")
++    raw(1, icmp4(3, 3, struct.pack("!I", 0), quote), "icmp-port-unreachable")
++    raw(1, icmp4(3, 4, struct.pack("!HH", 0, 1200), quote), "icmp-fragmentation-needed")
++    raw(1, icmp4(5, 1, socket.inet_aton(src), quote), "icmp-redirect")
++    raw(1, icmp4(11, 0, struct.pack("!I", 0), quote), "icmp-time-exceeded")
++    raw(4, quote, "ip-in-ip")
++    # record route: type 7, length 7, pointer 4, one empty slot, end of list
++    udp(9003, 16, "udp-ip-options", [(socket.IPPROTO_IP, socket.IP_OPTIONS, b"\x07\x07\x04\x00\x00\x00\x00\x00")])
+diff --git a/lib/kube-cluster/tests/vm/probe-setup.py b/lib/kube-cluster/tests/vm/probe-setup.py
+new file mode 100644
+index 0000000..e1a7732
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe-setup.py
+@@ -0,0 +1,135 @@
++    # ------------------------------------------------------------------
++    # Review probes, part 2 (kube-guards). FINDING lines only, no asserts.
++    # ------------------------------------------------------------------
++    with subtest("probe2 setup: helpers, mallory's forced routes, versions"):
++        DISTRO = "rke2" if rke2 else "k3s"
++        APPLY_UNIT = f"{DISTRO}-{DISTRO}-bootstrap-apply"
++        M4 = fabric["mallory"]["ipv4"]
++        M6 = fabric["mallory"]["ipv6"]
++        ADMISSION = "admissionregistration.k8s.io/v1"
++        SERVICE_RULES = [{"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": ["services"]}]
++        NOT_KUBE_SYSTEM = {"namespaceSelector": {"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "NotIn", "values": ["kube-system"]}]}}
++
++        p4_port = "0"
++        saved = {"spec": {}}
++
++        def reapply():
++            """Start the apply unit again; (rc, seconds)."""
++            began = _suite_time.time()
++            code, _ = sh(alpha, f"systemctl reset-failed {APPLY_UNIT}; systemctl restart {APPLY_UNIT}", 900)
++            return code, round(_suite_time.time() - began, 1)
++
++        def finding(key, detail):
++            print(f"FINDING {key}: {detail}")
++
++        def sh(machine, cmd, limit=120):
++            """rc and output of one command; never fails."""
++            try:
++                code, out = machine.execute(f"( {cmd} ) 2>&1", timeout=limit)
++            except Exception as error:
++                return 1, f"probe error: {error}"
++            return code, out.strip()
++
++        def short(text, size=400):
++            return " | ".join(line.strip() for line in text.strip().splitlines())[:size]
++
++        def kube(cmd, limit=120):
++            return sh(alpha, f"{KUBECTL} {cmd}", limit)
++
++        def kube_apply(obj, extra=""):
++            blob = base64.b64encode(json.dumps(obj).encode()).decode()
++            code, out = sh(alpha, f"echo {blob} | base64 -d | {KUBECTL} apply {extra} -f -")
++            return code, short(out)
++
++        def kube_create(obj, extra=""):
++            blob = base64.b64encode(json.dumps(obj).encode()).decode()
++            code, out = sh(alpha, f"echo {blob} | base64 -d | {KUBECTL} create {extra} -f -")
++            return code, short(out)
++
++        def svc_obj(name, port, selector, kind="LoadBalancer", namespace="default", annotations=None, labels=None, **spec):
++            body = {"type": kind, "selector": selector, "ports": [{"port": port, "targetPort": 8080}]}
++            body.update(spec)
++            meta = {"name": name, "namespace": namespace}
++            if annotations:
++                meta["annotations"] = annotations
++            if labels:
++                meta["labels"] = labels
++            return {"apiVersion": "v1", "kind": "Service", "metadata": meta, "spec": body}
++
++        def policy_pair(name, spec, match, mutating=False):
++            """A validating (or mutating) admission policy and its binding."""
++            kind = "MutatingAdmissionPolicy" if mutating else "ValidatingAdmissionPolicy"
++            binding = {"policyName": name, "matchResources": match}
++            if not mutating:
++                binding["validationActions"] = ["Deny"]
++            return [
++                {"apiVersion": ADMISSION, "kind": kind, "metadata": {"name": name}, "spec": spec},
++                {"apiVersion": ADMISSION, "kind": kind + "Binding", "metadata": {"name": name}, "spec": binding},
++            ]
++
++        def drop_policy(name, mutating=False):
++            kinds = "mutatingadmissionpolicy,mutatingadmissionpolicybinding" if mutating else "validatingadmissionpolicy,validatingadmissionpolicybinding"
++            kube(f"delete {kinds} {name} --ignore-not-found")
++
++        def jsonpath(what, path, namespace="default"):
++            _, out = kube(f"-n {namespace} get {what} -o jsonpath='{path}'")
++            return out
++
++        def pod_capture(node, unit, pod, expr):
++            prefix = pod_netns(node, pod)
++            node.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
++            node.succeed(f"systemd-run --unit={unit} $(command -v ip) {prefix[3:]} $(command -v tcpdump) -pUni eth0 -Q in -w /tmp/{unit} '{expr}'")
++            node.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
++
++        def syn_sources(node, unit):
++            """The source addresses of the SYNs a pod capture saw."""
++            lines = captured(node, unit)
++            return sorted({line.split(" > ")[0].split()[-1].rsplit(".", 1)[0] for line in lines if " > " in line})
++
++        def tcp_to(machine, source, target, port, flag=""):
++            """A TCP connect; (rc, the reason nc gives)."""
++            code, out = sh(machine, f"nc {flag} -zv -w 3 -s {source} {target} {port}", 20)
++            return code, short(out, 120)
++
++        def through_front(label, entries, port, node, pod):
++            """mallory to a Service front on each entry address; the SYN
++            sources the backend pod saw."""
++            for where, address in entries:
++                pod_capture(node, "p4cap", pod, "tcp dst port 8080 and tcp[13] = 2")
++                code, why = tcp_to(mallory, M4, address, port)
++                finding(f"KUBE4 {label}: mallory to {where} ({address}:{port})", f"rc={code} ({why}); SYN sources inside pod {pod} on {node.name}: {syn_sources(node, 'p4cap')}")
++
++        def cilium_on(node_name, cmd, limit=60):
++            _, pod = kube(f"-n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName={node_name} -o name")
++            return kube(f"-n kube-system exec {pod.splitlines()[0] if pod else 'ds/cilium'} -c cilium-agent -- {cmd}", limit)
++
++        # a hostile root on mallory: its own ACL widened, the pods routed
++        # to the spine, its own fabric guard removed (as the suite's
++        # forced-route phase does)
++        peer, allowed = mallory.succeed(f"wg show {mallory_alpha} allowed-ips").strip().split("\t")
++        wanted = allowed.split() + [f"{web4}/32", f"{web6}/128", f"{alpha_pod4}/32", f"{alpha_pod6}/128"]
++        mallory.succeed(f"wg set {mallory_alpha} peer {peer} allowed-ips {','.join(sorted(set(wanted)))}")
++        for target, via, flag in [(web4, alpha_on_mallory_link4, ""), (alpha_pod4, alpha_on_mallory_link4, ""), (web6, alpha_on_mallory_link6, "-6"), (alpha_pod6, alpha_on_mallory_link6, "-6")]:
++            mallory.succeed(f"ip {flag} route replace {target} via {via} dev {mallory_alpha}")
++        mallory.execute(f"nft delete table {FABRIC_TABLE}")
++
++        finding("VERSIONS kubectl version", short(kube("version")[1]))
++        finding("KUBE4 api-resources of admissionregistration.k8s.io", short(kube("api-resources --api-group=admissionregistration.k8s.io -o wide")[1], 1500))
++        finding("KUBE4 api-versions admission", short(kube("api-versions | grep admissionregistration")[1]))
++        finding("KUBE4 feature gate metrics", short(kube("get --raw /metrics | grep -E 'kubernetes_feature_enabled.*(MutatingAdmissionPolicy|ValidatingAdmissionPolicy)'")[1], 600))
++        finding("KUBE4 admission plugins flag of the API server", short(sh(alpha, "journalctl -b -u k3s -u rke2-server --no-pager | grep -o -E 'Running kube-apiserver.*' | grep -o -E -e '--(enable|disable)-admission-plugins=[^ ]*' | sort -u; grep -o -E -e '--(enable|disable)-admission-plugins=[^ ]*' /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml")[1]))
++        # the first-boot window: when the guards appeared, against the first pods
++        stamps = {
++            "node alpha created": jsonpath("node alpha", "{.metadata.creationTimestamp}"),
++            "cilium DaemonSet created": jsonpath("ds cilium", "{.metadata.creationTimestamp}", "kube-system"),
++            "admission policy clan-service-sources created": jsonpath("validatingadmissionpolicy clan-service-sources", "{.metadata.creationTimestamp}"),
++            "admission binding created": jsonpath("validatingadmissionpolicybinding clan-service-sources", "{.metadata.creationTimestamp}"),
++            "CCNP clan-outside-to-pods created": jsonpath("ciliumclusterwidenetworkpolicy clan-outside-to-pods", "{.metadata.creationTimestamp}"),
++            "CCNP CRD created": jsonpath("crd ciliumclusterwidenetworkpolicies.cilium.io", "{.metadata.creationTimestamp}"),
++        }
++        finding("KUBE2 first boot timeline", stamps)
++        finding("KUBE2 first boot: pods by start time", short(kube("get pods -A --sort-by=.status.startTime -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,HOSTNET:.spec.hostNetwork,START:.status.startTime --no-headers")[1], 1800))
++        finding("KUBE2 first boot: the apply unit", short(sh(alpha, f"systemctl show -p ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp,NRestarts {APPLY_UNIT}; journalctl -b -u {APPLY_UNIT} --no-pager -o short-iso | sed -n '1p;$p'")[1], 900))
++        finding("KUBE2 first boot: cilium agent ready on alpha", short(kube("-n kube-system get pod -l k8s-app=cilium -o jsonpath='{range .items[*]}{.spec.nodeName}{\" started \"}{.status.startTime}{\" ready \"}{.status.conditions[?(@.type==\"Ready\")].lastTransitionTime}{\"\\n\"}{end}'")[1]))
++        finding("KUBE9 helm controller on this distro", short(sh(alpha, f"{KUBECTL} get crd -o name | grep -i -E 'helm|addon'; grep -i helm /etc/rancher/{DISTRO}/config.yaml; {KUBECTL} -n kube-system get lease -o name")[1], 900))
++
+diff --git a/lib/kube-cluster/tests/vm/probe2.py b/lib/kube-cluster/tests/vm/probe2.py
+new file mode 100644
+index 0000000..165436b
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe2.py
+@@ -0,0 +1,608 @@
++    with subtest("probe2 KUBE-1: an allowlist of Cilium annotations on Services"):
++        pass
++        try:
++            allowlist = ["lbipam.cilium.io/ips", "lbipam.cilium.io/sharing-key", "service.cilium.io/global", "service.cilium.io/shared", "service.cilium.io/affinity", "service.cilium.io/global-sync-endpoint-slices"]
++            is_cilium = "(k.matches('^([A-Za-z0-9-]+[.])*cilium[.]io/') || k.startsWith('io.cilium'))"
++            in_allowed = "k in [" + ", ".join(f"'{a}'" for a in allowlist) + "]"
++            spec = {
++                "failurePolicy": "Fail",
++                "matchConstraints": {"resourceRules": SERVICE_RULES},
++                "variables": [{"name": "refused", "expression": f"has(object.metadata.annotations) ? object.metadata.annotations.map(k, k).filter(k, {is_cilium} && !({in_allowed})) : []"}],
++                "validations": [
++                    {
++                        "expression": "size(variables.refused) == 0",
++                        "message": "a Cilium annotation that is not on the allowlist",
++                        "messageExpression": "'Cilium annotations not on the allowlist: ' + variables.refused.join(', ')",
++                    }
++                ],
++            }
++            for obj in policy_pair("probe-cilium-annotations", spec, NOT_KUBE_SYSTEM):
++                finding("KUBE1 fix: apply " + obj["kind"], kube_apply(obj))
++            acted = seconds_until(alpha, f"! {KUBECTL} annotate svc web service.cilium.io/src-ranges-policy=deny --dry-run=server", limit=90, interval=2)
++            finding("KUBE1 fix: the policy acts", f"after {acted} s; status: {short(jsonpath('validatingadmissionpolicy probe-cilium-annotations', '{.status}'), 500)}")
++            cases = [
++                ("no annotation", None),
++                ("a foreign annotation example.com/owner", {"example.com/owner": "team"}),
++                ("allowlisted lbipam.cilium.io/ips", {"lbipam.cilium.io/ips": "192.0.2.150"}),
++                ("allowlisted service.cilium.io/global", {"service.cilium.io/global": "true"}),
++                ("service.cilium.io/src-ranges-policy=deny", {"service.cilium.io/src-ranges-policy": "deny"}),
++                ("service.cilium.io/type=NodePort", {"service.cilium.io/type": "NodePort"}),
++                ("service.cilium.io/forwarding-mode=dsr", {"service.cilium.io/forwarding-mode": "dsr"}),
++                ("service.cilium.io/proxy-delegation", {"service.cilium.io/proxy-delegation": "delegate-if-local"}),
++                ("service.cilium.io/node=alpha", {"service.cilium.io/node": "alpha"}),
++                ("the alias io.cilium/lb-ipam-ips", {"io.cilium/lb-ipam-ips": "192.0.2.150"}),
++                ("the alias io.cilium/global-service", {"io.cilium/global-service": "true"}),
++                ("an unknown x.cilium.io/new", {"x.cilium.io/new": "1"}),
++                ("an unknown cilium.io/new", {"cilium.io/new": "1"}),
++                ("a look-alike notcilium.io/x", {"notcilium.io/x": "1"}),
++            ]
++            for index, (what, annotations) in enumerate(cases):
++                code, out = kube_create(svc_obj(f"probe-a{index}", 8300 + index, {"app": "web"}, kind="ClusterIP", annotations=annotations), "--dry-run=server")
++                finding(f"KUBE1 fix: create a Service with {what}", f"rc={code} {out[:260]}")
++            code, out = kube("annotate svc web service.cilium.io/src-ranges-policy=deny")
++            finding("KUBE1 fix: UPDATE adds src-ranges-policy to the existing Service web", f"rc={code} {short(out, 260)}")
++            code, out = kube("annotate svc web example.com/owner=team")
++            finding("KUBE1 fix: UPDATE adds a foreign annotation to web", f"rc={code} {short(out, 200)}")
++            kube("annotate svc web example.com/owner-")
++            code, out = kube_create(svc_obj("probe-a-ks", 8399, {"app": "web"}, kind="ClusterIP", namespace="kube-system", annotations={"service.cilium.io/src-ranges-policy": "deny"}), "--dry-run=server")
++            finding("KUBE1 fix: kube-system (outside the binding) with src-ranges-policy=deny", f"rc={code} {out[:200]}")
++            _, out = kube("get svc -A -o json | jq -c '[.items[] | {ns: .metadata.namespace, name: .metadata.name, keys: [(.metadata.annotations // {}) | keys[] | select(test(\"cilium\"))]} | select(.keys | length > 0)]'")
++            finding("KUBE1 the Cilium annotations the cluster's own Services carry", out[:900])
++        except Exception as error:
++            finding("KUBE1 probe error", error)
++        drop_policy("probe-cilium-annotations")
++
++    with subtest("probe2 KUBE-4: externalTrafficPolicy and the source a backend sees"):
++        pass
++        entries = [("the NodePort on alpha (no backend there)", fabric["alpha"]["ipv4"]), ("the NodePort on beta (the backend's node)", fabric["beta"]["ipv4"])]
++        try:
++            # p4: backend `web` on beta only, mallory inside the ranges
++            finding("KUBE4 create p4 (ETP Cluster, ranges = mallory)", kube_apply(svc_obj("p4", 8091, {"app": "web"}, externalTrafficPolicy="Cluster", loadBalancerSourceRanges=[M4 + "/32"])))
++            p4_port = jsonpath("svc p4", "{.spec.ports[0].nodePort}")
++            alpha.execute("sleep 12")
++            finding("KUBE4 p4 under ETP Cluster", f"NodePort {p4_port}; LoadBalancer addresses {jsonpath('svc p4', '{.status.loadBalancer.ingress[*].ip}')}; healthCheckNodePort {jsonpath('svc p4', '{.spec.healthCheckNodePort}')!r}")
++            through_front("ETP Cluster, backend UNLABELLED", entries, p4_port, beta, "web")
++            code, why = tcp_to(mallory, M4, fabric["beta"]["ipv4"], 8091)
++            finding("KUBE4 ETP Cluster, backend UNLABELLED: mallory to beta's LoadBalancer address, port 8091 (the spine relays it)", f"rc={code} ({why})")
++            finding("KUBE4 identity of the sources on beta (ipcache)", short(cilium_on("beta", f"sh -c 'cilium-dbg bpf ipcache get {fabric['alpha']['ipv4']}; cilium-dbg bpf ipcache get {M4}'")[1]))
++
++            kube("patch svc p4 -p '{\"spec\":{\"externalTrafficPolicy\":\"Local\"}}'")
++            alpha.execute("sleep 12")
++            health_port = jsonpath("svc p4", "{.spec.healthCheckNodePort}")
++            finding("KUBE4 p4 under ETP Local", f"NodePort {p4_port}; LoadBalancer addresses {jsonpath('svc p4', '{.status.loadBalancer.ingress[*].ip}')}; healthCheckNodePort {health_port!r}")
++            through_front("ETP Local, backend UNLABELLED", entries, p4_port, beta, "web")
++            kube("label pod web clan.lol/outside=allow")
++            opened = seconds_until(mallory, f"nc -z -w 3 -s {M4} {fabric['beta']['ipv4']} {p4_port}", limit=90, interval=3)
++            finding("KUBE4 control: ETP Local, backend LABELLED, mallory to the NodePort on beta", f"connected after {opened} s")
++            through_front("ETP Local, backend LABELLED", entries, p4_port, beta, "web")
++            code, why = tcp_to(mallory, M4, fabric["beta"]["ipv4"], 8091)
++            finding("KUBE4 ETP Local, backend LABELLED: mallory to beta's LoadBalancer address, port 8091 (the spine relays it and has no backend)", f"rc={code} ({why})")
++            code, why = tcp_to(mallory, M6, fabric["beta"]["ipv6"], p4_port, "-6")
++            finding("KUBE4 ETP Local, backend LABELLED: mallory's IPv6 address (not in the ranges) to the NodePort on beta", f"rc={code} ({why})")
++            code, why = tcp_to(beta, fabric["beta"]["ipv4"], fabric["alpha"]["ipv4"], p4_port)
++            finding("KUBE4 ETP Local: a member (beta) to the NodePort on alpha, which has no backend", f"rc={code} ({why})")
++            code, out = sh(beta, f"{in_pod} nc -zv -w 3 {fabric['alpha']['ipv4']} {p4_port}")
++            finding("KUBE4 ETP Local: a pod to the NodePort on alpha, which has no backend", f"rc={code} ({short(out, 120)})")
++            # the health-check node port
++            for node in cluster:
++                _, local = sh(node, f"curl -s -m 3 -w ' HTTP %{{http_code}}' http://127.0.0.1:{health_port}/healthz; echo; ss -tlnpH 'sport = :{health_port}'")
++                finding(f"KUBE4 healthCheckNodePort {health_port} on {node.name}, asked on its loopback", short(local, 300))
++            for who, machine, target in [("a member (beta) on alpha's node address", beta, fabric["alpha"]["ipv4"]), ("mallory on beta's node address", mallory, fabric["beta"]["ipv4"]), ("the outsider on beta's underlay address", outsider, underlay["beta"])]:
++                _, out = sh(machine, f"curl -s -m 3 -w ' HTTP %{{http_code}}' http://{target}:{health_port}/healthz")
++                finding(f"KUBE4 healthCheckNodePort {health_port} asked by {who}", short(out, 200))
++            kube("label pod web clan.lol/outside-")
++
++            # p4b: a backend on every node (the owner's ingress shape)
++            kube("label pod web hostile-alpha probe=both --overwrite")
++            finding("KUBE4 create p4b (ETP Local, a backend on every node)", kube_apply(svc_obj("p4b", 8092, {"probe": "both"}, externalTrafficPolicy="Local", loadBalancerSourceRanges=[M4 + "/32"])))
++            p4b_port = jsonpath("svc p4b", "{.spec.ports[0].nodePort}")
++            alpha.execute("sleep 15")
++            finding("KUBE4 p4b LoadBalancer addresses", jsonpath("svc p4b", "{.status.loadBalancer.ingress[*].ip}"))
++            for state in ["UNLABELLED", "LABELLED"]:
++                if state == "LABELLED":
++                    kube("label pod web hostile-alpha clan.lol/outside=allow")
++                    seconds_until(mallory, f"nc -z -w 3 -s {M4} {fabric['alpha']['ipv4']} {p4b_port}", limit=90, interval=3)
++                    alpha.execute("sleep 5")
++                through_front(f"ETP Local, a backend on every node, {state}", [("the NodePort on alpha", fabric["alpha"]["ipv4"])], p4b_port, alpha, "hostile-alpha")
++                through_front(f"ETP Local, a backend on every node, {state}", [("the NodePort on beta", fabric["beta"]["ipv4"]), ("beta's LoadBalancer address through the spine", fabric["beta"]["ipv4"])][:1], p4b_port, beta, "web")
++                pod_capture(beta, "p4cap", "web", "tcp dst port 8080 and tcp[13] = 2")
++                pod_capture(alpha, "p4cap", "hostile-alpha", "tcp dst port 8080 and tcp[13] = 2")
++                code, why = tcp_to(mallory, M4, fabric["beta"]["ipv4"], 8092)
++                finding(f"KUBE4 ETP Local, a backend on every node, {state}: mallory to beta's LoadBalancer address, port 8092, through the spine", f"rc={code} ({why}); SYN sources in web on beta: {syn_sources(beta, 'p4cap')}; in hostile-alpha on alpha: {syn_sources(alpha, 'p4cap')}")
++            kube("label pod web hostile-alpha clan.lol/outside-")
++            kube("delete svc p4b")
++        except Exception as error:
++            finding("KUBE4 probe error (fronts)", error)
++
++        try:
++            # internalTrafficPolicy
++            finding("KUBE4 create p4i (ClusterIP, internalTrafficPolicy Local, backend on beta)", kube_apply(svc_obj("p4i", 8093, {"app": "web"}, kind="ClusterIP", internalTrafficPolicy="Local")))
++            cluster_vip = jsonpath("svc p4i", "{.spec.clusterIP}")
++            alpha.execute("sleep 8")
++            code_same, _ = sh(beta, f"{in_pod} nc -z -w 3 {cluster_vip} 8093")
++            code_other, _ = sh(alpha, f"{in_pod_alpha} nc -z -w 3 {cluster_vip} 8093")
++            code_host, _ = sh(alpha, f"nc -z -w 3 {cluster_vip} 8093")
++            finding("KUBE4 internalTrafficPolicy Local, ClusterIP", f"a pod on the backend's node rc={code_same}; a pod on the other node rc={code_other}; the other node's host rc={code_host}")
++            kube("patch svc p4 -p '{\"spec\":{\"externalTrafficPolicy\":\"Cluster\",\"internalTrafficPolicy\":\"Local\"}}'")
++            alpha.execute("sleep 12")
++            through_front("ETP Cluster with internalTrafficPolicy Local, backend UNLABELLED", entries[:1], p4_port, beta, "web")
++            kube("delete svc p4i")
++            kube("patch svc p4 -p '{\"spec\":{\"externalTrafficPolicy\":\"Local\",\"internalTrafficPolicy\":\"Cluster\"}}'")
++        except Exception as error:
++            finding("KUBE4 probe error (internalTrafficPolicy)", error)
++
++        try:
++            # a BGP address of the node-bgp pool `owned` (owner alpha)
++            finding("KUBE4 create p4v (pool owned, BGP class, ETP Local, backend on beta)", kube_apply(svc_obj("p4v", 8094, {"app": "web"}, labels={"clan.lol/pool": "owned"}, loadBalancerClass="io.cilium/bgp-control-plane", externalTrafficPolicy="Local", loadBalancerSourceRanges=[M4 + "/32"])))
++            seconds_until(alpha, f"{KUBECTL} get svc p4v -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep . >/dev/null", limit=90, interval=3)
++            vip = jsonpath("svc p4v", "{.status.loadBalancer.ingress[*].ip}").split()
++            finding("KUBE4 p4v addresses", vip)
++            vip4 = [ip for ip in vip if ":" not in ip][0]
++
++            def announced(label):
++                alpha.execute("sleep 20")
++                _, frr_alpha = sh(alpha, f"vtysh -c 'show bgp ipv4 unicast {vip4}/32' | head -n 6")
++                _, cilium_alpha = cilium_on("alpha", "cilium-dbg bgp routes advertised ipv4 unicast")
++                _, cilium_beta = cilium_on("beta", "cilium-dbg bgp routes advertised ipv4 unicast")
++                _, route = sh(mallory, f"ip route get {vip4}; vtysh -c 'show ip route {vip4}/32' | tail -n 4")
++                finding(f"KUBE4 BGP address {vip4}, {label}", f"alpha's FRR: {short(frr_alpha, 300)} ;; Cilium on alpha advertises: {[line for line in cilium_alpha.splitlines() if vip4 in line]} ;; Cilium on beta advertises: {[line for line in cilium_beta.splitlines() if vip4 in line]} ;; mallory's route: {short(route, 300)}")
++                code, why = tcp_to(mallory, M4, vip4, 8094)
++                finding(f"KUBE4 BGP address {vip4}, {label}: mallory connects, backend UNLABELLED", f"rc={code} ({why})")
++
++            announced("ETP Local, the backend on beta (not the owner)")
++            kube("patch svc p4v -p '{\"spec\":{\"externalTrafficPolicy\":\"Cluster\"}}'")
++            announced("ETP Cluster, the backend on beta")
++            pod_capture(beta, "p4cap", "web", "tcp dst port 8080 and tcp[13] = 2")
++            tcp_to(mallory, M4, vip4, 8094)
++            finding(f"KUBE4 BGP address {vip4}, ETP Cluster: SYN sources inside web on beta", syn_sources(beta, "p4cap"))
++            kube("patch svc p4v -p '{\"spec\":{\"externalTrafficPolicy\":\"Local\",\"selector\":{\"app\":\"hostile-alpha\"}}}'")
++            announced("ETP Local, the backend on alpha (the owner)")
++            kube("label pod hostile-alpha clan.lol/outside=allow")
++            opened = seconds_until(mallory, f"nc -z -w 3 -s {M4} {vip4} 8094", limit=90, interval=3)
++            pod_capture(alpha, "p4cap", "hostile-alpha", "tcp dst port 8080 and tcp[13] = 2")
++            tcp_to(mallory, M4, vip4, 8094)
++            finding(f"KUBE4 control: BGP address {vip4}, ETP Local, backend on alpha LABELLED", f"connected after {opened} s; SYN sources inside the pod: {syn_sources(alpha, 'p4cap')}")
++            kube("label pod hostile-alpha clan.lol/outside-")
++            kube("delete svc p4v")
++        except Exception as error:
++            finding("KUBE4 probe error (BGP address)", error)
++
++        try:
++            # admission: require, and default, ETP Local
++            require = {
++                "failurePolicy": "Fail",
++                "matchConstraints": {"resourceRules": SERVICE_RULES},
++                "validations": [
++                    {
++                        "expression": "!(object.spec.type in ['LoadBalancer', 'NodePort']) || (has(object.spec.externalTrafficPolicy) && object.spec.externalTrafficPolicy == 'Local')",
++                        "message": "a Service with a front outside the cluster must set externalTrafficPolicy: Local",
++                    }
++                ],
++            }
++            for obj in policy_pair("probe-etp-local", require, NOT_KUBE_SYSTEM):
++                finding("KUBE4 fix: apply " + obj["kind"], kube_apply(obj))
++            acted = seconds_until(alpha, f"! {KUBECTL} annotate svc web probe2/x=y --dry-run=server", limit=90, interval=2)
++            finding("KUBE4 fix: the validating policy acts (the suite's Service web is ETP Cluster)", f"after {acted} s")
++            ranges = [M4 + "/32"]
++            for what, extra in [("no externalTrafficPolicy field", {}), ("externalTrafficPolicy Cluster", {"externalTrafficPolicy": "Cluster"}), ("externalTrafficPolicy Local", {"externalTrafficPolicy": "Local"})]:
++                code, out = kube_create(svc_obj("probe-e1", 8095, {"app": "web"}, loadBalancerSourceRanges=ranges, **extra), "--dry-run=server")
++                finding(f"KUBE4 fix: validating only, a LoadBalancer Service with {what}", f"rc={code} {out[:230]}")
++            code, out = kube_create(svc_obj("probe-e2", 8096, {"app": "web"}, kind="ClusterIP"), "--dry-run=server")
++            finding("KUBE4 fix: validating only, a ClusterIP Service", f"rc={code} {out[:160]}")
++            code, out = kube("annotate svc web probe2/x=y --dry-run=server")
++            finding("KUBE4 fix: validating only, any UPDATE of an existing ETP Cluster Service", f"rc={code} {short(out, 230)}")
++            default = {
++                "failurePolicy": "Fail",
++                "reinvocationPolicy": "Never",
++                "matchConstraints": {"resourceRules": SERVICE_RULES},
++                "matchConditions": [{"name": "front-without-local", "expression": "object.spec.type in ['LoadBalancer', 'NodePort'] && (!has(object.spec.externalTrafficPolicy) || object.spec.externalTrafficPolicy != 'Local')"}],
++                "mutations": [{"patchType": "JSONPatch", "jsonPatch": {"expression": "[JSONPatch{op: 'add', path: '/spec/externalTrafficPolicy', value: 'Local'}]"}}],
++            }
++            for obj in policy_pair("probe-etp-local", default, NOT_KUBE_SYSTEM, mutating=True):
++                finding("KUBE4 fix: apply " + obj["kind"], kube_apply(obj))
++            acted = seconds_until(alpha, f"{KUBECTL} annotate svc web probe2/x=y --dry-run=server -o jsonpath='{{.spec.externalTrafficPolicy}}' | grep Local >/dev/null", limit=90, interval=2)
++            finding("KUBE4 fix: the mutating policy acts", f"after {acted} s")
++            for index, (what, extra) in enumerate([("no externalTrafficPolicy field", {}), ("externalTrafficPolicy Cluster", {"externalTrafficPolicy": "Cluster"})]):
++                name = f"probe-m{index}"
++                code, out = kube_create(svc_obj(name, 8097 + index, {"app": "web"}, loadBalancerSourceRanges=ranges, **extra))
++                finding(f"KUBE4 fix: mutating + validating, a LoadBalancer Service with {what}", f"rc={code} {out[:160]}; stored externalTrafficPolicy={jsonpath('svc ' + name, '{.spec.externalTrafficPolicy}')!r} healthCheckNodePort={jsonpath('svc ' + name, '{.spec.healthCheckNodePort}')!r}")
++                kube(f"delete svc {name}")
++            code, out = kube("annotate svc web probe2/x=y")
++            finding("KUBE4 fix: mutating + validating, an UPDATE of the existing ETP Cluster Service web", f"rc={code} {short(out, 160)}; stored externalTrafficPolicy={jsonpath('svc web', '{.spec.externalTrafficPolicy}')!r} healthCheckNodePort={jsonpath('svc web', '{.spec.healthCheckNodePort}')!r}")
++        except Exception as error:
++            finding("KUBE4 probe error (admission)", error)
++        drop_policy("probe-etp-local")
++        drop_policy("probe-etp-local", mutating=True)
++
++    with subtest("probe2 KUBE-5: kube-system is outside admission"):
++        pass
++        try:
++            kube("-n kube-system run probe-ks --image=busybox:1.36.1 --restart=Always --labels=app=probe-ks --overrides='{\"spec\":{\"nodeName\":\"beta\",\"tolerations\":[{\"operator\":\"Exists\"}]}}' -- httpd -f -p 8080 -h /tmp")
++            alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system wait --for=condition=Ready pod/probe-ks --timeout=60s", timeout=180)
++            finding("KUBE5 the Services of kube-system", short(kube("-n kube-system get svc -o custom-columns=NAME:.metadata.name,TYPE:.spec.type,ETP:.spec.externalTrafficPolicy,RANGES:.spec.loadBalancerSourceRanges,EXTERNAL:.spec.externalIPs --no-headers")[1], 900))
++            code, out = kube_create(svc_obj("probe-np", 8080, {"app": "web"}, kind="NodePort"), "--dry-run=server")
++            finding("KUBE5 control: type NodePort in the namespace default", f"rc={code} {out[:200]}")
++            code, out = kube_create(svc_obj("probe-ks-np", 8080, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"))
++            ks_port = jsonpath("svc probe-ks-np", "{.spec.ports[0].nodePort}", "kube-system")
++            finding("KUBE5 type NodePort in kube-system", f"rc={code} {out[:160]}; NodePort {ks_port}")
++            code, out = kube_create(svc_obj("probe-ks-lb", 8081, {"app": "probe-ks"}, namespace="kube-system"))
++            finding("KUBE5 type LoadBalancer without ranges in kube-system", f"rc={code} {out[:160]}; stored ranges={jsonpath('svc probe-ks-lb', '{.spec.loadBalancerSourceRanges}', 'kube-system')!r}")
++            code, out = kube_create(svc_obj("probe-ks-ext", 8082, {"app": "probe-ks"}, kind="ClusterIP", namespace="kube-system", externalIPs=["192.0.2.10"]), "--dry-run=server")
++            finding("KUBE5 externalIPs in kube-system", f"rc={code} {out[:160]}")
++            alpha.execute("sleep 12")
++            pod_capture(beta, "p5cap", "probe-ks", "tcp dst port 8080 and tcp[13] = 2")
++            results = {}
++            for who, machine, source, target, port in [
++                ("mallory to the NodePort on alpha", mallory, M4, fabric["alpha"]["ipv4"], ks_port),
++                ("mallory to the NodePort on beta", mallory, M4, fabric["beta"]["ipv4"], ks_port),
++                ("mallory to alpha's LoadBalancer address", mallory, M4, fabric["alpha"]["ipv4"], 8081),
++                ("the outsider to the NodePort on alpha's underlay address", outsider, outsider_ip, underlay["alpha"], ks_port),
++                ("the outsider to the NodePort on beta's underlay address", outsider, outsider_ip, underlay["beta"], ks_port),
++            ]:
++                code, why = tcp_to(machine, source, target, port)
++                results[who] = f"rc={code} ({why})"
++            finding("KUBE5 who reaches the kube-system Service (backend unlabelled, on beta)", f"{results}; SYN sources inside the pod: {syn_sources(beta, 'p5cap')}")
++
++            # the fix: judge kube-system too, exempt by identity
++            clan_policy = json.loads(alpha.succeed(f"{KUBECTL} get validatingadmissionpolicy clan-service-sources -o json"))
++            only_kube_system = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}}
++            for obj in policy_pair("probe-kube-system", clan_policy["spec"], only_kube_system):
++                finding("KUBE5 fix: apply " + obj["kind"] + " (the clan rules, bound to kube-system)", kube_apply(obj))
++            acted = seconds_until(alpha, f"! {KUBECTL} -n kube-system annotate svc probe-ks-np probe2/x=y --dry-run=server", limit=90, interval=2)
++            finding("KUBE5 fix: the policy acts in kube-system", f"after {acted} s")
++            _, names = kube("-n kube-system get svc -o name")
++            verdicts = {}
++            for name in names.split():
++                code, out = kube(f"-n kube-system annotate {name} probe2/x=y --dry-run=server")
++                verdicts[name] = "accepted" if code == 0 else short(out, 160)
++            finding("KUBE5 fix: an UPDATE of every Service of kube-system under the clan rules, no exemption", verdicts)
++            code, out = kube_create(svc_obj("probe-ks-np2", 8083, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"), "--dry-run=server")
++            finding("KUBE5 fix: a new NodePort Service in kube-system", f"rc={code} {out[:200]}")
++            exempt = dict(clan_policy["spec"])
++            exempt["matchConditions"] = [{"name": "not-the-bundle", "expression": "request.userInfo.username != 'clan-bootstrap'"}]
++            finding("KUBE5 fix: add the exemption of one identity", kube_apply(policy_pair("probe-kube-system", exempt, only_kube_system)[0]))
++            alpha.execute("sleep 15")
++            code, out = kube_create(svc_obj("probe-ks-np2", 8083, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"), "--dry-run=server --as=clan-bootstrap --as-group=system:masters")
++            finding("KUBE5 fix: the same Service created as the user clan-bootstrap", f"rc={code} {out[:200]}")
++            code, out = kube_create(svc_obj("probe-ks-np2", 8083, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"), "--dry-run=server")
++            finding("KUBE5 fix: the same Service created as the admin of the kubeconfig", f"rc={code} {out[:200]}")
++        except Exception as error:
++            finding("KUBE5 probe error", error)
++        drop_policy("probe-kube-system")
++        kube("-n kube-system delete svc probe-ks-np probe-ks-lb --ignore-not-found")
++        kube("-n kube-system delete pod probe-ks --wait=false")
++
++    with subtest("probe2 KUBE-9 KUBE-10: every protocol against the guards"):
++        pass
++        V4 = [
++            ("tcp-syn", "tcp dst port 8080 and tcp[13] = 2"),
++            ("udp", "udp dst port 9001"),
++            ("udp-fragmented", "ip[6:2] & 0x3fff != 0"),
++            ("udp-ip-options", "udp dst port 9003"),
++            ("tcp-ack-only", "tcp dst port 9004"),
++            ("tcp-null", "tcp dst port 9005"),
++            ("tcp-rst", "tcp dst port 9006"),
++            ("sctp-init", "ip proto 132"),
++            ("proto-253", "ip proto 253"),
++            ("gre", "ip proto 47"),
++            ("udplite", "ip proto 136"),
++            ("dccp", "ip proto 33"),
++            ("esp", "ip proto 50"),
++            ("ip-in-ip", "ip proto 4"),
++            ("icmp-echo", "icmp[0] = 8"),
++            ("icmp-port-unreachable", "icmp[0] = 3 and icmp[1] = 3"),
++            ("icmp-fragmentation-needed", "icmp[0] = 3 and icmp[1] = 4"),
++            ("icmp-redirect", "icmp[0] = 5"),
++            ("icmp-time-exceeded", "icmp[0] = 11"),
++        ]
++        V6 = [
++            ("tcp-syn", "ip6[6] = 6 and ip6[42:2] = 8080"),
++            ("tcp-syn-destination-options", "ip6[6] = 60 and ip6[40] = 6"),
++            ("udp", "ip6[6] = 17 and ip6[42:2] = 9001"),
++            ("udp-fragmented", "ip6[6] = 44"),
++            ("hop-by-hop (udp, and udp fragmented)", "ip6[6] = 0"),
++            ("udp-destination-options", "ip6[6] = 60 and ip6[40] = 17"),
++            ("udp-routing-header-2", "ip6[6] = 43"),
++            ("tcp-ack-only", "ip6[6] = 6 and ip6[42:2] = 9004"),
++            ("tcp-null", "ip6[6] = 6 and ip6[42:2] = 9005"),
++            ("tcp-rst", "ip6[6] = 6 and ip6[42:2] = 9006"),
++            ("sctp-init", "ip6[6] = 132"),
++            ("proto-253", "ip6[6] = 253"),
++            ("gre", "ip6[6] = 47"),
++            ("udplite", "ip6[6] = 136"),
++            ("dccp", "ip6[6] = 33"),
++            ("esp", "ip6[6] = 50"),
++            ("ip6-in-ip6", "ip6[6] = 41"),
++            ("icmp6-echo", "ip6[6] = 58 and ip6[40] = 128"),
++            ("icmp6-unreachable", "ip6[6] = 58 and ip6[40] = 1"),
++            ("icmp6-too-big", "ip6[6] = 58 and ip6[40] = 2"),
++            ("icmp6-time-exceeded", "ip6[6] = 58 and ip6[40] = 3"),
++        ]
++
++        def volley(label, sender, source, node, pod, target):
++            try:
++                pod_capture(node, "p10cap", pod, f"src host {source}")
++                _, sent = sh(sender, f"python3 /etc/probe-send.py {target} {source}", 120)
++                node.execute("sleep 2; systemctl stop p10cap")
++                counts = {}
++                for name, expr in V6 if ":" in target else V4:
++                    counts[name] = int(node.succeed(f"tcpdump -nr /tmp/p10cap '{expr}' 2>/dev/null | wc -l").strip())
++                total = int(node.succeed("tcpdump -nr /tmp/p10cap 2>/dev/null | wc -l").strip())
++                not_sent = [line for line in sent.splitlines() if line.startswith("NOT sent")]
++                connected = [line for line in sent.splitlines() if "CONNECTED" in line]
++                finding(f"KUBE10 {label}", f"{total} packets inside the pod; by kind: { {k: v for k, v in counts.items() if v} }; none of: {[k for k, v in counts.items() if not v]}; not sent: {not_sent}; {connected}")
++            except Exception as error:
++                finding(f"KUBE10 {label}: probe error", error)
++
++        try:
++            # the clusterwide policy: mallory to a pod on the spine, the first Cilium node
++            for family, source, target in [("IPv4", M4, alpha_pod4), ("IPv6", M6, alpha_pod6)]:
++                volley(f"policy guard, pod UNLABELLED, mallory to the pod on alpha ({family})", mallory, source, alpha, "hostile-alpha", target)
++            kube("label pod hostile-alpha clan.lol/outside=allow")
++            opened = seconds_until(mallory, f"nc -z -w 3 -s {M4} {alpha_pod4} 8080", limit=90, interval=3)
++            finding("KUBE10 control: the pod on alpha, labelled, answers mallory", f"connected after {opened} s")
++            for family, source, target in [("IPv4", M4, alpha_pod4), ("IPv6", M6, alpha_pod6)]:
++                volley(f"control: pod LABELLED, mallory to the pod on alpha ({family})", mallory, source, alpha, "hostile-alpha", target)
++
++            # KUBE-9: a pod's own flow and the ICMP error that belongs to it
++            kube("label pod hostile-alpha clan.lol/outside-")
++            closed = seconds_until(mallory, f"! nc -z -w 3 -s {M4} {alpha_pod4} 8080", limit=90, interval=3)
++            finding("KUBE9 the pod on alpha is unlabelled again", f"refused after {closed} s")
++            outsider.execute("systemctl stop p9tcp 2>/dev/null; systemd-run --unit=p9tcp $(command -v nc) -lk 4455")
++            code, why = sh(alpha, f"{in_pod_alpha} nc -zv -w 3 {outsider_ip} 4455")
++            finding("KUBE9 control: the UNLABELLED pod on alpha opens TCP to the outsider (the reply passes the policy)", f"rc={code} ({short(why, 120)})")
++            pod_capture(alpha, "p9cap", "hostile-alpha", "icmp")
++            capture(alpha, "p9eth", "eth1", "in", f"icmp and src host {outsider_ip}")
++            sh(alpha, f"{in_pod_alpha} sh -c 'for i in 1 2 3; do echo x | nc -u -w 1 {outsider_ip} 9; done'")
++            on_wire = captured(alpha, "p9eth")
++            in_the_pod = captured(alpha, "p9cap")
++            finding("KUBE9 the UNLABELLED pod sends UDP to a closed port of the outsider", f"ICMP errors from the outsider on alpha's LAN link: {len(on_wire)} {on_wire[:1]}; ICMP errors inside the pod: {len(in_the_pod)} {in_the_pod[:1]}")
++            code, out = sh(alpha, f"{in_pod_alpha} sh -c 'echo x | nc -u -w 2 {outsider_ip} 9; echo rc=$?'")
++            finding("KUBE9 what the pod's UDP socket reports", short(out, 200))
++            pod_capture(alpha, "p9cap", "hostile-alpha", "icmp")
++            sh(alpha, f"{in_pod_alpha} sh -c 'echo x | nc -u -p 33333 -w 1 {M4} 9'")
++            sh(mallory, f"python3 /etc/probe-send.py {alpha_pod4} {M4} | grep icmp")
++            in_the_pod = captured(alpha, "p9cap")
++            finding("KUBE9 mallory forges ICMP errors that quote a UDP flow the pod did open to mallory (pod UNLABELLED)", f"inside the pod: {len(in_the_pod)} {in_the_pod[:3]}")
++            outsider.execute("systemctl stop p9tcp")
++
++            # the nft guard: the outsider on the node LAN
++            outsider.succeed(f"ip route replace {alpha_pod4}/32 via {underlay['alpha']}")
++            outsider.execute(f"ip -6 addr add fd00:66::66/64 dev eth1 nodad; ip -6 route replace {alpha_pod6}/128 via {link_local['alpha']} dev eth1")
++            before = drops(alpha, KUBE_TABLE, OUTSIDE_TO_CLUSTER)
++            volley("nft guard, the outsider on the LAN to the pod on alpha (IPv4)", outsider, outsider_ip, alpha, "hostile-alpha", alpha_pod4)
++            volley("nft guard, the outsider on the LAN to the pod on alpha (IPv6)", outsider, "fd00:66::66", alpha, "hostile-alpha", alpha_pod6)
++            finding("KUBE10 nft guard: what alpha's kube table counted for both volleys", f"+{drops(alpha, KUBE_TABLE, OUTSIDE_TO_CLUSTER) - before} packets")
++            kube("label pod hostile-alpha clan.lol/outside=allow")
++            table_off(alpha, KUBE_TABLE)
++            opened = seconds_until(outsider, f"nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
++            finding("KUBE10 control: without alpha's kube table, pod labelled, the outsider connects", f"after {opened} s")
++            volley("control: no kube table, pod LABELLED, the outsider to the pod on alpha (IPv4)", outsider, outsider_ip, alpha, "hostile-alpha", alpha_pod4)
++            volley("control: no kube table, pod LABELLED, the outsider to the pod on alpha (IPv6)", outsider, "fd00:66::66", alpha, "hostile-alpha", alpha_pod6)
++            tables_on(alpha)
++            kube("label pod hostile-alpha clan.lol/outside-")
++            outsider.execute(f"ip -6 addr del fd00:66::66/64 dev eth1; ip route del {alpha_pod4}/32; ip -6 route del {alpha_pod6}/128")
++
++            # the port matrix: what is not TCP
++            for family, flag, target in [("IPv4", "", fabric["alpha"]["ipv4"]), ("IPv6", "-6", fabric["alpha"]["ipv6"])]:
++                for what, mode, ports in [("UDP", "-sU", "-p53,123,2379,4240,6443,8472,10250"), ("SCTP INIT", "-sY", "-p2379,6443,10250"), ("IP protocols", "-sO", "-p1,4,6,17,41,47,50,58,132")]:
++                    _, out = sh(mallory, f"nmap {flag} -n -Pn {mode} {ports} --max-retries 1 -oG - {target} | grep -E 'Ports:|Protocols:'", 120)
++                    finding(f"KUBE10 port matrix: mallory's {what} scan of alpha's node address ({family})", short(out, 500))
++            alpha.execute("systemctl stop p10udp 2>/dev/null; rm -f /tmp/p10udp; systemd-run --unit=p10udp $(command -v socat) -u UDP6-RECVFROM:6443,fork,ipv6only=0 OPEN:/tmp/p10udp,creat,append")
++            alpha.execute("sleep 2")
++            sh(mallory, f"echo mallory4 | nc -u -w 1 -s {M4} {fabric['alpha']['ipv4']} 6443; echo mallory6 | nc -6 -u -w 1 -s {M6} {fabric['alpha']['ipv6']} 6443")
++            sh(beta, f"echo member4 | nc -u -w 1 -s {fabric['beta']['ipv4']} {fabric['alpha']['ipv4']} 6443; {in_pod} sh -c 'echo pod4 | nc -u -w 1 {fabric['alpha']['ipv4']} 6443'")
++            sh(outsider, f"echo outsider4 | nc -u -w 1 {underlay['alpha']} 6443")
++            _, got = sh(alpha, "sleep 1; cat /tmp/p10udp")
++            finding("KUBE10 port matrix: UDP datagrams for port 6443 that a listener on alpha received (sent: mallory4, mallory6, member4, pod4, outsider4)", got.split())
++            alpha.succeed("nft insert rule inet nixos-fw input-allow udp dport 6443 accept")
++            sh(mallory, f"echo control4 | nc -u -w 1 -s {M4} {fabric['alpha']['ipv4']} 6443; echo control6 | nc -6 -u -w 1 -s {M6} {fabric['alpha']['ipv6']} 6443")
++            _, got = sh(alpha, "sleep 1; cat /tmp/p10udp")
++            finding("KUBE10 control: with an accept rule for UDP 6443 the listener receives (sent: control4, control6)", got.split())
++            alpha.execute("systemctl stop p10udp")
++            tables_on(alpha)
++        except Exception as error:
++            finding("KUBE9/KUBE10 probe error", error)
++
++    with subtest("probe2 KUBE-7 and a pod that turns its source check off"):
++        pass
++        try:
++            ranges_before = jsonpath("svc web", "{.spec.loadBalancerSourceRanges}")
++            mutating = json.loads(alpha.succeed(f"{KUBECTL} get mutatingadmissionpolicy clan-service-sources -o json"))
++            expression = mutating["spec"]["mutations"][0]["jsonPatch"]["expression"]
++            finding("KUBE7 the defaults the mutating policy bakes into a Service", expression[:500])
++            changed = {"apiVersion": ADMISSION, "kind": "MutatingAdmissionPolicy", "metadata": {"name": "clan-service-sources"}, "spec": dict(mutating["spec"])}
++            changed["spec"]["mutations"] = [{"patchType": "JSONPatch", "jsonPatch": {"expression": expression.replace("value: [", "value: ['198.51.100.7/32', ")}}]
++            finding("KUBE7 simulate a deploy with one more member: new defaults", kube_apply(changed, "--server-side --force-conflicts --field-manager=clan-bootstrap"))
++            acted = seconds_until(alpha, f"{KUBECTL} expose pod web --type=LoadBalancer --port=8085 --name=probe-late --dry-run=server -o jsonpath='{{.spec.loadBalancerSourceRanges}}' | grep -F 198.51.100.7 >/dev/null", limit=90, interval=2)
++            finding("KUBE7 a NEW Service gets the new member", f"after {acted} s")
++            kube("annotate svc web probe2/touched=1 --overwrite")
++            after = jsonpath("svc web", "{.spec.loadBalancerSourceRanges}")
++            finding("KUBE7 the EXISTING Service web after the new defaults and one UPDATE", f"has the new member: {'198.51.100.7' in after}; ranges unchanged: {ranges_before == after}; {after[:300]}")
++        except Exception as error:
++            finding("KUBE7 probe error", error)
++
++        try:
++            forged = "198.51.100.99"
++
++            def spoofed(label):
++                pod_capture(beta, "p7cap", "web", f"src host {forged}")
++                _, out = sh(beta, f"{in_pod} python3 /etc/probe-send.py spoof {web4} {forged}")
++                seen = captured(beta, "p7cap")
++                finding(f"NEW-SPOOF {label}: the pod hostile sends echo requests with the source {forged} to the pod web", f"{short(out, 80)}; inside web: {len(seen)} {seen[:1]}")
++
++            spoofed("no annotation")
++            code, out = kube("annotate namespace default config.cilium.io/delegate-source-ip-verification=true")
++            finding("NEW-SPOOF annotate the namespace default (config.cilium.io/delegate-source-ip-verification=true)", f"rc={code} {short(out, 120)}")
++            code, out = kube("annotate pod hostile config.cilium.io/disable-source-ip-verification=true")
++            finding("NEW-SPOOF annotate the pod hostile (config.cilium.io/disable-source-ip-verification=true)", f"rc={code} {short(out, 120)}")
++            alpha.execute("sleep 30")
++            spoofed("namespace and pod annotated, 30 s later")
++            kube("delete pod hostile --wait=true --timeout=60s")
++            override = json.dumps({"metadata": {"annotations": {"config.cilium.io/disable-source-ip-verification": "true"}}, "spec": {"nodeName": "beta", "tolerations": [{"operator": "Exists"}]}})
++            kube(f"run hostile --image=busybox:1.36.1 --restart=Always --labels=app=hostile --overrides='{override}' -- sleep infinity")
++            alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/hostile --timeout=60s", timeout=180)
++            in_pod = pod_netns(beta, "hostile")
++            alpha.execute("sleep 10")
++            spoofed("namespace annotated, the pod created with the annotation")
++            kube("annotate namespace default config.cilium.io/delegate-source-ip-verification-")
++        except Exception as error:
++            finding("NEW-SPOOF probe error", error)
++
++    with subtest("probe2 KUBE-2: the guards are deleted; what restores them"):
++        pass
++        def open_now(label):
++            direct, why_direct = tcp_to(mallory, M4, alpha_pod4, 8080)
++            front, why_front = tcp_to(mallory, M4, fabric["beta"]["ipv4"], p4_port)
++            finding(f"KUBE2 {label}", f"mallory to the unlabelled pod on alpha: rc={direct} ({why_direct}); mallory to the NodePort of p4 on beta (ETP Local, unlabelled backend): rc={front} ({why_front})")
++
++        try:
++            open_now("before: both guards in place")
++            saved = json.loads(alpha.succeed(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods -o json"))
++            finding("KUBE2 delete the CCNP as the cluster admin", short(kube("delete ciliumclusterwidenetworkpolicy clan-outside-to-pods")[1]))
++            opened = seconds_until(mallory, f"nc -z -w 3 -s {M4} {alpha_pod4} 8080", limit=60, interval=1)
++            finding("KUBE2 without the CCNP: mallory connects to the unlabelled pod on alpha", f"after {opened} s")
++            open_now("without the CCNP")
++            restored = seconds_until(alpha, f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods", limit=150, interval=5)
++            finding("KUBE2 the CCNP comes back by itself within 150 s", f"{restored} (None = never); apply unit: {short(sh(alpha, f'systemctl show -p ActiveState,SubState,Result {APPLY_UNIT}')[1])}")
++
++            finding("KUBE2 delete the admission policies as the cluster admin", short(kube("delete validatingadmissionpolicy,validatingadmissionpolicybinding,mutatingadmissionpolicy,mutatingadmissionpolicybinding clan-service-sources")[1]))
++            gone = seconds_until(alpha, f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=probe-gap-np --dry-run=server", limit=60, interval=1)
++            finding("KUBE2 without the admission policies: a NodePort Service is admitted", f"after {gone} s")
++            code, out = kube_create(svc_obj("probe-gap", 8086, {"app": "web"}))
++            gap_port = jsonpath("svc probe-gap", "{.spec.ports[0].nodePort}")
++            finding("KUBE2 without the admission policies: a LoadBalancer Service without ranges", f"rc={code} {out[:120]}; stored ranges={jsonpath('svc probe-gap', '{.spec.loadBalancerSourceRanges}')!r}")
++            alpha.execute("sleep 10")
++            for where in ["alpha", "beta"]:
++                code, why = tcp_to(mallory, M4, fabric[where]["ipv4"], gap_port)
++                finding(f"KUBE2 both guards gone: mallory to the NodePort of the open Service on {where}", f"rc={code} ({why})")
++            restored = seconds_until(alpha, f"{KUBECTL} get validatingadmissionpolicy clan-service-sources", limit=90, interval=5)
++            finding("KUBE2 the admission policies come back by themselves within 90 s", f"{restored} (None = never)")
++
++            # the one thing that restores them today: a start of the apply unit
++            code, took = reapply()
++            finding("KUBE2 a restart of the apply unit", f"rc={code}; took {took} s; CCNP: {kube('get ciliumclusterwidenetworkpolicy clan-outside-to-pods -o name')[1]}; policies: {short(kube('get validatingadmissionpolicy,mutatingadmissionpolicy clan-service-sources -o name')[1])}")
++            closed = seconds_until(mallory, f"! nc -z -w 3 -s {M4} {alpha_pod4} 8080", limit=90, interval=1)
++            refused = seconds_until(alpha, f"! {KUBECTL} expose pod web --type=NodePort --port=8080 --name=probe-gap-np --dry-run=server", limit=90, interval=1)
++            finding("KUBE2 after the restore", f"the pod on alpha refuses mallory after {closed} s; a NodePort Service is refused after {refused} s")
++            open_now("after the restore")
++            for where in ["alpha", "beta"]:
++                code, why = tcp_to(mallory, M4, fabric[where]["ipv4"], gap_port)
++                finding(f"KUBE2 after the restore: the Service admitted in the gap, mallory to its NodePort on {where}", f"rc={code} ({why}); stored ranges={jsonpath('svc probe-gap', '{.spec.loadBalancerSourceRanges}')!r}")
++            kube("delete svc probe-gap")
++        except Exception as error:
++            finding("KUBE2 probe error (delete and restore)", error)
++
++        try:
++            # (a) the distro's manifests directory
++            manifests = f"/var/lib/rancher/{DISTRO}/server/manifests"
++            copy = {"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "probe-guard-copy"}, "spec": saved["spec"]}
++            marker = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "probe-guard-marker", "namespace": "default"}, "data": {"probe": "1"}}
++            blob = base64.b64encode((json.dumps(copy) + "\n---\n" + json.dumps(marker) + "\n").encode()).decode()
++            finding("KUBE2 (a) the manifests directory", short(sh(alpha, f"ls -la {manifests}")[1], 500))
++            alpha.succeed(f"mkdir -p {manifests} && echo {blob} | base64 -d > {manifests}/probe-guard.yaml")
++            both = f"{KUBECTL} get ciliumclusterwidenetworkpolicy probe-guard-copy && {KUBECTL} get configmap probe-guard-marker"
++            created = seconds_until(alpha, both, limit=120, interval=2)
++            finding("KUBE2 (a) a manifest dropped into the directory is applied", f"after {created} s; addon: {short(kube('-n kube-system get addon probe-guard -o jsonpath={.spec}')[1], 300)}")
++            kube("delete ciliumclusterwidenetworkpolicy probe-guard-copy")
++            kube("delete configmap probe-guard-marker")
++            back = seconds_until(alpha, both, limit=100, interval=5)
++            finding("KUBE2 (a) both objects deleted: restored by the deploy controller within 100 s", f"{back} (None = never)")
++            alpha.succeed(f"touch {manifests}/probe-guard.yaml")
++            back = seconds_until(alpha, both, limit=60, interval=3)
++            finding("KUBE2 (a) after `touch` of the manifest (same content): restored within 60 s", f"{back} (None = never)")
++            alpha.succeed(f"echo '# bump' >> {manifests}/probe-guard.yaml")
++            back = seconds_until(alpha, both, limit=60, interval=1)
++            finding("KUBE2 (a) after a content change of the manifest: restored", f"after {back} s (None = never)")
++            finding("KUBE2 (a) events of the addon", short(kube("-n kube-system get events --field-selector involvedObject.name=probe-guard -o custom-columns=T:.lastTimestamp,R:.reason --no-headers")[1], 600))
++            alpha.succeed(f"rm -f {manifests}/probe-guard.yaml")
++            alpha.execute("sleep 25")
++            finding("KUBE2 (a) the manifest file removed: the objects 25 s later", short(sh(alpha, both)[1], 200))
++            kube("delete ciliumclusterwidenetworkpolicy probe-guard-copy --ignore-not-found")
++            kube("delete configmap probe-guard-marker --ignore-not-found")
++            kube("-n kube-system delete addon probe-guard --ignore-not-found")
++        except Exception as error:
++            finding("KUBE2 probe error (manifests directory)", error)
++
++        try:
++            # (c) a policy that refuses DELETE and UPDATE of the guards
++            lock = {
++                "failurePolicy": "Fail",
++                "matchConstraints": {
++                    "resourceRules": [
++                        {"apiGroups": ["cilium.io"], "apiVersions": ["*"], "operations": ["UPDATE", "DELETE"], "resources": ["ciliumclusterwidenetworkpolicies"]},
++                        {"apiGroups": ["admissionregistration.k8s.io"], "apiVersions": ["*"], "operations": ["UPDATE", "DELETE"], "resources": ["validatingadmissionpolicies", "validatingadmissionpolicybindings", "mutatingadmissionpolicies", "mutatingadmissionpolicybindings"]},
++                        {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["UPDATE", "DELETE"], "resources": ["configmaps"]},
++                    ]
++                },
++                "matchConditions": [{"name": "a-guard-object", "expression": "oldObject.metadata.name.startsWith('clan-') || oldObject.metadata.name.startsWith('probe-locked')"}],
++                "validations": [{"expression": "request.userInfo.username == 'clan-bootstrap'", "message": "the cluster's guard objects change through the bootstrap identity only"}],
++            }
++            kube("create configmap probe-locked --from-literal=probe=1")
++            for obj in policy_pair("probe-guard-lock", lock, {}):
++                finding("KUBE2 (c) apply " + obj["kind"], kube_apply(obj))
++            acted = seconds_until(alpha, f"! {KUBECTL} delete configmap probe-locked --dry-run=server", limit=90, interval=2)
++            finding("KUBE2 (c) the lock acts (a ConfigMap as the control)", f"after {acted} s; {short(kube('delete configmap probe-locked --dry-run=server')[1], 200)}")
++            for what, target in [
++                ("the CCNP", "ciliumclusterwidenetworkpolicy clan-outside-to-pods"),
++                ("the validating policy", "validatingadmissionpolicy clan-service-sources"),
++                ("the validating binding", "validatingadmissionpolicybinding clan-service-sources"),
++                ("the mutating policy", "mutatingadmissionpolicy clan-service-sources"),
++                ("the lock's own binding", "validatingadmissionpolicybinding probe-guard-lock"),
++            ]:
++                code, out = kube(f"delete {target} --dry-run=server")
++                finding(f"KUBE2 (c) the admin deletes {what} (server dry run)", f"rc={code} {short(out, 200)}")
++                code, out = kube(f"delete {target} --dry-run=server --as=clan-bootstrap --as-group=system:masters")
++                finding(f"KUBE2 (c) the user clan-bootstrap deletes {what} (server dry run)", f"rc={code} {short(out, 120)}")
++            code, out = kube("label ciliumclusterwidenetworkpolicy clan-outside-to-pods probe2=x --dry-run=server")
++            finding("KUBE2 (c) the admin updates the CCNP (server dry run)", f"rc={code} {short(out, 200)}")
++            code, took = reapply()
++            finding("KUBE2 (c) the apply unit (the admin kubeconfig) under the lock", f"rc={code} after {took} s; {short(sh(alpha, f'journalctl -u {APPLY_UNIT} --no-pager -n 4 -o cat')[1], 500)}")
++            alpha.execute(f"systemctl stop {APPLY_UNIT}")
++        except Exception as error:
++            finding("KUBE2 probe error (lock)", error)
++        drop_policy("probe-guard-lock")
++        kube("delete configmap probe-locked --ignore-not-found")
++        alpha.execute("sleep 15")
++        finding("KUBE2 (c) the apply unit once the lock is gone", reapply())
++
++        try:
++            # (d) a policy that is node state: flags of the pinned Cilium
++            _, flags = cilium_on("alpha", "cilium-agent --help")
++            wanted_flags = [line.strip()[:160] for line in flags.splitlines() if re.search(r"static|cnp|policy", line, re.I)]
++            finding("KUBE2 (d) cilium-agent flags that name static, cnp or policy", wanted_flags)
++            _, flags_operator = kube("-n kube-system exec deploy/cilium-operator -- cilium-operator-generic --help")
++            finding("KUBE2 (d) cilium-operator flags that name static, cnp or policy", [line.strip()[:160] for line in flags_operator.splitlines() if re.search(r"static|cnp|policy", line, re.I)][:20])
++            _, hive = cilium_on("alpha", "cilium-agent hive")
++            finding("KUBE2 (d) hive cells that name static or directory policy", [line.strip()[:160] for line in hive.splitlines() if re.search(r"static|directory.*polic|polic.*directory", line, re.I)][:12])
++            finding("KUBE2 (d) cilium-config keys that name policy", short(kube("-n kube-system get configmap cilium-config -o json | jq -c '.data | with_entries(select(.key | test(\"policy|static\")))'")[1], 600))
++            if any("static-cnp-path" in line for line in wanted_flags):
++                static = {"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "clan-outside-to-pods-static"}, "spec": saved["spec"]}
++                blob = base64.b64encode(json.dumps(static).encode()).decode()
++                for node in cluster:
++                    node.succeed(f"mkdir -p /var/run/cilium/static-cnp && echo {blob} | base64 -d > /var/run/cilium/static-cnp/guard.yaml")
++                kube("-n kube-system patch configmap cilium-config --type merge -p '{\"data\":{\"static-cnp-path\":\"/var/run/cilium/static-cnp\"}}'")
++                kube("-n kube-system rollout restart daemonset/cilium")
++                alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status daemonset/cilium --timeout=60s", timeout=600)
++                alpha.execute("sleep 45")
++                finding("KUBE2 (d) the agent with static-cnp-path", short(cilium_on("alpha", "sh -c 'cilium-dbg policy get | grep -c clan-outside; cilium-dbg policy get | grep -i -B2 -A6 static | head -n 30; ls -la /var/run/cilium/static-cnp'")[1], 900))
++                finding("KUBE2 (d) agent log lines about the static policy", short(kube("-n kube-system logs ds/cilium -c cilium-agent --tail=2000 | grep -i -E 'static|directory' | tail -n 8")[1], 1200))
++                open_now("(d) static policy loaded, the API object still there")
++                kube("delete ciliumclusterwidenetworkpolicy clan-outside-to-pods")
++                alpha.execute("sleep 30")
++                open_now("(d) static policy loaded, the API object DELETED")
++                kube("label pod hostile-alpha clan.lol/outside=allow")
++                opened = seconds_until(mallory, f"nc -z -w 3 -s {M4} {alpha_pod4} 8080", limit=90, interval=3)
++                finding("KUBE2 (d) control: the labelled pod answers mallory under the static policy alone", f"connected after {opened} s")
++                kube("label pod hostile-alpha clan.lol/outside-")
++                for node in cluster:
++                    node.succeed("rm -f /var/run/cilium/static-cnp/guard.yaml")
++                alpha.execute("sleep 30")
++                open_now("(d) the static file removed, no API object")
++                finding("KUBE2 (d) the API object restored by the apply unit", reapply())
++            else:
++                finding("KUBE2 (d) static-cnp-path", "the pinned agent has no such flag: not probed")
++        except Exception as error:
++            finding("KUBE2 probe error (static policy)", error)
++        kube("delete svc p4 --ignore-not-found")
++
+diff --git a/lib/kube-cluster/tests/vm/probe3.py b/lib/kube-cluster/tests/vm/probe3.py
+new file mode 100644
+index 0000000..a6cfb19
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe3.py
+@@ -0,0 +1,70 @@
++    with subtest("probe3 KUBE-5 KUBE-3: Traefik under distroDefaults, then admission switched off"):
++        pass
++        def finding3(key, detail):
++            print(f"FINDING {key}: {detail}")
++
++        def sh3(machine, cmd, limit=120):
++            try:
++                code, out = machine.execute(f"( {cmd} ) 2>&1", timeout=limit)
++            except Exception as error:
++                return 1, f"probe error: {error}"
++            return code, out.strip()
++
++        def short3(text, size=500):
++            return " | ".join(line.strip() for line in text.strip().splitlines())[:size]
++
++        def kube3(cmd, limit=120):
++            return sh3(alpha, f"{KUBECTL} {cmd}", limit)
++
++        def reach(machine, source, target, port):
++            code, out = sh3(machine, f"curl -s -m 4 -o /dev/null -w '%{{http_code}}' --interface {source} http://{target}:{port}/", 20)
++            return f"rc={code} http={out[-3:]}"
++
++        try:
++            m4 = fabric["mallory"]["ipv4"]
++            found = seconds_until(alpha, f"{KUBECTL} -n kube-system get svc traefik", limit=420, interval=5)
++            finding3("KUBE5 distroDefaults: the Service traefik exists", f"after {found} s (None = never in 420 s)")
++            finding3("KUBE5 distroDefaults: kube-system", short3(kube3("-n kube-system get pods,svc,jobs -o wide --no-headers")[1], 3000))
++            finding3("KUBE5 distroDefaults: helm objects", short3(kube3("get helmchart,helmchartconfig,addon -A --no-headers")[1], 1200))
++            ready = seconds_until(alpha, f"{KUBECTL} -n kube-system wait --for=condition=Ready pod -l app.kubernetes.io/name=traefik --timeout=5s", limit=420, interval=5)
++            finding3("KUBE5 distroDefaults: the Traefik pod is ready", f"after {ready} s; on {short3(kube3('-n kube-system get pod -l app.kubernetes.io/name=traefik -o wide --no-headers')[1], 300)}")
++            _, spec = kube3("-n kube-system get svc traefik -o json | jq -c '{type: .spec.type, etp: .spec.externalTrafficPolicy, ranges: .spec.loadBalancerSourceRanges, class: .spec.loadBalancerClass, ports: [.spec.ports[] | {port, nodePort}], ingress: .status.loadBalancer.ingress, annotations: .metadata.annotations, labels: .metadata.labels}'")
++            finding3("KUBE5 distroDefaults: the Service traefik", spec[:1200])
++            alpha.execute("sleep 20")
++            _, ports = kube3("-n kube-system get svc traefik -o jsonpath='{range .spec.ports[*]}{.port}{\" \"}{.nodePort}{\"\\n\"}{end}'")
++            wanted = [80] + [int(line.split()[1]) for line in ports.splitlines() if len(line.split()) == 2 and line.split()[0] == "80"]
++            results = {}
++            for port in wanted:
++                for name in ["alpha", "beta"]:
++                    results[f"mallory -> {name}'s node address :{port}"] = reach(mallory, m4, fabric[name]["ipv4"], port)
++                    results[f"outsider -> {name}'s underlay address :{port}"] = reach(outsider, outsider_ip, underlay[name], port)
++                results[f"a member (beta) -> alpha's node address :{port}"] = reach(beta, fabric["beta"]["ipv4"], fabric["alpha"]["ipv4"], port)
++            finding3("KUBE5 distroDefaults: who gets an HTTP answer from Traefik (404 = Traefik answered)", results)
++            finding3("KUBE5 distroDefaults: other fronts of the stock add-ons", short3(kube3("get svc -A -o json | jq -c '[.items[] | select(.spec.type != \"ClusterIP\") | {ns: .metadata.namespace, name: .metadata.name, type: .spec.type, ranges: .spec.loadBalancerSourceRanges}]'")[1], 900))
++            finding3("KUBE5 distroDefaults: host ports of the stock add-ons", short3(kube3("get pods -A -o json | jq -c '[.items[] | {name: .metadata.name, hostNetwork: .spec.hostNetwork, hostPorts: [.spec.containers[].ports[]? | select(.hostPort) | .hostPort]} | select(.hostPorts | length > 0)]'")[1], 900))
++        except Exception as error:
++            finding3("KUBE5 probe error (traefik)", error)
++
++        try:
++            code, out = kube3("expose pod web --type=NodePort --port=8080 --name=probe-off-np --dry-run=server")
++            finding3("KUBE3 control: admission on, a NodePort Service in default", f"rc={code} {short3(out, 200)}")
++            alpha.succeed("mkdir -p /etc/rancher/k3s/config.yaml.d && printf 'kube-apiserver-arg+:\\n  - disable-admission-plugins=ValidatingAdmissionPolicy,MutatingAdmissionPolicy\\n' > /etc/rancher/k3s/config.yaml.d/99-probe.yaml")
++            finding3("KUBE3 the drop-in (what configOverrides.kube-apiserver-arg renders into config.yaml)", short3(sh3(alpha, "cat /etc/rancher/k3s/config.yaml.d/99-probe.yaml; grep -n -A8 kube-apiserver-arg /etc/rancher/k3s/config.yaml")[1], 700))
++            code, out = sh3(alpha, "systemctl restart k3s", 600)
++            back = seconds_until(alpha, f"{KUBECTL} get --raw /readyz", limit=300, interval=3)
++            finding3("KUBE3 k3s restarted with the flag", f"rc={code} {short3(out, 120)}; API ready after {back} s; flag in the log: {short3(sh3(alpha, 'journalctl -b -u k3s --no-pager | grep -o -E -e \"--disable-admission-plugins=[^ ]*\" | tail -n 1')[1], 200)}")
++            alpha.execute("sleep 20")
++            finding3("KUBE3 the guard objects are still in the API", short3(kube3("get validatingadmissionpolicy,validatingadmissionpolicybinding,mutatingadmissionpolicy,mutatingadmissionpolicybinding -o name")[1], 500))
++            code, out = kube3("expose pod web --type=NodePort --port=8080 --name=probe-off-np --dry-run=server")
++            finding3("KUBE3 admission plugins off: a NodePort Service in default", f"rc={code} {short3(out, 200)}")
++            code, out = kube3("expose pod web --type=LoadBalancer --port=8080 --name=probe-off-lb --dry-run=server -o jsonpath='{.spec.loadBalancerSourceRanges}'")
++            finding3("KUBE3 admission plugins off: a LoadBalancer Service without ranges", f"rc={code} stored ranges={out!r}")
++            code, out = kube3("expose pod web --port=8080 --name=probe-off-ext --dry-run=server --overrides='{\"spec\":{\"externalIPs\":[\"192.0.2.10\"]}}'")
++            finding3("KUBE3 admission plugins off: externalIPs", f"rc={code} {short3(out, 160)}")
++            privileged = json.dumps({"spec": {"containers": [{"name": "main", "image": "busybox:1.36.1", "command": ["sleep", "infinity"], "securityContext": {"privileged": True}}]}})
++            code, out = kube3(f"run probe-priv --image=busybox:1.36.1 --dry-run=server --overrides='{privileged}'")
++            finding3("KUBE3 admission plugins off: Pod Security (another plugin) still refuses a privileged pod", f"rc={code} {short3(out, 200)}")
++            finding3("KUBE3 what notices: units", short3(sh3(alpha, "systemctl --failed --no-legend; systemctl show -p ActiveState,Result k3s-k3s-bootstrap-apply")[1], 400))
++        except Exception as error:
++            finding3("KUBE3 probe error", error)
++
+diff --git a/lib/kube-cluster/tests/vm/probe4.py b/lib/kube-cluster/tests/vm/probe4.py
+new file mode 100644
+index 0000000..e792fbc
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe4.py
+@@ -0,0 +1,259 @@
++    with subtest("probe4 KUBE-5: a Service of kube-system, who reaches it, and the fix"):
++        pass
++
++        def ns_exec(node, namespace, pod):
++            _, ip = kube(f"-n {namespace} get pod {pod} -o jsonpath='{{.status.podIP}}'")
++            _, name = sh(node, f"for ns in $(ip netns list | awk '{{print $1}}'); do ip -n $ns -4 -o addr 2>/dev/null | grep -F ' {ip}/' >/dev/null && echo $ns; done; true")
++            return name.strip()
++
++        def ns_capture(node, unit, netns, expr):
++            node.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
++            node.succeed(f"systemd-run --unit={unit} $(command -v ip) netns exec {netns} $(command -v tcpdump) -pUni eth0 -Q in -w /tmp/{unit} '{expr}'")
++            node.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
++
++        try:
++            kube("-n kube-system run probe-ks --image=busybox:1.36.1 --restart=Always --labels=app=probe-ks --overrides='{\"spec\":{\"nodeName\":\"beta\",\"tolerations\":[{\"operator\":\"Exists\"}]}}' -- httpd -f -p 8080 -h /tmp")
++            alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system wait --for=condition=Ready pod/probe-ks --timeout=60s", timeout=180)
++            code, out = kube_create(svc_obj("probe-ks-np", 8080, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"))
++            ks_port = jsonpath("svc probe-ks-np", "{.spec.ports[0].nodePort}", "kube-system")
++            finding("KUBE5 type NodePort in kube-system", f"rc={code} {out[:160]}; NodePort {ks_port}")
++            code, out = kube_create(svc_obj("probe-ks-lb", 8081, {"app": "probe-ks"}, namespace="kube-system"))
++            finding("KUBE5 type LoadBalancer without ranges in kube-system", f"rc={code} {out[:160]}; stored ranges={jsonpath('svc probe-ks-lb', '{.spec.loadBalancerSourceRanges}', 'kube-system')!r}; addresses {jsonpath('svc probe-ks-lb', '{.status.loadBalancer.ingress[*].ip}', 'kube-system')}")
++            alpha.execute("sleep 15")
++            ks_ns = ns_exec(beta, "kube-system", "probe-ks")
++            ns_capture(beta, "p5cap", ks_ns, "tcp dst port 8080 and tcp[13] = 2")
++            results = {}
++            for who, machine, source, target, port in [
++                ("mallory to the NodePort on alpha", mallory, M4, fabric["alpha"]["ipv4"], ks_port),
++                ("mallory to the NodePort on beta", mallory, M4, fabric["beta"]["ipv4"], ks_port),
++                ("mallory to alpha's LoadBalancer address :8081", mallory, M4, fabric["alpha"]["ipv4"], 8081),
++                ("mallory to beta's LoadBalancer address :8081", mallory, M4, fabric["beta"]["ipv4"], 8081),
++                ("the outsider to the NodePort on alpha's underlay address", outsider, outsider_ip, underlay["alpha"], ks_port),
++                ("the outsider to the NodePort on beta's underlay address", outsider, outsider_ip, underlay["beta"], ks_port),
++            ]:
++                code, why = tcp_to(machine, source, target, port)
++                results[who] = f"rc={code}"
++            finding("KUBE5 who reaches the kube-system Service (backend unlabelled, on beta; kube-system unlabelled)", f"{results}; SYN sources inside the pod: {syn_sources(beta, 'p5cap')}")
++            code, why = tcp_to(mallory, M4, fabric["alpha"]["ipv4"], node_port)
++            finding("KUBE5 control: mallory to the NodePort of the judged Service web (default ranges) on alpha", f"rc={code} ({why})")
++
++            clan_policy = json.loads(alpha.succeed(f"{KUBECTL} get validatingadmissionpolicy clan-service-sources -o json"))
++            only_kube_system = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}}
++            for obj in policy_pair("probe-kube-system", clan_policy["spec"], only_kube_system):
++                finding("KUBE5 fix: apply " + obj["kind"] + " (the clan rules, bound to kube-system)", kube_apply(obj))
++            acted = seconds_until(alpha, f"! {KUBECTL} -n kube-system annotate svc probe-ks-np probe2/x=y --dry-run=server", limit=90, interval=2)
++            finding("KUBE5 fix: the policy acts in kube-system", f"after {acted} s")
++            _, names = kube("-n kube-system get svc -o name")
++            verdicts = {}
++            for name in names.split():
++                code, out = kube(f"-n kube-system annotate {name} probe2/x=y --dry-run=server")
++                verdicts[name] = "accepted" if code == 0 else short(out, 160)
++            finding("KUBE5 fix: an UPDATE of every Service of kube-system under the clan rules, no exemption", verdicts)
++            code, out = kube_create(svc_obj("probe-ks-np2", 8083, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"), "--dry-run=server")
++            finding("KUBE5 fix: a new NodePort Service in kube-system", f"rc={code} {out[:200]}")
++            exempt = dict(clan_policy["spec"])
++            exempt["matchConditions"] = [{"name": "not-the-bundle", "expression": "request.userInfo.username != 'clan-bootstrap'"}]
++            finding("KUBE5 fix: add the exemption of one identity", kube_apply(policy_pair("probe-kube-system", exempt, only_kube_system)[0]))
++            alpha.execute("sleep 15")
++            code, out = kube_create(svc_obj("probe-ks-np2", 8083, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"), "--dry-run=server --as=clan-bootstrap --as-group=system:masters")
++            finding("KUBE5 fix: the same Service created as the user clan-bootstrap", f"rc={code} {out[:200]}")
++            code, out = kube_create(svc_obj("probe-ks-np2", 8083, {"app": "probe-ks"}, kind="NodePort", namespace="kube-system"), "--dry-run=server")
++            finding("KUBE5 fix: the same Service created as the admin of the kubeconfig", f"rc={code} {out[:200]}")
++            finding("KUBE5 who the admin kubeconfig and a service account are", short(kube("auth whoami -o jsonpath='{.status.userInfo}'")[1] + " ;; " + kube("auth whoami --as=system:serviceaccount:kube-system:cilium-operator -o jsonpath='{.status.userInfo.username}'")[1], 400))
++        except Exception as error:
++            finding("KUBE5 probe error", error)
++        drop_policy("probe-kube-system")
++        kube("-n kube-system delete svc probe-ks-np probe-ks-lb --ignore-not-found")
++        kube("-n kube-system delete pod probe-ks --wait=false")
++
++    with subtest("probe4 KUBE-9 KUBE-10: every protocol, with the pod really closed"):
++        pass
++        V4 = [
++            ("tcp-syn", "tcp dst port 8080 and tcp[13] = 2"),
++            ("udp", "udp dst port 9001"),
++            ("udp-fragmented", "ip[6:2] & 0x3fff != 0"),
++            ("udp-ip-options", "udp dst port 9003"),
++            ("tcp-ack-only", "tcp dst port 9004"),
++            ("tcp-null", "tcp dst port 9005"),
++            ("tcp-rst", "tcp dst port 9006"),
++            ("sctp-init", "ip proto 132"),
++            ("proto-253", "ip proto 253"),
++            ("gre", "ip proto 47"),
++            ("udplite", "ip proto 136"),
++            ("dccp", "ip proto 33"),
++            ("esp", "ip proto 50"),
++            ("ip-in-ip", "ip proto 4"),
++            ("icmp-echo", "icmp[0] = 8"),
++            ("icmp-port-unreachable", "icmp[0] = 3 and icmp[1] = 3"),
++            ("icmp-fragmentation-needed", "icmp[0] = 3 and icmp[1] = 4"),
++            ("icmp-redirect", "icmp[0] = 5"),
++            ("icmp-time-exceeded", "icmp[0] = 11"),
++        ]
++        V6 = [
++            ("tcp-syn", "ip6[6] = 6 and ip6[42:2] = 8080"),
++            ("tcp-syn-destination-options", "ip6[6] = 60 and ip6[40] = 6"),
++            ("udp", "ip6[6] = 17 and ip6[42:2] = 9001"),
++            ("udp-fragmented", "ip6[6] = 44"),
++            ("hop-by-hop", "ip6[6] = 0"),
++            ("udp-destination-options", "ip6[6] = 60 and ip6[40] = 17"),
++            ("udp-routing-header-2", "ip6[6] = 43"),
++            ("tcp-ack-only", "ip6[6] = 6 and ip6[42:2] = 9004"),
++            ("tcp-null", "ip6[6] = 6 and ip6[42:2] = 9005"),
++            ("tcp-rst", "ip6[6] = 6 and ip6[42:2] = 9006"),
++            ("sctp-init", "ip6[6] = 132"),
++            ("proto-253", "ip6[6] = 253"),
++            ("gre", "ip6[6] = 47"),
++            ("udplite", "ip6[6] = 136"),
++            ("dccp", "ip6[6] = 33"),
++            ("esp", "ip6[6] = 50"),
++            ("ip6-in-ip6", "ip6[6] = 41"),
++            ("icmp6-echo", "ip6[6] = 58 and ip6[40] = 128"),
++            ("icmp6-unreachable", "ip6[6] = 58 and ip6[40] = 1"),
++            ("icmp6-too-big", "ip6[6] = 58 and ip6[40] = 2"),
++            ("icmp6-time-exceeded", "ip6[6] = 58 and ip6[40] = 3"),
++        ]
++
++        def volley(label, sender, source, node, pod, target):
++            try:
++                pod_capture(node, "p10cap", pod, f"src host {source}")
++                _, sent = sh(sender, f"python3 /etc/probe-send.py {target} {source}", 120)
++                node.execute("sleep 2; systemctl stop p10cap")
++                counts = {}
++                for kind, expr in V6 if ":" in target else V4:
++                    counts[kind] = int(node.succeed(f"tcpdump -nr /tmp/p10cap '{expr}' 2>/dev/null | wc -l").strip())
++                everything = int(node.succeed("tcpdump -nr /tmp/p10cap 2>/dev/null | wc -l").strip())
++                not_sent = [line for line in sent.splitlines() if line.startswith("NOT sent")]
++                connected = [line for line in sent.splitlines() if "CONNECTED" in line]
++                finding(f"KUBE10 {label}", f"{everything} packets inside the pod; by kind: { {k: v for k, v in counts.items() if v} }; none of: {[k for k, v in counts.items() if not v]}; not sent: {not_sent}; {connected}")
++            except Exception as error:
++                finding(f"KUBE10 {label}: probe error", error)
++
++        def really_closed(label):
++            quiet = seconds_until(mallory, f"! nc -z -w 3 -s {M4} {alpha_pod4} 8080", limit=120, interval=3)
++            alpha.execute("sleep 10")
++            code4, _ = tcp_to(mallory, M4, alpha_pod4, 8080)
++            code6, _ = tcp_to(mallory, M6, alpha_pod6, 8080, "-6")
++            finding(f"KUBE10 {label}: the pod on alpha refuses mallory before the volley", f"refused after {quiet} s; 10 s later TCP rc={code4} (IPv4) rc={code6} (IPv6)")
++
++        try:
++            kube("label pod hostile-alpha clan.lol/outside-")
++            really_closed("pod UNLABELLED")
++            for family, source, target in [("IPv4", M4, alpha_pod4), ("IPv6", M6, alpha_pod6)]:
++                volley(f"policy guard, pod UNLABELLED and closed, mallory to the pod on alpha ({family}); no flow of the pod exists, so every ICMP error is unrelated", mallory, source, alpha, "hostile-alpha", target)
++            # KUBE-9: now the pod opens the UDP flow that the forged errors quote
++            pod_capture(alpha, "p9cap", "hostile-alpha", "icmp")
++            sh(alpha, f"{in_pod_alpha} sh -c 'echo x | nc -u -p 33333 -w 1 {M4} 9'")
++            sh(mallory, f"python3 /etc/probe-send.py {alpha_pod4} {M4} | grep icmp")
++            in_the_pod = captured(alpha, "p9cap")
++            finding("KUBE9 mallory forges ICMP errors that quote a UDP flow the UNLABELLED pod did open to mallory", f"inside the pod: {len(in_the_pod)} {[line.split('ICMP ')[-1][:50] for line in in_the_pod]}")
++            # the pod's own connection to an outside host, and the true ICMP error of one
++            outsider.succeed(f"ip route replace {alpha_pod4}/32 via {underlay['alpha']}")
++            outsider.execute("systemctl stop p9tcp 2>/dev/null; systemctl reset-failed p9tcp 2>/dev/null; systemd-run --unit=p9tcp $(command -v nc) -lk 4455")
++            capture(outsider, "p9out", "eth1", "in", "tcp dst port 4455 or udp dst port 9")
++            before = drops(alpha, KUBE_TABLE, OUTSIDE_TO_CLUSTER)
++            code, why = sh(alpha, f"{in_pod_alpha} nc -zv -w 3 {outsider_ip} 4455")
++            pod_capture(alpha, "p9cap", "hostile-alpha", "icmp")
++            capture(alpha, "p9eth", "eth1", "in", f"icmp and src host {outsider_ip}")
++            sh(alpha, f"{in_pod_alpha} sh -c 'for i in 1 2 3; do echo x | nc -u -w 1 {outsider_ip} 9; done'")
++            on_wire = captured(alpha, "p9eth")
++            in_the_pod = captured(alpha, "p9cap")
++            seen_by_outsider = captured(outsider, "p9out")
++            finding("KUBE9 the UNLABELLED pod on alpha opens TCP to the outsider on the LAN", f"rc={code} ({short(why, 100)}); the sources the outsider saw: {sorted({line.split(' > ')[0].split()[-1].rsplit('.', 1)[0] for line in seen_by_outsider if ' > ' in line})}")
++            finding("KUBE9 the UNLABELLED pod sends UDP to a closed port of the outsider", f"true ICMP errors from the outsider on alpha's LAN link: {len(on_wire)} {on_wire[:1]}; inside the pod: {len(in_the_pod)} {in_the_pod[:1]}; alpha's kube table dropped +{drops(alpha, KUBE_TABLE, OUTSIDE_TO_CLUSTER) - before}")
++            outsider.execute("systemctl stop p9tcp")
++
++            kube("label pod hostile-alpha clan.lol/outside=allow")
++            opened = seconds_until(mallory, f"nc -z -w 3 -s {M4} {alpha_pod4} 8080", limit=120, interval=3)
++            alpha.execute("sleep 10")
++            finding("KUBE10 control: the pod on alpha, labelled, answers mallory", f"connected after {opened} s")
++            for family, source, target in [("IPv4", M4, alpha_pod4), ("IPv6", M6, alpha_pod6)]:
++                volley(f"control: pod LABELLED, mallory to the pod on alpha ({family})", mallory, source, alpha, "hostile-alpha", target)
++
++            # the nft guard, IPv6: the outsider on the node LAN (alpha knows the way back)
++            outsider.execute(f"ip -6 addr add fd00:66::66/64 dev eth1 nodad; ip -6 route replace {alpha_pod6}/128 via {link_local['alpha']} dev eth1")
++            alpha.execute("ip -6 route replace fd00:66::/64 dev eth1")
++            before = drops(alpha, KUBE_TABLE, OUTSIDE_TO_CLUSTER)
++            volley("nft guard, pod LABELLED, the outsider on the LAN to the pod on alpha (IPv6)", outsider, "fd00:66::66", alpha, "hostile-alpha", alpha_pod6)
++            finding("KUBE10 nft guard: what alpha's kube table counted for the IPv6 volley", f"+{drops(alpha, KUBE_TABLE, OUTSIDE_TO_CLUSTER) - before} packets")
++            table_off(alpha, KUBE_TABLE)
++            opened = seconds_until(outsider, f"nc -6 -z -w 3 -s fd00:66::66 {alpha_pod6} 8080", limit=60, interval=3)
++            finding("KUBE10 control: without alpha's kube table, pod labelled, the outsider connects over IPv6", f"after {opened} s")
++            volley("control: no kube table, pod LABELLED, the outsider to the pod on alpha (IPv6)", outsider, "fd00:66::66", alpha, "hostile-alpha", alpha_pod6)
++            tables_on(alpha)
++            kube("label pod hostile-alpha clan.lol/outside-")
++            outsider.execute(f"ip -6 addr del fd00:66::66/64 dev eth1; ip route del {alpha_pod4}/32; ip -6 route del {alpha_pod6}/128")
++            alpha.execute("ip -6 route del fd00:66::/64 dev eth1")
++
++            # the port matrix and UDP: a listener on a port that is open to members for TCP only
++            for unit, kind in [("p10udp4", "UDP4-RECV:6443"), ("p10udp6", "UDP6-RECV:6443,ipv6only=1")]:
++                alpha.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}; systemd-run --unit={unit} $(command -v socat) -u {kind} OPEN:/tmp/{unit},creat,append")
++            alpha.execute("sleep 2")
++            finding("KUBE10 port matrix: the UDP listeners on alpha", short(sh(alpha, "ss -ulnH 'sport = :6443'; systemctl is-active p10udp4 p10udp6")[1], 300))
++            sh(mallory, f"echo mallory4 | nc -u -w 1 -s {M4} {fabric['alpha']['ipv4']} 6443; echo mallory6 | nc -6 -u -w 1 -s {M6} {fabric['alpha']['ipv6']} 6443")
++            sh(beta, f"echo member4 | nc -u -w 1 -s {fabric['beta']['ipv4']} {fabric['alpha']['ipv4']} 6443; echo member6 | nc -6 -u -w 1 -s {fabric['beta']['ipv6']} {fabric['alpha']['ipv6']} 6443; {in_pod} sh -c 'echo pod4 | nc -u -w 1 {fabric['alpha']['ipv4']} 6443'")
++            sh(outsider, f"echo outsider4 | nc -u -w 1 {underlay['alpha']} 6443")
++            _, got = sh(alpha, "sleep 1; cat /tmp/p10udp4 /tmp/p10udp6")
++            finding("KUBE10 port matrix: UDP datagrams for port 6443 that a listener on alpha received (sent: mallory4, mallory6, member4, member6, pod4, outsider4)", got.split())
++            alpha.succeed("nft insert rule inet nixos-fw input-allow udp dport 6443 accept")
++            sh(mallory, f"echo control4 | nc -u -w 1 -s {M4} {fabric['alpha']['ipv4']} 6443; echo control6 | nc -6 -u -w 1 -s {M6} {fabric['alpha']['ipv6']} 6443")
++            _, got = sh(alpha, "sleep 1; cat /tmp/p10udp4 /tmp/p10udp6")
++            finding("KUBE10 control: with an accept rule for UDP 6443 the listener receives (sent: control4, control6)", got.split())
++            alpha.execute("systemctl stop p10udp4 p10udp6")
++            tables_on(alpha)
++        except Exception as error:
++            finding("KUBE9/KUBE10 probe error", error)
++
++    with subtest("probe4 KUBE-7: a late member and the Services that exist"):
++        pass
++        try:
++            ranges_before = jsonpath("svc web", "{.spec.loadBalancerSourceRanges}")
++            late = "198.51.100.7/32"
++            for kind in ["mutatingadmissionpolicy", "validatingadmissionpolicy"]:
++                text = alpha.succeed(f"{KUBECTL} get {kind} clan-service-sources -o json")
++                obj = json.loads(text.replace("['192.168.77.1/32'", f"['{late}', '192.168.77.1/32'"))
++                changed = {"apiVersion": ADMISSION, "kind": obj["kind"], "metadata": {"name": "clan-service-sources"}, "spec": obj["spec"]}
++                finding(f"KUBE7 simulate a deploy with one more member: {kind}", kube_apply(changed, "--server-side --force-conflicts --field-manager=clan-bootstrap"))
++            acted = seconds_until(alpha, f"{KUBECTL} expose pod web --type=LoadBalancer --port=8085 --name=probe-late --dry-run=server -o jsonpath='{{.spec.loadBalancerSourceRanges}}' | grep -F 198.51.100.7 >/dev/null", limit=90, interval=2)
++            finding("KUBE7 a NEW Service gets the new member", f"after {acted} s")
++            kube("annotate svc web probe2/touched=1 --overwrite")
++            after = jsonpath("svc web", "{.spec.loadBalancerSourceRanges}")
++            finding("KUBE7 the EXISTING Service web after the new policies and one UPDATE", f"has the new member: {'198.51.100.7' in after}; ranges unchanged: {ranges_before == after}; {after[:300]}")
++            finding("KUBE7 other places that hold member addresses", short(kube("get cnp,ccnp -A -o json | jq -c '[.items[] | {name: .metadata.name, cidrs: [.spec.ingress[]?.fromCIDR[]?]}]'")[1] + " ;; " + kube("-n kube-system get svc clustermesh-apiserver -o jsonpath='{.spec.loadBalancerSourceRanges}'")[1], 700))
++        except Exception as error:
++            finding("KUBE7 probe error", error)
++
++    with subtest("probe4 KUBE-2: the manifests directory restores a deleted guard, measured again"):
++        pass
++        try:
++            manifests = f"/var/lib/rancher/{DISTRO}/server/manifests"
++            ccnp = json.loads(alpha.succeed(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods -o json"))
++            rule = {"failurePolicy": "Fail", "matchConstraints": {"resourceRules": SERVICE_RULES}, "validations": [{"expression": "!has(object.metadata.labels) || !('probe-refuse' in object.metadata.labels)", "message": "probe"}]}
++            docs = [{"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": {"name": "probe-guard-copy"}, "spec": ccnp["spec"]}] + policy_pair("probe-guard-vap", rule, NOT_KUBE_SYSTEM)
++            blob = base64.b64encode("\n---\n".join(json.dumps(doc) for doc in docs).encode()).decode()
++            alpha.succeed(f"mkdir -p {manifests} && echo {blob} | base64 -d > {manifests}/probe-guard.yaml")
++            targets = {
++                "the CCNP": "ciliumclusterwidenetworkpolicy probe-guard-copy",
++                "the admission policy": "validatingadmissionpolicy probe-guard-vap",
++                "the admission binding": "validatingadmissionpolicybinding probe-guard-vap",
++            }
++            every = " && ".join(f"{KUBECTL} get {target}" for target in targets.values())
++            finding("KUBE2 (a) the manifest is applied", f"after {seconds_until(alpha, every, limit=120, interval=2)} s")
++            for attempt in [1, 2]:
++                for what, target in targets.items():
++                    alpha.execute("sleep 20")
++                    kube(f"delete {target}")
++                    back = seconds_until(alpha, f"{KUBECTL} get {target}", limit=120, interval=1)
++                    finding(f"KUBE2 (a) round {attempt}: {what} deleted by the admin", f"restored after {back} s (None = not in 120 s)")
++            kube("label ciliumclusterwidenetworkpolicy probe-guard-copy probe2=changed")
++            kube("patch ciliumclusterwidenetworkpolicy probe-guard-copy --type merge -p '{\"spec\":{\"description\":\"changed by the admin\"}}'")
++            reverted = seconds_until(alpha, f"{KUBECTL} get ciliumclusterwidenetworkpolicy probe-guard-copy -o jsonpath='{{.spec.description}}' | grep -v 'changed by the admin' >/dev/null", limit=90, interval=3)
++            finding("KUBE2 (a) the CCNP's spec CHANGED by the admin (not deleted)", f"reverted after {reverted} s (None = not in 90 s)")
++            finding("KUBE2 (a) the deploy controller's events", short(kube("-n kube-system get events --field-selector involvedObject.name=probe-guard -o custom-columns=T:.lastTimestamp,C:.count,R:.reason --no-headers")[1], 600))
++            finding("KUBE2 (a) who runs it", short(kube("-n kube-system get lease -o custom-columns=N:.metadata.name,H:.spec.holderIdentity --no-headers")[1] + " ;; owner refs of the CCNP: " + kube("get ciliumclusterwidenetworkpolicy probe-guard-copy -o jsonpath='{.metadata.ownerReferences}{.metadata.annotations}{.metadata.labels}'")[1], 900))
++            alpha.succeed(f"rm -f {manifests}/probe-guard.yaml")
++            kube("delete ciliumclusterwidenetworkpolicy probe-guard-copy --ignore-not-found")
++            drop_policy("probe-guard-vap")
++            kube("-n kube-system delete addon probe-guard --ignore-not-found")
++        except Exception as error:
++            finding("KUBE2 probe error (manifests directory, again)", error)
++
+diff --git a/services/k3s/flake-module.nix b/services/k3s/flake-module.nix
+index 0e9ff44..e0768a9 100644
+--- a/services/k3s/flake-module.nix
++++ b/services/k3s/flake-module.nix
+@@ -50,6 +50,10 @@ in rec {
+     # Hostile actors against the cluster: an outsider on the node LAN,
+     # a fabric leaf outside the cluster, a pod, a local user
+     # (specs/design-kube.md §6). Every verdict has a positive control.
++    k3s-probe-open = {
++      imports = [./tests/vm/probe-open.nix];
++      inherit clan;
++    };
+     k3s-hostile = {
+       imports = [./tests/vm/hostile.nix];
+       inherit clan;
+diff --git a/services/k3s/tests/eval-tests.nix b/services/k3s/tests/eval-tests.nix
+index 57e646f..fd85e19 100644
+--- a/services/k3s/tests/eval-tests.nix
++++ b/services/k3s/tests/eval-tests.nix
+@@ -2292,6 +2292,75 @@ in {
+     };
+   };
+ 
++  # Review probe 2 (KUBE-3, KUBE-2, KUBE-7): what evaluates today.
++  test_probe2 = let
++    overrides = {
++      data-dir = "/srv/elsewhere";
++      write-kubeconfig-mode = "0644";
++      kube-apiserver-arg = [
++        "disable-admission-plugins=ValidatingAdmissionPolicy,MutatingAdmissionPolicy"
++        "anonymous-auth=true"
++        "authorization-mode=AlwaysAllow"
++      ];
++      kubelet-arg = ["anonymous-auth=true" "authorization-mode=AlwaysAllow" "read-only-port=10255"];
++      node-name = "another-name";
++      node-external-ip = "203.0.113.9";
++      bind-address = "0.0.0.0";
++      advertise-address = "203.0.113.9";
++      kube-controller-manager-arg = ["bind-address=0.0.0.0"];
++      etcd-expose-metrics = true;
++      secrets-encryption = false;
++      protect-kernel-defaults = false;
++      datastore-endpoint = "http://elsewhere:2379";
++      disable-network-policy = true;
++      egress-selector-mode = "disabled";
++      kubelet-certificate-authority = "";
++      embedded-registry = true;
++      supervisor-metrics = true;
++      enable-pprof = true;
++      disable-cloud-controller = false;
++      node-taint = ["x=y:NoSchedule"];
++      tls-san-security = false;
++      kube-proxy-arg = ["x"];
++      flannel-iface = "eth0";
++    };
++    evaled = mkEvaled (lib.recursiveUpdate pairInventory {instances.k3s.roles.server.settings.configOverrides = overrides;});
++    alpha = evaled.config.nixosConfigurations.alpha.config;
++    rendered = alpha.clan.kubeClusters.k3s.renderedDistroConfig;
++    noApply = (mkEvaled (lib.recursiveUpdate pairInventory {instances.k3s.roles.server.settings.bootstrap.apply = false;})).config.nixosConfigurations.alpha.config;
++    units = config: lib.filter (n: lib.hasInfix "bootstrap" n || lib.hasInfix "clustermesh-secrets" n) (builtins.attrNames config.systemd.services);
++    etc = config: lib.filter (lib.hasInfix "clan-bootstrap") (builtins.attrNames config.environment.etc);
++  in {
++    expr = {
++      failed = map (a: a.message) (lib.filter (a: !a.assertion) alpha.assertions);
++      passed = lib.genAttrs (builtins.attrNames overrides) (k: rendered.${k} or "NOT RENDERED");
++      ownedKeys = builtins.attrNames alphaPair.clan.kubeClusters.k3s.renderedDistroConfig;
++      applyOff = {
++        failed = map (a: a.message) (lib.filter (a: !a.assertion) noApply.assertions);
++        inherit (noApply) warnings;
++        units = units noApply;
++        etc = etc noApply;
++      };
++      whoApplies = {
++        alphaInit = {
++          units = units alphaTransport;
++          etc = etc alphaTransport;
++        };
++        betaServer = {
++          units = units betaTransport;
++          etc = etc betaTransport;
++          role = betaTransport.services.k3s.role;
++        };
++        gamma = {
++          units = units gammaTransport;
++          etc = etc gammaTransport;
++          role = gammaTransport.services.k3s.role;
++        };
++      };
++    };
++    expected = {};
++  };
++
+   # D78 (owner decision O4): every namespace enforces `baseline` unless
+   # labelled; the API server writes a metadata audit log. The service's
+   # API server flags come first; an operator entry for what it owns is
+diff --git a/services/k3s/tests/vm/probe-open.nix b/services/k3s/tests/vm/probe-open.nix
+new file mode 100644
+index 0000000..3940941
+--- /dev/null
++++ b/services/k3s/tests/vm/probe-open.nix
+@@ -0,0 +1,11 @@
++{
++  lib,
++  inputs,
++  nodes,
++  ...
++}:
++import ../../../../lib/kube-cluster/tests/vm/hostile.nix {
++  inherit lib inputs nodes;
++  distro = "k3s";
++  distroDefaults = true;
++}
+diff --git a/services/rke2/flake-module.nix b/services/rke2/flake-module.nix
+index a6def6c..eb6d025 100644
+--- a/services/rke2/flake-module.nix
++++ b/services/rke2/flake-module.nix
+@@ -85,6 +85,10 @@ in rec {
+           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+         };
+     };
++    rke2-probe-mesh-cis = {
++      imports = [./tests/vm/probe-mesh-cis.nix];
++      inherit clan;
++    };
+     rke2-clustermesh = {
+       imports = [./tests/vm/clustermesh.nix];
+       inherit clan;
+diff --git a/services/rke2/tests/vm/probe-mesh-cis.nix b/services/rke2/tests/vm/probe-mesh-cis.nix
+new file mode 100644
+index 0000000..47cbada
+--- /dev/null
++++ b/services/rke2/tests/vm/probe-mesh-cis.nix
+@@ -0,0 +1,10 @@
++{
++  lib,
++  inputs,
++  ...
++}:
++import ../../../../lib/kube-cluster/tests/vm/clustermesh.nix {
++  inherit lib inputs;
++  distro = "rke2";
++  profile = "cis";
++}

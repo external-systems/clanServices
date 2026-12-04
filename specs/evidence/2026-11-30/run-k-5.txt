@@ -1,0 +1,202 @@
+subtest: the fabric converges
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+    SessionId  LocalAddress                             PeerAddress                             Status          Profile
+    =========  ============                             ===========                             ======          =======
+    3391767784 fdc4:8e23:9191:1:7090:70ed:cb88:f160     fdc4:8e23:9191:1:7090:70ed:cb88:f161    up              site
+    1819244271 fdc4:8e23:9191:1:7dc0:dd73:cee0:caec     fdc4:8e23:9191:1:7dc0:dd73:cee0:caed    up              wan
+    2714914258 198.19.77.10                             198.19.77.11                            up              wan
+    1915986680 198.19.42.78                             198.19.42.79                            up              site
+FINDING setup versions: rc=0 6.18.59
+    FRRouting 10.7.1 (home) on Linux(6.18.59).
+    wireguard-tools v1.0.20260223 - https://git.zx2c4.com/wireguard-tools/
+(finished: subtest: the fabric converges, in 30.99 seconds)
+subtest: probe K8: a full FRR restart on the spine: who drops the route, and variants
+FINDING K8 home sessions up before: 0.0
+FINDING K8 h1 sessions up before: 0.1
+FINDING K8 h2 sessions up before: 0.0
+FINDING K8 GR state h1<-home: rc=0 Codes: GR - Graceful Restart, * -  Inheriting Global GR Config,
+           Restart - GR Mode-Restarting, Helper - GR Mode-Helper,
+           Disable - GR Mode-Disable.
+FINDING K8 [today] #1: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.0 s
+FINDING K8 [today] #1 h1 route changes: ['no change: 1796078028.135 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [today] #1 home route changes: ['1796078028.940 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 56 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18.', '1796078031.945 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 56 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078041.438 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 90 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18.']
+FINDING K8 [today] #1 h2 route changes (toward h1): ['no change: 1796078028.515 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [today] #1 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+FINDING K8 [today] #1 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.251.90 in vrf default
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:7090:70ed:cb88:f160(dual) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Up
+FINDING K8 [today] #1 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [today] summary: lost packets (20 ms apart): [0]
+FINDING K8 F bit and preserved state after a restart (h1's view of home): rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #1: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #1: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #1 h1 route changes: ['no change: 1796078056.848 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #1 home route changes: ['1796078057.723 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 90 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18.', '1796078060.694 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 90 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078071.075 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 156 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '18.', '1796078056.174 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 90 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #1 h2 route changes (toward h1): ['no change: 1796078057.305 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #1 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #1 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #1 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #2: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #2: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #2 h1 route changes: ['no change: 1796078085.573 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #2 home route changes: ['1796078086.436 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 156 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078089.410 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 156 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078099.589 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 209 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 156 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078085.113 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 156 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '18.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #2 h2 route changes (toward h1): ['no change: 1796078086.030 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #2 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #2 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #2 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #3: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #3: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #3 h1 route changes: ['no change: 1796078114.212 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #3 home route changes: ['1796078115.067 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 209 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078118.016 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 209 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078128.366 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 268 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078113.803 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 209 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #3 h2 route changes (toward h1): ['no change: 1796078114.634 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #3 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [K55SV-YMF8X] Sweeping the RIB for stale routes...
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #3 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #3 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+    [K55SV-YMF8X] Sweeping the RIB for stale routes...
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #4: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #4: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #4 h1 route changes: ['no change: 1796078142.844 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #4 home route changes: ['1796078143.705 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 268 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078146.722 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 268 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078156.966 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 320 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078142.132 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 268 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #4 h2 route changes (toward h1): ['no change: 1796078143.305 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #4 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #4 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #4 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #5: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #5: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #5 h1 route changes: ['no change: 1796078171.521 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #5 home route changes: ['1796078172.349 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 320 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078175.468 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 320 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078185.478 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 361 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078171.005 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 320 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #5 h2 route changes (toward h1): ['no change: 1796078171.972 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #5 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #5 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #5 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #6: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #6: {'sent': 1250, 'received': 975, 'lost': 275, 'window_s': 5.5, 'action': 'restarted'}; home up after 0.0 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #6 h1 route changes: ['no change: 1796078200.239 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #6 home route changes: ['1796078201.084 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 361 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078204.012 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 361 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078208.434 RTNETLINK answers: No route to host | ', '1796078214.007 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 417 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 361 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078196.163 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 361 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #6 h2 route changes (toward h1): ['no change: 1796078200.679 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #6 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #6 home journal: rc=0 [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.197.78(dual2) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.197.78 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.251.90 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #6 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #7: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #7: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #7 h1 route changes: ['no change: 1796078229.004 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #7 home route changes: ['1796078229.847 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 417 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078232.817 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 417 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078242.804 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 472 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078199.325 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 361 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #7 h2 route changes (toward h1): ['no change: 1796078229.454 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #7 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #7 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #7 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] prepare #8: home BFD profiles shut (peers see Admin Down), then restart: rc=0 1 ======= ======;      8 site admin-down;      2 wan admin-down;; h1 BGP: rc=0 2 sessions listed; F bit before: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #8: {'sent': 1250, 'received': 1250, 'lost': 0, 'window_s': 0.0, 'action': 'restarted'}; home up after 0.0 s
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #8 h1 route changes: ['no change: 1796078257.636 198.18.53.27 via 198.19.5.79 dev rfa09b8a6e4ea57 src 198.18.24.197 uid | 198.18.53.27 nhid 21 via 198.19.']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #8 home route changes: ['1796078258.487 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 472 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078261.469 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 192.168.1.1 uid | 198.18.53.27 nhid 472 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp metric 20 ', '1796078271.805 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 542 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078257.398 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 472 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18', '1796078200.762 198.18.53.27 via 198.19.251.90 dev rf0fc3f3c5e3da8 src 198.18.113.165  | 198.18.53.27 nhid 361 via 198.19.251.90 dev rf0fc3f3c5e3da8 proto bgp src 198.18']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #8 h2 route changes (toward h1): ['no change: 1796078258.105 198.18.24.197 via 198.19.251.91 dev rf0fc3f3c5e3da8 src 198.18.53.27 u | 198.18.24.197 nhid 20 via 198.19']
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #8 h2 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Down NSF peer closed the session
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(home) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.251.91(home) in vrf default Up
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #8 home journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.78(h1) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.251.90(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e(h2) in vrf default Down Neighbor deleted
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24(h1) in vrf default Down Neighbor deleted
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor fdc4:8e23:9191:1:f431:4e99:c936:6469(hrobot) in vrf default Up
+    [N9HHH-F8H1M] %ADJCHANGE: neighbor 198.19.38.35(hrobot) in vrf default Up
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 198.19.38.35 in vrf default
+    [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fdc4:8e23:9191:1:f431:4e99:c936:6469 in vrf default
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] #8 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down NSF peer closed the session
+FINDING K8 [BFD admin down on the spine, then restart (ExecStop pre-step candidate)] summary: lost packets (20 ms apart): [0, 0, 0, 0, 0, 275, 0, 0]
+FINDING K8 F bit after the admin-down restarts: rc=0 IPv4 Unicast(preserved); R bit: True; F bit: True; R bit: True;
+FINDING K8 versions: rc=0 FRRouting 10.7.1 (home) on Linux(6.18.59).
+    Copyright 1996-2005 Kunihiro Ishiguro, et al.
+    ExecStart=/nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/libexec/frr/frrinit.sh start
+    ExecStartPre=/nix/store/6a9dk5wjnv012zh1i0if11rw8mh35wq6-routed-fabric-fleet-guard-present
+    ExecStop=/nix/store/k92z7w71sg9zqv410ip7l0gpyn1i64zx-frr-10.7.1/libexec/frr/frrinit.sh stop
+(finished: subtest: probe K8: a full FRR restart on the spine: who drops the route, and variants, in 258.38 seconds)

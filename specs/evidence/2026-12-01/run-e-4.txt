@@ -1,0 +1,125 @@
+FINDING S1 alpha vrf steps failed: []
+FINDING S1 alpha rules: rc=0 1: from all lookup [l3mdev-table];9: from all fwmark 0x200/0xf00 lookup 2004;100: from all lookup local;900: from all to 172.16.1.96/27 iif eth1 lookup 4300;1000: from all lookup [l3mdev-table];32766: from all lookup main;32767: from all lookup default;1: from all lookup [l3mdev-table];9: from all fwmark 0x200/0xf00 lookup 2004;100: from all lookup local;900: from all to fd11:1::100/120 iif eth1 lookup 4300;900: from all to fd11:1::200/120 iif eth1 lookup 4300;1000: 
+FINDING S1 beta vrf steps failed: []
+FINDING S1 beta rules: rc=0 1: from all lookup [l3mdev-table];9: from all fwmark 0x200/0xf00 lookup 2004;100: from all lookup local;900: from all to 172.16.1.96/27 iif eth1 lookup 4300;1000: from all lookup [l3mdev-table];32766: from all lookup main;32767: from all lookup default;1: from all lookup [l3mdev-table];9: from all fwmark 0x200/0xf00 lookup 2004;100: from all lookup local;900: from all to fd11:1::100/120 iif eth1 lookup 4300;900: from all to fd11:1::200/120 iif eth1 lookup 4300;1000: f
+FINDING S1 alpha open the edge ports: rc=0 ip saddr 192.168.1.3 tcp dport 179 accept
+FINDING S1 beta open the edge ports: rc=0 ip saddr 192.168.1.3 tcp dport 179 accept
+FINDING S1 zeta open the edge ports: rc=0 iifname "rf295118858cb92" ip saddr 198.19.50.68 ip daddr 198.19.50.69 tcp dport 179 accept
+FINDING S2 ping alpha->alpha over the tunnel: rc=0 v4-ok
+FINDING S2 ping beta->alpha over the tunnel: rc=0 v4-ok
+FINDING S2 ping zeta->alpha over the tunnel: rc=0 v4-ok
+FINDING S2 ping alpha->beta over the tunnel: rc=0 v4-ok
+FINDING S2 ping beta->beta over the tunnel: rc=0 v4-ok
+FINDING S2 ping zeta->beta over the tunnel: rc=0 v4-ok
+FINDING S2 v6 diag zeta->beta ping: rc=0 3 packets transmitted, 3 received, 0% packet loss, time 2002ms
+FINDING S2 v6 diag zeta pcap: rc=0 16:51:18.759712 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 60239, seq 1, length 64
+FINDING S2 v6 diag beta pcap: rc=0 16:51:18.775790 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 60239, seq 1, length 64
+FINDING S2 v6 diag beta fw drops: rc=1 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING S3 alpha return tables and rules: rc=0
+FINDING S3 beta return tables and rules: rc=0
+FINDING S3 zeta return tables and rules: rc=0
+FINDING S3 alpha border FRR: rc=0 [5060|mgmtd] sending configuration
+FINDING S3 beta border FRR: rc=0 [3330|mgmtd] sending configuration
+FINDING S3 alpha backend FRR: rc=0 [5091|mgmtd] sending configuration
+FINDING S3 beta backend FRR: rc=0 [3362|zebra] sending configuration
+FINDING S3 zeta backend FRR: rc=0 [3064|mgmtd] sending configuration
+FINDING S3 alpha home rewrite: rc=0 iifname "eth1" ip6 daddr 2001:db8:5::100/120 dnat ip6 prefix to ip6 daddr map { 2001:db8:5::100/120 : fd11:1::100/120 }
+FINDING S4 alpha VRF sessions: rc=0 fd00:250:2::2 0 never Idle;fd00:250:3::2 0 never Idle;
+FINDING S4 alpha VRF routes: rc=0 default via 192.168.1.3 dev eth1 onlink
+FINDING S4 beta VRF sessions: rc=0 fd00:250:4::2 0 never Idle;fd00:250:6::2 0 never Idle;
+FINDING S4 beta VRF routes: rc=0 default via 192.168.1.3 dev eth1 onlink
+FINDING S4 alpha anchors and return tables: rc=0 192.168.78.1 nhid 134 via 10.250.1.0 dev ei-self proto bgp src 192.168.77.1 metric 20
+FINDING S4 alpha cilium devices: rc=0 Devices:              rf295118858cb92    198.19.50.68 fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea fe80::3ae0:7390:27af:eb4f, rf66cac445797bf    198.19.152.164 fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d8 fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::9862:edff:fee1:80f (Direct Routing), ei-self    10.250.1.1 fd00:250:1::2 fe80::2026:53ff:fe0e:7d7e, ei-beta   10.250.4.1 fd00:250:4::2
+FINDING S4 beta anchors and return tables: rc=1 192.168.78.1 nhid 107 via 10.250.2.0 dev ei-alpha proto bgp src 192.168.77.2 metric 20
+FINDING S4 beta cilium devices: rc=0 Devices:              rf66cac445797bf    198.19.152.165 fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d9 fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::9c65:cff:fe00:25a2 (Direct Routing), ei-alpha   10.250.2.1 fd00:250:2::2, ei-self    10.250.5.1 fd00:250:5::2 fe80::10e5:18ff:feee:fbe0
+FINDING S4 zeta anchors and return tables: rc=1 192.168.78.1 nhid 80 via 10.250.3.0 dev ei-alpha proto bgp src 192.168.77.3 metric 20
+FINDING S4 zeta cilium devices: rc=0 Devices:              rf295118858cb92    198.19.50.69 fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68eb fe80::84b0:2cc8:95c8:58ed, rflod30ca7a7a3    192.168.77.3 fd77::3 fe80::34d3:23ff:feab:3bf7 (Direct Routing), ei-alpha   10.250.3.1 fd00:250:3::2, ei-beta   10.250.6.1 fd00:250:6::2
+FINDING E1a EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 40); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.100/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E1 v4 fip 172.16.1.100 (holder alpha, backends beta zeta): None
+FINDING E1b EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 40); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.113/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E1 v4 fsub 172.16.1.113: None
+FINDING E1c EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 40); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[2001:db8:5::101]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E1 v6 home 2001:db8:5::101 (rewritten to fd11:1::101): None
+FINDING E1d EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 40); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[fd11:1::201]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E1 v6 fsub literal fd11:1::201: None
+FINDING E1 origin seen by the backend (v4, v6 home): rc=28
+FINDING E1 one connection, 10 requests (keep-alive): rc=28
+FINDING E1 provider anti-spoofing drops: !==0 !==0 !==0 !==0 192.168.77.0/24=0 to-172.16.1.120=0
+FINDING E2 alpha paths to .100 (2 backends): rc=0 2
+FINDING E2 alpha paths to .100 (zeta's backend gone): rc=1 0
+FINDING E2b EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 20); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.100/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E2 spread (beta only): None
+FINDING E2 alpha paths to .100 (zeta back): rc=0 2
+FINDING E3 drops before the control: !==0 !==0 !==0 !==0 192.168.77.0/24=0 to-172.16.1.120=0
+FINDING E3 EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 20); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.100/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E3 control: zeta replies by its own uplink: None
+FINDING E3 drops after the control: !==0 !==0 !==0 !==0 192.168.77.0/24=0 to-172.16.1.120=0
+FINDING E3r EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 20); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.100/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E3 restored: None
+FINDING E7 1 MB TCP v4 / v6 home: rc=28 0
+FINDING E7 1 MB TCP upload v4: rc=28 000
+FINDING E7 UDP 64 bytes echoed: rc=0 0
+FINDING E7 UDP 1200 bytes echoed: rc=0 0
+FINDING E7 UDP 1472 bytes echoed: rc=0 0
+FINDING E7 UDP 1472 bytes echoed: rc=0 0
+FINDING E7 UDP 3000 bytes echoed: rc=0 0
+FINDING E7 router's path MTU cache: rc=0 172.16.1.115 from 198.51.100.7 via 192.168.1.1 dev eth1 uid 0
+FINDING E8 alpha paths to .100 (alpha, beta, zeta backends): rc=0 3
+FINDING E8 EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 60); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.100/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E8 spread with the border's own pod: None
+FINDING E8b EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 30); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[2001:db8:5::101]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E8 v6 home spread: None
+FINDING E9 outside -> a pod 10.1.1.155 through the border (must fail): rc=28
+FINDING E9 outside -> a ClusterIP 10.2.141.36 through the border (must fail): rc=28
+FINDING E9 outside -> a fabric loopback 192.168.77.2 through the border (must fail): rc=1 PING 192.168.77.2 (192.168.77.2) from 198.51.100.7 : 56(84) bytes of data.
+FINDING E9 outside -> a private VIP 172.16.1.80 through the border (must fail): rc=28
+FINDING E9 zeta sends a non-public source into its edge tunnel: rc=1 3 packets transmitted, 0 received, 100% packet loss, time 2059ms
+FINDING E9 router counters before / after (192.168.77.0/24 seen): !==0 !==0 !==0 !==0 192.168.77.0/24=0 to-172.16.1.120=0 || !==0 !==0 !==0 !==0 192.168.77.0/24=0 to-172.16.1.120=0
+FINDING E9 an unused entry address, no unreachable route: rc=28 000
+FINDING E9 an unused entry address, with unreachable routes: rc=28 000 3.001826
+FINDING E5 the border's own address still local: rc=0 rtt min/avg/max/mdev = 0.324/0.441/0.558/0.117 ms
+FINDING E4 fip moves alpha -> beta under traffic: {'action': 'fip: alpha -> beta', 'requests': 14, 'failed': 14, 'fail_spans_s': [15.1], 'served_by': {}}
+FINDING E4 alpha return table 4401 after the move: rc=1
+FINDING E4 beta return table 4401 after the move: rc=1
+FINDING E4 zeta return table 4401 after the move: rc=1
+FINDING E4 beta paths to .100: rc=0 3
+FINDING E4 drops: !==0 !==0 !==0 !==0 192.168.77.0/24=0 to-172.16.1.120=0
+FINDING E11a EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 30); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.100/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E11 fip via beta: None
+FINDING E11b EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 30); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.113/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E11 fsub via alpha: None
+FINDING E11c EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 30); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[2001:db8:5::101]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E11 home via alpha: None
+FINDING E11 drops: !==0 !==0 !==0 !==0 192.168.77.0/24=0 to-172.16.1.120=0
+FINDING E6 24 flows (fip on beta; backends alpha beta zeta), zeta's backend leaves: {'action': 'rc=0 node/zeta unlabeled', 'results': '24 000:0;'}
+FINDING E6 24 flows (backends alpha beta), zeta's backend joins: {'action': 'rc=0 node/zeta labeled', 'results': '24 000:0;'}
+FINDING E6 24 flows, nothing changes (control): {'action': 'none', 'results': '24 000:0;'}
+FINDING E10 zeta (backend) FRR restart with graceful-shutdown, fip traffic: {'action': ['rc=0 [4018|mgmtd] sending configuration\n[4019|zebra] sending configuration\n[4019|zebra] done\n[4025|bgpd] sending configuration\n[4034|staticd] sending configuration\n[4035|bfdd] sending configuration\nWaiting for children to finish applying config...\n[4039|watchfrr] sending configuration\n[4034|staticd] done\n[4035|bfdd] done\n[4039|watchfrr] done\n[4018|mgmtd] done\n[4025|bgpd] done'], 'requests': 25, '
+FINDING E10 alpha (holder of fsub) FRR restart with graceful-shutdown, fsub traffic: {'action': ['rc=0 [5942|mgmtd] sending configuration\n[5943|zebra] sending configuration\n[5949|bgpd] sending configuration\n[5943|zebra] done\n[5958|staticd] sending configuration\n[5959|bfdd] sending configuration\nWaiting for children to finish applying config...\n[5963|watchfrr] sending configuration\n[5959|bfdd] done\n[5958|staticd] done\n[5963|watchfrr] done\n[5942|mgmtd] done\n[5949|bgpd] done', 'rc=0 [59
+FINDING E10 alpha VRF paths after: rc=0 3
+FINDING E10 beta (holder of fip) FRR restart without graceful-shutdown, fip traffic: {'action': ('', '', ['rc=0 [3633|mgmtd] sending configuration\n[3634|zebra] sending configuration\n[3640|bgpd] sending configuration\n[3634|zebra] done\n[3649|staticd] sending configuration\n[3650|bfdd] sending configuration\nWaiting for children to finish applying config...\n[3654|watchfrr] sending configuration\n[3649|staticd] done\n[3650|bfdd] done\n[3654|watchfrr] done\n[3633|mgmtd] done\n[3640|bgpd] done', 
+FINDING E14a EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 6); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.113/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E14 v4 on-link, no proxy entry (must fail): None
+FINDING E14b EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 20); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.113/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E14 v4 on-link, proxy ARP for 172.16.1.113 on the holder: None
+FINDING E14 router's neighbour entry: rc=0 172.16.1.113 dev eth1 lladdr 52:54:00:12:01:01 REACHABLE
+FINDING E14c EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 6); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[2001:db8:5::101]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E14 v6 on-link, no proxy entry (must fail): None
+FINDING E14d EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 20); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[2001:db8:5::101]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E14 v6 on-link, proxy NDP for 2001:db8:5::101: None
+FINDING E14 alpha local table untouched (no local entry address): rc=1 0
+FINDING E12 router's route to 172.16.1.113: rc=0 172.16.1.113 nhid 23 proto bgp metric 20
+FINDING E12 alpha return table 4402 (both borders): rc=1
+FINDING E12 beta return table 4402 (both borders): rc=1
+FINDING E12 zeta return table 4402 (both borders): rc=1
+FINDING E12 EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 60); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.113/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E12 spread through both borders: None
+FINDING E12 border counters (packets in on eth1 to the entry): rc=0
+FINDING E12 alpha edge tunnel transfer: rc=0 eo-beta mIAW58YzGA4FQxAKoOSdRWpMPtuS/3ZNnR47UMxGFzw= 39248 51284
+FINDING E12 beta edge tunnel transfer: rc=0 eo-alpha YpxeKHfehlWvP3kiahNPiJk+rTKEFl+mMaOK0oncblo= 50384 39236
+FINDING END alpha nft drop counters: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING END beta nft drop counters: rc=1 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+FINDING END zeta nft drop counters: rc=1 # Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+FINDING guard drops on alpha at the end of the suite: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 6 bytes 360 drop comment "outside to the cluster's pods and Services" | ip daddr @fabric4 counter packets 2 bytes 168 drop comment "outside to a fabric address"
+FINDING guard drops on beta at the end of the suite:
+FINDING guard drops on zeta at the end of the suite:

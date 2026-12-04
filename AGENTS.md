@@ -3,7 +3,7 @@
 Canonical standalone flake for External Systems' clan services. Consumers
 must NOT need `clan-community`. Upstream (`git.clan.lol/clan/clan-community`)
 is a review destination, not a dependency. The repo follows the
-external-systems org standard (SPEC.md D66): one `org-pkgs` input, whose
+external-systems org standard (D66): one `org-pkgs` input, whose
 `flakeModules.default` supplies formatting, docs, lock sync and the VM-test
 runner; a devenv shell; the org CI. external-systems/home consumes it
 (`remote-builder` today).
@@ -21,7 +21,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   its `fabric = true` zones as `fabric_origin`, which routed-fabric
   carries (D77) and kube admits as Service sources (D79).
   `routed-fabric` is the only transport: `wireguard-mesh` and Cilium
-  tunnel mode were removed (SPEC.md D72; the last commit with them is
+  tunnel mode were removed (D72; the last commit with them is
   tag `tunnel-mode-final`). The obsolete `fleet-routing`,
   `lib/import-flake/`, `lib/inputs-module.nix`, BIRD helpers, and
   BIRD-specific VM fixtures were deleted in the round-17 cleanup;
@@ -35,18 +35,17 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   Python helpers (health check, CLAT follower, prefix hook) and the
   fixed names (`names.nix`). One translator, one CLAT and one router per
   machine; the services assert it. It also holds the fixture suites
-  (`tests/vm/*.nix`, registered in its `flake-module.nix`): dual WAN
-  (frozen), the WAN link, IPv6-only hosts and clusters behind a
+  (`tests/vm/*.nix`, registered in its `flake-module.nix`): the WAN link, IPv6-only hosts and clusters behind a
   provider's NAT64 and DNS64, `<distro>-clat` and `nat-gateway-kube`,
   which run on the services (`k3s-clat-mapped` keeps its fixtures). Our
-  own DNS64 is removed (`specs/gateway.md` §14.5 point 1). A new design
+  own DNS64 is removed (`specs/gateway.md` G4). A new design
   question starts as a probe (a throwaway suite that prints `FINDING`
   lines) and ends as assertions in a real suite. `checks.clat-follow`
   simulates the CLAT follower's move rule under loss (round G11).
 - `lib/kube-cluster/` — PRIVATE shared implementation for rke2+k3s
   (interfaces, renderers, vars, assertions, the cluster firewall
   rules in `firewall.nix`). Not a clan service. Renamed
-  from `lib/rancher-cluster/` in delivery phase 1 (SPEC.md D45).
+  from `lib/rancher-cluster/` in delivery phase 1 (D45).
   `service.nix` is the ONE implementation of both clan services
   (round 59, K13): `services/{k3s,rke2}/default.nix` only pass it a
   distro record (name, units, add-ons, config keys, the runtime and
@@ -71,7 +70,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `observe`, `print_versions`, `seconds_until`, `holds_for`,
   `state_dump_on_failure`; use them in new suites).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (57 in all; `vm-test --list` counts them)
+  `flake-module.nix` (58 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`
@@ -85,42 +84,41 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 - `.github/` — the org `ci.yml` (calls pkgs `org-ci.yml`; required check
   `ci / flake-check`) and the branch ruleset. Never add steps or jobs here;
   CI changes are pkgs PRs.
-- `specs/netif.md` — the host-networking contract and status authority
-  (decisions N…, use cases U…, the responsibility boundary
-  in §1.1): netif, the shared IfState base, modes, the
-  ownership registry. It supersedes SPEC.md D50/D53/D61 where they
-  conflict; its human pages are `documentation/docs/netif/`. Edit them
-  together.
-- `specs/gateway.md` — the contract and status authority for the
-  `router` and `nat-gateway` services and `lib/gateway/` (decisions
-  G…, probes PR…, slices S…). Both services exist; their suites and
-  the fixture suites that remain are its §5. Its §16 is the hardening
-  review of round G9 and its fixes (G10); §17 is round G11 for the
-  gateway services. Round G11 for netif, routed-fabric and the kube
-  services is SPEC.md round 58. A router judges its own
-  links only and the NixOS firewall stays on (G25): never set
-  `networking.firewall.enable = false` in a service.
-  Its human pages are `documentation/docs/gateway/`. Edit them together.
-- `specs/target-design.md` and `specs/design-{routed-fabric,kube,gateway,netif}.md`
-  — the target design of round 61 (best design first). Not implemented.
-  The index holds the shared contracts, the owner's open decisions and
-  the build order; each area file holds invariants, rule sets, code
-  sketches, probes and its PR steps. Read the index and the area file
-  before a hardening change. A probe that disagrees amends the design
-  file first. Its human page is `documentation/docs/plans/target-design.md`.
-  `specs/probes/<date>/` holds the findings of a probe round, one file
-  per area (VERIFIED-VM, REFUTED, NOT-RUN per line); the prototypes are
-  not in the repo.
-- `SPEC.md` (repo root) — the normative decision contract AND the status
-  authority (implemented vs planned), optimized for agents. Its decision
-  record (D1–D81) and dated round summaries hold the history; read them
-  before changing a design decision. Bootstrap + data plane only: ingress,
-  certificates, Flux, storage and the like are day-2 GitOps patterns, never
-  clan-rendered (§3.3, D39–D45).
+- `SPEC.md` (repo root) — the index. It says which file to read.
+- `specs/data-plane-contract.md` — THE contract: every promise about
+  packets, guards and network changes is one clause (`DP-…`) with its
+  owner, mechanism, status today (`planned`, `built`, `proven`,
+  `broken`) and proof. It states the target and is ahead of the code.
+  A change to a safety behaviour starts here. `specs/review-2026-11-29.md`
+  holds the VM facts it was written from.
+- `specs/{kube,routed-fabric,netif,gateway,remote-builder}.md` — the
+  current design of one area: model, options, one decisions table
+  (N.. in netif, G.. in gateway), invariants, suites, known gaps. No
+  history. `specs/gateway.md` §11 and the first table of `specs/kube.md`
+  map the old section numbers that code comments still cite.
+  Standing rules: a router judges its own links only and the NixOS
+  firewall stays on (G25): never set `networking.firewall.enable = false`
+  in a service.
+- `specs/decisions.md` — one row per repo-wide decision (D1–D81, H, K,
+  R): the current rule and its status. Read the row before changing a
+  decision.
+- `specs/testing.md` — the testing contract: seams, rules, hostile
+  suites and controls, what each suite proves.
+- `specs/use-cases.md` — the owner's six use cases, the fleet shape and
+  the shared words. Every clause of the contract serves one of them.
+- `specs/evidence/<date>/` — probe reports, raw result lines and
+  prototype patches. Facts only, never the contract. `specs/part2-plan.md`
+  is the build plan of the contract (slices, decisions P1 to P10, the
+  gate); `specs/review-2026-12-01.md` holds the last review.
+- There is no history folder. Old text lives in git (commit `07b4427`
+  holds the old `SPEC.md` and the round-61 design files).
+- The specs are living: bootstrap + data plane only. Ingress,
+  certificates, Flux, storage and the like are day-2 GitOps patterns,
+  never clan-rendered (D39–D45).
 - `documentation/` — the human record: `docs/*.md` (the MkDocs site) and
   `slides/slides.md` (the deck, plus `custom.css` for its own blocks).
   org-pkgs `flakeModules.docs` builds them (`docs-build`); there is no
-  `mkdocs.yml` or deck `index.html`. **Edit SPEC.md and
+  `mkdocs.yml` or deck `index.html`. **Edit the specs and
   `documentation/` together.** The old `services/rancher-cluster-spec.*`
   pair is retired.
 
@@ -158,7 +156,7 @@ frozen (planned for the 0.1.x release).
   regression protection yet. Do not baby-sit them: when a better design
   needs a suite, a fixture, a counter name, a rendered string or a whole
   suite to change or go, change it.
-- Order of work: amend the spec, build the best design, then make the
+- Order of work: amend the contract and the area spec, build the best design, then make the
   suites prove its behaviour. Regression protection is added by the owner
   only after that.
 - What stays fixed: the safety behaviour itself. A change may replace a
@@ -193,8 +191,8 @@ frozen (planned for the 0.1.x release).
 6. Secrets: clan vars own the bootstrap plane only (CAs, tokens,
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
-   are day-2 GitOps-owned (SPEC.md D35 revised, round 13).
-7. Read SPEC.md's decision record (D1–D81) before implementing a
+   are day-2 GitOps-owned (D35).
+7. Read `specs/decisions.md` (D1–D81) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.1 is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +
@@ -215,7 +213,7 @@ frozen (planned for the 0.1.x release).
    that the suite is timing-sensitive under load. `--serial` runs one at a
    time. Each suite writes `.vm-tests/<suite>/{build.log,summary.txt,result.txt}`
    (gitignored). Evaluate suites one per Nix process (`vm-test --check`):
-   one process for all of them needs about 3 GB per suite. SPEC.md cites
+   one process for all of them needs about 3 GB per suite. A spec cites
    the suite and its `*_OK` marker, never a log file.
 10. Breaking changes carry no compatibility burden: there are no external
     consumers or deployments and no real machines use these flakes, so

@@ -2,8 +2,7 @@
 
 The whole design in one paragraph: thin public `rke2` and `k3s` clanServices
 (upstream `kubernetes`/kubeadm fully spec'd, implementation reserved — D23)
-sit on top of a private shared library (`lib/kube-cluster/` — renamed from
-`lib/rancher-cluster/` in delivery phase 1, D45) that owns the shared
+sit on top of a private shared library (`lib/kube-cluster/`, D45) that owns the shared
 interfaces, kubenix renderers, vars generators, and assertions. The library
 delivers exactly two contracts: the **Bootstrap contract** (the cluster
 exists and is reachable) and the **Data-plane contract** (packets flow
@@ -52,22 +51,21 @@ the two HA spines. See [Routed fabric](routed-fabric.md).
 
 **The bootstrap bundle (D40).** The entire day-1 in-cluster surface is ONE
 kubenix-rendered manifest set per cluster — Cilium, pools, ClusterMesh
-config, clan CoreDNS (cluster-local), mirror Services, RBAC — applied by a oneshot (at boot and on each deploy that changes it) on
+config, clan CoreDNS (cluster-local), the admission and network policies — applied by a oneshot (at boot and on each deploy that changes it) on
 the `clusterInit` machine via
 `kubectl apply --server-side --field-manager=clan-bootstrap`. Nothing is
 written to the distro's watched manifests dir. Day 2, your GitOps adopts the
 identical published set; the first reconcile is a no-op by construction. See
 [GitOps](gitops.md).
 
-**Control domain (D43).** Clusters run `standalone` (default), or as
-`hub`/`spoke` control domains bounded by the mesh trust domain. Clan renders
-only the tool-agnostic substrate: API mirror Services, the `gitops-hub`
-client-cert identities, in-spoke RBAC, and hub-side `gitops-spoke-<spoke>`
-kubeconfig Secrets. It installs no GitOps controller — Flux, Argo, or
-anything else is your day-2 choice. See [Multi-cluster](multi-cluster.md).
+**Control domain (D43, planned).** Every cluster is `standalone` today.
+`hub`/`spoke` control domains are decided and not built: API mirror
+Services, the `gitops-hub` client-cert identities, in-spoke RBAC, and
+hub-side `gitops-spoke-<spoke>` kubeconfig Secrets. Clan installs no
+GitOps controller — Flux, Argo, or anything else is your day-2 choice. See [Multi-cluster](multi-cluster.md).
 
-**HAProxy kubeapi HA.** Every machine runs clan-rendered HAProxy on its
-own node addresses (loopback is a planned step), load-balancing that
+**HAProxy kubeapi HA.** Every machine runs clan-rendered HAProxy on
+loopback (`127.0.0.1` and `::1`, D76), load-balancing that
 cluster's API endpoints; the join
 URL and agent kubeconfigs point at it, so server loss never strands
 machines. This is control-plane HA only — there is no edge proxy in the
@@ -84,8 +82,9 @@ module merging over the typed resource tree (D26). Hermetic and airgap-ready
 by default.
 
 **Secrets planes (D35).** Clan vars own bootstrap secrets only — cluster
-CAs, join tokens, admin + read-only kubeconfigs, ClusterMesh material,
-HAProxy health-check material, `gitops-hub` identities. Sealed-Secrets
+CAs, join tokens, admin kubeconfigs, ClusterMesh material and
+HAProxy health-check material (read-only kubeconfigs and `gitops-hub`
+identities are planned, D38, D43). Sealed-Secrets
 sealing keys and all in-cluster application credentials are day-2
 GitOps-owned. See [Secrets](../guides/secrets.md).
 
@@ -100,4 +99,5 @@ GitOps-owned. See [Secrets](../guides/secrets.md).
 | Everything else in-cluster: proxies, certs, DNS automation, storage, GitOps | your GitOps repos (day 2) |
 
 Misconfiguration fails at evaluation wherever possible and is VM-proven
-where it cannot be. The full invariant list is SPEC.md §5.
+where it cannot be. The invariants are in the
+[data plane contract](data-plane-contract.md).

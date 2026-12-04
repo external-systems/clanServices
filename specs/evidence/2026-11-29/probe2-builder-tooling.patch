@@ -1,0 +1,663 @@
+diff --git a/services/remote-builder/flake-module.nix b/services/remote-builder/flake-module.nix
+index 559df88..a6bd615 100644
+--- a/services/remote-builder/flake-module.nix
++++ b/services/remote-builder/flake-module.nix
+@@ -7,6 +7,14 @@
+ in {
+   clan.modules.remote-builder = module;
+ 
++  # THROWAWAY review probe (round 2); remove with the branch.
++  clanTests.remote-builder-probe = {
++    imports = [./tests/vm/probe.nix];
++    clan.modules.remote-builder = module;
++  };
++
++  clanTests.tooling-probe.imports = [../../tests/tooling-probe.nix];
++
+   perSystem = _: {
+     nix-unit.tests.remote-builder = import ./tests/eval-tests.nix {
+       inherit module lib;
+diff --git a/services/remote-builder/tests/vm/probe.nix b/services/remote-builder/tests/vm/probe.nix
+new file mode 100644
+index 0000000..062ac50
+--- /dev/null
++++ b/services/remote-builder/tests/vm/probe.nix
+@@ -0,0 +1,457 @@
++# THROWAWAY probe suite (review round 2, area builder-tooling).
++# FINDING lines only; nothing here asserts the facts under question.
++#
++#   btrust    builder, `nix-ssh` is a trusted user (today's service shape);
++#             also four own-sshd prototypes (ports 2201-2204) for RB-2/RB-3
++#             and binfmt aarch64 for RB-5
++#   buntrust  builder, `nix-ssh` is NOT trusted
++#   alpha     client (the attacker in RB-1), beta: client (the victim)
++#   svc       the real service, server of two instances; c1, c2 its clients
++{inputs, ...}: let
++  armShell = "${inputs.nixpkgs.legacyPackages.aarch64-linux.busybox-sandbox-shell}/bin/busybox";
++  features = ["benchmark" "big-parallel" "kvm" "nixos-test"];
++in {
++  name = "remote-builder-probe";
++  skipLint = true;
++  skipTypeCheck = true;
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory = {
++      machines = {
++        btrust = {};
++        buntrust = {};
++        alpha = {};
++        beta = {};
++        svc = {};
++        c1 = {};
++        c2 = {};
++      };
++      instances = {
++        one = {
++          module.name = "remote-builder";
++          module.input = "self";
++          roles.server.machines.svc = {};
++          roles.client.machines.c1 = {};
++        };
++        two = {
++          module.name = "remote-builder";
++          module.input = "self";
++          roles.server.machines.svc.settings.ciKey.enabled = false;
++          roles.client.machines.c2 = {};
++        };
++      };
++    };
++  };
++
++  nodes = let
++    common = {
++      virtualisation = {
++        cores = 2;
++        memorySize = 2048;
++      };
++      networking.firewall.enable = false;
++      nix.settings.experimental-features = ["nix-command" "flakes" "ca-derivations"];
++      nix.extraOptions = "!include /run/nix-extra.conf";
++    };
++    small = {
++      virtualisation = {
++        cores = 1;
++        memorySize = 1024;
++      };
++      networking.firewall.enable = false;
++    };
++
++    builder = {trusted}: {
++      pkgs,
++      lib,
++      ...
++    }: {
++      imports = [common];
++      services.openssh = {
++        enable = true;
++        settings.PasswordAuthentication = false;
++        authorizedKeysFiles = lib.mkForce ["/run/nixssh/%u"];
++      };
++      users.users.nix-ssh = {
++        isSystemUser = true;
++        group = "nix-ssh";
++        shell = pkgs.bashInteractive;
++      };
++      users.groups.nix-ssh = {};
++      nix.settings = {
++        trusted-users = ["root"] ++ lib.optionals trusted ["nix-ssh" "rba" "rbb" "rbd"];
++        system-features = features;
++      };
++    };
++
++    # One own-sshd prototype (design-gateway 3.10, per instance here).
++    ownSshd = {
++      name,
++      port,
++      usePAM,
++      unlocked,
++      force,
++    }: {
++      config,
++      pkgs,
++      lib,
++      ...
++    }: let
++      user = "rb${name}";
++      dir = "/var/lib/rb/${name}";
++      cfg = pkgs.writeText "rb-${name}-sshd_config" ''
++        Port ${toString port}
++        HostKey ${dir}/host_key
++        PidFile none
++        UsePAM ${
++          if usePAM
++          then "yes"
++          else "no"
++        }
++        AllowUsers ${user}
++        AuthenticationMethods publickey
++        PubkeyAuthentication yes
++        PasswordAuthentication no
++        KbdInteractiveAuthentication no
++        PermitRootLogin no
++        AuthorizedKeysFile /run/rb/${name}/authorized_keys
++        ForceCommand ${config.nix.package}/bin/${force}
++        PermitTTY no
++        PermitUserRC no
++        PermitTunnel no
++        AllowTcpForwarding no
++        AllowStreamLocalForwarding no
++        AllowAgentForwarding no
++        X11Forwarding no
++        LogLevel VERBOSE
++      '';
++    in {
++      users.users.${user} =
++        {
++          isSystemUser = true;
++          group = user;
++          shell = pkgs.bashInteractive;
++        }
++        // lib.optionalAttrs unlocked {hashedPassword = "*";};
++      users.groups.${user} = {};
++      environment.etc."rb-${name}-sshd_config".source = cfg;
++      systemd.services."rb-sshd-${name}" = {
++        wantedBy = ["multi-user.target"];
++        after = ["network.target"];
++        serviceConfig = {
++          StateDirectory = "rb/${name}";
++          ExecStartPre = "${pkgs.bash}/bin/sh -c 'test -f ${dir}/host_key || ${pkgs.openssh}/bin/ssh-keygen -q -t ed25519 -N \"\" -f ${dir}/host_key'";
++          ExecStart = "${pkgs.openssh}/bin/sshd -D -e -f ${cfg}";
++          Restart = "always";
++        };
++      };
++    };
++  in {
++    btrust = {
++      imports = [
++        (builder {trusted = true;})
++        (ownSshd {
++          name = "a";
++          port = 2201;
++          usePAM = false;
++          unlocked = false;
++          force = "nix-daemon --stdio";
++        })
++        (ownSshd {
++          name = "b";
++          port = 2202;
++          usePAM = false;
++          unlocked = true;
++          force = "nix-daemon --stdio";
++        })
++        (ownSshd {
++          name = "c";
++          port = 2203;
++          usePAM = true;
++          unlocked = false;
++          force = "nix-daemon --stdio";
++        })
++        (ownSshd {
++          name = "d";
++          port = 2204;
++          usePAM = false;
++          unlocked = true;
++          force = "nix-store --serve --write";
++        })
++      ];
++      boot.binfmt.emulatedSystems = ["aarch64-linux"];
++      # the test instrumentation panics the VM on any OOM kill, also a cgroup one
++      boot.kernel.sysctl."vm.panic_on_oom" = inputs.nixpkgs.lib.mkForce 0;
++      nix.settings.extra-sandbox-paths = ["/aarch64-sh=${armShell}"];
++    };
++    buntrust = builder {trusted = false;};
++    alpha = common;
++    beta = common;
++    svc = {lib, ...}: {
++      imports = [small];
++      # clanTest sets min-free = 0; the service sets 20 GiB without mkDefault.
++      nix.settings.min-free = lib.mkForce 0;
++    };
++    c1 = small;
++    c2 = small;
++  };
++
++  testScript = ''
++    import time
++
++    start_all()
++    for m in (btrust, buntrust, alpha, beta, svc, c1, c2):
++        m.wait_for_unit("multi-user.target")
++    btrust.wait_for_unit("sshd.service")
++    buntrust.wait_for_unit("sshd.service")
++
++    KEY = "/root/.ssh/id_ed25519"
++
++
++    def finding(tag, text):
++        print("FINDING " + tag + ": " + str(text))
++
++
++    def short(out, n=600):
++        return " | ".join(line.strip() for line in out.strip().splitlines() if line.strip())[-n:]
++
++
++    def put(m, path, text):
++        m.succeed("cat > " + path + " <<'RBEOF'\n" + text + "\nRBEOF")
++
++
++    def drv(name, script, extra=""):
++        return 'derivation { name = "' + name + '"; system = "x86_64-linux"; builder = "/bin/sh"; args = ["-c" "' + script + '"]; ' + extra + ' }'
++
++
++    def out_path(m, path):
++        return m.succeed("nix-instantiate --eval -E '(import " + path + ").outPath' 2>/dev/null").strip().strip('"')
++
++
++    def offload(m, path, uri, extra="", feats="-"):
++        spec = uri + " x86_64-linux " + KEY + " 2 1 " + feats
++        rc, out = m.execute("nix-build --no-out-link --max-jobs 0 --option builders-use-substitutes false " + extra + " --builders '" + spec + "' " + path + " 2>&1")
++        content = ""
++        if rc == 0:
++            content = m.execute("cat " + out.strip().splitlines()[-1])[1].strip()
++        return rc, short(out), content
++
++
++    def client_key(m):
++        m.succeed('mkdir -p /root/.ssh && chmod 700 /root/.ssh && ssh-keygen -q -t ed25519 -N "" -f ' + KEY)
++        return m.succeed("cat " + KEY + ".pub").strip()
++
++    pubs = [client_key(alpha), client_key(beta)]
++    for b in (btrust, buntrust):
++        b.succeed("mkdir -p /run/nixssh")
++        put(b, "/run/nixssh/nix-ssh", "\n".join(pubs))
++    for name in "abcd":
++        btrust.succeed("mkdir -p /run/rb/" + name)
++        put(btrust, "/run/rb/" + name + "/authorized_keys", "\n".join(pubs))
++        btrust.wait_for_unit("rb-sshd-" + name + ".service")
++    aliases = ""
++    for name, port in (("a", 2201), ("b", 2202), ("c", 2203), ("d", 2204)):
++        aliases += "Host rb-" + name + "\n  HostName btrust\n  Port " + str(port) + "\n  User rb" + name + "\n  HostKeyAlias rb-" + name + "\n  StrictHostKeyChecking yes\n"
++    for m in (alpha, beta):
++        put(m, "/root/.ssh/config", "Host *\n  IdentityFile " + KEY + "\n  ConnectTimeout 10\n" + aliases)
++        m.succeed("ssh-keyscan -t ed25519 btrust buntrust >> /root/.ssh/known_hosts 2>/dev/null")
++        for name, port in (("a", 2201), ("b", 2202), ("c", 2203), ("d", 2204)):
++            m.succeed("ssh-keyscan -p " + str(port) + " -t ed25519 btrust 2>/dev/null | sed 's/^[^ ]*/rb-" + name + "/' >> /root/.ssh/known_hosts")
++
++    # buntrust signs what it builds and trusts its own key and a "cache" key.
++    buntrust.succeed("nix key generate-secret --key-name buntrust-1 > /run/bkey.sec; nix key generate-secret --key-name cache-1 > /run/cache.sec")
++    bpub = buntrust.succeed("nix key convert-secret-to-public < /run/bkey.sec").strip()
++    cpub = buntrust.succeed("nix key convert-secret-to-public < /run/cache.sec").strip()
++
++
++    def buntrust_conf(extra_keys=""):
++        put(buntrust, "/run/nix-extra.conf", "secret-key-files = /run/bkey.sec\nextra-trusted-public-keys = " + bpub + " " + cpub + " " + extra_keys + "\nextra-substituters = file:///var/cache")
++        buntrust.succeed("systemctl restart nix-daemon.service")
++
++    buntrust_conf()
++
++    with subtest("connectivity: both clients reach both builders over ssh-ng"):
++        for m in (alpha, beta):
++            for b in ("btrust", "buntrust"):
++                finding(m.name + "->" + b + " store info", short(m.execute("nix store info --store ssh-ng://nix-ssh@" + b + " 2>&1")[1]))
++
++    with subtest("RB-1 poison: a trusted client plants a chosen output path, another client receives it"):
++        def evil(tag):
++            """alpha builds the honest victim drv, rewrites its content and
++            imports it under the SAME store path into a private store."""
++            path = "/tmp/victim-" + tag + ".nix"
++            for m in (alpha, beta):
++                put(m, path, drv("victim-" + tag, "echo GOOD > $out"))
++            p = alpha.succeed("nix-build --no-out-link " + path).strip()
++            alpha.succeed("nix-store --export " + p + " > /tmp/exp-" + tag + " && LC_ALL=C sed -i 's/GOOD/EVIL/' /tmp/exp-" + tag)
++            rc, out = alpha.execute("nix-store --store 'local?root=/tmp/evil' --import < /tmp/exp-" + tag + " 2>&1")
++            finding("RB1 " + tag + " forged path in alpha's private store", "rc=" + str(rc) + " " + p + " content=" + alpha.execute("cat /tmp/evil" + p)[1].strip())
++            return path, p
++
++        path, p = evil("t")
++        rc, out = alpha.execute("nix copy --no-check-sigs --store 'local?root=/tmp/evil' --to ssh-ng://nix-ssh@btrust " + p + " 2>&1")
++        finding("RB1 TRUSTED builder: alpha copies the forged path", "rc=" + str(rc) + " " + short(out) + " ; on builder: " + btrust.execute("cat " + p)[1].strip())
++        finding("RB1 TRUSTED builder: beta 'builds' the same derivation there, receives", offload(beta, path, "ssh-ng://nix-ssh@btrust"))
++        put(beta, "/tmp/ctl-t.nix", drv("control-t", "echo GOOD > $out"))
++        finding("RB1 control: beta builds an unplanted derivation on btrust", offload(beta, "/tmp/ctl-t.nix", "ssh-ng://nix-ssh@btrust"))
++
++        path, p = evil("u")
++        rc, out = alpha.execute("nix copy --no-check-sigs --store 'local?root=/tmp/evil' --to ssh-ng://nix-ssh@buntrust " + p + " 2>&1")
++        finding("RB1 UNTRUSTED builder: alpha copies the forged path (ssh-ng)", "rc=" + str(rc) + " " + short(out))
++        rc, out = alpha.execute("nix copy --no-check-sigs --store 'local?root=/tmp/evil' --to ssh://nix-ssh@buntrust " + p + " 2>&1")
++        finding("RB1 UNTRUSTED builder: alpha copies the forged path (ssh)", "rc=" + str(rc) + " " + short(out))
++        finding("RB1 UNTRUSTED builder: beta builds the same derivation there, receives", offload(beta, path, "ssh-ng://nix-ssh@buntrust"))
++
++    with subtest("RB-1 matrix: what an untrusted builder user can still do"):
++        variants = (("U-ng", "ssh-ng://nix-ssh@buntrust", buntrust), ("U-ssh", "ssh://nix-ssh@buntrust", buntrust), ("T-ng", "ssh-ng://nix-ssh@btrust", btrust), ("T-ssh", "ssh://nix-ssh@btrust", btrust))
++        for tag, uri, bld in variants:
++            t = tag.lower()
++            try:
++                put(alpha, "/tmp/a-" + t + ".nix", drv("a-" + t, "echo a > $out"))
++                finding("M " + tag + " (a) input-addressed, no inputs to copy", offload(alpha, "/tmp/a-" + t + ".nix", uri))
++
++                put(alpha, "/tmp/bdep-" + t + ".nix", drv("bdep-" + t, "echo dep > $out"))
++                put(alpha, "/tmp/btop-" + t + ".nix", "let dep = import /tmp/bdep-" + t + ".nix; in " + drv("btop-" + t, "read x < ''${dep}; echo top-$x > $out"))
++                alpha.succeed("nix-build --no-out-link /tmp/bdep-" + t + ".nix")
++                finding("M " + tag + " (b) input built locally (unsigned) must be copied up", offload(alpha, "/tmp/btop-" + t + ".nix", uri))
++
++                put(alpha, "/tmp/b2dep-" + t + ".nix", drv("b2dep-" + t, "echo dep2 > $out"))
++                put(alpha, "/tmp/b2top-" + t + ".nix", "let dep = import /tmp/b2dep-" + t + ".nix; in " + drv("b2top-" + t, "read x < ''${dep}; echo top-$x > $out"))
++                finding("M " + tag + " (b2) dep and top both built on the builder", offload(alpha, "/tmp/b2top-" + t + ".nix", uri))
++                dep = out_path(alpha, "/tmp/b2dep-" + t + ".nix")
++                finding("M " + tag + " (b3) sigs of the builder-built dep as alpha holds it", short(alpha.execute("nix path-info --sigs " + dep + " 2>&1")[1]))
++                finding("M " + tag + " (b3) builder forgets the dep", short(bld.execute("nix-store --delete " + out_path(alpha, "/tmp/b2top-" + t + ".nix") + " " + dep + " 2>&1")[1], 120))
++                put(alpha, "/tmp/b3top-" + t + ".nix", "let dep = import /tmp/b2dep-" + t + ".nix; in " + drv("b3top-" + t, "read x < ''${dep}; echo top3-$x > $out"))
++                finding("M " + tag + " (b3) alpha re-uploads the builder-built dep", offload(alpha, "/tmp/b3top-" + t + ".nix", uri))
++
++                put(alpha, "/tmp/c-" + t + ".nix", drv("c-" + t, "echo hello > $out", 'outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";'))
++                finding("M " + tag + " (c) fixed-output derivation", offload(alpha, "/tmp/c-" + t + ".nix", uri))
++
++                ca = '__contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256";'
++                put(alpha, "/tmp/e-" + t + ".nix", drv("e-" + t, "echo ca > $out", ca))
++                finding("M " + tag + " (e) content-addressed derivation, no inputs", offload(alpha, "/tmp/e-" + t + ".nix", uri))
++                put(alpha, "/tmp/e2-" + t + ".nix", "let dep = import /tmp/bdep-" + t + ".nix; in " + drv("e2-" + t, "read x < ''${dep}; echo ca-$x > $out", ca))
++                finding("M " + tag + " (e2) content-addressed with a local unsigned input", offload(alpha, "/tmp/e2-" + t + ".nix", uri))
++
++                if bld is buntrust:
++                    for m in (alpha, buntrust):
++                        put(m, "/tmp/ddep-" + t + ".nix", drv("ddep-" + t, "echo cached > $out"))
++                    d = buntrust.succeed("nix-build --no-out-link /tmp/ddep-" + t + ".nix").strip()
++                    buntrust.succeed("nix store sign --key-file /run/cache.sec " + d + " && nix copy --to file:///var/cache " + d + " && nix-store --delete " + d)
++                    alpha.succeed("nix-build --no-out-link /tmp/ddep-" + t + ".nix")
++                    put(alpha, "/tmp/dtop-" + t + ".nix", "let dep = import /tmp/ddep-" + t + ".nix; in " + drv("dtop-" + t, "read x < ''${dep}; echo top-$x > $out"))
++                    finding("M " + tag + " (d0) input in the builder's cache, builders-use-substitutes OFF", offload(alpha, "/tmp/dtop-" + t + ".nix", uri))
++                    finding("M " + tag + " (d) input in the builder's cache, builders-use-substitutes ON", offload(alpha, "/tmp/dtop-" + t + ".nix", uri, extra="--option builders-use-substitutes true"))
++            except Exception as error:
++                finding("M " + tag + " probe error", error)
++
++    with subtest("RB-1 signing: a client key in the untrusted builder's trusted-public-keys"):
++        alpha.succeed("nix key generate-secret --key-name alpha-1 > /root/sign.sec")
++        apub = alpha.succeed("nix key convert-secret-to-public < /root/sign.sec").strip()
++        buntrust_conf(apub)
++        path, p = evil("s")
++        rc, out = alpha.execute("nix store sign --store 'local?root=/tmp/evil' --key-file /root/sign.sec " + p + " 2>&1 && nix copy --store 'local?root=/tmp/evil' --to ssh-ng://nix-ssh@buntrust " + p + " 2>&1")
++        finding("RB1 SIGNING: alpha signs the forged path, copies it to the untrusted builder", "rc=" + str(rc) + " " + short(out))
++        finding("RB1 SIGNING: beta builds the same derivation there, receives", offload(beta, path, "ssh-ng://nix-ssh@buntrust"))
++        dep = out_path(alpha, "/tmp/bdep-u-ng.nix")
++        alpha.execute("nix store sign --key-file /root/sign.sec " + dep)
++        put(alpha, "/tmp/stop.nix", "let dep = import /tmp/bdep-u-ng.nix; in " + drv("stop", "read x < ''${dep}; echo top-$x > $out"))
++        finding("RB1 SIGNING: honest use, a locally built signed input is accepted", offload(alpha, "/tmp/stop.nix", "ssh-ng://nix-ssh@buntrust"))
++
++    with subtest("RB-2: the real service as server of two instances"):
++        finding("RB2 svc sshd host keys in effect", short(svc.execute("sshd -T 2>/dev/null | grep -i '^hostkey '")[1]))
++        finding("RB2 svc /etc/ssh host key files", short(svc.execute("ls /etc/ssh/ | grep host_ ; echo rc=$?")[1]))
++        for m in (c1, c2):
++            rc, out = m.execute("nix store info --store ssh-ng://svc 2>&1")
++            finding("RB2 " + m.name + " -> svc through the service", "rc=" + str(rc) + " " + short(out))
++            finding("RB2 " + m.name + " pinned known host", short(m.execute("grep -h svc /etc/ssh/ssh_known_hosts")[1], 200))
++        finding("RB2 svc key actually served", short(c1.execute("ssh-keyscan -t ed25519 svc 2>/dev/null")[1], 200))
++
++    with subtest("RB-2 RB-3 own sshd per instance beside the machine sshd"):
++        finding("RB3 machine sshd host keys unchanged", short(btrust.execute("sshd -T 2>/dev/null | grep -i '^hostkey '")[1]))
++        finding("RB3 shadow fields", short(btrust.execute("grep -E '^(rb[abcd]|nix-ssh):' /etc/shadow | cut -d: -f1,2")[1]))
++        finding("RB3 distinct host keys per instance", short(alpha.execute("cut -d' ' -f1,3 /root/.ssh/known_hosts | cut -c1-40")[1]))
++        labels = {"a": "UsePAM no, locked user (!), ForceCommand nix-daemon --stdio, trusted", "b": "UsePAM no, user with '*' password, ForceCommand nix-daemon --stdio, trusted", "c": "UsePAM yes, locked user, ForceCommand nix-daemon --stdio, UNTRUSTED", "d": "UsePAM no, '*' user, ForceCommand nix-store --serve --write, trusted"}
++        for name in "abcd":
++            scheme = "ssh" if name == "d" else "ssh-ng"
++            rc, out = alpha.execute("nix store info --store " + scheme + "://rb-" + name + " 2>&1")
++            finding("RB3 instance " + name + " (" + labels[name] + ") store info", "rc=" + str(rc) + " " + short(out))
++            put(alpha, "/tmp/own-" + name + ".nix", drv("own-" + name, "echo built-" + name + " > $out"))
++            finding("RB3 instance " + name + " client build", offload(alpha, "/tmp/own-" + name + ".nix", scheme + "://rb-" + name))
++            finding("RB3 instance " + name + " sshd log", short(btrust.execute("journalctl -u rb-sshd-" + name + " --no-pager | grep -iE 'locked|not allowed|Accepted|PAM' | tail -n 2")[1], 300))
++        finding("RB3 wrong protocol on b (ssh:// against nix-daemon --stdio)", short(alpha.execute("timeout 20 nix store info --store ssh://rb-b 2>&1")[1], 300))
++        finding("RB3 shell command on b is not run", short(alpha.execute("timeout 10 ssh rb-b id </dev/null 2>&1 | head -c 200 | tr -cd '[:print:]'; echo ' rc='$?")[1]))
++        finding("RB3 pty on b", short(alpha.execute("timeout 10 ssh -tt rb-b </dev/null 2>&1 | head -c 200 | tr -cd '[:print:]'")[1]))
++        finding("RB3 forwarding on b", short(alpha.execute("(timeout 8 ssh -o ExitOnForwardFailure=yes -L 9922:127.0.0.1:22 rb-b </dev/null >/dev/null 2>/tmp/fwd.err & sleep 4; timeout 3 bash -c 'echo > /dev/tcp/127.0.0.1/9922' 2>&1; echo connect_rc=$?; sleep 5; cat /tmp/fwd.err) 2>&1")[1], 400))
++        finding("RB3 a key of instance b on the machine sshd as root", short(alpha.execute("timeout 10 ssh -o BatchMode=yes root@btrust id 2>&1")[1], 200))
++        finding("RB3 effective settings of b", short(btrust.execute("sshd -T -f /etc/rb-b-sshd_config -C user=rbb,host=x,addr=1.2.3.4 2>&1 | grep -iE '^(usepam|forcecommand|permittty|allowtcpforwarding|allowusers|port|hostkey|authenticationmethods) '")[1], 700))
++
++    with subtest("RB-4 resource bound: where a client build runs and what a cgroup weight does"):
++        one = "i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done"
++        loop = "(" + one + ") & (" + one + ") & wait"
++
++        def bench():
++            started = time.time()
++            btrust.succeed("systemd-run --wait --quiet -p CPUWeight=100 bash -c '" + loop + "'")
++            return round(time.time() - started, 1)
++
++        finding("RB4 benchmark, builder idle (s)", bench())
++        put(alpha, "/tmp/burn.nix", drv("burn", "for n in 1 2 3 4 5 6; do (while :; do RBBURN=1; done) & done; wait"))
++        alpha.execute("(nix-build --no-out-link --max-jobs 0 --builders 'ssh-ng://nix-ssh@btrust x86_64-linux " + KEY + " 2 1' /tmp/burn.nix >/tmp/burn.log 2>&1 &)")
++        btrust.wait_until_succeeds("test $(pgrep -f RBBURN | wc -l) -ge 6", timeout=120)
++        finding("RB4 cgroup of the build processes", short(btrust.execute("cat /proc/$(pgrep -f RBBURN | head -n1)/cgroup; ps -o user= -p $(pgrep -f RBBURN | head -n1)")[1]))
++        finding("RB4 nix-daemon unit resource settings today", short(btrust.execute("systemctl show nix-daemon.service -p Slice -p CPUWeight -p MemoryMax -p MemoryHigh -p IOWeight -p OOMPolicy -p Delegate")[1]))
++        finding("RB4 benchmark, 6 busy build processes, no bound (s)", bench())
++        btrust.succeed("systemctl set-property --runtime nix-daemon.service CPUWeight=5")
++        finding("RB4 benchmark, same build, nix-daemon CPUWeight=5 (s)", bench())
++        btrust.succeed("systemctl set-property --runtime nix-daemon.service CPUQuota=50%")
++        finding("RB4 benchmark, same build, CPUQuota=50% as well (s)", bench())
++        finding("RB4 cpu.stat of nix-daemon.service under the bound", short(btrust.execute("grep -E 'nr_throttled|throttled_usec' /sys/fs/cgroup/system.slice/nix-daemon.service/cpu.stat; cat /sys/fs/cgroup/system.slice/nix-daemon.service/cpu.weight /sys/fs/cgroup/system.slice/nix-daemon.service/cpu.max")[1]))
++        alpha.execute("pkill nix-build; sleep 3")
++        finding("RB4 build processes left 8 s after the client went away", btrust.execute("sleep 5; pgrep -f RBBURN | wc -l")[1].strip())
++        finding("RB4 build processes left 40 s after the client went away", btrust.execute("sleep 32; pgrep -f RBBURN | wc -l")[1].strip())
++        btrust.execute("pkill -f RBBURN")
++        btrust.succeed("systemctl set-property --runtime nix-daemon.service CPUQuota= MemoryMax=300M MemorySwapMax=0")
++        put(alpha, "/tmp/hog.nix", drv("hog", "x=aaaaaaaaaaaaaaaa; while :; do x=$x$x; done"))
++        rc, out = alpha.execute("timeout 120 nix-build --no-out-link --max-jobs 0 --builders 'ssh-ng://nix-ssh@btrust x86_64-linux " + KEY + " 2 1' /tmp/hog.nix 2>&1")
++        finding("RB4 memory hog build under MemoryMax=300M", "rc=" + str(rc) + " " + short(out, 400))
++        finding("RB4 after the hog: daemon, machine sshd, kernel log", short(btrust.execute("systemctl is-active nix-daemon.service nix-daemon.socket sshd.service; journalctl -k --no-pager | grep -iE 'oom|killed process' | tail -n 3; journalctl -u nix-daemon --no-pager | grep -i oom | tail -n 2")[1], 700))
++        put(alpha, "/tmp/after.nix", drv("after-hog", "echo alive > $out"))
++        finding("RB4 a build right after the hog", offload(alpha, "/tmp/after.nix", "ssh-ng://nix-ssh@btrust"))
++        btrust.succeed("systemctl set-property --runtime nix-daemon.service MemoryMax= MemorySwapMax=")
++
++    with subtest("RB-5 emulated system advertised with kvm"):
++        arm = 'derivation { name = "NAME"; system = "aarch64-linux"; builder = "/aarch64-sh"; args = ["sh" "-c" "if [ -e /dev/kvm ]; then echo kvm-node-present > $out; else echo no-kvm-node > $out; fi"]; EXTRA }'
++        finding("RB5 builder: binfmt and /dev/kvm", short(btrust.execute("ls /proc/sys/fs/binfmt_misc/; ls -l /dev/kvm 2>&1; nix config show system-features extra-platforms 2>&1")[1]))
++        today = "ssh-ng://nix-ssh@btrust x86_64-linux,aarch64-linux " + KEY + " 2 1 benchmark,big-parallel,kvm,nixos-test"
++        split = "ssh-ng://nix-ssh@btrust x86_64-linux " + KEY + " 2 1 benchmark,big-parallel,kvm,nixos-test ; ssh-ng://nix-ssh@btrust aarch64-linux " + KEY + " 2 1 benchmark,big-parallel"
++        put(alpha, "/tmp/arm-kvm1.nix", arm.replace("NAME", "arm-kvm1").replace("EXTRA", 'requiredSystemFeatures = ["kvm"];'))
++        put(alpha, "/tmp/arm-kvm2.nix", arm.replace("NAME", "arm-kvm2").replace("EXTRA", 'requiredSystemFeatures = ["kvm"];'))
++        put(alpha, "/tmp/arm-plain.nix", arm.replace("NAME", "arm-plain").replace("EXTRA", ""))
++        put(alpha, "/tmp/x86-kvm.nix", drv("x86-kvm", "echo x86 > $out", 'requiredSystemFeatures = ["kvm"];'))
++
++        def run(path, spec):
++            rc, out = alpha.execute("timeout 120 nix-build --no-out-link --max-jobs 0 --builders '" + spec + "' " + path + " 2>&1")
++            return "rc=" + str(rc) + " " + short(out, 400) + ((" content=" + alpha.execute("cat " + out.strip().splitlines()[-1])[1].strip()) if rc == 0 else "")
++
++        finding("RB5 TODAY's advert: aarch64 build that requires kvm", run("/tmp/arm-kvm1.nix", today))
++        finding("RB5 SPLIT advert: aarch64 build that requires kvm", run("/tmp/arm-kvm2.nix", split))
++        finding("RB5 SPLIT advert control: plain aarch64 build", run("/tmp/arm-plain.nix", split))
++        finding("RB5 SPLIT advert control: x86_64 build that requires kvm", run("/tmp/x86-kvm.nix", split))
++
++    with subtest("RB-5 extra: content-addressed derivations when the builder advertises ca-derivations"):
++        ca = '__contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256";'
++        for tag, uri in (("U-ng", "ssh-ng://nix-ssh@buntrust"), ("U-ssh", "ssh://nix-ssh@buntrust"), ("T-ng", "ssh-ng://nix-ssh@btrust")):
++            t = tag.lower()
++            put(alpha, "/tmp/f-" + t + ".nix", drv("f-" + t, "echo ca > $out", ca))
++            finding("M " + tag + " (e) content-addressed derivation, no inputs", offload(alpha, "/tmp/f-" + t + ".nix", uri, feats="ca-derivations"))
++            put(alpha, "/tmp/fdep-" + t + ".nix", drv("fdep-" + t, "echo dep > $out"))
++            alpha.succeed("nix-build --no-out-link /tmp/fdep-" + t + ".nix")
++            put(alpha, "/tmp/f2-" + t + ".nix", "let dep = import /tmp/fdep-" + t + ".nix; in " + drv("f2-" + t, "read x < ''${dep}; echo ca-$x > $out", ca))
++            finding("M " + tag + " (e2) content-addressed with a local unsigned input", offload(alpha, "/tmp/f2-" + t + ".nix", uri, feats="ca-derivations"))
++
++    print("REMOTE_BUILDER_PROBE_OK")
++  '';
++}
+diff --git a/tests/suite-lib.nix b/tests/suite-lib.nix
+index 1321f38..c21c851 100644
+--- a/tests/suite-lib.nix
++++ b/tests/suite-lib.nix
+@@ -126,4 +126,90 @@
+ 
+       yield check
+       assert not failed, f"{label}: {len(failed)} check(s) failed: {failed}"
++
++
++  # --- PROTOTYPE (review round 2, TOOL-4/TOOL-7): one hostile kernel ---
++  _HOSTILE_VERDICTS = []
++
++
++  def hostile_verdict(key, attack, control, detail=""):
++      """One hostile verdict. `key` starts with the clause id ("K05f ...").
++      `attack()` returns True when the system stayed safe. `control()`
++      returns True when the same probe gets through where it is allowed:
++      it proves the attack is real. A verdict without a control, or whose
++      control raised, proves nothing and fails `hostile_finish`."""
++      def call(fn):
++          if fn is None:
++              return None, "missing"
++          try:
++              return bool(fn()), ""
++          except Exception as error:
++              return False, f"raised {error!r}"
++
++      safe, attack_note = call(attack)
++      worked, control_note = call(control)
++      _HOSTILE_VERDICTS.append({"id": key.split()[0], "key": key, "safe": safe, "control": worked})
++      print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail} {attack_note}".rstrip())
++      print(f"HOSTILE CONTROL {'OK  ' if worked else ('NONE' if worked is None else 'FAIL')} {key} {control_note}".rstrip())
++      return bool(safe)
++
++
++  def hostile_finish(expected=None):
++      """Last statement of a hostile suite. Fails on: zero verdicts, a
++      verdict without a control, a control that did not work, a gap, and
++      (with `expected`, the clause ids of the contract) an id that did not
++      run or that no clause names."""
++      verdicts = list(_HOSTILE_VERDICTS)
++      _HOSTILE_VERDICTS.clear()
++      problems = []
++      if not verdicts:
++          problems.append("zero verdicts ran: the suite proved nothing")
++      no_control = [v["key"] for v in verdicts if v["control"] is None]
++      dead = [v["key"] for v in verdicts if v["control"] is False]
++      gaps = [v["key"] for v in verdicts if not v["safe"]]
++      if no_control:
++          problems.append(f"verdict(s) without a positive control: {no_control}")
++      if dead:
++          problems.append(f"positive control(s) did not work, so their verdicts prove nothing: {dead}")
++      if gaps:
++          problems.append(f"{len(gaps)} gap(s): {gaps}")
++      if expected is not None:
++          ran = {v["id"] for v in verdicts}
++          if set(expected) - ran:
++              problems.append(f"clause id(s) with no verdict in this run: {sorted(set(expected) - ran)}")
++          if ran - set(expected):
++              problems.append(f"verdict id(s) that no clause names: {sorted(ran - set(expected))}")
++      assert not problems, "hostile_finish: " + "; ".join(problems)
++      print(f"HOSTILE FINISH OK: {len(verdicts)} verdict(s), each with a working control")
++
++
++  @_suite_contextlib.contextmanager
++  def soft_checks_strict(label):
++      """soft_checks that also fails when no check ran."""
++      failed = []
++      count = [0]
++
++      def check(ok, what, detail=""):
++          count[0] += 1
++          print(f"CHECK {'OK  ' if ok else 'FAIL'} {label}: {what}" + (f" [{detail}]" if detail else ""))
++          if not ok:
++              failed.append(what)
++          return bool(ok)
++
++      yield check
++      assert count[0] > 0, f"{label}: no check ran"
++      assert not failed, f"{label}: {len(failed)} check(s) failed: {failed}"
++
++
++  def holds_for_strict(machine, cmd, seconds, interval=1.0, minimum=2):
++      """holds_for that checks once before the clock and demands `minimum` checks."""
++      machine.succeed(cmd)
++      checks = 1
++      started = _suite_time.time()
++      while _suite_time.time() - started < seconds:
++          _suite_time.sleep(interval)
++          machine.succeed(cmd)
++          checks += 1
++      assert checks >= minimum, f"holds_for: only {checks} check(s) in {seconds} s"
++      return checks
+ ''
+diff --git a/tests/tooling-probe.nix b/tests/tooling-probe.nix
+new file mode 100644
+index 0000000..bbe1737
+--- /dev/null
++++ b/tests/tooling-probe.nix
+@@ -0,0 +1,80 @@
++# THROWAWAY probe suite (review round 2): TOOL-1, TOOL-4, TOOL-7.
++{...}: {
++  name = "tooling-probe";
++  skipLint = true;
++  skipTypeCheck = true;
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory.machines.box = {};
++  };
++  nodes.box = {
++    virtualisation = {
++      cores = 1;
++      memorySize = 1024;
++    };
++    services.openssh.enable = true;
++    networking.firewall.enable = false;
++  };
++  testScript = ''
++    ${import ./suite-lib.nix}
++    start_all()
++    box.wait_for_unit("sshd.service")
++
++
++    def reaches(port):
++        return box.execute(f"timeout 3 bash -c 'echo > /dev/tcp/127.0.0.1/{port}'")[0] == 0
++
++
++    def expect_fail(what, fn):
++        try:
++            fn()
++            print(f"FINDING TOOL4 {what}: hostile_finish PASSED (bad)")
++        except AssertionError as error:
++            print(f"FINDING TOOL4 {what}: hostile_finish failed as wanted: {error}")
++
++    with subtest("alpha: a verdict with a working control passes"):
++        hostile_verdict("Z01 a closed port refuses", lambda: not reaches(2323), lambda: reaches(22), "port 2323 against port 22")
++        hostile_finish(expected=["Z01"])
++        print("FINDING TOOL4 controlled verdict: hostile_finish passed")
++
++    with subtest("beta: every dishonest shape fails the kernel"):
++        expect_fail("zero verdicts", hostile_finish)
++        hostile_verdict("Z02 no control given", lambda: not reaches(2323), None)
++        expect_fail("verdict without control", hostile_finish)
++        hostile_verdict("Z03 control cannot work", lambda: not reaches(2323), lambda: reaches(2324))
++        expect_fail("dead control (0 packets proves nothing)", hostile_finish)
++        hostile_verdict("Z04 a real gap", lambda: not reaches(22), lambda: reaches(22))
++        expect_fail("gap", hostile_finish)
++        hostile_verdict("Z05 control raises", lambda: not reaches(2323), lambda: box.succeed("false"))
++        expect_fail("control raised", hostile_finish)
++        hostile_verdict("Z06 not in the contract", lambda: not reaches(2323), lambda: reaches(22))
++        expect_fail("id no clause names, clause without verdict", lambda: hostile_finish(expected=["Z07"]))
++
++    with subtest("gamma: today's helpers pass with zero checks"):
++        with soft_checks("no checks at all") as check:
++            pass
++        print("FINDING TOOL7 soft_checks with zero check() calls: passed")
++        holds_for(box, "false", 0)
++        print("FINDING TOOL7 holds_for(box, 'false', 0): passed, the command that always fails never ran")
++        try:
++            with soft_checks_strict("no checks at all") as check:
++                pass
++            print("FINDING TOOL7 soft_checks_strict zero checks: PASSED (bad)")
++        except AssertionError as error:
++            print(f"FINDING TOOL7 soft_checks_strict zero checks: failed as wanted: {error}")
++        try:
++            holds_for_strict(box, "false", 0)
++            print("FINDING TOOL7 holds_for_strict('false', 0): PASSED (bad)")
++        except Exception as error:
++            print(f"FINDING TOOL7 holds_for_strict('false', 0): failed as wanted: {type(error).__name__}")
++        print(f"FINDING TOOL7 holds_for_strict('true', 2 s): {holds_for_strict(box, 'true', 2)} checks")
++
++    with subtest("delta: a phase that fails when it runs"):
++        if "${builtins.getEnv "TOOLING_PROBE_BREAK"}" == "1":
++            raise Exception("delta is broken on purpose")
++        print("FINDING TOOL1 delta ran")
++
++    print("TOOLING_PROBE_OK")
++  '';
++}

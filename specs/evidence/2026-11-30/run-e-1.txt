@@ -1,0 +1,108 @@
+  probe-paths-e> subtest: the fabric converges
+  probe-paths-e> subtest: probe E11: the hop count matrix equals the graph's shortest path
+  probe-paths-e> subtest: probe E12: site locality: a same-site flow never shows on the far spine
+  probe-paths-e> subtest: probe E13: full-size packets on every path
+  probe-paths-e> subtest: probe E15: the fabric against plain WireGuard (relative)
+  probe-paths-e> test script finished in 271.86s
+
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+FINDING setup versions: rc=0 6.18.59
+FINDING E11 home->hrobot: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 home->h1: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 home->h2: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 home->c1: 8 (graph 2) NOT REACHED ['198.18.75.192', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 home->dual: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 home->dual2: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 hrobot->home: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 hrobot->h1: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 hrobot->h2: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 hrobot->c1: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 hrobot->dual: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 hrobot->dual2: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h1->home: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h1->hrobot: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h1->h2: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h1->c1: 8 (graph 3) NOT REACHED ['198.18.113.165', '198.18.75.192', '*', '*', '*', '*', '*', '*']
+FINDING E11 h1->dual: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h1->dual2: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h2->home: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h2->hrobot: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h2->h1: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h2->c1: 8 (graph 3) NOT REACHED ['198.18.113.165', '198.18.75.192', '*', '*', '*', '*', '*', '*']
+FINDING E11 h2->dual: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 h2->dual2: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 c1->home: 8 (graph 2) NOT REACHED ['198.18.75.192', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 c1->hrobot: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 c1->h1: 8 (graph 3) NOT REACHED ['198.18.75.192', '198.18.113.165', '*', '*', '*', '*', '*', '*']
+FINDING E11 c1->h2: 8 (graph 3) NOT REACHED ['198.18.75.192', '198.18.113.165', '*', '*', '*', '*', '*', '*']
+FINDING E11 c1->dual: 8 (graph 2) NOT REACHED ['198.18.75.192', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 c1->dual2: 8 (graph 2) NOT REACHED ['198.18.75.192', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual->home: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual->hrobot: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual->h1: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual->h2: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual->c1: 8 (graph 2) NOT REACHED ['198.18.75.192', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual->dual2: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual2->home: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual2->hrobot: 8 (graph 1) NOT REACHED ['*', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual2->h1: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual2->h2: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual2->c1: 8 (graph 2) NOT REACHED ['198.18.75.192', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 dual2->dual: 8 (graph 2) NOT REACHED ['198.18.113.165', '*', '*', '*', '*', '*', '*', '*']
+FINDING E11 verdict: 0 of 42 pairs equal the shortest path; differ: ['home->hrobot', 'home->h1', 'home->h2', 'home->c1', 'home->dual', 'home->dual2', 'hrobot->home', 'hrobot->h1', 'hrobot->h2', 'hrobot->c1', 'hrobot->dual', 'hrobot->dual2', 'h1->home', 'h1->hrobot', 'h1->h2', 'h1->c1', 'h1->dual', 'h1->dual2', 'h2->home', 'h2->hrobot', 'h2->h1', 'h2->c1', 'h2->dual', 'h2->dual2', 'c1->home', 'c1->hrobot', 'c1->h1', 'c1->h2', 'c1->dual', 'c1->dual2', 'dual->home', 'dual->hrobot', 'dual->h1', 'dual->h2', 'dual->c1', 'dual->dual2', 'dual2->home', 'dual2->hrobot', 'dual2->h1', 'dual2->h2', 'dual2->c1', 'dual2->dual']
+FINDING E11 IPv6 h1->c1: 1  fdc4:8e23:9191:0:332:7224:e3b1:8a39  0.888 ms |  2  fdc4:8e23:9191:0:3449:389b:c2a5:4b4  1.722 ms |  3  * |  4  * |  5  * |  6  * |  7  * |  8  *
+FINDING E12 h1->h2: {'home': 44, 'hrobot': 0} far spine hrobot: 0 packets (must be 0)
+FINDING E12 dual->h1: {'home': 44, 'hrobot': 0} far spine hrobot: 0 packets (must be 0)
+FINDING E12 dual->c1: {'home': 0, 'hrobot': 44} far spine home: 0 packets (must be 0)
+FINDING E12 dual->dual2: {'home': 44, 'hrobot': 0}
+FINDING E12 h1->c1: {'home': 44, 'hrobot': 44}
+FINDING E13 home->hrobot: dev rf9d5c482d9cd50 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 home->h1: dev rfa09b8a6e4ea57 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 home->h2: dev rf0fc3f3c5e3da8 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 home->c1: dev rf9d5c482d9cd50 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 home->dual: dev rf05f74e9e6ec53 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 home->dual2: dev rf4e6533404de39 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 hrobot->home: dev rf9d5c482d9cd50 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 hrobot->h1: dev rf9d5c482d9cd50 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 hrobot->h2: dev rf9d5c482d9cd50 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 hrobot->c1: dev rf2777ea2fc0dbd mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 hrobot->dual: dev rfabfe5eff5c2ae mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 hrobot->dual2: dev rfd2aad97c9d108 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h1->home: dev rfa09b8a6e4ea57 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h1->hrobot: dev rfa09b8a6e4ea57 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h1->h2: dev rfa09b8a6e4ea57 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h1->c1: dev rfa09b8a6e4ea57 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h1->dual: dev rfa09b8a6e4ea57 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h1->dual2: dev rfa09b8a6e4ea57 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h2->home: dev rf0fc3f3c5e3da8 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h2->hrobot: dev rf0fc3f3c5e3da8 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h2->h1: dev rf0fc3f3c5e3da8 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h2->c1: dev rf0fc3f3c5e3da8 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h2->dual: dev rf0fc3f3c5e3da8 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 h2->dual2: dev rf0fc3f3c5e3da8 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 c1->home: dev rf2777ea2fc0dbd mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 c1->hrobot: dev rf2777ea2fc0dbd mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 c1->h1: dev rf2777ea2fc0dbd mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 c1->h2: dev rf2777ea2fc0dbd mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 c1->dual: dev rf2777ea2fc0dbd mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 c1->dual2: dev rf2777ea2fc0dbd mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual->home: dev rf05f74e9e6ec53 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual->hrobot: dev rfabfe5eff5c2ae mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual->h1: dev rf05f74e9e6ec53 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual->h2: dev rf05f74e9e6ec53 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual->c1: dev rfabfe5eff5c2ae mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual->dual2: dev rf05f74e9e6ec53 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual2->home: dev rf4e6533404de39 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual2->hrobot: dev rfd2aad97c9d108 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual2->h1: dev rf4e6533404de39 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual2->h2: dev rf4e6533404de39 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual2->c1: dev rfd2aad97c9d108 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 dual2->dual: dev rfd2aad97c9d108 mtu 1404: v4 True v6 True (mtu+1 refused locally: True)
+FINDING E13 verdict: 42 of 42 pairs carry a full-size packet both families; fail: []
+FINDING E13 underlay and fabric MTUs on home: rc=0 3: eth1   mtu 1500
+FINDING E15 [fabric: h1 -> home loopback]: 0.611 Gbit/s, retransmits 687; rtt rtt min/avg/max/mdev = 0.705/0.901/1.171/0.110 ms
+FINDING E15 plain link: rc=0 PING 10.99.0.2 (10.99.0.2) 56(84) bytes of data.
+FINDING E15 [plain WireGuard: h1 -> home, same MTU, no FRR]: 0.66 Gbit/s, retransmits 1027; rtt rtt min/avg/max/mdev = 0.541/0.966/1.156/0.135 ms
+FINDING E15 [underlay, no encryption: h1 -> home]: 0.723 Gbit/s, retransmits 713; rtt rtt min/avg/max/mdev = 0.264/0.505/0.680/0.086 ms
+FINDING E15 ratio: fabric/plain = 0.926; plain/underlay = 0.913

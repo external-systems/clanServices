@@ -1,9 +1,9 @@
 # Cloud NAT gateway
 
-**Built (2026-11-24), first cut.** Cloud machines in the clan get **no
+**Built and proven in VMs.** Cloud machines in the clan get **no
 IPv4 address on their network cards**, because a public IPv4 costs
 money. The `nat-gateway` service gives them a way to IPv4-only sites
-such as GitHub. Contract: `specs/gateway.md` G1–G6, G23, G24.
+such as GitHub. Contract: `specs/gateway.md` §3, §4 and §6.1.
 
 ## Roles
 
@@ -21,7 +21,7 @@ A gateway is a role, not a dedicated machine:
 
 With three machines, two carry an IPv4 and the gateway role, and one is
 IPv6-only and a client. A machine is never both: a gateway has its own
-IPv4 (decided 2026-11-24).
+IPv4. The build refuses a machine in both roles.
 
 **Kubernetes is a separate question.** A pod's IPv4 leaves through its
 node. On a node with IPv4 (a gateway, or a machine with no role), Cilium
@@ -35,12 +35,10 @@ inventory.instances.nat64 = {
   roles.gateway.machines = {
     gw1.settings = {
       pool6 = "2001:db8:a1:0:64::/96";
-      address = "2001:db8:a1::1";
       health.targets = ["1.1.1.1" "8.8.8.8" "9.9.9.9"];
     };
     gw2.settings = {
       pool6 = "2001:db8:a2:0:64::/96";
-      address = "2001:db8:a2::1";
       health.targets = ["1.0.0.1" "8.8.4.4" "149.112.112.112"];
     };
   };
@@ -50,6 +48,15 @@ inventory.instances.nat64 = {
 
 netif must run on every machine. The gateway's public IPv4 link and the
 client's uplink are in the zone `wan` (setting `uplinkZone`).
+
+- `pool6` is the gateway's own /96. It must lie inside a prefix that is
+  routed to the gateway, and each gateway needs its own.
+- A client's allowed addresses are its CLAT address and the fixed IPv6
+  addresses netif declares on its uplink. **A client that gets its
+  address by SLAAC must list it in `sources`.** Without it the
+  gateways do not answer its health questions and it never moves to
+  another gateway (known gap GW-6).
+- Give each gateway three or more health targets of its own.
 
 ## How a client reaches an IPv4 site
 
@@ -65,8 +72,8 @@ machine's own IPv4 packets into IPv6 towards a gateway.
 4. The gateway translates to IPv4 and sends it from its public IPv4.
 
 This covers names, IPv4 addresses written as numbers, and programs that
-only speak IPv4. **There is no DNS64** (removed 2026-11-24): name
-lookups never depend on a gateway.
+only speak IPv4. **There is no DNS64**: name lookups never depend on a
+gateway.
 
 The gateway does not sit in the path of other traffic, and no tunnel or
 fabric is needed. A machine with a broken fabric can still fetch its
@@ -92,7 +99,7 @@ relayed traffic from a machine that was not a client.
   declares on its uplink, and its `sources`. Everything else is dropped
   and counted, for every protocol.
 - A destination inside a private IPv4 range is refused **before it is
-  translated** (round G12): the gateway reads the IPv4 address inside
+  translated**: the gateway reads the IPv4 address inside
   the IPv6 destination. Loopback, Jool's own addresses and RFC 1918
   are among them. The client gets an error at once and the packet
   takes no port.
@@ -144,10 +151,10 @@ relayed traffic from a machine that was not a client.
 
 ## Three layers inside the translator
 
-Jool hands back to the kernel every packet it does not translate. On
-`main` before round G12 that let a client reach `127.0.0.1` of the
-translator, and one packet crossed into the translator and out again
-32 times. Now three layers each stop such a packet alone:
+Jool hands back to the kernel every packet it does not translate.
+Unchecked, that lets a client reach `127.0.0.1` of the translator, and
+one packet can cross into the translator and out again 32 times. Three
+layers each stop such a packet alone:
 
 1. **The host's table** refuses it while it is still IPv6 (above).
 2. **A guard table inside each translator namespace** (the gateway's
@@ -162,9 +169,8 @@ and its clients move.
 
 ## A CLAT host is not a router
 
-A CLAT needs IPv6 forwarding on. Before round G12 that made every
-client an IPv6 router between all its links. Now a client forwards
-IPv6 only:
+A CLAT needs IPv6 forwarding on. Alone, that would make every client
+an IPv6 router between all its links. So a client forwards IPv6 only:
 
 - for its CLAT, and only from a gateway's prefix with a public IPv4
   inside;
@@ -187,7 +193,7 @@ connection inwards.
 - **Two gateways by default,** both active. Each translates to **its
   own** public IPv4, so answers come back to the gateway that knows the
   connection. Nothing is synchronized.
-- **Stability over speed** (decided 2026-11-24). A healthy gateway
+- **Stability over speed.** A healthy gateway
   never looks sick, and a sick one never looks healthy, given time to
   settle. Failover takes about a minute and a half.
 - **Each gateway checks itself.** Once a second it pings its targets
@@ -205,9 +211,8 @@ connection inwards.
   the gateway answers one name, `ipv4only.arpa`, with its own prefix.
   When sick, it stops answering at once. The beacon answers nothing
   else; it is not a DNS server for the client. Its address is inside
-  the gateway's own prefix (`<pool6>::192.0.0.170`, G33), so an answer
-  also proves the route to that prefix works. There is no `address`
-  setting any more.
+  the gateway's own prefix (`<pool6>::192.0.0.170`), so an answer
+  also proves the route to that prefix works.
 - **A client's CLAT follows a live gateway.** A small check asks the
   beacons. When its gateway's beacon has not answered for 60 s, it
   moves the CLAT to a gateway whose beacon answered 5 of the last 10
@@ -241,9 +246,10 @@ traffic goes through the node's CLAT:
 - a VPN link such as `tailscale0` is never added; the services refuse
   it.
 
-The alternative stays documented and tested: the CLAT maps the whole
-pod range one to one into a prefix of the node, so the gateway sees
-which pod sent a packet.
+The alternative stays documented: the CLAT maps the whole pod range
+one to one into a prefix of the node, so the gateway sees which pod
+sent a packet. The service does not offer it; the suite
+`k3s-clat-mapped` runs it on a test stand-in.
 
 ## Proof
 
@@ -261,5 +267,23 @@ which pod sent a packet.
 ## Not built yet
 
 - Metrics on the fabric address (G18). The counters have stable names
-  and the health check writes its state to a file, ready for an
-  exporter.
+  and the health check writes its state to a file
+  (`/run/nat64-gateway/health.json`), ready for an exporter.
+
+## Known gaps
+
+Found by the review of 2026-11-29, not fixed (`specs/gateway.md` §10).
+
+- **A pod on a gateway node reaches the translator past the
+  allowlist** (GW-1, shown in a VM). Cilium delivers the pod's packet
+  before the firewall sees it.
+- **A full ICMP port pool is not tested** (GW-3). The tests fill the
+  UDP pool only.
+- **The translator's namespace exists for a moment before its guard**
+  at boot (GW-5).
+- **A client with an undeclared uplink address never moves** (GW-6,
+  above).
+- **Forwarding is on for the whole machine** on a gateway and a client
+  (GW-7). Only the translator's own links are judged by these services.
+- **A client always needs a gateway of its own instance** (GW-2). A
+  machine behind a provider's NAT64 cannot use the service yet.

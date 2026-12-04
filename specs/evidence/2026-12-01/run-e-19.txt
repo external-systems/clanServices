@@ -1,0 +1,864 @@
+FINDING S0 alpha links, rules, default, nft tables: rc=0 lo eth0 eth1 rf295118858cb92 rf66cac445797bf rflod30ca7a7a3 cilium_net@cilium_host cilium_host@cilium_net lxc_health@if9 lxc382371450e05@if11 lxcdeedb340b526@if13 lxc58ad6d28b77e@if15
+9:  from all fwmark 0x200/0xf00 lookup 2004;100:    from all lookup local;32766:    from all lookup main;32767:     from all lookup default;
+table inet kube-k3s table inet nixos-fw table inet routed-fabric-mesh table ip mangle table ip filter table ip6 mangle table ip nat table ip6 nat table ip6 filter table ip raw table ip6 raw
+FINDING S0 beta links, rules, default, nft tables: rc=0 lo eth0 eth1 rf66cac445797bf rflod30ca7a7a3 cilium_net@cilium_host cilium_host@cilium_net lxc_health@if8 lxc851871d56fa5@if10 lxcc0025e27def7@if12 lxc5a9a43ebcf89@if14 lxcff8a57f3888d@
+9:  from all fwmark 0x200/0xf00 lookup 2004;100:    from all lookup local;32766:    from all lookup main;32767:     from all lookup default;
+table inet kube-k3s table inet nixos-fw table inet routed-fabric-mesh table ip mangle table ip filter table ip6 mangle table ip nat table ip6 nat table ip6 filter table ip raw table ip6 raw
+--
+FINDING S0 zeta links, rules, default, nft tables: rc=0 lo eth0 eth1 rf295118858cb92 rflod30ca7a7a3 cilium_net@cilium_host cilium_host@cilium_net lxc54be631508c6@if8 lxc_health@if10 lxcd21a7d7f87cf@if12 lxc6e12f129bdb5@if14
+9:  from all fwmark 0x200/0xf00 lookup 2004;100:    from all lookup local;32766:    from all lookup main;32767:     from all lookup default;
+table inet kube-k3s table inet nixos-fw table inet routed-fabric-mesh table ip mangle table ip filter table ip6 mangle table ip nat table ip6 nat table ip6 filter table ip raw table ip6 raw
+FINDING S0 asn (node, cilium): {'node': {'alpha': '4294484062', 'beta': '4266490380', 'zeta': '4236195293'}, 'cilium': {'alpha': '4240343820', 'beta': '4240343820', 'zeta': '4240343820'}}
+FINDING S0 cilium config: rc=0 {"devices":"rflod30ca7a7a3 rf66cac445797bf rf295118858cb92 ei+","kube-proxy-replacement":"true","enable-host-legacy-routing":null,"bpf-lb-external-clusterip":"false","routing-mode":"native","enable-bpf-masquer
+FINDING S0 forward hooks: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip raw is managed by iptables-nft, do not touch!
+# Warning: table ip6 raw is managed by iptables-nft, do not touch!
+      1             type filter hook forward priority filter - 5; policy accept;
+      2             type filter hook forward priority filter; policy accept;
+      1             type filter hook input priority filter; policy drop;
+      1             type filter hook prerouting priority mangle + 10; policy drop;
+      2             type filter hook prerouting priority mangle; policy accept;
+--
+FINDING W edgeweb: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" 
+daemonset.apps/edgeweb created
+{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "edgeudp", "namespace": "default"}, "spec": {"selector": {"matchLabels": {"app": "edgeudp"}}, "template": {"metadata": {"labels": {"app": "edgeudp", "clan.lol/outside": "al
+{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "edgeudp", "namespace": "default"}, "spec": {"selector": {"matchLabels": {"app": "edgeudp"}}, "template": {"metadata": {"labels": {"app": "edgeudp", "clan.lol/outside": "al
+FINDING W edgeudp: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "u" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "u" must set sec
+daemonset.apps/edgeudp created
+{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "edge-a", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.100,fd11:1::101"}}, "spec": {"type": "LoadBalancer",
+{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "edge-a", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.100,fd11:1::101"}}, "spec": {"type": "LoadBalancer",
+FINDING W edge-a: rc=0 service/edge-a created
+{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "edge-b", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.113,fd11:1::201"}}, "spec": {"type": "LoadBalancer",
+{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "edge-b", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.113,fd11:1::201"}}, "spec": {"type": "LoadBalancer",
+FINDING W edge-b: rc=0 service/edge-b created
+{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "edge-u", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.115"}}, "spec": {"type": "LoadBalancer", "loadBalanc
+{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "edge-u", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.115"}}, "spec": {"type": "LoadBalancer", "loadBalanc
+FINDING W edge-u: rc=0 service/edge-u created
+--
+FINDING W services: rc=0 edge-a   LoadBalancer   10.2.98.125   172.16.1.100,fd11:1::101   80:31873/TCP     5s    app=edgeweb
+edge-b   LoadBalancer   10.2.47.221   172.16.1.113,fd11:1::201   80:32429/TCP     4s    app=edgeweb
+edge-u   LoadBalancer   10.2.67.35    172.16.1.115               9000:32157/UDP   4s    app=edgeudp
+--
+FINDING S1 alpha vrf steps failed: []
+FINDING S1 alpha rules: rc=0 1: from all lookup [l3mdev-table];9: from all fwmark 0x200/0xf00 lookup 2004;100: from all lookup local;900: from all to 172.16.1.96/27 iif eth1 lookup 4300;901: from all to 10.250.0.0/16 iif eth1 lookup 4300;10
+FINDING S1 beta vrf steps failed: []
+FINDING S1 beta rules: rc=0 1: from all lookup [l3mdev-table];9: from all fwmark 0x200/0xf00 lookup 2004;100: from all lookup local;900: from all to 172.16.1.96/27 iif eth1 lookup 4300;901: from all to 10.250.0.0/16 iif eth1 lookup 4300;100
+FINDING S1 alpha open the edge ports: rc=0 ip saddr 192.168.1.3 tcp dport 179 accept
+            ip6 saddr 2001:db8:1::3 tcp dport 179 accept
+            iifname "rf66cac445797bf" ip saddr 198.19.152.165 ip daddr 198.19.152.164 tcp dport 179 accept
+            iifname "rf66cac445797bf" ip6 saddr fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d9 ip6 daddr fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d8 tcp dport 179 accept
+            iifname "rf295118858cb92" ip saddr 198.19.50.69 ip daddr 198.19.50.68 tcp dport 179 accept
+            iifname "rf295118858cb92" ip6 saddr fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68eb ip6 daddr fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea tcp dport 179 accept
+            udp dport 52000-52199 accept
+            iifname "ei-*" tcp dport 179 accept
+            iifname "eo-*" tcp dport 179 accept
+            iifname "edge" tcp dport 179 accept
+FINDING S1 beta open the edge ports: rc=0 ip saddr 192.168.1.3 tcp dport 179 accept
+            ip6 saddr 2001:db8:1::3 tcp dport 179 accept
+            iifname "rf66cac445797bf" ip saddr 198.19.152.164 ip daddr 198.19.152.165 tcp dport 179 accept
+            iifname "rf66cac445797bf" ip6 saddr fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d8 ip6 daddr fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d9 tcp dport 179 accept
+            udp dport 52000-52199 accept
+            iifname "ei-*" tcp dport 179 accept
+            iifname "eo-*" tcp dport 179 accept
+            iifname "edge" tcp dport 179 accept
+FINDING S1 zeta open the edge ports: rc=0 iifname "rf295118858cb92" ip saddr 198.19.50.68 ip daddr 198.19.50.69 tcp dport 179 accept
+            iifname "rf295118858cb92" ip6 saddr fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea ip6 daddr fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68eb tcp dport 179 accept
+            udp dport 52000-52199 accept
+            iifname "ei-*" tcp dport 179 accept
+            iifname "eo-*" tcp dport 179 accept
+            iifname "edge" tcp dport 179 accept
+FINDING S1 alpha rpfilter exemptions: rc=0 type filter hook prerouting priority mangle + 10; policy drop;;          fib saddr . mark check exists accept;           jump rpfilter-allow;
+FINDING S1 beta rpfilter exemptions: rc=0 type filter hook prerouting priority mangle + 10; policy drop;;           fib saddr . mark check exists accept;           jump rpfilter-allow;
+FINDING S1 zeta rpfilter exemptions: rc=0 type filter hook prerouting priority mangle + 10; policy drop;;           fib saddr . mark check exists accept;           jump rpfilter-allow;
+FINDING S2 tunnel alpha->alpha: ('eo-self', 'ei-self')
+--
+FINDING S2 tunnel alpha->beta: ('eo-beta', 'ei-alpha')
+--
+FINDING S2 tunnel alpha->zeta: ('eo-zeta', 'ei-alpha')
+--
+FINDING S2 tunnel beta->alpha: ('eo-alpha', 'ei-beta')
+FINDING S2 tunnel beta->beta: ('eo-self', 'ei-self')
+--
+FINDING S2 tunnel beta->zeta: ('eo-zeta', 'ei-beta')
+FINDING S2 ping alpha->alpha over the tunnel: rc=0 v4-ok
+v6-ok
+FINDING S2 ping beta->alpha over the tunnel: rc=0 v4-ok
+v6-ok
+FINDING S2 ping zeta->alpha over the tunnel: rc=0 v4-ok
+v6-ok
+FINDING S2 ping alpha->beta over the tunnel: rc=0 v4-ok
+v6-ok
+FINDING S2 ping beta->beta over the tunnel: rc=0 v4-ok
+v6-ok
+FINDING S2 ping zeta->beta over the tunnel: rc=0 v4-ok
+v6-ok
+FINDING S2 v6 diag zeta->beta ping: rc=0 3 packets transmitted, 3 received, 0% packet loss, time 2003ms
+rtt min/avg/max/mdev = 1.079/2.404/4.630/1.583 ms
+    inet6 fd00:250:6::2/126 scope global nodad
+    inet6 fe80::6:2/64 scope link nodad
+fd00:250:6::1 from :: dev ei-beta proto kernel src fd00:250:6::2 metric 256 pref medium
+--
+FINDING S2 v6 diag zeta pcap: rc=0 19:47:20.982019 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 44196, seq 1, length 64
+19:47:20.986610 IP6 fd00:250:6::1 > fd00:250:6::2: ICMP6, echo reply, id 44196, seq 1, length 64
+19:47:21.983818 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 44196, seq 2, length 64
+19:47:21.984808 IP6 fd00:250:6::1 > fd00:250:6::2: ICMP6, echo reply, id 44196, seq 2, length 64
+19:47:22.984735 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 44196, seq 3, length 64
+19:47:22.986152 IP6 fd00:250:6::1 > fd00:250:6::2: ICMP6, echo reply, id 44196, seq 3, length 64
+FINDING S2 v6 diag beta pcap: rc=0 19:47:21.370807 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 44196, seq 1, length 64
+19:47:21.370870 IP6 fd00:250:6::1 > fd00:250:6::2: ICMP6, echo reply, id 44196, seq 1, length 64
+19:47:22.370605 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 44196, seq 2, length 64
+19:47:22.370707 IP6 fd00:250:6::1 > fd00:250:6::2: ICMP6, echo reply, id 44196, seq 2, length 64
+19:47:23.371855 IP6 fd00:250:6::2 > fd00:250:6::1: ICMP6, echo request, id 44196, seq 3, length 64
+19:47:23.371948 IP6 fd00:250:6::1 > fd00:250:6::2: ICMP6, echo reply, id 44196, seq 3, length 64
+    inet6 fd00:250:6::1/126 scope global nodad
+    inet6 fe80::6:1/64 scope link nodad
+anycast fd00:250:4:: dev eo-alpha proto kernel metric 0 pref medium
+fd00:250:4::/126 dev eo-alpha proto kernel metric 256 pref medium
+anycast fd00:250:5:: dev eo-self proto kernel metric 0 pref medium
+fd00:250:5::/126 dev eo-self proto kernel metric 256 pref medium
+anycast fd00:250:6:: dev eo-zeta proto kernel metric 0 pref medium
+--
+FINDING S2 v6 diag beta fw drops: rc=1 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip raw is managed by iptables-nft, do not touch!
+# Warning: table ip6 raw is managed by iptables-nft, do not touch!
+{"apiVersion": "cilium.io/v2", "kind": "CiliumNodeConfig", "metadata": {"name": "zeta-uplink", "namespace": "kube-system"}, "spec": {"nodeSelector": {"matchLabels": {"kubernetes.io/hostname": "zeta"}}, "defaults": {"devices": "rflod30ca7a7a
+--
+FINDING S3 zeta: uplink as a Cilium device: rc=0 ciliumnodeconfig.cilium.io/zeta-uplink created
+--
+FINDING S3 zeta cilium devices: rc=0 Devices:              eth1    192.168.1.4 2001:db8:1::4 fe80::5054:ff:fe12:104, rf295118858cb92    198.19.50.69 fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68eb fe80::84b0:2cc8:95c8:58ed, rflod30ca7a7a3    192.168.77
+table inet edgemasq {
+ chain post {
+  type nat hook postrouting priority srcnat; policy accept;
+  oifname "eth1" ip saddr 10.250.0.0/16 masquerade
+  oifname "eth1" ip6 saddr fd00:250::/32 masquerade
+ }
+}
+table inet edgemasq {
+ chain post {
+--
+FINDING S3 alpha return tables and rules: rc=0
+table inet edgemasq {
+ chain post {
+  type nat hook postrouting priority srcnat; policy accept;
+  oifname "eth1" ip saddr 10.250.0.0/16 masquerade
+  oifname "eth1" ip6 saddr fd00:250::/32 masquerade
+ }
+}
+table inet edgemasq {
+ chain post {
+--
+FINDING S3 beta return tables and rules: rc=0
+FINDING S3 zeta return tables and rules: rc=0
+ip prefix-list EDGE-VIP4 seq 5 permit 172.16.1.96/27 ge 32
+ipv6 prefix-list EDGE-VIP6 seq 5 permit fd11:1::100/120 ge 128
+ipv6 prefix-list EDGE-VIP6 seq 10 permit fd11:1::200/120 ge 128
+ip prefix-list EDGE-ANC4 seq 5 permit 192.168.78.0/24 ge 32
+ipv6 prefix-list EDGE-ANC6 seq 5 permit fd78::/64 ge 128
+route-map EDGE-IN4 permit 10
+ match ip address prefix-list EDGE-VIP4
+exit
+route-map EDGE-IN6 permit 10
+ match ipv6 address prefix-list EDGE-VIP6
+exit
+--
+--
+--
+--
+--
+--
+FINDING S3 alpha home rewrite: rc=0 iifname "eth1" ip6 daddr 2001:db8:5::100/120 dnat ip6 prefix to ip6 daddr map { 2001:db8:5::100/120 : fd11:1::100/120 }
+--
+FINDING S4 alpha VRF sessions: rc=1
+FINDING S4 alpha VRF routes: rc=0 default via 192.168.1.3 dev eth1 onlink
+10.250.1.0/31 dev eo-self proto kernel scope link src 10.250.1.0
+10.250.2.0/31 dev eo-beta proto kernel scope link src 10.250.2.0
+10.250.3.0/31 dev eo-zeta proto kernel scope link src 10.250.3.0
+172.16.1.100 nhid 149 proto bgp metric 20
+    nexthop via 10.250.2.1 dev eo-beta weight 1
+    nexthop via 10.250.3.1 dev eo-zeta weight 1
+172.16.1.113 nhid 149 proto bgp metric 20
+    nexthop via 10.250.2.1 dev eo-beta weight 1
+    nexthop via 10.250.3.1 dev eo-zeta weight 1
+172.16.1.115 nhid 149 proto bgp metric 20
+    nexthop via 10.250.2.1 dev eo-beta weight 1
+    nexthop via 10.250.3.1 dev eo-zeta weight 1
+--
+FINDING S4 beta VRF sessions: rc=1
+FINDING S4 beta VRF routes: rc=0 default via 192.168.1.3 dev eth1 onlink
+10.250.4.0/31 dev eo-alpha proto kernel scope link src 10.250.4.0
+10.250.5.0/31 dev eo-self proto kernel scope link src 10.250.5.0
+10.250.6.0/31 dev eo-zeta proto kernel scope link src 10.250.6.0
+172.16.1.100 nhid 134 proto bgp metric 20
+    nexthop via 10.250.5.1 dev eo-self weight 1
+    nexthop via 10.250.6.1 dev eo-zeta weight 1
+172.16.1.113 nhid 134 proto bgp metric 20
+    nexthop via 10.250.5.1 dev eo-self weight 1
+    nexthop via 10.250.6.1 dev eo-zeta weight 1
+172.16.1.115 nhid 134 proto bgp metric 20
+    nexthop via 10.250.5.1 dev eo-self weight 1
+    nexthop via 10.250.6.1 dev eo-zeta weight 1
+--
+FINDING S4 alpha anchors and return tables: rc=0 192.168.78.1 nhid 132 via 10.250.1.0 dev ei-self proto bgp src 192.168.77.1 metric 20
+192.168.78.2 nhid 132 via 10.250.1.0 dev ei-self proto bgp src 192.168.77.1 metric 20
+fd78::2 nhid 125 via fe80::e8de:dbff:fe18:ae85 dev ei-self proto bgp src fd77::1 metric 20 pref medium
+fd78::3 nhid 125 via fe80::e8de:dbff:fe18:ae85 dev ei-self proto bgp src fd77::1 metric 20 pref medium
+T4401
+default nhid 120 via 10.250.1.0 dev ei-self proto 196 metric 20
+blackhole default dev lo proto 196 metric 20 pref medium
+T4402
+default nhid 120 via 10.250.1.0 dev ei-self proto 196 metric 20
+default nhid 129 via fe80::e8de:dbff:fe18:ae85 dev ei-self proto 196 metric 20 pref medium
+T4403
+blackhole default proto 196 metric 20
+default nhid 129 via fe80::e8de:dbff:fe18:ae85 dev ei-self proto 196 metric 20 pref medium
+--
+FINDING S4 alpha cilium devices: rc=0 Devices:              rf295118858cb92    198.19.50.68 fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea fe80::3ae0:7390:27af:eb4f, rf66cac445797bf    198.19.152.164 fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d8 fe80::ef77:510
+FINDING S4 beta anchors and return tables: rc=0 192.168.78.1 nhid 111 via 10.250.2.0 dev ei-alpha proto bgp src 192.168.77.2 metric 20
+192.168.78.2 nhid 111 via 10.250.2.0 dev ei-alpha proto bgp src 192.168.77.2 metric 20
+fd78::2 nhid 110 via fe80::2:1 dev ei-alpha proto bgp src fd77::2 metric 20 pref medium
+fd78::3 nhid 110 via fe80::2:1 dev ei-alpha proto bgp src fd77::2 metric 20 pref medium
+T4401
+default nhid 120 via 10.250.2.0 dev ei-alpha proto 196 metric 20
+blackhole default dev lo proto 196 metric 20 pref medium
+T4402
+default nhid 120 via 10.250.2.0 dev ei-alpha proto 196 metric 20
+default nhid 117 via fe80::2:1 dev ei-alpha proto 196 metric 20 pref medium
+T4403
+blackhole default proto 196 metric 20
+default nhid 117 via fe80::2:1 dev ei-alpha proto 196 metric 20 pref medium
+--
+FINDING S4 beta cilium devices: rc=0 Devices:              rf66cac445797bf    198.19.152.165 fd9e:5d2f:8c4c:1:28af:6544:ebbf:d0d9 fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::8001:eeff:febc:e856 (Direct Routing), 
+FINDING S4 zeta anchors and return tables: rc=0 192.168.78.1 nhid 90 via 10.250.3.0 dev ei-alpha proto bgp src 192.168.77.3 metric 20
+192.168.78.2 nhid 90 via 10.250.3.0 dev ei-alpha proto bgp src 192.168.77.3 metric 20
+fd78::2 nhid 89 via fe80::3:1 dev ei-alpha proto bgp src fd77::3 metric 20 pref medium
+fd78::3 nhid 89 via fe80::3:1 dev ei-alpha proto bgp src fd77::3 metric 20 pref medium
+T4401
+default nhid 95 via 10.250.3.0 dev ei-alpha proto 196 metric 20
+blackhole default dev lo proto 196 metric 20 pref medium
+T4402
+default nhid 95 via 10.250.3.0 dev ei-alpha proto 196 metric 20
+default nhid 92 via fe80::3:1 dev ei-alpha proto 196 metric 20 pref medium
+T4403
+blackhole default proto 196 metric 20
+default nhid 92 via fe80::3:1 dev ei-alpha proto 196 metric 20 pref medium
+--
+FINDING S4 zeta cilium devices: rc=0 Devices:              eth1    192.168.1.4 2001:db8:1::4 fe80::5054:ff:fe12:104, rf295118858cb92    198.19.50.69 fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68eb fe80::84b0:2cc8:95c8:58ed, rflod30ca7a7a3    192.168.77
+FINDING D1 alpha table 4401: rc=0 default nhid 120 via 10.250.1.0 dev ei-self proto 196 metric 20
+throw 10.0.0.0/8
+throw 172.16.0.0/12
+throw 192.0.2.128/28
+throw 192.168.1.0/24
+throw 192.168.77.0/24
+throw 198.19.0.0/16
+FINDING D1 alpha table 4402 v6: rc=0 throw 2001:db8:1::/64 dev lo metric 1024 pref medium
+throw fd00::/8 dev lo metric 1024 pref medium
+default nhid 129 via fe80::e8de:dbff:fe18:ae85 dev ei-self proto 196 metric 20 pref medium
+FINDING D1 alpha FRR static: rc=0 ip route 0.0.0.0/0 192.168.78.1 table 4401
+ip route 0.0.0.0/0 blackhole 250 table 4401
+ip route 0.0.0.0/0 192.168.78.2 table 4402
+ip route 0.0.0.0/0 blackhole 250 table 4402
+ip route 0.0.0.0/0 blackhole 250 table 4403
+ipv6 route ::/0 blackhole 250 table 4401
+ipv6 route ::/0 fd78::2 table 4402
+ipv6 route ::/0 blackhole 250 table 4402
+ipv6 route ::/0 fd78::3 table 4403
+ipv6 route ::/0 blackhole 250 table 4403
+IPv4 unicast table 4401:
+S>  0.0.0.0/0 [1/0] via 192.168.78.1 (recursive), weight 1, 00:00:13
+  *                   via 10.250.1.0, ei-self, weight 1, 00:00:13
+--
+FINDING D1 alpha rules: rc=0 950: from 172.16.1.100 lookup 4401;950: from 172.16.1.112/28 lookup 4402;
+FINDING D1 alpha v6 edge sessions: rc=1
+FINDING D1 alpha v6 peer fd00:250:4::1 detail: rc=0 BGP state = Established, up for 00:00:13
+    Address Family IPv6 Unicast: advertised and received
+ For address family: IPv6 Unicast
+  Connections established 1; dropped 0
+  Last reset 00:00:18,  No path to specified Neighbor (FRRouting/10.7.1)
+Nexthop: 10.250.4.1
+Nexthop global: fd00:250:4::2
+Nexthop local: fe80::4:2
+BGP connection: shared network
+BGP Connect Retry Timer in Seconds: 10
+FINDING D1 alpha v6 FRR log: rc=0 [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:4::1 in vrf default
+[N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:2::2(beta) in vrf edge Up
+[N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:3::2(zeta) in vrf edge Up
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:2::2 in vrf edge
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:3::2 in vrf edge
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:1::2 in vrf edge
+table inet ptrace {
+ chain pre {
+  type filter hook prerouting priority -350; policy accept;
+  ip saddr 198.51.100.7 meta nftrace set 1
+  ip daddr 198.51.100.7 meta nftrace set 1
+ }
+--
+FINDING D1 beta table 4401: rc=0 default nhid 120 via 10.250.2.0 dev ei-alpha proto 196 metric 20
+throw 10.0.0.0/8
+throw 172.16.0.0/12
+throw 192.0.2.128/28
+throw 192.168.1.0/24
+throw 192.168.77.0/24
+throw 198.19.0.0/16
+FINDING D1 beta table 4402 v6: rc=0 throw 2001:db8:1::/64 dev lo metric 1024 pref medium
+throw fd00::/8 dev lo metric 1024 pref medium
+default nhid 117 via fe80::2:1 dev ei-alpha proto 196 metric 20 pref medium
+FINDING D1 beta FRR static: rc=0 ip route 0.0.0.0/0 192.168.78.1 table 4401
+ip route 0.0.0.0/0 blackhole 250 table 4401
+ip route 0.0.0.0/0 192.168.78.2 table 4402
+ip route 0.0.0.0/0 blackhole 250 table 4402
+ip route 0.0.0.0/0 blackhole 250 table 4403
+ipv6 route ::/0 blackhole 250 table 4401
+ipv6 route ::/0 fd78::2 table 4402
+ipv6 route ::/0 blackhole 250 table 4402
+ipv6 route ::/0 fd78::3 table 4403
+ipv6 route ::/0 blackhole 250 table 4403
+IPv4 unicast table 4401:
+S>  0.0.0.0/0 [1/0] via 192.168.78.1 (recursive), weight 1, 00:00:13
+  *                   via 10.250.2.0, ei-alpha, weight 1, 00:00:13
+--
+FINDING D1 beta rules: rc=0 950: from 172.16.1.100 lookup 4401;950: from 172.16.1.112/28 lookup 4402;
+FINDING D1 beta v6 edge sessions: rc=1
+FINDING D1 beta v6 peer fd00:250:2::1 detail: rc=0 BGP state = Established, up for 00:00:13
+    Address Family IPv6 Unicast: advertised and received
+ For address family: IPv6 Unicast
+  Connections established 1; dropped 0
+  Last reset 00:00:17,  No path to specified Neighbor (FRRouting/10.7.1)
+Nexthop: 10.250.2.1
+Nexthop global: fd00:250:2::2
+Nexthop local: fe80::2:2
+BGP connection: shared network
+BGP Connect Retry Timer in Seconds: 10
+FINDING D1 beta v6 FRR log: rc=0 [N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:4::2(alpha) in vrf edge Up
+[N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:2::1(alpha) in vrf default Up
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:2::1 in vrf default
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:5::2 in vrf edge
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:6::2 in vrf edge
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:4::2 in vrf edge
+table inet ptrace {
+ chain pre {
+  type filter hook prerouting priority -350; policy accept;
+  ip saddr 198.51.100.7 meta nftrace set 1
+  ip daddr 198.51.100.7 meta nftrace set 1
+ }
+--
+FINDING D1 zeta table 4401: rc=0 default nhid 95 via 10.250.3.0 dev ei-alpha proto 196 metric 20
+throw 10.0.0.0/8
+throw 172.16.0.0/12
+throw 192.0.2.128/28
+throw 192.168.1.0/24
+throw 192.168.77.0/24
+throw 198.19.0.0/16
+FINDING D1 zeta table 4402 v6: rc=0 throw 2001:db8:1::/64 dev lo metric 1024 pref medium
+throw fd00::/8 dev lo metric 1024 pref medium
+default nhid 92 via fe80::3:1 dev ei-alpha proto 196 metric 20 pref medium
+FINDING D1 zeta FRR static: rc=0 ip route 0.0.0.0/0 192.168.78.1 table 4401
+ip route 0.0.0.0/0 blackhole 250 table 4401
+ip route 0.0.0.0/0 192.168.78.2 table 4402
+ip route 0.0.0.0/0 blackhole 250 table 4402
+ip route 0.0.0.0/0 blackhole 250 table 4403
+ipv6 route ::/0 blackhole 250 table 4401
+ipv6 route ::/0 fd78::2 table 4402
+ipv6 route ::/0 blackhole 250 table 4402
+ipv6 route ::/0 fd78::3 table 4403
+ipv6 route ::/0 blackhole 250 table 4403
+IPv4 unicast table 4401:
+S>  0.0.0.0/0 [1/0] via 192.168.78.1 (recursive), weight 1, 00:00:14
+  *                   via 10.250.3.0, ei-alpha, weight 1, 00:00:14
+--
+FINDING D1 zeta rules: rc=0 950: from 172.16.1.100 lookup 4401;950: from 172.16.1.112/28 lookup 4402;
+FINDING D1 zeta v6 edge sessions: rc=1
+FINDING D1 zeta v6 peer fd00:250:3::1 detail: rc=0 BGP state = Established, up for 00:00:14
+    Address Family IPv6 Unicast: advertised and received
+ For address family: IPv6 Unicast
+  Connections established 1; dropped 0
+  Last reset 00:00:18,  No path to specified Neighbor (FRRouting/10.7.1)
+Nexthop: 10.250.3.1
+Nexthop global: fd00:250:3::2
+Nexthop local: fe80::3:2
+BGP connection: shared network
+BGP Connect Retry Timer in Seconds: 10
+FINDING D1 zeta v6 FRR log: rc=0 [H4B4J-DCW2R][EC 33554455] fd00:250:3::1 [Error] bgp_read_packet error: Connection reset by peer
+[N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:6::1(beta) in vrf default Up
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:6::1 in vrf default
+[N9HHH-F8H1M] %ADJCHANGE: neighbor fd00:250:3::1(alpha) in vrf default Up
+[M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv6 Unicast from fd00:250:3::1 in vrf default
+table inet ptrace {
+ chain pre {
+  type filter hook prerouting priority -350; policy accept;
+  ip saddr 198.51.100.7 meta nftrace set 1
+  ip daddr 198.51.100.7 meta nftrace set 1
+ }
+ chain out {
+--
+FINDING D3 beta pod pid: 2747
+zeta # WARN[0000] Config "/etc/crictl.yaml" does not exist, trying next: "/nix/store/z9i5nwrzlzv5c9r9y8rb7p65pp6ghqjd-cri-tools-1.37.0/bin/crictl.yaml"
+zeta # WARN[0000] Config "/etc/crictl.yaml" does not exist, trying next: "/nix/store/z9i5nwrzlzv5c9r9y8rb7p65pp6ghqjd-cri-tools-1.37.0/bin/crictl.yaml"
+FINDING D3 zeta pod pid: 2525
+FINDING D2 four requests from four ports: rc=0 {
+  "hostname": "edgeweb-gstlz"
+}
+rc=0
+{
+  "hostname": "edgeweb-gstlz"
+}
+rc=0
+{
+  "hostname": "edgeweb-gstlz"
+}
+rc=0
+{
+--
+FINDING D2 alpha wg before: eo-beta NuPb4TYVZNr59MqgVWy19/Fa9VjPW744mKij6SVskQE= 6676 7216
+eo-zeta EEd4zaYXaDsI8AlW4xJiQsPB1dPb3vuJbe76kXeM3jk= 6276 6720
+ei-beta LHt6hMdQXbs4Mx5RnoB9D6JLvOQUgadf5WCAoTLDNnE= 5628 5812
+FINDING D2 alpha wg after: rc=0 eo-beta NuPb4TYVZNr59MqgVWy19/Fa9VjPW744mKij6SVskQE= 8484 10112
+eo-zeta EEd4zaYXaDsI8AlW4xJiQsPB1dPb3vuJbe76kXeM3jk= 9300 10928
+ei-beta LHt6hMdQXbs4Mx5RnoB9D6JLvOQUgadf5WCAoTLDNnE= 6828 8052
+FINDING D2 alpha trace lines: rc=1 inet ptrace pre rule ip saddr 198.51.100.7 meta nftrace set 1 (verdict continue)
+inet ptrace pre policy accept
+ip raw PREROUTING rule comment "cilium-feeder: CILIUM_PRE_raw" counter packets 12118 bytes 10002966 jump CILIUM_PRE_raw (verdict jump CILIUM_PRE_raw)
+ip raw PREROUTING policy accept
+inet routed-fabric-mesh ingress policy accept
+inet kube-k3s ingress policy accept
+ip mangle PREROUTING rule comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 12118 bytes 10002966 jump CILIUM_PRE_mangle (verdict jump CILIUM_PRE_mangle)
+ip mangle PREROUTING policy accept
+inet nixos-fw rpfilter rule fib saddr . mark check exists accept (verdict accept)
+ip nat PREROUTING rule comment "cilium-feeder: CILIUM_PRE_nat" counter packets 344 bytes 18144 jump CILIUM_PRE_nat (verdict jump CILIUM_PRE_nat)
+ip nat PREROUTING policy accept
+inet routed-fabric-mesh forward policy accept
+ip filter FORWARD rule comment "cilium-feeder: CILIUM_FORWARD" counter packets 9 bytes 662 jump CILIUM_FORWARD (verdict jump CILIUM_FORWARD)
+--
+FINDING D2 alpha trace verdicts: rc=1 312
+FINDING D2 beta wg before: ei-alpha CLnxXaBe2HAYTfx0rM5eJ9Xqc1emzTeS2/h3cZu2zXU= 7068 6676
+eo-alpha vfaGzFkwQy3fy1KA2Xeu47ByGBKs2qHNcqk9BV4lolU= 5812 5776
+eo-zeta B9iBtDDJxjFj0Q6UyNLdNqkv643oycwzbPOYa5wj614= 7844 6832
+FINDING D2 beta wg after: rc=0 ei-alpha CLnxXaBe2HAYTfx0rM5eJ9Xqc1emzTeS2/h3cZu2zXU= 9964 8484
+eo-alpha vfaGzFkwQy3fy1KA2Xeu47ByGBKs2qHNcqk9BV4lolU= 8052 6976
+eo-zeta B9iBtDDJxjFj0Q6UyNLdNqkv643oycwzbPOYa5wj614= 9428 8624
+FINDING D2 beta trace lines: rc=1
+FINDING D2 beta trace verdicts: rc=1 0
+FINDING D2 zeta wg before: ei-alpha 4LCjjRXavyUVOYVKghlmo1+nP+CZmvQLv7MAclvAl3M= 6572 6276
+ei-beta eG+GgFoc9SMVGamN2JrtYOcmBs4rpW65LIP8OVWn71Y= 6684 7844
+FINDING D2 zeta wg after: rc=0 ei-alpha 4LCjjRXavyUVOYVKghlmo1+nP+CZmvQLv7MAclvAl3M= 10780 9300
+ei-beta eG+GgFoc9SMVGamN2JrtYOcmBs4rpW65LIP8OVWn71Y= 8476 9428
+FINDING D2 zeta trace lines: rc=1
+FINDING D2 zeta trace verdicts: rc=1 0
+FINDING D3 beta backend pod capture: rc=0 19:48:06.183496 eth0  In  IP 198.51.100.7.41004 > 10.1.0.41.8080: Flags [S], seq 556181645, win 64240, options [mss 1460,sackOK,TS val 3281152188 ecr 0,nop,wscale 7], length 0
+19:48:06.183640 eth0  Out IP 10.1.0.41.8080 > 198.51.100.7.41004: Flags [S.], seq 103200310, ack 556181646, win 64896, options [mss 1364,sackOK,TS val 2228154688 ecr 3281152188,nop,wscale 9], length 0
+19:48:06.185033 eth0  In  IP 198.51.100.7.41004 > 10.1.0.41.8080: Flags [.], ack 1, win 502, options [nop,nop,TS val 3281152190 ecr 2228154688], length 0
+19:48:06.186997 eth0  In  IP 198.51.100.7.41004 > 10.1.0.41.8080: Flags [P.], seq 1:85, ack 1, win 502, options [nop,nop,TS val 3281152190 ecr 2228154688], length 84: HTTP: GET /hostname HTTP/1.1
+19:48:06.187057 eth0  Out IP 10.1.0.41.8080 > 198.51.100.7.41004: Flags [.], ack 85, win 127, options [nop,nop,TS val 2228154692 ecr 3281152190], length 0
+19:48:06.191101 eth0  Out IP 10.1.0.41.8080 > 198.51.100.7.41004: Flags [P.], seq 1:230, ack 85, win 127, options [nop,nop,TS val 2228154696 ecr 3281152190], length 229: HTTP: HTTP/1.1 200 OK
+19:48:06.192084 eth0  In  IP 198.51.100.7.41004 > 10.1.0.41.8080: Flags [.], ack 230, win 501, options [nop,nop,TS val 3281152197 ecr 2228154696], length 0
+19:48:06.192755 eth0  In  IP 198.51.100.7.41004 > 10.1.0.41.8080: Flags [F.], seq 85, ack 230, win 501, options [nop,nop,TS val 3281152198 ecr 2228154696], length 0
+19:48:06.193095 eth0  Out IP 10.1.0.41.8080 > 198.51.100.7.41004: Flags [F.], seq 230, ack 86, win 127, options [nop,nop,TS val 2228154698 ecr 3281152198], length 0
+19:48:06.193975 eth0  In  IP 198.51.100.7.41004 > 10.1.0.41.8080: Flags [.], ack 231, win 501, options [nop,nop,TS val 3281152199 ecr 2228154698], length 0
+
+10 packets captured
+FINDING D3 beta cilium events for the client: rc=0 -> endpoint 1885 flow 0xc35bbbc6 , identity host->health state established ifindex lxc_health orig-ip fd10:1::12ec: [fd10:1::12ec]:44574 -> [fd10:1::a026]:4240 tcp ACK
+-> stack flow 0xd3d9a972 , identity health->host state reply ifindex 0 orig-ip ::: [fd10:1::a026]:4240 -> [fd10:1::12ec]:44574 tcp ACK
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state new ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:41004 -> 10.1.0.41:8080 tcp SYN
+-> network flow 0xcb8b7f91 , identity 66752->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.0.41:8080 -> 198.51.100.7:41004 tcp SYN, ACK
+-> network flow 0xcb8b7f91 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:41004 tcp SYN, ACK
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:41004 -> 10.1.0.41:8080 tcp ACK
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:41004 -> 10.1.0.41:8080 tcp ACK
+-> network flow 0xcb8b7f91 , identity 66752->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.0.41:8080 -> 198.51.100.7:41004 tcp ACK
+-> network flow 0xcb8b7f91 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:41004 tcp ACK
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:41004 -> 10.1.0.41:8080 tcp ACK, FIN
+-> network flow 0xcb8b7f91 , identity 66752->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.0.41:8080 -> 198.51.100.7:41004 tcp ACK, FIN
+-> network flow 0xcb8b7f91 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:41004 tcp ACK, FIN
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:41004 -> 10.1.0.41:8080 tcp ACK
+--
+FINDING D3 zeta backend pod capture: rc=0 19:48:05.707193 eth0  In  IP 198.51.100.7.41001 > 10.1.1.82.8080: Flags [S], seq 904216334, win 64240, options [mss 1460,sackOK,TS val 2778525674 ecr 0,nop,wscale 7], length 0
+19:48:05.707330 eth0  Out IP 10.1.1.82.8080 > 198.51.100.7.41001: Flags [S.], seq 3830589732, ack 904216335, win 64896, options [mss 1364,sackOK,TS val 3133297980 ecr 2778525674,nop,wscale 9], length 0
+19:48:05.709898 eth0  In  IP 198.51.100.7.41001 > 10.1.1.82.8080: Flags [.], ack 1, win 502, options [nop,nop,TS val 2778525676 ecr 3133297980], length 0
+19:48:05.709966 eth0  In  IP 198.51.100.7.41001 > 10.1.1.82.8080: Flags [P.], seq 1:85, ack 1, win 502, options [nop,nop,TS val 2778525676 ecr 3133297980], length 84: HTTP: GET /hostname HTTP/1.1
+19:48:05.710105 eth0  Out IP 10.1.1.82.8080 > 198.51.100.7.41001: Flags [.], ack 85, win 127, options [nop,nop,TS val 3133297983 ecr 2778525676], length 0
+19:48:05.717000 eth0  Out IP 10.1.1.82.8080 > 198.51.100.7.41001: Flags [P.], seq 1:230, ack 85, win 127, options [nop,nop,TS val 3133297990 ecr 2778525676], length 229: HTTP: HTTP/1.1 200 OK
+19:48:05.718628 eth0  In  IP 198.51.100.7.41001 > 10.1.1.82.8080: Flags [.], ack 230, win 501, options [nop,nop,TS val 2778525686 ecr 3133297990], length 0
+19:48:05.719229 eth0  In  IP 198.51.100.7.41001 > 10.1.1.82.8080: Flags [F.], seq 85, ack 230, win 501, options [nop,nop,TS val 2778525686 ecr 3133297990], length 0
+19:48:05.719368 eth0  Out IP 10.1.1.82.8080 > 198.51.100.7.41001: Flags [F.], seq 230, ack 86, win 127, options [nop,nop,TS val 3133297992 ecr 2778525686], length 0
+19:48:05.720599 eth0  In  IP 198.51.100.7.41001 > 10.1.1.82.8080: Flags [.], ack 231, win 501, options [nop,nop,TS val 2778525688 ecr 3133297992], length 0
+19:48:05.738461 eth0  In  IP 198.51.100.7.41002 > 10.1.1.82.8080: Flags [S], seq 1015693, win 64240, options [mss 1460,sackOK,TS val 3043276581 ecr 0,nop,wscale 7], length 0
+19:48:05.738513 eth0  Out IP 10.1.1.82.8080 > 198.51.100.7.41002: Flags [S.], seq 1190931257, ack 1015694, win 64896, options [mss 1364,sackOK,TS val 1706103704 ecr 3043276581,nop,wscale 9], length 0
+FINDING D3 zeta cilium events for the client: rc=0 -> network flow 0xd38bf068 , identity host->unknown state established ifindex ei-beta orig-ip fd00:250:6::2: [fd00:250:6::2]:42040 -> [fd00:250:6::1]:179 tcp ACK
+-> network flow 0xbdbf3586 , identity host->unknown state established ifindex ei-beta orig-ip 10.250.6.1: 10.250.6.1:48750 -> 10.250.6.0:179 tcp ACK
+-> endpoint 163 flow 0x0 , identity world-ipv4->66752 state new ifindex lxc4b4e0eb2de8b orig-ip 198.51.100.7: 198.51.100.7:41001 -> 10.1.1.82:8080 tcp SYN
+-> network flow 0xb5b9caf4 , identity 66752->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.1.82:8080 -> 198.51.100.7:41001 tcp SYN, ACK
+-> network flow 0xb5b9caf4 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:41001 tcp SYN, ACK
+-> network flow 0xb5b9caf4 , identity host->unknown state established ifindex eth1 orig-ip 192.168.1.4: 192.168.1.4:52103 -> 192.168.1.1:52003 udp
+-> endpoint 163 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4b4e0eb2de8b orig-ip 198.51.100.7: 198.51.100.7:41001 -> 10.1.1.82:8080 tcp ACK
+-> endpoint 163 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4b4e0eb2de8b orig-ip 198.51.100.7: 198.51.100.7:41001 -> 10.1.1.82:8080 tcp ACK
+-> network flow 0xb5b9caf4 , identity 66752->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.1.82:8080 -> 198.51.100.7:41001 tcp ACK
+-> network flow 0xb5b9caf4 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:41001 tcp ACK
+-> endpoint 163 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4b4e0eb2de8b orig-ip 198.51.100.7: 198.51.100.7:41001 -> 10.1.1.82:8080 tcp ACK, FIN
+-> network flow 0xb5b9caf4 , identity 66752->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.1.82:8080 -> 198.51.100.7:41001 tcp ACK, FIN
+-> network flow 0xb5b9caf4 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:41001 tcp ACK, FIN
+--
+FINDING D3 alpha trace: where the SYN left: rc=0 grep: warning: stray \ before "
+grep: warning: stray \ before "
+    160 iif "edge"
+     24 iif "eo-beta"
+     72 iif "eo-zeta"
+    252 iif "eth1"
+     26 oif "eo-beta"
+     78 oif "eo-zeta"
+     64 oif "eth1"
+FINDING D3 zeta route for the reply: rc=2 198.51.100.7 from 172.16.1.100 via 10.250.3.0 dev ei-alpha table 4401
+    cache iif lo
+RTNETLINK answers: Network is unreachable
+FINDING D2 alpha cilium drops: rc=1
+FINDING D2 alpha cilium service .100: rc=0 110   172.16.1.100:80/TCP          LoadBalancer
+111   172.16.1.100:80/TCP/i        LoadBalancer   1 => 10.1.0.41:8080/TCP (active)
+                                                  2 => 10.1.1.82:8080/TCP (active)
+112   [fd10:2::1b3]:80/TCP         ClusterIP      1 => [fd10:1::2c00]:8080/TCP (active)
+                                                  2 => [fd10:1:0:1::66a5]:8080/TCP (active)
+FINDING D2 beta cilium drops: rc=1
+FINDING D2 beta cilium service .100: rc=0 110   172.16.1.100:80/TCP          LoadBalancer   1 => 10.1.0.41:8080/TCP (active)
+111   172.16.1.100:80/TCP/i        LoadBalancer   1 => 10.1.0.41:8080/TCP (active)
+                                                  2 => 10.1.1.82:8080/TCP (active)
+112   [fd10:2::1b3]:80/TCP         ClusterIP      1 => [fd10:1::2c00]:8080/TCP (active)
+                                                  2 => [fd10:1:0:1::66a5]:8080/TCP (active)
+FINDING D2 zeta cilium drops: rc=1
+FINDING D2 zeta cilium service .100: rc=0 110   172.16.1.100:80/TCP          LoadBalancer   1 => 10.1.1.82:8080/TCP (active)
+111   172.16.1.100:80/TCP/i        LoadBalancer   1 => 10.1.0.41:8080/TCP (active)
+                                                  2 => 10.1.1.82:8080/TCP (active)
+112   [fd10:2::1b3]:80/TCP         ClusterIP      1 => [fd10:1::2c00]:8080/TCP (active)
+                                                  2 => [fd10:1:0:1::66a5]:8080/TCP (active)
+FINDING R alpha entry tables: rc=0 T4400
+default via 10.250.1.0 dev ei-self
+default via fd00:250:1::1 dev ei-self metric 1024 pref medium
+T4401
+default nhid 120 via 10.250.1.0 dev ei-self proto 196 metric 20
+blackhole default dev lo proto 196 metric 20 pref medium
+T4402
+default nhid 120 via 10.250.1.0 dev ei-self proto 196 metric 20
+default nhid 129 via fe80::e8de:dbff:fe18:ae85 dev ei-self proto 196 metric 20 pref medium
+T4403
+blackhole default proto 196 metric 20
+default nhid 129 via fe80::e8de:dbff:fe18:ae85 dev ei-self proto 196 metric 20 pref medium
+950: from 172.16.1.100 lookup 4401;950: from 172.16.1.112/28 lookup 4402;951: from 10.1.0.0/16 lookup 4400;
+FINDING R beta entry tables: rc=0 T4400
+default via 10.250.5.0 dev ei-self
+default via fd00:250:5::1 dev ei-self metric 1024 pref medium
+T4401
+default nhid 120 via 10.250.2.0 dev ei-alpha proto 196 metric 20
+blackhole default dev lo proto 196 metric 20 pref medium
+T4402
+default nhid 120 via 10.250.2.0 dev ei-alpha proto 196 metric 20
+default nhid 117 via fe80::2:1 dev ei-alpha proto 196 metric 20 pref medium
+T4403
+blackhole default proto 196 metric 20
+default nhid 117 via fe80::2:1 dev ei-alpha proto 196 metric 20 pref medium
+950: from 172.16.1.100 lookup 4401;950: from 172.16.1.112/28 lookup 4402;951: from 10.1.0.0/16 lookup 4400;
+FINDING R zeta entry tables: rc=1 T4400
+Error: ipv4: FIB table does not exist.
+Dump terminated
+--
+FINDING H beta alone: 8 requests: {'FAIL': 8}
+FINDING H beta alone: beta ei-self: rc=1
+FINDING H beta alone: beta ei-alpha: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3014985811, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1918472631, ack 3014985812, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [R], seq 3014985812, win 0, length 0
+IP 198.51.100.7.43002 > 172.16.1.100.80: Flags [S], seq 1652801948, win 64240, options [mss 1460,sackOK,
+FINDING H beta alone: beta eo-self: rc=1
+FINDING H beta alone: alpha eo-beta: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3014985811, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1918472631, ack 3014985812, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [R], seq 3014985812, win 0, length 0
+IP 198.51.100.7.43002 > 172.16.1.100.80: Flags [S], seq 1652801948, win 64240, options [mss 1460,sackOK,
+FINDING H beta alone: alpha eo-zeta: rc=1
+FINDING H beta alone: alpha eth1: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3014985811, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1918472631, ack 3014985812, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [R], seq 3014985812, win 0, length 0
+IP 198.51.100.7.43002 > 172.16.1.100.80: Flags [S], seq 1652801948, win 64240, options [mss 1460,sackOK,
+FINDING H beta alone: zeta eth1: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3014985811, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 1918472631, ack 3014985812, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [R], seq 3014985812, win 0, length 0
+IP 198.51.100.7.43002 > 172.16.1.100.80: Flags [S], seq 1652801948, win 64240, options [mss 1460,sackOK,
+FINDING H beta alone: zeta ei-alpha: rc=1
+FINDING H beta alone: cilium events on beta: rc=0 -> network flow 0x703a6f6f , identity 82150->world-ipv4 state new ifindex ei-self orig-ip 0.0.0.0: 10.1.0.19:48079 -> 9.9.9.9:53 udp
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state new ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.41:8080 tcp SYN
+-> network flow 0x64b352c7 , identity 66752->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.0.41:8080 -> 198.51.100.7:43001 tcp SYN, ACK
+-> network flow 0x64b352c7 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp SYN, ACK
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.0.41:8080 tcp RST
+-> network flow 0x173b483a , identity 82150->world-ipv4 state new ifindex ei-self orig-ip 0.0.0.0: 10.1.0.19:50994 -> 1.1.1.1:53 udp
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state new ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:43002 -> 10.1.0.41:8080 tcp SYN
+-> network flow 0x42f97260 , identity 66752->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.0.41:8080 -> 198.51.100.7:43002 tcp SYN, ACK
+-> network flow 0x42f97260 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43002 tcp SYN, ACK
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:43002 -> 10.1.0.41:8080 tcp RST
+-> endpoint 1861 flow 0x0 , identity world-ipv4->66752 state new ifindex lxc4d3da2feaea5 orig-ip 198.51.100.7: 198.51.100.7:43003 -> 10.1.0.41:8080 tcp SYN
+-> network flow 0x65d361cf , identity 66752->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.1.0.41:8080 -> 198.51.100.7:43003 tcp SYN, ACK
+-> network flow 0x65d361cf , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43003 tcp SYN, ACK
+--
+FINDING H beta alone: beta route by the VIP: rc=0 198.51.100.7 from 172.16.1.100 via 10.250.2.0 dev ei-alpha table 4401
+    cache iif ei-self
+198.51.100.7 from 172.16.1.100 via 10.250.2.0 dev ei-alpha table 4401
+    cache iif eth1
+--
+FINDING H zeta alone: 8 requests: {'edgeweb-gsjhd': 8}
+FINDING H zeta alone: beta ei-self: rc=1
+FINDING H zeta alone: beta ei-alpha: rc=1
+FINDING H zeta alone: beta eo-self: rc=1
+FINDING H zeta alone: alpha eo-beta: rc=1
+FINDING H zeta alone: alpha eo-zeta: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3369722385, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 253638299 ec
+FINDING H zeta alone: alpha eth1: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3369722385, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 253638299 ec
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+FINDING H zeta alone: zeta eth1: rc=0 IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3369722385, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 253638299 ec
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+FINDING H zeta alone: zeta ei-alpha: rc=0 IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+IP 198.51.100.7.43001 > 172.16.1.100.80: Flags [S], seq 3369722385, win 64240, options [mss 1460,sackOK,
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [S.], seq 2149887981, ack 3369722386, win 64896, options
+IP 172.16.1.100.80 > 198.51.100.7.43001: Flags [.], ack 85, win 127, options [nop,nop,TS val 1522085737
+FINDING H zeta alone: cilium events on zeta: rc=1 -> network flow 0xf8888984 , identity 82150->world-ipv4 state new ifindex eth1 orig-ip 0.0.0.0: 10.1.1.73:44888 -> 1.1.1.1:53 udp
+-> endpoint 3994 flow 0x0 , identity world-ipv4->66752 state new ifindex lxc1f72afdfb98a orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.1.161:8080 tcp SYN
+-> network flow 0xfe10483b , identity 66752->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.1.161:8080 -> 198.51.100.7:43001 tcp SYN, ACK
+-> network flow 0xfe10483b , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp SYN, ACK
+-> endpoint 3994 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc1f72afdfb98a orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.1.161:8080 tcp ACK
+-> endpoint 3994 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc1f72afdfb98a orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.1.161:8080 tcp ACK
+-> network flow 0x486d04b4 , identity 66752->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.1.161:8080 -> 198.51.100.7:43001 tcp ACK
+-> network flow 0x486d04b4 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp ACK
+-> endpoint 3994 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc1f72afdfb98a orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.1.161:8080 tcp ACK, FIN
+-> network flow 0x486d04b4 , identity 66752->world-ipv4 state reply ifindex eth1 orig-ip 0.0.0.0: 10.1.1.161:8080 -> 198.51.100.7:43001 tcp ACK, FIN
+-> network flow 0x486d04b4 , identity 66752->unknown state reply ifindex ei-alpha orig-ip 0.0.0.0: 172.16.1.100:80 -> 198.51.100.7:43001 tcp ACK, FIN
+-> endpoint 3994 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc1f72afdfb98a orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.1.161:8080 tcp ACK
+-> endpoint 3994 flow 0x0 , identity world-ipv4->66752 state established ifindex lxc1f72afdfb98a orig-ip 198.51.100.7: 198.51.100.7:43001 -> 10.1.1.161:8080 tcp ACK, FIN
+--
+FINDING H zeta alone: zeta route by the VIP: rc=1 Cannot find device "ei-self"
+--
+FINDING E1 v4 fip 172.16.1.100 (holder alpha, backends beta zeta): {'beta': 19, 'zeta': 21}
+FINDING E1 v4 fsub 172.16.1.113: {'zeta': 22, 'beta': 18}
+FINDING E1 v6 home 2001:db8:5::101 (rewritten to fd11:1::101): {'zeta': 20, 'beta': 20}
+FINDING E1 v6 fsub literal fd11:1::201: {'beta': 19, 'zeta': 21}
+FINDING E1 origin seen by the backend (v4, v6 home): rc=0 "198.51.100.7"
+"2001:db8:ff::7"
+FINDING E1 one connection, 10 requests (keep-alive): rc=0 edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h edgeweb-thp2h
+FINDING E1 provider anti-spoofing drops: ip saddr 172.16.1.100 not-52:54:00:12:01:01 =0 drop;               ip saddr 172.16.1.112/28 not-52:54:00:12:01:01 =0 drop;         ip6 saddr fd11:1::200/120 not-52:54:00:12:01:01 =0 drop;            
+FINDING E2 alpha paths to .100 (2 backends): rc=0 2
+dev eo-beta dev eo-zeta
+--
+FINDING E2 alpha paths to .100 (zeta's backend gone): rc=1 0
+FINDING E2 spread (beta only): {'beta': 20}
+--
+FINDING E2 alpha paths to .100 (zeta back): rc=0 2
+dev eo-beta dev eo-zeta
+FINDING E3 drops before the control: ip saddr 172.16.1.100 not-52:54:00:12:01:01 =0 drop;           ip saddr 172.16.1.112/28 not-52:54:00:12:01:01 =0 drop;         ip6 saddr fd11:1::200/120 not-52:54:00:12:01:01 =0 drop;                ip6 
+edgeweb-thp2h
+edgeweb-thp2h
+
+FINDING E3 EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 20); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.100/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E3 control: zeta replies by its own uplink: None
+FINDING E3 drops after the control: ip saddr 172.16.1.100 not-52:54:00:12:01:01 =2 drop;            ip saddr 172.16.1.112/28 not-52:54:00:12:01:01 =0 drop;         ip6 saddr fd11:1::200/120 not-52:54:00:12:01:01 =0 drop;                ip6 
+FINDING E3 restored: {'beta': 10, 'zeta': 10}
+FINDING E7 1 MB TCP v4 / v6 home: rc=0 1000000
+1000000
+FINDING E7 1 MB TCP upload v4: rc=0 200
+FINDING E7 UDP 64 bytes echoed: rc=0 64
+FINDING E7 UDP 1200 bytes echoed: rc=0 1200
+FINDING E7 UDP 1472 bytes echoed: rc=0 0
+FINDING E7 UDP 1472 bytes echoed: rc=0 1472
+FINDING E7 UDP 3000 bytes echoed: rc=0 3000
+FINDING E7 router's path MTU cache: rc=0 172.16.1.115 from 198.51.100.7 via 192.168.1.1 dev eth1 uid 0
+    cache expires 595sec mtu 1420
+--
+FINDING E8 alpha paths to .100 (alpha, beta, zeta backends): rc=0 3
+dev eo-beta dev eo-zeta dev eo-self
+FINDING E8 spread with the border's own pod: {'zeta': 16, 'alpha': 20, 'beta': 24}
+FINDING E8 v6 home spread: {'alpha': 7, 'zeta': 11, 'beta': 12}
+FINDING E9 outside -> a pod 10.1.0.11 through the border (must fail): rc=28
+--
+FINDING E9 outside -> a ClusterIP 10.2.98.125 through the border (must fail): rc=28
+FINDING E9 outside -> a fabric loopback 192.168.77.2 through the border (must fail): rc=1 PING 192.168.77.2 (192.168.77.2) from 198.51.100.7 : 56(84) bytes of data.
+
+--- 192.168.77.2 ping statistics ---
+2 packe
+FINDING E9 outside -> a private VIP 172.16.1.80 through the border (must fail): rc=28
+FINDING E9 zeta sends a non-public source into its edge tunnel: rc=1 3 packets transmitted, 0 received, 100% packet loss, time 2087ms
+FINDING E9 router counters before / after (192.168.77.0/24 seen): ip saddr 172.16.1.100 not-52:54:00:12:01:01 =2 drop;              ip saddr 172.16.1.112/28 not-52:54:00:12:01:01 =0 drop;         ip6 saddr fd11:1::200/120 not-52:54:00:12:01
+FINDING E9 an unused entry address, no unreachable route: rc=28 000
+FINDING E9 an unused entry address, with unreachable routes: rc=7 000 0.000970
+FINDING E5 the border's own address still local: rc=0 rtt min/avg/max/mdev = 0.389/0.477/0.566/0.088 ms
+rtt min/avg/max/mdev = 0.549/0.595/0.641/0.046 ms
+PATH=/run/current-system/sw/bin:$PATH
+for i in $(seq 1 $3); do
+  [ -e /tmp/$1.stop ] && break
+  t=$(date +%s.%N | cut -c1-14)
+  if curl -sf --max-time 1 --interface 198.51.100.7 -o /tmp/$1.h $2; then echo "ok $t $(tr -d ' \n{}"' < /tmp/$1.h | sed s/hostname://)"; else echo "bad $t -"; fi
+  sleep 0.1
+PATH=/run/current-system/sw/bin:$PATH
+--
+FINDING E4 fip moves alpha -> beta under traffic: {'action': 'fip: alpha -> beta', 'requests': 91, 'failed': 1, 'fail_spans_s': [0.1], 'served_by': {'zeta': 36, 'alpha': 25, 'beta': 29}}
+FINDING E4 alpha relay table 4401 after the move: rc=0 default nhid 255 via 10.250.4.0 dev ei-beta proto 196 metric 20
+192.168.78.1 nhid 251 via 10.250.4.0 dev ei-beta proto bgp src 192.168.77.1 metric 20
+FINDING E4 beta relay table 4401 after the move: rc=0 default nhid 104 via 10.250.5.0 dev ei-self proto 196 metric 20
+192.168.78.1 nhid 209 via 10.250.5.0 dev ei-self proto bgp src 192.168.77.2 metric 20
+FINDING E4 zeta relay table 4401 after the move: rc=0 default nhid 125 via 10.250.6.0 dev ei-beta proto 196 metric 20
+192.168.78.1 nhid 121 via 10.250.6.0 dev ei-beta proto bgp src 192.168.77.3 metric 20
+FINDING E4 beta paths to .100: rc=0 3
+dev eo-self dev eo-zeta dev eo-alpha
+FINDING E4 drops: ip saddr 172.16.1.100 not-52:54:00:12:01:02 =2 drop;              ip saddr 172.16.1.112/28 not-52:54:00:12:01:01 =0 drop;         ip6 saddr fd11:1::200/120 not-52:54:00:12:01:01 =0 drop;                ip6 saddr 2001:db8:5
+FINDING E11 fip via beta: {'alpha': 9, 'zeta': 14, 'beta': 7}
+FINDING E11 fsub via alpha: {'alpha': 11, 'zeta': 13, 'beta': 6}
+FINDING E11 home via alpha: {'beta': 11, 'zeta': 7, 'alpha': 12}
+FINDING E11 drops: ip saddr 172.16.1.100 not-52:54:00:12:01:02 =2 drop;             ip saddr 172.16.1.112/28 not-52:54:00:12:01:01 =0 drop;         ip6 saddr fd11:1::200/120 not-52:54:00:12:01:01 =0 drop;                ip6 saddr 2001:db8:5
+PATH=/run/current-system/sw/bin:$PATH
+for i in $(seq 1 $2); do
+  curl -s --max-time 60 --interface 198.51.100.7 -o /dev/null -w '%{http_code}:%{size_download}\n' "$1" >> /tmp/flows.out &
+wait
+PATH=/run/current-system/sw/bin:$PATH
+for i in $(seq 1 $2); do
+  curl -s --max-time 60 --interface 198.51.100.7 -o /dev/null -w '%{http_code}:%{size_download}\n' "$1" >> /tmp/flows.out &
+--
+FINDING E6 24 flows (fip on beta; backends alpha beta zeta), zeta's backend leaves: {'action': 'rc=0 node/zeta unlabeled', 'results': '15 200:20; 9 200:9;'}
+router # Running as unit: e6b.service; invocation ID: 687fd0200e614c31971bec6c8cdca7c4
+FINDING E6 24 flows (backends alpha beta), zeta's backend joins: {'action': 'rc=0 node/zeta labeled', 'results': '15 200:20; 9 200:9;'}
+--
+FINDING E6 24 flows, nothing changes (control): {'action': 'none', 'results': '10 200:11; 29 200:20; 9 200:9;'}
+router # Running as unit: e10a.service; invocation ID: a6ddd39052b44212859a741e5f92bb8e
+--
+router # Running as unit: e10b.service; invocation ID: 70db9070d416481e982b5fe420184f50
+--
+FINDING E10 alpha VRF paths after: rc=0 3
+dev eo-zeta dev eo-beta dev eo-self
+router # Running as unit: e10c.service; invocation ID: 8db192aa5323429ba8075f33b04768bb
+--
+FINDING E14a EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 6); do curl -s --max-time 2 --interface 198.51.100.7 http://172.16.1.113/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 28)')
+FINDING E14 v4 on-link, no proxy entry (must fail): None
+FINDING E14 v4 on-link, proxy ARP for 172.16.1.113 on the holder: {'alpha': 7, 'beta': 5, 'zeta': 8}
+FINDING E14 router's neighbour entry: rc=0 172.16.1.113 dev eth1 lladdr 52:54:00:12:01:01 REACHABLE
+FINDING E14c EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 6); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[2001:db8:5::101]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 2
+FINDING E14 v6 on-link, no proxy entry (must fail): None
+FINDING E14d EXCEPTION: RequestedAssertionFailed('command `for i in $(seq 1 20); do curl -s --max-time 2 -6 --interface 2001:db8:ff::7 http://[2001:db8:5::101]/hostname | tr -d \' \\n{}"\' | sed s/hostname://; echo; done` failed (exit code 
+FINDING E14 v6 on-link, proxy NDP for 2001:db8:5::101: None
+FINDING E14 v6 diag: router neighbour, alpha proxy entries and sysctls: rc=0 2001:db8:5::101 dev eth1 FAILED
+2001:db8:5::101 from :: dev eth1 src 2001:db8:1::3 metric 1024 pref medium || rc=0 2001:db8:5::101 dev eth1 proxy
+net.ipv6.conf.eth1.proxy_ndp = 1
+net.ipv6.conf.eth1.forwarding = 1
+net.ipv6.conf.all.forwarding = 1
+--
+FINDING E14 v6 diag: ND on alpha's uplink: rc=0 IP6 2001:db8:1::3 > 2001:db8:1::1: ICMP6, destination unreachable, unreachable port, 2001:db8:1::3 udp port 3784, length 80
+IP6 2001:db8:1::3 > 2001:db8:1::2: ICMP6, destination unreachable, unreachable port, 2001:db8:1::3 udp port 3784, length 80
+IP6 fe80::5054:ff:fe12:103 > ff02::1:ff00:101: ICMP6, neighbor solicitation, who has 2001:db8:5::101, length 32
+IP6 fe80::5054:ff:fe12:101 > fe80::5054:ff:fe12:103: ICMP6, neighbor advertisement, tgt is 2001:db8:5::101, length 32
+IP6 2001:db8:1::3 > 2001:db8:1::2: ICMP6, destination unreachable, unreachable port, 2001:db8:1::3 udp port 3784, length 80
+IP6 2001:db8:1::3 > 2001:db8:1::1: ICMP6, destination unreachable, unreachable port, 2001:db8:1::3 udp port 3784, length 80
+IP6 2001:db8:1::3 > 2001:db8:1::1: ICMP6, destination unreachable, unreachable port, 2001:db8:1::3 udp port 3784, length 80
+IP6 2001:db8:1::3 > 2001:db8:1::2: ICMP6, destination unreachable, unreachable port, 2001:db8:1::3 udp port 3784, length 80
+FINDING E14 alpha local table untouched (no local entry address): rc=1 0
+table inet spoof
+delete table inet spoof
+table inet spoof {
+ chain in {
+  type filter hook input priority -10; policy accept;
+--
+FINDING E12 router's route to 172.16.1.113: rc=0 172.16.1.113 nhid 26 proto bgp metric 20
+    nexthop via 192.168.1.2 dev eth1 weight 1
+    nexthop via 192.168.1.1 dev eth1 weight 1
+FINDING E12 alpha return table 4400: rc=0 default via 10.250.1.0 dev ei-self
+FINDING E12 beta return table 4400: rc=0 default via 10.250.5.0 dev ei-self
+FINDING E12 zeta return table 4400: rc=1 Error: ipv4: FIB table does not exist.
+Dump terminated
+FINDING E12 spread through both borders: {'zeta': 27, 'beta': 13, 'alpha': 20}
+FINDING E12 border counters (packets in on eth1 to the entry): rc=0
+FINDING E12 alpha edge tunnel transfer: rc=0 eo-beta NuPb4TYVZNr59MqgVWy19/Fa9VjPW744mKij6SVskQE= 203292 239916
+eo-zeta EEd4zaYXaDsI8AlW4xJiQsPB1dPb3vuJbe76kXeM3jk= 15195404 1598536
+FINDING E12 beta edge tunnel transfer: rc=0 eo-alpha vfaGzFkwQy3fy1KA2Xeu47ByGBKs2qHNcqk9BV4lolU= 231036 214856
+eo-zeta B9iBtDDJxjFj0Q6UyNLdNqkv643oycwzbPOYa5wj614= 189932 184936
+for i in 1 2 3 4 5 6; do
+  printf 'HTTP/1.0 200 OK\r\n\r\nok\n' | nc -v -l -N 198.51.100.7 8000
+for i in 1 2 3 4 5 6; do
+  printf 'HTTP/1.0 200 OK\r\n\r\nok\n' | nc -v -l -N 198.51.100.7 8000
+--
+FINDING E15 server listening: rc=0 LISTEN 0      1       198.51.100.7:8000      0.0.0.0:*
+FINDING E15 zeta's pod -> 198.51.100.7:8000: rc=1 wget: download timed out
+command terminated with exit code 1
+FINDING E15 alpha's pod -> 198.51.100.7:8000: rc=1 wget: download timed out
+command terminated with exit code 1
+FINDING E15 the sources the internet saw: rc=0
+--
+FINDING H2 beta alone (fip on beta, fsub on alpha): fip: {'beta': 8}
+FINDING H2 beta alone: fsub: {'beta': 8}
+FINDING H2 router capture: rc=0 IP 198.51.100.7.42334 > 172.16.1.100.80: Flags [S], seq 2459218423, win 64240, options [mss 1460,sackOK,TS val 86963569 ecr 0,nop,wsca
+IP 172.16.1.100.80 > 198.51.100.7.42334: Flags [S.], seq 38240704, ack 2459218424, win 64896, options [mss 1364,sackOK,TS val 29078878
+IP 198.51.100.7.42334 > 172.16.1.100.80: Flags [.], ack 1, win 502, options [nop,nop,TS val 86963570 ecr 2907887863], length 0
+IP 198.51.100.7.42334 > 172.16.1.100.80: Flags [P.], seq 1:85, ack 1, win 502, options [nop,nop,TS val 86963570 ecr 2907887863], lengt
+IP 172.16.1.100.80 > 198.51.100.7.42334: Flags [.], ack 85, win 127, options [nop,nop,TS val 2907887864 ecr 86963570], length 0
+IP 172.16.1.100.80 > 198.51.100.7.42334: Flags [P.], seq 1:230, ack 85, win 127, options [nop,nop,TS val 2907887868 ecr 86963570], len
+IP 198.51.100.7.42334 > 172.16.1.100.80: Flags [.], ack 230, win 501, options [nop,nop,TS val 86963576 ecr 2907887868], length 0
+IP 198.51.100.7.42334 > 172.16.1.100.80: Flags [F.], seq 85, ack 230, win 501, options [nop,nop,TS val 86963576 ecr 2907887868], lengt
+IP 172.16.1.100.80 > 198.51.100.7.42334: Flags [F.], seq 230, ack 86, win 127, options [nop,nop,TS val 2907887870 ecr 86963576], lengt
+IP 198.51.100.7.42334 > 172.16.1.100.80: Flags [.], ack 231, win 501, options [nop,nop,TS val 86963577 ecr 2907887870], length 0
+IP 198.51.100.7.42350 > 172.16.1.100.80: Flags [S], seq 116379307, win 64240, options [mss 1460,sackOK,TS val 4061230159 ecr 0,nop,wsc
+IP 172.16.1.100.80 > 198.51.100.7.42350: Flags [S.], seq 1046898708, ack 116379308, win 64896, options [mss 1364,sackOK,TS val 2518482
+FINDING END alpha nft drop counters: rc=0 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip raw is managed by iptables-nft, do not touch!
+# Warning: table ip6 raw is managed by iptables-nft, do not touch!
+            ip daddr { 10.1.0.0-10.2.255.255 } counter packets 6 bytes 360 drop comment "outside to the cluster's pods and Services"
+            ip daddr @fabric4 counter packets 2 bytes 168 drop comment "outside to a fabric address"
+FINDING END beta nft drop counters: rc=1 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip raw is managed by iptables-nft, do not touch!
+# Warning: table ip6 raw is managed by iptables-nft, do not touch!
+FINDING END zeta nft drop counters: rc=1 # Warning: table ip mangle is managed by iptables-nft, do not touch!
+# Warning: table ip filter is managed by iptables-nft, do not touch!
+# Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+# Warning: table ip nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 nat is managed by iptables-nft, do not touch!
+# Warning: table ip6 filter is managed by iptables-nft, do not touch!
+# Warning: table ip raw is managed by iptables-nft, do not touch!
+# Warning: table ip6 raw is managed by iptables-nft, do not touch!
+alpha # # Warning: table ip mangle is managed by iptables-nft, do not touch!
+alpha # # Warning: table ip filter is managed by iptables-nft, do not touch!
+alpha # # Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+--
+FINDING guard drops on alpha at the end of the suite: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 6 bytes 360 drop comment "outside to the cluster's pods and Services" | ip daddr @fabric4 counter packets 2 bytes 168 drop comment "out
+beta # # Warning: table ip mangle is managed by iptables-nft, do not touch!
+beta # # Warning: table ip filter is managed by iptables-nft, do not touch!
+beta # # Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+beta # # Warning: table ip nat is managed by iptables-nft, do not touch!
+beta # # Warning: table ip6 nat is managed by iptables-nft, do not touch!
+beta # # Warning: table ip6 filter is managed by iptables-nft, do not touch!
+beta # # Warning: table ip raw is managed by iptables-nft, do not touch!
+beta # # Warning: table ip6 raw is managed by iptables-nft, do not touch!
+FINDING guard drops on beta at the end of the suite:
+zeta # # Warning: table ip mangle is managed by iptables-nft, do not touch!
+zeta # # Warning: table ip filter is managed by iptables-nft, do not touch!
+zeta # # Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+zeta # # Warning: table ip nat is managed by iptables-nft, do not touch!
+zeta # # Warning: table ip6 nat is managed by iptables-nft, do not touch!
+zeta # # Warning: table ip6 filter is managed by iptables-nft, do not touch!
+zeta # # Warning: table ip raw is managed by iptables-nft, do not touch!
+zeta # # Warning: table ip6 raw is managed by iptables-nft, do not touch!
+FINDING guard drops on zeta at the end of the suite:
+K3S_DATA_PLANE_OK
+test script finished in 507.25s
+cleanup
+kill QemuMachine (pid 49)
+alpha # qemu-system-x86_64: terminating on signal 15 from pid 39 (/nix/store/xahxrjs30p3mw0a42bqg9ikgkikskw8m-python3-3.14.8/bin/python3.14)
+kill QemuMachine (pid 50)
+beta # qemu-system-x86_64: terminating on signal 15 from pid 39 (/nix/store/xahxrjs30p3mw0a42bqg9ikgkikskw8m-python3-3.14.8/bin/python3.14)

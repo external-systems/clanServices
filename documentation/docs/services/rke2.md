@@ -35,7 +35,7 @@ comes from the private library.
   (mode-exclusive; day-2 custom config then wants chart config). No
   private member-facing CoreDNS is rendered in either mode — member DNS
   is day-2 (D22 amended).
-- **PKI sync is non-destructive** (SPEC.md §6.10).
+- **PKI sync is non-destructive**: a later, different CA set is staged, never copied into the live TLS directory.
 
 ## What is shared
 
@@ -52,16 +52,18 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 ## Status
 
-Bootstrap, `leaf`/`spine` transport, generic `node_transport` profiles,
-full/selective ClusterMesh, placement/exposure, and read-only
-`clan.networkFacts` schemaVersion 1 are implemented. IfState supplies the
-live static host network. Current hermetic suites pass single/join/HA,
-native data-plane, and the native, selective and external ClusterMesh
-suites. Every suite runs on `routed-fabric`: Cilium tunnel mode and
-`wireguard-mesh` were removed (D72, round 53). CIS hardening, the bootstrap bundle, and distro-specific bootstrap
+Proven by the suites `rke2-single`, `-join`, `-ha`, `-decider`,
+`-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
+`-clustermesh-selective`, `-clustermesh-external`,
+`-clustermesh-nodeport`): bootstrap, `leaf`/`spine` transport, the
+generic `node_transport` profile, full and selective ClusterMesh,
+placement and exposure. Built: read-only `clan.networkFacts`
+(schemaVersion 1). Planned: the control domain (D43), mirror Services
+(D30) and the read-only credential (D38). Every suite runs on
+`routed-fabric` with native routing (D72). CIS hardening, the bootstrap bundle, and distro-specific bootstrap
 behavior remain unchanged.
 
-## Hardening (round G11)
+## Hardening
 
 - **A machine holds only what its role reads.** An agent gets the agent
   token, never the server token (which joins the control plane); the

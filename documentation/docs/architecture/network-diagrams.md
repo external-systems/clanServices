@@ -1,17 +1,16 @@
 # Network diagrams
 
-How fleet network diagrams get their data. Round 17, D59: the
-`clan.networkFacts` schema bumps to **schemaVersion 2** alongside the
-`routed_fabric` export, with fabric topology facts in the `leaf`/`spine`
-role names (D58–D60). Anything that draws diagrams — `nix-topology`
-included — is **consumer-owned** and lives outside this flake.
+How fleet network diagrams get their data: the `clan.networkFacts`
+interface (D57, schemaVersion 1), with fabric topology facts in the
+`leaf`/`spine` role names. Anything that draws diagrams, `nix-topology`
+included, is **consumer-owned** and lives outside this flake.
 
 ## The seam: `clan.networkFacts`
 
 ClanServices exposes a **dependency-free, versioned, JSON-serializable,
 non-secret, per-node network-facts NixOS interface** at
 `clan.networkFacts`. Option leaves carry defaults so deep evaluation never
-breaks, and the current schema is version 2.
+breaks, and the current schema is version 1.
 
 The contract:
 
@@ -61,7 +60,8 @@ rendering of facts, one direction only.
 
 ## Status
 
-**Planned (D57, schema version 2 per D59).** There is no implementation or
-VM evidence yet: no `clan.networkFacts` options exist, no consumer wrapper
-ships in this repo, and the schema above is the design contract, not an API
-reference.
+**Built (D57, schemaVersion 1).** The options exist
+(`lib/kube-cluster/network-facts.nix`) and netif, routed-fabric, the
+gateway services and the cluster services write them; the guard tables
+read `fabricInside` from them. No consumer wrapper and no diagram ships
+in this repo. A VM suite that builds a diagram from the facts is planned.

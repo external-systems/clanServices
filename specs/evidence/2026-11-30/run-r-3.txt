@@ -1,0 +1,41 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  k3s-data-plane> subtest: probe workload and pod routes over the fabric
+  k3s-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  k3s-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  k3s-data-plane> subtest: LB-IPAM pool allocation
+  k3s-data-plane> subtest: classless Service gets Node IPAM node IPs
+  k3s-data-plane> subtest: shared-bgp ECMP to the foreign router
+  k3s-data-plane> subtest: node-bgp owner-only delivery
+  k3s-data-plane> subtest: floating-pool placement
+  k3s-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  k3s-data-plane> subtest: probe R3 (round 3): any-source public Services; stopping a node's FRR after graceful-shutdown
+  k3s-data-plane> subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)
+  k3s-data-plane> subtest: beta dies: ETP-Local withdrawal and floating blackhole
+  k3s-data-plane> subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working
+  k3s-data-plane> test script finished in 581.75s
+FINDING pod MTU 1404
+FINDING A4 pool public-nodes: rc=0 ciliumloadbalancerippool.cilium.io/public-nodes created
+FINDING A4 public pool, 0.0.0.0/0 (today's policy): rc=1 The services "a4-pub" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING A4 prototype: a public pool admits any source: rc=0 validatingadmissionpolicy.admissionregistration.k8s.io/clan-service-sources patched
+FINDING A4 public pool, 0.0.0.0/0 (prototype): rc=0 service/a4-pub created
+FINDING A4 private fabric pool, 0.0.0.0/0 (must still be refused): rc=1 The services "a4-priv" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING A4 a4-pub address: rc=0 192.168.1.1 192.168.1.2 2001:db8:1::1 2001:db8:1::2
+FINDING A4 router -> 192.168.1.1:80 origin: rc=0 "192.168.1.3"
+FINDING A4 router -> 2001:db8:1::2:80 origin: rc=0 "2001:db8:1::3"
+FINDING A4 a fabric member (alpha's pod) -> 192.168.1.2:80: rc=0 {
+FINDING K7 graceful-shutdown, stop beta's FRR 15 s, start: {'action': 'rc=0 ', 'requests': 221, 'failed': 0, 'timeline': ['ok 1796101133.998 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101134.146 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101134.296 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101134.446 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101134.600 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101134.748 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101134.908 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101135.081 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ']}
+FINDING K7 beta journal (frr): rc=0 [3178|bfdd] done
+FINDING K7 alpha view of 172.16.1.80 after: rc=0 BGP routing table entry for 172.16.1.80/32, version 7
+FINDING K8 control: stop beta's FRR 15 s without graceful-shutdown: {'action': 'rc=0 ', 'requests': 400, 'failed': 0, 'timeline': ['ok 1796101179.779 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101179.930 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101180.096 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101180.244 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101180.393 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101180.555 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101180.704 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101180.866 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ']}
+FINDING K9 control: no action (baseline): {'action': 'none', 'requests': 200, 'failed': 0, 'timeline': ['ok 1796101219.040 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101219.174 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101219.314 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101219.453 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101219.596 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101219.739 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101219.884 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ', 'ok 1796101220.050 172.16.1.80 nhid 19 proto bgp metric 20 ', '\tnexthop via 192.168.1.2 dev ']}
+FINDING node beta NotReady after 0.1 s
+FINDING httpbin-cluster endpoints on beta not ready 0.1 s after NotReady
+FINDING 10.2.37.173 served only by alpha's backend 3.3 s after the endpoints
+FINDING fd10:2::4962 served only by alpha's backend 3.5 s after the endpoints
+FINDING cluster DNS and the Service by name answer 0.2 s later
+FINDING Node IPAM withdrew beta 0.1 s after the endpoints
+FINDING guard drops on alpha at the end of the suite:
+FINDING guard drops on beta at the end of the suite:

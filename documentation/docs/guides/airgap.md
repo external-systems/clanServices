@@ -6,7 +6,7 @@ and local at boot.
 ## How it works
 
 The artifact flake (`external-systems/pkgs`) is the only packaging input,
-narrowed in round 13 to the two contracts (D44):
+limited to the two contracts (D44):
 
 - **Distro runtimes** — RKE2/k3s source-built at release tags, the last
   three Kubernetes minors each (D34).
@@ -30,11 +30,10 @@ own GitOps repos and registries if you run airgapped.
 
 ## Operating airgapped
 
-- Boot with the defaults. There is one explicit opt-out switch for
-  non-airgap operation.
-- When you override artifact pins, provide complete replacement sets or
-  additive lists — partial overrides are not a supported shape
-  (SPEC.md §6.9).
+- Boot with the defaults: the distro runtime images and the artifact
+  flake's digest-pinned Cilium image tarballs.
+- `packages.images` replaces that set as a whole. A partial override is
+  not a supported shape.
 - Secrets work the same as online: clan vars for the bootstrap plane only.
   Sealed Secrets (with the offline public sealing cert) is a day-2 install
   you operate yourself. See [Secrets](secrets.md).
@@ -43,4 +42,4 @@ own GitOps repos and registries if you run airgapped.
 
 Airgap extends to the test rigs: go-httpbin is the one standard HTTP
 workload, pinned and airgap-carried as a test-fixture artifact — never
-third-party images (SPEC.md §7).
+third-party images.

@@ -1,0 +1,13 @@
+FINDING NETIF-5 main, stop: the signal returned after 0.0 s; the switch unit: ['Result=exit-code', 'ExecMainStatus=4']
+FINDING NETIF-5 main, stop of ifstate.service 1.9 s into the transaction of a bad bundle (status before: committed): outcome=committed status.bundle-is-bad-bundle=False active-is-bad-bundle=True eth1=CHANGED eth2=CHANGED bad-address-live=True deploy-address-answers=False pending-mark=none bad-marked=False unit=failed
+FINDING NETIF-5 fix5, stop: the signal returned after 1.0 s; the switch unit: ['Result=exit-code', 'ExecMainStatus=4']
+FINDING NETIF-5 fix5, stop of ifstate.service 1.9 s into the transaction of a bad bundle (status before: committed): outcome=interrupted-rolled-back status.bundle-is-bad-bundle=True active-is-bad-bundle=False eth1=old eth2=old bad-address-live=False deploy-address-answers=True pending-mark=none bad-marked=False unit=failed
+FINDING NETIF-5 fix5, kill: the signal returned after 0.0 s; the switch unit: ['Result=exit-code', 'ExecMainStatus=4']
+FINDING NETIF-5 fix5, kill of ifstate.service 1.9 s into the transaction of a bad bundle (status before: committed): outcome=pending status.bundle-is-bad-bundle=True active-is-bad-bundle=True eth1=CHANGED eth2=CHANGED bad-address-live=True deploy-address-answers=False pending-mark=/nix/store/mllwiwjasaz7gambc8xc4avmj1wxj7r4-netif-bundle bad-marked=False unit=failed
+FINDING NETIF-5 fix5, the next start after the kill: rc=1 outcome=rolled-back eth1=old eth2=old deploy-address-answers=True pending-mark=none
+FINDING NETIF-2 eth3 (virtio5) unbound: present=False
+FINDING NETIF-9 a good change (one more address) with a declared NIC missing: rc=4 outcome=unclean address-applied=True good-is-first=True good-is-new=False deploy-address-answers=True
+FINDING NETIF-2 main: bad change, rollback with the NIC missing: rc=4 outcome=rollback-failed eth1=old eth2=old gateways-answer=True deploy-address-answers=True bad-marked=False failedWithLastGood=['the rollback apply failed'] more3-address-kept=False
+FINDING NETIF-2 main: the next start of the same bad generation: rc=1 outcome=rollback-failed eth1=old eth2=old
+FINDING NETIF-2 fix2: bad change, rollback with the NIC missing: rc=4 outcome=rolled-back-unclean eth1=old eth2=old gateways-answer=True deploy-address-answers=True bad-marked=True failedWithLastGood=[] more3-address-kept=False
+FINDING NETIF-2 fix2: the next start of the same bad generation: rc=1 outcome=still-rolled-back eth1=old eth2=old

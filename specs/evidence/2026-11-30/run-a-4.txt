@@ -1,0 +1,44 @@
+  rke2-hostile> subtest: the cluster is up before any attack
+  rke2-hostile> subtest: outsider: a full TCP scan of every node's underlay address, both families
+  rke2-hostile> subtest: outsider: the nodes' fabric addresses through a node's underlay address
+  rke2-hostile> subtest: outsider: pods and services through a node's underlay address
+  rke2-hostile> subtest: mallory: the nodes' ports over the fabric
+  rke2-hostile> subtest: mallory: pods and services over the fabric
+  rke2-hostile> subtest: mallory: Service fronts answer their source ranges only
+  rke2-hostile> subtest: cluster user: admission refuses a Service that answers every source
+  rke2-hostile> subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted
+  rke2-hostile> subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member
+  rke2-hostile> subtest: mallory: a forced route to the pods through the spine
+  rke2-hostile> subtest: probe P5: conntrack and relayed fabric traffic on the kube spine
+  rke2-hostile> subtest: local user: BGP on the node's loopback is for root
+  rke2-hostile> subtest: pod: what a pod reaches on the nodes
+  rke2-hostile> subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data
+  rke2-hostile> subtest: the load-balancer fronts listen on loopback only
+  rke2-hostile> subtest: the cluster still works: logs and exec on the agent, node health
+  rke2-hostile> subtest: the state beacon answers the servers only, one word (K28)
+  rke2-hostile> subtest: tokens carry the CA pin, and the pin is the root the servers serve
+  rke2-hostile> subtest: Pod Security: a namespace enforces baseline unless its label says otherwise
+  rke2-hostile> subtest: local user: no secret of the cluster is readable without root
+  rke2-hostile> subtest: outsider: the node LAN link as a Cilium device (D71 on a real node)
+  rke2-hostile> subtest: sender-truth probe S2: X-6 guard presence
+rke2-hostile> !!! Test "sender-truth probe S2: X-6 guard presence" failed with error: "[Errno 9] Bad file descriptor"
+error: build of '/nix/store/g3qj1q81av3v6w8skiciwp3d6vnipga6-vm-test-run-rke2-hostile.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/g3qj1q81av3v6w8skiciwp3d6vnipga6-vm-test-run-rke2-hostile.drv'.
+error: Cannot build '/nix/store/g3qj1q81av3v6w8skiciwp3d6vnipga6-vm-test-run-rke2-hostile.drv'.
+
+FINDING X6 info: rc=0 BindsTo=
+FINDING X6 info open to the outsider before: []
+FINDING X6 [0 today: stop nftables] before: units+API+tables healthy after 0.2 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [0 today: stop nftables] break: systemctl stop nftables: rc=0
+FINDING X6 [0 today: stop nftables] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=1 inactive active active active 1 1
+FINDING X6 [0 today: stop nftables] open to the outsider 12 s after the break: [22, 179, 6443, 9345, 9963, 10250]
+FINDING X6 [0 today: stop nftables]: probe error: name 'open4' is not defined
+FINDING X6 [0 today: nft flush ruleset] before: units+API+tables healthy after None s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [0 today: nft flush ruleset] break: nft flush ruleset: rc=0
+FINDING X6 [0 today: nft flush ruleset] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=1 inactive active active active 1 1
+FINDING X6 [0 today: nft flush ruleset] open to the outsider 12 s after the break: [22, 179, 6443, 9345, 9963, 10250]
+FINDING X6 [0 today: nft flush ruleset]: probe error: name 'open4' is not defined
+FINDING X6 [B BindsTo=nftables.service: nft flush ruleset] before: units+API+tables healthy after None s; pod on beta reaches the pod on alpha after a further None s
+FINDING X6 [B BindsTo=nftables.service: nft flush ruleset] break: nft flush ruleset: rc=0
+FINDING X6 [B BindsTo=nftables.service: nft flush ruleset]: probe error: [Errno 9] Bad file descriptor
+FINDING X6 [B BindsTo=nftables.service] reload: probe error: [Errno 9] Bad file descriptor
+FINDING X6 [B BindsTo=nftables.service: stop nftables]: probe error: [Errno 9] Bad file descriptor

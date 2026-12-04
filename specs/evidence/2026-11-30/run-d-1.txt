@@ -1,0 +1,24 @@
+  probe-paths-d> subtest: the fabric converges
+  probe-paths-d> subtest: probe D9: idle quiet: BGP updates and CPU in 10 idle minutes
+  probe-paths-d> subtest: probe D10: one flow keeps one path; a spine cut moves it within the BFD bound
+probe-paths-d> !!! Test "probe D10: one flow keeps one path; a spine cut moves it within the BFD bound" failed with error: "command `nft add table inet cut; nft add chain inet cut i '{ type filter hook input priority -300; }'; nft add chain inet cut o '{ type filter hook output priority -300; }'; nft add rule inet cut i ip saddr 192.168.1.31 udp counter drop; nft add rule inet cut o ip daddr 192.168.1.31 udp counter drop` failed (exit code 1)"
+probe-paths-d> !!! RequestedAssertionFailed: command `nft add table inet cut; nft add chain inet cut i '{ type filter hook input priority -300; }'; nft add chain inet cut o '{ type filter hook output priority -300; }'; nft add rule inet cut i ip saddr 192.168.1.31 udp counter drop; nft add rule inet cut o ip daddr 192.168.1.31 udp counter drop` failed (exit code 1)
+error: build of '/nix/store/7wcsvrr0c8fn964qd6y8apwpi9pizzki-vm-test-run-probe-paths-d.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/7wcsvrr0c8fn964qd6y8apwpi9pizzki-vm-test-run-probe-paths-d.drv'.
+error: Cannot build '/nix/store/7wcsvrr0c8fn964qd6y8apwpi9pizzki-vm-test-run-probe-paths-d.drv'.
+
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+FINDING setup versions: rc=0 6.18.59
+FINDING D9 home: BGP updates received in 600 s: 0; CPU ticks (1/100 s) per daemon: {'bgpd': 171, 'bfdd': 1205, 'zebra': 39, 'watchfrr': 34, 'staticd': 4, 'mgmtd': 4}; whole VM busy 2.85 %
+FINDING D9 hrobot: BGP updates received in 600 s: 0; CPU ticks (1/100 s) per daemon: {'bgpd': 82, 'bfdd': 573, 'zebra': 38, 'watchfrr': 35, 'staticd': 3, 'mgmtd': 4}; whole VM busy 1.49 %
+FINDING D9 h1: BGP updates received in 600 s: 0; CPU ticks (1/100 s) per daemon: {'bgpd': 45, 'bfdd': 308, 'zebra': 29, 'watchfrr': 36, 'staticd': 3, 'mgmtd': 3}; whole VM busy 1.58 %
+FINDING D9 h2: BGP updates received in 600 s: 0; CPU ticks (1/100 s) per daemon: {'bgpd': 48, 'bfdd': 308, 'zebra': 30, 'watchfrr': 35, 'staticd': 3, 'mgmtd': 4}; whole VM busy 1.53 %
+FINDING D9 c1: BGP updates received in 600 s: 0; CPU ticks (1/100 s) per daemon: {'bgpd': 41, 'bfdd': 308, 'zebra': 27, 'watchfrr': 34, 'staticd': 3, 'mgmtd': 3}; whole VM busy 1.54 %
+FINDING D9 dual: BGP updates received in 600 s: 0; CPU ticks (1/100 s) per daemon: {'bgpd': 55, 'bfdd': 390, 'zebra': 28, 'watchfrr': 34, 'staticd': 3, 'mgmtd': 4}; whole VM busy 1.82 %
+FINDING D9 dual2: BGP updates received in 600 s: 0; CPU ticks (1/100 s) per daemon: {'bgpd': 57, 'bfdd': 393, 'zebra': 29, 'watchfrr': 35, 'staticd': 3, 'mgmtd': 2}; whole VM busy 1.85 %
+FINDING D10 routes on dual to dual2: rc=0 198.18.127.107 via 198.19.42.79 dev rf05f74e9e6ec53 src 198.18.72.65 uid 0
+FINDING D10 one TCP flow #0 dual->dual2, packets per spine: {'home': 0, 'hrobot': 26617} one path: True
+FINDING D10 one TCP flow #1 dual->dual2, packets per spine: {'home': 0, 'hrobot': 29299} one path: True
+FINDING D10 one TCP flow #2 dual->dual2, packets per spine: {'home': 0, 'hrobot': 28384} one path: True
+FINDING D10 8 flows at once: retransmits: [5542]
+vm-test-run-probe-paths-d> !!! Test "probe D10: one flow keeps one path; a spine cut moves it within the BFD bound" failed with error: "command `nft add table inet cut; nft add chain inet cut i '{ type filter hook input priority -300; }'; nft add chain inet cut o '{ type filter hook output priority -300; }'; nft add rule inet cut i ip saddr 192.168.1.31 udp counter drop; nft add rule inet cut o ip daddr 192.168.1.31 udp counter drop` failed (exit code 1)"

@@ -64,7 +64,7 @@ per-machine address options: manual addresses were removed in round 67
 ## Who reaches what
 
 The node firewall opens each port by source, from one matrix
-(`lib/kube-cluster/firewall.nix`, SPEC.md §6.12). Every rule also needs a
+(`lib/kube-cluster/firewall.nix`, SPEC.md D76). Every rule also needs a
 fabric link or a local pod link; no link is trusted.
 
 | Port | On | From |
@@ -120,7 +120,8 @@ LoadBalancer only, so the admission policies `clan-service-sources`:
   `nodePorts.allowedSources`.
 
 To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
-the outer limit) and in the Service:
+the outer limit) and in the Service. Despite its name the option governs
+every Service front: LoadBalancer addresses and NodePorts alike.
 
 ```yaml
 apiVersion: v1
@@ -167,7 +168,7 @@ read such a Service; ask the agents instead:
 
 The service consumes `node_transport` (schemaVersion 1, D58) and
 publishes `kube_cluster` per member
-machine (SPEC.md §6.2): schema version, cluster identity (name, resolved
+machine: schema version, cluster identity (name, resolved
 cilium id, resolved dual-stack pod/service CIDRs, clusterDNS), mesh group,
 transport
 source, per-member mesh endpoints with effective topology labels, and pool
@@ -189,8 +190,7 @@ on loopback only (`127.0.0.1` and `::1`, D76):
   reaches a front.
 - k3s serves its HTTPS/kube-apiserver endpoint on `6443`
   (`https-listen-port`). The only LB frontend is the derived kubeapi port
-  `7442 + <resolved cilium id>` (explicit pin or hashed default, SPEC.md
-  §6.2); there is no separate RKE2-style supervisor frontend.
+  `7442 + <resolved cilium id>` (explicit pin or hashed default); there is no separate RKE2-style supervisor frontend.
   Join URLs and the admin kubeconfig use the derived LB port, while haproxy
   backends target `6443`.
 - Backends are every server member's node addresses with TLS `/readyz`

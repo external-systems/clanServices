@@ -1,0 +1,322 @@
+diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
+index 4b47310..9279807 100644
+--- a/lib/kube-cluster/tests/vm/data-plane.nix
++++ b/lib/kube-cluster/tests/vm/data-plane.nix
+@@ -31,6 +31,8 @@
+   # netif proven under Cilium Kubernetes and FRR); the wrapper adds the
+   # netif instance.
+   underlay ? "fixture",
++  # probe G (2026-11-30): the client-leaf phase
++  probeG ? false,
+ }: {
+   lib,
+   nodes,
+@@ -349,7 +351,7 @@
+     cilium.id = 1;
+     # The upstream-facing underlay joins the complete fabric device set for
+     # VIP ingress from the foreign router.
+-    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1";
++    cilium.helmValues = lib.optionalAttrs (!probeG) {devices = "${fabricLoopback} ${fabricLink} eth1";};
+     # D78: the foreign router may be named in a Service's source ranges
+     nodePorts.allowedSources = routerSources;
+     pools = {
+@@ -779,8 +781,14 @@ in {
+             alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.install-iptables-rules}' | grep '^true$' >/dev/null")
+ 
+             for m in [alpha, beta]:
+-                m.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^5$' >/dev/null", timeout=300)
+-                m.wait_until_succeeds("vtysh -c 'show bfd peers brief' | grep -c ' up ' | grep '^4$' >/dev/null", timeout=300)
++                # probe G: alpha has more leaves; require at least the stock counts there
++                cmp = "-ge" if ${
++      if probeG
++      then "True"
++      else "False"
++    } and m.name == "alpha" else "-eq"
++                m.wait_until_succeeds(f"test $(vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established') {cmp} 5", timeout=300)
++                m.wait_until_succeeds(f"test $(vtysh -c 'show bfd peers brief' | grep -c ' up ') {cmp} 4", timeout=300)
+                 m.fail("ip link show cilium_vxlan")
+                 m.succeed("command -v iptables && command -v crictl")
+                 m.succeed("iptables --version | grep 'nf_tables' >/dev/null")
+@@ -866,6 +874,7 @@ in {
+                     timeout=120,
+                 )
+ 
++    ${lib.optionalString probeG (builtins.readFile ./probe-clients.py)}
+         with subtest("LB-IPAM pool allocation"):
+             # --- Pool allocation (io.cilium/bgp-control-plane + selector) -------------
+             alpha.wait_until_succeeds(
+diff --git a/lib/kube-cluster/tests/vm/probe-clients.py b/lib/kube-cluster/tests/vm/probe-clients.py
+new file mode 100644
+index 0000000..42c3bcd
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/probe-clients.py
+@@ -0,0 +1,110 @@
++    # ---------------- probes of run G (2026-11-30): client leaves ----------------
++    def gfinding(key, detail):
++        print(f"FINDING {key}: {detail}")
++
++    def gsh(machine, cmd, limit=1500):
++        code, out = machine.execute(f"( {cmd} ) 2>&1")
++        return f"rc={code} {out.strip()[:limit]}"
++
++    def greach(machine, cmd):
++        return machine.execute(cmd)[0] == 0
++
++    LEAVES = {"member": xmember, "client": xclient, "admin": xadmin}
++
++    with subtest("probe G setup: leaves up, a private LoadBalancer on the fabric pool"):
++        for m in [xmember, xclient, xadmin, ynomad, znat1, znat2]:
++            m.wait_for_unit("multi-user.target", timeout=300)
++        for name, m in LEAVES.items():
++            m.wait_until_succeeds("vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null", timeout=300)
++        private = {
++            "apiVersion": "v1", "kind": "Service",
++            "metadata": {"name": "g-private", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": "172.16.1.90"}},
++            "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
++                     "selector": {"app": "httpbin"}, "ports": [{"port": 80, "targetPort": 8080}],
++                     "loadBalancerSourceRanges": ["192.168.77.21/32", "192.168.77.22/32", "192.168.77.23/32", "192.168.77.31/32"]},
++        }
++        gfinding("G setup private Service (ranges = the fabric loopback pool)", gsh(alpha, f"echo '{json.dumps(private)}' | kubectl apply -f -"))
++        gvip = None
++        for _ in range(30):
++            gvip = alpha.execute("kubectl get svc g-private -o jsonpath='{.status.loadBalancer.ingress[0].ip}'")[1].strip() or None
++            if gvip:
++                break
++            time.sleep(3)
++        gfinding("G setup private VIP", gvip)
++        gpod = pod_ips(pod_on("beta", "app=httpbin"))[0]
++        gcip = alpha.succeed("kubectl get svc httpbin-cluster -o jsonpath='{.spec.clusterIP}'").strip()
++        gfinding("G setup targets", f"private VIP {gvip}; pod on beta {gpod}; ClusterIP {gcip}")
++        time.sleep(15)
++
++    with subtest("probe G21: member, client and admin leaves reach exactly what their level allows"):
++        for level, m in LEAVES.items():
++            routes = m.succeed("ip -4 route show proto bgp | cut -d' ' -f1 | sort | tr '\\n' ' '").strip()
++            res = {
++                "routes (bgp)": routes,
++                "node loopback alpha": greach(m, "ping -c 2 -W 2 192.168.77.1"),
++                "node loopback beta": greach(m, "ping -c 2 -W 2 192.168.77.2"),
++                "private LB VIP (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get") if gvip else None,
++                "pod on beta (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"),
++                "ClusterIP (http)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gcip}/get"),
++                "node API 6443 on alpha's loopback": greach(m, "nc -z -w 3 192.168.77.1 6443"),
++                "kubelet 10250 on beta's loopback": greach(m, "nc -z -w 3 192.168.77.2 10250"),
++            }
++            gfinding(f"G21 [{level}]", res)
++        # forced routes: a member or client that installs a route by hand still cannot reach what its level excludes
++        for level in ["member", "client"]:
++            m = LEAVES[level]
++            spine_link = m.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
++            for dst in [gpod, gcip] + ([gvip] if level == "member" and gvip else []):
++                m.execute(f"ip route replace {dst}/32 dev {spine_link}")
++            forced = {
++                "pod (forced route)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gpod}:8080/get"),
++                "ClusterIP (forced route)": greach(m, f"curl -s -o /dev/null --max-time 5 http://{gcip}/get"),
++            }
++            if level == "member" and gvip:
++                forced["private VIP (forced route)"] = greach(m, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get")
++            gfinding(f"G21 [{level}] with forced routes to the spine (the spine must refuse)", forced)
++        gfinding("G21 spine's access drops", gsh(alpha, "nft list ruleset | grep -E 'counter packets [1-9]' | grep -iE 'access|contract|destination' | head -n 10", 2500))
++
++    with subtest("probe G20: a leaf behind NAT on an unknown network, then roaming to a second"):
++        ylink = ynomad.succeed("ip -o link | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
++        up = "vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null"
++        t0 = time.time()
++        ok = False
++        for _ in range(60):
++            if ynomad.execute(up)[0] == 0:
++                ok = True
++                break
++            time.sleep(5)
++        gfinding("G20 nomad behind NAT A: BGP up", f"{ok} (checked for {round(time.time() - t0)} s after the cluster phases)")
++        gfinding("G20 alpha sees nomad's endpoint", gsh(alpha, "wg show all endpoints | grep -F 192.168.1.4"))
++        gfinding("G20 nomad -> alpha loopback, beta loopback, private VIP", {
++            "alpha": greach(ynomad, "ping -c 2 -W 2 192.168.77.1"),
++            "beta": greach(ynomad, "ping -c 2 -W 2 192.168.77.2"),
++            "private VIP": greach(ynomad, f"curl -s -o /dev/null --max-time 5 http://{gvip}/get") if gvip else None,
++        })
++
++        def uptime():
++            data = json.loads(ynomad.succeed("vtysh -c 'show bgp neighbors json'"))
++            return {k: v.get("bgpTimerUpEstablishedEpoch", v.get("peerUptimeEstablishedEpoch")) for k, v in data.items()}
++
++        def roam(to_if, from_if, addr, gw):
++            ynomad.succeed(f"ip link set {from_if} down; ip link set {to_if} up; ip addr replace {addr}/24 dev {to_if}; ip route replace default via {gw} dev {to_if}")
++
++        for label, to_if, from_if, addr, gw, nat in [("A -> B", "eth2", "eth1", "10.6.0.10", "10.6.0.1", "192.168.1.42"), ("B -> A", "eth1", "eth2", "10.5.0.10", "10.5.0.1", "192.168.1.41")]:
++            before = uptime()
++            ynomad.execute("rm -f /tmp/gp; systemctl reset-failed gp 2>/dev/null")
++            ynomad.succeed("systemd-run --unit=gp -p StandardOutput=file:/tmp/gp $(command -v ping) -n -i 0.1 -c 600 -W 1 192.168.77.1")
++            time.sleep(5)
++            roam(to_if, from_if, addr, gw)
++            t_roam = time.time()
++            back = None
++            for _ in range(120):
++                if ynomad.execute("ping -c 1 -W 1 192.168.77.1")[0] == 0:
++                    back = round(time.time() - t_roam, 1)
++                    break
++            ynomad.wait_until_succeeds("grep 'packets transmitted' /tmp/gp >/dev/null", timeout=120)
++            stats = ynomad.succeed("grep -E 'packets transmitted' /tmp/gp").strip()
++            time.sleep(3)
++            after = uptime()
++            gfinding(f"G20 roam {label}", f"fabric reachable again {back} s after the move; ping (100 ms) {stats}; BGP session reset: {before != after} ({before} -> {after}); alpha's endpoint now: {gsh(alpha, 'wg show all endpoints | grep -F ' + nat, 200)}")
++            gfinding(f"G20 roam {label} wg on nomad", gsh(ynomad, f"wg show {ylink} | grep -E 'endpoint|handshake|keepalive'"))
+diff --git a/services/k3s/flake-module.nix b/services/k3s/flake-module.nix
+index 0e9ff44..10e473f 100644
+--- a/services/k3s/flake-module.nix
++++ b/services/k3s/flake-module.nix
+@@ -80,6 +80,16 @@ in rec {
+           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+         };
+     };
++    # probe G (2026-11-30): client leaves and a roaming leaf behind NAT
++    probe-clients = {
++      imports = [(import ./tests/vm/probe-clients.nix {inherit inputs;})];
++      clan =
++        clan
++        // {
++          modules = clan.modules // {inherit (self.clan.modules) netif;};
++          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
++        };
++    };
+     # A single-node cluster that exists in one mode of its machine (N4, U2).
+     k3s-modes = {
+       imports = [./tests/vm/modes.nix];
+diff --git a/services/k3s/tests/vm/probe-clients.nix b/services/k3s/tests/vm/probe-clients.nix
+new file mode 100644
+index 0000000..67b3d07
+--- /dev/null
++++ b/services/k3s/tests/vm/probe-clients.nix
+@@ -0,0 +1,132 @@
++# THROWAWAY probe G (2026-11-30, specs/probe-plan.md runs G20, G21):
++# k3s-data-plane plus three fabric leaves outside the cluster (member,
++# client, admin) and a roaming leaf without an endpoint behind two NAT
++# routers. Node names sort after `router`, addresses are explicit.
++{inputs}: {lib, ...}: let
++  host = addresses: routes: extra: withBase: {pkgs, ...}: {
++    imports = [
++      (import ../../../../tests/ifstate-vm.nix {
++        ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
++        inherit addresses routes withBase;
++      })
++      extra
++    ];
++    virtualisation = {
++      cores = 1;
++      memorySize = 768;
++    };
++    environment.systemPackages = [
++      pkgs.tcpdump
++      pkgs.curl
++      pkgs.netcat-openbsd
++      pkgs.jq
++      pkgs.wireguard-tools
++    ];
++  };
++  leaf = n: access: {
++    settings = {
++      inherit access;
++      ipv4 = "192.168.77.${toString n}";
++      ipv6 = "fd77::${toString n}";
++      endpoint = "192.168.1.${toString n}";
++    };
++  };
++  natRouter = outside: inside: {
++    virtualisation.vlans = [1 (lib.toInt (builtins.elemAt (lib.splitString "." inside) 1))];
++    networking = {
++      firewall.enable = false;
++      ifstate.settings.interfaces.eth2 = {
++        addresses = ["${inside}/24"];
++        link = {
++          kind = "physical";
++          state = "up";
++        };
++      };
++      nftables = {
++        enable = true;
++        tables.nat = {
++          family = "ip";
++          content = ''
++            chain post {
++              type nat hook postrouting priority srcnat; policy accept;
++              oifname "eth1" masquerade
++            }
++          '';
++        };
++      };
++    };
++    boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
++    environment.etc.probe-outside.text = outside;
++  };
++in {
++  imports = [
++    (import ../../../../lib/kube-cluster/tests/vm/data-plane.nix {
++      inherit inputs;
++      distro = "k3s";
++      underlay = "netif";
++      probeG = true;
++    })
++  ];
++  name = lib.mkForce "probe-clients";
++
++  clan.inventory = {
++    machines = {
++      xmember = {};
++      xclient = {};
++      xadmin = {};
++      ynomad = {};
++      znat1 = {};
++      znat2 = {};
++    };
++    instances = {
++      lan = {
++        module.name = "netif";
++        module.input = "self";
++        roles.default.machines = {
++          alpha.settings.links.uplink = {
++            interface = "eth1";
++            static = {
++              ipv4 = ["192.168.1.1/24"];
++              ipv6 = ["2001:db8:1::1/64"];
++            };
++          };
++          beta.settings.links.uplink = {
++            interface = "eth1";
++            static = {
++              ipv4 = ["192.168.1.2/24"];
++              ipv6 = ["2001:db8:1::2/64"];
++            };
++          };
++        };
++      };
++      mesh.roles.leaf.machines = {
++        xmember = leaf 21 "member";
++        xclient = leaf 22 "client";
++        xadmin = leaf 23 "admin";
++        # no endpoint: outbound only, behind NAT
++        ynomad.settings = {
++          access = "client";
++          ipv4 = "192.168.77.31";
++          ipv6 = "fd77::31";
++        };
++      };
++    };
++  };
++
++  nodes = {
++    xmember = host ["192.168.1.21/24"] [] {} false;
++    xclient = host ["192.168.1.22/24"] [] {} false;
++    xadmin = host ["192.168.1.23/24"] [] {} false;
++    # behind znat1 (10.5.0.0/24) at boot; roams to znat2 (10.6.0.0/24)
++    ynomad =
++      host ["10.5.0.10/24"] [
++        {
++          to = "0.0.0.0/0";
++          via = "10.5.0.1";
++        }
++      ] {virtualisation.vlans = [5 6];}
++      false;
++    znat1 = host ["192.168.1.41/24"] [] (natRouter "192.168.1.41" "10.5.0.1") true;
++    znat2 = host ["192.168.1.42/24"] [] (natRouter "192.168.1.42" "10.6.0.1") true;
++  };
++}

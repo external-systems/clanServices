@@ -7,8 +7,10 @@ controller of choice is installed by you.
 
 ## Take over the Cilium bundle
 
-The bootstrap bundle is published to your GitOps repo as the identical
-rendered manifest set. Adopt it; the first reconcile is a no-op by
+Copy the bootstrap bundle
+(`/etc/clan-bootstrap/<instance>/bundle.yaml` on the `clusterInit`
+machine) into your GitOps repo: it is the identical rendered manifest
+set. A publish command is planned. Adopt it; the first reconcile is a no-op by
 construction (identical bytes, one Nix source). Upgrades afterwards flow
 pkgs bump → rebuild → republish → GitOps applies.
 
@@ -114,13 +116,31 @@ All three are ordinary GitOps-managed installs:
   against the cluster's public cert, commit the SealedSecret, let GitOps
   apply it. The unsealed Secret exists only inside the cluster.
 
-## Provider CCMs
+## Cloud volumes (CSI) and provider CCMs
 
-Set `cloudController = external` on the cluster instance: the clanService
-renders the day-1 boot config (kubelet args, the uninitialized-taint flow)
-and nothing else. Deploy the provider CCM itself (hcloud, and friends) from
-your GitOps repo. The default `cloudController = none` fits bare metal;
-`rancher` keeps the distro's bundled cloud handling.
+A cluster needs no provider cloud controller manager (CCM), and there is
+no `cloudController` option. Cilium and FRR own routes and LoadBalancer
+Services. Do not start the kubelet with `cloud-provider=external`: with
+no CCM, every node would stay tainted.
+
+What you usually want from a cloud is its volumes. Deploy the provider's
+CSI driver from your GitOps repo. The Hetzner, AWS, GCP and Azure drivers
+read the machine's id and zone from the metadata service and call the
+cloud API with a credential you give them. They do not need the CCM.
+
+!!! warning "Status: not field-tested"
+    No VM suite can prove this: metadata services and cloud volumes exist
+    only on the real cloud. Test one machine per provider first.
+
+- **Mixed clusters:** run the driver's node plugin only on that cloud's
+  machines. Label them with `nodeLabels` and select on the label. Hetzner
+  Robot machines cannot attach Cloud volumes.
+- **Node names:** the node name equals the machine name. Azure needs it
+  to equal the VM name.
+- **AWS:** the metadata hop limit must let the driver's pods reach it.
+- **The cost of no CCM:** the Node object of a deleted VM stays until you
+  delete it, and nodes get no instance-type label. `region` and `zone`
+  set the topology labels.
 
 ## Floating-IP movers
 
@@ -142,37 +162,3 @@ day-2 concern, not clan's. Traefik's classless LoadBalancer Service gets
 node IPs from Node IPAM automatically; servicelb stays off in both modes.
 Most fleets should leave `distroDefaults.enable = false` and run Envoy
 Gateway via GitOps instead.
-
-## Flux hub/spoke wiring
-
-On a hub/spoke control domain (D43), clan has already rendered the
-substrate: per-spoke namespace `gitops-spoke-<spoke>` on the hub holding
-Secrets `kubeconfig` and `kubeconfig-readonly`, and in-spoke RBAC for group
-`gitops-hub`. You install Flux on the hub only and wire every spoke-bound
-object to the remote cluster:
-
-```yaml
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: apps
-  namespace: gitops-spoke-east
-spec:
-  interval: 10m
-  path: ./clusters/east/apps
-  prune: true
-  kubeConfig:
-    secretRef:
-      name: kubeconfig
-  sourceRef:
-    kind: GitRepository
-    name: fleet
-```
-
-Order the hub tree with `dependsOn` as **tenants → infra-controllers →
-infra-configs → apps**, with per-spoke overlays under
-`clusters/<spoke>/` — the flux2-hub-spoke-example convention. Spokes run no
-Flux at all; the hub's controllers reconcile into them through the mirror
-Service DNS name embedded in the kubeconfig. Use the
-`kubeconfig-readonly` Secret for hub-resident tooling and AI agents that
-need fleet-wide read access without admin keys (D38).

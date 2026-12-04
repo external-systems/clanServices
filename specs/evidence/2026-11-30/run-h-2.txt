@@ -1,0 +1,44 @@
+  k3s-kubeoff> subtest: ifstate, haproxy and the runtime up on every manager
+  k3s-kubeoff> subtest: dual-stack node addresses over the routed fabric
+  k3s-kubeoff> subtest: non-init managers joined through their own haproxy
+  k3s-kubeoff> subtest: every manager Ready with mesh InternalIPs and topology labels
+  k3s-kubeoff> subtest: all haproxy backends UP on every node
+  k3s-kubeoff> subtest: 3 etcd members
+  k3s-kubeoff> subtest: Cilium healthy on every node
+  k3s-kubeoff> subtest: etcd smoke write
+  k3s-kubeoff> subtest: probe H23: a non-node member scrapes pods, kubelets and node metrics; pods push to it
+  k3s-kubeoff> subtest: probe H22: a server boots Kubernetes off; host reachable, no leftovers, the cluster survives
+  k3s-kubeoff> test script finished in 348.21s
+
+FINDING H23 zmon routes: rc=0 192.168.77.1 192.168.77.2 192.168.77.3   nexthop         nexthop
+FINDING H23 [as rendered today]: {'pod metrics port 9090 (on gamma)': False, 'kubelet 10250 on alpha': False, 'node metrics 9100 on alpha': False, 'kubelet 10250 on beta': False, 'node metrics 9100 on beta': False, 'kubelet 10250 on gamma': False, 'node metrics 9100 on gamma': False, 'control: API 6443 on alpha (must stay closed)': False, 'control: etcd 2379 on alpha (must stay closed)': False, 'a pod pushes to zmon:9091': False}
+FINDING H23 [with the allowance (zmon -> 10250, 9100)]: {'pod metrics port 9090 (on gamma)': False, 'kubelet 10250 on alpha': True, 'node metrics 9100 on alpha': True, 'kubelet 10250 on beta': True, 'node metrics 9100 on beta': True, 'kubelet 10250 on gamma': True, 'node metrics 9100 on gamma': True, 'control: API 6443 on alpha (must stay closed)': False, 'control: etcd 2379 on alpha (must stay closed)': False, 'a pod pushes to zmon:9091': False}
+FINDING H23 counters: rc=0 iifname "rf*" ip saddr 192.168.77.9 tcp dport { 9100, 10250 } accept
+FINDING H22 the kubeoff mode: /nix/store/cjlnrmrf2j30f5c091qz5by5m6aqbilm-nixos-system-gamma-test
+FINDING H22 mode on gamma: rc=1 cat: /etc/netif-mode: No such file or directory
+FINDING H22 host reachable: {'alpha pings gamma underlay': False, 'alpha ssh port on gamma underlay': False, 'alpha pings gamma fabric loopback': False, 'zmon pings gamma fabric loopback': False}
+FINDING H22 leftovers on gamma: {'kube units': 'rc=0 ', 'nft tables': 'rc=0 table inet nixos-fw\ntable inet routed-fabric-mesh', 'cilium/lxc links': 'rc=0 none', 'bpf on links': 'rc=0 none', 'iptables CILIUM/KUBE': 'rc=0 0', 'routes: pod CIDRs': 'rc=0 none', 'listeners': 'rc=0 0.0.0.0:179 0.0.0.0:5355 127.0.0.1:2601 127.0.0.1:2605 127.0.0.1:2616 127.0.0.1:2617 127.0.0.1:2623 127.0.0.53%lo:53 127.0.0.54:53 [::]:179 [::]:5355', 'BGP sessions': 'rc=0 6'}
+FINDING H22 cluster survives: {'nodes': 'rc=0 alpha Ready;beta Ready;gamma NotReady;', 'write': True, 'read via beta': True, 'new pod schedules': True}
+FINDING H22 gamma back in the default mode: Ready: after 21 s; mode rc=1 cat: /etc/netif-mode: No such file or directory
+FINDING H22 after return: rc=0 alpha Ready;beta Ready;gamma Ready;
+
+## gamma kubeoff boot
+gamma # [    3.893250] systemd[1]: Starting NixOS Activation...
+gamma # [    3.949718] initrd-nixos-activation-start[213]: booting system configuration /nix/store/cjlnrmrf2j30f5c091qz5by5m6aqbilm-nixos-system-gamma-test
+gamma # [    3.984461] initrd-nixos-activation-start[213]: running activation script...
+gamma # [    4.189871] initrd-nixos-activation-start[243]: removing group ‘haproxy’
+gamma # [    4.213212] initrd-nixos-activation-start[243]: removing user ‘haproxy’
+gamma # [    4.276521] initrd-nixos-activation-start[236]: setting up /etc...
+gamma # [    4.347539] initrd-nixos-activation-start[260]: removing obsolete symlink ‘/etc/haproxy.cfg’...
+gamma # [    4.355505] initrd-nixos-activation-start[260]: removing obsolete symlink ‘/etc/rancher/k3s/config.yaml’...
+gamma # [    4.362397] initrd-nixos-activation-start[260]: removing obsolete symlink ‘/etc/tmpfiles.d/10-k3s.conf’...
+gamma # [    4.416454] initrd-nixos-activation-start[260]: removing obsolete file ‘/etc/rancher/k3s/audit-policy.yaml’...
+gamma # [    4.417826] initrd-nixos-activation-start[260]: removing obsolete file ‘/etc/rancher/k3s/pod-security.yaml’...
+gamma # [    4.428275] initrd-nixos-activation-start[236]: setting up age secrets...
+gamma # [    4.496240] initrd-nixos-activation-start[299]: chown: invalid user: ‘haproxy:haproxy’
+gamma # [    4.498203] initrd-nixos-activation-start[236]: Activation script snippet 'setupSecrets' failed (1)
+gamma # [    4.522382] systemd[1]: initrd-nixos-activation.service: Deactivated successfully.
+gamma # [    4.523584] systemd[1]: Finished NixOS Activation.
+gamma # [    8.171344] ifstatecli[564]: Config include file /run/secrets/per-machine/gamma/routed-fabric-mesh-adj-6f7585cef28f75d2-key/privatekey failed: No such file or directory
+gamma # [    8.223731] systemd[1]: ifstate.service: Main process exited, code=exited, status=3/NOTIMPLEMENTED
+gamma # [    8.226202] systemd[1]: ifstate.service: Failed with result 'exit-code'.

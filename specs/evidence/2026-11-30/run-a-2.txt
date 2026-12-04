@@ -1,0 +1,75 @@
+  rke2-hostile> subtest: the cluster is up before any attack
+  rke2-hostile> subtest: outsider: a full TCP scan of every node's underlay address, both families
+  rke2-hostile> subtest: outsider: the nodes' fabric addresses through a node's underlay address
+  rke2-hostile> subtest: outsider: pods and services through a node's underlay address
+  rke2-hostile> subtest: mallory: the nodes' ports over the fabric
+  rke2-hostile> subtest: mallory: pods and services over the fabric
+  rke2-hostile> subtest: mallory: Service fronts answer their source ranges only
+  rke2-hostile> subtest: cluster user: admission refuses a Service that answers every source
+  rke2-hostile> subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted
+  rke2-hostile> subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member
+  rke2-hostile> subtest: mallory: a forced route to the pods through the spine
+  rke2-hostile> subtest: probe P5: conntrack and relayed fabric traffic on the kube spine
+  rke2-hostile> subtest: local user: BGP on the node's loopback is for root
+  rke2-hostile> subtest: pod: what a pod reaches on the nodes
+  rke2-hostile> subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data
+  rke2-hostile> subtest: the load-balancer fronts listen on loopback only
+  rke2-hostile> subtest: the cluster still works: logs and exec on the agent, node health
+  rke2-hostile> subtest: the state beacon answers the servers only, one word (K28)
+  rke2-hostile> subtest: tokens carry the CA pin, and the pin is the root the servers serve
+  rke2-hostile> subtest: Pod Security: a namespace enforces baseline unless its label says otherwise
+  rke2-hostile> subtest: local user: no secret of the cluster is readable without root
+  rke2-hostile> subtest: outsider: the node LAN link as a Cilium device (D71 on a real node)
+  rke2-hostile> subtest: sender-truth probe S1: X-1 options and X-4
+  rke2-hostile> test script finished in 2553.00s
+
+FINDING P5 conntrack entries on the kube spine for 2000 relayed one-way UDP flows: 2000 (table size before: 466)
+FINDING P5 with notrack for fabric-link packets that are not local: conntrack entries for 2000 more flows: 0; relayed ping ok=True; pod->pod on beta ok=True; pod on beta->API ClusterIP (on alpha) ok=True; pod on alpha->pod on beta ok=True; rule counter packets 2006
+FINDING P6 the Cilium session to ::1:179 on alpha: ESTAB 0 0 [::1]:35569 [::1]:179 users:(("cilium-agent",pid=2743,fd=96)) ESTAB 0 0 [::1]:179 [::1]:35569 users:(("bgpd",pid=778,fd=30))
+FINDING X1 setup: Service front (pool owned, ranges = the outsider): rc=0 service/front created
+FINDING X1 setup: front: vip 192.168.77.1 nodePort 32362; open-alpha 10.1.0.39 fd10:1::ef0e; hostile-alpha 10.1.0.190 fd10:1::b85e; hostile(beta) 10.1.1.57 fd10:1:0:1::cda5
+FINDING X4 setup: rc=1 eth2             UP             192.168.2.1/24 fd00:2::1/64 fe80::5054:ff:fe12:201/64
+FINDING X1 cilium-config before: {'enable-host-legacy-routing': None, 'enable-tcx': 'true', 'bpf-filter-priority': None, 'enable-xdp-prefilter': None, 'bpf-lb-acceleration': 'disabled', 'devices': 'rf66cac445797bf rfd320c8ae624b3 rflod30ca7a7a3 eth1', 'enable-bpf-masquerade': 'true', 'routing-mode': 'native', 'direct-routing-device': 'rflod30ca7a7a3'}
+FINDING X1 info kernel: rc=0 6.18.59
+FINDING X1 info agent flags: rc=0 --bpf-lb-acceleration string                                BPF load balancing acceleration via XDP ("native", "disabled") (default "disabled")
+FINDING X1 info agent status (eth1 not a device): rc=0 Routing:                Network: Native   Host: BPF
+FINDING X1 info bpftool net show: rc=0 xdp:
+FINDING X1 info ipcache on alpha (identity != world): rc=0 IP PREFIX/ADDRESS                          IDENTITY
+FINDING X1 info ipcache world entries: rc=0 0.0.0.0/0                                  identity=9 encryptkey=0 tunnelendpoint=0.0.0.0 flags=<none>
+FINDING X1 info prefilter (off): rc=1 Error: Cannot get CIDR list: [GET /prefilter][500] getPrefilterFailure "prefilter is not enabled in daemon"
+FINDING X1 info eth1 driver: rc=0 driver: virtio_net
+FINDING X1 [bpf] load: rc=0 /sys/fs/bpf/st:
+FINDING X1 [eth1 becomes a Cilium device] agent status: rc=0 Routing:                Network: Native   Host: BPF
+FINDING X1 [eth1 becomes a Cilium device] bpftool net show dev eth1: rc=0 xdp:
+FINDING X1 [0: eth1 IS a Cilium device, no filter (the gap)] packets inside the UNLABELLED pod on alpha, by forged source: {'real': 0, 'beta-fabric': 2, 'beta-pod': 2, 'beta-underlay': 0, 'mallory-fabric': 0, 'beta-fabric6': 2, 'beta-pod6': 2, 'mallory-forging-a-pod-over-the-fabric': 0}
+FINDING X1 [0: eth1 IS a Cilium device, no filter (the gap)] controls: {'member beta (host) to the pod on alpha': True, 'alpha (host) to its own pod': True, 'pod on beta to the pod on alpha': True, 'pod on beta to the pod on alpha (IPv6)': True, 'pod on alpha to the pod on beta': True, 'mallory (fabric, not a member) to the LABELLED pod': True, 'outsider (real source) to the LABELLED pod, direct': True, 'outsider (real source) to the LB front of the LABELLED pod': True, 'outsider (real source) to the UNLABELLED pod (must be False)': False, 'mallory to the UNLABELLED pod (must be False)': False, 'node health alpha to beta (ping fabric address)': True, 'pod on alpha TCP to the outsider': True, 'source of the pod on alpha as the outsider sees it': ['192.168.1.1']}
+FINDING X4 [0: eth1 a device, no forward guard] alpha forwards between its two outside links: {'outsider pings far (IPv4)': True, 'outsider TCP to far (IPv4)': True, 'outsider pings far (IPv6)': True, 'outsider TCP to far (IPv6)': True, 'far TCP to outsider (IPv4)': True}
+FINDING X4 [0: eth1 a device] guard loaded: rc=0 loaded
+FINDING X4 [0: eth1 a device, forward guard ON] alpha forwards between its two outside links: {'outsider pings far (IPv4)': False, 'outsider TCP to far (IPv4)': False, 'outsider pings far (IPv6)': False, 'outsider TCP to far (IPv6)': False, 'far TCP to outsider (IPv4)': False}
+FINDING X4 [0: eth1 a device] fabric relay through the spine with the guard (mallory pings beta): True
+FINDING X1 [0: eth1 a device, forward guard ON] controls: {'member beta (host) to the pod on alpha': True, 'alpha (host) to its own pod': True, 'pod on beta to the pod on alpha': True, 'pod on beta to the pod on alpha (IPv6)': True, 'pod on alpha to the pod on beta': True, 'mallory (fabric, not a member) to the LABELLED pod': True, 'outsider (real source) to the LABELLED pod, direct': True, 'outsider (real source) to the LB front of the LABELLED pod': True, 'outsider (real source) to the UNLABELLED pod (must be False)': False, 'mallory to the UNLABELLED pod (must be False)': False, 'node health alpha to beta (ping fabric address)': True, 'pod on alpha TCP to the outsider': True, 'source of the pod on alpha as the outsider sees it': ['192.168.1.1']}
+FINDING X4 [0: eth1 a device] what the forward hook saw: rc=0 iifname { "cilium*", "lxc*" } oifname { "cilium*", "lxc*" } counter packets 0 bytes 0 accept comment "pair pods-pods"
+FINDING X1 [restored (eth1 stays a device)] agent status: rc=0 Routing:                Network: Native   Host: BPF
+FINDING X1 [restored (eth1 stays a device)] bpftool net show dev eth1: rc=0 xdp:
+FINDING X1 [restored: no filter (the gap again)] packets inside the UNLABELLED pod on alpha, by forged source: {'real': 0, 'beta-fabric': 2, 'beta-pod': 2, 'beta-underlay': 0, 'mallory-fabric': 0, 'beta-fabric6': 2, 'beta-pod6': 2}
+FINDING X1 [restored: no filter (the gap again)] controls: {'member beta (host) to the pod on alpha': True, 'alpha (host) to its own pod': True, 'pod on beta to the pod on alpha': True, 'pod on beta to the pod on alpha (IPv6)': True, 'pod on alpha to the pod on beta': True, 'mallory (fabric, not a member) to the LABELLED pod': True, 'outsider (real source) to the LABELLED pod, direct': True, 'outsider (real source) to the LB front of the LABELLED pod': True, 'outsider (real source) to the UNLABELLED pod (must be False)': False, 'mallory to the UNLABELLED pod (must be False)': False, 'node health alpha to beta (ping fabric address)': True, 'pod on alpha TCP to the outsider': True, 'source of the pod on alpha as the outsider sees it': ['192.168.1.1']}
+FINDING X1 [b4b] tcx attach with prepend, Cilium already attached: rc=0 xdp:
+FINDING X1 [b4b: own tcx program prepended ahead of Cilium] packets inside the UNLABELLED pod on alpha, by forged source: {'real': 0, 'beta-fabric': 0, 'beta-pod': 0, 'beta-underlay': 0, 'mallory-fabric': 0, 'beta-fabric6': 0, 'beta-pod6': 0}
+FINDING X1 [b4b: own tcx program prepended ahead of Cilium] controls: {'member beta (host) to the pod on alpha': True, 'alpha (host) to its own pod': True, 'pod on beta to the pod on alpha': True, 'pod on beta to the pod on alpha (IPv6)': True, 'pod on alpha to the pod on beta': True, 'mallory (fabric, not a member) to the LABELLED pod': True, 'outsider (real source) to the LABELLED pod, direct': True, 'outsider (real source) to the LB front of the LABELLED pod': True, 'outsider (real source) to the UNLABELLED pod (must be False)': False, 'mallory to the UNLABELLED pod (must be False)': False, 'node health alpha to beta (ping fabric address)': True, 'pod on alpha TCP to the outsider': True, 'source of the pod on alpha as the outsider sees it': ['192.168.1.1']}
+FINDING X1 [b4b] deny hits before and after: rc=0 [{ "key": { "prefixlen": 16, "addr": 266 }, "value": 0 },{ "key": { "prefixlen": 24, "addr": 5089472 }, "value": 0 }]
+FINDING X1 [b4b] order after an agent restart: rc=0 xdp:
+FINDING X1 [b4b': own tcx program after an agent restart] packets inside the UNLABELLED pod on alpha, by forged source: {'real': 0, 'beta-fabric': 0, 'beta-pod': 0, 'beta-underlay': 0, 'mallory-fabric': 0, 'beta-fabric6': 0, 'beta-pod6': 0, 'mallory-forging-a-pod-over-the-fabric': 0}
+FINDING X1 [b4b': own tcx program after an agent restart] controls: {'member beta (host) to the pod on alpha': True, 'alpha (host) to its own pod': True, 'pod on beta to the pod on alpha': True, 'pod on beta to the pod on alpha (IPv6)': True, 'pod on alpha to the pod on beta': True, 'mallory (fabric, not a member) to the LABELLED pod': True, 'outsider (real source) to the LABELLED pod, direct': True, 'outsider (real source) to the LB front of the LABELLED pod': True, 'outsider (real source) to the UNLABELLED pod (must be False)': False, 'mallory to the UNLABELLED pod (must be False)': False, 'node health alpha to beta (ping fabric address)': True, 'pod on alpha TCP to the outsider': True, 'source of the pod on alpha as the outsider sees it': ['192.168.1.1']}
+FINDING X1 [b4b'] deny hits: rc=0 [{ "key": { "prefixlen": 16, "addr": 266 }, "value": 4 },{ "key": { "prefixlen": 24, "addr": 5089472 }, "value": 8 }]
+FINDING X1 [b4b-link] link down/up: rc=0 xdp:
+FINDING LBR [1] after an agent restart: LB front reachable after None s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 0/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP (0)     0.0.0.0:0 (12) (0) [LoadBalancer, check source-range]
+FINDING LBR [2] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP/i (1)    10.1.0.39:8080/TCP (37) (1)
+FINDING LBR [3] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, Local, two-scopes, check source-range]
+FINDING LBR [4] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP/i (1)    10.1.0.39:8080/TCP (37) (1)
+FINDING LBR [5] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP/i (1)    10.1.0.39:8080/TCP (37) (1)
+FINDING LBR [6] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP/i (0)    0.0.0.0:0 (37) (0) [LoadBalancer, Local, two-scopes, check source-range]
+FINDING LBR [7] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP/i (1)    10.1.0.39:8080/TCP (37) (1)
+FINDING LBR [8] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, Local, two-scopes, check source-range]
+FINDING LBR [9] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP (1)      10.1.0.39:8080/TCP (12) (1)
+FINDING LBR [10] after an agent restart: LB front reachable after 0.0 s (limit 120); direct labelled pod after 0.0 s; then 5 tries: 5/5; tcx order: st_tcx cil_from_netdev; lb map: rc=0 192.168.77.1:8080/TCP (0)      0.0.0.0:0 (12) (0) [LoadBalancer, Local, two-scopes, check source-range]
+FINDING LBR summary: seconds to the LB front per repeat: [None, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; never reached: 1/10

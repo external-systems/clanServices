@@ -1,0 +1,386 @@
+diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
+index e04874b..d489d35 100644
+--- a/lib/kube-cluster/tests/vm/data-plane.nix
++++ b/lib/kube-cluster/tests/vm/data-plane.nix
+@@ -517,6 +517,130 @@ in {
+   };
+ 
+   nodes = let
++    # Probe Z (round 3, T18): the drain units. fabric-drain (FRR step) on
++    # every node; kube-drain (cordon, drain, uncordon by a marker) only
++    # where the admin kubeconfig exists (servers).
++    drainModule = {pkgs, ...}: let
++      adminKc = "/etc/rancher/${distro}/admin-kubeconfig";
++      head = ''
++        export PATH=/run/current-system/sw/bin:$PATH
++        export KUBECONFIG=${adminKc}
++        mkdir -p /var/lib/kube-drain
++        log() { echo "$(date +%s.%N | cut -c1-14) $*" >> /var/lib/kube-drain/log; echo "kube-drain: $*" > /dev/kmsg; sync; }
++        alias kubectl="kubectl --request-timeout=10s"
++        shopt -s expand_aliases
++        node=$(hostname)
++      '';
++    in {
++      environment.etc."probe-drain/fabric-stop.sh".text = ''
++        export PATH=/run/current-system/sw/bin:$PATH
++        asn=$(vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}')
++        vtysh -c 'configure terminal' -c "router bgp $asn" -c 'bgp graceful-shutdown'
++        sleep 3
++        for p in $(vtysh -c 'show running-config' | awk '/^ profile /{print $2}'); do
++          vtysh -c 'configure terminal' -c 'bfd' -c "profile $p" -c 'shutdown'
++        done
++        sleep 1
++        logger -t fabric-drain drained
++      '';
++      environment.etc."probe-drain/kube-stop.sh".text =
++        head
++        + ''
++          if [ -e /var/lib/kube-drain/off ]; then log "off: kube step skipped"; exit 0; fi
++          log "stop: begin"
++          if [ "$(kubectl get node $node -o jsonpath='{.spec.unschedulable}' 2>/dev/null)" = "true" ]; then
++            log "already cordoned by someone else: no marker"
++          else
++            if kubectl cordon $node >/dev/null 2>&1; then touch /var/lib/kube-drain/cordoned; log cordoned; else log "cordon failed"; fi
++          fi
++          if timeout 75 kubectl drain $node --ignore-daemonsets --delete-emptydir-data --timeout=60s >> /var/lib/kube-drain/log 2>&1; then
++            log drained
++          else
++            log "drain incomplete rc=$?"
++          fi
++          log "pods left (non-DaemonSet): $(kubectl get pods -A --field-selector spec.nodeName=$node -o jsonpath='{range .items[*]}{.metadata.ownerReferences[0].kind}{" "}{.metadata.name}{"\n"}{end}' | grep -vc '^DaemonSet')"
++          log "stop: end"
++        '';
++      # logind sends PrepareForShutdown before systemd stops any unit; a
++      # delay inhibitor holds the shutdown until the drain is done.
++      environment.etc."probe-drain/kube-watch.sh".text =
++        head
++        + ''
++          log "watch: armed"
++          while read -r line; do
++            case "$line" in
++              *true*) log "watch: PrepareForShutdown"; bash /etc/probe-drain/kube-stop.sh; log "watch: lock released"; exit 0 ;;
++            esac
++          done < <(busctl monitor --system --json=short --match "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForShutdown'")
++        '';
++      environment.etc."probe-drain/kube-start.sh".text =
++        head
++        + ''
++          if [ ! -e /var/lib/kube-drain/cordoned ]; then log "start: no marker, nothing to undo"; exit 0; fi
++          log "start: marker found, waiting for Ready"
++          for i in $(seq 1 120); do
++            kubectl get node $node -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -x True >/dev/null && break
++            sleep 3
++          done
++          if kubectl uncordon $node >/dev/null 2>&1; then rm -f /var/lib/kube-drain/cordoned; log uncordoned; else log "uncordon failed"; fi
++        '';
++      systemd.services = {
++        fabric-drain = {
++          after = ["frr.service"];
++          partOf = ["frr.service"];
++          wantedBy = ["multi-user.target"];
++          serviceConfig = {
++            Type = "oneshot";
++            RemainAfterExit = true;
++            ExecStart = "${pkgs.coreutils}/bin/true";
++            ExecStop = "${pkgs.bash}/bin/bash /etc/probe-drain/fabric-stop.sh";
++            TimeoutStopSec = 30;
++          };
++        };
++        kube-drain = {
++          after = [
++            "${distro}.service"
++            "fabric-drain.service"
++          ];
++          wantedBy = ["multi-user.target"];
++          unitConfig.ConditionPathExists = adminKc;
++          serviceConfig = {
++            Type = "oneshot";
++            RemainAfterExit = true;
++            ExecStart = "${pkgs.bash}/bin/bash /etc/probe-drain/kube-start.sh";
++            TimeoutStartSec = 420;
++          };
++        };
++        kube-drain-watch = {
++          after = [
++            "${distro}.service"
++            "haproxy.service"
++            "kube-drain.service"
++          ];
++          wantedBy = ["multi-user.target"];
++          unitConfig.ConditionPathExists = adminKc;
++          serviceConfig = {
++            ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=shutdown --mode=delay --who=kube-drain --why=drain ${pkgs.bash}/bin/bash /etc/probe-drain/kube-watch.sh";
++            Restart = "on-failure";
++          };
++        };
++      };
++      services.logind.settings.Login.InhibitDelayMaxSec = 150;
++    };
++    # Probe Z7: the kubelet's own graceful node shutdown (no admin cert).
++    kubeletShutdown = {pkgs, ...}: {
++      systemd.tmpfiles.rules = let
++        conf = pkgs.writeText "90-shutdown.conf" (builtins.toJSON {
++          apiVersion = "kubelet.config.k8s.io/v1beta1";
++          kind = "KubeletConfiguration";
++          shutdownGracePeriod = "60s";
++          shutdownGracePeriodCriticalPods = "10s";
++        });
++      in [
++        "d /var/lib/rancher/${distro}/agent/etc/kubelet.conf.d 0755 root root -"
++        "C+ /var/lib/rancher/${distro}/agent/etc/kubelet.conf.d/90-shutdown.conf - - - - ${conf}"
++      ];
++    };
+     commonNode = {pkgs, ...}: {
+       virtualisation = {
+         cores = 2;
+@@ -543,7 +667,7 @@ in {
+   in {
+     alpha = {...}: {
+       imports =
+-        [commonNode]
++        [commonNode drainModule]
+         ++ fixture [
+           "192.168.1.1/24"
+           "2001:db8:1::1/64"
+@@ -557,7 +681,7 @@ in {
+     };
+     beta = {...}: {
+       imports =
+-        [commonNode]
++        [commonNode drainModule kubeletShutdown]
+         ++ fixture [
+           "192.168.1.2/24"
+           "2001:db8:1::2/64"
+@@ -1078,7 +1202,7 @@ in {
+             router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
+             router.fail("nc -z -w3 192.168.1.1 4179")
+ 
+-        with subtest("probe R3 (round 3): any-source public Services; stopping a node's FRR after graceful-shutdown"):
++        with subtest("probe Z (round 3, T18): the drain units on a server reboot; an agent skips the kube step"):
+             def finding(key, detail):
+                 print(f"FINDING {key}: {detail}")
+ 
+@@ -1090,87 +1214,154 @@ in {
+                 alpha.succeed(f"cat > /tmp/{name}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+                 return sh(alpha, f"kubectl apply -f /tmp/{name}.json", 600)
+ 
+-            def svc(name, port, pool, ranges, ips=None):
+-                ann = {"lbipam.cilium.io/sharing-key": "web"}
+-                if ips:
+-                    ann["lbipam.cilium.io/ips"] = ips
+-                return {"apiVersion": "v1", "kind": "Service",
+-                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": pool}, "annotations": ann},
+-                        "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+-                                 "ipFamilyPolicy": "PreferDualStack", "ipFamilies": ["IPv4", "IPv6"], "selector": {"app": "httpbin"},
+-                                 "ports": [{"name": "p", "port": port, "targetPort": 8080}], "loadBalancerSourceRanges": ranges}}
++            def unsched():
++                return alpha.succeed("kubectl get node alpha -o jsonpath='{.spec.unschedulable}'").strip() or "false"
+ 
+-            # A4: a public Service open to everyone needs 0.0.0.0/0 and ::/0 as its source ranges
+-            finding("A4 pool public-nodes", put("pool-public-nodes", {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": "public-nodes"},
+-                    "spec": {"blocks": [{"cidr": c} for c in ["192.168.1.1/32", "192.168.1.2/32", "2001:db8:1::1/128", "2001:db8:1::2/128"]],
+-                             "serviceSelector": {"matchLabels": {"clan.lol/pool": "public-nodes"}}}}))
+-            anyr = ["0.0.0.0/0", "::/0"]
+-            finding("A4 public pool, 0.0.0.0/0 (today's policy)", put("a4-pub", svc("a4-pub", 80, "public-nodes", anyr, "192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2")))
+-            idx = json.loads(alpha.succeed("kubectl get validatingadmissionpolicy clan-service-sources -o json"))["spec"]["validations"]
+-            k = next(i for i, v in enumerate(idx) if "containsCIDR" in v["expression"])
+-            pub = "['public-nodes', 'nodepool', 'floaty']"
+-            new_expr = ("object.spec.type != 'LoadBalancer' || (has(object.metadata.labels) && 'clan.lol/pool' in object.metadata.labels && object.metadata.labels['clan.lol/pool'] in " + pub + ") || " + idx[k]["expression"].split("||", 1)[1].strip())
+-            patch = [{"op": "replace", "path": f"/spec/validations/{k}/expression", "value": new_expr}]
+-            alpha.succeed(f"cat > /tmp/vp.json <<'EOF'\n{json.dumps(patch)}\nEOF")
+-            finding("A4 prototype: a public pool admits any source", sh(alpha, "kubectl patch validatingadmissionpolicy clan-service-sources --type json --patch-file /tmp/vp.json"))
+-            time.sleep(5)
+-            finding("A4 public pool, 0.0.0.0/0 (prototype)", put("a4-pub", svc("a4-pub", 80, "public-nodes", anyr, "192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2")))
+-            finding("A4 private fabric pool, 0.0.0.0/0 (must still be refused)", put("a4-priv", svc("a4-priv", 81, "k3s-fabric", anyr)))
++            # Z0: the units as installed
++            for n, m in [("alpha", alpha), ("beta", beta)]:
++                finding(f"Z0 {n} units", sh(m, "systemctl show fabric-drain kube-drain kube-drain-watch -p Id -p ActiveState -p ConditionResult -p After | tr '\\n' ' '; echo; ls -l /etc/rancher/k3s/admin-kubeconfig; systemd-inhibit --list --no-pager | grep -E 'shutdown' | tr -s ' '; busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager InhibitDelayMaxUSec", 1500))
++
++            # Z1: an FRR restart on the server must not cordon or drain
++            t0 = alpha.succeed("date +%s").strip()
++            alpha.succeed("systemctl restart frr")
+             time.sleep(8)
+-            finding("A4 a4-pub address", sh(alpha, "kubectl get svc a4-pub -o jsonpath='{.status.loadBalancer.ingress[*].ip}'"))
+-            for ip in ["192.168.1.1", "2001:db8:1::2"]:
+-                host = f"[{ip}]" if ":" in ip else ip
+-                finding(f"A4 router -> {ip}:80 origin", sh(router, f"curl -s --max-time 5 http://{host}/get | jq -c .origin"))
+-            finding("A4 a fabric member (alpha's pod) -> 192.168.1.2:80", sh(alpha, f"kubectl exec {shell['alpha']} -- wget -q -T 5 -O - http://192.168.1.2/get | head -c 80"))
+-            sh(alpha, "kubectl delete svc a4-pub a4-priv --ignore-not-found; kubectl delete ciliumloadbalancerippool public-nodes")
++            finding("Z1 FRR restart on alpha: unschedulable", unsched())
++            finding("Z1 fabric-drain ran", sh(alpha, f"journalctl --since @{t0} -t fabric-drain -o cat --no-pager | tail -n 2"))
++            finding("Z1 kube-drain untouched", sh(alpha, f"systemctl is-active kube-drain kube-drain-watch; journalctl --since @{t0} -t kube-drain -o cat --no-pager | wc -l"))
++
++            # The workload: one replica, alpha preferred, a fabric VIP the router imports
++            dss = json.loads(alpha.succeed("kubectl get ds -n default -o json"))["items"]
++            ds = next(d for d in dss if d["spec"]["template"]["metadata"]["labels"].get("app") == "httpbin")
++            tmpl = ds["spec"]["template"]
++            tmpl["metadata"]["labels"]["app"] = "drainweb"
++            tmpl["spec"]["affinity"] = {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [
++                {"weight": 100, "preference": {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["alpha"]}]}}]}}
++            finding("Z2 deployment", put("drainweb", {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "drainweb", "namespace": "default"},
++                    "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "drainweb"}}, "template": tmpl}}))
++            finding("Z2 service", put("drainweb-svc", {"apiVersion": "v1", "kind": "Service",
++                    "metadata": {"name": "drainweb", "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"},
++                                 "annotations": {"lbipam.cilium.io/ips": "172.16.1.81"}},
++                    "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
++                             "selector": {"app": "drainweb"}, "ports": [{"name": "p", "port": 80, "targetPort": 8080}],
++                             "loadBalancerSourceRanges": ["192.168.1.3/32"]}}))
++
++            def pod_node():
++                return alpha.succeed("kubectl get pods -l app=drainweb --field-selector status.phase=Running -o jsonpath='{.items[*].spec.nodeName}'").strip()
++
++            def place_on_alpha():
++                alpha.succeed("kubectl rollout restart deploy/drainweb")
++                alpha.wait_until_succeeds("kubectl rollout status deploy/drainweb --timeout=10s >/dev/null", timeout=240)
++                alpha.wait_until_succeeds("test \"$(kubectl get pods -l app=drainweb -o jsonpath='{.items[*].spec.nodeName}')\" = alpha", timeout=240)
++                router.wait_until_succeeds("curl -sf --max-time 2 http://172.16.1.81/hostname >/dev/null", timeout=240)
+ 
+-            # K7: stop a node's FRR after its graceful shutdown, with traffic to the fabric VIP
+             loop = (
+                 "PATH=/run/current-system/sw/bin:$PATH\n"
+-                "for i in $(seq 1 $1); do\n"
++                "rm -f /tmp/zstop\n"
++                "while [ ! -e /tmp/zstop ]; do\n"
+                 "  t=$(date +%s.%N | cut -c1-14)\n"
+-                "  if curl -s -o /dev/null --max-time 1 http://172.16.1.80/get; then r=ok; else r=bad; fi\n"
+-                "  echo \"$r $t $(ip route show 172.16.1.80 | tr -s ' ' | head -c 70)\"\n"
+-                "  sleep 0.1\n"
++                "  if curl -sf --max-time 1 -o /tmp/zh http://172.16.1.81/hostname; then echo \"ok $t $(tr -d ' \\n{}\"' < /tmp/zh | sed s/hostname://)\"; else echo \"bad $t -\"; fi\n"
++                "  sleep 0.2\n"
+                 "done\n"
+             )
+-            router.succeed(f"cat > /tmp/kloop.sh <<'EOF'\n{loop}EOF")
++            router.succeed(f"cat > /tmp/zloop.sh <<'EOF'\n{loop}EOF")
+ 
+-            def run_loop(tag, n, action, settle=15):
++            def summarize(tag):
++                lines = [ln.split(" ") for ln in router.succeed(f"cat /tmp/{tag}.log").splitlines() if ln.count(" ") == 2]
++                bad = [ln for ln in lines if ln[0] == "bad"]
++                spans, cur = [], None
++                for r, t, h in lines:
++                    if r == "bad":
++                        cur = [float(t), float(t)] if cur is None else [cur[0], float(t)]
++                    elif cur is not None:
++                        spans.append(round(cur[1] - cur[0] + 0.2, 1))
++                        cur = None
++                if cur is not None:
++                    spans.append(round(cur[1] - cur[0] + 0.2, 1))
++                timeline, last = [], None
++                for r, t, h in lines:
++                    if (r, h) != last:
++                        timeline.append(f"{r} {t} {h}")
++                        last = (r, h)
++                return {"requests": len(lines), "failed": len(bad), "fail_spans_s": spans, "timeline": timeline[:12]}
++
++            def reboot_alpha(tag, m=None):
++                m = m or alpha
+                 router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/{tag}.log")
+-                router.succeed(f"systemd-run --unit={tag} -p StandardOutput=file:/tmp/{tag}.log $(command -v bash) /tmp/kloop.sh {n}")
+-                time.sleep(3)
+-                detail = action()
+-                time.sleep(settle)
+-                try:
+-                    router.wait_until_succeeds(f"test $(grep -cE '^(ok|bad)' /tmp/{tag}.log) -ge {n}", timeout=n * 2)
+-                except Exception:
+-                    finding(f"{tag} loop did not finish in {n * 2} s", sh(router, f"wc -l < /tmp/{tag}.log"))
++                router.succeed(f"systemd-run --unit={tag} -p StandardOutput=file:/tmp/{tag}.log $(command -v bash) /tmp/zloop.sh")
++                time.sleep(4)
++                ts = time.time()
++                m.shutdown()
++                down = round(time.time() - ts, 1)
++                m.start()
++                m.wait_for_unit("k3s.service", timeout=600)
++                alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready' | grep -x 2 >/dev/null", timeout=600)
++                alpha.wait_until_succeeds("systemctl is-active kube-drain >/dev/null || systemctl show kube-drain -p ConditionResult | grep no >/dev/null", timeout=480)
++                router.wait_until_succeeds("curl -sf --max-time 2 http://172.16.1.81/hostname >/dev/null", timeout=300)
++                time.sleep(5)
++                router.succeed("touch /tmp/zstop")
++                time.sleep(2)
+                 router.execute(f"systemctl stop {tag}")
+-                lines = router.succeed(f"cat /tmp/{tag}.log").splitlines()
+-                bad = [ln for ln in lines if ln.startswith("bad")]
+-                changes, last = [], None
+-                for ln in lines:
+-                    parts = ln.split(" ", 2)
+-                    body = (parts[0], parts[2] if len(parts) > 2 else "")
+-                    if body != last:
+-                        changes.append(ln[:120])
+-                        last = body
+-                return {"action": detail, "requests": len(lines), "failed": len(bad), "timeline": changes[:16]}
++                return down
+ 
+-            asn_b = beta.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
+-            def gshut_stop():
+-                sh(beta, f"vtysh -c 'configure terminal' -c 'router bgp {asn_b}' -c 'bgp graceful-shutdown'")
+-                time.sleep(6)
+-                return sh(beta, "systemctl stop frr; sleep 15; systemctl start frr")
+-            finding("K7 graceful-shutdown, stop beta's FRR 15 s, start", run_loop("k7", 200, gshut_stop, settle=20))
+-            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=240)
+-            finding("K7 beta journal (frr)", sh(beta, "journalctl -u frr --no-pager -o cat | grep -iE 'graceful|NSF|BFD|stop|Started' | tail -n 8", 1500))
+-            finding("K7 alpha view of 172.16.1.80 after", sh(alpha, "vtysh -c 'show bgp ipv4 unicast 172.16.1.80/32' | head -n 20; kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg service list | grep -A2 '172.16.1.80:80'", 2500))
+-            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
+-            finding("K8 control: stop beta's FRR 15 s without graceful-shutdown", run_loop("k8", 200, lambda: sh(beta, "systemctl stop frr; sleep 15; systemctl start frr"), settle=20))
+-            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
+-            finding("K9 control: no action (baseline)", run_loop("k9", 100, lambda: "none", settle=0))
++            def after_boot(key):
++                finding(f"{key} shutdown order (previous boot)", sh(alpha, "journalctl -b -1 -o short-monotonic --no-pager | grep -E 'kube-drain:|fabric-drain|Stopping (HAProxy|k3s|FRR|libcontainer container [0-9a-f]{6})|powering down|PrepareForShutdown' | head -n 14", 2500))
++                finding(f"{key} kube-drain log", sh(alpha, "grep -vE '^(evicting|pod/|WARNING)' /var/lib/kube-drain/log | tail -n 12", 1500))
++                finding(f"{key} after boot", f"unschedulable={unsched()} marker={sh(alpha, 'test -e /var/lib/kube-drain/cordoned && echo yes || echo no')} unit={sh(alpha, 'systemctl is-active kube-drain')}")
++                alpha.succeed("rm -f /var/lib/kube-drain/log")
++
++            # Z2: the server reboots with both drain units
++            place_on_alpha()
++            finding("Z2 drainweb before", pod_node())
++            down = reboot_alpha("z2")
++            finding("Z2 seconds for alpha's shutdown", down)
++            finding("Z2 router -> 172.16.1.81 during the reboot", summarize("z2"))
++            finding("Z2 drainweb after", pod_node())
++            after_boot("Z2")
++
++            # Z3 control: the same reboot with the kube step off (FRR step stays)
++            place_on_alpha()
++            alpha.succeed("touch /var/lib/kube-drain/off")
++            down = reboot_alpha("z3")
++            finding("Z3 seconds for alpha's shutdown (kube step off)", down)
++            finding("Z3 router -> 172.16.1.81 during the reboot (kube step off)", summarize("z3"))
++            after_boot("Z3")
++            alpha.succeed("rm -f /var/lib/kube-drain/off")
++
++            # Z4: a PodDisruptionBudget blocks the drain: the strict timeout lets the reboot go on
++            place_on_alpha()
++            finding("Z4 pdb", put("drainweb-pdb", {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": "drainweb", "namespace": "default"},
++                    "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app": "drainweb"}}}}))
++            down = reboot_alpha("z4")
++            finding("Z4 seconds for alpha's shutdown (PDB blocks)", down)
++            finding("Z4 router -> 172.16.1.81 during the reboot (PDB blocks)", summarize("z4"))
++            after_boot("Z4")
++            sh(alpha, "kubectl delete pdb drainweb")
++
++            # Z5: a cordon made by hand is not undone at boot (no marker)
++            alpha.succeed("kubectl cordon alpha")
++            finding("Z5 start script with a hand cordon", sh(alpha, "bash /etc/probe-drain/kube-start.sh; tail -n 1 /var/lib/kube-drain/log"))
++            finding("Z5 still cordoned", unsched())
++            alpha.succeed("kubectl uncordon alpha")
++
++            # Z6: the agent has no admin kubeconfig: the kube step is skipped
++            finding("Z6 beta kube-drain", sh(beta, "systemctl show kube-drain -p ActiveState -p ConditionResult; test -e /etc/rancher/k3s/admin-kubeconfig && echo has-admin || echo no-admin"))
++
++            # Z7: the agent reboots with the kubelet's graceful node shutdown (no admin cert)
++            finding("Z7 beta inhibitors", sh(beta, "systemd-inhibit --list --no-pager | tr -s ' ' | grep -iE 'shutdown|kubelet'"))
++            patch = [{"op": "replace", "path": "/spec/template/spec/affinity/nodeAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/preference/matchExpressions/0/values", "value": ["beta"]}]
++            alpha.succeed(f"cat > /tmp/z7.json <<'EOF'\n{json.dumps(patch)}\nEOF")
++            alpha.succeed("kubectl patch deploy drainweb --type json --patch-file /tmp/z7.json")
++            alpha.wait_until_succeeds("kubectl rollout status deploy/drainweb --timeout=10s >/dev/null", timeout=240)
++            alpha.wait_until_succeeds("test \"$(kubectl get pods -l app=drainweb -o jsonpath='{.items[*].spec.nodeName}')\" = beta", timeout=240)
++            router.wait_until_succeeds("curl -sf --max-time 2 http://172.16.1.81/hostname >/dev/null", timeout=240)
++            down = reboot_alpha("z7", beta)
++            finding("Z7 seconds for beta's shutdown", down)
++            finding("Z7 router -> 172.16.1.81 during beta's reboot (kubelet graceful shutdown)", summarize("z7"))
++            finding("Z7 drainweb after", pod_node())
++            finding("Z7 beta journal (previous boot)", sh(beta, "journalctl -b -1 -o short-monotonic --no-pager | grep -iE 'shutdown manager|graceful|node shutdown|PrepareForShutdown|Shutdown manager' | head -n 10", 2500))
++            finding("Z7 events", sh(alpha, "kubectl get events -A --sort-by=.lastTimestamp | grep -iE 'shutdown|drainweb' | tail -n 10", 2500))
++            sh(alpha, "kubectl delete svc drainweb; kubectl delete deploy drainweb")
++            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=300)
+ 
+     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
+             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------

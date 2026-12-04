@@ -1,0 +1,138 @@
+FINDING versions: cilium: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+FINDING mon routes: pod blocks (member + podRoutes): 10.1.0.0/24 nhid 20;10.1.1.0/24 nhid 20;10.1.2.0/24 nhid 20;fd10:1::/64 nhid 19;fd10:1:0:1::/64 nhid 19;fd10:1:0:2::/64 nhid 19;
+FINDING mon BGP routes by kind: 6
+FINDING C0 pods:
+    client-alpha = 10.1.2.216
+    client-beta = 10.1.1.198
+    client-gamma = 10.1.0.242
+    metrics-alpha = 10.1.2.86
+    metrics-beta = 10.1.1.78
+    metrics-gamma = 10.1.0.223
+    plain-alpha = 10.1.2.5
+    plain-beta = 10.1.1.79
+    plain-gamma = 10.1.0.28
+    client-other = 10.1.0.36
+FINDING C0 after boot: alpha: docker=active | ip_forward=1 |                 type filter hook forward priority filter; policy accept; | docker-rules=12 | docker0 DOWN 172.17.0.1/16  | forward-hooks= type filter hook forward priority filter - 5; policy accept;; type filter hook forward priority filter; policy accept;; type filter hook forward priority filter; policy accept;;
+FINDING C0 after boot: beta: docker=active | ip_forward=1 |          type filter hook forward priority filter; policy accept; | docker-rules=12 | docker0 DOWN 172.17.0.1/16  | forward-hooks= type filter hook forward priority filter - 5; policy accept;; type filter hook forward priority filter; policy accept;; type filter hook forward priority filter; policy accept;;
+FINDING C0 after boot: gamma: docker=inactive | ip_forward=1 |               type filter hook forward priority filter; policy accept; | docker-rules=0
+FINDING C0 start order on alpha (monotonic us): docker=11019317 k3s=33232899 frr=9352893 ifstate=0
+FINDING C0 docker on alpha: Server Version: 29.9.1; Storage Driver: overlayfs; Cgroup Driver: systemd; Firewall Backend: iptables;172.17.0.0/16
+FINDING C0 start order on beta (monotonic us): docker=10951280 k3s=9094805 frr=9063409 ifstate=0
+FINDING C0 docker on beta: Server Version: 29.9.1; Storage Driver: overlayfs; Cgroup Driver: systemd; Firewall Backend: iptables;172.17.0.0/16
+FINDING C0: health: {'nodes Ready': '3', 'BGP sessions Established on alpha': '8', 'pod client-alpha -> plain-beta:8080': 'rc=0 plain-beta', 'pod client-beta -> plain-gamma:8080': 'rc=0 plain-gamma', 'pod client-gamma -> plain-alpha:8080': 'rc=0 plain-alpha', 'pod client-beta -> plain-beta:8080': 'rc=0 plain-beta', 'mon -> gamma :9100 (through the spine alpha)': 'rc=0 gamma-9100 192.168.77.9', 'mon -> beta :9100': 'rc=0 beta-9100 192.168.77.9', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING C1 load: Loaded image: busybox:1.36.1
+FINDING C1 run -p 8085:8080: 34abf014aa90
+FINDING C1 published on every address, no firewall row: who reaches beta :8085: {'outside (underlay address)': 'rc=0 beta-docker', 'mon (fabric address)': 'rc=28 ', 'alpha host (fabric address)': 'rc=28 ', 'pod client-gamma (fabric address)': 'rc=1 wget: download timed out', 'pod client-beta, its own node': 'rc=1 wget: download timed out'}
+FINDING C1 beta's nixos-fw has a row for 8085: 0
+FINDING C1 run -p <fabric address>:8086:8080: 9fc1b0d3f1cc
+FINDING C1 published on the fabric address only, no firewall row: who reaches beta :8086: {'outside (underlay address)': 'rc=28 ', 'mon (fabric address)': 'rc=28 ', 'alpha host (fabric address)': 'rc=28 ', 'pod client-gamma (fabric address)': 'rc=1 wget: download timed out', 'pod client-beta, its own node': 'rc=1 wget: download timed out'}
+FINDING C1 where the fabric senders die: drop counters on beta: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 14 bytes 840 drop comment "outside to the cluster's pods and Services";           counter packets 18 bytes 1080 drop comment "from the fabric to a link outside it";
+FINDING C1 DOCKER-USER before: table ip filter {;    chain DOCKER-USER {;    };};
+FINDING C1 DOCKER-USER: only pods reach the published ports: ok
+FINDING C1 8085 with the DOCKER-USER rule (wanted: pods only): who reaches beta :8085: {'outside (underlay address)': 'rc=28 ', 'mon (fabric address)': 'rc=28 ', 'alpha host (fabric address)': 'rc=28 ', 'pod client-gamma (fabric address)': 'rc=1 wget: download timed out', 'pod client-beta, its own node': 'rc=1 wget: download timed out'}
+FINDING C1 8086 with the DOCKER-USER rule (wanted: pods only): who reaches beta :8086: {'outside (underlay address)': 'rc=28 ', 'mon (fabric address)': 'rc=28 ', 'alpha host (fabric address)': 'rc=28 ', 'pod client-gamma (fabric address)': 'rc=1 wget: download timed out', 'pod client-beta, its own node': 'rc=1 wget: download timed out'}
+FINDING C1 run --network host (port 8087): 0e93f58f8ce2
+FINDING C1 host network, no firewall row (wanted: nobody): who reaches beta :8087: {'outside (underlay address)': 'rc=28 ', 'mon (fabric address)': 'rc=28 ', 'alpha host (fabric address)': 'rc=28 ', 'pod client-gamma (fabric address)': 'rc=1 wget: download timed out', 'pod client-beta, its own node': 'rc=1 wget: download timed out'}
+FINDING C1 host network, a row for the pod CIDR (wanted: pods only): who reaches beta :8087: {'outside (underlay address)': 'rc=28 ', 'mon (fabric address)': 'rc=28 ', 'alpha host (fabric address)': 'rc=28 ', 'pod client-gamma (fabric address)': 'rc=0 beta-docker-hostnet', 'pod client-beta, its own node': 'rc=0 beta-docker-hostnet'}
+FINDING C2 Service metrics: rc=0 service/metrics created
+FINDING C2 beta's rpfilter chain: table inet nixos-fw {;     chain rpfilter {;               type filter hook prerouting priority mangle + 10; policy drop;;         meta nfproto ipv4 udp sport . udp dport { 67 . 68, 68 . 67 } accept comment "DHCPv4 client/server";             fib saddr . mark check exists accept;           jump rpfilter-allow;    };};
+FINDING C2 container (bridge network) on beta, as built ->:
+    a pod on beta (unlabelled) = rc=1 wget: download timed out
+    a pod on gamma (unlabelled) = rc=1 wget: download timed out
+    a ClusterIP = rc=1 wget: download timed out
+    mon :9100 (the answer names the source) = rc=1 wget: download timed out
+    beta's own host service :9100 = rc=1 wget: download timed out
+FINDING C2 as built: drop counters on beta: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 44 bytes 2640 drop comment "outside to the cluster's pods and Services";              ip daddr @fabric4 counter packets 6 bytes 360 drop comment "outside to a fabric address";               counter packets 36 bytes 2160 drop comment "from the fabric to a link outside it";              ct original proto-dst 8085 ip saddr != 10.1.0.0/16 counter packets 3 bytes 180 drop;
+FINDING C2 allow docker0 past the reverse-path filter: ok
+FINDING C2 container (bridge network) on beta, with the rpfilter exemption ->:
+    a pod on beta (unlabelled) = rc=1 wget: download timed out
+    a pod on gamma (unlabelled) = rc=1 wget: download timed out
+    a ClusterIP = rc=1 wget: download timed out
+    mon :9100 (the answer names the source) = rc=1 wget: download timed out
+    beta's own host service :9100 = rc=1 wget: download timed out
+FINDING C2 with the rpfilter exemption: drop counters on beta: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 53 bytes 3180 drop comment "outside to the cluster's pods and Services";           ip daddr @fabric4 counter packets 12 bytes 720 drop comment "outside to a fabric address";              counter packets 36 bytes 2160 drop comment "from the fabric to a link outside it";              ct original proto-dst 8085 ip saddr != 10.1.0.0/16 counter packets 3 bytes 180 drop;
+FINDING C2 a row for the bridge on beta's own host service: ok
+FINDING C2 container (bridge network) on beta, with the rpfilter exemption and an input row ->:
+    a pod on beta (unlabelled) = rc=1 wget: download timed out
+    a pod on gamma (unlabelled) = rc=1 wget: download timed out
+    a ClusterIP = rc=1 wget: download timed out
+    mon :9100 (the answer names the source) = rc=1 wget: download timed out
+    beta's own host service :9100 = rc=1 wget: download timed out
+FINDING C2 with the rpfilter exemption and an input row: drop counters on beta: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 62 bytes 3720 drop comment "outside to the cluster's pods and Services";          ip daddr @fabric4 counter packets 18 bytes 1080 drop comment "outside to a fabric address";             counter packets 36 bytes 2160 drop comment "from the fabric to a link outside it";              ct original proto-dst 8085 ip saddr != 10.1.0.0/16 counter packets 3 bytes 180 drop;
+FINDING C2 8085 again, with the rpfilter exemption: who reaches beta :8085: {'outside (underlay address)': 'rc=28 ', 'mon (fabric address)': 'rc=28 ', 'alpha host (fabric address)': 'rc=28 ', 'pod client-gamma (fabric address)': 'rc=1 wget: download timed out', 'pod client-beta, its own node': 'rc=1 wget: download timed out'}
+FINDING C2 (first form, kept for the record) container ->:
+    a pod on beta (unlabelled) = rc=1 wget: download timed out
+    a pod on gamma (unlabelled) = rc=1 wget: download timed out
+    a ClusterIP = rc=1 wget: download timed out
+    mon :9100 (the answer names the source) = rc=1 wget: download timed out
+    beta's own host service :9100 = rc=1 wget: download timed out
+FINDING C2 how Cilium on gamma saw the container (trace or drop lines): Press Ctrl-C to quit;command terminated with exit code 124;
+FINDING C3 automatic pools: three new networks get: 172.18.0.0/16 172.19.0.0/16 172.20.0.0/16
+FINDING C3 docker network create --subnet 10.1.0.0/24 (gamma's pod block): 6ce6f871eeb7
+FINDING C3 with a Docker network on gamma's pod block:
+    pod client-beta -> plain-gamma:8080 = rc=1 wget: download timed out
+    beta host -> plain-gamma:8080 = rc=7 
+    pod client-alpha -> plain-beta:8080 = rc=0 plain-beta
+    beta host -> mon :9100 = rc=0 mon-9100 192.168.77.2
+    pod client-beta -> the ClusterIP = rc=0 metrics-alpha
+    beta host -> the ClusterIP = rc=28 
+    beta's BGP sessions Established = 4
+    node beta = Ready
+FINDING C3 remove clash-pods: clash-pods
+FINDING C3 docker network create --subnet 192.168.77.0/24 (the fabric loopback pool): c24fb910e5c2
+FINDING C3 with a Docker network on the fabric loopback pool:
+    pod client-beta -> plain-gamma:8080 = rc=1 error: unable to upgrade connection: error dialing backend: 
+    beta host -> plain-gamma:8080 = rc=28 
+    pod client-alpha -> plain-beta:8080 = rc=0 plain-beta
+    beta host -> mon :9100 = rc=28 
+    pod client-beta -> the ClusterIP = rc=1 error: unable to upgrade connection: error dialing backend: 
+    beta host -> the ClusterIP = rc=28 
+    beta's BGP sessions Established = 4
+    node beta = Ready
+FINDING C3 remove clash-fabric: clash-fabric
+FINDING C3 docker network create --subnet 10.2.152.0/24 (a piece of the Service CIDR): f9e6f88112d2
+FINDING C3 with a Docker network on a piece of the Service CIDR:
+    pod client-beta -> plain-gamma:8080 = rc=0 plain-gamma
+    beta host -> plain-gamma:8080 = rc=0 plain-gamma
+    pod client-alpha -> plain-beta:8080 = rc=0 plain-beta
+    beta host -> mon :9100 = rc=0 mon-9100 192.168.77.2
+    pod client-beta -> the ClusterIP = rc=0 metrics-beta
+    beta host -> the ClusterIP = rc=0 metrics-gamma
+    beta's BGP sessions Established = 4
+    node beta = Ready
+FINDING C3 remove clash-svc: clash-svc
+FINDING C3 after the overlapping networks are gone: health: {'nodes Ready': '3', 'BGP sessions Established on alpha': '8', 'pod client-alpha -> plain-beta:8080': 'rc=0 plain-beta', 'pod client-beta -> plain-gamma:8080': 'rc=0 plain-gamma', 'pod client-gamma -> plain-alpha:8080': 'rc=0 plain-alpha', 'pod client-beta -> plain-beta:8080': 'rc=0 plain-beta', 'mon -> gamma :9100 (through the spine alpha)': 'rc=0 gamma-9100 192.168.77.9', 'mon -> beta :9100': 'rc=0 beta-9100 192.168.77.9', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING C4 before: alpha host -> beta: {'9101': 'rc=0 beta-9101 192.168.77.1', '31000': 'rc=0 beta-31000 192.168.77.1', 'pod -> 31000': 'rc=1 wget: download timed out'}
+FINDING C4 a LoadBalancer Service: port 9101 (a host port), nodePort 31000 (a host port): rc=0 service/clash created
+FINDING C4 the Service:
+    ips = ['192.168.77.1', '192.168.77.2', '192.168.77.3']
+    ranges = ['192.168.77.1/32', 'fd00:77::1/128', '192.168.77.2/32', 'fd00:77::2/128', '192.168.77.3/32', 'fd00:77::3/128', '10.1.0.0/16', 'fd10:1::/56']
+FINDING C4 with the Service: who answers on beta: {'alpha host -> beta fabric :9101': 'rc=0 metrics-gamma', 'alpha host -> beta underlay :9101': 'rc=28 ', 'alpha host -> beta fabric :31000': 'rc=0 metrics-beta', 'alpha host -> beta underlay :31000': 'rc=28 ', 'pod client-gamma -> beta fabric :31000': 'rc=0 metrics-alpha', 'pod client-gamma -> beta fabric :9101': 'rc=0 metrics-beta', 'beta itself -> 127.0.0.1:31000': 'rc=0 metrics-gamma'}
+FINDING C5 policies before: validatingadmissionpolicy.admissionregistration.k8s.io/clan-service-sources
+FINDING C5 apply clan-host-ports-services: rc=0 validatingadmissionpolicy.admissionregistration.k8s.io/clan-host-ports-services created | rc=0 validatingadmissionpolicybinding.admissionregistration.k8s.io/clan-host-ports-services created
+FINDING C5 apply clan-host-ports-pods: rc=0 validatingadmissionpolicy.admissionregistration.k8s.io/clan-host-ports-pods created | rc=0 validatingadmissionpolicybinding.admissionregistration.k8s.io/clan-host-ports-pods created
+FINDING C5 Services:
+    nodePort 31000 (wanted: refused) = rc=1 The services "r1" is invalid: : ValidatingAdmissionPolicy 'clan-host-ports-services' with binding 'clan-host-ports-services' denied request: clan-host-ports: this nodePort belongs to a host service
+    LoadBalancer port 9101 (wanted: refused) = rc=1 The services "r2" is invalid: : ValidatingAdmissionPolicy 'clan-host-ports-services' with binding 'clan-host-ports-services' denied request: clan-host-ports: this port belongs to a host service on the nodes; a LoadBalancer Service may get a node address
+    lbipam address of a host service (wanted: refused) = rc=1 The services "r3" is invalid: : ValidatingAdmissionPolicy 'clan-host-ports-services' with binding 'clan-host-ports-services' denied request: clan-host-ports: this address belongs to a host service
+    loadBalancerIP of a host service (wanted: refused) = rc=1 The services "r4" is invalid: : ValidatingAdmissionPolicy 'clan-host-ports-services' with binding 'clan-host-ports-services' denied request: clan-host-ports: this address belongs to a host service
+    control: port 8080, nodePort 31001 (wanted: created) = rc=0 service/ok1 created
+    control: lbipam another address (wanted: created) = rc=0 service/ok2 created
+    control: ClusterIP port 9100 (wanted: created; a ClusterIP is no node address) = rc=0 service/ok3 created
+FINDING C5 pods in kube-system (Pod Security does not judge there):
+    hostPort 9100 (wanted: refused) = rc=1 The pods "hp-bad" is invalid: : ValidatingAdmissionPolicy 'clan-host-ports-pods' with binding 'clan-host-ports-pods' denied request: clan-host-ports: this hostPort belongs to a host service
+    control: hostPort 9200 (wanted: created) = rc=0 pod/hp-ok created
+FINDING C5 a pod in default with a hostPort (Pod Security): rc=1 Error from server (Forbidden): error when creating "/tmp/obj.json": pods "hp-default" is forbidden: violates PodSecurity "baseline:latest": hostPort (container "c" uses hostPort 9200)
+FINDING C6 restart docker on beta: ok
+FINDING C6 after a docker restart: alpha: docker=active | ip_forward=1 |             type filter hook forward priority filter; policy accept; | docker-rules=12 | docker0 DOWN 172.17.0.1/16  | forward-hooks= type filter hook forward priority filter - 5; policy accept;; type filter hook forward priority filter; policy accept;; type filter hook forward priority filter; policy accept;;
+FINDING C6 after a docker restart: beta: docker=active | ip_forward=1 |              type filter hook forward priority filter; policy accept; | docker-rules=12 | docker0 DOWN 172.17.0.1/16 fe80::49d:e9ff:fee1:1243/64  | forward-hooks= type filter hook forward priority filter - 5; policy accept;; type filter hook forward priority filter; policy accept;; type filter hook forward priority filter; policy accept;;
+FINDING C6 after a docker restart: gamma: docker=inactive | ip_forward=1 |           type filter hook forward priority filter; policy accept; | docker-rules=0
+FINDING C6 after a docker restart: health: {'nodes Ready': '3', 'BGP sessions Established on alpha': '8', 'pod client-alpha -> plain-beta:8080': 'rc=0 plain-beta', 'pod client-beta -> plain-gamma:8080': 'rc=0 plain-gamma', 'pod client-gamma -> plain-alpha:8080': 'rc=0 plain-alpha', 'pod client-beta -> plain-beta:8080': 'rc=0 plain-beta', 'mon -> gamma :9100 (through the spine alpha)': 'rc=0 gamma-9100 192.168.77.9', 'mon -> beta :9100': 'rc=0 beta-9100 192.168.77.9', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING C6 restart the kube agent on beta: ok
+FINDING C6 containers after the agent restart:
+FINDING C6 after the kube agent restart: health: {'nodes Ready': '3', 'BGP sessions Established on alpha': '8', 'pod client-alpha -> plain-beta:8080': 'rc=0 plain-beta', 'pod client-beta -> plain-gamma:8080': 'rc=1 error: unable to upgrade connection: error dialing backend: ', 'pod client-gamma -> plain-alpha:8080': 'rc=0 plain-alpha', 'pod client-beta -> plain-beta:8080': 'rc=1 error: unable to upgrade connection: error dialing backend: ', 'mon -> gamma :9100 (through the spine alpha)': 'rc=0 gamma-9100 192.168.77.9', 'mon -> beta :9100': 'rc=0 beta-9100 192.168.77.9', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING C6 after beta's reboot: alpha: docker=active | ip_forward=1 |                type filter hook forward priority filter; policy accept; | docker-rules=12 | docker0 DOWN 172.17.0.1/16  | forward-hooks= type filter hook forward priority filter - 5; policy accept;; type filter hook forward priority filter; policy accept;; type filter hook forward priority filter; policy accept;;
+FINDING C6 after beta's reboot: beta: docker=active | ip_forward=1 |                 type filter hook forward priority filter; policy accept; | docker-rules=12 | docker0 DOWN 172.17.0.1/16  | forward-hooks= type filter hook forward priority filter - 5; policy accept;; type filter hook forward priority filter; policy accept;; type filter hook forward priority filter; policy accept;;
+FINDING C6 after beta's reboot: gamma: docker=inactive | ip_forward=1 |              type filter hook forward priority filter; policy accept; | docker-rules=0
+FINDING C6 after beta's reboot: health: {'nodes Ready': '3', 'BGP sessions Established on alpha': '8', 'pod client-alpha -> plain-beta:8080': 'rc=0 plain-beta', 'pod client-beta -> plain-gamma:8080': 'rc=0 plain-gamma', 'pod client-gamma -> plain-alpha:8080': 'rc=0 plain-alpha', 'pod client-beta -> plain-beta:8080': 'rc=0 plain-beta', 'mon -> gamma :9100 (through the spine alpha)': 'rc=0 gamma-9100 192.168.77.9', 'mon -> beta :9100': 'rc=0 beta-9100 192.168.77.9', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING C6 start order on beta after the reboot (monotonic us): docker=10865823 k3s=8902605 frr=8871418 ifstate=0

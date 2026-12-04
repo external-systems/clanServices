@@ -3,17 +3,17 @@
 `routed-fabric` is the flat-L3 trust-domain clanService for Kubernetes and
 ordinary NixOS machines. It owns per-adjacency WireGuard,
 FRR/BFD/Zebra routing, access/border route policy, and fleet route
-consumption (member-facing DNS is day-2, D22 amended 2026-10-25). Round 17
-(D58–D60) makes it the **native Cilium profile**: it publishes the generic
-`node_transport` export (schemaVersion 1) with `datapath.mode = native`,
-`native.routeExchange = local-router`, and the `internalLoadBalancer` and
-`nodePort` exposure capabilities, and its topology roles are **`leaf`/`spine`**
-(renamed from round 16's `member`/`hub`, D59). The BIRD/VXLAN design and the
-round-14 full-mesh target are superseded; the legacy
-`services/fleet-routing/` tree was deleted in the round-17 cleanup.
+consumption (member-facing DNS is day-2, D22). It is the only transport
+(D72) and the **native Cilium profile** (D58): it publishes the generic
+`node_transport` export (schemaVersion 1) with
+`native.routeExchange = local-router` and the `internalLoadBalancer` and
+`nodePort` exposure capabilities. Its topology roles are
+**`leaf`/`spine`** (D59).
 
-> **Status.** The `leaf`/`spine` graph, generic `node_transport` schema,
-> and D60 ClusterMesh contract are implemented and VM-proven. IfState
+> **Status.** Proven: the `leaf`/`spine` graph, transport and spine HA
+> (`routed-fabric`), the guard against an outsider and a rogue member
+> (`hostile-fabric`), transit tunnels (`routed-fabric-transit`) and fail
+> closed (`routed-fabric-fail-closed`). IfState
 > exclusively renders the static host configuration and applies changes
 > live; FRR/Zebra retains dynamic route ownership (D61).
 
@@ -30,9 +30,8 @@ The service has **two topology roles**; every machine joins exactly one
   transit.
 
 What a machine may **consume** is a separate, orthogonal per-machine
-switch, `access` (D56; default `member`) — the enum values are unchanged by
-the round-17 role rename; `access` expresses baseline membership, not
-topology:
+switch, `access` (D56; default `member`); it expresses baseline
+membership, not topology:
 
 - **`access = member`** (default) — fabric membership plus automatic
   native pod routes on Kubernetes nodes.
@@ -53,9 +52,8 @@ DNS** — access still governs consumption.
 
 Topology, access, and border are fully orthogonal and composable: **a
 border need not be a spine, and a spine need not be a border**. Public
-endpoints do not imply either. The round-15 `router` role is
-retired — upstream transit is the `border` switch, spine placement is the
-`spine` role, and neither implies the other. Edge proxies on a border remain
+endpoints do not imply either. Upstream transit is the `border` switch,
+spine placement is the `spine` role, and neither implies the other. Edge proxies on a border remain
 separate operator NixOS modules, never part of routed-fabric.
 
 A border is an **external route-exchange policy**, not automatically a
@@ -89,16 +87,14 @@ The fabric a cluster joins supplies its mesh group (D54); see
 
 ## Spine/leaf topology: the automatic graph
 
-The supported topology is **spine/leaf** (D59, superseding the routed-hub
-MVP): the adjacency graph is **derived, not mutually listed**.
+The supported topology is **spine/leaf** (D59): the adjacency graph is **derived, not mutually listed**.
 
 - Every **unordered spine pair** is automatically adjacent — spine peering
   needs no declaration at all.
 - Every **leaf attaches to every spine by default**; a leaf may instead
   declare an explicit spine subset (`settings.spines` on the machine).
 - The graph is derived **symmetrically**: a leaf's spine subset selects its
-  adjacencies; there are **no mutual lists** anywhere (the round-16
-  hub-mutual-listing shape is gone).
+  adjacencies; there are **no mutual lists** anywhere.
 - **Full spine peering is not full fabric mesh** — leaves never peer with
   leaves, so even with every spine pair adjacent the fabric stays a
   two-level graph.
@@ -301,6 +297,8 @@ inventory.instances.fabric = {
     # spine slot + upstream transit: spine role + border (neither implies
     # the other); every spine pair is automatically adjacent
     spine.machines.hel-spine-1.settings = {
+      # no upstreamPeers and no transit: evaluation warns that nothing
+      # announces these prefixes (the route to them is the operator's)
       border.ownedPrefixes = [ "203.0.113.0/24" "2001:db8:100::/48" ];
       endpointSources = [
         { service = "netif"; instance = "uplink-a"; }

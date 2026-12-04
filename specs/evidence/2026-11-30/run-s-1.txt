@@ -1,0 +1,76 @@
+  probe-paths-s> subtest: the fabric converges
+  probe-paths-s> subtest: probe S-J: BGP graceful-shutdown on a spine
+  probe-paths-s> subtest: probe S-C: the fabric-drain unit on restart
+  probe-paths-s> subtest: probe S-R: reboot of a spine with and without the drain unit, and a crash
+  probe-paths-s> subtest: probe S-W: reapply one fabric link's addresses when it comes up
+  probe-paths-s> test script finished in 656.16s
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+FINDING setup versions: rc=0 6.18.59
+FINDING J0 dual->dual2 per spine (baseline): {'home': 40, 'hrobot': 0}
+FINDING J0 dual's entry for dual2: rc=0 BGP routing table entry for 198.18.127.107/32, version 9
+FINDING J0 dual's in-route-map toward home: rc=0 route-map rf_05f74e9e6ec53668_rin4 permit 10
+FINDING J1 home: graceful-shutdown (no honour rule anywhere): rc=0
+FINDING J1 dual->dual2 per spine: {'home': 0, 'hrobot': 40}
+FINDING J1 dual's entry for dual2: rc=0 BGP routing table entry for 198.18.127.107/32, version 9
+FINDING J1 home's own view (what it sends): rc=0 BGP routing table entry for 198.18.127.107/32, version 14
+FINDING J1 undo: rc=0
+FINDING J2 honour rule on home: rc=0  (10 route-maps)
+FINDING J2 honour rule on hrobot: rc=0  (8 route-maps)
+FINDING J2 honour rule on h1: rc=0  (2 route-maps)
+FINDING J2 honour rule on h2: rc=0  (2 route-maps)
+FINDING J2 honour rule on c1: rc=0  (2 route-maps)
+FINDING J2 honour rule on dual: rc=0  (4 route-maps)
+FINDING J2 honour rule on dual2: rc=0  (4 route-maps)
+FINDING J2 dual->dual2 per spine (honour rule, no shutdown): {'home': 40, 'hrobot': 0}
+FINDING J3 loss dual->dual2 while home starts graceful-shutdown: {'sent': 600, 'received': 600, 'lost': 0, 'window_s': 0.0, 'action': 'rc=0 '}
+FINDING J3 seconds until dual routes dual2 via hrobot (after the loss run): 0.0
+FINDING J3 dual->dual2 per spine (home shut gracefully): {'home': 0, 'hrobot': 40}
+FINDING J3 dual2->dual per spine (the return path): {'home': 0, 'hrobot': 40}
+FINDING J3 dual's entry for dual2: rc=0 BGP routing table entry for 198.18.127.107/32, version 22
+FINDING J3 h1->h2 still through home (single-spine leaves): rc=0 5 packets transmitted, 5 received, 0% packet loss, time 803ms
+FINDING J4 restart home's FRR after graceful-shutdown (the shutdown is not kept): rc=0
+FINDING J4 losses (dual->dual2 should be 0; h1->h2 single spine): {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}
+FINDING J4 converged: {'home': 0.1, 'hrobot': 0.0, 'h1': 0.0, 'h2': 0.1, 'c1': 0.0, 'dual': 0.0, 'dual2': 0.0}
+FINDING J4 dual->dual2 per spine after the restart (back on home?): {'home': 40, 'hrobot': 0}
+FINDING J4 home graceful-shutdown after the restart: rc=1 0
+FINDING C0 install drain unit on home: rc=0 active
+FINDING C1 restart #1 with the drain unit: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}; converged {'home': 10.4, 'hrobot': 0.0, 'h1': 0.0, 'h2': 0.1, 'c1': 0.1, 'dual': 0.1, 'dual2': 0.1}
+FINDING C1 restart #1 drain log and unit: rc=0 drained
+FINDING C1 restart #1 dual journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.42.79(home) in vrf default Down NSF peer closed the session
+FINDING C1 restart #2 with the drain unit: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}; converged {'home': 10.3, 'hrobot': 0.1, 'h1': 0.0, 'h2': 0.1, 'c1': 0.0, 'dual': 0.0, 'dual2': 0.1}
+FINDING C1 restart #2 drain log and unit: rc=0 drained
+FINDING C1 restart #2 dual journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.42.79(home) in vrf default Down NSF peer closed the session
+FINDING C1 restart #3 with the drain unit: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}; converged {'home': 10.3, 'hrobot': 0.0, 'h1': 0.1, 'h2': 0.0, 'c1': 0.1, 'dual': 0.0, 'dual2': 0.1}
+FINDING C1 restart #3 drain log and unit: rc=0 drained
+FINDING C1 restart #3 dual journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.42.79(home) in vrf default Down NSF peer closed the session
+FINDING C1 restart #4 with the drain unit: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}; converged {'home': 10.3, 'hrobot': 0.0, 'h1': 0.1, 'h2': 0.1, 'c1': 0.0, 'dual': 0.0, 'dual2': 0.0}
+FINDING C1 restart #4 drain log and unit: rc=0 drained
+FINDING C1 restart #4 dual journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.42.79(home) in vrf default Down NSF peer closed the session
+FINDING C1 restart #5 with the drain unit: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}; converged {'home': 10.3, 'hrobot': 0.0, 'h1': 0.1, 'h2': 0.0, 'c1': 0.0, 'dual': 0.0, 'dual2': 0.0}
+FINDING C1 restart #5 drain log and unit: rc=0 drained
+FINDING C1 restart #5 dual journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.42.79(home) in vrf default Down NSF peer closed the session
+FINDING C1 restart #6 with the drain unit: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}; converged {'home': 10.3, 'hrobot': 0.0, 'h1': 0.0, 'h2': 0.1, 'c1': 0.1, 'dual': 0.0, 'dual2': 0.0}
+FINDING C1 restart #6 drain log and unit: rc=0 drained
+FINDING C1 restart #6 dual journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.42.79(home) in vrf default Down NSF peer closed the session
+FINDING C1 summary (restart with unit): [{'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}, {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}, {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}, {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}, {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}, {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}]
+FINDING R1 reboot WITH the drain unit: losses: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}
+FINDING R1 converged: {'home': 10.4, 'hrobot': 0.0, 'h1': 0.1, 'h2': 0.1, 'c1': 0.0, 'dual': 0.0, 'dual2': 0.1}
+FINDING R1 drain unit after the reboot (gone, FRR clean): rc=4 inactive
+FINDING R2 control: reboot WITHOUT the drain unit: losses: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}
+FINDING R2 converged: {'home': 16.5, 'hrobot': 0.1, 'h1': 0.0, 'h2': 0.0, 'c1': 0.1, 'dual': 0.0, 'dual2': 0.0}
+FINDING R3 control: crash of home: losses: {'dual-dual2': {'lost': 0, 'window_s': 0.0}, 'h1-h2': {'lost': 612, 'window_s': 12.24}}
+FINDING R3 converged: {'home': 10.3, 'hrobot': 0.1, 'h1': 0.1, 'h2': 2.1, 'c1': 0.0, 'dual': 0.0, 'dual2': 0.1}
+FINDING W0 ifstate unit and config: rc=0 ExecStart=/nix/store/2n30f79lkk1n5n3w6mxwi4q5yzc2vvir-ifstate-2.5.1/bin/ifstatecli --config /nix/store/11vndc9xf9wzwy671lpda63iiqa11qfh-ifstate.yaml apply
+FINDING W0 dual links: {'home': 'rf05f74e9e6ec53', 'hrobot': 'rfabfe5eff5c2ae'}
+FINDING W0 addresses on the home link: rc=0 4: rf05f74e9e6ec53    inet 198.19.42.78/31 scope link rf05f74e9e6ec53\       valid_lft forever preferred_lft forever
+FINDING W0 the home link in the IfState config: rc=1 grep: /etc/ifstate/config.yml: No such file or directory
+FINDING W1 flap #1 of the home link: all sessions back after: None
+FINDING W1 flap #1 addresses: rc=0 198.19.42.78/31
+FINDING W1 flap #2 of the home link: all sessions back after: None
+FINDING W1 flap #2 addresses: rc=0 198.19.42.78/31
+FINDING W1 flap #3 of the home link: all sessions back after: None
+FINDING W1 flap #3 addresses: rc=0 198.19.42.78/31
+FINDING W1 watcher log: rc=0 1796098884.738 up: 4: rf05f74e9e6ec53: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1404 qdisc noqueue state UNKNOWN group default \    link/none
+FINDING W1 neighbor state and up-epoch before and after (the hrobot sessions must not reset): {'198.19.42.79': (('Established', 1796098877), ('Established', 1796099097)), '198.19.77.11': (('Established', 1796098557), ('Established', 1796098558)), 'fdc4:8e23:9191:1:7090:70ed:cb88:f161': (('Established', 1796098877), ('Active', None)), 'fdc4:8e23:9191:1:7dc0:dd73:cee0:caed': (('Established', 1796098557), ('Established', 1796098558))}
+FINDING W1 hrobot-link sessions: {}

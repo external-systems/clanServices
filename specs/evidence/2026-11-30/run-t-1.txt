@@ -1,0 +1,46 @@
+  probe-clients> subtest: underlay, FRR and WireGuard come up
+  probe-clients> subtest: dual-stack addresses and fabric transport
+  probe-clients> subtest: cluster starts and the bootstrap bundle applies
+  probe-clients> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  probe-clients> subtest: probe workload and pod routes over the fabric
+  probe-clients> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  probe-clients> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  probe-clients> subtest: probe M setup: leaves up; admission of the client source class
+  probe-clients> subtest: probe L: admin reaches ClusterIPs, client and outsiders do not
+  probe-clients> subtest: LB-IPAM pool allocation
+  probe-clients> subtest: classless Service gets Node IPAM node IPs
+  probe-clients> subtest: shared-bgp ECMP to the foreign router
+probe-clients> !!! Test "shared-bgp ECMP to the foreign router" failed with error: "action timed out after 126.16 seconds (timeout=120.0)"
+probe-clients> !!! RequestedAssertionFailed: action timed out after 126.16 seconds (timeout=120.0)
+error: build of '/nix/store/vavl0n87hjdprb4fjs338clmzq2bw5qx-vm-test-run-probe-clients.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/vavl0n87hjdprb4fjs338clmzq2bw5qx-vm-test-run-probe-clients.drv'.
+error: Cannot build '/nix/store/vavl0n87hjdprb4fjs338clmzq2bw5qx-vm-test-run-probe-clients.drv'.
+FINDING pod MTU 1404
+FINDING M admission: client + admin leaf /32s (must be accepted): rc=0 service/m-private created
+FINDING M admission: the member leaf /32 (must be refused: member is no source class): rc=1 The services "m-member" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING M admission: the whole leaf range /24 (must be refused): rc=1 The services "m-wide" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING M admission: the rendered allowed set: rc=0 [{"expression":"['192.168.77.1/32', 'fd77::1/128', '192.168.77.2/32', 'fd77::2/128', '10.1.0.0/16', 'fd10:1::/56', '192.168.77.23/32', 'fd77::23/128', '192.168.77.22/32', 'fd77::22/128', '192.168.1.3/32', '2001:db8:1::3/128']","name":"allowed"},{"expression":"has(object.spec.loadBalancerSourceRanges) ? object.spec.loadBalancerSourceRanges : []","name":"ranges"}]
+FINDING M setup targets: private VIP 172.16.1.90; pod on beta 10.1.0.200; ClusterIP 10.2.216.197
+FINDING L0 cilium config: {'bpf-lb-external-clusterip': 'false', 'kube-proxy-replacement': 'true', 'service-cidr': None, 'enable-bgp-control-plane': 'true', 'bpf-lb-sock': 'false', 'bpf-lb-sock-hostns-only': None}
+FINDING L0 BGP advertisements (ClusterIP advertised?): rc=0 [{"name":"k3s-alpha-pod-pools","ads":[{"advertisementType":"CiliumPodIPPool","selector":{"matchLabels":{"clan.lol/cluster":"k3s"}}}]},{"name":"k3s-alpha-service-vips","ads":[{"advertisementType":"Service","selector":{"matchExpressions":[{"key":"clan.lol/pool","operator":"In","values":["k3s-fabric"]}]},"service":{"addresses":["LoadBalancerIP"]}}]},{"name":"k3s-beta-node-vips","ads":[{"advertisementType":"Service","selector":{"matchExpressions":[{"key":"clan.lol/pool","operator":"In","values":["nodepool"]}]},"service":{"addresses":["LoadBalancerIP"]}}]},{"name":"k3s-beta-pod-pools","ads":[{"advertisementType":"CiliumPodIPPool","selector":{"matchLabels":{"clan.lol/cluster":"k3s"}}}]},{"name":"k3s-beta-service-vips","ads":[{"advertisementType":"Service","selector":{"matchExpressions":[{"key":"clan.lol/pool","operator":"In","values":["k3s-fabric"]}]},"service":{"addresses":["LoadBalancerIP"]}}]}]
+FINDING L0 targets: ClusterIP httpbin-cluster 10.2.216.197; kubernetes 10.2.0.1
+FINDING L1 [member] bgp routes v4 and ClusterIP reach today: {'routes': '192.168.77.1 192.168.77.2 192.168.77.22 192.168.77.23', 'ClusterIP': 7}
+FINDING L1 [client] bgp routes v4 and ClusterIP reach today: {'routes': '172.16.1.79 172.16.1.80 172.16.1.90 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.23', 'ClusterIP': 7}
+FINDING L1 [admin] bgp routes v4 and ClusterIP reach today: {'routes': '10.1.0.0/24 10.1.1.0/24 172.16.1.79 172.16.1.80 172.16.1.90 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.22', 'ClusterIP': 7}
+FINDING L2 admin: route, allowed-ips and source contract for the ClusterIP: ['rf8e273128f9493']
+FINDING L2 spines: destination contract toward admin: ['alpha:rf8e273128f9493']
+FINDING L2 admin -> ClusterIP (rc: 0 ok, 7 refused, 28 dropped) with routes, setting off: 28
+FINDING L2 alpha capture of admin -> ClusterIP (setting off): rc=0 04:20:32.704055 rf8e273128f9493 In  IP 192.168.77.23.50642 > 10.2.216.197.80: Flags [S], seq 2856163575, win 65472, options [mss 1364,sackOK,TS val 3494206219 ecr 0,nop,wscale 7], length 0
+FINDING L2 alpha drops (setting off): rc=0 Press Ctrl-C to quit
+FINDING L3 outsider router -> ClusterIP via alpha's underlay, setting off: 28
+FINDING L4 restart agents with bpf-lb-external-clusterip=true: rc=0 Waiting for daemon set "cilium" rollout to finish: 0 out of 2 new pods have been updated...
+FINDING L4 admin -> ClusterIP with the setting on: 0
+FINDING L4 admin -> ClusterIP, kubernetes API 443 (TLS port check): False
+FINDING L4 admin -> ClusterIP origin (source kept?): rc=0 "192.168.77.23"
+FINDING L4 OUTSIDER router -> ClusterIP via alpha's underlay with the setting on (must fail): 28
+FINDING L4 OUTSIDER router -> ClusterIP via beta's underlay with the setting on (must fail): 28
+FINDING L4 kube guard table counters on alpha: rc=0 ip daddr { 10.1.0.0-10.2.255.255 } counter packets 8 bytes 480 drop comment "outside to the cluster's pods and Services"
+FINDING L5 [member] -> ClusterIP with the setting on, no route (must fail): 7
+FINDING L5 [member] -> ClusterIP with a FORCED route (must fail: spine contract): 7
+FINDING L5 [client] -> ClusterIP with the setting on, no route (must fail): 7
+FINDING L5 [client] -> ClusterIP with a FORCED route (must fail: spine contract): 7
+FINDING L6 controls with the setting on: {'pod (alpha) -> ClusterIP': True, 'beta host -> ClusterIP': True, 'admin -> private VIP': True, 'client -> private VIP': True, 'router -> fabric VIP 172.16.1.80': False}

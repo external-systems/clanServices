@@ -11,25 +11,27 @@ else:
 
 - cluster CAs and join tokens
 - admin kubeconfigs
-- per-cluster read-only kubeconfigs (D38)
 - ClusterMesh CA and certificates
-- HAProxy health-check material (§6.6)
-- `gitops-hub` control-domain identities (D43)
+- HAProxy health-check material
+- planned: per-cluster read-only kubeconfigs (D38) and `gitops-hub`
+  control-domain identities (D43)
 
 Private material is referenced by deployed paths only — never in the Nix
 store. Public certificates are readable as public values.
 
 Generate machine secrets with `clan vars generate <machine>` after changing
-membership, as usual. An eval lint rejects clan vars generators declared for
-application-plane secrets (D35), so plane violations fail before anything
-deploys.
+membership, as usual. An eval lint that rejects clan vars generators
+declared for application-plane secrets (D35) is planned.
 
-!!! note "Sealing keys left the vars plane in round 13"
+!!! note "Sealing keys are not clan vars"
     Sealed Secrets is wholly day-2, **keys included**. The sealing keypair
     history lives in your own custody (see the
     [Day-2 GitOps guide](day-2-gitops.md)), not in clan vars.
 
 ### Read-only kubeconfigs for AI agents (D38)
+
+!!! warning "Status: planned (D38)"
+    Decided, not built. No `cluster-readonly-<instance>` generator exists.
 
 Every cluster mints a read-only, no-secrets identity
 (CN=`readonly-<instance>`, O=`cluster-readers`) whose kubeconfig deploys
@@ -43,6 +45,9 @@ anyway. On a hub, each spoke's read-only kubeconfig is also available
 in-cluster as Secret `kubeconfig-readonly` in `gitops-spoke-<spoke>`.
 
 ### The `gitops-hub` identities (D43)
+
+!!! warning "Status: planned (D43)"
+    Decided, not built. No `gitops-hub-client-<spoke>` generator exists.
 
 Hub↔spoke control-plane credentials are **bootstrap plane**: they are
 control-plane secrets, clan is the issuer (the hub identity cert is signed
@@ -82,12 +87,10 @@ generators. The recipes are in the [Day-2 GitOps guide](day-2-gitops.md).
   CAs 3700/7300) on purpose: each is on every node or peer and would expire
   everywhere on one day. A regenerated ClusterMesh leaf set re-runs the mesh
   secrets unit on deploy.
-- **Client-identity certs** (`gitops-hub`, read-only) — regenerate via
-  `clan vars generate --regenerate` plus secret-sync re-apply; clusters are
-  untouched (same CA).
+- **Client-identity certs** (`gitops-hub`, read-only) — planned (D43,
+  D38).
 - **ClusterMesh CA** — a separate two-phase CA-bundle design; blind
   regeneration is unsupported.
 - **Node/cluster removal** — inventory deletion does not garbage-collect:
-  cordon/drain, delete the Node objects, remove etcd members, clean up mesh
-  peering, and remove the spoke's kubeconfig Secret and ClusterRoleBinding
-  from the hub.
+  cordon/drain, delete the Node objects, remove etcd members and clean up
+  mesh peering.

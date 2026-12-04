@@ -1,0 +1,8 @@
+FINDING GW1 counters after beta's pod: {'undeclared': 6, 'bib-udp': 446, 'bib-icmp': 184, 'bib-tcp': 604}
+FINDING GW1 counters before: {'undeclared': 6, 'bib-udp': 122, 'bib-icmp': 183, 'bib-tcp': 602}; after ping and wget: {'undeclared': 6, 'bib-udp': 137, 'bib-icmp': 181, 'bib-tcp': 603}; after the UDP burst: {'undeclared': 6, 'bib-udp': 446, 'bib-icmp': 181, 'bib-tcp': 603}
+FINDING GW1 pod addresses on alpha: ['10.1.0.80', 'fd10:1::ba16']
+FINDING GW1 pod on alpha fetches http://[2001:db8:64:0:64:0:c633:6450]/: (1, 'wget: download timed out\ncommand terminated with exit code 1')
+FINDING GW1 pod on alpha pings 2001:db8:64:0:64:0:c633:6450: (1, 'PING 2001:db8:64:0:64:0:c633:6450 (2001:db8:64:0:64:0:c633:6450): 56 data bytes\n\n--- 2001:db8:64:0:64:0:c633:6450 ping statistics ---\n2 packets transmitted, 0 packets received, 100% packet loss\ncommand terminated with exit code 1')
+FINDING GW1 pod on alpha sends 300 UDP packets from 300 ports: (0, '')
+FINDING GW1 pod on beta fetches http://[2001:db8:64:0:64:0:c633:6450]/ (its node is a client): (0, '::ffff:198.51.100.1')
+FINDING GW1 the nat64 table's forward and to_translator chains: table inet nat64 {

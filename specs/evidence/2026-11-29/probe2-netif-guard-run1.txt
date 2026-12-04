@@ -1,0 +1,93 @@
+FINDING BOOT outcome=committed good=/nix/store/9dx9p8kvvmpnmfpmvi0jm8w97ljh8ymv-netif-bundle eth1=old eth2=old deploy-address-answers=True
+FINDING NETIF-1 main rules, switch brokendeploy: rc=0 outcome=committed good-is-new=True eth1=CHANGED eth2=old deploy-address-answered-before=True answers-after=False second-gateway-answers=True
+FINDING NETIF-1 main rules, switch deploydown: rc=0 outcome=committed good-is-new=True eth1=CHANGED eth2=old deploy-address-answered-before=True answers-after=False second-gateway-answers=True
+FINDING NETIF-1 CONTROL a declared TCP target on the deploy side, same break: rc=4 outcome=rolled-back eth1=old eth2=old deploy-address-answers=True
+FINDING NETIF-1-TABLE rule=main row=R1a (no change, deploy gateway down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=main row=R1b (no change, second gateway down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=main row=R2a (deploy link renumbered wrong) want=back: WRONG rc=0 outcome=committed eth1=CHANGED eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R2b (deploy link set down) want=back: WRONG rc=0 outcome=committed eth1=CHANGED eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R3a (second link renumbered wrong, worked before) want=back: WRONG rc=0 outcome=committed eth1=old eth2=CHANGED good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R3b (second link set down, worked before) want=back: WRONG rc=0 outcome=committed eth1=old eth2=CHANGED good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R4a (second link set down, its gateway was down already) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=CHANGED good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R4b (a good change while the second gateway is down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R4c (second link renumbered wrong, its gateway was down already) want=info: INFO rc=0 outcome=committed eth1=old eth2=CHANGED good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R6a (deploy link renumbered wrong during a deploy-gateway outage) want=back: WRONG rc=0 outcome=committed eth1=CHANGED eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R6b (deploy link set down during a deploy-gateway outage) want=back: WRONG rc=0 outcome=committed eth1=CHANGED eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=main row=R6c (a good change during a deploy-gateway outage) want=info: INFO rc=0 outcome=committed eth1=old eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=strict row=R1a (no change, deploy gateway down) want=pass: WRONG rc=4 outcome=unverified eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R1b (no change, second gateway down) want=pass: WRONG rc=4 outcome=unverified eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R2a (deploy link renumbered wrong) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R2b (deploy link set down) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R3a (second link renumbered wrong, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R3b (second link set down, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R4a (second link set down, its gateway was down already) want=pass: WRONG rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R4b (a good change while the second gateway is down) want=pass: WRONG rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R4c (second link renumbered wrong, its gateway was down already) want=info: INFO rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R6a (deploy link renumbered wrong during a deploy-gateway outage) want=back: RIGHT rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R6b (deploy link set down during a deploy-gateway outage) want=back: RIGHT rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=strict row=R6c (a good change during a deploy-gateway outage) want=info: INFO rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R1a (no change, deploy gateway down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R1b (no change, second gateway down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R2a (deploy link renumbered wrong) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R2b (deploy link set down) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R3a (second link renumbered wrong, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R3b (second link set down, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R4a (second link set down, its gateway was down already) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=CHANGED good-is-first=False
+FINDING NETIF-1-TABLE rule=beforeafter row=R4b (a good change while the second gateway is down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=beforeafter row=R4c (second link renumbered wrong, its gateway was down already) want=info: INFO rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R6a (deploy link renumbered wrong during a deploy-gateway outage) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R6b (deploy link set down during a deploy-gateway outage) want=back: WRONG rc=0 outcome=committed eth1=CHANGED eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=beforeafter row=R6c (a good change during a deploy-gateway outage) want=info: INFO rc=0 outcome=committed eth1=old eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=hybrid row=R1a (no change, deploy gateway down) want=pass: WRONG rc=4 outcome=unverified eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R1b (no change, second gateway down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R2a (deploy link renumbered wrong) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R2b (deploy link set down) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R3a (second link renumbered wrong, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R3b (second link set down, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R4a (second link set down, its gateway was down already) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=CHANGED good-is-first=False
+FINDING NETIF-1-TABLE rule=hybrid row=R4b (a good change while the second gateway is down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=hybrid row=R4c (second link renumbered wrong, its gateway was down already) want=info: INFO rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R6a (deploy link renumbered wrong during a deploy-gateway outage) want=back: RIGHT rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R6b (deploy link set down during a deploy-gateway outage) want=back: RIGHT rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid row=R6c (a good change during a deploy-gateway outage) want=info: INFO rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R1a (no change, deploy gateway down) want=pass: RIGHT rc=0 outcome=unchanged-unproven eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R1b (no change, second gateway down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R2a (deploy link renumbered wrong) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R2b (deploy link set down) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R3a (second link renumbered wrong, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R3b (second link set down, worked before) want=back: RIGHT rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R4a (second link set down, its gateway was down already) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=CHANGED good-is-first=False
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R4b (a good change while the second gateway is down) want=pass: RIGHT rc=0 outcome=committed eth1=old eth2=old good-is-first=False
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R4c (second link renumbered wrong, its gateway was down already) want=info: INFO rc=4 outcome=rolled-back eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R6a (deploy link renumbered wrong during a deploy-gateway outage) want=back: RIGHT rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R6b (deploy link set down during a deploy-gateway outage) want=back: RIGHT rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R6c (a good change during a deploy-gateway outage) want=info: INFO rc=4 outcome=undecided eth1=old eth2=old good-is-first=True
+FINDING NETIF-1-TABLE rule=main row=R5a (first boot: no last good, no before; second-gw-down=False; switch=None): rc=0 outcome=committed eth1=old eth2=old good-recorded=True
+FINDING NETIF-1-TABLE rule=main row=R5b (first boot: no last good, no before; second-gw-down=True; switch=None): rc=0 outcome=committed eth1=old eth2=old good-recorded=True
+FINDING NETIF-1-TABLE rule=main row=R5c (first boot: no last good, no before; second-gw-down=False; switch=brokendeploy): rc=0 outcome=committed eth1=CHANGED eth2=old good-recorded=True
+FINDING NETIF-1-TABLE rule=strict row=R5a (first boot: no last good, no before; second-gw-down=False; switch=None): rc=0 outcome=committed eth1=old eth2=old good-recorded=True
+FINDING NETIF-1-TABLE rule=strict row=R5b (first boot: no last good, no before; second-gw-down=True; switch=None): rc=4 outcome=unverified eth1=old eth2=old good-recorded=False
+FINDING NETIF-1-TABLE rule=strict row=R5c (first boot: no last good, no before; second-gw-down=False; switch=brokendeploy): rc=4 outcome=unverified eth1=CHANGED eth2=old good-recorded=False
+FINDING NETIF-1-TABLE rule=beforeafter row=R5a (first boot: no last good, no before; second-gw-down=False; switch=None): rc=0 outcome=committed eth1=old eth2=old good-recorded=True
+FINDING NETIF-1-TABLE rule=beforeafter row=R5b (first boot: no last good, no before; second-gw-down=True; switch=None): rc=4 outcome=unverified eth1=old eth2=old good-recorded=False
+FINDING NETIF-1-TABLE rule=beforeafter row=R5c (first boot: no last good, no before; second-gw-down=False; switch=brokendeploy): rc=4 outcome=unverified eth1=CHANGED eth2=old good-recorded=False
+FINDING NETIF-1-TABLE rule=hybrid row=R5a (first boot: no last good, no before; second-gw-down=False; switch=None): rc=0 outcome=committed eth1=old eth2=old good-recorded=True
+FINDING NETIF-1-TABLE rule=hybrid row=R5b (first boot: no last good, no before; second-gw-down=True; switch=None): rc=4 outcome=unverified eth1=old eth2=old good-recorded=False
+FINDING NETIF-1-TABLE rule=hybrid row=R5c (first boot: no last good, no before; second-gw-down=False; switch=brokendeploy): rc=4 outcome=unverified eth1=CHANGED eth2=old good-recorded=False
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R5a (first boot: no last good, no before; second-gw-down=False; switch=None): rc=0 outcome=committed eth1=old eth2=old good-recorded=True
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R5b (first boot: no last good, no before; second-gw-down=True; switch=None): rc=4 outcome=unverified eth1=old eth2=old good-recorded=False
+FINDING NETIF-1-TABLE rule=hybrid+nochange row=R5c (first boot: no last good, no before; second-gw-down=False; switch=brokendeploy): rc=4 outcome=unverified eth1=CHANGED eth2=old good-recorded=False
+FINDING NETIF-1-SUMMARY rows: R1a R1b R2a R2b R3a R3b R4a R4b R4c R6a R6b R6c R5a R5b R5c
+FINDING NETIF-1-SUMMARY main: R1a=RIGHT rc=0 committed | R1b=RIGHT rc=0 committed | R2a=WRONG rc=0 committed | R2b=WRONG rc=0 committed | R3a=WRONG rc=0 committed | R3b=WRONG rc=0 committed | R4a=RIGHT rc=0 committed | R4b=RIGHT rc=0 committed | R4c=INFO rc=0 committed | R6a=WRONG rc=0 committed | R6b=WRONG rc=0 committed | R6c=INFO rc=0 committed | R5a=INFO rc=0 committed | R5b=INFO rc=0 committed | R5c=INFO rc=0 committed
+FINDING NETIF-1-SUMMARY strict: R1a=WRONG rc=4 unverified | R1b=WRONG rc=4 unverified | R2a=RIGHT rc=4 rolled-back | R2b=RIGHT rc=4 rolled-back | R3a=RIGHT rc=4 rolled-back | R3b=RIGHT rc=4 rolled-back | R4a=WRONG rc=4 undecided | R4b=WRONG rc=4 undecided | R4c=INFO rc=4 undecided | R6a=RIGHT rc=4 undecided | R6b=RIGHT rc=4 undecided | R6c=INFO rc=4 undecided | R5a=INFO rc=0 committed | R5b=INFO rc=4 unverified | R5c=INFO rc=4 unverified
+FINDING NETIF-1-SUMMARY beforeafter: R1a=RIGHT rc=0 committed | R1b=RIGHT rc=0 committed | R2a=RIGHT rc=4 rolled-back | R2b=RIGHT rc=4 rolled-back | R3a=RIGHT rc=4 rolled-back | R3b=RIGHT rc=4 rolled-back | R4a=RIGHT rc=0 committed | R4b=RIGHT rc=0 committed | R4c=INFO rc=4 rolled-back | R6a=RIGHT rc=4 rolled-back | R6b=WRONG rc=0 committed | R6c=INFO rc=0 committed | R5a=INFO rc=0 committed | R5b=INFO rc=4 unverified | R5c=INFO rc=4 unverified
+FINDING NETIF-1-SUMMARY hybrid: R1a=WRONG rc=4 unverified | R1b=RIGHT rc=0 committed | R2a=RIGHT rc=4 rolled-back | R2b=RIGHT rc=4 rolled-back | R3a=RIGHT rc=4 rolled-back | R3b=RIGHT rc=4 rolled-back | R4a=RIGHT rc=0 committed | R4b=RIGHT rc=0 committed | R4c=INFO rc=4 rolled-back | R6a=RIGHT rc=4 undecided | R6b=RIGHT rc=4 undecided | R6c=INFO rc=4 undecided | R5a=INFO rc=0 committed | R5b=INFO rc=4 unverified | R5c=INFO rc=4 unverified
+FINDING NETIF-1-SUMMARY hybrid+nochange: R1a=RIGHT rc=0 unchanged-unproven | R1b=RIGHT rc=0 committed | R2a=RIGHT rc=4 rolled-back | R2b=RIGHT rc=4 rolled-back | R3a=RIGHT rc=4 rolled-back | R3b=RIGHT rc=4 rolled-back | R4a=RIGHT rc=0 committed | R4b=RIGHT rc=0 committed | R4c=INFO rc=4 rolled-back | R6a=RIGHT rc=4 undecided | R6b=RIGHT rc=4 undecided | R6c=INFO rc=4 undecided | R5a=INFO rc=0 committed | R5b=INFO rc=4 unverified | R5c=INFO rc=4 unverified
+FINDING NETIF-11 no-change deploy, both gateways down (main rules): rc=4 outcome=unverified eth1=old eth2=old
+FINDING NETIF-11 switch-to-configuration output:
+FINDING NETIF-11 ifstate.service after it: failed system state: degraded
+FINDING NETIF-11 a good change during the outage: rc=4 outcome=undecided new-address-applied=False
+FINDING NETIF-11 30 s after the outage ended, nothing done: outcome=undecided new-address-applied=False ifstate.service=failed netif/ifstate timers=1 running-generation-wants=/nix/store/csgjccjq44vkalqdnf1bl2bhclslw7zh-netif-bundle active=/nix/store/9dx9p8kvvmpnmfpmvi0jm8w97ljh8ymv-netif-bundle
+FINDING NETIF-11 CONTROL one manual restart: rc=0 outcome=committed new-address-applied=True
+FINDING NETIF-4 fix(dns in the bundle)=False: switch dnsbad rc=4 outcome=rolled-back eth1=old eth2=old | resolved before: [Link 3 (eth1): 192.168.1.53] | after the rollback: [Link 3 (eth1): 192.168.9.53] | /etc/netif/dns/eth1.dns=192.168.9.53 | active bundle dns=192.168.1.53
+FINDING NETIF-4 fix(dns in the bundle)=True: switch dnsbad rc=4 outcome=rolled-back eth1=old eth2=old | resolved before: [Link 3 (eth1): 192.168.1.53] | after the rollback: [Link 3 (eth1): 192.168.1.53] | /etc/netif/dns/eth1.dns=192.168.9.53 | active bundle dns=192.168.1.53

@@ -1,0 +1,31 @@
+  probe-paths-f> subtest: the fabric converges
+  probe-paths-f> subtest: probe F: the fabric MTU on mixed underlays (jumbo LAN at home, 1450 at the cloud site)
+  probe-paths-f> test script finished in 278.41s
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+FINDING setup versions: rc=0 6.18.59
+FINDING F0 underlay MTU set at boot (eth1): {'home': '9000', 'hrobot': '1450', 'h1': '9000', 'h2': '9000', 'c1': '1450', 'dual': '1500', 'dual2': '1500'}
+FINDING F0 underlay jumbo path home<->h1 (8972 bytes, DF): rc=1 2 packets transmitted, 0 received, 100% packet loss, time 1048ms
+FINDING F0 underlay 1450 path hrobot<->c1 (1422 bytes, DF): rc=0 2 packets transmitted, 2 received, 0% packet loss, time 1061ms
+FINDING F1 [today: link = smaller underlay - 96] fabric link MTUs: {'home->dual': 1404, 'home->dual2': 1404, 'home->h1': 8904, 'home->h2': 8904, 'home->hrobot': 1354, 'hrobot->c1': 1354, 'hrobot->dual': 1354, 'hrobot->dual2': 1354, 'hrobot->home': 1354, 'h1->home': 8904, 'h2->home': 8904, 'c1->hrobot': 1354, 'dual->home': 1404, 'dual->hrobot': 1354, 'dual2->home': 1404, 'dual2->hrobot': 1354}
+FINDING F1 [today: link = smaller underlay - 96] largest DF packet h1 -> home (loopbacks): 1440
+FINDING F1 [today: link = smaller underlay - 96] largest DF packet h1 -> h2 (loopbacks): 1440
+FINDING F1 [today: link = smaller underlay - 96] largest DF packet hrobot -> c1 (loopbacks): 1354
+FINDING F1 [today: link = smaller underlay - 96] largest DF packet home -> hrobot (loopbacks): 1354
+FINDING F1 [today: link = smaller underlay - 96] largest DF packet h1 -> c1 (loopbacks): 1354
+FINDING F1 [today: link = smaller underlay - 96] largest DF packet dual -> dual2 (loopbacks): 1354
+FINDING F1 [today: link = smaller underlay - 96] largest DF packet dual -> c1 (loopbacks): 1354
+FINDING F1 [today: link = smaller underlay - 96] h1 -> c1 at 8000 DF (expect 'Frag needed' / message too long, not silence): rc=1 --- 198.18.33.51 ping statistics ---
+FINDING F1 [today: link = smaller underlay - 96] h1 -> c1 TCP 4 MB (PMTU discovery): rc=0  rc=124 head: error writing 'standard output': Broken pipe rc=0 0
+FINDING F1 [today: link = smaller underlay - 96] underlay packets above the underlay MTU on hrobot's eth1 (counters): rc=0 RX:  bytes packets errors dropped  missed   mcast
+FINDING F1 [T22: link = smaller underlay - 80] fabric link MTUs: {'home->dual': 1420, 'home->dual2': 1420, 'home->h1': 8920, 'home->h2': 8920, 'home->hrobot': 1370, 'hrobot->c1': 1370, 'hrobot->dual': 1370, 'hrobot->dual2': 1370, 'hrobot->home': 1370, 'h1->home': 8920, 'h2->home': 8920, 'c1->hrobot': 1370, 'dual->home': 1420, 'dual->hrobot': 1370, 'dual2->home': 1420, 'dual2->hrobot': 1370}
+FINDING F1 [T22: link = smaller underlay - 80] largest DF packet h1 -> home (loopbacks): 1440
+FINDING F1 [T22: link = smaller underlay - 80] largest DF packet h1 -> h2 (loopbacks): 1440
+FINDING F1 [T22: link = smaller underlay - 80] largest DF packet hrobot -> c1 (loopbacks): 1370
+FINDING F1 [T22: link = smaller underlay - 80] largest DF packet home -> hrobot (loopbacks): 1370
+FINDING F1 [T22: link = smaller underlay - 80] largest DF packet h1 -> c1 (loopbacks): 1354
+FINDING F1 [T22: link = smaller underlay - 80] largest DF packet dual -> dual2 (loopbacks): 1370
+FINDING F1 [T22: link = smaller underlay - 80] largest DF packet dual -> c1 (loopbacks): 1370
+FINDING F1 [T22: link = smaller underlay - 80] h1 -> c1 at 8000 DF (expect 'Frag needed' / message too long, not silence): rc=1 --- 198.18.33.51 ping statistics ---
+FINDING F1 [T22: link = smaller underlay - 80] h1 -> c1 TCP 4 MB (PMTU discovery): rc=0  rc=124 head: error writing 'standard output': Broken pipe rc=0 0
+FINDING F1 [T22: link = smaller underlay - 80] underlay packets above the underlay MTU on hrobot's eth1 (counters): rc=0 RX:  bytes packets errors dropped  missed   mcast

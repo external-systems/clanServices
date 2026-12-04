@@ -67,3 +67,9 @@ On a client:
 sudo nix store info --store ssh-ng://<server>    # as root, like nix-daemon
 nix build --max-jobs 0 --rebuild nixpkgs#hello   # local jobs off: must build remotely
 ```
+
+## Status
+
+Built and eval-tested; no VM suite. A redesign is planned (owner decision
+O8 of round 61): its own sshd, one
+host key per machine, and `ciKey` off by default.

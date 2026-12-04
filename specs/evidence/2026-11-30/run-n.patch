@@ -1,0 +1,46 @@
+diff --git a/services/modes/tests/vm/probe-dhcp.nix b/services/modes/tests/vm/probe-dhcp.nix
+index 463938e..f0018a9 100644
+--- a/services/modes/tests/vm/probe-dhcp.nix
++++ b/services/modes/tests/vm/probe-dhcp.nix
+@@ -411,6 +411,41 @@ in {
+         nm.succeed("ip route replace default via 192.168.1.1 dev eth1")
+         srv.succeed("systemctl stop radvd")
+ 
++    with subtest("probe N25: the dispatcher hook: settings refuse the lease's routes, the hook adds only its default"):
++        hook = """#!/bin/sh
++    PATH=/run/current-system/sw/bin:$PATH
++    [ "$DEVICE_IFACE" = eth2 ] || exit 0
++    env | grep -E '^(DHCP4_|IP4_|NM_DISPATCHER_ACTION|CONNECTION_ID)' > /run/n25-env-$2
++    case "$2" in
++      up|dhcp4-change)
++        gw=$(echo "$DHCP4_ROUTERS" | cut -d' ' -f1)
++        [ -n "$gw" ] || exit 0
++        ip route replace default via "$gw" dev "$DEVICE_IFACE" proto dhcp metric 100 ;;
++    esac
++    """
++        nm.succeed("mkdir -p /etc/NetworkManager/dispatcher.d; ls -ld /etc/NetworkManager/dispatcher.d; systemctl is-enabled NetworkManager-dispatcher.service || true")
++        nm.succeed("cat > /etc/NetworkManager/dispatcher.d/50-netif-default <<'EOF'\n" + "\n".join(line[4:] if line.startswith("    ") else line for line in hook.splitlines()) + "\nEOF\nchmod 0755 /etc/NetworkManager/dispatcher.d/50-netif-default; chown root:root /etc/NetworkManager/dispatcher.d/50-netif-default")
++        nm.succeed("ip route del default via 192.168.1.1 dev eth1 || true")
++        srv.succeed("systemctl restart radvd")
++        finding("N25", f"modify: {one(nm, 'nmcli connection modify netif-eth2 ipv4.never-default no ipv4.ignore-auto-routes yes ipv4.ignore-auto-dns yes && nmcli connection up netif-eth2')}")
++        nm.wait_until_succeeds("ip -4 -o addr show dev eth2 | grep 198.51.100.1 >/dev/null", timeout=60)
++        time.sleep(8)
++        finding("N25", f"dispatcher env (up): {one(nm, 'cat /run/n25-env-up 2>&1; ls /run/n25-env-* 2>&1')}")
++        finding("N25", f"eth2 routes: {one(nm, 'ip -4 route show dev eth2')}")
++        finding("N25", f"defaults: {one(nm, 'ip -4 route show default')}")
++        finding("N25", f"route get 8.8.8.8 / 192.168.1.1 / 10.42.0.9: {one(nm, 'ip route get 8.8.8.8 | head -n1; ip route get 192.168.1.1 | head -n1; ip route get 10.42.0.9 | head -n1')}")
++        finding("N25", f"DNS on eth2: {one(nm, 'resolvectl dns eth2; resolvectl domain eth2')}")
++        finding("N25", f"MTU of eth2 (rogue option 26): {one(nm, 'cat /sys/class/net/eth2/mtu')}")
++        finding("N25", f"second up (renew path): {one(nm, 'nmcli connection up netif-eth2 >/dev/null; sleep 6; ip -4 route show default')}")
++        finding("N25", f"journal of the dispatcher: {one(nm, 'journalctl -u NetworkManager-dispatcher --no-pager -o cat | tail -n 6')}")
++        finding("N25", f"down: {one(nm, 'nmcli connection down netif-eth2 >/dev/null; sleep 3; ip -4 route show default; ip -4 route show dev eth2')}")
++        finding("N25", f"up again: {one(nm, 'nmcli connection up netif-eth2 >/dev/null; sleep 8; ip -4 route show default')}")
++        finding("N25", f"NM RA sysctls on eth3 (accept_ra, min_hop_limit): {one(nm, 'sysctl net.ipv6.conf.eth3.accept_ra net.ipv6.conf.eth3.accept_ra_min_hop_limit')}")
++        nm.succeed("rm -f /etc/NetworkManager/dispatcher.d/50-netif-default")
++        nm.succeed("nmcli connection modify netif-eth2 ipv4.never-default yes; nmcli connection up netif-eth2 || true")
++        nm.succeed("ip route replace default via 192.168.1.1 dev eth1")
++        srv.succeed("systemctl stop radvd")
++
+     with subtest("netif10: the mask of a lease is a route"):
+         finding("NETIF-10", f"CONTROL before the lease: route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}; ping={ifs.execute('ping -c1 -W2 10.9.0.200')[0] == 0}; route get 10.77.1.1: {one(ifs, 'ip route get 10.77.1.1 | head -n1')}")
+         srv.succeed(

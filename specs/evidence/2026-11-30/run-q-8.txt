@@ -1,0 +1,40 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  k3s-data-plane> subtest: probe workload and pod routes over the fabric
+  k3s-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  k3s-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  k3s-data-plane> subtest: LB-IPAM pool allocation
+  k3s-data-plane> subtest: classless Service gets Node IPAM node IPs
+  k3s-data-plane> subtest: shared-bgp ECMP to the foreign router
+  k3s-data-plane> subtest: node-bgp owner-only delivery
+  k3s-data-plane> subtest: floating-pool placement
+  k3s-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  k3s-data-plane> subtest: probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider
+k3s-data-plane> !!! Test "probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider" failed with error: "list index out of range"
+error: build of '/nix/store/6zw6pgv6x0gp9riljdfz19jcdv54pf5n-vm-test-run-k3s-data-plane.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/6zw6pgv6x0gp9riljdfz19jcdv54pf5n-vm-test-run-k3s-data-plane.drv'.
+error: Cannot build '/nix/store/6zw6pgv6x0gp9riljdfz19jcdv54pf5n-vm-test-run-k3s-data-plane.drv'.
+FINDING pod MTU 1404
+FINDING Q0 backend labels: {'app': 'q-web', 'clan.lol/outside': 'allow'}
+FINDING Q0 backend DaemonSet: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "httpbin" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "htt
+FINDING Q0 pool and Service: rc=0 ciliumloadbalancerippool.cilium.io/fip-web created
+FINDING Q0 router -> floating address before any move (no route: must fail): rc=7
+FINDING Q0b routed to beta, address on no node: rc=0 200
+FINDING Q0b beta capture: rc=0 06:14:29.432833 eth1  In  IP 192.168.1.3.44568 > 203.0.113.10.80: Flags [S], seq 702127510, win 64240, options [mss 1460,sackOK,TS val 3997835933 ecr 0,nop,wscale 7], length 0
+FINDING Q0b beta: route get, cilium service entry: rc=2 RTNETLINK answers: Network is unreachable | rc=0 102   203.0.113.10:80/TCP          LoadBalancer   1 => 10.1.1.3:8080/TCP (active)
+FINDING Q0b routed to beta, address on lo of every candidate (Robot: configured on all servers): rc=0 200
+FINDING Q0 beta's API address: https://kubeapi-k3s.test.clan:7443
+FINDING Q1 first move: {'moves': [{'t': 1796105681.48, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 102, 'caller': 'floating-ip/beta'}], 'lease': 'rc=0 beta 2026-12-01T06:14:41.063649Z', 'served by': 'beta'}
+FINDING Q1 source address kept (origin seen by the backend): rc=0 "192.168.1.3"
+FINDING Q1 alpha joined, address stays (no move): {'moves': 1, 'alpha log': "rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.\n06:14:42 alpha start: target 101 addresses ['203.0.113.10'] (release after 10 s, healthy for 4 s, takeover grace 60 s)"}
+FINDING Q1 holder beta crashed: failover: {'loop': {'requests': 450, 'failed': 15, 'first_to_last_failure_s': 17.5}, 'moves': [{'t': 1796105681.48, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 102, 'caller': 'floating-ip/beta'}, {'t': 1796105712.03, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 101, 'caller': 'floating-ip/alpha'}], 'served by': 'alpha'}
+FINDING Q1 alpha log: rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.
+FINDING Q1 beta back with its decider: no flip back: {'moves since': 0, 'lease': 'rc=0 alpha 2026-12-01T06:18:14.788636Z', 'beta log': "rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.\n06:17:56 beta start: target 102 addresses ['203.0.113.10'] (release after 10 s, healthy for 4 s, takeover grace 60 s)"}
+FINDING Q1b exclude alpha from the backend: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q1b backend gone on the holder: failover: {'loop': {'requests': 447, 'failed': 76, 'first_to_last_failure_s': 19.0}, 'moves': [{'t': 1796105918.9, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 102, 'caller': 'floating-ip/beta'}], 'served by': 'beta', 'lease': 'rc=0 beta 2026-12-01T06:18:38.220186Z'}
+FINDING Q1b alpha log: rc=0 06:18:24 alpha unhealthy (no ready local endpoint) for 2 s: holding on
+FINDING Q1b restore the backend everywhere: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q1c rollout restart of the backend: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q1c moves during a rollout (want 0): {'moves': [], 'loop': {'requests': 451, 'failed': 8, 'first_to_last_failure_s': -21.2}, 'lease': 'rc=0 beta 2026-12-01T06:19:24.911247Z'}
+FINDING Q2 holder before the partition (want beta): rc=0 beta 2026-12-01T06:19:24.911247Z

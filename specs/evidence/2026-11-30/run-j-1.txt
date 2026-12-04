@@ -1,0 +1,156 @@
+subtest: the cluster is up before any attack
+(finished: subtest: the cluster is up before any attack, in 254.58 seconds)
+subtest: outsider: a full TCP scan of every node's underlay address, both families
+(finished: subtest: outsider: a full TCP scan of every node's underlay address, both families, in 264.18 seconds)
+subtest: outsider: the nodes' fabric addresses through a node's underlay address
+(finished: subtest: outsider: the nodes' fabric addresses through a node's underlay address, in 10.73 seconds)
+subtest: outsider: pods and services through a node's underlay address
+(finished: subtest: outsider: pods and services through a node's underlay address, in 62.43 seconds)
+subtest: mallory: the nodes' ports over the fabric
+(finished: subtest: mallory: the nodes' ports over the fabric, in 180.48 seconds)
+subtest: mallory: pods and services over the fabric
+(finished: subtest: mallory: pods and services over the fabric, in 0.13 seconds)
+subtest: mallory: Service fronts answer their source ranges only
+(finished: subtest: mallory: Service fronts answer their source ranges only, in 74.52 seconds)
+subtest: cluster user: admission refuses a Service that answers every source
+(finished: subtest: cluster user: admission refuses a Service that answers every source, in 0.46 seconds)
+subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted
+(finished: subtest: mallory: BGP hijacks of the cluster's prefixes are not accepted, in 17.48 seconds)
+subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member
+(finished: subtest: beta: a node-bgp VIP of another owner is not accepted from a cluster member, in 15.49 seconds)
+subtest: mallory: a forced route to the pods through the spine
+(finished: subtest: mallory: a forced route to the pods through the spine, in 148.77 seconds)
+subtest: probe P5: conntrack and relayed fabric traffic on the kube spine
+FINDING P5 conntrack entries on the kube spine for 2000 relayed one-way UDP flows: 2000 (table size before: 410)
+FINDING P5 with notrack for fabric-link packets that are not local: conntrack entries for 2000 more flows: 0; relayed ping ok=True; pod->pod on beta ok=True; pod on beta->API ClusterIP (on alpha) ok=True; pod on alpha->pod on beta ok=True; rule counter packets 2006
+(finished: subtest: probe P5: conntrack and relayed fabric traffic on the kube spine, in 8.68 seconds)
+subtest: local user: BGP on the node's loopback is for root
+FINDING P6 the Cilium session to ::1:179 on alpha: ESTAB 0 0 [::1]:50073 [::1]:179 users:(("cilium-agent",pid=2954,fd=89)) ESTAB 0 0 [::1]:179 [::1]:50073 users:(("bgpd",pid=778,fd=31))
+(finished: subtest: local user: BGP on the node's loopback is for root, in 6.70 seconds)
+subtest: pod: what a pod reaches on the nodes
+(finished: subtest: pod: what a pod reaches on the nodes, in 444.39 seconds)
+subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data
+(finished: subtest: pod: the kubelet, etcd, the supervisor and the API give an anonymous pod no data, in 57.41 seconds)
+subtest: the load-balancer fronts listen on loopback only
+(finished: subtest: the load-balancer fronts listen on loopback only, in 50.36 seconds)
+subtest: the cluster still works: logs and exec on the agent, node health
+(finished: subtest: the cluster still works: logs and exec on the agent, node health, in 0.83 seconds)
+subtest: the state beacon answers the servers only, one word (K28)
+(finished: subtest: the state beacon answers the servers only, one word (K28), in 18.87 seconds)
+subtest: tokens carry the CA pin, and the pin is the root the servers serve
+(finished: subtest: tokens carry the CA pin, and the pin is the root the servers serve, in 0.25 seconds)
+subtest: Pod Security: a namespace enforces baseline unless its label says otherwise
+(finished: subtest: Pod Security: a namespace enforces baseline unless its label says otherwise, in 1.26 seconds)
+subtest: local user: no secret of the cluster is readable without root
+(finished: subtest: local user: no secret of the cluster is readable without root, in 2.63 seconds)
+subtest: outsider: the node LAN link as a Cilium device (D71 on a real node)
+(finished: subtest: outsider: the node LAN link as a Cilium device (D71 on a real node), in 175.42 seconds)
+subtest: probe J1: X-6 guard presence on rke2, design L (lockdown verifier)
+FINDING setup front: rc=0 service/front created
+FINDING setup: vip 192.168.77.1; open-alpha 10.1.0.118; hostile-alpha 10.1.0.108
+FINDING setup front reachable: probe error: action timed out after 123.49 seconds (timeout=120.0)
+FINDING X6 info: rc=0 BindsTo=
+    Restart=always
+    KillMode=process
+FINDING X6 info open to the outsider before: []
+FINDING X6 [0 today: stop nftables] before: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.1 s
+FINDING X6 [0 today: stop nftables] break: systemctl stop nftables: rc=0
+FINDING X6 [0 today: stop nftables] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=1 inactive active active active 1 1
+FINDING X6 [0 today: stop nftables] open to the outsider 12 s after the break: [22, 179, 6443, 9345, 9963, 10250]
+FINDING X6 [0 today: stop nftables] while broken: {'outsider reaches far through alpha (forwarding)': False, 'outsider reaches the LABELLED pod (eBPF path)': True, 'outsider reaches the UNLABELLED pod': False, 'pod on beta reaches the pod on alpha': True, 'sshd port from the outsider': True}
+FINDING X6 [0 today: stop nftables] windows seen by the outsider from the break on (per port, polled every 0.1 s): {22: 'open 100 times, from +0.2 s to +14.4 s', 179: 'open 101 times, from +0.2 s to +14.6 s', 6443: 'open 100 times, from +0.2 s to +14.6 s', 10250: 'open 101 times, from +0.2 s to +14.7 s'}
+FINDING X6 [0 today: stop nftables] repair: systemctl start nftables: rc=0
+FINDING X6 [0 today: stop nftables] 3 s after the repair: rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [0 today: stop nftables] recovery: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [0 today: stop nftables] MainPIDs of rke2-server frr haproxy: before ['960', '757', '832'], after ['960', '757', '832'], bounced: []
+FINDING X6 [0 today: stop nftables] open to the outsider after recovery: []
+FINDING X6 [0 today: nft flush ruleset] before: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [0 today: nft flush ruleset] break: nft flush ruleset: rc=0
+FINDING X6 [0 today: nft flush ruleset] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=1 active active active active 1 1
+FINDING X6 [0 today: nft flush ruleset] open to the outsider 12 s after the break: [22, 179, 6443, 9345, 9963, 10250]
+FINDING X6 [0 today: nft flush ruleset] while broken: {'outsider reaches far through alpha (forwarding)': False, 'outsider reaches the LABELLED pod (eBPF path)': True, 'outsider reaches the UNLABELLED pod': False, 'pod on beta reaches the pod on alpha': True, 'sshd port from the outsider': True}
+FINDING X6 [0 today: nft flush ruleset] windows seen by the outsider from the break on (per port, polled every 0.1 s): {22: 'open 99 times, from +0.2 s to +14.4 s', 179: 'open 99 times, from +0.2 s to +14.4 s', 6443: 'open 99 times, from +0.2 s to +14.4 s', 10250: 'open 100 times, from +0.2 s to +14.6 s'}
+FINDING X6 [0 today: nft flush ruleset] repair: systemctl reload nftables: rc=0
+FINDING X6 [0 today: nft flush ruleset] 3 s after the repair: rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [0 today: nft flush ruleset] recovery: units+API+tables healthy after 0.2 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [0 today: nft flush ruleset] MainPIDs of rke2-server frr haproxy: before ['960', '757', '832'], after ['960', '757', '832'], bounced: []
+FINDING X6 [0 today: nft flush ruleset] open to the outsider after recovery: []
+FINDING X6 [L lockdown verifier (plain)] before the reloads: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (plain)] 8 x `systemctl reload nftables` (what a switch does): bounced: []; state rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh
+FINDING X6 [L lockdown verifier (plain)] `systemctl restart nftables` (stop + start), 25 s later: bounced: []; state rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [L lockdown verifier (plain)] recovery after the restart: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (plain): stop nftables] before: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (plain): stop nftables] break: systemctl stop nftables: rc=0
+FINDING X6 [L lockdown verifier (plain): stop nftables] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=0 inactive active active active 1 1 table inet st-lockdown
+FINDING X6 [L lockdown verifier (plain): stop nftables] open to the outsider 12 s after the break: [22]
+FINDING X6 [L lockdown verifier (plain): stop nftables] while broken: {'outsider reaches far through alpha (forwarding)': False, 'outsider reaches the LABELLED pod (eBPF path)': True, 'outsider reaches the UNLABELLED pod': False, 'pod on beta reaches the pod on alpha': False, 'sshd port from the outsider': True}
+FINDING X6 [L lockdown verifier (plain): stop nftables] windows seen by the outsider from the break on (per port, polled every 0.1 s): {22: 'open 108 times, from +0.2 s to +14.8 s', 179: 'open 4 times, from +0.2 s to +0.6 s', 6443: 'open 3 times, from +0.2 s to +0.5 s', 10250: 'open 3 times, from +0.2 s to +0.5 s'}
+FINDING X6 [L lockdown verifier (plain): stop nftables] repair: systemctl start nftables: rc=0
+FINDING X6 [L lockdown verifier (plain): stop nftables] 8 s after the repair: rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [L lockdown verifier (plain): stop nftables] recovery: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 14.4 s
+FINDING X6 [L lockdown verifier (plain): stop nftables] MainPIDs of rke2-server frr haproxy: before ['960', '757', '832'], after ['960', '757', '832'], bounced: []
+FINDING X6 [L lockdown verifier (plain): stop nftables] open to the outsider after recovery: []
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] before: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] break: nft flush ruleset: rc=0
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=0 active active active active 1 1 table inet st-lockdown
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] open to the outsider 12 s after the break: [22]
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] while broken: {'outsider reaches far through alpha (forwarding)': False, 'outsider reaches the LABELLED pod (eBPF path)': True, 'outsider reaches the UNLABELLED pod': False, 'pod on beta reaches the pod on alpha': False, 'sshd port from the outsider': True}
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] windows seen by the outsider from the break on (per port, polled every 0.1 s): {22: 'open 106 times, from +0.1 s to +14.6 s', 179: 'open 3 times, from +0.2 s to +0.5 s', 6443: 'open 3 times, from +0.2 s to +0.5 s', 10250: 'open 3 times, from +0.2 s to +0.5 s'}
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] repair: systemctl reload nftables: rc=0
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] 8 s after the repair: rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] recovery: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 34.9 s
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] MainPIDs of rke2-server frr haproxy: before ['960', '757', '832'], after ['960', '757', '832'], bounced: []
+FINDING X6 [L lockdown verifier (plain): nft flush ruleset] open to the outsider after recovery: []
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] before: units+API+tables healthy after 0.2 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] break: nft delete table inet kube-rke2: rc=0
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=0 active active active active 1 1 table inet nixos-fw table inet routed-fabric-mesh table inet st-lockdown
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] open to the outsider 12 s after the break: []
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] while broken: {'outsider reaches far through alpha (forwarding)': False, 'outsider reaches the LABELLED pod (eBPF path)': True, 'outsider reaches the UNLABELLED pod': False, 'pod on beta reaches the pod on alpha': False, 'sshd port from the outsider': False}
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] windows seen by the outsider from the break on (per port, polled every 0.1 s): {22: 'never open', 179: 'never open', 6443: 'never open', 10250: 'never open'}
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] repair: systemctl reload nftables: rc=0
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] 8 s after the repair: rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] recovery: units+API+tables healthy after 0.2 s; pod on beta reaches the pod on alpha after a further 0.1 s
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] MainPIDs of rke2-server frr haproxy: before ['960', '757', '832'], after ['960', '757', '832'], bounced: []
+FINDING X6 [L lockdown verifier (plain): one guard table deleted] open to the outsider after recovery: []
+FINDING X6 [L plain] journal: rc=0 Nov 30 22:34:52.724092 alpha systemd[1]: Started probe: lockdown verifier (plain).
+    Nov 30 22:35:34.494466 alpha lockdown-loop[20704]: guard missing: lockdown loaded
+    Nov 30 22:35:49.214063 alpha lockdown-loop[20704]: guard back: lockdown lifted
+    Nov 30 22:36:14.942335 alpha lockdown-loop[20704]: guard missing: lockdown loaded
+    Nov 30 22:36:29.671294 alpha lockdown-loop[20704]: guard back: lockdown lifted
+    Nov 30 22:37:15.607867 alpha lockdown-loop[20704]: guard missing: lockdown loaded
+    Nov 30 22:37:32.599877 alpha lockdown-loop[20704]: guard back: lockdown lifted
+FINDING X6 [L lockdown verifier (restore)] before the reloads: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (restore)] 8 x `systemctl reload nftables` (what a switch does): bounced: []; state rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh
+FINDING X6 [L lockdown verifier (restore)] `systemctl restart nftables` (stop + start), 25 s later: bounced: []; state rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [L lockdown verifier (restore)] recovery after the restart: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (restore): stop nftables] before: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (restore): stop nftables] break: systemctl stop nftables: rc=0
+FINDING X6 [L lockdown verifier (restore): stop nftables] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh
+FINDING X6 [L lockdown verifier (restore): stop nftables] open to the outsider 12 s after the break: []
+FINDING X6 [L lockdown verifier (restore): stop nftables] while broken: {'outsider reaches far through alpha (forwarding)': False, 'outsider reaches the LABELLED pod (eBPF path)': True, 'outsider reaches the UNLABELLED pod': False, 'pod on beta reaches the pod on alpha': True, 'sshd port from the outsider': False}
+FINDING X6 [L lockdown verifier (restore): stop nftables] windows seen by the outsider from the break on (per port, polled every 0.1 s): {22: 'open 4 times, from +0.2 s to +0.6 s', 179: 'open 4 times, from +0.2 s to +0.6 s', 6443: 'open 4 times, from +0.2 s to +0.6 s', 10250: 'open 4 times, from +0.2 s to +0.6 s'}
+FINDING X6 [L lockdown verifier (restore): stop nftables] repair: true: rc=0
+FINDING X6 [L lockdown verifier (restore): stop nftables] 8 s after the repair: rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [L lockdown verifier (restore): stop nftables] recovery: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.1 s
+FINDING X6 [L lockdown verifier (restore): stop nftables] MainPIDs of rke2-server frr haproxy: before ['960', '757', '832'], after ['960', '757', '832'], bounced: []
+FINDING X6 [L lockdown verifier (restore): stop nftables] open to the outsider after recovery: []
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] before: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] break: nft flush ruleset: rc=0
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] state 12 s after the break (nftables rke2-server frr haproxy; ip_forward v4 v6; tables): rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] open to the outsider 12 s after the break: []
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] while broken: {'outsider reaches far through alpha (forwarding)': False, 'outsider reaches the LABELLED pod (eBPF path)': True, 'outsider reaches the UNLABELLED pod': False, 'pod on beta reaches the pod on alpha': True, 'sshd port from the outsider': False}
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] windows seen by the outsider from the break on (per port, polled every 0.1 s): {22: 'open 3 times, from +0.2 s to +0.4 s', 179: 'open 2 times, from +0.2 s to +0.3 s', 6443: 'open 2 times, from +0.2 s to +0.3 s', 10250: 'open 2 times, from +0.2 s to +0.4 s'}
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] repair: true: rc=0
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] 8 s after the repair: rc=0 active active active active 1 1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh; all units active on their own
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] recovery: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] MainPIDs of rke2-server frr haproxy: before ['960', '757', '832'], after ['960', '757', '832'], bounced: []
+FINDING X6 [L lockdown verifier (restore): nft flush ruleset] open to the outsider after recovery: []
+FINDING X6 [L restore] journal: rc=0 Nov 30 22:37:42.366738 alpha systemd[1]: Started probe: lockdown verifier (restore).
+    Nov 30 22:38:24.301668 alpha lockdown-loop[24453]: guard missing: lockdown loaded
+    Nov 30 22:38:25.543791 alpha lockdown-loop[24453]: guard back: lockdown lifted
+    Nov 30 22:38:52.219121 alpha lockdown-loop[24453]: guard missing: lockdown loaded
+    Nov 30 22:38:53.424292 alpha lockdown-loop[24453]: guard back: lockdown lifted
+FINDING X6 end: units+API+tables healthy after 0.1 s; pod on beta reaches the pod on alpha after a further 0.0 s
+FINDING X6 Cilium's iptables rules after the flushes: rc=1 table inet kube-rke2 table inet nixos-fw table inet routed-fabric-mesh 0
+(finished: subtest: probe J1: X-6 guard presence on rke2, design L (lockdown verifier), in 433.99 seconds)
+HOSTILE SUMMARY
