@@ -517,6 +517,8 @@ in {
       # as a plain host it curls only; as a spine routed-fabric runs its
       # firewall and guards
       networking.firewall.enable = lib.mkIf (!routerOnFabric) false;
+      # the fake metadata server answers on the LAN (DP-K17)
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [80];
     };
   };
 
