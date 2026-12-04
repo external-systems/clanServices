@@ -36,10 +36,7 @@
             ipv4 = "192.168.77.${toString settings.index}";
             ipv6 = "fd00:77::${toString settings.index}";
             asn = 4200000000 + settings.index;
-            interfaces = {
-              rf0 = {};
-              rt0.outside = true;
-            };
+            interfaces.rf0 = {};
           };
         };
         nixosModule = {};

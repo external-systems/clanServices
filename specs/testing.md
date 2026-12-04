@@ -158,7 +158,6 @@ and the suite end (one small machine; every dishonest shape must fail).
 | Suite | Proves |
 | --- | --- |
 | `routed-fabric` | Two spines, three leaves on netif underlays: allocations, handshakes, BFD, RIB equals FIB, next-hop-self, no leaf transit, MTU, spine failure and restore, no-op reload |
-| `routed-fabric-transit` | Transit tunnels: outside traffic ends on its border and returns by the tunnel (D77) |
 | `routed-fabric-fail-closed` | No guard table: FRR does not run, fabric prefixes stay unreachable (D75) |
 | `hostile-fabric` | Link contracts and the guard (D73) |
 

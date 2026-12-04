@@ -285,8 +285,6 @@ in {
   # underlay addresses), as CIDRs: no pool block may hold one (DP-K21).
   # ciliumId: the RESOLVED id (fabric blocks derive from it).
   # reservedCidrs: pod/service CIDRs — no pool block may overlap them.
-  # The shared-bgp ⊆ border-owned-prefixes assertion is fleet-wide (it
-  # needs the fabric's border exports) and lives in fleet-checks.nix.
   mkPoolAssertions = {
     instanceName,
     settings,

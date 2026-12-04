@@ -22,7 +22,7 @@
         gamma = "192.168.1.3";
       }
       // {
-        # the border's main-table default (N18: metric 100)
+        # spine-a's main-table default (N18: metric 100)
         spine-a.settings.links.uplink = {
           interface = "eth1";
           static.ipv4 = ["192.168.1.4/24"];
@@ -31,7 +31,7 @@
       };
   };
 
-  # spine-a's gateway is the upstream peer, which this suite does not
-  # boot: the lockout guard (N25) would rightly roll every apply back.
+  # spine-a's gateway is a host this suite does not boot: the lockout
+  # guard (N25) would rightly roll every apply back.
   nodes.spine-a.clanServices.netif.guard.enable = false;
 }

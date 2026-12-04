@@ -301,7 +301,8 @@ mechanism below was proven once on a test stand-in (the deleted suite
 | `dhcp` | each router NATs to its own carrier | change |
 | `bgp` | the site has its own AS number and prefixes; FRR peers with both carriers | stay |
 
-The `bgp` mode uses the fabric border, see
+The `bgp` mode is planned: an `edge` border would announce the block
+(D82), see
 [Your own address block](exposure.md#your-own-address-block).
 
 ## What netif gives the router

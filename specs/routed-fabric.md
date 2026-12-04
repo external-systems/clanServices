@@ -36,7 +36,9 @@ Code comments cite old `SPEC.md` sections. The map:
   leaf-to-leaf links and no mutual lists.
 - One spine is the minimum. Two are the HA profile. HA is ECMP over
   both spines with eBGP and BFD. No VRRP, no shared gateway VIP.
-- `access` and `border` are settings, independent of the role (§7).
+- `access` is a setting, independent of the role (§7). There is no
+  border: outside traffic for a cluster enters by the `edge` service
+  (`specs/edge-ecmp.md`), never by the fabric (D82).
 - Fabric spine and leaf are packet-transit words. Control-domain hub
   and spoke (D43) are a different thing.
 - Static links, addresses, routes and rules render through IfState.
@@ -68,24 +70,15 @@ on every member (eval).
 | `adjacencies.<remote>.port` | `null` | Both ends must agree |
 | `adjacencies.<remote>.underlayMtu` | `null` | The smaller of the two ends applies |
 | `adjacencies.<remote>.timerProfile` | `null` | `site` or `wan`; both ends must agree |
-| `border` | `null` | See below |
 | `firewall.openPort` | `true` | Open the allocated WireGuard ports |
-
-`border`:
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `ownedPrefixes` | `[]` | Prefixes that end on this border |
-| `upstreamPeers[].address`, `.asn` | required | A literal address |
-| `upstreamPeers[].acceptedPrefixes` | `[]` | What the border accepts. Nothing by default |
-| `upstreamPeers[].ttlSecurity` | `false` | GTSM for that peer |
-| `ndpInterfaces` | `[]` | Answer NDP for owned IPv6 prefixes |
-| `transit.<upstream>.{return,table,priority,port,underlayMtu}` | `true`, rest `null` | A transit tunnel (§5) |
 
 Removed options: `adjacencies.<remote>.extraPrefixes` (DP-F9: no option
 widens a link contract), `firewall.trust`, `extraAllowedIPs`, `externalTransit`,
 `sourceReturn`, `sourceReturnTable`, `sourceReturnPriority`,
-`border.forwarding` (D75, D77).
+`border.forwarding` (D75, D77), and the whole `border` setting with
+`ownedPrefixes`, `upstreamPeers`, `ndpInterfaces` and `transit` (D82:
+the `edge` service brings outside traffic; the routed-fabric-transit
+suite went with it).
 
 ## 3. Addresses and allocations
 
@@ -214,23 +207,6 @@ Status: `proven` by `routed-fabric-fail-closed`. Decisions D73, D75.
 - Fabric links are exempt from the reverse-path check: the source sets
   judge them (DP-F11).
 
-### 5.4 Transit tunnels
-
-Status: `proven` by `routed-fabric-transit`. Decision D77.
-
-- `border.transit.<upstream>` on the owner (a border) makes one
-  WireGuard link `rt<hash>` to another member, the upstream end.
-- The tunnel has no address, no BGP and no transfer prefix. It is an
-  outside link: it is in no list of the guard.
-- Owner: ACL `0/0`. With `return = true`, a policy rule per owned
-  prefix sends replies back through the tunnel.
-- Upstream end: ACL and routes are the owner's `ownedPrefixes`.
-- Outside traffic ends on the border. It is never relayed into the
-  fabric.
-- The tunnel is a `forwardLinks` entry and a `node_transport`
-  interface with `outside = true`.
-- `forwarding` is derived: a spine, or the upstream end of a tunnel.
-
 ## 6. Routing
 
 Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
@@ -291,7 +267,7 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
   and Zebra installs remote routes. Pod route length comes from the
   cluster's `podMaskSizeV4/V6` (R11).
 
-## 7. Access and border
+## 7. Access
 
 ### 7.1 Access
 
@@ -311,20 +287,18 @@ Status: `proven` by `routed-fabric` and `hostile-fabric`. Decision D13.
   underlay. Status: `built` (DP-F21, nix-unit `test_routesByAccessLevel`).
 - No member is served cluster DNS. Member DNS is day-2 (D22).
 
-### 7.2 Border
+### 7.2 No border (D82)
 
-Status: `built`; upstream peering `proven` by `<distro>-data-plane`.
+Status: `built`.
 
-- A border is external transit. It is not a role, not a default
-  gateway, not NAT, not DHCP.
-- It needs `ownedPrefixes` and `upstreamPeers` or `transit` (eval).
-- It announces `ownedPrefixes` upstream and accepts only
-  `acceptedPrefixes`.
-- `ownedPrefixes` are never originated into the fabric (H5). A warning
-  names a border with no upstream session.
-- Owned prefixes are no shorter than /8 (IPv4) or /16 (IPv6) and never
-  overlap `F` or a cluster's CIDRs.
-- No session password: it would sit in the Nix store.
+- routed-fabric has no border: no upstream BGP session, no owned
+  prefixes, no transit tunnel. The fabric carries inside traffic only.
+- Outside traffic for a cluster's public addresses enters by the
+  `edge` service: an entry on a border's uplink, spread over edge
+  tunnels to the backends (`specs/edge-ecmp.md`). An edge tunnel is no
+  fabric link.
+- A pool with `public = true` is no fabric space: the fabric carries no
+  route to it and its guard does not count it (`specs/edge-ecmp.md` §10).
 
 ## 8. Fabric origin
 
@@ -348,18 +322,17 @@ export. Every leaf has a default.
 
 | Export | Fields |
 | --- | --- |
-| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `service`, `instance`, `asn`, `endpoint`, `port`, `interfaces.<name>.{mtu,outside}`, `insideRanges` (the fabric's pools: sources that are true on its links only, DP-S1), `directRoutingDevice`, `native.routeExchange`, `internalLoadBalancer`, `nodePort` |
-| `routed_fabric` | `asn`, `ipv4`, `ipv6`, `topology`, `access`, `border.{enabled,ownedPrefixes}`, `loopback`, `adjacencies.<r>` (name, addresses, port, MTU, timer profile, endpoint, allowed IPs, prefixes), `transit.<r>` |
+| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `service`, `instance`, `asn`, `endpoint`, `port`, `interfaces.<name>.mtu`, `insideRanges` (the fabric's pools: sources that are true on its links only, DP-S1), `directRoutingDevice`, `native.routeExchange`, `internalLoadBalancer`, `nodePort` |
+| `routed_fabric` | `asn`, `ipv4`, `ipv6`, `topology`, `access`, `loopback`, `adjacencies.<r>` (name, addresses, port, MTU, timer profile, endpoint, allowed IPs, prefixes) |
 | `fabric_origin` | `prefixes` |
 
 - `node_transport` is the only seam to the kube services (D58). It is
   neutral: another transport may implement it.
 - `native.routeExchange` is `local-router`. There is no mode field:
   routing is always native.
-- routed-fabric exports its loopback as `directRoutingDevice`, every
-  adjacency link, and every transit tunnel with `outside = true`.
-- Kube reads the interfaces without `outside` for its guard and
-  firewall, and all of them for Cilium `devices`.
+- routed-fabric exports its loopback as `directRoutingDevice` and
+  every adjacency link. Kube reads them for its guard, its firewall and
+  Cilium `devices`.
 
 ## 10. Network facts
 
@@ -371,7 +344,7 @@ Status: `built` (nix-unit). Decision D57.
   that render its configuration and exports.
 - It keeps four graphs apart: underlay, fabric, ClusterMesh, control
   domain.
-- routed-fabric publishes: role, access, border, loopbacks, per
+- routed-fabric publishes: role, access, loopbacks, per
   adjacency the link, transfer prefixes, endpoint, MTU, the link
   contract (`sources`, `destinations`), generator names
   (`generator`, `keyGenerator`, `pskGenerator`), ASNs, upstreams,
@@ -408,11 +381,6 @@ Status: `built` (nix-unit). Eval refuses:
 - interface names that collide or pass 15 characters; an MTU outside
   the budget;
 - a `portRange` that overlaps reserved ports or the NodePort range;
-- a border without `ownedPrefixes` and a peer or tunnel; owned prefixes
-  too short or overlapping `F`; a malformed `acceptedPrefixes` entry;
-- a transit tunnel that names a non-member, or is named back; return
-  tables in the reserved set `{0,200,201,253,254,255,2004,2005}` or in
-  use by netif; rule priorities at or above 32766 or in use;
 - a `fabric_origin` prefix inside `F`, a cluster's CIDRs or another
   member's origin;
 - a prefix the fabric carries (a fabric origin, a LoadBalancer block, a
@@ -433,7 +401,7 @@ Status: `built` (nix-unit). Eval refuses:
 6. Another link carries no fabric source and reaches no fabric address unless its owner declared it inside. [proven: `hostile-fabric`]
 7. A fabric destination never leaves by a link outside the fabric. [proven: `hostile-fabric`, `routed-fabric-fail-closed`]
 8. No default route and no unapproved prefix leaks into the fabric. [proven: `hostile-fabric`]
-9. Outside traffic ends on its border. [proven: `routed-fabric-transit`]
+9. Outside traffic never enters the fabric: no upstream session, no owned prefix, no transit tunnel; it enters by `edge`. [built: D82; `<distro>-edge`]
 10. BGP and BFD answer the link's peer only. The fabric is no trust zone. [proven: `hostile-fabric`]
 11. Link MTU is underlay minus 80, floor 1280; the pod MTU is 16 under the smallest link. [proven: `<distro>-join`]
 12. Facts and exports are version 1, non-secret, and equal in meaning to the rendered configuration. [built]
@@ -451,5 +419,5 @@ Status: `built` (nix-unit). Eval refuses:
 ## 14. Suites
 
 Details: `specs/testing.md` §4. Fabric suites: `routed-fabric`,
-`routed-fabric-transit`, `routed-fabric-fail-closed`, `hostile-fabric`,
+`routed-fabric-fail-closed`, `hostile-fabric`,
 `k3s-frr-failure`. The kube suites all ride the fabric.

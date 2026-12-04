@@ -23,9 +23,9 @@ The contract:
   complements the exports system; there is no second source of truth.
 - **Complete build-time-declared topology and policy.** Node identity;
   `netif` links/interfaces/networks/addresses/gateways/routes/policy
-  routes/MTU/DNS/firewall trust; fabric leaf/spine/access/border, stable
+  routes/MTU/DNS/firewall trust; fabric leaf/spine/access, edge entries, stable
   loopbacks, per-adjacency WireGuard links, transfer prefixes, MTU,
-  public endpoints, AllowedIPs, ASNs, upstreams, FRR prefix policy, and
+  public endpoints, AllowedIPs, ASNs, FRR prefix policy, and
   NAT/source-return intent; and k8s cluster identity, node membership,
   distros, CIDRs, pools, Node-IPAM facts, and API/mirror
   endpoints — as independent underlay, fabric, ClusterMesh, and

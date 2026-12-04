@@ -2,7 +2,7 @@
 
 `routed-fabric` is the flat-L3 clanService for Kubernetes and ordinary
 NixOS machines: per-adjacency WireGuard, one FRR routing stack per host,
-access/border-based route policy, and fleet route consumption (member DNS
+access-based route policy, and fleet route consumption (member DNS
 is day-2, D22). It is the only transport (D72), the **native Cilium
 profile** (D58), and its topology roles are **`leaf`/`spine`** (D59).
 
@@ -16,7 +16,7 @@ profile** (D58), and its topology roles are **`leaf`/`spine`** (D59).
 - **`spine`** — a leaf that also forwards and readvertises between leaves;
   every spine pair is automatically adjacent; leaves never transit.
 
-Two **orthogonal, composable per-machine switches** layer on top:
+One **per-machine switch** layers on top:
 
 - **`access = member | client | admin`** (default `member`) — controls
   route consumption; it is baseline membership, not topology. `client` adds fabric-pool
@@ -26,16 +26,10 @@ Two **orthogonal, composable per-machine switches** layer on top:
   canonical dual-shape: single-node k3s + `spine` + `access = "admin"`.
   Member-facing DNS is day-2 (external-dns),
   not an MVP render.
-- **`border`** (optional) — the machine owns upstream transit: upstream
-  peers, transit tunnels, owned-prefix filtering, optional NDP. A border is
-  **not automatically a spine**, gets **no automatic admin DNS**, and a
-  spine is **not automatically a border**; public endpoints imply neither.
-  Border is an external route-exchange policy, not automatically a public
-  WAN role: it supplies no public addresses, NAT, default route, or general
-  fabric transit. A border leaf stays non-transit for ordinary fabric
-  routes. Kubernetes leaves can originate private pod/VIP pools without a
-  border; use border only when selected prefixes must cross the fabric
-  boundary through an upstream router or a transit tunnel. Automatic adjacency is instance-scoped: spines in
+There is **no border** (D82): no upstream BGP session, no owned
+prefixes, no transit tunnel. The fabric carries inside traffic only; a
+cluster's public addresses are entries of the [`edge`](edge.md) service.
+Automatic adjacency is instance-scoped: spines in
   different routed-fabric instances never auto-peer. Separate instances
   are hard trust-domain boundaries and need deliberate external routing.
 
@@ -54,8 +48,7 @@ replaces them.
 
 Every machine has stable loopback `/32` and `/128` addresses. Every
 adjacency in the derived graph — leaf↔spine, spine↔spine — gets exactly
-one point-to-point WireGuard interface with one peer; a transit tunnel
-is a second, separate interface (below). This
+one point-to-point WireGuard interface with one peer. This
 preserves cryptokey correctness and kernel ECMP across interfaces.
 Each adjacency has one **link contract** (D73): `sources`, what the
 peer may announce on the link (and its link address), and
@@ -64,16 +57,14 @@ address). `AllowedIPs` is both outbound peer selection and the inbound
 source ACL, and it is exactly `sources`: that includes the transit
 prefixes a spine readvertises. The FRR filters and the guard table read
 the same two sets, so the three cannot drift. No fabric link carries a
-0/0 ACL. Multiple NAT borders do not share
-conntrack state by default, so existing-flow failover requires a separate
-state mechanism (D56).
+0/0 ACL.
 
 As the native profile (D58), routed-fabric publishes the generic
 `node_transport` export (schemaVersion 1) with
 `native.routeExchange = local-router`, the allocated host ASN, and the
 `internalLoadBalancer` + `nodePort` exposure capabilities; the
 provider-specific `routed_fabric` export carries ASN, topology, adjacencies,
-ACL, `access`, and `border`.
+ACL and `access`.
 FRR exchanges eBGP routes per address family, uses BFD on every fabric
 path, and installs accepted routes through Zebra. Cilium peers only with
 local FRR over `::1`; FRR rewrites its next hop before redistribution, and
@@ -102,8 +93,8 @@ A `loopback4Pool` change re-rolls only unpinned IPv4 loopbacks when `node4`
 is regenerated. A `transfer4Pool` change re-rolls only `transfer4`; a
 `portRange` change re-rolls only ports. These edits never re-roll the ULA,
 IPv6 loopbacks, transfer6, ASNs, or unrelated adjacency values. Addresses
-and prefixes are typed (D75): `ipv4`, `ipv6`, the pools, `ownedPrefixes`
-and an upstream's `address`. A pin with a prefix length or
+and prefixes are typed (D75): `ipv4`, `ipv6`, the pools
+A pin with a prefix length or
 a pool without one fails evaluation of the option; a pool with host bits
 set fails the canonical-CIDR assertion.
 
@@ -160,8 +151,8 @@ default. Two members that name the same site use the `site` profile (BFD
 keepalive/hold 10/30 seconds). Set `site` only on machines that share a
 LAN or a data centre. Set
 `adjacencies.<remote>.timerProfile = "site" | "wan"` to override the
-default; conflicting two-sided overrides fail eval. Border upstreams always
-use `wan`. No session uses DelayOpen: FRR 10.7.1 aborts with it when a peer comes
+default; conflicting two-sided overrides fail eval.
+No session uses DelayOpen: FRR 10.7.1 aborts with it when a peer comes
 back. Every session has a hard prefix limit per family: a neighbour that
 sends more is torn down alone and comes back by itself after five
 minutes. The limit of a fabric session is counted from what the session
@@ -204,8 +195,8 @@ port 4240). BGP and BFD of a fabric link answer only the
 peer's address on that link, sent to this end's address on it; BFD is
 single hop with TTL 255. UDP 4784 (multihop BFD) is closed on fabric
 links, and no `ttl-security` is rendered: on FRR 10.7.1 it turns the
-neighbor's BFD into multihop. Declared literal upstream peers keep their
-own rules. Nothing is opened globally.
+neighbor's BFD into multihop.
+Nothing is opened globally.
 
 Every member with an adjacency carries **the guard** (D73), one nftables
 table `inet routed-fabric-<instance>` with the same shape on a leaf and a
@@ -257,45 +248,13 @@ answers ARP for the fabric loopback on the underlay NIC.
 When another service turns on the NixOS forward filter on a spine (a
 NAT64 gateway), routed-fabric accepts transit between its links there.
 
-### Transit tunnels
+### No border (D82)
 
-A border brings outside traffic for its `ownedPrefixes` in by a BGP
-upstream session or by a **transit tunnel** (D77):
-
-```nix
-roles.spine.machines.home.settings.border = {
-  ownedPrefixes = [ "198.51.100.0/24" "2001:db8:100::/64" ];
-  transit.cloud = {};   # cloud has the public path
-};
-```
-
-The tunnel is its own WireGuard interface `rt…` between the **owner**
-(the border) and the **upstream** end (`cloud`), beside any fabric
-adjacency of the two. It is outside the fabric: no BGP, no transfer
-prefix, never trusted. Only the owner declares it; the upstream end is
-derived, with its own key pair per end and a shared port.
-
-- The upstream end routes the owned prefixes into the tunnel, its
-  WireGuard accepts only owned sources, and it forwards (that is why a
-  leaf there turns forwarding on). Its guard keeps our own sources out
-  of the tunnel: the fabric's addresses, every pod, Service and VIP
-  prefix of a member, and the owned prefixes
-  (`transit: our own source from outside`).
-- The owner takes any source from the tunnel and lets only owned
-  destinations in (`transit: outside reaches ownedPrefixes only`).
-  Outside traffic ends there: its own addresses, or VIPs its Cilium
-  delivers. It never goes on into the fabric (`from outside into a
-  fabric link`).
-- Replies from an owned prefix leave by the tunnel: a policy rule per
-  prefix to a table whose default is the tunnel (`return`, default on;
-  `table` and `priority` pin it).
-- TCP's MSS is clamped to the tunnel on both ends. `underlayMtu` and
-  `port` override the derived values.
-- The tunnel is a Cilium device (`node_transport` marks it `outside`),
-  but the kube guard, reverse-path accept and firewall matrix never
-  trust it. The strict reverse-path check skips the tunnel only.
-- A border without `upstreamPeers` gets a warning: nothing announces its
-  prefixes; the route to them is the operator's (H5).
+There is no border, no upstream BGP session and no transit tunnel. The
+fabric carries inside traffic only. A public address is an entry of the
+[`edge`](edge.md) service: the provider routes it to an edge border, which
+spreads it over edge tunnels to the nodes with a ready backend. A pool
+with `public = true` is no fabric space.
 
 Every WireGuard link has a key pair per end and a preshared key (D77):
 the key generator has one name on both ends, each in its own machine's
@@ -337,11 +296,6 @@ A session between two spines carries everything any member consumes or
 originates: the same set on both ends. The spine pair is the only path
 between leaves that hang on different dedicated spines, so their pod
 routes must cross it.
-Transit return tables never use `{0,200,201,253,254,255,2004,2005}` or
-collide with same-host netif or other return tables. Their rule
-priorities stay below 32766 and unique across fabric and netif rules.
-`border.transit.<upstream>.table` and `priority` pin explicit
-non-conflicting values when derived values are unsuitable.
 
 Node-owned `node-bgp` pools advertise only from their owner (and only when
 BGP delivery actually exists). The fabric enforces it too (D75): only the
@@ -351,18 +305,7 @@ session of a non-owner may not hand it to FRR. Every member still
 consumes it. `shared-bgp` pools advertise from every
 healthy eligible node and use ECMP. Ordinary clients receive
 fabric-pool LoadBalancer VIPs only; admin access explicitly receives pod
-and ClusterIP routes. External BGP
-peers and owned prefixes are declared in a machine's optional `border`
-attrset, not duplicated in cluster settings. A border announces its
-`ownedPrefixes` to an upstream and accepts only what the peer's
-`acceptedPrefixes` names (nothing by default). Nothing originates the
-owned prefixes into the fabric. None may be shorter than /8 or /16, nor
-overlap the fabric's pools or a cluster's pod or Service CIDRs. An
-`acceptedPrefixes` entry is a prefix optionally followed by `ge N` and
-`le N` (asserted: it goes verbatim into `frr.conf`). `ttlSecurity = true` turns
-on GTSM (`ttl-security hops 1`); the upstream must set it too. There is
-no session password: FRR reads it from `frr.conf`, which lives in the Nix
-store.
+and ClusterIP routes.
 
 Supported size: up to about 30 adjacencies on one machine (a spine with
 28 leaves and two spines). Ports and transfer /31s are drawn at random, so
@@ -387,7 +330,6 @@ endpoints.
 | --- | --- | --- |
 | `leaf`/`spine` graph, handshakes, RIB/FIB, MTU, spine HA failure and restore | proven | `routed-fabric` (`ROUTED_FABRIC_OK`) |
 | The guard: an outsider on the underlay and a rogue member | proven | `hostile-fabric` (`HOSTILE_FABRIC_OK`) |
-| Transit tunnels | proven | `routed-fabric-transit` (`ROUTED_FABRIC_TRANSIT_OK`) |
 | A member without its guard runs no routing daemon | proven | `routed-fabric-fail-closed` |
 | Native data plane and ClusterMesh on the fabric, both distros | proven | `<distro>-data-plane`, `<distro>-clustermesh*` |
 | A member join changes only its spines | built | nix-unit |

@@ -54,24 +54,6 @@
         destinations = strList "The link contract's destinations: what the peer is sent routes for, and this end's transfer address.";
       };
     };
-    # D77: a transit tunnel, a link outside the fabric
-    transitTunnel = t.submodule {
-      options = {
-        interface = str "The tunnel's WireGuard interface name.";
-        remote = str "The machine at the other end.";
-        owner = bool "Whether this machine is the owner (border.ownedPrefixes end) rather than the upstream end.";
-        generator = strList "The tunnel's shared port generator.";
-        keyGenerator = str "The tunnel's key-pair generator (same name on both ends).";
-        pskGenerator = str "The tunnel's preshared-key generator, shared by its two ends only.";
-        port = nullableInt "UDP listen port.";
-        mtu = nullableInt "Derived WireGuard MTU.";
-        endpoint = nullableStr "Remote endpoint when known; null dials out or waits.";
-        allowedIPs = strList "WireGuard crypto ACL: 0/0 on the owner, the owner's prefixes on the upstream end.";
-        owned = strList "The owner's prefixes the tunnel carries.";
-        table = nullableInt "The owner's return policy table; null on the upstream end or without return.";
-        priority = nullableInt "The owner's return rule priority; null on the upstream end or without return.";
-      };
-    };
     link = t.submodule {
       options = {
         kind = str "Physical, VLAN, bond, or bridge.";
@@ -134,23 +116,11 @@
             ipv4 = nullableStr "Stable fabric IPv4 address.";
             ipv6 = nullableStr "Stable fabric IPv6 address.";
             loopback = str "Stable-address dummy interface.";
-            border = {
-              enabled = bool "Whether external transit is declared.";
-              ownedPrefixes = strList "Authorized external/fabric prefixes.";
-              upstreamPeers = fact (t.listOf t.attrs) [] "Declared external BGP peers.";
-              ndpInterfaces = strList "Interfaces with declared proxy-NDP intent.";
-            };
             adjacencies = lib.mkOption {
               type = t.attrsOf adjacency;
               default = {};
               inherit readOnly;
               description = "Declared routed adjacencies keyed by remote machine.";
-            };
-            transit = lib.mkOption {
-              type = t.attrsOf transitTunnel;
-              default = {};
-              inherit readOnly;
-              description = "Transit tunnels keyed by the machine at the other end (SPEC.md D77).";
             };
           };
         }

@@ -27,7 +27,7 @@ spreads each connection over every node that has a ready backend.
 | Entry address | A public address or block the provider routes to a border |
 | Border | The machine an entry address is routed to. It may be a kube node. Its uplink is **not** a Cilium device |
 | Backend node | A kube node that may run backends for public Services |
-| Edge tunnel | A WireGuard link border ↔ backend node that may carry outside sources (the D77 transit tunnel, one per pair) |
+| Edge tunnel | A WireGuard link border ↔ backend node that may carry outside sources (one per border and backend; it replaced the D77 transit tunnel, D82) |
 | Edge table | The border's route table for public addresses (a VRF), filled by BGP over the edge tunnels |
 
 ## 3. Entry address kinds
@@ -326,6 +326,6 @@ Open after slice 8:
 |---|---|
 | Proxy ARP and NDP for an on-link provider (§4 item 9) | not built |
 | The `bgp` entry kind | later, as before |
-| The old `border` option of `routed-fabric` (owned prefixes, upstream peers, transit tunnels) | still there; `<distro>-data-plane` and `routed-fabric-transit` use it. It goes when those suites move to `edge` |
+| The old `border` option of `routed-fabric` (owned prefixes, upstream peers, transit tunnels) | removed (D82); `<distro>-data-plane` sees the VIPs from a fabric spine outside the cluster, `routed-fabric-transit` is gone |
 | Health for `floating-ip` (§4 item 10) | with the `floating-ip` service |
 

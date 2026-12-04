@@ -153,8 +153,8 @@ in {
                 shared-bgp likewise requires the BGP plane and the
                 bgp-control-plane class; every healthy eligible node
                 advertises (FRR/upstream ECMP, ETP-Local withdrawal).
-                shared-bgp blocks must stay inside border-owned prefixes
-                when a border is declared (fleet-wide check, D8 round 16).
+                These pools are reached over the fabric; a public
+                address is an `edge` entry (specs/edge-ecmp.md).
               '';
             };
             owner = lib.mkOption {

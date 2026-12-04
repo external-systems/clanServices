@@ -214,32 +214,6 @@ in rec {
     byAsn = lib.groupBy (x: toString x.asn) (builtins.filter (x: x.asn != null) asnClaims);
     duplicateAsns = lib.filterAttrs (_: xs: builtins.length (lib.unique (map (x: x.who) xs)) > 1) byAsn;
 
-    # 7. shared-bgp ⊆ border-owned prefixes (D8 round 16): fires once any
-    # routed-fabric border export exists in the same inventory (the
-    # in-progress routed-fabric service publishes `borderOwnedPrefixes`
-    # on its routed_fabric export); vacuous until then. Consumed through
-    # parseScope only.
-    borderOwnedPrefixes = lib.concatMap (
-      scope: let
-        v = exports.${scope};
-      in
-        v.routed_fabric.border.ownedPrefixes or []
-    ) (builtins.attrNames exports);
-    sharedBgpOutside =
-      lib.concatMap (
-        c: let
-          sharedPools = lib.filterAttrs (_: p: p.delivery or null == "shared-bgp") (c.cluster.pools or {});
-          blocks = lib.concatMap (p: p.blocks or []) (builtins.attrValues sharedPools);
-          uncovered = builtins.filter (b: !lib.any (r: cidr.contains r b) borderOwnedPrefixes) blocks;
-        in
-          map (b: {
-            cluster = "${c.serviceName}/${c.instanceName}";
-            block = b;
-          })
-          uncovered
-      )
-      clusters;
-
     # 8. ClusterMesh group uniformity (D60): identical
     # maxConnectedClusters across every member (routing is always
     # native, D72).
@@ -424,13 +398,6 @@ in rec {
           )
           duplicateAsns
         )
-      }";
-    };
-
-    kube-cluster-shared-bgp-border-prefixes = {
-      assertion = borderOwnedPrefixes == [] || sharedBgpOutside == [];
-      message = "kube-cluster fleet check: shared-bgp pool blocks outside all routed-fabric border-owned prefixes (D8): ${
-        lib.concatMapStringsSep "; " (x: "${x.block} (${x.cluster})") sharedBgpOutside
       }";
     };
 

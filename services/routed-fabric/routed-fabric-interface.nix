@@ -40,18 +40,6 @@ in {
       default = "member";
       description = "Route-consumption access level.";
     };
-    border = {
-      enabled = lib.mkOption {
-        type = t.bool;
-        default = false;
-        description = "Whether external transit is configured.";
-      };
-      ownedPrefixes = lib.mkOption {
-        type = t.listOf t.str;
-        default = [];
-        description = "Prefixes authorized for external transit.";
-      };
-    };
     loopback = lib.mkOption {
       type = t.str;
       default = "";
@@ -122,36 +110,6 @@ in {
       );
       default = {};
       description = "Resolved per-remote adjacency facts keyed by remote machine.";
-    };
-    transit = lib.mkOption {
-      type = t.attrsOf (
-        t.submodule {
-          options = {
-            name = lib.mkOption {
-              type = t.str;
-              default = "";
-              description = "The tunnel's WireGuard interface name.";
-            };
-            port = lib.mkOption {
-              type = t.nullOr t.port;
-              default = null;
-              description = "UDP listen port.";
-            };
-            mtu = lib.mkOption {
-              type = t.nullOr t.ints.positive;
-              default = null;
-              description = "Derived WireGuard MTU.";
-            };
-            owner = lib.mkOption {
-              type = t.bool;
-              default = false;
-              description = "Whether this machine owns the tunnel's prefixes (the border end).";
-            };
-          };
-        }
-      );
-      default = {};
-      description = "Transit tunnels (SPEC.md D77), links outside the fabric, keyed by the machine at the other end.";
     };
   };
 }

@@ -527,32 +527,6 @@
       };
   };
 
-  # A routed-fabric border export plus a cluster exporting a shared-bgp
-  # fabric pool.
-  mkRouterPrefixExports = borderOwnedPrefixes: {
-    "rke2:prod:server:alpha".kube_cluster =
-      (mkKubeExport {
-        name = "prod";
-        ciliumId = 1;
-      })
-      // {
-        pools.fabric = {
-          scope = "cluster-global";
-          delivery = "shared-bgp";
-          blocks = [
-            "172.16.1.0/24"
-            "fd11:1::/64"
-          ];
-        };
-      };
-    "routed-fabric:fleet:member:gw1".routed_fabric = {
-      border = {
-        enabled = true;
-        ownedPrefixes = borderOwnedPrefixes;
-      };
-    };
-  };
-
   # --- ClusterMesh + transport fixtures (D58/D60) --------------------------
 
   apiserverDeploy = findObj "Deployment" "clustermesh-apiserver";
@@ -2181,7 +2155,6 @@ in {
       kube-cluster-mesh-peers = true;
       kube-cluster-mesh-vip-collisions = true;
       kube-cluster-node-in-two-clusters = true;
-      kube-cluster-shared-bgp-border-prefixes = true;
       kube-cluster-unique-bgp-asns = true;
       kube-cluster-unique-cilium-ids = true;
       kube-cluster-unique-names = true;
@@ -3404,34 +3377,6 @@ in {
     expected = {
       assertion = false;
       namesBoth = true;
-    };
-  };
-
-  # D8: shared-bgp ⊆ border-owned prefixes — fires once routed-fabric
-  # router export exists (campaign-B contract), vacuous before.
-  test_fleetCheckRouterPrefixes = {
-    expr = {
-      covered =
-        (kube.mkFleetChecks clanLib (mkRouterPrefixExports [
-          "172.16.0.0/12"
-          "fd11::/16"
-        ])).kube-cluster-shared-bgp-border-prefixes.assertion;
-      uncovered =
-        (kube.mkFleetChecks clanLib (mkRouterPrefixExports ["172.20.0.0/16"]))
-        .kube-cluster-shared-bgp-border-prefixes.assertion;
-      vacuous =
-        (kube.mkFleetChecks clanLib fleetExportsSeparateGroupsPass)
-        .kube-cluster-shared-bgp-border-prefixes.assertion;
-      namesCluster =
-        lib.hasInfix "rke2/prod"
-        (kube.mkFleetChecks clanLib (mkRouterPrefixExports ["172.20.0.0/16"]))
-          .kube-cluster-shared-bgp-border-prefixes.message;
-    };
-    expected = {
-      covered = true;
-      uncovered = false;
-      vacuous = true;
-      namesCluster = true;
     };
   };
 

@@ -107,15 +107,6 @@
       "DP-F18" = ["S02"];
       "DP-F16" = ["S03"];
     };
-    "services/routed-fabric/tests/vm/transit.nix" = {
-      "DP-F1" = ["T08"];
-      "DP-F24" = ["T00"];
-      "DP-F23" = ["T01"];
-      "DP-S6" = ["T02" "T03" "T04"];
-      "DP-F25" = ["T05"];
-      "DP-F26" = ["T06"];
-      "DP-F28" = ["T07"];
-    };
     "services/router/tests/vm/hostile.nix" = {
       "G29" = ["R01" "R02" "R03" "R04" "R17" "R19" "R20"];
       "DP-G6" = ["R05" "R06" "R07" "R08" "R10" "R11" "R12" "R14"];
@@ -131,7 +122,6 @@
     "services/nat-gateway/tests/vm/default.nix" = ["C01" "C02" "C04" "C06" "N01" "N02" "N03" "N04" "N05" "N06" "N07" "N08" "N09" "N10" "N11" "N12" "N13" "N14" "N15" "N16" "N17"];
     "services/netif/tests/vm/hostile.nix" = ["H13"];
     "services/routed-fabric/tests/vm/hostile.nix" = ["C01" "C02" "C03" "C04" "F04" "F27" "Z1" "Z3"];
-    "services/routed-fabric/tests/vm/transit.nix" = ["T00" "T01" "T02" "T03" "T04" "T05" "T06" "T07" "T08"];
     "services/router/tests/vm/hostile.nix" = ["R01" "R02" "R03" "R04" "R05" "R06" "R07" "R08" "R10" "R11" "R12" "R13" "R14" "R15"];
   };
 }

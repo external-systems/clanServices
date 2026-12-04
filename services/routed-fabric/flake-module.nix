@@ -43,11 +43,6 @@ in rec {
       imports = [./tests/vm/default.nix];
       clan = clan // {modules = clan.modules // {inherit (self.clan.modules) netif;};};
     };
-    # D77: transit tunnels, T00..T08 (owner O1)
-    routed-fabric-transit = {
-      imports = [./tests/vm/transit.nix];
-      inherit clan;
-    };
     # D73: a hostile actor against the guard and the link contracts
     hostile-fabric = {
       imports = [./tests/vm/hostile.nix];

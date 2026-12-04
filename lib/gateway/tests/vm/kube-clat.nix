@@ -66,6 +66,8 @@
   echo = import ./echo.nix;
   plain = import ../../../kube-cluster/tests/vm/data-plane.nix {
     inherit inputs distro;
+    # the router is a plain host on the IPv6-only underlay
+    routerOnFabric = false;
     underlay =
       if service
       then "netif"
@@ -399,14 +401,6 @@
   };
 
   v6Endpoints = lib.mapAttrs (_: n: {settings.endpoint = underlay n;}) members;
-  v6Upstream = {
-    settings.border.upstreamPeers = [
-      {
-        address = "2001:db8:1::3";
-        asn = 65001;
-      }
-    ];
-  };
 in
   lib.recursiveUpdate body {
     name = suiteName;
@@ -422,8 +416,8 @@ in
         // {
           underlay.roles.default.machines = lib.mapAttrs (_: n: {settings.host = underlay n;}) members;
           mesh.roles = {
-            spine.machines.alpha = lib.recursiveUpdate v6Endpoints.alpha v6Upstream;
-            leaf.machines.beta = lib.recursiveUpdate v6Endpoints.beta v6Upstream;
+            spine.machines.alpha = v6Endpoints.alpha;
+            leaf.machines.beta = v6Endpoints.beta;
           };
         };
     };

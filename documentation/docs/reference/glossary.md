@@ -91,12 +91,12 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
 - **netif** — inventory-owned, multi-instance/multi-link host attachments:
   physical/VLAN/bond/bridge links, addressing, routes, MTU, DNS, firewall
   trust, and endpoint/deploy-target exports, rendered through IfState.
-- **Fabric adjacency** — a derived leaf↔spine, spine↔spine, or
-  border↔upstream relationship; exactly one point-to-point WireGuard
+- **Fabric adjacency** — a derived leaf↔spine or spine↔spine
+  relationship; exactly one point-to-point WireGuard
   interface per adjacency, carrying API traffic, native pods, BGP, and BFD.
 - **routed-fabric** — the flat-L3 service owning the fabric: two topology
   roles (leaf/spine, renamed from member/hub in round 17, D59), orthogonal
-  per-machine `access`/`border` settings, the automatically derived
+  per-machine `access` setting, the automatically derived
   spine/leaf graph, FRR/BFD/Zebra, and fleet route
   consumption (renamed from fleet-routing in round 15; native Cilium
   profile per D58).
@@ -109,10 +109,8 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   rename): client adds fabric-pool LoadBalancer-VIP routes only; admin adds
   pod/ClusterIP routes; Kubernetes nodes install pod/VIP routes
   regardless (D49). Member DNS is day-2 (D22 amended).
-- **Fabric border** — the optional per-machine orthogonal attrset (D56)
-  for upstream transit: upstream BGP peers, owned-prefix filtering,
-  forwarding, optional NDP, authorized external/fabric transit; no
-  automatic admin DNS; a border need not be a spine and vice versa.
+- **Fabric border** — removed (D82). Public addresses enter by the
+  `edge` service; its border is an **edge border**.
 - **Routed spine** — a fabric machine in the `spine` role: automatically
   adjacent to every other spine, forwarding and readvertising between
   leaves with `next-hop-self`. Two spines are the HA default with no

@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D81 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D82 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -40,7 +40,7 @@ Rules:
 | --- | --- |
 | D61 | IfState is the only renderer of static host networking. It applies changes live. No systemd-networkd, no scripted network units. |
 | D72 | Native routing is the only data plane. Cilium tunnel mode and the `wireguard-mesh` service are removed. |
-| D59, D56 | A fabric has two roles: `leaf` and `spine`. The graph is derived: every spine pair is linked, every leaf links to its spines, leaves never link to leaves. `access` (what a machine may reach) and `border` (outside traffic) are separate switches. |
+| D59, D56 | A fabric has two roles: `leaf` and `spine`. The graph is derived: every spine pair is linked, every leaf links to its spines, leaves never link to leaves. `access` (what a machine may reach) is a separate switch. |
 | D47, D51 | Each link between two machines is its own WireGuard interface with one peer. Routing is eBGP with BFD in FRR. There is no iBGP and no route reflector. |
 | D64 | Fabric addresses, ASNs, ports and transfer prefixes are allocated by clan vars, not derived from names. |
 | D1, D42, T14 | Cilium does networking only. Its Gateway and Ingress controllers stay off. LoadBalancer addresses come from LB-IPAM pools only (T14 replaces D41's Node IPAM): private by default, public by a pool label, public Services always `externalTrafficPolicy: Local`. servicelb stays off. |
@@ -51,7 +51,8 @@ Rules:
 | Id | In plain words |
 | --- | --- |
 | D73, D75 | Each fabric link has one **link contract**. WireGuard's ACL, FRR's filters and one nftables guard table read it. The fabric is no trust zone. A withdrawn route fails closed (`unreachable`); it never follows the default route. |
-| D77 | Outside traffic for a border's prefixes arrives by a **transit tunnel**, its own link outside the fabric. Every link has its own key pair and a preshared key. |
+| D77 | Every fabric link has its own key pair and a preshared key. (Its transit tunnel is gone: D82.) |
+| D82 | The fabric has no border: no upstream BGP session, no owned prefixes, no transit tunnel. Public addresses enter by the `edge` service. |
 | D76 | A cluster always runs on a fabric. The API load balancer (HAProxy) listens on loopback only. Cluster ports open by source, from one firewall matrix. |
 | D74, D78 | Pods refuse connections from outside the cluster unless labelled `clan.lol/outside=allow`. A Service front answers only the sources in its `loadBalancerSourceRanges`. Join tokens carry the CA pin. Namespaces enforce Pod Security `baseline`. |
 | G25 | A router judges its own links only. The NixOS firewall stays on in every service. |

@@ -25,7 +25,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D81 | Repo-wide decisions | §2 below |
+| D1 to D82 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -35,7 +35,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `hostile-router`, `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D81
+## 2. Decisions D1 to D82
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -71,7 +71,7 @@ Where each id family lives:
 | D30 | planned | Hub to spoke API reach through ClusterMesh mirror Services `kube-api-<cluster>`. Not in code. Its VIP must not be offset 79. | kube | none |
 | D31 | revoked | external-dns as an optional component. Day-2. | kube | none |
 | D32 | revoked | OLM rejection record. | kube | none |
-| D33 | proven | Topology role (`leaf`, `spine`), `access` and `border` are independent. One machine joins one fabric instance in one role. A kube node may be any of them. | fabric | `routed-fabric` |
+| D33 | proven | Topology role (`leaf`, `spine`), `access` are independent. One machine joins one fabric instance in one role. A kube node may be any of them. | fabric | `routed-fabric` |
 | D34 | planned | Last three Kubernetes minors per distro; release tags only. Lives in external-systems/pkgs. Not checkable in this repo. | artifacts | none here |
 | D35 | built | Clan vars hold the bootstrap plane only: CAs, tokens, kubeconfigs, ClusterMesh material, HAProxy check material. Application secrets are day-2. | kube | `lib/kube-cluster/vars.nix`; no lint found |
 | D36 | superseded by D43 | Flux control-domain modes. | kube | see D43 |
@@ -94,7 +94,7 @@ Where each id family lives:
 | D53 | superseded by specs/netif.md | netif is multi-link and multi-instance. Still current here: a machine joins at most one `routed-fabric` instance. | netif, fabric | `specs/netif.md`; eval assertion |
 | D54 | proven | ClusterMesh: full peering by default inside one fabric instance. Selective peers are explicit, symmetric, not transitive, and bound the route policy. Separate fabric instances never mesh. | kube | `<distro>-clustermesh-selective` |
 | D55 | proven | The host firewall is nftables only. kube-proxy is off. Cilium's rules use iptables-nft (`install-iptables-rules = true`). | kube | `<distro>-data-plane` |
-| D56 | proven | Two roles, `leaf` and `spine`, no default. `access` and `border` are settings, not roles. A border is not a spine, not a gateway, not NAT. | fabric | `routed-fabric` |
+| D56 | proven | Two roles, `leaf` and `spine`, no default. `access` is a setting, not a role. | fabric | `routed-fabric` |
 | D57 | built | `clan.networkFacts`: versioned, non-secret, read-only facts per node. No nix-topology dependency. Revised by H9: schema version 1. | all | nix-unit; no VM suite |
 | D58 | built | `node_transport` is the only seam between a transport and the kube services. They never branch on a provider's name. Revised by D72 (no mode field), D71 (devices), D77 (`outside` interfaces), H9 (schema version 1). | fabric, kube | nix-unit (third-party transport, `services/k3s/tests/eval-tests.nix`) |
 | D59 | proven | Roles are `leaf` and `spine`. The graph is derived: every spine pair is adjacent; a leaf attaches every spine unless it names a subset. Revised by H9: schema version 1. | fabric | `routed-fabric` |
@@ -115,11 +115,12 @@ Where each id family lives:
 | D74 | proven | Guard table `inet kube-<instance>`: the pod and Service CIDRs are reached only by fabric links, pod links, loopback and declared inside links. The rke2 supervisor answers members only. | kube | `<distro>-hostile` |
 | D75 | proven | Fabric options are typed. `firewall.trust` is gone. Pinned loopbacks lie in their pool. A member originates only its own pools. The fabric's pools are `unreachable` until BGP says otherwise. | fabric | `routed-fabric-fail-closed`, `hostile-fabric` |
 | D76 | proven | `network.fabric` is required. HAProxy fronts bind loopback only. One firewall matrix by source; no link is trusted. | kube | `<distro>-hostile`; nix-unit `test_readmeQuickStart` |
-| D77 | proven | A transit tunnel is its own outside link (`border.transit`). A key pair per end and a preshared key per link. Consumption by pool. Export `fabric_origin`. | fabric | `routed-fabric-transit`; nix-unit `test_fabricOrigin` |
+| D77 | superseded by D82 | A transit tunnel was its own outside link (`border.transit`). Kept: a key pair per end and a preshared key per fabric link, consumption by pool, the export `fabric_origin`. The tunnel is gone (D82). | fabric | see D82 |
 | D78 | proven | Join tokens carry the CA pin. Pods refuse the outside unless labelled `clan.lol/outside=allow`. Service fronts answer their source ranges only. The init decider asks every member. Pod Security `baseline` and an audit log by default. | kube | `<distro>-hostile`, `<distro>-decider`, `rke2-cis` |
 | D79 | proven | The fabric origin is an allowed source of a Service front, never a default one. Under rke2's CIS profile a Cilium policy admits ClusterMesh peers. | kube | `router-kube` ("H21"); nix-unit `test_serviceSourcesFabricOrigin`. ClusterMesh under CIS is not booted |
 | D80 | proven | `cilium.version` picks one Cilium release that org-pkgs ships (`lib.cilium.versions`); the default is the org-pkgs default. It is set on the cluster, never per machine. An upgrade stages the new images on a node before the new manifest is applied. FRR keeps a restarting Cilium agent's routes for 300 s, the time Cilium advertises (`lib/kube-cluster/graceful-restart.nix`); fabric sessions keep 60 s. The upgrade suite names no release: it goes from the release just below the default to the default. | kube | `<distro>-cilium-upgrade`; nix-unit `test_ciliumVersion` |
 | D81 | built | The Cilium agent (9962), the operator (9963) and Envoy (9964) serve Prometheus metrics on host ports. No `ServiceMonitor`, no CRD. The node firewall keeps the ports closed until a row names the scraper. Hubble stays off (D1). | kube | probe run V (`specs/evidence/2026-12-03/`); nix-unit `test_yamlPlainScalarOverLines` |
+| D82 | built | routed-fabric has no border: no upstream BGP session, no owned prefixes, no transit tunnel, no proxy NDP. Outside traffic for a cluster enters by the `edge` service (`specs/edge-ecmp.md`): an entry on a border's uplink, spread over edge tunnels. A pool with `public = true` is no fabric space. Supersedes D77's tunnel, H5, H11, R7, R9 (part 2 plan §3.2). | fabric, edge | nix-unit `routed-fabric`; `<distro>-data-plane` (VIPs seen by a fabric spine outside the cluster); `<distro>-edge` |
 
 ## 3. Owner decisions H1 to H23
 
@@ -132,13 +133,13 @@ them as "SPEC.md H..".
 | H2 | superseded by H13 | NodePorts answer members only by default. | D78 |
 | H3 | proven | Inside links: the fabric's own, the CLAT and NAT64 links always, a router zone only with `fabric = true`. | D73, `hostile-fabric` |
 | H4 | proven | `access` is enforced on the spine. | D73, `hostile-fabric` |
-| H5 | built | routed-fabric does not originate `ownedPrefixes` into the fabric. A warning names a border without an upstream session. | D77 |
+| H5 | revoked | routed-fabric originated no `ownedPrefixes`. The border is gone (D82). | D77 |
 | H6 | proven | netif ignores DHCP classless routes unless a link opts in. | `specs/netif.md`, `netif-hostile` |
 | H7 | built | The README quick start evaluates. | nix-unit `test_readmeQuickStart` |
 | H8 | built | A rogue RA between two LAN neighbours is out of scope for the router. A documented limit. | `specs/gateway.md` |
 | H9 | built | Every export and fact schema is version 1. No migration. | code: every `schemaVersion = 1` |
 | H10 | built | The target design is the direction: allow-lists, not drop-lists. Open: fabric step 9, gateway step 7. | `specs/target-design.md` |
-| H11 | proven | A transit tunnel is its own outside link. | D77 |
+| H11 | superseded by D82 | A transit tunnel was its own outside link. The edge tunnel of the `edge` service replaces it. | D77 |
 | H12 | proven | A non-member never reaches a pod, also on a kube spine. | D78 (`clan-outside-to-pods`) |
 | H13 | proven | No custom eBPF. Every outside-facing Service is a LoadBalancer with source ranges. | D78, D79 |
 | H14 | proven | Pod Security: enforce `baseline`, warn `restricted`. | D78 |
@@ -173,9 +174,9 @@ decision above.
 | R4 | A hostname endpoint is an eval error. | D63 |
 | R5 | The fabric is no trust zone. | D63, D75 |
 | R6 | Per-adjacency overrides bind both ends. | D63 |
-| R7 | External transit ends on its border. Replaced by transit tunnels. | D77 |
+| R7 | External transit ends on its border. Replaced by the `edge` service: an entry ends on an edge border, never on the fabric. | D82 |
 | R8 | `maximum-paths` rendered once per family. | D63 |
-| R9 | A border accepts only `acceptedPrefixes`; GTSM per upstream peer. | D63 |
+| R9 | Revoked with the border (D82). An edge border takes no route from the provider. | D82 |
 | R10 | One shared prefix-list per distinct set. About 30 adjacencies per machine is the supported size. | D63 |
 | R11 | Pod route length comes from the cluster's `podMaskSizeV4/V6`. | D63 |
 
@@ -189,7 +190,7 @@ Decisions that conflict:
   `kube_cluster` version 4. H9 reset all of them to 1. The code says 1.
 - D11 says "`wireguard-mesh` is a supported tunnel transport". D72 removed it.
 - D47 and D51 allow a 0/0 crypto ACL on an external-transit adjacency.
-  D77 says no fabric link has one; only a transit tunnel does.
+  D77 said no fabric link has one; D82 removed the transit tunnel too.
 - D63 holds three layers that later rows replaced (`firewall.trust`,
   the forward filter, `externalTransit`). Read D73, D75, D77 first.
 - D66 says a 2-hour timeout and 24 suites. The code says 45 minutes and 57.

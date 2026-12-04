@@ -38,7 +38,7 @@ every leaf attaches to every spine by default (an explicit per-leaf spine
 subset is allowed), and leaves never peer with leaves. Two spines are the
 HA default with no arbitrary maximum; spines forward and readvertise
 between leaves, and leaves never provide transit. For every adjacency in
-the derived graph — leaf↔spine, spine↔spine, border↔upstream —
+the derived graph — leaf↔spine and spine↔spine —
 `routed-fabric` renders exactly one point-to-point WireGuard interface with
 one peer, deterministic transfer prefixes, and a deterministic
 instance/peer-derived name of at most 15 characters. There is no
@@ -206,10 +206,8 @@ Route consumption is the per-machine `access` switch, orthogonal to
 topology (D56) — `access = member` (the default) provides fabric transport
 and automatic native pod routes on Kubernetes nodes. `access = client` adds
 fabric-pool LoadBalancer-VIP routes only. `access = admin` adds explicit
-pod/ClusterIP route consumption. The optional per-machine `border` switch owns upstream
-transit — upstream peers, owned-prefix policy, forwarding, and optional
-NDP — and implies neither spine membership nor admin DNS; a spine need not
-be a border and vice versa.
+pod/ClusterIP route consumption. There is no border (D82): public
+addresses enter by the `edge` service, never by the fabric.
 
 Ordinary clients do not receive pod or ClusterIP routes, and
 `cluster.local` is never served to them. No cluster DNS is served to

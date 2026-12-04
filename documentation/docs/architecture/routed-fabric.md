@@ -2,7 +2,7 @@
 
 `routed-fabric` is the flat-L3 trust-domain clanService for Kubernetes and
 ordinary NixOS machines. It owns per-adjacency WireGuard,
-FRR/BFD/Zebra routing, access/border route policy, and fleet route
+FRR/BFD/Zebra routing, access-based route policy, and fleet route
 consumption (member-facing DNS is day-2, D22). It is the only transport
 (D72) and the **native Cilium profile** (D58): it publishes the generic
 `node_transport` export (schemaVersion 1) with
@@ -12,12 +12,11 @@ consumption (member-facing DNS is day-2, D22). It is the only transport
 
 > **Status.** Proven: the `leaf`/`spine` graph, transport and spine HA
 > (`routed-fabric`), the guard against an outsider and a rogue member
-> (`hostile-fabric`), transit tunnels (`routed-fabric-transit`) and fail
-> closed (`routed-fabric-fail-closed`). IfState
+> (`hostile-fabric`) and fail closed (`routed-fabric-fail-closed`). IfState
 > exclusively renders the static host configuration and applies changes
 > live; FRR/Zebra retains dynamic route ownership (D61).
 
-## Two topology roles, orthogonal access and border
+## Two topology roles and orthogonal access
 
 The service has **two topology roles**; every machine joins exactly one
 (D56, renamed D59):
@@ -44,37 +43,21 @@ membership, not topology:
   ClusterIP CIDR. The developer/admin profile; DNS for those IPs is
   day-2 (external-dns), not a fabric render.
 
-Whether a machine speaks to the **outside** is a second orthogonal,
-optional per-machine switch, `border` (D56): upstream BGP peers,
-transit tunnels (D77), owned-prefix filtering and optional NDP
-(proxy-NDP). A border ends outside traffic; it relays none. A border gets **no automatic admin
-DNS** — access still governs consumption.
-
-Topology, access, and border are fully orthogonal and composable: **a
-border need not be a spine, and a spine need not be a border**. Public
-endpoints do not imply either. Upstream transit is the `border` switch,
-spine placement is the `spine` role, and neither implies the other. Edge proxies on a border remain
-separate operator NixOS modules, never part of routed-fabric.
-
-A border is an **external route-exchange policy**, not automatically a
-public-WAN designation. It does not supply public addresses, NAT, a default
-route, member DNS, or general fabric transit. A border leaf still never
-readvertises ordinary fabric routes; only its explicitly authorized
-upstream policy is added. A Kubernetes leaf can originate private pod
-pools and Service VIPs without any border. Add border configuration only
-when selected prefixes must cross the fabric boundary through an upstream
-router. Public reachability additionally requires real upstream routing and
-correct source-return policy; `border` alone cannot make private addresses
-publicly reachable.
+There is **no border** (D82). The fabric carries inside traffic only: no
+upstream BGP session, no owned prefixes, no transit tunnel. A cluster's
+public addresses are entries of the [`edge`](../services/edge.md)
+service: the provider routes an entry to an edge border, which spreads it
+over edge tunnels (links outside the fabric) to the nodes with a ready
+backend. A pool with `public = true` is no fabric space.
 
 Automatic adjacency is **instance-scoped**. Spines in different
 routed-fabric instances never auto-peer, even when an operator informally
 calls them one domain. Separate instances are hard trust-domain boundaries;
-connecting them requires deliberate external routing through border and
-upstream policy, not another automatic fabric graph.
+connecting them requires deliberate routing outside the fabric, not
+another automatic fabric graph.
 
 Keep the terms apart: a **fabric spine** forwards/readvertises fabric
-traffic; a **border** owns upstream/external transit; a **default gateway**
+traffic; an **edge border** brings public addresses in; a **default gateway**
 is ordinary host routing (DHCP/RA addressing is a separate concern, owned
 by `netif`); **Kubernetes Gateway API** is a day-2 in-cluster ingress
 concern that clan never renders (D1/D2).
@@ -109,7 +92,7 @@ An all-spine fabric is still not a leaf-meshing topology; leaves never peer.
 Each fabric machine has stable dual-stack `/32` and `/128` addresses on a
 fabric loopback/dummy interface — the node InternalIPs, FRR router ID, and
 API/HAProxy transport addresses. For **every adjacency in the derived
-graph** (leaf↔spine, spine↔spine, border↔upstream) routed-fabric renders
+graph** (leaf↔spine, spine↔spine) routed-fabric renders
 exactly one point-to-point WireGuard interface with one peer and a
 deterministic instance/peer-derived name of at most 15 characters. There is
 no multi-peer interface and no second set of auxiliary routed interfaces.
@@ -136,9 +119,9 @@ Cilium has no BFD in 1.20, so its local session uses 3-second keepalive,
 9-second hold, 5-second connect retry, dialing only local FRR at `::1`
 without `localPort`. FRR enables reserved-range and martian-next-hop
 handling and rewrites the loopback next hop to the node's stable transport
-address before redistribution. Cluster-side `bgp.upstreamPeers` is gone:
-external peers belong in the machine's optional `border` attrset; fabric
-and cluster exports provide the facts to render both sides without
+address before redistribution. There is no external BGP peer on either
+side: public addresses enter by the `edge` service (D82). Fabric and
+cluster exports provide the facts to render both sides without
 duplicating addresses.
 
 ## AllowedIPs: crypto ACL and route policy together
@@ -184,19 +167,13 @@ following the default route.
 
 Two consequences:
 
-- **No fabric link carries outside sources.** Outside traffic for a
-  border's prefixes arrives by a **transit tunnel** (D77): its own
-  WireGuard link, outside the fabric, beside any fabric adjacency of
-  the same two machines. Only the border holds a 0/0 ACL, and only on
-  the tunnel; the upstream end accepts the owned prefixes only and keeps
-  the fabric's, the clusters' and the owned prefixes out of the tunnel
-  as sources.
-- **Internet ingress returns by the tunnel.** Replies from an owned
-  prefix take a policy table whose default is the tunnel, instead of
-  the host default route. **NAT
-  borders have no automatic conntrack sharing**: existing-flow failover
-  requires a separate state mechanism; new flows take whichever border
-  policy selects (D56).
+- **No fabric link carries outside sources.** There is no 0/0 ACL on
+  any link. Outside traffic for a cluster's public addresses arrives on
+  an edge border's uplink and reaches a node over an edge tunnel, which
+  is no fabric link (D82, [`edge`](../services/edge.md)).
+- **Replies leave where the request came in.** An edge backend sends a
+  reply from an entry address back to the entry's holder by a policy
+  table of the `edge` service, never by the fabric.
 
 Transport correctness is per adjacency (D51): every pair of endpoints must
 have at least one actually reachable side — private endpoints are fine when
@@ -210,9 +187,7 @@ Per-adjacency reachability is evaluated before peering is advertised.
 
 Two spines give fabric participants active-active forwarding via BFD/ECMP:
 both spines advertise the same prefixes, leaves install both paths, and BFD
-withdraws a failed spine's paths. **Upstream** active-active additionally
-requires the upstream side to ECMP (two BGP sessions, one per spine) — the
-fabric cannot unilaterally make a single upstream path active-active.
+withdraws a failed spine's paths.
 Transparent active-active default gateway for ordinary non-fabric LAN
 clients is **out of MVP**: it requires either client-side routing or an
 L2/VRRP-like mechanism, and neither is rendered by routed-fabric (D51).
@@ -230,8 +205,7 @@ install remote pod-pool blocks and advertised VIPs regardless of `access`
 — Cilium native routing delegates non-local pod traffic to the kernel FIB
 (D49); ClusterIPs stay eBPF-local to each node and are never routed there.
 Ordinary clients never receive pod or ClusterIP routes, and `cluster.local`
-is never served to them. `border` changes what a machine may originate
-and transit — never what it automatically gets to consume.
+is never served to them.
 
 Every member consumes the other members' loopbacks **by pool** (D77): a
 host route (`/32`, `/128`) out of the loopback pools, not one entry per
@@ -268,7 +242,7 @@ keyed by Linux name with MTU, one `directRoutingDevice`,
 `native.routeExchange = local-router`
 (daemon-neutral), and the `internalLoadBalancer` + `nodePort` exposure
 capabilities. Its provider-specific `routed_fabric` export carries the
-ASN, topology, adjacencies, ACL, `access`, and `border` facts. Distro
+ASN, topology, adjacencies, ACL and `access` facts. Distro
 services never branch on service names — they see only `node_transport`.
 `cilium.helmValues` cannot set tunnel mode or contradict the derived
 devices, `directRoutingDevice`, MTU, or exposure. See
@@ -294,12 +268,8 @@ inventory.instances.fabric = {
   # no instance-level topology settings: the graph is derived from the
   # spine role plus each leaf's optional explicit spine subset
   roles = {
-    # spine slot + upstream transit: spine role + border (neither implies
-    # the other); every spine pair is automatically adjacent
+    # every spine pair is automatically adjacent
     spine.machines.hel-spine-1.settings = {
-      # no upstreamPeers and no transit: evaluation warns that nothing
-      # announces these prefixes (the route to them is the operator's)
-      border.ownedPrefixes = [ "203.0.113.0/24" "2001:db8:100::/48" ];
       endpointSources = [
         { service = "netif"; instance = "uplink-a"; }
       ];
@@ -315,11 +285,6 @@ inventory.instances.fabric = {
     # NAT site, client access: no reachable public endpoint; dials the
     # spines (default: all spines — no explicit subset needed)
     leaf.machines.site-b-client.settings.access = "client";
-    # upstream-only border: transit to the ISP, not a spine, no special
-    # access; explicit spine subset is allowed but defaults to all spines
-    leaf.machines.edge-2.settings = {
-      border.ownedPrefixes = [ "203.0.113.0/24" "2001:db8:100::/48" ];
-    };
   };
 };
 ```
@@ -333,8 +298,8 @@ and leaves do not make spines reachable by naming them in two places. Every
 leaf needs at least one reachable spine; two spines are the HA default,
 more an explicit tradeoff. The switches compose orthogonally:
 `kamrui-h1` is the canonical dual-shape — a single-node k3s cluster that
-holds the `spine` topology role with `access = "admin"` — while `edge-2`
-is a border without being a spine or gaining admin DNS.
+holds the `spine` topology role with `access = "admin"`. Public
+addresses are entries of the `edge` service, declared there.
 
 Clusters reference the fabric through `network.fabric`; see
 [Multi-cluster](multi-cluster.md) for the `mesh.peers` selective-peering
@@ -344,7 +309,7 @@ shape and the three-graph model.
 
 Evaluation must prove deterministic names and transfer prefixes, one peer
 per interface, AllowedIP/filter equivalence including transit prefixes,
-access/border policy, self-exclusion, spine reachability (≥1 reachable
+access policy, self-exclusion, spine reachability (≥1 reachable
 spine per leaf), NAT viability through spines, leaf-non-transit filtering,
 and collision detection.
 
@@ -354,5 +319,5 @@ shared-VIP dual-stack ECMP and withdrawal across two spines,
 **spine/leaf HA ECMP failure and restore**, **FRR reload/restart with a
 stable RIB/FIB**, node-bgp owner-only advertisement, client VIP-only
 isolation, admin pod/Service route access, no member-facing cluster DNS in
-the MVP, border upstream filtering, and spine/border/access orthogonality.
+the MVP, and spine/access orthogonality.
 The IfState base also proves live convergence without reboot (D61).

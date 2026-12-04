@@ -112,18 +112,6 @@ in {
                     instance = "underlay";
                   }
                 ];
-                border = {
-                  ownedPrefixes = [
-                    "198.51.100.0/24"
-                    "2001:db8:100::/64"
-                  ];
-                  upstreamPeers = [
-                    {
-                      address = "192.168.1.254";
-                      asn = 64500;
-                    }
-                  ];
-                };
               };
               spine-b.settings.endpointSources = [
                 {
@@ -288,9 +276,7 @@ in {
             beta.wait_until_succeeds("ping -M do -c 1 -W 2 -s 1372 ${stable.spine-a.ipv6}", timeout=60)
             beta.fail("ping -M do -c 1 -W 2 -s 1373 ${stable.spine-a.ipv6}")
 
-        # BGP is exposed on the fabric but not on the underlay. (Replies of
-        # a border's owned prefixes leave by a transit tunnel: the
-        # routed-fabric-transit suite, T01.)
+        # BGP is exposed on the fabric but not on the underlay.
         with subtest("BGP exposure"):
             spine_a.succeed("ss -ltn | grep -E '(\\*|0\\.0\\.0\\.0):179 ' >/dev/null")
             beta.succeed("timeout 2 bash -c 'echo > /dev/tcp/${spineABeta}/179'")

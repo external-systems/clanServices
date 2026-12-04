@@ -3,8 +3,9 @@
 Routed, dual-stack host networking with one WireGuard interface per
 fabric adjacency and one FRR routing stack per machine. Spines forward
 and readvertise; leaves do not provide transit. Orthogonal `access`
-controls route consumption and optional `border` configuration controls
-external transit.
+controls route consumption. The fabric carries inside traffic only:
+outside traffic for a cluster's public addresses enters by the `edge`
+service (D82).
 
 This service is the **native Cilium transport** (D58): Cilium native
 routing, `local-router` route exchange (daemon-neutral — never
@@ -20,8 +21,8 @@ schemaVersion 1. IfState owns the loopback, per-adjacency WireGuard
 links, static policy routes/rules, and forwarding sysctls; FRR/Zebra owns
 dynamic routes. The suite `routed-fabric` (two spines, three leaves)
 proves transport, RIB/FIB, MTU, and spine HA failure/restore;
-`hostile-fabric`, `routed-fabric-transit` and `routed-fabric-fail-closed`
-prove the guard, the transit tunnels and fail closed.
+`hostile-fabric` and `routed-fabric-fail-closed` prove the guard and
+fail closed.
 
 ## Inventory
 
@@ -50,33 +51,17 @@ and ClusterIP routes. The spine enforces it: a member reaches only what it
 is sent routes for. A `node-bgp` pool is originated by its owner only.
 No member-facing DNS service is rendered.
 
-`border.ownedPrefixes` with `border.upstreamPeers` (BGP sessions) or
-`border.transit` (tunnels) brings outside traffic to a border,
-independently of spine membership. Owned prefixes end on the border;
-nothing originates them into the fabric. They are no shorter than /8 or
-/16 and overlap neither the fabric's pools nor a cluster's pod or Service
-CIDRs. No option adds a prefix to one adjacency (DP-F9): a link
-contract is the routes of its two ends.
-
-A transit tunnel (`border.transit.<upstream> = {}`, D77) is its own
-WireGuard link between the border (the owner) and the member with the
-public path (the upstream end), beside any fabric adjacency of the two.
-It is outside the fabric: no BGP, no transfer prefix, never trusted. The
-upstream end is derived: it routes the owned prefixes into the tunnel,
-its WireGuard accepts only owned sources, its guard keeps the fabric's,
-the clusters' and the owned prefixes out of the tunnel as sources, and it
-forwards. On the owner the tunnel reaches owned prefixes only, and with
-`return = true` (default) replies from an owned prefix leave by the tunnel
-(a policy table; `table` and `priority` pin it; reserved kernel/Cilium
-tables, netif collisions and priorities at or above 32766 are rejected).
-TCP's MSS is clamped to the tunnel on both ends.
+No option adds a prefix to one adjacency (DP-F9): a link contract is the
+routes of its two ends. There is no border, no upstream BGP session and
+no transit tunnel (D82): a public address is an `edge` entry
+(`services/edge`), and a pool with `public = true` is no fabric space.
 
 `settings.site` is unset by default. Two members that name the same site
 get the `site` timer profile (BFD 300 ms x3); every other pair gets `wan`
 (BFD 1000 ms x5 plus BGP 10/30 seconds). Set it only on machines that
 share a LAN or a data centre.
 `adjacencies.<remote>.timerProfile` overrides the default symmetrically.
-Upstreams use `wan`. No session uses DelayOpen (FRR 10.7.1 aborts with it). Every session has
+No session uses DelayOpen (FRR 10.7.1 aborts with it). Every session has
 a hard prefix limit per family: a neighbour past it is torn down alone
 and returns after five minutes (`maxServiceRoutes` sizes a fabric
 session for a cluster's LoadBalancer addresses; the Cilium session
@@ -89,8 +74,7 @@ deploy only reloads FRR.
 A leaf tags what it learns `no-export`. Plain `bfd` accompanies each profile, site defaults stay
 implicit, and `use-underlays-nexthop-weight` is explicit; unchanged reloads
 have an empty dry-run diff and preserve peer uptimes and the immediate RIB.
-BGP/BFD answer a link's peer address only, and declared literal upstream
-source addresses, never globally. The fabric links are never trusted
+BGP/BFD answer a link's peer address only, never globally. The fabric links are never trusted
 interfaces. Every member carries one guard table: a link carries only its
 contract, a fabric address never leaves by another link, and the fabric's
 pools are `unreachable` routes until BGP says otherwise. FRR waits for the
@@ -136,13 +120,11 @@ Per machine: `peer.hosts` (stable dual-stack fabric addresses),
 `service`/`instance` identity, `internalLoadBalancer` + `nodePort`; datapath interfaces keyed by actual
 Linux interface name, each with its MTU; exactly one
 `directRoutingDevice`), and `routed_fabric` (schemaVersion 1, D59 —
-per-node ASN, stable addresses, leaf/spine topology, access, border
-facts, loopback, per-adjacency interface/transfer-prefix/MTU/port/
+per-node ASN, stable addresses, leaf/spine topology, access, loopback, per-adjacency interface/transfer-prefix/MTU/port/
 endpoint/AllowedIPs facts). No secrets are exported.
 
 The same generation command creates one WireGuard key pair per link end
-and one preshared key per link (D77), for fabric adjacencies and transit
-tunnels alike, so one link's keys rotate alone. Public keys and
+and one preshared key per link (D77), so one link's keys rotate alone. Public keys and
 allocations are non-secret and are not deployed; private keys deploy only
 to their owner, a preshared key only to the link's two ends.
 
@@ -151,7 +133,6 @@ to their owner, a preshared key only to the link's two ends.
 ```console
 vm-test routed-fabric --remote --quiet   # hermetic VM suite on euc-hel-0
 vm-test hostile-fabric --remote --quiet  # a hostile actor against the guard
-vm-test routed-fabric-transit --remote --quiet
 vm-test routed-fabric-fail-closed --remote --quiet
 nix build .#checks.x86_64-linux.coverage
 ```
@@ -163,5 +144,5 @@ setting `modes = [ "developer" ]` limits this instance to those modes.
 In the others the machine has none of its units, links, firewall rules
 or sysctls; its secrets, exports and facts stay. Empty means every mode.
 The service needs IfState, so a machine with a NetworkManager mode must
-name the modes. A leaf may be limited to some modes. A spine and a border must stay in every mode: other machines route through them.
+name the modes. A leaf may be limited to some modes. A spine must stay in every mode: other machines route through them.
 (`specs/netif.md` N4.)
