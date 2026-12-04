@@ -409,6 +409,53 @@ in {
             beta.succeed("diff -u /tmp/rib.before /tmp/rib.after")
             beta.succeed("diff -u /tmp/fib.before /tmp/fib.after")
             print("ROUTED_FABRIC_SPINE_HA_OK")${netifPhase}
+
+        with subtest("a fabric link that flaps gets its addresses and its sessions back (DP-F18)"):
+            link = alpha.succeed("ip -o link show | grep -oE 'rf[0-9a-f]{13}' | head -n1").strip()
+            addresses = f"ip -o addr show dev {link} | awk '{{print $4}}' | sort | tr '\\n' ' '"
+            before = alpha.succeed(addresses)
+            assert len(before.split()) == 3, f"{link} holds {before!r}: a /31, a /127 and a link-local are expected"
+            for attempt in range(3):
+                alpha.succeed(f"ip link set {link} down; sleep 1; ip link set {link} up")
+                back = seconds_until(alpha, "vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", limit=90)
+                assert back is not None, f"flap {attempt + 1}: the sessions of alpha did not come back"
+                after = alpha.succeed(addresses)
+                assert after == before, f"flap {attempt + 1}: {link} holds {after!r}, before the flap {before!r}"
+                print(f"FINDING relink flap {attempt + 1}: all four sessions back after {back} s")
+            alpha.succeed("journalctl -b -u 'routed-fabric-*-relink.service' --no-pager | grep 'its addresses are back' >/dev/null")
+            print("ROUTED_FABRIC_RELINK_OK")
+
+        with subtest("a planned FRR restart on a spine loses nothing: fabric-drain moves traffic away first (DP-F22)"):
+            beta.wait_until_succeeds(
+                "test \"$(ip route show ${stable.alpha.ipv4} | grep -c 'via ')\" -eq 2", timeout=240
+            )
+            assert spine_b.succeed("fabric-drain status").strip() == "serving"
+            # 400 pings, 50 ms apart: 20 s around the restart
+            beta.succeed("ping -i 0.05 -c 400 -W 1 ${stable.alpha.ipv4} > /tmp/drain.ping 2>&1 &")
+            beta.succeed("sleep 3")
+            spine_b.succeed("systemctl restart frr")
+            spine_b.succeed("journalctl -b -t fabric-drain --no-pager | grep drained >/dev/null")
+            beta.succeed("sleep 22")
+            summary = beta.succeed("grep 'packets transmitted' /tmp/drain.ping")
+            received = int(summary.split(" received")[0].split()[-1])
+            print(f"FINDING drain: {summary.strip()}")
+            assert received >= 399, f"a planned restart of spine-b lost {400 - received} of 400 packets: {summary}"
+            # FRR is back clean: the drain lived in the running configuration only
+            spine_b.wait_until_succeeds(
+                "vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^6$' >/dev/null",
+                timeout=240,
+            )
+            assert spine_b.succeed("fabric-drain status").strip() == "serving"
+            assert spine_b.succeed("systemctl is-active fabric-drain.service").strip() == "active"
+            # by hand: on, then off
+            spine_b.succeed("fabric-drain on")
+            assert spine_b.succeed("fabric-drain status").strip() == "drained"
+            spine_b.succeed("fabric-drain off")
+            assert spine_b.succeed("fabric-drain status").strip() == "serving"
+            spine_b.wait_until_succeeds(
+                "vtysh -c 'show bfd peers brief' | grep -c ' up' | grep '^6$' >/dev/null", timeout=120
+            )
+            print("ROUTED_FABRIC_DRAIN_OK")
         print("ROUTED_FABRIC_OK")
     except Exception:
         for machine in machines:
