@@ -301,8 +301,11 @@
             ${pkgs.gnused}/bin/sed 's/^/${guardsName}: restored: /' "$work/created"
           fi
           # a custom resource whose CRD is not there yet is the apply
-          # unit's to wait for; every other error is one
-          if ${pkgs.gnugrep}/bin/grep -v -e 'AlreadyExists' -e 'already exists' -e 'no matches for kind' -e 'ensure CRDs are installed' "$work/errors" | ${pkgs.gnugrep}/bin/grep . > "$work/real"; then
+          # unit's to wait for; every other error is one. A Service that
+          # exists is refused for its address ("is already allocated")
+          # before the API server looks at its name; a deprecation
+          # warning is no error.
+          if ${pkgs.gnugrep}/bin/grep -v -e 'AlreadyExists' -e 'already exists' -e 'is already allocated' -e '^Warning: ' -e 'no matches for kind' -e 'ensure CRDs are installed' "$work/errors" | ${pkgs.gnugrep}/bin/grep . > "$work/real"; then
             ${pkgs.gnused}/bin/sed 's/^/${guardsName}: restore: /' "$work/real" >&2
             failed=1
           fi

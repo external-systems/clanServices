@@ -260,11 +260,18 @@
                   f"{KUBECTL} wait --for=condition=Ready node/beta --timeout=10s",
                   timeout=600,
               )
-              alpha.wait_until_succeeds(
-                  f"{KUBECTL} get pod netif-beta -o jsonpath='{{.status.containerStatuses[0].restartCount}} {{.status.containerStatuses[0].ready}}'"
-                  " | grep -E '^[1-9][0-9]* true$' >/dev/null",
-                  timeout=600,
+              # The kubelet ends every pod before a planned shutdown (the
+              # kube drain, DP-F22), and nothing owns a bare pod: it stays
+              # ended. A workload's controller would start a new one; the
+              # probe pod is made again.
+              phase = alpha.succeed(f"{KUBECTL} get pod netif-beta -o jsonpath='{{.status.phase}}'").strip()
+              print(f"netif-beta after the planned reboot: {phase}")
+              alpha.succeed(f"{KUBECTL} delete pod netif-beta --wait=true --timeout=120s")
+              alpha.succeed(
+                  f"{KUBECTL} run netif-beta --image=busybox:1.36.1 --restart=Always "
+                  "--overrides='{\"spec\":{\"nodeName\":\"beta\"}}' -- sleep infinity"
               )
+              alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/netif-beta --timeout=60s", timeout=600)
               alpha.wait_until_succeeds(
                   f"{KUBECTL} wait -n kube-system --for=condition=Ready pod -l k8s-app=cilium --timeout=60s", timeout=300
               )
