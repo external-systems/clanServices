@@ -93,12 +93,17 @@ fabric, but not the WAN to the fabric.
 
 ## 5. The verifier and the lockdown
 
-- `clan-guard-verifier.service`: a loop, once a second. `Restart=always`,
+- `clan-guard-verifier.service`: a loop, three rounds a second (the
+  filter check every third round). `Restart=always`,
   `RestartSec=2`, no start limit. No unit is bound to
   `nftables.service`, and sshd is never stopped.
 - A guard table is missing (nftables stopped, the ruleset flushed, one
-  table deleted): the loop loads `inet clan-lockdown` and reloads
-  nftables, at most once in five seconds. When every table is back it
+  table deleted): the loop looks again 0.2 s later (a restart of
+  nftables.service leaves no table for a moment), then loads
+  `inet clan-lockdown` and reloads nftables, at most once in five
+  seconds. So the machine is closed about half a second after the guard
+  went, and a lockdown cuts the machine's own BGP and BFD sessions for
+  about a second: it closes the machine. When every table is back it
   deletes the lockdown table.
 - The lockdown table: input and forward hooks at priority -450, policy
   drop. Loopback, the sshd ports and ICMPv6 pass. It acts on the packet

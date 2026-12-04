@@ -116,7 +116,9 @@
         "$@" || true
       }
 
+      tick=0
       while true; do
+        tick=$((tick + 1))
         # A restart of nftables.service leaves no table for a moment: look
         # twice, 0.2 s apart, before the machine is closed. A lockdown
         # drops BFD on every link, so it is for a guard that stays away.
@@ -124,7 +126,8 @@
           lock "table $reason"
           restore systemctl reload-or-restart nftables.service
         ${lib.optionalString filterOn ''
-        elif ! clan-source-filter check ${filterConfig} >/dev/null 2>&1; then
+        # the filter check starts a program: every third round
+        elif [ $((tick % 3)) = 0 ] && ! clan-source-filter check ${filterConfig} >/dev/null 2>&1; then
           # A link that came up, or a filter that was detached: attach
           # at once. Only when that fails the machine closes.
           if clan-source-filter apply ${filterConfig} && clan-source-filter check ${filterConfig} >/dev/null; then
@@ -137,7 +140,7 @@
         else
           unlock
         fi
-        sleep 1
+        sleep 0.3
       done
     '';
   };

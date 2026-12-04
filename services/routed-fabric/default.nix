@@ -2570,8 +2570,9 @@
           "net.ipv4.conf.all.arp_announce" = lib.mkDefault 2;
         };
         # The shared guards (lib/guards). The forward table (DP-H1): a
-        # spine relays between fabric links; a leaf declares no pair, so
-        # it gives no transit whatever its tables say (DP-F2). The end
+        # spine relays between fabric links; a leaf relays nothing between
+        # them whatever its tables say (DP-F2). A declared inside link
+        # and the fabric forward to each other on any member. The end
         # of a transit tunnel forwards between the tunnel and any link:
         # the guard table judges the sources and destinations. The guard
         # table is verified (DP-H3): while it is missing the machine is
@@ -2581,7 +2582,13 @@
           tables = lib.optional guard "inet routed-fabric-${instanceName}";
           forward = {
             groups =
-              {fabric = interfaceNames;}
+              {
+                fabric = interfaceNames;
+                # links whose owner declared them inside the fabric (a
+                # router's fabric zone, a translator's link): their hosts
+                # cross the fabric through this member
+                inside = declaredInside;
+              }
               // lib.optionalAttrs (transitNames != []) {
                 transit = transitNames;
                 any = ["*"];
@@ -2591,6 +2598,16 @@
                 from = "fabric";
                 to = "fabric";
               }
+              ++ [
+                {
+                  from = "inside";
+                  to = "fabric";
+                }
+                {
+                  from = "fabric";
+                  to = "inside";
+                }
+              ]
               ++ lib.optionals (transitNames != []) [
                 {
                   from = "any";

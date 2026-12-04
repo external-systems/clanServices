@@ -37,10 +37,12 @@ a pod, a cluster member or a fabric machine.
 A firewall table can go missing: someone stops nftables, flushes the
 rules or deletes a table. Without it the ports behind it would be open.
 
-- A loop checks once a second that every guard table is there.
+- A loop checks three times a second that every guard table is there.
 - If one is missing, it loads a lockdown table at once: only SSH,
   loopback and ICMPv6 pass. Then it reloads the firewall and lifts the
-  lockdown when everything is back. This takes about a second.
+  lockdown when everything is back. This takes about a second, and the
+  machine's own routing sessions drop for that second too: a missing
+  guard closes the machine.
 - SSH is never closed and sshd is never restarted, so a deploy can
   always get in.
 - If the source filter is detached, the loop attaches it again within a
