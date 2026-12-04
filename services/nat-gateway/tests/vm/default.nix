@@ -998,7 +998,7 @@ in {
             machine.succeed("systemctl is-active nat64-beacon.service")
             client.succeed(names_prefix(G2))
             # G3: the next start repairs it, and a flushed pool4 too
-            remade = "journalctl -b -u nat64-jool -o cat --no-pager | grep -cF 'pool4 is not the one range' || true"
+            remade = "journalctl -b -u nat64-jool -o cat --no-pager | grep -cF 'pool4 is not 192.0.0.2' || true"
             made = int(machine.succeed(remade).strip())
             for broken in ["true", "ip netns exec nat64 jool pool4 flush"]:
                 machine.succeed(broken)
