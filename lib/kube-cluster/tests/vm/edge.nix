@@ -517,7 +517,10 @@ in {
             before = drops(alpha, "inet edge", "border guard")
             arrived, left = forged_round("forged")
             dropped = drops(alpha, "inet edge", "border guard") - before
-            verdict("E30 a forged pod, member or tunnel source reaches no backend", left == 0 and arrived >= 3 and dropped >= arrived, f"{arrived} SYNs arrived on the uplink, {left} left the border; the guard dropped {dropped}")
+            # The captures judge: the SYNs arrived and none went on. The
+            # guard's counter is a note (a reload of the table resets it);
+            # that the guard is what stops them is the control's proof.
+            verdict("E30 a forged pod, member or tunnel source reaches no backend", left == 0 and arrived >= 3, f"{arrived} SYNs arrived on the uplink, {left} left the border; the guard counted {dropped}")
             border_chain_off(alpha, "guard")
             arrived, left = forged_round("forged-open")
             border_table_back(alpha)

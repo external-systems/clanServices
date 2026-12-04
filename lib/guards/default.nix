@@ -46,6 +46,19 @@
     )
     pairs;
 
+  dockerOn = config.virtualisation.docker.enable or false;
+  podmanOn = config.virtualisation.podman.enable or false;
+  # "<name>: <port spec>" of every declared container port that is not
+  # published on loopback
+  publishedWide = lib.concatLists (
+    lib.mapAttrsToList (
+      name: container:
+        map (port: "${name}: ${port}") (
+          builtins.filter (port: !(lib.hasPrefix "127." port || lib.hasPrefix "[::1]:" port)) (container.ports or [])
+        )
+    ) (config.virtualisation.oci-containers.containers or {})
+  );
+
   forwardTable = "clan-forward";
   lockdownTable = "clan-lockdown";
   # The NixOS firewall's table is a guard on every machine: it stays on
@@ -243,12 +256,41 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    # Docker and Podman on a machine with guards (specs/host-services.md
+    # §7.2, §7.3). A container network may start a connection to any
+    # link; no pair leads INTO one, so a published port is closed to
+    # every other link, also one published by hand on every address.
+    # The machine's own sockets still reach its containers (output, not
+    # forward).
+    clanServices.guards.forward = lib.mkIf (dockerOn || podmanOn) {
+      groups = {
+        containers = ["docker*" "br-*" "podman*"];
+        anywhere = ["*"];
+      };
+      allow = [
+        {
+          from = "containers";
+          to = "anywhere";
+        }
+      ];
+    };
+    # A published port binds loopback unless the container says
+    # otherwise (Docker's own default is every address).
+    virtualisation.docker.daemon.settings.ip = lib.mkIf dockerOn (lib.mkDefault "127.0.0.1");
+
     clanServices.guards.rendered = {
       tables = guardTables;
       filter = filterSets;
     };
 
     assertions = [
+      {
+        # specs/host-services.md §7.2: a declared container publishes
+        # on loopback, or runs with the host's network and is then a
+        # host socket that every gate judges
+        assertion = publishedWide == [];
+        message = "clanServices.guards: these declared containers publish a port on an address that is not loopback: ${lib.concatStringsSep ", " publishedWide}. On a machine with guards a published port is closed to other links anyway. Publish on 127.0.0.1 or [::1], or give the container the host's network ('--network=host') and export it as a host service";
+      }
       {
         assertion = lib.all (pair: cfg.forward.groups ? ${pair.from} && cfg.forward.groups ? ${pair.to}) cfg.forward.allow;
         message = "clanServices.guards: forward.allow names a group that forward.groups does not define: ${

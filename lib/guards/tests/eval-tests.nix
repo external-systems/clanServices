@@ -3,11 +3,13 @@
   lib,
   pkgs,
 }: let
-  eval = guards:
+  eval = guards: evalWith guards {};
+  evalWith = guards: extra:
     (import "${pkgs.path}/nixos/lib/eval-config.nix" {
       inherit (pkgs.stdenv.hostPlatform) system;
       modules = [
         ../.
+        extra
         {
           system.stateVersion = lib.trivial.release;
           networking.nftables.enable = true;
@@ -44,6 +46,47 @@
   rules = config: lib.filter (line: line != "") (map lib.trim (lib.splitString "\n" config.networking.nftables.tables.clan-forward.content));
   failed = config: map (a: a.message) (lib.filter (a: !a.assertion && lib.hasPrefix "clanServices.guards" a.message) config.assertions);
 in {
+  # specs/host-services.md §7.2, §7.3: with Docker or Podman a
+  # container network may start connections, and no pair leads into
+  # one; Docker publishes on loopback by default; a declared container
+  # that publishes wider is an eval error.
+  test_containers = let
+    docker = evalWith {} {virtualisation.docker.enable = true;};
+    podman = evalWith {} {virtualisation.podman.enable = true;};
+    wide = evalWith {} {
+      virtualisation.docker.enable = true;
+      virtualisation.oci-containers.containers = {
+        open = {
+          image = "x";
+          ports = ["8080:80"];
+        };
+        local = {
+          image = "x";
+          ports = ["127.0.0.1:8081:80" "[::1]:8081:80"];
+        };
+      };
+    };
+  in {
+    expr = {
+      dockerOut = lib.any (lib.hasInfix ''iifname { "docker*", "br-*", "podman*" } counter accept comment "pair containers-anywhere"'') (rules docker);
+      dockerIn = lib.any (line: lib.hasInfix "oifname" line && lib.hasInfix "docker" line) (rules docker);
+      dockerBind = docker.virtualisation.docker.daemon.settings.ip;
+      podmanOut = lib.any (lib.hasInfix ''pair containers-anywhere'') (rules podman);
+      none = lib.any (lib.hasInfix "containers") (rules base);
+      wide = failed wide != [] && lib.hasInfix "open: 8080:80" (builtins.head (failed wide)) && !(lib.hasInfix "local:" (builtins.head (failed wide)));
+      clean = failed docker;
+    };
+    expected = {
+      dockerOut = true;
+      dockerIn = false;
+      dockerBind = "127.0.0.1";
+      podmanOut = true;
+      none = false;
+      wide = true;
+      clean = [];
+    };
+  };
+
   # DP-H1: default deny; one counted rule per declared pair that has
   # links on both sides; replies pass; the drop is counted.
   test_forwardTable = {

@@ -3589,6 +3589,134 @@ in {
 
   # The Cilium chart writes `controller-group-metrics` as a plain scalar
   # on the lines after its key (agent metrics on). The reader folds it.
+  # DP-K20 (specs/host-services.md §3): the three scrape objects are
+  # rendered together or not at all; the guard's exception alone would
+  # open every pod to the scraper. DP-K24: one egress deny per endpoint,
+  # by the NAMESPACE label; a service on a node is `host` and
+  # `remote-node`, one on a member its loopback.
+  test_hostServiceGuards = let
+    scrapers = ["192.168.77.3/32" "fd00:77::3/128"];
+    with' = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      podScrapers = scrapers;
+      podPorts = [8080 9100];
+      hostEndpoints = [
+        {
+          name = "remote-write";
+          port = 9090;
+          protocol = "tcp";
+          onNode = false;
+          address = {
+            ipv4 = "192.168.77.3";
+            ipv6 = "fd00:77::3";
+          };
+        }
+        {
+          name = "node-app";
+          port = 9191;
+          protocol = "tcp";
+          onNode = true;
+          address = {
+            ipv4 = "192.168.77.1";
+            ipv6 = "fd00:77::1";
+          };
+        }
+      ];
+    };
+    by = name: lib.findFirst (policy: policy.name == name) null with';
+    plain = kube.render.mkGuardPolicies {inherit manifestLabels;};
+    noOutside = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      outsidePolicy = false;
+      podScrapers = scrapers;
+      podPorts = [8080];
+    };
+  in {
+    expr = {
+      names = map (policy: policy.name) with';
+      guard = (by "clan-outside-to-pods").spec.ingressDeny;
+      labelled = (by "clan-scrape-pods").spec.ingressDeny;
+      inherit ((builtins.head (builtins.head (by "clan-scrape-ports").spec.ingressDeny).toPorts)) ports;
+      ping = (builtins.elemAt (by "clan-scrape-ports").spec.ingressDeny 1) ? icmps;
+      member = (by "clan-host-service-remote-write").spec.egressDeny;
+      node = map (rule: rule.toEntities) (by "clan-host-service-node-app").spec.egressDeny;
+      namespaceOnly = map (expression: expression.key) (by "clan-host-service-remote-write").spec.endpointSelector.matchExpressions;
+      plainNames = map (policy: policy.name) plain;
+      plainGuard = (builtins.head plain).spec.ingressDeny;
+      # without the guard there is nothing to make an exception in
+      noOutsideNames = map (policy: policy.name) noOutside;
+      gaps = kube.hostServices.outsidePorts [1 65535];
+    };
+    expected = {
+      names = ["clan-outside-to-pods" "clan-scrape-pods" "clan-scrape-ports" "clan-host-service-remote-write" "clan-host-service-node-app" "clan-pods-off-limits"];
+      guard = [
+        {
+          fromCIDRSet = [
+            {
+              cidr = "0.0.0.0/0";
+              except = ["192.168.77.3/32"];
+            }
+            {
+              cidr = "::/0";
+              except = ["fd00:77::3/128"];
+            }
+          ];
+        }
+      ];
+      labelled = [{fromCIDR = scrapers;}];
+      ports = [
+        {
+          port = "1";
+          endPort = 8079;
+          protocol = "TCP";
+        }
+        {
+          port = "8081";
+          endPort = 9099;
+          protocol = "TCP";
+        }
+        {
+          port = "9101";
+          endPort = 65535;
+          protocol = "TCP";
+        }
+        {
+          port = "1";
+          endPort = 65535;
+          protocol = "UDP";
+        }
+      ];
+      ping = true;
+      member = [
+        {
+          toCIDR = ["192.168.77.3/32" "fd00:77::3/128"];
+          toPorts = [
+            {
+              ports = [
+                {
+                  port = "9090";
+                  protocol = "TCP";
+                }
+              ];
+            }
+          ];
+        }
+      ];
+      node = [["host" "remote-node"]];
+      namespaceOnly = ["io.cilium.k8s.namespace.labels.clan.lol/to-remote-write"];
+      plainNames = ["clan-outside-to-pods" "clan-pods-off-limits"];
+      plainGuard = [{fromEntities = ["world"];}];
+      noOutsideNames = ["clan-pods-off-limits"];
+      gaps = [
+        {
+          port = "2";
+          endPort = 65534;
+          protocol = "TCP";
+        }
+      ];
+    };
+  };
+
   test_yamlPlainScalarOverLines = {
     expr = (import ../yaml.nix {inherit lib;}).fromYAML "data:\n  a: \"1\"\n  groups:\n    one\n    two\n  # a comment\n  b: x\nkind: ConfigMap\n";
     expected = {
