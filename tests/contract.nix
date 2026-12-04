@@ -59,7 +59,7 @@
       "D75" = ["F20"];
       "DP-F3" = ["F21"];
       "DP-F12" = ["F26"];
-      "DP-H3" = ["F27"];
+      "DP-H3" = ["F27" "F28" "F29"];
       "DP-F11" = ["S01"];
       "DP-F18" = ["S02"];
       "DP-F16" = ["S03"];
@@ -84,7 +84,7 @@
 
   pendingControls = {
     "lib/kube-cluster/tests/vm/hostile.nix" = ["K41" "K42" "K50" "K53" "K54"];
-    "services/nat-gateway/tests/vm/default.nix" = ["C01" "C02" "C04" "C06" "C08" "N01" "N02" "N03" "N04" "N05" "N06" "N07" "N08" "N09" "N10" "N11" "N12" "N13" "N14" "N15" "N16" "N17"];
+    "services/nat-gateway/tests/vm/default.nix" = ["C01" "C02" "C04" "C06" "N01" "N02" "N03" "N04" "N05" "N06" "N07" "N08" "N09" "N10" "N11" "N12" "N13" "N14" "N15" "N16" "N17"];
     "services/netif/tests/vm/hostile.nix" = ["H13"];
     "services/routed-fabric/tests/vm/hostile.nix" = ["C01" "C02" "C03" "C04" "F04" "F27" "Z1" "Z3"];
     "services/routed-fabric/tests/vm/transit.nix" = ["T00" "T01" "T02" "T03" "T04" "T05" "T06" "T07" "T08"];

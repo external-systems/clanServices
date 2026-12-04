@@ -74,8 +74,8 @@ in {
               # upstream session
               home.settings.border = {
                 ownedPrefixes = [owned4 owned6];
-                # 1396 - 96: a tunnel MTU of 1300, below the fabric links'
-                transit.cloud.underlayMtu = 1396;
+                # 1380 - 80: a tunnel MTU of 1300, below the fabric links'
+                transit.cloud.underlayMtu = 1380;
               };
             };
             leaf.machines.far.settings.spines = ["home"];

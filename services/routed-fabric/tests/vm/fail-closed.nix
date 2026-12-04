@@ -1,10 +1,15 @@
-# routed-fabric-fail-closed: a member that boots without its guard
-# table (design-routed-fabric §3.10, I14; SPEC.md D75). A unit deletes
-# the leaf's guard table right after nftables.service loaded it, which
-# stands in for a load that failed. FRR must not run, the kernel must
-# hold no BGP route, a fabric address must answer "No route to host"
-# (the unreachable aggregates), and FRR must start by itself once the
-# table loads, also after the unit's start-limit window.
+# routed-fabric-fail-closed: a member whose guard table is missing
+# (DP-F12, DP-H3; D75). Two layers, each proven:
+#
+#   the verifier   A unit deletes the leaf's guard table right after
+#                  nftables.service loaded it, which stands in for a load
+#                  that failed. The guard verifier puts it back within
+#                  seconds, and FRR starts by itself.
+#   FRR's check    With the verifier stopped and the table gone, FRR does
+#                  not run: no daemon, no BGP route, no session, and a
+#                  fabric address answers "No route to host" (the
+#                  unreachable aggregates). FRR keeps waiting, with no
+#                  start limit, and starts once the table is back.
 #
 #   hub   spine      leaf  leaf on hub, boots without its guard
 {
@@ -98,7 +103,22 @@ in {
     leaf.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=180)
 
     with state_dump_on_failure([hub, leaf]):
-        with subtest("boot without the guard: FRR does not run, no BGP route, no session"):
+        with subtest("boot without the guard: the verifier puts it back and FRR starts by itself (DP-H3)"):
+            back = seconds_until(leaf, "nft list table inet routed-fabric-fleet >/dev/null 2>&1", limit=60)
+            print(f"the guard table is back {back} s after the test looked")
+            assert back is not None, "the verifier did not put the guard table back"
+            leaf.wait_until_succeeds("journalctl -b -u clan-guard-verifier --no-pager | grep 'lockdown loaded' >/dev/null", timeout=30)
+            leaf.wait_until_succeeds("! nft list table inet clan-lockdown 2>/dev/null", timeout=30)
+            leaf.wait_for_unit("frr.service", timeout=180)
+            hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^2$' >/dev/null", timeout=180)
+            leaf.wait_until_succeeds(f"ping -c 2 -W 2 {stable['hub']['ipv4']}", timeout=60)
+            print("LEAF_GUARD_RESTORED_OK")
+
+        with subtest("without the verifier and the guard: FRR does not run, no BGP route, no session (DP-F12)"):
+            leaf.succeed("systemctl stop clan-guard-verifier.service")
+            leaf.succeed("systemctl stop frr.service")
+            leaf.succeed("nft delete table inet routed-fabric-fleet")
+            leaf.succeed("systemctl start --no-block frr.service")
             leaf.succeed("sleep 30")
             guard = leaf.execute("nft list table inet routed-fabric-fleet >/dev/null 2>&1")[0] == 0
             state = leaf.execute("systemctl is-active frr")[1].strip()
@@ -106,7 +126,7 @@ in {
             routes = leaf.succeed("ip route show proto bgp | wc -l; ip -6 route show proto bgp | wc -l").split()
             sessions = hub.succeed("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' || true").strip()
             links = leaf.succeed("wg show interfaces").split()
-            print(f"leaf 30 s after boot: guard table present={guard}; frr is {state}; routing daemons {daemons}; kernel BGP routes v4/v6 {routes}; hub sessions {sessions}; WireGuard links {len(links)}")
+            print(f"leaf 30 s after the start: guard table present={guard}; frr is {state}; routing daemons {daemons}; kernel BGP routes v4/v6 {routes}; hub sessions {sessions}; WireGuard links {len(links)}")
             # the WireGuard link is up: only the missing guard keeps FRR down
             assert links, "the leaf has no WireGuard link, so the subtest proves nothing"
             assert not guard, "the guard table is present"
@@ -123,18 +143,20 @@ in {
                 print(f"ping {address}: rc={code} {out.strip()}")
                 assert code != 0 and ("unreachable" in out.lower() or "no route" in out.lower()), out
 
-        with subtest("FRR keeps waiting past the start-limit window (200 s)"):
-            leaf.succeed("sleep 200")
+        with subtest("FRR keeps waiting: there is no start limit"):
+            leaf.succeed("sleep 100")
             state = leaf.execute("systemctl is-active frr")[1].strip()
             result = leaf.succeed("systemctl show -p Result --value frr").strip()
             restarts = leaf.succeed("systemctl show -p NRestarts --value frr").strip()
-            print(f"230 s after boot: frr is {state}, Result={result}, NRestarts={restarts}")
+            limit = leaf.succeed("systemctl show -p StartLimitIntervalUSec --value frr").strip()
+            print(f"130 s without the guard: frr is {state}, Result={result}, NRestarts={restarts}, StartLimitIntervalUSec={limit}")
             assert result != "start-limit-hit", "FRR hit its start limit and would never come back"
+            assert limit == "0", f"frr.service has a start limit: {limit}"
             assert state in ("activating", "failed", "inactive"), state
 
-        with subtest("the guard loads: FRR starts by itself and the fabric comes up"):
-            leaf.succeed("systemctl reload nftables")
-            leaf.succeed("nft list table inet routed-fabric-fleet >/dev/null")
+        with subtest("the verifier starts: the guard is back, FRR starts by itself and the fabric comes up"):
+            leaf.succeed("systemctl start clan-guard-verifier.service")
+            leaf.wait_until_succeeds("nft list table inet routed-fabric-fleet >/dev/null", timeout=30)
             recovered = seconds_until(leaf, "systemctl is-active frr | grep '^active$'", limit=180)
             print(f"frr active {recovered} s after the guard loaded")
             assert recovered is not None, "FRR did not start after the guard loaded"

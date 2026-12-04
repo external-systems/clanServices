@@ -1640,14 +1640,18 @@ in {
             outwards = client.execute("ip netns exec lan ping -c2 -W1 ${outsiderAddr}")[0]
             grown = counted(client, "clat-forward", table="clat") - before
             verdict("C08 a CLAT host forwards IPv6 for its CLAT only: a second link is not reachable through it, in either direction", inwards != 0 and outwards != 0 and grown == 4, f"outsider to the second link: rc={inwards}; second link to the outsider: rc={outwards}; clat-forward +{grown}")
-            # the negative proof: without the client's table the same pings pass
-            client.succeed("nft delete table inet clat")
+            # the negative proof: without the client's table and the shared
+            # forward table (its second layer) the same pings pass. The
+            # verifier would put both back within a second (DP-H3), so it
+            # is stopped for the proof.
+            client.succeed("systemctl stop clan-guard-verifier.service")
+            client.succeed("nft delete table inet clat; nft delete table inet clan-forward")
             try:
                 opened = (outsider.execute("ping -c2 -W1 2001:db8:d::2")[0], client.execute("ip netns exec lan ping -c2 -W1 ${outsiderAddr}")[0])
             finally:
                 client.succeed("systemctl restart nftables.service")
-            print(f"HOSTILE INFO C08 negative proof: without table inet clat the same pings end with rc={opened} (0, 0: the machine forwards between its links)")
-            assert opened == (0, 0), opened
+                client.succeed("systemctl start clan-guard-verifier.service")
+            control("C08 without the client's tables the same pings pass: the machine forwards between its links", opened == (0, 0), f"rc={opened}")
             client.succeed("ip link del lan0; ip netns del lan")
             outsider.succeed("ip -6 route del 2001:db8:d::/64")
             out = client.succeed(http("198.51.100.80")).strip()

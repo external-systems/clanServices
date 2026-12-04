@@ -969,10 +969,10 @@ in {
   };
 
   test_ciliumValuesMtu = {
-    # D58: the cluster-wide minimum interface MTU (the fake links are
-    # 1500 and 1400).
+    # DP-F16: 16 bytes under the cluster-wide minimum interface MTU
+    # (the fake links are 1500 and 1400).
     expr = ciliumConfigData."mtu";
-    expected = "1400";
+    expected = "1384";
   };
 
   test_ciliumValuesApiViaLocalHaproxy = {
@@ -1371,7 +1371,7 @@ in {
           "fk-alpha-2"
         ];
         directRoutingDevice = "fk-alpha-1";
-        mtu = 1400;
+        mtu = 1384;
         internalLoadBalancer = true;
         nodePort = true;
       };
@@ -1404,7 +1404,7 @@ in {
           "fk-alpha-1"
           "fk-alpha-2"
         ];
-        mtu = 1400;
+        mtu = 1384;
         port = 59999;
         topology = {
           region = "k3s";
@@ -1759,9 +1759,9 @@ in {
       directDevice = "fk-alpha-1";
       # Devices cover EVERY member's datapath interfaces (one cilium-config
       # serves all nodes); the MTU is the cluster-wide minimum (beta's
-      # 1400-underlay link derives 1300).
+      # 1400-underlay link is 1300), minus 16 (DP-F16).
       devices = "fk-alpha-1 fk-alpha-2 fk-beta-1 fk-beta-2";
-      mtu = "1300";
+      mtu = "1284";
     };
   };
 
@@ -1783,7 +1783,7 @@ in {
             "fk-alpha-2"
           ];
           directRoutingDevice = "fk-alpha-1";
-          mtu = 1300;
+          mtu = 1284;
           internalLoadBalancer = true;
           nodePort = true;
         };

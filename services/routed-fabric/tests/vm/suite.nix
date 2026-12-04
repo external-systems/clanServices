@@ -268,7 +268,7 @@ in {
             for machine in machines:
                 handshakes = machine.succeed("wg show all latest-handshakes").strip().splitlines()
                 assert handshakes and all(int(line.split()[-1]) > 0 for line in handshakes), handshakes
-                machine.succeed("ip link show | grep 'mtu 1404' >/dev/null")
+                machine.succeed("ip link show | grep 'mtu 1420' >/dev/null")
                 machine.fail("vtysh -c 'show ip route' | grep 'r>' >/dev/null")
                 machine.fail("vtysh -c 'show ipv6 route' | grep 'r>' >/dev/null")
 

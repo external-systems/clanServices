@@ -223,14 +223,25 @@ in {
         return drops(machine, "inet routed-fabric-fleet", comment)
 
 
+    GUARDS = ["inet routed-fabric-fleet", "inet clan-forward"]
+
+
     def guard_off(machine):
-        """For a positive control: the same attack without the guard."""
-        machine.succeed("nft delete table inet routed-fabric-fleet")
+        """For a positive control: the same attack without the guards. The
+        fabric's guard table and the shared forward table both refuse a
+        packet that is not the fabric's, and the verifier puts a missing
+        table back within a second (DP-H3). So the control stops the
+        verifier and removes both."""
+        machine.succeed("systemctl stop clan-guard-verifier.service")
+        for table in GUARDS:
+            machine.succeed(f"nft delete table {table}")
 
 
     def guard_on(machine):
         machine.succeed("systemctl reload nftables")
-        machine.succeed("nft list table inet routed-fabric-fleet >/dev/null")
+        for table in GUARDS:
+            machine.succeed(f"nft list table {table} >/dev/null")
+        machine.succeed("systemctl start clan-guard-verifier.service")
 
 
     def established(machine):
@@ -344,7 +355,7 @@ in {
             code, _ = outsider.execute(f"ping -c 3 -W 1 {stable['hub']['ipv4']}")
             guard_on(hub)
             forwarded = captured(hub, "cap-f05c")
-            control("F05..F07 without the spine's guard table it forwards the outsider into a fabric link and answers on its fabric address", forwarded and code == 0, f"{len(forwarded)} packets forwarded; ping of the hub's loopback rc={code}")
+            control("F05..F07/F28 without the spine's guard tables it forwards the outsider into a fabric link and answers on its fabric address", forwarded and code == 0, f"{len(forwarded)} packets forwarded; ping of the hub's loopback rc={code}")
 
         with subtest("outsider: a forged fabric source cannot enter the fabric through the spine"):
             for family, flag, key in [("IPv4", "", "ipv4"), ("IPv6", "-6", "ipv6")]:
@@ -716,7 +727,7 @@ in {
             print(f"FINDING A7 path-MTU errors seen on victim: {errors[:4]}")
             control("S03 the packets are too big for the spine's link to the rogue", code4 != 0 and code6 != 0, f"ping rc IPv4={code4} IPv6={code6}")
             for spine, link in [(hub, hub_rogue), (hub2, hub2_rogue)]:
-                spine.succeed(f"ip link set {link} mtu 1404")
+                spine.succeed(f"ip link set {link} mtu 1420")
             verdict("S03 'fragmentation needed' from the spine reaches the sender (IPv4)", "mtu" in out4.lower() and any("unreachable" in e or "need to frag" in e for e in errors), out4.strip().splitlines()[1] if len(out4.strip().splitlines()) > 1 else out4)
             verdict("S03 'packet too big' from the spine reaches the sender (IPv6)", "mtu" in out6.lower() or "too big" in out6.lower(), out6.strip().splitlines()[1] if len(out6.strip().splitlines()) > 1 else out6)
             victim.succeed("ip route flush cache; ip -6 route flush cache")
@@ -732,6 +743,9 @@ in {
             state = victim.execute("systemctl is-active frr")[1].strip()
             control("F26 FRR runs with its four sessions before the guard table is deleted", state == "active", f"frr is {state}")
             routes_before = int(victim.succeed("ip route show proto bgp | wc -l").strip())
+            # the verifier would put the table back: this is FRR's own
+            # check, the layer under it
+            victim.succeed("systemctl stop clan-guard-verifier.service")
             victim.succeed("nft delete table inet routed-fabric-fleet")
             victim.succeed("systemctl restart --no-block frr")
             victim.succeed("sleep 15")
@@ -741,9 +755,10 @@ in {
             print(f"FINDING I14 frr 15 s after a restart without the guard table: {state}, {daemons} routing daemons; kernel BGP routes before {routes_before}, after {routes_after} (zebra -r keeps them)")
             hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=120)
             verdict("F26 FRR does not run while the guard table is missing", state != "active" and daemons == "0", f"frr is {state}, {daemons} daemons")
-            # the guard comes back: FRR starts by itself, nobody resets a start limit
-            victim.succeed("systemctl reload nftables")
-            victim.succeed("nft list table inet routed-fabric-fleet >/dev/null")
+            # the verifier puts the guard back: FRR starts by itself,
+            # nobody reloads nftables by hand or resets a start limit
+            victim.succeed("systemctl start clan-guard-verifier.service")
+            victim.wait_until_succeeds("nft list table inet routed-fabric-fleet >/dev/null", timeout=30)
             recovered = seconds_until(victim, "systemctl is-active frr | grep '^active$'", limit=120)
             victim.wait_until_succeeds(
                 "vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null",
@@ -751,6 +766,25 @@ in {
             )
             victim.wait_until_succeeds(f"ping -c 2 -W 2 {stable['rogue']['ipv4']}", timeout=60)
             verdict("F26b with the guard back FRR starts by itself and the fabric recovers", recovered is not None, f"active {recovered} s after the guard loaded")
+
+        with subtest("DP-H3: a spine whose guard tables are deleted lets nothing in and puts them back"):
+            hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^6$' >/dev/null", timeout=180)
+            capture(hub, "cap-f28", hub_victim, "out", f"host {outsider_ip}")
+            # the verifier runs: this is the attack of F05 against a spine
+            # whose two guard tables are gone
+            for table in GUARDS:
+                hub.succeed(f"nft delete table {table}")
+            outsider.execute(f"ping -c 5 -i 0.3 -W 1 {stable['victim']['ipv4']}")
+            back = seconds_until(hub, " && ".join(f"nft list table {table} >/dev/null" for table in GUARDS) + " && ! nft list table inet clan-lockdown 2>/dev/null", limit=30)
+            forwarded = captured(hub, "cap-f28")
+            verdict("F28 with its guard tables deleted the spine forwards no outside packet into a fabric link", not forwarded, f"{len(forwarded)} packets forwarded")
+            fact("F29 the deleted guard tables are back and the lockdown is lifted", back is not None, f"after {back} s")
+            hub.succeed("journalctl -b -u clan-guard-verifier --no-pager | grep 'lockdown loaded' >/dev/null")
+            # the lockdown cuts the spine's own sessions for about a second
+            # (it closes the machine); they return by themselves
+            hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^6$' >/dev/null", timeout=180)
+            victim.wait_until_succeeds(f"ping -c 2 -W 2 {stable['rogue']['ipv4']}", timeout=60)
+            fact("F29 the fabric works again after the lockdown", True)
 
         # D77 (design §3.9, probes P3, P3b): every link has its own key
         # pair per end and its own preshared key, held by its two ends

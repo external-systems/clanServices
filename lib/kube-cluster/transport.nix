@@ -3,8 +3,8 @@
 # export — never provider service names or provider-specific exports.
 # This module validates the transport profile and derives the
 # Cilium-facing facts. Every transport is native routing (D72): Cilium
-# routing-mode native, native.routeExchange = local-router, MTU = the
-# minimum interface MTU.
+# routing-mode native, native.routeExchange = local-router, MTU = 16
+# bytes under the minimum interface MTU (DP-F16).
 #
 # Unsupported profiles (unknown route exchange, empty interface set,
 # directRoutingDevice not naming an exported interface, schemaVersion !=
@@ -12,6 +12,7 @@
 # consumable until implemented and tested (D58).
 {lib}: let
   inherit (builtins) attrNames;
+  fabric = import ./fabric.nix {inherit lib;};
 
   minOf = xs: lib.foldl' lib.min 65535 xs;
 
@@ -46,6 +47,10 @@ in {
         ++ lib.optional (
           mtus == [] || lib.any (m: !(m > 0)) mtus
         ) "every exported interface needs a positive MTU"
+        # the pods need 1280 (IPv6) and 16 bytes of room under the link
+        ++ lib.optional (
+          mtus != [] && minMtu > 0 && minMtu < 1296
+        ) "the smallest interface MTU is ${toString minMtu}: pods need 1296 at least (a pod MTU of 1280 plus 16, DP-F16). Raise the underlay MTU to 1376"
         ++ lib.optional (routeExchange != "local-router")
         "unsupported native.routeExchange ${builtins.toJSON routeExchange} (only local-router is implemented, D58)"
         ++ lib.optional (!(lib.elem directRoutingDevice ifaceNames))
@@ -60,8 +65,9 @@ in {
           directRoutingDevice
           minMtu
           ;
-        # Cilium MTU: the minimum interface MTU (D58, invariant 21).
-        mtu = minMtu;
+        # Cilium MTU: 16 bytes under the minimum interface MTU (DP-F16;
+        # ./fabric.nix `podMtu`).
+        mtu = fabric.podMtu minMtu;
         interfaces = sorted ifaceNames;
         # D77: the interfaces that carry only fabric sources; a transit
         # tunnel (`outside`) is a Cilium device but never trusted

@@ -383,15 +383,22 @@ in {
 
 
     def table_off(machine, table):
-        """For a positive control: the same attack without a guard table."""
+        """For a positive control: the same attack without a guard table.
+        The shared forward table refuses the same packets (a second
+        layer), and the guard verifier puts a missing table back within a
+        second (DP-H3). So the control stops the verifier and removes the
+        forward table too."""
+        machine.succeed("systemctl stop clan-guard-verifier.service")
         machine.succeed(f"nft delete table {table}")
+        machine.succeed("nft delete table inet clan-forward 2>/dev/null || true")
 
 
     def tables_on(machine):
         # nftables.service reloads only its own tables (no flushRuleset):
         # Cilium's rules stay
         machine.succeed("systemctl reload nftables")
-        machine.succeed(f"nft list table {KUBE_TABLE} >/dev/null && nft list table {FABRIC_TABLE} >/dev/null")
+        machine.succeed(f"nft list table {KUBE_TABLE} >/dev/null && nft list table {FABRIC_TABLE} >/dev/null && nft list table inet clan-forward >/dev/null")
+        machine.succeed("systemctl start clan-guard-verifier.service")
 
 
     try:
@@ -690,6 +697,8 @@ in {
             # a hostile root also removes its own guard: it would drop the
             # replies (a pod address is no source its contract knows), and a
             # SAFE would then prove nothing
+            # (and stops its verifier, which would put the guard back)
+            mallory.succeed("systemctl stop clan-guard-verifier.service")
             mallory.succeed(f"nft delete table {FABRIC_TABLE}")
             source = {"": fabric["mallory"]["ipv4"], "-6": fabric["mallory"]["ipv6"]}
 

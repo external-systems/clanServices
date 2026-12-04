@@ -38,6 +38,7 @@
       };
       remoteAsn = 4200000000 + index;
       nextHopSelf = timerProfile == "site";
+      prefixLimit = 64;
       maximumPaths = 8;
       import = routes;
       export = noRoutes;

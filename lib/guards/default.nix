@@ -111,7 +111,10 @@
       }
 
       while true; do
-        if reason=$(missing_table); then
+        # A restart of nftables.service leaves no table for a moment: look
+        # twice, 0.2 s apart, before the machine is closed. A lockdown
+        # drops BFD on every link, so it is for a guard that stays away.
+        if missing_table >/dev/null && sleep 0.2 && reason=$(missing_table); then
           lock "table $reason"
           restore systemctl reload-or-restart nftables.service
         ${lib.optionalString filterOn ''

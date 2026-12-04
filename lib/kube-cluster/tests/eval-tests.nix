@@ -2979,7 +2979,7 @@ in {
       nativeRouteExchange = nativeProfile.routeExchange;
     };
     expected = {
-      nativeMtu = 1404; # the minimum interface MTU
+      nativeMtu = 1388; # 16 under the minimum interface MTU (1404), DP-F16
       nativeDevices = [
         "wg-fleet-1"
         "wg-fleet-2"

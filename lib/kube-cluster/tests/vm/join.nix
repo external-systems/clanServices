@@ -98,9 +98,9 @@
     beta = "192.168.1.2/24";
   };
   # The netif link's declared path MTU, and what the fabric derives from
-  # it (routed-fabric adjacency MTU: path MTU minus 96; 1420 without netif).
+  # it (routed-fabric adjacency MTU: path MTU minus 80, DP-F16; 1420 without netif).
   pathMtu = 1500;
-  adjacencyMtu = pathMtu - 96;
+  adjacencyMtu = pathMtu - 80;
   # The fabric loopback that holds the node addresses.
   loopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
   endpointSources = [
@@ -182,7 +182,7 @@
                   node.succeed(f"ip -4 -o addr show dev eth1 | grep -F '{address}' >/dev/null")
                   node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
                   mtu = int(node.succeed(f"cat /sys/class/net/{adjacency[node.name]}/mtu"))
-                  assert mtu == ${toString adjacencyMtu}, f"{node.name}: {adjacency[node.name]} MTU {mtu}, expected ${toString pathMtu} - 96"
+                  assert mtu == ${toString adjacencyMtu}, f"{node.name}: {adjacency[node.name]} MTU {mtu}, expected ${toString pathMtu} - 80"
               print("NETIF_UNDERLAY_OK")
 
           with subtest("pods reach each other across nodes in both families, natively routed over the fabric adjacency"):

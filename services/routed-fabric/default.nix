@@ -155,6 +155,11 @@
         default = 8;
         description = "Maximum equal-cost paths retained for each fabric address family.";
       };
+      maxServiceRoutes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1024;
+        description = "The most LoadBalancer addresses a fabric session may carry in one family, when a cluster rides the fabric. It is part of each session's hard prefix limit (members, fabric origins, one pod block per node, this and a margin of 16, rounded up to a power of two, 64 at least): a neighbour that sends more is torn down alone and comes back by itself after five minutes (DP-F5). Raise it for a cluster with more LoadBalancer Services.";
+      };
       adjacencies = lib.mkOption {
         type = lib.types.attrsOf adjacencyOptions;
         default = {};
@@ -753,6 +758,12 @@
       ++ routes.services
       ++ routes.extra;
     spineTransitCidrs = cidrsOf spineTransitRoutes;
+    # DP-F3: the consumed contract, whole: the fabric's pools and
+    # everything any member consumes or originates (pod CIDRs,
+    # LoadBalancer blocks, advertised Service CIDRs, fabric origins). A
+    # destination in it never leaves by a link outside the fabric: not
+    # at boot, not with BGP down, not during a partial deploy.
+    contractCidrs = lib.unique (fabricPools."4" ++ fabricPools."6" ++ spineTransitCidrs);
 
     spineNames = lib.sort builtins.lessThan (builtins.attrNames (roles.spine.machines or {}));
     peerNames =
@@ -978,10 +989,32 @@
       remoteAsn = asnOf remoteName;
       nextHopSelf = ownRole == "spine";
       leaf = ownRole == "leaf";
-      # R3: the most prefixes this session can carry in one family
-      # that eval can count: every member's host route and one pod
-      # block per Kubernetes node
-      knownPrefixes = lib.length memberNames + lib.length kubernetesMachines;
+      # DP-F5: the most prefixes this session may carry in one family,
+      # from the contract: every member's host route, every fabric
+      # origin, one pod block per Kubernetes node and, with a cluster on
+      # the fabric, its LoadBalancer addresses (`maxServiceRoutes`); a
+      # small margin for a change in flight. Past it FRR tears this
+      # session down alone.
+      # The number is a power of two, 64 at least: a member that joins
+      # changes no other member's configuration until a step is crossed
+      # (D77).
+      prefixLimit = let
+        counted =
+          lib.length memberNames
+          + lib.length (lib.concatMap fabricOriginOf memberNames)
+          + lib.length kubernetesMachines
+          + (
+            if kubernetesMachines != []
+            then ownSettings.maxServiceRoutes
+            else 0
+          )
+          + 16;
+        step = limit:
+          if counted <= limit
+          then limit
+          else step (limit * 2);
+      in
+        step 64;
     };
 
     adjacencies = map mkAdjacency peerNames;
@@ -1182,7 +1215,6 @@
     addressFamilyMismatches = builtins.filter (adjacency: adjacency.addressFamilyMismatch) adjacencies;
     hostnameEndpoints = builtins.filter (adjacency: adjacency.hostnameEndpoint) adjacencies;
     portOverrideConflicts = builtins.filter (adjacency: adjacency.portOverrideConflict) adjacencies;
-    nearRouteLimit = builtins.filter (adjacency: adjacency.knownPrefixes * 5 >= frr.routeLimit * 4) adjacencies;
     timerOverrideConflicts = builtins.filter (adjacency: adjacency.timerOverrideConflict) adjacencies;
     inherit (ownSettings) border;
 
@@ -1457,11 +1489,17 @@
       # and never follows the default route. The guard's `egress` chain
       # is the second layer, and the only one for a bogus more-specific
       # route.
-      unreachableRoutes = map (prefix: {
-        to = prefix;
-        type = "unreachable";
-        preference = 4294967000;
-      }) (fabricPools."4" ++ fabricPools."6");
+      # DP-F3: an aggregate for every prefix of the contract, not only
+      # the pools. BGP's routes are more specific or have a lower
+      # metric, and so is the connected route of an origin's owner and a
+      # node's own pod block.
+      unreachableRoutes =
+        map (prefix: {
+          to = prefix;
+          type = "unreachable";
+          preference = 4294967000;
+        })
+        contractCidrs;
       # D77: the owner's replies from an owned prefix leave by the
       # tunnel (a policy table whose default is the tunnel, no `via`);
       # the upstream end routes the owner's prefixes into the tunnel.
@@ -1712,9 +1750,48 @@
         ++ spineTransitCidrs
         ++ lib.concatMap (transit: transit.owned) upstreamTransits
       );
+      # DP-F22 (T17, T18): the drain. `on`: BGP graceful-shutdown (every
+      # FRR peer lowers the preference of our routes with no rule of its
+      # own), three seconds for the peers to move, then the BFD profiles
+      # admin down, so a peer does not take FRR's stop for a failure.
+      # `off` undoes both; a restart of FRR does so as well.
+      fabricDrain = pkgs.writeShellApplication {
+        name = "fabric-drain";
+        runtimeInputs = [pkgs.frr pkgs.coreutils pkgs.gnugrep pkgs.util-linux];
+        text = ''
+          asn=${toString ownAsn}
+          bfd() { vtysh -c 'configure terminal' -c 'bfd' -c 'profile site' -c "$1" -c 'exit' -c 'profile wan' -c "$1"; }
+          case "''${1:-status}" in
+            on)
+              vtysh -c 'configure terminal' -c "router bgp $asn" -c 'bgp graceful-shutdown'
+              sleep 3
+              bfd 'shutdown'
+              logger -t fabric-drain drained
+              ;;
+            off)
+              vtysh -c 'configure terminal' -c "router bgp $asn" -c 'no bgp graceful-shutdown'
+              bfd 'no shutdown'
+              logger -t fabric-drain undrained
+              ;;
+            status)
+              if vtysh -c 'show running-config' | grep 'bgp graceful-shutdown' >/dev/null; then
+                echo drained
+              else
+                echo serving
+              fi
+              ;;
+            *)
+              echo "usage: fabric-drain on|off|status" >&2
+              exit 2
+              ;;
+          esac
+        '';
+      };
       guardTable = ''
         ${nftSet "fabric4" "4" fabricAddresses."4"}
         ${nftSet "fabric6" "6" fabricAddresses."6"}
+        ${nftSet "contract4" "4" (v4Of contractCidrs)}
+        ${nftSet "contract6" "6" (v6Of contractCidrs)}
         ${lib.concatMapStrings (adjacency: ''
             ${nftSet "src4_${adjacency.name}" "4" (v4Of adjacency.sources)}
             ${nftSet "src6_${adjacency.name}" "6" (v6Of adjacency.sources)}
@@ -1725,6 +1802,7 @@
               ip6 saddr != @src6_${adjacency.name} counter drop comment "${adjacency.remoteName}: source outside its contract"
               ip daddr != @dst4_${adjacency.name} counter drop comment "${adjacency.remoteName}: destination outside its contract"
               ip6 daddr != @dst6_${adjacency.name} counter drop comment "${adjacency.remoteName}: destination outside its contract"
+              ${lib.optionalString (ownRole == "spine") ''fib daddr oifname ${quoted interfaceNames} notrack comment "relayed: no state"''}
               accept
             }
           '')
@@ -1775,9 +1853,9 @@
         }
         chain egress {
           type filter hook postrouting priority filter; policy accept;
-          oifname ${quoted (interfaceNames ++ localLinks)} accept
-          ip daddr @fabric4 counter drop comment "fabric destination on a link outside the fabric"
-          ip6 daddr @fabric6 counter drop comment "fabric destination on a link outside the fabric"
+          oifname ${quoted (interfaceNames ++ localLinks ++ declaredInside)} accept
+          ip daddr @contract4 counter drop comment "fabric destination on a link outside the fabric"
+          ip6 daddr @contract6 counter drop comment "fabric destination on a link outside the fabric"
         }
         ${lib.optionalString (transits != []) ''
           chain clamp {
@@ -1804,11 +1882,7 @@
           lib.optional (ownDhcp4 && privatePools != []) "routed-fabric/${instanceName}: ${lib.concatStringsSep ", " privatePools} lies in a private or shared IPv4 range and '${machine.name}' takes its underlay address by DHCP: a LAN in that range would have its hosts dropped as fabric sources; the default pools are in 198.18.0.0/15"
           # H5: nothing originates ownedPrefixes; without an upstream
           # session nobody announces them either
-          ++ lib.optional (border != null && border.ownedPrefixes != [] && border.upstreamPeers == []) "routed-fabric/${instanceName}: '${machine.name}' owns ${lib.concatStringsSep ", " border.ownedPrefixes} and has no upstream session: nothing announces them, so the route to them (to the upstream end of its transit tunnels) is the operator's"
-          ++ map (
-            adjacency: "routed-fabric/${instanceName}: adjacency ${adjacency.key} can carry ${toString adjacency.knownPrefixes} prefixes per family, near the ${toString frr.routeLimit}-prefix warning limit of a fabric session (FRR logs past it; the session stays up)"
-          )
-          nearRouteLimit;
+          ++ lib.optional (border != null && border.ownedPrefixes != [] && border.upstreamPeers == []) "routed-fabric/${instanceName}: '${machine.name}' owns ${lib.concatStringsSep ", " border.ownedPrefixes} and has no upstream session: nothing announces them, so the route to them (to the upstream end of its transit tunnels) is the operator's";
 
         assertions =
           modeScope.assertions {
@@ -2391,10 +2465,12 @@
           };
         };
 
-        environment.systemPackages = [
-          pkgs.frr
-          pkgs.wireguard-tools
-        ];
+        environment.systemPackages =
+          [
+            pkgs.frr
+            pkgs.wireguard-tools
+          ]
+          ++ lib.optional (adjacencies != []) fabricDrain;
         # D75 (F20, H16): Linux answers ARP for any local address on any
         # link, so the fabric loopback would answer on the underlay.
         # With these a link answers only for its own addresses. netif's
@@ -2475,11 +2551,15 @@
             # transit tunnel's sources, not a reverse-path lookup: the
             # owner takes any source from it, and the replies leave by
             # a policy table the strict check does not model
+            # DP-F11: a fabric link is judged by its source sets (the
+            # guard and the WireGuard ACL), never by a reverse-path
+            # lookup: with one best path a strict check drops the other
+            # spine's traffic.
             extraReversePathFilterRules =
               lib.concatMapStrings (name: ''
                 iifname "${name}" accept
               '')
-              transitNames;
+              (interfaceNames ++ transitNames);
             # rendered only when another service filters forwarding (a
             # NAT64 gateway on a spine): transit between fabric links
             extraForwardRules = lib.optionalString (forwarding && interfaceNames != []) ''
@@ -2506,18 +2586,82 @@
         # guard is back. A waiting start is retried forever and starts
         # by itself as soon as the table loads. Not `requires`: a restart
         # of nftables.service must not restart FRR.
-        systemd.services.frr = {
-          after = ["ifstate.service" "nftables.service"];
-          serviceConfig.ExecStartPre = lib.mkIf guard (lib.mkBefore [
-            (pkgs.writeShellScript "routed-fabric-${instanceName}-guard-present" ''
-              for _ in $(${pkgs.coreutils}/bin/seq 1 40); do
-                ${pkgs.nftables}/bin/nft list table inet routed-fabric-${instanceName} >/dev/null 2>&1 && exit 0
-                ${pkgs.coreutils}/bin/sleep 2
+        systemd.services = {
+          frr = {
+            after = ["ifstate.service" "nftables.service"];
+            # DP-F18: the nixpkgs unit allows three starts in three
+            # minutes; a fourth restart in that time left FRR down until
+            # `reset-failed` (probe K8). No start limit: FRR is always
+            # retried.
+            startLimitIntervalSec = lib.mkForce 0;
+            serviceConfig.ExecStartPre = lib.mkIf guard (lib.mkBefore [
+              (pkgs.writeShellScript "routed-fabric-${instanceName}-guard-present" ''
+                for _ in $(${pkgs.coreutils}/bin/seq 1 40); do
+                  ${pkgs.nftables}/bin/nft list table inet routed-fabric-${instanceName} >/dev/null 2>&1 && exit 0
+                  ${pkgs.coreutils}/bin/sleep 2
+                done
+                echo "routed-fabric/${instanceName}: the guard table inet routed-fabric-${instanceName} is missing; FRR stays down" >&2
+                exit 1
+              '')
+            ]);
+          };
+
+          # DP-F22: a planned restart or reboot moves traffic away first.
+          # The unit starts after FRR and is part of it, so it stops
+          # BEFORE FRR on a restart, a stop and a shutdown, and its stop
+          # is the drain (`fabric-drain on`). A reload of FRR (a deploy)
+          # does not touch it. FRR comes back clean: the drain lives in
+          # the running configuration only.
+          fabric-drain = lib.mkIf (adjacencies != []) {
+            description = "Move fabric traffic away before FRR stops (DP-F22)";
+            wantedBy = ["multi-user.target"];
+            after = ["frr.service"];
+            partOf = ["frr.service"];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              ExecStart = "${pkgs.coreutils}/bin/true";
+              ExecStop = "${lib.getExe fabricDrain} on";
+              TimeoutStopSec = 30;
+            };
+          };
+
+          # DP-F18: a fabric link that goes down and up loses its IPv6
+          # addresses, the link-local too, and its IPv6 session then
+          # stays down for good (probe K5). This puts that ONE link's
+          # addresses back when the link comes up; no other link and no
+          # session is touched (probe W: all sessions back after 5.6 s).
+          "routed-fabric-${instanceName}-relink" = lib.mkIf (adjacencies != []) {
+            description = "Put a fabric link's addresses back when the link comes up (DP-F18)";
+            wantedBy = ["multi-user.target"];
+            after = ["ifstate.service"];
+            path = [pkgs.iproute2 pkgs.coreutils];
+            serviceConfig = {
+              Restart = "always";
+              RestartSec = 2;
+            };
+            unitConfig.StartLimitIntervalSec = 0;
+            script = ''
+              relink() {
+                case "$1" in
+                ${lib.concatMapStrings (adjacency: ''
+                  ${adjacency.name})
+                    ip -4 addr replace ${adjacency.local.ipv4}/31 dev ${adjacency.name} scope link
+                    ip -6 addr replace ${adjacency.local.ipv6}/127 dev ${adjacency.name} nodad
+                    ip -6 addr replace ${adjacency.linkLocal}/64 dev ${adjacency.name} nodad
+                    echo "$1 came up: its addresses are back"
+                    ;;
+                '')
+                adjacencies}
+                esac
+              }
+              ip -o monitor link | while read -r _ name flags _; do
+                case "$flags" in
+                  *LOWER_UP*) relink "''${name%%:*}" || true ;;
+                esac
               done
-              echo "routed-fabric/${instanceName}: the guard table inet routed-fabric-${instanceName} is missing; FRR stays down" >&2
-              exit 1
-            '')
-          ]);
+            '';
+          };
         };
         services.ndppd = lib.mkIf (border != null && border.ndpInterfaces != []) {
           enable = true;
