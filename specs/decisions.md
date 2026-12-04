@@ -103,7 +103,7 @@ Where each id family lives:
 | D62 | built | `org-pkgs` owns artifacts and shared inputs. VM suites never enter `checks`. | repo | `checks` are static only |
 | D63 | proven | BGP and BFD are never open globally. Timer profiles `site` and `wan`. No DelayOpen (DP-F31). A hard prefix limit per family on every session (DP-F5). Graceful restart covers a bgpd restart only. A hostname endpoint is an eval error. Per-adjacency overrides bind both ends. The deploy target never names a fabric address. Revised by D73 (sessions per link), D75 (`firewall.trust` gone), D77 (`externalTransit`, `sourceReturn` gone). | fabric | `routed-fabric`, `k3s-frr-failure` |
 | D64 | proven | Fabric loopbacks, ASNs, ports and transfer prefixes are public clan vars, generated once. A collision is an eval error that names the generator. The `wireguard-mesh` half left with D72. Keys: D77. | fabric | `routed-fabric` (`ROUTED_FABRIC_ALLOCATED_OK`) |
-| D65 | built | `remote-builder` is a fleet utility outside the cluster contracts. Contract: `specs/remote-builder.md`. A redesign is planned (H18). | remote-builder | nix-unit; no VM suite |
+| D65 | built | `remote-builder` is a fleet utility outside the cluster contracts. Contract: `specs/remote-builder.md`. Redesigned in part 2 (H18): an own sshd per instance, named trust, a slice. | remote-builder | nix-unit; the `remote-builder` suite |
 | D66 | built | The repo follows the org standard: one `org-pkgs` input, devenv shell, org CI, `clanTests` on the org runner. Current numbers (code): 57 suites, 45 min timeout. | repo | `checks.lock-sync`, `checks.treefmt` |
 | D67 | proven | Clusters run on an IPv6-only underlay and stay dual-stack inside. | kube, gateway | `<distro>-v6only`, `<distro>-clat` |
 | D68 | built | `router` and `nat-gateway` are governed by `specs/gateway.md`. Both services exist. | gateway | `specs/gateway.md` |
@@ -145,7 +145,7 @@ them as "SPEC.md H..".
 | H15 | proven | netif: a new configuration proves itself or the machine stays on the last good one. | netif N51, `netif-guard` |
 | H16 | proven | No `accept_dad = 0`. `arp_ignore = 1`, `arp_announce = 2`. | D75, netif N53 |
 | H17 | proven | A CLAT host forwards IPv6 only for the CLAT and declared `forwardLinks`. | gateway G28, `nat-gateway-hostile` |
-| H18 | planned | remote-builder is redesigned apart, with the change in external-systems/home. | `specs/remote-builder.md` §6 |
+| H18 | built | remote-builder is redesigned (part 2, slice 12). The change in external-systems/home is its own PR, by the owner's go. | `specs/remote-builder.md` §8 |
 | H19 | built | Every hostile verdict has a positive control. A missing control fails the suite. | `specs/testing.md` §3 |
 | H20 | proven | No GTSM on fabric sessions. Sessions are pinned by link, peer address and own address. | D73 |
 | H21 | proven | A host of a router zone with `fabric = true` is `world` for Cilium. | D78, D79, `router-kube` |

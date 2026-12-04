@@ -1054,6 +1054,9 @@ in {
 
     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
+            # the Cilium operator of the node that goes down gives up its
+            # lease: an exit it means
+            expect_daemon_abort(r"Leader election lost, shutting down")
             beta.shutdown()
             # beta's BGP session drops; the router withdraws its nexthop and
             # converges to alpha only — the VIP stays reachable (round-trip +

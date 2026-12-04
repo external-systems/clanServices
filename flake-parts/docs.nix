@@ -52,6 +52,7 @@ _: {
             {"kubernetes (upstream, reserved)" = "services/kubernetes.md";}
             {netif = "services/netif.md";}
             {routed-fabric = "services/routed-fabric.md";}
+            {edge = "services/edge.md";}
             {remote-builder = "services/remote-builder.md";}
           ];
         }

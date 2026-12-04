@@ -218,6 +218,10 @@ in {
 
     def boot(mode_init):
         """Boot the machine into one mode, as the boot menu does."""
+        # the only node goes down on purpose: the Cilium operator gives
+        # up its lease, and an agent that starts before the API finds none
+        expect_daemon_abort(r"Leader election lost, shutting down")
+        expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
         alpha.shutdown()
         if mode_init:
             os.environ["QEMU_KERNEL_PARAMS"] = f"init={mode_init}"

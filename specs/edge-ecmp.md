@@ -1,11 +1,12 @@
-# Edge ECMP: public addresses that spread over every backend (design)
+# Edge ECMP: public addresses that spread over every backend
 
-Status: `planned` (owner, 2026-12-01: "edge ECMP is my pick … it should
-be default"). Not built. **The prototype holds on k3s and rke2** (round 4,
-`specs/evidence/2026-12-01/run-e.md`, runs 24 and rke2-3). Replaces the T25 small border as the public
-design (`specs/use-cases.md` T25). Proven parts: runs W4, W7 (one
-backend through a transit tunnel), R (Cilium announces an ETP Local VIP
-only from nodes with a ready backend). Probes: round 4, §8.
+Status: `built` as the `edge` clan service (`services/edge/`, part 2
+slice 8); the proofs are the `<distro>-edge` suites (§10). The prototype
+held on k3s and rke2 before the build (round 4,
+`specs/evidence/2026-12-01/run-e.md`, runs 24 and rke2-3). Replaces the
+T25 small border as the public design (`specs/use-cases.md` T25). §10
+says how the service builds each item of §4 and §5, and what is still
+open.
 
 ## 1. The goal
 
@@ -291,3 +292,40 @@ Use cases: Grafana, Prometheus, Headscale, Netbird, Pangolin.
   The `edge` service should refuse `kind = container` on a node whose
   forward policy is not `ACCEPT`.
 - The MSS clamp is required on Cilium 1.20.5 too (K2).
+
+## 10. As built: the `edge` service (part 2, slice 8)
+
+`services/edge/default.nix`, roles `border` and `backend`. One instance
+per machine (the link names are fixed). A border that is a kube node
+holds both roles.
+
+| Item | How the service does it |
+|---|---|
+| Entries | Declared on the border role: `entries.<name> = { addresses; kind; public6; mss4; mss6; table; }`. An entry on several borders is declared on the role. `routed` and `translated` belong to one border (eval error otherwise) |
+| The cluster side | The cluster declares the same blocks as an LB-IPAM pool with `public = true`. Cilium announces its addresses to the local FRR. The fabric carries no route to a public pool and its guard does not count it as fabric space (found by the first boot: the guard dropped entry traffic on the uplink) |
+| Edge tunnels | `eo-<hash>` on the border (in the VRF), `ei-<hash>` on the backend; the hash is of instance, border and backend. WireGuard: one key pair per machine and instance, one preshared key per tunnel (clan vars). The border accepts the backend's tunnel address and entry sources; the backend accepts any source |
+| Addresses, ports, tables | Derived from the names by a hash: a /31 and a /126 per tunnel from the border's `tunnelPool4`/`tunnelPool6`, an anchor per entry from `anchorPool4`/`anchorPool6`, a UDP port from `portBase`, a reply table above `table`. Adding a machine or an entry moves nothing. A collision is an eval error that names the option to set |
+| The uplink is no Cilium device (§4 item 1) | The border's uplink has a name no other member uses for a default-route link (netif `match.mac`); the kube services keep it out of `devices` and refuse a clash at evaluation. No per-node Cilium config |
+| VRF, self link (§4 item 2) | IfState: `edge` (`vrf_table`), `eo-self` ↔ `ei-self` (veth), `eo-hold` (a dummy that holds the anchors) |
+| BGP (§4 items 3, 14) | A VRF instance on the border (its own private AS number, derived or set), sessions to every backend in both families with BFD and `maximum-prefix` (the number of entry addresses). The backend's fabric instance announces only entry addresses with the AS path of its own Cilium session |
+| Who holds an entry | The holder has the entry's anchor on `eo-hold`; `redistribute connected` announces it. `routed` and `translated`: IfState, for good. `floating`: `edge-entry hold <name>` and `edge-entry release <name>` (the `floating-ip` service calls them); IfState leaves those addresses alone (ownership registry) |
+| Steering (§4 item 4) | IfState rules `iif <uplink> to <entry> lookup <VRF table>` at 900 and `iif <uplink> to <tunnel pool>` at 50. The `l3mdev` rule at pref 1 is a oneshot unit (`edge-l3mdev`): IfState's rule schema has no `l3mdev` key |
+| Edge table (§4 item 5) | IfState: the default through the uplink's gateway (`gateway4`, `gateway6`), `unreachable <entry>` at a high metric |
+| Reverse path (§4 item 6) | Exemptions in the NixOS firewall's `rpfilter-allow`: the uplink to an entry, `eo-*` from an entry, `ei-*` to an entry |
+| The border's own pods (§4 item 7, §5 item 3) | `from <pod CIDR> lookup <self table>` with `default via <eo-self address> dev ei-self`; masquerade of the tunnel pools at the uplink (table `inet edge`, chain `own-pods`) |
+| Border guard (§4 item 11, DP-S6) | Table `inet edge`, chain `guard` at prerouting −310. The inside sets: the fabric's ranges (its export), the clusters' pod and Service CIDRs, the tunnel and anchor pools, the entries themselves. The table is a guard table of the shared verifier |
+| No tracking (§4 item 12, DP-F27) | Chain `untracked` at `raw`: `notrack` for the uplink to an entry and `eo-*` from an entry. Not for a `translated` entry (its prefix rewrite needs tracking). The shared forward table lets the uplink and the edge tunnels forward to each other without state |
+| MSS clamp (§4 item 13, DP-F28) | Chain `clamp`: the SYN to an entry and the SYN-ACK from it, `mss4` (1240) and `mss6` (1220) per entry |
+| Reply tables (§5 items 1, 2) | FRR static routes per entry table: `default via <anchor>` and the `blackhole` floor at distance 250. IfState rules `from <entry> lookup <table>` at 950 |
+| Inside destinations (§5 item 1, the throw routes) | Rules `to <inside range> lookup main` at 940, ahead of the reply rules. No throw routes: an entry table is zebra's alone, IfState does not write into it |
+| `translated` (§3) | Chain `rewrite`: `dnat ip6 prefix` from `public6` to the entry's one IPv6 prefix |
+
+Open after slice 8:
+
+| Item | State |
+|---|---|
+| Proxy ARP and NDP for an on-link provider (§4 item 9) | not built |
+| The `bgp` entry kind | later, as before |
+| The old `border` option of `routed-fabric` (owned prefixes, upstream peers, transit tunnels) | still there; `<distro>-data-plane` and `routed-fabric-transit` use it. It goes when those suites move to `edge` |
+| Health for `floating-ip` (§4 item 10) | with the `floating-ip` service |
+

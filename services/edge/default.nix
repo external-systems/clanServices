@@ -536,7 +536,9 @@
     # --- the border's own table (DP-S6, DP-F27, DP-F28) ---
     borderTable = let
       settings = borderSettings machine.name;
-      eoNames = map (p: p.eo) borderPairs;
+      # A packet that arrives on a link of the VRF is seen with the
+      # VRF device as its input link in the later hooks: both names.
+      eoNames = map (p: p.eo) borderPairs ++ [vrf];
       match4 = lib.optionalString (v4Of ownRanges != []);
       arriving6 = v6Of (statelessRanges ++ publicRanges);
     in ''
@@ -874,7 +876,8 @@
           esac
         '';
       };
-      eoNames = map (p: p.eo) borderPairs;
+      # with the VRF device: see the border's table
+      eoNames = map (p: p.eo) borderPairs ++ [vrf];
       eiNames = map (p: p.ei) backendPairs;
       ports = lib.unique (map (p: p.port) (tunnelsOut ++ tunnelsIn));
       sessionRules = lib.concatMapStrings (
@@ -886,7 +889,7 @@
             iifname "${link}" ip6 saddr ${remote6} ip6 daddr ${local6} udp dport 3784 accept
           '';
         in
-          lib.optionalString (p.border == machine.name) (rule p.eo p.backend4 p.border4 p.backend6 p.border6)
+          lib.optionalString (p.border == machine.name) (rule p.eo p.backend4 p.border4 p.backend6 p.border6 + rule vrf p.backend4 p.border4 p.backend6 p.border6)
           + lib.optionalString (p.backend == machine.name) (rule p.ei p.border4 p.backend4 p.border6 p.backend6)
       ) (lib.unique (borderPairs ++ backendPairs));
       allPairs = lib.concatMap (border: map (pair border) backends) borders;

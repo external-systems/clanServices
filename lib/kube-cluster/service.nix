@@ -754,6 +754,17 @@
         bgp = dp.bgpBundle;
         mesh = meshResolved;
         inherit guardPolicies;
+        # DP-K22: the Leases of the floating-ip instances whose
+        # candidates are members of this cluster
+        nodeLeases = lib.unique (
+          lib.concatMap (
+            value:
+              lib.optional ((value.floating_ip.lease or null) != null && lib.any (name: allMembers ? ${name}) (value.floating_ip.candidates or [])) {
+                name = value.floating_ip.lease;
+                nodes = builtins.filter (name: allMembers ? ${name}) value.floating_ip.candidates;
+              }
+          ) (lib.attrValues (clanLib.selectExports (scope: scope.serviceName == "floating-ip") exports))
+        );
         # D78: who may reach a Service front. The default ranges of a
         # Service without its own are the least: every member's node
         # addresses and the pod CIDRs. A Service may name more, inside
@@ -1655,6 +1666,8 @@ in {
         "router"
         # edge ECMP: a backend's edge tunnels, a border's uplink
         "edge"
+        # DP-K22: the Lease of a floating-ip instance on this cluster
+        "floating_ip"
       ];
       out = ["kube_cluster"];
     };

@@ -17,7 +17,8 @@ IfState 2.5.1 is the exclusive static networking renderer.
 | [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard, transit tunnels (`routed-fabric`, `hostile-fabric`, `routed-fabric-transit`, `routed-fabric-fail-closed`) |
 | [router](../gateway/router.md) | home and on-prem router | proven (`router`, `hostile-router`, `router-kube`) |
 | [nat-gateway](../gateway/nat-gateway.md) | NAT64 gateway and CLAT for IPv6-only machines | proven (`nat-gateway`, `nat-gateway-hostile`, `nat-gateway-kube`) |
-| [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | built: eval-tested, outside the cluster contracts (D65) |
+| [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |
+| [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | an own sshd per instance, untrusted by default; VM suite `remote-builder`; outside the cluster contracts (D65) |
 
 Native routing on `routed-fabric` is the only data plane (D72). There
 is no `wireguard-mesh` service and no Cilium tunnel mode.

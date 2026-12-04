@@ -1296,6 +1296,10 @@ in rec {
     nonMasqueradeCIDRs ? null,
     # the ConfigMap the shipped manifest reads (org-pkgs lib.cilium)
     ipMasqConfigMap ? "ip-masq-agent",
+    # DP-K22: the Leases of the `floating-ip` instances whose candidates
+    # are nodes of this cluster, [{ name; nodes; }]. Each is rendered
+    # with the right of exactly those nodes to hold it.
+    nodeLeases ? [],
   }: let
     unsupported = unsupportedHelmValues settings.cilium.helmValues;
 
@@ -1442,6 +1446,49 @@ in rec {
               data.config = builtins.toJSON {inherit nonMasqueradeCIDRs;};
             };
           }
+          # DP-K22: a Lease per floating-ip instance. It exists from the
+          # bundle (no spec: the holder's fields are the decider's), so
+          # no node needs the right to create one; the named nodes may
+          # read and update exactly this Lease.
+          ++ map (lease: {
+            "coordination.k8s.io"."v1".Lease.${lease.name}.metadata = {
+              namespace = "kube-system";
+              labels = manifestLabels;
+            };
+            "rbac.authorization.k8s.io"."v1".Role.${lease.name} = {
+              metadata = {
+                namespace = "kube-system";
+                labels = manifestLabels;
+              };
+              rules = [
+                {
+                  apiGroups = ["coordination.k8s.io"];
+                  resources = ["leases"];
+                  resourceNames = [lease.name];
+                  verbs = ["get" "update"];
+                }
+              ];
+            };
+            "rbac.authorization.k8s.io"."v1".RoleBinding.${lease.name} = {
+              metadata = {
+                namespace = "kube-system";
+                labels = manifestLabels;
+              };
+              roleRef = {
+                apiGroup = "rbac.authorization.k8s.io";
+                kind = "Role";
+                inherit (lease) name;
+              };
+              subjects =
+                map (node: {
+                  apiGroup = "rbac.authorization.k8s.io";
+                  kind = "User";
+                  name = "system:node:${node}";
+                })
+                lease.nodes;
+            };
+          })
+          nodeLeases
           # D78, DP-K7, DP-K17: the guard policies, also as API objects
           ++ lib.optional (guardPolicies != []) {
             ciliumClusterwideNetworkPolicies = lib.listToAttrs (map (policy: lib.nameValuePair policy.name {inherit (policy) metadata spec;}) guardPolicies);

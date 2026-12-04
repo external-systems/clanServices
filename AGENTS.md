@@ -14,7 +14,11 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `modes` (network modes per machine, `specs/netif.md` N24; mechanism in
   `lib/modes.nix`), `routed-fabric`, `remote-builder` (D65),
   `nat-gateway` and `router` (`specs/gateway.md`; mechanism in
-  `lib/gateway/`)).
+  `lib/gateway/`), `edge` (edge ECMP, `specs/edge-ecmp.md` §10: roles
+  `border` and `backend`; the kube services read its export for
+  Cilium's `devices`; a public pool is no fabric space)).
+  `remote-builder` has an own sshd per instance and is untrusted by
+  default (`specs/remote-builder.md`).
   netif's network step is one transaction, `services/netif/apply.py`
   (`ifstate.service`, N51); `checks.netif-guard-logic` runs its
   decision-table test (beside `checks.clat-follow`). A router publishes

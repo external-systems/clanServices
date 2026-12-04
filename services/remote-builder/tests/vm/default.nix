@@ -112,7 +112,8 @@ _: {
             KEY[name] = alpha.succeed(f"grep -h -A6 '^Host {name}-' /etc/ssh/ssh_config | awk '/IdentityFile/ {{print $2; exit}}' || true").strip() or gamma.succeed(f"grep -h -A6 '^Host {name}-' /etc/ssh/ssh_config | awk '/IdentityFile/ {{print $2; exit}}'").strip()
         one_port, two_port = port_of(alpha, "one-builder"), port_of(gamma, "two-builder")
         assert two_port == "2222" and one_port != two_port, f"ports: one {one_port}, two {two_port}"
-        print_versions(builder, ["kernel", "nix", "openssh"])
+        print_versions(builder, ["kernel"])
+        observe("the builder's nix and sshd", builder, "nix --version; sshd -V")
         print("REMOTE_BUILDER_UP_OK")
 
     with subtest("DP-B2: two instances and the machine sshd side by side; an instance key opens only its instance"):
