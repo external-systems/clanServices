@@ -461,9 +461,19 @@ in
               dropped = counted("nat64-undeclared") - before
               print(f"FINDING alpha dropped {dropped} packets from the router towards the translator")
               assert dropped >= 3, dropped
-              before = counted("beacon-undeclared")
-              router.fail(f"dig +short +time=2 +tries=1 AAAA ipv4only.arpa @{BEACON}")
-              assert counted("beacon-undeclared") == before + 1
+              # DP-G4: the beacon answers the /64 of a declared source (the
+              # router shares the members' /64: it learns the /96, no
+              # more) and nobody outside it
+              own = router.succeed(f"ip -6 route get {BEACON} | sed -n 's/.* src \\([^ ]*\\).*/\\1/p'").strip()
+              router.succeed("ip -6 addr add 2001:db8:e::66/64 dev eth1 nodad")
+              alpha.succeed(f"ip -6 route replace 2001:db8:e::66/128 via {own}")
+              try:
+                  before = counted("beacon-undeclared")
+                  router.fail(f"dig -b 2001:db8:e::66 +short +time=2 +tries=1 AAAA ipv4only.arpa @{BEACON}")
+                  assert counted("beacon-undeclared") == before + 1
+              finally:
+                  alpha.succeed("ip -6 route del 2001:db8:e::66/128")
+                  router.succeed("ip -6 addr del 2001:db8:e::66/64 dev eth1")
 
           with subtest("a NodePort does not answer on the gateway's public IPv4 (D69)"):
               overrides = json.dumps({"spec": {"nodeSelector": {"kubernetes.io/hostname": "alpha"}}})
