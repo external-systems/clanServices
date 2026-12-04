@@ -80,11 +80,11 @@ Where each id family lives:
 | D39 | built | Two contracts: bootstrap and data plane. Everything else in the cluster is day-2 and never clan-rendered. | all | scope of the code |
 | D40 | proven | One bootstrap bundle per cluster. A oneshot on the `clusterInit` server applies it with server-side apply at every server start and on every deploy that changes it. It prunes only its own labelled objects. `bootstrap.apply = false` removes the unit. | kube | `<distro>-single`. The GitOps handoff no-op is not proven |
 | D41 | superseded by T14 | Node IPAM is the default for classless LoadBalancer Services. Explicit pools keep the VIP plane. Replaced by LB-IPAM pools only (`specs/use-cases.md` T14, probe 2). | kube | `<distro>-data-plane` |
-| D42 | built | `distroDefaults.enable = false` gives a minimal base: no helm-controller, no Traefik, no distro add-ons. servicelb is off in both modes. | kube | nix-unit; no suite for `true` |
+| D42 | proven | A minimal base, with no option to leave it (`distroDefaults` is removed): no helm-controller work, no Traefik, no distro add-on, no servicelb. See DP-K15. | kube | nix-unit `test_distroRunsNoPackagedAddon`; `rke2-single` |
 | D43 | planned | GitOps-neutral control domain (`controlDomain.role = standalone, hub, spoke`). Only a placeholder is in code: the export always says `standalone`. | kube | none |
 | D44 | superseded by specs/testing.md | Test-surface list. Several suites it names never existed (`specs/testing.md` §6). | testing | `specs/testing.md` |
 | D45 | built | The shared library is `lib/kube-cluster/`. | kube | the tree |
-| D46 | proven | One clan-rendered CoreDNS on every distro, in the bundle. It imports the optional `coredns-custom` ConfigMap. `distroDefaults` restores the distro's own. | kube | `<distro>-single` |
+| D46 | proven | One clan-rendered CoreDNS on every distro, in the bundle. It imports the optional `coredns-custom` ConfigMap. | kube | `<distro>-single` |
 | D47 | proven | One point-to-point WireGuard link per fabric adjacency, never one per remote machine. Stable `/32` and `/128` on a fabric loopback. Revised by D64 (allocations), D73 (link contracts), D77 (no fabric link has a 0/0 ACL). | fabric | `routed-fabric` |
 | D48 | proven | FRR and Zebra own the routing control plane and the kernel routes. Cilium advertises to local FRR only. No BIRD. | fabric, kube | `routed-fabric`, `<distro>-data-plane` |
 | D49 | proven | Cilium runs native routing, multi-pool, `auto-direct-node-routes = false`. The tunnel half is revoked by D72. | kube | `<distro>-data-plane` |
@@ -209,7 +209,6 @@ Decisions with no proof in this repo:
   and no code.
 - D34: the three-minor policy lives in external-systems/pkgs.
 - D40: the GitOps handoff ("first reconcile is a no-op") has no suite.
-- D42: `distroDefaults.enable = true` has no suite.
 - D10: the offset-79 capacity rule has no suite of its own; nix-unit only.
 - D79: a ClusterMesh between rke2 clusters under the CIS profile was never booted.
 - PKI rotation and the rotation runbooks (old §6.10) have no suite.

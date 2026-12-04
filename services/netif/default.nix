@@ -145,12 +145,6 @@
           if link.nameservers != []
           then link.nameservers
           else lib.optionals (claims == []) site.nameservers;
-        trust =
-          if link.firewall.trust != null
-          then link.firewall.trust
-          else if site.firewall.trust != null
-          then site.firewall.trust
-          else false;
         inherit (link) zone pathMtu;
         guestPorts = link.bridge.guestPorts;
         # N23: an explicit MAC wins; a bridge over exactly one physical
@@ -655,19 +649,6 @@
         description = "ip-rule priority for 'routingPolicy.from' rules.";
       };
     };
-    firewall = {
-      trust = mkOption {
-        type = types.nullOr types.bool;
-        default = null;
-        description = ''
-          Add this link to networking.firewall.trustedInterfaces, which
-          opens every port on it. Null inherits the segment default,
-          and a link is untrusted unless one of the two says otherwise
-          (specs/netif.md N19). Services open their own ports; trust a
-          link only on a private segment.
-        '';
-      };
-    };
     zone = mkOption {
       type = types.nullOr (types.strMatching "[a-z][a-z0-9-]*");
       default = null;
@@ -1091,17 +1072,6 @@ in {
             description = "Segment default for per-link 'defaultRoute.ipv6': false on a segment that never carries the host's IPv6 default route.";
           };
         };
-        firewall = {
-          trust = mkOption {
-            type = types.nullOr types.bool;
-            default = null;
-            description = ''
-              Segment default for per-link 'firewall.trust'. Null means
-              untrusted; set true on a private segment whose links may
-              reach every port (specs/netif.md N19).
-            '';
-          };
-        };
         links = mkOption {
           type = types.attrsOf (types.submodule {options = linkOptions;});
           default = {};
@@ -1376,9 +1346,6 @@ in {
           r.prefixDelegation.assign;
         dynamic = true;
       };
-      trustedInterfaces = lib.catAttrs "interface" (
-        lib.attrValues (lib.filterAttrs (_: r: r.trust) resolved)
-      );
     in {
       exports = mkExports {
         peer.user = settings.targetUser;
@@ -1413,7 +1380,6 @@ in {
               };
               prefixDelegation = exportedPrefixDelegation r;
               inherit (r) zone;
-              trusted = r.trust;
             })
             resolved;
         };
@@ -1453,10 +1419,15 @@ in {
                 || deployLink == null
                 || !config.services.openssh.enable
                 || !fw.enable
-                || deployLink.trust
-                || lib.elem deployLink.interface fw.trustedInterfaces
                 || lib.any (port: lib.elem port open) ports;
               message = "netif/${instanceName}: machine '${machine.name}' deploys over link '${toString (deployLink.logical or null)}' and the firewall opens no sshd port (${toString config.services.openssh.ports}) there; a deploy would lock itself out. Open the port ('services.openssh.openFirewall' or 'networking.firewall.interfaces.<link>.allowedTCPPorts') (N49)";
+            }
+            {
+              # No link is trusted (DP-N10, DP-K6): there is no
+              # `firewall.trust`, and a declared link in the NixOS list
+              # would put one accept ahead of every service's rules.
+              assertion = lib.intersectLists config.networking.firewall.trustedInterfaces (lib.catAttrs "interface" (lib.attrValues resolved)) == [];
+              message = "netif/${instanceName}: networking.firewall.trustedInterfaces names a declared link (${lib.concatStringsSep ", " (lib.intersectLists config.networking.firewall.trustedInterfaces (lib.catAttrs "interface" (lib.attrValues resolved)))}). No link is trusted: a service opens its own ports by source ('networking.firewall.interfaces.<link>.allowedTCPPorts' or its own rules) (DP-N10)";
             }
             {
               assertion = !settings.targetHost || targetHostValue != null;
@@ -1503,7 +1474,6 @@ in {
             };
           };
           nftables.enable = lib.mkDefault true;
-          firewall.trustedInterfaces = trustedInterfaces;
         };
 
         clan = {
@@ -1542,7 +1512,6 @@ in {
                   };
                   prefixDelegation = exportedPrefixDelegation r;
                   routingPolicy = r.policy;
-                  trusted = r.trust;
                   inherit (r) zone;
                 })
                 resolved;
@@ -1734,7 +1703,6 @@ in {
                       routes
                       classlessRoutes
                       ;
-                    trusted = r.trust;
                     # Lease DNS only from a link that owns a default route,
                     # unless declared (N50).
                     dhcpDns =

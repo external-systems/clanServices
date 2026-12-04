@@ -214,6 +214,16 @@ together.
 | 13 | **Fleet checks.** Exported checks for every consumer; every reader checks its schema version | DP-E1, E2 | — | nix-unit | O-4 |
 | 14 | **Gate and run** (§8) | — | — | — | O-7 |
 
+Slice 2 as built: `configOverrides` (typed `kubelet.args` and
+`apiServer.args` with a flag allowlist), `distroDefaults`, the ignored
+distro keys, netif `firewall.trust`, `adjacencies.<r>.extraPrefixes`. A
+deletion that is half of a rebuild goes with the slice that rebuilds the
+same code, so nothing is touched twice: Node IPAM, `external-class`, the
+node-address pools and `mesh.exposure = external-load-balancer` with
+slice 7; the fabric border with slice 8; `timers delayopen` with slice
+4; the fixture CLAT and translator with slice 6; the old section numbers
+in code comments with slice 13.
+
 Order rule: 0, 1, 2 first. Then 3. Slices 4 to 7 depend on 3 and are
 built in this order because each consumes the one before (netif facts →
 fabric → gateway → kube). Slice 8 needs 4 and 7. Slices 9 to 11 need 8

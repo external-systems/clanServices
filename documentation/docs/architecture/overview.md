@@ -27,11 +27,9 @@ rendering, secrets, assertions, and the service module itself
 (`lib/kube-cluster/service.nix`) — lives once in the library, so a fix lands
 once, not twice. Each distro service is a short record of what differs:
 unit names, the rke2 supervisor port, add-ons, config keys, and how the CA
-tree reaches the distro. `distroDefaults.enable` (D42) defaults to `false` for a
-uniform minimal base across all three distros; set it `true` on rke2/k3s to
-restore stock distro components (helm-controller, Traefik, Multus) through
-the distro's own machinery. servicelb stays off in both modes — Node IPAM
-replaces it.
+tree reaches the distro. The base is minimal and the same on every distro (D42, DP-K15): no
+packaged add-on runs, servicelb included, and no option turns one back
+on. LoadBalancer addresses come from Cilium LB-IPAM pools.
 
 **Cilium, networking-only (D1).** Cilium is the CNI, kube-proxy replacement,
 multi-pool pod IPAM, Node IPAM for classless LoadBalancer

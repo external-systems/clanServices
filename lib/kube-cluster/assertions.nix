@@ -135,7 +135,6 @@ in {
         "mesh"
         "meshGroup"
         "domain"
-        "distroDefaults"
         "coredns"
         "bootstrap"
         "firewall"
@@ -254,7 +253,7 @@ in {
       assertion = roleDrift == [];
       message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
         lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-      } (set cilium/pools/bgp/fabric/mesh/meshGroup/domain/distroDefaults/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+      } (set cilium/pools/bgp/fabric/mesh/meshGroup/domain/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
     }
     {
       # D58: the transport route exchange and capabilities are uniform
@@ -278,56 +277,6 @@ in {
   in
     lib.optional (serverCount > 2 && lib.mod serverCount 2 == 0)
     "kube-cluster/${instanceName}: ${toString serverCount} servers tolerate the loss of no more servers than ${toString (serverCount - 1)} would; an odd number of servers is the etcd norm";
-
-  # K14: configOverrides merge last into the distro's config.yaml, so a
-  # key the service renders would be replaced silently, and a token would
-  # land in the Nix store. ownedKeys: the keys this service renders for
-  # the machine's role (`disable` is merged, not replaced).
-  mkConfigOverrideAssertions = {
-    instanceName,
-    distro,
-    overrides,
-    ownedKeys,
-  }: let
-    denied = lib.unique (
-      lib.filter (k: k != "disable") ownedKeys
-      ++ [
-        "token"
-        "token-file"
-        "agent-token"
-        "agent-token-file"
-        "server"
-        "cluster-init"
-        "cluster-cidr"
-        "service-cidr"
-        "cluster-dns"
-        "node-ip"
-        # D78: the Pod Security file (rke2) and the profile
-        "pod-security-admission-config-file"
-        "audit-policy-file"
-        "profile"
-      ]
-    );
-    hits = lib.filter (k: lib.elem k denied) (builtins.attrNames overrides);
-    # D78: list keys the service and the operator share (the service's
-    # entries first); an entry may not replace what the service owns:
-    # the Pod Security admission configuration and the audit flags.
-    apiArgs = overrides.kube-apiserver-arg or [];
-    ownedArgs = lib.filter (a: lib.any (prefix: lib.hasPrefix prefix a) ["admission-control-config-file" "audit-"]) (
-      if builtins.isList apiArgs
-      then apiArgs
-      else [apiArgs]
-    );
-  in [
-    {
-      assertion = hits == [];
-      message = "${distro}/${instanceName}: configOverrides may not set ${lib.concatStringsSep ", " hits}: the service renders these keys (an override would replace them silently, and a token would land in the Nix store)";
-    }
-    {
-      assertion = ownedArgs == [];
-      message = "${distro}/${instanceName}: configOverrides.kube-apiserver-arg may not set ${lib.concatStringsSep ", " ownedArgs}: the service owns the Pod Security admission configuration (podSecurity.enforce) and the audit log (audit.enable) (D78)";
-    }
-  ];
 
   # D8 pool assertions, including the fabric pool (D10) and the BGP
   # coupling (§6.12: BGP only for node-bgp/shared-bgp pools, and those pools

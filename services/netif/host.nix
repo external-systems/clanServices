@@ -581,7 +581,6 @@ in {
             default4 = mkOption {type = types.bool;};
             kind = mkOption {type = types.str;};
             zone = mkOption {type = types.nullOr types.str;};
-            trusted = mkOption {type = types.bool;};
             gateway4 = mkOption {type = types.nullOr types.str;};
             gateway6 = mkOption {type = types.nullOr types.str;};
             default6 = mkOption {type = types.bool;};
@@ -737,7 +736,7 @@ in {
       # schema check, a regex at run time (N23).
       networking.ifstate.settings.parameters.ignore.ifname = lib.optional (cfg.guestBridges != {}) "!include ${guestPortsFile}";
 
-      # Links are untrusted by default (N19), so netif opens what its own
+      # No link is trusted (N19, DP-N10), so netif opens what its own
       # DHCPv6 client needs: replies arrive on UDP 546. DHCPv4 needs no
       # port, dhcpcd reads it from a packet socket.
       networking.firewall.interfaces = lib.mapAttrs (_: _: {allowedUDPPorts = [546];}) (

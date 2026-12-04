@@ -27,7 +27,6 @@
     };
     meshGroup = null;
     pools = {};
-    distroDefaults.enable = false;
     coredns = {
       rewrites = [];
       helmValues = {};
@@ -256,15 +255,6 @@
     };
     coredns.rewrites = ["name suffix svc.test.example.org svc.cluster.local answer auto"];
   });
-
-  # D46: distroDefaults=true keeps the distro's stock CoreDNS for
-  # cluster.local; the bundle skips its own (mode-exclusive) and renders
-  # the legacy coredns-custom ConfigMap for the stock Corefile's import.
-  bundleStock = mkTestBundle (evalSettings {
-    distroDefaults.enable = true;
-    coredns.rewrites = ["name foo.test.example.org kubernetes.default.svc.cluster.local"];
-  });
-  bundleStockObjects = builtins.fromJSON bundleStock.json;
 
   # Assertion helpers.
   failedAssertion = assertions: needle: lib.any (item: !item.assertion && lib.hasInfix needle item.message) assertions;
@@ -1111,42 +1101,6 @@ in {
     };
   };
 
-  # D46 mode exclusivity: distroDefaults=true keeps the distro CoreDNS —
-  # the bundle renders NO cluster.local CoreDNS (Deployment/Service) and
-  # keeps the legacy coredns-custom ConfigMap for the stock Corefile's
-  # import path.
-  test_bundleCoreDNSSkippedUnderDistroDefaults = {
-    expr = let
-      deploy =
-        lib.findFirst (
-          o: o.kind == "Deployment" && o.metadata.name == "coredns"
-        )
-        null
-        bundleStockObjects;
-      svc =
-        lib.findFirst (
-          o: o.kind == "Service" && o.metadata.name == "kube-dns"
-        )
-        null
-        bundleStockObjects;
-      legacyCm =
-        lib.findFirst (
-          o: o.kind == "ConfigMap" && o.metadata.name == "coredns-custom"
-        )
-        null
-        bundleStockObjects;
-    in {
-      deployAbsent = deploy == null;
-      svcAbsent = svc == null;
-      legacyContent = legacyCm.data."test.override" or null;
-    };
-    expected = {
-      deployAbsent = true;
-      svcAbsent = true;
-      legacyContent = "rewrite name foo.test.example.org kubernetes.default.svc.cluster.local";
-    };
-  };
-
   # Every object carries the §6.11 manifest labels incl. config-hash.
   test_bundleManifestLabelsEverywhere = {
     expr =
@@ -1370,14 +1324,11 @@ in {
     expected = true;
   };
 
-  test_distroDefaultsOffByDefault = {
-    expr = baseSettings.distroDefaults.enable;
+  # DP-K12, DP-K15: `distroDefaults` is gone; the cluster interface
+  # does not know it.
+  test_noDistroDefaultsOption = {
+    expr = baseSettings ? distroDefaults || (builtins.tryEval (builtins.deepSeq (evalSettings {distroDefaults.enable = true;}) true)).success;
     expected = false;
-  };
-
-  test_distroDefaultsOptIn = {
-    expr = (evalSettings {distroDefaults.enable = true;}).distroDefaults.enable;
-    expected = true;
   };
 
   test_bootstrapApplyOnByDefault = {
@@ -3598,42 +3549,38 @@ in {
       kind = "ConfigMap";
     };
   };
-  # K14: configOverrides cannot replace a key the service renders, nor
-  # carry a token.
-  test_configOverrideDenyList = let
-    hits = overrides:
-      failedAssertion (kube.assertions.mkConfigOverrideAssertions {
-        inherit instanceName overrides;
-        distro = "k3s";
-        ownedKeys = [
-          "tls-san"
-          "disable"
-        ];
-      }) "configOverrides may not set";
+  # DP-K12: the flag allowlists hold no flag that can switch a guard,
+  # the audit log, authentication or the node's identity off.
+  test_flagAllowlistsHoldNoGuardFlag = let
+    forbidden = [
+      "anonymous-auth"
+      "authorization-mode"
+      "client-ca-file"
+      "read-only-port"
+      "port"
+      "hostname-override"
+      "node-ip"
+      "provider-id"
+      "cloud-provider"
+      "node-labels"
+      "register-with-taints"
+      "shutdown-grace-period"
+      "shutdown-grace-period-critical-pods"
+      "enable-admission-plugins"
+      "disable-admission-plugins"
+      "admission-control-config-file"
+      "audit-policy-file"
+      "audit-log-path"
+      "service-cluster-ip-range"
+      "service-node-port-range"
+      "feature-gates"
+      "runtime-config"
+      "token-auth-file"
+      "enable-bootstrap-token-auth"
+    ];
   in {
-    expr = {
-      token = hits {token = "secret";};
-      server = hits {server = "https://elsewhere:6443";};
-      clusterCidr = hits {cluster-cidr = "10.9.0.0/16";};
-      owned = hits {tls-san = ["x"];};
-      disableMerged = hits {disable = ["traefik"];};
-      kubeletArg = hits {kubelet-arg = ["max-pods=200"];};
-    };
-    expected = {
-      token = true;
-      server = true;
-      clusterCidr = true;
-      owned = true;
-      disableMerged = false;
-      kubeletArg = false;
-    };
-  };
-
-  # K9: kubelet.extraArgs was declared and read nowhere; configOverrides
-  # `kubelet-arg` is the way.
-  test_noDeadKubeletOption = {
-    expr = (lib.evalModules {modules = [kube.interfaces.node];}).options ? kubelet;
-    expected = false;
+    expr = lib.filter (flag: lib.elem flag forbidden) (kube.flags.kubelet ++ kube.flags.apiServer);
+    expected = [];
   };
 
   # D76 (specs/design-kube.md §3.2): the matrix renders one rule per
@@ -3726,6 +3673,7 @@ in {
         foundMark = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
         rejoinMark = "/var/lib/rancher/k3s/server/rejoin-test";
         rejoinDropin = "/etc/rancher/k3s/config.yaml.d/90-rejoin-test.yaml";
+        clusterInitKey = true;
         joinUrl = "https://kubeapi-test.clan:7443";
       }).systemd.services.k3s-test-init-guard;
     script = unit.serviceConfig.ExecStart.text;

@@ -152,13 +152,11 @@ reference only**: fork it, pin it, own it. Clan asserts pool shape and
 candidate coverage; failover timing is the controller's contract, including
 its blackhole window.
 
-## Stock Traefik via distroDefaults
+## Ingress is yours to pick
 
-If you want the distro's packaged defaults instead of the minimal base, set
-`distroDefaults.enable = true` on the rke2/k3s service (D42). The distro's
-own helm-controller then deploys stock Traefik (and optional Multus), and
-you configure it through the distro's own HelmChartConfig surface — your
-day-2 concern, not clan's. Traefik's classless LoadBalancer Service gets
-node IPs from Node IPAM automatically; servicelb stays off in both modes.
-Most fleets should leave `distroDefaults.enable = false` and run Envoy
-Gateway via GitOps instead.
+No packaged ingress runs: k3s's Traefik and rke2's ingress-nginx and
+Traefik charts are disabled, with no option to turn them back on (D42,
+DP-K15). Install the ingress you want from your GitOps repo, with its
+own CRDs (the Gateway API CRDs are not shipped either). The recommended
+shape is Envoy Gateway on the Gateway API.
+

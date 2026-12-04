@@ -60,7 +60,8 @@ Rejected alternatives (D40):
 - `cilium install` CLI — hidden environment-autodetected values make
   HelmRelease parity fragile, with documented crash-loop migrations and
   cert-generation mode skew.
-- Rancher helm-controller — off per D42.
+- Rancher helm-controller — used in no cluster (D42, DP-K15): off on k3s,
+  left with nothing to act on rke2.
 - HelmRelease adoption of the bundle — impossible without helm release
   storage. If you want HelmRelease ownership, bootstrap Cilium yourself with
   plain `helm install` from the pinned chart (the Flux-maintainer-recommended

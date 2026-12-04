@@ -142,8 +142,6 @@ in {
           module.input = "self";
           roles.default.machines.client4.settings.links.private = {
             interface = "eth2";
-            # the one trusted link of the suite (N19)
-            firewall.trust = true;
             zone = "private";
             # a prefix and an address from the advertisement, no router
             ra = true;
@@ -566,20 +564,19 @@ in {
             assert [r["dev"] for r in v4] == ["eth1"], v4
             print("NETIF_DHCP_DEFAULT_OK")
 
-        with subtest("links are untrusted unless declared trusted; SSH still answers (N19)"):
+        with subtest("no link is trusted; SSH still answers (N19, DP-N10)"):
             uplink_ip = json.loads(client4.succeed("ip -j -4 addr show dev eth1 scope global"))[0]["addr_info"][0]["local"]
             private_ip = json.loads(client4.succeed("ip -j -4 addr show dev eth2 scope global"))[0]["addr_info"][0]["local"]
             client4.wait_for_unit("sshd.service", timeout=60)
             client4.wait_until_succeeds("ss -tln | grep ':8080 ' >/dev/null", timeout=60)
             trusted = client4.succeed("nft list ruleset | grep 'trusted interfaces' || true")
-            assert "eth2" in trusted and "eth1" not in trusted, trusted
-            # the untrusted uplink: SSH answers, an unopened port does not
-            isp.succeed(f"nc -z -w 5 {uplink_ip} 22")
-            isp.fail(f"nc -z -w 5 {uplink_ip} 8080")
-            # the trusted private link: both answer
-            isp.succeed(f"nc -z -w 5 {private_ip} 22")
-            isp.succeed(f"nc -z -w 5 {private_ip} 8080")
-            # the router's WAN is untrusted and still got DHCPv4, DHCPv6 and the prefix
+            assert "eth1" not in trusted and "eth2" not in trusted, trusted
+            # on both links SSH answers and an unopened port does not: a
+            # private segment is no reason to open every port
+            for address in [uplink_ip, private_ip]:
+                isp.succeed(f"nc -z -w 5 {address} 22")
+                isp.fail(f"nc -z -w 5 {address} 8080")
+            # the router's WAN still got DHCPv4, DHCPv6 and the prefix
             router_trusted = router.succeed("nft list ruleset | grep 'trusted interfaces' || true")
             assert "eth1" not in router_trusted and "eth2" not in router_trusted, router_trusted
             router.succeed("nft list ruleset | grep -E 'eth1.*546' >/dev/null")

@@ -316,7 +316,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   without a nix-topology dependency in clanServices.
 - RKE2 CIS (`rke2-cis`) and the PKI sync (`rke2-single`).
 - Planned, no suite yet: PKI rotation, a fake CCM, the GitOps SSA no-op
-  handoff, distroDefaults, control-domain and read-only credential
+  handoff, control-domain and read-only credential
   behaviour, MCS-API and the upstream `kubernetes` distro.
 
 ## Status evidence

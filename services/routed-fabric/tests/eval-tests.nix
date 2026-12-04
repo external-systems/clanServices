@@ -594,7 +594,6 @@
   });
   # D75: settings of the wrong type
   badPinEval = overrideEval {leaf.machines.client.settings.ipv4 = "198.18.77.10/32";};
-  badExtraEval = overrideEval {leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = ["10.99.0.0"];};
   ownedEval = prefixes:
     mkEvaled (lib.recursiveUpdate borderInventory {
       instances.fleet.roles.spine.machines.spine-a.settings.border.ownedPrefixes = lib.mkForce prefixes;
@@ -618,12 +617,6 @@
   };
   mtuOverrideEval = overrideEval {
     leaf.machines.client.settings.adjacencies.spine-a.underlayMtu = 1400;
-  };
-  extraPrefixesEval = overrideEval {
-    leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = [
-      "10.99.0.0/24"
-      "fd99::/64"
-    ];
   };
   maximumPathsEval = overrideEval {
     spine.machines.spine-a.settings.maximumPaths = 4;
@@ -2427,45 +2420,16 @@ in {
       ];
       expected = lib.replicate 2 (fabric.adjacencyMtu 1400);
     };
-    test_extraPrefixesSymmetric = {
-      expr = let
-        clientConfig = extraPrefixesEval.config.nixosConfigurations.client.config;
-        spineConfig = extraPrefixesEval.config.nixosConfigurations.spine-a.config;
-        clientPolicy = sessionPolicy clientConfig "client" "spine-a";
-        spinePolicy = sessionPolicy spineConfig "spine-a" "client";
-        has = builtins.elem;
-      in {
-        acl = map (acl: has "10.99.0.0/24" acl && has "fd99::/64" acl) [
-          (aclOf clientConfig "spine-a")
-          (aclOf spineConfig "client")
-        ];
-        policy = map (policy: has "10.99.0.0/24" policy.rin4 && has "10.99.0.0/24" policy.rout4 && has "fd99::/64" policy.rin6 && has "fd99::/64" policy.rout6) [
-          clientPolicy
-          spinePolicy
-        ];
-        # D75: a contract entry too, both directions on both ends
-        contract = map (link: has "10.99.0.0/24" link.sources && has "fd99::/64" link.destinations) [
-          clientConfig.clan.networkFacts.fabric.fleet.adjacencies.spine-a
-          spineConfig.clan.networkFacts.fabric.fleet.adjacencies.client
-        ];
-        # this adjacency only
-        otherAdjacency = has "10.99.0.0/24" (aclOf clientConfig "spine-b");
-      };
-      expected = {
-        contract = [
-          true
-          true
-        ];
-        acl = [
-          true
-          true
-        ];
-        policy = [
-          true
-          true
-        ];
-        otherAdjacency = false;
-      };
+    # DP-F9: no option widens a link contract. `extraPrefixes` is gone,
+    # so a default route (or any prefix) cannot be added to one adjacency.
+    test_noExtraPrefixes = {
+      expr =
+        (builtins.tryEval (builtins.deepSeq
+          (overrideEval {
+            leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = ["0.0.0.0/0"];
+          }).config.nixosConfigurations.client.config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.mtu
+          true)).success;
+      expected = false;
     };
     test_conflictingTimerProfilesRejected = {
       expr = failedAssertion timerConflictEval.config.nixosConfigurations.spine-a.config "must select the same timerProfile";
@@ -2773,13 +2737,11 @@ in {
     test_typedAddresses = {
       expr = {
         pinWithLength = typeError badPinEval "client" (config: config.clan.networkFacts.fabric.fleet.ipv4);
-        extraWithoutLength = typeError badExtraEval "client" (config: config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.sources);
         ownedWithoutLength = typeError (ownedEval ["172.16.0.0"]) "spine-a" (config: config.clan.networkFacts.fabric.fleet.border.ownedPrefixes);
         good = typeError evaled "client" (config: config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.sources);
       };
       expected = {
         pinWithLength = true;
-        extraWithoutLength = true;
         ownedWithoutLength = true;
         good = false;
       };

@@ -27,10 +27,11 @@ import ../../lib/kube-cluster/service.nix {
         '';
       };
     };
-    # `profile` has its typed option
-    extraOwnedKeys = ["profile"];
+    # rke2 does not know `cluster-init`: a server without a `server:`
+    # key founds the cluster.
+    clusterInitKey = false;
 
-    corednsHelmValuesMessage = "the HelmChartConfig machinery was removed in phase 3 — the distro's CoreDNS is configured by the operator (distroDefaults) or day-2";
+    corednsHelmValuesMessage = "the HelmChartConfig machinery was removed in phase 3 — the clan CoreDNS of the bundle serves cluster.local (`coredns.rewrites`)";
 
     imagesPackage = {
       package,
@@ -38,34 +39,29 @@ import ../../lib/kube-cluster/service.nix {
     }:
       package."images-core-linux-${arch}-tar-zst";
 
-    # distroDefaults (D42): in the minimal base (the default) the
-    # distro's packaged add-ons AND the embedded helm-controller are
-    # disabled — the kubenix bootstrap bundle (D40) replaced
-    # helm-controller delivery in phase 3. The bundled rke2-cilium and
-    # rke2-coredns charts are disabled in BOTH modes: canonical Cilium
-    # comes from the bundle (§6.4) and cluster.local DNS comes from the
-    # uniform clan-rendered CoreDNS in the bundle (D46;
-    # distroDefaults=true restores the distro's stock CoreDNS and the
-    # bundle skips its own — mode-exclusive). RKE2 ships no
-    # servicelb/klipper.
-    disabledAddons = settings:
-      [
-        "rke2-cilium"
-        "rke2-coredns"
-      ]
-      ++ (
-        if settings.distroDefaults.enable
-        then []
-        else [
-          "rke2-ingress-nginx"
-          "rke2-metrics-server"
-          "rke2-snapshot-controller"
-          "rke2-snapshot-validation-webhook"
-        ]
-      );
+    # Every packaged chart is off (DP-K15, owner P7). rke2 cannot
+    # switch its helm controller off (it has no flag), so the controller
+    # is left with nothing to act on: all twelve charts are disabled
+    # (probe W 3) and an admission policy refuses `helm.cattle.io`
+    # objects. Cilium and CoreDNS come from the bootstrap bundle;
+    # ingress, snapshots, the Gateway API CRDs and the RuntimeClasses
+    # are day-2.
+    disabledAddons = [
+      "rke2-cilium"
+      "rke2-coredns"
+      "rke2-ingress-nginx"
+      "rke2-metrics-server"
+      "rke2-snapshot-controller"
+      "rke2-snapshot-controller-crd"
+      "rke2-snapshot-validation-webhook"
+      "rke2-gateway-api-crd"
+      "rke2-runtimeclasses"
+      "rke2-security-responder"
+      "rke2-traefik"
+      "rke2-traefik-crd"
+    ];
 
     serverConfig = {
-      settings,
       resolvedCidrs,
       podSecurityFile,
       audit,
@@ -81,11 +77,7 @@ import ../../lib/kube-cluster/service.nix {
         # not the bundled rke2-cilium chart (§6.4).
         cni = "none";
       }
-      // (
-        if settings.distroDefaults.enable
-        then {}
-        else {ingress-controller = "none";}
-      )
+      // {ingress-controller = "none";}
       // (
         if audit != {}
         then {audit-policy-file = audit.policyFile;}

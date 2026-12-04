@@ -245,7 +245,7 @@ a live cluster's CA files.
 ## Cilium and CoreDNS
 
 The service disables Flannel, k3s's network-policy controller, kube-proxy,
-and (in the minimal base) the helm-controller. Cilium — plus the
+the helm controller and the embedded cloud controller. Cilium — plus the
 `CiliumPodIPPool`, LB pools, and the clan CoreDNS serving `cluster.local`
 (D46) — is
 delivered by the kubenix bootstrap bundle, applied at boot and on each deploy that changes it via server-side
@@ -255,40 +255,38 @@ committed Cilium manifest and merges per-cluster variation (cluster
 name/id, CIDRs, KPR endpoint, devices/MTU, Node IPAM) into the typed
 resource tree — the chart is never re-run here (D26).
 
-In the minimal base (`distroDefaults.enable = false`, the default, D42)
-k3s's bundled CoreDNS is DISABLED (`--disable=coredns`) and the
-clan-rendered CoreDNS serves `cluster.local` from the bundle; with
-`distroDefaults.enable = true` the distro's stock CoreDNS deploys and the
-bundle skips its own (D46, mode-exclusive). The clan Corefile imports the
-`coredns-custom` ConfigMap per the k3s convention — but that ConfigMap is
-OPTIONAL and GitOps-owned: clan NEVER renders it, and the deployment must
-boot cleanly with it absent (D46). `coredns.rewrites` renders Corefile
-rewrites into the clan CoreDNS, never the ConfigMap.
-`coredns.helmValues` is rejected: k3s CoreDNS is not a Helm chart. No
-member-facing private DNS service or VIP exists in either mode (D22,
-day-2).
+k3s's bundled CoreDNS is disabled (`--disable=coredns`) and the
+clan-rendered CoreDNS of the bundle serves `cluster.local` (D46). The
+clan Corefile imports the `coredns-custom` ConfigMap per the k3s
+convention. The ConfigMap is optional and GitOps-owned: clan never
+renders it, and the deployment boots cleanly without it.
+`coredns.rewrites` renders Corefile rewrites into the clan CoreDNS,
+never into the ConfigMap. `coredns.helmValues` is rejected: the clan
+CoreDNS is no Helm chart. No member-facing private DNS service or VIP
+exists (D22, day-2).
 
-## distroDefaults
+## Packaged add-ons
 
-With `distroDefaults.enable = false` (the default, SPEC.md D42) the service
-passes the k3s disable flags for the distro's packaged add-ons — Traefik,
-local-storage, metrics-server — and disables the helm-controller, yielding
-the uniform minimal base. Set `distroDefaults.enable = true` to refrain:
-k3s then deploys its stock components through its own helm-controller, and
-you configure them through HelmChartConfig — a day-2 concern, never
-clan-rendered. servicelb/klipper
-stays disabled in both modes: Cilium Node IPAM (D41) gives every classless
-LoadBalancer Service node IPs.
+Every packaged add-on of k3s is off (DP-K15): servicelb, the distro
+CoreDNS, Traefik, local-storage, metrics-server, the Gateway API CRDs
+and the RuntimeClasses. The helm controller is off
+(`disable-helm-controller`) and so is the embedded cloud controller
+(`disable-cloud-controller`, DP-K16). There is no option to turn one
+back on: ingress, storage, metrics and the Gateway API are day-2, and
+whoever installs them brings their own CRDs. LoadBalancer addresses come
+from Cilium LB-IPAM pools.
 
 ## Options
 
 Most cluster-wide settings live in `lib/kube-cluster` (`cluster-interface.nix`
 and `node-interface.nix`): `cilium`, `pools`, `bootstrap.apply`,
-`distroDefaults`, `coredns.rewrites`, and
-the `packages.*` airgap escape hatches. The k3s service adds `configOverrides`,
-extra keys merged into `/etc/rancher/k3s/config.yaml` (for example
-`kubelet-arg`). A key the service renders, or a token, is an eval error: an
-override would replace it silently, and a token would land in the Nix store.
+`coredns.rewrites`, and
+the `packages.*` airgap escape hatches. `kubelet.args` and `apiServer.args` take distro flags as `flag = "value"`.
+Only the flags of `lib/kube-cluster/flags.nix` are accepted (sizing,
+reservations, eviction, image and log limits, resource managers; OIDC
+sign-in, request limits, tolerations). Any other flag is an evaluation
+error. There is no free-form distro config (DP-K12): no option can
+switch a guard, the audit log or authentication off.
 There is no rke2 `profile = "cis"` equivalent; Pod Security and the audit
 log are the same on both distros. Servers run with
 `secrets-encryption: true` (Secrets encrypted at rest in etcd).
@@ -312,9 +310,8 @@ Every server writes the API server's audit log at the `Metadata` level
 (who did what to which object, never a body), without the health probes,
 to `/var/lib/rancher/k3s/server/logs/audit.log`, rotated (100 MB a
 file, 10 files, 30 days). `audit.enable = false` turns it off.
-`configOverrides.kube-apiserver-arg` is appended after the service's own
-flags; an entry for the admission configuration or an `audit-` flag is an
-eval error.
+`apiServer.args` is appended after the service's own flags; it takes no
+admission and no `audit-` flag.
 
 ## The init decider
 

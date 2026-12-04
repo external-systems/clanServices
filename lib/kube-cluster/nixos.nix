@@ -121,6 +121,8 @@
     rejoinMark,
     # the drop-in that makes this server a joiner
     rejoinDropin,
+    # the distro reads `cluster-init` (k3s): the drop-in turns it off
+    clusterInitKey,
     # this server's own join URL (its loopback HAProxy front)
     joinUrl,
     # seconds to wait for every member to answer
@@ -160,7 +162,7 @@
           export LC_ALL=C
           if [ -e "$INIT_GUARD_REJOIN_MARK" ]; then
             ${bin}/mkdir -p "$(${bin}/dirname "$INIT_GUARD_REJOIN_DROPIN")"
-            printf 'server: %s\ncluster-init: false\n' "$INIT_GUARD_JOIN_URL" > "$INIT_GUARD_REJOIN_DROPIN"
+            printf 'server: %s\n${lib.optionalString clusterInitKey "cluster-init: false\\n"}' "$INIT_GUARD_JOIN_URL" > "$INIT_GUARD_REJOIN_DROPIN"
             ${bin}/rm -f "$INIT_GUARD_REJOIN_MARK"
             echo "${unitName}: $INIT_GUARD_REJOIN_MARK: this server joins the live cluster through $INIT_GUARD_JOIN_URL ($INIT_GUARD_REJOIN_DROPIN)" >&2
           fi

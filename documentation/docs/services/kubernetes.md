@@ -25,9 +25,8 @@ not optional scope.
 
 ## Distro notes
 
-- **No `distroDefaults` knob.** Upstream Kubernetes ships no packaged
-  add-ons, so there are no distro defaults to restore (D42) — which keeps
-  the minimal base honest across all three distros.
+- **No packaged add-ons.** Upstream Kubernetes ships none, as k3s and
+  rke2 run none (D42, DP-K15): the base is the same on all three distros.
 - **Same control domain.** `controlDomain.role = standalone | hub | spoke`
   (D43) applies unchanged; clan renders the GitOps-neutral substrate and
   never installs a GitOps controller.

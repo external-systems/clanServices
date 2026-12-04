@@ -9,13 +9,14 @@
 #                   (9345) behind its own HAProxy front; joins use it
 #   serverUnit      the systemd unit of a server
 #   agentUnit       the systemd unit of an agent
-#   extraOptions    lib -> options of the role interface beside
-#                   configOverrides (rke2: `profile`)
-#   extraOwnedKeys  configOverrides keys owned by a typed option
+#   extraOptions    lib -> the distro's own options of the role
+#                   interface (rke2: `profile`)
+#   clusterInitKey  true: the distro reads `cluster-init` in its
+#                   config.yaml (k3s; rke2 logs "Unknown flag")
 #   corednsHelmValuesMessage
 #                   why `coredns.helmValues` is refused
 #   imagesPackage   {package, arch} -> the distro's airgap image tarball
-#   disabledAddons  settings -> the distro add-ons to disable
+#   disabledAddons  the distro's packaged add-ons, all disabled (DP-K15)
 #   serverConfig    {settings, resolvedCidrs} -> the distro's own keys
 #                   of a server's config.yaml
 #   agentConfig     {settings} -> the distro's own keys of an agent's
@@ -32,6 +33,16 @@
   ...
 }: let
   kube = import ./. {inherit lib;};
+  # `flag = "value"` with the flags of an allowlist only.
+  flagSet = option: allowed:
+    lib.types.addCheck (lib.types.attrsOf lib.types.str) (
+      value:
+        !builtins.isAttrs value
+        || (let
+          refused = lib.filter (flag: !lib.elem flag allowed) (builtins.attrNames value);
+        in
+          refused == [] || throw "${name}: ${option} does not take ${lib.concatStringsSep ", " refused}. Allowed flags (lib/kube-cluster/flags.nix): ${lib.concatStringsSep ", " allowed}")
+    );
   modeScope = import ../mode-scope.nix {inherit lib;};
   inherit (distro) name;
   dataDir = "/var/lib/rancher/${name}";
@@ -115,16 +126,41 @@
       }
     ];
 
+    # No free-form distro config (DP-K12): there is no `configOverrides`.
+    # The two argument lists an operator needs take allowlisted flags
+    # only, so no option can switch a guard off as a side effect.
     options =
       distro.extraOptions lib
       // {
-        configOverrides = lib.mkOption {
-          type = lib.types.attrs;
+        kubelet.args = lib.mkOption {
+          type = flagSet "kubelet.args" kube.flags.kubelet;
           default = {};
+          example = {
+            max-pods = "250";
+            system-reserved = "cpu=500m,memory=1Gi";
+          };
           description = ''
-            Extra top-level keys merged last into
-            `/etc/rancher/${name}/config.yaml`. Use sparingly — most
-            customization should go through the typed options above.
+            Kubelet flags of this machine, as `flag = "value"`. Only the
+            flags of `lib/kube-cluster/flags.nix` are accepted: sizing,
+            reservation, eviction, image garbage collection, log rotation
+            and resource managers. A flag that touches authentication,
+            ports, the node's identity, the cloud provider or the node's
+            shutdown is refused: the service owns those.
+          '';
+        };
+        apiServer.args = lib.mkOption {
+          type = flagSet "apiServer.args" kube.flags.apiServer;
+          default = {};
+          example = {
+            oidc-issuer-url = "https://id.example.com";
+            oidc-client-id = "kubernetes";
+          };
+          description = ''
+            API server flags, as `flag = "value"`, added after the
+            service's own. Only the flags of `lib/kube-cluster/flags.nix`
+            are accepted: OIDC sign-in, request limits and tolerations.
+            Admission, audit, authorization and the Service ranges belong
+            to the service. Cluster-level: every server must agree.
           '';
         };
       };
@@ -782,8 +818,11 @@
         healthCheckSni = kubeapiAddr;
       };
 
-      # distroDefaults (D42): the distro's own list (services/<distro>).
-      disabledAddons = distro.disabledAddons settings;
+      # Every packaged add-on of the distro is off (DP-K15); the list is
+      # the distro's own (services/<distro>).
+      inherit (distro) disabledAddons;
+      flagArgs = lib.mapAttrsToList (flag: value: "${flag}=${value}");
+      kubeletArgs = flagArgs settings.kubelet.args;
 
       # D78 (owner decision O4): the Pod Security default of every
       # namespace, and the audit policy. Real files (mode set), never
@@ -837,9 +876,8 @@
         ];
       };
 
-      # The keys the service renders; configOverrides may not set them
-      # (K14, kube.assertions.mkConfigOverrideAssertions). The distro
-      # adds its own keys (CNI off, kube-proxy and the bundled charts).
+      # The keys the service renders. The distro adds its own (CNI off,
+      # kube-proxy off, the helm controller and the cloud controller).
       ownedServerConfig =
         {
           token-file = serverTokenPath;
@@ -864,10 +902,7 @@
           disable-kube-proxy = true;
           node-label = computedNodeLabels;
         }
-        // lib.optionalAttrs (!settings.distroDefaults.enable) {
-          disable-helm-controller = true;
-        }
-        // lib.optionalAttrs isInit {
+        // lib.optionalAttrs (isInit && distro.clusterInitKey) {
           cluster-init = true;
         }
         // lib.optionalAttrs (!isInit) {
@@ -891,18 +926,15 @@
 
       baseServerConfig =
         ownedServerConfig
-        // settings.configOverrides
-        // lib.optionalAttrs (disabledAddons != [] || settings.configOverrides ? disable) {
-          disable = (settings.configOverrides.disable or []) ++ disabledAddons;
+        // {disable = disabledAddons;}
+        # the service's API server flags first, then the operator's
+        # allowlisted ones (`apiServer.args`)
+        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.apiServer.args != {}) {
+          kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ flagArgs settings.apiServer.args;
         }
-        # D78: the service's API server flags first, then the operator's
-        # (the assertions refuse an operator entry for what the service
-        # owns)
-        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.configOverrides ? kube-apiserver-arg) {
-          kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ lib.toList (settings.configOverrides.kube-apiserver-arg or []);
-        };
+        // lib.optionalAttrs (kubeletArgs != []) {kubelet-arg = kubeletArgs;};
 
-      baseAgentConfig = ownedAgentConfig // settings.configOverrides;
+      baseAgentConfig = ownedAgentConfig // lib.optionalAttrs (kubeletArgs != []) {kubelet-arg = kubeletArgs;};
 
       cleanConfig = lib.filterAttrs (_: v: v != null) (
         {
@@ -1065,7 +1097,7 @@
                 ;
               transportFacts = allTransportFacts;
               # K-A8: the distro's own options (rke2 `profile`)
-              extraClusterLevel = builtins.attrNames (distro.extraOptions lib);
+              extraClusterLevel = builtins.attrNames (distro.extraOptions lib) ++ ["apiServer"];
               # Cross-role parity (the export is per-member; fleet
               # consumers read one scope — all roles must agree on the
               # cluster-level knobs). Sourced from MACHINE-level
@@ -1106,22 +1138,6 @@
               inherit instanceName roleMembers;
               transportFacts = allTransportFacts;
             })
-            ++ kube.assertions.mkConfigOverrideAssertions {
-              inherit instanceName;
-              distro = name;
-              overrides = settings.configOverrides;
-              # distro.extraOwnedKeys have their typed options
-              # kube-apiserver-arg is merged, not owned (D78)
-              ownedKeys =
-                distro.extraOwnedKeys
-                ++ lib.filter (k: k != "kube-apiserver-arg") (
-                  builtins.attrNames (
-                    if isServer
-                    then ownedServerConfig
-                    else ownedAgentConfig
-                  )
-                );
-            }
             ++ [
               {
                 assertion = settings.coredns.helmValues == {};
@@ -1360,6 +1376,7 @@
             foundMark = "${dataDir}/server/allow-new-cluster-${instanceName}";
             rejoinMark = "${dataDir}/server/rejoin-${instanceName}";
             rejoinDropin = "/etc/rancher/${name}/config.yaml.d/90-rejoin-${instanceName}.yaml";
+            inherit (distro) clusterInitKey;
             peers = map (
               m: let
                 addr = memberAddr m.machineName;

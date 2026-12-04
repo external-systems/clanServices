@@ -191,14 +191,6 @@
   betaTransport = transportEvaled.config.nixosConfigurations.beta.config;
   gammaTransport = transportEvaled.config.nixosConfigurations.gamma.config;
 
-  # distroDefaults opt-in: the service refrains from disabling the distro's
-  # packaged components (D42).
-  stockInventory = lib.recursiveUpdate pairInventory {
-    instances.rke2.roles.server.settings.distroDefaults.enable = true;
-  };
-  stockEvaled = mkEvaled stockInventory;
-  alphaStock = stockEvaled.config.nixosConfigurations.alpha.config;
-
   failedAssertion = machineConfig: needle:
     lib.any (item: !item.assertion && lib.hasInfix needle item.message) machineConfig.assertions;
 
@@ -275,7 +267,6 @@
   # clan.kubeClusters seam, and the nixpkgs module mirrors the join URL
   # into serverAddr and the token files into tokenFile).
   alphaRenderedConfig = alphaTransport.clan.kubeClusters.rke2.renderedDistroConfig;
-  alphaStockRenderedConfig = alphaStock.clan.kubeClusters.rke2.renderedDistroConfig;
 
   alphaHaproxyConfig = alphaTransport.services.haproxy.config;
   gammaHaproxyConfig = gammaTransport.services.haproxy.config;
@@ -959,32 +950,34 @@ in {
     };
   };
 
-  # Minimal base disables the helm-controller and BYO-CNI is selected
-  # (cni: none — canonical Cilium comes from the bundle, §6.4); the
-  # bundled rke2-cilium chart is disabled in BOTH modes.
-  test_helmControllerModes = {
+  # DP-K15 (owner P7): the distro runs only what the contract names.
+  # Every packaged add-on is disabled, and no key is rendered that the
+  # distro does not know.
+  test_distroRunsNoPackagedAddon = {
     expr = {
-      minimalDisabled = alphaRenderedConfig.disable-helm-controller or false;
-      minimalCni = alphaRenderedConfig.cni;
-      minimalAddons = alphaRenderedConfig.disable;
-      stockKeeps = !(alphaStockRenderedConfig ? disable-helm-controller);
-      stockAddons = alphaStockRenderedConfig.disable;
+      # rke2 knows neither key: it logs "Unknown flag" and goes on
+      helmKey = alphaRenderedConfig ? disable-helm-controller;
+      initKey = alphaRenderedConfig ? cluster-init;
+      ingress = alphaRenderedConfig.ingress-controller;
+      addons = alphaRenderedConfig.disable;
     };
     expected = {
-      minimalDisabled = true;
-      minimalCni = "none";
-      minimalAddons = [
+      helmKey = false;
+      initKey = false;
+      ingress = "none";
+      addons = [
         "rke2-cilium"
         "rke2-coredns"
         "rke2-ingress-nginx"
         "rke2-metrics-server"
         "rke2-snapshot-controller"
+        "rke2-snapshot-controller-crd"
         "rke2-snapshot-validation-webhook"
-      ];
-      stockKeeps = true;
-      stockAddons = [
-        "rke2-cilium"
-        "rke2-coredns"
+        "rke2-gateway-api-crd"
+        "rke2-runtimeclasses"
+        "rke2-security-responder"
+        "rke2-traefik"
+        "rke2-traefik-crd"
       ];
     };
   };
@@ -998,11 +991,6 @@ in {
       nodeIpam = "true";
       defaultLbIpam = "nodeipam";
     };
-  };
-
-  test_distroDefaultsOptInEvals = {
-    expr = alphaStock.services.rke2.enable;
-    expected = true;
   };
 
   test_haproxyEnabledEverywhere = {
@@ -1141,7 +1129,7 @@ in {
       instances.rke2.roles.server.settings.profile = "cis";
     });
   in {
-    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "/network.fabric/profile uniformly";
+    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "/network.fabric/profile/apiServer uniformly";
     expected = true;
   };
 
@@ -2253,33 +2241,41 @@ in {
     expected = true;
   };
 
-  # K14: configOverrides cannot carry a token or replace a rendered key.
-  test_configOverridesDenied = let
-    evaled = mkEvaled (
-      lib.recursiveUpdate pairInventory {
-        instances.rke2.roles.server.settings.configOverrides = {
-          token = "in-the-store";
-          tls-san = ["elsewhere"];
-          kubelet-arg = ["max-pods=200"];
-        };
-      }
-    );
-    alpha = evaled.config.nixosConfigurations.alpha.config;
+  # DP-K12: no free-form distro config. `configOverrides` and
+  # `distroDefaults` do not exist; `kubelet.args` and `apiServer.args`
+  # take the flags of lib/kube-cluster/flags.nix and refuse the rest at
+  # evaluation.
+  test_noFreeFormDistroConfig = let
+    with' = settings:
+      (mkEvaled (lib.recursiveUpdate pairInventory {instances.rke2.roles.server.settings = settings;})).config.nixosConfigurations.alpha.config.clan.kubeClusters.rke2.renderedDistroConfig;
+    refused = settings: !(builtins.tryEval (builtins.deepSeq (with' settings) true)).success;
   in {
     expr = {
-      denied = failedAssertion alpha "configOverrides may not set tls-san, token:";
-      allowed = alpha.clan.kubeClusters.rke2.renderedDistroConfig.kubelet-arg;
+      kubelet = (with' {kubelet.args.max-pods = "200";}).kubelet-arg;
+      configOverrides = refused {configOverrides.kubelet-arg = ["max-pods=200"];};
+      distroDefaults = refused {distroDefaults.enable = true;};
+      readOnlyPort = refused {kubelet.args.read-only-port = "10255";};
+      cloudProvider = refused {kubelet.args.cloud-provider = "external";};
+      admissionOff = refused {apiServer.args.disable-admission-plugins = "ValidatingAdmissionPolicy";};
+      featureGates = refused {apiServer.args.feature-gates = "ValidatingAdmissionPolicy=false";};
+      auditFlag = refused {apiServer.args.audit-log-maxage = "1";};
     };
     expected = {
-      denied = true;
-      allowed = ["max-pods=200"];
+      kubelet = ["max-pods=200"];
+      configOverrides = true;
+      distroDefaults = true;
+      readOnlyPort = true;
+      cloudProvider = true;
+      admissionOff = true;
+      featureGates = true;
+      auditFlag = true;
     };
   };
 
   # D78 (owner decision O4): every namespace enforces `baseline` unless
   # labelled; the API server writes a metadata audit log. The service's
-  # API server flags come first; an operator entry for what it owns is
-  # refused, another one is appended.
+  # API server flags come first; the operator's allowlisted flags
+  # (`apiServer.args`) are appended.
   test_podSecurityAndAudit = let
     config = alphaPair.clan.kubeClusters.rke2.renderedDistroConfig;
     psa = builtins.fromJSON alphaPair.environment.etc."rancher/rke2/pod-security.yaml".text;
@@ -2288,11 +2284,10 @@ in {
     withArgs = args:
       mkEvaled (
         lib.recursiveUpdate pairInventory {
-          instances.rke2.roles.server.settings.configOverrides.kube-apiserver-arg = args;
+          instances.rke2.roles.server.settings.apiServer.args = args;
         }
       );
-    merge = withArgs ["request-timeout=2m"];
-    owned = withArgs ["audit-log-maxage=1"];
+    merge = withArgs {request-timeout = "2m";};
   in {
     expr = {
       args = {
@@ -2302,7 +2297,6 @@ in {
       mode = alphaPair.environment.etc."rancher/rke2/pod-security.yaml".mode;
       auditRules = map (r: r.level) policy.rules;
       merged = merge.config.nixosConfigurations.alpha.config.clan.kubeClusters.rke2.renderedDistroConfig.kube-apiserver-arg;
-      ownedRefused = failedAssertion owned.config.nixosConfigurations.alpha.config "kube-apiserver-arg may not set audit-log-maxage=1";
     };
     expected = {
       args = {
@@ -2328,7 +2322,6 @@ in {
         "Metadata"
       ];
       merged = ["request-timeout=2m"];
-      ownedRefused = true;
     };
   };
 

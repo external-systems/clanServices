@@ -294,16 +294,8 @@
         };
       }
     )).config.nixosConfigurations.edge-1.config;
-  # Trust (N19) and zones (N10).
-  trustEdge =
-    (mkEvaled (
-      lib.recursiveUpdate baseInventory {
-        instances.dmz-net.roles.default = {
-          settings.firewall.trust = true;
-          machines.edge-1.settings.links.virbr0.firewall.trust = false;
-        };
-      }
-    )).config.nixosConfigurations.edge-1.config;
+  # Zones (N10). No link is trusted (N19, DP-N10): a declared link in
+  # the NixOS list is refused.
   zoneInventory = lib.recursiveUpdate baseInventory {
     instances = {
       uplink-a.roles.default.machines.edge-1.settings.links.sfp0.zone = "wan";
@@ -1658,36 +1650,23 @@ in {
       expr = kamInterfaces.enp6s0.link ? mtu;
       expected = false;
     };
-    # Links are untrusted unless the link or its segment says otherwise
-    # (N19): a link value wins over the segment's.
-    test_linksUntrustedByDefault = {
-      expr = kam.networking.firewall.trustedInterfaces;
-      expected = ["lo"]; # the firewall's own default
-    };
-    test_firewallTrustExplicit = {
+    # No link is trusted (N19, DP-N10, DP-K6): `firewall.trust` does not
+    # exist on a link or a segment, the facts carry no `trusted` field,
+    # and a declared link in the NixOS list is refused.
+    test_noLinkIsTrusted = let
+      refused = patch: !(builtins.tryEval (builtins.deepSeq (mkEvaled (lib.recursiveUpdate baseInventory patch)).config.nixosConfigurations.edge-1.config.clan.networkFacts.netif.dmz-net.links true)).success;
+    in {
       expr = {
-        trustedInterfaces = lib.sort builtins.lessThan trustEdge.networking.firewall.trustedInterfaces;
-        facts = lib.mapAttrs (_: l: l.trusted) trustEdge.clan.networkFacts.netif.dmz-net.links;
+        default = kam.networking.firewall.trustedInterfaces;
+        segmentOption = refused {instances.dmz-net.roles.default.settings.firewall.trust = true;};
+        linkOption = refused {instances.dmz-net.roles.default.machines.edge-1.settings.links.virbr0.firewall.trust = true;};
+        fact = lib.any (link: link ? trusted) (lib.attrValues edge.clan.networkFacts.netif.dmz-net.links);
       };
       expected = {
-        trustedInterfaces = [
-          "agg0"
-          "enp2s0"
-          "enp2s0.10"
-          "enp4s0"
-          "enp5s0"
-          "enp7s0"
-          "lo"
-        ];
-        facts = {
-          agg0 = true;
-          dmz10 = true;
-          nic0 = true;
-          nic1 = true;
-          trunk = true;
-          virbr0 = false;
-          vswitch = true;
-        };
+        default = ["lo"]; # the firewall's own default
+        segmentOption = true;
+        linkOption = true;
+        fact = false;
       };
     };
     # The DHCPv6 client's port is opened on DHCPv6 links only (N19).
@@ -1787,7 +1766,6 @@ in {
               ipv4 = true;
               ipv6 = false; # no source: RAs are opt-in (N48)
             };
-            trusted = false; # N19
             zone = null;
             pathMtu = null;
             prefixDelegation = {
@@ -1818,7 +1796,6 @@ in {
               ipv4 = false;
               ipv6 = false;
             };
-            trusted = false;
             zone = null;
             pathMtu = null;
             prefixDelegation = {

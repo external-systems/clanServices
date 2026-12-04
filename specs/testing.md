@@ -240,7 +240,6 @@ without proof.
 | PKI rotation and the rotation runbooks | none | no suite |
 | Control domain (hub, spokes, mirror Services, read-only credential) | D30, D38, D43 | not built |
 | Fake-CCM, `cloudController` | none | not built |
-| `distroDefaults.enable = true` | D42 | built, no suite |
 | Artifact matrix (three minors) | D34 | lives in external-systems/pkgs |
 | A VM "network-facts suite" and a consumer nix-topology build | D57 | nix-unit only; no wrapper in this repo |
 | A separate "fabric-topology" and "bgp-ecmp" suite | D33, D56 | folded into `routed-fabric` and `<distro>-data-plane` |

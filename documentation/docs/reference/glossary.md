@@ -47,8 +47,8 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   authority, distro and IfState overlays, runtime packages, committed
   manifests, per-system airgap images, and test fixtures (D62).
 - **Distro** — `rke2`, `k3s`, or reserved upstream `kubernetes`.
-- **distroDefaults** — opt-in stock rke2/k3s packaged components;
-  servicelb remains off.
+- **Minimal base** — no packaged add-on of rke2 or k3s runs, and no
+  option turns one back on (D42, DP-K15).
 - **CNCF posture** — CNCF projects for clan-rendered in-cluster components;
   host FRR, WireGuard, and HAProxy are exempt.
 - **Kubenix rendering** — typed Nix module resources; chart inflation only

@@ -13,7 +13,8 @@ import ../../lib/kube-cluster/service.nix {
     agentUnit = "k3s.service";
 
     extraOptions = _: {};
-    extraOwnedKeys = [];
+    # k3s reads `cluster-init` in its config.yaml.
+    clusterInitKey = true;
 
     corednsHelmValuesMessage = "k3s uses its bundled CoreDNS with coredns.rewrites";
 
@@ -23,31 +24,19 @@ import ../../lib/kube-cluster/service.nix {
     }:
       package."airgap-images-${arch}-tar-zst";
 
-    # distroDefaults (D42): servicelb/klipper is disabled in BOTH
-    # modes — Cilium Node IPAM (D41) replaces it. In the minimal base
-    # (the default) the distro's packaged add-ons AND the embedded
-    # helm-controller are disabled: the kubenix bootstrap bundle
-    # (D40) replaced helm-controller delivery in phase 3. The distro
-    # CoreDNS is disabled too (D46): the bundle renders the uniform
-    # clan CoreDNS for cluster.local instead.
-    # distroDefaults.enable = true refrains so stock components
-    # (including the distro CoreDNS) deploy via the distro's own
-    # helm-controller (day-2 concern) — and the bundle skips its
-    # cluster.local CoreDNS (mode-exclusive).
-    disabledAddons = settings:
-      [
-        "servicelb"
-      ]
-      ++ (
-        if settings.distroDefaults.enable
-        then []
-        else [
-          "coredns"
-          "traefik"
-          "local-storage"
-          "metrics-server"
-        ]
-      );
+    # Every packaged add-on is off (DP-K15, owner P7): the bootstrap
+    # bundle delivers CoreDNS and Cilium; ingress, storage, metrics, the
+    # Gateway API CRDs and the RuntimeClasses are day-2. servicelb never
+    # runs: Cilium LB-IPAM hands out LoadBalancer addresses (D42).
+    disabledAddons = [
+      "servicelb"
+      "coredns"
+      "traefik"
+      "local-storage"
+      "metrics-server"
+      "gateway-api-crd"
+      "runtimes"
+    ];
 
     serverConfig = {
       kubeapiPort,
@@ -70,9 +59,14 @@ import ../../lib/kube-cluster/service.nix {
           ]
           else []
         );
-      disable-apiserver-lb = true;
       flannel-backend = "none";
       disable-network-policy = true;
+      # DP-K15: no helm-controller (the bootstrap bundle delivers), and
+      # no embedded cloud controller (DP-K16: Cilium and FRR own routes
+      # and LoadBalancers). No `disable-apiserver-lb` here: a k3s server
+      # does not know the key (it is an agent's).
+      disable-helm-controller = true;
+      disable-cloud-controller = true;
       # K9: Secrets encrypted at rest in etcd, as rke2 does by default
       secrets-encryption = true;
     };

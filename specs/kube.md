@@ -80,12 +80,11 @@ error.
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
-| `distroDefaults.enable` | `false` | Stock distro add-ons (D42) |
 | `coredns.rewrites` | `[]` | Extra Corefile rewrite lines |
 | `coredns.helmValues` | `{}` | Refused with a message: the HelmChartConfig path is gone |
 | `packages.{k3s,rke2}` | `null` (the overlaid package) | Runtime package |
 | `packages.images` | `[]` | Airgap image set override |
-| `configOverrides` | `{}` | Distro config keys the service does not render |
+| `kubelet.args`, `apiServer.args` | `{}` | Distro flags as `flag = "value"`. Only the flags of `lib/kube-cluster/flags.nix`; any other flag is an eval error. There is no free-form distro config (DP-K12) |
 | `profile` (rke2 only) | `null` | `"cis"` turns on `cisHardening` (D78) |
 
 ### 2.2 Per machine
@@ -334,7 +333,8 @@ Status: `proven` by `<distro>-hostile` (K50 to K53).
   exempt. A namespace label opts out.
 - With `audit.enable` every server gets an audit policy: metadata for
   all requests but the health paths.
-- `configOverrides` cannot set these keys.
+- No option sets these keys: there is no free-form distro config
+  (DP-K12).
 
 ## 10. The bootstrap bundle
 
@@ -358,9 +358,11 @@ Status: `proven` by `<distro>-single`.
   to the derived cluster DNS address. It imports the optional
   `coredns-custom` ConfigMap, which clan never renders. In a cluster of
   two or more members the replicas never share a node (D70, `<distro>-ha`).
-- `distroDefaults.enable = true` keeps the distro's own add-ons and
-  CoreDNS; the bundle skips the clan CoreDNS. `built`; no suite.
-  servicelb is off in both modes (D42).
+- Every packaged add-on of the distro is off, with no option to turn
+  one back on (DP-K15): the distro's CoreDNS, ingress, storage, metrics,
+  snapshots, the Gateway API CRDs and the RuntimeClasses. k3s also runs
+  without its helm controller and its cloud controller. rke2 cannot
+  switch its helm controller off: all twelve charts are disabled.
 
 ## 11. Firewall, guards and assertions
 
@@ -431,9 +433,9 @@ Status: `built` (nix-unit). Eval refuses:
 - a member without a `node_transport` export; duplicate node addresses;
   differing transport profiles in one cluster;
 - cluster-level settings that differ between members;
-- `configOverrides` keys the service renders (`token`, `agent-token`,
-  their `-file` keys, `server`, `cluster-init`, the CIDRs,
-  `cluster-dns`, `node-ip`, the Pod Security and audit keys, `profile`);
+- `kubelet.args` and `apiServer.args` take allowlisted flags only
+  (`lib/kube-cluster/flags.nix`); a flag outside the list fails the
+  evaluation with the list of allowed flags;
 - pool overlap, scope and mode violations, `floating` without
   candidates, `node-bgp` without one member owner, BGP pools without
   `bgp.enable`, a fabric block without offset 79;

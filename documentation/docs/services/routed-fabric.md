@@ -102,8 +102,8 @@ A `loopback4Pool` change re-rolls only unpinned IPv4 loopbacks when `node4`
 is regenerated. A `transfer4Pool` change re-rolls only `transfer4`; a
 `portRange` change re-rolls only ports. These edits never re-roll the ULA,
 IPv6 loopbacks, transfer6, ASNs, or unrelated adjacency values. Addresses
-and prefixes are typed (D75): `ipv4`, `ipv6`, the pools, `ownedPrefixes`,
-`extraPrefixes` and an upstream's `address`. A pin with a prefix length or
+and prefixes are typed (D75): `ipv4`, `ipv6`, the pools, `ownedPrefixes`
+and an upstream's `address`. A pin with a prefix length or
 a pool without one fails evaluation of the option; a pool with host bits
 set fails the canonical-CIDR assertion.
 
@@ -317,11 +317,8 @@ allocated from `portRange`, or pinned with `adjacencies.<remote>.port`.
 
 Per-adjacency overrides bind both ends. Two different
 `adjacencies.<remote>.port` values on the two ends are an eval error; the
-smaller `underlayMtu` override of the two ends is the MTU of both; the
-`extraPrefixes` of both ends are joined. Each is a route, an ACL entry and
-a contract entry: it goes into both WireGuard ACLs, both ends' import and
-export prefix-lists (exact match) and the link's sources and destinations
-in the guard.
+smaller `underlayMtu` override of the two ends is the MTU of both. No option adds a prefix to one
+adjacency (DP-F9).
 
 A member consumes the others' loopbacks by pool (D77): its spines send
 it host routes out of the loopback pools, and its link contract and ACL

@@ -246,14 +246,6 @@
   betaTransport = transportEvaled.config.nixosConfigurations.beta.config;
   gammaTransport = transportEvaled.config.nixosConfigurations.gamma.config;
 
-  # distroDefaults opt-in: the service refrains from disabling the distro's
-  # packaged components (D42); servicelb stays disabled in both modes.
-  stockInventory = lib.recursiveUpdate pairInventory {
-    instances.k3s.roles.server.settings.distroDefaults.enable = true;
-  };
-  stockEvaled = mkEvaled stockInventory;
-  alphaStock = stockEvaled.config.nixosConfigurations.alpha.config;
-
   failedAssertion = machineConfig: needle:
     lib.any (item: !item.assertion && lib.hasInfix needle item.message) machineConfig.assertions;
 
@@ -273,7 +265,6 @@
   # clan.kubeClusters seam, and the nixpkgs module mirrors the join URL
   # into serverAddr and the token files into tokenFile).
   alphaRenderedConfig = alphaTransport.clan.kubeClusters.k3s.renderedDistroConfig;
-  alphaStockRenderedConfig = alphaStock.clan.kubeClusters.k3s.renderedDistroConfig;
 
   alphaHaproxyConfig = alphaTransport.services.haproxy.config;
   gammaHaproxyConfig = gammaTransport.services.haproxy.config;
@@ -1058,26 +1049,32 @@ in {
     };
   };
 
-  # Minimal base disables the helm-controller (phase 3: the bundle
-  # replaced helm-controller delivery); distroDefaults keeps it.
-  test_helmControllerModes = {
+  # DP-K15 (owner P7): the distro runs only what the contract names.
+  # Every packaged add-on is disabled, and no key is rendered that the
+  # distro does not know.
+  test_distroRunsNoPackagedAddon = {
     expr = {
-      minimalDisabled = alphaRenderedConfig.disable-helm-controller or false;
-      minimalAddons = alphaRenderedConfig.disable;
-      stockKeeps = !(alphaStockRenderedConfig ? disable-helm-controller);
-      stockAddons = alphaStockRenderedConfig.disable;
+      helm = alphaRenderedConfig.disable-helm-controller or false;
+      cloud = alphaRenderedConfig.disable-cloud-controller or false;
+      # a k3s server does not know `disable-apiserver-lb`; an agent does
+      serverLb = alphaRenderedConfig ? disable-apiserver-lb;
+      agentLb = gammaTransport.clan.kubeClusters.k3s.renderedDistroConfig.disable-apiserver-lb or false;
+      addons = alphaRenderedConfig.disable;
     };
     expected = {
-      minimalDisabled = true;
-      minimalAddons = [
+      helm = true;
+      cloud = true;
+      serverLb = false;
+      agentLb = true;
+      addons = [
         "servicelb"
         "coredns"
         "traefik"
         "local-storage"
         "metrics-server"
+        "gateway-api-crd"
+        "runtimes"
       ];
-      stockKeeps = true;
-      stockAddons = ["servicelb"];
     };
   };
 
@@ -1090,11 +1087,6 @@ in {
       nodeIpam = "true";
       defaultLbIpam = "nodeipam";
     };
-  };
-
-  test_distroDefaultsOptInEvals = {
-    expr = alphaStock.services.k3s.enable;
-    expected = true;
   };
 
   test_haproxyEnabledEverywhere = {
@@ -2297,33 +2289,41 @@ in {
     expected = true;
   };
 
-  # K14: configOverrides cannot carry a token or replace a rendered key.
-  test_configOverridesDenied = let
-    evaled = mkEvaled (
-      lib.recursiveUpdate pairInventory {
-        instances.k3s.roles.server.settings.configOverrides = {
-          token = "in-the-store";
-          tls-san = ["elsewhere"];
-          kubelet-arg = ["max-pods=200"];
-        };
-      }
-    );
-    alpha = evaled.config.nixosConfigurations.alpha.config;
+  # DP-K12: no free-form distro config. `configOverrides` and
+  # `distroDefaults` do not exist; `kubelet.args` and `apiServer.args`
+  # take the flags of lib/kube-cluster/flags.nix and refuse the rest at
+  # evaluation.
+  test_noFreeFormDistroConfig = let
+    with' = settings:
+      (mkEvaled (lib.recursiveUpdate pairInventory {instances.k3s.roles.server.settings = settings;})).config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig;
+    refused = settings: !(builtins.tryEval (builtins.deepSeq (with' settings) true)).success;
   in {
     expr = {
-      denied = failedAssertion alpha "configOverrides may not set tls-san, token:";
-      allowed = alpha.clan.kubeClusters.k3s.renderedDistroConfig.kubelet-arg;
+      kubelet = (with' {kubelet.args.max-pods = "200";}).kubelet-arg;
+      configOverrides = refused {configOverrides.kubelet-arg = ["max-pods=200"];};
+      distroDefaults = refused {distroDefaults.enable = true;};
+      readOnlyPort = refused {kubelet.args.read-only-port = "10255";};
+      cloudProvider = refused {kubelet.args.cloud-provider = "external";};
+      admissionOff = refused {apiServer.args.disable-admission-plugins = "ValidatingAdmissionPolicy";};
+      featureGates = refused {apiServer.args.feature-gates = "ValidatingAdmissionPolicy=false";};
+      auditFlag = refused {apiServer.args.audit-log-maxage = "1";};
     };
     expected = {
-      denied = true;
-      allowed = ["max-pods=200"];
+      kubelet = ["max-pods=200"];
+      configOverrides = true;
+      distroDefaults = true;
+      readOnlyPort = true;
+      cloudProvider = true;
+      admissionOff = true;
+      featureGates = true;
+      auditFlag = true;
     };
   };
 
   # D78 (owner decision O4): every namespace enforces `baseline` unless
   # labelled; the API server writes a metadata audit log. The service's
-  # API server flags come first; an operator entry for what it owns is
-  # refused, another one is appended.
+  # API server flags come first; the operator's allowlisted flags
+  # (`apiServer.args`) are appended.
   test_podSecurityAndAudit = let
     config = alphaPair.clan.kubeClusters.k3s.renderedDistroConfig;
     psa = builtins.fromJSON alphaPair.environment.etc."rancher/k3s/pod-security.yaml".text;
@@ -2332,11 +2332,10 @@ in {
     withArgs = args:
       mkEvaled (
         lib.recursiveUpdate pairInventory {
-          instances.k3s.roles.server.settings.configOverrides.kube-apiserver-arg = args;
+          instances.k3s.roles.server.settings.apiServer.args = args;
         }
       );
-    merge = withArgs ["request-timeout=2m"];
-    owned = withArgs ["audit-log-maxage=1"];
+    merge = withArgs {request-timeout = "2m";};
   in {
     expr = {
       args = config.kube-apiserver-arg;
@@ -2344,7 +2343,6 @@ in {
       mode = alphaPair.environment.etc."rancher/k3s/pod-security.yaml".mode;
       auditRules = map (r: r.level) policy.rules;
       merged = merge.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig.kube-apiserver-arg;
-      ownedRefused = failedAssertion owned.config.nixosConfigurations.alpha.config "kube-apiserver-arg may not set audit-log-maxage=1";
     };
     expected = {
       args = [
@@ -2382,7 +2380,6 @@ in {
         "audit-log-maxsize=100"
         "request-timeout=2m"
       ];
-      ownedRefused = true;
     };
   };
 

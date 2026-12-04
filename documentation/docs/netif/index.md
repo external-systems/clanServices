@@ -37,8 +37,8 @@ trusted. It does not do NAT, tunnels, Wi-Fi or cluster networking: see
 
 ## Defaults worth knowing
 
-- **Firewall.** A link is untrusted unless the link or its segment sets
-  `firewall.trust = true`. Services open their own ports.
+- **Firewall.** No link is trusted, and no option makes one trusted.
+  Services open their own ports, by source.
 - **DNS.** Each link's nameservers go to that link in systemd-resolved.
   netif writes no global list.
 - **Default routes.** netif's default route has metric 100, a dock 200,

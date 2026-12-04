@@ -55,8 +55,8 @@ No member-facing DNS service is rendered.
 independently of spine membership. Owned prefixes end on the border;
 nothing originates them into the fabric. They are no shorter than /8 or
 /16 and overlap neither the fabric's pools nor a cluster's pod or Service
-CIDRs. `adjacencies.<remote>.extraPrefixes` adds routed-only prefixes to
-one adjacency: a route, an ACL entry and a contract entry on both ends.
+CIDRs. No option adds a prefix to one adjacency (DP-F9): a link
+contract is the routes of its two ends.
 
 A transit tunnel (`border.transit.<upstream> = {}`, D77) is its own
 WireGuard link between the border (the owner) and the member with the

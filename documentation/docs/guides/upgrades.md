@@ -49,8 +49,6 @@ matrices in your GitOps repos.
   deploy: it then tests exactly the step you are about to take.
 - **Day-2 component upgrades.** Entirely your GitOps repos' concern — pin,
   review, roll out.
-- **Stock distro components under `distroDefaults`.** Upgrade through the
-  distro's own machinery (D42).
 - **Base upgrades preserve operator CRDs.**
 
 Disruptive changes — pools, CIDRs, cluster ids, CA roots, mesh membership —

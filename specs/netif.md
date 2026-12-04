@@ -34,7 +34,7 @@ No real machine runs netif yet. There are no consumers outside this repo.
 | Static addresses; DHCPv4, DHCPv6 and prefix-delegation clients; RA acceptance | IfState, `netif-dhcpcd@<link>` |
 | Default and static routes, underlay policy routing, default-route metrics | IfState, dhcpcd, the pre-apply metric hook |
 | DNS servers per link | `netif-dns.service` writing systemd-resolved |
-| Firewall trust per link, a zone label | `networking.firewall.trustedInterfaces`; read-only facts |
+| A zone label per link | read-only facts. No link is trusted: there is no `firewall.trust` (DP-N10) |
 | The per-link sysctl baseline | `boot.kernel.sysctl` and IfState per-link `sysctl` |
 | The ownership registry and its presets | `clanServices.networking.owners` |
 | The manager of each mode | the `modes` service |
@@ -116,7 +116,7 @@ One row per id. Later revisions are folded in. The full original text of each is
 | N16 | proven | dhcpcd does three things: the DHCPv4 lease, DHCPv6 addresses, prefix delegation. It reads only netif's file, runs `noipv6rs`, `noipv4ll`, `ipv4only` on a link without DHCPv6, and netif's script instead of the stock hooks. Delegated prefixes are a runtime fact: exports carry `prefixDelegation = {enable; hint; assign; dynamic = true;}`, never a prefix. `/run/netif/pd/<interface>` is absent (none yet in this boot), empty (lost) or the preferred prefixes, sorted (§7). `prefixDelegation.reserve` and the file's path in the exports are planned. | `netif-dhcp` `NETIF_DHCP_LEASES_OK`, `NETIF_DHCP_PD_OK`, `NETIF_DHCP_PD_SET_OK`, `NETIF_DHCP_PD_LOST_OK`, `NETIF_DHCP_IPV4ONLY_OK`, `NETIF_DHCP_CARRIER_OK`, `NETIF_DHCP_FLAP_OK` |
 | N17 | built | `links.<n>.pathMtu` (1280 to the link MTU) is published, never set on the link. `routed-fabric` prefers `pathMtu`, then `mtu`, then its own setting. A fabric member whose DHCP default link has neither gets a warning. | nix-unit `test_pathMtuExported`, `test_pathMtuAboveMtuRejected`, routed-fabric `test_netifPathMtuPreferred` |
 | N18 | proven | Every default route has a fixed metric; lower wins. netif links 100 (`clanServices.netif.routeMetric`: IfState `preference`, dhcpcd `metric`, `ra_defrtr_metric` written before each apply). Hot-plug links 200. iwd 300 and up. NetworkManager modes: netif profiles 100, other wired 200, Wi-Fi 600. | `netif-dhcp` `NETIF_DHCP_DEFAULT_OK`; `netif` `NETIF_SWITCH_OK`; `netif-hotplug` `NETIF_HOTPLUG_PLUG_OK`; `netif-wifi` `NETIF_WIFI_IFSTATE_OK`; `netif-desktop` `NETIF_DESKTOP_ADHOC_OK` |
-| N19 | proven | A link is untrusted unless the link or its segment sets `firewall.trust = true`. Services open their own ports. netif opens only UDP 546 on DHCPv6 links. Known gap X-3. | `netif-dhcp` `NETIF_DHCP_TRUST_OK`; `netif-hostile` (TCP scan) |
+| N19 | proven | No link is trusted. There is no `firewall.trust` option, and a declared link in `networking.firewall.trustedInterfaces` is an eval error (DP-N10, DP-K6). Services open their own ports by source. netif opens only UDP 546 on DHCPv6 links. | `netif-dhcp` `NETIF_DHCP_TRUST_OK`; `netif-hostile` H01; nix-unit `test_noLinkIsTrusted` |
 | N20 | built | §1.1 and §1.2 are normative. | review; N6's eval errors |
 | N21 | proven | Per machine and family at most one netif link owns the main-table default. A link is a source when `defaultRoute.<family>` is true (default) and it has: a static gateway outside a policy table, DHCPv4, or `ra = true` with no static IPv6 gateway (N48). With `false`: the lease stays and the router is dropped (`nogateway`); RAs give no default router. One default per WAN in its own table for a DHCP lease is planned (NETIF-3). | `netif-dhcp` `NETIF_DHCP_DEFAULT_OK`; nix-unit |
 | N22 | proven | The `containers` preset (Docker or Podman on) owns `^docker`, `^br-`, `^podman`, `^veth` and netns `^netns-`. Docker's and Podman's address pools must not overlap a declared range (eval error). Docker with IPv6 sets `clan.networkFacts.forwarding`. | `netif-containers` `NETIF_CONTAINERS_OK` (`_NOOP_OK`, `_CHURN_OK`) |
@@ -298,7 +298,6 @@ As built in `services/modes/default.nix` and `lib/modes.nix`.
 | `dhcp.ipv4`, `dhcp.ipv6` | bool | false | Segment default addressing mode. |
 | `gateway.ipv4`, `gateway.ipv6` | null or address | null | Segment default gateway. |
 | `defaultRoute.ipv4`, `defaultRoute.ipv6` | bool | true | Segment default for the link option. |
-| `firewall.trust` | null or bool | null | Segment default trust. Null: untrusted. |
 | `links` | attrs of link | `{}` | The machine's logical links in this segment. |
 
 ### 6.2 Link options (`links.<logical>`)
@@ -333,7 +332,6 @@ As built in `services/modes/default.nix` and `lib/modes.nix`.
 | `routingPolicy.table` | null or u32 | null | Policy table for the link's default gateway. Reserved: 0, 200, 201, 253, 254, 255, 2004, 2005. |
 | `routingPolicy.from`, `.to` | list of CIDR | `[]` | Selectors. `from` rules at `priority` + i, `to` rules at `priority` + 50 + i. No `0.0.0.0/0` or `::/0`. |
 | `routingPolicy.priority` | int | 100 | Base rule priority. |
-| `firewall.trust` | null or bool | null | Add the link to `trustedInterfaces`. Null inherits the segment (N19; X-3). |
 | `zone` | null or `[a-z][a-z0-9-]*` | null | A label for consumers (N10). |
 | `endpoint` | bool | false | Export the link's static addresses as peer hosts. Needs a static address. |
 | `extraSettings` | attrs | `{}` | Checked IfState passthrough (N15). |
@@ -463,7 +461,7 @@ Stated limits: on the link that owns the default, its DHCP server (and with `ra`
 | I10 | One main-table default per family from netif. | N21 | nix-unit; `netif-dhcp` |
 | I11 | Lease DNS from a link with no default route never answers; a hot-plug link's DNS is no default while a declared link has DNS. | N50 | `netif-hostile` H18 |
 | I12 | One manager per boot. | N52 | `netif-modes`; gap NETIF-6 |
-| I13 | Links are untrusted unless declared. netif opens only UDP 546 on DHCPv6 links. | N19 | `netif-hostile` (TCP scan); gap X-3 |
+| I13 | No link is trusted. netif opens only UDP 546 on DHCPv6 links. | N19 | `netif-hostile` (TCP scan); nix-unit `test_noLinkIsTrusted` |
 | S1 | A deploy that does not change a link's dhcpcd file does not restart its client. | N31 | `netif-transaction` `NETIF_TRANSACTION_NOCHANGE_OK`, `_ONE_CLIENT_OK` |
 | S2 | A reapply of an unchanged configuration changes nothing (§9.3). | N8 | `tests/ifstate-noop.nix` |
 | S3 | Bounded time: a failing run ends within two timeouts plus two applies. | N51 | built (`TimeoutStartSec`); no suite times it |
@@ -559,4 +557,4 @@ Found by reading the code. None is fixed. Each line states what the code does to
 | NETIF-10 | A lease's own subnet mask is an unfiltered connected route. It can be more specific than a route of a declared link. Not probed. |
 | NETIF-11 | Nothing re-proves the network after `undecided`. The machine stays on L until someone deploys again or restarts `ifstate.service`. A no-change deploy during an outage fails. |
 | X-2 | The deploy-link check (N49, E10) reads only the NixOS firewall. A service with its own `policy drop` input table (the router) can still close sshd on the deploy link. |
-| X-3 | `firewall.trust` on a link of a cluster or fabric member opens every port there. It voids the kube port matrix and the BGP and BFD scoping. |
+| X-3 | Closed (part 2): `firewall.trust` is removed, and a declared link in `trustedInterfaces` is an eval error (N19). |

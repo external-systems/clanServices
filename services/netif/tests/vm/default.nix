@@ -191,13 +191,14 @@ _: {
         with subtest("operator tools: status, preview and the drift watch (N38, N41, N42)"):
             status = json.loads(edge_1.succeed("netif-status --json"))
             uplink = [l for l in status["links"] if l["interface"] == "eth1"][0]
-            assert (uplink["instance"], uplink["link"], uplink["state"], uplink["trusted"]) == ("lan", "uplink", "UP", False), uplink
+            assert (uplink["instance"], uplink["link"], uplink["state"]) == ("lan", "uplink", "UP"), uplink
+            assert "trusted" not in uplink, uplink
             assert "10.99.0.2/24" in uplink["addresses"], uplink
             assert status["ifstate"]["result"] == "success", status
             assert status["defaultRoutes"]["ipv4"][0]["metric"] == 100, status
             table = edge_1.succeed("netif-status")
             print(table)
-            assert "dmz/dmz10" in table and "eth4.10" in table and "untrusted" in table, table
+            assert "dmz/dmz10" in table and "eth4.10" in table and "TRUST" not in table, table
 
             edge_1.succeed("netif-preview | grep 'would change nothing' >/dev/null")
             # another built system: the preview names what it would change

@@ -852,9 +852,8 @@ in rec {
   };
 
   # The uniform clan-rendered CoreDNS for cluster.local (D46) — typed
-  # resources, no chart. Rendered by mkBundle only when
-  # distroDefaults.enable = false (mode-exclusive with the distro's stock
-  # CoreDNS: never two claimants of the clusterDNS Service IP). The
+  # resources, no chart. The distro's own CoreDNS is always off
+  # (DP-K15), so there is one claimant of the clusterDNS Service IP. The
   # coredns.rewrites (D21/D22 aliasing) fold into the Corefile, so k3s and
   # rke2 behave identically.
   mkCoreDNSResources = {
@@ -1274,32 +1273,15 @@ in rec {
                 pools;
             }
           ]
-          # D46: the uniform clan-rendered CoreDNS owns cluster.local in
-          # the minimal base; distroDefaults.enable = true keeps the
-          # distro's stock CoreDNS instead (mode-exclusive — never two
-          # claimants of the clusterDNS IP).
-          ++ lib.optional (!settings.distroDefaults.enable) (mkCoreDNSResources {
-            inherit clusterDNS manifestLabels memberCount;
-            image = coreDNSImage;
-            inherit (settings.coredns) rewrites;
-          })
-          # Under distroDefaults the distro's stock CoreDNS serves
-          # cluster.local; private-zone rewrites keep the legacy
-          # coredns-custom ConfigMap path (k3s's stock Corefile imports
-          # /etc/coredns/custom/*.override; inert on rke2). In the
-          # minimal base the rewrites are folded into the clan Corefile
-          # above and the ConfigMap is not rendered.
-          ++ lib.optional (settings.distroDefaults.enable && settings.coredns.rewrites != []) {
-            "core"."v1".ConfigMap."coredns-custom" = {
-              metadata = {
-                namespace = "kube-system";
-                labels = manifestLabels;
-              };
-              data."${instanceName}.override" = lib.concatStringsSep "\n" (
-                map (r: "rewrite ${r}") settings.coredns.rewrites
-              );
-            };
-          }
+          # D46: the uniform clan-rendered CoreDNS owns cluster.local; the
+          # rewrites are folded into its Corefile.
+          ++ [
+            (mkCoreDNSResources {
+              inherit clusterDNS manifestLabels memberCount;
+              image = coreDNSImage;
+              inherit (settings.coredns) rewrites;
+            })
+          ]
           # D78: pods refuse the outside unless labelled
           ++ lib.optional outsidePolicy {
             ciliumClusterwideNetworkPolicies.clan-outside-to-pods = mkOutsidePolicyResource {inherit manifestLabels;};

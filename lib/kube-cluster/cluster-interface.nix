@@ -531,26 +531,6 @@ in {
       };
     };
 
-    distroDefaults = {
-      enable = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-        description = ''
-          Restore the distro's stock packaged components (D42). false
-          (default) = uniform minimal base: the distro service passes the
-          flags that disable the packaged Traefik/ingress, metrics-server,
-          local-storage, snapshot controller, the helm-controller, and
-          other distro add-ons. true (rke2/k3s only) = the service refrains
-          from disabling them, so stock components deploy and are
-          configured through the distro's own HelmChartConfig surface
-          (day-2, never clan-rendered). servicelb/klipper stays disabled in
-          BOTH modes — Cilium Node IPAM (D41) replaces it. The bundled
-          rke2-cilium chart is ALWAYS disabled — canonical Cilium comes
-          from the bootstrap bundle (§6.4).
-        '';
-      };
-    };
-
     coredns = {
       rewrites = lib.mkOption {
         type = lib.types.listOf lib.types.str;

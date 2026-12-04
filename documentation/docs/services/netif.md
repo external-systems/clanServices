@@ -18,7 +18,7 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
   links under `roles.default.machines.<name>.settings.links.<logical>`.
 - **Segment defaults.** Settings on `roles.default.settings` are defaults
   for every link of the instance: `mtu`, `nameservers`, `dhcp`, `gateway`,
-  `defaultRoute`, `firewall.trust`. A bond or bridge member inherits none
+  `defaultRoute`. A bond or bridge member inherits none
   of them.
 - Static addresses and routes live in `inventory.nix`. They are public on
   the deployed machine and are not clan vars.
@@ -33,7 +33,7 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `endpointSources` | `[]` | Other instances whose peer hosts give the endpoint. First match wins. |
 | `targetHost` | false | Export this machine's deploy target from this instance. One instance per machine. |
 | `targetUser` | `root` | SSH user of the deploy target. |
-| `mtu`, `nameservers`, `dhcp.ipv4`, `dhcp.ipv6`, `gateway.ipv4`, `gateway.ipv6`, `defaultRoute.ipv4`, `defaultRoute.ipv6`, `firewall.trust` | none, DHCP off, default route allowed, untrusted | Segment defaults for the link settings of the same name. |
+| `mtu`, `nameservers`, `dhcp.ipv4`, `dhcp.ipv6`, `gateway.ipv4`, `gateway.ipv6`, `defaultRoute.ipv4`, `defaultRoute.ipv6` | none, DHCP off, default route allowed | Segment defaults for the link settings of the same name. |
 
 ## Link settings
 
@@ -62,7 +62,6 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `mtu` | segment | Link MTU. |
 | `pathMtu` | null | The largest packet the path really carries, when below the MTU. Tunnels are sized from it. |
 | `nameservers` | segment | DNS servers for this link. |
-| `firewall.trust` | segment (untrusted) | Open every port on this link. Only on a private segment. Never on a link of a cluster or fabric member (known gap X-3). |
 | `zone` | null | A free label (`wan`, `lan`) other services read. |
 | `required` | true | The machine needs this link: "online" waits for its DHCP address and the lockout guard tests it. With `false` the guard skips the link in full (known gap NETIF-7). |
 | `endpoint` | false | Publish the link's static addresses as peer hosts for the fabric. |

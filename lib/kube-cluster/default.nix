@@ -228,8 +228,11 @@ in {
   };
 
   assertions = {
-    inherit (assertFns) mkClusterAssertions mkClusterWarnings mkConfigOverrideAssertions mkPoolAssertions mkBgpAsnAssertions mkHostAsnAssertions;
+    inherit (assertFns) mkClusterAssertions mkClusterWarnings mkPoolAssertions mkBgpAsnAssertions mkHostAsnAssertions;
   };
+
+  # The distro flags an operator may set (DP-K12).
+  flags = import ./flags.nix;
 
   # Bootstrap-apply oneshot fragment (D40) + the ClusterMesh secrets-apply
   # oneshot (D60) + the image digest-alias oneshot (offline digest-pinned

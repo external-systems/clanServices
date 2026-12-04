@@ -66,7 +66,6 @@ on every member (eval).
 | `adjacencies.<remote>.endpoint` | `null` | Override the remote's endpoint |
 | `adjacencies.<remote>.port` | `null` | Both ends must agree |
 | `adjacencies.<remote>.underlayMtu` | `null` | The smaller of the two ends applies |
-| `adjacencies.<remote>.extraPrefixes` | `[]` | Routed-only prefixes; the union of both ends |
 | `adjacencies.<remote>.timerProfile` | `null` | `site` or `wan`; both ends must agree |
 | `border` | `null` | See below |
 | `firewall.openPort` | `true` | Open the allocated WireGuard ports |
@@ -82,7 +81,8 @@ on every member (eval).
 | `ndpInterfaces` | `[]` | Answer NDP for owned IPv6 prefixes |
 | `transit.<upstream>.{return,table,priority,port,underlayMtu}` | `true`, rest `null` | A transit tunnel (§5) |
 
-Removed options: `firewall.trust`, `extraAllowedIPs`, `externalTransit`,
+Removed options: `adjacencies.<remote>.extraPrefixes` (DP-F9: no option
+widens a link contract), `firewall.trust`, `extraAllowedIPs`, `externalTransit`,
 `sourceReturn`, `sourceReturnTable`, `sourceReturnPriority`,
 `border.forwarding` (D75, D77).
 

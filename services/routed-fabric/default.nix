@@ -50,11 +50,6 @@
         default = null;
         description = "Override the smallest underlay MTU used for this adjacency. Both ends use the smaller of the two ends' overrides.";
       };
-      extraPrefixes = lib.mkOption {
-        type = lib.types.listOf ip.types.cidr;
-        default = [];
-        description = "Deliberate routed-only prefixes this adjacency carries. Each is a route, an ACL entry and a contract entry: added on both ends to the WireGuard ACL, to the session's import and export prefix-lists (exact match) and to the link's sources and destinations in the guard. The union of both ends' lists.";
-      };
       timerProfile = lib.mkOption {
         type = lib.types.nullOr (
           lib.types.enum [
@@ -873,13 +868,9 @@
         then lib.foldl' lib.min (builtins.head mtuOverrides) mtuOverrides
         else lib.min (underlayMtuOf machine.name) (underlayMtuOf remoteName);
       mtu = fabric.adjacencyMtu underlayMtu;
-      # R6: both ends carry the union of both ends' extra prefixes
-      extraPrefixes = lib.unique ((localOverride.extraPrefixes or []) ++ (remoteOverride.extraPrefixes or []));
-      extraRoutes =
-        frr.emptyRoutes
-        // {
-          extra = extraPrefixes;
-        };
+      # No option widens a link contract (DP-F9): the contract is the
+      # routes of both ends, nothing an operator adds per adjacency.
+      extraRoutes = frr.emptyRoutes;
       localEndpointHost = endpointOf machine.name;
       localFamily = endpointFamily localEndpointHost;
       remoteFamily = endpointFamily endpointHost;

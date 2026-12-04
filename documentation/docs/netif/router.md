@@ -206,4 +206,3 @@ Found in the review of 2026-11-29. Not fixed yet. Full list:
 | NETIF-7 | `required = false` also skips a link's static addresses and gateway. Never set it on the deploy link. |
 | NETIF-11 | After `undecided` nothing checks again by itself. |
 | X-2 | The build check for sshd reads only the NixOS firewall. The `router` service has its own input table: open SSH there with `zone.ssh` or `wanPorts`. |
-| X-3 | `firewall.trust = true` on a link opens every port there, also the Kubernetes and BGP ports. Do not trust a link of a cluster or fabric member. |
