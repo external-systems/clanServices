@@ -75,17 +75,18 @@
         sed -i 's/hostile_finish(/never_judged(/' t/$suite
         expect "verdicts that are never judged" "never calls hostile_finish()"
 
+        # three clauses that are wrong, added to the real contract
         fresh
-        sed -i -E 's/^(\| DP-F12 \|.*\|) [^|]*\|$/\1 `k3s-no-such-suite` |/' t/specs/data-plane-contract.md
-        expect "a proven clause whose suite does not exist" "which is not registered"
+        echo '| DP-Z1 | a promise | nobody | none | `proven` | `k3s-no-such-suite` |' >> t/specs/data-plane-contract.md
+        expect "a proven clause whose suite does not exist" "DP-Z1: \`proven\` by suite k3s-no-such-suite, which is not registered"
 
         fresh
-        sed -i -E 's/^(\| DP-F12 \|.*\|) [^|]*\|$/\1 none |/' t/specs/data-plane-contract.md
-        expect "a clause without a proof" "DP-F12: no proof"
+        echo '| DP-Z2 | a promise | nobody | none | `built` | none |' >> t/specs/data-plane-contract.md
+        expect "a clause without a proof" "DP-Z2: no proof"
 
         fresh
-        sed -i -E 's/^(\| DP-F12 \|.*\|) `proven` (\|[^|]*\|)$/\1 fine \2/' t/specs/data-plane-contract.md
-        expect "a clause without a status word" "DP-F12: no status word"
+        echo '| DP-Z3 | a promise | nobody | none | fine | `guards` |' >> t/specs/data-plane-contract.md
+        expect "a clause without a status word" "DP-Z3: no status word"
 
         touch $out
       '';
