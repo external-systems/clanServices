@@ -20,6 +20,10 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `floating-ip` (`specs/floating-ip.md` §9: role `candidate`, the
   decider and providers in `floating_ip/*.py`; the kube bundle holds its
   Lease and the candidate nodes' right to it).
+  `monitoring` (`specs/host-services.md` §9: roles `server` and
+  `target`; it exports `host_service`, `lib/host-service-interface.nix`,
+  which the kube services and the fabric render:
+  `lib/kube-cluster/host-services.nix`, §12).
   `remote-builder` has an own sshd per instance and is untrusted by
   default (`specs/remote-builder.md`).
   netif's network step is one transaction, `services/netif/apply.py`
@@ -98,12 +102,12 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `config-clean.nix` (`test_configClean` of each service),
   `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (60 in all; `vm-test --list` counts them)
+  `flake-module.nix` (65 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`
   (`single`, `join`, `ha`, `data-plane`, `hostile`, `clustermesh`,
-  `clustermesh-nodeport`, `external`, `selective`); `services/{k3s,rke2}/tests/vm/` hold thin
+  `clustermesh-nodeport`, `selective`, `edge`, `host-services`); `services/{k3s,rke2}/tests/vm/` hold thin
   wrappers, and the body branches on `distro` explicitly.
 - `devenv.yaml`/`devenv.nix` — the org dev shell (`fmt`, `check`,
   `sync-locks`, `docs-build`, `docs`, `slides`, `vm-test`). `flake.lock`

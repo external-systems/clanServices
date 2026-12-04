@@ -33,13 +33,23 @@ how to read it.
 ## Where it stands
 
 The contract was written from a review of the whole repository on
-2026-11-29, with two rounds of probes on virtual machines. It states
-the target. Many clauses are marked `broken` today: a probe showed the
-promise fails, and for most of them a prototype of the fix was probed
-and held. The facts are in `specs/review-2026-11-29.md`.
+2026-11-29, with six rounds of probes on virtual machines. Part 2
+(`specs/part2-plan.md`) built it: the shared guards, the fabric and
+netif fixes, the router and translator fixes, the Kubernetes guards and
+admission rules, and five things that did not exist before:
 
-The contract also lists what is deliberately not promised (its "stated
-limits"), so nobody has to guess.
+| New | What it is | Page |
+| --- | --- | --- |
+| `edge` | Public addresses for a cluster, spread over every node with a ready backend | [edge](../services/edge.md) |
+| `floating-ip` | Moves a provider's floating address to a healthy border | [floating-ip](../services/floating-ip.md) |
+| Host services | A typed export for a service on a machine: who scrapes, what pods may reach | `specs/host-services.md` |
+| `monitoring` | Prometheus, Alertmanager and Grafana on a fabric member | [monitoring](../services/monitoring.md) |
+| `remote-builder` | Rebuilt: an own sshd per instance, untrusted by default | [remote-builder](../services/remote-builder.md) |
+
+Each clause's row says `proven` (a suite on the service's own code),
+`built` (code and eval tests, no boot yet) or `planned`, and names its
+proof. The contract also lists what is deliberately not promised (its
+"stated limits"), so nobody has to guess.
 
 ## Rules for proofs
 

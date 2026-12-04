@@ -1,11 +1,13 @@
-# Host services and Kubernetes (design, accepted 2026-12-02, not built)
+# Host services and Kubernetes
 
-Status: the owner accepted the design on 2026-12-02 ("host-services
+Status: `built` in part 2 (slices 10 and 11); §12 says how, and what is
+left. The owner accepted the design on 2026-12-02 ("host-services
 design is fine, I lean towards safest") and asked for the admission
 rules, a Docker coexistence check and a built monitoring service. Every
-mechanism below held in a VM, on k3s and rke2, unless a line says
-NOT-RUN. Evidence: `specs/evidence/2026-12-02/run-p.md`, `run-q.md`,
-`run-s.md`, `run-k.md`. Built in part 2; the plan is the next session.
+mechanism below held in a VM before the build, on k3s and rke2, unless
+a line says NOT-RUN. Evidence: `specs/evidence/2026-12-02/run-p.md`,
+`run-q.md`, `run-s.md`, `run-k.md`. The proofs on the service code are
+the `<distro>-host-services` and `monitoring` suites.
 
 First use case: a monitoring stack on a host (Prometheus, Alertmanager,
 Grafana, node exporters) that scrapes nodes and takes pushes from pods.
@@ -385,3 +387,29 @@ What each path deploys in the cluster:
 8. The `monitoring` service and its suite: node exporters and
    Cilium's metrics direct, push for pods (default), direct pod scrape
    (off by default). Both are built (owner, 2026-12-03).
+
+## 12. As built (part 2, slices 10 and 11)
+
+| Piece | Where | Proof |
+|---|---|---|
+| The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,nodePorts,podPorts}`, `endpoints.<name>.{port,protocol,kind,fromClusters}` | nix-unit |
+| What one cluster reads from the fleet's exports | `lib/kube-cluster/host-services.nix` (`resolve`): scrapers, endpoints, the eval errors (a machine with no fabric role, two endpoints on one port, two of one name) | nix-unit |
+| Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from its fabric addresses only; a row per endpoint of THIS node for the pod CIDRs | `<distro>-host-services` H04, H05, H12 |
+| The three scrape objects (§3) | Guard policies (a file on every node and an API object): `clan-outside-to-pods` with the scrapers as exceptions, `clan-scrape-pods`, `clan-scrape-ports`. Rendered together or not at all | H01 to H03; nix-unit `test_hostServiceGuards` |
+| The egress deny per endpoint (§4) | Guard policy `clan-host-service-<name>`: by the namespace label `clan.lol/to-<name>=allow`; `host` and `remote-node` for a service on a node, the member's loopback for one on a member | H10, H12, H14 |
+| Pods keep their address toward a member (§5) | The ip-masq-agent ranges (slice 7) and the member's pod routes | H11 |
+| A member's side (§3, §4) | routed-fabric: the pod routes of the clusters a member's export names (its WireGuard allowed-ips and contracts follow), and the member's own firewall row per endpoint, for those clusters' pod CIDRs, on the fabric links | H10, H13 |
+| Admission (§7.1) | `clan-host-ports-services` (no nodePort and no LoadBalancer port on a port a host service owns on the nodes) and `clan-host-ports-pods` (no `hostPort` there, in every namespace) | H20, H21 |
+| Docker and Podman (§7.2, §7.3) | `lib/guards`: a container network may start connections, no forward pair leads into one; Docker publishes on loopback by default; a declared container that publishes wider is an eval error. `lib/ownership.nix`: on a machine of a cluster or a fabric the runtimes' own next pools count in the range check; the unit `clan-container-networks` (a timer) fails when a network made by hand sits on a protected range | nix-unit `test_containers`; not booted on a fabric machine |
+| The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy | `monitoring` M01 to M14 |
+
+Left open:
+
+| Item | State |
+|---|---|
+| An LB-IPAM address that names a host service's entry address (§7.1 row 3) | with host backends of edge ECMP (`edge-ecmp.md` §9), not in part 2 |
+| A host endpoint on a port the cluster itself uses on that node (§7.1) | not an eval error yet |
+| Docker and Podman on a fabric machine in a suite; the runtime guard unit | built, not booted |
+| Direct pod scrape by the monitoring server (§9.2) | the network side is built and proven (H01 to H03); the server's token and API row are not |
+| Two monitoring servers | not run |
+

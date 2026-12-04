@@ -157,6 +157,10 @@ in {
     parallel = {
       cores = 24;
       memorySize = 96 * 1024;
+      # A cluster suite evaluates up to five machines: about 3 GiB, and
+      # more with the driver's build closure. `vm-test --all` once ran a
+      # 32 GiB workstation out of memory with the default (4 GiB each).
+      evalMemory = 6144;
     };
     # A suite that hangs is stopped after 45 minutes. The longest suite
     # took 20 minutes beside others on euc-hel-0 (rke2-single and a
