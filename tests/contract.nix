@@ -34,12 +34,14 @@
       "DP-K10" = ["K65" "K66" "K67"];
       "DP-K13" = ["K68"];
       "DP-K11" = ["K69"];
-      "DP-K17" = ["K70"];
       "DP-F4" = ["K14" "K15" "K16" "K43"];
       "DP-K14" = ["K28"];
       "D63" = ["K44"];
       "D78" = ["K25" "K26" "K34" "K50" "K51" "K52" "K53" "K54"];
       "D35" = ["K30" "K31" "K32" "K33"];
+    };
+    "lib/kube-cluster/tests/vm/data-plane.nix" = {
+      "DP-K17" = ["K70"];
     };
     "services/remote-builder/tests/vm/default.nix" = {
       "DP-B2" = ["B01" "B02" "B03" "B04" "B05" "B06"];

@@ -588,6 +588,8 @@ in {
         pkgs.jq
         pkgs.curl
         pkgs.dnsutils
+        # the fake metadata server (DP-K17)
+        pkgs.python3
       ];
       services.frr = {
         bgpd.enable = true;
@@ -902,6 +904,26 @@ in {
                 alpha.fail(HOST_HTTP + url(ip, 81))
                 alpha.fail(HOST_HTTP + url(ip, 83))
             print("DATA_PLANE_NO_NODE_IPAM_OK")
+
+        with subtest("DP-K17: a cloud's metadata address answers the host, not a pod"):
+            # A fake metadata server on the LAN (the foreign router), as a
+            # cloud has one. This suite's underlay is a Cilium device, so
+            # a pod has a way out to the LAN: "no answer" is the guard.
+            router.succeed("ip addr add 169.254.169.254/32 dev eth1 && systemd-run --unit metadata python3 -m http.server 80 --bind 0.0.0.0 --directory /var/empty")
+            router.wait_until_succeeds("ss -tln | grep ':80 ' >/dev/null", timeout=30)
+            alpha.succeed("ip route replace 169.254.169.254/32 dev eth1")
+            pod4, _ = pod_ips(shell["alpha"])
+            # a pod leaves toward a private address with its own address:
+            # the answer needs a way back
+            router.succeed(f"ip route replace {pod4}/32 via 192.168.1.1")
+            control("K70 the node itself reaches the metadata address", alpha.execute("curl -s -m 5 -o /dev/null http://169.254.169.254/")[0] == 0)
+            control("K70 a pod reaches another address of that machine: the way out is open", alpha.execute(f"kubectl exec {shell['alpha']} -- wget -T 5 -qO /dev/null http://192.168.1.3/")[0] == 0)
+            code = alpha.execute(f"kubectl exec {shell['alpha']} -- wget -T 5 -qO /dev/null http://169.254.169.254/")[0]
+            verdict("K70 a pod does not reach the metadata address", code != 0, f"rc={code}")
+            alpha.succeed("ip route del 169.254.169.254/32 dev eth1")
+            router.succeed(f"ip route del {pod4}/32; ip addr del 169.254.169.254/32 dev eth1; systemctl stop metadata")
+            hostile_finish()
+            print("DATA_PLANE_METADATA_OK")
 
         with subtest("shared-bgp ECMP to the foreign router"):
             # --- shared-bgp ECMP (D9/D10) -----------------------------------
