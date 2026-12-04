@@ -371,6 +371,9 @@ in {
     with state_dump_on_failure([alpha, beta, provider], extra=[f"journalctl -u {UNIT} --no-pager | tail -n 40"]):
         with subtest("the cluster, the edge and the mock provider come up; the first candidate takes the address"):
             provider.start()
+            # after the provider's own network apply: it would take an
+            # address it does not know off the loopback again
+            provider.wait_for_unit("multi-user.target")
             provider.wait_for_unit("mock-provider.service")
             provider.succeed(f"ip addr add {C4}/32 dev lo")
             provider.wait_until_succeeds(f"curl -s {MOCK}/_log", timeout=60)
@@ -388,7 +391,7 @@ in {
             took = placed_on("alpha", 300)
             observe("alpha's decider", alpha, f"journalctl -u {UNIT} --no-pager | tail -n 15")
             observe("alpha: the edge table and the sessions", alpha, "ip route show vrf edge; vtysh -c 'show bgp vrf edge summary' | tail -n 6; ip rule")
-            observe("the provider: its route and one request", provider, f"ip route get {V4} from {C4} iif lo 2>&1; ip route show ${entry4}; curl -sv -m 4 --interface {C4} {URL}/hostname 2>&1 | tail -n 12")
+            observe("the provider: its client address, its route and one request", provider, f"ip -4 addr show dev lo | grep inet; ip route show ${entry4}; curl -sv -m 4 --interface {C4} {URL}/hostname 2>&1 | tail -n 12 || true")
             observe("the Service", alpha, f"{KUBECTL} get svc web -o wide; {KUBECTL} get pods -l app=web -o wide; {KUBECTL} get ciliumloadbalancerippools")
             fact("F01 the first healthy candidate takes the Lease, moves the address and holds the entry", took is not None and moves() == ["alpha"], f"after {took} s; moves {moves()}; lease {lease()}; entry held by {holds()}")
             beta.succeed(f"systemctl start {UNIT}")
