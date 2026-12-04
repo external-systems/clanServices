@@ -2925,9 +2925,12 @@ in {
     expr = let
       peer = {
         name = "peer-b";
-        mesh.exposure.published = [
-          "https://172.16.2.79:2379"
-        ];
+        mesh.exposure = {
+          published = [
+            "https://172.16.2.79:2379"
+          ];
+          vip4 = "172.16.2.79";
+        };
       };
       meshWithPeer = mkTestMesh {
         settings = baseSettings;
@@ -2943,12 +2946,20 @@ in {
             peer
             // {
               name = "peer-c";
+              mesh.exposure = {
+                published = ["https://172.16.3.79:2379"];
+                vip4 = "172.16.3.79";
+              };
             };
         };
       };
     in {
       resolvedPeers = meshWithPeer.peerConfigs;
       selectivePeers = meshSelective.peerConfigs;
+      # DP-K8: pods keep their address toward the dialled peers' VIPs only
+      inherit (meshWithPeer) peerVips;
+      selectiveVips = meshSelective.peerVips;
+      singletonVips = (mkTestMesh {settings = baseSettings;}).peerVips;
       singletonPeers = (mkTestMesh {settings = baseSettings;}).peerConfigs;
       users = kube.mesh.remoteUsersYaml meshWithPeer.peerConfigs;
       singletonUsers = kube.mesh.remoteUsersYaml [];
@@ -2983,6 +2994,9 @@ in {
         }
       ];
       singletonPeers = [];
+      peerVips = ["172.16.2.79"];
+      selectiveVips = ["172.16.2.79"];
+      singletonVips = [];
       users = "users:\n- name: remote-peer-b\n  role: remote\n";
       singletonUsers = "users:\n";
       missingPeerSkipped = [];

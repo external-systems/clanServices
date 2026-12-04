@@ -822,13 +822,15 @@
         refuseHelmCharts = distro.refuseHelmCharts or false;
         # DP-K25: a pod keeps its own address toward a pod, a fabric
         # member and a mesh peer (the native ranges and the fabric's
-        # ranges); toward the outside it leaves with its node's address
+        # ranges, and the mesh VIPs of its peers: DP-K8); toward the
+        # outside it leaves with its node's address
         nonMasqueradeCIDRs = lib.unique (
           [
             ciliumProfile.ipv4NativeRoutingCIDR
             ciliumProfile.ipv6NativeRoutingCIDR
           ]
           ++ lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts)
+          ++ map (vip: "${vip}/32") meshResolved.peerVips
         );
         inherit (ciliumLib) ipMasqConfigMap;
       };
