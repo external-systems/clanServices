@@ -556,14 +556,17 @@ in {
                 return code not in (7, 28), code
 
             try:
+                # what the tunnel is for: the entry address, the same way
+                answered, code = through_tunnel(V4, 80)
+                control("E70 the border reaches the entry address through the tunnel", answered, f"curl exit {code}")
                 answered, code = through_tunnel(web4, 8080)
-                control("E70 the border reaches a pod labelled for the outside through the tunnel", answered, f"curl exit {code}")
+                verdict("E73 the border reaches no pod by its own address through the tunnel, also one labelled for the outside", not answered, f"curl exit {code}")
                 answered, code = through_tunnel(plain4, 8080)
                 verdict("E70 the border reaches no unlabelled pod through the tunnel", not answered, f"curl exit {code}")
                 kubelet = [through_tunnel(BETA_ON_TUNNEL, 10250, "https"), through_tunnel("192.168.77.2", 10250, "https")]
                 verdict("E71 the border reaches no node port, on the tunnel address or the fabric address", not any(answered for answered, _ in kubelet), f"{kubelet}")
                 verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} table 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; ip route del 192.168.77.2/32 table 4300; exit $code")[0] != 0)
-                control("E71/E72 the tunnel itself carries the border's own packets: the backend's tunnel address answers a ping", alpha.execute(f"ping -c 2 -W 2 -I {TUNNEL} {BETA_ON_TUNNEL}")[0] == 0)
+                control("E71/E72/E73 the tunnel itself carries the border's own packets: the backend's tunnel address answers a ping", alpha.execute(f"ping -c 2 -W 2 -I {TUNNEL} {BETA_ON_TUNNEL}")[0] == 0)
             finally:
                 alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips {allowed}")
                 alpha.succeed(f"{KUBECTL} delete pod plain --wait=false")
