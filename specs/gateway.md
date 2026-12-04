@@ -85,6 +85,15 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G31 | built | PD file contract (netif N16): prefixes = the delegation; an empty file = lost, retire at once; no file = no answer since boot. No file in the first 120 s of uptime keeps the stored prefix; a timer runs the hook at 125 s. | `hostile-router` R23, R24; `router` (hook phase); nix-unit `test_hookRecheckTimer`. No run is recorded in the specs |
 | G32 | built | `zones.<z>.fabric = true` is the one option towards the fabric (§5.3). The router translates nothing towards the fabric: the zone's static networks are its fabric origin (D77). A zone host is `world` for Cilium (H21). | `router-kube` `ROUTER_KUBE_H21_OK`, `ROUTER_KUBE_DENY_OK`; nix-unit `test_fabricOrigin`, `test_fabricZoneFact`. No run is recorded in the specs. Gap X-5 |
 | G33 | built | The beacon is `<pool6>::192.0.0.170`. A DNAT in `inet nat64` turns a query to it into one for CoreDNS on `[fd64::1]:5364`. An answer proves the route to that `pool6`. The role option `address` is gone. | `nat-gateway-kube` `NAT_GATEWAY_KUBE_BEACON_OK`; `nat-gateway-hostile` N02; nix-unit `test_beaconInPool6`. No run is recorded in the specs |
+| G34 | proven | Only declared clients create translator state (DP-G1, DP-G3). The allowlist is also inside the translator namespace, in chain `clients` at prerouting -300, ahead of Jool: the gateway host's own packets, a pod's and a hostNetwork pod's never pass the host's forward chain. ICMPv6 errors pass (they open nothing). Both namespaces are born with their guard and forwarding off: `nat64-jool-born` and `clat-born` run before `ifstate.service`, IfState adopts the namespace. | `nat-gateway-hostile` N18, N19; `nat-gateway` (negative proof, both layers); nix-unit `test_namespaceAllowlist`, `test_bornGuarded` |
+| G35 | proven | A client cannot take a healthy gateway out of service (DP-G2). The health check sends from the host's address on the translator link (`fd64::1`), reaches its own targets only, uses one fixed ICMP id per target (1000 + n) and, by mark 100, a pool4 range of its own (`65436-65535`). | `nat-gateway-hostile` N20, N16 |
+| G36 | built | The beacon answers the /64 of every declared source (DP-G4): a client that asks from another address of its /64 still hears which gateway lives. It names the /96 and translates nothing; the translator's allowlist stays exact. The follower knows the client's declared sources: silent beacons and a source outside every declared /64 end it as a failed unit (exit 78, `RestartPreventExitStatus`). | `nat-gateway` (inside and outside the /64); nix-unit `test_beaconAnswersThePrefix` |
+| G37 | proven | A CLAT has three modes (DP-G5): the instance's gateways (the follower), a provider's NAT64 prefix (`provider.pool6`: static, no beacon, no follower, no gateway needed), and mapped (planned; `k3s-clat-mapped` keeps a fixture CLAT). The IPv6-only suites run on the service's CLAT and translator. | `netif-v6only`; nix-unit `test_providerMode` |
+| G38 | proven | Path MTU discovery through both translators. (a) The gateway's host address on its translator link is `192.0.0.3`: its own "fragmentation needed" must not seem to come from the client's `192.0.0.1`. (b) The CLAT host accepts an ICMPv6 error from a /96 source that embeds a private IPv4 address (a router on the IPv4 path); it opens nothing, the host takes it only as `related`. Found in part 2 by `netif-v6only` on the service's code. | `netif-v6only` (the IPv4 hop behind NAT64 is 1400) |
+| G39 | proven | A router cannot lock out its own deploy path (DP-G7, Q5). A zone's `ssh` opens `services.openssh.ports`. The link that holds a declared deploy address must offer every sshd port: eval error. A deploy address that is no static address of the machine (a name, a DHCP address) needs `deployZone`: a zone, the WAN zone, or `"unzoned"`. clan's default host name is no declared address. | `router` `ROUTER_DEPLOY_PATH_OK`; nix-unit `test_deployPath` (9 cases) |
+| G40 | proven | A forged router advertisement on the WAN moves no zone address (DP-G8). A WAN with a DHCPv6 address takes no prefix from an advertisement (`accept_ra_pinfo = 0`, `autoconf = 0`). On every WAN that listens to advertisements the zones' static IPv6 prefixes are looked up in table 250 ahead of `main`. | `hostile-router` R25 |
+| G41 | proven | A zone host sends only with a source that is routed back to its zone link (DP-S2): `fib saddr . iif oif missing` drops in prerouting raw, ahead of connection tracking. Exempt: the unspecified address. On a router that is a kube node the shared source filter allows a fabric zone's own networks on that zone's link. | `hostile-router` R26, R13, R14 |
+| G42 | proven (k3s) | On a router that is a kube node the links of the zones with `fabric = true` are Cilium devices (DP-K23): Cilium serves a LoadBalancer address only on its devices. The router export names `fabricZones` and `offLimits` (the networks of the other zones, DP-K7). | `router-kube` `ROUTER_KUBE_GUEST_LB_OK` |
 
 ### 2.1 Other id families that code or suites cite
 
@@ -108,10 +117,10 @@ I-ids are the invariants of §7. Verdict ids `N..`, `C..`, `R..` are in §8.3.
 | Object | Value |
 |---|---|
 | Namespace | `nat64`, declared in IfState (an apply keeps it) |
-| Host link | `jool0`: `192.0.0.1/30`, `fd64::1/64` |
+| Host link | `jool0`: `192.0.0.3/29`, `fd64::1/64`. Never `192.0.0.1`: every CLAT host owns that address, and a client drops the gateway's own ICMP error when it seems to come from itself (G38) |
 | Inside link | `jool1`: `192.0.0.2/30`, `fd64::2/64` |
 | Jool instance | `default`, NAT64, netfilter mode, `--pool6 <pool6>` |
-| pool4 | `192.0.0.2 1100-65535` for TCP, UDP, ICMP: 64 436 ports each |
+| pool4 | `192.0.0.2 1100-65535` for TCP and UDP: 64 436 ports each. ICMP: `1100-65435` for the clients and, by mark 100, `65436-65535` for the health check (G35) |
 | Jool globals, set at every start | `udp-timeout 5 min`, `icmp-timeout 1 min`, `address-dependent-filtering`, `drop-externally-initiated-tcp` |
 | Host route | `<pool6> via fd64::2` |
 | Namespace routes | defaults via the host; `<pool6>` `unreachable` |
@@ -128,6 +137,11 @@ does not hold exactly the one range; the Jool globals.
 ### 3.2 The guard (`guard.nix`, table `inet guard` in the namespace)
 
 - Checked at build time with `nft --check`.
+- Chain `clients` (prerouting, priority -300, ahead of Jool's -75): a
+  packet to `pool6` passes only from a declared source (set `clients`),
+  or as the health check's echo request (from `fd64::1` to one of its
+  targets; it gets mark 100), or as an ICMPv6 error. Everything else:
+  `guard-undeclared` (G34).
 - Chain `leftover` (prerouting, priority 0, `policy drop`): what Jool
   handed back. ND on `jool1` passes. Counters `guard-noise-in`,
   `guard-leftover`.
@@ -152,7 +166,7 @@ does not hold exactly the one range; the Jool globals.
 | | IPv6 source must be `pool6`; IPv4 source must be `192.0.0.2` | `nat64-return-source`, `nat64-pool4-source` |
 | | IPv4 out through an uplink only | `nat64-not-uplink` |
 | | second layer, reads 0 | `nat64-private-post` |
-| `input` | beacon query from an undeclared source | `beacon-undeclared` |
+| `input` | a beacon query from a source outside the /64 of every declared source (G36) | `beacon-undeclared` |
 | | IPv4 from `jool0` (the translator is no way into the gateway) | `nat64-host` |
 | | other IPv6 from `jool0` (answers to health pings and ND pass) | `nat64-host6` |
 | `beacon` (nat, prerouting) | DNAT `<pool6>::192.0.0.170` port 53 to `[fd64::1]:5364` | |
@@ -183,13 +197,15 @@ does not hold exactly the one range; the Jool globals.
   source (`nat64-*-full`). Replies are not limited.
 - A client with a limit of its own gets its own meters, ahead of the
   tiers. Its sources may overlap no other tier or client (eval).
-- Bound (I7, eval): `newFlowsBurst + newFlows x 300 s <= 64 436`, so one
+- Bound (I7, eval): `newFlowsBurst + newFlows x 300 s <= 64 336` (the clients' ICMP ids, the smallest range), so one
   source /64 cannot fill pool4 alone.
 
 ### 3.5 Health, beacon, failover
 
 - `nat64-health` (sandboxed, `Restart=always`): one round a second. It
-  pings each target through the gateway's own translator.
+  pings each target through the gateway's own translator, from
+  `fd64::1`, with one fixed ICMP id per target (1000 + n) in a pool4
+  range of its own (G35): a full ICMP pool cannot fail it.
 - A round is good when `quorum` (2) targets answer and the guard is
   loaded (read every 10 rounds).
 - Down: `down` (30) of the last 60 rounds are bad. The beacon unit is
@@ -315,10 +331,10 @@ fabric zone; pinholes; `forward dropped`.
 
 | Link | TCP | UDP |
 |---|---|---|
-| zone link | 53 with a resolver address; 22 with `ssh` | 53 with a resolver address; 67 with DHCPv4 |
+| zone link | 53 on the resolver address; sshd's ports (`services.openssh.ports`) with `ssh` | 53 on the resolver address; 67 with DHCPv4 |
 | WAN | `wanPorts.tcp` | `wanPorts.udp` |
 
-SSH is port 22, fixed (gap X-2).
+The SSH ports are the ones sshd listens on (G39). A link the machine is deployed over must offer them: eval error.
 
 ### 5.3 `zones.<z>.fabric = true`: three effects
 
@@ -395,6 +411,7 @@ joins Cilium's `devices` and a zone link never does (D71).
 | client | `uplinkZone` | `"wan"` | Its static IPv6 addresses join the allowlist |
 | client | `proxyNdp` | `true` | Answer for the CLAT address by proxy NDP on the uplink |
 | client | `sources` | `[]` | More IPv6 sources for the allowlist (a SLAAC address) |
+| client | `provider.pool6` | null | A provider's NAT64 prefix. The CLAT runs on it and follows no gateway; the instance needs no gateway then (G37) |
 | client | `tier` | `null` | `null`: `trusted` for a kube member, else `default` |
 | client | `limits.{newFlows,newFlowsBurst,packets,packetsBurst}` | `null` | This client's own number on every gateway |
 
@@ -410,7 +427,8 @@ Machine options (not role settings): `clanServices.gateway.clat.forwardLinks`
 | `zones.<z>.internet` | `true` | The zone may reach the WAN |
 | `zones.<z>.allowTo` | `[]` | Zones this zone may open flows to |
 | `zones.<z>.dhcp` | `true` | Serve DHCPv4: the upper half of the subnet |
-| `zones.<z>.ssh` | `true` | The zone may reach the router's SSH, port 22 |
+| `zones.<z>.ssh` | `true` | The zone may reach the router's SSH: the ports sshd listens on (G39) |
+| `deployZone` | null | The zone the machine is deployed over, or `"unzoned"`. Needed when the deploy address is no static address of the machine (G39) |
 | `zones.<z>.hostPorts` | `false` | The zone may reach the ports the machine opens to everyone |
 | `zones.<z>.fabric` | `false` | §5.3 |
 | `wanPorts.tcp`, `wanPorts.udp` | `[]` | Ports of the router itself that the WAN may reach |
@@ -451,9 +469,9 @@ Testable invariants:
 | I5 | The translator is no way into the gateway itself | `nat-gateway` (`nat64-host`), N02 |
 | I6 | Translated IPv4 leaves through an uplink only, masqueraded | N14 |
 | I7 | One source /64 cannot exhaust pool4 (eval bound) | nix-unit `test_limitBound`, `test_trustedBound` |
-| I8 | A full pool4 never withdraws the beacon and never loops a packet | N16 (UDP only; gap GW-3) |
+| I8 | A full pool4 never withdraws the beacon and never loops a packet | N16 (UDP), N20 (ICMP: the check has its own ids, G35) |
 | I9 | A gateway is advertised only while its rounds are good and the guard is loaded | N11; `nat-gateway-withdraw` |
-| I10 | A restart of `nftables`, an IfState apply or a restart of `nat64-jool` leaves no moment without I1 to I5 | `NAT_GATEWAY_GUARD_RESTARTS_OK` (gap GW-5: first boot) |
+| I10 | A restart of `nftables`, an IfState apply or a restart of `nat64-jool` leaves no moment without I1 to I5. Both namespaces are born with their guard (G34) | `NAT_GATEWAY_GUARD_RESTARTS_OK`; nix-unit `test_bornGuarded` |
 | I11 | A packet reaches the CLAT namespace only if: destination the CLAT address, source in a gateway's /96, public embedded IPv4 | C01, N06 |
 | I12 | A packet crosses `clat0`/`clat1` at most once per direction | C06, C07 |
 | I13 | Nothing unsolicited arrives as IPv4 from `clat0` on a host socket | C02, C03 |
@@ -494,7 +512,7 @@ Fixtures (`lib/gateway/tests/vm/`) prove a mechanism, not service code.
 | Suite | Fixture | Proves | Marker |
 |---|---|---|---|
 | `gateway-wan` | `wan.nix` | netif N43 (MAC override), N44 (VLAN 0) | `GATEWAY_WAN_OK` |
-| `netif-v6only` | `v6only-host.nix`, `nat64-gateway.nix` (a provider's NAT64 and DNS64, a fixture CLAT) | netif N45 on a provider network. Not the `nat-gateway` service (gap GW-2) | `NETIF_V6ONLY_OK` |
+| `netif-v6only` | `v6only-host.nix`: the service CLAT in `provider` mode (G37). The provider is the service's translator (`nat64-gateway.nix`) with a DNS64 beside it | netif N45 on a provider network, on the service's code | `NETIF_V6ONLY_OK` |
 | `k3s-v6only`, `rke2-v6only` | `v6only-join.nix` | D67: the `join` contract on IPv6-only NICs behind a provider's NAT64 and DNS64 | `<DISTRO>_V6ONLY_OK` |
 | `k3s-clat-mapped` | `kube-clat.nix` with `mapped = true` | Why G5 is needed, and the pod-pool mapping alternative | `K3S_CLAT_MAPPED_OK` |
 
@@ -546,14 +564,14 @@ main clone. "Proven" here means a VM probe showed the gap.
 
 | Id | Gap | Evidence |
 |---|---|---|
-| GW-1 | A pod on a gateway node reaches the translator past the host allowlist: 300 UDP packets made 309 BIB entries and `nat64-undeclared` did not move. Cilium's eBPF delivers before netfilter | proven on a VM |
-| GW-2 | "IPv6-only behind a provider NAT64" runs on a fixture CLAT. The service cannot express it: a client needs a `gateway` role of the same instance | read |
-| GW-3 | ICMP pool exhaustion is unproven: I8 is proven for UDP only. A full ICMP pool4 may fail the health pings and withdraw the beacon | suspected |
+| GW-1 | Closed (G34): the allowlist is also inside the translator namespace, ahead of Jool. Was: a pod on a gateway node reached the translator past the host allowlist | `nat-gateway-hostile` N18 |
+| GW-2 | Closed (G37): `provider.pool6`. Was: "IPv6-only behind a provider's NAT64" ran on a fixture CLAT | `netif-v6only` |
+| GW-3 | Closed (G35). Was: a full ICMP pool4 failed the health pings and withdrew a healthy gateway | `nat-gateway-hostile` N20 |
 | GW-4 | A vacuous check in `router-kube`: the `fabric = false` zone host is tested against an unlabelled pod, which refuses anyone. The behaviour itself is safe | proven on a VM |
-| GW-5 | The translator namespace is born unguarded: IfState makes it, and `modprobe jool` runs before the guard loads | read |
-| GW-6 | A CLAT client whose uplink address is not declared (a SLAAC address missing from `sources`) never hears a beacon, so it never fails over, in silence | read |
+| GW-5 | Closed (G34): a unit makes each namespace with its guard before IfState. Was: 1.7 s with links and no ruleset at boot | nix-unit `test_bornGuarded` |
+| GW-6 | Closed (G36): the beacon answers the /64 of a declared source, and the follower reports an undeclared source. Was: a silent client that never failed over | `nat-gateway`; nix-unit |
 | GW-7 | Forwarding is machine-wide on a gateway, a router and a CLAT host. Only the services' own links are judged | read |
-| X-2 | A router can lock out its own deploy path: SSH is port 22, hard-coded (`lib/gateway/router.nix:62`), opened only by `zones.<z>.ssh` or `wanPorts`; nothing checks `services.openssh.ports` or the deploy link | read |
+| X-2 | Closed (G39). Was: the router opened port 22 whatever sshd listened on, and nothing checked the deploy link | `router` `ROUTER_DEPLOY_PATH_OK`; nix-unit `test_deployPath` |
 | X-5 | A `fabric = true` zone is trusted by link, not by source: a zone host that forges a pod address reaches an unlabelled pod on another node | proven on a VM |
 
 Also open: G31 to G33 have no suite run recorded in the specs; Cilium

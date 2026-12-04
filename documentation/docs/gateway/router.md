@@ -33,9 +33,14 @@ Each zone name is a netif zone label. From netif the router takes:
   `prefixDelegation.assign`).
 
 DHCP hands out the upper half of the zone's IPv4 subnet. SSH to the
-router (port 22) is open from every zone (`ssh = false` closes it for
-a zone). The port is fixed: if your SSH listens on another port, the
-zone cannot reach it (known gap X-2).
+router is open from every zone (`ssh = false` closes it for a zone), on
+the ports your sshd really listens on (`services.openssh.ports`).
+
+The router cannot lock out its own deploys. The link that holds the
+machine's deploy address must offer sshd, or the build fails. If the
+deploy address is a name or comes from DHCP, the build cannot find the
+link: say it with `deployZone` (a zone, the WAN zone, or `"unzoned"`
+for a VPN or a fabric).
 Proof: the suite `router` runs the service: leases, advertisements,
 NAT, default deny, the resolver, the service prefix and every case of
 a prefix change. The suite `hostile-router` puts
@@ -75,13 +80,22 @@ Your home box is both. The service is built for it.
   translates nothing towards the cluster. A LoadBalancer Service that
   should admit the zone names the zone's networks in its source
   ranges.
-- **Known gap (X-5):** the zone is trusted by its port, not by its
-  addresses. A device in a `fabric` zone that forges a pod's address
-  reaches a pod without the label on another node. Not fixed.
-- **Deploys over the WAN need `wanPorts.tcp = [22]`.** Without it the
-  first deploy closes SSH from the internet. SSH from a zone is open by
-  default, on port 22 only. Nothing checks that your deploy path stays
-  open (known gap X-2).
+- **A zone host cannot forge its source.** The router drops a packet
+  from a zone link whose source is not routed back to that link: a
+  pod's address, a fabric address, another zone's address. On a router
+  that is a cluster node the zone's link is also a Cilium device, with
+  a source filter ahead of Cilium.
+- **Guests reach private LoadBalancers.** On a router that is a cluster
+  node a guest of a `fabric` zone reaches a LoadBalancer whose source
+  ranges name the zone and whose pods carry `clan.lol/outside=allow`.
+  Nothing else: not another Service, not a pod without the label.
+- **Deploys over the WAN need the sshd port in `wanPorts.tcp`** and
+  `deployZone` set to the WAN zone. The build fails when the deploy
+  link does not offer sshd, so a deploy cannot close its own way in.
+- **A forged router advertisement on the WAN moves nothing.** A WAN
+  with a DHCPv6 address takes no prefix from an advertisement, and the
+  zones' own prefixes are looked up ahead of everything the WAN could
+  add.
 - **One list of ports per port, two firewalls.** What the router offers
   on a port (DNS, SSH and DHCPv4 on a zone, `wanPorts` on the WAN) is
   one value; the router's table and the NixOS firewall both open

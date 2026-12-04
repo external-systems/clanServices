@@ -71,15 +71,16 @@ flake for all networking.
 
 ## Known gaps
 
-A review on 2026-11-29 found these. None is fixed yet. The list with
-ids is `specs/gateway.md` §10.
+A review on 2026-11-29 found these. Part 2 closed them; what each was
+is in `specs/gateway.md` §10.
 
-- A pod on a gateway node can reach the translator past the allowlist.
-- A device in a `fabric` zone that forges a pod's address reaches pods
-  it should not.
-- The router's SSH is fixed to port 22. A machine whose SSH listens
-  elsewhere can lock out its own deploys.
-- A client whose uplink address is not declared never moves to another
-  gateway.
-- "IPv6-only behind a provider's NAT64" is tested with a stand-in, not
-  with the service.
+- A pod on a gateway node reached the translator past the allowlist.
+  Closed: the allowlist is also inside the translator's namespace.
+- A device in a `fabric` zone could forge a pod's address. Closed on
+  the router: a zone host's source must be routed back to its zone.
+- The router's SSH was fixed to port 22. Closed: it follows sshd, and
+  the build fails when the deploy link does not offer it.
+- A client with an undeclared uplink address never moved to another
+  gateway. Closed: the beacon answers the client's /64.
+- "IPv6-only behind a provider's NAT64" was tested with a stand-in.
+  Closed: `provider.pool6`, tested on the service.

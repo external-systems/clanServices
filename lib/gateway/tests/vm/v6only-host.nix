@@ -506,18 +506,21 @@ in {
         with subtest("N25: the guard over IPv6 notices a gateway that stops answering"):
             provider.succeed("ip link set eth1 down")
             started = time.time()
-            static.fail("systemctl restart ifstate.service")
+            static.succeed("systemctl restart ifstate.service")
             took = round(time.time() - started, 1)
             print(f"FINDING the guard gave up on the gateway after {took} s")
             assert took < 95, f"the guard took {took} s"
-            # the running network is the last good one: nothing to roll back to
-            static.succeed("grep '\"outcome\": \"unverified\"' /run/netif/guard/status.json >/dev/null")
+            # DP-N3: nothing changed in the network, so the fault is outside
+            # the machine: the run reports it and does not fail
+            static.succeed("grep '\"outcome\": \"unchanged-unproven\"' /run/netif/guard/status.json >/dev/null")
             static.succeed("grep 'no answer from fe80::1 on eth1' /run/netif/guard/status.json >/dev/null")
             # a link that went down lost its addresses and routes: reapply
             provider.succeed("ip link set eth1 up; systemctl restart ifstate.service")
             provider.wait_until_succeeds("systemctl is-active nat64-jool.service >/dev/null", timeout=60)
             static.wait_until_succeeds("ping -c1 -W1 fe80::1%eth1 >/dev/null", timeout=60)
-            static.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
+            # nobody restarts anything: one round of the retry timer proves it again
+            static.succeed("systemctl start netif-guard-retry.service")
+            static.wait_until_succeeds("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null", timeout=90)
             for machine in hosts:
                 assert_reaches_ipv4(machine, f"{machine.name} after the gateway came back")
 

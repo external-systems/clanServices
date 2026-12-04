@@ -35,10 +35,17 @@ in {
               match.mac = cloudMac;
               dhcp.ipv4 = true;
             };
+            # DP-N8: a DHCP link with a table of its own and no main
+            # default (a second WAN). The lease's router is that
+            # table's default: netif's own hook installs it, no fixture.
             side = {
               interface = "eth2";
               dhcp.ipv4 = true;
               defaultRoute.ipv4 = false;
+              routingPolicy = {
+                table = 302;
+                to = ["203.0.113.0/24"];
+              };
             };
           };
           lame.settings.links.up = {
@@ -223,6 +230,13 @@ in {
                 cycles = cloud.succeed("journalctl -b --no-pager | grep -ci 'ordering cycle' || true").strip()
                 check(cycles == "0", "no ordering cycle in the boot journal", cycles)
                 check(cloud.execute("ip -4 route show default | grep 'via 10.1.0.1 dev wan-0 proto dhcp' >/dev/null")[0] == 0, "the DHCP default is there", cloud.succeed("ip -4 route show"))
+                # DP-N8: the lease path of the second WAN, on the service alone
+                table = cloud.succeed("ip -4 route show table 302").strip()
+                check("default via 10.2.0.1 dev eth2 proto dhcp" in table, "the hook put the lease's router into the link's own table", table)
+                via = cloud.succeed("ip -4 route get 203.0.113.9").strip()
+                check("via 10.2.0.1 dev eth2 table 302" in via, "the declared range leaves by the second WAN", via)
+                leases = json.loads(cloud.succeed("cat /run/netif/active/manifest.json"))["leases"]
+                check(leases == [{"dev": "eth2", "family": 4}], "the guard judged the lease path", leases)
                 # network.target follows the verified lease, not the timeout
                 check(took < 20, "the transaction returned when the lease was proven, before its timeout", f"{took} s")
                 check(int(stamp(cloud, "network.target")) >= end, "network.target came after the transaction")

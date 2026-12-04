@@ -1073,14 +1073,21 @@ in {
             answer = source(client)
             assert answer is not None and answer.startswith(f"{RENUMBER}:1:"), answer
             service_checks("with the egress filter", RENUMBER, full=False)
-            # Without the hook's table, as before the filter: the packets
-            # leave, the ISP sees them and nothing answers.
+            # Without the hook's table: the ULA (a source that is at home
+            # in the zone) leaves, the ISP sees it and nothing answers.
+            # A retired prefix is not routed back to the zone any more:
+            # the zone source check (DP-S2) drops it also without the
+            # hook, in silence. The hook is what answers with an error.
             drop_hook_tables()
             for label, source_address, seen in [("a retired prefix", retired_source, WIDE), ("the ULA", ula_source, "ula")]:
                 leaked = isp_saw(seen)
                 status, out, took = timed(client, f"curl -sS --max-time 3 --interface {source_address} 'http://[{ISP}]/'")
                 print(f"FINDING without the egress filter, {label} as the source: curl rc={status} after {took}s: {out}; the ISP saw {isp_saw(seen) - leaked} packets")
-                assert status == 28 and isp_saw(seen) > leaked, (status, out)
+                assert status == 28, (status, out)
+                if seen == "ula":
+                    assert isp_saw(seen) > leaked, "the ULA source did not leave without the egress filter: the control proves nothing"
+                else:
+                    assert isp_saw(seen) == leaked, "a retired prefix left though it is not routed back to its zone"
             # The hook reads what is loaded: a run puts its table back.
             runs = hook_runs()
             router.succeed("systemctl start router-prefix.service")

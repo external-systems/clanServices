@@ -110,6 +110,11 @@ relayed traffic from a machine that was not a client.
   itself.
 - What comes back out of the translator goes to declared clients only,
   and IPv4 leaves through an uplink only.
+- **The gateway itself is no client.** The allowlist is also inside the
+  translator's own namespace, ahead of the translator. A program on the
+  gateway, a pod there, or a pod with the host's network creates no
+  translation. The one exception is the health check: echo requests to
+  its own targets, nothing else.
 - **A rate limit per client /64**, in two tiers:
 
   | Tier | New connections | Packets |
@@ -212,7 +217,16 @@ connection inwards.
   When sick, it stops answering at once. The beacon answers nothing
   else; it is not a DNS server for the client. Its address is inside
   the gateway's own prefix (`<pool6>::192.0.0.170`), so an answer
-  also proves the route to that prefix works.
+  also proves the route to that prefix works. It answers every address
+  in the /64 of a declared client, so a client that asks from another
+  of its addresses (SLAAC) still hears it. If a client asks from
+  outside even that, its follower says so and stops as a failed unit.
+- **A client cannot make a healthy gateway look sick.** The health
+  check has ICMP ids of its own. When clients use up every other id,
+  the check still answers and the beacon stays.
+- **A provider's NAT64.** A client with `provider.pool6` runs its CLAT
+  on the provider's prefix and follows no gateway. The instance needs
+  no gateway then.
 - **A client's CLAT follows a live gateway.** A small check asks the
   beacons. When its gateway's beacon has not answered for 60 s, it
   moves the CLAT to a gateway whose beacon answered 5 of the last 10
@@ -272,18 +286,13 @@ sent a packet. The service does not offer it; the suite
 
 ## Known gaps
 
-Found by the review of 2026-11-29, not fixed (`specs/gateway.md` §10).
+The review of 2026-11-29 found seven. Five are closed in part 2
+(`specs/gateway.md` §10): a pod on a gateway node, the full ICMP pool,
+the unguarded moment at boot, the silent client with an undeclared
+address, and the provider's NAT64. Open:
 
-- **A pod on a gateway node reaches the translator past the
-  allowlist** (GW-1, shown in a VM). Cilium delivers the pod's packet
-  before the firewall sees it.
-- **A full ICMP port pool is not tested** (GW-3). The tests fill the
-  UDP pool only.
-- **The translator's namespace exists for a moment before its guard**
-  at boot (GW-5).
-- **A client with an undeclared uplink address never moves** (GW-6,
-  above).
 - **Forwarding is on for the whole machine** on a gateway and a client
-  (GW-7). Only the translator's own links are judged by these services.
-- **A client always needs a gateway of its own instance** (GW-2). A
-  machine behind a provider's NAT64 cannot use the service yet.
+  (GW-7). Only the translator's own links are judged by these services;
+  the shared forward table refuses the rest.
+- **The mapped CLAT mode** is not in the service yet. Its suite keeps a
+  stand-in CLAT.
