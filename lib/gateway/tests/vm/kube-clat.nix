@@ -1357,6 +1357,12 @@ in
               print("CLAT_LINK_REMADE_OK")
 
               kubectl("delete pod web --force --grace-period=0")
+              # A reboot of a node on purpose: the Cilium operator loses
+              # its lease, and an agent that starts while the only
+              # server is down finds no API. Both end with a fatal line
+              # and start again; every other abort still fails the suite.
+              expect_daemon_abort(r"Leader election lost, shutting down")
+              expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
               # beta is the agent, alpha the cluster's only server
               for name in ["beta", "alpha"]:
                   with subtest(f"{name} reboots: its CLAT, its nameserver, the node, Cilium on clat0 and pod egress in both families come back"):
