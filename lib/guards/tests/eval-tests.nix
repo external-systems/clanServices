@@ -59,6 +59,33 @@ in {
     ];
   };
 
+  # "*" is every link: nft takes no all-wildcard name, so that side of
+  # the rule has no interface match.
+  test_anyLinkGroup = {
+    expr = builtins.filter (lib.hasInfix "pair ") (rules (eval {
+      forward = {
+        groups = {
+          any = ["*"];
+          translator = ["jool0"];
+        };
+        allow = [
+          {
+            from = "any";
+            to = "translator";
+          }
+          {
+            from = "translator";
+            to = "any";
+          }
+        ];
+      };
+    }));
+    expected = [
+      ''oifname { "jool0" } counter accept comment "pair any-translator"''
+      ''iifname { "jool0" } counter accept comment "pair translator-any"''
+    ];
+  };
+
   # A machine that declares no pair forwards nothing.
   test_noPairForwardsNothing = {
     expr = rules (eval {});

@@ -32,11 +32,17 @@
 
   # one rule per declared pair whose two groups hold a link
   pairs = lib.unique (map (pair: {inherit (pair) from to;}) cfg.forward.allow);
+  # A group that holds "*" is every link: nft takes no all-wildcard
+  # name, so that side of the rule has no match.
+  side = keyword: names:
+    if lib.elem "*" names
+    then ""
+    else "${keyword} ${quoted names} ";
   pairRules =
     lib.concatMap (
       pair:
         lib.optional (group pair.from != [] && group pair.to != [])
-        ''iifname ${quoted (group pair.from)} oifname ${quoted (group pair.to)} counter accept comment "pair ${pair.from}-${pair.to}"''
+        ''${side "iifname" (group pair.from)}${side "oifname" (group pair.to)}counter accept comment "pair ${pair.from}-${pair.to}"''
     )
     pairs;
 
@@ -160,7 +166,8 @@ in {
         };
         description = ''
           Named link groups (nft interface names; a trailing `*` is a
-          wildcard). Several services may add links to one group.
+          wildcard, and `"*"` alone is every link). Several services may
+          add links to one group.
         '';
       };
       allow = mkOption {
