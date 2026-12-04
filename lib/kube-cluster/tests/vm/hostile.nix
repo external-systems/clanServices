@@ -324,10 +324,9 @@ in {
 
 
     def node_port_range(port):
-        """A NodePort, or the port of the `web` LoadBalancer Service (Node
-        IPAM gives it the node addresses): Cilium serves both ahead of the
-        node firewall, to the Service's source ranges only (D78: K10n, K13,
-        K17)."""
+        """A NodePort, or the port of the `web` LoadBalancer Service:
+        Cilium serves both ahead of the node firewall, to the Service's
+        source ranges only (D78: K10n, K13, K17)."""
         return 30000 <= port <= 32767 or port == 8080
 
 
@@ -433,11 +432,13 @@ in {
             # a new policy takes some seconds to act: a dry run carries the default ranges
             dry_run = f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --dry-run=server -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"
             alpha.wait_until_succeeds(f"{dry_run} | grep -F '/' >/dev/null", timeout=180)
-            alpha.succeed(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --overrides='{{\"spec\":{{\"ipFamilyPolicy\":\"PreferDualStack\"}}}}'")
+            # it draws its addresses from the fabric pool (DP-K21: a Service
+            # that names no pool gets none)
+            alpha.succeed(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --labels=clan.lol/pool=${distro}-fabric --overrides='{{\"spec\":{{\"ipFamilyPolicy\":\"PreferDualStack\",\"loadBalancerClass\":\"io.cilium/bgp-control-plane\"}}}}'")
             web_ranges = json.loads(alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"))
             print(f"HOSTILE INFO the default source ranges of a LoadBalancer Service: {web_ranges}")
             # Node IPAM gives the classless Service the node addresses
-            alpha.wait_until_succeeds(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '{fabric['beta']['ipv4']}' >/dev/null", timeout=240)
+            alpha.wait_until_succeeds(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '.' >/dev/null", timeout=240)
             web_lb = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}'").split()
             node_port = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
             api_vip = alpha.succeed(f"{KUBECTL} get svc kubernetes -o jsonpath='{{.spec.clusterIP}}'").strip()

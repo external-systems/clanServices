@@ -752,8 +752,8 @@ in {
             )
             alpha.succeed("test -f /etc/clan-bootstrap/${distro}/bundle.yaml")
             alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep dataplane >/dev/null", timeout=300)
-            alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep '^alpha' >/dev/null", timeout=300)
-            alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep '^beta' >/dev/null", timeout=300)
+            # DP-K21: no pool of a node's own addresses
+            assert alpha.execute("kubectl get ciliumloadbalancerippools --no-headers | grep -E '^(alpha|beta) ' >/dev/null")[0] != 0
             alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep ${distro}-fabric >/dev/null", timeout=300)
             alpha.wait_until_succeeds("kubectl get ciliumbgpclusterconfigs | grep ${distro}-alpha >/dev/null", timeout=300)
             alpha.wait_until_succeeds("kubectl get ciliumbgppeerconfigs | grep ${distro}-alpha-frr >/dev/null", timeout=300)
