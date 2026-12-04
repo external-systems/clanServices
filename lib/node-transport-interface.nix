@@ -51,11 +51,6 @@ in {
               default = 0;
               description = "Effective MTU of this datapath interface; zero is the deep-eval default and is rejected by consumers.";
             };
-            outside = lib.mkOption {
-              type = t.bool;
-              default = false;
-              description = "The link carries outside sources (a routed-fabric transit tunnel, SPEC.md D77): a Cilium device, never a trusted source of cluster traffic.";
-            };
           };
         }
       );

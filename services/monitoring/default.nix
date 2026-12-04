@@ -247,7 +247,7 @@ in {
     }: let
       own = transportOf exports machine.name;
       servers = builtins.filter (value: value != null) (map (transportOf exports) (builtins.attrNames (roles.server.machines or {})));
-      links = lib.optionals (own != null) (builtins.attrNames (lib.filterAttrs (_: link: !(link.outside or false)) (own.interfaces or {})));
+      links = lib.optionals (own != null) (builtins.attrNames (own.interfaces or {}));
       quoted = "{ ${lib.concatMapStringsSep ", " (name: ''"${name}"'') links} }";
     in {
       nixosModule = {

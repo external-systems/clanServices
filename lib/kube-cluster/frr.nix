@@ -358,79 +358,6 @@ in rec {
     extra = lib.unique (lib.concatMap (route: route.extra or []) routes);
   };
 
-  # Upstream sessions of a border (R9): out, the owned prefixes; in, only
-  # what the peer's `acceptedPrefixes` names (nothing by default: the
-  # fabric never needs an upstream's routes to reach its own space, and
-  # its own space coming back from outside is a hijack). `ttlSecurity`
-  # (GTSM, RFC 5082) when both ends set it.
-  mkBorder = {
-    localAsn,
-    border,
-  }: let
-    families = byFamily border.ownedPrefixes;
-    name = symbol "border:${toString localAsn}";
-    mkFamily = {
-      family,
-      prefixes,
-      peers,
-    }: let
-      suffix = toString family;
-      length = hostLength family;
-      list = "${name}_border${suffix}";
-      routeMap = "${name}_border_map${suffix}";
-      peerIn = peer: "${symbol "border-in:${peer.address}"}_in${suffix}";
-    in
-      lib.optionalString (peers != []) ''
-        ${lib.concatStringsSep "\n" (
-          lib.imap1 (
-            index: prefix: "${command family} prefix-list ${list} seq ${toString (index * 5)} permit ${prefix} le ${toString length}"
-          )
-          prefixes
-        )}
-        route-map ${routeMap} permit 10
-         match ${command family} address prefix-list ${list}
-        exit
-        ${lib.concatMapStringsSep "\n" (peer: ''
-            ${renderPrefixList {
-              name = peerIn peer;
-              inherit family;
-              entries = peer.acceptedPrefixes or [];
-            }}
-            route-map ${peerIn peer} permit 10
-             match ${command family} address prefix-list ${peerIn peer}
-            exit
-            router bgp ${toString localAsn}
-             neighbor ${peer.address} remote-as ${toString peer.asn}
-             neighbor ${peer.address} description border-upstream
-             neighbor ${peer.address} bfd
-             neighbor ${peer.address} bfd profile wan
-             neighbor ${peer.address} timers 10 30
-             neighbor ${peer.address} timers connect 10
-             ${lib.optionalString (peer.ttlSecurity or false) "neighbor ${peer.address} ttl-security hops 1"}
-             address-family ipv${suffix} unicast
-              neighbor ${peer.address} activate
-              neighbor ${peer.address} route-map ${peerIn peer} in
-              neighbor ${peer.address} route-map ${routeMap} out
-              neighbor ${peer.address} next-hop-self
-              neighbor ${peer.address} maximum-prefix ${toString routeLimit} restart 10
-             exit-address-family
-          '')
-          peers}
-      '';
-  in
-    lib.optionalString (border != null) (
-      mkFamily {
-        family = 4;
-        prefixes = families.v4;
-        peers = builtins.filter (peer: !(isV6 peer.address)) border.upstreamPeers;
-      }
-      + mkFamily {
-        family = 6;
-        prefixes = families.v6;
-        peers = builtins.filter (peer: isV6 peer.address) border.upstreamPeers;
-      }
-    );
-
   # Graceful restart (specs/gateway.md §16.3 point 2): a restart of bgpd
   # alone keeps this node's routes at its peers (they hold them as stale
   # for restart-time) and in its own kernel (zebra -r -K, set by
@@ -450,7 +377,6 @@ in rec {
     localAsn,
     adjacencies,
     networks ? [],
-    border ? null,
     extraConfig ? "",
     maximumPaths ? 8,
   }: let
@@ -507,7 +433,6 @@ in rec {
       maximum-paths ${toString maximumPaths}
      exit-address-family
     ${lib.concatMapStringsSep "\n" (neighbor: neighbor.text) neighbors}
-    ${mkBorder {inherit localAsn border;}}
     ${extraConfig}
   '';
 }

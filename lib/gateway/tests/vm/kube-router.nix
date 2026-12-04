@@ -210,11 +210,6 @@ in
             };
           };
         };
-        # no upstream BGP peer: a home network has none
-        mesh.roles = {
-          spine.machines.alpha.settings.border = null;
-          leaf.machines.beta.settings.border = null;
-        };
       };
     };
 

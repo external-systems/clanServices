@@ -11,8 +11,8 @@
 # fabric address, and exchanges filtered routes across the fabric. The
 # distro services NEVER render a routing stack; they publish the facts
 # routed-fabric consumes (kube_cluster export) and these Cilium-side CRs.
-# Cilium agents never peer with each other; cluster-side bgp.upstreamPeers
-# is gone (border owns upstream transit, D56).
+# Cilium agents never peer with each other. Public addresses reach a
+# cluster through the `edge` service (specs/edge-ecmp.md), never by BGP.
 #
 # Determinism (D9): two deterministic private 32-bit ASNs per cluster
 # (RFC 6996 range 4200000000–4294967294) hashed from the instance name: the

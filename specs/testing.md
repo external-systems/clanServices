@@ -138,7 +138,6 @@ Source of this list: the `clanTests` registrations. A suite name is a
 | `<distro>-data-plane` | Native pod routes, multi-pool, Node IPAM, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, the floating blackhole window, iptables-nft and no kube-proxy rules, the `::1` session, a foreign router |
 | `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes |
 | `<distro>-clustermesh-nodeport` | `node-port` exposure with source ranges (H22) |
-| `<distro>-clustermesh-external` | External class and DNS name, a real A record |
 | `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves |
 | `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
 | `k3s-frr-failure` | A killed bgpd recovers; a rejected FRR config is refused at reload; a deploy reloads; a full restart (D72) |
@@ -158,7 +157,6 @@ and the suite end (one small machine; every dishonest shape must fail).
 | Suite | Proves |
 | --- | --- |
 | `routed-fabric` | Two spines, three leaves on netif underlays: allocations, handshakes, BFD, RIB equals FIB, next-hop-self, no leaf transit, MTU, spine failure and restore, no-op reload |
-| `routed-fabric-transit` | Transit tunnels: outside traffic ends on its border and returns by the tunnel (D77) |
 | `routed-fabric-fail-closed` | No guard table: FRR does not run, fabric prefixes stay unreachable (D75) |
 | `hostile-fabric` | Link contracts and the guard (D73) |
 

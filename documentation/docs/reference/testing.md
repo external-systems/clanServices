@@ -237,13 +237,9 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   withdrawal, and failure/restore convergence**; **FRR reload/restart
   with a stable RIB/FIB**; two NAT
   sites with no direct link via reachable spines; next-hop-self from
-  spines; leaf non-transit negatives; NAT/outbound-only members; the
-  external-transit 0.0.0.0/0 and ::/0 present ONLY in the WireGuard
-  crypto ACL, with Internet-SOURCED inbound traffic via spine/border to a
-  VIP and its source-policy return path (any installed/accepted default
-  route is a negative; NAT borders have no automatic conntrack sharing,
-  so existing-flow failover needs a separate state mechanism);
-  route-filter negatives; MTU/PMTU.
+  spines; leaf non-transit negatives; NAT/outbound-only members; no
+  0.0.0.0/0 or ::/0 on any fabric link (public traffic enters by the
+  `edge` service, `<distro>-edge`); route-filter negatives; MTU/PMTU.
 - **Data plane per distro:** native pod-to-pod without any tunnel or
   overlay on the routed-fabric profile, multi-pool remote routes, Node
   IPAM classless Services at
@@ -254,8 +250,9 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   iptables or kube-proxy rules, and firewall positive/negative exposure.
   Single-path checks handle Linux `ip -j`
   output instead of assuming a `nexthops` array.
-- **BGP/foreign router:** private fabric, MikroTik-style FRR fixture,
-  upstream-router pools, and node-owned IPv6 pools.
+- **VIPs seen from the fabric:** a second spine outside the cluster (the
+  data-plane router) sees shared-bgp ECMP over both nodes' links,
+  node-bgp from its owner only, and the withdrawal when a node dies.
 - **ClusterMesh (D60):** full peering remains the DEFAULT within one
   fabric; explicit symmetric selective peers override it within that
   fabric — in the canonical A-B-C shape, B peers with A and C while
@@ -301,10 +298,8 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   per-machine `access` switch (`member` default,
   `client`, `admin`) — no `router` role,
   no default-role model. Isolation per access level (client pod-route
-  isolation, admin svc/pod/ClusterIP route access, border upstream
-  filtering with no automatic admin DNS), spine/border/access
-  orthogonality (a border that is not a spine, a spine that is not a
-  border), the
+  isolation, admin svc/pod/ClusterIP route access), spine/access
+  orthogonality, the
   kamrui-h1 single-node k3s + spine topology + access=admin dual-shape,
   and NO member-facing DNS assertions — member DNS is day-2 (D22 amended
   2026-10-25).
@@ -323,12 +318,10 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 **VM-proven on the final IfState tree:** netif live apply/check/restore;
 DHCPv4/default-route and IPv6 SLAAC with one persistent client across live
 reapply; routed-fabric transport and spine HA on a
-flat underlay; transit tunnels (`routed-fabric-transit`,
-`ROUTED_FABRIC_TRANSIT_OK`, T00..T08: an outside client reaches the
-owner border through its own tunnel and the reply returns by it, the
-fabric's own traffic never uses the tunnel, outside traffic to a fabric
-address, past the owner or with our own source is dropped and counted,
-the MSS fits the tunnel; D77); the fabric's guard against an outsider on the underlay and a
+flat underlay; edge ECMP (`<distro>-edge`: an entry spread over every
+backend, the client's address kept, replies by the holder, forged inside
+sources dropped at the border, no state for entry traffic, the MSS
+clamp, a backend cut within the BFD bound); the fabric's guard against an outsider on the underlay and a
 rogue member (`hostile-fabric`, `HOSTILE_FABRIC_OK`: every verdict has a
 positive control that runs the attack without the guard or shows its
 packets arrive; D73); the cluster against an

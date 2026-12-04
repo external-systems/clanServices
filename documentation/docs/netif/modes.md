@@ -121,7 +121,7 @@ links and firewall openings exist only in the modes you name.
 
 - A fabric leaf, a Kubernetes agent and a single-node cluster can be
   limited to some modes.
-- A spine, a border or a server of a cluster with other machines must run
+- A spine or a server of a cluster with other machines must run
   in every mode of its machine. Turning one off would cut transit or
   quorum for other machines, so the build rejects it.
 - The fabric, k3s and RKE2 need IfState, so they only run in IfState

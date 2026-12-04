@@ -82,9 +82,9 @@ Only the edge differs:
 
 | Site | Who sends the block to you | Edge |
 |---|---|---|
-| Cloud | the provider, to one node or as a floating block | the node, or a fabric border |
+| Cloud | the provider, to one node or as a floating block | the node, or an `edge` border |
 | Home | your ISP, to the router | the router |
-| Your own block | a transit provider | a fabric border |
+| Your own block | a transit provider | an `edge` border (planned) |
 
 At home:
 
@@ -132,16 +132,15 @@ Later you can hold your own IPv6 block and AS number, from the registry
 for Europe or North America through a sponsor, and announce it to
 providers by BGP.
 
-- The fabric **border** announces it. It already has upstream peers and
-  a list of owned prefixes, and pools must lie inside them.
+- An **`edge` border** would announce it. The fabric has no border and
+  no upstream BGP (D82); announcing a block is not built yet.
 - A home ISP offers no BGP session. So a cloud machine at a provider
   that does offer one announces the block, and the fabric carries it
   home. An office with two carriers can announce it directly.
 - A home Service then uses the `literal` mode and keeps its address
   when the ISP changes.
 
-The border was built for a private upstream router. Before it faces a
-transit provider it needs:
+Announcing to a transit provider needs, on the `edge` border:
 
 - your public AS number on the session; the fabric's private numbers
   stay inside;

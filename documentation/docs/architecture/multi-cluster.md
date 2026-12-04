@@ -184,7 +184,7 @@ name with MTU; exactly one `directRoutingDevice`;
 `local-frr`/`local-bgp`); the independent `internalLoadBalancer` and
 `nodePort` exposure capabilities; and a `port` plus nullable endpoint. The
 provider-specific **`routed_fabric` export (schemaVersion 1)** remains for
-ASN, topology, adjacencies, ACL, `access`, and `border`. Because there are
+ASN, topology, adjacencies, ACL and `access`. Because there are
 no external consumers and breaking changes need no migration shims, the
 schema stays open with strict validated profiles initially; a third-party
 eval overlay proves k3s/rke2 never branch on service names.
@@ -215,7 +215,7 @@ inventory.instances = {
     module.input = "clanServices";
     module.name = "routed-fabric";
     # ... derived spine/leaf topology: spine role + optional per-leaf
-    #     spine subsets, access/border switches (see Routed fabric)
+    #     spine subsets, the access switch (see Routed fabric)
   };
 
   cluster-a = {

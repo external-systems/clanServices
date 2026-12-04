@@ -7,12 +7,12 @@
 #   - ETP-Local candidate restriction: with the backend pinned to one node,
 #     only that node's IPs are advertised,
 #   - shared-bgp ECMP and node-bgp owner-only delivery through the local
-#     Cilium/FRR sessions and a foreign FRR router,
+#     Cilium/FRR sessions, seen by a fabric spine outside the cluster,
 #   - ETP-Local withdrawal: when beta dies, shared VIPs stay reachable via
 #     alpha and beta's node-owned VIPs withdraw,
 #   - floating-pool documented blackhole window (D8): no controller in the
 #     VM, so the floating VIP dies with its holding node,
-#   - firewall positive (LB port and expected upstream BGP reachable) AND
+#   - firewall positive (LB port and BGP on the fabric link) AND
 #     negative (unexposed ports and the LB port on the untrusted underlay),
 #   - hermetic: all images preloaded (distro airgap + artifact-flake Cilium
 #     airgap set via the service defaults + go-httpbin fixture here).
@@ -31,6 +31,13 @@
   # netif proven under Cilium Kubernetes and FRR); the wrapper adds the
   # netif instance.
   underlay ? "fixture",
+  # The machine `router` is a second fabric spine that is no cluster
+  # member: the fabric's view of the cluster's VIPs (shared-bgp ECMP,
+  # node-bgp owner-only, ETP Local withdrawal). Public addresses enter
+  # by the `edge` service, never by an upstream session of the fabric
+  # (the fabric border is gone). The gateway suites that build on this
+  # body keep it a plain host on their IPv6-only underlay.
+  routerOnFabric ? true,
 }: {
   lib,
   nodes,
@@ -91,8 +98,9 @@
   kube = import ../../../../lib/kube-cluster {inherit lib;};
   fabric = import ../../../../lib/kube-cluster/fabric.nix {inherit lib;};
   fabricLink = fabric.adjacencyName (fabric.adjacencyKey "mesh" "alpha" "beta");
+  # each node's link to the router (the same name on both ends)
+  routerLink = name: fabric.adjacencyName (fabric.adjacencyKey "mesh" name "router");
   fabricLoopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
-  nodeAsns = lib.genAttrs ["alpha" "beta"] (name: nodes.${name}.clan.networkFacts.fabric.mesh.asn);
   betaTransfer = nodes.beta.clan.networkFacts.fabric.mesh.adjacencies.alpha.ipv4;
   fabricPort = nodes.alpha.clan.networkFacts.fabric.mesh.adjacencies.beta.port;
   # the LB port of the kube API (7442 + cilium.id; the id is pinned to 1)
@@ -131,10 +139,23 @@
   # BGP-delivered VIPs because each such Service names it in its source
   # ranges (inside nodePorts.allowedSources) AND the backends are
   # labelled clan.lol/outside=allow: the exposure recipe of the READMEs.
-  routerSources = [
-    "192.168.1.3/32"
-    "2001:db8:1::3/128"
-  ];
+  routerFabric = {
+    ipv4 = "192.168.77.3";
+    ipv6 = "fd77::3";
+  };
+  # alpha's address on its link to the router (none when the router is
+  # off the fabric: the gateway suites replace this script)
+  alphaOnRouterLink = lib.optionalString routerOnFabric nodes.alpha.clan.networkFacts.fabric.mesh.adjacencies.router.ipv4;
+  routerSources =
+    [
+      "192.168.1.3/32"
+      "2001:db8:1::3/128"
+    ]
+    # its fabric addresses: what it sends from into the fabric
+    ++ lib.optionals routerOnFabric [
+      "${routerFabric.ipv4}/32"
+      "${routerFabric.ipv6}/128"
+    ];
   floatService = lib.recursiveUpdate fixtures.floatService {
     spec.loadBalancerSourceRanges = routerSources;
   };
@@ -219,75 +240,6 @@
     };
   };
 
-  routerNeighbor = {
-    address,
-    node,
-    family,
-  }: ''
-    router bgp 65001
-     neighbor ${address} remote-as ${toString nodeAsns.${node}}
-     neighbor ${address} description ${node}-ipv${toString family}
-     neighbor ${address} bfd
-     neighbor ${address} timers 3 9
-     neighbor ${address} timers connect 5
-     address-family ipv${toString family} unicast
-      neighbor ${address} activate
-      neighbor ${address} route-map cluster_in${toString family} in
-      neighbor ${address} route-map cluster_out${toString family} out
-      neighbor ${address} maximum-prefix 100
-      maximum-paths 8
-     exit-address-family
-  '';
-
-  routerFrrConf = ''
-    frr defaults datacenter
-    ip prefix-list cluster_vips4 seq 5 permit 172.16.1.0/24 ge 32 le 32
-    ip prefix-list cluster_vips4 seq 10 permit 192.0.2.128/28 ge 32 le 32
-    ip prefix-list cluster_none4 seq 5 deny any
-    ipv6 prefix-list cluster_vips6 seq 5 permit fd11:1::/64 ge 128 le 128
-    ipv6 prefix-list cluster_vips6 seq 10 permit fd20:db8:2::/112 ge 128 le 128
-    ipv6 prefix-list cluster_none6 seq 5 deny any
-    route-map cluster_in4 permit 10
-     match ip address prefix-list cluster_vips4
-    exit
-    route-map cluster_out4 permit 10
-     match ip address prefix-list cluster_none4
-    exit
-    route-map cluster_in6 permit 10
-     match ipv6 address prefix-list cluster_vips6
-    exit
-    route-map cluster_out6 permit 10
-     match ipv6 address prefix-list cluster_none6
-    exit
-    router bgp 65001
-     bgp router-id 192.168.1.3
-     no bgp default ipv4-unicast
-     bgp ebgp-requires-policy
-     bgp bestpath as-path multipath-relax
-    ${lib.concatMapStringsSep "\n" routerNeighbor [
-      {
-        address = "192.168.1.1";
-        node = "alpha";
-        family = 4;
-      }
-      {
-        address = "192.168.1.2";
-        node = "beta";
-        family = 4;
-      }
-      {
-        address = "2001:db8:1::1";
-        node = "alpha";
-        family = 6;
-      }
-      {
-        address = "2001:db8:1::2";
-        node = "beta";
-        family = 6;
-      }
-    ]}
-  '';
-
   # The shared-bgp probe (D9/D10): draws from the DEFAULT fabric pool with
   # the BGP-advertised class and a pinned VIP; with a DaemonSet backend and
   # ETP Local, EVERY healthy node advertises it (router ECMPs).
@@ -347,9 +299,9 @@
     # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports and the fabric
     # pool blocks (172.16.1.0/24 + fd11:1::/64) stable.
     cilium.id = 1;
-    # The upstream-facing underlay joins the complete fabric device set for
-    # VIP ingress from the foreign router.
-    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} eth1";
+    # The fabric links (to each other and to the router) and the
+    # underlay: Cilium serves VIPs on every link they arrive by.
+    cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} ${routerLink "alpha"} ${routerLink "beta"} eth1";
     # D78: the foreign router may be named in a Service's source ranges
     nodePorts.allowedSources = routerSources;
     pools = {
@@ -402,8 +354,7 @@ in {
       machines = {
         alpha = {};
         beta = {};
-        # The foreign router joins NO service instance; inventory
-        # membership only gives the test node the clan machine base.
+        # a fabric spine that is no cluster member (routerOnFabric)
         router = {};
       };
 
@@ -419,8 +370,8 @@ in {
         mesh = {
           module.name = "routed-fabric";
           module.input = "self";
-          # Default Round-17 shape: one spine and one Kubernetes leaf;
-          # border configuration remains orthogonal on both nodes (D59).
+          # alpha is a spine and a server, beta a leaf and an agent;
+          # the router (routerOnFabric) a second spine outside the cluster.
           roles = {
             # one LAN: the fast timers (the default between sites is `wan`)
             spine.settings.site = "lab";
@@ -431,6 +382,13 @@ in {
             leaf.settings.loopback6Pool = "fd77::/64";
             leaf.settings.site = "lab";
             spine.machines = {
+              router = lib.mkIf routerOnFabric {
+                settings =
+                  routerFabric
+                  // {
+                    endpoint = "192.168.1.3";
+                  };
+              };
               alpha.settings = {
                 ipv4 = "192.168.77.1";
                 ipv6 = "fd77::1";
@@ -441,24 +399,6 @@ in {
                     instance = "underlay";
                   }
                 ];
-                border = {
-                  ownedPrefixes = [
-                    "172.16.0.0/12"
-                    "fd11::/16"
-                    "192.0.2.128/28"
-                    "fd20:db8:2::/112"
-                  ];
-                  upstreamPeers = [
-                    {
-                      address = "192.168.1.3";
-                      asn = 65001;
-                    }
-                    {
-                      address = "2001:db8:1::3";
-                      asn = 65001;
-                    }
-                  ];
-                };
               };
             };
             leaf.machines = {
@@ -472,24 +412,6 @@ in {
                     instance = "underlay";
                   }
                 ];
-                border = {
-                  ownedPrefixes = [
-                    "172.16.0.0/12"
-                    "fd11::/16"
-                    "192.0.2.128/28"
-                    "fd20:db8:2::/112"
-                  ];
-                  upstreamPeers = [
-                    {
-                      address = "192.168.1.3";
-                      asn = 65001;
-                    }
-                    {
-                      address = "2001:db8:1::3";
-                      asn = 65001;
-                    }
-                  ];
-                };
               };
             };
           };
@@ -567,8 +489,8 @@ in {
       systemd.tmpfiles.rules = rke2ImageLinks;
     };
 
-    # The foreign router (D9 contract fixture): FRR with strict exact-VIP
-    # import policy, not part of the fabric or cluster inventory.
+    # The router: a fabric spine that is no cluster member
+    # (routerOnFabric), or a plain host on the LAN.
     router = {pkgs, ...}: {
       imports = [
         (import ../../../../tests/ifstate-vm.nix {
@@ -577,7 +499,8 @@ in {
             "192.168.1.3/24"
             "2001:db8:1::3/64"
           ];
-          withBase = true;
+          # routed-fabric brings the IfState base
+          withBase = !routerOnFabric;
         })
       ];
       virtualisation = {
@@ -591,14 +514,11 @@ in {
         # the fake metadata server (DP-K17)
         pkgs.python3
       ];
-      services.frr = {
-        bgpd.enable = true;
-        bfdd.enable = true;
-        config = routerFrrConf;
-      };
-      # The router is a host here (it curls the VIPs itself); forwarding
-      # is not part of the fixture.
-      networking.firewall.enable = false;
+      # as a plain host it curls only; as a spine routed-fabric runs its
+      # firewall and guards
+      networking.firewall.enable = lib.mkIf (!routerOnFabric) false;
+      # the fake metadata server answers on the LAN (DP-K17)
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [80];
     };
   };
 
@@ -925,7 +845,7 @@ in {
             hostile_finish()
             print("DATA_PLANE_METADATA_OK")
 
-        with subtest("shared-bgp ECMP to the foreign router"):
+        with subtest("shared-bgp ECMP to a fabric member outside the cluster"):
             # --- shared-bgp ECMP (D9/D10) -----------------------------------
             # The fabric probe drew its pinned VIP from the fabric pool.
             alpha.wait_until_succeeds(
@@ -933,7 +853,8 @@ in {
                 timeout=240,
             )
             # Every healthy node advertises the VIP (DaemonSet backend + ETP
-            # Local); the router ECMPs across BOTH nodes (v4 and v6).
+            # Local); the router, a spine outside the cluster, ECMPs across
+            # BOTH nodes' links (v4 and v6).
             router.wait_until_succeeds(
                 "ip -j route show 172.16.1.80 | jq -e '.[0].nexthops | length == 2' >/dev/null",
                 timeout=300,
@@ -960,7 +881,7 @@ in {
                 "kubectl -n kube-system get pod -l k8s-app=clustermesh-apiserver -o jsonpath='{.items[0].spec.nodeName}' | grep '^alpha$' >/dev/null"
             )
             router.wait_until_succeeds(
-                "ip -j route show 172.16.1.79 | jq -e '.[0].gateway == \"192.168.1.1\"' >/dev/null",
+                "ip -j route show 172.16.1.79 | jq -e '(.[0].nexthops // [.[0]]) | map(.dev) == [\"${routerLink "alpha"}\"]' >/dev/null",
                 timeout=300,
             )
             alpha.succeed(
@@ -975,10 +896,6 @@ in {
                 "curl -sf --max-time 5 http://[fd11:1::80]/get | grep '\"url\"' >/dev/null",
                 timeout=120,
             )
-            # The router imports ONLY pool VIPs: no pod CIDRs leak upstream.
-            # ip route show exits zero with empty output, so assert on output.
-            router.fail("ip route show 10.1.0.0/16 | grep . >/dev/null")
-            router.fail("ip route show 10.2.0.0/16 | grep . >/dev/null")
 
         with subtest("node-bgp owner-only delivery"):
             # node-bgp: exactly beta advertises the owner-pinned VIPs.
@@ -987,11 +904,11 @@ in {
                 timeout=240,
             )
             router.wait_until_succeeds(
-                "ip -j route show 192.0.2.130 | jq -e '.[0].gateway == \"192.168.1.2\"' >/dev/null",
+                "ip -j route show 192.0.2.130 | jq -e '(.[0].nexthops // [.[0]]) | map(.dev) == [\"${routerLink "beta"}\"]' >/dev/null",
                 timeout=300,
             )
             router.wait_until_succeeds(
-                "ip -j -6 route show fd20:db8:2::130 | jq -e '.[0].gateway == \"fe80::5054:ff:fe12:102\"' >/dev/null",
+                "ip -j -6 route show fd20:db8:2::130 | jq -e '(.[0].nexthops // [.[0]]) | map(.dev) == [\"${routerLink "beta"}\"]' >/dev/null",
                 timeout=300,
             )
             router.wait_until_succeeds(
@@ -1069,9 +986,10 @@ in {
             alpha.fail(http(UNDERLAY["beta"][0], 81))
             for m in [alpha, beta]:
                 m.succeed("ss -tln | grep ':179 ' >/dev/null")
-            # The expected upstream BGP listen is reachable; no legacy BIRD
-            # listener or unrelated exposed port exists.
-            router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
+            # BGP answers a fabric peer on its link, never on the underlay
+            # (there is no upstream session); no legacy BIRD listener.
+            router.wait_until_succeeds("nc -z -w3 ${alphaOnRouterLink} 179", timeout=60)
+            router.fail("nc -z -w3 192.168.1.1 179")
             router.fail("nc -z -w3 192.168.1.1 4179")
 
     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
@@ -1080,11 +998,10 @@ in {
             # lease: an exit it means
             expect_daemon_abort(r"Leader election lost, shutting down")
             beta.shutdown()
-            # beta's BGP session drops; the router withdraws its nexthop and
-            # converges to alpha only — the VIP stays reachable (round-trip +
-            # failure behavior, §7).
+            # beta's sessions drop (BFD); the router withdraws its link and
+            # converges to alpha only — the VIP stays reachable.
             router.wait_until_succeeds(
-                "ip -j route show 172.16.1.80 | jq -e '.[0].gateway == \"192.168.1.1\"' >/dev/null",
+                "ip -j route show 172.16.1.80 | jq -e '(.[0].nexthops // [.[0]]) | map(.dev) == [\"${routerLink "alpha"}\"]' >/dev/null",
                 timeout=300,
             )
             router.wait_until_succeeds(
@@ -1092,7 +1009,7 @@ in {
                 timeout=180,
             )
             router.wait_until_succeeds(
-                "ip -j -6 route show fd11:1::80 | jq -e '.[0].gateway == \"fe80::5054:ff:fe12:101\"' >/dev/null",
+                "ip -j -6 route show fd11:1::80 | jq -e '(.[0].nexthops // [.[0]]) | map(.dev) == [\"${routerLink "alpha"}\"]' >/dev/null",
                 timeout=300,
             )
             # The owner-only VIP withdraws rather than re-homing to alpha.

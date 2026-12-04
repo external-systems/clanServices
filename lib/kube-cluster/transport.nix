@@ -69,9 +69,7 @@ in {
         # ./fabric.nix `podMtu`).
         mtu = fabric.podMtu minMtu;
         interfaces = sorted ifaceNames;
-        # D77: the interfaces that carry only fabric sources; a transit
-        # tunnel (`outside`) is a Cilium device but never trusted
-        fabricInterfaces = sorted (builtins.filter (name: !(interfaces.${name}.outside or false)) ifaceNames);
+        fabricInterfaces = sorted ifaceNames;
         # DP-S1: sources that are true on these links only
         insideRanges = transport.insideRanges or [];
         endpoint = transport.endpoint or null;

@@ -16,8 +16,8 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
 - [rke2](services/rke2/README.md): RKE2 Kubernetes cluster
 - [netif](services/netif/README.md): inventory-owned, multi-instance host links and static routes rendered by IfState
 - [routed-fabric](services/routed-fabric/README.md): per-adjacency WireGuard + FRR
-  flat-L3 fabric with `leaf`/`spine` topology, orthogonal access and border
-  settings, and dependency-free network facts; the native Cilium transport
+  flat-L3 fabric with `leaf`/`spine` topology, orthogonal access
+  settings (no border: outside traffic enters by `edge`, D82), and dependency-free network facts; the native Cilium transport
 - [remote-builder](services/remote-builder/README.md): a Nix remote builder
   served over `ssh-ng`, with pinned host keys for its clients (D65)
 - [nat-gateway](services/nat-gateway/README.md): IPv4 reach for IPv6-only

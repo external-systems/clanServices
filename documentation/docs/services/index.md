@@ -14,7 +14,7 @@ IfState 2.5.1 is the exclusive static networking renderer.
 | [kubernetes](kubernetes.md) | cluster distro (upstream kubeadm) | planned (D23): specified, not built |
 | [netif](netif.md) | host links and static routes | proven: live apply, DHCP and RA, the transaction and its rollback (`netif`, `netif-dhcp`, `netif-guard`, `netif-transaction`, `netif-hostile`) |
 | [modes](../netif/modes.md) | network modes per machine | proven (`netif-modes`) |
-| [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard, transit tunnels (`routed-fabric`, `hostile-fabric`, `routed-fabric-transit`, `routed-fabric-fail-closed`) |
+| [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard (`routed-fabric`, `hostile-fabric`, `routed-fabric-fail-closed`) |
 | [router](../gateway/router.md) | home and on-prem router | proven (`router`, `hostile-router`, `router-kube`) |
 | [nat-gateway](../gateway/nat-gateway.md) | NAT64 gateway and CLAT for IPv6-only machines | proven (`nat-gateway`, `nat-gateway-hostile`, `nat-gateway-kube`) |
 | [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |

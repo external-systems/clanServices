@@ -165,91 +165,6 @@
         default = {};
         description = "Optional per-remote adjacency overrides keyed by remote machine name.";
       };
-      border = lib.mkOption {
-        type = lib.types.nullOr (
-          lib.types.submodule {
-            options = {
-              ownedPrefixes = lib.mkOption {
-                type = lib.types.listOf ip.types.cidr;
-                default = [];
-                description = "Prefixes that end on this border: the upstream export filter, the transit tunnels' reach, the return rules. Nothing originates them: the route to them is the operator's (H5). None may be shorter than /8 (IPv4) or /16 (IPv6), nor overlap the fabric's own addresses or a cluster's pod or Service CIDRs.";
-              };
-              upstreamPeers = lib.mkOption {
-                type = lib.types.listOf (
-                  lib.types.submodule {
-                    options = {
-                      address = lib.mkOption {
-                        type = ip.types.address;
-                        description = "Upstream BGP peer literal unzoned IPv4 or IPv6 address.";
-                      };
-                      asn = lib.mkOption {
-                        type = lib.types.ints.between 1 4294967295;
-                        description = "Upstream BGP peer ASN.";
-                      };
-                      acceptedPrefixes = lib.mkOption {
-                        type = lib.types.listOf lib.types.str;
-                        default = [];
-                        example = ["0.0.0.0/0"];
-                        description = "Routes this border accepts from the peer, each an FRR prefix-list match: a prefix, optionally followed by `ge N` and/or `le N` (asserted). Empty accepts nothing: the session only announces ownedPrefixes.";
-                      };
-                      ttlSecurity = lib.mkOption {
-                        type = lib.types.bool;
-                        default = false;
-                        description = "GTSM (`ttl-security hops 1`, RFC 5082): accept the session only from a directly connected peer. The peer must set it too, else the session never comes up.";
-                      };
-                    };
-                  }
-                );
-                default = [];
-                description = "External BGP peers, independent of fabric spine/leaf topology.";
-              };
-              ndpInterfaces = lib.mkOption {
-                type = lib.types.listOf lib.types.str;
-                default = [];
-                description = "LAN interfaces on which to answer NDP for owned IPv6 prefixes.";
-              };
-              transit = lib.mkOption {
-                type = lib.types.attrsOf (
-                  lib.types.submodule {
-                    options = {
-                      return = lib.mkOption {
-                        type = lib.types.bool;
-                        default = true;
-                        description = "Replies from ownedPrefixes leave through this tunnel: a policy rule per owned prefix selects a table whose default route is the tunnel.";
-                      };
-                      table = lib.mkOption {
-                        type = lib.types.nullOr lib.types.ints.u32;
-                        default = null;
-                        description = "Override the return policy table; reserved kernel/Cilium, netif, and duplicate tables are rejected.";
-                      };
-                      priority = lib.mkOption {
-                        type = lib.types.nullOr lib.types.ints.u32;
-                        default = null;
-                        description = "Override the return rule priority; values at or above 32766 and netif or duplicate collisions are rejected.";
-                      };
-                      port = lib.mkOption {
-                        type = lib.types.nullOr lib.types.port;
-                        default = null;
-                        description = "Override the allocated UDP port of the tunnel (both ends listen on it).";
-                      };
-                      underlayMtu = lib.mkOption {
-                        type = lib.types.nullOr lib.types.ints.positive;
-                        default = null;
-                        description = "Override the smallest underlay MTU of the tunnel; null takes the smaller of the two ends' underlay MTUs.";
-                      };
-                    };
-                  }
-                );
-                default = {};
-                example = {cloud = {};};
-                description = "Transit tunnels that bring outside traffic for ownedPrefixes to this border, keyed by the member that has the public path (the upstream end). Each is its own WireGuard link, outside the fabric: no BGP, no transfer prefix, never a trusted source of cluster traffic. The upstream end is derived: it routes ownedPrefixes into the tunnel, its WireGuard accepts only owned sources, and it forwards. Outside traffic ends on this border.";
-              };
-            };
-          }
-        );
-        default = null;
-        description = "Optional external/upstream transit configuration; orthogonal to leaf/spine and access.";
-      };
       firewall = {
         openPort = lib.mkOption {
           type = lib.types.bool;
@@ -396,10 +311,6 @@
     # (shared by its two ends only)
     adjacencyKeyGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-key";
     adjacencyPskGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-psk";
-    # D77 (O1): a transit tunnel is its own link beside any adjacency of
-    # the same two machines, so its key differs from the adjacency's
-    transitKey = owner: upstream: "transit:${fabric.adjacencyKey instanceName owner upstream}";
-    transitGeneratorBase = owner: upstream: "routed-fabric-${instanceName}-transit-${builtins.substring 0 16 (builtins.hashString "sha256" (transitKey owner upstream))}";
 
     allocation = {
       generator,
@@ -1012,8 +923,8 @@
           "${localAddress.ipv4}/32"
           "${localAddress.ipv6}/128"
         ]);
-      # D77: a fabric link never carries outside sources (a transit
-      # tunnel is its own link), so its ACL is its sources, exactly
+      # D77: a fabric link never carries outside sources (outside
+      # traffic arrives by `edge`), so its ACL is its sources, exactly
       allowedIPs = sources;
       name = fabric.adjacencyName key;
       linkLocal = let
@@ -1147,109 +1058,12 @@
         contractBeyondPools
       );
 
-    # D77 (O1): transit tunnels. Declared on the owner
-    # (`border.transit.<upstream>`); the upstream end is derived, as
-    # spine pairs are.
-    transitOf = name: let
-      memberBorder = allMachines.${name}.settings.border;
-    in
-      if memberBorder != null
-      then memberBorder.transit
-      else {};
-    ownedPrefixesOf = name: let
-      memberBorder = allMachines.${name}.settings.border;
-    in
-      if memberBorder != null
-      then memberBorder.ownedPrefixes
-      else [];
-    # I am the owner of these tunnels: their upstream ends
-    transitUp = builtins.filter (name: allMachines ? ${name} && name != machine.name) (builtins.attrNames (transitOf machine.name));
-    # I am the upstream end of these tunnels: their owners
-    transitDown = builtins.filter (name: name != machine.name && (transitOf name) ? ${machine.name}) memberNames;
-    mkTransit = {
-      owner,
-      upstream,
-    }: let
-      isOwner = owner == machine.name;
-      remoteName =
-        if isOwner
-        then upstream
-        else owner;
-      declared = (transitOf owner).${upstream};
-      key = transitKey owner upstream;
-      base = transitGeneratorBase owner upstream;
-      portGenerator = "${base}-port";
-      keyGenerator = "${base}-key";
-      pskGenerator = "${base}-psk";
-      port =
-        if declared.port != null
-        then declared.port
-        else
-          builtins.fromJSON (
-            allocation {
-              generator = portGenerator;
-              file = "port";
-            }
-          );
-      underlayMtu =
-        if declared.underlayMtu != null
-        then declared.underlayMtu
-        else lib.min (underlayMtuOf owner) (underlayMtuOf upstream);
-      endpointHost = endpointOf remoteName;
-      owned = ownedPrefixesOf owner;
-    in {
-      inherit isOwner key keyGenerator owned port portGenerator pskGenerator remoteName underlayMtu;
-      inherit (declared) return;
-      name = "rt${builtins.substring 0 13 (builtins.hashString "sha256" key)}";
-      mtu = fabric.adjacencyMtu underlayMtu;
-      endpoint = endpointString endpointHost port;
-      # The owner takes any source from the tunnel (its ingress rule
-      # lets only owned destinations in); the upstream end takes only
-      # the owner's own prefixes and sends it nothing else.
-      allowedIPs =
-        if isOwner
-        then [
-          "0.0.0.0/0"
-          "::/0"
-        ]
-        else owned;
-      table =
-        if declared.table != null
-        then declared.table
-        else 1000 + lib.mod (asnOf upstream) 30000;
-      priority =
-        if declared.priority != null
-        then declared.priority
-        else 10000 + lib.mod (asnOf upstream) 20000;
-    };
-    transits =
-      map (upstream:
-        mkTransit {
-          owner = machine.name;
-          inherit upstream;
-        })
-      transitUp
-      ++ map (owner:
-        mkTransit {
-          inherit owner;
-          upstream = machine.name;
-        })
-      transitDown;
-    ownerTransits = builtins.filter (transit: transit.isOwner) transits;
-    upstreamTransits = builtins.filter (transit: !transit.isOwner) transits;
-    returnTransits = builtins.filter (transit: transit.return) ownerTransits;
-    transitNames = map (transit: transit.name) transits;
-    # A2: a tunnel names another member, and never both ways
-    badTransitKeys = builtins.filter (name: !(allMachines ? ${name}) || name == machine.name) (builtins.attrNames (transitOf machine.name));
-    mutualTransits = builtins.filter (name: (transitOf name) ? ${machine.name}) transitUp;
-    # D77: forwarding is derived. A spine relays the fabric; the
-    # upstream end of a transit tunnel forwards the owner's prefixes. A
-    # border ends outside traffic and relays none.
-    forwarding = ownRole == "spine" || transitDown != [];
-    # every WireGuard link of this member: the fabric's and the tunnels'
-    wireguardLinks =
-      map (adjacency: {inherit (adjacency) name port portGenerator key;}) adjacencies
-      ++ map (transit: {inherit (transit) name port portGenerator key;}) transits;
+    # D77: forwarding is derived. A spine relays the fabric; a leaf
+    # relays nothing. Outside traffic enters through the `edge` service
+    # (specs/edge-ecmp.md), never through the fabric.
+    forwarding = ownRole == "spine";
+    # every WireGuard link of this member
+    wireguardLinks = map (adjacency: {inherit (adjacency) name port portGenerator key;}) adjacencies;
     ownAsn = asnOf machine.name;
     poolsValid = cidr.validV4Pool ownSettings.loopback4Pool && cidr.validV4Pool ownSettings.transfer4Pool;
     allocationMembershipErrors =
@@ -1285,7 +1099,7 @@
       sourceAddresses = ownAddress;
       localAsn = ownAsn;
       inherit (ownSettings) maximumPaths;
-      inherit adjacencies border;
+      inherit adjacencies;
       networks = localRoutes.hosts ++ ownFabricOrigin ++ serviceAggregates machine.name;
       extraConfig = lib.concatMapStringsSep "\n" (
         facts:
@@ -1302,9 +1116,11 @@
       then attachedSpines roles machine.name
       else [];
     invalidSpines = builtins.filter (name: roleFor roles name != "spine") ownSettings.spines;
-    unreachables = builtins.filter (
-      link: link.endpoint == null && endpointOf machine.name == null
-    ) (adjacencies ++ transits);
+    unreachables =
+      builtins.filter (
+        link: link.endpoint == null && endpointOf machine.name == null
+      )
+      adjacencies;
     collidingMachines = selector:
       builtins.filter (
         name: name != machine.name && selector name == selector machine.name
@@ -1329,15 +1145,11 @@
     hostnameEndpoints = builtins.filter (adjacency: adjacency.hostnameEndpoint) adjacencies;
     portOverrideConflicts = builtins.filter (adjacency: adjacency.portOverrideConflict) adjacencies;
     timerOverrideConflicts = builtins.filter (adjacency: adjacency.timerOverrideConflict) adjacencies;
-    inherit (ownSettings) border;
 
     # D58/D72: routed-fabric is the native transport — every adjacency
     # WireGuard interface is a datapath interface keyed by its Linux
     # name. The stable loopback is also exported on every node and is the
     # uniform directRoutingDevice in the cluster-wide Cilium ConfigMap.
-    # D77: a transit tunnel is a datapath interface too (Cilium serves
-    # VIPs on it), marked `outside`: never a trusted source of cluster
-    # traffic (the kube guard and reverse-path rules skip it).
     transportInterfaces =
       {
         ${loopbackName} = {
@@ -1352,16 +1164,6 @@
           };
         })
         adjacencies
-      )
-      // lib.listToAttrs (
-        map (transit: {
-          inherit (transit) name;
-          value = {
-            inherit (transit) mtu;
-            outside = true;
-          };
-        })
-        transits
       );
     directRoutingDevice = loopbackName;
   in {
@@ -1396,13 +1198,6 @@
         inherit (ownAddress) ipv4 ipv6;
         inherit (ownSettings) access;
         topology = ownRole;
-        border = {
-          enabled = border != null;
-          ownedPrefixes =
-            if border != null
-            then border.ownedPrefixes
-            else [];
-        };
         loopback = loopbackName;
         adjacencies = lib.listToAttrs (
           map (adjacency: {
@@ -1423,16 +1218,6 @@
           })
           adjacencies
         );
-        transit = lib.listToAttrs (
-          map (transit: {
-            name = transit.remoteName;
-            value = {
-              inherit (transit) name port mtu;
-              owner = transit.isOwner;
-            };
-          })
-          transits
-        );
       };
     };
 
@@ -1441,8 +1226,8 @@
       pkgs,
       ...
     }: let
-      # D77: every WireGuard link (an adjacency or a
-      # transit tunnel) has a key pair per end and a preshared key. The
+      # D77: every WireGuard link (an adjacency) has a key pair per
+      # end and a preshared key. The
       # key generator has the same name on both ends, in each machine's
       # own store; the preshared key is shared by the two ends only. A
       # link's keys rotate alone: regenerate, deploy both ends.
@@ -1569,35 +1354,6 @@
             };
           })
           adjacencies
-        )
-        # D77: a transit tunnel has no address, no BGP
-        # and no transfer prefix: it is a link outside the fabric
-        // lib.listToAttrs (
-          map (transit: {
-            inherit (transit) name;
-            value = {
-              link = {
-                kind = "wireguard";
-                state = "up";
-                inherit (transit) mtu;
-              };
-              sysctl = linkSysctl;
-              wireguard = {
-                private_key = privateKeyOf transit;
-                listen_port = transit.port;
-                peers.${publicKeyOf transit} =
-                  {
-                    allowedips = transit.allowedIPs;
-                    preshared_key = presharedKeyOf transit;
-                    persistent_keepalive_interval = 25;
-                  }
-                  // lib.optionalAttrs (transit.endpoint != null) {
-                    inherit (transit) endpoint;
-                  };
-              };
-            };
-          })
-          transits
         );
       # D75 (I8): the fabric's pools are unreachable until BGP or a
       # link says otherwise. A /32 or a /31 is more specific and wins;
@@ -1616,107 +1372,8 @@
           preference = 4294967000;
         })
         contractCidrs;
-      # D77: the owner's replies from an owned prefix leave by the
-      # tunnel (a policy table whose default is the tunnel, no `via`);
-      # the upstream end routes the owner's prefixes into the tunnel.
-      ifstateRoutes =
-        unreachableRoutes
-        ++ lib.concatMap (transit: [
-          {
-            to = "0.0.0.0/0";
-            dev = transit.name;
-            inherit (transit) table;
-          }
-          {
-            to = "::/0";
-            dev = transit.name;
-            inherit (transit) table;
-          }
-        ])
-        returnTransits
-        ++ lib.concatMap (
-          transit:
-            map (prefix: {
-              to = prefix;
-              dev = transit.name;
-            })
-            transit.owned
-        )
-        upstreamTransits;
-      ifstateRules =
-        lib.concatMap (
-          transit:
-            map (prefix: {
-              from = prefix;
-              inherit (transit) table priority;
-            })
-            transit.owned
-        )
-        returnTransits;
-      netifPolicyLinks = lib.concatMap (
-        instance:
-          builtins.filter (link: (link.routingPolicy.table or null) != null) (
-            builtins.attrValues instance.links
-          )
-      ) (builtins.attrValues config.clan.networkFacts.netif);
-      netifPolicyTables = map (link: link.routingPolicy.table) netifPolicyLinks;
-      netifRulePriorities =
-        lib.concatMap (
-          link:
-            (lib.genList (i: link.routingPolicy.priority + i) (lib.length link.routingPolicy.from))
-            ++ (lib.genList (i: link.routingPolicy.priority + 50 + i) (lib.length link.routingPolicy.to))
-        )
-        netifPolicyLinks;
-      returnTables = map (transit: transit.table) returnTransits;
-      returnRulePriorities = map (transit: transit.priority) returnTransits;
-      upstreamPeers =
-        if border != null
-        then border.upstreamPeers
-        else [];
-      ownedPrefixes =
-        if border != null
-        then border.ownedPrefixes
-        else [];
-      prefixLength = prefix: lib.toInt (lib.last (lib.splitString "/" prefix));
-      shortOwnedPrefixes =
-        builtins.filter (
-          prefix:
-            prefixLength prefix
-            < (
-              if isV6 prefix
-              then 16
-              else 8
-            )
-        )
-        ownedPrefixes;
-      clusterAddressCidrs =
-        lib.concatMap (facts: [
-          facts.network.podCIDRv4
-          facts.network.podCIDRv6
-          facts.network.serviceCIDRv4
-          facts.network.serviceCIDRv6
-        ])
-        clusterList;
-      ownedOverlaps =
-        lib.concatMap (
-          prefix:
-            map (other: "${prefix} overlaps ${other}") (
-              builtins.filter (cidr.overlap prefix) (fabricPools."4" ++ fabricPools."6" ++ clusterAddressCidrs)
-            )
-        )
-        ownedPrefixes;
-      badAcceptedPrefixes = builtins.filter (entry: let
-        parts = lib.splitString " " entry;
-      in
-        builtins.match "[0-9a-fA-F:./]+( (ge|le) [0-9]+){0,2}" entry
-        == null
-        || !(ip.isCidr (builtins.head parts))) (lib.concatMap (peer: peer.acceptedPrefixes) upstreamPeers);
-      upstream4 = map (peer: peer.address) (
-        builtins.filter (peer: ip.isIpv4 peer.address) upstreamPeers
-      );
-      upstream6 = map (peer: peer.address) (
-        builtins.filter (peer: ip.isIpv6 peer.address) upstreamPeers
-      );
+      ifstateRoutes = unreachableRoutes;
+      ifstateRules = [];
       # DP-K24 (specs/host-services.md §4): what this machine offers to
       # a cluster's pods, when it is a member and no node of it. One row
       # per endpoint: the cluster's pod CIDRs, the port, on the fabric
@@ -1739,15 +1396,6 @@
             hostService.endpoints
           )
       ) (hostServicesOf machine.name);
-      upstreamFirewallRules =
-        lib.optionalString (upstream4 != []) ''
-          ip saddr { ${lib.concatStringsSep ", " upstream4} } tcp dport 179 accept
-          ip saddr { ${lib.concatStringsSep ", " upstream4} } udp dport { 3784, 4784 } accept
-        ''
-        + lib.optionalString (upstream6 != []) ''
-          ip6 saddr { ${lib.concatStringsSep ", " upstream6} } tcp dport 179 accept
-          ip6 saddr { ${lib.concatStringsSep ", " upstream6} } udp dport { 3784, 4784 } accept
-        '';
       otherWireguardPorts =
         lib.mapAttrsToList (name: interface: {
           inherit name;
@@ -1845,11 +1493,8 @@
       #            forwarded only between fabric links (a spine), pod
       #            links and links their owner declared inside;
       #   egress   a fabric destination never leaves by another link.
-      # A transit tunnel (D77) is a link outside the fabric: it is in no
-      # list of the guard, so the rules above class it as outside. Three
-      # rules are its own: on the owner it reaches owned prefixes only;
-      # on the upstream end our own sources never enter it; on both
-      # ends TCP's MSS is clamped to it.
+      # Outside traffic for the cluster's public addresses never uses
+      # the fabric: the `edge` service brings it (specs/edge-ecmp.md).
       isV6 = lib.hasInfix ":";
       v4Of = builtins.filter (prefix: !(isV6 prefix));
       v6Of = builtins.filter isV6;
@@ -1876,18 +1521,6 @@
       # the loopback, and its client is cilium-agent (root). Another
       # local user must not open BGP there.
       ciliumNeighbor = lib.any (facts: facts.members ? ${machine.name}) clusterList;
-      ownerTunnels = map (transit: transit.name) ownerTransits;
-      upstreamTunnels = map (transit: transit.name) upstreamTransits;
-      # What the upstream end never lets into a tunnel as a source: the
-      # fabric's addresses, everything any member may originate or
-      # consume (pods, Services, VIPs), and the owners' prefixes. Cilium
-      # maps a source address to an identity (specs/routed-fabric.md A9).
-      ours = lib.unique (
-        fabricAddresses."4"
-        ++ fabricAddresses."6"
-        ++ spineTransitCidrs
-        ++ lib.concatMap (transit: transit.owned) upstreamTransits
-      );
       # DP-F22 (T17, T18): the drain. `on`: BGP graceful-shutdown (every
       # FRR peer lowers the preference of our routes with no rule of its
       # own), three seconds for the peers to move, then the BFD profiles
@@ -1945,24 +1578,12 @@
             }
           '')
           contractLinks}
-        ${lib.optionalString (ownerTunnels != []) ''
-          ${nftSet "owned4" "4" (v4Of ownedPrefixes)}
-          ${nftSet "owned6" "6" (v6Of ownedPrefixes)}
-        ''}
-        ${lib.optionalString (upstreamTunnels != []) ''
-          ${nftSet "ours4" "4" (v4Of ours)}
-          ${nftSet "ours6" "6" (v6Of ours)}
-        ''}
         chain ingress {
           type filter hook prerouting priority raw; policy accept;
           ${lib.optionalString (contractLinks != []) ''
           iifname vmap { ${lib.concatMapStringsSep ", " (adjacency: ''"${adjacency.name}" : goto link_${adjacency.name}'') contractLinks} }
         ''}
           iifname ${quoted localLinks} accept
-          ${lib.optionalString (ownerTunnels != []) ''
-          iifname ${quoted ownerTunnels} ip daddr != @owned4 counter drop comment "transit: outside reaches ownedPrefixes only"
-          iifname ${quoted ownerTunnels} ip6 daddr != @owned6 counter drop comment "transit: outside reaches ownedPrefixes only"
-        ''}
           ip saddr @fabric4 counter drop comment "fabric source from outside the fabric"
           ip6 saddr @fabric6 counter drop comment "fabric source from outside the fabric"
           ${lib.optionalString (declaredInside != []) "iifname ${quoted declaredInside} accept"}
@@ -1971,10 +1592,6 @@
         }
         chain forward {
           type filter hook forward priority filter - 5; policy accept;
-          ${lib.optionalString (upstreamTunnels != []) ''
-          oifname ${quoted upstreamTunnels} ip saddr @ours4 counter drop comment "transit: our own source from outside"
-          oifname ${quoted upstreamTunnels} ip6 saddr @ours6 counter drop comment "transit: our own source from outside"
-        ''}
           ${lib.optionalString (interfaceNames != []) ''
           iifname ${quoted interfaceNames} goto from_fabric
           oifname ${quoted interfaceNames} goto into_fabric
@@ -1995,13 +1612,6 @@
           ip daddr @contract4 counter drop comment "fabric destination on a link outside the fabric"
           ip6 daddr @contract6 counter drop comment "fabric destination on a link outside the fabric"
         }
-        ${lib.optionalString (transits != []) ''
-          chain clamp {
-            type filter hook forward priority mangle; policy accept;
-            oifname ${quoted transitNames} tcp flags syn tcp option maxseg size set rt mtu
-            iifname ${quoted transitNames} tcp flags syn tcp option maxseg size set rt mtu
-          }
-        ''}
         ${lib.optionalString ciliumNeighbor ''
           chain local_out {
             type filter hook output priority filter; policy accept;
@@ -2017,10 +1627,7 @@
 
       config = modeScope.scope modeActive {
         warnings =
-          lib.optional (ownDhcp4 && privatePools != []) "routed-fabric/${instanceName}: ${lib.concatStringsSep ", " privatePools} lies in a private or shared IPv4 range and '${machine.name}' takes its underlay address by DHCP: a LAN in that range would have its hosts dropped as fabric sources; the default pools are in 198.18.0.0/15"
-          # H5: nothing originates ownedPrefixes; without an upstream
-          # session nobody announces them either
-          ++ lib.optional (border != null && border.ownedPrefixes != [] && border.upstreamPeers == []) "routed-fabric/${instanceName}: '${machine.name}' owns ${lib.concatStringsSep ", " border.ownedPrefixes} and has no upstream session: nothing announces them, so the route to them (to the upstream end of its transit tunnels) is the operator's";
+          lib.optional (ownDhcp4 && privatePools != []) "routed-fabric/${instanceName}: ${lib.concatStringsSep ", " privatePools} lies in a private or shared IPv4 range and '${machine.name}' takes its underlay address by DHCP: a LAN in that range would have its hosts dropped as fabric sources; the default pools are in 198.18.0.0/15";
 
         assertions =
           modeScope.assertions {
@@ -2031,8 +1638,6 @@
             everyMode =
               if ownRole == "spine"
               then "a spine"
-              else if border != null
-              then "a border"
               else null;
           }
           ++ [
@@ -2162,47 +1767,25 @@
               }";
             }
             {
-              # D77 (A6): tunnels join the adjacencies' name checks
               assertion =
                 lib.length (lib.unique linkNames)
                 == lib.length linkNames
                 && lib.all (name: lib.stringLength name <= 15) linkNames;
-              message = "routed-fabric/${instanceName}: adjacency or transit tunnel interface names collide or exceed 15 characters";
+              message = "routed-fabric/${instanceName}: adjacency interface names collide or exceed 15 characters";
             }
             {
               assertion =
                 lib.all (
                   link: link.mtu >= 1280 && link.mtu <= link.underlayMtu - 80
                 )
-                (adjacencies ++ transits);
+                adjacencies;
               message = "routed-fabric/${instanceName}: derived WireGuard MTU violates the dual-stack underlay budget";
-            }
-            {
-              # D77 (A1): a border needs a way in: an upstream session or
-              # a transit tunnel
-              assertion = border == null || (border.ownedPrefixes != [] && (border.upstreamPeers != [] || border.transit != {}));
-              message = "routed-fabric/${instanceName}: border requires ownedPrefixes and at least one of upstreamPeers or transit";
-            }
-            {
-              # D75 (A3): a default route split in halves is no better
-              assertion = shortOwnedPrefixes == [];
-              message = "routed-fabric/${instanceName}: border.ownedPrefixes must not be shorter than /8 (IPv4) or /16 (IPv6): ${lib.concatStringsSep ", " shortOwnedPrefixes}";
-            }
-            {
-              # D75 (A4)
-              assertion = ownedOverlaps == [];
-              message = "routed-fabric/${instanceName}: border.ownedPrefixes overlap the fabric's own addresses or a cluster's pod or Service CIDRs: ${lib.concatStringsSep ", " ownedOverlaps}";
             }
             {
               # D75 (A5): F holds the pools only, so a pin outside its pool
               # would be a fabric address the guard does not know
               assertion = pinnedOutsidePool == [];
               message = "routed-fabric/${instanceName}: pinned loopbacks must lie in their pool: ${lib.concatStringsSep "; " pinnedOutsidePool}";
-            }
-            {
-              # D75 (R-A9): the entry goes verbatim into frr.conf
-              assertion = badAcceptedPrefixes == [];
-              message = "routed-fabric/${instanceName}: border.upstreamPeers.*.acceptedPrefixes entries must be a prefix optionally followed by `ge N` and/or `le N`: ${lib.concatMapStringsSep ", " builtins.toJSON badAcceptedPrefixes}";
             }
             (let
               targetHost = config.clan.core.networking.targetHost or null;
@@ -2220,36 +1803,6 @@
               # D77 (fabric origin)
               assertion = badFabricOrigin == [] && fabricOriginOverlaps == [];
               message = "routed-fabric/${instanceName}: fabric_origin prefixes of '${machine.name}' must be CIDRs outside the fabric's own addresses, every cluster's pod and Service CIDRs and the other members' fabric origins: ${lib.concatStringsSep ", " (badFabricOrigin ++ fabricOriginOverlaps)}";
-            }
-            {
-              # D77 (A2): the upstream end is another member, and a tunnel
-              # has one owner
-              assertion = badTransitKeys == [] && mutualTransits == [];
-              message = "routed-fabric/${instanceName}: border.transit on '${machine.name}' must name other members of the instance, and no member may name this one back: ${
-                lib.concatStringsSep ", " (
-                  map (name: "${name} (not another member)") badTransitKeys
-                  ++ map (name: "${name} (declares a tunnel to ${machine.name} too)") mutualTransits
-                )
-              }";
-            }
-            {
-              assertion = lib.all (table: !(lib.elem table ip.reservedPolicyTables)) returnTables;
-              message = "routed-fabric/${instanceName}: transit return tables must never use reserved kernel/Cilium tables {0,200,201,253,254,255,2004,2005}";
-            }
-            {
-              # D77 (A6)
-              assertion =
-                lib.length (lib.unique returnTables)
-                == lib.length returnTables
-                && lib.all (table: !(lib.elem table netifPolicyTables)) returnTables;
-              message = "routed-fabric/${instanceName}: transit return tables must be unique and must not collide with same-host netif routingPolicy tables (${lib.concatStringsSep ", " (map toString netifPolicyTables)}); set border.transit.<upstream>.table on one colliding tunnel or move the netif table";
-            }
-            {
-              assertion =
-                lib.all (priority: priority >= 0 && priority < 32766) returnRulePriorities
-                && lib.length (lib.unique returnRulePriorities) == lib.length returnRulePriorities
-                && lib.intersectLists returnRulePriorities netifRulePriorities == [];
-              message = "routed-fabric/${instanceName}: transit return rule priorities must be below 32766 and unique across transit tunnels and same-host netif rules; set border.transit.<upstream>.priority on one colliding tunnel or move the netif rule";
             }
             {
               assertion = addressFamilyMismatches == [];
@@ -2489,42 +2042,11 @@
                 ]
               )
               peerNames
-            )
-            # D77: per tunnel, a shared public port, a key pair per end
-            # and a preshared key
-            // lib.listToAttrs (
-              lib.concatMap (transit: [
-                {
-                  name = transit.portGenerator;
-                  value = {
-                    share = true;
-                    files.port = {
-                      secret = false;
-                      deploy = false;
-                    };
-                    validation = {
-                      portStart = toString ownSettings.portRange.start;
-                      portEnd = toString ownSettings.portRange.end;
-                    };
-                    runtimeInputs = [pkgs.python3];
-                    script = portScript;
-                  };
-                }
-                {
-                  name = transit.keyGenerator;
-                  value = keyPairGenerator;
-                }
-                {
-                  name = transit.pskGenerator;
-                  value = pskGenerator;
-                }
-              ])
-              transits
             );
           _networkFacts = {
             schemaVersion = 1;
             forwarding = lib.mkIf forwarding true;
-            # O7: forwarding over the fabric's links (and a transit link)
+            # O7: forwarding over the fabric's links
             # is judged by the guard table `inet routed-fabric-<instance>`;
             # a CLAT host leaves these links to it
             forwardLinks = linkNames;
@@ -2537,21 +2059,6 @@
               asn = ownAsn;
               inherit (ownAddress) ipv4 ipv6;
               loopback = loopbackName;
-              border = {
-                enabled = border != null;
-                ownedPrefixes =
-                  if border != null
-                  then border.ownedPrefixes
-                  else [];
-                upstreamPeers =
-                  if border != null
-                  then border.upstreamPeers
-                  else [];
-                ndpInterfaces =
-                  if border != null
-                  then border.ndpInterfaces
-                  else [];
-              };
               adjacencies = lib.listToAttrs (
                 map (adjacency: {
                   name = adjacency.remoteName;
@@ -2576,28 +2083,6 @@
                 })
                 adjacencies
               );
-              transit = lib.listToAttrs (
-                map (transit: {
-                  name = transit.remoteName;
-                  value = {
-                    interface = transit.name;
-                    remote = transit.remoteName;
-                    owner = transit.isOwner;
-                    generator = [transit.portGenerator];
-                    inherit (transit) keyGenerator pskGenerator;
-                    inherit (transit) port mtu endpoint allowedIPs owned;
-                    table =
-                      if transit.isOwner && transit.return
-                      then transit.table
-                      else null;
-                    priority =
-                      if transit.isOwner && transit.return
-                      then transit.priority
-                      else null;
-                  };
-                })
-                transits
-              );
             };
             graphs.fabric =
               map (adjacency: {
@@ -2605,13 +2090,7 @@
                 to = adjacency.remoteName;
                 kind = "adjacency";
               })
-              adjacencies
-              ++ map (transit: {
-                from = machine.name;
-                to = transit.remoteName;
-                kind = "transit";
-              })
-              transits;
+              adjacencies;
           };
         };
 
@@ -2632,27 +2111,20 @@
         # The shared guards (lib/guards). The forward table (DP-H1): a
         # spine relays between fabric links; a leaf relays nothing between
         # them whatever its tables say (DP-F2). A declared inside link
-        # and the fabric forward to each other on any member. The end
-        # of a transit tunnel forwards between the tunnel and any link:
-        # the guard table judges the sources and destinations. The guard
+        # and the fabric forward to each other on any member. The guard
         # table is verified (DP-H3): while it is missing the machine is
         # locked down and nftables is reloaded.
         clanServices.guards = {
           enable = true;
           tables = lib.optional guard "inet routed-fabric-${instanceName}";
           forward = {
-            groups =
-              {
-                fabric = interfaceNames;
-                # links whose owner declared them inside the fabric (a
-                # router's fabric zone, a translator's link): their hosts
-                # cross the fabric through this member
-                inside = declaredInside;
-              }
-              // lib.optionalAttrs (transitNames != []) {
-                transit = transitNames;
-                any = ["*"];
-              };
+            groups = {
+              fabric = interfaceNames;
+              # links whose owner declared them inside the fabric (a
+              # router's fabric zone, a translator's link): their hosts
+              # cross the fabric through this member
+              inside = declaredInside;
+            };
             allow =
               lib.optional (ownRole == "spine") {
                 from = "fabric";
@@ -2666,16 +2138,6 @@
                 {
                   from = "fabric";
                   to = "inside";
-                }
-              ]
-              ++ lib.optionals (transitNames != []) [
-                {
-                  from = "any";
-                  to = "transit";
-                }
-                {
-                  from = "transit";
-                  to = "any";
                 }
               ];
           };
@@ -2706,8 +2168,7 @@
             # session into a multihop one (port 4784, any TTL), probe
             # `probe-fabric-session`.
             extraInputRules =
-              upstreamFirewallRules
-              + hostServiceRules
+              hostServiceRules
               + lib.concatMapStrings (adjacency: ''
                 iifname "${adjacency.name}" ip saddr ${adjacency.remote.ipv4} ip daddr ${adjacency.local.ipv4} tcp dport 179 accept
                 iifname "${adjacency.name}" ip saddr ${adjacency.remote.ipv4} ip daddr ${adjacency.local.ipv4} udp dport 3784 ip ttl 255 accept
@@ -2715,10 +2176,6 @@
                 iifname "${adjacency.name}" ip6 saddr ${adjacency.remote.ipv6} ip6 daddr ${adjacency.local.ipv6} udp dport 3784 ip6 hoplimit 255 accept
               '')
               adjacencies;
-            # D77 (I11): the guard and the tunnel's WireGuard ACL judge a
-            # transit tunnel's sources, not a reverse-path lookup: the
-            # owner takes any source from it, and the replies leave by
-            # a policy table the strict check does not model
             # DP-F11: a fabric link is judged by its source sets (the
             # guard and the WireGuard ACL), never by a reverse-path
             # lookup: with one best path a strict check drops the other
@@ -2727,7 +2184,7 @@
               lib.concatMapStrings (name: ''
                 iifname "${name}" accept
               '')
-              (interfaceNames ++ transitNames);
+              interfaceNames;
             # rendered only when another service filters forwarding (a
             # NAT64 gateway on a spine): transit between fabric links
             extraForwardRules = lib.optionalString (forwarding && interfaceNames != []) ''
@@ -2833,21 +2290,6 @@
             '';
           };
         };
-        services.ndppd = lib.mkIf (border != null && border.ndpInterfaces != []) {
-          enable = true;
-          proxies = lib.listToAttrs (
-            map (interface: {
-              name = interface;
-              value.rules = lib.listToAttrs (
-                map (prefix: {
-                  name = prefix;
-                  value.method = "static";
-                }) (builtins.filter (lib.hasInfix ":") border.ownedPrefixes)
-              );
-            })
-            border.ndpInterfaces
-          );
-        };
       };
     };
   };
@@ -2855,7 +2297,7 @@ in {
   _class = "clan.service";
   manifest = {
     name = "routed-fabric";
-    description = "Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access and border policy";
+    description = "Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy";
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {

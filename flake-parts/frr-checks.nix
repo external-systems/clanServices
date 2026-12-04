@@ -47,8 +47,8 @@
       ipv4 = "192.0.2.1";
       ipv6 = "2001:db8::1";
     };
-    # A spine with a site and a WAN adjacency, a border with upstreams in
-    # both families, and a Cilium peer: every renderer branch.
+    # A spine with a site and a WAN adjacency and a Cilium peer: every
+    # renderer branch.
     rendered = pkgs.writeText "frr.conf" (frr.mkConfig {
       routerId = sourceAddresses.ipv4;
       inherit sourceAddresses;
@@ -59,21 +59,6 @@
       ];
       networks = ["192.0.2.1/32" "2001:db8::1/128"];
       maximumPaths = 16;
-      border = {
-        ownedPrefixes = ["198.51.100.0/24" "2001:db8:100::/48"];
-        upstreamPeers = [
-          {
-            address = "203.0.113.1";
-            asn = 64496;
-            acceptedPrefixes = ["0.0.0.0/0" "192.0.2.0/24 le 28"];
-            ttlSecurity = true;
-          }
-          {
-            address = "2001:db8:ffff::1";
-            asn = 64496;
-          }
-        ];
-      };
       extraConfig = frr.mkCilium {
         localAsn = 4200000001;
         inherit sourceAddresses routes;
