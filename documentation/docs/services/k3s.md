@@ -14,21 +14,16 @@ semantics are distro-specific here.
   off RKE2.
 - **Secrets encrypted at rest** (`secrets-encryption: true` on every
   server), as rke2 does by default.
-- **Init-only PKI seeding** plus native replication (SPEC.md §6.10).
-- **Minimal base by default (D42).** With `distroDefaults.enable = false`
-  (the default) the service disables the distro's packaged components: no
-  helm-controller, no Traefik, no servicelb, no distro CoreDNS. Set
-  `distroDefaults.enable = true` to let k3s deploy its stock components
-  through its own helm-controller and HelmChartConfig surface — your day-2
-  concern. servicelb/klipper stays off in both modes: Node IPAM (D41) gives
-  every classless LoadBalancer Service node IPs — the ServiceLB experience
-  without the second controller. Cluster DNS in the minimal base is the
-  uniform clan-rendered CoreDNS from the bootstrap bundle (D46): same
-  Corefile, same image, same behavior on every distro, with
-  `coredns.rewrites` folded in; under `distroDefaults` the stock distro
-  CoreDNS serves cluster.local instead (mode-exclusive) and rewrites keep
-  the distro's `coredns-custom` import path (k3s's stock Corefile imports
-  `/etc/coredns/custom/*.override`). The clan CoreDNS carries the same
+- **Init-only PKI seeding** plus native replication.
+- **Minimal base, always (D42, DP-K15).** Every packaged add-on of k3s
+  is off: no helm controller, no cloud controller, no Traefik, no
+  servicelb, no local-storage, no metrics-server, no distro CoreDNS, no
+  Gateway API CRDs, no RuntimeClasses. There is no option to turn one
+  back on; they are day-2, and whoever installs them brings their own
+  CRDs. LoadBalancer addresses come from Cilium LB-IPAM pools. Cluster
+  DNS is the uniform clan-rendered CoreDNS from the bootstrap bundle
+  (D46): same Corefile, same image, same behavior on every distro, with
+  `coredns.rewrites` folded in. The clan CoreDNS carries the same
   `coredns-custom` import convention (D46 amended): day-2 custom config
   drops in via a GitOps-managed `coredns-custom` ConfigMap. No private
   member-facing CoreDNS is rendered in either mode — member DNS is day-2
@@ -36,7 +31,7 @@ semantics are distro-specific here.
 
 ## What is shared
 
-Transport, the Cilium base with Node IPAM, pools/BGP/FRR,
+Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
 ClusterMesh, the bootstrap bundle and its GitOps handoff, the
 control-domain substrate, secrets planes, assertions — all from the shared
 library. Transport facts arrive **only** through the generic
@@ -49,17 +44,19 @@ machine (D40) — nothing is written to the k3s manifests dir.
 
 ## Status
 
-Bootstrap, `leaf`/`spine` transport, generic `node_transport` profiles,
-full/selective ClusterMesh, placement/exposure, and read-only
-`clan.networkFacts` schemaVersion 1 are implemented. IfState supplies the
-live static host network. Current hermetic suites pass single/join/HA,
-native data-plane, and the native, selective and external ClusterMesh
-suites. Every suite runs on `routed-fabric`: Cilium tunnel mode and
-`wireguard-mesh` were removed (D72, round 53). The canonical dual-shape remains kamrui-h1: a single-node k3s
+Proven by the suites `k3s-single`, `-join`, `-ha`, `-decider`,
+`-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
+`-clustermesh-selective`,
+`-clustermesh-nodeport`): bootstrap, `leaf`/`spine` transport, the
+generic `node_transport` profile, full and selective ClusterMesh,
+placement and exposure. Built: read-only `clan.networkFacts`
+(schemaVersion 1). Planned: the control domain (D43), mirror Services
+(D30) and the read-only credential (D38). Every suite runs on
+`routed-fabric` with native routing (D72). The canonical dual-shape remains kamrui-h1: a single-node k3s
 cluster holding the routed-fabric `spine` topology role with
-`access = "admin"` (D33, revised by D52, D56, and renamed D59).
+`access = "admin"` (D56, D59).
 
-## Hardening (round G11)
+## Hardening
 
 - **A machine holds only what its role reads.** An agent gets the agent
   token, never the server token (which joins the control plane); the
@@ -103,8 +100,9 @@ cluster holding the routed-fabric `spine` topology role with
   count above two warns. To replace a dead server of three, add the new
   one and remove the old in one commit. Half-explicit CIDR pairs, overlapping pod and
   service CIDRs, and an instance name that is no Cilium cluster name
-  (32 characters at most) are eval errors. `configOverrides` cannot replace
-  a key the service renders or carry a token.
+  (32 characters at most) are eval errors. There is no free-form distro
+  config: `kubelet.args` and `apiServer.args` take the allowlisted flags of
+  `lib/kube-cluster/flags.nix` only (DP-K12).
 - **HAProxy**: the stats page is read-only on loopback; the health check
   verifies the kubeapi FQDN.
 

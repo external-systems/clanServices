@@ -1,0 +1,271 @@
+{
+  module,
+  exportInterfaces,
+  clanLib,
+  lib,
+  ...
+}: let
+  machineConfigs = lib.genAttrs ["b1" "b2" "n3"] (_: {
+    nixpkgs.hostPlatform = "x86_64-linux";
+    services.openssh.enable = true;
+  });
+
+  shared = {
+    uplink = "uplink";
+    gateway4 = "203.0.113.1";
+    gateway6 = "2001:db8:1::1";
+    entries.web = {
+      kind = "floating";
+      addresses = ["198.51.100.10/32" "2001:db8:5::100/120"];
+    };
+  };
+  baseInventory.instances.edge = {
+    module.name = "edge";
+    module.input = "self";
+    roles.border = {
+      settings = shared;
+      machines.b1.settings.entries = {
+        fixed.addresses = ["198.51.100.32/28"];
+        home = {
+          kind = "translated";
+          public6 = "2001:db8:9::100/120";
+          addresses = ["fd11:1::100/120"];
+        };
+      };
+      machines.b2 = {};
+    };
+    roles.backend.machines = {
+      b1.settings.asn = 4200000001;
+      n3.settings = {
+        asn = 4200000003;
+        endpoint = "192.0.2.3";
+      };
+    };
+  };
+
+  mkEvaled = inventory:
+    clanLib.clan {
+      self = {};
+      directory = ./fixtures;
+      inherit exportInterfaces inventory;
+      machines = machineConfigs;
+      modules.edge = module;
+    };
+  configsOf = inventory: lib.mapAttrs (_: machine: machine.config) (mkEvaled inventory).config.nixosConfigurations;
+  base = configsOf baseInventory;
+  with' = patch: configsOf (lib.recursiveUpdate baseInventory patch);
+  failedAssertion = config: needle: lib.any (item: !item.assertion && lib.hasInfix needle item.message) config.assertions;
+  has = needle: text: lib.hasInfix needle text;
+  links = config: config.networking.ifstate.settings.interfaces;
+  rules = config: config.networking.ifstate.settings.routing.rules;
+  routes = config: config.networking.ifstate.settings.routing.routes;
+  table = config: config.networking.nftables.tables.edge.content;
+  exported = name: builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "edge" && scope.machineName == name) (mkEvaled baseInventory).config.exports));
+in {
+  # One whole configuration per machine class evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [base.b1 base.b2 base.n3];
+
+  # DP-F23: a border has the VRF, a tunnel per backend, the self link
+  # when it is a backend too; a backend has one tunnel per border.
+  test_links = {
+    expr = {
+      b1 = {
+        vrf = (links base.b1).edge.link;
+        self = (links base.b1) ? "eo-self" && (links base.b1) ? "ei-self";
+        selfInVrf = (links base.b1)."eo-self".link.master;
+        tunnelsOut = builtins.length (builtins.filter (lib.hasPrefix "eo-") (builtins.attrNames (links base.b1)));
+      };
+      b2 = {
+        self = (links base.b2) ? "eo-self";
+        tunnelsIn = builtins.filter (lib.hasPrefix "ei-") (builtins.attrNames (links base.b2));
+      };
+      n3 = {
+        tunnelsIn = builtins.length (builtins.filter (lib.hasPrefix "ei-") (builtins.attrNames (links base.n3)));
+        vrf = (links base.n3) ? edge;
+        any = lib.all (name: (builtins.head (builtins.attrValues (links base.n3).${name}.wireguard.peers)).allowedips == ["0.0.0.0/0" "::/0"]) (builtins.filter (lib.hasPrefix "ei-") (builtins.attrNames (links base.n3)));
+      };
+    };
+    expected = {
+      b1 = {
+        vrf = {
+          kind = "vrf";
+          state = "up";
+          vrf_table = 4300;
+        };
+        self = true;
+        selfInVrf = "edge";
+        # eo-hold, eo-self and the tunnel to n3
+        tunnelsOut = 3;
+      };
+      b2 = {
+        self = false;
+        tunnelsIn = [];
+      };
+      n3 = {
+        tunnelsIn = 2;
+        vrf = false;
+        any = true;
+      };
+    };
+  };
+
+  # The export: the kube services make the edge tunnels Cilium devices
+  # and keep a border's uplink out.
+  test_export = {
+    expr = {
+      b1 = {
+        inherit ((exported "b1").edge) border backend uplink;
+        ciliumLinks = builtins.length (exported "b1").edge.ciliumLinks;
+        self = lib.elem "ei-self" (exported "b1").edge.ciliumLinks;
+      };
+      n3 = {
+        inherit ((exported "n3").edge) border backend uplink;
+        links = builtins.length (exported "n3").edge.ciliumLinks;
+        entries = builtins.attrNames (exported "n3").edge.entries;
+      };
+    };
+    expected = {
+      b1 = {
+        border = true;
+        backend = true;
+        uplink = "uplink";
+        self = true;
+        # the self link, and the tunnel to the other border
+        ciliumLinks = 2;
+      };
+      n3 = {
+        border = false;
+        backend = true;
+        uplink = null;
+        links = 2;
+        entries = ["fixed" "home" "web"];
+      };
+    };
+  };
+
+  # DP-F23, DP-F25: steering on the border; DP-F24: the reply rules on
+  # a backend, with the inside ranges kept on the main table.
+  test_rulesAndRoutes = {
+    expr = {
+      steer = builtins.filter (rule: rule.priority == 900) (rules base.b1);
+      refused = map (route: route.to) (builtins.filter (route: (route.type or null) == "unreachable") (routes base.b1));
+      default4 = builtins.filter (route: route.to == "0.0.0.0/0" && route.table == 4300) (routes base.b1);
+      replies = map (rule: rule.from) (builtins.filter (rule: rule.priority == 950) (rules base.n3));
+      inside = map (rule: rule.to) (builtins.filter (rule: rule.priority == 940) (rules base.n3));
+      b2Steers = map (rule: rule.to) (builtins.filter (rule: rule.priority == 900) (rules base.b2));
+    };
+    expected = {
+      steer = map (to: {
+        priority = 900;
+        iif = "uplink";
+        inherit to;
+        table = 4300;
+      }) ["198.51.100.32/28" "fd11:1::100/120" "198.51.100.10/32" "2001:db8:5::100/120"];
+      refused = ["198.51.100.32/28" "fd11:1::100/120" "198.51.100.10/32" "2001:db8:5::100/120"];
+      default4 = [
+        {
+          to = "0.0.0.0/0";
+          via = "203.0.113.1";
+          dev = "uplink";
+          onlink = true;
+          table = 4300;
+        }
+      ];
+      replies = ["198.51.100.32/28" "fd11:1::100/120" "198.51.100.10/32" "2001:db8:5::100/120"];
+      inside = ["10.250.0.0/16" "fd00:250::/64" "10.251.0.0/24" "fd00:251::/64"];
+      b2Steers = ["198.51.100.10/32" "2001:db8:5::100/120"];
+    };
+  };
+
+  # DP-S6, DP-F27, DP-F28: the border guard, no tracking for entry
+  # traffic (a translated entry stays tracked), the MSS clamp.
+  test_borderTable = {
+    expr = {
+      guard4 = has ''iifname "uplink" ip daddr { 198.51.100.32/28, 198.51.100.10/32 } ip saddr { 10.250.0.0/16, 10.251.0.0/24, 198.51.100.32/28, 198.51.100.10/32 } counter drop comment "border guard"'' (table base.b1);
+      guardPublic6 = has "2001:db8:9::100/120" (table base.b1);
+      notrack4 = has ''iifname "uplink" ip daddr { 198.51.100.32/28, 198.51.100.10/32 } counter notrack'' (table base.b1);
+      translatedTracked = !(has ''ip6 daddr { fd11:1::100/120'' (lib.head (lib.splitString "chain clamp" (lib.last (lib.splitString "chain untracked" (table base.b1))))));
+      clamp = has "tcp option maxseg size set 1240" (table base.b1) && has "tcp option maxseg size set 1220" (table base.b1);
+      rewrite = has "ip6 daddr 2001:db8:9::100/120 counter dnat ip6 prefix to ip6 daddr map { 2001:db8:9::100/120 : fd11:1::100/120 }" (table base.b1);
+      guarded = lib.elem "inet edge" base.b1.clanServices.guards.rendered.tables;
+      backendHasNone = base.n3.networking.nftables.tables ? edge && base.n3.networking.nftables.tables.edge.enable or true;
+    };
+    expected = {
+      guard4 = true;
+      guardPublic6 = true;
+      notrack4 = true;
+      translatedTracked = true;
+      clamp = true;
+      rewrite = true;
+      guarded = true;
+      backendHasNone = false;
+    };
+  };
+
+  # DP-F23, DP-F29: BGP in the VRF with BFD and a prefix limit; a
+  # backend announces only what its own Cilium announced; DP-F25: the
+  # floor.
+  test_frr = let
+    b1 = base.b1.services.frr.config;
+    n3 = base.n3.services.frr.config;
+  in {
+    expr = {
+      vrf = has " vrf edge\n" b1 && has "redistribute connected route-map EDGE-OUT4" b1;
+      bfd = lib.length (lib.splitString " bfd\n" b1) > 4;
+      # 16 addresses of `fixed` and one of `web`
+      limit4 = has "maximum-prefix 17 restart 1" b1;
+      limit6 = has "maximum-prefix 512 restart 1" b1;
+      local = has "bgp as-path access-list EDGE-LOCAL seq 5 permit ^$" n3 && has "match as-path EDGE-LOCAL" n3;
+      backendInstance = has "router bgp 4200000003\n" n3;
+      floor = has "ip route 0.0.0.0/0 blackhole 250 table " n3 && has "ipv6 route ::/0 blackhole 250 table " n3;
+    };
+    expected = {
+      vrf = true;
+      bfd = true;
+      limit4 = true;
+      limit6 = true;
+      local = true;
+      backendInstance = true;
+      floor = true;
+    };
+  };
+
+  # A floating entry's anchor comes and goes at run time: IfState
+  # leaves it alone. A routed entry's anchor is IfState's.
+  test_anchors = {
+    expr = {
+      static = builtins.length (links base.b1)."eo-hold".addresses;
+      floating = builtins.length base.b1.clanServices.networking.owners.edge.addresses;
+      b2Static = (links base.b2)."eo-hold".addresses;
+    };
+    expected = {
+      # fixed (v4) and home (v6)
+      static = 2;
+      # web (v4 and v6)
+      floating = 2;
+      b2Static = [];
+    };
+  };
+
+  # The eval errors.
+  test_assertions = {
+    expr = {
+      noAsn = failedAssertion (with' {instances.edge.roles.backend.machines.n3.settings.asn = null;}).n3 "no routed-fabric member";
+      routedTwice = failedAssertion (with' {instances.edge.roles.border.settings.entries.web.kind = "routed";}).b1 "belongs to one border";
+      translated = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.home.public6 = null;}).b1 "'translated' entry has 'public6'";
+      inside = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.fixed.addresses = ["10.250.7.0/24"];}).b1 "lies inside";
+      noGateway = failedAssertion (with' {instances.edge.roles.border.settings.gateway6 = null;}).b1 "uplink gateway";
+      differs = failedAssertion (with' {instances.edge.roles.border.machines.b2.settings.entries.web.mss4 = 1400;}).b1 "declared differently";
+      clean = failedAssertion base.b1 "edge/";
+    };
+    expected = {
+      noAsn = true;
+      routedTwice = true;
+      translated = true;
+      inside = true;
+      noGateway = true;
+      differs = true;
+      clean = false;
+    };
+  };
+}

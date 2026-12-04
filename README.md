@@ -26,25 +26,17 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
   NAT44, DHCPv4, router advertisements, a resolver per zone (`specs/gateway.md`)
 - [kube-cluster](lib/kube-cluster/README.md): private distro-neutral implementation shared by k3s and RKE2
 
-[SPEC.md](SPEC.md) is the canonical architecture, status, and delivery record — a single dense
-contract for agents; `documentation/` (MkDocs site + slides) is the human record of the same spec
-(edit both together). Round 14 makes FRR + per-pair WireGuard + native multi-pool Cilium the
-data-plane target and puts static host networking in inventory through `netif`. Round 15 adds
-`routed-fabric`, multi-instance multi-link `netif`, fabric-derived mesh groups, and selective
-ClusterMesh. Round 16 adds orthogonal access/border settings and dependency-free network facts.
-Round 17 adds the generic `node_transport` schemaVersion 2, `leaf`/`spine` topology, and
-ClusterMesh placement/exposure; it is implemented and VM-proven.
-Round 24 (2026-11-11) brings the repo onto the external-systems org
-standard (one `org-pkgs` input, devenv, org CI and docs). Round 19
-(2026-10-28) makes `external-systems/pkgs` the shared-input and
-artifact authority and moves VM suites to `legacyPackages.<system>.vmTests`.
-Round 18 (2026-10-27) replaces all systemd-networkd/netdev and scripted networking with
-IfState 2.5.1. Static host links, WireGuard, routes, rules, and sysctls reconcile live without
-reboot; FRR/Zebra and Cilium retain their dynamic ownership boundaries. The full netif, fabric,
-k3s, and RKE2 native/selective/external VM matrix is green. Round 53
-(2026-11-23, D72) removes Cilium tunnel mode and `wireguard-mesh`:
-native routing on `routed-fabric` is the only data plane (the last
-commit with them is tag `tunnel-mode-final`).
+[SPEC.md](SPEC.md) is the index of the specification. The promises the
+services make are one file, [the data plane contract](specs/data-plane-contract.md):
+each promise is a clause with its status today and its proof. The current
+design of each area is one file under `specs/`; history is in
+git (git commit `07b4427` holds the old files). `documentation/` (the MkDocs site and the deck) is the
+human record; edit both together.
+
+The data plane is FRR, one WireGuard link per adjacency and native
+multi-pool Cilium on `routed-fabric` (D72). Static host networking is
+rendered by IfState 2.5.1 through `netif` and reconciles without a reboot.
+
 Breaking renames and renderer changes ship without migration shims — there are no external
 consumers or deployments. Round 13's scope remains: everything else in-cluster is a documented
 day-2 GitOps pattern, never clan-rendered; member-facing private DNS is wholly day-2.

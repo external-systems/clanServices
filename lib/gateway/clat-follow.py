@@ -160,6 +160,33 @@ def live_pool6(jool):
         return True, None
 
 
+def own_source(beacon):
+    """The address this machine asks a beacon from, or None when the
+    kernel cannot say (no route yet)."""
+    try:
+        shown = subprocess.run(["ip", "-6", "-j", "route", "get", beacon], capture_output=True, text=True, timeout=5)
+        return ipaddress.IPv6Address(json.loads(shown.stdout)[0]["prefsrc"])
+    except (subprocess.TimeoutExpired, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def undeclared(source, declared):
+    """True when `source` is outside the /64 of every declared source:
+    a gateway's beacon answers the /64 of a declared source (DP-G4)."""
+    for entry in declared:
+        network = ipaddress.IPv6Network(entry, strict=False)
+        if network.prefixlen > 64:
+            network = network.supernet(new_prefix=64)
+        if source in network:
+            return False
+    return True
+
+
+# rounds without any answer before the machine looks at its own source
+SILENT_ROUNDS = 5
+UNDECLARED_EXIT = 78
+
+
 def pace(started, period):
     time.sleep(max(0.0, started + period - time.monotonic()))
 
@@ -169,6 +196,8 @@ def follow(config):
     beacons = {str(ipaddress.IPv6Address(entry["address"])): ipaddress.IPv6Network(entry["pool6"]) for entry in config["beacons"]}
     follower = Follower(beacons, config["missing"])
     jool = ["ip", "netns", "exec", config["netns"], "jool_siit", "-i", config["instance"], "global"]
+    declared = config.get("sources") or []
+    silent = 0
     while True:
         started = time.monotonic()
         exists, pool6 = live_pool6(jool)
@@ -177,6 +206,15 @@ def follow(config):
             pace(started, 1)
             continue
         move = follower.step(started, pool6, lambda beacon: prefix_of(beacon, beacons[beacon]))
+        # DP-G4: silence from every beacon may be this machine's own
+        # fault. A gateway answers only the /64 of a declared source.
+        silent = silent + 1 if follower.said == "alone" else 0
+        if declared and silent == SILENT_ROUNDS:
+            asked_from = {own_source(beacon) for beacon in beacons} - {None}
+            outside = sorted(str(source) for source in asked_from if undeclared(source, declared))
+            if outside and len(outside) == len(asked_from):
+                print(f"clat-follow: UNDECLARED SOURCE: this machine asks the beacons from {', '.join(outside)}, outside the /64 of every declared source ({', '.join(declared)}). No gateway answers it, so the CLAT cannot follow a live gateway. Declare the address (the client's `sources`) or fix the uplink's address")
+                sys.exit(UNDECLARED_EXIT)
         if move is not None:
             server, prefix = move
             try:

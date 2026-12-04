@@ -1,0 +1,1315 @@
+diff --git a/services/k3s/tests/eval-tests.nix b/services/k3s/tests/eval-tests.nix
+index 57e646f..2aaea25 100644
+--- a/services/k3s/tests/eval-tests.nix
++++ b/services/k3s/tests/eval-tests.nix
+@@ -2387,4 +2387,23 @@ in {
+       agent = false;
+     };
+   };
++  # PROBE X-3 (review part 2): firewall.trust on a link of a kube member
++  test_probeX3 = let
++    ev = mkEvaled (lib.recursiveUpdate d71Inventory {
++      instances.links.roles.default.machines.alpha.settings.links.wan.firewall.trust = true;
++    });
++    alpha = ev.config.nixosConfigurations.alpha.config;
++    fw = alpha.networking.firewall;
++  in {
++    expr = {
++      trusted = fw.trustedInterfaces;
++      failed = map (i: i.message) (lib.filter (i: !i.assertion) alpha.assertions);
++      warnings = lib.filter (w: lib.hasInfix "trust" w) alpha.warnings;
++      checks = builtins.attrNames (lib.filterAttrs (_: c: !(c.assertion or true)) (ev.config.clan.checks or {}));
++      devices = (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null (builtins.fromJSON alpha.clan.kubeClusters.k3s-a.bundleJson)).data.devices;
++      inherit (fw) extraInputRules allowedTCPPorts;
++      ruleset = alpha.networking.nftables.tables.nixos-fw.content or "none";
++    };
++    expected = null;
++  };
+ }
+diff --git a/services/modes/flake-module.nix b/services/modes/flake-module.nix
+index f47e6a8..6e616d6 100644
+--- a/services/modes/flake-module.nix
++++ b/services/modes/flake-module.nix
+@@ -38,6 +38,10 @@ in {
+       imports = [./tests/vm/wifi.nix];
+       inherit clan;
+     };
++    netif-probe-dhcp = {
++      imports = [./tests/vm/probe-dhcp.nix];
++      inherit clan;
++    };
+     # netif-desktop: a KDE machine in a NetworkManager and an IfState mode (N14).
+     netif-desktop = {
+       imports = [./tests/vm/desktop.nix];
+diff --git a/services/modes/tests/eval-tests.nix b/services/modes/tests/eval-tests.nix
+index c97cf42..85beb61 100644
+--- a/services/modes/tests/eval-tests.nix
++++ b/services/modes/tests/eval-tests.nix
+@@ -436,4 +436,47 @@ in {
+       };
+     };
+   };
++  # PROBE NETIF-6 (review part 2): the pre-switch check of two
++  # configurations that differ in the manager only, and in the name only.
++  test_probeNetif6 = let
++    flipped = machine (mkEvaled (lib.recursiveUpdate baseInventory {
++      instances.modes.roles.default.machines.deck.settings.modes = lib.mkForce {default.manager = "ifstate";};
++    })) "deck";
++  in {
++    expr = {
++      deckDefault = {
++        inherit (deck.clanServices.networking.mode) name manager;
++        check = deck.system.preSwitchChecks.netif-mode;
++      };
++      deckFlipped = {
++        inherit (flipped.clanServices.networking.mode) name manager;
++        check = flipped.system.preSwitchChecks.netif-mode;
++        sameCheck = flipped.system.preSwitchChecks.netif-mode == deck.system.preSwitchChecks.netif-mode;
++      };
++      serverGaming = {inherit (serverGaming.clanServices.networking.mode) name manager;};
++      deckDeveloper = {inherit (deckDeveloper.clanServices.networking.mode) name manager;};
++    };
++    expected = null;
++  };
++  # PROBE NETIF-7: `required = false` on the deploy link
++  test_probeNetif7 = let
++    ev = mkEvaled (lib.recursiveUpdate baseInventory {
++      instances.home.roles.default.machines.server.settings = {
++        targetHost = true;
++        links.eth = {
++          required = false;
++          endpoint = true;
++        };
++      };
++    });
++    cfg = machine ev "server";
++  in {
++    expr = {
++      target = cfg.clan.core.networking.targetHost;
++      manifest = removeAttrs cfg.clanServices.netif.guard.manifest ["routeMetric" "guestBridges" "hotplug"];
++      failed = map (i: i.message) (lib.filter (i: !i.assertion && ours i.message) cfg.assertions);
++      warnings = cfg.warnings;
++    };
++    expected = null;
++  };
+ }
+diff --git a/services/modes/tests/vm/probe-dhcp.nix b/services/modes/tests/vm/probe-dhcp.nix
+new file mode 100644
+index 0000000..38e277f
+--- /dev/null
++++ b/services/modes/tests/vm/probe-dhcp.nix
+@@ -0,0 +1,438 @@
++# netif-probe-dhcp: THROWAWAY probe suite of the repo-wide review, part 2
++# (NETIF-3, NETIF-8, NETIF-10). FINDING lines only.
++#
++#   srv   VLAN 1 the real gateway 192.168.1.1; VLAN 2 a rogue DHCP server
++#         (options 121, 33, 249, 26, 6); VLAN 3 rogue router
++#         advertisements; VLAN 4 a DHCP server with a rogue mask; VLAN 5
++#         an honest DHCP server; VLAN 6 the declared link 10.9.0.0/24
++#   nm    NetworkManager mode: uplink (static), side (DHCPv4, no
++#         default), ral (`ra = true`, no default)
++#   ifs   IfState mode: the same three links (the control), `masked`
++#         (DHCPv4, no default; VLAN 4), `inner` 10.9.0.2/24 (VLAN 6)
++#   wan2  IfState mode: uplink without a gateway, `wanb` a DHCPv4 link
++#         with its own table and no main default (the lease path, N21)
++{
++  inputs,
++  lib,
++  ...
++}: let
++  ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
++  three = last: {
++    uplink = {
++      interface = "eth1";
++      static = {
++        ipv4 = ["192.168.1.${toString last}/24"];
++        ipv6 = ["2001:db8:1::${toString last}/64"];
++      };
++      gateway = {
++        ipv4 = "192.168.1.1";
++        ipv6 = "2001:db8:1::1";
++      };
++    };
++    side = {
++      interface = "eth2";
++      dhcp.ipv4 = true;
++      defaultRoute = {
++        ipv4 = false;
++        ipv6 = false;
++      };
++    };
++    ral = {
++      interface = "eth3";
++      ra = true;
++      defaultRoute.ipv6 = false;
++    };
++  };
++in {
++  name = "netif-probe-dhcp";
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory = {
++      machines = lib.genAttrs ["srv" "nm" "ifs" "wan2"] (_: {});
++      instances = {
++        modes = {
++          module.name = "modes";
++          module.input = "self";
++          roles.default.machines.nm.settings.modes.default.manager = "networkmanager";
++        };
++        lan = {
++          module.name = "netif";
++          module.input = "self";
++          roles.default.machines = {
++            nm.settings.links = three 3;
++            ifs.settings.links =
++              three 2
++              // {
++                masked = {
++                  interface = "eth4";
++                  dhcp.ipv4 = true;
++                  defaultRoute = {
++                    ipv4 = false;
++                    ipv6 = false;
++                  };
++                };
++                inner = {
++                  interface = "eth5";
++                  static.ipv4 = ["10.9.0.2/24"];
++                  defaultRoute.ipv6 = false;
++                };
++              };
++            wan2.settings.links = {
++              uplink = {
++                interface = "eth1";
++                static.ipv4 = ["192.168.1.4/24"];
++              };
++              wanb = {
++                interface = "eth2";
++                dhcp.ipv4 = true;
++                defaultRoute.ipv4 = false;
++                routingPolicy = {
++                  table = 302;
++                  from = ["10.5.0.0/24"];
++                };
++              };
++            };
++          };
++        };
++      };
++    };
++  };
++
++  nodes = {
++    srv = {pkgs, ...}: let
++      dnsmasq = name: args: {
++        wantedBy = ["multi-user.target"];
++        after = ["ifstate.service"];
++        serviceConfig = {
++          ExecStart = "${lib.getExe pkgs.dnsmasq} --keep-in-foreground --bind-interfaces --dhcp-leasefile=/run/${name}.leases --pid-file=/run/${name}.pid ${args}";
++          Restart = "always";
++          RestartSec = 1;
++        };
++      };
++      phys = addresses: {
++        inherit addresses;
++        link = {
++          kind = "physical";
++          state = "up";
++        };
++      };
++    in {
++      imports = [
++        (import ../../../../tests/ifstate-vm.nix {
++          inherit ifstateOverlay;
++          addresses = ["192.168.1.1/24" "2001:db8:1::1/64"];
++          withBase = true;
++        })
++      ];
++      virtualisation = {
++        cores = 2;
++        memorySize = 1024;
++        vlans = [1 2 3 4 5 6];
++      };
++      networking = {
++        firewall.enable = false;
++        ifstate.settings.interfaces = {
++          eth2 = phys ["198.51.100.66/24"];
++          eth3 = phys ["2001:db8:3::66/64"];
++          eth4 = phys ["10.9.0.130/25"];
++          eth5 = phys ["10.5.0.1/24"];
++          eth6 = phys ["10.9.0.200/24"];
++        };
++      };
++      boot.kernel.sysctl."net.ipv6.conf.all.forwarding" = 1;
++      services.resolved.enable = lib.mkForce false;
++      environment.systemPackages = [
++        pkgs.dnsmasq
++        pkgs.tcpdump
++        (pkgs.python3.withPackages (ps: [ps.scapy]))
++      ];
++      systemd.services = {
++        rogue-side = dnsmasq "rogue-side" (
++          "--interface=eth2 --dhcp-range=198.51.100.100,198.51.100.150,255.255.255.0,10m"
++          + " --dhcp-option-force=121,0.0.0.0/1,198.51.100.66,128.0.0.0/1,198.51.100.66,192.168.1.1/32,198.51.100.66,10.42.0.0/16,198.51.100.66"
++          + " --dhcp-option-force=249,0.0.0.0/1,198.51.100.66,128.0.0.0/1,198.51.100.66"
++          + " --dhcp-option-force=33,203.0.113.9,198.51.100.66"
++          + " --dhcp-option-force=26,576 --dhcp-option-force=6,198.51.100.66 --address=/#/198.51.100.66"
++        );
++        dhcp-wanb = dnsmasq "dhcp-wanb" "--port=0 --interface=eth5 --dhcp-range=10.5.0.100,10.5.0.150,255.255.255.0,10m --dhcp-option=3,10.5.0.1";
++      };
++      services.radvd = {
++        enable = true;
++        config = ''
++          interface eth3 {
++            AdvSendAdvert on;
++            AdvDefaultPreference high;
++            MaxRtrAdvInterval 4;
++            MinRtrAdvInterval 3;
++            AdvLinkMTU 1280;
++            AdvCurHopLimit 1;
++            prefix 2001:db8:bad3::/64 {};
++            route 2001:db8:f00d::/48 {};
++            route 2001:db8:1::/65 {};
++            RDNSS 2001:db8:3::66 {};
++            nat64prefix 64:ff9b::/96 {};
++          };
++        '';
++      };
++      # started by the test
++      systemd.services.radvd.wantedBy = lib.mkForce [];
++    };
++    nm = {pkgs, ...}: {
++      virtualisation = {
++        cores = 2;
++        memorySize = 1536;
++        vlans = [1 2 3];
++      };
++      environment.systemPackages = [pkgs.jq pkgs.tcpdump];
++      networking.networkmanager.unmanaged = ["interface-name:eth0"];
++      # NETIF-6: the same mode name with another manager, and another
++      # name with the same manager
++      specialisation = {
++        flip.configuration.clanServices.networking.modes = lib.mkForce {default.manager = "ifstate";};
++        named.configuration.clanServices.networking = {
++          modes = lib.mkForce {
++            default.manager = "networkmanager";
++            developer.manager = "networkmanager";
++          };
++          currentMode = "developer";
++        };
++      };
++    };
++    ifs = {pkgs, ...}: {
++      virtualisation = {
++        cores = 2;
++        memorySize = 1024;
++        vlans = [1 2 3 4 6];
++      };
++      environment.systemPackages = [pkgs.jq pkgs.tcpdump];
++      clanServices.netif.guard.timeout = 10;
++    };
++    wan2 = {pkgs, ...}: {
++      virtualisation = {
++        cores = 1;
++        memorySize = 1024;
++        vlans = [1 5];
++      };
++      environment.systemPackages = [pkgs.jq];
++      clanServices.netif.guard.timeout = 15;
++    };
++  };
++
++  testScript = ''
++    import json
++    import time
++
++    ${import ../../../../tests/suite-lib.nix}
++
++
++    def finding(key, text):
++        print(f"FINDING {key} {text}")
++
++
++    def one(machine, cmd):
++        """The output of a command on one line; never fails."""
++        return " ; ".join(line.strip() for line in machine.execute(f"({cmd}) 2>&1")[1].strip().splitlines())
++
++
++    def addr(machine, dev, flag="-4"):
++        """The global addresses of a link, with their prefix lengths."""
++        try:
++            data = json.loads(machine.execute(f"ip -j {flag} addr show dev {dev}")[1] or "[]")
++        except ValueError:
++            return "?"
++        return " ".join(f"{i['local']}/{i['prefixlen']}" for link in data for i in link.get("addr_info", []) if i.get("scope") == "global")
++
++
++    def routes(machine, flag, dev):
++        skip = ("local", "broadcast", "fe80", "ff00", "multicast", "anycast")
++        lines = machine.execute(f"ip {flag} route show table all dev {dev}")[1].strip().splitlines()
++        return " ; ".join(line.strip() for line in lines if not line.startswith(skip))
++
++
++    def status_of(machine, field):
++        try:
++            return json.loads(machine.execute("cat /run/netif/guard/status.json")[1]).get(field)
++        except ValueError:
++            return "none"
++
++
++    def lease_view(machine, tag):
++        """What a rogue DHCPv4 lease on eth2 and a rogue RA on eth3 left."""
++        finding(tag, f"eth2 address: {addr(machine, 'eth2')}")
++        finding(tag, f"eth2 routes (all tables): {routes(machine, '-4', 'eth2')}")
++        for target in ["203.0.113.9", "192.168.1.1", "10.42.0.9", "8.8.8.8", "200.1.1.1"]:
++            finding(tag, f"route get {target}: {one(machine, f'ip route get {target} | head -n1')}")
++        finding(tag, f"eth2 link mtu: {one(machine, 'cat /sys/class/net/eth2/mtu')}")
++        finding(tag, f"DNS eth2: {one(machine, 'resolvectl dns eth2; resolvectl default-route eth2')}")
++        finding(tag, f"query example.test: {one(machine, 'resolvectl query --legend=no example.test')}")
++        finding(tag, f"eth3 global v6: {addr(machine, 'eth3', '-6')}")
++        finding(tag, f"eth3 v6 routes: {routes(machine, '-6', 'eth3')}")
++        finding(tag, f"route get 2001:db8:1::1 (the declared uplink gateway): {one(machine, 'ip -6 route get 2001:db8:1::1 | head -n1')}")
++        finding(tag, f"v6 defaults: {one(machine, 'ip -6 route show default')}")
++        finding(tag, f"eth3 v6 mtu / hop_limit: {one(machine, 'cat /proc/sys/net/ipv6/conf/eth3/mtu /proc/sys/net/ipv6/conf/eth3/hop_limit')}")
++        finding(tag, f"DNS eth3: {one(machine, 'resolvectl dns eth3')}")
++
++
++    start_all()
++    srv.wait_for_unit("multi-user.target", timeout=300)
++    for machine in [nm, ifs, wan2]:
++        try:
++            machine.wait_for_unit("multi-user.target", timeout=300)
++        except Exception as error:
++            finding("BOOT", f"{machine.name} did not reach multi-user.target: {error}")
++
++    with subtest("netif8: the hostile DHCP server and router advertisement, NetworkManager mode beside IfState mode"):
++        print_versions(ifs, ["kernel", "ifstate", "dhcpcd"])
++        finding("NETIF-8", f"nm: NetworkManager {one(nm, 'NetworkManager --version')}; mode {one(nm, 'cat /run/netif/mode')}; ifstate unit: {one(nm, 'systemctl is-active ifstate.service')}; connections: {one(nm, 'nmcli -t -f NAME,DEVICE,STATE connection show')}")
++        print(nm.execute("cat /run/NetworkManager/system-connections/netif-eth2.nmconnection /run/NetworkManager/system-connections/netif-eth3.nmconnection 2>&1")[1])
++        nm.wait_until_succeeds("ip -4 -o addr show dev eth2 | grep 198.51.100.1 >/dev/null", timeout=120)
++        ifs.wait_until_succeeds("ip -4 -o addr show dev eth2 | grep 198.51.100.1 >/dev/null", timeout=120)
++        # the advertisement: proof that it arrives on both
++        for machine in [nm, ifs]:
++            machine.succeed("systemd-run --unit ra-cap sh -c \"PATH=/run/current-system/sw/bin; timeout 12 tcpdump -l -p -n -v -Q in -i eth3 'icmp6 and ip6[40] == 134' > /tmp/ra-cap.txt 2>&1\"")
++        time.sleep(2)
++        srv.succeed("systemctl restart radvd")
++        # one more advertisement with a PREF64 option (RFC 8781), by hand
++        srv.execute(
++            "python3 -c \"from scapy.all import *; import socket; "
++            "pref = ICMPv6NDOptUnknown(type=38, len=2, data=bytes([0x07, 0x08]) + socket.inet_pton(socket.AF_INET6, '64:ff9b::')[:12]); "
++            "send(IPv6(dst='ff02::1')/ICMPv6ND_RA(routerlifetime=0)/pref, iface='eth3', count=3, inter=1, verbose=0)\" 2>&1"
++        )
++        time.sleep(14)
++        for machine in [nm, ifs]:
++            seen = machine.execute("cat /tmp/ra-cap.txt")[1]
++            finding("NETIF-8", f"CONTROL {machine.name}: the advertisement arrives on eth3: prefix={'2001:db8:bad3::/64' in seen} route-info={'2001:db8:f00d::/48' in seen} more-specific={'2001:db8:1::/65' in seen} rdnss={'rdnss' in seen} mtu={'mtu' in seen} pref64={'pref64' in seen or 'type 38' in seen or '64:ff9b' in seen}")
++        lease_view(nm, "NETIF-8 NM")
++        lease_view(ifs, "NETIF-8 IFSTATE(control)")
++        finding("NETIF-8 NM", f"device eth3: {one(nm, 'nmcli -t device show eth3')}")
++        finding("NETIF-8", f"radvd on srv: {one(srv, 'systemctl is-active radvd; journalctl -b -u radvd --no-pager | tail -n 3')}")
++        finding("NETIF-8 NM", f"clat/nat64 links or routes: {one(nm, 'ip -br link | grep -i -e clat -e nat64; ip -6 route show table all | grep 64:ff9b; nmcli -f IP6 device show eth3 | grep -i -e pref -e nat64')}")
++        finding("NETIF-8 NM", f"pref64/clat in the journal: {one(nm, 'journalctl -b -u NetworkManager --no-pager | grep -i -c -e pref64 -e clat -e nat64')}")
++        finding("NETIF-8 NM", f"eth3 kernel RA keys: {one(nm, 'cd /proc/sys/net/ipv6/conf/eth3 && grep . accept_ra accept_ra_defrtr accept_ra_pinfo accept_ra_rt_info_max_plen accept_ra_mtu')}")
++        # can the attacker pull the victim's traffic to the gateway?
++        srv.succeed("systemd-run --unit hijack sh -c \"PATH=/run/current-system/sw/bin; timeout 8 tcpdump -l -p -n -Q in -i eth2 'icmp and dst host 192.168.1.1' > /tmp/hijack.txt 2>&1\"")
++        time.sleep(2)
++        nm.execute("ping -c 3 -W 1 192.168.1.1")
++        time.sleep(7)
++        finding("NETIF-8 NM", f"pings of the real gateway 192.168.1.1 that arrived on the ROGUE link: {one(srv, 'grep -c ICMP /tmp/hijack.txt')}")
++
++    with subtest("netif8 fix probe: NetworkManager connection settings"):
++        steps = [
++            ("ipv4.ignore-auto-routes yes", "nmcli connection modify netif-eth2 ipv4.ignore-auto-routes yes"),
++            ("ipv4.ignore-auto-dns yes", "nmcli connection modify netif-eth2 ipv4.ignore-auto-dns yes"),
++            ("ethernet.mtu 1500", "nmcli connection modify netif-eth2 802-3-ethernet.mtu 1500"),
++            ("ipv6.ignore-auto-routes yes", "nmcli connection modify netif-eth3 ipv6.ignore-auto-routes yes"),
++            ("ipv6.ignore-auto-dns yes", "nmcli connection modify netif-eth3 ipv6.ignore-auto-dns yes"),
++            ("ipv6.never-default yes", "nmcli connection modify netif-eth3 ipv6.never-default yes"),
++            ("ipv6.mtu 1500", "nmcli connection modify netif-eth3 ipv6.mtu 1500"),
++        ]
++        for label, cmd in steps:
++            code, out = nm.execute(cmd + " 2>&1")
++            finding("NETIF-8 FIX", f"{label}: rc={code} {out.strip()}")
++        finding("NETIF-8 FIX", f"up: {one(nm, 'nmcli connection up netif-eth2; nmcli connection up netif-eth3')}")
++        nm.wait_until_succeeds("ip -4 -o addr show dev eth2 | grep 198.51.100.1 >/dev/null", timeout=60)
++        time.sleep(15)
++        lease_view(nm, "NETIF-8 FIX NM")
++        finding("NETIF-8 FIX NM", f"CONTROL the lease and the advertised prefix are still used: eth2={addr(nm, 'eth2')} eth3={addr(nm, 'eth3', '-6')} uplink gateway answers={nm.execute('ping -c1 -W2 192.168.1.1')[0] == 0}")
++        srv.succeed("systemctl stop radvd")
++
++    with subtest("netif10: the mask of a lease is a route"):
++        finding("NETIF-10", f"CONTROL before the lease: route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}; ping={ifs.execute('ping -c1 -W2 10.9.0.200')[0] == 0}; route get 10.77.1.1: {one(ifs, 'ip route get 10.77.1.1 | head -n1')}")
++        srv.succeed(
++            "systemd-run --unit rogue-mask dnsmasq --keep-in-foreground --port=0 --interface=eth4 --bind-interfaces"
++            " --dhcp-range=10.9.0.140,10.9.0.150,255.255.255.128,2m --dhcp-leasefile=/run/rogue-mask.leases --pid-file=/run/rogue-mask.pid"
++        )
++        took = seconds_until(ifs, "ip -4 -o addr show dev eth4 | grep 10.9.0.1 >/dev/null", limit=120)
++        finding("NETIF-10", f"/25 inside the declared 10.9.0.0/24 (lease after {took} s): eth4 address: {addr(ifs, 'eth4')}; eth4 routes: {one(ifs, 'ip -4 route show dev eth4')}; route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}; route get 10.9.0.20: {one(ifs, 'ip route get 10.9.0.20 | head -n1')}")
++        code = ifs.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++        finding("NETIF-10", f"the guard with that lease: rc={code} outcome={status_of(ifs, 'outcome')}")
++        # fix probe A: a protected table for declared prefixes, ahead of main
++        ifs.succeed("ip route add 10.9.0.0/24 dev eth5 table 250 && ip rule add to 10.9.0.0/24 lookup 250 priority 50")
++        finding("NETIF-10 FIX-A", f"declared prefix in its own table ahead of main (rule priority 50): route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}; ping={ifs.execute('ping -c1 -W2 10.9.0.200')[0] == 0}; lease still held: {addr(ifs, 'eth4')}")
++        code = ifs.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++        finding("NETIF-10 FIX-A", f"after an IfState apply (the rule and route are undeclared): rc={code} rule: {one(ifs, 'ip rule show priority 50')}; table 250: {one(ifs, 'ip route show table 250')}")
++        ifs.execute("ip rule del priority 50; ip route flush table 250")
++        # how dhcpcd reacts when its route or its address is taken away
++        ifs.execute("ip route del 10.9.0.128/25 dev eth4")
++        gone = one(ifs, "ip -4 route show dev eth4")
++        time.sleep(10)
++        after10 = one(ifs, "ip -4 route show dev eth4")
++        took = seconds_until(ifs, "ip -4 route show dev eth4 | grep 10.9.0.128/25 >/dev/null", limit=100)
++        finding("NETIF-10 FIX-B", f"the lease's subnet route deleted by hand: right after [{gone}]; 10 s later [{after10}]; back after {took} s (None = not within 100 s; renewal is at 60 s)")
++        lease = addr(ifs, "eth4")
++        ifs.execute(f"ip addr del {lease} dev eth4")
++        took = seconds_until(ifs, "ip -4 -o addr show dev eth4 | grep 10.9.0.1 >/dev/null", limit=100)
++        finding("NETIF-10 FIX-B", f"the lease address {lease} deleted by hand: back after {took} s; unit: {one(ifs, 'systemctl is-active netif-dhcpcd@eth4.service')}; journal: {one(ifs, 'journalctl -b -u netif-dhcpcd@eth4 --no-pager | tail -n 6')}")
++        # the /8 mask
++        srv.succeed("systemctl stop rogue-mask.service; rm -f /run/rogue-mask.leases")
++        srv.succeed(
++            "systemd-run --unit rogue-mask8 dnsmasq --keep-in-foreground --port=0 --interface=eth4 --bind-interfaces"
++            " --dhcp-range=10.9.0.140,10.9.0.150,255.255.255.128,2m --dhcp-option-force=1,255.0.0.0 --dhcp-leasefile=/run/rogue-mask8.leases --pid-file=/run/rogue-mask8.pid"
++        )
++        ifs.succeed("systemctl restart netif-dhcpcd@eth4.service")
++        took = seconds_until(ifs, "ip -4 -o addr show dev eth4 | grep 10.9.0.1 >/dev/null", limit=120)
++        finding("NETIF-10", f"a /8 mask (lease after {took} s): eth4 address: {addr(ifs, 'eth4')}; eth4 routes: {one(ifs, 'ip -4 route show dev eth4')}; route get 10.77.1.1 (a private range the machine routes elsewhere): {one(ifs, 'ip route get 10.77.1.1 | head -n1')}; route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}")
++        # fix probe C: dhcpcd told to use a /32 whatever the server says
++        ifs.succeed("systemctl stop netif-dhcpcd@eth4.service; sleep 1")
++        ifs.succeed("(cat /run/netif/active/dhcpcd/eth4.conf; echo 'static subnet_mask=255.255.255.255') > /tmp/eth4-32.conf; cat /tmp/eth4-32.conf")
++        ifs.succeed("systemd-run --unit probe-dhcpcd32 $(command -v dhcpcd) -B -f /tmp/eth4-32.conf eth4")
++        took = seconds_until(ifs, "ip -4 -o addr show dev eth4 | grep 10.9.0.1 >/dev/null", limit=60)
++        time.sleep(3)
++        finding("NETIF-10 FIX-C", f"dhcpcd.conf 'static subnet_mask=255.255.255.255' with the /8 server (lease after {took} s): eth4 address: {addr(ifs, 'eth4')}; eth4 routes: {one(ifs, 'ip -4 route show dev eth4')}; route get 10.77.1.1: {one(ifs, 'ip route get 10.77.1.1 | head -n1')}; route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}; journal: {one(ifs, 'journalctl -b -u probe-dhcpcd32 --no-pager | tail -n 8')}")
++        finding("NETIF-10 FIX-C", f"CONTROL the server is still reachable over the /32 lease: ping 10.9.0.130 from eth4={ifs.execute('ping -c1 -W2 -I eth4 10.9.0.130')[0] == 0}")
++        ifs.execute("systemctl stop probe-dhcpcd32.service")
++        # fix probe D: netif's hook drops the lease's subnet route
++        ifs.succeed("mkdir -p /var/lib/netif && touch /var/lib/netif/probe-mask && ip -4 addr flush dev eth4 && systemctl restart netif-dhcpcd@eth4.service")
++        took = seconds_until(ifs, "ip -4 -o addr show dev eth4 | grep 10.9.0.1 >/dev/null", limit=60)
++        time.sleep(3)
++        finding("NETIF-10 FIX-D", f"the hook removes the subnet route, /8 server (lease after {took} s): eth4 address: {addr(ifs, 'eth4')}; eth4 routes: {one(ifs, 'ip -4 route show dev eth4')}; route get 10.77.1.1: {one(ifs, 'ip route get 10.77.1.1 | head -n1')}; route get 10.9.0.200: {one(ifs, 'ip route get 10.9.0.200 | head -n1')}")
++        finding("NETIF-10 FIX-D", f"CONTROL the DHCP server answers over the host route: ping 10.9.0.130 -I eth4={ifs.execute('ping -c1 -W2 -I eth4 10.9.0.130')[0] == 0}")
++        time.sleep(75)
++        finding("NETIF-10 FIX-D", f"75 s later (past one renewal of the 120 s lease): eth4 address: {addr(ifs, 'eth4')}; eth4 routes: {one(ifs, 'ip -4 route show dev eth4')}; route get 10.77.1.1: {one(ifs, 'ip route get 10.77.1.1 | head -n1')}; renewals in the journal: {one(ifs, 'journalctl -b -u netif-dhcpcd@eth4 --no-pager | grep -c -e renew -e leased')}; unit: {one(ifs, 'systemctl is-active netif-dhcpcd@eth4.service')}")
++        code = ifs.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++        finding("NETIF-10 FIX-D", f"after an IfState apply: rc={code} eth4 routes: {one(ifs, 'ip -4 route show dev eth4')}")
++
++    with subtest("netif3: the lease path with the service alone (N21)"):
++        took = seconds_until(wan2, "ip -4 -o addr show dev eth2 | grep 10.5.0.1 >/dev/null", limit=120)
++        finding("NETIF-3", f"lease on wanb after {took} s: {addr(wan2, 'eth2')}")
++        finding("NETIF-3", f"manifest leases/defaults/gateways: {one(wan2, 'jq -c .leases,.defaults,.gateways /run/netif/active/manifest.json')}")
++        finding("NETIF-3", f"dhcpcd file: {one(wan2, 'grep -e nogateway -e metric -e script /run/netif/active/dhcpcd/eth2.conf')}")
++        finding("NETIF-3", f"every route of eth2, all tables: {routes(wan2, '-4', 'eth2')}; table 302: [{one(wan2, 'ip -4 route show table 302')}]; rules: {one(wan2, 'ip -4 rule')}")
++        finding("NETIF-3", f"boot guard: outcome={status_of(wan2, 'outcome')} failed={status_of(wan2, 'failed')} unit={one(wan2, 'systemctl is-failed ifstate.service')}")
++        code = wan2.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++        finding("NETIF-3", f"a second run, the lease held: rc={code} outcome={status_of(wan2, 'outcome')} failed={status_of(wan2, 'failed')}")
++        wan2.succeed("mkdir -p /var/lib/netif && touch /var/lib/netif/probe-hookenv && systemctl restart netif-dhcpcd@eth2.service")
++        seconds_until(wan2, "ls /run/netif-dns/eth2.env.BOUND /run/netif-dns/eth2.env.REBOOT 2>/dev/null | grep env >/dev/null", limit=60)
++        time.sleep(2)
++        print("FINDING NETIF-3 hook environment (files): " + one(wan2, "ls /run/netif-dns/"))
++        print("FINDING NETIF-3 hook environment dump:\n" + wan2.execute("for f in /run/netif-dns/eth2.env.*; do echo \"== $f\"; grep -v -E '^(PATH|PWD|SHLVL|_)=' $f; done")[1])
++        wan2.succeed("touch /var/lib/netif/probe-n21 && systemctl restart netif-dhcpcd@eth2.service")
++        took = seconds_until(wan2, "ip -4 route show table 302 | grep default >/dev/null", limit=60)
++        leased = addr(wan2, "eth2").split("/")[0]
++        finding("NETIF-3 FIX", f"the hook installs the table default (after {took} s): table 302: [{one(wan2, 'ip -4 route show table 302')}]; main defaults: [{one(wan2, 'ip -4 route show default')}]; route get 203.0.113.9 from the lease address: {one(wan2, f'ip route get 203.0.113.9 from {leased} | head -n1')}")
++        code = wan2.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++        finding("NETIF-3 FIX", f"the guard with the hook's route: rc={code} outcome={status_of(wan2, 'outcome')}; table 302 after the IfState apply: [{one(wan2, 'ip -4 route show table 302')}]")
++        srv.succeed("systemctl stop dhcp-wanb.service; ip link set eth5 down")
++        code = wan2.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++        finding("NETIF-3 FIX", f"CONTROL the DHCP server's link down (the gateway silent): rc={code} outcome={status_of(wan2, 'outcome')}")
++        srv.succeed("ip link set eth5 up; systemctl start dhcp-wanb.service")
++        wan2.execute("systemctl stop netif-dhcpcd@eth2.service")
++        time.sleep(2)
++        finding("NETIF-3 FIX", f"the client stopped: table 302: [{one(wan2, 'ip -4 route show table 302')}]")
++
++    with subtest("netif6: one manager per boot compares names"):
++        finding("NETIF-6", f"booted: mode file={one(nm, 'cat /run/netif/mode')} NetworkManager={one(nm, 'systemctl is-active NetworkManager.service')} ifstate={one(nm, 'systemctl is-active ifstate.service')}")
++        code, out = nm.execute("/run/booted-system/specialisation/named/bin/switch-to-configuration test 2>&1")
++        finding("NETIF-6", f"switch to mode 'developer' with the SAME manager (NetworkManager): rc={code} said: {' '.join(out.split())[-400:]}")
++        before = f"eth1=[{addr(nm, 'eth1')}] eth2=[{addr(nm, 'eth2')}]"
++        code, out = nm.execute("/run/booted-system/specialisation/flip/bin/switch-to-configuration test 2>&1")
++        time.sleep(5)
++        finding("NETIF-6", f"switch to mode 'default' with ANOTHER manager (IfState), live: rc={code} said: {' '.join(out.split())[-600:]}")
++        finding("NETIF-6", f"after it: mode file={one(nm, 'cat /run/netif/mode')} NetworkManager={one(nm, 'systemctl is-active NetworkManager.service')} ifstate.service result={one(nm, 'systemctl show -p Result --value ifstate.service')} guard={status_of(nm, 'outcome')} dhcpcd units={one(nm, 'systemctl list-units --no-legend --plain netif-dhcpcd@* | cut -c1-60')} addresses before {before} after eth1=[{addr(nm, 'eth1')}] eth2=[{addr(nm, 'eth2')}] NM processes={one(nm, 'pgrep -c NetworkManager')}")
++        finding("NETIF-6", f"eth2 routes after the live manager change: {routes(nm, '-4', 'eth2')}; resolv: {one(nm, 'resolvectl dns eth2')}")
++
++    print("NETIF_PROBE_DHCP_OK")
++  '';
++}
+diff --git a/services/netif/__pycache__/apply.cpython-314.pyc b/services/netif/__pycache__/apply.cpython-314.pyc
+new file mode 100644
+index 0000000..1da1403
+Binary files /dev/null and b/services/netif/__pycache__/apply.cpython-314.pyc differ
+diff --git a/services/netif/apply.py b/services/netif/apply.py
+index f046774..f645593 100644
+--- a/services/netif/apply.py
++++ b/services/netif/apply.py
+@@ -18,6 +18,7 @@ import ipaddress
+ import json
+ import os
+ import re
++import signal
+ import socket
+ import subprocess
+ import sys
+@@ -29,6 +30,66 @@ STATUS_DIR = f"{RUN}/guard"
+ STATE = "/var/lib/netif/guard"
+ GCROOTS = "/nix/var/nix/gcroots"
+ MANIFEST_VERSION = 1
++# PROBE (review part 2): a throwaway switch for the prototypes. Absent
++# file: the program behaves as on main.
++PROBE = "/var/lib/netif/probe.json"
++
++
++class Interrupted(Exception):
++    pass
++
++
++def probe_conf():
++    try:
++        with open(PROBE) as file:
++            return json.load(file)
++    except (OSError, ValueError):
++        return {}
++
++
++def key(o):
++    return json.dumps(o, sort_keys=True)
++
++
++def path_obligations(manifest, targets):
++    """Every path and target on its own: no `any`."""
++    out = []
++    for g in manifest.get("gateways", []):
++        out.append({"kind": "neigh", "dev": g["dev"], "address": g["address"]})
++    for d in manifest.get("defaults", []):
++        out.append({"kind": "default", **d})
++    for lease in manifest.get("leases", []):
++        out.append({"kind": "lease", **lease})
++    for t in targets:
++        out.append(dict(t))
++    return unique(out)
++
++
++def judged(manifest, targets, conf, before):
++    """PROBE rule sets.
++    strict:      every path and target must answer.
++    beforeafter: a path that did not answer before the switch is not
++                 judged; one that answered, or is new, must answer.
++    hybrid:      as beforeafter, but the paths of the deploy links are
++                 always judged; links named optional are exempt."""
++    rule = conf.get("rule")
++    deploy = set(conf.get("deploy", []))
++    optional = set(conf.get("optional", []))
++    out, skipped = [], []
++    for a in manifest.get("addresses", []):
++        if a["dev"] not in optional:
++            out.append({"kind": "address", **a})
++    for o in path_obligations(manifest, targets):
++        dev = o.get("dev")
++        if dev in optional:
++            skipped.append(f"optional: {describe(o)}")
++        elif rule == "strict" or (rule == "hybrid" and dev in deploy):
++            out.append(o)
++        elif before.get(key(o)) is False:
++            skipped.append(f"down before the switch, not judged: {describe(o)}")
++        else:
++            out.append(o)
++    return unique(out), skipped
+ 
+ 
+ # ---------------------------------------------------------------- decisions
+@@ -205,10 +266,11 @@ def test(o):
+     raise ValueError(kind)
+ 
+ 
+-def verify(manifest, targets, timeout):
++def verify(manifest, targets, timeout, pending=None):
+     """One deadline for everything. Returns the descriptions of what failed."""
+     deadline = time.monotonic() + timeout
+-    pending = obligations(manifest, targets)
++    if pending is None:
++        pending = obligations(manifest, targets)
+     while True:
+         pending = unmet(pending, test)
+         if not pending:
+@@ -438,6 +500,35 @@ def transaction(bundle, runtime, guard_on):
+     bad = (content(f"{state}/bad") or b"").decode().strip()
+     next_step = "(specs/netif.md N25)"
+ 
++    conf = probe_conf()
++    pending_mark = f"{state}/pending"
++    if conf.get("fix5"):
++        left = (content(pending_mark) or b"").decode().strip()
++        if left:
++            log(f"PROBE fix5: the last transaction was interrupted while {left} was applied and not proven; this run proves or rolls back")
++
++        def on_term(_signum, _frame):
++            signal.signal(signal.SIGTERM, signal.SIG_IGN)
++            raise Interrupted()
++
++        signal.signal(signal.SIGTERM, on_term)
++
++    def check(which, which_targets):
++        if conf.get("rule") in ("strict", "beforeafter", "hybrid"):
++            todo, skipped = judged(which, which_targets, conf, before)
++            for line in skipped:
++                log(f"PROBE {line}")
++            return verify(which, which_targets, timeout, todo)
++        return verify(which, which_targets, timeout)
++
++    before = {}
++    prior = readlink(ACTIVE)
++    if conf.get("rule") in ("beforeafter", "hybrid") and prior:
++        prior_manifest = read_manifest(prior) or {}
++        for o in path_obligations(prior_manifest, prior_manifest.get("targets", [])):
++            before[key(o)] = test(o) or test(o)
++        log(f"PROBE before the switch: {sum(before.values())} of {len(before)} paths answer")
++
+     if not guard_on:
+         clean = activate(bundle, runtime)
+         write_status("unguarded", bundle, good, [])
+@@ -445,14 +536,47 @@ def transaction(bundle, runtime, guard_on):
+ 
+     if still_bad(bad, bundle, good):
+         activate(good, runtime, running=bundle)
+-        fail = verify(read_manifest(good), targets, timeout)
++        fail = check(read_manifest(good), targets)
+         write_status("still-rolled-back", bundle, good, [], fail)
+         log(f"still-rolled-back. {bundle} failed before while the last good network passed; it is not tried again. The last good network is applied{'' if not fail else ' (and: ' + '; '.join(fail) + ')'}. Deploy a corrected configuration, or try this one again: netif-guard retry {next_step}")
+         return 1
+ 
++    if conf.get("fix5"):
++        with open(pending_mark, "w") as file:
++            file.write(bundle + "\n")
++        write_status("pending", bundle, good, [])
++    try:
++        return guarded(bundle, runtime, manifest, targets, good, state, mode, check, conf, prior)
++    except Interrupted:
++        log("PROBE fix5: SIGTERM during the transaction")
++        if good is not None and good != bundle:
++            applied = activate(good, runtime, running=bundle)
++            write_status("interrupted-rolled-back" if applied else "interrupted", bundle, good, ["the transaction was interrupted"])
++            log(f"PROBE fix5: interrupted-rolled-back. The last good network {good} is applied (clean={applied})")
++            if applied:
++                os.unlink(pending_mark)
++        else:
++            write_status("interrupted", bundle, good, ["the transaction was interrupted"])
++        return 1
++
++
++def guarded(bundle, runtime, manifest, targets, good, state, mode, check, conf, prior):
++    next_step = "(specs/netif.md N25)"
++    pending_mark = f"{state}/pending"
++
++    def done():
++        if os.path.exists(pending_mark):
++            os.unlink(pending_mark)
++
+     clean = activate(bundle, runtime)
+-    fail = verify(manifest, targets, timeout)
++    fail = check(manifest, targets)
+     step = decide(clean, fail, bundle, good)
++    if step == "unverified" and conf.get("nochange_ok") and good == bundle and prior == bundle:
++        done()
++        write_status("unchanged-unproven", bundle, good, fail)
++        log(f"PROBE unchanged-unproven. {'; '.join(fail)}. This network was proven before and nothing in it changed: the fault is outside. Not a failure")
++        return 0
++    done()
+     if step == "commit":
+         symlink(bundle, f"{state}/good")
+         symlink(bundle, f"{GCROOTS}/netif-guard-{mode}-good")
+@@ -473,13 +597,16 @@ def transaction(bundle, runtime, guard_on):
+ 
+     log(f"{'; '.join(fail)}. Applying the last good network: {good}")
+     applied = activate(good, runtime, running=bundle)
+-    fail_good = verify(read_manifest(good), targets, timeout) if applied else ["the rollback apply failed"]
++    fix2 = bool(conf.get("fix2"))
++    fail_good = check(read_manifest(good), targets) if applied or fix2 else ["the rollback apply failed"]
+     leave = runtime.get("replaces")
+-    step = decide_after_rollback(applied, fail_good, leave is not None and leave == good)
++    step = decide_after_rollback(applied or (fix2 and not fail_good), fail_good, leave is not None and leave == good)
+     if step == "bad":
+         with open(f"{state}/bad", "w") as file:
+             file.write(bundle + "\n")
+-        write_status("rolled-back", bundle, good, fail)
++        write_status("rolled-back" if applied else "rolled-back-unclean", bundle, good, fail)
++        if not applied:
++            log("PROBE fix2: rolled-back-unclean. The rollback apply was not clean (see above), and the last good network answers")
+         log(f"rolled-back. With this generation: {'; '.join(fail)}. The last good network answers and stays applied. This generation's network is marked bad and is not tried again until it changes. Deploy a corrected configuration, or: netif-guard retry {next_step}")
+         return 1
+     if step == "undecided":
+diff --git a/services/netif/flake-module.nix b/services/netif/flake-module.nix
+index 2bc77a2..9749106 100644
+--- a/services/netif/flake-module.nix
++++ b/services/netif/flake-module.nix
+@@ -67,6 +67,10 @@ in rec {
+       imports = [./tests/vm/vmhost.nix];
+       inherit clan;
+     };
++    netif-probe-guard = {
++      imports = [./tests/vm/probe-guard.nix];
++      inherit clan;
++    };
+     netif-registry = {
+       imports = [./tests/vm/registry.nix];
+       inherit clan;
+diff --git a/services/netif/host.nix b/services/netif/host.nix
+index 9380df1..793e258 100644
+--- a/services/netif/host.nix
++++ b/services/netif/host.nix
+@@ -61,6 +61,11 @@
+       name = "dhcpcd-hotplug.conf";
+       path = hotplugConf;
+     }
++    # PROBE (NETIF-4 fix): the static DNS of each link rides in the bundle
++    ++ lib.mapAttrsToList (interface: l: {
++      name = "dns/${interface}.dns";
++      path = pkgs.writeText "netif-dns-${interface}" (lib.concatLines l.nameservers);
++    }) (lib.filterAttrs (_: l: l.nameservers != []) links)
+   );
+ 
+   ifstateMode = config.clanServices.networking.mode.manager == "ifstate";
+@@ -147,13 +152,16 @@
+     export PATH=${path}
+     # lease values are untrusted: no globbing of what a server sent
+     set -f
++    # PROBE (NETIF-4 fix): read the static servers of the ACTIVE bundle
++    static=/etc/netif/dns
++    if [ -e /var/lib/netif/probe-dnsfix ]; then static=/run/netif/active/dns; fi
+     declared=" ${lib.concatStringsSep " " dnsLinks} "
+     # Does a declared link have carrier and DNS? Then a hot-plugged
+     # link's DNS is no default route for names (N50, I11).
+     declared_dns=no
+     for l in ${lib.escapeShellArgs dnsLinks}; do
+       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] \
+-        && [ -n "$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
++        && [ -n "$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
+         declared_dns=yes
+       fi
+     done
+@@ -171,7 +179,7 @@
+     # shellcheck disable=SC2086
+     for l in ''${*:-${lib.escapeShellArgs dnsLinks}} $hotplugged; do
+       [ -e "/sys/class/net/$l" ] || continue
+-      dns="$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
++      dns="$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
+       dom="$(cat "${runtimeDir}/$l.dhcp4.domain" "${runtimeDir}/$l.dhcp6.domain" 2>/dev/null | tr '\n' ' ')"
+       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] && [ -n "''${dns// }" ]; then
+         # shellcheck disable=SC2086
+@@ -224,6 +232,45 @@
+     # lease values are untrusted: no globbing of what a server sent
+     set -f
+     d=${runtimeDir}
++    # PROBE (NETIF-3): what the hook gets
++    # shellcheck disable=SC2154
++    if [ -e /var/lib/netif/probe-hookenv ]; then
++      env | LC_ALL=C sort > "$d/$interface.env.$reason"
++    fi
++    # PROBE (NETIF-3 fix, N21): the hook installs the lease's default in
++    # the link's own table, and removes it with the lease.
++    # shellcheck disable=SC2154,SC2086
++    if [ -e /var/lib/netif/probe-n21 ]; then
++      table=""
++      case "$interface" in
++        ${lib.concatStrings (
++      lib.mapAttrsToList (interface: l: lib.optionalString (l.dhcp4 && l.policyTable != null) "${interface}) table=${toString l.policyTable} ;;\n        ") links
++    )}*) ;;
++      esac
++      if [ -n "$table" ]; then
++        case "$reason" in
++          BOUND|RENEW|REBIND|REBOOT)
++            for router in $new_routers; do
++              ip -4 route replace default via "$router" dev "$interface" table "$table" proto dhcp onlink && break
++            done ;;
++          EXPIRE|NAK|RELEASE|STOP|NOCARRIER|STOPPED)
++            ip -4 route flush table "$table" dev "$interface" proto dhcp 2>/dev/null || true ;;
++        esac
++      fi
++    fi
++    # PROBE (NETIF-10 fix): the lease's own subnet is no route. Keep
++    # the address, drop the subnet route, keep host routes to the server
++    # and the routers.
++    # shellcheck disable=SC2154,SC2086
++    if [ -e /var/lib/netif/probe-mask ]; then
++      case "$reason" in
++        BOUND|RENEW|REBIND|REBOOT)
++          for host in $new_dhcp_server_identifier $new_routers; do
++            ip -4 route replace "$host/32" dev "$interface" proto dhcp src "$new_ip_address" || true
++          done
++          ip -4 route del "$new_network_number/$new_subnet_cidr" dev "$interface" 2>/dev/null || true ;;
++      esac
++    fi
+     # shellcheck disable=SC2154,SC2086
+     case "$reason" in
+       BOUND|RENEW|REBIND|REBOOT|INFORM)
+diff --git a/services/netif/tests/vm/probe-guard.nix b/services/netif/tests/vm/probe-guard.nix
+new file mode 100644
+index 0000000..f06b039
+--- /dev/null
++++ b/services/netif/tests/vm/probe-guard.nix
+@@ -0,0 +1,463 @@
++# netif-probe-guard: THROWAWAY probe suite of the repo-wide review, part 2
++# (NETIF-1, -2, -4, -5, -9, -11). It prints FINDING lines and asserts
++# nothing but its own setup.
++#
++#   gw    192.168.1.1 on VLAN 1: the deploy side; sshd
++#   gw2   192.168.2.1 on VLAN 2: the second link's gateway
++#   host  eth1 `uplink` 192.168.1.2 (owns the default, the deploy link),
++#         eth2 `second` 192.168.2.2 (a gateway, no default),
++#         eth3 `spare` (no addressing; unbound later for NETIF-2)
++{
++  inputs,
++  lib,
++  ...
++}: let
++  ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
++  fixture = addresses:
++    import ../../../../tests/ifstate-vm.nix {
++      inherit ifstateOverlay addresses;
++      withBase = true;
++    };
++  # A generation's network: what IfState applies and what netif declares.
++  net = {
++    a1 ? "192.168.1.2/24",
++    g1 ? "192.168.1.1",
++    a2 ? "192.168.2.2/24",
++    g2 ? "192.168.2.1",
++    extra ? [],
++    down1 ? false,
++    down2 ? false,
++  }: {
++    clanServices.netif.links = {
++      eth1 = {
++        static4 = lib.mkForce ([a1] ++ extra);
++        gateway4 = lib.mkForce g1;
++      };
++      eth2 = {
++        static4 = lib.mkForce [a2];
++        gateway4 = lib.mkForce g2;
++      };
++    };
++    networking.ifstate.settings = {
++      interfaces = {
++        eth1 =
++          {addresses = lib.mkForce ([a1] ++ extra);}
++          // lib.optionalAttrs down1 {link.state = lib.mkForce "down";};
++        eth2 =
++          {addresses = lib.mkForce [a2];}
++          // lib.optionalAttrs down2 {link.state = lib.mkForce "down";};
++      };
++      routing.routes = lib.mkForce [
++        {
++          to = "0.0.0.0/0";
++          via = g1;
++          dev = "eth1";
++          preference = 100;
++        }
++        {
++          to = "10.20.0.0/24";
++          via = g2;
++          dev = "eth2";
++        }
++      ];
++    };
++  };
++  target = {
++    clanServices.netif.guard.targets = [
++      {
++        address = "192.168.1.1";
++        port = 22;
++      }
++    ];
++  };
++  ghost = {
++    networking.ifstate.settings.interfaces.ghost = {
++      identify.perm_address = "02:de:ad:be:ef:00";
++      link = {
++        kind = "physical";
++        state = "up";
++      };
++    };
++  };
++in {
++  name = "netif-probe-guard";
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++
++    inventory = {
++      machines = lib.genAttrs ["gw" "gw2" "host"] (_: {});
++      instances.lan = {
++        module.name = "netif";
++        module.input = "self";
++        roles.default.machines.host.settings.links = {
++          uplink = {
++            interface = "eth1";
++            static.ipv4 = ["192.168.1.2/24"];
++            gateway.ipv4 = "192.168.1.1";
++            nameservers = ["192.168.1.53"];
++          };
++          second = {
++            interface = "eth2";
++            static.ipv4 = ["192.168.2.2/24"];
++            gateway.ipv4 = "192.168.2.1";
++            defaultRoute.ipv4 = false;
++            routes = [
++              {
++                destination = "10.20.0.0/24";
++                gateway = "192.168.2.1";
++              }
++            ];
++          };
++          spare.interface = "eth3";
++        };
++      };
++    };
++  };
++
++  nodes = {
++    gw = {
++      imports = [(fixture ["192.168.1.1/24"])];
++      virtualisation = {
++        cores = 1;
++        memorySize = 768;
++        vlans = [1];
++      };
++      networking.firewall.enable = false;
++      services.openssh.enable = true;
++    };
++    gw2 = {
++      imports = [(fixture ["192.168.2.1/24"])];
++      virtualisation = {
++        cores = 1;
++        memorySize = 768;
++        vlans = [2];
++      };
++      networking.firewall.enable = false;
++    };
++    host = {pkgs, ...}: {
++      virtualisation = {
++        cores = 2;
++        memorySize = 1024;
++        vlans = [1 2 3];
++      };
++      environment.systemPackages = [
++        pkgs.iputils
++        pkgs.jq
++      ];
++      clanServices.netif.guard.timeout = 6;
++      specialisation = {
++        brokendeploy.configuration = net {
++          a1 = "192.168.5.2/24";
++          g1 = "192.168.5.1";
++        };
++        brokendeployt.configuration = lib.mkMerge [
++          (net {
++            a1 = "192.168.15.2/24";
++            g1 = "192.168.15.1";
++          })
++          target
++        ];
++        deploydown.configuration = net {down1 = true;};
++        brokensecond.configuration = net {
++          a2 = "192.168.6.2/24";
++          g2 = "192.168.6.1";
++        };
++        seconddown.configuration = net {down2 = true;};
++        more3.configuration = net {extra = ["192.168.1.3/24"];};
++        more4.configuration = net {extra = ["192.168.1.4/24"];};
++        badboth.configuration = net {
++          a1 = "192.168.7.2/24";
++          g1 = "192.168.7.1";
++          a2 = "192.168.8.2/24";
++          g2 = "192.168.8.1";
++        };
++        dnsbad.configuration = lib.mkMerge [
++          (net {
++            a1 = "192.168.9.2/24";
++            g1 = "192.168.9.1";
++            a2 = "192.168.10.2/24";
++            g2 = "192.168.10.1";
++          })
++          {clanServices.netif.links.eth1.nameservers = lib.mkForce ["192.168.9.53"];}
++        ];
++        ghostmore.configuration = lib.mkMerge [(net {extra = ["192.168.1.44/24"];}) ghost];
++      };
++    };
++  };
++
++  testScript = ''
++    import json
++    import time
++
++    ${import ../../../../tests/suite-lib.nix}
++
++    GOOD = "/var/lib/netif/guard/default/good"
++    BAD = "/var/lib/netif/guard/default/bad"
++    PROBE = "/var/lib/netif/probe.json"
++
++
++    def finding(key, text):
++        print(f"FINDING {key} {text}")
++
++
++    def status():
++        code, out = host.execute("cat /run/netif/guard/status.json")
++        return json.loads(out) if code == 0 and out.strip() else {"outcome": "none"}
++
++
++    def outcome():
++        return status()["outcome"]
++
++
++    def link_of(name):
++        return host.execute(f"readlink {name}")[1].strip() or "none"
++
++
++    def system(name):
++        return "/run/booted-system" + (f"/specialisation/{name}" if name else "")
++
++
++    def bundle(name):
++        return host.succeed(f"grep -o '/nix/store/[a-z0-9]*-netif-bundle' {system(name)}/etc/systemd/system/ifstate.service | head -n1").strip()
++
++
++    def switch(name):
++        code, output = host.execute(f"systemctl reset-failed ifstate.service; {system(name)}/bin/switch-to-configuration test 2>&1")
++        return code, output
++
++
++    def rule(conf):
++        host.succeed(f"mkdir -p /var/lib/netif && echo '{json.dumps(conf)}' > {PROBE}")
++
++
++    def no_rule():
++        host.succeed(f"rm -f {PROBE}")
++
++
++    def has(dev, address):
++        return host.execute(f"ip -4 -o addr show dev {dev} | grep -F ' {address}/' >/dev/null")[0] == 0
++
++
++    def up(dev):
++        return host.execute(f"ip -o link show dev {dev} | grep -F 'state UP' >/dev/null")[0] == 0
++
++
++    def net_state():
++        one = "old" if has("eth1", "192.168.1.2") and up("eth1") else "CHANGED"
++        two = "old" if has("eth2", "192.168.2.2") and up("eth2") else "CHANGED"
++        return f"eth1={one} eth2={two}"
++
++
++    def deploy_reachable():
++        """The deploy address answers the deploy side (gw pings it)."""
++        return gw.execute("ping -c1 -W2 192.168.1.2 >/dev/null")[0] == 0
++
++
++    def outage(machine, on):
++        machine.succeed(f"ip link set eth1 {'down' if on else 'up'}")
++        if not on:
++            machine.succeed("systemctl restart ifstate.service")
++
++
++    def reset():
++        """All gateways up, main behaviour, the booted network committed."""
++        outage(gw, False)
++        outage(gw2, False)
++        no_rule()
++        host.succeed(f"rm -f {BAD} /var/lib/netif/guard/default/pending")
++        host.execute("ip neigh flush dev eth1; ip neigh flush dev eth2")
++        code = -1
++        for _ in range(4):
++            code, _output = switch(None)
++            if code == 0 and outcome() == "committed":
++                return True
++            time.sleep(3)
++        finding("RESET-FAIL", f"rc={code} outcome={outcome()} {net_state()}")
++        return False
++
++
++    start_all()
++    for machine in [gw, gw2, host]:
++        machine.wait_for_unit("multi-user.target", timeout=240)
++
++    first = link_of(GOOD)
++    with subtest("boot"):
++        print_versions(host, ["kernel", "ifstate"])
++        assert outcome() == "committed", status()
++        print(host.succeed("cat /run/netif/active/manifest.json"))
++        print(host.succeed("systemctl cat ifstate.service | grep -E 'Exec|Timeout|Kill|Type|Remain'"))
++        finding("BOOT", f"outcome={outcome()} good={first} {net_state()} deploy-address-answers={deploy_reachable()}")
++
++    with subtest("netif1 gap: the deploy link breaks, the other gateway answers"):
++        for name in ["brokendeploy", "deploydown"]:
++            reset()
++            before = deploy_reachable()
++            code, output = switch(name)
++            second = host.execute("arping -c1 -w2 -I eth2 192.168.2.1 >/dev/null")[0] == 0
++            finding("NETIF-1", f"main rules, switch {name}: rc={code} outcome={outcome()} good-is-new={link_of(GOOD) == bundle(name)} {net_state()} deploy-address-answered-before={before} answers-after={deploy_reachable()} second-gateway-answers={second}")
++            print(host.succeed("journalctl -u ifstate.service -b --no-pager | grep 'netif-apply' | tail -n 3"))
++        reset()
++        code, output = switch("brokendeployt")
++        finding("NETIF-1", f"CONTROL a declared TCP target on the deploy side, same break: rc={code} outcome={outcome()} {net_state()} deploy-address-answers={deploy_reachable()}")
++
++    # rows: (id, what, outage on gw, outage on gw2, switch, wanted)
++    # wanted: "pass" = rc 0; "back" = rc != 0 and the old network on both links
++    ROWS = [
++        ("R1a", "no change, deploy gateway down", True, False, None, "pass"),
++        ("R1b", "no change, second gateway down", False, True, None, "pass"),
++        ("R2a", "deploy link renumbered wrong", False, False, "brokendeploy", "back"),
++        ("R2b", "deploy link set down", False, False, "deploydown", "back"),
++        ("R3a", "second link renumbered wrong, worked before", False, False, "brokensecond", "back"),
++        ("R3b", "second link set down, worked before", False, False, "seconddown", "back"),
++        ("R4a", "second link set down, its gateway was down already", False, True, "seconddown", "pass"),
++        ("R4b", "a good change while the second gateway is down", False, True, "more3", "pass"),
++        ("R4c", "second link renumbered wrong, its gateway was down already", False, True, "brokensecond", "info"),
++        ("R6a", "deploy link renumbered wrong during a deploy-gateway outage", True, False, "brokendeploy", "back"),
++        ("R6b", "deploy link set down during a deploy-gateway outage", True, False, "deploydown", "back"),
++        ("R6c", "a good change during a deploy-gateway outage", True, False, "more4", "info"),
++    ]
++    RULES = [
++        ("main", None),
++        ("strict", {"rule": "strict"}),
++        ("beforeafter", {"rule": "beforeafter"}),
++        ("hybrid", {"rule": "hybrid", "deploy": ["eth1"], "optional": ["eth3"]}),
++        ("hybrid+nochange", {"rule": "hybrid", "deploy": ["eth1"], "optional": ["eth3"], "nochange_ok": True}),
++    ]
++    TABLE = {}
++
++    with subtest("netif1 decision table"):
++        for rule_name, conf in RULES:
++            for row, what, out1, out2, name, wanted in ROWS:
++                if not reset():
++                    TABLE[(rule_name, row)] = "RESET-FAIL"
++                    continue
++                if conf:
++                    rule(conf)
++                    # the active bundle must be proven under this rule set too
++                    switch(None)
++                if out1:
++                    outage(gw, True)
++                if out2:
++                    outage(gw2, True)
++                host.execute("ip neigh flush dev eth1; ip neigh flush dev eth2")
++                time.sleep(1)
++                code, output = switch(name)
++                state = net_state()
++                if wanted == "pass":
++                    right = code == 0
++                elif wanted == "back":
++                    right = code != 0 and state == "eth1=old eth2=old"
++                else:
++                    right = None
++                mark = "INFO" if right is None else ("RIGHT" if right else "WRONG")
++                TABLE[(rule_name, row)] = f"{mark} rc={code} {outcome()}"
++                finding("NETIF-1-TABLE", f"rule={rule_name} row={row} ({what}) want={wanted}: {mark} rc={code} outcome={outcome()} {state} good-is-first={link_of(GOOD) == first}")
++        # first boot: no active bundle, no last good
++        for rule_name, conf in RULES:
++            for row, out2, name in [("R5a", False, None), ("R5b", True, None), ("R5c", False, "brokendeploy")]:
++                reset()
++                if conf:
++                    rule(conf)
++                if out2:
++                    outage(gw2, True)
++                host.succeed(f"rm -f {GOOD} /run/netif/active /run/netif/guard/status.json")
++                code, output = switch(name)
++                finding("NETIF-1-TABLE", f"rule={rule_name} row={row} (first boot: no last good, no before; second-gw-down={out2}; switch={name}): rc={code} outcome={outcome()} {net_state()} good-recorded={link_of(GOOD) != 'none'}")
++                TABLE[(rule_name, row)] = f"INFO rc={code} {outcome()}"
++                host.succeed(f"mkdir -p /var/lib/netif/guard/default && ln -sfn {first} {GOOD}")
++        reset()
++        print("FINDING NETIF-1-SUMMARY rows: " + " ".join(r[0] for r in ROWS) + " R5a R5b R5c")
++        for rule_name, _conf in RULES:
++            cells = [f"{r[0]}={TABLE.get((rule_name, r[0]), '?')}" for r in ROWS] + [f"{r}={TABLE.get((rule_name, r), '?')}" for r in ["R5a", "R5b", "R5c"]]
++            print(f"FINDING NETIF-1-SUMMARY {rule_name}: " + " | ".join(cells))
++
++    with subtest("netif11 netif9: a no-change deploy during an outage; nothing re-proves after undecided"):
++        reset()
++        outage(gw, True)
++        outage(gw2, True)
++        host.execute("ip neigh flush dev eth1; ip neigh flush dev eth2")
++        code, output = switch(None)
++        finding("NETIF-11", f"no-change deploy, both gateways down (main rules): rc={code} outcome={outcome()} {net_state()}")
++        print("FINDING NETIF-11 switch-to-configuration output:\n" + output[-1200:])
++        finding("NETIF-11", f"ifstate.service after it: {host.execute('systemctl is-failed ifstate.service')[1].strip()} system state: {host.execute('systemctl is-system-running')[1].strip()}")
++        reset()
++        outage(gw, True)
++        outage(gw2, True)
++        host.execute("ip neigh flush dev eth1; ip neigh flush dev eth2")
++        code, output = switch("more3")
++        finding("NETIF-11", f"a good change during the outage: rc={code} outcome={outcome()} new-address-applied={has('eth1', '192.168.1.3')}")
++        outage(gw, False)
++        outage(gw2, False)
++        host.wait_until_succeeds("arping -c1 -w2 -I eth1 192.168.1.1", timeout=60)
++        time.sleep(30)
++        timers = " ".join(host.execute("systemctl list-timers --all --no-pager | grep -E 'netif|ifstate'")[1].split()) or "none"
++        finding("NETIF-11", f"30 s after the outage ended, nothing done: outcome={outcome()} new-address-applied={has('eth1', '192.168.1.3')} ifstate.service={host.execute('systemctl is-failed ifstate.service')[1].strip()} netif/ifstate timers={timers} running-generation-wants={bundle('more3')} active={link_of('/run/netif/active')}")
++        code = host.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++        finding("NETIF-11", f"CONTROL one manual restart: rc={code} outcome={outcome()} new-address-applied={has('eth1', '192.168.1.3')}")
++
++    with subtest("netif4: a rollback keeps the new static DNS"):
++        for fix in [False, True]:
++            reset()
++            host.succeed("rm -f /var/lib/netif/probe-dnsfix" if not fix else "touch /var/lib/netif/probe-dnsfix")
++            switch(None)
++            time.sleep(2)
++            before = host.execute("resolvectl dns eth1")[1].strip()
++            code, output = switch("dnsbad")
++            time.sleep(3)
++            after = host.execute("resolvectl dns eth1")[1].strip()
++            etc = host.execute("cat /etc/netif/dns/eth1.dns")[1].strip()
++            act = host.execute("cat /run/netif/active/dns/eth1.dns")[1].strip()
++            finding("NETIF-4", f"fix(dns in the bundle)={fix}: switch dnsbad rc={code} outcome={outcome()} {net_state()} | resolved before: [{before}] | after the rollback: [{after}] | /etc/netif/dns/eth1.dns={etc} | active bundle dns={act}")
++        host.succeed("rm -f /var/lib/netif/probe-dnsfix")
++
++    with subtest("netif5: the transaction is interrupted"):
++        for label, conf, sig in [("main", None, "stop"), ("fix5", {"fix5": True}, "stop"), ("fix5", {"fix5": True}, "kill")]:
++            reset()
++            if conf:
++                rule(conf)
++                switch(None)
++            stale = outcome()
++            host.execute("systemctl reset-failed ifstate.service; systemctl stop probe-switch.service; systemctl reset-failed probe-switch.service")
++            host.succeed(f"systemd-run --unit probe-switch {system('badboth')}/bin/switch-to-configuration test")
++            seen = seconds_until(host, "ip -4 -o addr show dev eth1 | grep -F ' 192.168.7.2/' >/dev/null", limit=60, interval=0.2)
++            time.sleep(1)
++            began = time.time()
++            if sig == "stop":
++                host.execute("systemctl stop ifstate.service")
++            else:
++                host.execute("systemctl kill --signal=SIGKILL ifstate.service")
++            took = round(time.time() - began, 1)
++            time.sleep(3)
++            finding("NETIF-5", f"{label}, {sig}: the signal returned after {took} s; the switch unit: {host.execute('systemctl show -p Result,ExecMainStatus probe-switch.service')[1].split()}")
++            host.execute("systemctl stop probe-switch.service")
++            pend = host.execute("cat /var/lib/netif/guard/default/pending")[1].strip() or "none"
++            finding("NETIF-5", f"{label}, {sig} of ifstate.service {seen} s into the transaction of a bad bundle (status before: {stale}): outcome={outcome()} status.bundle-is-bad-bundle={status().get('bundle') == bundle('badboth')} active-is-bad-bundle={link_of('/run/netif/active') == bundle('badboth')} {net_state()} bad-address-live={has('eth1', '192.168.7.2')} deploy-address-answers={deploy_reachable()} pending-mark={pend} bad-marked={host.execute(f'test -e {BAD}')[0] == 0} unit={host.execute('systemctl is-failed ifstate.service')[1].strip()}")
++            print(host.succeed("journalctl -u ifstate.service -b --no-pager | grep -v ifstatecli | tail -n 6"))
++            if sig == "kill":
++                code = host.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++                finding("NETIF-5", f"{label}, the next start after the kill: rc={code} outcome={outcome()} {net_state()} deploy-address-answers={deploy_reachable()} pending-mark={host.execute('cat /var/lib/netif/guard/default/pending')[1].strip() or 'none'}")
++                print(host.succeed("journalctl -u ifstate.service -b --no-pager | grep 'PROBE' | tail -n 3"))
++
++    with subtest("netif2 netif9: a rollback that is only unclean"):
++        reset()
++        device = host.succeed("basename $(readlink /sys/class/net/eth3/device)").strip()
++        host.succeed(f"echo {device} > /sys/bus/virtio/drivers/virtio_net/unbind")
++        finding("NETIF-2", f"eth3 ({device}) unbound: present={host.execute('test -e /sys/class/net/eth3')[0] == 0}")
++        code, output = switch("more3")
++        finding("NETIF-9", f"a good change (one more address) with a declared NIC missing: rc={code} outcome={outcome()} address-applied={has('eth1', '192.168.1.3')} good-is-first={link_of(GOOD) == first} good-is-new={link_of(GOOD) == bundle('more3')} deploy-address-answers={deploy_reachable()}")
++        for label, conf in [("main", None), ("fix2", {"fix2": True})]:
++            host.succeed(f"rm -f {BAD}")
++            if conf:
++                rule(conf)
++            code, output = switch("badboth")
++            gws = host.execute("arping -c1 -w2 -I eth1 192.168.1.1 >/dev/null && arping -c1 -w2 -I eth2 192.168.2.1 >/dev/null")[0] == 0
++            finding("NETIF-2", f"{label}: bad change, rollback with the NIC missing: rc={code} outcome={outcome()} {net_state()} gateways-answer={gws} deploy-address-answers={deploy_reachable()} bad-marked={host.execute(f'test -e {BAD}')[0] == 0} failedWithLastGood={status().get('failedWithLastGood')} more3-address-kept={has('eth1', '192.168.1.3')}")
++            code = host.execute("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")[0]
++            finding("NETIF-2", f"{label}: the next start of the same bad generation: rc={code} outcome={outcome()} {net_state()}")
++        no_rule()
++
++    print("NETIF_PROBE_GUARD_OK")
++  '';
++}

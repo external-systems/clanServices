@@ -30,6 +30,11 @@ in {
       default = null;
       description = "The netif zone of the machine's uplink: a client's carries no IPv4, a gateway's carries its public IPv4.";
     };
+    offLimits = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "Ranges that pods must not reach (DP-K7): this service's table is a boundary there. The kube services render them as an egress deny.";
+    };
     gateway = mkOption {
       type = types.bool;
       default = false;

@@ -1,0 +1,104 @@
+subtest: the fabric converges
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+    SessionId  LocalAddress                             PeerAddress                             Status          Profile
+    =========  ============                             ===========                             ======          =======
+    3195982951 fdc4:8e23:9191:1:7090:70ed:cb88:f160     fdc4:8e23:9191:1:7090:70ed:cb88:f161    up              site
+    2115181848 fdc4:8e23:9191:1:7dc0:dd73:cee0:caec     fdc4:8e23:9191:1:7dc0:dd73:cee0:caed    up              wan
+    3470024452 198.19.77.10                             198.19.77.11                            up              wan
+    4258460502 198.19.42.78                             198.19.42.79                            up              site
+FINDING setup versions: rc=0 6.18.59
+    FRRouting 10.7.1 (home) on Linux(6.18.59).
+    wireguard-tools v1.0.20260223 - https://git.zx2c4.com/wireguard-tools/
+(finished: subtest: the fabric converges, in 27.59 seconds)
+subtest: probe K5b: a fabric link flap: addresses, the IPv6 session, and what brings it back
+FINDING K5b netif or drift units on h1: rc=1 ifstate.service                                                                     loaded    inactive dead      IfState
+FINDING K5b [h1 keep_addr_on_down=0]: before rc=0 fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24/127 scope global
+    fe80::ed1d:445b:9b38:83d8/64 scope link
+    198.19.5.78/31 | after rc=0 198.19.5.78/31 | v6 Established after None s | rc=0 [{"s":"Active","last":"Interface down","code":null,"notif":null}]
+FINDING K5b [h1 keep_addr_on_down=0] peer home's view: rc=0 [{"s":"Established","last":"BFD down initiated","code":null,"notif":null},{"s":"Established","last":"No path to specified Neighbor","code":null,"notif":null},{"s":"Established","last":"No path to specified Neighbor","code":null,"notif":null},{"s":"Connect","last":"BFD down initiated","code":null,"notif":null},{"s":"Established","last":"No path to specified Neighbor","code":null,"notif":null}]
+FINDING K5b [h1 keep_addr_on_down=0] journal: rc=0 4 [SAPXX-HP5B5][EC 4043309108] Extended Error: failed to retrieve link settings
+          2 [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor 198.19.5.79 6/7 (Cease/Connection Collision Resolution) 0 bytes
+          1 [WVJCK-PPMGD][EC 4043309093] generic-netlink-cmd (NS 0) error: Operation not supported, type=RTM_GETADDR(22), seq=232, pid=552
+          1 [WVJCK-PPMGD][EC 4043309093] generic-netlink-cmd (NS 0) error: Operation not supported, type=RTM_GETADDR(22), seq=146, pid=552
+          1 [WVJCK-PPMGD][EC 4043309093] generic-netlink-cmd (NS 0) error: Operation not supported, type=RTM_GETADDR(22), seq=145, pid=552
+          1 [WVJCK-PPMGD][EC 4043309093] generic-netlink-cmd (NS 0) error: Operation not supported, type=RTM_GETADDR(22), seq=142, pid=552
+FINDING K5b h1 after an IfState restart: rc=0 ; all sessions up after 2.1 s; rc=0 fdc4:8e23:9191:1:dac8:5ad7:5d56:6a24/127 scope global
+    fe80::ed1d:445b:9b38:83d8/64 scope link
+    198.19.5.78/31
+FINDING K5b [h2 keep_addr_on_down=1]: before rc=0 fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e/127 scope global
+    fe80::e865:9483:bd2d:a0fe/64 scope link
+    198.19.251.90/31 | after rc=0 fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e/127 scope global
+    198.19.251.90/31 | v6 Established after None s | rc=0 [{"s":"Idle","last":"BGP Notification send","code":"0500","notif":"Neighbor Events Error/Unspecific"}]
+FINDING K5b [h2 keep_addr_on_down=1] peer home's view: rc=0 [{"s":"Established","last":"BFD down initiated","code":null,"notif":null},{"s":"Established","last":"No path to specified Neighbor","code":null,"notif":null},{"s":"Idle","last":"BGP Notification received","code":"0500","notif":"Neighbor Events Error/Unspecific"},{"s":"Established","last":"BFD down initiated","code":null,"notif":null},{"s":"Established","last":"No path to specified Neighbor","code":null,"notif":null}]
+FINDING K5b [h2 keep_addr_on_down=1] journal: rc=0 38 [YXTCF-6ENSA][EC 33554510] Interface: rf0fc3f3c5e3da8 does not have a v6 LL address associated with it, waiting until one is created for it
+         38 [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f 5/0 (Neighbor Events Error/Unspecific) 0 bytes
+          5 [J9K4Q-T8STY][EC 33554466] fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f [FSM] Failure handling event TCP_connection_open_w_delay in state Connect, prior events BGP_Start, BGP_Start, fd 31, last reset: BGP Notification send
+          1 [WVJCK-PPMGD][EC 4043309093] generic-netlink-cmd (NS 0) error: Operation not supported, type=RTM_GETADDR(22), seq=273, pid=552
+          1 [VZAKA-JDPA8][EC 33554466] fdc4:8e23:9191:1:b4d2:c031:4a89:6f8f(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events BGP_Start, BGP_Start, fd 32
+          1 [VZAKA-JDPA8][EC 33554466] 198.19.251.91(Outgoing) [FSM] Ignoring event BGP_Start
+FINDING K5b h2 link-local and route to the peer: rc=0 fdc4:8e23:9191:1:b4d2:c031:4a89:6f8e/127 proto kernel metric 256 pref medium
+FINDING K5b h2 keep=1 after 'clear bgp ipv6 *': rc=0  rc=0 [{"s":"Idle","last":"BGP Notification send","code":"0500","notif":"Neighbor Events Error/Unspecific"}]
+FINDING K5b h2 after an IfState restart: all sessions up after 6.2 s; rc=0 [{"s":"Established","last":"BGP Notification send","code":"0500","notif":"Neighbor Events Error/Unspecific"}]
+FINDING K5b h1 second flap, IfState reload-or-restart: rc=0 ; all sessions up after 6.2 s
+(finished: subtest: probe K5b: a fabric link flap: addresses, the IPv6 session, and what brings it back, in 169.83 seconds)
+subtest: probe K8b: the systemd start limit of frr.service
+FINDING K8b unit settings: rc=0 StartLimitIntervalUSec=3min
+    StartLimitBurst=3
+    Restart=always
+    RestartUSec=5s
+FINDING K8b 6 restarts 3 s apart, today: failed 3; frr failed
+FINDING K8b 12 restarts 3 s apart, StartLimitIntervalSec=0: failed 0; frr active
+FINDING K8b h1 all sessions up after: 8.3
+(finished: subtest: probe K8b: the systemd start limit of frr.service, in 77.38 seconds)
+subtest: probe K8: a full FRR restart on the spine: who drops the route, and variants
+FINDING K8 GR state h1<-home: rc=0 Codes: GR - Graceful Restart, * -  Inheriting Global GR Config,
+           Restart - GR Mode-Restarting, Helper - GR Mode-Helper,
+           Disable - GR Mode-Disable.
+FINDING K8 [today] #1: {'sent': 1250, 'received': 642, 'lost': 608, 'window_s': 12.16, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [today] #1 h1 route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #1 home route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #1 h1 journal: rc=0 [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor 198.19.5.79 6/10 (Cease/BFD Down) 0 bytes
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down BFD down initiated
+    [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25 6/10 (Cease/BFD Down) 0 bytes
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down BFD down initiated
+FINDING K8 [today] #2: {'sent': 1250, 'received': 638, 'lost': 612, 'window_s': 12.24, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [today] #2 h1 route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #2 home route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #2 h1 journal: rc=0 [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down NSF peer closed the session
+    [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25 6/10 (Cease/BFD Down) 0 bytes
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down BFD down initiated
+    [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25 6/7 (Cease/Connection Collision Resolution) 0 bytes
+FINDING K8 [today] #3: {'sent': 1250, 'received': 638, 'lost': 612, 'window_s': 12.24, 'action': 'restarted'}; home up after 0.1 s
+FINDING K8 [today] #3 h1 route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #3 home route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #3 h1 journal: rc=0 [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25 6/10 (Cease/BFD Down) 0 bytes
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down BFD down initiated
+    [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor 198.19.5.79 6/10 (Cease/BFD Down) 0 bytes
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down BFD down initiated
+    [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor 198.19.5.79 6/7 (Cease/Connection Collision Resolution) 0 bytes
+    [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25 6/7 (Cease/Connection Collision Resolution) 0 bytes
+FINDING K8 today: probe error: command `systemctl restart frr` failed (exit code 1)
+FINDING K8 [today] #4: None; home up after None s
+FINDING K8 [today] #4 h1 route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #4 home route changes: ['/tmp/kp.sh: line 1: seq: command not found']
+FINDING K8 [today] #4 h1 journal: rc=0 [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25 6/10 (Cease/BFD Down) 0 bytes
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor fdc4:8e23:9191:1:dac8:5ad7:5d56:6a25(home) in vrf default Down BFD down initiated
+    [HZN6M-XRM1G] %NOTIFICATION(Hard Reset): sent to neighbor 198.19.5.79 6/10 (Cease/BFD Down) 0 bytes
+    [PXVXG-TFNNT] %ADJCHANGE: neighbor 198.19.5.79(home) in vrf default Down BFD down initiated
+    [K55SV-YMF8X] Sweeping the RIB for stale routes...
+FINDING K8 [today] summary: lost packets (20 ms apart): [608, 612, 612, None]
+!!! Test "probe K8: a full FRR restart on the spine: who drops the route, and variants" failed with error: "command `vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'` failed (exit code 1)"
+!!! Traceback (most recent call last):
+!!!   File "<string>", line 483, in <module>
+!!!     spine_restart("N-bit on, no hard admin reset", 4, gr_notification)
+!!!   File "<string>", line 452, in spine_restart
+!!!     finding(f"K8 [{label}] prepare #{i + 1}", prepare())
+!!!   File "<string>", line 481, in gr_notification
+!!!     out.append(f"{m.name}: " + vty(m, ["no bgp hard-administrative-reset", "bgp graceful-restart notification"]))
+!!!   File "<string>", line 377, in vty
+!!!     args = " ".join(f"-c '{line}'" for line in ["configure terminal", f"router bgp {asn(machine)}"] + lines)
+!!!   File "<string>", line 371, in asn
+!!!     return machine.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
+!!! 
+!!! RequestedAssertionFailed: command `vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'` failed (exit code 1)

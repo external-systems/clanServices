@@ -238,7 +238,6 @@
             pools =
               lib.optionalAttrs split {
                 owned = {
-                  scope = "cluster-global";
                   delivery = "node-bgp";
                   owner = "isolated-a";
                   blocks = ["172.16.9.0/24" "fd11:9::/64"];
@@ -246,7 +245,6 @@
               }
               // {
                 fabric = {
-                  scope = "cluster-global";
                   delivery = "shared-bgp";
                   blocks = [
                     (
@@ -262,6 +260,19 @@
                   ];
                 };
               };
+            # D10: the private fabric pool, what a `client` leaf is sent
+            fabric = {
+              enabled = true;
+              pool = "fabric";
+              ipv4Block =
+                if second
+                then "172.16.2.0/24"
+                else "172.16.1.0/24";
+              ipv6Block =
+                if second
+                then "fd11:2::/64"
+                else "fd11:1::/64";
+            };
             bgp = {
               enabled = true;
               ciliumAsn =
@@ -594,7 +605,6 @@
   });
   # D75: settings of the wrong type
   badPinEval = overrideEval {leaf.machines.client.settings.ipv4 = "198.18.77.10/32";};
-  badExtraEval = overrideEval {leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = ["10.99.0.0"];};
   ownedEval = prefixes:
     mkEvaled (lib.recursiveUpdate borderInventory {
       instances.fleet.roles.spine.machines.spine-a.settings.border.ownedPrefixes = lib.mkForce prefixes;
@@ -618,12 +628,6 @@
   };
   mtuOverrideEval = overrideEval {
     leaf.machines.client.settings.adjacencies.spine-a.underlayMtu = 1400;
-  };
-  extraPrefixesEval = overrideEval {
-    leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = [
-      "10.99.0.0/24"
-      "fd99::/64"
-    ];
   };
   maximumPathsEval = overrideEval {
     spine.machines.spine-a.settings.maximumPaths = 4;
@@ -1217,6 +1221,9 @@
     }
   );
 in {
+  # One whole configuration per role evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [portClient portSpine];
+
   rendering = {
     # D73 (I9): BGP and BFD answer a link's peer address only, sent to
     # this end's address on the link; no port is open per interface or
@@ -1308,15 +1315,13 @@ in {
         plainBfd = lib.hasInfix " bfd\n" spine.services.frr.config;
         wanBfd = lib.hasInfix "bfd profile wan" wanConfig;
         wanTimers = lib.hasInfix "timers 10 30" wanConfig;
-        delayOpen = lib.hasInfix "timers delayopen 5" wanConfig;
-        # FRR 10.7.1 aborts when ConnectRetry expires during DelayOpen
-        connectOutlastsDelayOpen = lib.hasInfix "timers connect 10" wanConfig && !(lib.hasInfix "timers connect 5" wanConfig);
-        # R3: past the limit a fabric session logs and stays up
-        fabricRouteLimitWarns = lib.hasInfix "maximum-prefix 4096 warning-only" wanConfig && !(lib.hasInfix "maximum-prefix 4096 restart" wanConfig);
+        # DP-F31: no DelayOpen anywhere (FRR 10.7.1 aborts when
+        # ConnectRetry expires while DelayOpen runs)
+        delayOpen = lib.hasInfix "delayopen" wanConfig || lib.hasInfix "delayopen" borderConfig || lib.hasInfix "delayopen" node.services.frr.config;
+        connectRetry = lib.hasInfix "timers connect 10" wanConfig && !(lib.hasInfix "timers connect 5" wanConfig);
         upstreamWan = lib.hasInfix "neighbor 203.0.113.1 bfd profile wan" borderConfig;
         upstreamPlainBfd = lib.hasInfix "neighbor 203.0.113.1 bfd\n" borderConfig;
         upstreamTimers = lib.hasInfix "neighbor 203.0.113.1 timers 10 30" borderConfig;
-        upstreamDelayOpen = lib.hasInfix "neighbor 203.0.113.1 timers delayopen 5" borderConfig;
       };
       expected = {
         siteBfd = true;
@@ -1330,29 +1335,100 @@ in {
         plainBfd = true;
         wanBfd = true;
         wanTimers = true;
-        delayOpen = true;
-        connectOutlastsDelayOpen = true;
-        fabricRouteLimitWarns = true;
+        delayOpen = false;
+        connectRetry = true;
         upstreamWan = true;
         upstreamPlainBfd = true;
         upstreamTimers = true;
-        upstreamDelayOpen = true;
       };
     };
-    # R3: a fabric session past its prefix limit warns and stays up;
-    # an upstream session still restarts (an outside peer's flood)
-    test_fabricRouteLimitWarnsOnly = {
+    # DP-F4: a prefix-list is named after its session, never after its
+    # content, and every route-map has its two entries always. So a
+    # reload edits list entries in place and never touches a route-map
+    # (a route-map entry without its match line permits everything).
+    test_prefixListNamesAreStable = let
+      conf = spine.services.frr.config;
+      lines = lib.splitString "\n" conf;
+      listNames = lib.unique (map (line: builtins.elemAt (lib.splitString " " (lib.trim line)) 2) (builtins.filter (line: builtins.match " *(ip|ipv6) prefix-list rf_[0-9a-f]{16}_r.*" line != null) lines));
+      session = frr.symbol (fabric.adjacencyKey "fleet" "spine-a" "client");
+      mapEntries = name: builtins.filter (lib.hasPrefix "route-map ${name} permit ") (map lib.trim lines);
+    in {
+      expr = {
+        shape = lib.all (name: builtins.match "rf_[0-9a-f]{16}_r(in|out)[46]_[hr]" name != null) listNames;
+        # four sessions, two directions, two families, two lists
+        count = builtins.length listNames;
+        contentNamed = lib.hasInfix "prefix-list rf_p4_" conf || lib.hasInfix "prefix-list rf_p6_" conf;
+        entries = mapEntries "${session}_rin4";
+        matches = lib.hasInfix "match ip address prefix-list ${session}_rin4_h" conf && lib.hasInfix "match ip address prefix-list ${session}_rin4_r" conf;
+        delayTimer = lib.hasInfix "route-map delay-timer" conf;
+      };
+      expected = {
+        shape = true;
+        count = 32;
+        contentNamed = false;
+        entries = ["route-map ${session}_rin4 permit 10" "route-map ${session}_rin4 permit 20"];
+        matches = true;
+        delayTimer = false;
+      };
+    };
+
+    # DP-F21: a leaf is sent the routes of its access level and no more
+    # (beside the loopback pool, which every member consumes). `member`:
+    # nothing else. `client`: the clusters' fabric pools, the private
+    # LoadBalancer addresses. `admin`: also the pod blocks and the
+    # Service CIDRs (T19: always, as one prefix each). A Kubernetes node:
+    # every LoadBalancer block and the pod blocks, whatever its access.
+    test_routesByAccessLevel = let
+      got = config: name: builtins.filter (entry: !(lib.hasPrefix "198.18." entry)) (sessionPolicy config name "spine-a").rin4;
+      memberEval = overrideEval {leaf.machines.client.settings.access = "member";};
+    in {
+      expr = {
+        member = got memberEval.config.nixosConfigurations.client.config "client";
+        client = got client "client";
+        admin = got configs.admin.config "admin";
+        node = got node "node-a";
+        nodeAccess = node.clan.networkFacts.fabric.fleet.access;
+        # a node of a cluster originates its Service CIDR, as one prefix
+        nodeOriginates = lib.hasInfix "network 10.2.0.0/16" node.services.frr.config;
+        leafOriginatesNone = lib.hasInfix "network 10.2.0.0/16" client.services.frr.config;
+      };
+      expected = {
+        member = [];
+        client = ["172.16.1.0/24 ge 32 le 32" "172.16.2.0/24 ge 32 le 32"];
+        admin = [
+          "172.16.1.0/24 ge 32 le 32"
+          "172.16.2.0/24 ge 32 le 32"
+          "10.1.0.0/16 ge 24 le 24"
+          "10.3.0.0/16 ge 24 le 24"
+          "10.2.0.0/16 ge 32 le 32"
+          "10.4.0.0/16 ge 32 le 32"
+          "10.2.0.0/16"
+          "10.4.0.0/16"
+        ];
+        node = ["172.16.1.0/24 ge 32 le 32" "172.16.2.0/24 ge 32 le 32" "10.1.0.0/16 ge 24 le 24" "10.3.0.0/16 ge 24 le 24"];
+        nodeAccess = "member";
+        nodeOriginates = true;
+        leafOriginatesNone = false;
+      };
+    };
+
+    # DP-F5: every fabric session has a hard prefix limit per family,
+    # counted from its contract and rounded up to a power of two; past
+    # it the session is torn down alone and returns after five minutes.
+    test_fabricRouteLimitIsHard = {
       expr = let
         fabricLines = builtins.filter (lib.hasInfix "maximum-prefix") (lib.splitString "\n" spine.services.frr.config);
       in {
-        fabric = lib.all (lib.hasSuffix "maximum-prefix 4096 warning-only") fabricLines;
+        limits = lib.unique (map (line: lib.last (lib.splitString "maximum-prefix " line)) fabricLines);
         count = builtins.length fabricLines;
+        warningOnly = lib.hasInfix "warning-only" spine.services.frr.config;
         upstream = lib.hasInfix "neighbor 203.0.113.1 maximum-prefix 4096 restart 10" borderSpine.services.frr.config;
       };
       expected = {
-        fabric = true;
-        # four adjacencies, two sessions each, one family each
+        # members, origins, pod blocks, 1024 LoadBalancer addresses and the margin
+        limits = ["2048 restart 5"];
         count = 8;
+        warningOnly = false;
         upstream = true;
       };
     };
@@ -1487,14 +1563,14 @@ in {
         {
           nameLength = 15;
           peerCount = 1;
-          mtu = 1404;
+          mtu = 1420;
           listenPort = 20001;
           allowedDefaultAclOnly = true;
         }
         {
           nameLength = 15;
           peerCount = 1;
-          mtu = 1404;
+          mtu = 1420;
           listenPort = 20002;
           allowedDefaultAclOnly = true;
         }
@@ -1517,15 +1593,15 @@ in {
     test_netifExportMtuDerivation = {
       expr = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor mtuClient));
       expected = [
-        1304
-        1304
+        1320
+        1320
       ];
     };
     test_netifPathMtuPreferred = {
       expr = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor pathMtuClient));
       expected = [
-        1284
-        1284
+        1300
+        1300
       ];
     };
     test_netifAndFabricShareIfstateBase = {
@@ -1658,10 +1734,10 @@ in {
         vipPolicy = lib.hasInfix "172.16.1.0/24 ge 32 le 32" node.services.frr.config;
         secondClusterPeer = lib.hasInfix "neighbor ::1 remote-as 4200000002" evaled.config.nixosConfigurations.spine-b.config.services.frr.config;
         secondClusterPods = lib.hasInfix "10.3.0.0/16 ge 24 le 24" node.services.frr.config;
-        # specs/gateway.md §16.3 item 8: past the limit the session stays
-        routeLimitWarns =
-          lib.hasInfix "neighbor ::1 maximum-prefix 4096 warning-only" node.services.frr.config
-          && !(lib.hasInfix "neighbor ::1 maximum-prefix 4096 restart" node.services.frr.config);
+        # DP-F5: the node's own Cilium session has a hard limit too
+        routeLimitHard =
+          lib.hasInfix "neighbor ::1 maximum-prefix 4096 restart 5" node.services.frr.config
+          && !(lib.hasInfix "warning-only" node.services.frr.config);
       };
       expected = {
         peer = true;
@@ -1672,7 +1748,7 @@ in {
         vipPolicy = true;
         secondClusterPeer = true;
         secondClusterPods = true;
-        routeLimitWarns = true;
+        routeLimitHard = true;
       };
     };
   };
@@ -1729,7 +1805,7 @@ in {
         policy = true;
       };
     };
-    # D77 (design §3.4): a transit tunnel is its own link, outside the
+    # D77: a transit tunnel is its own link, outside the
     # fabric. The owner (spine-a) takes 0/0 on it and returns owned
     # replies by it; the upstream end (client, a leaf) is derived: it
     # routes the owned prefixes into it, takes only owned sources, and
@@ -2047,7 +2123,7 @@ in {
     };
     # D73 (I6): `access` is enforced on the spine. A client is sent no
     # pod and no Service route, so it may address neither.
-    # D77 (design §3.11): consumption by pool. A member that joins (admin,
+    # D77: consumption by pool. A member that joins (admin,
     # on spine-a only) changes its spine's rendering and nothing of
     # another leaf: not its FRR configuration, its WireGuard ACLs or its
     # guard table. A spine still imports each leaf's own addresses
@@ -2118,6 +2194,11 @@ in {
         overlapRejected = failedAssertion (originEval ["198.18.0.0/24"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
         notACidrRejected = failedAssertion (originEval ["zone"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
         accepted = failedAssertion origin "fabric_origin";
+        # DP-F9, DP-E3: an origin that holds a member's endpoint (the
+        # tunnel would run inside itself) is refused on every member
+        capturesEndpoint = map (name: failedAssertion (originEval ["192.0.2.0/24"]).config.nixosConfigurations.${name}.config "must not hold a member's endpoint") ["client" "spine-a"];
+        capturesEndpointHost = failedAssertion (originEval ["192.0.2.1/32"]).config.nixosConfigurations.client.config "holds or overlaps the fabric endpoint 192.0.2.1/32";
+        cleanOrigin = failedAssertion origin "must not hold a member's endpoint";
       };
       expected = {
         originated = true;
@@ -2131,6 +2212,9 @@ in {
         overlapRejected = true;
         notACidrRejected = true;
         accepted = false;
+        capturesEndpoint = [true true];
+        capturesEndpointHost = true;
+        cleanOrigin = false;
       };
     };
     test_clientContractHasNoPods = {
@@ -2183,7 +2267,7 @@ in {
         );
         directRoutingDeviceIsStableLoopback =
           transport.directRoutingDevice == exported.routed_fabric.loopback;
-        everyInterfaceHasMtu = lib.all (iface: iface.mtu == 1404) (
+        everyInterfaceHasMtu = lib.all (iface: iface.mtu == 1420) (
           builtins.attrValues transport.interfaces
         );
       };
@@ -2225,7 +2309,7 @@ in {
         graphEdges = 2;
       };
     };
-    # O7 (specs/design-gateway.md §3.5): the fabric's links are forward
+    # O7 (specs/gateway.md): the fabric's links are forward
     # links, judged by the guard table; a CLAT host leaves them to it
     test_fabricLinksAreForwardLinks = {
       expr = {
@@ -2279,7 +2363,7 @@ in {
         allocationNames;
       expected = true;
     };
-    # D77 (design §3.9, probe P3): a key pair per adjacency end and a
+    # D77 (specs/routed-fabric.md, probe P3): a key pair per adjacency end and a
     # preshared key per adjacency, for transit tunnels too. No machine
     # key: one link's keys rotate alone.
     test_keysPerLink = let
@@ -2424,45 +2508,16 @@ in {
       ];
       expected = lib.replicate 2 (fabric.adjacencyMtu 1400);
     };
-    test_extraPrefixesSymmetric = {
-      expr = let
-        clientConfig = extraPrefixesEval.config.nixosConfigurations.client.config;
-        spineConfig = extraPrefixesEval.config.nixosConfigurations.spine-a.config;
-        clientPolicy = sessionPolicy clientConfig "client" "spine-a";
-        spinePolicy = sessionPolicy spineConfig "spine-a" "client";
-        has = builtins.elem;
-      in {
-        acl = map (acl: has "10.99.0.0/24" acl && has "fd99::/64" acl) [
-          (aclOf clientConfig "spine-a")
-          (aclOf spineConfig "client")
-        ];
-        policy = map (policy: has "10.99.0.0/24" policy.rin4 && has "10.99.0.0/24" policy.rout4 && has "fd99::/64" policy.rin6 && has "fd99::/64" policy.rout6) [
-          clientPolicy
-          spinePolicy
-        ];
-        # D75: a contract entry too, both directions on both ends
-        contract = map (link: has "10.99.0.0/24" link.sources && has "fd99::/64" link.destinations) [
-          clientConfig.clan.networkFacts.fabric.fleet.adjacencies.spine-a
-          spineConfig.clan.networkFacts.fabric.fleet.adjacencies.client
-        ];
-        # this adjacency only
-        otherAdjacency = has "10.99.0.0/24" (aclOf clientConfig "spine-b");
-      };
-      expected = {
-        contract = [
-          true
-          true
-        ];
-        acl = [
-          true
-          true
-        ];
-        policy = [
-          true
-          true
-        ];
-        otherAdjacency = false;
-      };
+    # DP-F9: no option widens a link contract. `extraPrefixes` is gone,
+    # so a default route (or any prefix) cannot be added to one adjacency.
+    test_noExtraPrefixes = {
+      expr =
+        (builtins.tryEval (builtins.deepSeq
+          (overrideEval {
+            leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = ["0.0.0.0/0"];
+          }).config.nixosConfigurations.client.config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.mtu
+          true)).success;
+      expected = false;
     };
     test_conflictingTimerProfilesRejected = {
       expr = failedAssertion timerConflictEval.config.nixosConfigurations.spine-a.config "must select the same timerProfile";
@@ -2770,13 +2825,11 @@ in {
     test_typedAddresses = {
       expr = {
         pinWithLength = typeError badPinEval "client" (config: config.clan.networkFacts.fabric.fleet.ipv4);
-        extraWithoutLength = typeError badExtraEval "client" (config: config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.sources);
         ownedWithoutLength = typeError (ownedEval ["172.16.0.0"]) "spine-a" (config: config.clan.networkFacts.fabric.fleet.border.ownedPrefixes);
         good = typeError evaled "client" (config: config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.sources);
       };
       expected = {
         pinWithLength = true;
-        extraWithoutLength = true;
         ownedWithoutLength = true;
         good = false;
       };
@@ -2818,17 +2871,108 @@ in {
         good = false;
       };
     };
-    # I8: the fabric's pools are unreachable in the main table; a BGP
-    # /32 or a connected /31 is more specific. No dev, no table.
-    test_unreachableAggregates = {
-      expr = map (config: builtins.filter (route: (route.type or null) == "unreachable") config.networking.ifstate.settings.routing.routes) [spine client];
-      expected = lib.replicate 2 (map (to: {
-        inherit to;
-        type = "unreachable";
-        preference = 4294967000;
-      }) ["198.18.0.0/17" "198.19.0.0/16" "fd64:6464:6464::/48" "fd77::/64"]);
+    # DP-F18, DP-F22: FRR has no start limit; the drain unit starts
+    # after FRR and is part of it, so it stops first, and its stop is
+    # the drain; the relink unit puts one link's three addresses back.
+    test_drainRelinkAndStartLimit = let
+      units = spine.systemd.services;
+      link = builtins.head (lib.attrValues spine.clan.networkFacts.fabric.fleet.adjacencies);
+    in {
+      expr = {
+        frrStartLimit = units.frr.startLimitIntervalSec;
+        drain = {
+          inherit (units.fabric-drain) after partOf wantedBy;
+          inherit (units.fabric-drain.serviceConfig) Type RemainAfterExit TimeoutStopSec;
+          stopDrains = lib.hasSuffix "/bin/fabric-drain on" units.fabric-drain.serviceConfig.ExecStop;
+        };
+        tool = lib.any (package: (package.name or "") == "fabric-drain") spine.environment.systemPackages;
+        relink = let
+          unit = units."routed-fabric-fleet-relink";
+        in {
+          inherit (unit.serviceConfig) Restart;
+          monitors = lib.hasInfix "ip -o monitor link" unit.script;
+          link = lib.hasInfix "${link.interface})" unit.script;
+          addresses = builtins.length (builtins.filter (lib.hasInfix "addr replace") (lib.splitString "\n" unit.script)) == 3 * builtins.length (lib.attrValues spine.clan.networkFacts.fabric.fleet.adjacencies);
+          noDad = lib.hasInfix "nodad" unit.script;
+        };
+      };
+      expected = {
+        frrStartLimit = 0;
+        drain = {
+          after = ["frr.service"];
+          partOf = ["frr.service"];
+          # FRR wants it: a start of FRR starts the drain unit again
+          wantedBy = ["multi-user.target" "frr.service"];
+          Type = "oneshot";
+          RemainAfterExit = true;
+          TimeoutStopSec = 30;
+          stopDrains = true;
+        };
+        tool = true;
+        relink = {
+          Restart = "always";
+          monitors = true;
+          link = true;
+          addresses = true;
+          noDad = true;
+        };
+      };
     };
-    # design §3.8: every fabric link takes no redirect, no source route,
+
+    # DP-F3, DP-F10, DP-F11: the guard's egress drop reads the whole
+    # contract; a spine holds no state for what it relays between fabric
+    # links, a leaf relays nothing; fabric links are exempt from the
+    # reverse-path check on every member.
+    test_guardContractRelayAndReversePath = let
+      guardOf = config: config.networking.nftables.tables."routed-fabric-fleet".content;
+      links = config: lib.attrValues (lib.mapAttrs (_: adjacency: adjacency.interface) config.clan.networkFacts.fabric.fleet.adjacencies);
+      exempt = config: lib.all (link: lib.hasInfix ''iifname "${link}" accept'' config.networking.firewall.extraReversePathFilterRules) (links config);
+    in {
+      expr = {
+        egress = lib.hasInfix ''ip daddr @contract4 counter drop comment "fabric destination on a link outside the fabric"'' (guardOf client) && lib.hasInfix "ip6 daddr @contract6 counter drop" (guardOf client);
+        contractHoldsPods = lib.hasInfix "10.1.0.0/16" (guardOf client) && lib.hasInfix "172.16.1.0/24" (guardOf client);
+        spineRelaysUntracked = lib.hasInfix ''notrack comment "relayed: no state"'' (guardOf spine);
+        leafHasNoRelayRule = lib.hasInfix "notrack" (guardOf client);
+        reversePath = [(exempt spine) (exempt client)];
+      };
+      expected = {
+        egress = true;
+        contractHoldsPods = true;
+        spineRelaysUntracked = true;
+        leafHasNoRelayRule = false;
+        reversePath = [true true];
+      };
+    };
+
+    # DP-F3 (I8): every prefix of the consumed contract is unreachable
+    # in the main table, on a spine and on a leaf alike: the fabric's
+    # pools, the pod CIDRs, the LoadBalancer blocks and the fabric
+    # origins. A BGP route or a connected route is more specific or has
+    # a lower metric. No dev, no table.
+    test_unreachableAggregates = let
+      aggregates = config: builtins.filter (route: (route.type or null) == "unreachable") config.networking.ifstate.settings.routing.routes;
+      prefixes = config: map (route: route.to) (aggregates config);
+    in {
+      expr = {
+        same = prefixes spine == prefixes client;
+        metric = lib.unique (map (route: route.preference) (aggregates spine ++ aggregates client));
+        shape = lib.all (route: !(route ? dev) && !(route ? table)) (aggregates spine);
+        pools = lib.all (prefix: builtins.elem prefix (prefixes client)) ["198.18.0.0/17" "198.19.0.0/16" "fd64:6464:6464::/48" "fd77::/64"];
+        pods = lib.all (prefix: builtins.elem prefix (prefixes client)) ["10.1.0.0/16" "fd10:1::/56" "10.3.0.0/16" "fd10:3::/56"];
+        vips = lib.all (prefix: builtins.elem prefix (prefixes client)) ["172.16.1.0/24" "fd11:1::/64" "172.16.2.0/24" "fd11:2::/64"];
+        default = lib.any (prefix: builtins.elem prefix ["0.0.0.0/0" "::/0"]) (prefixes client ++ prefixes spine);
+      };
+      expected = {
+        same = true;
+        metric = [4294967000];
+        shape = true;
+        pools = true;
+        pods = true;
+        vips = true;
+        default = false;
+      };
+    };
+    # specs/routed-fabric.md: every fabric link takes no redirect, no source route,
     # no router advertisement; no rp_filter (it does not hold)
     test_linkSysctls = {
       expr = lib.unique (lib.mapAttrsToList (_: interface: interface.sysctl) (interfacesFor spine // interfacesFor client));

@@ -104,7 +104,7 @@
       "nodePort.directRoutingDevice '${merged.nodePort.directRoutingDevice}' contradicts the transport-derived device '${transportFacts.directRoutingDevice}' (D58)"
       ++ lib.optional (droppedDevices != [])
       "devices '${merged.devices}' drops transport datapath interface(s): ${lib.concatStringsSep ", " droppedDevices} (D58)"
-      # D78 (specs/design-kube.md §3.5): a Service's source ranges guard
+      # D78 (specs/kube.md): a Service's source ranges guard
       # every front of the Service, its NodePort included
       ++ lib.optional (!(merged.extraConfig."bpf-lb-source-range-all-types" or false))
       "extraConfig.bpf-lb-source-range-all-types cannot be turned off: a Service's source ranges would not guard its NodePort (D78)"
@@ -163,7 +163,7 @@ in {
         # iptables-nft keeps them on the host's nftables backend (D55).
         extraConfig = {
           "install-iptables-rules" = true;
-          # D78 (specs/design-kube.md §3.5): `loadBalancerSourceRanges`
+          # D78 (specs/kube.md): `loadBalancerSourceRanges`
           # guards every front of a Service, its NodePort included
           # (Cilium's default guards the LoadBalancer address only)
           "bpf-lb-source-range-all-types" = true;
@@ -177,10 +177,13 @@ in {
         nodePort.addresses = map hostCidr nodeAddresses;
         MTU = transportFacts.mtu;
         ipam.mode = "multi-pool";
-        # D41: Node IPAM is the default classless LoadBalancer mechanism
-        # (replaces servicelb, which stays permanently disabled — D42).
-        defaultLBServiceIPAM = "nodeipam";
-        nodeIPAM.enabled = true;
+        # DP-K21: every LoadBalancer address comes from an LB-IPAM pool.
+        # No Node IPAM: two Services shared one node address and port
+        # there, and a Service on a node address takes the node's own
+        # ports past its firewall. A Service that names no pool gets no
+        # address. servicelb stays disabled (D42).
+        defaultLBServiceIPAM = "lbipam";
+        nodeIPAM.enabled = false;
         # D41: explicit pools use the BGP class for LB-IPAM allocation even
         # without BGP resources; D9's bgp.enable controls those resources.
         bgpControlPlane.enabled = true;

@@ -1,0 +1,199 @@
+FINDING C info alpha fabric links: ['rf66cac445797bf']
+FINDING C6 load: rc=0 loaded
+beta: must succeed: curl -sg --max-time 8 http://198.51.100.80/
+beta: (finished: must succeed: curl -sg --max-time 8 http://198.51.100.80/, in 0.04 seconds)
+client: must succeed: curl -sg --max-time 8 http://198.51.100.80/
+client: (finished: must succeed: curl -sg --max-time 8 http://198.51.100.80/, in 0.03 seconds)
+alpha: must succeed: curl -sg --max-time 8 http://198.51.100.80/
+alpha: (finished: must succeed: curl -sg --max-time 8 http://198.51.100.80/, in 0.03 seconds)
+client: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/
+client: (finished: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/, in 0.04 seconds)
+beta: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/
+beta: (finished: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/, in 0.04 seconds)
+FINDING C6 [forward table on] egress: all IPv4 seen as the WAN; IPv6 routed: PASS
+router: must succeed: ping -c1 -W2 192.168.1.2
+router: (finished: must succeed: ping -c1 -W2 192.168.1.2, in 0.03 seconds)
+client: must fail: ping -c1 -W2 192.168.1.2
+client: (finished: must fail: ping -c1 -W2 192.168.1.2, in 2.02 seconds)
+internet: must fail: nc -z -w3 198.51.100.1 22
+internet: (finished: must fail: nc -z -w3 198.51.100.1 22, in 3.03 seconds)
+internet: must fail: nc -z -w3 2001:db8:2::1 22
+internet: (finished: must fail: nc -z -w3 2001:db8:2::1 22, in 3.03 seconds)
+internet: must fail: nc -z -w3 198.51.100.1 53
+internet: (finished: must fail: nc -z -w3 198.51.100.1 53, in 3.03 seconds)
+internet: must fail: nc -z -w3 2001:db8:2::1 53
+internet: (finished: must fail: nc -z -w3 2001:db8:2::1 53, in 3.02 seconds)
+internet: must fail: nc -z -w3 198.51.100.1 6443
+internet: (finished: must fail: nc -z -w3 198.51.100.1 6443, in 3.03 seconds)
+internet: must fail: nc -z -w3 2001:db8:2::1 6443
+internet: (finished: must fail: nc -z -w3 2001:db8:2::1 6443, in 3.03 seconds)
+internet: must fail: nc -z -w3 198.51.100.1 10250
+internet: (finished: must fail: nc -z -w3 198.51.100.1 10250, in 3.03 seconds)
+internet: must fail: nc -z -w3 2001:db8:2::1 10250
+internet: (finished: must fail: nc -z -w3 2001:db8:2::1 10250, in 3.03 seconds)
+internet: must fail: nc -z -w3 198.51.100.1 2379
+internet: (finished: must fail: nc -z -w3 198.51.100.1 2379, in 3.03 seconds)
+internet: must fail: nc -z -w3 2001:db8:2::1 2379
+internet: (finished: must fail: nc -z -w3 2001:db8:2::1 2379, in 3.03 seconds)
+router: must succeed: nc -z -w3 192.168.1.1 22
+router: (finished: must succeed: nc -z -w3 192.168.1.1 22, in 0.02 seconds)
+client: must succeed: nc -z -w3 192.168.10.1 22
+client: (finished: must succeed: nc -z -w3 192.168.10.1 22, in 0.04 seconds)
+router: must succeed: dig +short +time=2 +tries=2 service.test @192.168.1.1
+router: (finished: must succeed: dig +short +time=2 +tries=2 service.test @192.168.1.1, in 0.04 seconds)
+router: must fail: nc -z -w3 192.168.1.1 6443
+router: (finished: must fail: nc -z -w3 192.168.1.1 6443, in 3.02 seconds)
+client: must fail: nc -z -w3 192.168.10.1 6443
+client: (finished: must fail: nc -z -w3 192.168.10.1 6443, in 3.02 seconds)
+router: must fail: nc -z -w3 192.168.1.1 10250
+router: (finished: must fail: nc -z -w3 192.168.1.1 10250, in 3.03 seconds)
+client: must fail: nc -z -w3 192.168.10.1 10250
+client: (finished: must fail: nc -z -w3 192.168.10.1 10250, in 3.03 seconds)
+router: must fail: nc -z -w3 192.168.1.1 2379
+router: (finished: must fail: nc -z -w3 192.168.1.1 2379, in 3.03 seconds)
+client: must fail: nc -z -w3 192.168.10.1 2379
+client: (finished: must fail: nc -z -w3 192.168.10.1 2379, in 3.03 seconds)
+alpha: must succeed: rm -f /tmp/trace; systemd-run --unit=trace -p StandardOutput=file:/tmp/trace /run/current-system/sw/bin/timeout 12 /run/current-system/sw/bin/tcpdump -ni any -c 40 tcp port 8080 and host 192.168.10.10
+alpha: (finished: must succeed: rm -f /tmp/trace; systemd-run --unit=trace -p StandardOutput=file:/tmp/trace /run/current-system/sw/bin/timeout 12 /run/current-system/sw/bin/tcpdump -ni any -c 40 tcp port 8080 and host 192.168.10.10, in 0.06 seconds)
+alpha: must succeed: rm -f /tmp/trace; systemd-run --unit=trace -p StandardOutput=file:/tmp/trace /run/current-system/sw/bin/timeout 12 /run/current-system/sw/bin/tcpdump -ni any -c 40 tcp port 8080 and host 192.168.10.10
+alpha: (finished: must succeed: rm -f /tmp/trace; systemd-run --unit=trace -p StandardOutput=file:/tmp/trace /run/current-system/sw/bin/timeout 12 /run/current-system/sw/bin/tcpdump -ni any -c 40 tcp port 8080 and host 192.168.10.10, in 0.04 seconds)
+router: must succeed: ip route replace 10.1.1.87/32 via 192.168.1.1
+router: (finished: must succeed: ip route replace 10.1.1.87/32 via 192.168.1.1, in 0.02 seconds)
+router: must fail: curl -s --max-time 4 -o /dev/null http://10.1.1.87:8080/
+router: (finished: must fail: curl -s --max-time 4 -o /dev/null http://10.1.1.87:8080/, in 4.04 seconds)
+router: must succeed: ip route replace 10.1.0.112/32 via 192.168.1.1
+router: (finished: must succeed: ip route replace 10.1.0.112/32 via 192.168.1.1, in 0.03 seconds)
+router: must fail: curl -s --max-time 4 -o /dev/null http://10.1.0.112:8080/
+router: (finished: must fail: curl -s --max-time 4 -o /dev/null http://10.1.0.112:8080/, in 4.04 seconds)
+FINDING C6 [forward table on] refusals and fabric-zone reach: PASS
+FINDING C6 [forward table on] home -> labelled pod on alpha: (True, "labelled: rc=0, HTTP '404'")
+FINDING C6 [forward table on] home -> UNLABELLED pod on alpha (must be False): (False, "unlabelled: rc=28, HTTP '000'")
+FINDING C6 [forward table on] home -> labelled pod on beta: (True, "labelled: rc=0, HTTP '404'")
+FINDING C6 [forward table on] home -> UNLABELLED pod on beta (must be False): (False, "unlabelled: rc=28, HTTP '000'")
+FINDING C6 [forward table on] beta host -> alpha's pod: rc=0 Connection to 10.1.1.87 8080 port [tcp/http-alt] succeeded!
+FINDING C6 [forward table on] counters: rc=0 ct state established,related counter packets 63 bytes 5349 accept comment "replies"
+               iifname { "cilium_*", "lxc*" } oifname { "cilium_*", "lxc*" } counter packets 0 bytes 0 accept comment "pair pods-pods"
+               iifname { "cilium_*", "lxc*" } oifname "rf66cac445797bf" counter packets 0 bytes 0 accept comment "pair pods-fabric"
+               iifname "rf66cac445797bf" oifname { "cilium_*", "lxc*" } counter packets 0 bytes 0 accept comment "pair fabric-pods"
+               iifname "rf66cac445797bf" oifname "rf66cac445797bf" counter packets 0 bytes 0 accept comment "pair fabric-fabric"
+               iifname { "cilium_*", "lxc*" } oifname "eth2" counter packets 0 bytes 0 accept comment "pair pods-wan"
+               iifname "eth1" oifname "eth2" counter packets 155 bytes 7040 accept comment "pair servers-wan"
+               iifname "eth3" oifname "eth2" counter packets 2 bytes 140 accept comment "pair home-wan"
+               iifname "eth3" oifname { "cilium_*", "lxc*", "rf66cac445797bf" } counter packets 26 bytes 1654 accept comment "pair home(fabric zone)-cluster"
+               iifname "rf66cac445797bf" oifname "eth2" counter packets 0 bytes 0 accept comment "pair fabric-wan"
+               meta l4proto { icmp, ipv6-icmp } counter packets 1 bytes 84 comment "seen: icmp about to drop"
+               counter packets 1 bytes 84 drop comment "forward: no declared pair"
+FINDING C6 servers -> home through alpha (router's own deny AND the table): rc=1 PING 192.168.10.10 (192.168.10.10) 56(84) bytes of data.
+
+--- 192.168.10.10 ping statistics ---
+2 packets transmitted, 0 received, 100% packet loss, time 1006ms
+FINDING C6 counters at the end: rc=0 ct state established,related counter packets 63 bytes 5349 accept comment "replies"
+               iifname { "cilium_*", "lxc*" } oifname { "cilium_*", "lxc*" } counter packets 0 bytes 0 accept comment "pair pods-pods"
+               iifname { "cilium_*", "lxc*" } oifname "rf66cac445797bf" counter packets 0 bytes 0 accept comment "pair pods-fabric"
+               iifname "rf66cac445797bf" oifname { "cilium_*", "lxc*" } counter packets 0 bytes 0 accept comment "pair fabric-pods"
+               iifname "rf66cac445797bf" oifname "rf66cac445797bf" counter packets 0 bytes 0 accept comment "pair fabric-fabric"
+               iifname { "cilium_*", "lxc*" } oifname "eth2" counter packets 0 bytes 0 accept comment "pair pods-wan"
+               iifname "eth1" oifname "eth2" counter packets 159 bytes 7220 accept comment "pair servers-wan"
+               iifname "eth3" oifname "eth2" counter packets 2 bytes 140 accept comment "pair home-wan"
+               iifname "eth3" oifname { "cilium_*", "lxc*", "rf66cac445797bf" } counter packets 26 bytes 1654 accept comment "pair home(fabric zone)-cluster"
+               iifname "rf66cac445797bf" oifname "eth2" counter packets 0 bytes 0 accept comment "pair fabric-wan"
+               meta l4proto { icmp, ipv6-icmp } counter packets 3 bytes 252 comment "seen: icmp about to drop"
+               counter packets 3 bytes 252 drop comment "forward: no declared pair"
+(finished: subtest: probe C6: a default-deny forward table on the router that is a kube spine, in 78.07 seconds)
+FINDING C5 contract: pod CIDRs ['10.1.0.0/16']; LB blocks ['172.16.1.0/24', '192.0.2.128/28', '192.0.2.240/28', '192.0.2.96/28', '192.168.77.1/32', '192.168.77.2/32']; fabric origin 192.168.10.0/24
+beta: must succeed: ip -o link show | grep -oE 'rf[0-9a-f]{13}' | sort -u | tr '\n' ' '
+beta: (finished: must succeed: ip -o link show | grep -oE 'rf[0-9a-f]{13}' | sort -u | tr '\n' ' ', in 0.03 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87', in 0.02 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.02 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10', in 0.04 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.02 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10', in 0.03 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.01 seconds)
+FINDING C5 [BGP up (control)] packets that left beta by its LAN link: {"alpha's pod": '0 packets out of eth2; route [10.1.1.87 via 198.19.222.182 dev rf66cac445797bf src 192.168.77.2 uid 0      cache]', 'a VIP of the LB block': '3 packets out of eth2; route [172.16.1.10 via 192.168.1.1 dev eth2 src 192.168.1.2 uid 0      cache]', 'the fabric origin (home client)': '0 packets out of eth2; route [192.168.10.10 via 198.19.222.182 dev rf66cac445797bf src 192.168.77.2 uid 0      cache]'}
+beta: must succeed: ip link set rf66cac445797bf down
+beta: (finished: must succeed: ip link set rf66cac445797bf down, in 0.02 seconds)
+FINDING C5 BGP routes gone on beta after the links went down: after 0.0 s
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87', in 0.03 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.04 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10', in 0.03 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.02 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10', in 0.02 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.03 seconds)
+FINDING C5 [BGP down, as rendered today (the gap?)] packets that left beta by its LAN link: {"alpha's pod": '3 packets out of eth2; route [10.1.1.87 via 192.168.1.1 dev eth2 src 192.168.1.2 uid 0      cache]', 'a VIP of the LB block': '3 packets out of eth2; route [172.16.1.10 via 192.168.1.1 dev eth2 src 192.168.1.2 uid 0      cache]', 'the fabric origin (home client)': '3 packets out of eth2; route [192.168.10.10 via 192.168.1.1 dev eth2 src 192.168.1.2 uid 0      cache]'}
+FINDING C5 fix load: rc=0 loaded
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87', in 0.03 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.01 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10', in 0.02 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.02 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10', in 0.03 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.02 seconds)
+FINDING C5 [BGP down, FIX: aggregates + egress set] packets that left beta by its LAN link: {"alpha's pod": '0 packets out of eth2; route [RTNETLINK answers: No route to host]', 'a VIP of the LB block': '0 packets out of eth2; route [RTNETLINK answers: No route to host]', 'the fabric origin (home client)': '0 packets out of eth2; route [RTNETLINK answers: No route to host]'}
+FINDING C5 fix egress drops: rc=0 oifname "eth2" ip daddr { 10.1.0.0/16, 172.16.1.0/24, 192.0.2.96/28, 192.0.2.128/28, 192.0.2.240/28, 192.168.10.0/24, 192.168.77.1-192.168.77.2 } counter packets 0 bytes 0 drop comment "contract destination on a link outside the fabric"
+               oifname "eth2" ip daddr { 10.1.0.0/16, 172.16.1.0/24, 192.0.2.96/28, 192.0.2.128/28, 192.0.2.240/28, 192.168.10.0/24, 192.168.77.1-192.168.77.2 } counter packets 0 bytes 0 drop comment "contract destination on a link outside the fabric"
+beta: must succeed: ip link set rf66cac445797bf up
+beta: (finished: must succeed: ip link set rf66cac445797bf up, in 0.01 seconds)
+FINDING C5 BGP back with the fix in place: after None s; rc=0 BGP router identifier 192.168.77.2, local AS number 4213201399 VRF default vrf-id 0
+BGP table version 8
+RIB entries 2, using 320 bytes of memory
+Peers 2, using 60 KiB of memory
+Neighbor                                    V         AS   MsgRcvd   MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc
+beta(::1)                                   4 4240343820       193       191        5    0    0 00:09:23            1        0 cilium-k3s
+alpha(fd85:ff5e:2d30:1:8086:690a:e318:faca) 4 4221906561       127       125        0    0    0 00:04:31       Active        0 mesh:alpha:beta
+Total number of neighbors 2
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 10.1.1.87', in 0.06 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.02 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 172.16.1.10', in 0.02 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.01 seconds)
+beta: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10'
+beta: (finished: must succeed: systemd-run --unit=c5cap $(command -v tcpdump) -pni eth2 -Q out -w /tmp/c5cap 'dst host 192.168.10.10', in 0.03 seconds)
+beta: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true
+beta: (finished: must succeed: tcpdump -nr /tmp/c5cap 2>/dev/null || true, in 0.01 seconds)
+FINDING C5 [BGP up again, FIX in place] packets that left beta by its LAN link: {"alpha's pod": '0 packets out of eth2; route [10.1.1.87 via 198.19.222.182 dev rf66cac445797bf src 192.168.77.2 uid 0      cache]', 'a VIP of the LB block': '0 packets out of eth2; route [RTNETLINK answers: No route to host]', 'the fabric origin (home client)': '0 packets out of eth2; route [192.168.10.10 via 198.19.222.182 dev rf66cac445797bf src 192.168.77.2 uid 0      cache]'}
+FINDING C5 controls with the fix: {"beta host -> alpha's pod": 'rc=0 Connection to 10.1.1.87 8080 port [tcp/http-alt] succeeded!', 'beta host -> its own pod': 'rc=0 Connection to 10.1.0.112 8080 port [tcp/http-alt] succeeded!', "beta's pod -> alpha's pod": True, "alpha's pod -> beta's pod": True, 'home -> labelled pod on beta': (True, "labelled: rc=0, HTTP '404'"), "beta's routes for the contract": 'rc=0 unreachable 10.1.0.0/16 metric 4294967000 \n10.1.1.0/24 nhid 72 via 198.19.222.182 dev rf66cac445797bf proto bgp src 192.168.77.2 metric 20 \nunreachable 172.16.1.0/24 metric 4294967000 \n172.16.1.79 nhid 72 via 198.19.222.182 dev rf66cac445797bf proto bgp src 192.168.77.2 metric 20 \nunreac
+beta: must succeed: curl -sg --max-time 8 http://198.51.100.80/
+beta: (finished: must succeed: curl -sg --max-time 8 http://198.51.100.80/, in 0.04 seconds)
+client: must succeed: curl -sg --max-time 8 http://198.51.100.80/
+client: (finished: must succeed: curl -sg --max-time 8 http://198.51.100.80/, in 0.04 seconds)
+alpha: must succeed: curl -sg --max-time 8 http://198.51.100.80/
+alpha: (finished: must succeed: curl -sg --max-time 8 http://198.51.100.80/, in 0.05 seconds)
+client: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/
+client: (finished: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/, in 0.04 seconds)
+beta: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/
+beta: (finished: must succeed: curl -sg --max-time 8 http://[2001:db8:2::80]/, in 0.04 seconds)
+FINDING C5 egress with the fix: PASS
+(finished: subtest: probe C5: fabric fail closed on a kube node (pod CIDR, VIP block, fabric origin), in 302.55 seconds)
+alpha: must succeed: nft list ruleset | awk '/^table inet (routed-fabric|kube)-/,/^}/' | grep 'counter packets [1-9]' || true
+alpha: (finished: must succeed: nft list ruleset | awk '/^table inet (routed-fabric|kube)-/,/^}/' | grep 'counter packets [1-9]' || true, in 0.07 seconds)
+  router-kube> subtest: versions; both firewalls are loaded on the router
+  router-kube> subtest: the cluster comes up through the router's firewall; the WAN is a Cilium device (D71)
+  router-kube> subtest: IPv4 leaves with the WAN address: pods, nodes and a LAN client; IPv6 is routed
+  router-kube> subtest: default deny holds with a cluster on the router: zones, the WAN, pods
+  router-kube> subtest: H21: a host of the fabric zone is world for Cilium: labelled pods only
+  router-kube> subtest: DHCPv4 and the zone's resolver answer through both firewalls
+  router-kube> subtest: a NodePort does not answer on the WAN address (D69)
+  router-kube> subtest: a restart of nftables and an IfState apply on the router: the cluster and the zones still work
+  router-kube> subtest: probe C6: a default-deny forward table on the router that is a kube spine
+  router-kube> subtest: probe C5: fabric fail closed on a kube node (pod CIDR, VIP block, fabric origin)
+  router-kube> test script finished in 672.61s

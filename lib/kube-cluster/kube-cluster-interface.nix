@@ -135,7 +135,6 @@ in {
           type = t.enum [
             "internal-load-balancer"
             "node-port"
-            "external-load-balancer"
           ];
           default = "internal-load-balancer";
           description = ''
@@ -168,11 +167,6 @@ in {
             explicit lbipam.cilium.io/ips projection); null on other
             methods (D60).
           '';
-        };
-        dnsName = lib.mkOption {
-          type = t.nullOr t.str;
-          default = null;
-          description = "The external DNS name (external-load-balancer only, D60); null otherwise.";
         };
         loadBalancerClass = lib.mkOption {
           type = t.nullOr t.str;
@@ -314,29 +308,19 @@ in {
     };
 
     # Pool handoff facts (D8): consumed by routed-fabric
-    # service. Per-machine pools are node-fate-bound by construction;
-    # cluster-global pools carry their declared delivery mode.
+    # service. Every pool is declared (or the fabric pool) and carries
+    # its delivery mode (DP-K21: no per-machine pool of node addresses).
     pools = lib.mkOption {
       type = t.attrsOf (
         t.submodule {
           options = {
-            scope = lib.mkOption {
-              type = t.enum [
-                "per-machine"
-                "cluster-global"
-              ];
-              default = "cluster-global";
-              description = "Pool scope: per-machine (node-named) or cluster-global (generic-named).";
-            };
             delivery = lib.mkOption {
               type = t.enum [
-                "node-fate-bound"
                 "node-bgp"
                 "floating"
                 "shared-bgp"
-                "external-class"
               ];
-              default = "node-fate-bound";
+              default = "shared-bgp";
               description = "Delivery mode: how traffic reaches pool addresses + failure semantics (D8).";
             };
             owner = lib.mkOption {
@@ -353,6 +337,11 @@ in {
               type = t.attrsOf t.str;
               default = {};
               description = "matchLabels of the pool's serviceSelector.";
+            };
+            public = lib.mkOption {
+              type = t.bool;
+              default = false;
+              description = "The pool's addresses are reached from outside the fabric (an edge entry). The fabric carries no route to them.";
             };
           };
         }

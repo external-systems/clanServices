@@ -145,12 +145,6 @@
           if link.nameservers != []
           then link.nameservers
           else lib.optionals (claims == []) site.nameservers;
-        trust =
-          if link.firewall.trust != null
-          then link.firewall.trust
-          else if site.firewall.trust != null
-          then site.firewall.trust
-          else false;
         inherit (link) zone pathMtu;
         guestPorts = link.bridge.guestPorts;
         # N23: an explicit MAC wins; a bridge over exactly one physical
@@ -184,12 +178,12 @@
           if link.defaultRoute.ipv6 != null
           then link.defaultRoute.ipv6
           else site.defaultRoute.ipv6;
-        inherit (link.dhcp) prefixDelegation classlessRoutes;
+        inherit (link.dhcp) prefixDelegation classlessRoutes subnetRoute;
         dhcpDns = link.dhcp.dns;
-        required =
-          if link.required != null
-          then link.required
-          else true;
+        guardRole =
+          if link.guardRole != null
+          then link.guardRole
+          else "watched";
       }
     )
     links;
@@ -439,6 +433,19 @@
         default = null;
         description = "DHCPv6 on this link. Null inherits the segment default.";
       };
+      subnetRoute = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Keep the on-link route of the subnet a DHCPv4 lease names. Off
+          by default: the mask is the server's word, and a wide mask
+          (a /8) pulls every address in it onto this link. Without it
+          the link keeps host routes to the lease's server and router
+          only, and other hosts of the subnet are reached through the
+          router or a declared 'routes' entry. A link on a LAN whose
+          hosts must be reached directly opts in (DP-N7).
+        '';
+      };
       classlessRoutes = mkOption {
         type = types.bool;
         default = false;
@@ -506,17 +513,25 @@
         };
       };
     };
-    required = mkOption {
-      type = types.nullOr types.bool;
+    guardRole = mkOption {
+      type = types.nullOr (types.enum ["required" "watched" "exempt"]);
       default = null;
       description = ''
-        Whether the machine needs this link. 'network-online.target'
-        waits for a DHCP address on it (up to
-        'clanServices.netif.onlineTimeout' seconds), and the lockout
-        guard requires its DHCP or router-advertised default route when
-        the link owns one: no such default within 'guard.timeout' fails
-        the apply (specs/netif.md N32, N51). Null means yes. A static
-        default and static addresses are always checked.
+        What the lockout guard asks of this link (specs/netif.md N51,
+        DP-N1, DP-N2). Null means `watched`.
+
+        - `required`: the machine needs this link. Its addresses, gateway,
+          default route and lease are proven on their own in every
+          network change, whatever else works.
+        - `watched`: before and after. A path of this link that answered
+          before a change, or that is new, must answer after it. A path
+          that was already down is not judged.
+        - `exempt`: a link that comes and goes (a dock, a second uplink
+          you unplug). The guard asks nothing of it, and
+          'network-online.target' does not wait for its DHCP address.
+
+        The link the machine is deployed over is always proven on its own
+        and cannot be `exempt`.
       '';
     };
     ra = mkOption {
@@ -653,19 +668,6 @@
         type = types.int;
         default = 100;
         description = "ip-rule priority for 'routingPolicy.from' rules.";
-      };
-    };
-    firewall = {
-      trust = mkOption {
-        type = types.nullOr types.bool;
-        default = null;
-        description = ''
-          Add this link to networking.firewall.trustedInterfaces, which
-          opens every port on it. Null inherits the segment default,
-          and a link is untrusted unless one of the two says otherwise
-          (specs/netif.md N19). Services open their own ports; trust a
-          link only on a private segment.
-        '';
       };
     };
     zone = mkOption {
@@ -824,6 +826,10 @@
           {
             assertion = !(r.classlessRoutes && !r.dhcp4);
             message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'dhcp.classlessRoutes' without 'dhcp.ipv4'; only a DHCPv4 lease carries those routes (N50)";
+          }
+          {
+            assertion = !(r.subnetRoute && !r.dhcp4);
+            message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'dhcp.subnetRoute' without 'dhcp.ipv4'; only a DHCPv4 lease names a subnet (DP-N7)";
           }
           {
             assertion = r.dhcpDns == null || r.dhcp4 || r.dhcp6;
@@ -1089,17 +1095,6 @@ in {
             type = types.bool;
             default = true;
             description = "Segment default for per-link 'defaultRoute.ipv6': false on a segment that never carries the host's IPv6 default route.";
-          };
-        };
-        firewall = {
-          trust = mkOption {
-            type = types.nullOr types.bool;
-            default = null;
-            description = ''
-              Segment default for per-link 'firewall.trust'. Null means
-              untrusted; set true on a private segment whose links may
-              reach every port (specs/netif.md N19).
-            '';
           };
         };
         links = mkOption {
@@ -1376,9 +1371,6 @@ in {
           r.prefixDelegation.assign;
         dynamic = true;
       };
-      trustedInterfaces = lib.catAttrs "interface" (
-        lib.attrValues (lib.filterAttrs (_: r: r.trust) resolved)
-      );
     in {
       exports = mkExports {
         peer.user = settings.targetUser;
@@ -1413,7 +1405,6 @@ in {
               };
               prefixDelegation = exportedPrefixDelegation r;
               inherit (r) zone;
-              trusted = r.trust;
             })
             resolved;
         };
@@ -1453,10 +1444,15 @@ in {
                 || deployLink == null
                 || !config.services.openssh.enable
                 || !fw.enable
-                || deployLink.trust
-                || lib.elem deployLink.interface fw.trustedInterfaces
                 || lib.any (port: lib.elem port open) ports;
               message = "netif/${instanceName}: machine '${machine.name}' deploys over link '${toString (deployLink.logical or null)}' and the firewall opens no sshd port (${toString config.services.openssh.ports}) there; a deploy would lock itself out. Open the port ('services.openssh.openFirewall' or 'networking.firewall.interfaces.<link>.allowedTCPPorts') (N49)";
+            }
+            {
+              # No link is trusted (DP-N10, DP-K6): there is no
+              # `firewall.trust`, and a declared link in the NixOS list
+              # would put one accept ahead of every service's rules.
+              assertion = lib.intersectLists config.networking.firewall.trustedInterfaces (lib.catAttrs "interface" (lib.attrValues resolved)) == [];
+              message = "netif/${instanceName}: networking.firewall.trustedInterfaces names a declared link (${lib.concatStringsSep ", " (lib.intersectLists config.networking.firewall.trustedInterfaces (lib.catAttrs "interface" (lib.attrValues resolved)))}). No link is trusted: a service opens its own ports by source ('networking.firewall.interfaces.<link>.allowedTCPPorts' or its own rules) (DP-N10)";
             }
             {
               assertion = !settings.targetHost || targetHostValue != null;
@@ -1503,7 +1499,6 @@ in {
             };
           };
           nftables.enable = lib.mkDefault true;
-          firewall.trustedInterfaces = trustedInterfaces;
         };
 
         clan = {
@@ -1542,7 +1537,6 @@ in {
                   };
                   prefixDelegation = exportedPrefixDelegation r;
                   routingPolicy = r.policy;
-                  trusted = r.trust;
                   inherit (r) zone;
                 })
                 resolved;
@@ -1722,7 +1716,7 @@ in {
                       dhcp4
                       dhcp6
                       nameservers
-                      required
+                      guardRole
                       default4
                       kind
                       zone
@@ -1733,8 +1727,8 @@ in {
                       mtu
                       routes
                       classlessRoutes
+                      subnetRoute
                       ;
-                    trusted = r.trust;
                     # Lease DNS only from a link that owns a default route,
                     # unless declared (N50).
                     dhcpDns =

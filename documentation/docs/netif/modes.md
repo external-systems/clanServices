@@ -1,26 +1,19 @@
 # Modes and reboots
 
-!!! note "Status (2026-11-17)"
-    Built and tested for netif itself: the `modes` service, the
-    NetworkManager and IfState renderers, and limiting a netif instance
-    to some modes. The test `netif-modes` boots one machine into each
-    mode in turn. Not built yet: limiting tunnels and clusters to a
-    mode, Wi-Fi settings for IfState modes, hot-plugged dock Ethernet.
-
-A mode is a NixOS specialisation. The parent configuration is the default
-boot entry; every other mode is an extra entry in the boot menu. On
-kamrui-h1:
+A mode is a NixOS specialisation. The parent configuration is the mode
+`default` and the default boot entry. Every other mode is an extra entry
+in the boot menu. On kamrui-h1:
 
 | Boot entry | Mode | Network manager | Networking |
 |---|---|---|---|
-| NixOS (default) | gaming | NetworkManager | Wi-Fi, Tailscale |
-| NixOS (developer) | developer | IfState | Wi-Fi, Tailscale, FRR fabric leaf with admin routes |
-| NixOS (kubernetes) | kubernetes | IfState | developer + single-node k3s |
+| NixOS (default) | `default` | NetworkManager | Wi-Fi, Tailscale |
+| NixOS (developer) | `developer` | IfState | Wi-Fi, Tailscale, FRR fabric leaf |
+| NixOS (kubernetes) | `kubernetes` | IfState | developer + single-node k3s |
 
-## Where modes are declared (planned, phase P4)
+## Where modes are declared
 
 One small service, `modes`, names each machine's modes and the network
-manager of each:
+manager of each. A machine is in at most one `modes` instance.
 
 ```nix
 instances.modes = {
@@ -34,49 +27,76 @@ instances.modes = {
 };
 ```
 
-- `default` is the parent configuration. It may use either manager.
-- A machine that is not listed has one mode, with IfState.
-- The service creates the boot entries and sets a read-only option,
-  `clanServices.networking.mode`, in each. netif, the fabric and the
-  cluster services read it. Your machine configuration reads it too, to
-  add KDE or Steam to a mode.
+- `default` is the parent configuration and must be listed. It may use
+  either manager.
+- A mode name is lower-case letters, digits and `-`. It becomes a boot
+  menu entry.
+- A machine that is not listed has one mode, `default`, with IfState.
+- Every configuration gets the read-only option
+  `clanServices.networking.mode = { name; manager; }`. netif, the fabric
+  and the cluster services read it. Your machine configuration reads it
+  too, to add KDE or Steam to a mode:
+  `lib.mkIf (config.clanServices.networking.mode.name == "developer") { … }`.
 
 A machine's modes can differ in kind: a headless server in one, a
 gamescope box in another.
 
-A prototype of this service was evaluated on 2026-11-16, both ways
-round: NetworkManager by default with IfState modes, and IfState by
-default with a NetworkManager mode. Each configuration got exactly one
-manager and passed every NixOS assertion. One change in the shared
-IfState base is needed: it must switch IfState on only in IfState
-modes. Today it forces IfState on everywhere.
-
 ## One manager per mode
 
-Each mode has exactly one network manager. A mode with both NetworkManager
-and IfState fails evaluation. netif uses the stock nixpkgs modules for both,
-so nothing is forked.
+Each mode has exactly one network manager. netif uses the stock nixpkgs
+modules for both, so nothing is forked.
 
-The NetworkManager renderer covers what a gaming machine needs: wired links
-(static or DHCP) as declarative profiles, Wi-Fi through iwd, and unmanaged
-marks for interfaces that other software owns. WireGuard, VLANs, bonds,
-bridges, policy routing and the fabric need IfState, so a mode that uses
-them must be an IfState mode.
+What a NetworkManager mode gets from netif:
+
+- one profile `netif-<interface>` per plain wired link, static or DHCP,
+  with its gateway, routes, DNS servers, MTU and metric 100;
+- Wi-Fi through iwd;
+- "unmanaged" marks for interfaces that other software owns, and for
+  NICs that belong to another mode.
+
+A link netif does not declare (a dock, an unknown LAN) stays
+NetworkManager's own, at metric 200.
+
+What needs an IfState mode: VLANs, bonds, bridges, policy routing,
+WireGuard and the fabric. Declaring one of them in a NetworkManager mode
+fails the build.
+
+What a NetworkManager mode does **not** get: netif's dhcpcd units, the DNS
+writer, the lockout guard, `netif-status` and `netif-preview`.
+
+What it does get is netif's rules for DHCP leases and router
+advertisements, as connection settings: a lease gives an address and, on
+the link that owns the default route, a router. No other route, no MTU,
+DNS only where the link may take it. Every declared link also gets the
+per-link kernel settings of an IfState link (it answers ARP only for its
+own addresses). Two limits: the subnet a lease names stays an on-link
+route, and a link that owns the IPv6 default takes the routes of the
+advertisement.
 
 ## Switch by reboot
 
-You switch modes by rebooting and picking an entry. Live switching between
-modes is not supported. Every mode starts from a clean network state, so
-nothing has to be cleaned up when you move between them.
+You switch modes by rebooting and picking an entry. Every mode starts from
+a clean network state, so nothing has to be cleaned up.
+
+A live switch into another mode is refused. The machine remembers the mode
+it booted in (`/run/netif/mode`). A deploy whose configuration is another
+mode stops before any unit is touched:
+
+```text
+netif: this machine is booted in mode 'developer' and the new
+configuration is mode 'default'. Modes change by reboot only
+```
+
+So two managers never run at once.
+
+The check compares the mode's name and its manager. A switch between two
+modes that both use IfState is refused too, and so is a mode whose
+manager was changed: that needs a reboot as well.
 
 ## Deploying to a machine with modes
 
-A plain `clan machines update` activates the default mode. Since round 71
-the machine refuses that while it is booted in another mode: the switch
-stops before any unit is touched and says which mode it is booted in
-(`netif: this machine is booted in mode 'developer' and the new
-configuration is mode 'default'`). Two managers never run at once. Use
-one of these instead:
+A plain `clan machines update` activates the default mode. If the machine
+is booted in another mode, use one of these:
 
 ```bash
 # re-activate the mode you are in
@@ -89,21 +109,25 @@ nixos-rebuild boot --flake .#kamrui-h1 --target-host <host>
 ## The guard per mode
 
 The lockout guard keeps its last good network per mode
-(`/var/lib/netif/guard/<mode>/`). The first boot of a mode has nothing
-to roll back to; it never rolls back to the network of another mode.
-`netif-status` shows the owner of every kernel link: a netif link, a
-registry owner, an IfState link of another service, or `UNOWNED`.
+(`/var/lib/netif/guard/<mode>/`). The first boot of a mode has nothing to
+roll back to. It never rolls back to the network of another mode.
 
 ## Which services follow modes
 
-Each networking or cluster service instance names the modes it runs in.
-Its secrets and published facts exist in every mode; its units, links and
-firewall openings exist only in the modes you name.
+Each netif, fabric or cluster instance can name the modes it runs in
+(`modes = ["developer"]` in the machine's settings; empty means every
+mode). Its secrets and published facts exist in every mode. Its units,
+links and firewall openings exist only in the modes you name.
 
-- A fabric leaf, a Kubernetes agent and a single-node cluster can be limited
-  to some modes.
-- A spine, a border or an etcd voter of a shared cluster must run in every
-  mode of its machine. Turning one off would cut transit or quorum for other
-  machines, so evaluation rejects it.
-- The fabric, k3s and RKE2 need IfState, so they only run in
-  IfState modes.
+- A fabric leaf, a Kubernetes agent and a single-node cluster can be
+  limited to some modes.
+- A spine, a border or a server of a cluster with other machines must run
+  in every mode of its machine. Turning one off would cut transit or
+  quorum for other machines, so the build rejects it.
+- The fabric, k3s and RKE2 need IfState, so they only run in IfState
+  modes.
+- The same NIC may belong to one netif instance per mode.
+- A mode name the machine does not have fails the build.
+
+The test `netif-modes` boots one machine into each mode in turn.
+`netif-desktop` does it with KDE, `netif-wifi` with Wi-Fi.

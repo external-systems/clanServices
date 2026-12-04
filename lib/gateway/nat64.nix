@@ -33,6 +33,13 @@
   inherit (ranges) private;
   # the translator's own addresses on its link (IfState, below)
   inner4 = "192.0.0.2";
+  # The host's IPv4 address on that link. The gateway sends its own ICMP
+  # errors about translated flows from it ("fragmentation needed" when
+  # its uplink is the small hop). Never 192.0.0.1: that is every CLAT
+  # host's own address, and a client drops an error that seems to come
+  # from itself, so path MTU discovery was a black hole (found by
+  # `netif-v6only` on the service's translator).
+  outer4 = "192.0.0.3";
   inner6 = "fd64::2";
   # the host's own address on that link
   outer6 = "fd64::1";
@@ -47,9 +54,36 @@
   # a source that is in no set of the allowlist
   undeclared = "ip6 saddr != @trusted ip6 saddr != @default ip6 saddr != @custom";
   errors6 = "destination-unreachable, packet-too-big, time-exceeded, parameter-problem";
-  # specs/design-gateway.md I7: one protocol of pool4, and Jool's UDP
+  # specs/gateway.md I7: one protocol of pool4, and Jool's UDP
   # session lifetime, which the unit pins
-  pool4Ports = 65535 - 1100 + 1;
+  # DP-G2: the last hundred ICMP ids are the health check's own range
+  # (a pool4 entry with a mark): a full ICMP pool cannot take them.
+  healthMark = 100;
+  healthIds = {
+    first = 65436;
+    last = 65535;
+  };
+  pool4Ports = healthIds.first - 1100;
+  # the health check's targets inside pool6, as nft elements
+  targets6 = map (target: lib.removeSuffix "/128" (ranges.embedded "${target}/32")) cfg.health.targets;
+  # every declared client source: the allowlist inside the namespace
+  clients = lib.unique (cfg.allow.trusted ++ cfg.allow.default ++ lib.concatMap (client: client.sources) cfg.custom);
+  # DP-G4: the beacon answers the /64 of every declared source, so a
+  # client that asks from another of its addresses (SLAAC) still hears
+  # which gateway is healthy. The translator's allowlist stays exact.
+  beaconSources = lib.unique (map (
+      source: let
+        parts = lib.splitString "/" source;
+        length =
+          if lib.length parts == 2
+          then lib.toInt (lib.last parts)
+          else 128;
+      in
+        if length >= 64
+        then "${c.addressAtV6 "${builtins.head parts}/64" 0}/64"
+        else source
+    )
+    clients);
   udpTimeout = 300;
   overBound = lib.filter (entry: entry.limits.newFlowsBurst + entry.limits.newFlows * udpTimeout > pool4Ports) (
     [
@@ -69,7 +103,7 @@
     cfg.custom
   );
 
-  # The namespace's own ruleset (specs/design-gateway.md §3.4). Jool's
+  # The namespace's own ruleset (specs/gateway.md). Jool's
   # hook is prerouting priority -75 (Jool 4.1.15, xlator.c); it steals
   # what it translates. What reaches priority 0 is what Jool handed back
   # to the kernel: nothing of it may be delivered or forwarded. Jool
@@ -79,6 +113,27 @@
     table inet ${names.guard}
     delete table inet ${names.guard}
     table inet ${names.guard} {
+      # DP-G1: only declared clients create translator state. Ahead of
+      # Jool (prerouting -75), so a packet of the gateway host itself, of
+      # a pod or of a hostNetwork pod on it, which never passes the
+      # host's forward chain, is judged here too. The health check sends
+      # from the host's address on this link: echo requests to its
+      # targets only, marked for a pool4 range of its own (DP-G2).
+      set clients {
+        type ipv6_addr; flags interval; auto-merge;
+        ${set clients}
+      }
+      chain clients {
+        type filter hook prerouting priority -300; policy accept;
+        meta nfproto ipv4 accept
+        ip6 daddr != ${cfg.pool6} accept
+        ip6 saddr ${outer6} ip6 daddr & ::ffff:ffff { ${lib.concatStringsSep ", " targets6} } icmpv6 type echo-request meta mark set ${toString healthMark} accept
+        ip6 saddr @clients accept
+        # an error about an open flow comes from a router on the path;
+        # it opens no flow (the host's table let it pass as `related`)
+        icmpv6 type { ${errors6} } accept
+        counter drop comment "guard-undeclared"
+      }
       chain leftover {
         type filter hook prerouting priority 0; policy drop;
         iifname "${inside}" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
@@ -149,6 +204,11 @@
     inherit (cfg) pool6;
     inherit (cfg.health) targets quorum down up resume;
     inherit netns;
+    # DP-G2: one fixed ICMP id per target, so the check holds one
+    # mapping per target for good and needs no free id
+    firstId = 1000;
+    # the one source the namespace lets the check use
+    source = outer6;
     inherit (names) guard;
     restart = "${names.nat64.jool}.service";
     hosts = "/run/${names.nat64.runtime}/ipv4only.hosts";
@@ -279,7 +339,7 @@ in {
         message = "nat-gateway: health target(s) ${toString privateTargets} are not public IPv4 addresses: the translator refuses them (`nat64-private`), so the gateway would never be healthy (specs/gateway.md §14.3)";
       }
       {
-        # specs/design-gateway.md I7
+        # specs/gateway.md I7
         assertion = overBound == [];
         message = "nat-gateway: ${lib.concatMapStringsSep ", " (entry: entry.name) overBound}: newFlowsBurst + newFlows x ${toString udpTimeout} s is more than the ${toString pool4Ports} ports pool4 has per protocol; one source /64 could fill the pool (specs/gateway.md §17 G4)";
       }
@@ -314,6 +374,31 @@ in {
       # D73: this link's hosts may reach a fabric's addresses through
       # this machine (routed-fabric's guard reads the fact)
       fabricInside = [names.nat64.host];
+    };
+    # The shared guards (lib/guards). The forward table (DP-H1): the
+    # gateway forwards into its translator and from it out by its
+    # uplinks; `inet nat64` judges who may. Its table is verified
+    # (DP-H3).
+    clanServices.guards = {
+      enable = true;
+      tables = ["inet ${table}"];
+      forward = {
+        groups = {
+          translator = [host];
+          inherit (cfg) uplinks;
+          any = ["*"];
+        };
+        allow = [
+          {
+            from = "any";
+            to = "translator";
+          }
+          {
+            from = "translator";
+            to = "uplinks";
+          }
+        ];
+      };
     };
 
     environment.systemPackages = [
@@ -352,6 +437,10 @@ in {
             type ipv6_addr; flags interval; auto-merge;
             ${set (lib.concatMap (client: client.sources) cfg.custom)}
           }
+          set beacon {
+            type ipv6_addr; flags interval; auto-merge;
+            ${set beaconSources}
+          }
           ${ranges.sets}
           # One entry per source /64 (specs/gateway.md §17, G5), forgotten
           # after a minute of quiet. The source sets above merge what
@@ -366,7 +455,7 @@ in {
             '')
             cfg.custom}
 
-          # specs/design-gateway.md §3.3: policy before translation. What
+          # specs/gateway.md: policy before translation. What
           # can be refused while the packet is IPv6 is refused here, and
           # what comes back out of the namespace is checked against what
           # a translator may emit.
@@ -441,8 +530,9 @@ in {
           }
           chain input {
             type filter hook input priority -10; policy accept;
-            # the health beacon answers declared clients only (G24)
-            ip6 daddr ${outer6} meta l4proto { tcp, udp } th dport ${toString beaconPort} ${undeclared} counter drop comment "beacon-undeclared"
+            # the health beacon answers the /64 of a declared client
+            # (G24, DP-G4): it names the /96 and translates nothing
+            ip6 daddr ${outer6} meta l4proto { tcp, udp } th dport ${toString beaconPort} ip6 saddr != @beacon counter drop comment "beacon-undeclared"
             # the answers to the health check's own pings
             iifname "${host}" meta nfproto ipv6 ct state established,related accept
             iifname "${host}" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
@@ -465,7 +555,7 @@ in {
       ifstate.settings = {
         interfaces.${host} = {
           addresses = [
-            "192.0.0.1/30"
+            "${outer4}/29"
             "fd64::1/64"
           ];
           link = {
@@ -478,7 +568,7 @@ in {
         namespaces.${netns} = {
           interfaces.${inside} = {
             addresses = [
-              "${inner4}/30"
+              "${inner4}/29"
               "${inner6}/64"
             ];
             link = {
@@ -495,7 +585,7 @@ in {
             }
             {
               to = "0.0.0.0/0";
-              via = "192.0.0.1";
+              via = outer4;
             }
             # The second layer under the guard: a packet to pool6 that
             # Jool did not translate ends here, never back on the link
@@ -517,6 +607,26 @@ in {
     systemd.services = {
       # I22: the links come up behind loaded tables
       ifstate.after = ["nftables.service"];
+      # DP-G3, born guarded: the namespace exists with its guard, and
+      # with forwarding off, before IfState puts a link into it. IfState
+      # adopts a namespace that exists (same inode, ruleset kept), so an
+      # apply changes nothing here.
+      "${names.nat64.jool}-born" = {
+        description = "The ${netns} namespace is born with its guard (DP-G3)";
+        requiredBy = ["ifstate.service"];
+        before = ["ifstate.service"];
+        after = ["nftables.service"];
+        path = [pkgs.iproute2 pkgs.nftables pkgs.procps];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          [ -e /run/netns/${netns} ] || ip netns add ${netns}
+          ip netns exec ${netns} nft -f ${guard}
+          ip netns exec ${netns} sysctl -q -w net.ipv4.conf.all.forwarding=0 net.ipv6.conf.all.forwarding=0
+        '';
+      };
       # Ordered after the network transaction and restarted by it
       # (PartOf: a namespace made again gets its guard and instance
       # back), but it never starts one: no Wants or Requires, so a
@@ -573,21 +683,31 @@ in {
           fi
           # G3: pool4 is checked at every start, not only when the
           # instance is made: a start killed half way or one failed `add`
-          # left Jool on its fallback of a few thousand ports. Each
-          # protocol holds exactly the one range, or all are made again.
+          # left Jool on its fallback of a few thousand ports. TCP and UDP
+          # hold exactly the one range. ICMP holds two: the clients' ids
+          # and, by mark, the health check's own (DP-G2). Or all are made
+          # again.
           whole=1
-          for proto in tcp udp icmp; do
+          for proto in tcp udp; do
             entries=$(ip netns exec ${netns} jool pool4 display --$proto --csv --no-headers)
             if [ "$(printf '%s\n' "$entries" | grep -c .)" != 1 ] || ! printf '%s\n' "$entries" | grep -F '192.0.0.2,1100,65535' >/dev/null; then
               whole=0
             fi
           done
+          entries=$(ip netns exec ${netns} jool pool4 display --icmp --csv --no-headers)
+          if [ "$(printf '%s\n' "$entries" | grep -c .)" != 2 ] \
+            || ! printf '%s\n' "$entries" | grep -E '^0,[A-Za-z]+,192\.0\.0\.2,1100,${toString (healthIds.first - 1)}(,|$)' >/dev/null \
+            || ! printf '%s\n' "$entries" | grep -E '^${toString healthMark},[A-Za-z]+,192\.0\.0\.2,${toString healthIds.first},${toString healthIds.last}(,|$)' >/dev/null; then
+            whole=0
+          fi
           if [ "$whole" != 1 ]; then
-            echo "nat64-jool: pool4 is not the one range 192.0.0.2 1100-65535 per protocol: made again"
+            echo "nat64-jool: pool4 is not 192.0.0.2 1100-65535 (TCP, UDP) and 1100-${toString (healthIds.first - 1)} plus the health check's ${toString healthIds.first}-${toString healthIds.last} (ICMP): made again"
             ip netns exec ${netns} jool pool4 flush
-            for proto in tcp udp icmp; do
+            for proto in tcp udp; do
               ip netns exec ${netns} jool pool4 add 192.0.0.2 1100-65535 --$proto
             done
+            ip netns exec ${netns} jool pool4 add 192.0.0.2 1100-${toString (healthIds.first - 1)} --icmp
+            ip netns exec ${netns} jool pool4 add --mark ${toString healthMark} 192.0.0.2 ${toString healthIds.first}-${toString healthIds.last} --icmp
           fi
           # What the limits rest on (I7), and a second layer under the
           # host's masquerade: no flow is opened from the IPv4 side, and

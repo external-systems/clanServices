@@ -27,7 +27,6 @@
     };
     meshGroup = null;
     pools = {};
-    distroDefaults.enable = false;
     coredns = {
       rewrites = [];
       helmValues = {};
@@ -108,13 +107,11 @@
       machineName = "node-1";
       ipv4 = "10.0.0.1";
       ipv6 = "fd00::1";
-      poolBlocks = [];
     }
     {
       machineName = "node-2";
       ipv4 = "10.0.0.2";
       ipv6 = "fd00::2";
-      poolBlocks = ["192.168.9.0/24"];
     }
   ];
 
@@ -200,6 +197,11 @@
           baseManifest
           ;
         kubenixSrc = inputs.kubenix;
+        # the guard policies as the services pass them (DP-K10)
+        guardPolicies = kube.render.mkGuardPolicies {
+          inherit manifestLabels;
+          offLimits = ["2001:db8:a1:0:64::/96"];
+        };
         profile = kube.render.mkCiliumValues {
           inherit settings transportFacts instanceName;
           k8sServiceHost = "kubeapi-test.example.org";
@@ -251,20 +253,10 @@
         "203.0.113.0/28"
         "fd20:99::/64"
       ];
-      serviceSelector."clan.lol/pool" = "ingress";
-      delivery = "external-class";
+      delivery = "shared-bgp";
     };
     coredns.rewrites = ["name suffix svc.test.example.org svc.cluster.local answer auto"];
   });
-
-  # D46: distroDefaults=true keeps the distro's stock CoreDNS for
-  # cluster.local; the bundle skips its own (mode-exclusive) and renders
-  # the legacy coredns-custom ConfigMap for the stock Corefile's import.
-  bundleStock = mkTestBundle (evalSettings {
-    distroDefaults.enable = true;
-    coredns.rewrites = ["name foo.test.example.org kubernetes.default.svc.cluster.local"];
-  });
-  bundleStockObjects = builtins.fromJSON bundleStock.json;
 
   # Assertion helpers.
   failedAssertion = assertions: needle: lib.any (item: !item.assertion && lib.hasInfix needle item.message) assertions;
@@ -503,18 +495,6 @@
       mesh.exposure = "node-port";
     })).json;
 
-  # External exposure bundle (no internal capability needed, D60).
-  bundleExternalObjects =
-    builtins.fromJSON
-    (mkTestBundle (evalSettings {
-      mesh.exposure = "external-load-balancer";
-      mesh.external = {
-        loadBalancerClass = "cloud.example/mesh-lb";
-        dnsName = "mesh.test.example.org";
-        annotations."external-dns.alpha.kubernetes.io/hostname" = "mesh.test.example.org";
-      };
-    })).json;
-
   # BGP ASN collision via the export facts (phase-5 schema).
   fleetExportsAsnCollision = {
     "rke2:prod:server:alpha".kube_cluster =
@@ -563,7 +543,6 @@
             "172.16.1.0/24"
             "fd11:1::/64"
           ];
-          serviceSelector = {};
         };
       };
     "routed-fabric:fleet:member:gw1".routed_fabric = {
@@ -778,20 +757,25 @@
     };
   };
 in {
-  # D78 (specs/design-kube.md §3.4): one clusterwide policy refuses
+  # D78 (specs/kube.md): one clusterwide policy refuses
   # `world` to every pod that is not labelled clan.lol/outside=allow
   # (itself or its namespace); the ClusterMesh API server is labelled;
   # outsidePolicy = false renders no policy.
   test_outsidePolicy = let
     policy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods";
-    off = builtins.fromJSON (mkTestBundleWith {outsidePolicy = false;} baseSettings).json;
+    noOutside = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      outsidePolicy = false;
+    };
+    offBundle = mkTestBundleWith {guardPolicies = noOutside;} baseSettings;
+    off = builtins.fromJSON offBundle.json;
   in {
     expr = {
       inherit (policy) apiVersion;
       inherit (policy.spec) ingressDeny enableDefaultDeny;
       selector = policy.spec.endpointSelector.matchExpressions;
       apiserver = (findObj "Deployment" "clustermesh-apiserver").spec.template.metadata.labels."clan.lol/outside";
-      offRendersNone = lib.all (o: o.kind != "CiliumClusterwideNetworkPolicy") off;
+      offRendersNone = lib.all (o: o.metadata.name != "clan-outside-to-pods") off;
     };
     expected = {
       apiVersion = "cilium.io/v2";
@@ -817,70 +801,160 @@ in {
     };
   };
 
-  # D78 (specs/design-kube.md §3.5): Cilium judges source ranges on
-  # every front; the admission policies refuse a Service that would
-  # answer every source and fill in the default ranges; null renders none.
-  # The default ranges are the defaults only; an allowed source beyond
-  # them (a fabric origin, nodePorts.allowedSources) is never default.
-  test_serviceSources = let
-    sources = {
-      defaults = [
-        "10.0.0.1/32"
-        "fd00::1/128"
-        "10.1.0.0/16"
-      ];
-      allowed = [
-        "10.0.0.1/32"
-        "fd00::1/128"
-        "10.1.0.0/16"
-        "192.0.2.0/24"
-      ];
+  # DP-K7, DP-K10, DP-K17: the guard policies are one list with two
+  # forms: an API object in the bundle and a whole object for a file on
+  # every node. No pod sends to a cloud's metadata address or to a range
+  # another service marks as off limits; `outsideIngress.policy = false`
+  # never removes that one.
+  test_guardPolicies = let
+    policies = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      offLimits = ["2001:db8:a1:0:64::/96"];
     };
-    objs = builtins.fromJSON (mkTestBundleWith {serviceSources = sources;} baseSettings).json;
-    find = kind: lib.findFirst (o: o.kind == kind && o.metadata.name == "clan-service-sources") null objs;
-    vap = find "ValidatingAdmissionPolicy";
-    map' = find "MutatingAdmissionPolicy";
-    cel = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16']";
-    celAllowed = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16', '192.0.2.0/24']";
+    files = map kube.render.guardPolicyObject policies;
+    offLimits = findObj "CiliumClusterwideNetworkPolicy" "clan-pods-off-limits";
+    withoutOutside = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      outsidePolicy = false;
+    };
   in {
     expr = {
-      flag = ciliumConfig."bpf-lb-source-range-all-types";
-      kinds = map (o: o.kind) (lib.filter (o: o.metadata.name == "clan-service-sources") objs);
-      allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
-      validations = builtins.length vap.spec.validations;
-      failClosed = [
-        vap.spec.failurePolicy
-        map'.spec.failurePolicy
-      ];
-      patch = (builtins.head map'.spec.mutations).jsonPatch.expression;
-      exempt = map (e: e.key) (find "ValidatingAdmissionPolicyBinding").spec.matchResources.namespaceSelector.matchExpressions;
-      deny = (find "ValidatingAdmissionPolicyBinding").spec.validationActions;
-      noneByDefault = lib.all (o: o.metadata.name != "clan-service-sources") bundleObjects;
+      names = map (policy: policy.name) policies;
+      files = map (object: {inherit (object) apiVersion kind;} // {inherit (object.metadata) name;}) files;
+      # the file and the API object say the same
+      sameSpec = (lib.findFirst (object: object.metadata.name == "clan-pods-off-limits") null files).spec == offLimits.spec;
+      inherit (offLimits.spec) egressDeny enableDefaultDeny endpointSelector;
+      alwaysThere = map (policy: policy.name) withoutOutside;
     };
     expected = {
-      flag = "true";
-      kinds = [
-        "MutatingAdmissionPolicy"
-        "MutatingAdmissionPolicyBinding"
-        "ValidatingAdmissionPolicy"
-        "ValidatingAdmissionPolicyBinding"
+      names = ["clan-outside-to-pods" "clan-pods-off-limits"];
+      files = [
+        {
+          apiVersion = "cilium.io/v2";
+          kind = "CiliumClusterwideNetworkPolicy";
+          name = "clan-outside-to-pods";
+        }
+        {
+          apiVersion = "cilium.io/v2";
+          kind = "CiliumClusterwideNetworkPolicy";
+          name = "clan-pods-off-limits";
+        }
       ];
-      allowed = celAllowed;
-      validations = 4;
-      failClosed = [
-        "Fail"
-        "Fail"
-      ];
-      patch = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${cel}}]";
-      exempt = [
-        "clan.lol/service-sources"
-        "kubernetes.io/metadata.name"
-      ];
-      deny = ["Deny"];
+      sameSpec = true;
+      egressDeny = [{toCIDR = ["169.254.169.254/32" "fd00:ec2::254/128" "2001:db8:a1:0:64::/96"];}];
+      enableDefaultDeny = {
+        ingress = false;
+        egress = false;
+      };
+      endpointSelector = {};
+      alwaysThere = ["clan-pods-off-limits"];
+    };
+  };
+
+  # DP-K25, DP-K8: the BPF ip-masq-agent's ConfigMap: a pod keeps its
+  # own address toward the listed ranges only; null renders none.
+  test_ipMasqAgent = let
+    objs = builtins.fromJSON (mkTestBundleWith {nonMasqueradeCIDRs = ["10.0.0.0/8" "fd10::/16" "198.19.0.0/16"];} baseSettings).json;
+    config = lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "ip-masq-agent") null objs;
+  in {
+    expr = {
+      inherit (config.metadata) namespace;
+      config = builtins.fromJSON config.data.config;
+      agent = ciliumConfig."enable-ip-masq-agent" or null;
+      noneByDefault = lib.all (o: o.metadata.name != "ip-masq-agent") bundleObjects;
+    };
+    expected = {
+      namespace = "kube-system";
+      config.nonMasqueradeCIDRs = ["10.0.0.0/8" "fd10::/16" "198.19.0.0/16"];
+      agent = "true";
       noneByDefault = true;
     };
   };
 
+  # D78, DP-K2, DP-K3, DP-K4, DP-K13, DP-K15, DP-K21, DP-S4: the admission
+  # policies. Cilium judges source ranges on every front; the policies
+  # refuse a Service that would answer every source, fill in the default
+  # ranges, set the traffic policy to Local, keep a requested address in
+  # its pool and allow only listed Cilium annotations. Bound in every
+  # namespace. null renders none.
+  test_serviceSources = let
+    sources = {
+      defaults = [
+        "198.19.0.0/16"
+        "10.1.0.0/16"
+      ];
+      allowed = [
+        "198.19.0.0/16"
+        "10.1.0.0/16"
+        "192.0.2.0/24"
+      ];
+    };
+    bundle =
+      mkTestBundleWith {
+        serviceSources = sources;
+        admissionPools = {
+          public = {
+            blocks = ["203.0.113.0/28"];
+            public = true;
+          };
+          test-fabric = {
+            blocks = ["172.16.1.0/24"];
+            public = false;
+          };
+        };
+        refuseHelmCharts = true;
+      }
+      baseSettings;
+    objs = builtins.fromJSON bundle.json;
+    named = name: kind: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objs;
+    policies = lib.filter (o: lib.hasSuffix "AdmissionPolicy" o.kind) objs;
+    bindings = lib.filter (o: lib.hasSuffix "AdmissionPolicyBinding" o.kind) objs;
+    vap = named "clan-service-sources" "ValidatingAdmissionPolicy";
+    variable = name: (lib.findFirst (v: v.name == name) null vap.spec.variables).expression;
+    patchOf = name: (builtins.head (named name "MutatingAdmissionPolicy").spec.mutations).jsonPatch.expression;
+    rulesOf = name: builtins.head (named name "ValidatingAdmissionPolicy").spec.matchConstraints.resourceRules;
+  in {
+    expr = {
+      flag = ciliumConfig."bpf-lb-source-range-all-types";
+      policies = lib.sort builtins.lessThan (map (o: "${o.kind}/${o.metadata.name}") policies);
+      allowed = variable "allowed";
+      pools = variable "pools";
+      validations = builtins.length vap.spec.validations;
+      failClosed = lib.unique (map (o: o.spec.failurePolicy) policies);
+      ranges = patchOf "clan-service-sources";
+      local = patchOf "clan-service-local";
+      # bound in every namespace: no binding carries a selector
+      everyNamespace = lib.all (o: !(o.spec ? matchResources)) bindings && builtins.length bindings == builtins.length policies;
+      deny = lib.unique (map (o: o.spec.validationActions) (lib.filter (o: o.kind == "ValidatingAdmissionPolicyBinding") objs));
+      publicMayTakeAnyRange = lib.any (v: lib.hasInfix "variables.pool in ['public'] ||" v.expression) vap.spec.validations;
+      pods = (rulesOf "clan-cilium-annotations").resources;
+      helm = (rulesOf "clan-no-helm-charts").apiGroups;
+      noneByDefault = lib.all (o: o.metadata.name != "clan-service-sources") bundleObjects;
+    };
+    expected = {
+      flag = "true";
+      policies = [
+        "MutatingAdmissionPolicy/clan-service-local"
+        "MutatingAdmissionPolicy/clan-service-sources"
+        "ValidatingAdmissionPolicy/clan-cilium-annotations"
+        "ValidatingAdmissionPolicy/clan-no-helm-charts"
+        "ValidatingAdmissionPolicy/clan-service-sources"
+      ];
+      allowed = "['198.19.0.0/16', '10.1.0.0/16', '192.0.2.0/24']";
+      pools = "{'public': ['203.0.113.0/28'], 'test-fabric': ['172.16.1.0/24']}";
+      validations = 7;
+      failClosed = ["Fail"];
+      # DP-K13: the defaults name no member
+      ranges = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ['198.19.0.0/16', '10.1.0.0/16']}]";
+      local = "[JSONPatch{op: 'add', path: '/spec/externalTrafficPolicy', value: 'Local'}]";
+      everyNamespace = true;
+      deny = [["Deny"]];
+      publicMayTakeAnyRange = true;
+      pods = ["pods" "namespaces"];
+      helm = ["helm.cattle.io"];
+      noneByDefault = true;
+    };
+  };
   test_ciliumValues_nativeAndMtu = {
     expr = {
       inherit
@@ -912,8 +986,9 @@ in {
       inherit (ciliumValues.nodeIPAM) enabled;
     };
     expected = {
-      defaultLBServiceIPAM = "nodeipam";
-      enabled = true;
+      # DP-K21: LB-IPAM pools only
+      defaultLBServiceIPAM = "lbipam";
+      enabled = false;
     };
   };
 
@@ -962,14 +1037,14 @@ in {
     expected = true;
   };
 
-  # Node IPAM (D41) is patched into the rendered cilium-config ConfigMap.
+  # DP-K21: Node IPAM is off in the rendered cilium-config ConfigMap.
   test_bundleNodeIpamInConfigMap = {
     expr = {
       inherit (ciliumConfig) enable-node-ipam default-lb-service-ipam;
     };
     expected = {
-      enable-node-ipam = "true";
-      default-lb-service-ipam = "nodeipam";
+      enable-node-ipam = "false";
+      default-lb-service-ipam = "lbipam";
     };
   };
 
@@ -1025,33 +1100,21 @@ in {
     };
   };
 
-  # Auto per-machine node pools (join /32+/128 + poolBlocks) and declared
-  # cluster-global pools render as CiliumLoadBalancerIPPool CRs (D8).
+  # DP-K21: only declared pools (and the fabric pool) render as
+  # CiliumLoadBalancerIPPool CRs: no pool of a node's own addresses. A
+  # Service draws from a pool by the label clan.lol/pool = <pool name>.
   test_bundlePools = {
     expr = let
       objects = builtins.fromJSON bundleWithPools.json;
-      find = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objects;
-      node1 = find "CiliumLoadBalancerIPPool" "node-1";
-      node2 = find "CiliumLoadBalancerIPPool" "node-2";
-      ingress = find "CiliumLoadBalancerIPPool" "ingress";
+      pools = lib.filter (o: o.kind == "CiliumLoadBalancerIPPool") objects;
+      ingress = lib.findFirst (o: o.metadata.name == "ingress") null pools;
     in {
-      node1Blocks = node1.spec.blocks;
-      node2Blocks = node2.spec.blocks;
-      node1Selector = node1.spec.serviceSelector.matchLabels;
+      names = lib.sort builtins.lessThan (map (o: o.metadata.name) pools);
       ingressBlocks = ingress.spec.blocks;
       ingressSelector = ingress.spec.serviceSelector.matchLabels;
     };
     expected = {
-      node1Blocks = [
-        {cidr = "10.0.0.1/32";}
-        {cidr = "fd00::1/128";}
-      ];
-      node2Blocks = [
-        {cidr = "10.0.0.2/32";}
-        {cidr = "fd00::2/128";}
-        {cidr = "192.168.9.0/24";}
-      ];
-      node1Selector."clan.lol/pool" = "node-1";
+      names = ["ingress" "test-fabric"];
       ingressBlocks = [
         {cidr = "203.0.113.0/28";}
         {cidr = "fd20:99::/64";}
@@ -1108,42 +1171,6 @@ in {
       legacyAbsent = true;
       replicas = 2;
       dnsPolicy = "Default";
-    };
-  };
-
-  # D46 mode exclusivity: distroDefaults=true keeps the distro CoreDNS —
-  # the bundle renders NO cluster.local CoreDNS (Deployment/Service) and
-  # keeps the legacy coredns-custom ConfigMap for the stock Corefile's
-  # import path.
-  test_bundleCoreDNSSkippedUnderDistroDefaults = {
-    expr = let
-      deploy =
-        lib.findFirst (
-          o: o.kind == "Deployment" && o.metadata.name == "coredns"
-        )
-        null
-        bundleStockObjects;
-      svc =
-        lib.findFirst (
-          o: o.kind == "Service" && o.metadata.name == "kube-dns"
-        )
-        null
-        bundleStockObjects;
-      legacyCm =
-        lib.findFirst (
-          o: o.kind == "ConfigMap" && o.metadata.name == "coredns-custom"
-        )
-        null
-        bundleStockObjects;
-    in {
-      deployAbsent = deploy == null;
-      svcAbsent = svc == null;
-      legacyContent = legacyCm.data."test.override" or null;
-    };
-    expected = {
-      deployAbsent = true;
-      svcAbsent = true;
-      legacyContent = "rewrite name foo.test.example.org kubernetes.default.svc.cluster.local";
     };
   };
 
@@ -1304,36 +1331,69 @@ in {
     };
   };
 
-  # Pool assertions (D8): overlap, scope⇒mode, floating coverage, name
-  # collisions with auto node pools.
+  # Pool assertions (D8, DP-K21): overlap, a node's own address, the
+  # removed deliveries, floating coverage.
   test_poolOverlapAssertion = {
     expr = failedAssertion (kube.assertions.mkPoolAssertions {
       inherit instanceName members;
       ciliumId = 1;
       settings = evalSettings {
-        pools.bad = {
-          blocks = ["10.0.0.1/32"];
-          serviceSelector."clan.lol/pool" = "bad";
-          delivery = "external-class";
+        pools.one = {
+          blocks = ["198.51.100.0/28"];
+          delivery = "shared-bgp";
+        };
+        pools.two = {
+          blocks = ["198.51.100.8/29"];
+          delivery = "shared-bgp";
         };
       };
     }) "overlapping pool blocks";
     expected = true;
   };
 
-  test_poolScopeModeAssertion = {
-    expr = failedAssertion (kube.assertions.mkPoolAssertions {
-      inherit instanceName members;
-      ciliumId = 1;
-      settings = evalSettings {
-        pools.bound = {
-          blocks = ["198.51.100.0/28"];
-          serviceSelector."clan.lol/pool" = "bound";
-          delivery = "node-fate-bound";
+  # DP-K21: a Service on a node's own address takes the node's ports
+  # past its firewall; no pool block may hold one.
+  test_poolHoldsNodeAddress = let
+    with' = blocks:
+      failedAssertion (kube.assertions.mkPoolAssertions {
+        inherit instanceName members;
+        ciliumId = 1;
+        nodeAddresses = ["10.0.0.1/32" "fd00::1/128" "192.168.1.2/32"];
+        settings = evalSettings {
+          pools.nodes = {
+            inherit blocks;
+            delivery = "shared-bgp";
+          };
         };
-      };
-    }) "node-fate-bound delivery is per-machine scope";
-    expected = true;
+      }) "holds a node's own address";
+  in {
+    expr = {
+      exact = with' ["10.0.0.1/32"];
+      inside = with' ["192.168.1.0/24"];
+      v6 = with' ["fd00::/64"];
+      free = with' ["198.51.100.0/28"];
+    };
+    expected = {
+      exact = true;
+      inside = true;
+      v6 = true;
+      free = false;
+    };
+  };
+
+  # DP-K21: the deliveries that needed Node IPAM or a cloud controller
+  # are gone: the option type refuses them.
+  test_poolScopeModeAssertion = {
+    expr = map (delivery:
+      (builtins.tryEval (builtins.deepSeq
+        (evalSettings {
+          pools.bound = {
+            blocks = ["198.51.100.0/28"];
+            inherit delivery;
+          };
+        }).pools
+        true)).success) ["node-fate-bound" "external-class" "shared-bgp"];
+    expected = [false false true];
   };
 
   test_poolFloatingCoverageAssertion = {
@@ -1343,7 +1403,6 @@ in {
       settings = evalSettings {
         pools.float = {
           blocks = ["198.51.100.16/28"];
-          serviceSelector."clan.lol/pool" = "float";
           delivery = "floating";
           candidates = [
             "node-1"
@@ -1355,29 +1414,27 @@ in {
     expected = true;
   };
 
+  # No pool is made for a machine any more, so a pool may carry a
+  # machine's name.
   test_poolNameCollisionAssertion = {
-    expr = failedAssertion (kube.assertions.mkPoolAssertions {
+    expr = lib.filter (item: !item.assertion) (kube.assertions.mkPoolAssertions {
       inherit instanceName members;
       ciliumId = 1;
       settings = evalSettings {
         pools.node-1 = {
           blocks = ["198.51.100.32/28"];
-          serviceSelector."clan.lol/pool" = "node-1";
           delivery = "shared-bgp";
         };
       };
-    }) "collide with auto per-machine node pools";
-    expected = true;
+    });
+    expected = [];
   };
 
-  test_distroDefaultsOffByDefault = {
-    expr = baseSettings.distroDefaults.enable;
+  # DP-K12, DP-K15: `distroDefaults` is gone; the cluster interface
+  # does not know it.
+  test_noDistroDefaultsOption = {
+    expr = baseSettings ? distroDefaults || (builtins.tryEval (builtins.deepSeq (evalSettings {distroDefaults.enable = true;}) true)).success;
     expected = false;
-  };
-
-  test_distroDefaultsOptIn = {
-    expr = (evalSettings {distroDefaults.enable = true;}).distroDefaults.enable;
-    expected = true;
   };
 
   test_bootstrapApplyOnByDefault = {
@@ -2115,6 +2172,8 @@ in {
   test_fleetChecksCleanTreePasses = {
     expr = lib.mapAttrs (_: c: c.assertion) fleetChecksPass;
     expected = {
+      edge-entry-one-owner = true;
+      fleet-schema-versions = true;
       kube-cluster-meshed-cidr-overlap = true;
       kube-cluster-mesh-group-fabric = true;
       kube-cluster-mesh-group-uniformity = true;
@@ -2126,6 +2185,48 @@ in {
       kube-cluster-unique-bgp-asns = true;
       kube-cluster-unique-cilium-ids = true;
       kube-cluster-unique-names = true;
+    };
+  };
+
+  # DP-E1, DP-E2: a fleet whose machines carry exports of two schema
+  # versions does not evaluate; an entry address has one owner.
+  test_fleetCheckSchemaAndEntries = let
+    mixed = kube.mkFleetChecks clanLib {
+      "edge:a:border:b1".edge = {
+        schemaVersion = 1;
+        entries.web.addresses = ["203.0.113.0/28"];
+      };
+      "edge:b:border:b2".edge = {
+        schemaVersion = 2;
+        entries.other.addresses = ["203.0.113.8/29"];
+      };
+      "routed-fabric:mesh:leaf:b1".node_transport.schemaVersion = 1;
+    };
+    clean = kube.mkFleetChecks clanLib {
+      "edge:a:border:b1".edge = {
+        schemaVersion = 1;
+        entries.web.addresses = ["203.0.113.0/28"];
+      };
+      # the same instance on another border: one owner
+      "edge:a:border:b2".edge = {
+        schemaVersion = 1;
+        entries.web.addresses = ["203.0.113.0/28"];
+      };
+    };
+  in {
+    expr = {
+      versions = mixed.fleet-schema-versions.assertion;
+      names = lib.hasInfix "edge:b:border:b2: edge has schema version 2" mixed.fleet-schema-versions.message;
+      owners = mixed.edge-entry-one-owner.assertion;
+      cleanVersions = clean.fleet-schema-versions.assertion;
+      cleanOwners = clean.edge-entry-one-owner.assertion;
+    };
+    expected = {
+      versions = false;
+      names = true;
+      owners = false;
+      cleanVersions = true;
+      cleanOwners = true;
     };
   };
 
@@ -2247,7 +2348,7 @@ in {
     };
     expected = {
       etcSource = "/nix/store/fake-bundle.yaml";
-      after = ["k3s.service"];
+      after = ["k3s.service" "kube-cluster-test-image-digest-aliases.service"];
       requires = ["k3s.service"];
       restartTriggers = ["/nix/store/deployed-bundle.yaml"];
       Type = "oneshot";
@@ -2536,7 +2637,6 @@ in {
         (mkTestBundle (evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
             owner = "node-1";
           };
@@ -2649,7 +2749,6 @@ in {
           bgp.enable = false;
           pools.public = {
             blocks = ["203.0.113.0/28"];
-            serviceSelector."clan.lol/pool" = "public";
             delivery = "shared-bgp";
           };
         };
@@ -2812,32 +2911,11 @@ in {
     };
   };
 
-  # External exposure wins on every overlay: explicit non-clan class +
-  # dnsName (DNS only), provider annotations, no internal capability or
-  # pool draw needed, ETP Local.
+  # The provider's balancer as a mesh exposure is gone (part 2 §3.2): the
+  # option type refuses it.
   test_clustermeshExternalExposure = {
-    expr = let
-      d = findObjKind bundleExternalObjects "Deployment" "clustermesh-apiserver";
-      s = findObjKind bundleExternalObjects "Service" "clustermesh-apiserver";
-    in {
-      type = s.spec.type;
-      etp = s.spec.externalTrafficPolicy;
-      class = s.spec.loadBalancerClass;
-      dnsAnnotation = s.metadata.annotations."external-dns.alpha.kubernetes.io/hostname";
-      noLbipam = !(s.metadata.annotations ? "lbipam.cilium.io/ips");
-      replicas = d.spec.replicas;
-      # the provider's balancer: its sources are the operator's (day-2)
-      noRanges = !(s.spec ? loadBalancerSourceRanges);
-    };
-    expected = {
-      type = "LoadBalancer";
-      etp = "Local";
-      class = "cloud.example/mesh-lb";
-      dnsAnnotation = "mesh.test.example.org";
-      noLbipam = true;
-      replicas = 2;
-      noRanges = true;
-    };
+    expr = (builtins.tryEval (builtins.deepSeq (evalSettings {mesh.exposure = "external-load-balancer";}).mesh true)).success;
+    expected = false;
   };
 
   # The peer remote configs: one cilium-clustermesh + cilium-kvstoremesh
@@ -2950,31 +3028,6 @@ in {
         internalLoadBalancer = false;
         nodePort = true;
       };
-      # external without a non-clan class.
-      externalNoClass = meshThrows {
-        exposure = "external-load-balancer";
-      };
-      # external with a clan class.
-      externalClanClass = meshThrows {
-        exposure = "external-load-balancer";
-        mesh.external = {
-          loadBalancerClass = "io.cilium/bgp-control-plane";
-          dnsName = "mesh.test.example.org";
-        };
-      };
-      # external without a dnsName.
-      externalNoDns = meshThrows {
-        exposure = "external-load-balancer";
-        mesh.external.loadBalancerClass = "cloud.example/mesh-lb";
-      };
-      # external with a LITERAL IP dnsName (DNS only).
-      externalIpDns = meshThrows {
-        exposure = "external-load-balancer";
-        mesh.external = {
-          loadBalancerClass = "cloud.example/mesh-lb";
-          dnsName = "203.0.113.10";
-        };
-      };
       # explicit internal LB without the fabric pool.
       internalNoPool = meshThrowsWithTransport {exposure = "internal-load-balancer";} {
         internalLoadBalancer = true;
@@ -2983,10 +3036,6 @@ in {
     };
     expected = {
       internalNotCapable = true;
-      externalNoClass = true;
-      externalClanClass = true;
-      externalNoDns = true;
-      externalIpDns = true;
       internalNoPool = true;
     };
   };
@@ -3028,7 +3077,7 @@ in {
       nativeRouteExchange = nativeProfile.routeExchange;
     };
     expected = {
-      nativeMtu = 1404; # the minimum interface MTU
+      nativeMtu = 1388; # 16 under the minimum interface MTU (1404), DP-F16
       nativeDevices = [
         "wg-fleet-1"
         "wg-fleet-2"
@@ -3310,7 +3359,6 @@ in {
         settings = evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
           };
         };
@@ -3321,7 +3369,6 @@ in {
         settings = evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
             owner = "not-a-member";
           };
@@ -3333,7 +3380,6 @@ in {
         settings = evalSettings {
           pools."pub-v4" = {
             blocks = ["198.51.100.0/28"];
-            serviceSelector."clan.lol/pool" = "pub-v4";
             delivery = "node-bgp";
             owner = "node-1";
           };
@@ -3587,6 +3633,216 @@ in {
 
   # The Cilium chart writes `controller-group-metrics` as a plain scalar
   # on the lines after its key (agent metrics on). The reader folds it.
+  # specs/host-services.md §8: what one cluster reads from the fleet's
+  # `host_service` exports. A scraper that is a node opens no pod (a
+  # node's host reaches every pod already); a machine with no fabric
+  # role, two endpoints on one port and two of one name are errors.
+  test_hostServiceResolve = let
+    transport = index: {
+      schemaVersion = 1;
+      ipv4 = "192.168.77.${toString index}";
+      ipv6 = "fd00:77::${toString index}";
+    };
+    resolved = kube.hostServices.resolve {
+      inherit clanLib;
+      clusterName = "k3s";
+      members = ["alpha" "beta"];
+      exports = {
+        "routed-fabric:mesh:leaf:mon".node_transport = transport 3;
+        "routed-fabric:mesh:spine:alpha".node_transport = transport 1;
+        "app:apps:default:mon".host_service = {
+          scrape = {
+            clusters = ["k3s"];
+            nodePorts = [9100];
+            podPorts = [8080];
+          };
+          endpoints.remote-write = {
+            port = 9090;
+            protocol = "tcp";
+            kind = "host";
+            fromClusters = ["k3s" "other"];
+          };
+        };
+        "app:apps:default:alpha".host_service = {
+          scrape = {
+            clusters = ["k3s"];
+            nodePorts = [];
+            podPorts = [9999];
+          };
+          endpoints.remote-write = {
+            port = 9191;
+            protocol = "tcp";
+            kind = "host";
+            fromClusters = ["k3s"];
+          };
+        };
+        "app:apps:default:lost".host_service = {
+          scrape = {
+            clusters = ["other"];
+            nodePorts = [1];
+            podPorts = [];
+          };
+          endpoints.stray = {
+            port = 7;
+            protocol = "udp";
+            kind = "host";
+            fromClusters = ["k3s"];
+          };
+        };
+      };
+    };
+  in {
+    expr = {
+      scrapers = map (scraper: scraper.machine) resolved.scrapers;
+      inherit (resolved) podScrapers podPorts;
+      endpoints =
+        map (endpoint: "${endpoint.machine}:${endpoint.name}:${toString endpoint.port}:${
+          if endpoint.onNode
+          then "node"
+          else "member"
+        }")
+        resolved.endpoints;
+      inherit (resolved) withoutFabric duplicates;
+    };
+    expected = {
+      scrapers = ["alpha" "mon"];
+      # alpha is a node: its host reaches every pod already
+      podScrapers = ["192.168.77.3/32" "fd00:77::3/128"];
+      podPorts = [8080];
+      endpoints = ["alpha:remote-write:9191:node" "lost:stray:7:member" "mon:remote-write:9090:member"];
+      withoutFabric = ["'lost' offers 'stray' to k3s and holds no routed-fabric role"];
+      duplicates = ["two host endpoints are named 'remote-write': the name is the namespace label clan.lol/to-remote-write"];
+    };
+  };
+
+  # DP-K20 (specs/host-services.md §3): the three scrape objects are
+  # rendered together or not at all; the guard's exception alone would
+  # open every pod to the scraper. DP-K24: one egress deny per endpoint,
+  # by the NAMESPACE label; a service on a node is `host` and
+  # `remote-node`, one on a member its loopback.
+  test_hostServiceGuards = let
+    scrapers = ["192.168.77.3/32" "fd00:77::3/128"];
+    with' = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      podScrapers = scrapers;
+      podPorts = [8080 9100];
+      hostEndpoints = [
+        {
+          name = "remote-write";
+          port = 9090;
+          protocol = "tcp";
+          onNode = false;
+          address = {
+            ipv4 = "192.168.77.3";
+            ipv6 = "fd00:77::3";
+          };
+        }
+        {
+          name = "node-app";
+          port = 9191;
+          protocol = "tcp";
+          onNode = true;
+          address = {
+            ipv4 = "192.168.77.1";
+            ipv6 = "fd00:77::1";
+          };
+        }
+      ];
+    };
+    by = name: lib.findFirst (policy: policy.name == name) null with';
+    plain = kube.render.mkGuardPolicies {inherit manifestLabels;};
+    noOutside = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      outsidePolicy = false;
+      podScrapers = scrapers;
+      podPorts = [8080];
+    };
+  in {
+    expr = {
+      names = map (policy: policy.name) with';
+      guard = (by "clan-outside-to-pods").spec.ingressDeny;
+      labelled = (by "clan-scrape-pods").spec.ingressDeny;
+      inherit ((builtins.head (builtins.head (by "clan-scrape-ports").spec.ingressDeny).toPorts)) ports;
+      ping = (builtins.elemAt (by "clan-scrape-ports").spec.ingressDeny 1) ? icmps;
+      member = (by "clan-host-service-remote-write").spec.egressDeny;
+      node = map (rule: rule.toEntities) (by "clan-host-service-node-app").spec.egressDeny;
+      namespaceOnly = map (expression: expression.key) (by "clan-host-service-remote-write").spec.endpointSelector.matchExpressions;
+      plainNames = map (policy: policy.name) plain;
+      plainGuard = (builtins.head plain).spec.ingressDeny;
+      # without the guard there is nothing to make an exception in
+      noOutsideNames = map (policy: policy.name) noOutside;
+      gaps = kube.hostServices.outsidePorts [1 65535];
+    };
+    expected = {
+      names = ["clan-outside-to-pods" "clan-scrape-pods" "clan-scrape-ports" "clan-host-service-remote-write" "clan-host-service-node-app" "clan-pods-off-limits"];
+      guard = [
+        {
+          fromCIDRSet = [
+            {
+              cidr = "0.0.0.0/0";
+              except = ["192.168.77.3/32"];
+            }
+            {
+              cidr = "::/0";
+              except = ["fd00:77::3/128"];
+            }
+          ];
+        }
+      ];
+      labelled = [{fromCIDR = scrapers;}];
+      ports = [
+        {
+          port = "1";
+          endPort = 8079;
+          protocol = "TCP";
+        }
+        {
+          port = "8081";
+          endPort = 9099;
+          protocol = "TCP";
+        }
+        {
+          port = "9101";
+          endPort = 65535;
+          protocol = "TCP";
+        }
+        {
+          port = "1";
+          endPort = 65535;
+          protocol = "UDP";
+        }
+      ];
+      ping = true;
+      member = [
+        {
+          toCIDR = ["192.168.77.3/32" "fd00:77::3/128"];
+          toPorts = [
+            {
+              ports = [
+                {
+                  port = "9090";
+                  protocol = "TCP";
+                }
+              ];
+            }
+          ];
+        }
+      ];
+      node = [["host" "remote-node"]];
+      namespaceOnly = ["io.cilium.k8s.namespace.labels.clan.lol/to-remote-write"];
+      plainNames = ["clan-outside-to-pods" "clan-pods-off-limits"];
+      plainGuard = [{fromEntities = ["world"];}];
+      noOutsideNames = ["clan-pods-off-limits"];
+      gaps = [
+        {
+          port = "2";
+          endPort = 65534;
+          protocol = "TCP";
+        }
+      ];
+    };
+  };
+
   test_yamlPlainScalarOverLines = {
     expr = (import ../yaml.nix {inherit lib;}).fromYAML "data:\n  a: \"1\"\n  groups:\n    one\n    two\n  # a comment\n  b: x\nkind: ConfigMap\n";
     expected = {
@@ -3598,45 +3854,41 @@ in {
       kind = "ConfigMap";
     };
   };
-  # K14: configOverrides cannot replace a key the service renders, nor
-  # carry a token.
-  test_configOverrideDenyList = let
-    hits = overrides:
-      failedAssertion (kube.assertions.mkConfigOverrideAssertions {
-        inherit instanceName overrides;
-        distro = "k3s";
-        ownedKeys = [
-          "tls-san"
-          "disable"
-        ];
-      }) "configOverrides may not set";
+  # DP-K12: the flag allowlists hold no flag that can switch a guard,
+  # the audit log, authentication or the node's identity off.
+  test_flagAllowlistsHoldNoGuardFlag = let
+    forbidden = [
+      "anonymous-auth"
+      "authorization-mode"
+      "client-ca-file"
+      "read-only-port"
+      "port"
+      "hostname-override"
+      "node-ip"
+      "provider-id"
+      "cloud-provider"
+      "node-labels"
+      "register-with-taints"
+      "shutdown-grace-period"
+      "shutdown-grace-period-critical-pods"
+      "enable-admission-plugins"
+      "disable-admission-plugins"
+      "admission-control-config-file"
+      "audit-policy-file"
+      "audit-log-path"
+      "service-cluster-ip-range"
+      "service-node-port-range"
+      "feature-gates"
+      "runtime-config"
+      "token-auth-file"
+      "enable-bootstrap-token-auth"
+    ];
   in {
-    expr = {
-      token = hits {token = "secret";};
-      server = hits {server = "https://elsewhere:6443";};
-      clusterCidr = hits {cluster-cidr = "10.9.0.0/16";};
-      owned = hits {tls-san = ["x"];};
-      disableMerged = hits {disable = ["traefik"];};
-      kubeletArg = hits {kubelet-arg = ["max-pods=200"];};
-    };
-    expected = {
-      token = true;
-      server = true;
-      clusterCidr = true;
-      owned = true;
-      disableMerged = false;
-      kubeletArg = false;
-    };
+    expr = lib.filter (flag: lib.elem flag forbidden) (kube.flags.kubelet ++ kube.flags.apiServer);
+    expected = [];
   };
 
-  # K9: kubelet.extraArgs was declared and read nowhere; configOverrides
-  # `kubelet-arg` is the way.
-  test_noDeadKubeletOption = {
-    expr = (lib.evalModules {modules = [kube.interfaces.node];}).options ? kubelet;
-    expected = false;
-  };
-
-  # D76 (specs/design-kube.md §3.2): the matrix renders one rule per
+  # D76 (specs/kube.md): the matrix renders one rule per
   # row and family, by source, guarded by the fabric links and the local
   # pod links. A member without fabric links is refused.
   test_firewallRenderMatrix = let
@@ -3726,6 +3978,7 @@ in {
         foundMark = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
         rejoinMark = "/var/lib/rancher/k3s/server/rejoin-test";
         rejoinDropin = "/etc/rancher/k3s/config.yaml.d/90-rejoin-test.yaml";
+        clusterInitKey = true;
         joinUrl = "https://kubeapi-test.clan:7443";
       }).systemd.services.k3s-test-init-guard;
     script = unit.serviceConfig.ExecStart.text;

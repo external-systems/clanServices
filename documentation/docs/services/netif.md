@@ -1,195 +1,184 @@
 # netif
 
-`netif` is the inventory-facing clanService for core host network
-configuration (D53/D61). It replaces static IP ownership by home's
-`hostSpec.networking` and `machines.json`; borg's `lan` service is the
-behavioral reference. Today IfState 2.5.1 is the only renderer and applies
-changes live without reboot.
+`netif` is the clanService for host network configuration. You declare a
+machine's links in the inventory. netif renders them with IfState 2.5.1,
+or with NetworkManager in a NetworkManager mode, and applies changes live.
 
-The netif contract now has its own spec, `specs/netif.md`, and its own
-section, [Host networking](../netif/index.md). It adds modes (gaming,
-developer, kubernetes) switched by reboot, a NetworkManager renderer for
-gaming modes, iwd for Wi-Fi in every mode, and an ownership registry. This
-page describes today's settings; where they differ, the netif section
-wins.
+- The concepts are in [Host networking](../netif/index.md).
+- The contract is `specs/netif.md`. This page lists the settings as the
+  code has them.
+- No real machine runs netif yet.
 
-## Contract
+## Shape
 
-`netif` is **multi-instance and multi-link** (D53). One instance describes
-a network segment — a site LAN, a public uplink, an SFP+ group — and a host
-joins as many instances as it has attachments, commonly a public and a
-private instance, or several instances for a multi-NIC router. Inventory is
-role-scoped: site/segment defaults live on `roles.default.settings`, and
-each machine declares one or more logical links under
-`roles.default.machines.<name>.settings.links.<logical>` with the physical
-`interface` per link. Each instance carries:
+- **Multi-instance.** One instance is one network segment: a site LAN, a
+  public uplink, an SFP+ group. A machine joins as many instances as it
+  has attachments.
+- **Multi-link.** In each instance a machine declares one or more logical
+  links under `roles.default.machines.<name>.settings.links.<logical>`.
+- **Segment defaults.** Settings on `roles.default.settings` are defaults
+  for every link of the instance: `mtu`, `nameservers`, `dhcp`, `gateway`,
+  `defaultRoute`. A bond or bridge member inherits none
+  of them.
+- Static addresses and routes live in `inventory.nix`. They are public on
+  the deployed machine and are not clan vars.
 
-- **segment defaults** (site/segment level): addressing mode, base MTU
-  (effective per-link values are derived, not hand-set), nameservers,
-  gateway, firewall trust;
-- **per-machine and per-link overrides**: physical interfaces (by name or
-  by permanent MAC with `match.mac`), VLANs,
-  bonds, and bridges, each with DHCP/RA or static IPv4/IPv6 addressing and
-  prefixes;
-- gateways (on-link and default), static and policy routes, table
-  selection, MTU, DNS, and firewall trust per link;
-- `extraSettings`, a checked IfState passthrough per link (a key netif
-  already renders is an eval error);
-- optional `clan.core.networking.targetHost` export and SSH user;
-- optional `peer` endpoint exports for fabric consumers.
+## Instance settings
 
-Since 2026-11-17 (P3b slice 1) netif also runs three kinds of unit
-beside IfState:
+| Setting | Default | Meaning |
+|---|---|---|
+| `links` | `{}` | The machine's links in this segment. |
+| `modes` | `[]` | The machine's modes this instance is active in. Empty: all. See [Modes](../netif/modes.md). |
+| `endpoint` | null | An explicit address other machines dial. |
+| `endpointSources` | `[]` | Other instances whose peer hosts give the endpoint. First match wins. |
+| `targetHost` | false | Export this machine's deploy target from this instance. One instance per machine. |
+| `targetUser` | `root` | SSH user of the deploy target. |
+| `mtu`, `nameservers`, `dhcp.ipv4`, `dhcp.ipv6`, `gateway.ipv4`, `gateway.ipv6`, `defaultRoute.ipv4`, `defaultRoute.ipv6` | none, DHCP off, default route allowed | Segment defaults for the link settings of the same name. |
 
-- **`netif-dhcpcd@<interface>.service`**, one template for every DHCP
-  link (round 71). systemd restarts it after a crash and limits what
-  it may touch. It runs upstream dhcpcd 10.5 with the file of the
-  network the machine holds now (`/run/netif/active`). A deploy
-  restarts a client only when its own file changed, and a restart of
-  a client never re-runs the network apply.
-  `dhcp.prefixDelegation` asks the ISP for a prefix and gives parts of
-  it to other links. The prefix it got is written to
-  `/run/netif/pd/<interface>`. The file changes only when the prefix
-  does, so a router can watch it. It lists only prefixes the ISP still
-  prefers. It does not exist after boot until the ISP has delegated a
-  prefix. When the ISP takes the prefix away, the file becomes empty
-  (it is never removed): empty means "lost", absent means "no answer
-  yet".
-- **`defaultRoute.ipv4` / `defaultRoute.ipv6`** say whether a link may
-  carry the machine's default route. One link per machine and family
-  may. A link that accepts router advertisements (`ra = true`; off by
-  default) counts for IPv6, so other links set `defaultRoute.ipv6 = false`, per
-  link or once in the instance settings. Every default route netif
-  installs has metric 100.
-- **`firewall.trust`** is off unless a link or its segment turns it
-  on. An untrusted link only answers on ports a service opened (SSH
-  opens its own). Trust a link only on a private network.
-- **`zone`** is a free label (`wan`, `lan`). Other modules read
-  `clanServices.netif.zones.<zone>` to get the interface names.
-- **`match.path`** finds a NIC by its PCI slot (udev `ID_PATH`), for
-  cloud machines whose MAC is not known up front. The NIC gets the
-  link's name.
-- **`pathMtu`** says how large a packet the path really carries when
-  that is less than the link's MTU. Tunnels are sized from it.
-- **`netif-status`** shows every link with its live state.
-  **`netif-preview`** shows what an apply would change without
-  applying. **`netif-drift.timer`** runs that preview every hour and
-  fails when something else changed the network.
-- **Bridges for guests.** A bridge's members can be NICs, VLANs or
-  bonds. A bridge over one NIC found by `match.mac` takes that MAC;
-  `mac` sets one by hand. On a plain NIC `mac` changes the address the
-  port shows on the wire, for a WAN port that stands in for an ISP's
-  gateway; `match.mac` still finds the NIC by its real address.
-  `bridge.guestPorts = true` tells netif that
-  other ports on the bridge belong to a hypervisor and must be left
-  alone.
-- **The lockout guard** (`clanServices.netif.guard`) checks after
-  every network change that the gateways still answer. If not, it puts
-  the last working network back and reports the failure. It is on by
-  default on machines without a desktop. `guard.targets` adds your own
-  addresses to check.
-- **Modes.** With the `modes` service a machine can boot into a
-  NetworkManager mode or an IfState mode. In a NetworkManager mode
-  netif writes one NetworkManager profile per wired link instead of
-  running IfState. `modes = ["developer"]` on an instance limits its
-  links to those modes.
-- **`netif-dns.service`** sets each link's DNS in systemd-resolved: the
-  link's `nameservers` plus what its DHCP leases bring. There is no
-  global DNS list from netif.
-- **`netif-online.service`** makes "online" mean "the DHCP links have
-  an address". It waits at most 30 seconds, so a pulled cable never
-  blocks a boot.
+## Link settings
 
-!!! note "Planned changes (later slices of P3b, `specs/netif.md` N17–N19)"
-    - Links become firewall-untrusted by default; set
-      `firewall.trust = true` on trusted segments.
-    - New link options: `pathMtu`, `zone`, `defaultRoute`, `match.path`.
-    - Static default routes get metric 100 (DHCP ones have it).
+| Setting | Default | Meaning |
+|---|---|---|
+| `interface` | null | Kernel name of a NIC. Set exactly one of `interface`, `match.mac`, `match.path` on a physical link. |
+| `match.mac` | null | Find the NIC by its permanent MAC. It gets the link's name (15 characters at most). |
+| `match.path` | null | Find the NIC by its slot (udev `ID_PATH`), for cloud machines. It gets the link's name. |
+| `kind` | derived | `physical`, `vlan`, `bond` or `bridge`. Set `bridge` for a bridge with no members. |
+| `vlan.id`, `vlan.parent` | null | A VLAN on another link of the instance. Named `<parent>.<id>`. |
+| `bond.members`, `bond.mode` | `[]`, `802.3ad` | A bond over physical links. |
+| `bridge.members` | `[]` | A bridge over NICs, VLANs or bonds. |
+| `bridge.guestPorts` | false | Other ports on the bridge belong to a hypervisor and are left alone. |
+| `mac` | null | The MAC the link shows. On a bridge over one NIC found by `match.mac` it defaults to that NIC's MAC. |
+| `static.ipv4`, `static.ipv6` | `[]` | Static addresses with prefix length. |
+| `dhcp.ipv4`, `dhcp.ipv6` | segment | DHCP on the link. Not together with static addresses of the same family. |
+| `dhcp.classlessRoutes` | false | Install the routes a DHCPv4 lease carries. |
+| `dhcp.subnetRoute` | false | Keep the on-link route of the subnet a DHCPv4 lease names. Off: host routes to the lease's server and router only. |
+| `dhcp.dns` | null | Use the lease's DNS servers. Null: only when the link owns a default route. |
+| `dhcp.prefixDelegation` | off | `enable`, `hint` (56), `assign = [{ instance; link; subnet; length; }]`. See [Home router](../netif/router.md#prefix-delegation). |
+| `ra` | false | Accept IPv6 router advertisements. |
+| `gateway.ipv4`, `gateway.ipv6` | segment | Default gateway. |
+| `gateway.onLink` | false | The gateway is outside the link's subnets (a `/32` on a cloud). |
+| `defaultRoute.ipv4`, `defaultRoute.ipv6` | segment (true) | May this link carry the machine's default route. One link per family. |
+| `routes` | `[]` | Static routes: `{ destination; gateway; onLink; }`. Always in the main table. |
+| `routingPolicy` | off | `table`, `from`, `to`, `priority` (100): the link's default gateway in its own table. Tables 0, 200, 201, 253, 254, 255, 2004, 2005 are reserved. |
+| `mtu` | segment | Link MTU. |
+| `pathMtu` | null | The largest packet the path really carries, when below the MTU. Tunnels are sized from it. |
+| `nameservers` | segment | DNS servers for this link. |
+| `zone` | null | A free label (`wan`, `lan`) other services read. |
+| `guardRole` | `watched` | How the lockout guard judges the link: `required` (must work after every change), `watched` (what answered before must answer after), `exempt` (not checked, and "online" does not wait for it). The deploy link is always checked and cannot be exempt. |
+| `endpoint` | false | Publish the link's static addresses as peer hosts for the fabric. |
+| `extraSettings` | `{}` | Extra IfState settings for the link. A key netif already renders fails the build. |
 
-Cross-instance checks keep the host coherent (D53): an interface/link is
-owned by exactly one instance, exactly one link per address family may
-provide the host default route (DHCP lease defaults count). DNS is per
-link, so instances cannot conflict over it. Policy-routing tables
-and every effective from/to rule priority must also be unique across
-instances. `routed-fabric` owns fabric policy routing — `netif` never
-renders fabric rules — and `netif` links never become a shared-L2
-Kubernetes datapath. Within one
-instance, a VLAN child names its parent link, and bonds/bridges name
-physical member links; a physical link consumed as a member carries no
-addressing of its own.
+## Machine options
 
-Static core addresses and routes live in `inventory.nix`. A public fleet
-repo may obtain sensitive public-topology values from its
-`secrets`/`not-secret` input; those values are public on the deployed NixOS
-machine and are not clan vars.
+Set in the machine's NixOS configuration.
 
-Supporting NixOS modules may configure driver quirks or TCP tuning. They
-never become a second owner of the static data plane. Wi-Fi belongs to iwd
-in every mode, and NetworkManager only runs as netif's renderer in
-NetworkManager modes ([Wi-Fi](../netif/wifi.md), [Modes](../netif/modes.md)). Provider-MAC attachment for day-2 KubeVirt
-(for example) is `netif` **bridge plumbing**, not a LoadBalancer pool
-concern.
+| Option | Default | Meaning |
+|---|---|---|
+| `clanServices.netif.guard.enable` | on without a desktop | The lockout guard. |
+| `clanServices.netif.guard.timeout` | 45 | Seconds the guard waits. |
+| `clanServices.netif.guard.targets` | `[]` | Extra addresses that must answer: `{ address; port; }` (TCP), `{ address; interface; }` (ARP or neighbour discovery), `{ address; }` (ping). A target is watched: one that was down before a change does not block it. With `required = true` it must answer after every change. |
+| `clanServices.netif.guard.replaces` | null | The one-shot override for a planned renumbering. |
+| `clanServices.netif.routeMetric` | 100 | Metric of netif's default routes. |
+| `clanServices.netif.hotplug.interfaces` | `[]` | Name prefixes (`^enx`) of docks and USB adapters. |
+| `clanServices.netif.onlineTimeout` | 30 | Seconds "online" waits for DHCP. |
+| `clanServices.netif.dhcpBackoffCutoff` | 16 | Longest wait between two DHCPv4 tries. |
+| `clanServices.netif.driftInterval` | `1h` | How often the drift watch runs. |
+| `clanServices.networking.owners.<name>` | presets | The [ownership registry](../netif/ownership.md). |
+
+## What runs on the machine
+
+In an IfState mode:
+
+| Unit or command | Does |
+|---|---|
+| `ifstate.service` | The network transaction, `netif-apply`: apply, DHCP, DNS, check, keep or roll back. Runs at boot and at the end of every deploy. See [Home router](../netif/router.md#the-network-step-of-a-deploy). |
+| `netif-dhcpcd@<link>.service` | One dhcpcd per DHCP link, sandboxed, restarted after a crash. A deploy restarts it only when its own file changed. Its restart never re-runs the apply. |
+| `netif-hotplug@<link>.service` | dhcpcd on a plugged-in dock. |
+| `netif-dns.service` | Sets each link's DNS in systemd-resolved: the link's `nameservers` plus what its leases bring. |
+| `netif-online.service` | "Online" means the DHCP links that are not exempt have an address. Gives up with a warning after 30 seconds. |
+| `netif-guard-retry.timer` | Every two minutes: try an unproven network again once the outage is over, and recover a step that was killed. |
+| `netif-drift.timer` | Every hour: fails `netif-drift.service` when something else changed the network. Never applies. |
+| `netif-guard status\|retry\|force` | The guard's state and controls. |
+| `netif-status [--json]` | Every link with its live state, the guard's verdict, default routes, the owner of every kernel link. |
+| `netif-preview [system]` | What an apply would change, without applying. Exit 0 nothing, 2 changes. |
+
+In a NetworkManager mode netif writes one NetworkManager profile per plain
+wired link and none of the units above.
+
+## Checks across instances
+
+The build fails when:
+
+- two instances claim the same interface;
+- more than one link may carry the IPv4 default, or the IPv6 default
+  (a DHCPv4 link, a static gateway, or an `ra` link without a static IPv6
+  gateway each count);
+- two instances use the same policy table or rule priority;
+- two instances set `targetHost`;
+- a delegated prefix goes to a link that does not exist, to the
+  delegating link itself, or to one link from two sides;
+- the deploy target is a fabric or tunnel address.
+
+DNS is per link, so instances cannot conflict over it. `routed-fabric`
+owns fabric policy routing; netif never renders fabric rules.
 
 ## Exports and consumers
 
-`netif` publishes standard `peer` facts for endpoint discovery and a
-versioned (`schemaVersion`) `netif` view with per-link kind, interface,
-addressing, MTU, gateway, DNS, route, and endpoint facts, plus the
-machine's resolved endpoint and the effective underlay MTU.
-`routed-fabric` consumes the peer hosts as WireGuard endpoints
-(the machine endpoint first, then each `endpoint = true` link's static
-addresses) and derives link MTUs from the export. Consumers use
-`clanLib` export selectors, never raw scope keys. The same resolved
-link/interface/address/gateway/MTU/route configuration is published to the
-per-node `clan.networkFacts` interface as underlay graph facts (D57) —
-producer-owned, non-secret, and exposed through `readOnly = true` options;
-see [Network diagrams](../architecture/network-diagrams.md).
+| Export | Content |
+|---|---|
+| `peer` | `user` and `hosts`: the endpoint first, then each `endpoint = true` link's first static IPv4 and IPv6 address. |
+| `netif` (schema version 1) | Per machine: `endpoint`, the smallest `mtu` and `pathMtu`. Per link: `kind`, `interface`, `mtu`, `pathMtu`, `addresses`, `dhcp4`, `dhcp6`, `ra`, `gateway4`, `gateway6`, `gatewayInMain`, `defaultRoute`, `zone`, `trusted`, `nameservers`, `routes`, `prefixDelegation`, `endpoint`. |
+| `networking` | Priority 1100: the direct underlay is tried before VPN overlays. |
 
-RA-enabled links use `accept_ra = 2` on machines with actual forwarding
-intent (spines, the upstream ends of routed-fabric transit tunnels, and
-k3s/rke2 nodes), so SLAAC default routes survive while forwarding is enabled. The
-final literal `targetHost`, including an explicit override without netif,
-is rejected if it names a fabric loopback, transfer, or tunnel address;
-IPv6 is normalized before comparison and deployment stays on the underlay.
-Additional `clanServices.networking.reservedPorts` strings (ports or ranges)
-merge with every rendered WireGuard listen port in `ip_local_reserved_ports`.
-The option lives in clanServices' own namespace, and the shared IfState
-module's stable key makes repeated imports idempotent. Netif and source-return
-policy tables both reject `{0,200,201,253,254,255,2004,2005}`; netif tables
-and effective rule priorities must also be unique across instances.
+- `routed-fabric` dials the peer hosts and sizes its tunnels from
+  `pathMtu`, then `mtu`.
+- `nat-gateway`, `k3s` and `rke2` read the `netif` export.
+- The same facts are in `clan.networkFacts.netif.<instance>` on the
+  machine ([Network diagrams](../architecture/network-diagrams.md)).
+- Other modules on the machine read
+  `clanServices.netif.zones.<zone>`,
+  `clanServices.networking.links.<instance>.<link>` and
+  `clanServices.netif.links.<interface>`.
+- A delegated prefix is never exported. It is in
+  `/run/netif/pd/<interface>` on the running machine.
+
+A link with `ra = true` uses `accept_ra = 2` on a machine that forwards
+(spines, routers, k3s and rke2 nodes), so its advertised default route
+survives forwarding. Every WireGuard listen port and
+`clanServices.networking.reservedPorts` are kept out of the ephemeral port
+range.
 
 ## Inventory example
 
-Site/segment defaults with per-machine NIC names, plus a multi-NIC router
-joining two instances (one link each, a single default route across the
-whole host):
+Segment defaults with per-machine NIC names, plus a router that joins two
+instances with one default route across the whole machine:
 
 ```nix
 inventory.instances = {
-  # One instance per segment: DHCP defaults on the role, NIC names per link.
   home-net = {
     module.input = "clanServices";
     module.name = "netif";
-    roles.default.settings = {              # site/segment defaults
+    roles.default.settings = {              # segment defaults
       dhcp.ipv4 = true;
       mtu = 1500;
-      nameservers = [ "192.168.10.1" ];
     };
     roles.default.machines = {
-      kamrui-h1.settings.links.dock = { interface = "enp4s0"; };  # dock NIC (Wi-Fi is iwd's, N5)
-      nas.settings.links.eth = { interface = "enp3s0"; };  # different NIC, same defaults
+      kamrui-h1.settings.links.dock.interface = "enp4s0"; # Wi-Fi is iwd's
+      nas.settings.links.eth.interface = "enp3s0";
     };
   };
 
-  # Multi-NIC router: one SFP+ link per uplink instance.
   uplink-a = {
     module.input = "clanServices";
     module.name = "netif";
-    roles.default.machines.edge-1.settings.links.sfp0 = {
-      interface = "enp1s0f0np0";
-      static.ipv4 = [ "203.0.113.2/30" ];
-      gateway.ipv4 = "203.0.113.1";        # the host's one default route
-      endpoint = true;                     # exported to routed-fabric
+    roles.default.machines.edge-1.settings = {
+      targetHost = true;
+      links.sfp0 = {
+        interface = "enp1s0f0np0";
+        static.ipv4 = [ "203.0.113.2/30" ];
+        gateway.ipv4 = "203.0.113.1";        # the machine's one default route
+        endpoint = true;                     # exported to routed-fabric
+      };
     };
   };
   uplink-b = {
@@ -197,23 +186,19 @@ inventory.instances = {
     module.name = "netif";
     roles.default.machines.edge-1.settings.links.sfp1 = {
       interface = "enp1s0f1np1";
-      static.ipv4 = [ "198.51.100.2/30" ]; # no gateway: cross-instance check
+      static.ipv4 = [ "198.51.100.2/30" ];   # no gateway: one default per family
     };
   };
 };
 ```
 
-A second instance may add static routes without adding another default
-route. For example, when `home-net` supplies the default through DHCP, a
-`lab-net` link uses `routes = [ { destination = "192.0.2.0/24"; gateway =
-"192.0.2.1"; } ];` rather than `gateway.ipv4`.
+A second instance may add static routes without another default route:
+`routes = [ { destination = "192.0.2.0/24"; gateway = "198.51.100.1"; } ];`
+instead of `gateway.ipv4`.
 
-## Status
+## Tests
 
-Multi-instance, multi-link inventory renders exclusively through IfState
-2.5.1 (D61). Live static apply/check/restore and DHCPv4/SLAAC/default-route
-suites are green. `netif-dhcp` proves leases, per-link DNS, a renewal,
-a real cable loss, five link flaps, prefix delegation, restarts after a
-crash, and that a reapply changes nothing. Eval and VM coverage includes VLAN/bond/
-bridge links, on-link/policy routes, cross-instance ownership/default-route/
-DNS checks, export defaults, and routed-fabric endpoint consumption.
+`netif`, `netif-dhcp`, `netif-transaction`, `netif-guard`, `netif-hostile`,
+`netif-hotplug`, `netif-match`, `netif-registry`, `netif-containers`,
+`netif-vmhost`, `netif-modes`, `netif-wifi`, `netif-desktop`,
+`netif-v6only`. What each proves: `specs/netif.md` §9.

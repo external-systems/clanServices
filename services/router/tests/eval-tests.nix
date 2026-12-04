@@ -9,6 +9,8 @@
   machineConfigs = {
     router = {
       nixpkgs.hostPlatform = "x86_64-linux";
+      # DP-G7: a zone's `ssh` opens the ports sshd listens on
+      services.openssh.enable = true;
       # what another service on the machine opens to everyone (a
       # fabric's WireGuard port): `hostPorts` zones may reach it
       networking.firewall.allowedUDPPorts = [51900];
@@ -103,12 +105,14 @@
     };
   };
 
-  mkEvaled = inventory:
+  mkEvaled = mkEvaledWith {};
+  # `extra`: more NixOS configuration of the router machine
+  mkEvaledWith = extra: inventory:
     clanLib.clan {
       self = {};
       directory = ./.;
       inherit exportInterfaces inventory;
-      machines = machineConfigs;
+      machines.router.imports = [machineConfigs.router extra];
       modules = {
         router = module;
         netif = netifModule;
@@ -122,6 +126,9 @@
     lib.any (item: !item.assertion && lib.hasInfix needle item.message) config.assertions;
   with' = patch: router (lib.recursiveUpdate baseInventory patch);
 in {
+  # One whole configuration evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [base];
+
   # Zones resolve from netif: links, the router's addresses, the subnet
   # id of the delegation, the DHCPv4 pool (upper half).
   test_zonesFromNetif = {
@@ -271,7 +278,9 @@ in {
     };
     expected = {
       wanPort = true;
-      hostPorts = [true];
+      # two lines: TCP (sshd's port, which NixOS opens to everyone) and
+      # UDP (the fabric's WireGuard port)
+      hostPorts = [false true];
       zoneIn = true;
       untranslated = true;
       zoneOut = true;
@@ -325,7 +334,7 @@ in {
       home = ["enp2s0"];
     };
   };
-  # O7 (specs/design-gateway.md §3.5): the router's links are forward
+  # O7 (specs/gateway.md): the router's links are forward
   # links, judged by its own table, on a router that is a CLAT host too
   test_forwardLinks = {
     expr = lib.sort lib.lessThan base.clan.networkFacts.forwardLinks;
@@ -410,7 +419,7 @@ in {
       startLimit = 0;
     };
   };
-  # G31 (design §3.9 f point 2): no boot marker and no `systemd-run`; a
+  # G31 (specs/routed-fabric.md f point 2): no boot marker and no `systemd-run`; a
   # static timer runs the hook once after the boot window
   test_hookRecheckTimer = {
     expr = {
@@ -458,7 +467,7 @@ in {
     };
   };
   # G10: a router without a resolver address renders no CoreDNS
-  # G29 (design §3.9 a): one value renders both firewalls. For every
+  # G29 (specs/routed-fabric.md a): one value renders both firewalls. For every
   # router link the NixOS firewall opens exactly the offered ports, and
   # the router's table accepts each of them on that link (DNS on the
   # zone's address, every other port by an `offered on` rule).
@@ -502,6 +511,103 @@ in {
       sshPorts = [53 22];
     };
   };
+  # DP-G7, Q5: a router cannot lock out its own deploy path. A zone's
+  # `ssh` opens sshd's real ports; the link that holds the deploy
+  # address must offer them; an address the build cannot find needs
+  # `deployZone`.
+  test_deployPath = let
+    case = extra: patch: let
+      config = (mkEvaledWith extra (lib.recursiveUpdate baseInventory patch)).config.nixosConfigurations.router.config;
+    in {
+      links = config.clanServices.gateway.router.deployLinks;
+      tcp = config.clanServices.gateway.router.offered.enp2s0.tcp;
+      lockedOut = failedAssertion config "does not offer sshd";
+      unknown = failedAssertion config "deployZone";
+    };
+    home = {clan.core.networking.targetHost = "root@192.168.10.1";};
+    named = {clan.core.networking.targetHost = "root@router.example.net";};
+    zone = name: {instances.edge.roles.router.machines.router.settings.deployZone = name;};
+    homeSsh = value: {instances.edge.roles.router.machines.router.settings.zones.home.ssh = value;};
+  in {
+    expr = {
+      # no declared deploy address: nothing is judged
+      undeclared = case {} {};
+      control = case home {};
+      otherPort = case (home // {services.openssh.ports = [2222];}) {};
+      closed = case home (homeSsh false);
+      name = case named {};
+      nameWithZone = case named (zone "home");
+      overWan = case named (zone "wan");
+      overWanOpen = case named (lib.recursiveUpdate (zone "wan") {instances.edge.roles.router.machines.router.settings.wanPorts.tcp = [22];});
+      unzoned = case named (zone "unzoned");
+    };
+    expected = let
+      fine = {
+        links = [];
+        tcp = [53 22];
+        lockedOut = false;
+        unknown = false;
+      };
+    in {
+      undeclared = fine;
+      control = fine // {links = ["enp2s0"];};
+      otherPort =
+        fine
+        // {
+          links = ["enp2s0"];
+          tcp = [53 2222];
+        };
+      closed =
+        fine
+        // {
+          links = ["enp2s0"];
+          tcp = [53];
+          lockedOut = true;
+        };
+      name = fine // {unknown = true;};
+      nameWithZone = fine // {links = ["enp2s0"];};
+      overWan =
+        fine
+        // {
+          links = ["enp1s0"];
+          lockedOut = true;
+        };
+      overWanOpen = fine // {links = ["enp1s0"];};
+      unzoned = fine;
+    };
+  };
+  # DP-S2, DP-G8, DP-K23, DP-K7: a zone host's source is routed back to
+  # its zone; a DHCPv6 WAN takes no prefix from an advertisement; the
+  # zones' static IPv6 prefixes are looked up ahead of `main` on a WAN
+  # that listens to advertisements; the export names the fabric zones
+  # and the ranges pods must not reach.
+  test_zoneSourceAndWanAdvertisements = let
+    fabric = (mkEvaled (lib.recursiveUpdate baseInventory {instances.edge.roles.router.machines.router.settings.zones.home.fabric = true;})).config;
+    exported = builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "router" && scope.machineName == "router") fabric.exports));
+  in {
+    expr = {
+      sourceCheck = lib.hasInfix ''fib saddr . iif oif missing counter drop comment "zone spoofed source"'' table;
+      wan = {inherit (cfg) wanDhcp6 wanRa;};
+      pinfo = base.networking.ifstate.settings.interfaces.enp1s0.sysctl.ipv6.accept_ra_pinfo;
+      rules = map (rule: rule.to) (lib.filter (rule: (rule.table or null) == 250) base.networking.ifstate.settings.routing.rules);
+      inherit (exported.router) fabricZones offLimits;
+      allow = fabric.nixosConfigurations.router.config.clanServices.guards.sourceFilter.allow;
+    };
+    expected = {
+      sourceCheck = true;
+      wan = {
+        wanDhcp6 = true;
+        wanRa = true;
+      };
+      pinfo = 0;
+      rules = ["fd00:10:1::/64" "fd00:10:2::/64"];
+      fabricZones = ["home"];
+      # the zones that are no part of the fabric
+      offLimits = ["192.168.99.0/24" "192.168.20.0/24" "fd00:10:2::/64"];
+      # a fabric zone's own networks are at home on its link
+      allow.enp2s0 = ["192.168.10.0/24" "fd00:10:1::/64"];
+    };
+  };
   # `wanPorts` reaches both firewalls (G-A3: it reached the table only).
   test_wanPortsBothFirewalls = let
     open = with' {instances.edge.roles.router.machines.router.settings.wanPorts.tcp = [8443];};
@@ -515,7 +621,7 @@ in {
       table = true;
     };
   };
-  # G29 (design §3.9 e): ICMP by type; an echo flood meets its rate ahead
+  # G29 (specs/routed-fabric.md e): ICMP by type; an echo flood meets its rate ahead
   # of the connection tracking; no redirects (the netif baseline, N47).
   test_icmpAndRedirects = let
     at = needle: lib.stringLength (builtins.head (lib.splitString needle table));

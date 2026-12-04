@@ -1,0 +1,99 @@
+diff --git a/services/routed-fabric/flake-module.nix b/services/routed-fabric/flake-module.nix
+index 4ff7df4..07955d1 100644
+--- a/services/routed-fabric/flake-module.nix
++++ b/services/routed-fabric/flake-module.nix
+@@ -63,6 +63,10 @@ in rec {
+       imports = [(import ./tests/vm/probe-paths.nix "e")];
+       inherit clan;
+     };
++    probe-paths-k = {
++      imports = [(import ./tests/vm/probe-paths.nix "k")];
++      inherit clan;
++    };
+     # D75: a member that boots without its guard runs no FRR and holds
+     # no BGP route; FRR starts by itself when the guard loads
+     routed-fabric-fail-closed = {
+diff --git a/services/routed-fabric/tests/vm/probe-paths.nix b/services/routed-fabric/tests/vm/probe-paths.nix
+index 6a75444..cb6adb4 100644
+--- a/services/routed-fabric/tests/vm/probe-paths.nix
++++ b/services/routed-fabric/tests/vm/probe-paths.nix
+@@ -3,6 +3,8 @@
+ # (site hel). h1 and h2 attach the home spine only, c1 the hel spine
+ # only; dual and dual2 attach both. Prints FINDING lines; asserts only
+ # the setup. part "d": probes 8 to 10. part "e": probes 11, 12, 13, 15.
++# part "k" (round 2): FRR restart timeline and variants, start limit,
++# IPv6 flap, 8-flow retransmits.
+ part: {
+   lib,
+   inputs,
+@@ -367,6 +369,70 @@ in {
+             finding("D8 leaf summary", f"lost packets per restart: {leaf_runs}")
+             finding("D8 config", sh(home, "vtysh -c 'show running-config' | grep -iE 'graceful|retain|-K' ; systemctl cat frr | grep -E 'ExecStart|ExecStop' | head -n 4"))
+ 
++    if PART == "k":
++        def asn(machine):
++            return machine.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
++
++        def neighbors(machine):
++            return json.loads(machine.succeed("vtysh -c 'show bgp neighbors json'")).keys()
++
++        def vty(machine, lines):
++            args = " ".join(f"-c '{line}'" for line in ["configure terminal", f"router bgp {asn(machine)}"] + lines)
++            return sh(machine, f"vtysh {args}", 600)
++
++        with subtest("probe K8: a full FRR restart on the spine: who drops the route, and variants"):
++            ip_h2 = lo("h2")
++            poll = f"PATH=/run/current-system/sw/bin:$PATH\nfor i in $(seq 1 140); do echo \"$(date +%s.%N | cut -c1-14) $(ip -o route get {ip_h2} 2>&1 | head -c 70) | $(ip route show {ip_h2} | head -c 80)\"; sleep 0.2; done"
++            for m in [home, h1, h2]:
++                m.succeed("mkdir -p /run/systemd/system/frr.service.d; printf '[Unit]\\nStartLimitIntervalSec=0\\n' > /run/systemd/system/frr.service.d/probe.conf; systemctl daemon-reload; systemctl reset-failed frr; systemctl start frr")
++            for m, n in [(home, "home"), (h1, "h1"), (h2, "h2")]:
++                finding(f"K8 {n} sessions up before", seconds_until(m, all_up(n), limit=120, interval=2))
++            finding("K8 GR state h1<-home", sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | head -n 40", 1500))
++
++            def spine_restart(label, n, prepare=None):
++                lost = []
++                for i in range(n):
++                    if prepare:
++                        finding(f"K8 [{label}] prepare #{i + 1}", prepare())
++                    for m, tgt in [(h1, ip_h2), (home, ip_h2), (h2, lo("h1"))]:
++                        m.execute("systemctl stop kp 2>/dev/null; systemctl reset-failed kp 2>/dev/null; rm -f /tmp/kp")
++                        m.succeed(f"cat > /tmp/kp.sh <<'EOS'\n{poll.replace(ip_h2, tgt)}\nEOS")
++                        m.succeed("systemd-run --unit=kp -p StandardOutput=file:/tmp/kp $(command -v bash) /tmp/kp.sh")
++                    t0 = h1.succeed("date +%s").strip()
++                    r = tried(f"K8 {label}", lambda: loss_run(h1, ip_h2, 25, lambda: (home.succeed("systemctl restart frr"), "restarted")[1]))
++                    back = seconds_until(home, all_up("home"), limit=180, interval=2)
++                    def changes(machine):
++                        lines = machine.succeed("cat /tmp/kp").splitlines()
++                        out, last = [], None
++                        for line in lines:
++                            body = line.split(" ", 1)[1] if " " in line else line
++                            if body != last:
++                                out.append(line[:170])
++                                last = body
++                        return out[:14] if len(out) > 1 else ["no change: " + (out[0][:120] if out else "")]
++                    finding(f"K8 [{label}] #{i + 1}", f"{r}; home up after {back} s")
++                    finding(f"K8 [{label}] #{i + 1} h1 route changes", changes(h1))
++                    finding(f"K8 [{label}] #{i + 1} home route changes", changes(home))
++                    finding(f"K8 [{label}] #{i + 1} h2 route changes (toward h1)", changes(h2))
++                    finding(f"K8 [{label}] #{i + 1} h2 journal", sh(h2, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'bfd|graceful|stale|notification|ADJCHANGE|restart' | head -n 8", 1200))
++                    finding(f"K8 [{label}] #{i + 1} home journal", sh(home, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'h1|h2|stale|EOR|End-of-RIB|deferral|sweep' | head -n 8", 1200))
++                    finding(f"K8 [{label}] #{i + 1} h1 journal", sh(h1, f"journalctl -u frr --since @{t0} --no-pager -o cat | grep -iE 'bfd|graceful|stale|notification|state change|Established|down|restart' | head -n 14", 1800))
++                    lost.append(r["lost"] if r else None)
++                finding(f"K8 [{label}] summary", f"lost packets (20 ms apart): {lost}")
++
++            def fbit():
++                return sh(h1, "vtysh -c 'show bgp neighbors graceful-restart' | grep -E 'IPv4 Unicast\\(|F bit|R bit' | head -n 4 | tr -s ' ' | tr '\\n' ';'", 300)
++
++            spine_restart("today", 1)
++            finding("K8 F bit and preserved state after a restart (h1's view of home)", fbit())
++
++            def bfd_admin_down():
++                out = sh(home, "vtysh -c 'configure terminal' -c 'bfd' -c 'profile site' -c 'shutdown' -c 'exit' -c 'profile wan' -c 'shutdown'; sleep 1; vtysh -c 'show bfd peers brief' | tail -n +3 | awk '{print $NF, $(NF-1)}' | sort | uniq -c | tr '\\n' ';'", 300)
++                return f"home BFD profiles shut (peers see Admin Down), then restart: {out}; h1 BGP: {sh(h1, 'vtysh -c \"show bgp summary\" | grep -c fleet', 50)} sessions listed; F bit before: {fbit()}"
++            spine_restart("BFD admin down on the spine, then restart (ExecStop pre-step candidate)", 8, bfd_admin_down)
++            finding("K8 F bit after the admin-down restarts", fbit())
++            finding("K8 versions", sh(home, "vtysh -c 'show version' | head -n 2; systemctl cat frr | grep -E 'ExecStart|ExecStop|KillMode|TimeoutStop' | head -n 6"))
++
+     print("PROBE_PATHS_${lib.toUpper part}_OK")
+   '';
+ }

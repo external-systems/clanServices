@@ -255,6 +255,13 @@ in {
         ];
       };
     in {
+      # DP-G7: sshd on a port of its own, and the machine is deployed
+      # over the home zone: the zone's `ssh` must open that port
+      services.openssh = {
+        enable = true;
+        ports = [2222];
+      };
+      clan.core.networking.targetHost = "root@192.168.10.1";
       virtualisation = {
         cores = 2;
         memorySize = 2048;
@@ -462,7 +469,6 @@ in {
   };
 
   testScript = ''
-    ${import ../../../../tests/suite-lib.nix}
     ${import ../../../../tests/ifstate-noop.nix}
     import json
     import re
@@ -844,6 +850,16 @@ in {
             print(f"FINDING CoreDNS with 300 000 blocked names: a blocked name answered in {millis} ms (bound 100 ms), memory peak {peak >> 20} MiB (bound 420 MiB)")
             assert millis < 100 and peak < 420 << 20, (millis, peak)
 
+        with subtest("DP-G7: the deploy address answers on the port sshd really listens on"):
+            # sshd listens on 2222; the machine is deployed over the home zone
+            for deploy in ["192.168.10.1", "fd00:10:1::1"]:
+                banner = client.succeed(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{deploy}/2222; head -c 8 <&3'")
+                assert banner.startswith("SSH-2.0"), f"{deploy}: {banner!r}"
+                # 22 is open to nothing: no rule accepts it
+                assert client.execute(f"timeout 3 bash -c 'exec 3<>/dev/tcp/{deploy}/22'")[0] != 0, f"{deploy}: port 22 answers"
+            assert router.succeed("nft list table inet router | grep 'offered on eth2'").count("2222") >= 1
+            print("ROUTER_DEPLOY_PATH_OK")
+
         with subtest("G11: default deny between zones, one allowed and one refused flow per direction"):
             client_v4 = json.loads(client.succeed("ip -j -4 addr show dev eth1 scope global"))[0]["addr_info"][0]["local"]
             # servers to wan: allowed in both families (home to wan is above)
@@ -919,12 +935,13 @@ in {
             tables = sorted(router.succeed("nft -j list tables | jq -r '.nftables[] | select(.table) | .table | .family + \" \" + .name'").splitlines())
             print(f"FINDING nftables tables on the router: {tables}; 'inet router' is nftables.service's (zones, NAT44, pinholes), 'inet router_svc' (the service rewrite) and 'netdev router_src' (the egress source filter) are the prefix hook's")
             # G25: the NixOS firewall stays on beside the router's table
-            assert tables == ["inet nixos-fw", "inet router", "inet router_svc", "netdev router_src"], tables
+            # and the shared guards' forward table (DP-H1)
+            assert tables == ["inet clan-forward", "inet nixos-fw", "inet router", "inet router_svc", "netdev router_src"], tables
             # a third owner, as Cilium or a dual-WAN steering unit would be
             router.succeed("printf 'table inet foreign { chain forward { type filter hook forward priority 10; counter comment \"another owner\"; }; }\\n' | nft -f -")
 
             def snapshot():
-                return {name: router.succeed(f"nft -s list table {name}") for name in ["inet nixos-fw", "inet router", "inet router_svc", "netdev router_src", "inet foreign"]}
+                return {name: router.succeed(f"nft -s list table {name}") for name in ["inet clan-forward", "inet nixos-fw", "inet router", "inet router_svc", "netdev router_src", "inet foreign"]}
 
             before = snapshot()
             assert "dnat ip6 prefix" in before["inet router_svc"] and "another owner" in before["inet foreign"] and "egress source" in before["netdev router_src"], before
@@ -1056,14 +1073,21 @@ in {
             answer = source(client)
             assert answer is not None and answer.startswith(f"{RENUMBER}:1:"), answer
             service_checks("with the egress filter", RENUMBER, full=False)
-            # Without the hook's table, as before the filter: the packets
-            # leave, the ISP sees them and nothing answers.
+            # Without the hook's table: the ULA (a source that is at home
+            # in the zone) leaves, the ISP sees it and nothing answers.
+            # A retired prefix is not routed back to the zone any more:
+            # the zone source check (DP-S2) drops it also without the
+            # hook, in silence. The hook is what answers with an error.
             drop_hook_tables()
             for label, source_address, seen in [("a retired prefix", retired_source, WIDE), ("the ULA", ula_source, "ula")]:
                 leaked = isp_saw(seen)
                 status, out, took = timed(client, f"curl -sS --max-time 3 --interface {source_address} 'http://[{ISP}]/'")
                 print(f"FINDING without the egress filter, {label} as the source: curl rc={status} after {took}s: {out}; the ISP saw {isp_saw(seen) - leaked} packets")
-                assert status == 28 and isp_saw(seen) > leaked, (status, out)
+                assert status == 28, (status, out)
+                if seen == "ula":
+                    assert isp_saw(seen) > leaked, "the ULA source did not leave without the egress filter: the control proves nothing"
+                else:
+                    assert isp_saw(seen) == leaked, "a retired prefix left though it is not routed back to its zone"
             # The hook reads what is loaded: a run puts its table back.
             runs = hook_runs()
             router.succeed("systemctl start router-prefix.service")

@@ -259,7 +259,6 @@ in
       import json
       import re
 
-      ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
 
       K = "KUBECONFIG=${kubeconfig}"
@@ -433,7 +432,10 @@ in
                       status, out = beta.execute(f"dig +short +time=3 +tries=2 {proto} AAAA ipv4only.arpa @{BEACON} 2>&1")
                       check(status == 0 and sorted(out.split()) == want, f"beta's host asks the beacon at {BEACON} over {proto}", f"rc={status} {out.strip()!r}")
                   status, out = pod_exec("beta", f"nslookup -type=AAAA ipv4only.arpa {BEACON}")
-                  check(status == 0 and str(POOL[0xc00000aa]) in out, "a pod on beta asks the beacon", f"rc={status} {out.strip()[-200:]!r}")
+                  # DP-K7: the translator's /96 is off limits for pods, and
+                  # the beacon lives inside it. A pod is no client: its
+                  # node follows the gateways for it.
+                  check(status != 0 and str(POOL[0xc00000aa]) not in out, "a pod on beta gets no answer from the beacon: the gateway's /96 is off limits for pods", f"rc={status} {out.strip()[-200:]!r}")
                   # the answer came from the beacon's address: the DNAT was undone
                   flows = alpha.succeed(f"conntrack -L -f ipv6 2>/dev/null | grep -F 'dst={BEACON} ' || true").strip()
                   print(f"FINDING G33 alpha's conntrack entries for the beacon:\n{flows}")
@@ -462,18 +464,28 @@ in
               dropped = counted("nat64-undeclared") - before
               print(f"FINDING alpha dropped {dropped} packets from the router towards the translator")
               assert dropped >= 3, dropped
-              before = counted("beacon-undeclared")
-              router.fail(f"dig +short +time=2 +tries=1 AAAA ipv4only.arpa @{BEACON}")
-              assert counted("beacon-undeclared") == before + 1
+              # DP-G4: the beacon answers the /64 of a declared source (the
+              # router shares the members' /64: it learns the /96, no
+              # more) and nobody outside it
+              own = router.succeed(f"ip -6 route get {BEACON} | sed -n 's/.* src \\([^ ]*\\).*/\\1/p'").strip()
+              router.succeed("ip -6 addr add 2001:db8:e::66/64 dev eth1 nodad")
+              alpha.succeed(f"ip -6 route replace 2001:db8:e::66/128 via {own}")
+              try:
+                  before = counted("beacon-undeclared")
+                  router.fail(f"dig -b 2001:db8:e::66 +short +time=2 +tries=1 AAAA ipv4only.arpa @{BEACON}")
+                  assert counted("beacon-undeclared") == before + 1
+              finally:
+                  alpha.succeed("ip -6 route del 2001:db8:e::66/128")
+                  router.succeed("ip -6 addr del 2001:db8:e::66/64 dev eth1")
 
           with subtest("a NodePort does not answer on the gateway's public IPv4 (D69)"):
               overrides = json.dumps({"spec": {"nodeSelector": {"kubernetes.io/hostname": "alpha"}}})
               kubectl(f"run web --restart=Never --image=busybox:1.36.1 --image-pull-policy=Never --overrides='{overrides}' -- httpd -f -p 8080")
               alpha.wait_until_succeeds(f"{K} kubectl wait --for=condition=Ready pod/web --timeout=60s", timeout=300)
-              # about D69, not source ranges: the namespace opts out of
-              # the admission policy that refuses type NodePort (D78)
-              kubectl("label --overwrite namespace default clan.lol/service-sources=any")
-              kubectl("expose pod web --port=8080 --type=NodePort --name=np")
+              # Type LoadBalancer: admission refuses type NodePort in every
+              # namespace (DP-K3). It names no pool: no address, a NodePort
+              # for the default ranges, on the node that runs the pod.
+              kubectl("expose pod web --port=8080 --type=LoadBalancer --name=np")
               kubectl("patch service np --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/nodePort\",\"value\":30080}]'")
               config = json.loads(kubectl("-n kube-system get configmap cilium-config -o json"))["data"]
               print(f"FINDING Cilium nodeport-addresses: {config.get('nodeport-addresses')!r}")

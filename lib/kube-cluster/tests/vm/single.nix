@@ -198,7 +198,6 @@ in {
   };
 
   testScript = ''
-    ${import ../../../../tests/suite-lib.nix}
 
     def fail_dump(m):
         for cmd in [

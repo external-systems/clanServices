@@ -33,11 +33,11 @@ address family. Gateways (`gateway.ipv4` / `gateway.ipv6`, optionally
 `gateway.onLink`), static `routes`, underlay `routingPolicy` (source and
 destination selectors into a non-200 table; netif owns underlay policy
 routing — routed-fabric owns fabric policy), per-link `mtu`, `nameservers`
-(segment defaults apply when empty), and `firewall.trust`.
+(segment defaults apply when empty).
 
 Segment defaults live on `roles.default.settings`: `mtu`, `nameservers`,
-`dhcp.ipv4` / `dhcp.ipv6`, `gateway.ipv4` / `gateway.ipv6`, and
-`firewall.trust`; per-link values override them.
+`dhcp.ipv4` / `dhcp.ipv6` and `gateway.ipv4` / `gateway.ipv6`; per-link
+values override them.
 
 `extraSettings` is a checked IfState passthrough merged into the link's
 interface: IfState's schema validates it at build time, and setting a
@@ -89,8 +89,9 @@ Beside IfState, netif runs (`host.nix`):
   whether the link may carry the machine's default route; one link per
   family may, and a link with `ra = true` counts for IPv6. Every
   default route has metric 100 (`clanServices.netif.routeMetric`);
-- links are firewall-untrusted unless `firewall.trust` is set on the
-  link or the segment; netif opens UDP 546 on DHCPv6 links itself;
+- no link is trusted by the firewall, and a declared link in
+  `networking.firewall.trustedInterfaces` is an eval error (DP-N10);
+  netif opens UDP 546 on DHCPv6 links itself;
 - `zone` labels a link for other modules, which read
   `clanServices.netif.zones.<zone>` (interface names) or
   `clanServices.networking.links.<instance>.<link>`;

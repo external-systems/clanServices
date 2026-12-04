@@ -1,0 +1,142 @@
+subtest: underlay, FRR and WireGuard come up
+(finished: subtest: underlay, FRR and WireGuard come up, in 13.72 seconds)
+subtest: dual-stack addresses and fabric transport
+(finished: subtest: dual-stack addresses and fabric transport, in 12.64 seconds)
+subtest: cluster starts and the bootstrap bundle applies
+(finished: subtest: cluster starts and the bootstrap bundle applies, in 59.18 seconds)
+subtest: nodes Ready, native-routed Cilium and BGP sessions up
+(finished: subtest: nodes Ready, native-routed Cilium and BGP sessions up, in 11.50 seconds)
+subtest: probe workload and pod routes over the fabric
+(finished: subtest: probe workload and pod routes over the fabric, in 13.02 seconds)
+subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+FINDING pod MTU 1404
+(finished: subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families, in 16.53 seconds)
+subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+(finished: subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS, in 3.15 seconds)
+subtest: LB-IPAM pool allocation
+(finished: subtest: LB-IPAM pool allocation, in 0.28 seconds)
+subtest: classless Service gets Node IPAM node IPs
+(finished: subtest: classless Service gets Node IPAM node IPs, in 0.88 seconds)
+subtest: shared-bgp ECMP to the foreign router
+(finished: subtest: shared-bgp ECMP to the foreign router, in 0.87 seconds)
+subtest: node-bgp owner-only delivery
+(finished: subtest: node-bgp owner-only delivery, in 0.23 seconds)
+subtest: floating-pool placement
+(finished: subtest: floating-pool placement, in 0.20 seconds)
+subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+(finished: subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only, in 202.77 seconds)
+subtest: probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade
+FINDING L13 cilium mtu: 1404; fabric link and underlay: rc=0 mtu 1404
+    mtu 1500
+FINDING L13 MTUs on alpha: rc=0 3: eth1     mtu 1500
+FINDING L13 routes with an mtu on alpha: rc=1
+FINDING L13 MTUs on beta: rc=0 3: eth1      mtu 1500
+FINDING L13 routes with an mtu on beta: rc=1
+FINDING L13 alpha route get beta pod: rc=0 10.1.0.66 via 198.19.159.187 dev rf66cac445797bf src 192.168.77.1 uid 0
+        cache
+    fd10:1::799a from :: via fe80::ebcb:46f1:91d4:45b2 dev rf66cac445797bf proto bgp src fd77::1 metric 20 pref medium
+    10.1.0.0/24 nhid 19 via 198.19.159.187 dev rf66cac445797bf proto bgp src 192.168.77.1 metric 20
+    10.1.1.0/24 via 10.1.1.254 dev cilium_host proto kernel src 10.1.1.254
+    10.1.1.254 dev cilium_host proto kernel scope link
+FINDING L13 beta route get alpha fabric address: rc=0 192.168.77.1 from 10.1.0.66 via 198.19.159.186 dev rf66cac445797bf
+        cache iif lo
+    192.168.77.1 via 198.19.159.186 dev rf66cac445797bf src 192.168.77.2 uid 0
+        cache
+FINDING L13 client pod netns on alpha: rc=0 14: eth0@if15: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1404 qdisc noqueue state UP mode DEFAULT group default qlen 0\    link/ether d2:f7:95:1c:3b:60 brd ff:ff:ff:ff:ff:ff link-netnsid 0\    altname cilium_cni:eth0
+    default via 10.1.1.254 dev eth0 mtu 1404
+    10.1.1.254 dev eth0 scope link
+    fd10:1:0:1::3c37 dev eth0 metric 1024 pref medium
+    fd10:1:0:1::757e dev eth0 proto kernel metric 256 pref medium
+    fe80::/64 dev eth0 proto kernel metric 256 pref medium
+    default via fd10:1:0:1::3c37 dev eth0 metric 1024 mtu 1404 pref medium
+FINDING L13 cilium agent MTU view on beta: rc=0 KubeProxyReplacement:   True   [eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, rf66cac445797bf    198.19.159.187 fde6:4445:e8fa:1:19eb:a54f:67eb:60e7 fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::82c:89ff:fe4c:f9a3 (Direct Routing)]
+    Routing:                Network: Native   Host: BPF
+    Device Mode:            veth
+    Masquerading:           BPF   [eth1, rf66cac445797bf, rflod30ca7a7a3]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+      Devices:              eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, rf66cac445797bf    198.19.159.187 fde6:4445:e8fa:1:19eb:a54f:67eb:60e7 fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::82c:89ff:fe4c:f9a3 (Direct Routing)
+      IPv4 masquerading agent       16384
+      IPv6 masquerading agent       16384
+      │   │   └── observer-job-device-change-device-change-tracker      [OK] OK (12.572µs) [22] (3m24s, x1)
+      │   ├── device-reconciler
+      │   ├── mtu
+      │   │   └── job-endpoint-mtu-updater                            [OK] Endpoint MTU updated (4m11s, x1)
+FINDING L13 largest DF packet that arrives, alpha host -> beta pod v4: 1394
+FINDING L13 largest DF packet that arrives, alpha host -> beta pod v6: 1394
+FINDING L13 largest DF packet that arrives, beta host -> alpha pod v4: 1394
+FINDING L13 largest DF packet that arrives, alpha host -> alpha (local) pod v4: 1404
+FINDING L13 largest DF packet that arrives, alpha host -> beta host fabric address v4 (control): 1404
+FINDING L13 largest DF packet that arrives, alpha client pod -> beta pod v4: 1394
+FINDING L13 largest DF packet that arrives, alpha client pod -> beta pod v6: 1394
+FINDING L13 largest DF packet that arrives, beta client pod -> alpha host fabric address v4: 1394
+FINDING L13 largest DF packet that arrives, beta client pod -> alpha host fabric address v6: 1394
+FINDING L13 largest DF packet that arrives, alpha client pod -> router (outside, masqueraded) v4: 1404
+FINDING L13 full-size ping alpha host -> beta pod: on alpha's fabric link: rc=0 21:44:25.270400 IP 192.168.77.1 > 10.1.0.66: ICMP echo request, id 14464, seq 1, length 1384
+    21:44:25.573686 IP 192.168.77.1 > 10.1.0.66: ICMP echo request, id 14464, seq 2, length 1384
+    21:44:25.877616 IP 192.168.77.1 > 10.1.0.66: ICMP echo request, id 14464, seq 3, length 1384
+FINDING L13 the same on beta's fabric link: rc=0 21:44:24.407065 IP 192.168.77.1 > 10.1.0.66: ICMP echo request, id 14464, seq 1, length 1384
+    21:44:24.710660 IP 192.168.77.1 > 10.1.0.66: ICMP echo request, id 14464, seq 2, length 1384
+    21:44:25.014466 IP 192.168.77.1 > 10.1.0.66: ICMP echo request, id 14464, seq 3, length 1384
+FINDING L13 ICMP errors seen on alpha: rc=0
+FINDING L13 beta drop counters: rc=0 cilium_drop_count_total                                                     direction=EGRESS reason=FIB lookup failed                                                                     57.000000
+    cilium_drop_count_total                                                     direction=EGRESS reason=Invalid source ip                                                                     15.000000
+    cilium_drop_count_total                                                     direction=EGRESS reason=Unknown L3 target address                                                             1.000000
+    cilium_drop_count_total                                                     direction=EGRESS reason=Unsupported L2 protocol                                                               32.000000
+    cilium_drop_count_total                                                     direction=INGRESS reason=Stale or unroutable IP                                                               4.000000
+FINDING L13 beta netstat: rc=0 #kernel
+    IpInDiscards                    0                  0.0
+    IpOutDiscards                   0                  0.0
+    IpFragFails                     0                  0.0
+    IcmpOutDestUnreachs             4                  0.0
+FINDING L4 [today] alpha pod 10.1.1.35 -> router (outside): rc=0 192.168.1.1 > 192.168.1.3:
+    192.168.1.1 > 192.168.1.3:
+FINDING L4 [today] alpha pod fd10:1:0:1::757e -> router (outside) v6: rc=0 2001:db8:1::1 > 2001:db8:1::3:
+    2001:db8:1::1 > 2001:db8:1::3:
+FINDING L4 [today] alpha pod -> beta fabric address: rc=0 10.1.1.35 > 192.168.77.2:
+    10.1.1.35 > 192.168.77.2:
+FINDING L4 [today] alpha pod -> beta fabric address v6: rc=0 fd10:1:0:1::757e > fd77::2:
+    fd10:1:0:1::757e > fd77::2:
+FINDING L4 [today] alpha pod -> beta pod: rc=0 10.1.1.35 > 10.1.0.66:
+    10.1.1.35 > 10.1.0.66:
+FINDING L4 enable ip-masq-agent: rc=0 configmap/ip-masq-agent created
+    configmap/cilium-config patched
+    daemonset.apps/cilium patched
+    Waiting for daemon set "cilium" rollout to finish: 0 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 0 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+    Waiting for daemon set "cilium" rollout to finish: 1 of 2 updated pods are available...
+    daemon set "cilium" successfully rolled out
+FINDING L4 ipmasq map on alpha: rc=0 IP PREFIX/ADDRESS
+    fd77::/64
+    fe80::/10
+    10.1.0.0/16
+    169.254.0.0/16
+    192.168.77.0/24
+    fd10:1::/48
+FINDING L4 [ip-masq-agent] alpha pod 10.1.1.35 -> router (outside): rc=0 192.168.1.1 > 192.168.1.3:
+    192.168.1.1 > 192.168.1.3:
+FINDING L4 [ip-masq-agent] alpha pod fd10:1:0:1::757e -> router (outside) v6: rc=0 2001:db8:1::1 > 2001:db8:1::3:
+    2001:db8:1::1 > 2001:db8:1::3:
+FINDING L4 [ip-masq-agent] alpha pod -> beta fabric address: rc=0 10.1.1.35 > 192.168.77.2:
+    10.1.1.35 > 192.168.77.2:
+FINDING L4 [ip-masq-agent] alpha pod -> beta fabric address v6: rc=0 fd10:1:0:1::757e > fd77::2:
+    fd10:1:0:1::757e > fd77::2:
+FINDING L4 [ip-masq-agent] alpha pod -> beta pod: rc=0 10.1.1.35 > 10.1.0.66:
+    10.1.1.35 > 10.1.0.66:
+FINDING L4 controls with ip-masq-agent: pod to pod, pod to beta host, host to pod: {'pod->pod': True, 'pod->pod v6': True, 'beta host->alpha pod': True}
+(finished: subtest: probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade, in 130.72 seconds)
+subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)
+(finished: subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14), in 9.60 seconds)
+subtest: beta dies: ETP-Local withdrawal and floating blackhole
+(finished: subtest: beta dies: ETP-Local withdrawal and floating blackhole, in 96.84 seconds)
+subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working
+FINDING node beta NotReady after 0.1 s
+FINDING httpbin-cluster endpoints on beta not ready 0.1 s after NotReady
+FINDING 10.2.221.215 served only by alpha's backend 4.1 s after the endpoints
+FINDING fd10:2::fdbc served only by alpha's backend 3.8 s after the endpoints
+FINDING cluster DNS and the Service by name answer 0.2 s later
+FINDING Node IPAM withdrew beta 0.1 s after the endpoints
+(finished: subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working, in 10.28 seconds)
+FINDING guard drops on alpha at the end of the suite:
+FINDING guard drops on beta at the end of the suite:
+    K3S_DATA_PLANE_OK

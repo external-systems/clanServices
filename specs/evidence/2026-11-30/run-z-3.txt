@@ -1,0 +1,62 @@
+FINDING Z0 alpha units: rc=0 Id=fabric-drain.service After=basic.target frr.service systemd-journald.socket system.slice sysinit.target ActiveState=active ConditionResult=yes  Id=kube-drain.service After=sysinit.target basic.target system.slice k3s.service fabric-drain.service systemd-journald.socket ActiveState=active ConditionResult=yes  Id=kube-drain-watch.service After=k3s.service kube-drain.service haproxy.service sysinit.target system.slice systemd-journald.socket basic.target ActiveState=active ConditionResult=yes
+FINDING Z0 beta units: rc=2 Id=fabric-drain.service After=systemd-journald.socket frr.service basic.target sysinit.target system.slice ActiveState=active ConditionResult=yes  Id=kube-drain.service After=sysinit.target basic.target system.slice fabric-drain.service systemd-journald.socket k3s.service ActiveState=inactive ConditionResult=no  Id=kube-drain-watch.service After=basic.target k3s.service kube-drain.service sysinit.target systemd-journald.socket system.slice haproxy.service ActiveState=inactive ConditionResult=no
+FINDING Z1 FRR restart on alpha: unschedulable: false
+FINDING Z1 fabric-drain ran: rc=0 drained
+FINDING Z1 kube-drain untouched: rc=0 active
+FINDING Z2 deployment: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "httpbin" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "httpbin" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+FINDING Z2 service: rc=0 service/drainweb created
+FINDING Z2 drainweb before: alpha
+FINDING Z2 seconds for alpha's shutdown: 103.1
+FINDING Z2 router -> 172.16.1.81 during the reboot: {'requests': 535, 'failed': 3, 'fail_spans_s': [1.7], 'timeline': ['ok 1796141282.310 drainweb-64b6bb8d67-52lx2', 'bad 1796141286.854 -', 'ok 1796141288.587 drainweb-64b6bb8d67-f95jq']}
+FINDING Z2 drainweb after: beta
+FINDING Z2 shutdown order (previous boot): rc=0 [    9.989595] alpha systemd[1]: Starting fabric-drain.service...
+FINDING Z2 kube-drain log: rc=0 1796141286.215 stop: begin
+FINDING Z2 after boot: unschedulable=false marker=rc=0 no unit=rc=0 active
+FINDING Z3 seconds for alpha's shutdown (kube step off): 91.7
+FINDING Z3 router -> 172.16.1.81 during the reboot (kube step off): {'requests': 511, 'failed': 470, 'fail_spans_s': [160.3], 'timeline': ['ok 1796141457.892 drainweb-6847d9657f-94rmj', 'bad 1796141462.129 -', 'ok 1796141622.452 drainweb-6847d9657f-94rmj']}
+FINDING Z3 shutdown order (previous boot): rc=0 [    9.743138] alpha systemd[1]: Starting fabric-drain.service...
+FINDING Z3 kube-drain log: rc=0 1796141461.496 watch: PrepareForShutdown
+FINDING Z3 after boot: unschedulable=false marker=rc=0 no unit=rc=0 active
+FINDING Z4 pdb: rc=0 poddisruptionbudget.policy/drainweb created
+FINDING Z4 seconds for alpha's shutdown (PDB blocks): 152.6
+FINDING Z4 router -> 172.16.1.81 during the reboot (PDB blocks): {'requests': 754, 'failed': 477, 'fail_spans_s': [162.5], 'timeline': ['ok 1796141633.084 drainweb-77847bbff5-bqvhh', 'bad 1796141698.194 -', 'ok 1796141860.688 drainweb-77847bbff5-bqvhh']}
+FINDING Z4 shutdown order (previous boot): rc=0 [   10.917292] alpha systemd[1]: Starting fabric-drain.service...
+FINDING Z4 kube-drain log: rc=0 There are pending pods in node "alpha" when an error occurred: error when evicting pods/"drainweb-77847bbff5-bqvhh" -n "default": global timeout reached: 1m0s
+FINDING Z4 after boot: unschedulable=false marker=rc=0 no unit=rc=0 active
+FINDING Z5 start script with a hand cordon: rc=0 1796141868.853 start: no marker, nothing to undo
+FINDING Z5 still cordoned: true
+FINDING Z6 beta kube-drain: rc=0 ActiveState=inactive
+FINDING Z7 beta inhibitors: rc=0 kubelet 0 root 686 k3s-agent shutdown Kubelet needs time to handle node shutdown delay
+FINDING Z7 seconds for beta's shutdown: 19.2
+FINDING Z7 router -> 172.16.1.81 during beta's reboot (kubelet graceful shutdown): {'requests': 326, 'failed': 7, 'fail_spans_s': [1.6], 'timeline': ['ok 1796141871.833 drainweb-5964c98c8c-7k2pv', 'bad 1796141876.108 -', 'ok 1796141877.767 drainweb-5964c98c8c-7pc2r']}
+FINDING Z7 drainweb after: alpha
+FINDING Z7 beta journal (previous boot): rc=0 [    1.633040] beta systemd[1]: Starting Create Static Device Nodes in /dev gracefully...
+FINDING Z7 events: rc=0 kube-system   67s         Warning   NodeShutdown                     pod/cilium-envoy-7zvfj                        Pod was rejected as the node is shutting down.
+alpha # [   39.069399] kube-drain: start: no marker, nothing to undo
+alpha # [   39.186904] kube-drain: watch: armed
+alpha # [  348.828351] kube-drain: watch: PrepareForShutdown
+alpha # [  348.865482] kube-drain: stop: begin
+alpha # [  349.052230] kube-drain: cordoned
+alpha # [  360.349511] kube-drain: drained
+alpha # [  360.444863] kube-drain: pods left (non-DaemonSet): 0
+alpha # [  360.456469] kube-drain: stop: end
+alpha # [  360.476834] kube-drain: watch: lock released
+alpha # [   18.329818] kube-drain: start: marker found, waiting for Ready
+alpha # [   21.828115] kube-drain: uncordoned
+alpha # [   21.924920] kube-drain: watch: armed
+alpha # [   71.929175] kube-drain: watch: PrepareForShutdown
+alpha # [   71.978494] kube-drain: off: kube step skipped
+alpha # [   71.994400] kube-drain: watch: lock released
+alpha # [   23.605580] kube-drain: start: no marker, nothing to undo
+alpha # [   23.592700] k3s[821]: I1201 16:12:58.164621     821 leaderelection.go:258] "Attempting to acquire leader lease..." lock="kube-system/kube-controller-
+alpha # [   82.882018] kube-drain: watch: PrepareForShutdown
+alpha # [   82.941211] kube-drain: stop: begin
+alpha # [   83.194727] kube-drain: cordoned
+alpha # [  143.701780] kube-drain: drain incomplete rc=1
+alpha # [  143.831538] kube-drain: pods left (non-DaemonSet): 1
+alpha # [  143.844146] kube-drain: stop: end
+alpha # [  143.854692] kube-drain: watch: lock released
+alpha # [   19.739641] kube-drain: start: marker found, waiting for Ready
+alpha # [   23.232596] kube-drain: uncordoned
+alpha # [   23.356524] kube-drain: watch: armed
+alpha # [   78.616777] kube-drain: start: no marker, nothing to undo

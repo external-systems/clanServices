@@ -77,11 +77,19 @@ in {
     systemd.tmpfiles.rules = [
       "d /run/netif 0755 root root -"
       "f /run/netif/mode 0644 root root - ${cfg.currentMode}"
+      "f /run/netif/manager 0644 root root - ${config.clanServices.networking.mode.manager}"
     ];
     system.preSwitchChecks.netif-mode = ''
       booted=$(cat /run/netif/mode 2>/dev/null || echo ${lib.escapeShellArg cfg.currentMode})
+      manager=$(cat /run/netif/manager 2>/dev/null || echo ${lib.escapeShellArg config.clanServices.networking.mode.manager})
       if [ "$2" != boot ] && [ "$booted" != ${lib.escapeShellArg cfg.currentMode} ]; then
         echo "netif: this machine is booted in mode '$booted' and the new configuration is mode '${cfg.currentMode}'. Modes change by reboot only (specs/netif.md N3, N52). Use 'boot' and reboot, or switch to the configuration of mode '$booted'." >&2
+        exit 1
+      fi
+      # DP-N9: the same mode name with another manager is a manager
+      # change too (a mode's `manager` was edited): never live.
+      if [ "$2" != boot ] && [ "$manager" != ${lib.escapeShellArg config.clanServices.networking.mode.manager} ]; then
+        echo "netif: this boot runs the network manager '$manager' and the new configuration of mode '${cfg.currentMode}' uses '${config.clanServices.networking.mode.manager}'. One manager per boot (specs/netif.md N52, DP-N9): use 'boot' and reboot" >&2
         exit 1
       fi
     '';

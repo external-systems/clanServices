@@ -6,9 +6,8 @@ and Cilium with native routing only (D72). IfState 2.5.1
 owns every static link, address, route, rule, and sysctl and reconciles them
 live; systemd-networkd, netdevs, and scripted networking are gone. The
 fabric uses **`leaf`/`spine`** roles and a generic neutral `node_transport`
-export consumed by both distros. Cilium tunnel mode and `wireguard-mesh`
-were removed in round 53 (D72; the last commit with them is tag
-`tunnel-mode-final`).
+export consumed by both distros. There is no Cilium tunnel mode and no
+`wireguard-mesh` service (D72).
 
 ## Host links: `netif`
 
@@ -25,10 +24,7 @@ inventory example.
 
 `routed-fabric` consumes `peer` endpoint exports from `netif` or another
 underlay service and owns all fabric policy routing. `netif` links never
-become a shared-L2 Kubernetes datapath. Home's older
-`hostSpec.networking` and `machines.json` static-IP path leaves during
-migration. Borg's `lan` service is the behavioral reference, not preserved
-implementation code.
+become a shared-L2 Kubernetes datapath.
 
 ## Flat L3 transport: one WireGuard interface per derived adjacency
 
@@ -152,35 +148,34 @@ routes before readiness.
 
 ## LoadBalancer arbitration
 
-- **Classless Services → Node IPAM.** `nodeIPAM.enabled=true` and
-  `defaultLBServiceIPAM=nodeipam` provide the ServiceLB-style default.
-  Node IPAM's node-IP answers are **fabric-scoped**; they are how classless
-  Services reach fleet participants.
-- **Explicit pools → `io.cilium/bgp-control-plane`.** Node IPAM owns every
-  unset-class Service, so pool draws need a recognized LB-IPAM class. This
-  class requests allocation, not automatic advertisement; BGP selectors
-  announce only `node-bgp` and `shared-bgp` pools. `io.cilium/lb-ipam` is
-  not a Cilium-handled class.
-- **`node-bgp` and `shared-bgp` pools →
-  `io.cilium/bgp-control-plane`.** Cilium 1.20 announces that class (or an
-  unset class) through BGP.
+- **Every LoadBalancer address comes from an LB-IPAM pool.** There is no
+  Node IPAM. A Service that names no pool gets no address; it still has a
+  NodePort for its source ranges. (Node IPAM let two Services own one
+  node address and port, and a Service on a node address took the node's
+  own ports past its firewall.)
+- **A Service draws from a pool** by the label `clan.lol/pool: <pool name>`
+  and the class `io.cilium/bgp-control-plane`. The class requests an
+  address, not an advertisement; BGP selectors announce only `node-bgp`
+  and `shared-bgp` pools. `io.cilium/lb-ipam` is not a Cilium-handled
+  class.
+- **No pool holds a node's own address** (a build error), and a requested
+  address must lie in the pool the Service names (admission).
+- **`externalTrafficPolicy` is `Local`** on every LoadBalancer: admission
+  sets it. A front never hides the sender.
 
-Public exposure uses **explicit pools** — there is no implicit Internet
-publication of fabric VIPs. `node-bgp` is selected only where BGP delivery
-actually exists (an owner node plus router advertisement); otherwise it is
-not an option. servicelb/klipper stays disabled. Cilium LB IPAM allocates
-addresses; Node IPAM, provider routing, a floating controller, or BGP
-delivers them.
+Public exposure uses **explicit pools** marked `public = true`: only a
+Service in such a pool may take a source range outside the cluster's
+allowed sources. There is no implicit Internet publication of fabric
+VIPs. servicelb/klipper stays disabled. Cilium LB IPAM allocates
+addresses; BGP or a floating controller delivers them.
 
-## Pool scopes and five delivery modes
+## Three delivery modes
 
-| Delivery | Scope | Delivery behavior |
-| --- | --- | --- |
-| `node-fate-bound` | per-machine | Provider/static routing to the owner; no BGP |
-| `node-bgp` | per-machine | Only the owner advertises exact VIPs; no cross-node ECMP |
-| `shared-bgp` | cluster-global | Every healthy eligible node advertises; routers ECMP |
-| `floating` | cluster-global | A runtime controller moves the address; blackhole window without it |
-| `external-class` | cluster-global | A cloud CCM handles delivery |
+| Delivery | Delivery behavior |
+| --- | --- |
+| `node-bgp` | Only the owner advertises exact VIPs; no cross-node ECMP |
+| `shared-bgp` | Every healthy eligible node advertises; routers ECMP |
+| `floating` | A runtime controller moves the address; blackhole window without it |
 
 Use `node-bgp` for node-owned public IPv4 extras and carve-outs of the
 node's routed IPv6 subnet, where BGP delivery exists. Per-node
@@ -197,7 +192,7 @@ The default private `<instance>-fabric` pool is shared-bgp and carries the
 pinned clustermesh-apiserver internal IPv4 VIP — **host offset `0x79` is
 ONLY that apiserver VIP** (D60); control-plane exposure is IPv4-only on
 the pinned Cilium 1.20.3 profile. Kube-api mirror-Service VIP allocation
-(D30) is separate and future; it cannot share the ClusterMesh VIP. The
+(D30) is separate and planned; it cannot share the ClusterMesh VIP. The
 pool never carries a member-facing DNS VIP: member DNS is day-2 entirely
 (D22 amended).
 Public BGP pools
@@ -230,8 +225,11 @@ KPR/BPF masquerade; its required datapath rules use the `iptables-nft`
 backend. Legacy iptables and kube-proxy rules remain forbidden. The API
 listens on transport only. Public ports open only where a Service exposes
 them. WireGuard is restricted to configured underlays; BGP/BFD is
-restricted to loopback and expected fabric/upstream peers. VM tests assert
-positive connectivity and negative exposure.
+restricted to loopback and expected fabric/upstream peers. The fabric is
+no trust zone: each fabric link carries only its link contract, enforced
+by one guard table per member (D73), and the cluster ports open by
+source from one matrix (D76). VM tests assert positive connectivity and
+negative exposure (`hostile-fabric`, `<distro>-hostile`).
 
 The official `mycelium`, `yggdrasil`, and `wireguard` meshes are
 alternative **overlays**, not underlays (D55) — none can replace the

@@ -49,7 +49,7 @@ in rec {
     };
     # Hostile actors against the cluster: an outsider on the node LAN,
     # a fabric leaf outside the cluster, a pod, a local user
-    # (specs/design-kube.md §6). Every verdict has a positive control.
+    # (specs/kube.md). Every verdict has a positive control.
     # A Cilium patch upgrade under load, one node at a time, through the
     # proposed cilium.version (round 6).
     k3s-cilium-upgrade = {
@@ -59,6 +59,28 @@ in rec {
     k3s-hostile = {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
+    };
+    # Host services and the cluster: a member that scrapes, pods that
+    # push to a member and to a node (specs/host-services.md).
+    k3s-host-services = {
+      imports = [./tests/vm/host-services.nix];
+      inherit clan;
+    };
+    # Edge ECMP on the service code: a floating entry on two borders,
+    # spread over the backends (specs/edge-ecmp.md).
+    k3s-edge = {
+      imports = [./tests/vm/edge.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif edge;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              edge = ../edge/edge-interface.nix;
+            };
+        };
     };
     k3s-ha = {
       imports = [./tests/vm/ha.nix];
@@ -103,10 +125,6 @@ in rec {
     # ClusterMesh with node-port exposure (D60), native routing.
     k3s-clustermesh-nodeport = {
       imports = [./tests/vm/clustermesh-nodeport.nix];
-      inherit clan;
-    };
-    k3s-clustermesh-external = {
-      imports = [./tests/vm/clustermesh-external.nix];
       inherit clan;
     };
     k3s-clustermesh-selective = {

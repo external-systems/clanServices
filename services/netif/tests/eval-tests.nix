@@ -294,16 +294,8 @@
         };
       }
     )).config.nixosConfigurations.edge-1.config;
-  # Trust (N19) and zones (N10).
-  trustEdge =
-    (mkEvaled (
-      lib.recursiveUpdate baseInventory {
-        instances.dmz-net.roles.default = {
-          settings.firewall.trust = true;
-          machines.edge-1.settings.links.virbr0.firewall.trust = false;
-        };
-      }
-    )).config.nixosConfigurations.edge-1.config;
+  # Zones (N10). No link is trusted (N19, DP-N10): a declared link in
+  # the NixOS list is refused.
   zoneInventory = lib.recursiveUpdate baseInventory {
     instances = {
       uplink-a.roles.default.machines.edge-1.settings.links.sfp0.zone = "wan";
@@ -460,7 +452,7 @@
       }
     );
   kamOf = eval: eval.config.nixosConfigurations.kamrui-h1.config;
-  # kamrui-h1 with extra links in its home-net instance (design §3.9)
+  # kamrui-h1 with extra links in its home-net instance
   kamWithLinks = links:
     kamOf (mkEvaled (lib.recursiveUpdate baseInventory {
       instances.home-net.roles.default.machines.kamrui-h1.settings.links = links;
@@ -479,7 +471,7 @@
   };
   hotplugKam = kamOf (withKamrui {clanServices.netif.hotplug.interfaces = ["^enx"];} baseInventory);
   hotplugLines = lib.splitString "\n" hotplugKam.clanServices.netif.bundle.entries."dhcpcd-hotplug.conf".text;
-  # N49: evaluation checks (design §3.9).
+  # N49: evaluation checks.
   e1 = link: failedAssertion (kamWithLinks {gw = {interface = "enp9s0";} // link;}) "outside its static subnets";
   e2 = route:
     failedAssertion (kamWithLinks {
@@ -505,7 +497,7 @@
         roles.default.machines.edge-1.settings.links.wan0 = {
           interface = "enp9s0";
           dhcp.ipv4 = true;
-          required = false;
+          guardRole = "exempt";
         };
       };
     }).config.nixosConfigurations.edge-1.config;
@@ -542,7 +534,7 @@
   nasConfig = evaled.config.nixosConfigurations.nas.config;
   notRequiredNas =
     (mkEvaled (lib.recursiveUpdate baseInventory {
-      instances.home-net.roles.default.machines.nas.settings.links.eth.required = false;
+      instances.home-net.roles.default.machines.nas.settings.links.eth.guardRole = "exempt";
     })).config.nixosConfigurations.nas.config;
   secondWanNas =
     (mkEvaled (lib.recursiveUpdate baseInventory {
@@ -859,6 +851,9 @@
     };
   };
 in {
+  # One whole configuration per machine class evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [kam edge nasConfig];
+
   underlay = {
     test_matchMacRendersIdentify = {
       expr = {
@@ -1373,7 +1368,7 @@ in {
             logical
             dhcp4
             dhcp6
-            required
+            guardRole
             ;
         };
       };
@@ -1396,7 +1391,7 @@ in {
           logical = "dock";
           dhcp4 = true;
           dhcp6 = false;
-          required = true;
+          guardRole = "watched";
         };
       };
     };
@@ -1405,6 +1400,40 @@ in {
     # bundle (N16, N31, N51). No Wants= or After= on ifstate.service: a
     # restart of a client never starts an apply (which would delete the
     # network namespaces IfState does not know).
+    # DP-N3, DP-N5: the retry timer runs netif-apply's retry round; no
+    # `Restart=` on ifstate.service (the unit's timeout ends in a
+    # rollback, a restart would apply the same network again).
+    # N54: strict, and weaker than a service's own `mkDefault`
+    test_strictReversePath = {
+      expr = {
+        filter = kam.networking.firewall.checkReversePath;
+        strict = lib.hasInfix "fib saddr . mark . iif oif exists accept" kam.networking.nftables.tables.nixos-fw.content;
+      };
+      expected = {
+        filter = "strict";
+        strict = true;
+      };
+    };
+    test_guardRetryTimer = {
+      expr = {
+        timer = kam.systemd.timers.netif-guard-retry.timerConfig;
+        inherit (kam.systemd.timers.netif-guard-retry) wantedBy;
+        retry = lib.hasSuffix " --retry" kam.systemd.services.netif-guard-retry.serviceConfig.ExecStart;
+        sameProgram = lib.hasPrefix kam.clanServices.netif.applyCommand kam.systemd.services.netif-guard-retry.serviceConfig.ExecStart;
+        restart = kam.systemd.services.ifstate.serviceConfig.Restart or null;
+      };
+      expected = {
+        timer = {
+          OnBootSec = "2min";
+          OnUnitInactiveSec = "2min";
+          AccuracySec = "10s";
+        };
+        wantedBy = ["timers.target"];
+        retry = true;
+        sameProgram = true;
+        restart = null;
+      };
+    };
     test_dhcpcdUnitPerDhcpLink = {
       expr = let
         unit = kam.systemd.services."netif-dhcpcd@";
@@ -1434,7 +1463,8 @@ in {
         condition = "/run/netif/active/dhcpcd/%I.conf";
         startsNoApply = [false false];
         hotplugConfig = true;
-        files = ["dhcpcd/enp4s0.conf" "ifstate.yaml" "manifest.json"];
+        # the static DNS servers ride in the bundle (DP-N6)
+        files = ["dhcpcd/enp4s0.conf" "dns/enp3s0.dns" "dns/enp4s0.dns" "ifstate.yaml" "manifest.json"];
         ifstateHooks = {};
       };
     };
@@ -1655,36 +1685,23 @@ in {
       expr = kamInterfaces.enp6s0.link ? mtu;
       expected = false;
     };
-    # Links are untrusted unless the link or its segment says otherwise
-    # (N19): a link value wins over the segment's.
-    test_linksUntrustedByDefault = {
-      expr = kam.networking.firewall.trustedInterfaces;
-      expected = ["lo"]; # the firewall's own default
-    };
-    test_firewallTrustExplicit = {
+    # No link is trusted (N19, DP-N10, DP-K6): `firewall.trust` does not
+    # exist on a link or a segment, the facts carry no `trusted` field,
+    # and a declared link in the NixOS list is refused.
+    test_noLinkIsTrusted = let
+      refused = patch: !(builtins.tryEval (builtins.deepSeq (mkEvaled (lib.recursiveUpdate baseInventory patch)).config.nixosConfigurations.edge-1.config.clan.networkFacts.netif.dmz-net.links true)).success;
+    in {
       expr = {
-        trustedInterfaces = lib.sort builtins.lessThan trustEdge.networking.firewall.trustedInterfaces;
-        facts = lib.mapAttrs (_: l: l.trusted) trustEdge.clan.networkFacts.netif.dmz-net.links;
+        default = kam.networking.firewall.trustedInterfaces;
+        segmentOption = refused {instances.dmz-net.roles.default.settings.firewall.trust = true;};
+        linkOption = refused {instances.dmz-net.roles.default.machines.edge-1.settings.links.virbr0.firewall.trust = true;};
+        fact = lib.any (link: link ? trusted) (lib.attrValues edge.clan.networkFacts.netif.dmz-net.links);
       };
       expected = {
-        trustedInterfaces = [
-          "agg0"
-          "enp2s0"
-          "enp2s0.10"
-          "enp4s0"
-          "enp5s0"
-          "enp7s0"
-          "lo"
-        ];
-        facts = {
-          agg0 = true;
-          dmz10 = true;
-          nic0 = true;
-          nic1 = true;
-          trunk = true;
-          virbr0 = false;
-          vswitch = true;
-        };
+        default = ["lo"]; # the firewall's own default
+        segmentOption = true;
+        linkOption = true;
+        fact = false;
       };
     };
     # The DHCPv6 client's port is opened on DHCPv6 links only (N19).
@@ -1784,7 +1801,6 @@ in {
               ipv4 = true;
               ipv6 = false; # no source: RAs are opt-in (N48)
             };
-            trusted = false; # N19
             zone = null;
             pathMtu = null;
             prefixDelegation = {
@@ -1815,7 +1831,6 @@ in {
               ipv4 = false;
               ipv6 = false;
             };
-            trusted = false;
             zone = null;
             pathMtu = null;
             prefixDelegation = {
@@ -2355,13 +2370,81 @@ in {
     };
   };
 
-  # N51: netif-apply, the one transaction (specs/design-netif.md §3.1,
+  # N51: netif-apply, the one transaction (specs/netif.md,
   # §3.2). The manifest names only what netif declared (I5).
   transaction = {
+    # DP-N1, DP-N2, DP-N10: guard roles. The link that holds the deploy
+    # target is `deploy`; without a known one, every link that owns a
+    # default route is; a link is `watched` unless it says otherwise; an
+    # exempt link is not in the manifest at all, and the deploy link
+    # cannot be exempt.
+    test_guardRoles = let
+      roles = config: config.clanServices.netif.guard.manifest.roles;
+      refused = config: lib.any (a: !a.assertion && lib.hasInfix "cannot have guardRole" a.message) config.assertions;
+      twoLinks = extra: target:
+        mkEvaledWith (machineConfigs
+          // {
+            edge-1 = {
+              nixpkgs.hostPlatform = "x86_64-linux";
+              clan.core.networking.targetHost = lib.mkForce target;
+            };
+          }) {
+          instances.solo = {
+            module.name = "netif";
+            module.input = "self";
+            roles.default.machines.edge-1.settings.links = {
+              wan0 =
+                {
+                  interface = "enp9s0";
+                  static.ipv4 = ["10.40.0.2/24"];
+                  gateway.ipv4 = "10.40.0.1";
+                }
+                // extra;
+              lan0 = {
+                interface = "enp8s0";
+                static.ipv4 = ["10.41.0.2/24"];
+                defaultRoute.ipv4 = false;
+              };
+            };
+          };
+        };
+      of = extra: target: (twoLinks extra target).config.nixosConfigurations.edge-1.config;
+    in {
+      expr = {
+        # the target is a name: the default-route owner is the deploy link
+        unknownTarget = roles (of {} "root@edge-1.example");
+        # the target's address is on lan0: that link, not the default owner
+        knownTarget = roles (of {} "root@10.41.0.2");
+        required = roles (of {guardRole = "required";} "root@10.41.0.2");
+        exemptLeftOut = roles (of {guardRole = "exempt";} "root@10.41.0.2");
+        exemptLinkHasNoObligation = map (a: a.dev) (of {guardRole = "exempt";} "root@10.41.0.2").clanServices.netif.guard.manifest.addresses;
+        exemptDeployLinkRefused = refused (of {guardRole = "exempt";} "root@10.40.0.2");
+        fine = refused (of {} "root@10.40.0.2");
+      };
+      expected = {
+        unknownTarget = {
+          enp8s0 = "watched";
+          enp9s0 = "deploy";
+        };
+        knownTarget = {
+          enp8s0 = "deploy";
+          enp9s0 = "watched";
+        };
+        required = {
+          enp8s0 = "deploy";
+          enp9s0 = "required";
+        };
+        exemptLeftOut = {enp8s0 = "deploy";};
+        exemptLinkHasNoObligation = ["enp8s0"];
+        exemptDeployLinkRefused = true;
+        fine = false;
+      };
+    };
+
     test_manifestStatic = {
       expr = lib.getAttrs ["version" "physical" "addresses" "gateways" "defaults" "targets" "dhcp"] staticGuardEdge.clanServices.netif.guard.manifest;
       expected = {
-        version = 1;
+        version = 2;
         physical = ["enp9s0"];
         addresses = [
           {

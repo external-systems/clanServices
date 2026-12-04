@@ -22,7 +22,7 @@
   inherit (cfg) links;
   dhcpLinks = lib.filterAttrs (_: l: l.dhcp4 || l.dhcp6) links;
   dnsLinks = lib.attrNames links;
-  onlineLinks = lib.filterAttrs (_: l: l.required && (l.dhcp4 || l.dhcp6)) links;
+  onlineLinks = lib.filterAttrs (_: l: l.guardRole != "exempt" && (l.dhcp4 || l.dhcp6)) links;
 
   runtimeDir = "/run/netif-dns";
   # One file per delegating link: the delegated prefixes that the ISP
@@ -38,7 +38,7 @@
   ];
 
   # The bundle: everything netif applies for one generation, as one
-  # store path (specs/netif.md N51; specs/design-netif.md §3.1). Its
+  # store path (specs/netif.md N51; specs/netif.md). Its
   # path changes exactly when something netif applies changes.
   bundle = pkgs.linkFarm "netif-bundle" (
     [
@@ -57,6 +57,12 @@
       path = config.environment.etc."netif/dhcpcd/${interface}.conf".source;
     })
     dhcpLinks
+    # the static DNS servers: a rollback puts them back with the links
+    # (DP-N6); /etc/netif/dns/<link>.dns shows this generation's
+    ++ lib.mapAttrsToList (interface: _: {
+      name = "dns/${interface}.dns";
+      path = config.environment.etc."netif/dns/${interface}.dns".source;
+    }) (lib.filterAttrs (_: l: l.nameservers != []) links)
     ++ lib.optional (hotplug.interfaces != []) {
       name = "dhcpcd-hotplug.conf";
       path = hotplugConf;
@@ -148,12 +154,24 @@
     # lease values are untrusted: no globbing of what a server sent
     set -f
     declared=" ${lib.concatStringsSep " " dnsLinks} "
+    # The static servers come from the ACTIVE bundle, never from /etc
+    # (DP-N6): after a rollback the links are the last good network's,
+    # and so are their servers.
+    static=/run/netif/active/dns
+    rolled=""
+    set +f
+    for f in "$static"/*.dns; do
+      [ -e "$f" ] || continue
+      f=''${f##*/}
+      rolled="$rolled ''${f%.dns}"
+    done
+    set -f
     # Does a declared link have carrier and DNS? Then a hot-plugged
     # link's DNS is no default route for names (N50, I11).
     declared_dns=no
     for l in ${lib.escapeShellArgs dnsLinks}; do
       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] \
-        && [ -n "$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
+        && [ -n "$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null)" ]; then
         declared_dns=yes
       fi
     done
@@ -169,9 +187,9 @@
       set -f
     ''}
     # shellcheck disable=SC2086
-    for l in ''${*:-${lib.escapeShellArgs dnsLinks}} $hotplugged; do
+    for l in ''${*:-${lib.escapeShellArgs dnsLinks} $rolled} $hotplugged; do
       [ -e "/sys/class/net/$l" ] || continue
-      dns="$(cat "/etc/netif/dns/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
+      dns="$(cat "$static/$l.dns" "${runtimeDir}/$l.dhcp4.dns" "${runtimeDir}/$l.dhcp6.dns" 2>/dev/null | tr '\n' ' ')"
       dom="$(cat "${runtimeDir}/$l.dhcp4.domain" "${runtimeDir}/$l.dhcp6.domain" 2>/dev/null | tr '\n' ' ')"
       if [ "$(cat "/sys/class/net/$l/carrier" 2>/dev/null)" = 1 ] && [ -n "''${dns// }" ]; then
         # shellcheck disable=SC2086
@@ -224,6 +242,54 @@
     # lease values are untrusted: no globbing of what a server sent
     set -f
     d=${runtimeDir}
+    # What a lease may route (DP-N7, DP-N8). `table`: the link's own
+    # routing table (a second WAN). `subnet`: the link keeps the lease's
+    # on-link subnet route (`dhcp.subnetRoute`). A hot-plugged link has
+    # neither.
+    table=""
+    subnet=no
+    # shellcheck disable=SC2154
+    case "$interface" in
+      ${lib.concatStrings (
+      lib.mapAttrsToList (interface: l: ''
+        ${interface}) table="${toString l.policyTable}"; subnet=${
+          if l.subnetRoute
+          then "yes"
+          else "no"
+        } ;;
+      '')
+      dhcpLinks
+    )}*) ;;
+    esac
+    # shellcheck disable=SC2154,SC2086
+    case "$reason" in
+      BOUND|RENEW|REBIND|REBOOT)
+        # The mask is the server's word: a /8 would pull every address
+        # in it onto this link. Keep the address, keep host routes to the
+        # server and the routers that are on this link, drop the subnet
+        # route (DP-N7). Asked before the subnet route goes: a server
+        # behind a relay is not on the link and gets no host route.
+        if [ "$subnet" = no ] && [ -n "$new_ip_address" ] && [ -n "$new_subnet_cidr" ] && [ "$new_subnet_cidr" != 32 ]; then
+          for host in $new_dhcp_server_identifier $new_routers; do
+            case "$(ip -4 route get "$host" oif "$interface" 2>/dev/null)" in
+              *" via "*) ;;
+              *" dev $interface "*) ip -4 route replace "$host/32" dev "$interface" proto dhcp scope link src "$new_ip_address" || true ;;
+            esac
+          done
+          ip -4 route del "$new_network_number/$new_subnet_cidr" dev "$interface" 2>/dev/null || true
+        fi
+        # A link with its own table and no main default (`nogateway`):
+        # the lease's router is that table's default (DP-N8, N21).
+        if [ -n "$table" ]; then
+          for router in $new_routers; do
+            ip -4 route replace default via "$router" dev "$interface" table "$table" proto dhcp onlink && break
+          done
+        fi ;;
+      EXPIRE|NAK|RELEASE|STOP|NOCARRIER|STOPPED)
+        if [ -n "$table" ]; then
+          ip -4 route flush table "$table" dev "$interface" proto dhcp 2>/dev/null || true
+        fi ;;
+    esac
     # shellcheck disable=SC2154,SC2086
     case "$reason" in
       BOUND|RENEW|REBIND|REBOOT|INFORM)
@@ -505,7 +571,7 @@
     deadline=$(( $(date +%s) + ${toString cfg.onlineTimeout} ))
     until ready; do
       if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "netif: no DHCP address on a required link after ${toString cfg.onlineTimeout}s; continuing (links: ${lib.concatStringsSep " " (lib.attrNames onlineLinks)})" >&2
+        echo "netif: no DHCP address on a link the machine waits for after ${toString cfg.onlineTimeout}s; continuing (links: ${lib.concatStringsSep " " (lib.attrNames onlineLinks)})" >&2
         exit 0
       fi
       sleep 0.5
@@ -577,16 +643,16 @@ in {
             dhcp4 = mkOption {type = types.bool;};
             dhcp6 = mkOption {type = types.bool;};
             nameservers = mkOption {type = types.listOf types.str;};
-            required = mkOption {type = types.bool;};
+            guardRole = mkOption {type = types.enum ["required" "watched" "exempt"];};
             default4 = mkOption {type = types.bool;};
             kind = mkOption {type = types.str;};
             zone = mkOption {type = types.nullOr types.str;};
-            trusted = mkOption {type = types.bool;};
             gateway4 = mkOption {type = types.nullOr types.str;};
             gateway6 = mkOption {type = types.nullOr types.str;};
             default6 = mkOption {type = types.bool;};
             ra = mkOption {type = types.bool;};
             classlessRoutes = mkOption {type = types.bool;};
+            subnetRoute = mkOption {type = types.bool;};
             dhcpDns = mkOption {type = types.bool;};
             static4 = mkOption {type = types.listOf types.str;};
             static6 = mkOption {type = types.listOf types.str;};
@@ -733,11 +799,21 @@ in {
       };
       boot.kernel.sysctl."net.ipv6.conf.default.ra_defrtr_metric" = cfg.routeMetric;
 
+      # N54: a strict reverse-path filter. A packet whose answer would
+      # leave by another link is dropped: a neighbour on one link cannot
+      # speak with a source of another link and have the answer sent
+      # there (H14). NixOS's own default is "loose", which only asks
+      # for some route to the source. Weaker than `mkDefault`: a service
+      # that needs another filter (kube: loose under Cilium; the router:
+      # its own table) sets it and wins. Fabric links are exempt by
+      # routed-fabric's own rule.
+      networking.firewall.checkReversePath = lib.mkOverride 1400 "strict";
+
       # One included string in the ignore list: valid for the build-time
       # schema check, a regex at run time (N23).
       networking.ifstate.settings.parameters.ignore.ifname = lib.optional (cfg.guestBridges != {}) "!include ${guestPortsFile}";
 
-      # Links are untrusted by default (N19), so netif opens what its own
+      # No link is trusted (N19, DP-N10), so netif opens what its own
       # DHCPv6 client needs: replies arrive on UDP 546. DHCPv4 needs no
       # port, dhcpcd reads it from a packet socket.
       networking.firewall.interfaces = lib.mapAttrs (_: _: {allowedUDPPorts = [546];}) (

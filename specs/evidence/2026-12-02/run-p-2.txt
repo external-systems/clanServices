@@ -1,0 +1,84 @@
+VERSION alpha kernel: 6.18.59
+VERSION alpha frr: FRRouting 10.7.1 (alpha) on Linux(6.18.59).
+VERSION alpha k3s: k3s version v1.37.1+k3s1 (356c0254)
+VERSION beta kernel: 6.18.59
+VERSION beta frr: FRRouting 10.7.1 (beta) on Linux(6.18.59).
+VERSION beta k3s: k3s version v1.37.1+k3s1 (356c0254)
+VERSION gamma kernel: 6.18.59
+VERSION gamma frr: FRRouting 10.7.1 (gamma) on Linux(6.18.59).
+VERSION gamma k3s: not found
+FINDING versions: cilium: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+FINDING pods: {'client-alpha': '10.1.2.43', 'client-beta': '10.1.0.181', 'client-gamma': '10.1.1.82', 'metrics-alpha': '10.1.2.45', 'metrics-beta': '10.1.0.244', 'metrics-gamma': '10.1.1.246', 'plain-alpha': '10.1.2.219', 'plain-beta': '10.1.0.121', 'plain-gamma': '10.1.1.96', 'client-other': '10.1.1.65'}
+FINDING cilium config: {"ipv4-native-routing-cidr":"10.0.0.0/8","enable-bpf-masquerade":"true","enable-host-firewall":"false","prometheus-serve-addr":null,"devices":"rf3910951509c56 rf66cac445797bf rf92850ddd09860 rflod30ca7a7a3","enable-ip-masq-agent":null}
+FINDING mon routes (admin): pod blocks: 10.1.0.0/24 nhid 20 via 198.19.170.226 dev rf3910951509c56 proto bgp src 192.168.77.9 metric 20 ;10.1.1.0/24 nhid 20 via 198.19.170.226 dev rf3910951509c56 proto bgp src 192.168.77.9 metric 20 ;10.1.2.0/24 nhid 20 via 198.19.170.226 dev rf3910951509c56 proto bgp src 192.168.77.9 metric 20 ;
+FINDING P1 default: client-beta -> beta fabric address :9100: rc=1 wget: download timed out
+FINDING P1 default: client-beta -> beta underlay address :9100: rc=1 wget: download timed out
+FINDING P1 default: client-gamma -> beta fabric address :9100: rc=1 wget: download timed out
+FINDING P1 default: client-gamma -> beta underlay address :9100: rc=1 wget: download timed out
+FINDING P1 beta drops after the default tries:
+FINDING P1 beta input chains: type filter hook input priority filter; policy drop;;            type filter hook input priority filter; policy accept;;         type filter hook input priority filter; policy accept;;
+FINDING P3 add: nixos-fw row pods -> 9100: ok
+FINDING P1 with the row: client-beta -> beta :9100: rc=0 beta-9100 10.1.0.181
+FINDING P1 with the row: client-gamma -> beta :9100: rc=0 beta-9100 10.1.1.82
+FINDING P1 source beta's service saw: Started [systemd-run] /run/current-system/sw/bin/python3 /etc/who.py beta-9100 0.0.0.0 9100.;beta-9100 127.0.0.1;beta-9100 10.1.0.181;beta-9100 10.1.1.82;
+FINDING P1 beta drops with the row:
+FINDING P3 control: another port (9101) stays closed: rc=1 wget: download timed out
+FINDING P3 control: a pod of another namespace: rc=0 beta-9100 10.1.1.65
+FINDING P3 the kube table's input chain on beta:
+FINDING P2 default: client-beta -> mon :9100: rc=1 wget: download timed out
+FINDING P2 default: client-alpha -> mon :9100: rc=1 wget: download timed out
+FINDING P2 mon drops:
+FINDING P3 add: mon's firewall row 9100 from the pod CIDR and the node addresses: ok
+FINDING P2 with mon's row: client-beta -> mon :9100: rc=1 wget: download timed out
+FINDING P2 with mon's row: client-alpha -> mon :9100: rc=1 wget: download timed out
+FINDING P2 the host itself (beta) -> mon :9100 (control): rc=0 mon-9100 192.168.77.2
+FINDING P2 trace counters on beta: to-mon-post=5
+FINDING P2 trace counters on alpha: to-mon-pre=8 to-mon-fwd-first=8 to-mon-fwd-passed=8 to-mon-post=8
+FINDING P2 trace counters on mon: to-mon-pre=8 in-9100-passed=5
+FINDING P2 capture on mon: 14:57:38.116793 rf3910951509c56 In  IP 198.19.170.226.41620 > 192.168.77.9.9100: Flags [S], seq 2212923705, win 65472, options [mss 1364,sackOK,TS val 2326048869 ecr 0,nop,wscale 9], length 0
+FINDING P2 source mon saw: Started [systemd-run] /run/current-system/sw/bin/python3 /etc/who.py mon-9100 0.0.0.0 9100.;mon-9100 127.0.0.1;mon-9100 192.168.77.2;
+FINDING P2 the route a pod packet takes (beta): 192.168.77.9 from 10.1.0.181 via 198.19.168.134 dev rf66cac445797bf
+FINDING P2 mon drops with the row:
+FINDING P3 control: mon 9101: rc=1 wget: download timed out
+FINDING P4 mon announces the /32: [742|mgmtd] sending configuration
+FINDING P4 mon advertises to the spine:
+FINDING P4 the spine's view: % Network not in table
+FINDING P4 the spine's in-filters for mon: ip prefix-list rf_1d7e165fea1f9190_in4 seq 5 permit 172.16.1.0/24 ge 32 le 32;ip prefix-list rf_1d7e165fea1f9190_in4 seq 10 permit 10.1.0.0/16 ge 24 le 24;ip prefix-list rf_1d7e165fea1f9190_out4 seq 5 deny any;ip prefix-list rf_p4_09ce24a083b810db seq 5 permit 192.168.77.3/32 ge 32 le 32;ip prefix-list rf_p4_114272afeb789a0e seq 5 permit 172.16.1.0/24 ge 32 le 32;ip prefix-list rf_p4_114272afeb789a0e seq 10 permit 10.1.0.0/16 ge 24 le 24;ip prefix-list rf_p4_1ac9ece9df7ac25a seq 5 permit 192.168.77.9/32 ge 32 le 32;ip prefix-list rf_p4_6a958d3ff9d358a3 seq 5 permit 192.168.77.2/32 ge 32 le 32;ip prefix-list rf_p4_b74dd1bdb399b559 seq 5 permit 192.168.77.0/24 ge 32 le 32;ip prefix-list rf_source4 seq 5 permit any;ipv6 prefix-list rf_1d7e165fea1f9190_in6 seq 5 permit fd11:1::/64 ge 128 le 128;ipv6 prefix-list rf_1d7e165fea1f9190_in6 seq 10 permit fd10:1::/56 ge 64 le 64;ipv6 prefix-list rf_1d7e165fea1f9190_out6 seq 5 deny any;ipv6 prefix-list rf_p6_10da5a28ab9441d4 seq 5 permit fd00:77::9/128 ge 128 le 128;ipv6 prefix-list rf_p6_aff6ce73ca408441 seq 5 permit fd11:1::/64 ge 128 le 128;ipv6 prefix-list rf_p6_aff6ce73ca408441 seq 10 permit fd10:1::/56 ge 64 le 64;ipv6 prefix-list rf_p6_c06700ed6704c8a0 seq 5 permit fd00:77::3/128 ge 128 le 128;ipv6 prefix-list rf_p6_d70386fe2e8b8a41 seq 5 permit fd00:77::2/128 ge 128 le 128;ipv6 prefix-list rf_p6_f9c43dbb57512dad seq 5 permit fdca:3255:b0bf::/64 ge 128 le 128;ipv6 prefix-list rf_p6_f9c43dbb57512dad seq 10 permit fd00:77::/64 ge 128 le 128;
+FINDING P4 a pod -> the inside service address: rc=1 wget: can't connect to remote host (172.16.9.10): Network is unreachable
+FINDING P4 beta's route: RTNETLINK answers: Network is unreachable
+FINDING P4 beta announces the /32: [2560|mgmtd] sending configuration
+FINDING P4 after the move: the spine's view: % Network not in table
+FINDING P4 after the move: a pod on gamma -> the address: rc=1 wget: can't connect to remote host (172.16.9.10): Network is unreachable
+FINDING P4 after the move: a pod on beta -> the address: rc=1 wget: can't connect to remote host (172.16.9.10): Connection refused
+FINDING P5 mon -> metrics-beta:8080: rc=28
+FINDING P5 mon -> metrics-beta:8081 (another port): rc=28
+FINDING P5 mon -> plain-beta:8080: rc=28
+FINDING P5 mon -> plain-beta:8081 (another port): rc=28
+FINDING P5 mon -> metrics-beta ICMP: 2 packets transmitted, 0 received, 100% packet loss, time 1014ms
+FINDING P5 mon -> beta :10250 kubelet: rc=28
+FINDING P5 mon -> beta :9962 cilium agent metrics: rc=28
+FINDING P5 mon -> beta :9100 node exporter (who.py): rc=28
+FINDING P5 mon -> beta :4244 hubble: rc=28
+FINDING P5 trace counters on alpha: mon-to-pods-pre=14 mon-to-pods-fwd-first=14 mon-to-pods-fwd-passed=14 mon-to-pods-post=14
+FINDING P5 trace counters on beta:
+FINDING P5 capture on mon: 14:58:12.938640 rf3910951509c56 Out IP 192.168.77.9.37202 > 10.1.0.244.8080: Flags [S], seq 3372752387, win 65472, options [mss 1364,sackOK,TS val 574609945 ecr 0,nop,wscale 7], length 0
+FINDING P5 the spine's forward chains: type filter hook forward priority filter - 5; policy accept;;           type filter hook forward priority filter; policy accept;;               type filter hook forward priority filter; policy accept;;               type filter hook forward priority -400; policy accept;;         type filter hook forward priority 400; policy accept;;
+FINDING P5 beta drops after mon's scrape:
+FINDING P5 the spine's drops:
+FINDING P6 alpha host -> metrics-alpha:8080: rc=0 metrics-alpha
+FINDING P6 alpha host -> metrics-alpha:8081: rc=0 port8081
+FINDING P6 alpha host -> plain-alpha:8080: rc=0 plain-alpha
+FINDING P6 alpha host -> plain-alpha:8081: rc=0 port8081
+FINDING P6 alpha host -> metrics-beta:8080: rc=0 metrics-beta
+FINDING P6 alpha host -> metrics-beta:8081: rc=0 port8081
+FINDING P6 alpha host -> plain-gamma:8080: rc=0 plain-gamma
+FINDING P6 alpha host -> plain-gamma:8081: rc=0 port8081
+FINDING P6 a hostNetwork pod in default: rc=1 Error from server (Forbidden): error when creating "STDIN": pods "scraper-alpha" is forbidden: violates PodSecurity "baseline:latest": host namespaces (hostNetwork=true)
+FINDING P6 a hostNetwork pod in kube-system: rc=0 pod/scraper-alpha created
+FINDING P6 a hostNetwork pod on alpha (kube-system) -> plain-beta:8081: rc=0 port8081
+FINDING P6 a hostNetwork pod on alpha (kube-system) -> plain-gamma:8081: rc=0 port8081
+FINDING P6 Cilium's identity of alpha seen on beta: 10.1.0.178/32                             reserved:host
+FINDING P7 outside -> metrics-beta:8080: rc=28
+FINDING P7 outside -> plain-beta:8080: rc=28
+FINDING P7 beta drops: ip daddr { 10.1.0.0-10.2.255.255 } counter packets 6 bytes 360 drop comment "outside to the cluster's pods and Services";
+FINDING P7 control: beta's own host -> metrics-beta:8080: rc=0 metrics-beta

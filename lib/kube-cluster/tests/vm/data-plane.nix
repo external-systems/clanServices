@@ -3,7 +3,7 @@
 #   - cluster comes up via the bundle path (bootstrap-apply oneshot),
 #   - pool allocation: a Service with the explicit LB-IPAM class + the
 #     pool's selector draws from the declared CiliumLoadBalancerIPPool,
-#   - classless Service (no class) gets node IPs via Node IPAM,
+#   - a Service that names no pool gets no address (DP-K21),
 #   - ETP-Local candidate restriction: with the backend pinned to one node,
 #     only that node's IPs are advertised,
 #   - shared-bgp ECMP and node-bgp owner-only delivery through the local
@@ -60,7 +60,7 @@
           for node in [alpha, beta]:
               status = json.loads(node.succeed("netif-status --json"))
               uplink = [l for l in status["links"] if l["interface"] == "eth1"]
-              assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
+              assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
               node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
               # Cilium, FRR and the fabric own their links, routes and rules:
               # IfState proposes no change, and a real reapply changes nothing
@@ -359,7 +359,6 @@
           "192.0.2.128/28"
           "fd20:db8:2::/112"
         ];
-        serviceSelector."clan.lol/pool" = "nodepool";
         delivery = "node-bgp";
         owner = "beta";
       };
@@ -589,6 +588,8 @@ in {
         pkgs.jq
         pkgs.curl
         pkgs.dnsutils
+        # the fake metadata server (DP-K17)
+        pkgs.python3
       ];
       services.frr = {
         bgpd.enable = true;
@@ -642,7 +643,7 @@ in {
         return seen
 
 
-    def seconds_until(cmd, limit=120):
+    def alpha_until(cmd, limit=120):
         """Seconds until `cmd` succeeds on alpha, or None."""
         started = time.time()
         while time.time() - started < limit:
@@ -753,8 +754,8 @@ in {
             )
             alpha.succeed("test -f /etc/clan-bootstrap/${distro}/bundle.yaml")
             alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep dataplane >/dev/null", timeout=300)
-            alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep '^alpha' >/dev/null", timeout=300)
-            alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep '^beta' >/dev/null", timeout=300)
+            # DP-K21: no pool of a node's own addresses
+            assert alpha.execute("kubectl get ciliumloadbalancerippools --no-headers | grep -E '^(alpha|beta) ' >/dev/null")[0] != 0
             alpha.wait_until_succeeds("kubectl get ciliumloadbalancerippools | grep ${distro}-fabric >/dev/null", timeout=300)
             alpha.wait_until_succeeds("kubectl get ciliumbgpclusterconfigs | grep ${distro}-alpha >/dev/null", timeout=300)
             alpha.wait_until_succeeds("kubectl get ciliumbgppeerconfigs | grep ${distro}-alpha-frr >/dev/null", timeout=300)
@@ -889,42 +890,40 @@ in {
                 )
             alpha.succeed(f"curl -sf --max-time 5 http://[{vip6}]/get | grep '\"url\"' >/dev/null")
 
-        with subtest("classless Service gets Node IPAM node IPs"):
-            # --- Classless Service -> Node IPAM node IPs --------------------
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-nodeipam -o jsonpath='{.status.loadBalancer.ingress}' | grep 192.168.77.2 >/dev/null",
-                timeout=240,
-            )
-            ingress = alpha.succeed(
-                "kubectl get service httpbin-nodeipam -o jsonpath='{.status.loadBalancer.ingress[*].ip}'"
-            ).strip().split()
-            # ETP-Local candidate restriction: the backend is pinned to beta,
-            # so ONLY beta's mesh addresses may be advertised.
-            assert "192.168.77.2" in ingress, f"beta v4 missing from nodeipam ingress: {ingress!r}"
-            assert "fd77::2" in ingress, f"beta v6 missing from nodeipam ingress: {ingress!r}"
-            assert "192.168.77.1" not in ingress, f"alpha v4 must NOT be advertised (no local endpoint): {ingress!r}"
-            assert "fd77::1" not in ingress, f"alpha v6 must NOT be advertised: {ingress!r}"
+        with subtest("a Service that names no pool gets no address: there is no Node IPAM (DP-K21)"):
+            config = alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.enable-node-ipam} {.data.default-lb-service-ipam}'").split()
+            assert config == ["false", "lbipam"], config
+            # the pool Services above have their addresses by now; these
+            # two name no pool and stay without one
+            alpha.succeed("sleep 20")
+            for name in ["httpbin-nodeipam", "httpbin-nodeipam-all"]:
+                assert lb_ingress(name) == [], f"{name} got an address without naming a pool: {lb_ingress(name)}"
+            # no node address answers for them: a node's own address is no
+            # Service front
+            for ip in FABRIC["alpha"] + FABRIC["beta"]:
+                alpha.fail(HOST_HTTP + url(ip, 81))
+                alpha.fail(HOST_HTTP + url(ip, 83))
+            print("DATA_PLANE_NO_NODE_IPAM_OK")
 
-            # Positive: the classless Service answers on beta's advertised IP.
-            alpha.wait_until_succeeds(
-                "curl -sf --max-time 5 http://192.168.77.2:81/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-            # ETP-Local negative: alpha is not a candidate — nothing answers on
-            # alpha's mesh address for this Service.
-            alpha.fail("curl -sf --max-time 5 http://192.168.77.1:81/get")
-            # A backend on every node: every node's fabric addresses.
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-nodeipam-all -o jsonpath='{.status.loadBalancer.ingress[*].ip}' | wc -w | grep -x 4 >/dev/null",
-                timeout=240,
-            )
-            all_ingress = lb_ingress("httpbin-nodeipam-all")
-            assert all_ingress == sorted(FABRIC["alpha"] + FABRIC["beta"]), f"httpbin-nodeipam-all ingress: {all_ingress!r}"
-            for ip in FABRIC["alpha"]:
-                beta.wait_until_succeeds(HOST_HTTP + url(ip, 83), timeout=120)
-            for ip in FABRIC["beta"]:
-                alpha.wait_until_succeeds(HOST_HTTP + url(ip, 83), timeout=120)
-                alpha.wait_until_succeeds(from_pod(shell["alpha"], url(ip, 81)) + " >/dev/null", timeout=120)
+        with subtest("DP-K17: a cloud's metadata address answers the host, not a pod"):
+            # A fake metadata server on the LAN (the foreign router), as a
+            # cloud has one. This suite's underlay is a Cilium device, so
+            # a pod has a way out to the LAN: "no answer" is the guard.
+            router.succeed("ip addr add 169.254.169.254/32 dev eth1 && systemd-run --unit metadata python3 -m http.server 80 --bind 0.0.0.0 --directory /var/empty")
+            router.wait_until_succeeds("ss -tln | grep ':80 ' >/dev/null", timeout=30)
+            alpha.succeed("ip route replace 169.254.169.254/32 dev eth1")
+            pod4, _ = pod_ips(shell["alpha"])
+            # a pod leaves toward a private address with its own address:
+            # the answer needs a way back
+            router.succeed(f"ip route replace {pod4}/32 via 192.168.1.1")
+            control("K70 the node itself reaches the metadata address", alpha.execute("curl -s -m 5 -o /dev/null http://169.254.169.254/")[0] == 0)
+            control("K70 a pod reaches another address of that machine: the way out is open", alpha.execute(f"kubectl exec {shell['alpha']} -- wget -T 5 -qO /dev/null http://192.168.1.3/")[0] == 0)
+            code = alpha.execute(f"kubectl exec {shell['alpha']} -- wget -T 5 -qO /dev/null http://169.254.169.254/")[0]
+            verdict("K70 a pod does not reach the metadata address", code != 0, f"rc={code}")
+            alpha.succeed("ip route del 169.254.169.254/32 dev eth1")
+            router.succeed(f"ip route del {pod4}/32; ip addr del 169.254.169.254/32 dev eth1; systemctl stop metadata")
+            hostile_finish()
+            print("DATA_PLANE_METADATA_OK")
 
         with subtest("shared-bgp ECMP to the foreign router"):
             # --- shared-bgp ECMP (D9/D10) -----------------------------------
@@ -1066,9 +1065,7 @@ in {
                     router.fail(http(address, node_port))
             for address in UNDERLAY["beta"]:
                 alpha.fail(http(address, node_port))
-            # The classless Service does not expose its LB port on the
-            # untrusted underlay address; its Node-IPAM candidates are
-            # fabric addresses.
+            # A Service without a pool has no front on a node's address
             alpha.fail(http(UNDERLAY["beta"][0], 81))
             for m in [alpha, beta]:
                 m.succeed("ss -tln | grep ':179 ' >/dev/null")
@@ -1079,6 +1076,9 @@ in {
 
     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
+            # the Cilium operator of the node that goes down gives up its
+            # lease: an exit it means
+            expect_daemon_abort(r"Leader election lost, shutting down")
             beta.shutdown()
             # beta's BGP session drops; the router withdraws its nexthop and
             # converges to alpha only — the VIP stays reachable (round-trip +
@@ -1103,17 +1103,17 @@ in {
             # assertion DOCUMENTS the window (D8) — it must keep failing.
             router.fail("curl -sf --max-time 5 http://192.0.2.100:82/get")
 
-        with subtest("beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working"):
+        with subtest("beta is gone: the cluster notices, ClusterIP drops it, alpha keeps working"):
             # Ported from the tunnel suite (D72).
             for ip in ips["alpha"]:
                 alpha.succeed(from_pod(shell["alpha"], url(ip, 8080)) + " >/dev/null")
-            noticed = seconds_until(
+            noticed = alpha_until(
                 "kubectl get node beta -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' | grep -x -E 'Unknown|False'",
                 limit=180,
             )
             print(f"FINDING node beta NotReady after {noticed} s")
             assert noticed is not None, "the cluster did not notice the dead node"
-            withdrawn = seconds_until(
+            withdrawn = alpha_until(
                 "kubectl get endpointslices -l kubernetes.io/service-name=httpbin-cluster -o json"
                 " | jq -e '[.items[].endpoints[] | select(.conditions.ready) | .nodeName] | unique == [\"alpha\"]'",
                 limit=300,
@@ -1127,21 +1127,9 @@ in {
                 print(f"FINDING {target} served only by alpha's backend {clean} s after the endpoints")
                 assert clean is not None, f"{target} still reaches the dead node's backend"
                 alpha.succeed(HOST_HTTP + url(target))
-            dns = seconds_until(from_pod(shell["alpha"], "http://httpbin-cluster.default.svc.cluster.local/get"), limit=120)
+            dns = alpha_until(from_pod(shell["alpha"], "http://httpbin-cluster.default.svc.cluster.local/get"), limit=120)
             print(f"FINDING cluster DNS and the Service by name answer {dns} s later")
             assert dns is not None, "no cluster DNS after the death"
-            # Node IPAM withdraws the dead node
-            shrunk = seconds_until(
-                "kubectl get service httpbin-nodeipam-all -o jsonpath='{.status.loadBalancer.ingress[*].ip}' | wc -w | grep -x 2",
-                limit=300,
-            )
-            print(f"FINDING Node IPAM withdrew beta {shrunk} s after the endpoints")
-            assert shrunk is not None, "Node IPAM kept the dead node"
-            assert lb_ingress("httpbin-nodeipam-all") == sorted(FABRIC["alpha"]), lb_ingress("httpbin-nodeipam-all")
-            # the Service whose only backend was on beta has no address left
-            assert lb_ingress("httpbin-nodeipam") == [], lb_ingress("httpbin-nodeipam")
-            for ip in FABRIC["alpha"]:
-                alpha.succeed(HOST_HTTP + url(ip, 83))
             # a new pod starts on alpha and uses the Service
             alpha.succeed("kubectl run after --image=busybox:1.36.1 --restart=Never --command -- sleep 3600")
             alpha.wait_until_succeeds("kubectl wait --for=condition=Ready pod/after --timeout=120s", timeout=180)

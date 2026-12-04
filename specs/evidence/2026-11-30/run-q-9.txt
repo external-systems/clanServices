@@ -1,0 +1,63 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  k3s-data-plane> subtest: probe workload and pod routes over the fabric
+  k3s-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  k3s-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  k3s-data-plane> subtest: LB-IPAM pool allocation
+  k3s-data-plane> subtest: classless Service gets Node IPAM node IPs
+  k3s-data-plane> subtest: shared-bgp ECMP to the foreign router
+  k3s-data-plane> subtest: node-bgp owner-only delivery
+  k3s-data-plane> subtest: floating-pool placement
+  k3s-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  k3s-data-plane> subtest: probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider
+  k3s-data-plane> subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)
+  k3s-data-plane> subtest: beta dies: ETP-Local withdrawal and floating blackhole
+  k3s-data-plane> subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working
+  k3s-data-plane> test script finished in 1073.09s
+FINDING pod MTU 1404
+FINDING Q0 backend labels: {'app': 'q-web', 'clan.lol/outside': 'allow'}
+FINDING Q0 backend DaemonSet: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "httpbin" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "htt
+FINDING Q0 pool and Service: rc=0 ciliumloadbalancerippool.cilium.io/fip-web created
+FINDING Q0 router -> floating address before any move (no route: must fail): rc=7
+FINDING Q0b routed to beta, address on no node: rc=0 200
+FINDING Q0b beta capture: rc=0 06:27:44.656222 eth1  In  IP 192.168.1.3.57956 > 203.0.113.10.80: Flags [S], seq 2153216997, win 64240, options [mss 1460,sackOK,TS val 2728340303 ecr 0,nop,wscale 7], length 0
+FINDING Q0b beta: route get, cilium service entry: rc=2 RTNETLINK answers: Network is unreachable | rc=0 102   203.0.113.10:80/TCP          LoadBalancer   1 => 10.1.1.183:8080/TCP (active)
+FINDING Q0b routed to beta, address on lo of every candidate (Robot: configured on all servers): rc=0 200
+FINDING Q0 beta's API address: https://kubeapi-k3s.test.clan:7443
+FINDING Q1 first move: {'moves': [{'t': 1796106476.83, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 102, 'caller': 'floating-ip/beta'}], 'lease': 'rc=0 beta 2026-12-01T06:27:56.390516Z', 'served by': 'beta'}
+FINDING Q1 source address kept (origin seen by the backend): rc=0 "192.168.1.3"
+FINDING Q1 alpha joined, address stays (no move): {'moves': 1, 'alpha log': "rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.\n06:27:57 alpha start: target 101 addresses ['203.0.113.10'] (release after 10 s, healthy for 4 s, takeover grace 60 s)"}
+FINDING Q1 holder beta crashed: failover: {'loop': {'requests': 450, 'failed': 15, 'first_to_last_failure_s': 17.5}, 'moves': [{'t': 1796106476.83, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 102, 'caller': 'floating-ip/beta'}, {'t': 1796106507.26, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 101, 'caller': 'floating-ip/alpha'}], 'served by': 'alpha'}
+FINDING Q1 alpha log: rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.
+FINDING Q1 beta back with its decider: no flip back: {'moves since': 0, 'lease': 'rc=0 alpha 2026-12-01T06:31:30.141599Z', 'beta log': "rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.\n06:31:11 beta start: target 102 addresses ['203.0.113.10'] (release after 10 s, healthy for 4 s, takeover grace 60 s)"}
+FINDING Q1b exclude alpha from the backend: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q1b backend gone on the holder: failover: {'loop': {'requests': 447, 'failed': 67, 'first_to_last_failure_s': 16.8}, 'moves': [{'t': 1796106711.04, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 102, 'caller': 'floating-ip/beta'}], 'served by': 'beta', 'lease': 'rc=0 beta 2026-12-01T06:31:51.061462Z'}
+FINDING Q1b alpha log: rc=0 06:31:37 alpha unhealthy (no ready local endpoint) for 2 s: holding on
+FINDING Q1b restore the backend everywhere: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q1c rollout restart of the backend: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q1c moves during a rollout (want 0): {'moves': [], 'loop': {'requests': 451, 'failed': 1, 'first_to_last_failure_s': 0.0}, 'lease': 'rc=0 beta 2026-12-01T06:32:37.028873Z'}
+FINDING Q2 holder before the partition (want beta): rc=0 beta 2026-12-01T06:32:37.028873Z
+FINDING Q2 partition: beta cut from the API: {'loop': {'requests': 451, 'failed': 1, 'first_to_last_failure_s': 0.0}, 'moves since': [{'t': 1796106775.19, 'api': 'hcloud', 'ip': '203.0.113.10', 'server': 101, 'caller': 'floating-ip/alpha'}], 'served by': 'alpha'}
+FINDING Q2 beta log (must self-fence, never move): rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.
+FINDING Q2 healed: beta must not move the address back: {'moves since': ['floating-ip/alpha'], 'lease': 'rc=0 alpha 2026-12-01T06:33:34.383367Z', 'beta log': "rc=0 06:31:11 beta start: target 102 addresses ['203.0.113.10'] (release after 10 s, healthy for 4 s, takeover grace 60 s)\n06:31:48 beta acquired lease (previous holder -, expired False, placed on alpha)\n06:31:53 beta moved 203.0.113.10: 101 -> 102\n06:33:01 beta self-fence: cannot renew for 10 s (lease unreadable: error: context deadline exceeded - error from a previous attempt: EOF)"}
+FINDING Q3a exclude alpha (the holder) while the API is down: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q3a after 60 s with the API down: {'moves': 0, 'beta log': "rc=0 06:31:11 beta start: target 102 addresses ['203.0.113.10'] (release after 10 s, healthy for 4 s, takeover grace 60 s)\n06:31:48 beta acquired lease (previous holder -, expired False, placed on alpha)\n06:31:53 beta moved 203.0.113.10: 101 -> 102\n06:33:01 beta self-fence: cannot renew for 10 s (lease unreadable: error: context deadline exceeded - error from a previous attempt: EOF)\n06:33:49 beta acquired lease (previous holder -, expired False, placed on alpha)\n06:33:52 beta provider holder 203.0.113.10: rc 75 floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}} (retry in 2 s; the address stays)\n06:33:55 beta provider holder 203.0.113.10: rc 75 floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}} (retry in 4 s; the address stays)\n06:34:00 beta provider holder 203.0.113.10: rc 75 floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}} (retry in 8 s; the address stays)\n06:34:09 beta provider holder 203.0.113.10: rc 75 floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}} (retry in 16 s; the address stays)\n06:34:27 beta provider holder 203.0.113.10: rc 75 floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}} (retry in 30 s; the address stays)", 'router reach': False, 'router route': 'rc=0 203.0.113.10 via 192.168.1.1 dev eth1'}
+FINDING Q3a mock access log (attempts while down): rc=0 4
+FINDING Q3a API back: seconds until the move: 21.3
+FINDING Q3a restore the backend: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q3b Kubernetes API stopped 45 s: traffic and moves: {'loop': {'requests': 448, 'failed': 60, 'first_to_last_failure_s': 15.2}, 'moves since': 0, 'lease': 'rc=0 beta 2026-12-01T06:36:15.803374Z'}
+FINDING Q3b logs: {'alpha': 'rc=0 06:33:39 alpha unhealthy (no ready local endpoint) for 3 s: holding on\n06:33:41 alpha unhealthy (no ready local endpoint) for 5 s: holding on\n06:33:44 alpha unhealthy (no ready local endpoint) for 7 s: holding on\n06:33:46 alpha unhealthy (no ready local endpoint) for 10 s: holding on\n06:33:48 alpha release: no ready local endpoint for 12 s (written: True )', 'beta': "rc=0 06:34:09 beta provider holder 203.0.113.10: rc 75 floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}} (retry in 16 s; the address stays)\n06:34:27 beta provider holder 203.0.113.10: rc 75 floating-ip-hcloud: GET /floating_ips?page=1&per_page=50: 503 {'error': {'code': 'unavailable', 'message': 'mock is down'}} (retry in 30 s; the address stays)\n06:35:01 beta moved 203.0.113.10: 101 -> 102\n06:35:20 beta self-fence: cannot renew for 10 s (lease unreadable: error: context deadline exceeded - error from a previous attempt: EOF)\n06:36:01 beta holding (renewed)"}
+FINDING Q3c holder's backend flapped 3 times: moves: {'holder at start': 'beta', 'moves': [], 'lease': 'rc=0 beta 2026-12-01T06:37:04.463540Z'}
+FINDING Q5 hrobot: exclude the holder beta: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "httpbin" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "httpbin" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or co
+FINDING Q5 hrobot failover: {'loop': {'requests': 448, 'failed': 70, 'first_to_last_failure_s': -204.6}, 'moves': [{'t': 1796107053.65, 'api': 'hrobot', 'ip': '203.0.113.10', 'server': 101, 'caller': 'floating-ip/alpha'}], 'served by': 'alpha'}
+FINDING Q5 logs: {'alpha': "rc=0 Started [systemd-run] /run/current-system/sw/bin/python3 -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json.\n06:37:05 alpha start: target 192.168.1.1 addresses ['203.0.113.10'] (release after 10 s, healthy for 4 s, takeover grace 60 s)\n06:37:30 alpha acquired lease (previous holder -, expired False, placed on beta)\n06:37:33 alpha moved 203.0.113.10: 192.168.1.2 -> 192.168.1.1", 'beta': 'rc=0 06:37:23 beta unhealthy (no ready local endpoint) for 5 s: holding on\n06:37:26 beta unhealthy (no ready local endpoint) for 7 s: holding on\n06:37:28 beta unhealthy (no ready local endpoint) for 10 s: holding on\n06:37:31 beta release: no ready local endpoint for 12 s (written: True )'}
+FINDING node beta NotReady after 0.1 s
+FINDING httpbin-cluster endpoints on beta not ready 0.1 s after NotReady
+FINDING 10.2.29.87 served only by alpha's backend 2.8 s after the endpoints
+FINDING fd10:2::f661 served only by alpha's backend 2.7 s after the endpoints
+FINDING cluster DNS and the Service by name answer 0.2 s later
+FINDING Node IPAM withdrew beta 0.1 s after the endpoints
+FINDING guard drops on alpha at the end of the suite:
+FINDING guard drops on beta at the end of the suite:

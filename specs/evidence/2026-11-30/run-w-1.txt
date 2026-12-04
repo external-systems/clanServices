@@ -1,0 +1,8 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+k3s-data-plane> !!! Test "nodes Ready, native-routed Cilium and BGP sessions up" failed with error: "action timed out after 300.20 seconds (timeout=300.0)"
+k3s-data-plane> !!! RequestedAssertionFailed: action timed out after 300.20 seconds (timeout=300.0)
+error: build of '/nix/store/sv09y67iya0l3hxkcq5sma0nssswkwb6-vm-test-run-k3s-data-plane.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/sv09y67iya0l3hxkcq5sma0nssswkwb6-vm-test-run-k3s-data-plane.drv'.
+error: Cannot build '/nix/store/sv09y67iya0l3hxkcq5sma0nssswkwb6-vm-test-run-k3s-data-plane.drv'.

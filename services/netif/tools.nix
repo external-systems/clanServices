@@ -175,7 +175,6 @@
                 interface: $if,
                 kind: $l.kind,
                 zone: $l.zone,
-                trusted: $l.trusted,
                 present: true,
                 state: $live.operstate,
                 mtu: $live.mtu,
@@ -186,7 +185,7 @@
           ] + [
             $links[0] | to_entries[] | .key as $if | .value as $l
             | select(([$addr[] | select(.ifname == $if)] | length) == 0)
-            | {instance: $l.instance, link: $l.logical, interface: $if, kind: $l.kind, zone: $l.zone, trusted: $l.trusted, present: false, state: "MISSING", mtu: null, addresses: [], dhcp: null, dns: []}
+            | {instance: $l.instance, link: $l.logical, interface: $if, kind: $l.kind, zone: $l.zone, present: false, state: "MISSING", mtu: null, addresses: [], dhcp: null, dns: []}
           ]
         }')
 
@@ -203,10 +202,10 @@
         "default route ipv4: \(.defaultRoutes.ipv4 | map("via \(.gateway) dev \(.dev) metric \(.metric) (\(.protocol))") | join("; ") | if . == "" then "none" else . end)",
         "default route ipv6: \(.defaultRoutes.ipv6 | map("via \(.gateway) dev \(.dev) metric \(.metric) (\(.protocol))") | join("; ") | if . == "" then "none" else . end)",
         "",
-        (["LINK", "INTERFACE", "STATE", "ZONE", "TRUST", "DHCP", "ADDRESSES", "DNS"] | @tsv),
+        (["LINK", "INTERFACE", "STATE", "ZONE", "DHCP", "ADDRESSES", "DNS"] | @tsv),
         (.links | sort_by(.instance, .link)[] | [
           "\(.instance)/\(.link)", .interface, .state, (.zone // "-"),
-          (if .trusted then "trusted" else "untrusted" end), (.dhcp // "-"),
+          (.dhcp // "-"),
           (.addresses | join(",") | if . == "" then "-" else . end),
           (.dns | join(",") | if . == "" then "-" else . end)
         ] | @tsv)

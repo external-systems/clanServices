@@ -17,29 +17,27 @@ comes from the private library.
 - **Distro-layer exception to the CNCF posture (D24).** rke2 is
   SUSE/Rancher-owned; k3s and the upstream `kubernetes` distro are the
   fully-CNCF paths.
-- **Minimal base by default (D42).** The RKE2-bundled Cilium is disabled in
-  favor of the canonical upstream profile, and with
-  `distroDefaults.enable = false` (the default) the service passes the
-  distro's disable flags: no helm-controller, no Traefik, no servicelb, no
-  distro add-ons — the same minimal base as k3s and kubernetes. Set
-  `distroDefaults.enable = true` to let RKE2's own machinery deploy its
-  stock components and configure them through HelmChartConfig — your day-2
-  concern. servicelb stays off in both modes; Node IPAM (D41) replaces it.
-  Cluster DNS (D46): on the minimal base (`distroDefaults.enable =
-  false`, the default) the uniform clan-rendered CoreDNS from the
+- **Minimal base, always (D42, DP-K15).** RKE2's bundled Cilium is disabled in
+  favor of the canonical upstream profile, and every packaged chart is
+  off: no Traefik, no ingress-nginx, no metrics-server, no snapshot
+  controller, no Gateway API CRDs, no RuntimeClasses. There is no option
+  to turn one back on; they are day-2, and whoever installs them brings
+  their own CRDs. RKE2 has no flag that switches its helm controller
+  off: it is left with nothing to act on, and an admission policy
+  refuses `helm.cattle.io` objects. LoadBalancer addresses come from
+  Cilium LB-IPAM pools.
+  Cluster DNS (D46): the uniform clan-rendered CoreDNS from the
   bootstrap bundle serves `cluster.local` — Service pinned to the derived
   clusterDNS IP, `coredns.rewrites` folded into its Corefile, with the
   built-in `coredns-custom` import seam for day-2 custom config (D46
-  amended). Under `distroDefaults.enable = true` the stock
-  `rke2-coredns` HelmChart deploys and the bundle skips its own CoreDNS
-  (mode-exclusive; day-2 custom config then wants chart config). No
-  private member-facing CoreDNS is rendered in either mode — member DNS
+  amended). No
+  private member-facing CoreDNS is rendered — member DNS
   is day-2 (D22 amended).
-- **PKI sync is non-destructive** (SPEC.md §6.10).
+- **PKI sync is non-destructive**: a later, different CA set is staged, never copied into the live TLS directory.
 
 ## What is shared
 
-Transport, the Cilium base with Node IPAM, pools/BGP/FRR,
+Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
 ClusterMesh, the bootstrap bundle and its GitOps handoff, the
 control-domain substrate, secrets planes, assertions — all from the shared
 library. Transport facts arrive **only** through the generic
@@ -52,16 +50,18 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 ## Status
 
-Bootstrap, `leaf`/`spine` transport, generic `node_transport` profiles,
-full/selective ClusterMesh, placement/exposure, and read-only
-`clan.networkFacts` schemaVersion 1 are implemented. IfState supplies the
-live static host network. Current hermetic suites pass single/join/HA,
-native data-plane, and the native, selective and external ClusterMesh
-suites. Every suite runs on `routed-fabric`: Cilium tunnel mode and
-`wireguard-mesh` were removed (D72, round 53). CIS hardening, the bootstrap bundle, and distro-specific bootstrap
+Proven by the suites `rke2-single`, `-join`, `-ha`, `-decider`,
+`-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
+`-clustermesh-selective`,
+`-clustermesh-nodeport`): bootstrap, `leaf`/`spine` transport, the
+generic `node_transport` profile, full and selective ClusterMesh,
+placement and exposure. Built: read-only `clan.networkFacts`
+(schemaVersion 1). Planned: the control domain (D43), mirror Services
+(D30) and the read-only credential (D38). Every suite runs on
+`routed-fabric` with native routing (D72). CIS hardening, the bootstrap bundle, and distro-specific bootstrap
 behavior remain unchanged.
 
-## Hardening (round G11)
+## Hardening
 
 - **A machine holds only what its role reads.** An agent gets the agent
   token, never the server token (which joins the control plane); the
@@ -108,8 +108,9 @@ behavior remain unchanged.
   count above two warns. To replace a dead server of three, add the new
   one and remove the old in one commit. Half-explicit CIDR pairs, overlapping pod and
   service CIDRs, and an instance name that is no Cilium cluster name
-  (32 characters at most) are eval errors. `configOverrides` cannot replace
-  a key the service renders or carry a token.
+  (32 characters at most) are eval errors. There is no free-form distro
+  config: `kubelet.args` and `apiServer.args` take the allowlisted flags of
+  `lib/kube-cluster/flags.nix` only (DP-K12).
 - **HAProxy**: the stats page is read-only on loopback; the health check
   verifies the kubeapi FQDN.
 

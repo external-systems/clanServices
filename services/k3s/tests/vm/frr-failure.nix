@@ -282,8 +282,6 @@ in
     # and leave the suite green.
     testScript = assert lib.hasInfix marker body.testScript;
       "import ipaddress\nimport json\n\n"
-      + import ../../../../tests/suite-lib.nix
-      + "\n"
       + builtins.replaceStrings [marker] [
         (marker + "\n    " + lib.concatStringsSep "\n    " (lib.splitString "\n" phases) + ''print("K3S_FRR_FAILURE_OK")'')
       ]

@@ -6,6 +6,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }: let
   inherit (lib) types mkOption;
@@ -138,6 +139,63 @@
         config.virtualisation.podman.defaultNetwork.settings.subnets or [{subnet = "10.88.0.0/16";}]
       )
     );
+  # specs/host-services.md §7.2, §7.3: on a machine of a cluster or a
+  # fabric the runtimes' OWN next pools count too. Docker walks
+  # 172.17.0.0/16 to 172.31.0.0/16 and then pieces of 192.168.0.0/16;
+  # Podman takes 10.89.0.0/24 upward. Setting the pools ends the guess.
+  protectedMachine = clusterRanges != [] || fabricMember;
+  dockerPoolsSet = (config.virtualisation.docker.daemon.settings.default-address-pools or []) != [];
+  podmanPoolsSet = (config.virtualisation.containers.containersConf.settings.network.default_subnet_pools or []) != [];
+  runtimeWalk =
+    lib.optionals (protectedMachine && dockerOn && !dockerPoolsSet) (
+      map (second: "172.${toString second}.0.0/16") (lib.range 17 31) ++ ["192.168.0.0/16"]
+    )
+    ++ lib.optionals (protectedMachine && podmanOn && !podmanPoolsSet) ["10.89.0.0/16" "10.90.0.0/15" "10.92.0.0/14" "10.96.0.0/11" "10.128.0.0/9"];
+  runtimeWalkOverlaps = lib.unique (
+    lib.concatMap (
+      range: lib.concatMap (pool: lib.optional (cidr.overlap range pool) "${range} overlaps ${pool}") runtimeWalk
+    ) (builtins.filter (value: isPrefix value && notDefault value) declaredRanges)
+  );
+  # What no container network may sit on: checked again at run time,
+  # for a network made by hand.
+  protectedRanges = lib.unique (builtins.filter (value: isPrefix value && notDefault value) declaredRanges);
+  networkCheck = pkgs.writers.writePython3 "clan-container-networks" {flakeIgnore = ["E501"];} ''
+    import ipaddress
+    import json
+    import subprocess
+    import sys
+
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        protected = [ipaddress.ip_network(value, strict=False) for value in json.load(handle)]
+
+
+    def run(command):
+        try:
+            return subprocess.run(command, shell=True, capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+
+    networks = []
+    for network in json.loads(run("command -v docker >/dev/null && docker network ls -q | xargs -r docker network inspect") or "[]"):
+        for entry in (network.get("IPAM") or {}).get("Config") or []:
+            if entry.get("Subnet"):
+                networks.append(("docker", network.get("Name", "?"), entry["Subnet"]))
+    for network in json.loads(run("command -v podman >/dev/null && podman network ls --format json") or "[]"):
+        for entry in network.get("subnets") or []:
+            if entry.get("subnet"):
+                networks.append(("podman", network.get("name", "?"), entry["subnet"]))
+
+    bad = []
+    for runtime, name, subnet in networks:
+        candidate = ipaddress.ip_network(subnet, strict=False)
+        for range_ in protected:
+            if candidate.version == range_.version and candidate.overlaps(range_):
+                bad.append(f"{runtime} network {name} ({subnet}) overlaps {range_}")
+    for line in bad:
+        print(f"CONTAINER NETWORK OVERLAP: {line}", file=sys.stderr)
+    sys.exit(1 if bad else 0)
+  '';
   containerOverlaps = lib.unique (
     lib.concatMap (
       range: lib.concatMap (pool: lib.optional (cidr.overlap range pool) "${range} overlaps ${pool}") containerRanges
@@ -290,6 +348,10 @@ in {
         message = "clanServices: a declared range overlaps a container address pool (specs/netif.md N22): ${lib.concatStringsSep "; " containerOverlaps}. Move the pool ('virtualisation.docker.daemon.settings.bip', 'virtualisation.podman.defaultNetwork.settings.subnets') or the declared range";
       }
       {
+        assertion = !(owners ? containers) || runtimeWalkOverlaps == [];
+        message = "clanServices: on this machine of a cluster or a fabric a declared range lies where the container runtime takes its next networks from (specs/host-services.md §7.2): ${lib.concatStringsSep "; " (lib.take 4 runtimeWalkOverlaps)}. Set the runtime's pools outside every declared range: 'virtualisation.docker.daemon.settings.default-address-pools', 'virtualisation.containers.containersConf.settings.network.default_subnet_pools'";
+      }
+      {
         assertion = !(owners ? tailscale) || cgnatOverlaps == [];
         message = "clanServices: Tailscale's ranges overlap declared ranges (specs/netif.md N11): ${lib.concatStringsSep "; " cgnatOverlaps}";
       }
@@ -347,8 +409,29 @@ in {
         ownerList;
     };
 
+    # specs/host-services.md §7.2: a container network made by hand is
+    # invisible to evaluation. This unit fails, loudly, when one sits on
+    # a range of the cluster, the fabric or a declared link.
+    systemd.timers.clan-container-networks = lib.mkIf (protectedMachine && (dockerOn || podmanOn)) {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitInactiveSec = "5min";
+      };
+    };
+
     systemd.services = lib.mkMerge (
       [
+        (lib.mkIf (protectedMachine && (dockerOn || podmanOn)) {
+          clan-container-networks = {
+            description = "No container network on a range of the cluster or the fabric";
+            path = lib.optional dockerOn config.virtualisation.docker.package ++ lib.optional podmanOn config.virtualisation.podman.package ++ [pkgs.findutils];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${networkCheck} ${pkgs.writeText "clan-protected-ranges.json" (builtins.toJSON protectedRanges)}";
+            };
+          };
+        })
         # Only where IfState runs: the cluster services import this
         # registry on their own, with or without the shared base.
         (lib.mkIf (ifstateMode && config.networking.ifstate.enable) {

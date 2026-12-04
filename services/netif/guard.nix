@@ -1,4 +1,4 @@
-# netif's lockout guard (specs/netif.md N25, N51; specs/design-netif.md
+# netif's lockout guard (specs/netif.md N25, N51; specs/netif.md
 # §3.1, §3.2). IfState has no rollback, and a bad change on a headless
 # machine cuts the only way in.
 #
@@ -20,7 +20,7 @@
   isV6 = lib.hasInfix ":";
   mode = config.clanServices.networking.mode.name;
 
-  # What netif-apply tests (specs/netif.md N51; specs/design-netif.md
+  # What netif-apply tests (specs/netif.md N51; specs/netif.md
   # §3.1): only what netif declared. Every obligation names a netif
   # link or a declared target (I5).
   familyOf = address:
@@ -30,23 +30,44 @@
   physicalNames = builtins.attrNames (
     lib.filterAttrs (_: interface: (interface.link.kind or null) == "physical") (config.networking.ifstate.settings.interfaces or {})
   );
-  # A static default always; a DHCP or RA default when the machine
-  # needs the link ('required'). Only required links reach here.
-  defaultOf = dev: l: family: source: gateway:
-    lib.optional (source == "static" || (source != null && l.required)) (
+  # DP-N1, DP-N10: the deploy link is proven on its own, always, and
+  # cannot be exempt. It is the link that holds the deploy target's
+  # address. When the target is a name or a leased address the link is
+  # not known at evaluation: then every link that owns a default route
+  # counts as the deploy link (the deploy leaves by one of them).
+  targetHost = config.clan.core.networking.targetHost or null;
+  targetAddress =
+    if targetHost == null
+    then null
+    else ip.normalizeAddress (ip.targetHostAddress targetHost);
+  holdsTarget = l:
+    targetAddress != null && lib.any (address: ip.normalizeAddress (ip.addressFromCIDR address) == targetAddress) (l.static4 ++ l.static6);
+  knownDeployLinks = builtins.attrNames (lib.filterAttrs (_: holdsTarget) cfg.links);
+  deployLinks =
+    if knownDeployLinks != []
+    then knownDeployLinks
+    else builtins.attrNames (lib.filterAttrs (_: l: l.guardRole != "exempt" && (l.defaultSource4 != null || l.defaultSource6 != null)) cfg.links);
+  roleOf = dev: l:
+    if lib.elem dev deployLinks
+    then "deploy"
+    else l.guardRole;
+  # An exempt link is not in the manifest: its addresses, gateways,
+  # leases and defaults are not tested.
+  judged = lib.filterAttrs (dev: l: roleOf dev l != "exempt") cfg.links;
+  defaultOf = dev: family: source: gateway:
+    lib.optional (source != null) (
       {
         inherit dev family source;
       }
       // lib.optionalAttrs (source == "static") {inherit gateway;}
     );
-  # A link with `required = false` is exempt in full: its addresses,
-  # gateways, leases and defaults are not tested (N51, round 73).
-  required = lib.filterAttrs (_: l: l.required) cfg.links;
   manifest = {
-    version = 1;
+    version = 2;
     physical = physicalNames;
+    # deploy | required | watched, per link (apply.py: the guard's rule)
+    roles = lib.mapAttrs roleOf judged;
     addresses = lib.concatLists (
-      lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) required
+      lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) judged
     );
     gateways = lib.concatLists (
       lib.mapAttrsToList (
@@ -56,15 +77,15 @@
             family = familyOf address;
           }) (lib.filter (gateway: gateway != null) [l.gateway4 l.gateway6])
       )
-      required
+      judged
     );
     defaults = lib.concatLists (
       lib.mapAttrsToList (
-        dev: l: defaultOf dev l 4 l.defaultSource4 l.gateway4 ++ defaultOf dev l 6 l.defaultSource6 l.gateway6
+        dev: l: defaultOf dev 4 l.defaultSource4 l.gateway4 ++ defaultOf dev 6 l.defaultSource6 l.gateway6
       )
-      required
+      judged
     );
-    # A DHCPv4 lease is a path out only on a second WAN: a required link
+    # A DHCPv4 lease is a path out only on a second WAN: a link
     # with its own routing table and no main default of netif's. Where
     # netif owns the default, the default is the path. A link without a
     # table takes no router (`nogateway`), so its lease is no way out.
@@ -78,26 +99,30 @@
             family = 4;
           }
       )
-      required
+      judged
     );
     targets =
       map (
         t:
-          if t.port != null
-          then {
-            kind = "tcp";
-            inherit (t) address port;
-          }
-          else if t.interface != null
-          then {
-            kind = "neigh";
-            inherit (t) address;
-            dev = t.interface;
-          }
-          else {
-            kind = "ping";
-            inherit (t) address;
-          }
+          (
+            if t.port != null
+            then {
+              kind = "tcp";
+              inherit (t) address port;
+            }
+            else if t.interface != null
+            then {
+              kind = "neigh";
+              inherit (t) address;
+              dev = t.interface;
+            }
+            else {
+              kind = "ping";
+              inherit (t) address;
+            }
+          )
+          # judged in every run, like a required link (apply.py: role_of)
+          // lib.optionalAttrs t.required {required = true;}
       )
       guard.targets;
     dhcp = lib.attrNames (lib.filterAttrs (_: l: l.dhcp4 || l.dhcp6) cfg.links);
@@ -217,6 +242,18 @@ in {
               default = null;
               description = "TCP port that must accept a connection.";
             };
+            required = mkOption {
+              type = types.bool;
+              default = false;
+              description = ''
+                Judge this target in every run, like a required link.
+                Off: the target is watched, so one that was already down
+                before a change does not block it. On: a change is
+                refused while the target is down. The proof against a
+                neighbour that answers ARP for the gateway's address is a
+                required TCP target (specs/netif.md §4.8).
+              '';
+            };
           };
         }
       );
@@ -225,11 +262,39 @@ in {
 
   config = lib.mkIf (cfg.transaction && guard.enable) {
     environment.systemPackages = [cli];
+    # DP-N3, DP-N5: nobody has to restart ifstate.service by hand after a
+    # fault outside the machine (`undecided`, `unchanged-unproven`) or a
+    # killed transaction. The timer never applies into a fault that is
+    # still there, and never touches a decided outcome (apply.py:
+    # retry_step). No `Restart=` on ifstate.service: the unit's timeout
+    # ends in a rollback, and a restart would apply the same network again.
+    systemd.services.netif-guard-retry = {
+      description = "netif: prove the network again after a fault outside, recover a killed transaction";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${cfg.applyCommand} --retry";
+      };
+    };
+    systemd.timers.netif-guard-retry = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitInactiveSec = "2min";
+        AccuracySec = "10s";
+      };
+    };
+    assertions = [
+      {
+        # DP-N10
+        assertion = lib.all (dev: cfg.links.${dev}.guardRole != "exempt") knownDeployLinks;
+        message = "netif: the link the machine is deployed over (${lib.concatStringsSep ", " knownDeployLinks}, it holds the deploy target ${toString targetAddress}) cannot have guardRole = \"exempt\": the lockout guard always proves the deploy link (DP-N10)";
+      }
+    ];
     warnings =
       lib.optional (guard.replaces != null)
       "netif: 'clanServices.netif.guard.replaces' is set. It lets one unproven network configuration replace ${guard.replaces}. Remove it after that deploy ('netif-guard status' shows whether it is used up) (N51)"
       # E8 (N49): a guard with nothing to test always passes.
       ++ lib.optional (cfg.links != {} && manifest.addresses == [] && manifest.gateways == [] && manifest.defaults == [] && manifest.leases == [] && manifest.targets == [])
-      "netif: the lockout guard has nothing to test on this machine: no static address, no gateway, no required DHCP or RA default, and 'clanServices.netif.guard.targets' is empty. Add a target (the machine you deploy from), or set 'clanServices.netif.guard.enable = false' (N49)";
+      "netif: the lockout guard has nothing to test on this machine: no static address, no gateway, no DHCP or RA default on a link that is not exempt, and 'clanServices.netif.guard.targets' is empty. Add a target (the machine you deploy from), or set 'clanServices.netif.guard.enable = false' (N49)";
   };
 }

@@ -27,7 +27,7 @@
   # Links between which the machine forwards IPv6 by another service's
   # rules (a cluster's pod links, a fabric's links, a router's zones)
   forwardLinks = lib.unique (config.clan.networkFacts.forwardLinks ++ cfg.forwardLinks);
-  # The namespace's own ruleset (specs/design-gateway.md §3.5), as in
+  # The namespace's own ruleset (specs/gateway.md), as in
   # nat64.nix: what Jool handed back to the kernel goes nowhere, and
   # only a translated packet leaves. It does not name pool6, so the
   # follower's moves need no reload.
@@ -59,10 +59,15 @@
   '';
   followScript = pkgs.writeText "clat-follow.py" (builtins.readFile ./clat-follow.py);
   followConfig = pkgs.writeText "clat-follow.json" (builtins.toJSON {
-    inherit (cfg) beacons;
+    inherit (cfg) beacons sources;
     missing = cfg.followAfter;
     inherit netns instance;
   });
+  # the /96s a translated packet may come from and go to
+  pools =
+    if cfg.provider
+    then [cfg.pool6]
+    else map (beacon: beacon.pool6) cfg.beacons;
 in {
   options.clanServices.gateway.clat = {
     enable = lib.mkEnableOption "the CLAT of specs/gateway.md G23";
@@ -79,7 +84,27 @@ in {
     };
     pool6 = mkOption {
       type = types.str;
-      description = "The /96 the CLAT starts on: a gateway's pool6. The follower moves it.";
+      description = "The /96 the CLAT starts on: a gateway's pool6, which the follower moves; or, with `provider`, the provider's NAT64 prefix.";
+    };
+    provider = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        The CLAT runs on a NAT64 prefix that is not one of this clan's
+        gateways (a provider's, or the well-known `64:ff9b::/96`): `pool6`
+        is static, there is no beacon to ask and no follower (DP-G5).
+      '';
+    };
+    sources = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = ''
+        The machine's declared IPv6 sources (addresses or prefixes), as
+        the gateways know them. When no beacon answers and the machine
+        asks from an address outside the /64 of every one of them, the
+        follower says so and ends as a failed unit: the gateways will
+        never answer that address (DP-G4). Empty: not checked.
+      '';
     };
     beacons = mkOption {
       type = types.listOf (types.submodule {
@@ -110,7 +135,7 @@ in {
       type = types.listOf types.str;
       default = [];
       example = ["docker0"];
-      description = "More links between which the machine forwards IPv6 (a container bridge). A CLAT host forwards IPv6 for its CLAT only, and for the links a service declares in `clan.networkFacts.forwardLinks` (specs/design-gateway.md §3.5).";
+      description = "More links between which the machine forwards IPv6 (a container bridge). A CLAT host forwards IPv6 for its CLAT only, and for the links a service declares in `clan.networkFacts.forwardLinks` (specs/gateway.md).";
     };
     mtu = mkOption {
       type = types.ints.positive;
@@ -129,7 +154,7 @@ in {
     clanServices.gateway.clat.files = {inherit guard;};
     assertions = [
       {
-        assertion = cfg.beacons != [];
+        assertion = cfg.provider || cfg.beacons != [];
         message = "nat-gateway: the CLAT has no gateway to follow";
       }
       {
@@ -149,9 +174,32 @@ in {
       # this machine (routed-fabric's guard reads the fact)
       fabricInside = [names.clat.host];
     };
+    # The shared guards (lib/guards). The forward table (DP-H1): a CLAT
+    # host forwards for its CLAT; `inet clat` judges what. Its table is
+    # verified (DP-H3).
+    clanServices.guards = {
+      enable = true;
+      tables = ["inet ${table}"];
+      forward = {
+        groups = {
+          clat = [host];
+          any = ["*"];
+        };
+        allow = [
+          {
+            from = "any";
+            to = "clat";
+          }
+          {
+            from = "clat";
+            to = "any";
+          }
+        ];
+      };
+    };
     environment.systemPackages = [pkgs.jool-cli];
 
-    # specs/design-gateway.md §3.5. The forward chain has no conntrack:
+    # specs/gateway.md The forward chain has no conntrack:
     # Cilium attaches to `${host}` and the uplink on a kube node, and
     # conntrack in FORWARD is not reliable there (specs/gateway.md §16.4).
     networking.nftables.enable = true;
@@ -160,7 +208,7 @@ in {
       content = ''
         set gateways {
           type ipv6_addr; flags interval; auto-merge;
-          elements = { ${lib.concatMapStringsSep ", " (beacon: beacon.pool6) cfg.beacons} }
+          elements = { ${lib.concatStringsSep ", " pools} }
         }
         ${ranges.sets}
         chain forward {
@@ -185,6 +233,13 @@ in {
           # only a gateway's /96 is translated; another source would
           # come back out of the namespace untranslated
           ip6 saddr != @gateways counter drop comment "clat-foreign-source"
+          # An IPv4 router on the path may have a private address (an
+          # ISP's, or the gateway's own translator link): its "fragmentation
+          # needed" arrives from a /96 address that embeds it. An error
+          # opens nothing: the host takes it only for a flow it tracks
+          # (`input`: related). Dropped here, path MTU discovery through
+          # the CLAT is a black hole (found by `netif-v6only`).
+          ip6 saddr & ::ffff:ffff @private6 icmpv6 type { ${errors6} } accept
           # a forged /96 source that embeds a private IPv4 address would
           # arrive on the host as a pod or a LAN address
           ip6 saddr & ::ffff:ffff @private6 counter drop comment "clat-private-source"
@@ -261,6 +316,24 @@ in {
     };
 
     systemd.services = {
+      # DP-G3, born guarded (nat64.nix): the namespace exists with its
+      # guard, forwarding off, before IfState puts a link into it.
+      "${names.clat.jool}-born" = {
+        description = "The ${netns} namespace is born with its guard (DP-G3)";
+        requiredBy = ["ifstate.service"];
+        before = ["ifstate.service"];
+        after = ["nftables.service"];
+        path = [pkgs.iproute2 pkgs.nftables pkgs.procps];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          [ -e /run/netns/${netns} ] || ip netns add ${netns}
+          ip netns exec ${netns} nft -f ${guard}
+          ip netns exec ${netns} sysctl -q -w net.ipv4.conf.all.forwarding=0 net.ipv6.conf.all.forwarding=0
+        '';
+      };
       # I22: the links come up behind loaded tables
       ifstate.after = ["nftables.service"];
       # Ordered after the network transaction and restarted by it
@@ -323,7 +396,7 @@ in {
       # one failed restart stopped the follower for good ("dependency
       # failed" is no failure that `Restart` covers). The follower waits
       # by itself while there is no CLAT instance.
-      ${names.clat.follow} = {
+      ${names.clat.follow} = lib.mkIf (!cfg.provider) {
         description = "CLAT follower: pool6 on a live gateway (specs/gateway.md G23)";
         wantedBy = ["multi-user.target"];
         after = ["${names.clat.jool}.service"];
@@ -340,6 +413,9 @@ in {
             ExecStart = "${lib.getExe pkgs.python3} -u ${followScript} ${followConfig}";
             Restart = "always";
             RestartSec = 1;
+            # DP-G4: an undeclared source is a fault of the configuration;
+            # the unit stays failed, so a deploy and monitoring see it
+            RestartPreventExitStatus = 78;
             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_SYS_ADMIN"];
           };
         unitConfig.StartLimitIntervalSec = 0;

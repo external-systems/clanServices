@@ -13,4 +13,11 @@ in {
       clanLib = inputs.clan-core.lib;
     };
   };
+
+  # DP-B1 to DP-B3 on real machines: the forged path, two instances
+  # beside the machine sshd, the slice.
+  clanTests.remote-builder = {
+    imports = [./tests/vm/default.nix];
+    clan.modules.remote-builder = module;
+  };
 }

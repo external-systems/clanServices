@@ -1,7 +1,54 @@
 # Static checks on the spec files and on what the specs depend on
 # (specs/gateway.md §12.2, §12.5).
-{lib, ...}: {
+{
+  inputs,
+  lib,
+  ...
+}: {
   perSystem = {pkgs, ...}: {
+    # The upstream-facts page says which versions its facts hold for; the
+    # table must equal the pins (DP-T6). A bump of a pinned component
+    # fails here until someone reads that component's facts again and
+    # writes the new version down.
+    checks.version-gate = let
+      # the package set the services run: nixpkgs with the org overlays
+      orgPkgs = pkgs.appendOverlays [inputs.org-pkgs.overlays.default];
+      pins = {
+        "Linux" = orgPkgs.linuxPackages.kernel.version;
+        "IfState" = orgPkgs.ifstate.version;
+        "dhcpcd" = orgPkgs.dhcpcd_latest.version;
+        "FRR" = orgPkgs.frr.version;
+        "nftables" = orgPkgs.nftables.version;
+        "Jool" = orgPkgs.linuxPackages.jool.version;
+        "Cilium" = inputs.org-pkgs.lib.cilium.default;
+        "k3s" = orgPkgs.k3s.version;
+        "rke2" = orgPkgs.rke2.version;
+        "CoreDNS" = orgPkgs.coredns.version;
+        "CoreRAD" = orgPkgs.corerad.version;
+        "kea" = orgPkgs.kea.version;
+        "HAProxy" = orgPkgs.haproxy.version;
+        "iwd" = orgPkgs.iwd.version;
+        "NetworkManager" = orgPkgs.networkmanager.version;
+      };
+    in
+      pkgs.runCommand "version-gate" {
+        page = ../documentation/docs/reference/upstream-facts.md;
+        pins = lib.concatStrings (lib.mapAttrsToList (name: version: "${name} ${version}\n") pins);
+        passAsFile = ["pins"];
+      } ''
+        # the rows of the table under "## Versions these facts hold for"
+        awk '/^## Versions these facts hold for/ { on = 1; next } /^## / { on = 0 }
+             on && /^\| / && !/^\| (Component|---)/ { gsub(/^\| *| *\|$/, ""); split($0, cell, / *\| */); print cell[1], cell[2] }' "$page" | sort > written
+        sort "$pinsPath" > pinned
+        if ! diff -u written pinned; then
+          echo "upstream-facts.md: the versions table (-) differs from the pins (+)." >&2
+          echo "Read the component's facts again, then write the pinned version in the table." >&2
+          exit 1
+        fi
+        cat pinned
+        touch $out
+      '';
+
     # Section numbers of a spec ascend: `## N.` by one or more, `### N.M`
     # inside its own section. A section that sits out of order is found
     # by neither readers nor agents.
@@ -49,6 +96,9 @@
       then throw "Jool is broken or unavailable for the kernel packages: ${lib.concatStringsSep ", " (builtins.attrNames unusable)}"
       else
         pkgs.runCommand "jool-available" {
+          # Build inputs, so the module really builds (or is in a cache)
+          # for every kernel, not only "is not marked broken" (DP-T6).
+          modules = lib.mapAttrsToList (_: kernel: kernel.jool) kernels;
           versions = lib.concatStringsSep "\n" (lib.mapAttrsToList (name: kernel: "${name}: kernel ${kernel.kernel.version}, jool ${kernel.jool.version}") kernels);
         } ''
           echo "$versions"

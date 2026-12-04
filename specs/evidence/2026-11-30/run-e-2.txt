@@ -1,0 +1,34 @@
+  k3s-data-plane> subtest: underlay, FRR and WireGuard come up
+  k3s-data-plane> subtest: dual-stack addresses and fabric transport
+  k3s-data-plane> subtest: cluster starts and the bootstrap bundle applies
+  k3s-data-plane> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  k3s-data-plane> subtest: probe workload and pod routes over the fabric
+  k3s-data-plane> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  k3s-data-plane> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  k3s-data-plane> subtest: LB-IPAM pool allocation
+  k3s-data-plane> subtest: classless Service gets Node IPAM node IPs
+  k3s-data-plane> subtest: shared-bgp ECMP to the foreign router
+  k3s-data-plane> subtest: node-bgp owner-only delivery
+  k3s-data-plane> subtest: floating-pool placement
+  k3s-data-plane> subtest: node firewall: the underlay is refused, the fabric opens the cluster's ports only
+  k3s-data-plane> subtest: probe E14/E13 (2026-11-30): one encryption, no encapsulation, BPF host routing, full-size pod packets
+  k3s-data-plane> subtest: netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)
+  k3s-data-plane> subtest: beta dies: ETP-Local withdrawal and floating blackhole
+  k3s-data-plane> subtest: beta is gone: the cluster notices, ClusterIP and Node IPAM drop it, alpha keeps working
+  k3s-data-plane> test script finished in 507.78s
+
+FINDING pod MTU 1404
+FINDING E14 cilium-config: {'routing-mode': 'native', 'tunnel-protocol': 'vxlan', 'enable-wireguard': None, 'enable-ipsec': None, 'encryption-type': None, 'enable-host-legacy-routing': None, 'bpf-lb-mode': None, 'enable-bpf-masquerade': 'true', 'mtu': '1404', 'devices': 'rflod30ca7a7a3 rf66cac445797bf eth1'}
+FINDING E14 agent status on alpha: rc=0 Routing:                Network: Native   Host: BPF
+FINDING E14 tunnel or encryption links on alpha: rc=0 none
+FINDING E14 agent status on beta: rc=0 Routing:                Network: Native   Host: BPF
+FINDING E14 tunnel or encryption links on beta: rc=0 none
+FINDING E14 cross-node pod flow, packets on the fabric link with pod addresses as the outer header: 0
+FINDING E14 encapsulated packets inside the fabric link (must be 0): 0
+FINDING E14 pod addresses in clear on the underlay (must be 0): 0
+FINDING E14 WireGuard packets on the underlay in the same window: 842
+FINDING E14/DP-F19 same-node pod flow on alpha, packets on each outside link (must be 0): {'eth1': 0, 'rf66cac445797bf': 0}
+FINDING E13 pod MTU 1404: alpha host -> pod on beta, full size, DF: v4 False v6 False
+FINDING E13 pod MTU 1404: beta host -> pod on alpha, full size, DF: v4 False v6 False
+FINDING E13 the fabric link MTU and the underlay MTU: rc=0 mtu 1404
+FINDING E13 1 MB body pod(beta) -> pod(alpha): 1000000

@@ -416,7 +416,6 @@ test kills bgpd and feeds FRR a bad config to prove it recovers.
 <div class="kind"><img src="icons/lucide-route.svg" alt=""><code>node-bgp</code><span>exactly one owner advertises the /32 and /128</span><span class="who">per machine</span></div>
 <div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every healthy node advertises; upstream ECMP</span><span class="who">cluster-wide</span></div>
 <div class="kind"><img src="icons/lucide-refresh-cw.svg" alt=""><code>floating</code><span>a runtime controller moves one address</span><span class="who">cluster-wide</span></div>
-<div class="kind"><img src="icons/lucide-cloud.svg" alt=""><code>external-class</code><span>the cloud's controller manager does it</span><span class="who">cluster-wide</span></div>
 </div>
 
 <div class="takeaway">Cilium LB IPAM <strong>allocates</strong>; the pool's delivery mode decides <strong>how traffic arrives</strong>. Node IPAM covers the classless default.</div>
@@ -472,6 +471,8 @@ both peer with B but cannot see each other, and VM tests prove that.
 
 <!-- .slide: data-transition="fade" -->
 
+<p class="kicker">Planned · D43</p>
+
 ## Hub and spoke, without a controller lock-in
 
 <div class="diagram">
@@ -502,12 +503,13 @@ both peer with B but cannot see each other, and VM tests prove that.
 </svg>
 </div>
 
-<p style="font-size:0.8em"><code>controlDomain.role</code> = standalone, hub or spoke · any GitOps tool · nothing installed by clan</p>
+<p style="font-size:0.8em">planned, not built: every cluster is standalone today · any GitOps tool · nothing installed by clan</p>
 
 Note:
-Clan renders the substrate: mirror Services, gitops-hub identities and a
-kubeconfig Secret per spoke. Flux or Argo on the hub consumes them. The
-spokes run no controller at all.
+This is decided and not built yet. Every cluster is standalone today.
+The plan: clan renders the substrate, which is mirror Services,
+gitops-hub identities and a kubeconfig Secret per spoke. Flux or Argo on
+the hub consumes them. The spokes run no controller at all.
 
 ---
 
@@ -622,15 +624,15 @@ follows those pins, and the home clan consumes clanServices.
 </div>
 </div>
 
-<div class="takeaway">A claim is <strong>VM-proven</strong> only when it names its test file and marker.</div>
+<div class="takeaway">A claim is <strong>proven</strong> only when it names its suite and marker.</div>
 
 Note:
 checks stays static, so a full nix flake check is cheap and always run.
 VM suites live outside checks; vm-test runs them on euc-hel-0, side by
 side within the parallel budget, and reruns a suite that failed under
-load alone. Each phase is a subtest, so the summary names what failed. From now on
-SPEC.md only calls something VM-proven when it names the test and the
-marker that test prints.
+load alone. Each phase is a subtest, so the summary names what failed.
+The contract only calls something proven when it names the suite and the
+marker that suite prints.
 
 ---
 
@@ -640,33 +642,32 @@ marker that test prints.
 
 <div class="cols">
 <div>
-<p class="kicker">VM-proven</p>
+<p class="kicker">Proven by VM suites</p>
 <ul class="ticks">
-<li>netif live apply, DHCPv4, SLAAC</li>
-<li>WireGuard handshakes</li>
-<li>routed-fabric on one flat underlay, spine HA</li>
-<li>k3s and rke2: single, join, HA</li>
-<li>native data planes</li>
-<li>all twelve ClusterMesh variants</li>
+<li>netif: one transaction, rollback, DHCP, SLAAC</li>
+<li>routed-fabric: spine HA, transit tunnels, fail closed</li>
+<li>k3s and rke2: single, join, HA, native data planes</li>
+<li>ClusterMesh: full, selective, external, NodePort</li>
+<li>router and NAT gateway, IPv6-only machines</li>
+<li>hostile suites: an attacker beside every area</li>
 </ul>
 </div>
 <div>
 <p class="kicker">Planned</p>
 <ul class="ticks todo">
-<li>NAT sites and external transit</li>
-<li>source/return and filter negatives</li>
-<li>BGP/BFD only on fabric links</li>
-<li>per-path MTU from DHCP links</li>
-<li>allocation through clan vars</li>
+<li>hub and spoke control domains (D43)</li>
+<li>read-only kubeconfigs (D38)</li>
+<li>upstream kubeadm distro (D23)</li>
+<li>remote-builder redesign</li>
+<li>facts, a materializer, synthetic clans</li>
 <li>real clouds and Proxmox</li>
 </ul>
 </div>
 </div>
 
 Note:
-The left column has passing VM suites behind it. The right column is in
-the spec as target behavior but not yet proven; the data-plane hardening
-plan turns each item into a phase with a ready-to-paste prompt.
+The left column has VM suites behind it: 57 in all, each with a final
+marker. The right column is decided and not built.
 
 ---
 
@@ -674,54 +675,35 @@ plan turns each item into a phase with a ready-to-paste prompt.
 
 <p class="kicker">Next</p>
 
-## Data-plane hardening, in nine phases
+## What comes next
 
-<div class="diagram">
-<svg class="sketch" viewBox="0 0 1200 330" style="max-height:330px" xmlns="http://www.w3.org/2000/svg">
-<line x1="60" y1="165" x2="1140" y2="165" stroke="#363430" stroke-width="4"/>
-<circle cx="60" cy="165" r="22" stroke="#8fa876" stroke-width="3" fill="#8fa876" data-fill="solid"/>
-<text x="60" y="173" font-size="20" fill="#141413" text-anchor="middle" font-weight="700">0</text>
-<text x="60" y="120" font-size="21" text-anchor="middle">docs</text>
-<circle cx="180" cy="165" r="22" stroke="#d97757" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="180" y="173" font-size="20" text-anchor="middle">1</text>
-<text x="180" y="225" font-size="21" text-anchor="middle">tooling</text>
-<circle cx="300" cy="165" r="22" stroke="#d97757" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="300" y="173" font-size="20" text-anchor="middle">2</text>
-<text x="300" y="120" font-size="21" text-anchor="middle">correctness</text>
-<circle cx="420" cy="165" r="22" stroke="#d97757" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="420" y="173" font-size="20" text-anchor="middle">3</text>
-<text x="420" y="225" font-size="21" text-anchor="middle">clan vars</text>
-<circle cx="540" cy="165" r="22" stroke="#d97757" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="540" y="173" font-size="20" text-anchor="middle">4</text>
-<text x="540" y="120" font-size="21" text-anchor="middle">netif underlay</text>
-<circle cx="660" cy="165" r="22" stroke="#d97757" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="660" y="173" font-size="20" text-anchor="middle">5</text>
-<text x="660" y="225" font-size="21" text-anchor="middle">facts + clans</text>
-<circle cx="780" cy="165" r="22" stroke="#d97757" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="780" y="173" font-size="20" text-anchor="middle">6</text>
-<text x="780" y="120" font-size="21" text-anchor="middle">VM harness</text>
-<circle cx="900" cy="165" r="22" stroke="#d97757" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="900" y="173" font-size="20" text-anchor="middle">7</text>
-<text x="900" y="225" font-size="21" text-anchor="middle">gateway</text>
-<circle cx="1020" cy="165" r="22" stroke="#6a9bcc" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="1020" y="173" font-size="20" text-anchor="middle">8</text>
-<text x="1020" y="120" font-size="21" text-anchor="middle">Hetzner + GCP</text>
-<circle cx="1140" cy="165" r="22" stroke="#6a9bcc" stroke-width="3" fill="#2b2a27" data-fill="solid"/>
-<text x="1140" y="173" font-size="20" text-anchor="middle">9</text>
-<text x="1140" y="225" font-size="21" text-anchor="middle">Proxmox</text>
-<text x="480" y="300" font-size="20" fill="#d97757" text-anchor="middle">no cloud account needed</text>
-<text x="1080" y="300" font-size="20" fill="#6a9bcc" text-anchor="middle">cloud</text>
-</svg>
+<div class="cols">
+<div>
+<p class="kicker">No cloud account needed</p>
+<ul class="ticks todo">
+<li>freeze the design, then add regression protection</li>
+<li>underlay facts and a materializer</li>
+<li>synthetic clans: NAT pairs, 100 leaves</li>
+<li>egress through one border, floating addresses</li>
+</ul>
+</div>
+<div>
+<p class="kicker">Cloud</p>
+<ul class="ticks todo">
+<li>terranix and OpenTofu on Hetzner and GCP</li>
+<li>Proxmox guests</li>
+<li>a rehearsal of the home fleet</li>
+</ul>
+</div>
 </div>
 
-<p>Each phase has its own <strong>copy-paste prompt</strong> under <code>plans/phase-N-*/</code>.</p>
+<p>The design comes first: the hardening rounds are built, the design is not frozen yet.</p>
 
 <p class="hint">↓ where it runs · cloud to clan</p>
 
 Note:
-Phase zero is this documentation. Phases one to seven run entirely in Nix
-and VM tests. Only phases eight and nine need cloud accounts or the
-Proxmox host.
+All of this is planned. The left column runs entirely in Nix and VM
+tests. Only the right column needs cloud accounts or the Proxmox host.
 
 --
 
@@ -824,15 +806,16 @@ everything is destroyed. Nothing is committed back.
 ## The spec is the source of truth
 
 <div class="tiles" style="font-size:1.35em; margin-top:0.8em">
-<div class="tile"><img src="icons/lucide-file-text.svg" alt=""><b>SPEC.md</b><span>contract and status</span></div>
+<div class="tile"><img src="icons/lucide-file-text.svg" alt=""><b>specs/</b><span>the data plane contract</span></div>
 <div class="tile"><img src="icons/lucide-layers.svg" alt=""><b>Docs site</b><span>architecture and services</span></div>
-<div class="tile"><img src="icons/lucide-workflow.svg" alt=""><b>Hardening plan</b><span>phases and prompts</span></div>
+<div class="tile"><img src="icons/lucide-workflow.svg" alt=""><b>Decisions</b><span>ids that never change</span></div>
 <div class="tile"><img src="icons/github-light.svg" alt=""><b>clanServices</b><span>external-systems on GitHub</span></div>
 </div>
 
 <p class="hint">Esc for an overview of every slide</p>
 
 Note:
-SPEC.md in the repository root is both the target contract and the status
-authority. The documentation site renders the same content for people,
-and the hardening plan lists what comes next.
+The data plane contract under specs/ in the repository is both the
+contract and the status authority; SPEC.md is its index. The
+documentation site explains the same content for people. Decision ids
+keep their numbers, so code comments can cite them.

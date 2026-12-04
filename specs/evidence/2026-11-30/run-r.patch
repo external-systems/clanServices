@@ -1,0 +1,186 @@
+diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
+index e396275..e04874b 100644
+--- a/lib/kube-cluster/tests/vm/data-plane.nix
++++ b/lib/kube-cluster/tests/vm/data-plane.nix
+@@ -1078,7 +1078,7 @@ in {
+             router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
+             router.fail("nc -z -w3 192.168.1.1 4179")
+ 
+-        with subtest("probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade"):
++        with subtest("probe R3 (round 3): any-source public Services; stopping a node's FRR after graceful-shutdown"):
+             def finding(key, detail):
+                 print(f"FINDING {key}: {detail}")
+ 
+@@ -1086,93 +1086,91 @@ in {
+                 code, out = machine.execute(f"( {cmd} ) 2>&1")
+                 return f"rc={code} {out.strip()[:limit]}"
+ 
+-            def cap_start(machine, unit, iface, expr):
+-                machine.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
+-                machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pUni {iface} -w /tmp/{unit} '{expr}'")
+-                machine.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
++            def put(name, obj):
++                alpha.succeed(f"cat > /tmp/{name}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
++                return sh(alpha, f"kubectl apply -f /tmp/{name}.json", 600)
+ 
+-            def cap_count(machine, unit):
+-                machine.execute(f"sleep 1; systemctl stop {unit}")
+-                return len(machine.succeed(f"tcpdump -nr /tmp/{unit} 2>/dev/null || true").strip().splitlines())
+-
+-            config = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
+-            pmtu = int(config.get("mtu", "0") or 0)
+-            M2 = {"alpha": alpha, "beta": beta}
+-
+-            def netns_pid(node, pod):
+-                m = M2[node]
+-                pid = m.succeed(f"k3s crictl inspect $(k3s crictl ps --pod $(k3s crictl pods --name {pod} -q | head -n1) -q | head -n1) | jq -r .info.pid").strip()
+-                return pid
+-
+-            def ping_ok(machine, target, size, v6=False, pid=None):
+-                pre = f"nsenter -t {pid} -n " if pid else ""
+-                fam = "-6 " if v6 else ""
+-                return machine.execute(f"{pre}ping {fam}-c 2 -i 0.3 -W 1 -M do -s {size} {target}")[0] == 0
+-
+-            def largest(machine, target, v6=False, pid=None):
+-                hdr = 48 if v6 else 28
+-                lo_, hi = 1000 - hdr, 1500 - hdr
+-                if not ping_ok(machine, target, lo_, v6, pid):
+-                    return f"not even {lo_ + hdr}"
+-                while lo_ < hi:
+-                    mid = (lo_ + hi + 1) // 2
+-                    if ping_ok(machine, target, mid, v6, pid):
+-                        lo_ = mid
+-                    else:
+-                        hi = mid - 1
+-                return lo_ + hdr
+-
+-            a4, b4 = ips["alpha"][0], ips["beta"][0]
+-            a6, b6 = ips["alpha"][1], ips["beta"][1]
+-            pid_a = netns_pid("alpha", shell["alpha"])
+-            pid_b = netns_pid("beta", shell["beta"])
+-            ca4, ca6 = pod_ips(shell["alpha"])
+-            finding("L13 cilium mtu", f"{pmtu}; fabric link and underlay: {sh(alpha, 'ip -o link show ${fabricLink} | grep -oE \"mtu [0-9]+\"; ip -o link show eth1 | grep -oE \"mtu [0-9]+\"')}")
+-            for m in [alpha, beta]:
+-                finding(f"L13 MTUs on {m.name}", sh(m, "ip -o link | grep -E 'cilium|lxc|rf|eth1' | grep -oE '^[0-9]+: [^:]+|mtu [0-9]+' | paste - - | head -n 12"))
+-                finding(f"L13 routes with an mtu on {m.name}", sh(m, "ip route show table all | grep -E 'mtu' | head -n 12; ip -6 route show table all | grep -E 'mtu' | head -n 8"))
+-            finding("L13 alpha route get beta pod", sh(alpha, f"ip route get {b4}; ip -6 route get {b6}; ip route show | grep -E '10[.]1[.]' | head"))
+-            finding("L13 beta route get alpha fabric address", sh(beta, f"ip route get {FABRIC['alpha'][0]} from {b4} iif lo 2>&1 | head -n 2; ip route get {FABRIC['alpha'][0]}"))
+-            finding("L13 client pod netns on alpha", sh(alpha, f"nsenter -t {pid_a} -n sh -c 'ip -o link show eth0; ip route; ip -6 route'"))
+-            finding("L13 cilium agent MTU view on beta", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'mtu|Routing|Masquerad|Device' | head -n 12"))
+-            # L2 (probe 2 fix candidate): LB-IPAM gives one owner per address and port
+-            def lbsvc(name, port, vip, key=None):
+-                ann = {"lbipam.cilium.io/ips": vip}
+-                if key:
+-                    ann["lbipam.cilium.io/sharing-key"] = key
++            def svc(name, port, pool, ranges, ips=None):
++                ann = {"lbipam.cilium.io/sharing-key": "web"}
++                if ips:
++                    ann["lbipam.cilium.io/ips"] = ips
+                 return {"apiVersion": "v1", "kind": "Service",
+-                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": ann},
++                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": pool}, "annotations": ann},
+                         "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+-                                 "selector": {"app": "httpbin"}, "ports": [{"port": port, "targetPort": 8080}]}}
++                                 "ipFamilyPolicy": "PreferDualStack", "ipFamilies": ["IPv4", "IPv6"], "selector": {"app": "httpbin"},
++                                 "ports": [{"name": "p", "port": port, "targetPort": 8080}], "loadBalancerSourceRanges": ranges}}
+ 
+-            def put_svc(obj):
+-                alpha.succeed(f"cat > /tmp/{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+-                return sh(alpha, f"kubectl apply -f /tmp/{obj['metadata']['name']}.json", 400)
++            # A4: a public Service open to everyone needs 0.0.0.0/0 and ::/0 as its source ranges
++            finding("A4 pool public-nodes", put("pool-public-nodes", {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": "public-nodes"},
++                    "spec": {"blocks": [{"cidr": c} for c in ["192.168.1.1/32", "192.168.1.2/32", "2001:db8:1::1/128", "2001:db8:1::2/128"]],
++                             "serviceSelector": {"matchLabels": {"clan.lol/pool": "public-nodes"}}}}))
++            anyr = ["0.0.0.0/0", "::/0"]
++            finding("A4 public pool, 0.0.0.0/0 (today's policy)", put("a4-pub", svc("a4-pub", 80, "public-nodes", anyr, "192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2")))
++            idx = json.loads(alpha.succeed("kubectl get validatingadmissionpolicy clan-service-sources -o json"))["spec"]["validations"]
++            k = next(i for i, v in enumerate(idx) if "containsCIDR" in v["expression"])
++            pub = "['public-nodes', 'nodepool', 'floaty']"
++            new_expr = ("object.spec.type != 'LoadBalancer' || (has(object.metadata.labels) && 'clan.lol/pool' in object.metadata.labels && object.metadata.labels['clan.lol/pool'] in " + pub + ") || " + idx[k]["expression"].split("||", 1)[1].strip())
++            patch = [{"op": "replace", "path": f"/spec/validations/{k}/expression", "value": new_expr}]
++            alpha.succeed(f"cat > /tmp/vp.json <<'EOF'\n{json.dumps(patch)}\nEOF")
++            finding("A4 prototype: a public pool admits any source", sh(alpha, "kubectl patch validatingadmissionpolicy clan-service-sources --type json --patch-file /tmp/vp.json"))
++            time.sleep(5)
++            finding("A4 public pool, 0.0.0.0/0 (prototype)", put("a4-pub", svc("a4-pub", 80, "public-nodes", anyr, "192.168.1.1,192.168.1.2,2001:db8:1::1,2001:db8:1::2")))
++            finding("A4 private fabric pool, 0.0.0.0/0 (must still be refused)", put("a4-priv", svc("a4-priv", 81, "k3s-fabric", anyr)))
++            time.sleep(8)
++            finding("A4 a4-pub address", sh(alpha, "kubectl get svc a4-pub -o jsonpath='{.status.loadBalancer.ingress[*].ip}'"))
++            for ip in ["192.168.1.1", "2001:db8:1::2"]:
++                host = f"[{ip}]" if ":" in ip else ip
++                finding(f"A4 router -> {ip}:80 origin", sh(router, f"curl -s --max-time 5 http://{host}/get | jq -c .origin"))
++            finding("A4 a fabric member (alpha's pod) -> 192.168.1.2:80", sh(alpha, f"kubectl exec {shell['alpha']} -- wget -q -T 5 -O - http://192.168.1.2/get | head -c 80"))
++            sh(alpha, "kubectl delete svc a4-pub a4-priv --ignore-not-found; kubectl delete ciliumloadbalancerippool public-nodes")
+ 
+-            def got(name):
+-                time.sleep(8)
+-                return sh(alpha, f"kubectl get svc {name} -o jsonpath='{{.status.loadBalancer.ingress[*].ip}} | {{.status.conditions[*].reason}} {{.status.conditions[*].message}}'", 400)
++            # K7: stop a node's FRR after its graceful shutdown, with traffic to the fabric VIP
++            loop = (
++                "PATH=/run/current-system/sw/bin:$PATH\n"
++                "for i in $(seq 1 $1); do\n"
++                "  t=$(date +%s.%N | cut -c1-14)\n"
++                "  if curl -s -o /dev/null --max-time 1 http://172.16.1.80/get; then r=ok; else r=bad; fi\n"
++                "  echo \"$r $t $(ip route show 172.16.1.80 | tr -s ' ' | head -c 70)\"\n"
++                "  sleep 0.1\n"
++                "done\n"
++            )
++            router.succeed(f"cat > /tmp/kloop.sh <<'EOF'\n{loop}EOF")
+ 
+-            cases = [
+-                ("l2a", 80, "172.16.1.95", None, "first Service on .95:80"),
+-                ("l2b", 80, "172.16.1.95", None, "second Service, same address and port, no sharing key (must not get it)"),
+-                ("l2c", 81, "172.16.1.95", None, "third Service, same address, other port, no sharing key"),
+-                ("l2d", 90, "172.16.1.96", "k1", "sharing key k1 on .96:90"),
+-                ("l2e", 91, "172.16.1.96", "k1", "sharing key k1, same address, other port (may share)"),
+-                ("l2f", 90, "172.16.1.96", "k1", "sharing key k1, same address and SAME port (must not get it)"),
+-            ]
+-            for name, port, vip, key, label in cases:
+-                finding(f"L2 [{label}] apply", put_svc(lbsvc(name, port, vip, key)))
+-                finding(f"L2 [{label}] address | condition", got(name))
+-            finding("L2 restart the agents: owners stay?", sh(alpha, "kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 300))
+-            time.sleep(15)
+-            for name, _, _, _, label in cases:
+-                finding(f"L2 after the restart [{name}]", got(name))
+-            finding("L2 router reaches .95:80 (l2a) and .96:90 (l2d), .96:91 (l2e)", {
+-                "l2a": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.95/get")[0] == 0,
+-                "l2d": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:90/get")[0] == 0,
+-                "l2e": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:91/get")[0] == 0,
+-            })
++            def run_loop(tag, n, action, settle=15):
++                router.execute(f"systemctl stop {tag} 2>/dev/null; systemctl reset-failed {tag} 2>/dev/null; rm -f /tmp/{tag}.log")
++                router.succeed(f"systemd-run --unit={tag} -p StandardOutput=file:/tmp/{tag}.log $(command -v bash) /tmp/kloop.sh {n}")
++                time.sleep(3)
++                detail = action()
++                time.sleep(settle)
++                try:
++                    router.wait_until_succeeds(f"test $(grep -cE '^(ok|bad)' /tmp/{tag}.log) -ge {n}", timeout=n * 2)
++                except Exception:
++                    finding(f"{tag} loop did not finish in {n * 2} s", sh(router, f"wc -l < /tmp/{tag}.log"))
++                router.execute(f"systemctl stop {tag}")
++                lines = router.succeed(f"cat /tmp/{tag}.log").splitlines()
++                bad = [ln for ln in lines if ln.startswith("bad")]
++                changes, last = [], None
++                for ln in lines:
++                    parts = ln.split(" ", 2)
++                    body = (parts[0], parts[2] if len(parts) > 2 else "")
++                    if body != last:
++                        changes.append(ln[:120])
++                        last = body
++                return {"action": detail, "requests": len(lines), "failed": len(bad), "timeline": changes[:16]}
++
++            asn_b = beta.succeed("vtysh -c 'show running-config' | awk '/^router bgp/{print $3; exit}'").strip()
++            def gshut_stop():
++                sh(beta, f"vtysh -c 'configure terminal' -c 'router bgp {asn_b}' -c 'bgp graceful-shutdown'")
++                time.sleep(6)
++                return sh(beta, "systemctl stop frr; sleep 15; systemctl start frr")
++            finding("K7 graceful-shutdown, stop beta's FRR 15 s, start", run_loop("k7", 200, gshut_stop, settle=20))
++            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=240)
++            finding("K7 beta journal (frr)", sh(beta, "journalctl -u frr --no-pager -o cat | grep -iE 'graceful|NSF|BFD|stop|Started' | tail -n 8", 1500))
++            finding("K7 alpha view of 172.16.1.80 after", sh(alpha, "vtysh -c 'show bgp ipv4 unicast 172.16.1.80/32' | head -n 20; kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=alpha -o name) -c cilium-agent -- cilium-dbg service list | grep -A2 '172.16.1.80:80'", 2500))
++            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
++            finding("K8 control: stop beta's FRR 15 s without graceful-shutdown", run_loop("k8", 200, lambda: sh(beta, "systemctl stop frr; sleep 15; systemctl start frr"), settle=20))
++            router.wait_until_succeeds("ip route show 172.16.1.80 | grep -c nexthop | grep -x 2 >/dev/null", timeout=240)
++            finding("K9 control: no action (baseline)", run_loop("k9", 100, lambda: "none", settle=0))
+ 
+     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
+             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------

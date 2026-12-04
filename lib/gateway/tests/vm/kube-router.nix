@@ -97,6 +97,16 @@
       pkgs.conntrack-tools
       pkgs.dig
       pkgs.netcat
+      # The control of the source filter phase: detach exactly the
+      # filter. `bpftool net detach` names no program, and Cilium's are
+      # on the same hook.
+      (pkgs.writeShellScriptBin "detach-source-filter" ''
+        exec ${pkgs.python3}/bin/python3 -c 'import importlib.util, sys
+        spec = importlib.util.spec_from_file_location("source_filter", "${../../../guards/source-filter.py}")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        tool.detach(tool.PROG, sys.argv[1])' "$1"
+      '')
     ];
   };
   host = {pkgs, ...}: {
@@ -278,7 +288,6 @@ in
       import json
       import re
 
-      ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
 
       K = "KUBECONFIG=${kubeconfig}"
@@ -453,8 +462,12 @@ in
               devices = config["devices"].split()
               print(f"FINDING Cilium devices: {devices}")
               assert "eth2" in devices, devices
-              # a zone link is not the cluster's: the router judges it
-              assert "eth1" not in devices and "eth3" not in devices, devices
+              # A zone link is not the cluster's: the router judges it.
+              # But for a zone with `fabric = true` (home, eth3): its
+              # guests reach the private LoadBalancers that name the
+              # zone, and Cilium serves a VIP only on its devices
+              # (DP-K23).
+              assert "eth1" not in devices and "eth3" in devices, devices
               # beta's default-route link (eth2 there) carries its pods
               assert "eth2" in masquerade_devices("beta")
               assert "eth2" in masquerade_devices("alpha")
@@ -523,6 +536,111 @@ in
                   check(status != 0 and "allowed sources" in out, "control: admission refuses a range outside the allowed sources", out.strip())
               print("ROUTER_KUBE_H21_OK")
 
+          with subtest("DP-K23: a guest of the fabric zone reaches the private LoadBalancers that name its zone, and nothing else"):
+              # Two DaemonSets (one labelled for the outside) and three
+              # LoadBalancers from the fabric pool. The guest is `world`
+              # for Cilium: a Service meant for guests names the zone in
+              # its source ranges and its backends carry the label.
+              def workload(name, labels):
+                  return {"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": name, "namespace": "default"},
+                          "spec": {"selector": {"matchLabels": {"app": name}},
+                                   "template": {"metadata": {"labels": {"app": name, **labels}},
+                                                "spec": {"containers": [{"name": "web", "image": "busybox:1.36.1", "imagePullPolicy": "Never",
+                                                                         "command": ["httpd", "-f", "-p", "8080", "-h", "/tmp"]}]}}}}
+
+              def balancer(name, selector, vip, ranges):
+                  return {"apiVersion": "v1", "kind": "Service",
+                          "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": {"lbipam.cilium.io/ips": vip}},
+                          "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+                                   "selector": {"app": selector}, "ports": [{"port": 80, "targetPort": 8080}], "loadBalancerSourceRanges": ranges}}
+
+              def applied(obj):
+                  alpha.succeed(f"cat > /tmp/k23-{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+                  alpha.succeed(f"{K} kubectl apply -f /tmp/k23-{obj['metadata']['name']}.json")
+
+              def http_code(machine, vip):
+                  status, out = machine.execute(f"curl -s --max-time 6 -o /dev/null -w '%{{http_code}}' http://{vip}/")
+                  return status, out.strip()
+
+              zone = ["192.168.10.0/24", "2001:db8:3::/64"]
+              for obj in [
+                  workload("k23-web", {}),
+                  workload("k23-open", {"clan.lol/outside": "allow"}),
+                  balancer("k23-zone-plain", "k23-web", "172.16.1.95", zone),
+                  balancer("k23-zone-open", "k23-open", "172.16.1.96", zone),
+                  balancer("k23-other", "k23-open", "172.16.1.97", ["192.168.1.3/32"]),
+              ]:
+                  applied(obj)
+              alpha.wait_until_succeeds(f"{K} kubectl rollout status ds/k23-web --timeout=10s && {K} kubectl rollout status ds/k23-open --timeout=10s", timeout=240)
+              alpha.wait_until_succeeds(f"{K} kubectl get svc k23-zone-open -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep 172.16.1.96 >/dev/null", timeout=120)
+              alpha.wait_until_succeeds(f"{K} kubectl get svc k23-other -o jsonpath='{{.status.loadBalancer.ingress[0].ip}}' | grep 172.16.1.97 >/dev/null", timeout=120)
+              client.wait_until_succeeds("curl -s --max-time 6 -o /dev/null http://172.16.1.96/", timeout=90)
+              for vip in ["172.16.1.95", "172.16.1.96", "172.16.1.97"]:
+                  router.succeed(f"ip route replace {vip}/32 via 192.168.1.1")
+              with soft_checks("K23") as check:
+                  status, code = http_code(client, "172.16.1.96")
+                  check(status == 0 and code in ("200", "404"), "the guest reaches the LoadBalancer that names its zone (labelled backends)", f"rc={status} http={code}")
+                  status, code = http_code(client, "172.16.1.95")
+                  check(status != 0, "the same Service shape with unlabelled backends is refused: a guest is `world` (H21)", f"rc={status} http={code}")
+                  status, code = http_code(client, "172.16.1.97")
+                  check(status != 0, "a LoadBalancer whose source ranges do not name the zone is refused", f"rc={status} http={code}")
+                  status, code = http_code(router, "172.16.1.96")
+                  check(status != 0, "a host of a zone without `fabric` reaches no LoadBalancer, also with a route", f"rc={status} http={code}")
+                  for name in NODES:
+                      reached, detail = home_reaches(pod4(name), f"unlabelled pod on {name}, the zone link a Cilium device")
+                      check(not reached, f"the guest still reaches no unlabelled pod on {name}", detail)
+                  devices = [line.strip() for line in agent("alpha", "cilium-dbg status --verbose").splitlines() if "Devices" in line or "Masquerading" in line]
+                  print(f"FINDING K23 Cilium on the router: {devices}")
+              refusals("the fabric zone's link is a Cilium device")
+              for vip in ["172.16.1.95", "172.16.1.96", "172.16.1.97"]:
+                  router.succeed(f"ip route del {vip}/32")
+              alpha.succeed(f"{K} kubectl delete svc k23-zone-plain k23-zone-open k23-other; {K} kubectl delete ds k23-web k23-open")
+              print("ROUTER_KUBE_GUEST_LB_OK")
+
+          with subtest("DP-S1, DP-S2: a zone host that forges a pod's address reaches no pod: the source filter ahead of Cilium"):
+              # The home zone's link is a Cilium device (DP-K23): eBPF hands
+              # a packet for a local pod over before netfilter sees it. An
+              # own filter, first on that link's ingress, drops a source
+              # that only the inside may carry (a pod, a member, a fabric
+              # address). The zone's own networks are at home there.
+              filter_config = alpha.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
+              alpha.succeed(f"clan-source-filter check {filter_config}")
+              link = alpha.succeed("ip -o -4 addr show | awk '$4 ~ /^192.168.10.1\\// {print $2}'").strip()
+              forged, target = pod4("beta"), pod4("alpha")
+              pod_ns = alpha.succeed(f"for ns in $(ip netns list | awk '{{print $1}}'); do ip -n $ns -4 -o addr 2>/dev/null | grep -F ' {target}/' >/dev/null && echo $ns; done; true").strip()
+              assert pod_ns and "\n" not in pod_ns, f"no namespace for the pod {target}: {pod_ns!r}"
+
+              def forged_arrivals(tag):
+                  """Echo requests with a pod's source, sent by the zone host, seen inside the target pod."""
+                  alpha.succeed(f"rm -f /tmp/{tag}; systemd-run --unit={tag} ip netns exec {pod_ns} $(command -v tcpdump) -pUnli eth0 -w /tmp/{tag} 'icmp[icmptype] == icmp-echo and src host {forged}'")
+                  alpha.succeed("sleep 2")
+                  client.execute(f"ping -c 3 -W 1 -I {forged} {target}")
+                  alpha.succeed(f"sleep 2; systemctl stop {tag}")
+                  return int(alpha.succeed(f"tcpdump -nr /tmp/{tag} 2>/dev/null | wc -l").strip())
+
+              client.succeed(f"ip addr add {forged}/32 dev lo")
+              try:
+                  with soft_checks("source filter") as check:
+                      reached, detail = home_reaches(pod4("open-alpha"), "the labelled pod on alpha, the client's own address")
+                      check(reached, "control: the zone host reaches a labelled pod with its own address", detail)
+                      hits = alpha.succeed("clan-source-filter hits").strip()
+                      arrived = forged_arrivals("forged-filtered")
+                      check(arrived == 0, "with the filter no forged packet arrives in the pod", f"{arrived} packets; hits before: {hits}; after: {alpha.succeed('clan-source-filter hits').strip()}")
+                      # the attack is real: with the filter detached (the verifier
+                      # stopped, or it would put the filter back within a second)
+                      alpha.succeed(f"systemctl stop clan-guard-verifier.service && detach-source-filter {link}")
+                      arrived = forged_arrivals("forged-open")
+                      check(arrived >= 1, "control: without the filter the forged packets arrive in the pod", f"{arrived} packets")
+                      alpha.succeed("systemctl start clan-guard-verifier.service")
+                      back = seconds_until(alpha, f"clan-source-filter check {filter_config}", limit=20)
+                      check(back is not None, "the verifier attaches the filter again (DP-S5)", f"after {back} s")
+                      arrived = forged_arrivals("forged-again")
+                      check(arrived == 0, "and the forged source is refused again", f"{arrived} packets")
+              finally:
+                  alpha.execute("systemctl start clan-guard-verifier.service")
+                  client.succeed(f"ip addr del {forged}/32 dev lo")
+              print("ROUTER_KUBE_SOURCE_FILTER_OK")
+
           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):
               out = client.succeed("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")
               print(f"FINDING udhcpc on the home zone:\n{out.rstrip()}")
@@ -536,10 +654,10 @@ in
               internet.fail(f"dig +short +time=2 +tries=1 service.test @{WAN4}")
 
           with subtest("a NodePort does not answer on the WAN address (D69)"):
-              # about D69, not source ranges: the namespace opts out of
-              # the admission policy that refuses type NodePort (D78)
-              kubectl("label --overwrite namespace default clan.lol/service-sources=any")
-              kubectl("expose pod anchor-alpha --port=8080 --type=NodePort --name=np")
+              # Type LoadBalancer: admission refuses type NodePort in every
+              # namespace (DP-K3). It names no pool: no address, a NodePort
+              # for the default ranges, on the node that runs the pod.
+              kubectl("expose pod anchor-alpha --port=8080 --type=LoadBalancer --name=np")
               kubectl("patch service np --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/nodePort\",\"value\":30080}]'")
               config = json.loads(kubectl("-n kube-system get configmap cilium-config -o json"))["data"]
               print(f"FINDING Cilium nodeport-addresses: {config.get('nodeport-addresses')!r}")

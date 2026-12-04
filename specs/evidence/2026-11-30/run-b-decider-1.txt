@@ -1,0 +1,19 @@
+  rke2-decider> subtest: ifstate, haproxy and the runtime up on every manager
+  rke2-decider> subtest: dual-stack node addresses over the routed fabric
+  rke2-decider> subtest: non-init managers joined through their own haproxy
+  rke2-decider> subtest: every manager Ready with mesh InternalIPs and topology labels
+  rke2-decider> subtest: all haproxy backends UP on every node
+  rke2-decider> subtest: 3 etcd members
+  rke2-decider> subtest: Cilium healthy on every node
+  rke2-decider> subtest: etcd smoke write
+  rke2-decider> subtest: decider: every member's beacon answers data, a stopped server too
+  rke2-decider> subtest: decider: a member remembers the cluster, so it refuses (a peer's server stopped)
+  rke2-decider> subtest: decider: silent members, it waits for the deadline and refuses
+  rke2-decider> subtest: decider: every member says empty, it founds
+  rke2-decider> subtest: decider: the found marker allows one start
+  rke2-decider> subtest: decider: back to normal, the server with data starts
+  rke2-decider> subtest: a wiped init server refuses, then rejoins once its node is deleted
+  rke2-decider> test script finished in 494.88s
+
+## FINDING lines
+RKE2_DECIDER_OK

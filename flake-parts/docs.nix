@@ -9,12 +9,15 @@ _: {
       nav = [
         {Home = "index.md";}
         {Presentation = "presentation.md";}
+        {"Use cases" = "use-cases.md";}
         {
           Architecture = [
             {Overview = "architecture/overview.md";}
             {Networking = "architecture/networking.md";}
             {Multi-cluster = "architecture/multi-cluster.md";}
             {"Routed fabric" = "architecture/routed-fabric.md";}
+            {"Data plane contract" = "architecture/data-plane-contract.md";}
+            {"Shared guards" = "architecture/guards.md";}
             {"Network diagrams" = "architecture/network-diagrams.md";}
             {GitOps = "architecture/gitops.md";}
             {Security = "architecture/security.md";}
@@ -29,8 +32,6 @@ _: {
             {Wi-Fi = "netif/wifi.md";}
             {"Ownership and VPNs" = "netif/ownership.md";}
             {"Home router" = "netif/router.md";}
-            {"Plan and evidence" = "netif/plan.md";}
-            {"Retrospective and hardening" = "netif/hardening.md";}
             {Glossary = "netif/glossary.md";}
           ];
         }
@@ -40,10 +41,6 @@ _: {
             {"Home and on-prem router" = "gateway/router.md";}
             {"Cloud NAT gateway" = "gateway/nat-gateway.md";}
             {"Exposing services" = "gateway/exposure.md";}
-            {"Plan and probes" = "gateway/plan.md";}
-            {Retrospective = "gateway/retrospective.md";}
-            {"Review (devil's advocate)" = "gateway/review.md";}
-            {"Hardening review" = "gateway/hardening.md";}
           ];
         }
         {Decisions = [{"Decision record" = "decisions/index.md";}];}
@@ -55,6 +52,9 @@ _: {
             {"kubernetes (upstream, reserved)" = "services/kubernetes.md";}
             {netif = "services/netif.md";}
             {routed-fabric = "services/routed-fabric.md";}
+            {edge = "services/edge.md";}
+            {floating-ip = "services/floating-ip.md";}
+            {monitoring = "services/monitoring.md";}
             {remote-builder = "services/remote-builder.md";}
           ];
         }
@@ -64,28 +64,6 @@ _: {
             {"Airgap operation" = "guides/airgap.md";}
             {Upgrades = "guides/upgrades.md";}
             {Secrets = "guides/secrets.md";}
-            {"Routed-fabric MVP (implementation prompt)" = "guides/routed-fabric-mvp-prompt.md";}
-            {"Stage-0 probe lessons" = "guides/stage0-probe-lessons.md";}
-          ];
-        }
-        {
-          Plans = [
-            {"Target design (round 61)" = "plans/target-design.md";}
-            {"Data-plane hardening" = "plans/data-plane-hardening.md";}
-            {"Agent brief" = "plans/agent-brief.md";}
-            {
-              "Phase prompts" = [
-                {"1. Tooling and flake inputs" = "plans/phase-1-tooling/prompt.md";}
-                {"2. Correctness and stability" = "plans/phase-2-correctness/prompt.md";}
-                {"3. Allocation with clan vars" = "plans/phase-3-allocation/prompt.md";}
-                {"4. netif underlay" = "plans/phase-4-netif-underlay/prompt.md";}
-                {"5. Facts and synthetic clans" = "plans/phase-5-facts-and-clans/prompt.md";}
-                {"6. VM harness" = "plans/phase-6-vm-harness/prompt.md";}
-                {"7. Gateway and floating IPs" = "plans/phase-7-gateway/prompt.md";}
-                {"8. terranix + OpenTofu" = "plans/phase-8-opentofu/prompt.md";}
-                {"9. Proxmox and breadth" = "plans/phase-9-proxmox-and-breadth/prompt.md";}
-              ];
-            }
           ];
         }
         {

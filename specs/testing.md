@@ -1,0 +1,303 @@
+# Testing: the current contract
+
+What the tests must prove and how to run them. The human page is
+`documentation/docs/reference/testing.md`. Decision ids point to
+`specs/decisions.md`. Status words: `planned`, `built`, `proven`
+(`specs/decisions.md` §1).
+
+## 1. The seams
+
+| Seam | What it checks | Where |
+| --- | --- | --- |
+| nix-unit | Pure renderers, assertions, exports, facts | `services/<svc>/tests/eval-tests.nix`, `lib/kube-cluster/tests/eval-tests.nix`; run by `checks.nix-unit` |
+| Coverage | Every `clan.modules` entry has a nix-unit suite that runs tests: the test leaves are counted, a mistyped name fails (DP-T4) | `checks.coverage`, `tests/coverage-lib.nix` |
+| Contract | The contract, the suite files and `tests/contract.nix` agree (DP-T1) | `checks.contract` |
+| Static checks | See §5 | `checks.*` |
+| VM suites | Behaviour on booted machines, hermetic and offline | `clanTests.<suite>`, exposed as `legacyPackages.<system>.vmTests` |
+
+- VM suites never enter `checks` or CI (D62, D66).
+- Each service registers its suites in its `flake-module.nix`.
+  `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
+- 60 suites are registered (§4). `vm-test --list` prints them.
+- Test vars are generated during evaluation. There is no update-vars
+  step and nothing to commit.
+- k3s and rke2 suites that test one contract share a body in
+  `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join`, `ha`,
+  `data-plane`, `hostile`, `clustermesh`, `clustermesh-nodeport`,
+  `external`, `selective`). The files in `services/{k3s,rke2}/tests/vm/`
+  are thin wrappers. A distro difference is an explicit `distro` branch.
+- Shared fixtures are in `tests/`: `ifstate-vm.nix`, `ifstate-noop.nix`,
+  `headscale-vm.nix`, `wifi-ap.nix`.
+- `tests/suite-lib.nix` is at the top of EVERY suite (`clan-tests.nix`
+  puts it there; a suite never imports it): `observe`,
+  `print_versions`, `seconds_until`, `holds_for`, `drops`,
+  `state_dump_on_failure`, `soft_checks`, and the verdict kernel (§3).
+- The HTTP test workload is go-httpbin, carried in the airgap set.
+
+## 2. Rules for every suite
+
+Current phase: best design first (H1). It holds until the owner freezes
+the design for the 0.1.x release.
+
+- Suites prove behaviour. They are not regression protection yet.
+- Order of work: amend the spec, build the design, make the suites
+  prove it.
+- A better design may change or remove a suite, a fixture, a counter
+  name or a rendered string.
+- The safety behaviour stays. Replace a check only with an equal or
+  stronger behaviour check.
+- A check that pins a mechanism (a rule's comment, a counter's chain,
+  an exact string) is free to rewrite.
+
+Mechanics:
+
+- A suite passes when its sandboxed build exits 0. Nothing else counts.
+- Steps are grouped in `with subtest("...")` phases, so the summary
+  names the failing phase.
+- The last statement of the `testScript` prints `<SUITE>_OK` (name in
+  upper case, `-` as `_`). Intermediate markers stay. They help a
+  reader; the runner does not check them.
+- After it, `clan-tests.nix` adds the suite end, `suite_end(...)`
+  (DP-T7). It fails the suite when a daemon aborted on a machine that
+  is up: a unit that dumped core or died of SIGABRT or SIGSEGV, an FRR
+  assertion, a distro `Unknown flag` line, a Cilium panic. A suite that
+  aborts a daemon on purpose calls `expect_daemon_abort(<pattern>)`.
+  It also fails when verdicts were collected and never judged.
+- A `soft_checks` block in which no check ran fails.
+- A run under `VM_PHASES` is PARTIAL, never a pass (DP-T3): the runner
+  reads the `PHASE SKIPPED (` lines. A skipped subtest's body does not
+  run at all, also when it holds a `try:` or a `finally:`. The body
+  starts on the line after its `with`.
+- Pipe into `grep PAT >/dev/null`. `vm-test --check` rejects
+  `| grep -q`.
+- Every boot suite asserts both address families.
+- Suites are hermetic: no network, pinned artifacts.
+- A `proven` status in a spec names the suite, never a log file.
+
+## 3. Hostile suites and positive controls
+
+Status: `proven` for the kernel (`suite-kernel`, `checks.contract`);
+the suites below are registered. 59 controls are still owed
+(`tests/contract.nix` `pendingControls`).
+
+The verdict kernel (`tests/suite-lib.nix`, DP-T2). One implementation
+for every suite:
+
+| Call | Meaning |
+| --- | --- |
+| `verdict(key, safe, detail)` | A "cannot" proof. `safe` is true when the system refused |
+| `control(key, worked, detail)` | The positive control: the same path works for the actor that is allowed |
+| `fact(key, ok, detail)` | A "can" proof. It needs no control |
+| `hostile_finish(pending=[...])` | Judges all of them. The step before the suite's marker |
+
+- A key starts with its ids: `K05`, `K01/K02`, `F05..F07`, `H09-H12`.
+  An id may end in a lower-case variant (`K05o`). A control covers the
+  verdicts that share an id with it, variants ignored.
+- `hostile_finish` fails on: zero verdicts, a gap, a failed fact, a
+  control that did not work, a verdict with no control.
+- `tests/contract.nix` maps every id of every suite file to one clause
+  (`DP-…`) or one decision row (D, N, G). `checks.contract` reads the
+  suite files against it, without a boot: an id no clause names fails;
+  a verdict without a control fails unless its id is in
+  `pendingControls`; an id there that has a control fails too. The
+  suite passes the same list to `hostile_finish`.
+- A positive proof is a `fact`, never a `verdict` without a control.
+
+- A hostile suite puts an attacker VM beside the system. It scans,
+  spoofs and hijacks. It collects every verdict and fails at the end.
+- Hostile suites are extended, never weakened.
+- Every verdict has a positive control (H19): the same probe from an
+  allowed actor must succeed. A missing or failing control fails the
+  suite like a verdict. A "nothing arrived" result without a control
+  proves nothing.
+- A new design question starts as a probe: a throwaway suite that
+  prints `FINDING` lines. It ends as assertions in a real suite.
+
+| Suite | Attacker | States the safety behaviour of |
+| --- | --- | --- |
+| `hostile-fabric` | An outsider on the underlay, a leaf, a `client` leaf | `specs/routed-fabric.md` §5 |
+| `k3s-hostile`, `rke2-hostile` | An outsider on the node LAN, a fabric leaf outside the cluster, a pod, a local user | `specs/kube.md` §11 |
+| `netif-hostile` | Hostile neighbours: rogue RA, rogue DHCP, redirects, spoofed sources | `specs/netif.md` N46 to N50 |
+| `hostile-router` | The ISP side, a LAN host | `specs/gateway.md` |
+| `nat-gateway-hostile` | A client of the translator | `specs/gateway.md` G26 to G28 |
+
+## 4. The suites
+
+Source of this list: the `clanTests` registrations. A suite name is a
+`proven` reference only for what its row says.
+
+### 4.1 Kube (`services/k3s`, `services/rke2`): 25
+
+| Suite | Proves |
+| --- | --- |
+| `<distro>-single` | One server (a lone spine): bootstrap, the bundle applied and pruned, CoreDNS, an outside host refused |
+| `<distro>-join` | A server and an agent on netif underlay links: join through the local HAProxy, secrets by role, the link MTU |
+| `<distro>-ha` | Three servers, each through its own HAProxy: etcd quorum, the unclean loss of one server and its return, CoreDNS spread (D70) |
+| `<distro>-decider` | The same three servers: the init decider founds, refuses and rejoins (D78) |
+| `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, Service fronts by source, tokens with the CA pin, Pod Security (D74, D76, D78) |
+| `<distro>-data-plane` | Native pod routes, multi-pool, Node IPAM, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, the floating blackhole window, iptables-nft and no kube-proxy rules, the `::1` session, a foreign router |
+| `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes |
+| `<distro>-clustermesh-nodeport` | `node-port` exposure with source ranges (H22) |
+| `<distro>-clustermesh-external` | External class and DNS name, a real A record |
+| `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves |
+| `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
+| `k3s-frr-failure` | A killed bgpd recovers; a rejected FRR config is refused at reload; a deploy reloads; a full restart (D72) |
+| `k3s-modes` | A cluster that exists in one netif mode only (N4) |
+| `rke2-cis` | `profile = "cis"` on one cluster: Pod Security, DNS, the audit log |
+
+Beside the areas: `suite-kernel`, the self-test of the verdict kernel
+and the suite end (one small machine; every dishonest shape must fail).
+
+| Suite | Proves |
+| --- | --- |
+| `guards` | The shared guards alone on one forwarding machine (`specs/guards.md` §6; DP-H1, DP-H3, DP-S1, DP-S5) |
+| `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite |
+
+### 4.2 Fabric (`services/routed-fabric`): 4
+
+| Suite | Proves |
+| --- | --- |
+| `routed-fabric` | Two spines, three leaves on netif underlays: allocations, handshakes, BFD, RIB equals FIB, next-hop-self, no leaf transit, MTU, spine failure and restore, no-op reload |
+| `routed-fabric-transit` | Transit tunnels: outside traffic ends on its border and returns by the tunnel (D77) |
+| `routed-fabric-fail-closed` | No guard table: FRR does not run, fabric prefixes stay unreachable (D75) |
+| `hostile-fabric` | Link contracts and the guard (D73) |
+
+### 4.3 netif and modes (`services/netif`, `services/modes`): 13
+
+Authority: `specs/netif.md`.
+
+| Suite | Proves |
+| --- | --- |
+| `netif` | Static links, VLAN, bond, bridge, multi-instance, live apply and restore |
+| `netif-dhcp` | dhcpcd under netif: leases, prefix delegation, flaps, DNS |
+| `netif-hotplug` | A NIC that arrives and leaves at run time |
+| `netif-guard` | The lockout guard: keep, roll back, override |
+| `netif-transaction` | The one network transaction with DHCP links (N51) |
+| `netif-match` | Links found by MAC or udev path; a missing NIC fails loudly |
+| `netif-containers` | Docker and Podman beside netif |
+| `netif-vmhost` | A VM host's bridges and guest ports |
+| `netif-registry` | The ownership registry with Tailscale and iwd |
+| `netif-hostile` | Hostile neighbours (§3) |
+| `netif-modes` | NetworkManager mode and IfState mode on one machine |
+| `netif-wifi` | iwd owns Wi-Fi in both modes |
+| `netif-desktop` | A desktop specialisation |
+
+### 4.4 Gateway (`services/nat-gateway`, `services/router`, `lib/gateway`): 17
+
+Authority: `specs/gateway.md` §5.
+
+| Suite | Proves |
+| --- | --- |
+| `nat-gateway` | The translator on two gateways and two clients |
+| `nat-gateway-failover`, `-withdraw`, `-loss` | What it does when a gateway fails, withdraws, or loses packets |
+| `nat-gateway-hostile` | What an attacker cannot make it do |
+| `router` | The router service: zones, WAN, prefix delegation |
+| `hostile-router` | Hostile actors against the router |
+| `gateway-wan` | The WAN link: MAC override, VLAN 0 |
+| `netif-v6only` | A host with IPv6 only behind a provider's NAT64 |
+| `k3s-v6only`, `rke2-v6only` | The join suite on an IPv6-only underlay (D67) |
+| `k3s-clat`, `rke2-clat` | Pod IPv4 egress by CLAT; NodePorts on node addresses only (D69, D71) |
+| `k3s-clat-mapped` | The alternative where the CLAT link is not a Cilium device |
+| `nat-gateway-kube` | A gateway that is a kube node |
+| `router-kube` | A router that is a kube node; a fabric zone's host is `world` (H21, D79) |
+
+## 5. Static checks
+
+All in `checks`, all without a VM.
+
+| Check | Proves |
+| --- | --- |
+| `checks.treefmt` | Formatting and lint |
+| `checks.nix-unit` | The nix-unit tests |
+| `checks.coverage` | Every service has a nix-unit suite that runs tests; no test leaf is mistyped (DP-T4) |
+| `checks.contract` | Every clause has a proof and a status; a `proven` clause names a suite that exists; every verdict id has a clause; every verdict has a control or is listed as owing one (DP-T1). Runs its own self-test: nine wrong trees must fail |
+| `checks.version-gate` | The versions table of `upstream-facts.md` equals the pins (DP-T6) |
+| `checks.lock-sync` | `flake.lock` and `devenv.lock` pin one nixpkgs |
+| `checks.spec-headings` | Section numbers of `SPEC.md` and `specs/*.md` ascend |
+| `checks.jool-available` | Jool builds for the default and the latest kernel (the modules are build inputs) |
+| `checks.frr-conf` | The build-time `vtysh --dryrun` check rejects a bad `frr.conf` |
+| `checks.netif-guard-logic` | The decision table of netif's guard |
+| `checks.clat-follow` | The CLAT follower's move rule under loss |
+| docs and deck builds | The site and the slides build |
+
+`check` fails on dangerous evaluation warnings (org-pkgs
+`evalWarnings.deny`).
+
+One whole machine configuration per service evaluates clean (DP-T5):
+`test_configClean` in each service's `eval-tests.nix`
+(`tests/config-clean.nix`). No failed assertion, no dangerous warning.
+It runs inside `checks.nix-unit`, so CI has it. Every suite evaluates
+before a merge by `vm-test --check`, a local gate stated in the PR
+(owner, P5): one suite needs 2 to 7 GiB, too much for CI.
+
+## 6. Not tested
+
+Old text named these. No suite exists. Each is `planned` or `built`
+without proof.
+
+| Item | Decision | State |
+| --- | --- | --- |
+| GitOps handoff (second field manager, strict no-op) | D40 | no suite |
+| PKI rotation and the rotation runbooks | none | no suite |
+| Control domain (hub, spokes, mirror Services, read-only credential) | D30, D38, D43 | not built |
+| Fake-CCM, `cloudController` | none | not built |
+| Artifact matrix (three minors) | D34 | lives in external-systems/pkgs |
+| A VM "network-facts suite" and a consumer nix-topology build | D57 | nix-unit only; no wrapper in this repo |
+| A separate "fabric-topology" and "bgp-ecmp" suite | D33, D56 | folded into `routed-fabric` and `<distro>-data-plane` |
+| NAT site, outbound-only keepalive | D47 | built, no suite |
+| ClusterMesh between rke2 clusters under CIS | D79 | built, never booted |
+| ClusterMesh placement `workers` and `labels` on booted clusters | D60 | nix-unit only (`all` and `voters` are booted) |
+| Upstream `kubernetes` distro, MCS-API | D23 | not built |
+
+## 7. How to run
+
+The shell is devenv. Outside it: `devenv shell -- <cmd>` or
+`nix run .#vm-test -- ...`.
+
+| Step | Command |
+| --- | --- |
+| Static gate | `git add -A`, `fmt`, `check` |
+| List suites | `vm-test --list` |
+| Evaluate one suite | `vm-test --check <suite>` |
+| Run one suite | `vm-test <suite> --remote --quiet` |
+| Reprint its summary | `vm-test --summary <suite>` |
+| Run all | `vm-test --all --remote --rebuild --quiet` |
+| Continue an interrupted run | add `--resume` |
+| Run some phases | `VM_PHASES='H16|DHCP' vm-test <suite> --remote --rebuild` |
+
+- `git add` new files before any evaluation. Nix reads the git tree.
+- `vm-test` takes one suite per call. Evaluate one suite per process:
+  all in one process needs about 3 GB per suite.
+- `vm-test --check` does not run the test driver's lint. Lint errors
+  show at run time as "(preparation)".
+- Suites run on euc-hel-0 (`--remote`).
+- Results: `.vm-tests/<suite>/{build.log,summary.txt,result.txt}`
+  (gitignored). Read the summary first; open the log only where it
+  points.
+
+| Result | Meaning |
+| --- | --- |
+| `PASS` | Booted and passed in this run |
+| `PASS(!)` | Failed beside other suites, passed alone. A pass with a warning: timing-sensitive under load |
+| `CACHED` | The result was in the store. Nothing booted. Not a pass of this run; add `--rebuild` |
+| `FAIL` | The build did not exit 0 |
+
+Limits (owner-approved; raising them needs the owner's yes):
+
+| Limit | Value |
+| --- | --- |
+| Per suite | 96 GiB, 36 vCPUs |
+| Per VM | 16 GiB, 8 vCPUs |
+| Parallel budget (`vmTests.parallel`) | 24 vCPUs, 96 GiB; largest suite first |
+| Timeout | 45 minutes |
+
+## 8. Faithful refactors
+
+A refactor of suites (subtests, shared bodies, rewrites) must change
+nothing.
+
+1. `nix run .#suite-snapshot -- BASE` before editing (in a separate
+   worktree).
+2. `nix run .#suite-snapshot -- AFTER --pin BASE` after.
+3. `nix run .#suite-compare -- BASE AFTER`: every node derivation and
+   every normalized test script is equal.

@@ -175,7 +175,7 @@
     # a listener on the node itself: it answers with the source address
     # it saw, so the test can tell whether pod to node was masqueraded
     networking.firewall.allowedTCPPorts = [8099];
-    # specs/design-gateway.md R12: name the IPv4 packets that arrive on
+    # specs/gateway.md R12: name the IPv4 packets that arrive on
     # clat0 for no flow of the host (`clat-unsolicited`), from boot on.
     # It logs only; the CLAT's own table drops them after it.
     networking.nftables.tables.clat-probe = lib.mkIf service {
@@ -212,6 +212,24 @@
     # the gateway's answers to a mapped pod address in (round 65; without
     # it the guard dropped them and pod IPv4 failed)
     clan._networkFacts.fabricInside = ["clat0"];
+    # ... and its pairs in the shared forward table (DP-H1), as the
+    # service's CLAT does: a node forwards only between declared links
+    clanServices.guards.forward = {
+      groups = {
+        clat = ["clat0"];
+        any = ["*"];
+      };
+      allow = [
+        {
+          from = "any";
+          to = "clat";
+        }
+        {
+          from = "clat";
+          to = "any";
+        }
+      ];
+    };
     # G5: an IPv6-only machine has IPv6 nameservers only. The fixture's
     # IPv4 nameserver goes; the plain resolver is the only one.
     networking.nameservers = lib.mkForce [resolver];
@@ -298,21 +316,13 @@
 
   # --- the services (service = true) ---
   # Names the test script uses, the same text as before for the fixture.
-  gwJool =
-    if service
-    then "nat64-jool.service"
-    else "jool-netns.service";
+  # the gateway of both variants is the service's translator
+  gwJool = "nat64-jool.service";
   # the beacon (service); the fixture gateway runs no DNS
   gwUnits = [gwJool] ++ lib.optional service "nat64-beacon.service";
-  gwLink =
-    if service
-    then "jool0"
-    else "j0";
+  gwLink = "jool0";
   # Jool's private IPv4 address in its namespace
-  gwPool4 =
-    if service
-    then "192.0.0.2"
-    else "10.64.0.2";
+  gwPool4 = "192.0.0.2";
 
   serviceInstances = {
     links = {
@@ -427,7 +437,7 @@ in
           else
             import ./nat64-gateway.nix {
               inherit base pool;
-              allow = "{ 2001:db8:1::/64, 2001:db8:a0::/44 }";
+              allow = ["2001:db8:1::/64" "2001:db8:a0::/44"];
               inside = ["${gwInside}/64"];
               outside = ["198.51.100.1/24"];
               # an IPv4 default route, as a real gateway has: without one the
@@ -511,7 +521,6 @@ in
       import re
       import time
 
-      ${import ../../../../tests/suite-lib.nix}
       ${import ../../../../tests/ifstate-noop.nix}
 
       K = "KUBECONFIG=${kubeconfig}"
@@ -1179,13 +1188,17 @@ in
                   "apiVersion": "v1",
                   "kind": "Service",
                   "metadata": {"name": "web-nodeport"},
-                  "spec": {"type": "NodePort", "ipFamilyPolicy": "RequireDualStack", "selector": {"app": "web"}, "ports": [{"port": 8080, "nodePort": NODEPORT}]},
+                  "spec": {"type": "LoadBalancer", "ipFamilyPolicy": "RequireDualStack", "selector": {"app": "web"}, "ports": [{"port": 8080, "nodePort": NODEPORT}]},
               }
-              # about D69, not source ranges: the namespace opts out of
-              # the admission policy that refuses type NodePort (D78)
-              alpha.succeed(f"{K} kubectl label --overwrite namespace default clan.lol/service-sources=any")
+              # Type LoadBalancer: admission refuses type NodePort in
+              # every namespace (DP-K3). It names no pool, so it gets no
+              # address and answers on its NodePort only, to the default
+              # ranges (the pods and the fabric), with the traffic policy
+              # Local: every node here runs a `web` pod.
               alpha.succeed(f"{K} kubectl apply -f - <<'EOF'\n{json.dumps(service)}\nEOF")
-              for source, target in [("alpha", "beta"), ("beta", "alpha")]:
+              # the traffic policy is Local (DP-K2): the node that runs the
+              # pod answers, beta
+              for source, target in [("alpha", "beta")]:
                   assert sorted(address(ip).version for ip in node_ips[target]) == [4, 6], node_ips
                   for ip in node_ips[target]:
                       host = f"[{ip}]" if ":" in ip else ip
@@ -1348,6 +1361,12 @@ in
               print("CLAT_LINK_REMADE_OK")
 
               kubectl("delete pod web --force --grace-period=0")
+              # A reboot of a node on purpose: the Cilium operator loses
+              # its lease, and an agent that starts while the only
+              # server is down finds no API. Both end with a fatal line
+              # and start again; every other abort still fails the suite.
+              expect_daemon_abort(r"Leader election lost, shutting down")
+              expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
               # beta is the agent, alpha the cluster's only server
               for name in ["beta", "alpha"]:
                   with subtest(f"{name} reboots: its CLAT, its nameserver, the node, Cilium on clat0 and pod egress in both families come back"):

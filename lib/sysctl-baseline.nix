@@ -1,5 +1,5 @@
 # The sysctl baseline of every link of a machine (specs/netif.md N47,
-# N48; specs/design-netif.md §3.4). One source, three sinks:
+# N48; specs/netif.md). One source, three sinks:
 #
 # 1. `boot.kernel.sysctl` (lib/ifstate.nix): `everyLink4` and
 #    `everyLink6` with `all`, `default` and the glob `*`, so every link

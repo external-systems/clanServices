@@ -46,7 +46,7 @@
   # The CIS phases (rke2-cis): the profile is in force, and the cluster
   # works under it (Pod Security, pods across nodes, cluster DNS,
   # kube-system, the audit log).
-  cisHelpers = lib.optionalString cis (import ../../../../tests/suite-lib.nix + "\nimport json\n\n");
+  cisHelpers = lib.optionalString cis "import json\n\n";
   cisPhase = lib.optionalString cis (
     indent "    " ''
       KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
@@ -98,9 +98,9 @@
     beta = "192.168.1.2/24";
   };
   # The netif link's declared path MTU, and what the fabric derives from
-  # it (routed-fabric adjacency MTU: path MTU minus 96; 1420 without netif).
+  # it (routed-fabric adjacency MTU: path MTU minus 80, DP-F16; 1420 without netif).
   pathMtu = 1500;
-  adjacencyMtu = pathMtu - 96;
+  adjacencyMtu = pathMtu - 80;
   # The fabric loopback that holds the node addresses.
   loopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
   endpointSources = [
@@ -113,7 +113,7 @@
   # variant, whose test script must stay exactly as it was.
   indent = prefix: text: lib.concatMapStringsSep "\n" (line: lib.optionalString (line != "") (prefix + line)) (lib.splitString "\n" text);
   netifHelpers = lib.optionalString netifUnderlay (
-    "import json\n\n" + import ../../../../tests/suite-lib.nix + "\n" + import ../../../../tests/ifstate-noop.nix + "\n"
+    "import json\n\n" + import ../../../../tests/ifstate-noop.nix + "\n"
   );
   # more phases inside the script's `try:` block
   # rke2-cis runs its own phases instead
@@ -177,12 +177,12 @@
               for node in nodes:
                   status = json.loads(node.succeed("netif-status --json"))
                   uplink = [l for l in status["links"] if l["interface"] == "eth1"]
-                  assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
+                  assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
                   address = ${builtins.toJSON nodeAddress}[node.name]
                   node.succeed(f"ip -4 -o addr show dev eth1 | grep -F '{address}' >/dev/null")
                   node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
                   mtu = int(node.succeed(f"cat /sys/class/net/{adjacency[node.name]}/mtu"))
-                  assert mtu == ${toString adjacencyMtu}, f"{node.name}: {adjacency[node.name]} MTU {mtu}, expected ${toString pathMtu} - 96"
+                  assert mtu == ${toString adjacencyMtu}, f"{node.name}: {adjacency[node.name]} MTU {mtu}, expected ${toString pathMtu} - 80"
               print("NETIF_UNDERLAY_OK")
 
           with subtest("pods reach each other across nodes in both families, natively routed over the fabric adjacency"):
@@ -243,6 +243,10 @@
 
           with subtest("the agent reboots: netif, the fabric and the pod network come back"):
               boot_id = alpha.succeed(f"{KUBECTL} get node beta -o jsonpath='{{.status.nodeInfo.bootID}}'").strip()
+              # the Cilium operator of the node that goes down gives up
+              # its lease: an exit it means
+              expect_daemon_abort(r"Leader election lost, shutting down")
+              expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
               beta.shutdown()
               beta.start()
               # `Result` reads "success" before the unit ran: wait for what it renders
@@ -260,11 +264,18 @@
                   f"{KUBECTL} wait --for=condition=Ready node/beta --timeout=10s",
                   timeout=600,
               )
-              alpha.wait_until_succeeds(
-                  f"{KUBECTL} get pod netif-beta -o jsonpath='{{.status.containerStatuses[0].restartCount}} {{.status.containerStatuses[0].ready}}'"
-                  " | grep -E '^[1-9][0-9]* true$' >/dev/null",
-                  timeout=600,
+              # The kubelet ends every pod before a planned shutdown (the
+              # kube drain, DP-F22), and nothing owns a bare pod: it stays
+              # ended. A workload's controller would start a new one; the
+              # probe pod is made again.
+              phase = alpha.succeed(f"{KUBECTL} get pod netif-beta -o jsonpath='{{.status.phase}}'").strip()
+              print(f"netif-beta after the planned reboot: {phase}")
+              alpha.succeed(f"{KUBECTL} delete pod netif-beta --wait=true --timeout=120s")
+              alpha.succeed(
+                  f"{KUBECTL} run netif-beta --image=busybox:1.36.1 --restart=Always "
+                  "--overrides='{\"spec\":{\"nodeName\":\"beta\"}}' -- sleep infinity"
               )
+              alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/netif-beta --timeout=60s", timeout=600)
               alpha.wait_until_succeeds(
                   f"{KUBECTL} wait -n kube-system --for=condition=Ready pod -l k8s-app=cilium --timeout=60s", timeout=300
               )
@@ -284,7 +295,7 @@
     else "rke2-agent";
   # The LB port the agent joins on: k3s joins on the kubeapi frontend,
   # rke2 on the supervisor frontend, which has the supervisor's own port
-  # on an agent (specs/design-kube.md §3.6).
+  # on an agent (specs/kube.md).
   joinPort =
     if k3s
     then "7443"

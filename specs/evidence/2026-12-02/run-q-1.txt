@@ -1,0 +1,82 @@
+FINDING Q pods IPv6: {'client-alpha': 'fd10:1:0:1::fd3e', 'client-beta': 'fd10:1::2506', 'client-gamma': 'fd10:1:0:2::ad12', 'metrics-alpha': 'fd10:1:0:1::6fe5', 'metrics-beta': 'fd10:1::6d8', 'metrics-gamma': 'fd10:1:0:2::edaa', 'plain-alpha': 'fd10:1:0:1::1d4a', 'plain-beta': 'fd10:1::3639', 'plain-gamma': 'fd10:1:0:2::118f', 'client-other': 'fd10:1:0:2::8ab4'}
+FINDING Q1 beta's ipcache for mon: 192.168.77.9 maps to identity identity=9 encryptkey=0 tunnelendpoint=0.0.0.0 flags=<none>
+FINDING Q1 beta's identity list for mon:
+beta # [  224.865919] systemd-resolved[382]: Using degraded feature set UDP instead of TCP for DNS server 192.168.1.254.
+FINDING Q1 today: mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 28, 'metrics-beta:8081': 28, 'plain-beta:8080': 28, 'plain-beta:8081': 28, 'metrics-alpha:8080': 28, 'metrics-alpha:8081': 28, 'plain-alpha:8080': 28, 'plain-alpha:8081': 28, 'metrics-beta icmp': 1, 'metrics-beta:8080 v6': 28, 'metrics-beta:8081 v6': 28, 'plain-beta:8080 v6': 28, 'plain-beta:8081 v6': 28}
+FINDING Q1 cilium drops on alpha that name mon:
+FINDING Q1 cilium drop lines on alpha (count): 2
+command terminated with exit code 124
+FINDING Q1 cilium drops on beta that name mon: 3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 1016, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->67290: 192.168.77.9:33176 -> 10.1.0.239:8081 tcp SYN;      3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 1016, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->67290: 192.168.77.9:33516 -> 10.1.0.239:8080 tcp SYN;      3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 2681, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->120120: 192.168.77.9:33368 -> 10.1.0.111:8081 tcp SYN;      3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 2681, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->120120: 192.168.77.9:41264 -> 10.1.0.111:8080 tcp SYN;
+FINDING Q1 cilium drop lines on beta (count): 15
+xx drop (Policy denied by denylist) flow 0x0 to endpoint 2681, ifindex 4, file bpf_lxc.c:2417, , identity world-ipv4->120120: 192.168.77.9:41264 -> 10.1.0.111:8080 tcp SYN
+FINDING Q1 capture on mon (no address filter): 20:15:59.026613 lo    In  IP 192.168.1.9 > 192.168.1.9: ICMP host 192.168.1.254 unreachable, length 72
+20:16:00.597796 rf3910951509c56 Out IP 192.168.77.9.41264 > 10.1.0.111.8080: Flags [S], seq 4010010311, win 65472, options [mss 1364,sackOK,TS val 423
+20:16:01.650352 rf3910951509c56 Out IP 192.168.77.9.41264 > 10.1.0.111.8080: Flags [S], seq 4010010311, win 65472, options [mss 1364,sackOK,TS val 423
+20:16:02.098639 lo    In  IP 192.168.1.9 > 192.168.1.9: ICMP host 192.168.1.254 unreachable, length 72
+20:16:02.674470 rf3910951509c56 Out IP 192.168.77.9.41264 > 10.1.0.111.8080: Flags [S], seq 4010010311, win 65472, options [mss 1364,sackOK,TS val 423
+20:16:05.170519 lo    In  IP 192.168.1.9 > 192.168.1.9: ICMP host 192.168.1.254 unreachable, length 78
+FINDING Q1 the guard as built: [{"fromEntities":["world"]}]
+{"spec": {"ingressDeny": [{"fromCIDRSet": [{"cidr": "0.0.0.0/0", "except": ["192.168.77.9/32"]}, {"cidr": "::/0", "except": ["fd00:77::9/128"]}]}]}}
+FINDING Q2 patch the guard: ciliumclusterwidenetworkpolicy.cilium.io/clan-outside-to-pods patched
+FINDING Q2 the guard now: [{"fromCIDRSet":[{"cidr":"0.0.0.0/0","except":["192.168.77.9/32"]},{"cidr":"::/0","except":["fd00:77::9/128"]}]}]
+FINDING Q2 beta's identity list for mon: 192.168.77.9/32                           cidr:192.168.77.9/32
+FINDING Q2 guard with the exception: mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 0, 'metrics-beta:8081': 0, 'plain-beta:8080': 0, 'plain-beta:8081': 0, 'metrics-alpha:8080': 0, 'metrics-alpha:8081': 0, 'plain-alpha:8080': 0, 'plain-alpha:8081': 0, 'metrics-beta icmp': 0, 'metrics-beta:8080 v6': 0, 'metrics-beta:8081 v6': 0, 'plain-beta:8080 v6': 0, 'plain-beta:8081 v6': 0}
+FINDING Q2: controls: {'pod client-gamma -> plain-beta:8081': 'rc=0 port8081', 'pod client-alpha -> metrics-beta:8080': 'rc=0 metrics-beta', 'alpha host -> plain-beta:8081': 'rc=0 port8081', 'outside -> metrics-beta:8080 (must stay 28)': 'rc=28 ', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING Q2 cilium drops on alpha that name mon:
+FINDING Q2 cilium drops on beta that name mon:
+FINDING Q3 apply clan-scrape-pods: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-scrape-pods created
+FINDING Q3 apply clan-scrape-ports: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-scrape-ports created
+FINDING Q3 policies: [{"n":"clan-outside-to-pods","ok":"Valid=True"},{"n":"clan-scrape-pods","ok":"Valid=True"},{"n":"clan-scrape-ports","ok":"Valid=True"}]
+FINDING Q3 narrowed (wanted: metrics 8080 = 0, all else 28): mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 0, 'metrics-beta:8081': 28, 'plain-beta:8080': 28, 'plain-beta:8081': 28, 'metrics-alpha:8080': 0, 'metrics-alpha:8081': 28, 'plain-alpha:8080': 28, 'plain-alpha:8081': 28, 'metrics-beta icmp': 1, 'metrics-beta:8080 v6': 0, 'metrics-beta:8081 v6': 28, 'plain-beta:8080 v6': 28, 'plain-beta:8081 v6': 28}
+FINDING Q3: controls: {'pod client-gamma -> plain-beta:8081': 'rc=0 port8081', 'pod client-alpha -> metrics-beta:8080': 'rc=0 metrics-beta', 'alpha host -> plain-beta:8081': 'rc=0 port8081', 'outside -> metrics-beta:8080 (must stay 28)': 'rc=28 ', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING Q3 cilium drops on alpha that name mon: 3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 652, ifindex 4, file bpf_lxc.c:2417, , identity 16777218->120120: 192.168.77.9:37556 -> 10.1.1.212:8081 tcp SYN;
+FINDING Q3 cilium drops on beta that name mon: 3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 1016, ifindex 4, file bpf_lxc.c:2417, , identity 16777217->67290: 192.168.77.9:40300 -> 10.1.0.239:8081 tcp SYN;      3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 1016, ifindex 4, file bpf_lxc.c:2417, , identity 16777217->67290: 192.168.77.9:49640 -> 10.1.0.239:8080 tcp SYN;      3 xx drop (Policy denied by denylist) flow 0x0 to endpoint 2681, ifindex 4, file bpf_lxc.c:2417, , identity 16777217->120120: 192.168.77.9:48262 -> 10.1.0.111:8081 tcp SYN;
+FINDING Q7 add: beta's row for mon (9100, 10250): ok
+FINDING Q7 mon -> beta :9100: rc=0 beta-9100 192.168.77.9
+FINDING Q7 mon -> beta :10250 kubelet (HTTP code): 401 rc=0
+FINDING Q7 control: mon -> beta :9101: rc=28
+FINDING Q7 control: mon -> alpha :6443 (the API stays closed): rc=28
+FINDING Q7 control: mon -> gamma :9100 (no row there): rc=28
+FINDING Q6 Service metrics (ClusterIP): rc=0 service/metrics created
+FINDING Q6 ClusterIP: 10.2.237.151
+FINDING Q6 alpha host (server) -> ClusterIP: rc=0 metrics-gamma
+FINDING Q6 beta host (agent) -> ClusterIP: rc=0 metrics-beta
+FINDING Q6 mon -> ClusterIP (no route wanted): rc=7
+FINDING Q6 pod -> ClusterIP (control): rc=0 metrics-beta
+FINDING Q5 before: pod -> outside :9999 as seen by outside: 20:18:34.292222 eth1  In  IP 10.1.0.226.52136 > 192.168.1.66.9999: Flags [S], seq 1139360258, win 65472, options [mss 1364,sackOK,TS val 330
+20:18:34.292291 eth1  Out IP 192.168.1.66.9999 > 10.1.0.226.52136: Flags [R.], seq 0, ack 1139360259, win 0, length 0
+{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "ip-masq-agent", "namespace": "kube-system"}, "data": {"config": "nonMasqueradeCIDRs:\n- 10.0.0.0/8\n- 192.168.77.0/24\nmasqLinkLocal: false\n"}}
+FINDING Q5 enable ip-masq-agent: configmap/ip-masq-agent created
+configmap/cilium-config patched
+daemonset.apps/cilium patched
+alpha # [  386.753516] bgpd[787]: [PXVXG-TFNNT] %ADJCHANGE: neighbor ::1(alpha) in vrf default Down NSF peer closed the session
+FINDING Q5 agents rolled: rc=0 daemon set "cilium" successfully rolled out
+FINDING Q5 ipmasq map on beta: IP PREFIX/ADDRESS
+10.0.0.0/8
+169.254.0.0/16
+192.168.77.0/24
+fe80::/10
+FINDING Q5 client-beta (10.1.0.226) -> mon :9100: rc=0 mon-9100 10.1.0.226
+FINDING Q5 client-alpha (10.1.1.20) -> mon :9100: rc=0 mon-9100 10.1.1.20
+FINDING Q5 client-gamma (10.1.2.129) -> mon :9100: rc=0 mon-9100 10.1.2.129
+FINDING Q5 control: a pod -> mon :9101 (no row): rc=1 wget: download timed out
+command terminated with exit code 1
+FINDING Q5 capture on mon: 20:19:39.119998 rf3910951509c56 In  IP 10.1.0.226.37096 > 192.168.77.9.9100: Flags [S], seq 2377308072, win 65472, optio
+20:19:39.333483 rf3910951509c56 In  IP 10.1.1.20.54232 > 192.168.77.9.9100: Flags [S], seq 2860099236, win 65472, option
+20:19:39.640895 rf3910951509c56 In  IP 10.1.2.129.35766 > 192.168.77.9.9100: Flags [S], seq 1748027794, win 65472, optio
+FINDING Q5 source mon's service saw: Started [systemd-run] /run/current-system/sw/bin/python3 /etc/who.py mon-9100 0.0.0.0 9100.;mon-9100 127.0.0.1;mon-9100 192.168.77.2;mon-9100 10.1.0.226;mon-9100 10.1.1.20;mon-9100 10.1.2.129;
+FINDING Q5 after: pod -> outside :9999 as seen by outside (must not change): 20:19:47.225257 eth1  In  IP 10.1.0.226.35546 > 192.168.1.66.9999: Flags [S], seq 3951269781, win 65472, options [mss 1364,sackOK,TS val 180
+20:19:47.225310 eth1  Out IP 192.168.1.66.9999 > 10.1.0.226.35546: Flags [R.], seq 0, ack 3951269782, win 0, length 0
+FINDING Q5 after the agents restarted (wanted as Q3): mon -> pods (curl rc: 0 answered, 7 refused, 28 dropped): {'metrics-beta:8080': 0, 'metrics-beta:8081': 28, 'plain-beta:8080': 28, 'plain-beta:8081': 28, 'metrics-alpha:8080': 0, 'metrics-alpha:8081': 28, 'plain-alpha:8080': 28, 'plain-alpha:8081': 28, 'metrics-beta icmp': 1, 'metrics-beta:8080 v6': 0, 'metrics-beta:8081 v6': 28, 'plain-beta:8080 v6': 28, 'plain-beta:8081 v6': 28}
+FINDING Q5 after the agents restarted: controls: {'pod client-gamma -> plain-beta:8081': 'rc=0 port8081', 'pod client-alpha -> metrics-beta:8080': 'rc=0 metrics-beta', 'alpha host -> plain-beta:8081': 'rc=0 port8081', 'outside -> metrics-beta:8080 (must stay 28)': 'rc=28 ', 'outside -> plain-beta:8080 (must stay 28)': 'rc=28 '}
+FINDING Q4 apply clan-host-service-9100: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-host-service-9100 created
+FINDING Q4 label namespace other: namespace/other labeled
+FINDING Q4 egress guard: {'default/client-gamma -> beta :9100 (wanted: refused)': 'rc=1 wget: download timed out\ncommand terminated with exit code 1', 'default/client-beta -> beta :9100, its own node (wanted: refused)': 'rc=1 wget: download timed out\ncommand terminated with exit code 1', 'default/client-beta -> mon :9100 (wanted: refused)': 'rc=1 wget: download timed out\ncommand terminated with exit code 1', 'other/client-other -> beta :9100 (wanted: answered)': 'rc=0 beta-9100 10.1.2.197', 'other/client-other -> mon :9100 (wanted: answered)': 'rc=0 mon-9100 10.1.2.197', 'control: default/client-gamma -> metrics-beta:8080': 'rc=0 metrics-beta', 'control: default/client-gamma -> the API Service': 'rc=0'}
+FINDING Q8 pod probed on 8080: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "c" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "c" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "c"
+FINDING Q8 pod probed on 8081: rc=0 Warning: would violate PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "c" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "c" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "c"
+gamma # [  516.437844] zebra[607]: [WPPMZ-G9797] zebra_if_speed_update_ctx: tmpdb6b3 old speed: 0 new speed: 10000
+FINDING Q8 apply clan-k26: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/clan-k26 created
+FINDING Q8 a node narrowed to 8080: {'alpha host (remote-node) -> probe-ok:8080': 'rc=0 probe-ok', 'alpha host (remote-node) -> probe-ok:8081': 'rc=28 ', 'gamma host (host) -> probe-ok:8081': 'rc=28 ', 'pod client-beta -> probe-ok:8081 (control)': 'rc=0 port8081', 'Ready after 20 s': '[{"n":"probe-denied","ready":"False"},{"n":"probe-ok","ready":"True"}]'}
+PROBE_HOST_SERVICES_OK
+test script finished in 547.18s
+cleanup

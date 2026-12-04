@@ -41,6 +41,7 @@
   bgp = import ./bgp.nix {inherit lib;};
   transport = import ./transport.nix {inherit lib;};
   devices = import ./devices.nix {inherit lib;};
+  hostServices = import ./host-services.nix {inherit lib;};
   mesh = import ./mesh.nix {inherit lib;};
   cilium = import ./cilium.nix {
     inherit
@@ -81,25 +82,15 @@
   # serviceSelector }.
   resolvePools = {
     settings,
-    members,
     extraPools ? {},
+    ...
   }:
-    lib.listToAttrs (
-      map (m: {
-        name = m.machineName;
-        value = {
-          blocks =
-            [
-              "${m.ipv4}/32"
-              "${m.ipv6}/128"
-            ]
-            ++ m.poolBlocks;
-          serviceSelector."clan.lol/pool" = m.machineName;
-        };
-      })
-      members
-    )
-    // lib.mapAttrs (_: p: {inherit (p) blocks serviceSelector;}) (settings.pools // extraPools);
+    lib.mapAttrs (name: pool: {
+      inherit (pool) blocks;
+      public = pool.public or false;
+      # DP-K21: a Service draws from a pool by naming it
+      serviceSelector."clan.lol/pool" = name;
+    }) (settings.pools // extraPools);
 
   # The data plane in one resolution seam (D9/D10/D19/D49/D55): shared by
   # both distro services and the eval tests so the bundle, the assertions,
@@ -201,6 +192,8 @@ in {
   inherit transport mesh;
   # SPEC.md D71: the CLAT and IPv6-only underlay links in Cilium devices.
   inherit devices;
+  # specs/host-services.md: the `host_service` exports of one cluster.
+  inherit hostServices;
 
   interfaces = {
     cluster = clusterInterface;
@@ -215,6 +208,8 @@ in {
     inherit
       (bundle)
       mkBundle
+      mkGuardPolicies
+      guardPolicyObject
       mkLBService
       mkCoreDNSResources
       normalizeDoc
@@ -228,8 +223,11 @@ in {
   };
 
   assertions = {
-    inherit (assertFns) mkClusterAssertions mkClusterWarnings mkConfigOverrideAssertions mkPoolAssertions mkBgpAsnAssertions mkHostAsnAssertions;
+    inherit (assertFns) mkClusterAssertions mkClusterWarnings mkPoolAssertions mkBgpAsnAssertions mkHostAsnAssertions;
   };
+
+  # The distro flags an operator may set (DP-K12).
+  flags = import ./flags.nix;
 
   # Bootstrap-apply oneshot fragment (D40) + the ClusterMesh secrets-apply
   # oneshot (D60) + the image digest-alias oneshot (offline digest-pinned

@@ -1,0 +1,24 @@
+  probe-paths-s3> subtest: the fabric converges
+  probe-paths-s3> subtest: probe S2-D: why a single-spine leaf loses 12 s when the drain unit runs
+  probe-paths-s3> subtest: probe S2-W: reapply one fabric link's addresses when it comes up (config from the unit)
+  probe-paths-s3> test script finished in 95.99s
+FINDING setup adjacencies: {'home': ['dual', 'dual2', 'h1', 'h2', 'hrobot'], 'hrobot': ['c1', 'dual', 'dual2', 'home'], 'h1': ['home'], 'h2': ['home'], 'c1': ['hrobot'], 'dual': ['home', 'hrobot'], 'dual2': ['home', 'hrobot']}
+FINDING setup BFD peers on dual: rc=0 Session count: 4
+FINDING setup versions: rc=0 6.18.59
+FINDING D [BFD admin down only (round 2)] summary h1->h2 lost: []
+FINDING D [graceful-shutdown only, 3 s] summary h1->h2 lost: []
+FINDING D [BFD admin down, then graceful-shutdown] summary h1->h2 lost: []
+FINDING D [the drain unit (graceful-shutdown, 3 s, BFD admin down)] summary h1->h2 lost: []
+FINDING D GR settings: rc=0 bgp graceful-shutdown
+FINDING D h1's GR view of home: rc=0 Codes: GR - Graceful Restart, * -  Inheriting Global GR Config,
+FINDING W0 config path: /nix/store/11vndc9xf9wzwy671lpda63iiqa11qfh-ifstate.yaml
+FINDING W0 the link in the config: rc=0 top keys ['interfaces', 'parameters', 'routing']
+FINDING W1 addresses before: rc=0 198.19.42.78/31 fdc4:8e23:9191:1:7090:70ed:cb88:f160/127 fe80::941d:ce8c:e242:74c3/64
+FINDING W1 flap #1: all sessions back after: 5.6
+FINDING W1 flap #1 addresses: rc=0 198.19.42.78/31 fdc4:8e23:9191:1:7090:70ed:cb88:f160/127 fe80::941d:ce8c:e242:74c3/64
+FINDING W1 flap #2: all sessions back after: 5.5
+FINDING W1 flap #2 addresses: rc=0 198.19.42.78/31 fdc4:8e23:9191:1:7090:70ed:cb88:f160/127 fe80::941d:ce8c:e242:74c3/64
+FINDING W1 flap #3: all sessions back after: 5.6
+FINDING W1 flap #3 addresses: rc=0 198.19.42.78/31 fdc4:8e23:9191:1:7090:70ed:cb88:f160/127 fe80::941d:ce8c:e242:74c3/64
+FINDING W1 watcher log: rc=0 1796101584.720 up
+FINDING W1 sessions: state and up-epoch before -> after (other link's must not change): {'198.19.42.79': (('Established', 1796101568), ('Established', 1796101626)), '198.19.77.11': (('Established', 1796101563), ('Established', 1796101563)), 'fdc4:8e23:9191:1:7090:70ed:cb88:f161': (('Established', 1796101563), ('Established', 1796101627)), 'fdc4:8e23:9191:1:7dc0:dd73:cee0:caed': (('Established', 1796101563), ('Established', 1796101563))}

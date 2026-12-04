@@ -9,20 +9,21 @@ IfState 2.5.1 is the exclusive static networking renderer.
 
 | Service | Kind | Status |
 | --- | --- | --- |
-| [rke2](rke2.md) | cluster distro | bootstrap and the native data plane implemented and VM-proven |
-| [k3s](k3s.md) | cluster distro | bootstrap and the native data plane implemented and VM-proven |
-| [kubernetes](kubernetes.md) | cluster distro (upstream kubeadm) | fully spec'd, Reserved (D23) |
-| [netif](netif.md) | host links and static routes | implemented with IfState; live apply and DHCP/RA VM-proven |
-| [routed-fabric](routed-fabric.md) | flat-L3 WG/FRR fabric | `leaf`/`spine` + generic schema implemented; transport and HA VM-proven |
-| [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | implemented; eval-tested, outside the cluster contracts (D65) |
+| [rke2](rke2.md) | cluster distro | proven: bootstrap and the native data plane (`rke2-single`, `-join`, `-ha`, `-data-plane`, `-hostile`, the ClusterMesh suites) |
+| [k3s](k3s.md) | cluster distro | proven: the same suites as `k3s-*` |
+| [kubernetes](kubernetes.md) | cluster distro (upstream kubeadm) | planned (D23): specified, not built |
+| [netif](netif.md) | host links and static routes | proven: live apply, DHCP and RA, the transaction and its rollback (`netif`, `netif-dhcp`, `netif-guard`, `netif-transaction`, `netif-hostile`) |
+| [modes](../netif/modes.md) | network modes per machine | proven (`netif-modes`) |
+| [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard, transit tunnels (`routed-fabric`, `hostile-fabric`, `routed-fabric-transit`, `routed-fabric-fail-closed`) |
+| [router](../gateway/router.md) | home and on-prem router | proven (`router`, `hostile-router`, `router-kube`) |
+| [nat-gateway](../gateway/nat-gateway.md) | NAT64 gateway and CLAT for IPv6-only machines | proven (`nat-gateway`, `nat-gateway-hostile`, `nat-gateway-kube`) |
+| [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |
+| [floating-ip](floating-ip.md) | moves a provider's floating address to a healthy edge border | built (part 2, slice 9); suite `floating-ip`, `checks.floating-ip-contract` |
+| [monitoring](monitoring.md) | Prometheus, Alertmanager and Grafana on a fabric member; node exporters; pods push | built (part 2, slice 11); suite `monitoring` |
+| [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | an own sshd per instance, untrusted by default; VM suite `remote-builder`; outside the cluster contracts (D65) |
 
-The obsolete `services/fleet-routing/` code (full-mesh target, BIRD-era
-checkpoint) and the legacy `lib/import-flake/` adapter were deleted in the
-round-17 cleanup, along with BIRD helpers and BIRD-specific VM fixtures.
-There are no archives or commented-out remnants. `wireguard-mesh` and
-Cilium tunnel mode were removed by D72 (round 53): native routing on
-`routed-fabric` is the only data plane. The last commit with them is
-tag `tunnel-mode-final`.
+Native routing on `routed-fabric` is the only data plane (D72). There
+is no `wireguard-mesh` service and no Cilium tunnel mode.
 
 ## How the cluster services share code
 
@@ -33,8 +34,8 @@ library `lib/kube-cluster/`. A fix in shared behavior lands once, not twice.
 
 The cluster services deliver the Bootstrap and Data-plane contracts and
 nothing else in-cluster: one kubenix-rendered bootstrap bundle applied at boot and on each
-deploy that changes it via server-side apply. The default is a uniform minimal base across distros;
-`distroDefaults` restores stock components through the distro itself. Both
+deploy that changes it via server-side apply. The base is minimal and the same on every distro: no packaged add-on
+runs, and no option turns one back on (DP-K15). Both
 distros consume **only** the generic `node_transport` export for transport —
 never branching on service names (D58).
 

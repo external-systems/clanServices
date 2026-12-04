@@ -21,6 +21,7 @@
   yaml = import ./yaml.nix {inherit lib;};
   bgpLib = import ./bgp.nix {inherit lib;};
   meshLib = import ./mesh.nix {inherit lib;};
+  hostServices = import ./host-services.nix {inherit lib;};
 
   boolStr = b:
     if b
@@ -148,7 +149,7 @@ in rec {
         "direct-routing-device" = profile.nodePort.directRoutingDevice;
         "mtu" = toString profile.MTU;
         "ipam" = profile.ipam.mode;
-        # D41: Node IPAM is the default classless LoadBalancer mechanism.
+        # DP-K21: LB-IPAM pools only, no Node IPAM
         "default-lb-service-ipam" = profile.defaultLBServiceIPAM;
         "enable-node-ipam" = boolStr profile.nodeIPAM.enabled;
         # D9: BGP v2 control plane (locked to shared-bgp pool presence).
@@ -448,12 +449,9 @@ in rec {
         msg = "bpf-lb-source-range-all-types=true: a Service's source ranges guard its NodePort too (D78)";
       }
       {
-        # D78: every exposure method but the provider's balancer carries
-        # the members' (and peers') ranges
-        ok =
-          apiserverSvc
-          != null
-          && (mesh.method == "external-load-balancer" || (apiserverSvc.spec.loadBalancerSourceRanges or []) != []);
+        # D78: every exposure method carries the members' (and peers')
+        # ranges
+        ok = apiserverSvc != null && (apiserverSvc.spec.loadBalancerSourceRanges or []) != [];
         msg = "clustermesh-apiserver Service must carry loadBalancerSourceRanges on ${mesh.method} exposure (D78)";
       }
       {
@@ -476,8 +474,8 @@ in rec {
         msg = "gatewayAPI/ingressController stay disabled (D1)";
       }
       {
-        ok = cmData."enable-node-ipam" == "true" && cmData."default-lb-service-ipam" == "nodeipam";
-        msg = "Node IPAM stays enabled and the default classless LB IPAM (D41)";
+        ok = cmData."enable-node-ipam" == "false" && cmData."default-lb-service-ipam" == "lbipam";
+        msg = "Node IPAM stays off: every LoadBalancer address comes from an LB-IPAM pool (DP-K21)";
       }
       {
         # D41: the BGP class is the explicit-pool LB-IPAM class even when
@@ -580,7 +578,7 @@ in rec {
     value = "allow";
   };
 
-  # SPEC.md D78, specs/design-kube.md §3.4: no pod takes a new connection
+  # SPEC.md D78, specs/kube.md: no pod takes a new connection
   # from outside the cluster (`world`: every address that is no member,
   # no pod of this cluster and no mesh peer) unless it, or its namespace,
   # carries the label `clan.lol/outside`. Deny only: every pod stays
@@ -588,7 +586,11 @@ in rec {
   # connections and their replies pass). It is the guard on a link that
   # is a Cilium device, where eBPF hands a packet to a local pod before
   # netfilter sees it (probe P1). Probe P2 proved this exact object.
-  mkOutsidePolicyResource = {manifestLabels}: {
+  mkOutsidePolicyResource = {
+    manifestLabels,
+    # DP-K20: the members that scrape pods directly, as /32 and /128
+    podScrapers ? [],
+  }: {
     metadata.labels = manifestLabels;
     spec = {
       description = "No pod takes traffic from outside the cluster unless it, or its namespace, is labelled ${outsideLabel.key}=${outsideLabel.value}.";
@@ -608,8 +610,204 @@ in rec {
         ingress = false;
         egress = false;
       };
-      ingressDeny = [{fromEntities = ["world"];}];
+      # With a scraper the guard names every address but the
+      # scrapers'; `clan-scrape-pods` and `clan-scrape-ports` then
+      # narrow them. The three are rendered together or not at all: the
+      # exception alone opens every pod to the scraper
+      # (specs/host-services.md §3).
+      ingressDeny =
+        if podScrapers == []
+        then [{fromEntities = ["world"];}]
+        else [
+          {
+            fromCIDRSet = [
+              {
+                cidr = "0.0.0.0/0";
+                except = builtins.filter (range: !(lib.hasInfix ":" range)) podScrapers;
+              }
+              {
+                cidr = "::/0";
+                except = builtins.filter (lib.hasInfix ":") podScrapers;
+              }
+            ];
+          }
+        ];
     };
+  };
+
+  # DP-K17: a cloud's metadata service answers every sender on the
+  # link. A pod with the host's network reaches it (a cloud driver
+  # needs it); no other pod does.
+  metadataAddresses = ["169.254.169.254/32" "fd00:ec2::254/128"];
+
+  # The guards that live twice (DP-K1, DP-K10): as a file on every node,
+  # in Cilium's static policy directory (it holds with no API object,
+  # and nobody deletes it through the API), and as an API object in the
+  # bundle (visible, with the cluster's labels). One list renders both.
+  #   - clan-outside-to-pods (D78): no pod takes the outside unless
+  #     labelled;
+  #   - clan-pods-off-limits (DP-K7, DP-K17): no pod sends to a cloud's
+  #     metadata address, nor to a range another service marks as off
+  #     limits (a NAT64 translator's /96, a router's zones that are no
+  #     part of the fabric). A pod with the host's network is the host,
+  #     not a pod: it is not selected.
+  #   - clan-scrape-pods, clan-scrape-ports (DP-K20): with a member
+  #     that scrapes pods, only pods labelled `clan.lol/scrape=true` (or
+  #     in a namespace so labelled) answer it, on the declared ports
+  #     only; no UDP, no ping;
+  #   - clan-host-service-<name> (DP-K24): no pod reaches a host
+  #     service unless its NAMESPACE is labelled `clan.lol/to-<name>=allow`
+  #     (a pod label alone does not pass: whoever may create a pod could
+  #     set it).
+  mkGuardPolicies = {
+    manifestLabels,
+    outsidePolicy ? true,
+    offLimits ? [],
+    podScrapers ? [],
+    podPorts ? [],
+    # [{ name; port; protocol; onNode; address = { ipv4; ipv6; }; }]
+    hostEndpoints ? [],
+  }: let
+    noDeny = {
+      ingress = false;
+      egress = false;
+    };
+    scraping = outsidePolicy && podScrapers != [];
+  in
+    lib.optional outsidePolicy ({name = "clan-outside-to-pods";}
+      // mkOutsidePolicyResource {
+        inherit manifestLabels;
+        podScrapers = lib.optionals scraping podScrapers;
+      })
+    ++ lib.optionals scraping [
+      {
+        name = "clan-scrape-pods";
+        metadata.labels = manifestLabels;
+        spec = {
+          description = "A scraper reaches only pods labelled clan.lol/scrape=true (pod or namespace).";
+          endpointSelector.matchExpressions = [
+            {
+              key = "clan.lol/scrape";
+              operator = "NotIn";
+              values = ["true"];
+            }
+            {
+              key = "io.cilium.k8s.namespace.labels.clan.lol/scrape";
+              operator = "NotIn";
+              values = ["true"];
+            }
+          ];
+          enableDefaultDeny = noDeny;
+          ingressDeny = [{fromCIDR = podScrapers;}];
+        };
+      }
+      {
+        name = "clan-scrape-ports";
+        metadata.labels = manifestLabels;
+        spec = {
+          description = "A scraper reaches only the declared pod ports.";
+          endpointSelector = {};
+          enableDefaultDeny = noDeny;
+          ingressDeny = [
+            {
+              fromCIDR = podScrapers;
+              toPorts = [
+                {
+                  ports =
+                    hostServices.outsidePorts podPorts
+                    ++ [
+                      {
+                        port = "1";
+                        endPort = 65535;
+                        protocol = "UDP";
+                      }
+                    ];
+                }
+              ];
+            }
+            {
+              fromCIDR = podScrapers;
+              icmps = [
+                {
+                  fields = [
+                    {
+                      type = 8;
+                      family = "IPv4";
+                    }
+                    {
+                      type = 128;
+                      family = "IPv6";
+                    }
+                  ];
+                }
+              ];
+            }
+          ];
+        };
+      }
+    ]
+    ++ map (endpoint: let
+      ports = [
+        {
+          ports = [
+            {
+              port = toString endpoint.port;
+              protocol = lib.toUpper endpoint.protocol;
+            }
+          ];
+        }
+      ];
+    in {
+      name = "clan-host-service-${endpoint.name}";
+      metadata.labels = manifestLabels;
+      spec = {
+        description = "No pod reaches the host service ${endpoint.name} unless its namespace is labelled clan.lol/to-${endpoint.name}=allow.";
+        endpointSelector.matchExpressions = [
+          {
+            key = "io.cilium.k8s.namespace.labels.clan.lol/to-${endpoint.name}";
+            operator = "NotIn";
+            values = ["allow"];
+          }
+        ];
+        enableDefaultDeny = noDeny;
+        egressDeny =
+          if endpoint.onNode
+          then [
+            {
+              toEntities = ["host" "remote-node"];
+              toPorts = ports;
+            }
+          ]
+          else [
+            {
+              toCIDR = ["${endpoint.address.ipv4}/32" "${endpoint.address.ipv6}/128"];
+              toPorts = ports;
+            }
+          ];
+      };
+    })
+    hostEndpoints
+    ++ [
+      {
+        name = "clan-pods-off-limits";
+        metadata.labels = manifestLabels;
+        spec = {
+          description = "No pod sends to a cloud's metadata address or to a range that a clan service marks as off limits for pods.";
+          endpointSelector = {};
+          enableDefaultDeny = {
+            ingress = false;
+            egress = false;
+          };
+          egressDeny = [{toCIDR = lib.unique (metadataAddresses ++ offLimits);}];
+        };
+      }
+    ];
+  # one guard policy as a whole object: the content of its file on a node
+  guardPolicyObject = policy: {
+    apiVersion = "cilium.io/v2";
+    kind = "CiliumClusterwideNetworkPolicy";
+    metadata = policy.metadata // {inherit (policy) name;};
+    inherit (policy) spec;
   };
 
   # SPEC.md D79: rke2's CIS profile puts a NetworkPolicy in kube-system
@@ -659,32 +857,75 @@ in rec {
     };
   };
 
-  # SPEC.md D78, specs/design-kube.md §3.5: who may reach a Service front
-  # (a LoadBalancer address or a NodePort). Kubernetes takes
-  # `loadBalancerSourceRanges` on type LoadBalancer only, and Cilium
-  # (`bpf-lb-source-range-all-types`) enforces them on every front, so:
-  #   - type NodePort and `externalIPs` are refused: they answer every
-  #     source;
-  #   - a LoadBalancer Service without ranges gets `defaults` (the
-  #     members and the pods; the mutating policy), and every range must
-  #     lie inside `allowed` (the validating policy): the defaults, the
-  #     fabric origins and nodePorts.allowedSources. An allowed source
-  #     outside the defaults reaches a Service that names it, never one
-  #     that took the defaults.
+  # The admission policies (D78; DP-K2, DP-K3, DP-K4, DP-K21, DP-S4,
+  # DP-K15). CEL inside the API server: no webhook, nothing to be down.
+  # Bound in EVERY namespace, `kube-system` included, with no exemption.
+  #
+  # Services (`clan-service-sources`, `clan-service-local`):
+  #   - Kubernetes takes `loadBalancerSourceRanges` on type LoadBalancer
+  #     only, and Cilium (`bpf-lb-source-range-all-types`) enforces them
+  #     on every front. So type NodePort and `externalIPs` are refused:
+  #     they answer every source.
+  #   - A LoadBalancer without ranges gets `defaults`: the pod CIDRs and
+  #     the fabric's ranges. No member list: a machine that joins later
+  #     changes nothing (DP-K13). Every range must lie inside `allowed`,
+  #     unless the Service names a public pool: that one may take any
+  #     range (DP-K21).
+  #   - `externalTrafficPolicy` is `Local`: a front never hides the
+  #     sender (DP-K2). The mutating policy sets it, also over an explicit
+  #     `Cluster`; the validating one requires it.
+  #   - A requested address lies in the pool the Service names by
+  #     `clan.lol/pool` (DP-K21).
+  #   - A Cilium annotation must be on the allowlist: the others change
+  #     what the guards mean (`src-ranges-policy: deny` inverts the
+  #     ranges) (DP-K4).
+  # Pods and namespaces (`clan-cilium-annotations`): no Cilium annotation
+  # but the pod pool choice. Two of them switch Cilium's source check
+  # off, and then a pod forges any source (DP-S4).
+  # rke2 (`clan-no-helm-charts`): its helm controller cannot be switched
+  # off; no `helm.cattle.io` object is admitted (DP-K15).
   # Ranges judge sources outside the cluster only: a member or a pod is
-  # translated at connect() and never judged. A namespace labelled
-  # `clan.lol/service-sources=any` is not judged; `kube-system` is not
-  # either (the ClusterMesh API Service carries its own ranges).
-  # JSONPatch, not ApplyConfiguration: the field is an atomic list, which
-  # an apply configuration may not set (probe O3).
+  # translated at connect() and never judged.
+  # JSONPatch, not ApplyConfiguration: the ranges are an atomic list,
+  # which an apply configuration may not set (probe O3).
   serviceSourcesName = "clan-service-sources";
+  serviceLocalName = "clan-service-local";
+  annotationsName = "clan-cilium-annotations";
+  noHelmName = "clan-no-helm-charts";
+  serviceAnnotations = [
+    "lbipam.cilium.io/ips"
+    "lbipam.cilium.io/sharing-key"
+    "service.cilium.io/global"
+    "service.cilium.io/shared"
+    "service.cilium.io/affinity"
+    "service.cilium.io/global-sync-endpoint-slices"
+  ];
+  podAnnotations = [
+    "ipam.cilium.io/ip-pool"
+    "ipam.cilium.io/ipv4-pool"
+    "ipam.cilium.io/ipv6-pool"
+  ];
   mkServiceSourceResources = {
     manifestLabels,
     # CIDRs, both families: { defaults; allowed; }
     sources,
+    # the LB-IPAM pools: name -> { blocks; public; }
+    pools ? {},
+    # rke2: refuse `helm.cattle.io` objects
+    refuseHelmCharts ? false,
+    # DP-K24 (specs/host-services.md §7.1): the TCP ports host services
+    # own on the nodes. A Service or a pod that claimed one would take
+    # every packet from the host socket, silently.
+    hostPorts ? [],
   }: let
-    celOf = cidrs: "[${lib.concatMapStringsSep ", " (cidr: "'${cidr}'") cidrs}]";
-    resourceRules = [
+    portList = "[${lib.concatMapStringsSep ", " toString hostPorts}]";
+    celOf = values: "[${lib.concatMapStringsSep ", " (value: "'${value}'") values}]";
+    # Upstream's own match for "a Cilium annotation", and the `io.cilium`
+    # aliases (pkg/annotation/k8s.go)
+    isCilium = key: "(${key}.matches('^([A-Za-z0-9-]+[.])*cilium[.]io/') || ${key}.startsWith('io.cilium'))";
+    annotationsOf = "(has(object.metadata.annotations) ? object.metadata.annotations : {})";
+    foreign = allowed: "${annotationsOf}.filter(k, ${isCilium "k"} && !(k in ${celOf allowed}))";
+    rules = resources: [
       {
         apiGroups = [""];
         apiVersions = ["v1"];
@@ -692,57 +933,68 @@ in rec {
           "CREATE"
           "UPDATE"
         ];
-        resources = ["services"];
+        inherit resources;
       }
     ];
-    matchResources.namespaceSelector.matchExpressions = [
-      {
-        key = "clan.lol/service-sources";
-        operator = "NotIn";
-        values = ["any"];
-      }
-      {
-        key = "kubernetes.io/metadata.name";
-        operator = "NotIn";
-        values = ["kube-system"];
-      }
-    ];
-    name = serviceSourcesName;
-  in {
-    "admissionregistration.k8s.io"."v1" = {
+    services = rules ["services"];
+    isLb = "object.spec.type == 'LoadBalancer'";
+    v1 = "admissionregistration.k8s.io";
+    mutating = name: condition: patch: {
       MutatingAdmissionPolicy.${name} = {
         metadata.labels = manifestLabels;
         spec = {
           failurePolicy = "Fail";
           reinvocationPolicy = "Never";
-          matchConstraints = {inherit resourceRules;};
-          matchConditions = [
-            {
-              name = "load-balancer-without-ranges";
-              expression = "object.spec.type == 'LoadBalancer' && (!has(object.spec.loadBalancerSourceRanges) || size(object.spec.loadBalancerSourceRanges) == 0)";
-            }
-          ];
+          matchConstraints.resourceRules = services;
+          matchConditions = [condition];
           mutations = [
             {
               patchType = "JSONPatch";
-              jsonPatch.expression = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${celOf sources.defaults}}]";
+              jsonPatch.expression = patch;
             }
           ];
         };
       };
       MutatingAdmissionPolicyBinding.${name} = {
         metadata.labels = manifestLabels;
-        spec = {
-          policyName = name;
-          inherit matchResources;
-        };
+        spec.policyName = name;
       };
+    };
+    validating = name: resourceRules: variables: validations: {
       ValidatingAdmissionPolicy.${name} = {
         metadata.labels = manifestLabels;
+        spec =
+          {
+            failurePolicy = "Fail";
+            matchConstraints = {inherit resourceRules;};
+            inherit validations;
+          }
+          // lib.optionalAttrs (variables != []) {inherit variables;};
+      };
+      ValidatingAdmissionPolicyBinding.${name} = {
+        metadata.labels = manifestLabels;
         spec = {
-          failurePolicy = "Fail";
-          matchConstraints = {inherit resourceRules;};
-          variables = [
+          policyName = name;
+          validationActions = ["Deny"];
+        };
+      };
+    };
+    publicPools = builtins.attrNames (lib.filterAttrs (_: pool: pool.public or false) pools);
+    poolMap = "{${lib.concatStringsSep ", " (lib.mapAttrsToList (name: pool: "'${name}': ${celOf pool.blocks}") pools)}}";
+  in {
+    ${v1}."v1" = lib.foldl' lib.recursiveUpdate {} (
+      [
+        (mutating serviceSourcesName {
+            name = "load-balancer-without-ranges";
+            expression = "${isLb} && (!has(object.spec.loadBalancerSourceRanges) || size(object.spec.loadBalancerSourceRanges) == 0)";
+          }
+          "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${celOf sources.defaults}}]")
+        (mutating serviceLocalName {
+            name = "load-balancer-not-local";
+            expression = "${isLb} && (!has(object.spec.externalTrafficPolicy) || object.spec.externalTrafficPolicy != 'Local')";
+          }
+          "[JSONPatch{op: 'add', path: '/spec/externalTrafficPolicy', value: 'Local'}]")
+        (validating serviceSourcesName services [
             {
               name = "allowed";
               expression = celOf sources.allowed;
@@ -751,36 +1003,99 @@ in rec {
               name = "ranges";
               expression = "has(object.spec.loadBalancerSourceRanges) ? object.spec.loadBalancerSourceRanges : []";
             }
-          ];
-          validations = [
+            {
+              name = "pool";
+              expression = "has(object.metadata.labels) && 'clan.lol/pool' in object.metadata.labels ? object.metadata.labels['clan.lol/pool'] : ''";
+            }
+            {
+              name = "pools";
+              expression = poolMap;
+            }
+            {
+              name = "requested";
+              expression = "('lbipam.cilium.io/ips' in ${annotationsOf} ? ${annotationsOf}['lbipam.cilium.io/ips'].split(',').map(ip, ip.trim()) : []) + (has(object.spec.loadBalancerIP) && object.spec.loadBalancerIP != '' ? [object.spec.loadBalancerIP] : [])";
+            }
+            {
+              name = "foreign";
+              expression = foreign serviceAnnotations;
+            }
+          ] [
             {
               expression = "object.spec.type != 'NodePort'";
-              message = "type NodePort cannot carry source ranges: use type LoadBalancer (its NodePort then answers loadBalancerSourceRanges only), or label the namespace clan.lol/service-sources=any";
+              message = "type NodePort answers every source: use type LoadBalancer (its ports then answer loadBalancerSourceRanges only)";
             }
             {
               expression = "!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0";
               message = "externalIPs answer every source and are not allowed";
             }
             {
-              expression = "object.spec.type != 'LoadBalancer' || size(variables.ranges) > 0";
+              expression = "!(${isLb}) || size(variables.ranges) > 0";
               message = "a LoadBalancer Service must set loadBalancerSourceRanges";
             }
             {
-              expression = "object.spec.type != 'LoadBalancer' || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))";
-              message = "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)";
+              expression = "!(${isLb}) || variables.pool in ${celOf publicPools} || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))";
+              message = "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's ranges and origins, the declared sources); only a Service in a public pool may take another range";
             }
-          ];
-        };
-      };
-      ValidatingAdmissionPolicyBinding.${name} = {
-        metadata.labels = manifestLabels;
-        spec = {
-          policyName = name;
-          validationActions = ["Deny"];
-          inherit matchResources;
-        };
-      };
-    };
+            {
+              expression = "!(${isLb}) || (has(object.spec.externalTrafficPolicy) && object.spec.externalTrafficPolicy == 'Local')";
+              message = "a LoadBalancer Service must set externalTrafficPolicy: Local: a front never hides the sender";
+            }
+            {
+              expression = "size(variables.requested) == 0 || (variables.pool in variables.pools && variables.requested.all(ip, isIP(ip) && variables.pools[variables.pool].exists(block, cidr(block).containsIP(ip))))";
+              message = "a requested address must lie in the pool the Service names with the label clan.lol/pool";
+            }
+            {
+              expression = "size(variables.foreign) == 0";
+              messageExpression = "'Cilium annotations not on the allowlist: ' + variables.foreign.join(', ')";
+            }
+          ])
+        (validating annotationsName (rules ["pods" "namespaces"]) [
+            {
+              name = "foreign";
+              expression = foreign podAnnotations;
+            }
+          ] [
+            {
+              expression = "size(variables.foreign) == 0";
+              messageExpression = "'Cilium annotations are not allowed on a pod or a namespace (they can switch source verification off): ' + variables.foreign.join(', ')";
+            }
+          ])
+      ]
+      ++ lib.optionals (hostPorts != []) [
+        (validating "clan-host-ports-services" services [] [
+          {
+            expression = "!has(object.spec.ports) || object.spec.ports.all(p, !has(p.nodePort) || !(p.nodePort in ${portList}))";
+            message = "a nodePort of this Service is a port a host service owns on the nodes (${portList}): the Service would take its packets";
+          }
+          {
+            expression = "!(${isLb}) || !has(object.spec.ports) || object.spec.ports.all(p, !(p.port in ${portList}))";
+            message = "a port of this LoadBalancer Service is a port a host service owns on the nodes (${portList})";
+          }
+        ])
+        (validating "clan-host-ports-pods" (rules ["pods"]) [] [
+          {
+            expression = "(object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])).all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || !(p.hostPort in ${portList})))";
+            message = "a hostPort of this pod is a port a host service owns on the nodes (${portList})";
+          }
+        ])
+      ]
+      ++ lib.optional refuseHelmCharts (validating noHelmName [
+          {
+            apiGroups = ["helm.cattle.io"];
+            apiVersions = ["*"];
+            operations = [
+              "CREATE"
+              "UPDATE"
+            ];
+            resources = ["*"];
+          }
+        ] [] [
+          {
+            expression = "false";
+            message = "this cluster runs no chart through the distro's helm controller: render the objects with clan, or apply them with your GitOps tool";
+          }
+        ])
+    );
   };
 
   # Render one CiliumLoadBalancerIPPool (D8: pool = address inventory +
@@ -852,9 +1167,8 @@ in rec {
   };
 
   # The uniform clan-rendered CoreDNS for cluster.local (D46) — typed
-  # resources, no chart. Rendered by mkBundle only when
-  # distroDefaults.enable = false (mode-exclusive with the distro's stock
-  # CoreDNS: never two claimants of the clusterDNS Service IP). The
+  # resources, no chart. The distro's own CoreDNS is always off
+  # (DP-K15), so there is one claimant of the clusterDNS Service IP. The
   # coredns.rewrites (D21/D22 aliasing) fold into the Corefile, so k3s and
   # rke2 behave identically.
   mkCoreDNSResources = {
@@ -1140,12 +1454,33 @@ in rec {
     # exposure, replicas, VIPs, published endpoints, and peer configs.
     # Always non-null — every cluster runs the apiserver from first boot.
     mesh,
-    # D78: render the outside-to-pods policy (outsideIngress.policy)
-    outsidePolicy ? true,
+    # The guard policies (mkGuardPolicies): the same list every node
+    # holds as files
+    guardPolicies ? [],
     # D78: who may reach a Service front, { defaults; allowed; } (the
     # members and pods; also the fabric origins and
     # nodePorts.allowedSources); null renders no admission policy
     serviceSources ? null,
+    # DP-K21: the pools as admission sees them, label value ->
+    # { blocks; public; }
+    admissionPools ? {},
+    # DP-K15: rke2 cannot switch its helm controller off
+    refuseHelmCharts ? false,
+    # DP-K24: the TCP ports host services own on the nodes
+    hostPorts ? [],
+    # DP-K25, DP-K8: the destinations toward which a pod keeps its own
+    # address (the BPF ip-masq-agent's `nonMasqueradeCIDRs`): the native
+    # ranges and the fabric's ranges, both families. Toward everything
+    # else a pod leaves with its node's address. null renders no
+    # ConfigMap: the agent then runs on its built-in list (every private
+    # and documentation range).
+    nonMasqueradeCIDRs ? null,
+    # the ConfigMap the shipped manifest reads (org-pkgs lib.cilium)
+    ipMasqConfigMap ? "ip-masq-agent",
+    # DP-K22: the locks of the `floating-ip` instances whose candidates
+    # are nodes of this cluster, [{ name; nodes; }]. Each is rendered
+    # with the right of exactly those nodes to hold it.
+    nodeLeases ? [],
   }: let
     unsupported = unsupportedHelmValues settings.cilium.helmValues;
 
@@ -1274,35 +1609,73 @@ in rec {
                 pools;
             }
           ]
-          # D46: the uniform clan-rendered CoreDNS owns cluster.local in
-          # the minimal base; distroDefaults.enable = true keeps the
-          # distro's stock CoreDNS instead (mode-exclusive — never two
-          # claimants of the clusterDNS IP).
-          ++ lib.optional (!settings.distroDefaults.enable) (mkCoreDNSResources {
-            inherit clusterDNS manifestLabels memberCount;
-            image = coreDNSImage;
-            inherit (settings.coredns) rewrites;
-          })
-          # Under distroDefaults the distro's stock CoreDNS serves
-          # cluster.local; private-zone rewrites keep the legacy
-          # coredns-custom ConfigMap path (k3s's stock Corefile imports
-          # /etc/coredns/custom/*.override; inert on rke2). In the
-          # minimal base the rewrites are folded into the clan Corefile
-          # above and the ConfigMap is not rendered.
-          ++ lib.optional (settings.distroDefaults.enable && settings.coredns.rewrites != []) {
-            "core"."v1".ConfigMap."coredns-custom" = {
+          # D46: the uniform clan-rendered CoreDNS owns cluster.local; the
+          # rewrites are folded into its Corefile.
+          ++ [
+            (mkCoreDNSResources {
+              inherit clusterDNS manifestLabels memberCount;
+              image = coreDNSImage;
+              inherit (settings.coredns) rewrites;
+            })
+          ]
+          ++ lib.optional (nonMasqueradeCIDRs != null) {
+            "core"."v1".ConfigMap.${ipMasqConfigMap} = {
               metadata = {
                 namespace = "kube-system";
                 labels = manifestLabels;
               };
-              data."${instanceName}.override" = lib.concatStringsSep "\n" (
-                map (r: "rewrite ${r}") settings.coredns.rewrites
-              );
+              data.config = builtins.toJSON {inherit nonMasqueradeCIDRs;};
             };
           }
-          # D78: pods refuse the outside unless labelled
-          ++ lib.optional outsidePolicy {
-            ciliumClusterwideNetworkPolicies.clan-outside-to-pods = mkOutsidePolicyResource {inherit manifestLabels;};
+          # DP-K22: the lock of a floating-ip instance, a ConfigMap whose
+          # data holds a Lease's fields. A node's own identity may not
+          # write a Lease outside `kube-node-lease` (the NodeRestriction
+          # admission plugin refuses it whatever RBAC says); a ConfigMap
+          # it may. It exists from the bundle (no data: the fields are
+          # the decider's), so no node needs the right to create one; the
+          # named nodes may read and update exactly this object.
+          ++ map (lease: {
+            "core"."v1".ConfigMap.${lease.name}.metadata = {
+              namespace = "kube-system";
+              labels = manifestLabels;
+            };
+            "rbac.authorization.k8s.io"."v1".Role.${lease.name} = {
+              metadata = {
+                namespace = "kube-system";
+                labels = manifestLabels;
+              };
+              rules = [
+                {
+                  apiGroups = [""];
+                  resources = ["configmaps"];
+                  resourceNames = [lease.name];
+                  verbs = ["get" "update"];
+                }
+              ];
+            };
+            "rbac.authorization.k8s.io"."v1".RoleBinding.${lease.name} = {
+              metadata = {
+                namespace = "kube-system";
+                labels = manifestLabels;
+              };
+              roleRef = {
+                apiGroup = "rbac.authorization.k8s.io";
+                kind = "Role";
+                inherit (lease) name;
+              };
+              subjects =
+                map (node: {
+                  apiGroup = "rbac.authorization.k8s.io";
+                  kind = "User";
+                  name = "system:node:${node}";
+                })
+                lease.nodes;
+            };
+          })
+          nodeLeases
+          # D78, DP-K7, DP-K17: the guard policies, also as API objects
+          ++ lib.optional (guardPolicies != []) {
+            ciliumClusterwideNetworkPolicies = lib.listToAttrs (map (policy: lib.nameValuePair policy.name {inherit (policy) metadata spec;}) guardPolicies);
           }
           # D79: under rke2's CIS profile the default NetworkPolicy of
           # kube-system admits that namespace only; the ClusterMesh API
@@ -1312,8 +1685,9 @@ in rec {
           }
           # D78: every Service front carries source ranges
           ++ lib.optional (serviceSources != null) (mkServiceSourceResources {
-            inherit manifestLabels;
+            inherit manifestLabels refuseHelmCharts hostPorts;
             sources = serviceSources;
+            pools = admissionPools;
           })
           # D9: the BGP v2 resource set — iff shared-bgp pools exist
           # (the enable-bgp-control-plane flag consistency is validated

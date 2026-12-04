@@ -188,7 +188,6 @@ in {
       import json
       import time
 
-      ${import ../../../../tests/suite-lib.nix}
 
       def spine_pod_routes():
           """The BGP routes in the spine's kernel table that lie inside the
@@ -219,6 +218,10 @@ in {
 
     def boot(mode_init):
         """Boot the machine into one mode, as the boot menu does."""
+        # the only node goes down on purpose: the Cilium operator gives
+        # up its lease, and an agent that starts before the API finds none
+        expect_daemon_abort(r"Leader election lost, shutting down")
+        expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
         alpha.shutdown()
         if mode_init:
             os.environ["QEMU_KERNEL_PARAMS"] = f"init={mode_init}"
@@ -265,6 +268,12 @@ in {
             timeout=900,
         )
         alpha.wait_until_succeeds("kubectl wait --for=condition=Ready node/alpha --timeout=120s", timeout=300)
+        # The kubelet ended every pod before the planned shutdown (the
+        # kube drain). Such a pod stays as `Failed` until the cluster's
+        # pod garbage collection takes it, and `cilium status` counts
+        # the old operator pod as an error: remove them, as the
+        # collector would.
+        alpha.succeed("kubectl delete pods -A --field-selector status.phase=Failed --ignore-not-found --wait=false")
         alpha.wait_until_succeeds("KUBECONFIG=${kubeconfig} cilium status --wait --wait-duration 10s", timeout=300)
     ${indent "    " ''
       # the leaf is on the fabric: FRR, both sessions to the spine, node addresses both ways
@@ -328,6 +337,10 @@ in {
             kubernetes_mode()
             assert alpha.succeed("kubectl get node alpha -o jsonpath='{.metadata.uid}'").strip() == uid
             assert alpha.succeed("kubectl get configmap -n modes survives -o jsonpath='{.data.boot}'").strip() == "first"
+            # a bare pod ended at the planned shutdown and nothing owns
+            # it: made again (the ConfigMap above is what survived)
+            alpha.succeed("kubectl delete pod -n modes probe --ignore-not-found --wait=true --timeout=120s")
+            alpha.succeed("kubectl run -n modes probe --image=busybox:1.36.1 --restart=Always --labels=clan.lol/outside=allow -- sleep infinity")
             alpha.wait_until_succeeds("kubectl wait -n modes --for=condition=Ready pod/probe --timeout=120s", timeout=300)
             alpha.wait_until_succeeds("kubectl exec -n modes probe -- nc -z -w 3 10.2.0.1 443", timeout=120)
     ${indent "        " ''

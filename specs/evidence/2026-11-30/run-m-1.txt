@@ -1,0 +1,69 @@
+subtest: underlay, FRR and WireGuard come up
+(finished: subtest: underlay, FRR and WireGuard come up, in 14.91 seconds)
+subtest: dual-stack addresses and fabric transport
+(finished: subtest: dual-stack addresses and fabric transport, in 14.72 seconds)
+subtest: cluster starts and the bootstrap bundle applies
+(finished: subtest: cluster starts and the bootstrap bundle applies, in 65.21 seconds)
+subtest: nodes Ready, native-routed Cilium and BGP sessions up
+(finished: subtest: nodes Ready, native-routed Cilium and BGP sessions up, in 13.66 seconds)
+subtest: probe workload and pod routes over the fabric
+(finished: subtest: probe workload and pod routes over the fabric, in 12.24 seconds)
+subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+FINDING pod MTU 1404
+(finished: subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families, in 17.23 seconds)
+subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+(finished: subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS, in 4.11 seconds)
+subtest: probe M setup: leaves up; admission of the client source class
+FINDING M admission: client + admin leaf /32s (must be accepted): rc=0 service/m-private created
+FINDING M admission: the member leaf /32 (must be refused: member is no source class): rc=1 The services "m-member" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING M admission: the whole leaf range /24 (must be refused): rc=1 The services "m-wide" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING M admission: the rendered allowed set: rc=0 [{"expression":"['192.168.77.1/32', 'fd77::1/128', '192.168.77.2/32', 'fd77::2/128', '10.1.0.0/16', 'fd10:1::/56', '192.168.77.23/32', 'fd77::23/128', '192.168.77.22/32', 'fd77::22/128', '192.168.1.3/32', '2001:db8:1::3/128']","name":"allowed"},{"expression":"has(object.spec.loadBalancerSourceRanges) ? object.spec.loadBalancerSourceRanges : []","name":"ranges"}]
+FINDING M setup targets: private VIP 172.16.1.90; pod on beta 10.1.1.69; ClusterIP 10.2.240.157
+(finished: subtest: probe M setup: leaves up; admission of the client source class, in 21.93 seconds)
+subtest: probe M21: routes and reach per access level with the prototype
+FINDING M21 [member]: {'routes v4 (bgp)': '192.168.77.1 192.168.77.2 192.168.77.22 192.168.77.23', 'routes v6 (bgp)': 'fd77::1 fd77::2 fd77::22 fd77::23', 'node loopback alpha': True, 'private LB VIP (http)': False, 'pod on beta (http)': False, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False}
+FINDING M21 [client]: {'routes v4 (bgp)': '172.16.1.79 172.16.1.80 172.16.1.90 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.23', 'routes v6 (bgp)': 'fd11:1::80 fd77::1 fd77::2 fd77::21 fd77::23', 'node loopback alpha': True, 'private LB VIP (http)': True, 'pod on beta (http)': False, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False}
+FINDING M21 [admin]: {'routes v4 (bgp)': '10.1.0.0/24 10.1.1.0/24 172.16.1.79 172.16.1.80 172.16.1.90 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.22', 'routes v6 (bgp)': 'fd10:1:0:1::/64 fd10:1::/64 fd11:1::80 fd77::1 fd77::2 fd77::21 fd77::22', 'node loopback alpha': True, 'private LB VIP (http)': True, 'pod on beta (http)': True, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False}
+FINDING M21 [member] private VIP with a forced route (must fail): False
+FINDING M21 [member] its WireGuard allowed-ips: rc=0 bgUKyhvqGt9WmdUvUknklhYbPkowyZbAf92pyV6nWHU=    fd77::/64 fdab:e41c:abad::/64 198.19.190.16/32 192.168.77.0/24 fdab:e41c:abad:1:6c9b:5bd8:f02c:33c8/128
+FINDING M21 VIP route on client v6 (fabric pool v6 block): rc=0 fd11:1::80 nhid 19 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::1 nhid 19 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::2 nhid 19 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::21 nhid 19 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+    fd77::23 nhid 19 via fe80::e54b:67c9:d13b:6d27 dev rf5c31236fe2380 src fd77::22 metric 20 pref medium
+(finished: subtest: probe M21: routes and reach per access level with the prototype, in 12.88 seconds)
+subtest: probe M23: a scrape allowance for the member leaf: pod routes, the spine's contract, the pod guard
+FINDING M23 links: member side rfcd98a1fcb4f69; alpha side rfcd98a1fcb4f69
+FINDING M23 the spine's destination set for the member: [('inet', 'routed-fabric-mesh', 'dst4_rfcd98a1fcb4f69', [{'prefix': {'addr': '192.168.77.0', 'len': 24}}, '198.19.190.16'])]
+FINDING M23 today: member -> pod 8080 (no route): False
+FINDING M23 + leaf route and allowed-ips: member -> pod: False
+FINDING M23 add pod CIDR to the spine's contract: rc=0
+FINDING M23 + spine contract: member -> pod (pod guard decides now): False
+FINDING M23 drops on alpha: rc=0 # Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+    # Warning: table ip mangle is managed by iptables-nft, do not touch!
+    Warning: Extension MARK is not supported, missing kernel module?
+    # Warning: table ip filter is managed by iptables-nft, do not touch!
+    Warning: Extension MARK is not supported, missing kernel module?
+    # Warning: table ip6 nat is managed by iptables-nft, do not touch!
+    # Warning: table ip6 filter is managed by iptables-nft, do not touch!
+    # Warning: table ip nat is managed by iptables-nft, do not touch!
+    # Warning: table ip raw is managed by iptables-nft, do not touch!
+    # Warning: table ip6 raw is managed by iptables-nft, do not touch!
+                 ip daddr != @dst4_rfcd98a1fcb4f69 counter packets 5 bytes 300 drop comment "xmember: destination outside its contract"
+FINDING M23 pod guard row: rc=0 ciliumclusterwidenetworkpolicy.cilium.io/m-scrape created
+FINDING M23 + pod guard row: member -> pod 8080 (must work): False
+FINDING M23 + pod guard row: member -> pod 9999 other port (must fail): False
+FINDING M23 control: a pod still reaches other pods: False
+FINDING M23 control: the client leaf with the same forced route (no allowance) -> pod: (0, False)
+FINDING M23 a pod pushes to the member's loopback 9091: True
+FINDING M23 what the member saw: rc=0 Started [systemd-run] /run/current-system/sw/bin/nc -lk 9091.
+    hi
+    Recv-Q Send-Q Local Address:Port Peer Address:Port
+(finished: subtest: probe M23: a scrape allowance for the member leaf: pod routes, the spine's contract, the pod guard, in 32.33 seconds)
+subtest: LB-IPAM pool allocation
+!!! Test "LB-IPAM pool allocation" failed with error: "command `curl -sf --max-time 5 http://[fd20:db8::]/get | grep '"url"' >/dev/null` failed (exit code 1)"
+!!! Traceback (most recent call last):
+!!!   File "<string>", line 482, in <module>
+!!!     alpha.succeed(f"curl -sf --max-time 5 http://[{vip6}]/get | grep '\"url\"' >/dev/null")
+!!! 
+!!! RequestedAssertionFailed: command `curl -sf --max-time 5 http://[fd20:db8::]/get | grep '"url"' >/dev/null` failed (exit code 1)

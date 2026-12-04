@@ -14,11 +14,11 @@ exactly why three minors are carried. Because three minors are always
 available pinned, you can step a fleet through a skewed upgrade without
 waiting on packaging.
 
-## Support-window warning
+## Support window
 
-Evaluation emits a **warning** (not a failure) when a pinned Kubernetes
-minor is ahead of the support matrix of the pinned Cilium. Treat the warning
-as a prompt to verify your component versions line up before upgrading the
+Planned: an evaluation **warning** (not a failure) when a pinned Kubernetes
+minor is ahead of the support matrix of the pinned Cilium. Today you
+check that your component versions line up before upgrading the
 fleet. Day-2 components (Envoy Gateway and friends) carry their own
 matrices in your GitOps repos.
 
@@ -33,8 +33,7 @@ matrices in your GitOps repos.
   GitOps applies (D40). Before the handoff the bootstrap unit re-applies the
   bundle on every deploy that changes it and prunes its own objects that
   left it; post adoption (`bootstrap.apply = false`) your GitOps owns the
-  bundle's lifecycle, and a publish-freshness
-  CI gate keeps the published manifests equal to a fresh render.
+  bundle's lifecycle (a publish-freshness CI gate is planned).
 - **Cilium patch upgrades before handoff (D80).** pkgs ships
   several Cilium releases side by side. Set `cilium.version` on the
   instance (one of `lib.cilium.versions`; the default is the newest), then
@@ -50,19 +49,16 @@ matrices in your GitOps repos.
   deploy: it then tests exactly the step you are about to take.
 - **Day-2 component upgrades.** Entirely your GitOps repos' concern — pin,
   review, roll out.
-- **Stock distro components under `distroDefaults`.** Upgrade through the
-  distro's own machinery (D42).
-- **Base upgrades preserve operator CRDs** (SPEC.md §6.11).
+- **Base upgrades preserve operator CRDs.**
 
 Disruptive changes — pools, CIDRs, cluster ids, CA roots, mesh membership —
-are reviewed operational changes with runbooks, not incidental edits
-(SPEC.md §6.10).
+are reviewed operational changes, not incidental edits.
 
-## Migrating to hashed cluster ids (phase 4, SPEC.md §6.2)
+## Cluster ids
 
-`cilium.id` is now nullable and defaults to a stable hash of the instance
-name mapped into 1–127. **Before upgrading a deployment that predates the
-hashed default**, pin the id (and CIDRs) the cluster actually runs:
+`cilium.id` is nullable and defaults to a stable hash of the instance
+name mapped into 1–127. To keep a running cluster's id when its instance
+is renamed, pin the id (and CIDRs) the cluster actually runs:
 
 ```nix
 roles.server.settings.cilium.id = 1; # the id this cluster booted with

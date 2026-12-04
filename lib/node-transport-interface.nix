@@ -62,6 +62,20 @@ in {
       default = {};
       description = "Every datapath interface keyed by its actual Linux interface name, each with its MTU.";
     };
+    access = lib.mkOption {
+      type = lib.types.enum [
+        "member"
+        "client"
+        "admin"
+      ];
+      default = "member";
+      description = "What this member may reach over the transport (routed-fabric's access level, DP-F21). A cluster lets a Service name a `client` or an `admin` member as a source; a `member` never.";
+    };
+    insideRanges = lib.mkOption {
+      type = t.listOf t.str;
+      default = [];
+      description = "Source ranges only this transport's links may carry (CIDRs, both families): its address pools. A consumer drops them on every other link (DP-S1).";
+    };
     directRoutingDevice = lib.mkOption {
       type = t.str;
       default = "";

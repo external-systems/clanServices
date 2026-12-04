@@ -1,0 +1,17 @@
+# Use cases
+
+What the services are built for. The contract page is
+[The data plane contract](architecture/data-plane-contract.md); the full
+table with evidence and open questions is `specs/use-cases.md`.
+
+| # | Use case | Proven in VMs | Open |
+|---|---|---|---|
+| 1 | **Hetzner cluster.** RKE2 on Cloud VMs and bare-metal machines, IPv6-mostly. Public ingress on each node's own IPv6 subnet, and on a floating IPv6 subnet | IPv6-only clusters, BGP pools, the hostile suites | the mix of machine classes; the floating mover (designed: `floating-ip`, T24; a prototype holds in VMs) |
+| 2 | **Home router.** Replaces the ISP box, is a Kubernetes node, serves zones over VLANs, announces Service addresses into the fabric | the router, a router that is a k3s node, the WAN link | the router as an RKE2 node; a public Service address at home; guests in a fabric zone need the zone link as a Cilium device (proven in round 3) |
+| 3 | **Personal devices.** Fabric clients (`client` or `admin`), switched by mode, on unknown networks | access levels, a fabric leaf in one mode, Wi-Fi | a leaf behind NAT, roaming |
+| 4 | **Steam Deck.** Gamescope by default, a developer mode with a fabric client | modes, NetworkManager, Wi-Fi | Jovian itself cannot run in a VM |
+| 5 | **Developer machines.** Gaming, developer and single-node Kubernetes modes | modes, a cluster in one mode | none |
+| 6 | **Machines beside the cluster.** Prometheus, Grafana, Headscale as plain services that scrape pods and nodes | `admin` access | a typed scrape allowance and its suite |
+
+The machine classes under these cases are in
+[netif: use cases](netif/use-cases.md).

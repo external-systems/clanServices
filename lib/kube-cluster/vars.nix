@@ -45,7 +45,7 @@
   };
 in {
   # Join tokens, one per role, in the full format with the CA pin
-  # (SPEC.md D78, specs/design-kube.md §3.8): `K10<pin>::server:<secret>`
+  # (SPEC.md D78, specs/kube.md): `K10<pin>::server:<secret>`
   # and `K10<pin>::node:<secret>`. A joining node fetches /cacerts, trusts
   # only a root whose hash is the pin, and verifies the server before it
   # sends the secret. The servers answer /cacerts with the server CA

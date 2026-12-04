@@ -13,7 +13,201 @@
 # live TLS dir (K10: rke2 then refuses to start; rotation is
 # `rke2 certificate rotate-ca`).
 {lib, ...}: {
-  # The state beacon (SPEC.md D78, specs/design-kube.md §3.7): every
+  # Kube drain (plan slice 7, probe Z of 2026-11-30): a planned reboot
+  # or shutdown moves the pods away first.
+  #   every node   the kubelet's own graceful node shutdown, from a
+  #                drop-in of its configuration directory: pods get their
+  #                termination grace, the node refuses new pods. It needs
+  #                no API credential, so it works on an agent.
+  #   a server     has the admin kubeconfig: a delay inhibitor waits for
+  #                logind's PrepareForShutdown, then cordons and drains
+  #                the node (60 s at most, so a blocking
+  #                PodDisruptionBudget cannot hold a shutdown for ever).
+  #                The cordon leaves a marker; the next boot uncordons
+  #                only then, so a cordon by hand stays.
+  # A restart of FRR alone moves traffic by `fabric-drain` and touches
+  # none of this.
+  mkDrain = {
+    pkgs,
+    namePrefix,
+    nodeName,
+    dataDir,
+    kubeconfigPath,
+    runtimeUnit,
+    isServer,
+  }: let
+    state = "/var/lib/clan-kube-drain";
+    shutdownConf = pkgs.writeText "90-clan-shutdown.conf" (builtins.toJSON {
+      apiVersion = "kubelet.config.k8s.io/v1beta1";
+      kind = "KubeletConfiguration";
+      shutdownGracePeriod = "60s";
+      shutdownGracePeriodCriticalPods = "10s";
+    });
+    head = ''
+      export KUBECONFIG=${kubeconfigPath}
+      mkdir -p ${state}
+      kubectl() { command kubectl --request-timeout=10s "$@"; }
+      node=${lib.escapeShellArg nodeName}
+    '';
+    stop = pkgs.writeShellApplication {
+      name = "${namePrefix}-drain-stop";
+      runtimeInputs = [pkgs.kubectl pkgs.coreutils];
+      text = ''
+        ${head}
+        echo "shutdown: draining $node"
+        if [ "$(kubectl get node "$node" -o jsonpath='{.spec.unschedulable}' 2>/dev/null)" = true ]; then
+          echo "already cordoned by someone else: no marker, the next boot leaves it"
+        elif kubectl cordon "$node" >/dev/null; then
+          touch ${state}/cordoned
+          echo cordoned
+        else
+          echo "cordon failed" >&2
+        fi
+        if timeout 75 kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout=60s; then
+          echo drained
+        else
+          echo "the drain is not complete after 60 s (a PodDisruptionBudget?): the shutdown goes on" >&2
+        fi
+      '';
+    };
+    watch = pkgs.writeShellApplication {
+      name = "${namePrefix}-drain-watch";
+      runtimeInputs = [pkgs.systemd pkgs.coreutils];
+      text = ''
+        echo armed
+        while read -r line; do
+          case "$line" in
+            *true*)
+              ${lib.getExe stop} || true
+              echo "lock released"
+              exit 0
+              ;;
+          esac
+        done < <(busctl monitor --system --json=short --match "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForShutdown'")
+      '';
+    };
+    start = pkgs.writeShellApplication {
+      name = "${namePrefix}-drain-start";
+      runtimeInputs = [pkgs.kubectl pkgs.coreutils pkgs.gnugrep];
+      text = ''
+        ${head}
+        if [ ! -e ${state}/cordoned ]; then
+          echo "no marker: nothing to undo"
+          exit 0
+        fi
+        echo "marker found: waiting for the node to be Ready"
+        for _ in $(seq 1 120); do
+          kubectl get node "$node" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -x True >/dev/null && break
+          sleep 3
+        done
+        if kubectl uncordon "$node" >/dev/null; then
+          rm -f ${state}/cordoned
+          echo uncordoned
+        else
+          echo "uncordon failed" >&2
+          exit 1
+        fi
+      '';
+    };
+  in {
+    # The kubelet reads the drop-ins of this directory (k3s and rke2
+    # start it with `--config-dir`); the flags take no shutdown period.
+    systemd.tmpfiles.rules = [
+      "d ${dataDir}/agent/etc/kubelet.conf.d 0755 root root -"
+      "C+ ${dataDir}/agent/etc/kubelet.conf.d/90-clan-shutdown.conf 0644 root root - ${shutdownConf}"
+    ];
+    # the kubelet's inhibitor and the server's drain both need more
+    # than logind's 5 s
+    services.logind.settings.Login.InhibitDelayMaxSec = lib.mkDefault 150;
+    systemd.services = lib.mkIf isServer {
+      "${namePrefix}-drain" = {
+        description = "Uncordon the node after a planned reboot that cordoned it";
+        wantedBy = ["multi-user.target"];
+        after = [runtimeUnit];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = lib.getExe start;
+          TimeoutStartSec = 420;
+          Restart = "on-failure";
+          RestartSec = 30;
+        };
+      };
+      "${namePrefix}-drain-watch" = {
+        description = "Drain the node before a planned shutdown (a delay inhibitor)";
+        wantedBy = ["multi-user.target"];
+        after = [
+          runtimeUnit
+          "${namePrefix}-drain.service"
+        ];
+        serviceConfig = {
+          ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=shutdown --mode=delay --who=${namePrefix}-drain --why=drain ${lib.getExe watch}";
+          Restart = "on-failure";
+          RestartSec = 5;
+        };
+      };
+    };
+  };
+
+  # DP-K1, DP-K10: the guard policies as files in Cilium's static policy
+  # directory, on every node. The agent mounts the directory read-only
+  # (type Directory: without it the agent does not start, so a node
+  # never runs pods without its guards) and loads every policy file in
+  # it. Real files, written by a rename: the agent sees this mount only
+  # and must never read half a file.
+  mkStaticPolicies = {
+    pkgs,
+    namePrefix,
+    directory,
+    # [{ name; object; }]
+    policies,
+    # the distro unit of this node
+    runtimeUnit,
+  }: let
+    unitName = "${namePrefix}-static-policies";
+    files =
+      map (policy: {
+        inherit (policy) name;
+        file = pkgs.writeText "${policy.name}.yaml" (builtins.toJSON policy.object);
+      })
+      policies;
+  in {
+    systemd.tmpfiles.rules = ["d ${directory} 0755 root root -"];
+    systemd.services.${unitName} = {
+      description = "The cluster's guard policies as files for Cilium (DP-K10)";
+      wantedBy = [
+        "multi-user.target"
+        runtimeUnit
+      ];
+      before = [runtimeUnit];
+      after = ["systemd-tmpfiles-setup.service"];
+      restartTriggers = map (entry: entry.file) files;
+      path = [pkgs.coreutils];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        set -eu
+        mkdir -p ${directory}
+        ${lib.concatMapStrings (entry: ''
+            install -m 0644 ${entry.file} ${directory}/.${entry.name}.new
+            mv -f ${directory}/.${entry.name}.new ${directory}/${entry.name}.yaml
+          '')
+          files}
+        # a guard that left the configuration leaves the directory
+        for file in ${directory}/clan-*.yaml; do
+          [ -e "$file" ] || continue
+          case "$(basename "$file")" in
+            ${lib.concatMapStringsSep "|" (entry: "${entry.name}.yaml") files}) ;;
+            *) rm -f "$file" ;;
+          esac
+        done
+      '';
+    };
+  };
+
+  # The state beacon (SPEC.md D78, specs/kube.md): every
   # member answers one word on <node address>:<port> and closes:
   #   data    <dataDir>/server/db/etcd exists (a failed join leaves it
   #           too: the answer then errs to the safe side);
@@ -87,7 +281,7 @@
     };
   };
 
-  # The init decider (SPEC.md D78, specs/design-kube.md §3.7; it replaces
+  # The init decider (SPEC.md D78, specs/kube.md; it replaces
   # the first-server guard of round G11). On the `clusterInit` server,
   # before the server starts: founding a cluster needs a positive "I
   # remember no cluster" from EVERY other member (its state beacon). A
@@ -121,6 +315,8 @@
     rejoinMark,
     # the drop-in that makes this server a joiner
     rejoinDropin,
+    # the distro reads `cluster-init` (k3s): the drop-in turns it off
+    clusterInitKey,
     # this server's own join URL (its loopback HAProxy front)
     joinUrl,
     # seconds to wait for every member to answer
@@ -160,7 +356,7 @@
           export LC_ALL=C
           if [ -e "$INIT_GUARD_REJOIN_MARK" ]; then
             ${bin}/mkdir -p "$(${bin}/dirname "$INIT_GUARD_REJOIN_DROPIN")"
-            printf 'server: %s\ncluster-init: false\n' "$INIT_GUARD_JOIN_URL" > "$INIT_GUARD_REJOIN_DROPIN"
+            printf 'server: %s\n${lib.optionalString clusterInitKey "cluster-init: false\\n"}' "$INIT_GUARD_JOIN_URL" > "$INIT_GUARD_REJOIN_DROPIN"
             ${bin}/rm -f "$INIT_GUARD_REJOIN_MARK"
             echo "${unitName}: $INIT_GUARD_REJOIN_MARK: this server joins the live cluster through $INIT_GUARD_JOIN_URL ($INIT_GUARD_REJOIN_DROPIN)" >&2
           fi
@@ -205,7 +401,7 @@
     };
   };
 
-  # The token stamp (T4, SPEC.md D78, specs/design-kube.md §3.8): after a
+  # The token stamp (T4, SPEC.md D78, specs/kube.md): after a
   # good start a server records the hash of its server token; at the next
   # start, when it has etcd data, a different token var is refused with
   # the runbook line. Without it the distro fails later and less clearly

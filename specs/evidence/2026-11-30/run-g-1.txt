@@ -1,0 +1,35 @@
+  probe-clients> subtest: underlay, FRR and WireGuard come up
+  probe-clients> subtest: dual-stack addresses and fabric transport
+  probe-clients> subtest: cluster starts and the bootstrap bundle applies
+  probe-clients> subtest: nodes Ready, native-routed Cilium and BGP sessions up
+  probe-clients> subtest: probe workload and pod routes over the fabric
+  probe-clients> subtest: pod to pod across nodes: pod pools, pod MTU, a 200 KB body in both families
+  probe-clients> subtest: ClusterIP Service from pods: both families, backends on both nodes, DNS
+  probe-clients> subtest: probe G setup: leaves up, a private LoadBalancer on the fabric pool
+  probe-clients> subtest: probe G21: member, client and admin leaves reach exactly what their level allows
+  probe-clients> subtest: probe G20: a leaf behind NAT on an unknown network, then roaming to a second
+  probe-clients> subtest: LB-IPAM pool allocation
+  probe-clients> subtest: classless Service gets Node IPAM node IPs
+  probe-clients> subtest: shared-bgp ECMP to the foreign router
+probe-clients> !!! Test "shared-bgp ECMP to the foreign router" failed with error: "action timed out after 126.09 seconds (timeout=120.0)"
+probe-clients> !!! RequestedAssertionFailed: action timed out after 126.09 seconds (timeout=120.0)
+error: build of '/nix/store/gjhpa7b2j9isvn3mx3ayxmcm105br6bc-vm-test-run-probe-clients.drv' on 'ssh-ng://nix-ssh@euc-hel-0' failed: Cannot build '/nix/store/gjhpa7b2j9isvn3mx3ayxmcm105br6bc-vm-test-run-probe-clients.drv'.
+error: Cannot build '/nix/store/gjhpa7b2j9isvn3mx3ayxmcm105br6bc-vm-test-run-probe-clients.drv'.
+
+FINDING pod MTU 1404
+FINDING G setup private Service (ranges = the fabric loopback pool): rc=1 The services "g-private" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING G setup private VIP: None
+FINDING G setup targets: private VIP None; pod on beta 10.1.1.64; ClusterIP 10.2.53.163
+FINDING G21 [member]: {'routes (bgp)': '172.16.1.79 172.16.1.80 192.0.2.130 192.168.77.1 192.168.77.2 192.168.77.22 192.168.77.23 192.168.77.31', 'node loopback alpha': True, 'node loopback beta': True, 'private LB VIP (http)': None, 'pod on beta (http)': False, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False, "kubelet 10250 on beta's loopback": False}
+FINDING G21 [client]: {'routes (bgp)': '172.16.1.79 172.16.1.80 192.0.2.130 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.23 192.168.77.31', 'node loopback alpha': True, 'node loopback beta': True, 'private LB VIP (http)': None, 'pod on beta (http)': False, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False, "kubelet 10250 on beta's loopback": False}
+FINDING G21 [admin]: {'routes (bgp)': '10.1.0.0/24 10.1.1.0/24 172.16.1.79 172.16.1.80 192.0.2.130 192.168.77.1 192.168.77.2 192.168.77.21 192.168.77.22 192.168.77.31', 'node loopback alpha': True, 'node loopback beta': True, 'private LB VIP (http)': None, 'pod on beta (http)': True, 'ClusterIP (http)': False, "node API 6443 on alpha's loopback": False, "kubelet 10250 on beta's loopback": False}
+FINDING G21 [member] with forced routes to the spine (the spine must refuse): {'pod (forced route)': False, 'ClusterIP (forced route)': False}
+FINDING G21 [client] with forced routes to the spine (the spine must refuse): {'pod (forced route)': False, 'ClusterIP (forced route)': False}
+FINDING G21 spine's access drops: rc=1 # Warning: table ip6 mangle is managed by iptables-nft, do not touch!
+FINDING G20 nomad behind NAT A: BGP up: True (checked for 0 s after the cluster phases)
+FINDING G20 alpha sees nomad's endpoint: rc=0 rfbb3148cc88c72        rCw1aXCLPQUZHlvZGzE57h27Mx59macjvaALSJosBls=    192.168.1.41:12747
+FINDING G20 nomad -> alpha loopback, beta loopback, private VIP: {'alpha': True, 'beta': True, 'private VIP': None}
+FINDING G20 roam A -> B: fabric reachable again 0.0 s after the move; ping (100 ms) 600 packets transmitted, 600 received, 0% packet loss, time 60436ms; BGP session reset: False ({'198.19.74.106': 1796065613, 'fd49:e5c8:92e6:1:5fe1:2378:1352:62ac': 1796065613} -> {'198.19.74.106': 1796065613, 'fd49:e5c8:92e6:1:5fe1:2378:1352:62ac': 1796065613}); alpha's endpoint now: rc=0 rfbb3148cc88c72       rCw1aXCLPQUZHlvZGzE57h27Mx59macjvaALSJosBls=    192.168.1.42:12747
+FINDING G20 roam A -> B wg on nomad: rc=0 endpoint: 192.168.1.1:12747
+FINDING G20 roam B -> A: fabric reachable again 0.0 s after the move; ping (100 ms) 600 packets transmitted, 600 received, 0% packet loss, time 60432ms; BGP session reset: False ({'198.19.74.106': 1796065613, 'fd49:e5c8:92e6:1:5fe1:2378:1352:62ac': 1796065613} -> {'198.19.74.106': 1796065613, 'fd49:e5c8:92e6:1:5fe1:2378:1352:62ac': 1796065613}); alpha's endpoint now: rc=0 rfbb3148cc88c72       rCw1aXCLPQUZHlvZGzE57h27Mx59macjvaALSJosBls=    192.168.1.41:12747
+FINDING G20 roam B -> A wg on nomad: rc=0 endpoint: 192.168.1.1:12747

@@ -1,4 +1,4 @@
-# The ruleset of a translator namespace (specs/design-gateway.md §3.4): a
+# The ruleset of a translator namespace (specs/gateway.md): a
 # file that the Jool unit loads with `ip netns exec <netns> nft -f`, before
 # an instance exists. It replaces the table in one transaction. The build
 # checks it the way NixOS checks the host's ruleset.

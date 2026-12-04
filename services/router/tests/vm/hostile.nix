@@ -34,6 +34,7 @@
     pkgs.dig
     pkgs.tcpdump
     pkgs.jq
+    pkgs.radvd
   ];
   lanHost = vlan: {pkgs, ...}: {
     virtualisation = {
@@ -317,25 +318,11 @@ in {
     import json
     import re
 
-    ${import ../../../../tests/suite-lib.nix}
 
     ISP = "2001:db8::1"
     PREFIX = "${prefix}"
     ROUTER_WAN_LL = "${routerWanLinkLocal}"
     everyone = [isp, router, client, intruder, node]
-    RESULTS = []
-    CONTROLS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict group is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def info(key, detail):
@@ -499,6 +486,61 @@ in {
             info("R16 what a LAN neighbour took from the rogue advertisement (layer 2; a switch's RA guard stops it)", rogue.strip().replace("\n", " | "))
             intruder.succeed("systemctl stop radvd")
 
+        with subtest("intruder: a forged source of another zone towards the router itself (DP-S2)"):
+            def spoofed():
+                return int(re.findall(r'counter packets (\d+) bytes \d+ drop comment "zone spoofed source"', router.succeed("nft list table inet router"))[0])
+
+            control("R26 the router answers the intruder's honest echo", intruder.execute("ping -c 1 -W 2 192.168.10.1")[0] == 0)
+            intruder.succeed("ip addr add 192.168.20.77/32 dev lo; ip -6 addr add fd00:10:2::77/128 dev lo")
+            capture(node, "cap-r26", "eth1", "(icmp or icmp6) and (dst host 192.168.20.77 or dst host fd00:10:2::77)")
+            before = spoofed()
+            answered = [intruder.execute("ping -c 2 -W 1 -I 192.168.20.77 192.168.10.1")[0], intruder.execute("ping -6 -c 2 -W 1 -I fd00:10:2::77 fd00:10:1::1")[0]]
+            reflected = captured(node, "cap-r26")
+            verdict(
+                "R26 a zone host that speaks with a source of another zone is dropped at the router's source check: no answer, nothing reflected into that zone",
+                answered == [1, 1] and not reflected and spoofed() >= before + 4,
+                f"rc {answered}; zone spoofed source +{spoofed() - before}; reflected: {reflected[:2]}",
+            )
+            intruder.succeed("ip addr del 192.168.20.77/32 dev lo; ip -6 addr del fd00:10:2::77/128 dev lo")
+
+        with subtest("wan: a forged router advertisement with an on-link prefix inside a zone (DP-G8)"):
+            import ipaddress
+
+            delegated = global6(node, "eth1", PREFIX)
+            half = ipaddress.IPv6Network((delegated, 65), strict=False)
+            isp.succeed(
+                "cat > /tmp/rogue-ra.conf <<'EOF'\n"
+                "interface eth1 {\n  AdvSendAdvert on;\n  AdvManagedFlag on;\n  AdvOtherConfigFlag on;\n  MinRtrAdvInterval 3;\n  MaxRtrAdvInterval 4;\n"
+                f"  prefix {half} {{ AdvOnLink on; AdvAutonomous off; }};\n"
+                "  prefix fd00:10:2::/65 { AdvOnLink on; AdvAutonomous off; };\n"
+                "  prefix 2001:db8:77::/64 { AdvOnLink on; AdvAutonomous on; };\n};\nEOF"
+            )
+            routes = lambda: router.succeed(f"ip -6 route get {delegated} | head -n1; ip -6 route get fd00:10:2::10 | head -n1").strip().replace("\n", " | ")
+            before = routes()
+            router.succeed("rm -f /tmp/cap-r25; systemd-run --unit=cap-r25 $(command -v tcpdump) -pUni eth1 -Q in -w /tmp/cap-r25 'icmp6 and ip6[40] == 134'")
+            isp.succeed("systemd-run --unit rogue-ra $(command -v radvd) -n -C /tmp/rogue-ra.conf -p /run/rogue-ra.pid")
+            try:
+                router.succeed("sleep 15")
+                router.succeed("systemctl stop cap-r25")
+                heard = router.succeed("tcpdump -vnr /tmp/cap-r25 2>/dev/null | grep -c '2001:db8:77::/64' || true").strip()
+                control("R25 the forged advertisement, with its prefixes, reached the router's WAN link", int(heard) >= 1, f"{heard} advertisements with the forged prefix")
+                after = routes()
+                taken = router.succeed("ip -6 -o addr show dev eth1 scope global | grep 2001:db8:77: || true; ip -6 route show dev eth1 | grep -E '2001:db8:77::/64|/65' || true").strip()
+                verdict(
+                    "R25 a forged on-link prefix on the WAN moves no zone route and gives the router no address",
+                    before == after and "dev eth3" in after and taken == "" and router.execute(f"ping -6 -c 1 -W 2 {delegated}")[0] == 0,
+                    f"before: {before}; after: {after}; taken: {taken!r}",
+                )
+            finally:
+                # The rogue sender shares the ISP's link-local address:
+                # its last advertisement (lifetime 0) withdraws the
+                # default router. The ISP's own sender announces again.
+                isp.succeed("systemctl stop rogue-ra; systemctl restart radvd")
+            # The default route and the delegation still work. Asked from
+            # the servers zone: the home client took the intruder's rogue
+            # advertisement in an earlier phase (R16).
+            node.wait_until_succeeds(f"curl -sS --max-time 5 'http://[{ISP}]/'", timeout=90)
+
         with subtest("wan: a declared WAN port answers; its neighbour, odd ICMP types and an echo flood do not"):
             router.succeed("systemctl start wanport.service")
             router.wait_until_succeeds("ss -tln | grep ':8443 ' >/dev/null && ss -tln | grep ':8444 ' >/dev/null", timeout=30)
@@ -645,15 +687,7 @@ in {
             router.succeed("systemctl restart 'netif-dhcpcd*eth1*.service'")
             router.wait_until_succeeds(f"grep -x '{want}' {pd} >/dev/null", timeout=120)
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in RESULTS:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        for key, worked, detail in CONTROLS:
-            print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-        gaps = [key for key, safe, _ in RESULTS if not safe]
-        failed = [key for key, worked, _ in CONTROLS if not worked]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-        assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/router/tests/vm/hostile.nix" or [])})
         print("HOSTILE_ROUTER_OK")
     except Exception:
         router.execute("nft list ruleset >&2; ip -br addr >&2; ip -6 route >&2")

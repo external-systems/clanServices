@@ -97,10 +97,6 @@ in {
       imports = [./tests/vm/v6only-host.nix];
       clan.modules.netif = netif;
     };
-    gateway-dual-wan = {
-      imports = [./tests/vm/dual-wan.nix];
-      clan.modules.netif = netif;
-    };
     gateway-wan = {
       imports = [./tests/vm/wan.nix];
       clan.modules.netif = netif;

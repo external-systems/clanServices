@@ -17,6 +17,16 @@ in {
       default = null;
       description = "The netif zone of the router's WAN link.";
     };
+    offLimits = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "Ranges that pods must not reach (DP-K7): this service's table is a boundary there. The kube services render them as an egress deny.";
+    };
+    fabricZones = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "The zones with `fabric = true`. On a router that is a cluster node their links are Cilium devices (DP-K23): a guest reaches the private LoadBalancers that name the zone.";
+    };
     zones = mkOption {
       type = types.listOf types.str;
       default = [];

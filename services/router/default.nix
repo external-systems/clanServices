@@ -13,6 +13,7 @@
 # records (G19).
 {clanLib, ...}: {lib, ...}: let
   c = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
+  i = import ../../lib/ip.nix {inherit lib;};
   # The network of an address with its length, IPv6 printed short
   # (specs/gateway.md §17: the WAN's spoofed-source rule; G32: the
   # fabric origin).
@@ -123,6 +124,21 @@ in {
             };
           });
         };
+        deployZone = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "home";
+          description = ''
+            The zone the machine is deployed over (a LAN zone or the WAN
+            zone), or `"unzoned"` when deploys arrive by a link that is
+            no router link (a fabric, a VPN). Needed only when the
+            deploy address is not a static address of the machine (a
+            name, an address from DHCP): the router then cannot tell
+            which link must offer sshd, and the build fails until this
+            is set (DP-G7, Q5). A static deploy address is found by
+            itself.
+          '';
+        };
         wanPorts = {
           tcp = lib.mkOption {
             type = lib.types.listOf lib.types.port;
@@ -222,6 +238,18 @@ in {
         ) (builtins.attrValues (
           clanLib.selectExports (scope: scope.serviceName == "netif" && scope.machineName == machine.name) exports
         )));
+      # the static networks of the zones that are no fabric zone
+      offLimits = lib.unique (lib.concatMap (
+          value:
+            lib.concatMap (
+              link:
+                lib.optionals (settings.zones ? ${link.zone or ""} && !(lib.elem link.zone fabricZones)) (
+                  map network (builtins.filter (lib.hasInfix "/") (link.addresses or []))
+                )
+            ) (builtins.attrValues (value.netif.links or {}))
+        ) (builtins.attrValues (
+          clanLib.selectExports (scope: scope.serviceName == "netif" && scope.machineName == machine.name) exports
+        )));
     in {
       # SPEC.md D71: a router that is a kube node gets its WAN into
       # Cilium's `devices`, so its pods are masqueraded there
@@ -235,6 +263,9 @@ in {
           router = {
             inherit (settings) wanZone;
             zones = builtins.attrNames settings.zones;
+            # DP-K7: pods reach a router's zones only where the zone is
+            # part of the fabric
+            inherit fabricZones offLimits;
           };
         }
         // lib.optionalAttrs (fabricOrigin != []) {
@@ -244,6 +275,7 @@ in {
       nixosModule = {
         config,
         lib,
+        options,
         ...
       }: let
         netif = config.clanServices.netif;
@@ -307,6 +339,29 @@ in {
           zone.dhcp4 != null && own >= net.start + (net.end - net.start + 1) / 2 && own < net.end) (builtins.attrNames resolved);
         resolved = lib.mapAttrs resolve (lib.filterAttrs (name: _: (netif.zones.${name} or []) != []) settings.zones);
         tls = lib.any (lib.hasPrefix "tls://") settings.dns.upstream;
+        # DP-G7: the link the machine is deployed over. The deploy
+        # address is found among the static addresses of the machine's
+        # netif links; `deployZone` names it when it cannot be found.
+        # clan's own default (the machine's name in the clan's domain)
+        # is no declared deploy address: only a set one is judged
+        declaredTarget = (options.clan.core.networking.targetHost.highestPrio or 1500) < 1500;
+        targetHost =
+          if declaredTarget
+          then config.clan.core.networking.targetHost
+          else null;
+        targetAddress =
+          if targetHost == null
+          then null
+          else i.normalizeAddress (i.targetHostAddress targetHost);
+        holders = builtins.filter (link: targetAddress != null && lib.any (address: i.normalizeAddress (withoutLength address) == targetAddress) (netif.links.${link}.addresses or [])) (builtins.attrNames netif.links);
+        routerLinks = wanLinks ++ zoneLinks;
+        deployZones = builtins.attrNames settings.zones ++ [settings.wanZone "unzoned"];
+        deployLinks =
+          if settings.deployZone == "unzoned"
+          then []
+          else if settings.deployZone != null
+          then netif.zones.${settings.deployZone} or []
+          else builtins.filter (link: lib.elem link routerLinks) holders;
       in {
         imports = [../../lib/gateway];
         assertions = [
@@ -345,13 +400,24 @@ in {
             message = "router/${instanceName}: in zone(s) ${toString inPool} the router's own IPv4 address is in the upper half of the subnet, which is the DHCPv4 pool; give the router an address in the lower half";
           }
           {
+            assertion = settings.deployZone == null || lib.elem settings.deployZone deployZones;
+            message = "router/${instanceName}: deployZone '${toString settings.deployZone}' is no zone of the router; one of ${lib.concatStringsSep ", " deployZones}";
+          }
+          {
+            # Q5: a deploy address the build cannot map to a link
+            assertion = targetHost == null || holders != [] || settings.deployZone != null;
+            message = "router/${instanceName}: machine '${machine.name}' is deployed to '${toString targetHost}', which is no static address of one of its netif links (a name, or an address from DHCP). The router cannot tell which link must offer sshd: set `deployZone` to that zone, to '${settings.wanZone}', or to \"unzoned\" (DP-G7)";
+          }
+          {
             assertion = !(settings.zones ? ${settings.wanZone});
             message = "router/${instanceName}: the WAN zone '${settings.wanZone}' is not a LAN zone";
           }
         ];
         clanServices.gateway.router = lib.mkIf (lib.length wanLinks == 1 && missing == []) {
           enable = true;
-          inherit wan;
+          inherit wan deployLinks;
+          wanDhcp6 = netif.links.${wan}.dhcp6 or false;
+          wanRa = netif.links.${wan}.ra or false;
           zones = lib.mapAttrs resolve settings.zones;
           inherit (settings) domain pref64 servicePrefix wanPorts;
           dns = {

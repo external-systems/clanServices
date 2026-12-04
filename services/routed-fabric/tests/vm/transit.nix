@@ -74,8 +74,8 @@ in {
               # upstream session
               home.settings.border = {
                 ownedPrefixes = [owned4 owned6];
-                # 1396 - 96: a tunnel MTU of 1300, below the fabric links'
-                transit.cloud.underlayMtu = 1396;
+                # 1380 - 80: a tunnel MTU of 1300, below the fabric links'
+                transit.cloud.underlayMtu = 1380;
               };
             };
             leaf.machines.far.settings.spines = ["home"];
@@ -150,7 +150,6 @@ in {
     };
 
   testScript = ''
-    ${import ../../../../tests/suite-lib.nix}
 
     fabric = [cloud, home, far]
     stable = ${builtins.toJSON stable}
@@ -163,12 +162,6 @@ in {
     owned4, owned6 = "${owned4}", "${owned6}"
     guard = "inet routed-fabric-fleet"
 
-    RESULTS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
 
 
     def capture(machine, unit, iface, direction, expr):
@@ -219,7 +212,8 @@ in {
                 check(rt not in home.succeed("vtysh -c 'show running-config'"), "no BGP on the tunnel")
                 check(int(home.succeed(f"cat /sys/class/net/{rt}/mtu").strip()) == rt_mtu, "the tunnel MTU follows border.transit.<upstream>.underlayMtu", rt_mtu)
             fabric_acl = {m.name: m.succeed("wg show all allowed-ips | grep '^rf' || true") for m in [cloud, home]}
-            zero = [name for name, text in fabric_acl.items() if "/0" in text]
+            # whole tokens: a public key may hold "/0" too
+            zero = [name for name, text in fabric_acl.items() if any(token in ("0.0.0.0/0", "::/0") for token in text.split())]
             verdict("T08 the fabric link between the two transit ends has no 0/0 ACL", not zero, f"{fabric_acl}")
 
         with subtest("T00: the fabric's own traffic uses the fabric link, never the transit tunnel"):
@@ -321,11 +315,7 @@ in {
                 print(f"FINDING mss ({label}): connect rc={code}; SYN arriving on the owner has mss {syn_mss}; SYN-ACK arriving at the client has mss {synack_mss}; tunnel mtu {rt_mtu}")
                 verdict(f"T07 SYN and SYN-ACK carry an MSS that fits the tunnel ({label})", code == 0 and 0 < syn_mss <= rt_mtu - overhead and 0 < synack_mss <= rt_mtu - overhead, f"syn {syn_mss}, syn-ack {synack_mss}, limit {rt_mtu - overhead}")
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in RESULTS:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        gaps = [key for key, safe, _ in RESULTS if not safe]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/routed-fabric/tests/vm/transit.nix" or [])})
     print("ROUTED_FABRIC_TRANSIT_OK")
   '';
 }

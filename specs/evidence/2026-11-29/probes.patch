@@ -1,0 +1,197 @@
+diff --git a/lib/gateway/tests/vm/kube-gateway.nix b/lib/gateway/tests/vm/kube-gateway.nix
+index 8db43da..9699f50 100644
+--- a/lib/gateway/tests/vm/kube-gateway.nix
++++ b/lib/gateway/tests/vm/kube-gateway.nix
+@@ -466,6 +466,30 @@ in
+               router.fail(f"dig +short +time=2 +tries=1 AAAA ipv4only.arpa @{BEACON}")
+               assert counted("beacon-undeclared") == before + 1
+ 
++          with subtest("review probe GW-1: a pod on the gateway addresses pool6"):
++              target = str(POOL[int(ipaddress.IPv4Address(SERVER4))])
++
++              def bib(proto):
++                  return int(alpha.succeed(f"ip netns exec nat64 jool bib display --{proto} --numeric --csv --no-headers | grep -c . || true").strip() or 0)
++
++              def state():
++                  return {"undeclared": counted("nat64-undeclared"), "bib-udp": bib("udp"), "bib-icmp": bib("icmp"), "bib-tcp": bib("tcp")}
++
++              print(f"FINDING GW1 the nat64 table's forward and to_translator chains: {alpha.succeed('nft list chain inet nat64 forward; nft list chain inet nat64 to_translator')}")
++              print(f"FINDING GW1 pod addresses on alpha: {ips['alpha']}")
++              before = state()
++              print(f"FINDING GW1 pod on alpha pings {target}: {pod_exec('alpha', f'ping -6 -c2 -W2 {target}')}")
++              print(f"FINDING GW1 pod on alpha fetches http://[{target}]/: {pod_exec('alpha', f'wget -T 4 -qO- http://[{target}]/')}")
++              middle = state()
++              burst = f"sh -c 'for i in $(seq 1 300); do (echo x | nc -u -w 1 -p $((20000 + i)) {target} 9 &) ; done; sleep 3'"
++              print(f"FINDING GW1 pod on alpha sends 300 UDP packets from 300 ports: {pod_exec('alpha', burst, timeout=60)}")
++              after = state()
++              print(f"FINDING GW1 counters before: {before}; after ping and wget: {middle}; after the UDP burst: {after}")
++              # control: the same from beta's pod, a declared client path through its CLAT... not pool6 directly; and the router (undeclared, outside)
++              print(f"FINDING GW1 pod on beta fetches http://[{target}]/ (its node is a client): {pod_exec('beta', f'wget -T 4 -qO- http://[{target}]/')}")
++              print(f"FINDING GW1 counters after beta's pod: {state()}")
++
++
+           with subtest("a NodePort does not answer on the gateway's public IPv4 (D69)"):
+               overrides = json.dumps({"spec": {"nodeSelector": {"kubernetes.io/hostname": "alpha"}}})
+               kubectl(f"run web --restart=Never --image=busybox:1.36.1 --image-pull-policy=Never --overrides='{overrides}' -- httpd -f -p 8080")
+diff --git a/lib/gateway/tests/vm/kube-router.nix b/lib/gateway/tests/vm/kube-router.nix
+index ce184e1..d0084a9 100644
+--- a/lib/gateway/tests/vm/kube-router.nix
++++ b/lib/gateway/tests/vm/kube-router.nix
+@@ -523,6 +523,59 @@ in
+                   check(status != 0 and "allowed sources" in out, "control: admission refuses a range outside the allowed sources", out.strip())
+               print("ROUTER_KUBE_H21_OK")
+ 
++          with subtest("review probe X-5 and GW-4: forged sources from a fabric zone; the servers zone and a labelled pod"):
++              def pod_ns(node, ip):
++                  name = node.succeed(f"for ns in $(ip netns list | awk '{{print $1}}'); do ip -n $ns -4 -o addr 2>/dev/null | grep -F ' {ip}/' >/dev/null && echo $ns; done; true").strip()
++                  return name
++
++              def into_pod(node, ip, src, send):
++                  ns = pod_ns(node, ip)
++                  node.execute("systemctl stop px5 2>/dev/null; systemctl reset-failed px5 2>/dev/null; rm -f /tmp/px5")
++                  node.succeed(f"systemd-run --unit=px5 $(command -v ip) netns exec {ns} $(command -v tcpdump) -pUni eth0 -w /tmp/px5 'src host {src} and dst host {ip}'")
++                  node.wait_until_succeeds("test -s /tmp/px5", timeout=20)
++                  send()
++                  node.execute("sleep 2; systemctl stop px5")
++                  return [line for line in node.succeed("tcpdump -nr /tmp/px5 2>/dev/null || true").splitlines() if line.strip()]
++
++              def forged(src, dst):
++                  def send():
++                      client.execute(f"ip addr add {src}/32 dev lo; ping -c 2 -W 1 -I {src} {dst}; nc -z -w 2 -s {src} {dst} 8080; ip addr del {src}/32 dev lo")
++                  return send
++
++              def real(dst):
++                  return lambda: client.execute(f"ping -c 2 -W 1 {dst}; nc -z -w 2 {dst} 8080")
++
++              for node, name in [(beta, "beta"), (alpha, "alpha")]:
++                  other = "alpha" if name == "beta" else "beta"
++                  target = pod4(name)
++                  try:
++                      opened = pod4("open-" + name)
++                      print(f"FINDING X5 before: home_reaches labelled pod on {name}: {home_reaches(opened, 'probe before')}")
++                      seen = into_pod(node, opened, CLIENT4, lambda: print(client.execute(f"curl -s --max-time 6 -o /dev/null -w '%{{http_code}}' http://{opened}:8080/")))
++                      print(f"FINDING X5 control first: home client, real source, curl to the labelled pod on {name}: {len(seen)} packets inside the pod")
++                      seen = into_pod(node, target, CLIENT4, real(target))
++                      print(f"FINDING X5 home client, real source, to the unlabelled pod on {name}: {len(seen)} packets inside the pod")
++                      for what, src in [(f"a pod address of {other}", pod4(other)), (f"the labelled pod of {name}", pod4("open-" + name)), ("a servers-zone address 192.168.1.77", "192.168.1.77")]:
++                          seen = into_pod(node, target, src, forged(src, target))
++                          print(f"FINDING X5 home client forging {what} ({src}) to the unlabelled pod on {name}: {len(seen)} packets inside the pod: {seen[:3]}")
++                      seen = into_pod(node, opened, CLIENT4, real(opened))
++                      print(f"FINDING X5 control after: home client, real source, to the labelled pod on {name}: {len(seen)} packets inside the pod")
++                      print(f"FINDING X5 after: home_reaches labelled pod on {name}: {home_reaches(opened, 'probe after')}")
++                      diag = client.execute(f"ip route get {opened}; ip -4 addr show dev lo; ip neigh; curl -sv --max-time 6 -o /dev/null http://{opened}:8080/ 2>&1 | tail -n 6")[1]
++                      print(f"FINDING X5 diag client after forging ({name}): {diag!r}")
++                      for peer in [alpha, beta]:
++                          print(f"FINDING X5 diag {peer.name} reaches the labelled pod {opened}: {peer.execute(f'curl -s --max-time 6 -o /dev/null -w %{{http_code}} http://{opened}:8080/')}")
++                      alpha_diag = alpha.execute("nft list ruleset | grep -E 'counter packets [1-9][0-9]* .*(drop|reject)' | tail -n 30; conntrack -L 2>/dev/null | grep -F " + CLIENT4 + " | tail -n 8; ip neigh | grep -F 192.168.10. ")[1]
++                      print(f"FINDING X5 diag alpha: {alpha_diag!r}")
++                      client.execute("sleep 40")
++                      print(f"FINDING X5 40 s later: home_reaches labelled pod on {name}: {home_reaches(opened, 'probe later')}")
++                  except Exception as error:
++                      print(f"FINDING X5 probe error on {name}: {error}")
++              for name in NODES:
++                  status, out = router.execute(f"ip route replace {pod4('open-' + name)}/32 via 192.168.1.1; curl -s --max-time 4 -o /dev/null -w '%{{http_code}}' http://{pod4('open-' + name)}:8080/")
++                  print(f"FINDING GW4 a host of the servers zone (fabric = false) to the LABELLED pod on {name}: rc={status} {out!r}")
++
++
+           with subtest("DHCPv4 and the zone's resolver answer through both firewalls"):
+               out = client.succeed("busybox udhcpc -i eth1 -n -q -f -t 5 -T 2 -s /run/current-system/sw/bin/true 2>&1")
+               print(f"FINDING udhcpc on the home zone:\n{out.rstrip()}")
+diff --git a/lib/kube-cluster/tests/vm/hostile.nix b/lib/kube-cluster/tests/vm/hostile.nix
+index 3c47852..76b3419 100644
+--- a/lib/kube-cluster/tests/vm/hostile.nix
++++ b/lib/kube-cluster/tests/vm/hostile.nix
+@@ -1071,6 +1071,93 @@ in {
+             closed = seconds_until(outsider, f"! nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
+             verdict("K05d the pod on alpha refuses the outsider again once the namespace label is gone", closed is not None, f"refused after {closed} s")
+ 
++        with subtest("review probe: forged sources, the deny annotation, the tables"):
++            def finding(key, detail):
++                print(f"FINDING {key}: {detail}")
++
++            def ns_capture(node, unit, pod, expr):
++                prefix = pod_netns(node, pod)
++                node.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
++                node.succeed(f"systemd-run --unit={unit} $(command -v ip) {prefix[3:]} $(command -v tcpdump) -pUni eth0 -w /tmp/{unit} '{expr}'")
++                node.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
++
++            # X-1: an outsider on the node LAN forges a member or pod source
++            hostile4, _ = pod_ips("hostile")
++            outsider.succeed(f"ip route replace {web4}/32 via {underlay['alpha']}")
++            cases = [
++                ("alpha", "hostile-alpha", alpha_pod4, [("its real source", outsider_ip), ("beta's fabric address", fabric["beta"]["ipv4"]), ("alpha's fabric address", fabric["alpha"]["ipv4"]), ("a pod address of beta", hostile4), ("the pod's own address", alpha_pod4)]),
++                ("beta", "web", web4, [("its real source", outsider_ip), ("alpha's fabric address", fabric["alpha"]["ipv4"]), ("a pod address of alpha", alpha_pod4), ("a pod address of beta", hostile4)]),
++            ]
++            for node_name, pod, target, sources in cases:
++                node = alpha if node_name == "alpha" else beta
++                for what, src in sources:
++                    try:
++                        ns_capture(node, "probe-x1", pod, f"src host {src} and dst host {target}")
++                        if src != outsider_ip:
++                            outsider.succeed(f"ip addr add {src}/32 dev lo")
++                        outsider.execute(f"ping -c 2 -W 1 -I {src} {target}; nc -z -w 2 -s {src} {target} 8080; echo probe | timeout 2 nc -u -s {src} {target} 9999")
++                        if src != outsider_ip:
++                            outsider.succeed(f"ip addr del {src}/32 dev lo")
++                        seen = captured(node, "probe-x1")
++                        finding(f"X1 outsider forging {what} ({src}) to pod {pod} on {node_name}", f"{len(seen)} packets inside the pod: {seen[:4]}")
++                    except Exception as error:
++                        finding(f"X1 {what} to {pod}", f"probe error {error}")
++            # control: the capture sees a real-source packet once the pod is open
++            alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside=allow")
++            seconds_until(outsider, f"nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
++            ns_capture(alpha, "probe-x1", "hostile-alpha", f"src host {outsider_ip}")
++            outsider.execute(f"ping -c 2 -W 1 {alpha_pod4}")
++            finding("X1 control: real source, namespace labelled", f"{len(captured(alpha, 'probe-x1'))} packets inside the pod")
++            alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside-")
++            alpha.succeed("sleep 20")
++
++            # KUBE-1: service.cilium.io/src-ranges-policy=deny
++            for annotated in [False, True]:
++                name = "web-deny" if annotated else "web-plain"
++                svc = {
++                    "apiVersion": "v1",
++                    "kind": "Service",
++                    "metadata": {"name": name, "annotations": {"service.cilium.io/src-ranges-policy": "deny"} if annotated else {}},
++                    "spec": {
++                        "type": "LoadBalancer",
++                        "externalTrafficPolicy": "Local",
++                        "selector": {"app": "web"},
++                        "ports": [{"port": 8082 if annotated else 8083, "targetPort": 8080}],
++                        "loadBalancerSourceRanges": [fabric["beta"]["ipv4"] + "/32"],
++                    },
++                }
++                code, out = alpha.execute(f"echo '{json.dumps(svc)}' | {KUBECTL} apply -f - 2>&1")
++                finding(f"KUBE1 admission of Service {name} (annotation={annotated})", f"rc={code} {out.strip()[:300]}")
++                if code != 0:
++                    continue
++                port = alpha.succeed(f"{KUBECTL} get svc {name} -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
++                alpha.succeed(f"{KUBECTL} label --overwrite pod web clan.lol/outside=allow")
++                opened = seconds_until(mallory, f"nc -z -w 3 -s {fabric['mallory']['ipv4']} {fabric['beta']['ipv4']} {port}", limit=60, interval=3)
++                finding(f"KUBE1 mallory (outside the ranges) to NodePort {port} of {name} on beta, backend labelled", f"connected after {opened} s" if opened is not None else "never connected in 60 s")
++                code, _ = outsider.execute(f"nc -z -w 3 {underlay['beta']} {port}")
++                finding(f"KUBE1 outsider to NodePort {port} of {name} on beta's underlay address", f"rc={code}")
++                alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
++                alpha.succeed(f"{KUBECTL} delete svc {name}")
++
++            # KUBE-2: can the agent load a policy from a file?
++            _, out = alpha.execute(f"{KUBECTL} -n kube-system exec ds/cilium -c cilium-agent -- cilium-agent --help 2>&1 | grep -i -A1 'static-cnp\\|policy-default-local\\|enable-policy ' ")
++            finding("KUBE2 cilium-agent flags", out.strip()[:600])
++
++            # X-6: nftables.service stops while everything else runs
++            ports = "179,2379,2380,6443,10250,10257,10259,4240"
++            before = scan(outsider, underlay["alpha"], ports=ports)
++            alpha.succeed("systemctl stop nftables")
++            _, tables = alpha.execute("nft list tables")
++            _, units = alpha.execute("systemctl is-active frr ${distro} haproxy ifstate; sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding")
++            after = scan(outsider, underlay["alpha"], ports=ports)
++            finding("X6 after 'systemctl stop nftables' on alpha", f"tables left: {tables.split()}; units and sysctls: {units.split()}; open to the outsider before: {before}; after: {after}")
++            outsider.execute(f"ip route replace {fabric['beta']['ipv4']}/32 via {underlay['alpha']}")
++            code, _ = outsider.execute(f"ping -c 2 -W 1 {fabric['beta']['ipv4']}")
++            finding("X6 outsider pings beta's fabric address through alpha with alpha's tables gone", f"rc={code}")
++            alpha.succeed("systemctl start nftables")
++            tables_on(alpha)
++
++
+         print("HOSTILE SUMMARY")
+         for key, safe, detail in RESULTS:
+             print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))

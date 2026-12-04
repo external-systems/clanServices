@@ -1,0 +1,41 @@
+# tooling-probe full run (passed 99 s)
+HOSTILE SAFE Z01 a closed port refuses: port 2323 against port 22
+HOSTILE CONTROL OK   Z01 a closed port refuses
+HOSTILE FINISH OK: 1 verdict(s), each with a working control
+FINDING TOOL4 controlled verdict: hostile_finish passed
+FINDING TOOL4 zero verdicts: hostile_finish failed as wanted: hostile_finish: zero verdicts ran: the suite proved nothing
+HOSTILE SAFE Z02 no control given:
+HOSTILE CONTROL NONE Z02 no control given missing
+FINDING TOOL4 verdict without control: hostile_finish failed as wanted: hostile_finish: verdict(s) without a positive control: ['Z02 no control given']
+HOSTILE SAFE Z03 control cannot work:
+HOSTILE CONTROL FAIL Z03 control cannot work
+FINDING TOOL4 dead control (0 packets proves nothing): hostile_finish failed as wanted: hostile_finish: positive control(s) did not work, so their verdicts prove nothing: ['Z03 control cannot work']
+HOSTILE GAP  Z04 a real gap:
+HOSTILE CONTROL OK   Z04 a real gap
+FINDING TOOL4 gap: hostile_finish failed as wanted: hostile_finish: 1 gap(s): ['Z04 a real gap']
+HOSTILE SAFE Z05 control raises:
+HOSTILE CONTROL FAIL Z05 control raises raised RequestedAssertionFailed('command `false` failed (exit code 1)')
+FINDING TOOL4 control raised: hostile_finish failed as wanted: hostile_finish: positive control(s) did not work, so their verdicts prove nothing: ['Z05 control raises']
+HOSTILE SAFE Z06 not in the contract:
+HOSTILE CONTROL OK   Z06 not in the contract
+FINDING TOOL4 id no clause names, clause without verdict: hostile_finish failed as wanted: hostile_finish: clause id(s) with no verdict in this run: ['Z07']; verdict id(s) that no clause names: ['Z06']
+FINDING TOOL7 soft_checks with zero check() calls: passed
+FINDING TOOL7 holds_for(box, 'false', 0): passed, the command that always fails never ran
+FINDING TOOL7 soft_checks_strict zero checks: failed as wanted: no checks at all: no check ran
+FINDING TOOL7 holds_for_strict('false', 0): failed as wanted: RequestedAssertionFailed
+FINDING TOOL7 holds_for_strict('true', 2 s): 3 checks
+FINDING TOOL1 delta ran
+TOOLING_PROBE_OK
+
+# broken run TOOLING_PROBE_BREAK=1: result.txt = failed 34 
+tooling-probe> !!! Test "delta: a phase that fails when it runs" failed with error: "delta is broken on purpose"
+
+# partial run TOOLING_PROBE_BREAK=1 VM_PHASES=alpha: result.txt = passed 34 
+  tooling-probe> subtest: alpha: a verdict with a working control passes
+  tooling-probe> test script finished in 9.13s
+VM_PHASES: only the subtests that name one of ['alpha']
+PHASE SKIPPED (VM_PHASES): beta: every dishonest shape fails the kernel
+PHASE SKIPPED (VM_PHASES): gamma: today's helpers pass with zero checks
+PHASE SKIPPED (VM_PHASES): delta: a phase that fails when it runs
+TOOLING_PROBE_OK
+vm-test: tooling-probe passed (34s)

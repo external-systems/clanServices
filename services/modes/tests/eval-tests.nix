@@ -165,6 +165,9 @@
     )
     baseInventory) "deck";
 in {
+  # One whole configuration per machine evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [deck server plain];
+
   mechanism = {
     # One manager per boot (netif N52, I12): the booted mode is kept in
     # /run/netif/mode, and a switch into another mode's configuration
@@ -299,6 +302,42 @@ in {
     };
     # A NetworkManager mode: one profile per plain wired link, iwd as
     # the Wi-Fi backend, and none of what runs beside IfState.
+    # DP-N7, DP-N9, DP-N11: an IfState link's policy in a NetworkManager
+    # mode. Explicit MTUs, stable IPv6 addresses, the lease default by
+    # the dispatcher hook, the per-link sysctl baseline, and the
+    # pre-switch check that compares managers.
+    test_networkManagerLinkPolicy = let
+      inherit (deck.networking.networkmanager.ensureProfiles.profiles.netif-enp1s0) ipv6 ethernet;
+    in {
+      expr = {
+        inherit ethernet;
+        ipv6 = removeAttrs ipv6 ["method" "route-metric"];
+        hook = builtins.length (lib.filter (script: lib.hasInfix "netif-nm-lease-default" "${script.source}") deck.networking.networkmanager.dispatcherScripts);
+        sysctl = lib.filterAttrs (key: _: lib.hasInfix ".enp1s0." key) deck.boot.kernel.sysctl;
+        managerCheck = lib.hasInfix "/run/netif/manager" deck.system.preSwitchChecks.netif-mode;
+        managerFile = lib.filter (lib.hasInfix "/run/netif/manager") deck.systemd.tmpfiles.rules;
+      };
+      expected = {
+        ethernet.mtu = "1500";
+        ipv6 = {
+          addr-gen-mode = "eui64";
+          ip6-privacy = "0";
+          mtu = "1500";
+          never-default = "false";
+        };
+        # enp1s0 owns the IPv4 default by DHCP
+        hook = 1;
+        sysctl = {
+          "net.ipv4.conf.enp1s0.arp_announce" = 2;
+          "net.ipv4.conf.enp1s0.arp_ignore" = 1;
+          "net.ipv6.conf.enp1s0.accept_ra_min_hop_limit" = 64;
+          "net.ipv6.conf.enp1s0.accept_ra_mtu" = 0;
+          "net.ipv6.conf.enp1s0.accept_ra_rt_info_max_plen" = 0;
+        };
+        managerCheck = true;
+        managerFile = ["f /run/netif/manager 0644 root root - networkmanager"];
+      };
+    };
     test_networkManagerModeProfiles = {
       expr = {
         profiles = builtins.attrNames deck.networking.networkmanager.ensureProfiles.profiles;
@@ -324,6 +363,10 @@ in {
           method = "auto";
           route-metric = "100";
           never-default = "false";
+          # DP-N7: no lease route (the dispatcher hook adds the
+          # default); the link owns the default, so lease DNS is used
+          ignore-auto-routes = "true";
+          ignore-auto-dns = "false";
         };
         wifi = "iwd";
         dns = "systemd-resolved";

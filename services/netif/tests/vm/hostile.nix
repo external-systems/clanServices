@@ -1,5 +1,5 @@
 # netif-hostile: hostile neighbours on the links of a netif machine
-# (specs/netif.md N46-N50; specs/design-netif.md §6). Hermetic: test
+# (specs/netif.md N46-N50; specs/netif.md). Hermetic: test
 # VLANs only, no real network.
 #
 #   gw        192.168.1.1, 2001:db8:1::1: the real gateway (VLAN 1)
@@ -30,7 +30,7 @@
 # the suite as a gap does (SPEC.md H19).
 #
 # `info(...)` lines report behaviour that a later step of the design
-# closes (specs/design-netif.md §8). Each names its step. That step
+# closes (specs/netif.md). Each names its step. That step
 # turns the line into a verdict; until then it never fails the suite.
 # `FINDING` lines record how the baseline reaches each link (P3, P10).
 {
@@ -235,24 +235,10 @@ in {
   testScript = ''
     import json
 
-    ${import ../../../../tests/suite-lib.nix}
 
-    RESULTS = []
-    CONTROLS = []
-    # a boot link of the VM that no instance declares (design §3.4
+    # a boot link of the VM that no instance declares (specs/routed-fabric.md
     # residual, closed by the transaction: N51)
     UNDECLARED_AT_BOOT = "eth0"
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict group is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def info(key, detail):
@@ -367,7 +353,7 @@ in {
     # address from one, and the reverse-path check (H14) needs it.
     attacker.succeed(
         "systemd-run --unit rogue-side dnsmasq --keep-in-foreground --interface=eth2 --bind-interfaces"
-        " --dhcp-range=198.51.100.100,198.51.100.150,255.255.255.0,10m --dhcp-leasefile=/run/rogue-side.leases --pid-file=/run/rogue-side.pid"
+        " --dhcp-range=198.51.100.100,198.51.100.150,255.0.0.0,10m --dhcp-leasefile=/run/rogue-side.leases --pid-file=/run/rogue-side.pid"
         " --dhcp-option-force=121,0.0.0.0/1,198.51.100.66,128.0.0.0/1,198.51.100.66,192.168.1.1/32,198.51.100.66"
         " --dhcp-option-force=249,0.0.0.0/1,198.51.100.66,128.0.0.0/1,198.51.100.66"
         " --dhcp-option-force=33,203.0.113.9,198.51.100.66"
@@ -461,7 +447,12 @@ in {
         control("H09-H12 the rogue lease is on eth2", side.startswith("198.51.100.1") and side in leases, f"{side}; server: {leases}")
         routes = victim.succeed("ip -4 route show table all dev eth2 | grep -v '^local\\|^broadcast' || true").strip()
         out = " | ".join(victim.succeed(f"ip route get {target}").strip() for target in ["203.0.113.9", "192.168.1.1", "10.200.0.1"])
-        only_connected = [line for line in routes.splitlines() if not line.startswith("198.51.100.0/24")] == []
+        # DP-N7: the only route of the lease is the host route to its server
+        only_connected = [line for line in routes.splitlines() if not line.startswith("198.51.100.66 ")] == []
+        mask = victim.succeed("ip -4 -o addr show dev eth2 | awk '{print $4}'").strip()
+        wide = victim.succeed("ip route get 198.200.0.1").strip()
+        control("H24 the rogue lease carries a /8 mask", mask.endswith("/8"), mask)
+        verdict("H24 the mask of a lease is no route: an address of the rogue's /8 does not leave by the lease link", "eth2" not in wide and "198.0.0.0/8" not in routes, f"{wide}; routes on eth2: {routes!r}")
         verdict("H09 classless routes of a lease (option 121: two /1 and the gateway's /32) are not installed", only_connected and "eth2" not in out, f"routes on eth2: {routes!r}; {out}")
         verdict("H10 static routes of a lease (options 33, 249) are not installed", "203.0.113.9" not in routes and only_connected, routes)
         mtu = victim.succeed("cat /sys/class/net/eth2/mtu").strip()
@@ -544,11 +535,11 @@ in {
         attacker.succeed("ping -c 2 -W 1 192.168.1.2")
         attacker.succeed(
             "python3 -c \"from scapy.all import *; "
-            "sendp(Ether(dst=getmacbyip('192.168.1.2'))/IP(src='198.51.100.10', dst='192.168.1.2')/ICMP(), iface='eth1', count=3, verbose=0)\""
+            "sendp(Ether(dst=getmacbyip('192.168.1.2'))/IP(src='198.51.100.66', dst='192.168.1.2')/ICMP(), iface='eth1', count=3, verbose=0)\""
         )
         seen = captured("h14")
         control("H14 an honest echo is answered", "192.168.1.2 > 192.168.1.66" in seen, seen.strip()[-300:])
-        verdict("H14 a packet with a source of another link gets no answer (reverse path)", "> 198.51.100.10" not in seen, seen.strip().replace("\n", " | ")[-300:])
+        verdict("H14 a packet with a source of another link gets no answer (reverse path)", "> 198.51.100.66" not in seen, seen.strip().replace("\n", " | ")[-300:])
 
     with subtest("an ARP question for the address of another link (H19)"):
         def ask(address):
@@ -642,7 +633,7 @@ in {
         default_route = victim.succeed("resolvectl default-route enxdock").strip()
         mtu = victim.succeed("cat /sys/class/net/enxdock/mtu").strip()
         redirects = [sysctl(victim, "ipv4/conf/enxdock/accept_redirects"), sysctl(victim, "ipv6/conf/enxdock/accept_redirects")]
-        extra = [line for line in routes.split("; ") if not line.startswith(("10.9.0.0/24", "default via 10.9.0.1"))]
+        extra = [line for line in routes.split("; ") if not line.startswith(("10.9.0.1 ", "default via 10.9.0.1"))]
         verdict("H18a a hot-plugged link takes the router at its metric and no other route", extra == [] and "metric 200" in routes, routes)
         verdict("H18b a hot-plugged link's DNS is no default route while a declared link has DNS", default_route.endswith("no"), default_route)
         verdict("H18c a hot-plugged link keeps its MTU and takes no redirects", mtu == "1500" and " mtu " not in routes + " " and redirects == ["0", "0"], f"mtu {mtu} redirects {redirects}")
@@ -686,7 +677,7 @@ in {
         verdict("H20 no redirect and no source route on any link (declared, guest port, hot-plug, veth, bridge, WireGuard)", bad == "", f"links: {' '.join(links)}; not 0: {bad}")
         # I8: router advertisements only where declared. Allowed: `ral`,
         # hot-plug links, and links that exist before systemd-sysctl runs
-        # and that nobody declares (the measured residual of design §3.4:
+        # and that nobody declares (the measured residual of specs/routed-fabric.md:
         # `default` cannot reach them and the RA keys have no glob). `all`
         # has no effect on a link for IPv6.
         taking = {}
@@ -708,15 +699,7 @@ in {
         control("H20 an undeclared boot link set to take RAs by hand is seen taking them", planted == "1", planted)
         verdict("H20 the next transaction turns RAs off on an undeclared boot link", after == "0", f"{UNDECLARED_AT_BOOT}: {planted} -> {after}")
 
-    print("HOSTILE SUMMARY")
-    for key, safe, detail in RESULTS:
-        print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-    for key, worked, detail in CONTROLS:
-        print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-    gaps = [key for key, safe, _ in RESULTS if not safe]
-    failed = [key for key, worked, _ in CONTROLS if not worked]
-    assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-    assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+    hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/netif/tests/vm/hostile.nix" or [])})
     print("NETIF_HOSTILE_OK")
   '';
 }

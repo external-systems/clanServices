@@ -28,11 +28,11 @@ design is frozen for the 0.1.x release.
   `flakeModules.vmTests`). VM suites never enter `checks` or CI; `checks`
   stays a lightweight static gate.
 - **Where suites live.** Each service registers its suites in its
-  `flake-module.nix` (45 in all); `flake-parts/clan-tests.nix` wraps each in
+  `flake-module.nix` (57 in all); `flake-parts/clan-tests.nix` wraps each in
   clan-core's `clanTest` and hands it to `vmTests.tests`. k3s and RKE2
   suites that test one contract share a body in
   `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join`, `ha`,
-  `data-plane`, `clustermesh`, `clustermesh-nodeport`, `external`,
+  `data-plane`, `hostile`, `clustermesh`, `clustermesh-nodeport`, `external`,
   `selective`); the files under `services/{k3s,rke2}/tests/vm/` are thin
   wrappers that pass `distro`, and every distro difference is an explicit
   branch in the shared body.
@@ -88,14 +88,31 @@ design is frozen for the 0.1.x release.
   (`flake-parts/clan-tests.nix` puts a filter in front of the test
   script). It is read only by an impure evaluation, so it needs
   `--rebuild`; unset, the suite derivation is unchanged. A phase-only
-  run proves the phase, not the suite: run the whole suite once at the
-  end. The gateway suites' `phases` argument (`nat-gateway`,
+  run proves the phase, not the suite: the runner records it as
+  `PARTIAL`, never as a pass, and `vm-test --all` exits non-zero with
+  one. Run the whole suite once at the end. A skipped body does not run
+  at all, also when it holds a `try:` or a `finally:`; write the body
+  on the lines after its `with`. The gateway suites' `phases` argument (`nat-gateway`,
   `-failover`, `-hostile`) is a different thing: it picks the suite.
 - **Soft checks.** Checks that do not depend on each other collect their
   failures and fail once at the end, so one run shows every broken
   check: `with soft_checks("label") as check:` then
-  `check(ok, "what", detail)` (`tests/suite-lib.nix`). The hostile
-  suites do the same with their `verdict` and `control` lists. Keep a
+  `check(ok, "what", detail)` (`tests/suite-lib.nix`). A block in
+  which no check ran fails.
+- **Verdicts, controls and facts.** One kernel for every suite, at the
+  top of every test script (no import): `verdict(key, safe)` for "this
+  cannot happen", `control(key, worked)` for its positive control (the
+  same path works for the actor that is allowed), `fact(key, ok)` for
+  "this works". `hostile_finish()` judges them: zero verdicts, a gap, a
+  failed fact, a control that did not work and a verdict without a
+  control all fail. A key starts with its id (`K05`, `K01/K02`,
+  `F05..F07`); `tests/contract.nix` maps each id to a clause of the
+  contract, and `checks.contract` reads the suite files against it
+  without a boot.
+- **The suite end.** Every suite ends with a check that no daemon
+  aborted on a machine that is up (a core dump, an FRR assertion, a
+  distro `Unknown flag`, a Cilium panic). A suite that aborts a daemon
+  on purpose says so first: `expect_daemon_abort(r"<pattern>")`. Keep a
   hard `assert` where a later step needs the state that a check proves.
 - **Pipes.** Test scripts read whole streams: `cmd | grep PAT >/dev/null`,
   never `grep -q`, whose early exit kills the writer with SIGPIPE under the
@@ -175,8 +192,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 
 ## Current suites
 
-- **Every suite is native** (D72, round 53): Cilium tunnel mode and
-  `wireguard-mesh` were removed, so every cluster suite runs on
+- **Every suite is native** (D72): every cluster suite runs on
   `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
   `join` a spine and a leaf on a netif underlay (the former `join-netif`
   folded in, D78), `ha` and `decider` two spines and a leaf (`ha`: the
@@ -279,10 +295,9 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   LB replica rules (default min(3, eligible), positive ≤ eligible,
   required anti-affinity); auto choosing internal when capable else
   nodePort; unsupported/no-method eval negatives; ETP Local on every
-  method. VM proof: `<distro>-clustermesh-external`
-  (`<DISTRO>_CLUSTERMESH_EXTERNAL_OK`) for k3s and RKE2.
+  method. The external exposure and its suites were removed in part 2.
 - **Roles and switches:** exactly two topology roles — `leaf` and
-  `spine` (D59, renamed from round 16's member/hub); plus the orthogonal
+  `spine` (D59); plus the orthogonal
   per-machine `access` switch (`member` default,
   `client`, `admin`) — no `router` role,
   no default-role model. Isolation per access level (client pod-route
@@ -294,16 +309,14 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   and NO member-facing DNS assertions — member DNS is day-2 (D22 amended
   2026-10-25).
 - **Network facts and diagrams (D57):** deep evaluation, JSON
-  serializability, versioned/secret-free/read-only schema (version 2 per
-  D59), parity with
-  exports and functional renders, dynamic-state labeling, and one
-  consumer-owned nix-topology wrapper build producing SVGs without a
-  nix-topology dependency in clanServices.
-- PKI rotation, fake CCM, GitOps SSA no-op handoff, distroDefaults, RKE2
-  CIS, and control-domain/read-only credential behavior.
-
-Retired: Gateway/QUIC/Flux-controller/external-dns/OpenEBS/KubeVirt/Multus/
-Sealed-Secrets suites. Reserved: MCS-API and upstream-kubernetes suites.
+  serializability, versioned/secret-free/read-only schema (version 1), parity with
+  exports and functional renders, and dynamic-state labeling (nix-unit).
+  Planned: a consumer-owned nix-topology wrapper build producing SVGs
+  without a nix-topology dependency in clanServices.
+- RKE2 CIS (`rke2-cis`) and the PKI sync (`rke2-single`).
+- Planned, no suite yet: PKI rotation, a fake CCM, the GitOps SSA no-op
+  handoff, control-domain and read-only credential
+  behaviour, MCS-API and the upstream `kubernetes` distro.
 
 ## Status evidence
 
@@ -315,29 +328,27 @@ flat underlay; transit tunnels (`routed-fabric-transit`,
 owner border through its own tunnel and the reply returns by it, the
 fabric's own traffic never uses the tunnel, outside traffic to a fabric
 address, past the owner or with our own source is dropped and counted,
-the MSS fits the tunnel; SPEC.md round 69, D77); the fabric's guard against an outsider on the underlay and a
+the MSS fits the tunnel; D77); the fabric's guard against an outsider on the underlay and a
 rogue member (`hostile-fabric`, `HOSTILE_FABRIC_OK`: every verdict has a
 positive control that runs the attack without the guard or shows its
-packets arrive; SPEC.md round 62, D73); the cluster against an
+packets arrive; D73); the cluster against an
 outsider on the node LAN, a fabric leaf outside the cluster, a pod and
 a local user (`k3s-hostile`, `rke2-hostile`, `<DISTRO>_HOSTILE_OK`: no
-gap, every verdict group with a working positive control; SPEC.md round
-63, D74); a netif machine against a hostile LAN neighbour
+gap, every verdict group with a working positive control; D74); a netif machine against a hostile LAN neighbour
 (`netif-hostile`, `NETIF_HOSTILE_OK`: no open port, no redirect or
 source route on any link, no answer to a spoofed source, every verdict
 group with a working positive control; the RA verdicts that netif step
-2 closes are `info` lines; SPEC.md round 64, `specs/netif.md` N47). NAT sites and route-filter negatives are planned, see
-[Data-plane hardening](../plans/data-plane-hardening.md);
+2 closes are `info` lines; `specs/netif.md` N47);
 k3s/RKE2 single/join/HA and native data planes; and the native,
 selective and external ClusterMesh variants. Since D72 the tunnel
 variants are gone; `<distro>-clustermesh-nodeport` carries the
 NodePort exposure on the fabric. The moved, merged and ported suites
 need a new run. The selective proofs
 include symmetric A↔B and B↔C edges, non-transitive A/C global-Service
-isolation, and dual-stack route isolation on non-transit leaves. SPEC.md §7
-records the final runs and remains the status authority. A VM-proven status
+isolation, and dual-stack route isolation on non-transit leaves. The
+status authority is `specs/data-plane-contract.md` and the area files
+under `specs/`. A `proven` status
 names its test file and a unique `*_OK` marker that the test prints.
 Run logs land in `.vm-tests/<suite>/` and are never committed.
 
-The imported baseline and BIRD checkpoint `2995ac3` (5 green / 7 red) are
-legacy evidence only. No full-mesh fabric suite exists or is required.
+No full-mesh fabric suite exists or is required.

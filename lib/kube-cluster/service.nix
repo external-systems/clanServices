@@ -9,13 +9,14 @@
 #                   (9345) behind its own HAProxy front; joins use it
 #   serverUnit      the systemd unit of a server
 #   agentUnit       the systemd unit of an agent
-#   extraOptions    lib -> options of the role interface beside
-#                   configOverrides (rke2: `profile`)
-#   extraOwnedKeys  configOverrides keys owned by a typed option
+#   extraOptions    lib -> the distro's own options of the role
+#                   interface (rke2: `profile`)
+#   clusterInitKey  true: the distro reads `cluster-init` in its
+#                   config.yaml (k3s; rke2 logs "Unknown flag")
 #   corednsHelmValuesMessage
 #                   why `coredns.helmValues` is refused
 #   imagesPackage   {package, arch} -> the distro's airgap image tarball
-#   disabledAddons  settings -> the distro add-ons to disable
+#   disabledAddons  the distro's packaged add-ons, all disabled (DP-K15)
 #   serverConfig    {settings, resolvedCidrs} -> the distro's own keys
 #                   of a server's config.yaml
 #   agentConfig     {settings} -> the distro's own keys of an agent's
@@ -32,6 +33,16 @@
   ...
 }: let
   kube = import ./. {inherit lib;};
+  # `flag = "value"` with the flags of an allowlist only.
+  flagSet = option: allowed:
+    lib.types.addCheck (lib.types.attrsOf lib.types.str) (
+      value:
+        !builtins.isAttrs value
+        || (let
+          refused = lib.filter (flag: !lib.elem flag allowed) (builtins.attrNames value);
+        in
+          refused == [] || throw "${name}: ${option} does not take ${lib.concatStringsSep ", " refused}. Allowed flags (lib/kube-cluster/flags.nix): ${lib.concatStringsSep ", " allowed}")
+    );
   modeScope = import ../mode-scope.nix {inherit lib;};
   inherit (distro) name;
   dataDir = "/var/lib/rancher/${name}";
@@ -115,16 +126,41 @@
       }
     ];
 
+    # No free-form distro config (DP-K12): there is no `configOverrides`.
+    # The two argument lists an operator needs take allowlisted flags
+    # only, so no option can switch a guard off as a side effect.
     options =
       distro.extraOptions lib
       // {
-        configOverrides = lib.mkOption {
-          type = lib.types.attrs;
+        kubelet.args = lib.mkOption {
+          type = flagSet "kubelet.args" kube.flags.kubelet;
           default = {};
+          example = {
+            max-pods = "250";
+            system-reserved = "cpu=500m,memory=1Gi";
+          };
           description = ''
-            Extra top-level keys merged last into
-            `/etc/rancher/${name}/config.yaml`. Use sparingly — most
-            customization should go through the typed options above.
+            Kubelet flags of this machine, as `flag = "value"`. Only the
+            flags of `lib/kube-cluster/flags.nix` are accepted: sizing,
+            reservation, eviction, image garbage collection, log rotation
+            and resource managers. A flag that touches authentication,
+            ports, the node's identity, the cloud provider or the node's
+            shutdown is refused: the service owns those.
+          '';
+        };
+        apiServer.args = lib.mkOption {
+          type = flagSet "apiServer.args" kube.flags.apiServer;
+          default = {};
+          example = {
+            oidc-issuer-url = "https://id.example.com";
+            oidc-client-id = "kubernetes";
+          };
+          description = ''
+            API server flags, as `flag = "value"`, added after the
+            service's own. Only the flags of `lib/kube-cluster/flags.nix`
+            are accepted: OIDC sign-in, request limits and tolerations.
+            Admission, audit, authorization and the Service ranges belong
+            to the service. Cluster-level: every server must agree.
           '';
         };
       };
@@ -200,6 +236,19 @@
         machineName = name;
       }
       != null;
+    # DP-F21: the `client` and `admin` leaves of the cluster's fabric, by
+    # their exact fabric addresses: a Service may name them. A `member`
+    # leaf is no source class.
+    leafSources = lib.unique (
+      lib.concatMap (
+        value: let
+          facts = value.node_transport or {};
+        in
+          lib.optionals (lib.elem (facts.access or "member") ["client" "admin"]) (
+            lib.optional ((facts.ipv4 or null) != null) "${facts.ipv4}/32" ++ lib.optional ((facts.ipv6 or null) != null) "${facts.ipv6}/128"
+          )
+      ) (lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports))
+    );
     fabricOrigins = lib.unique (
       lib.concatMap (value: value.fabric_origin.prefixes or []) (
         lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports)
@@ -226,7 +275,6 @@
       map (m: {
         inherit (m) machineName;
         inherit (memberAddr m.machineName) ipv4 ipv6;
-        inherit (m.settings) poolBlocks;
       })
       roleMembers
     );
@@ -380,7 +428,7 @@
     };
 
     # The cert SANs (D60) — every exported member address, the published
-    # endpoint set, the fan-in name and the external dnsName.
+    # endpoint set and the fan-in name.
     meshSans = {
       dns = meshResolved.sanDns;
       ip = meshResolved.sanIps;
@@ -421,23 +469,16 @@
         name: p:
           {
             inherit (p) blocks serviceSelector;
+            public = p.public or false;
             owner = null;
           }
-          // (
-            if dp.effectivePools ? ${name}
-            then {
-              scope = "cluster-global";
-              inherit (dp.effectivePools.${name}) delivery;
-              # D75: routed-fabric lets only the owner originate a
-              # node-bgp pool. resolvePools keeps blocks and selector
-              # only, so the owner comes from the declared pool.
-              owner = dp.effectivePools.${name}.owner or null;
-            }
-            else {
-              scope = "per-machine";
-              delivery = "node-fate-bound";
-            }
-          )
+          // {
+            inherit (dp.effectivePools.${name}) delivery;
+            # D75: routed-fabric lets only the owner originate a
+            # node-bgp pool. resolvePools keeps blocks and selector
+            # only, so the owner comes from the declared pool.
+            owner = dp.effectivePools.${name}.owner or null;
+          }
       )
       resolvedPools;
   in {
@@ -525,7 +566,7 @@
 
       # --- Per-node kube-apiserver / supervisor load balancer -------
       # EVERY node runs a local haproxy whose fronts bind loopback only
-      # (D76, specs/design-kube.md §3.6). The kubeapi FQDN resolves to
+      # (D76, specs/kube.md). The kubeapi FQDN resolves to
       # loopback via /etc/hosts, so the kubelet bootstrap, Cilium's API
       # endpoint (k8sServiceHost) and every joining server/agent all go
       # through the local LB, which balances across the servers' node
@@ -567,6 +608,31 @@
         if ownTransport != null
         then ownTransport.fabricInterfaces
         else [];
+      # DP-S1: the Cilium devices that are no fabric link of any member
+      # (`devices` is one cluster-wide list; Cilium and the source
+      # filter skip a named link a node lacks): underlay and uplink
+      # links, a CLAT link, an edge tunnel. They carry outside senders.
+      outsideDevices = let
+        fabricOfAll = lib.concatMap (facts: lib.optionals (facts != null) facts.fabricInterfaces) (lib.attrValues allTransportFacts);
+      in
+        lib.subtractLists fabricOfAll (lib.filter (device: device != "") (lib.splitString " " (ciliumProfile.devices or "")));
+      # ... and what no sender on them may claim to be: a fabric
+      # address, a member, a pod, a fabric origin.
+      insideSources = lib.unique (
+        lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts)
+        ++ lib.concatMap (
+          m: let
+            addr = memberAddr m.machineName;
+          in
+            lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
+        )
+        roleMembers
+        ++ lib.filter (c: c != null) [
+          resolvedCidrs.podCIDRv4
+          resolvedCidrs.podCIDRv6
+        ]
+        ++ fabricOrigins
+      );
 
       # haproxy backend list: one entry per server-role member, both
       # families. Servers list THEMSELVES normally and the remote
@@ -651,6 +717,30 @@
 
       manifestLabels = kube.render.mkManifestLabels {inherit instanceName;};
 
+      # DP-K7: what other services mark as off limits for pods (a NAT64
+      # translator's /96, a router's zones that are no part of the
+      # fabric), on any machine of the clan
+      offLimits = lib.unique (
+        lib.concatMap (value: (value.nat_gateway.offLimits or []) ++ (value.router.offLimits or [])) (
+          lib.attrValues (clanLib.selectExports (scope: lib.elem scope.serviceName ["nat-gateway" "router"]) exports)
+        )
+      );
+      # The guard policies: a file on every node and an API object
+      # (DP-K1, DP-K10)
+      # specs/host-services.md (DP-K20, DP-K24): what the fleet's host
+      # services ask of this cluster
+      hostServices = kube.hostServices.resolve {
+        inherit clanLib exports;
+        clusterName = instanceName;
+        members = builtins.attrNames allMembers;
+      };
+      guardPolicies = kube.render.mkGuardPolicies {
+        inherit manifestLabels offLimits;
+        outsidePolicy = settings.outsideIngress.policy;
+        inherit (hostServices) podScrapers podPorts;
+        hostEndpoints = builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints;
+      };
+
       # The kubenix bootstrap bundle (D26 layer 2, D40). Evaluated only
       # for the clusterInit node when bootstrap.apply is on.
       bundle = kube.render.mkBundle {
@@ -672,34 +762,75 @@
         k8sServicePort = haproxyKubeapiPort;
         bgp = dp.bgpBundle;
         mesh = meshResolved;
-        outsidePolicy = settings.outsideIngress.policy;
+        inherit guardPolicies;
+        # DP-K24: no Service and no pod takes a port a host service owns
+        # on a node
+        hostPorts = lib.unique (map (endpoint: endpoint.port) (builtins.filter (endpoint: endpoint.onNode && endpoint.protocol == "tcp") hostServices.endpoints));
+        # DP-K22: the Leases of the floating-ip instances whose
+        # candidates are members of this cluster
+        nodeLeases = lib.unique (
+          lib.concatMap (
+            value:
+              lib.optional ((value.floating_ip.lease or null) != null && lib.any (name: allMembers ? ${name}) (value.floating_ip.candidates or [])) {
+                name = value.floating_ip.lease;
+                nodes = builtins.filter (name: allMembers ? ${name}) value.floating_ip.candidates;
+              }
+          ) (lib.attrValues (clanLib.selectExports (scope: scope.serviceName == "floating-ip") exports))
+        );
         # D78: who may reach a Service front. The default ranges of a
         # Service without its own are the least: every member's node
         # addresses and the pod CIDRs. A Service may name more, inside
         # the allowed sources: also the fabric origins of the cluster's
         # fabric (a router's fabric zones, D79) and
         # nodePorts.allowedSources.
+        # DP-K13: the defaults name no member, so a machine that joins
+        # later changes nothing: they are the pod CIDRs. A member or a
+        # pod is translated at connect() and never judged by ranges, and
+        # with the traffic policy Local no front forwards through
+        # another member. No fabric range: it would admit every fabric
+        # member, also one that is no member of the cluster (K13).
+        # The allowed set adds what a Service may name: the members'
+        # node addresses, the `client` and `admin` leaves of the fabric
+        # (DP-F21; a `member` leaf never), the fabric's origins, the
+        # mesh peers and the declared sources.
         serviceSources =
           if settings.nodePorts.admission
           then let
-            defaults = lib.unique (
+            members =
               lib.concatMap (
                 m: let
                   addr = memberAddr m.machineName;
                 in
                   lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
               )
-              roleMembers
-              ++ lib.filter (c: c != null) [
-                resolvedCidrs.podCIDRv4
-                resolvedCidrs.podCIDRv6
-              ]
-            );
+              roleMembers;
+            defaults = lib.filter (c: c != null) [
+              resolvedCidrs.podCIDRv4
+              resolvedCidrs.podCIDRv6
+            ];
           in {
             inherit defaults;
-            allowed = lib.unique (defaults ++ fabricOrigins ++ settings.nodePorts.allowedSources);
+            allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
           }
           else null;
+        # DP-K21: a requested address lies in the pool the Service names
+        admissionPools = lib.mapAttrs' (poolName: pool:
+          lib.nameValuePair poolName {
+            inherit (pool) blocks public;
+          })
+        resolvedPools;
+        refuseHelmCharts = distro.refuseHelmCharts or false;
+        # DP-K25: a pod keeps its own address toward a pod, a fabric
+        # member and a mesh peer (the native ranges and the fabric's
+        # ranges); toward the outside it leaves with its node's address
+        nonMasqueradeCIDRs = lib.unique (
+          [
+            ciliumProfile.ipv4NativeRoutingCIDR
+            ciliumProfile.ipv6NativeRoutingCIDR
+          ]
+          ++ lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts)
+        );
+        inherit (ciliumLib) ipMasqConfigMap;
       };
 
       effectivePackage =
@@ -782,8 +913,16 @@
         healthCheckSni = kubeapiAddr;
       };
 
-      # distroDefaults (D42): the distro's own list (services/<distro>).
-      disabledAddons = distro.disabledAddons settings;
+      # Every packaged add-on of the distro is off (DP-K15); the list is
+      # the distro's own (services/<distro>).
+      inherit (distro) disabledAddons;
+      flagArgs = lib.mapAttrsToList (flag: value: "${flag}=${value}");
+      # the distro's own kubelet flags first, then the operator's
+      # allowlisted ones (`kubelet.args`)
+      kubeletArgConfig = owned:
+        lib.optionalAttrs (owned ? kubelet-arg || settings.kubelet.args != {}) {
+          kubelet-arg = (owned.kubelet-arg or []) ++ flagArgs settings.kubelet.args;
+        };
 
       # D78 (owner decision O4): the Pod Security default of every
       # namespace, and the audit policy. Real files (mode set), never
@@ -837,9 +976,8 @@
         ];
       };
 
-      # The keys the service renders; configOverrides may not set them
-      # (K14, kube.assertions.mkConfigOverrideAssertions). The distro
-      # adds its own keys (CNI off, kube-proxy and the bundled charts).
+      # The keys the service renders. The distro adds its own (CNI off,
+      # kube-proxy off, the helm controller and the cloud controller).
       ownedServerConfig =
         {
           token-file = serverTokenPath;
@@ -864,17 +1002,14 @@
           disable-kube-proxy = true;
           node-label = computedNodeLabels;
         }
-        // lib.optionalAttrs (!settings.distroDefaults.enable) {
-          disable-helm-controller = true;
-        }
-        // lib.optionalAttrs isInit {
+        // lib.optionalAttrs (isInit && distro.clusterInitKey) {
           cluster-init = true;
         }
         // lib.optionalAttrs (!isInit) {
           server = joinUrl;
         }
         // distro.serverConfig {
-          inherit settings resolvedCidrs kubeapiPort podSecurityFile;
+          inherit settings resolvedCidrs kubeapiPort podSecurityFile nodeIPv4 nodeIPv6;
           audit = lib.optionalAttrs settings.audit.enable {
             policyFile = auditPolicyFile;
             logPath = auditLogPath;
@@ -886,23 +1021,26 @@
           server = joinUrl;
           token-file = agentTokenPath;
           node-label = computedNodeLabels;
+          # DP-K18: the node is named like the machine
+          node-name = machine.name;
         }
-        // distro.agentConfig {inherit settings;};
+        // distro.agentConfig {inherit settings nodeIPv4 nodeIPv6;};
 
       baseServerConfig =
         ownedServerConfig
-        // settings.configOverrides
-        // lib.optionalAttrs (disabledAddons != [] || settings.configOverrides ? disable) {
-          disable = (settings.configOverrides.disable or []) ++ disabledAddons;
+        // {
+          disable = disabledAddons;
+          # DP-K18: the node is named like the machine
+          node-name = machine.name;
         }
-        # D78: the service's API server flags first, then the operator's
-        # (the assertions refuse an operator entry for what the service
-        # owns)
-        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.configOverrides ? kube-apiserver-arg) {
-          kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ lib.toList (settings.configOverrides.kube-apiserver-arg or []);
-        };
+        # the service's API server flags first, then the operator's
+        # allowlisted ones (`apiServer.args`)
+        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.apiServer.args != {}) {
+          kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ flagArgs settings.apiServer.args;
+        }
+        // kubeletArgConfig ownedServerConfig;
 
-      baseAgentConfig = ownedAgentConfig // settings.configOverrides;
+      baseAgentConfig = ownedAgentConfig // kubeletArgConfig ownedAgentConfig;
 
       cleanConfig = lib.filterAttrs (_: v: v != null) (
         {
@@ -952,6 +1090,8 @@
         # the ownership registry: this service declares what it owns
         ../../lib/ownership.nix
         ../../lib/modes.nix
+        # the forward table, the source filter and the guard verifier
+        ../../lib/guards
       ];
 
       # D19: the ONE host routing stack (FRR) is owned by
@@ -1039,6 +1179,11 @@
                 then "an etcd voter of a cluster with other machines"
                 else null;
             }
+            # specs/host-services.md §1 rule 1, §7.1
+            ++ map (message: {
+              assertion = false;
+              message = "${name}/${instanceName}: host services: ${message}";
+            }) (hostServices.withoutFabric ++ hostServices.duplicates)
             ++ map (message: {
               assertion = false;
               message = "${name}/${instanceName}: Cilium devices: ${message}";
@@ -1048,6 +1193,10 @@
                 devices = lib.splitString " " (ciliumProfile.devices or "");
               }
               ++ kube.devices.routerViolations {
+                inherit clanLib exports members;
+                devices = lib.splitString " " (ciliumProfile.devices or "");
+              }
+              ++ kube.devices.edgeViolations {
                 inherit clanLib exports members;
                 devices = lib.splitString " " (ciliumProfile.devices or "");
               }
@@ -1065,7 +1214,7 @@
                 ;
               transportFacts = allTransportFacts;
               # K-A8: the distro's own options (rke2 `profile`)
-              extraClusterLevel = builtins.attrNames (distro.extraOptions lib);
+              extraClusterLevel = builtins.attrNames (distro.extraOptions lib) ++ ["apiServer"];
               # Cross-role parity (the export is per-member; fleet
               # consumers read one scope — all roles must agree on the
               # cluster-level knobs). Sourced from MACHINE-level
@@ -1093,6 +1242,29 @@
                 resolvedCidrs.serviceCIDRv4
                 resolvedCidrs.serviceCIDRv6
               ];
+              # DP-K21: what the members hold themselves: their node
+              # addresses and every static address of their netif links
+              nodeAddresses = let
+                host = address: let
+                  plain = builtins.head (lib.splitString "/" address);
+                in "${plain}/${
+                  if lib.hasInfix ":" plain
+                  then "128"
+                  else "32"
+                }";
+              in
+                lib.unique (
+                  lib.concatMap (
+                    m: let
+                      addr = memberAddr m.machineName;
+                    in
+                      map host (lib.filter (a: a != null) [addr.ipv4 addr.ipv6])
+                      ++ lib.concatMap (
+                        value: lib.concatMap (link: map host (link.addresses or [])) (builtins.attrValues (value.netif.links or {}))
+                      ) (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "netif" && scope.machineName == m.machineName) exports))
+                  )
+                  roleMembers
+                );
             })
             # D9: a fabric-allocated node ASN equal to the cluster's Cilium
             # ASN makes the Cilium→FRR `::1` session accidental iBGP.
@@ -1106,22 +1278,6 @@
               inherit instanceName roleMembers;
               transportFacts = allTransportFacts;
             })
-            ++ kube.assertions.mkConfigOverrideAssertions {
-              inherit instanceName;
-              distro = name;
-              overrides = settings.configOverrides;
-              # distro.extraOwnedKeys have their typed options
-              # kube-apiserver-arg is merged, not owned (D78)
-              ownedKeys =
-                distro.extraOwnedKeys
-                ++ lib.filter (k: k != "kube-apiserver-arg") (
-                  builtins.attrNames (
-                    if isServer
-                    then ownedServerConfig
-                    else ownedAgentConfig
-                  )
-                );
-            }
             ++ [
               {
                 assertion = settings.coredns.helmValues == {};
@@ -1221,10 +1377,53 @@
             )
           );
 
+          # The shared guards (lib/guards). The forward table: pods and
+          # the fabric, and pods out by an outside link; every other
+          # pair is refused (DP-K9), so a node never routes between two
+          # outside links. On a Cilium node with BPF host routing pod
+          # traffic does not pass the forward hook at all; the pairs are
+          # for the nodes and paths where it does. The source filter:
+          # first on every Cilium device that is no fabric link, so no
+          # outside sender is taken for a member, a pod or a fabric
+          # origin (DP-S1). The kube guard table is verified (DP-H3).
+          clanServices.guards = {
+            enable = true;
+            tables = ["inet kube-${instanceName}"];
+            forward = {
+              groups = {
+                pods = ["cilium*" "lxc*"];
+                fabric = transportInterfaces;
+                outside = outsideDevices;
+              };
+              allow = [
+                {
+                  from = "pods";
+                  to = "pods";
+                }
+                {
+                  from = "pods";
+                  to = "fabric";
+                }
+                {
+                  from = "fabric";
+                  to = "pods";
+                }
+                {
+                  from = "pods";
+                  to = "outside";
+                }
+              ];
+            };
+            sourceFilter = {
+              links = outsideDevices;
+              deny = insideSources;
+            };
+          };
+
           networking = {
             nftables = {
               enable = true;
-              # L1 (specs/design-kube.md §3.3): the cluster's pods and
+              # L1 (specs/kube.md): the cluster's pods and
               # Services are reached over the fabric's links, the pod
               # links, or a link whose owner declared it inside
               # (`clan.networkFacts.fabricInside`: a translator's link, a
@@ -1257,7 +1456,7 @@
                 map (iface: ''iifname "${iface}" accept'') transportInterfaces
                 ++ ["meta mark and 0x0f00 == 0x0200 accept"]
               );
-              # D76 (specs/design-kube.md §3.2): neither the fabric links
+              # D76 (specs/kube.md): neither the fabric links
               # (routed-fabric has no option to trust one, D75) nor
               # Cilium's host links are trusted. The cluster opens its own
               # ports only, by source, from one matrix
@@ -1279,15 +1478,37 @@
                     inherit isServer kubeapiPort supervisorPort beaconPort;
                     inherit (distro) supervisor;
                     inherit (settings.firewall) kubeletFromPods;
+                    # DP-K20: a scraper reads the declared node ports;
+                    # DP-K24: pods reach a host service of THIS node
+                    hostServiceRows =
+                      map (scraper: {
+                        name = "scrape-${scraper.machine}";
+                        ports = scraper.nodePorts;
+                        from = ["scraper-${scraper.machine}"];
+                      }) (builtins.filter (scraper: scraper.nodePorts != [] && scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
+                      ++ map (endpoint: {
+                        name = "host-service-${endpoint.name}";
+                        ports = [endpoint.port];
+                        from = ["pods"];
+                        inherit (endpoint) protocol;
+                      }) (builtins.filter (endpoint: endpoint.machine == machine.name) hostServices.endpoints);
                   };
-                  sources = {
-                    members = addrs roleMembers;
-                    servers = addrs serverMembers;
-                    pods = {
-                      v4 = nonNull [resolvedCidrs.podCIDRv4];
-                      v6 = nonNull [resolvedCidrs.podCIDRv6];
-                    };
-                  };
+                  sources =
+                    {
+                      members = addrs roleMembers;
+                      servers = addrs serverMembers;
+                      pods = {
+                        v4 = nonNull [resolvedCidrs.podCIDRv4];
+                        v6 = nonNull [resolvedCidrs.podCIDRv6];
+                      };
+                    }
+                    // lib.listToAttrs (map (scraper: {
+                      name = "scraper-${scraper.machine}";
+                      value = {
+                        v4 = [scraper.address.ipv4];
+                        v6 = [scraper.address.ipv6];
+                      };
+                    }) (builtins.filter (scraper: scraper.address != null) hostServices.scrapers));
                 };
               extraForwardRules = ''
                 iifname { "cilium*", "lxc*" } accept
@@ -1317,7 +1538,7 @@
           # no network unit to start (T3), and `after` orders without
           # requiring. Every server line leaves from this node's fabric
           # address (`source`), which IfState creates on the fabric
-          # loopback (specs/target-design.md §3), so ordering after it
+          # loopback (specs/data-plane-contract.md), so ordering after it
           # makes the first health checks find it. Until the fabric
           # carries the address a backend is DOWN, then UP, with no
           # restart.
@@ -1360,6 +1581,7 @@
             foundMark = "${dataDir}/server/allow-new-cluster-${instanceName}";
             rejoinMark = "${dataDir}/server/rejoin-${instanceName}";
             rejoinDropin = "/etc/rancher/${name}/config.yaml.d/90-rejoin-${instanceName}.yaml";
+            inherit (distro) clusterInitKey;
             peers = map (
               m: let
                 addr = memberAddr m.machineName;
@@ -1385,14 +1607,51 @@
           }
         ))
 
-        # The bootstrap bundle + apply oneshot on the clusterInit node
-        # only (D40). bootstrap.apply = false is the day-2 off-ramp.
-        (lib.mkIf (modeActive && isInit && settings.bootstrap.apply) (
+        # A planned reboot moves the pods away first (probe Z)
+        (lib.mkIf modeActive (
+          kube.nixos.mkDrain {
+            inherit pkgs dataDir kubeconfigPath isServer;
+            namePrefix = "${name}-${instanceName}";
+            nodeName = machine.name;
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+          }
+        ))
+
+        # DP-K1, DP-K10: the guard policies as files, on every node
+        (lib.mkIf modeActive (
+          kube.nixos.mkStaticPolicies {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            directory = ciliumLib.staticPolicyPath;
+            policies =
+              map (policy: {
+                inherit (policy) name;
+                object = kube.render.guardPolicyObject policy;
+              })
+              guardPolicies;
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+          }
+        ))
+
+        # The bootstrap bundle and its apply oneshot on EVERY server
+        # (D40, DP-K10): each applies the bundle of its own generation
+        # on its own deploy, so the guards do not depend on one machine.
+        # A timer on each restores what is absent and proves the guards
+        # (DP-K11). bootstrap.apply = false is the day-2 off-ramp.
+        (lib.mkIf (modeActive && isServer && settings.bootstrap.apply) (
           kube.mkBootstrapApply {
             inherit config pkgs instanceName kubeconfigPath;
             namePrefix = name;
             inherit (distro) serverUnit;
             bundle = bundle.path;
+            verifyAdmission = settings.nodePorts.admission;
+            guardFiles = map (policy: "${ciliumLib.staticPolicyPath}/${policy.name}.yaml") guardPolicies;
           }
         ))
 
@@ -1444,6 +1703,12 @@ in {
         "nat_gateway"
         # D71: the WAN of a member that is a router
         "router"
+        # edge ECMP: a backend's edge tunnels, a border's uplink
+        "edge"
+        # DP-K22: the Lease of a floating-ip instance on this cluster
+        "floating_ip"
+        # DP-K20, DP-K24: what the fleet's host services ask and offer
+        "host_service"
       ];
       out = ["kube_cluster"];
     };

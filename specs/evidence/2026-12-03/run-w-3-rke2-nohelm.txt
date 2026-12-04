@@ -1,0 +1,60 @@
+FINDING W1.crds: customresourcedefinition.apiextensions.k8s.io/addons.k3s.cattle.io customresourcedefinition.apiextensions.k8s.io/etcdsnapshotfiles.k3s.cattle.io customresourcedefinition.apiextensions.k8s.io/helmchartconfigs.helm.cattle.io customresourcedefinition.apiextensions.k8s.io/helmcharts.helm.cattle.io
+FINDING W1.config: {"agent-token-file":"/run/secrets/shared/rancher-agent-token-rke2/agent-token","audit-policy-file":"/etc/rancher/rke2/audit-policy.yaml","cluster-cidr":"10.1.0.0/16,fd10:1::/56","cluster-dns":"10.2.0.10","cluster-init":true,"cni":"none","disable":["rke2-gateway-api-crd","rke2-runtimeclasses","rke2-security-responder","rke2-snapshot-controller-crd","rke2-traefik","rke2-traefik-crd","rke2-cilium","rke2-coredns","rke2-ingress-nginx","rke2-metrics-server","rke2-snapshot-controller","rke2-snapshot-validation-webhook"],"disable-helm-controller":true,"disable-kube-proxy":true,"ingress-controller":"none","node-label":["cluster=rke2","role=server","machine=alpha","topology.kubernetes.io/region=rke2","topology.kubernetes.io/zone=rke2"],"pod-security-admission-config-file":"/etc/rancher/rke2/pod-security.yaml","resolv-conf":"/run/systemd/resolve/resolv.conf","service-cidr":"10.2.0.0/16,fd10:2::/112","tls-san":["kubeapi-rke2.test.clan","192.168.77.1","fd00:77::1","192.168.77.2","fd00:77::2","192.168.77.3","fd00:77::3"],"token-file":"/run/secrets/shared/rancher-server-token-rke2/server-token"}
+FINDING W1.unknown-flag: "Unknown flag --cluster-init found in config.yaml, skipping\n" | "Unknown flag --disable-helm-controller found in config.yaml, skipping\n"
+FINDING W1.help: time="2026-12-03T23:37:25Z" level=warning msg="Unknown flag --disable-helm-controller found in config.yaml, skipping\n" | --helm-job-image value (helm) (deprecated) Default image to use for helm jobs. Use --helm-controller-arg=default-job-image instead | --helm-controller-arg value [ --helm-controller-arg value ] (flags) Customized flag for helm-controller process
+FINDING W1.manifests: empty
+FINDING W1.addons: resources
+FINDING W1.charts: No/resources
+FINDING W1.chartconfigs: No resources found
+FINDING W1.jobs: none
+FINDING W1.pods: none
+FINDING W1.job-image: none
+FINDING W1.images: none
+FINDING W1.control.create: rc=0 helmchart.helm.cattle.io/probe-chart created
+FINDING W1.control.job: the controller made the Job after 1.3 s
+FINDING W1.control.pod: helm-install-probe-chart-m8nc7 ContainerCreating;
+FINDING W1.control.pod-image-events: 104s    Warning   InvalidDiskCapacity              node/beta                            invalid capacity 0 on image filesystem | 107s    Warning   InvalidDiskCapacity              node/gamma                           invalid capacity 0 on image filesystem | 2s      Normal    Pulled                           pod/helm-install-probe-chart-m8nc7   Container image "rancher/klipper-helm:v0.13.3-build20260909" already present on machine and can be accessed by the pod
+FINDING W1.fix.apply: rc=0 validatingadmissionpolicy.admissionregistration.k8s.io/probe-no-helm created | validatingadmissionpolicybinding.admissionregistration.k8s.io/probe-no-helm created
+FINDING W1.fix.create.default: rc=1 The helmcharts "probe-chart2" is invalid: : ValidatingAdmissionPolicy 'probe-no-helm' with binding 'probe-no-helm' denied request: helm.cattle.io objects are refused: the helm controller is not part of this cluster
+FINDING W1.fix.create.kube-system: rc=1 The helmcharts "probe-chart2" is invalid: : ValidatingAdmissionPolicy 'probe-no-helm' with binding 'probe-no-helm' denied request: helm.cattle.io objects are refused: the helm controller is not part of this cluster
+FINDING W1.fix.create.chartconfig: rc=1 The helmchartconfigs "probe-cfg" is invalid: : ValidatingAdmissionPolicy 'probe-no-helm' with binding 'probe-no-helm' denied request: helm.cattle.io objects are refused: the helm controller is not part of this cluster
+FINDING W1.fix.delete-existing: the old HelmChart is gone after 4.9 s
+FINDING W1.fix.job: no Job within 20 s
+FINDING W1.fix.manifest-dir: a HelmChart file in the manifests directory made no object within 40 s
+FINDING W1.fix.manifest-dir.log: Dec 03 23:38:48 alpha rke2[977]: time="2026-12-03T23:38:48Z" level=error msg="Failed to process config: failed to process /var/lib/rancher/rke2/server/manifests/pg-chart3.yaml: failed to create kube-system/probe-chart3 helm.cattle.io/v1, Kind=HelmChart for  kube-system/pg-chart3: helmcharts.helm.cat | Dec 03 23:38:48 alpha rke2[977]: time="2026-12-03T23:38:48Z" level=info msg="Event occurred" apiVersion=k3s.cattle.io/v1 fieldPath= kind=Addon logger=rke2/deploy message="Applying manifest at \"/var/lib/rancher/rke2/server/manifests/pg-chart3.yaml\" failed: failed to create kube-system/probe-chart3
+FINDING W1.fix.restart: restart rc=0; gamma Ready after 0.2 s; unit active
+FINDING W1.fix.restart.log: no refusal logged by the distro
+FINDING W1.fix.charts-after: No/resources
+FINDING W1.fix.nodes: alpha=Ready beta=Ready gamma=Ready
+FINDING W2.open.alpha: rc=1 in 0.17 s: d: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING W2.open.beta: rc=1 in 0.28 s: d: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING W2.open.gamma: rc=1 in 0.3 s: d: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING W2.nodeport: rc=1 -sources' denied request: type NodePort cannot carry source ranges: use type LoadBalancer (its NodePort then answers loadBalancerSourceRanges only), or label the namespace clan.lol/service-sources=any
+FINDING W2.control.plain: rc=0 defaults=["192.168.77.1/32","fd00:77::1/128","192.168.77.2/32","fd00:77::2/128","192.168.77.3/32","fd00:77::3/128","10.1.0.0/16","fd10:1::/56"]
+FINDING W2.objects-after-dry-run: 0
+FINDING W2.binding-deleted: the forbidden Service passes the dry-run after 0.3 s: a verify step would fail here
+FINDING W2.policy-listed: clan-service-sources
+FINDING W3.bundle: rc=0 bytes=89813; on beta:  cannot access '/etc/clan-bootstrap/rke2/bundle.yaml': No such file or directory; unit on beta: not-found
+FINDING W3.guards: rc=0 CiliumClusterwideNetworkPolicy/clan-outside-to-pods MutatingAdmissionPolicyBinding/clan-service-sources MutatingAdmissionPolicy/clan-service-sources ValidatingAdmissionPolicyBinding/clan-service-sources ValidatingAdmissionPolicy/clan-service-sources
+FINDING W3.create-absent.beta: took 0.33 s: validatingadmissionpolicybinding.admissionregistration.k8s.io/clan-service-sources created;; the forbidden Service is refused again after 1.4 s
+FINDING W3.ccnp.before: clan-outside-to-pods
+FINDING W3.ccnp.restore.gamma: ciliumclusterwidenetworkpolicy.cilium.io/clan-outside-to-pods created;; listed: clan-outside-to-pods   True
+FINDING W3.cost.create-nothing-absent: rc=0 out=0 in 0.28 s
+FINDING W3.cost.apply-guards: rc=0 out=5 in 0.29 s
+FINDING W3.cost.apply-bundle: rc=0 out= is deprecated; use cilium.io/v2 CiliumLoadBalancerIPPool | 59 in 1.29 s
+FINDING W3.two-at-once: gamma rc=0 lines=5; beta rc=0
+FINDING W3.rolling: new text present after the new server's apply=1; after an old server's create-if-absent=1; after an old server's full apply=0
+FINDING W3.init-down.api: stop rc=0; alpha's own API: ok; from beta: ok
+FINDING W3.init-down.restore: open after 0.2 s; gamma restored: validatingadmissionpolicybinding.admissionregistration.k8s.io/clan-service-sources created;; refused again after 1.4 s
+FINDING W3.init-back: alpha Ready after 0.2 s
+FINDING W4.admitted-while-away: rc=0 service/pg-open created
+FINDING W4.guard-back: after 1.4 s; the open Service still exists: pg-open   LoadBalancer   10.2.175.168   192.168.77.1,192.168.77.2,192.168.77.3   8080:30145/TCP   2s
+FINDING W4.rejudge: in 1.36 s: REFUSED default/pg-open: The services "pg-open" is invalid: : ValidatingAdmissionPolicy 'clan-service-sources' with binding 'clan-service-sources' denied request: every loadBalancerSour | judged=6 refused=1
+FINDING W4.defaults-today: [JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ['192.168.77.1/32', 'fd00:77::1/128', '192.168.77.2/32', 'fd00:77::2/128', '192.168.77.3/32', 'fd00:77::3/128', '10.1.0.0/16', 'fd10:1::/56']}]
+FINDING W4.pool-range-today: rc=1 inding 'clan-service-sources' denied request: every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING W4.pool-range.patch: rc=0 validatingadmissionpolicy.admissionregistration.k8s.io/clan-service-sources replaced
+FINDING W4.pool-range.allowed: a Service whose ranges are the fabric pools is admitted after 1.3 s
+FINDING W4.pool-range.control: 0.0.0.0/0 with the patched policy: rc=1 ry must lie inside the cluster's allowed sources (the members, the pods, the fabric's origins, nodePorts.allowedSources)
+FINDING aborts.alpha: 0
+FINDING aborts.beta: 0
+FINDING aborts.gamma: 0

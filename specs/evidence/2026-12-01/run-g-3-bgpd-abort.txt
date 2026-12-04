@@ -1,0 +1,8 @@
+zeta # [  751.891297] bgpd[7298]: [VZAKA-JDPA8][EC 33554466] fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events TCP_connection_open_w_delay, BGP_Start, fd 33
+alpha # [  751.856475] bgpd[8573]: [VZAKA-JDPA8][EC 33554466] fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68eb(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events TCP_connection_open_w_delay, ConnectRetry_timer_ex
+zeta # [  751.976977] bgpd[7298]: [VZAKA-JDPA8][EC 33554466] 198.19.50.68(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events TCP_connection_open_w_delay, BGP_Start, fd 32
+alpha # [  751.942356] bgpd[8573]: [VZAKA-JDPA8][EC 33554466] 198.19.50.69(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events TCP_connection_open_w_delay, ConnectRetry_timer_expired, fd 31
+alpha # [  807.032489] bgpd[8573]: [VZAKA-JDPA8][EC 33554466] fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68eb(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events BGP_Start, BGP_Start, fd 34
+zeta # [  807.067959] bgpd[7298]: [VZAKA-JDPA8][EC 33554466] fd9e:5d2f:8c4c:1:d9ac:38a:a03f:68ea(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events BGP_Start, BGP_Start, fd 30
+zeta # [  807.666696] bgpd[7298]: [VZAKA-JDPA8][EC 33554466] 198.19.50.68(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events BGP_Start, BGP_Start, fd 31
+alpha # [  807.633840] bgpd[8573]: [VZAKA-JDPA8][EC 33554466] 198.19.50.69(Outgoing) [FSM] Ignoring event BGP_Start in state Connect, prior events BGP_Start, BGP_Start, fd 31

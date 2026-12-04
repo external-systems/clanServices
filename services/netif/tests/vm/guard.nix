@@ -1,4 +1,4 @@
-# netif-guard (specs/design-netif.md §3.2): the lockout guard, judged by
+# netif-guard (specs/netif.md): the lockout guard, judged by
 # behaviour. A headless machine whose gateway drops pings. Every case
 # is a real `switch-to-configuration`; the checks are the exit status
 # of the switch, the kernel's state and the outcome `netif-guard status`
@@ -83,6 +83,8 @@ in {
             ipv4 = "192.168.1.1";
             ipv6 = "2001:db8:1::1";
           };
+          # nothing answers there: the suite reads what resolved holds
+          nameservers = ["192.168.1.53"];
         };
       };
     };
@@ -130,11 +132,14 @@ in {
       ];
       clanServices.netif.guard = {
         timeout = 8;
-        # the machine one deploys from must still accept SSH
+        # the machine one deploys from must still accept SSH: judged
+        # in every run, so a neighbour that answers ARP for the
+        # gateway's address cannot pass for it (H21)
         targets = [
           {
             address = "192.168.1.1";
             port = 22;
+            required = true;
           }
         ];
       };
@@ -177,6 +182,21 @@ in {
         renumber.configuration = lib.mkMerge [(wrong 7) {clanServices.netif.guard.replaces = replaces;}];
         renumber2.configuration = lib.mkMerge [(wrong 8) {clanServices.netif.guard.replaces = replaces;}];
         renumber3.configuration = lib.mkMerge [(wrong 10) {clanServices.netif.guard.replaces = replaces;}];
+        # DP-N5: bad changes that are stopped and killed mid-change.
+        bad4.configuration = wrong 12;
+        bad5.configuration = wrong 13;
+        # DP-N6: a bad change that also moves the link's DNS server.
+        dnsbad.configuration = lib.mkMerge [
+          (wrong 11)
+          {clanServices.netif.links.eth1.nameservers = lib.mkForce ["192.168.11.53"];}
+        ];
+        # DP-N2: one more declared target (the machine `spoof`), and a
+        # harmless change beside it.
+        watch.configuration.clanServices.netif.guard.targets = [{address = "192.168.1.66";}];
+        watchgood.configuration = lib.mkMerge [
+          (more 7)
+          {clanServices.netif.guard.targets = [{address = "192.168.1.66";}];}
+        ];
         # No TCP target: a spoofed layer-2 answer is all the guard has.
         spoofed.configuration = lib.mkMerge [(more 6) {clanServices.netif.guard.targets = lib.mkForce [];}];
       };
@@ -187,23 +207,9 @@ in {
     import json
     import time
 
-    ${import ../../../../tests/suite-lib.nix}
 
     GOOD = "/var/lib/netif/guard/default/good"
     BAD = "/var/lib/netif/guard/default/bad"
-    RESULTS = []
-    CONTROLS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def good():
@@ -341,17 +347,19 @@ in {
                 check(host.execute(f"test -e {BAD}")[0] != 0, "the bad mark is gone")
             print("NETIF_GUARD_KEPT_OK")
 
-        with subtest("a declared target that stops answering: undecided, the last good network stays (row 5)"):
+        with subtest("a new declared target that does not answer: this generation is rolled back (row 4)"):
+            # The last good network is judged by ITS OWN targets (DP-N4):
+            # they answer, so the fault is this generation's.
             code, output = switch("deaf")
             print(output)
             assert code != 0, output
             with soft_checks("target") as check:
-                check(outcome() == "undecided", "undecided", outcome())
+                check(outcome() == "rolled-back", "rolled-back", outcome())
                 check("192.168.1.1 port 81" in " ".join(status()["failed"]), "the silent target is named", status()["failed"])
                 # the kernel holds the last good network, not this generation's
                 check(has("192.168.1.3"), "the last good address is there")
                 check(active() == second and good() == second, "the last good bundle is active and unchanged")
-                check(host.execute(f"test -e {BAD}")[0] != 0, "nothing is marked bad")
+                check(host.succeed(f"cat {BAD}").strip() == bundle("deaf"), "this generation's bundle is marked bad")
             print("NETIF_GUARD_TARGET_OK")
 
         with subtest("P2: every switch runs the transaction, also one that changes only the firewall"):
@@ -392,6 +400,115 @@ in {
             host.succeed("ip route del default via 192.168.1.77 dev eth1 proto bgp metric 20")
             print("NETIF_GUARD_FOREIGN_DEFAULT_OK")
 
+        with subtest("DP-N6: a rollback puts the link's DNS server back too"):
+            before = host.succeed("resolvectl dns eth1").strip()
+            code, output = switch("dnsbad")
+            after = host.succeed("resolvectl dns eth1").strip()
+            generation = host.succeed("cat /etc/netif/dns/eth1.dns").strip()
+            control("D06 the failed generation names another DNS server", generation == "192.168.11.53" and "192.168.1.53" in before, f"/etc/netif/dns/eth1.dns={generation} before [{before}]")
+            verdict(
+                "D06 after a rollback resolved holds the DNS server of the last good network",
+                code != 0 and outcome() == "rolled-back" and "192.168.1.53" in after and "192.168.11.53" not in after,
+                f"rc={code} outcome={outcome()} after [{after}]",
+            )
+            code, output = switch(None)
+            assert code == 0 and good() == first, output
+            print("NETIF_GUARD_DNS_OK")
+
+        with subtest("DP-N2: a target that was down before the change does not block it"):
+            code, output = switch("watch")
+            assert code == 0 and outcome() == "committed", output
+            spoof.succeed("ip link set eth1 down")
+            try:
+                control("D02 the watched target is down before the change", host.execute("ping -c1 -W2 192.168.1.66")[0] != 0)
+                code, output = switch("watchgood")
+                print(output)
+                said = host.execute("journalctl -b -u ifstate.service --no-pager | grep 'down before the change, not judged' >/dev/null")[0] == 0
+                verdict(
+                    "D02 a change is not refused for a target that was already down",
+                    code == 0 and outcome() == "committed" and has("192.168.1.7") and said,
+                    f"rc={code} outcome={outcome()} said={said}",
+                )
+            finally:
+                spoof.succeed("ip link set eth1 up && systemctl restart ifstate.service")
+            code, output = switch(None)
+            assert code == 0, output
+            print("NETIF_GUARD_WATCHED_OK")
+
+        with subtest("DP-N3: a deploy that changes nothing in the network never fails because of the network"):
+            assert good() == first and active() == first
+            gw.succeed("ip link set eth1 down")
+            try:
+                host.succeed("ip neigh flush dev eth1")
+                control("D03 the outage is real: the gateway does not answer", host.execute("arping -c1 -w2 -I eth1 192.168.1.1")[0] != 0)
+                code, output = switch("firewall")
+                print(output)
+                unit = host.succeed("systemctl show -p Result --value ifstate.service").strip()
+                verdict(
+                    "D03 a deploy that changes only the firewall succeeds during an outage",
+                    code == 0 and outcome() == "unchanged-unproven" and unit == "success" and on_old_network() and good() == first and host.execute(f"test -e {BAD}")[0] != 0,
+                    f"rc={code} outcome={outcome()} unit={unit}",
+                )
+                # the retry round while the fault is still there: nothing is applied
+                invocation = host.succeed("systemctl show -p InvocationID --value ifstate.service").strip()
+                host.succeed("systemctl start netif-guard-retry.service")
+                fact(
+                    "D04 the retry round applies nothing while the fault outside is still there",
+                    outcome() == "unchanged-unproven" and host.succeed("systemctl show -p InvocationID --value ifstate.service").strip() == invocation,
+                    outcome(),
+                )
+            finally:
+                gw.succeed("ip link set eth1 up && systemctl restart ifstate.service")
+            host.wait_until_succeeds("arping -c1 -w2 -I eth1 192.168.1.1", timeout=60)
+            host.succeed("systemctl start netif-guard-retry.service")
+            proven = host.execute("for i in $(seq 40); do [ \"$(jq -r .outcome /run/netif/guard/status.json)\" = committed ] && exit 0; sleep 1; done; exit 1")[0] == 0
+            fact("D05 after the outage the retry round proves the network again, with no action by the owner", proven, outcome())
+            code, output = switch(None)
+            assert code == 0 and good() == first, output
+            print("NETIF_GUARD_UNCHANGED_OK")
+
+        with subtest("DP-N5: a change that is stopped or killed mid-change ends on the last good network"):
+            assert good() == first and on_old_network()
+            pending_mark = "/var/lib/netif/guard/default/pending"
+
+            def begin(name, address):
+                """Start the switch and return while the bad network is live and not yet judged."""
+                host.succeed(f"systemctl reset-failed ifstate.service; systemd-run --unit switch-{name} /run/booted-system/specialisation/{name}/bin/switch-to-configuration test")
+                host.wait_until_succeeds(f"ip -4 -o addr show dev eth1 | grep -F ' {address}/' >/dev/null", timeout=60)
+
+            # a stop: SIGTERM, as the unit's timeout sends it too
+            begin("bad4", "192.168.12.2")
+            control("D07 the unproven network is live when the stop arrives", has("192.168.12.2") and host.succeed(f"cat {pending_mark}").strip() == bundle("bad4"))
+            host.execute("systemctl stop ifstate.service")
+            verdict(
+                "D07 a stopped change ends on the last good network, and the status says so",
+                outcome() == "interrupted-rolled-back" and on_old_network() and not has("192.168.12.2") and active() == first and host.execute(f"test -e {pending_mark}")[0] != 0,
+                f"outcome={outcome()} active={active()}",
+            )
+            host.wait_until_fails("systemctl is-active switch-bad4.service", timeout=120)
+            code, output = switch(None)
+            assert code == 0 and good() == first, output
+
+            # a kill: no handler runs; the marker on disk is all that is left
+            begin("bad5", "192.168.13.2")
+            host.succeed("systemctl kill -s KILL ifstate.service")
+            host.wait_until_fails("systemctl is-active switch-bad5.service", timeout=120)
+            control(
+                "D08 after a kill the unproven network is live and the marker is on disk",
+                has("192.168.13.2") and not on_old_network() and host.succeed(f"cat {pending_mark}").strip() == bundle("bad5"),
+                outcome(),
+            )
+            host.succeed("systemctl start netif-guard-retry.service")
+            back = host.execute("for i in $(seq 60); do [ \"$(jq -r .outcome /run/netif/guard/status.json)\" = rolled-back ] && exit 0; sleep 1; done; exit 1")[0] == 0
+            verdict(
+                "D08 after a kill the retry round puts the last good network back, with no action by the owner",
+                back and on_old_network() and not has("192.168.13.2") and active() == first and host.execute(f"test -e {pending_mark}")[0] != 0,
+                f"outcome={outcome()} active={active()}",
+            )
+            code, output = switch(None)
+            assert code == 0 and good() == first, output
+            print("NETIF_GUARD_INTERRUPTED_OK")
+
         with subtest("H22: a bad change during an outage ends on the last good network (row 5, I1)"):
             gw.succeed("ip link set eth1 down")
             try:
@@ -410,7 +527,7 @@ in {
             verdict("H22 the owner reaches the old address once the outage ends, with no action on the machine", back)
             print("NETIF_GUARD_OUTAGE_BAD_OK")
 
-        with subtest("a good change during an outage is refused, and committed by one restart afterwards"):
+        with subtest("a good change during an outage is refused, and the retry round commits it afterwards"):
             gw.succeed("ip link set eth1 down")
             try:
                 code, output = switch("good2")
@@ -422,9 +539,11 @@ in {
             finally:
                 gw.succeed("ip link set eth1 up && systemctl restart ifstate.service")
             host.wait_until_succeeds("arping -c1 -w2 -I eth1 192.168.1.1", timeout=60)
-            host.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
+            # nobody restarts anything by hand: one round of the retry timer
+            host.succeed("systemctl start netif-guard-retry.service")
+            host.wait_until_succeeds("[ \"$(jq -r .outcome /run/netif/guard/status.json)\" = committed ]", timeout=60)
             with soft_checks("after the outage") as check:
-                check(outcome() == "committed", "committed by one restart", outcome())
+                check(outcome() == "committed", "committed by the retry round", outcome())
                 check(has("192.168.1.4"), "the new address is there")
                 check(good() == bundle("good2"), "the new bundle is the last good one")
             print("NETIF_GUARD_OUTAGE_GOOD_OK")
@@ -468,11 +587,11 @@ in {
                 host.succeed("ip neigh flush dev eth1")
                 control("H21 the spoofer answers ARP for the gateway's address while the gateway is down", host.execute("arping -c1 -w2 -I eth1 192.168.1.1")[0] == 0)
                 code, output = switch("good3")
-                verdict("H21 a spoofed layer-2 answer does not pass the guard when a TCP target is declared", code != 0 and outcome() == "undecided" and not has("192.168.1.5"), f"rc={code} outcome={outcome()}")
+                verdict("H21 a spoofed layer-2 answer does not pass the guard when a required TCP target is declared", code != 0 and outcome() == "undecided" and not has("192.168.1.5"), f"rc={code} outcome={outcome()}")
                 code, output = switch("spoofed")
                 # the attack is real: a guard that asks layer 2 only is fooled
-                control("H21 without a TCP target the spoofed answer passes (the stated limit)", code == 0 and outcome() == "committed", f"rc={code} outcome={outcome()}")
-                print(f"HOSTILE LIMIT H21 without a TCP target the spoofed answer passes: rc={code} outcome={outcome()}")
+                control("H21 without a required TCP target the spoofed answer passes (the stated limit)", code == 0 and outcome() == "committed", f"rc={code} outcome={outcome()}")
+                print(f"HOSTILE LIMIT H21 without a required TCP target the spoofed answer passes: rc={code} outcome={outcome()}")
             finally:
                 spoof.succeed("ip addr del 192.168.1.1/24 dev eth1; ip addr del 2001:db8:1::1/64 dev eth1")
                 gw.succeed("ip link set eth1 up && systemctl restart ifstate.service")
@@ -492,15 +611,7 @@ in {
                 check(host.execute(f"test -e {GOOD}")[0] != 0, "nothing recorded")
             print("NETIF_GUARD_FIRST_BOOT_OK")
 
-    print("HOSTILE SUMMARY")
-    for key, safe, detail in RESULTS:
-        print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-    for key, worked, detail in CONTROLS:
-        print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-    gaps = [key for key, safe, _ in RESULTS if not safe]
-    failed = [key for key, worked, _ in CONTROLS if not worked]
-    assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-    assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+    hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/netif/tests/vm/guard.nix" or [])})
     print("NETIF_GUARD_OK")
   '';
 }

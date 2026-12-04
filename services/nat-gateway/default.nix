@@ -161,6 +161,8 @@ in {
           nat_gateway = {
             gateway = true;
             inherit (settings) uplinkZone;
+            # DP-K7: a pod is no client of the translator
+            offLimits = [settings.pool6];
           };
         };
         nixosModule = {
@@ -203,7 +205,8 @@ in {
               else "default";
             sources = lib.unique ([s.clat.address] ++ s.sources ++ netifAddresses name s.uplinkZone);
           };
-          clients = map client (sortedNames (roles.client.machines or {}));
+          # a client on a provider's prefix (DP-G5) uses no gateway
+          clients = map client (lib.filter (name: roles.client.machines.${name}.settings.provider.pool6 == null) (sortedNames (roles.client.machines or {})));
           inTier = builtins.filter (c: c.overrides == {}) clients;
           tierSources = tier: lib.concatMap (c: c.sources) (builtins.filter (c: c.tier == tier) inTier);
           uplinks = config.clanServices.netif.zones.${settings.uplinkZone} or [];
@@ -309,6 +312,18 @@ in {
             default = [];
             description = "More IPv6 sources (addresses or prefixes) of this machine for the gateways' allowlist, such as a SLAAC address.";
           };
+          provider.pool6 = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            example = "64:ff9b::/96";
+            description = ''
+              The NAT64 prefix of a provider (RFC 7050 names it:
+              `dig AAAA ipv4only.arpa`). When set, this machine's CLAT
+              runs on that prefix and follows no gateway of the instance:
+              the provider translates (DP-G5). The instance then needs no
+              `gateway` machine.
+            '';
+          };
           tier = lib.mkOption {
             type = lib.types.nullOr (tierType lib);
             default = null;
@@ -349,27 +364,38 @@ in {
             if uplinkMtus == []
             then 1500
             else lib.foldl' lib.min (builtins.head uplinkMtus) uplinkMtus;
+          provider = settings.provider.pool6 != null;
+          # the static IPv6 addresses of the uplink zone's links: what
+          # the gateways read from netif's export for this machine
+          ownAddresses = lib.concatMap (link: map withoutLength (builtins.filter (lib.hasInfix ":") (netif.links.${link}.addresses or []))) (netif.zones.${settings.uplinkZone} or []);
         in {
           imports = [../../lib/gateway];
           assertions = [
             {
-              assertion = gateways != [];
-              message = "nat-gateway/${instanceName}: machine '${machine.name}' is a client of an instance without a gateway";
+              assertion = gateways != [] || provider;
+              message = "nat-gateway/${instanceName}: machine '${machine.name}' is a client of an instance without a gateway; add a gateway, or set `provider.pool6` to a provider's NAT64 prefix";
             }
           ];
-          clanServices.gateway.clat = lib.mkIf (gateways != []) {
+          clanServices.gateway.clat = lib.mkIf (gateways != [] || provider) {
             enable = true;
             inherit (settings.clat) address;
-            inherit ((gatewaySettings (builtins.head gateways))) pool6;
+            inherit provider;
+            pool6 =
+              if provider
+              then settings.provider.pool6
+              else (gatewaySettings (builtins.head gateways)).pool6;
+            # what the gateways know of this machine (DP-G4)
+            sources = lib.unique ([settings.clat.address] ++ settings.sources ++ ownAddresses);
             # G33: each gateway's beacon is inside its own /96
-            beacons =
+            beacons = lib.optionals (!provider) (
               map (name: let
                 inherit (gatewaySettings name) pool6;
               in {
                 address = import ../../lib/gateway/beacon.nix {inherit lib;} pool6;
                 inherit pool6;
               })
-              gateways;
+              gateways
+            );
             proxyNdp = lib.optionals settings.proxyNdp (netif.zones.${settings.uplinkZone} or []);
             mtu =
               if settings.clat.mtu != null

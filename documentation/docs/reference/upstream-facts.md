@@ -4,6 +4,33 @@ Upstream behaviour that the specs depend on. Each fact was verified by
 a probe or a VM suite; the place is named where it is known. Agents:
 read the section of a component before changing code that touches it.
 
+## Versions these facts hold for
+
+The pins of today. `checks.version-gate` compares this table with the
+packages the services run: a bump fails the check until someone reads
+that component's facts again and writes the new version here. A fact
+that names an older version was verified on that version.
+
+| Component | Version |
+| --- | --- |
+| Linux | 6.18.59 |
+| IfState | 2.5.1 |
+| dhcpcd | 10.5.2 |
+| FRR | 10.7.1 |
+| nftables | 1.1.7 |
+| Jool | 4.1.15 |
+| Cilium | 1.20.5 |
+| k3s | 1.37.1+k3s1 |
+| rke2 | 1.37.1+rke2r1 |
+| CoreDNS | 1.14.7 |
+| CoreRAD | 1.4.0 |
+| kea | 3.2.1 |
+| HAProxy | 3.4.7 |
+| iwd | 3.12 |
+| NetworkManager | 1.58.1 |
+
+## Facts from the suites
+
 - IfState 2.5.1 deletes every named network namespace it does not
   know, including the CNI's `cni-<uuid>` pod namespaces; the `cilium`
   registry owner claims `^cni-`. An address declared with a `scope`
@@ -66,9 +93,13 @@ read the section of a component before changing code that touches it.
   seen in suite logs since 2026-11-18 (`rke2-clustermesh`,
   `netif-modes`, `k3s-clat`), about one boot in some dozens. watchfrr
   starts bgpd again, so most suites passed. This repo renders
-  `timers connect 10` on every neighbor with DelayOpen. Whether that
-  closes it is a claim from the timer arithmetic and one full run
-  without the assertion, not a proof.
+  `timers connect 10` on every neighbor with DelayOpen. That guard is
+  refuted: 9 aborts in 13 link cuts of 11 to 25 s, 0 without
+  DelayOpen (`specs/evidence/2026-12-01/run-r.md`). The cause, in our
+  reading of `bgp_fsm.c`: a TCP connect that completes with DelayOpen
+  arms reads but leaves ConnectRetry running (RFC 4271 §8.2.2 says
+  stop it). Still on FRR `master` on 2026-12-02. A draft upstream
+  report, not filed: `specs/upstream-reports/frr-bgpd-delayopen-abort.md`.
 - FRR 10.7.1 graceful restart: with `bgp graceful-restart` on both
   ends, a peer keeps the routes of a bgpd that was killed
   (`k3s-frr-failure`); with `neighbor … bfd
@@ -131,7 +162,7 @@ read the section of a component before changing code that touches it.
   way; tests use `tests/ifstate-noop.nix`.
 - A test node that sends RAs must forward IPv6, or Linux hosts drop it
   as default router seconds after first use (`specs/netif.md` §7).
-- nftables 1.1.6: a named set with `flags interval` refuses two
+- nftables 1.1.6 (verified on that version; the pin is 1.1.7): a named set with `flags interval` refuses two
   elements that overlap (an address inside a prefix) with
   `conflicting intervals specified`; with `auto-merge` they load as one
   interval, and an anonymous set merges them by itself. A dynamic set
@@ -165,11 +196,213 @@ read the section of a component before changing code that touches it.
   manager sees nothing without it. The bootstrap prune (D40) passes it
   (`k3s-single`, 2026-11-26).
 
+## Probe rounds of 2026-12-01 (round 5) and 2026-12-03 (runs W, X)
+
+Evidence: `specs/evidence/2026-12-01/` (`run-g.md`, `run-h.md`,
+`run-r.md`) and `specs/evidence/2026-12-03/` (`run-w.md`, `run-x.md`).
+
+### Linux, nftables
+
+- With `fib_multipath_hash_policy = 1` an ICMP error is hashed on its
+  outer addresses and protocol: every error for one destination takes
+  one path. Policy 0 hashes an error on the inner addresses (H6).
+- A UDP socket bound to every address answers from the address the
+  route picks, not from the address it was asked on (H1b).
+- `notrack` in an own table at priority raw works beside Cilium's
+  iptables rules and a VRF (G2).
+- `dup to <address> device <link>` in prerouting copies an ICMP error
+  into a WireGuard link of a VRF (H6).
+
+### Cilium 1.20.3 to 1.20.5
+
+- An ICMP "fragmentation needed" for a LoadBalancer address is not
+  delivered to the backend pod (G4; issue 34380, open). IPv6 downloads
+  complete.
+- `enable-ip-masq-agent` needs ConfigMap `ip-masq-agent` mounted at
+  `/etc/config`; without the mount the agent exits. The Helm value
+  `ipMasqAgent.enabled` adds the mount (run B 4).
+- `enable-masquerade-to-route-source` with BPF masquerade is a fatal
+  configuration error (run B).
+- `static-cnp-path` loads CiliumNetworkPolicy and
+  CiliumClusterwideNetworkPolicy files from a directory and watches it.
+  A missing directory or an unparsable file at agent start is fatal; a
+  bad file written later is only logged (probe 2, run S 7).
+- A ClusterIP answers a sender from outside the cluster only with
+  `bpf-lb-external-clusterip: true` (run T).
+
+### FRR 10.7.1
+
+- zebra reverts an outside change to a kernel next-hop group that a
+  route it knows uses: `Kernel updated a nexthop group with ID (…) that
+  we are still using for a route, sending it back down` (H8). No helper
+  can keep a resilient group beside it.
+- zebra uses low next-hop ids. A helper that reuses one gets zebra's
+  next hop, and a later delete removes zebra's. Use a high id range.
+- `maximum-prefix <n> restart <m>` on one neighbour tears that session
+  down alone and brings it back by itself (run X, H10).
+
+### k3s and rke2 1.37.1
+
+- rke2 has no flag that switches its helm controller off, and installs
+  `rke2-gateway-api-crd`, `rke2-runtimeclasses`,
+  `rke2-security-responder` and `rke2-snapshot-controller-crd` through
+  it. With every packaged chart disabled it has nothing to act on (run
+  W 2, 3).
+- k3s keeps an embedded cloud controller add-on (`ccm`) and the
+  `gateway-api-crd` and `runtimes` add-ons unless they are disabled (run
+  W 1).
+- Ignored keys, logged as `Unknown flag`: `disable-apiserver-lb` on a
+  k3s server, `cluster-init` on rke2 (runs W 1, 2).
+- Stopping `rke2-server` does not stop its API server: it is a static
+  pod (run W).
+- A ValidatingAdmissionPolicy that is listed proves nothing: with its
+  binding deleted a forbidden object passes after 1.5 s (run W 2).
+
+### Docker, Hetzner, the test driver
+
+- Docker: a published port's reply is routed with the container's
+  address; the address is rewritten after routing (H3).
+- Hetzner Robot: a failover switch takes 90 to 110 s; a failover IP can
+  move to any dedicated server in any location (provider docs).
+- The NixOS test driver's `block()` cuts nothing on these clan test
+  machines; use an nft drop table.
+
+## Probe round of 2026-12-02 (round 6)
+
+Evidence: `specs/evidence/2026-12-02/` (`run-up.md`, `run-k.md`,
+`run-p.md`, `run-q.md`, `run-s.md`, `cilium-1.20.5.md`).
+
+### Cilium 1.20.5
+
+- A patch upgrade 1.20.3 → 1.20.5 under load, with the agents' images
+  preloaded on every node before the manifest changes, costs 0 failed
+  requests (outside, pod to pod, pod to ClusterIP), 18 of 18 long flows
+  complete, and the pod guard holds through every agent restart
+  (`k3s-cilium-upgrade` run 2).
+- With airgap images, a node that does not hold the new release's images
+  when the new manifest is applied cannot start its new agent
+  (`ErrImagePull`); its old agent is already deleted, and its pods lose
+  their network until the images arrive (`k3s-cilium-upgrade` run 1).
+- The 1.20.3 chart renders `envoy-xds-mode: "ads"`; the 1.20.4 and
+  1.20.5 charts render no key, and the agent then uses `split`. The
+  switch during an upgrade cost no request (run 2).
+- IPv4 path MTU discovery for a LoadBalancer entry is still broken
+  (cilium#34380 open): 2 of 9 downloads through a 1300 byte hop. IPv6 9
+  of 9. An MSS clamp at the border: 9 of 9 (`k3s-data-plane` K2).
+- A packet for a host address that arrives on a Cilium device (an edge
+  tunnel) reaches the host socket; the reply leaves by the routing rules
+  (`k3s-data-plane` K3).
+- When a LoadBalancer Service and a host socket use the same address and
+  port, Cilium answers every request; the host socket gets none, also
+  from the node itself (`k3s-data-plane` K4).
+- A node's host reaches every port of every pod in its cluster, on its
+  own node (`reserved:host`) and others (`remote-node`); a CCNP that
+  denies only `world` admits it (`probe-host-services` P6).
+- A pod's connection to a host address of a node of its own cluster
+  keeps the pod's address (`probe-host-services` P1).
+
+### k3s 1.37.1, rke2 1.37.1, Docker
+
+- k3s and rke2 import new airgap tarballs that a NixOS switch links into
+  the agent's images directory without a restart of the distro service
+  (`k3s-cilium-upgrade`, `rke2-cilium-upgrade`).
+- On an rke2 server under an upgrade, the new Cilium agent took about
+  117 s to bring its BGP session to the local FRR back (k3s and rke2
+  agents: under 60 s) (`rke2-cilium-upgrade`).
+- Pod Security `baseline` refuses a `hostNetwork` pod in `default`;
+  `kube-system` admits it (`probe-host-services` P6).
+- Docker beside k3s and Cilium on one node: a container behind an entry
+  address answered 6 of 6; the node stayed Ready, pods kept working;
+  Docker's `FORWARD` policy stayed `ACCEPT` (`k3s-data-plane` K5, one
+  try).
+
+- A fabric member that is no node is `world` to Cilium (ipcache
+  identity `world-ipv4`): a `ingressDeny: fromEntities: world` rule
+  drops it at the pod's link (`drop (Policy denied by denylist)`). An
+  earlier probe on 1.20.3 saw the opposite, likely upstream issue 49019
+  (a restored endpoint loses label-selected rules, 1.20.2 to 1.20.4)
+  (`probe-host-services` Q1).
+- `ingressDeny: fromCIDRSet: 0.0.0.0/0 except <address>/32` (and the
+  `::/0` twin) denies the world but not that address, which then gets
+  its own identity (`cidr:<address>/32`) (`probe-host-services` Q2).
+- A deny rule takes port ranges (`port` with `endPort`) and `icmps`;
+  with `enableDefaultDeny` off for both directions it changes nothing
+  else for the selected pods (`probe-host-services` Q3, Q4, Q8).
+- `egressDeny` to the entities `host` and `remote-node` on one port
+  stops a pod from reaching that port on its own node and on other
+  nodes; a namespace label in the selector exempts a namespace
+  (`probe-host-services` Q4).
+- Kubelet readiness probes arrive as `host`: an `ingressDeny` from
+  `host` on the probe's port makes the pod `Ready=False`
+  (`probe-host-services` Q8).
+- A pod's packet to an address outside `ipv4-native-routing-cidr` is
+  masqueraded by the pod's own node with the address of the link it
+  leaves by. The BPF ip-masq-agent with that range in
+  `nonMasqueradeCIDRs` keeps the pod address (`probe-host-services` P2,
+  Q5).
+- A node's host reaches a ClusterIP with `bpf-lb-sock: false`
+  (`probe-host-services` Q6).
+
+- The policies of `static-cnp-path` (files on the node) hold with no API
+  object, and from the first moment of an agent restart
+  (`probe-host-services` S7, k3s and rke2).
+- A namespace label that a policy selector reads takes about 20 s to
+  take effect on that namespace's pods (`probe-host-services` S5).
+- The BPF ip-masq-agent takes IPv6 ranges in `nonMasqueradeCIDRs`; pod
+  traffic to other destinations is still masqueraded
+  (`probe-host-services` S4).
+- The API server reaches a pod on another node as `kube-apiserver`,
+  which a deny from `remote-node` also matches (`probe-host-services`
+  S8).
+- A Service wins over a host socket on the same node address and port:
+  a LoadBalancer port (Node IPAM hands out node addresses) and a
+  nodePort, also on the node's own `127.0.0.1` (`probe-coexist` C4).
+- A `ValidatingAdmissionPolicy` can refuse a Service by nodePort, by
+  port and by the `lbipam.cilium.io/ips` annotation, and a pod by
+  `hostPort` (`probe-coexist` C5).
+
+### Docker 29.9.1 beside Kubernetes
+
+- Docker enabled at boot on a kube node (k3s and rke2, a spine and a
+  leaf): the node works. Docker's `FORWARD` policy stays `accept` when
+  forwarding is already on (`probe-coexist` C0, C6).
+- A published port is forwarded before the input hook: the NixOS
+  firewall has no say, and the port answers on every address of the
+  host (`probe-coexist` C1).
+- The daemon setting `ip = "127.0.0.1"` makes a published port bind
+  loopback unless the run names an address (`probe-coexist` C1).
+- A container on the host network is a host socket: the NixOS firewall
+  judges it (`probe-coexist` C1).
+- Docker's automatic network pools start at `172.17.0.0/16` and go up
+  one /16 per network. `docker network create --subnet` accepts a range
+  that the host already routes elsewhere; the new connected route wins
+  (`probe-coexist` C3).
+- `fwd` is a keyword in nft: a chain cannot have that name.
+
+### Prometheus 3.15.1
+
+- An agent (`--agent`) in a pod with `remote_write` replays what it
+  could not deliver: a 45 s outage of the receiver lost no sample
+  (`probe-monitoring` M4).
+
+### FRR 10.7.1
+
+- As graceful-restart helper, FRR dropped a restarting peer's routes
+  about 60 s after the session went down with `bgp graceful-restart
+  stalepath-time 60`, although Cilium had advertised a restart time of
+  120 s (timing in `rke2-cilium-upgrade`; our reading).
+  With `stalepath-time 300` and a restart time of 300 s it kept them
+  through a session that was down 119 s: 0 failed requests
+  (`rke2-cilium-upgrade`, run UP 5).
+- Without `timers delayopen`, BFD on edge sessions behind Cilium works:
+  a hard-dead backend costs 1 failed request of 202, and no bgpd abort
+  happened in the run (`k3s-data-plane` K1).
+
 ## Probe round of 2026-11-27 (SPEC.md round 61)
 
 Verified on prototypes of the target design, in VM suites on the remote
 builder. A suite named `*-probe-*` or `probe-*` was a throwaway probe;
-its lines are in `specs/probes/2026-11-27/`.
+its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 
 ### Cilium 1.20.3
 
@@ -205,6 +438,23 @@ its lines are in `specs/probes/2026-11-27/`.
   local pods to the stack (`k3s-probe-net`).
 - Cilium's BGP client to `::1:179` runs as root: a root-only output rule
   blocks an unprivileged user and keeps the session (`k3s-hostile` P6).
+- Three `unreachable` routes for the fabric pools at a high metric do
+  not disturb Cilium or node health (`k3s-data-plane`).
+- With `bpf-lb-source-range-all-types=true`, a Service of type NodePort
+  still answers every source: it cannot carry ranges, and Cilium has no
+  other source check on a Service front (`k3s-probe-net`).
+- A source inside a Service's ranges reaches an unlabelled backend
+  through a front on a node without that backend, and is refused on the
+  backend's own node: there the client source is kept and the pod policy
+  judges it (`k3s-probe-net` `lb-unlabelled`; `<distro>-hostile` K11u).
+- Pods of a ClusterMesh peer carry cluster identities, not `world`: a
+  policy that denies `world` leaves the mesh working
+  (`k3s-clustermesh-nodeport`).
+- On a node with eBPF host routing, an nft input rule `iifname "clat0"
+  ct state established,related accept` followed by a drop of IPv4 keeps
+  the node's own IPv4 through the CLAT and pod egress working; a few
+  packets (8 per node) arrive on `clat0` for no host flow and are
+  dropped without harm (`k3s-clat`, `FINDING O7`).
 
 ### Kubernetes, k3s and rke2 1.37.1
 
@@ -256,6 +506,24 @@ its lines are in `specs/probes/2026-11-27/`.
 - rke2 with `--profile=cis` boots with Cilium from the bundle, runs etcd
   as the user `etcd`, and creates `default-network-policy` objects in
   `default`, `kube-public` and `kube-system` (`rke2-probe-cis`).
+- A ValidatingAdmissionPolicy on Services also refuses an UPDATE of a
+  Service that existed before the policy: old NodePort Services are
+  frozen (`k3s-probe-net` phase E).
+- A server with etcd data restarts cleanly whether the rejoin drop-in
+  (`server:`, `cluster-init: false`) is in place or removed;
+  `cluster-init: true` is ignored once data exists
+  (`<distro>-probe-rejoin` P4c, P4d).
+- With `services.k3s.clusterInit = false` and `cluster-init: true` in
+  `config.yaml`, a k3s server founds a cluster (every k3s suite).
+- The helm-controller runs on rke2 although `disable-helm-controller` is
+  rendered (the key is unknown to rke2): `helm-install-rke2-…` pods
+  exist (`rke2-probe-cis`).
+- The kubelet port from servers only is enough for `kubectl logs` and
+  `exec`; Cilium's health port 4240 from members only is enough for
+  `Cluster health: N/N reachable` (`<distro>-hostile` K41, K42).
+- rke2 with `--profile=cis` gives the API server its own audit flags
+  (`--audit-log-path=<dataDir>/server/logs/audit.log`) and keeps our
+  `--admission-control-config-file` (`rke2-probe-cis`).
 
 ### FRR 10.7.1 and its nixpkgs unit
 
@@ -273,6 +541,18 @@ its lines are in `specs/probes/2026-11-27/`.
   retried forever (`hostile-fabric` F26, `probe-fabric-boot`).
 - zebra with `-r`: the kernel keeps BGP routes when FRR stops or fails
   to start (`hostile-fabric`).
+- zebra installs BGP routes with `set src <loopback>`. A spine that
+  cannot forward a packet sends its ICMP error ("need to frag", "packet
+  too big") from its loopback, in both families (`hostile-fabric` S03).
+- `ttl-security hops 1` itself holds for BGP: a peer that sends BGP at
+  TTL 64 gets no session. Graceful restart does not depend on it: after
+  a full FRR restart the peer kept the route 9 to 20 of 20 s with or
+  without it (`probe-fabric-session`).
+- A locally originated `network` /32 of another member replaces the
+  node's own learned route to that member. A test that hijacks must
+  remove its `network` lines after the verdict.
+- `peerUptimeEstablishedEpoch` is "now minus uptime" and moves by one
+  second between reads. Compare session epochs with a tolerance.
 
 ### Jool 4.1.15
 
@@ -311,6 +591,43 @@ its lines are in `specs/probes/2026-11-27/`.
   the `pool6` address (conntrack undoes the DNAT), and a stopped
   listener gives "connection refused" at once (probe P4,
   `nat-gateway-kube`, round 72; now the phase "G33").
+- In every traffic shape of `nat-gateway` (TCP, UDP, ICMP, fragments, a
+  1400 byte hop) Jool sent no ICMPv6 error of its own
+  (`nat64-jool-error` 0). Path MTU discovery works because the path's
+  ICMP errors are translated packets, with a source in `pool6` or pool4.
+- A Jool SIIT instance translates in a namespace that has no IPv4
+  default route; the on-link route to the host's end of the veth is
+  enough (`nat-gateway` CLAT phases, `k3s-clat`).
+- Jool SIIT translates an ICMPv6 admin-prohibited error whose source is
+  outside `pool6` into an IPv4 ICMP error; a pod behind the CLAT gets
+  "No route to host" at once (`k3s-clat`, `CLAT_PRIVATE_REFUSED_OK`).
+- A `pool6` destination that embeds an address of the gateway host
+  itself is translated and delivered to the host's INPUT chain on the
+  veth, not forwarded; an input rule on `jool0` must refuse it
+  (`nat-gateway`, `nat64-host`).
+- In the host namespace Jool takes a packet in PREROUTING (priority
+  -75) and emits the translated one in POSTROUTING: the input, forward
+  and output chains never see it, and a forward policy of drop relays
+  an undeclared source. In a namespace of its own the host's forward
+  chain and conntrack see both sides (`nat-gateway`, the two "G2
+  negative proof" phases).
+- Jool does not translate packets the host itself generates: a CLAT
+  host routes its IPv4 into a namespace (`nat-gateway`, CLAT phases).
+- Jool refuses a `pool4` port range that overlaps the namespace's
+  ephemeral ports (`ip_local_port_range`). `jool instance add` fails
+  when the instance exists. A NAT64 instance's `pool6` cannot be
+  updated, only replaced; a SIIT instance takes
+  `jool_siit global update pool6` live (`nat-gateway`,
+  `NAT_GATEWAY_RECONCILE_OK`).
+- Jool SIIT drops fragmented ICMP (RFC 7915): an echo over 1232 bytes
+  of payload through a CLAT gets no answer, because the gateway
+  fragments the reply at `lowest-ipv6-mtu` 1280. TCP and UDP fragments
+  pass (`nat-gateway`, the traffic shapes phase).
+- A NAT64 gateway that returns after a reboot has no state: Jool drops
+  the packets of an old flow without a reset, so the flow stalls
+  (`nat-gateway-failover`).
+- The nixpkgs module `networking.jool` creates instances in the host
+  namespace only.
 
 ### nftables
 
@@ -334,6 +651,33 @@ its lines are in `specs/probes/2026-11-27/`.
   `inet` table clamps both families (`probe-transit-split` T07).
 - A reload or restart of `nftables.service` resets no BGP or BFD session
   (`hostile-fabric` F27).
+- At boot `nftables.service` is active before `ifstate.service` finishes
+  and before FRR starts (`hostile-fabric` FINDING A4). A reload replaces
+  each declared table in one transaction and leaves other tables
+  (Cilium's) alone.
+- A filter chain on `postrouting` also judges what the machine itself
+  sends. A fabric member cannot play the outsider in a test: its own
+  `egress` chain drops what it sends to a fabric address by the
+  underlay.
+- A forward chain at priority -10 in an `inet` table judges a fragmented
+  IPv6 datagram as one reassembled packet when conntrack is loaded: 3000
+  bytes in fragments move a counter by one (`nat-gateway-hostile` N15).
+- Unsolicited IPv4 to a masqueraded address is not forwarded towards the
+  masqueraded link: conntrack has no flow for it, so it never reaches a
+  forward rule for `jool0` (`nat-gateway-hostile` N14;
+  `nat64-unsolicited4` stays 0).
+- The NixOS firewall's `forward-allow` chain accepts every ICMPv6 type
+  before a rule in `extraForwardRules`: an allowlist there lets an
+  undeclared source ping through a translator. It belongs in a table
+  of its own, ahead of the firewall (`nat-gateway`, "G2 negative
+  proof").
+- nftables 1.1.7: `dnat ip6 prefix to ip6 daddr map { <a>/64 : <b>/64 }`
+  rewrites a prefix and keeps the host part, statefully. A named map in
+  that statement is a syntax error, so the rule is replaced as a whole
+  (`router`, the G20 phase).
+- A `reject` in the forward hook is routed by its destination. To send
+  the error back out of the link the packet came from, reject on that
+  link's `netdev` ingress (`router`, the egress source phase).
 
 ### IfState 2.5.1
 
@@ -354,6 +698,28 @@ its lines are in `specs/probes/2026-11-27/`.
 - A missing physical link is a warning and exit 0; a main-table route
   with `proto bgp` is left in place on an apply (`netif-transaction`,
   `netif-guard`).
+- Route and interface ignores match with Python `re.match`: anchored at
+  the start only. `eth1` also covers `eth10` and `eth1.20`; a selector
+  for one link is the escaped name anchored at both ends (`^eth1$`)
+  (the old `specs/netif.md` (git commit `07b4427`) N8).
+- Every bridge gets a generated MAC (`build_iface_mac`, from the
+  interface name), not its member's. It is stable on one machine and
+  differed between two builds of the same VM (`netif-vmhost`).
+- The orphan cleanup decides by interface name and namespace only; a
+  port's bridge plays no part. The built-in ignores cover `docker0`,
+  `br-<12 hex>` and `veth*`, not `podman0` and no namespace
+  (`netif-vmhost`, `netif-containers`).
+- The per-interface `sysctl.ipv6` schema rejects `ra_defrtr_metric`, so
+  netif writes it before each apply.
+- The nixpkgs module checks the settings against IfState's schema at
+  build time and then turns `'!include …'` strings into the YAML tag.
+  One included string inside `parameters.ignore.ifname` is valid at
+  build time and a regex at run time. The included file must exist
+  before any `ifstatecli` run, `check` included (`netif-vmhost`).
+- `identify.parent_dev_name` of a virtio NIC is `virtio<N>`, where `N`
+  counts every virtio device in probe order (disks too): adding a disk
+  renumbers the NICs. A VLAN with id 0 is accepted and named
+  `<parent>.0` (`gateway-wan`).
 
 ### Linux 6.18, systemd, udev
 
@@ -399,6 +765,60 @@ its lines are in `specs/probes/2026-11-27/`.
 - NixOS `system.preSwitchChecks` runs before a `switch-to-configuration
   test` too and gets the action as `$2`; a failing check stops the
   switch before any unit is touched (`netif-modes`).
+- `resolvectl default-route <link> no` takes effect at once and holds
+  across a carrier flap of the link. Set back to `yes`, the link's DNS
+  answers all names again within seconds (`netif-hostile` H18b).
+- With `net.ipv6.conf.default.accept_ra = 0`, a Wi-Fi link under iwd
+  (alone, or as NetworkManager's backend) still gets its IPv6 default
+  route: iwd and NetworkManager handle router advertisements for their
+  own links (`netif-wifi`). A wired NetworkManager link with SLAAC is
+  not tested.
+- A tmpfiles `f` line never overwrites an existing file:
+  `/run/netif/mode` keeps the content it got at boot across a
+  `switch-to-configuration` (`netif-modes`).
+- A link that exists before `systemd-sysctl` runs keeps the kernel's
+  `accept_ra = 1`: `conf.default` does not reach it, and for IPv6
+  `conf.all.accept_ra` has no effect on a link. Only a per-link write or
+  a glob changes it (`netif-hostile` H20 control).
+- A static IPv6 address on a link without carrier (a bridge with no
+  port) stays `tentative`: duplicate address detection cannot end. That
+  is not a fault of the address (`apply.py:168` accepts it; seen in the
+  probe round, REFUTED 5; no suite marker).
+- A spine keeps one conntrack entry per relayed one-way flow (2000
+  flows, 2000 entries). `iifname { <fabric links> } fib daddr type !=
+  local notrack` at `prerouting priority raw + 1` keeps the count at 0,
+  and relayed pings, pod to pod and pod to a ClusterIP still work on a
+  Cilium node (kube hostile FINDING P5). Not run on a NAT spine.
+- The kernel never picks a scope-link address (a WireGuard transfer
+  address) as the source for a routed destination. A test attacker must
+  set its source by hand, or its packets leave with the underlay address
+  and WireGuard drops them.
+- On NixOS `nftables.service` is ordered before `network-pre.target` and
+  `ifstate.service` after it, so the tables load before a link is
+  configured (0.10 s to 0.16 s in five boots). `systemd-sysctl` turns
+  forwarding on about 1.7 s before the tables load, while no link is
+  configured (`hostile-router`, probe P5).
+- systemd drops a path unit's event that fires while the triggered
+  service still runs. The service must read the file again before it
+  exits (`router`, the hook phase).
+- A `systemctl restart` of a unit that is ordered after the caller
+  never returns from inside the caller: use `--no-block` (`router`).
+- A client keeps a retired IPv6 prefix preferred for its advertised
+  lifetime and keeps using it as source. NetworkManager 1.58 follows a
+  deprecation like the kernel client (`router`, the G22 phases).
+- udev's `ID_PATH` names the PCI slot of every NIC, virtio included. A
+  `.link` file with `Path=` renames the NIC before IfState runs, with
+  systemd-networkd off (`netif-match`, `NETIF_MATCH_PATH_OK`).
+- The kernel does not act on the RDNSS option of a router advertisement,
+  and systemd-resolved reads no advertisements: RA-only DNS needs a
+  daemon (`specs/netif.md` N39).
+- systemd-resolved forgets a link's DNS servers when the link goes down
+  and up; a writer must set them again (`netif-dhcp`,
+  `NETIF_DHCP_DNS_FLAP_OK`).
+- NixOS's udev rule writes `use_tempaddr` on every new link. With the
+  default (2) it raced IfState's 0 on links IfState creates, and
+  `ifstatecli check` saw a change; `networking.tempAddresses =
+  "disabled"` makes both writers agree (`netif`, `gateway-wan`).
 
 ### dhcpcd 10.5.2 and radvd 2.21
 
@@ -416,9 +836,193 @@ its lines are in `specs/probes/2026-11-27/`.
   logs the error and sends nothing, and `systemctl start radvd` still
   succeeds. A rogue-RA fixture needs `MinRtrAdvInterval 3` and a control
   that the RA arrived (`netif-hostile`, `hostile-router` R15).
+- With `nooption classless_static_routes` and a lease that carries both
+  option 121 and option 3, dhcpcd installs the router of option 3
+  (`netif-hostile` H18a).
+- dhcpcd installs an unreachable route for the whole delegated prefix,
+  so an unassigned subnet is refused without a rule. It refuses a
+  subnet id that does not fit the delegation ("invalid prefix") and
+  assigns nothing (`router`, the N16 and /64 phases).
+- radvd 2.21 copies a lease's lifetimes into its advertisements: an old
+  prefix dies with the lease, hours or days later (probe PR3; the
+  router uses CoreRAD).
+- Setting `script` replaces `dhcpcd-run-hooks`: no stock hook runs and
+  `/etc/resolv.conf` is not touched. Without `noipv4ll` dhcpcd took a
+  `169.254` address and a default route through it before the lease
+  arrived (`netif-dhcp`).
+- `nogateway` keeps the lease, its address and its classless routes and
+  installs no default, also when the server sends a classless default
+  (`netif-dhcp`, `NETIF_DHCP_DEFAULT_OK`).
+- From 10.5 a released lease runs the script with reason `RELEASE`, not
+  `STOP`, and the unprivileged control socket is gone. dhcpcd's own
+  route for a delegated prefix is `unreachable <prefix> dev lo proto
+  dhcp metric 1001`.
+
+### CoreRAD 1.4.0, CoreDNS 1.14.7, kea 3.2.1
+
+- CoreRAD with `prefix = "::/64"` advertises every /64 on the link, also
+  one that arrives after it started. RDNSS, DNSSL and PREF64 reach the
+  client (`router`, `ROUTER_RA_OK`).
+- CoreRAD exits at start when its DNS server address is the wildcard
+  `::` and the link's address is still tentative: name the address.
+- Stopping CoreRAD sends a final advertisement with a zero lifetime:
+  every client drops its default route at once. A SIGHUP restart keeps
+  it (`router`).
+- CoreRAD does nothing when the delegated prefix changes, and never
+  marks the old prefix. A `deprecated` prefix needs a preferred
+  lifetime above zero (1 s works); CoreRAD then counts it down
+  (`router`, the G22 phases).
+- Six restarts of CoreRAD in 10 s hit systemd's start limit and leave
+  it down: the unit needs `StartLimitIntervalSec=0` (`router`).
+- CoreDNS `hosts` keeps the records of a file that was deleted. A
+  listener that must stop answering is stopped as a unit: the beacon
+  is `BindsTo` its health check (first seen on the removed
+  `gateway-nat64` fixture).
+- kea DHCPv6, on a renew after its pool changed, sends the old prefix
+  with both lifetimes 0 (`router`, the renew phase).
 
 ### clan vars
 
 - A generator with `share = true` and a secret file, declared on two
   machines, deploys to those two only, under
   `/run/secrets/shared/<generator>/` (`hostile-fabric` P3).
+
+### HAProxy
+
+- HAProxy with `source <addr>` on a server line marks the backend `DOWN
+  … Network is unreachable` while the address does not exist, and `UP`
+  once it does, with no restart (`k3s-probe-net`, P7).
+
+### iwd 3.12, NetworkManager 1.58, Tailscale, Docker and Podman
+
+- iwd with `RoutePriorityOffset = 300` installs its IPv4 default
+  (`proto dhcp`) and its IPv6 default (`proto ra`) at metric 307. iwd
+  handles router advertisements itself and sets the link's `accept_ra`
+  to 0 (`netif-wifi`).
+- NetworkManager's default `iwd-config-path = auto` writes each Wi-Fi
+  profile to `/var/lib/iwd`, and NetworkManager lists networks iwd
+  already knows: known networks are shared both ways between a
+  NetworkManager mode and an iwd-only mode (`netif-wifi`,
+  `NETIF_WIFI_SHARED_OK`).
+- Tailscale installs rules 5210, 5230, 5250 and 5270 (`lookup 52`) in
+  both families, ahead of `main`: an accepted subnet route wins over a
+  route in `main` for the same prefix. It installs no main-table default
+  (`netif-registry`).
+- Rootful Podman (netavark) puts each container in a named namespace
+  `netns-<uuid>`; Docker's namespaces have no name. Docker turns IPv4
+  forwarding on at run time and leaves IPv6 forwarding off
+  (`netif-containers`).
+
+## Stage-0 probes (2026-10-24 to 2026-11-17)
+
+Upstream behaviour found by the first throwaway probes, before the
+fabric and the IfState base existed. Each one is still relied on.
+
+### FRR 10.7.1
+
+- `frr-reload.py --test` exits 0 even when it prints a non-empty
+  add/delete delta. A convergence check reads the output.
+- A numbered peer needs `neighbor <addr> capability extended-nexthop`
+  to carry IPv4 routes over an IPv6 session: FRR turns it on by itself
+  only for interface (unnumbered) peers. Cilium's GoBGP always offers
+  it. One Cilium BGP v2 session at `::1`, without `localPort`, then
+  carries both families.
+- `allow-reserved-ranges` is a global command; `bgp
+  allow-martian-nexthop` goes inside `router bgp`.
+- bgpd refuses `neighbor <own-address>`: a local Cilium peer works on
+  the loopback `::1` only.
+- Numbered IPv6 eBGP over a point-to-point WireGuard link needs an IPv6
+  link-local address on the local interface. Without one bgpd logs
+  `nexthop_set failed` and resets the session.
+- Received IPv6 routes are installed through the peer's link-local
+  next hop (`via fe80::… dev <wg>`), not the numbered transfer address.
+- `set ipv6 next-hop <addr>` is an unknown command; the form is `set
+  ipv6 next-hop global <addr>`.
+- `ip protocol bgp route-map` and `ipv6 protocol bgp route-map` with
+  `set src <address>` make Zebra install BGP routes with that preferred
+  source, in both families.
+- Zebra holds a locally originated Cilium route as an unselected BGP
+  entry when Cilium's own kernel route is more specific. `show ip
+  route` prints the route type before the prefix (`B>* <prefix>`).
+- A running `frr.service` with Established sessions does not prove the
+  whole config loaded: a rejected line shows only as `Unknown command`
+  or `Configuration file ... processing failure` in the journal.
+
+### Cilium 1.20.3
+
+- With `defaultLBServiceIPAM=nodeipam` every Service without a class
+  goes to Node IPAM, even when its labels match a pool. A pool draw
+  needs the class `io.cilium/bgp-control-plane`; there is no class
+  `io.cilium/lb-ipam`. The class asks for an address, not for an
+  announcement. `bgpControlPlane.enabled=true` registers the class even
+  when no BGP resource exists.
+- The chart has no `installIptablesRules` value (setting it does
+  nothing); the key is `extraConfig."install-iptables-rules"`. The agent
+  exits at start when kube-proxy replacement or BPF masquerade is
+  combined with `install-iptables-rules=false`.
+- The kubelet creates `KUBE-FIREWALL`, `KUBE-IPTABLES-HINT` and
+  `KUBE-KUBELET-CANARY` without kube-proxy.
+- `nodePort.directRoutingDevice` alone is not enough: `cilium-config`
+  must carry `direct-routing-device`, or the agent exits with `unable to
+  determine direct routing device`. `cilium-config` is cluster-wide, so
+  the device name must exist on every node.
+- The chart renders `tunnel-protocol: "vxlan"` in native mode too. The
+  key is inert; the proof of native mode is `routing-mode` and no
+  `cilium_vxlan` device.
+- Multi-pool announces each node's per-family allocation blocks (for
+  example a /24 and a /64), not the pool CIDR and not `PodCIDR`.
+- `cilium bgp peers` lists the sessions of every node of the cluster.
+- `cilium status` can return while the agent DaemonSet is not rolled
+  out; `kubectl rollout status daemonset/cilium` is the wait.
+- The ClusterMesh certificate helper always adds `127.0.0.1` and `::1`
+  as SANs; the local apiserver and etcd clients fail without them. The
+  ClusterMesh etcd endpoint requires a client certificate
+  (`tlsv13 alert certificate required` without one).
+- A requested LoadBalancer address outside every pool block is not
+  allocated; the other family's valid request still is.
+
+### IfState 2.5.1
+
+- A hook's `name` must equal its key under `parameters.hooks`, or the
+  apply fails with `Hook ... is unknown!`.
+- The structured global IPv4 forwarding sysctl fails (`reading sysctl
+  ipv4/ip_forward failed`); global forwarding goes through
+  `sysctl_conf`.
+
+### WireGuard and Linux
+
+- WireGuard overhead is 80 bytes over IPv4 and 96 over IPv6: a 1500
+  underlay gives a dual-safe link MTU of 1404 (IPv4 ping payload 1376
+  passes, 1377 fails; IPv6 1356 passes, 1357 fails).
+- WireGuard GSO can hide the IPv6 MTU boundary; `ping -M do` shows it.
+- The kernel rejects an IPv6 route whose next hop is a local address.
+- `ip route show <prefix>` exits 0 with empty output when no route
+  matches. A JSON multipath route has `.nexthops`; a single-path route
+  has `.gateway`.
+- `ip route get <dst> from <src> iif lo` can return `EHOSTUNREACH` for
+  IPv4 while the path works; the lookup without `iif lo` is reliable.
+- `wg show interfaces` prints one line; the fields of `wg show all
+  latest-handshakes` are interface, peer key, timestamp.
+
+### clan vars and kubectl
+
+- A vars file with `deploy = false` does not exist on the machine; a
+  generator's `$in` and `$out` exist only while it runs.
+- `kubectl apply -f` refuses a bare JSON array; it takes multi-document
+  YAML or a `v1/List`.
+
+## Kubernetes: what a node's own identity may write
+
+- The NodeRestriction admission plugin refuses a node identity
+  (`system:node:<name>`) every Lease outside the namespace
+  `kube-node-lease`: "can only access leases in the kube-node-lease
+  namespace". A Role that names the Lease does not help: admission
+  runs after authorization (the `floating-ip` suite's first boot).
+- A ConfigMap is not restricted that way: with a Role that names it, a
+  node reads and updates exactly that ConfigMap and no other (suite
+  `floating-ip`, F01, F03). The `floating-ip` lock is such a ConfigMap.
+- With the kubelet's graceful node shutdown a pod that was ended at a
+  planned shutdown stays as `Failed` ("Pod was terminated in response
+  to imminent node shutdown") until the pod garbage collector takes it.
+  `cilium status` reports the old operator pod as an error until then
+  (suite `k3s-modes`, the full run of part 2).

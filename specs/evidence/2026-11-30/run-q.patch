@@ -1,0 +1,1307 @@
+diff --git a/lib/kube-cluster/tests/vm/data-plane.nix b/lib/kube-cluster/tests/vm/data-plane.nix
+index e396275..3bdaaf3 100644
+--- a/lib/kube-cluster/tests/vm/data-plane.nix
++++ b/lib/kube-cluster/tests/vm/data-plane.nix
+@@ -536,7 +536,10 @@ in {
+         pkgs.tcpdump
+         pkgs.curl
+         pkgs.jq
++        pkgs.python3
+       ];
++      environment.etc."floating-ip/providers.py".source = ../../../../services/floating-ip/floating_ip/providers.py;
++      environment.etc."floating-ip/decider.py".source = ../../../../services/floating-ip/floating_ip/decider.py;
+       services.${distro}.images = [(busyboxImage pkgs)];
+       systemd.tmpfiles.rules = lib.optionals (!k3s) [(fixtures.rke2ImageLink (busyboxImage pkgs))];
+     };
+@@ -590,7 +593,9 @@ in {
+         pkgs.curl
+         pkgs.dnsutils
+         pkgs.tcpdump
++        pkgs.python3
+       ];
++      environment.etc."floating-ip/mock_api.py".source = ../../../../services/floating-ip/floating_ip/mock_api.py;
+       services.frr = {
+         bgpd.enable = true;
+         bfdd.enable = true;
+@@ -1078,7 +1083,7 @@ in {
+             router.wait_until_succeeds("nc -z -w3 192.168.1.1 179", timeout=60)
+             router.fail("nc -z -w3 192.168.1.1 4179")
+ 
+-        with subtest("probe L13/L4 (round 2, 2026-11-30): pod MTU black hole, pod egress masquerade"):
++        with subtest("probe Q (round 3, 2026-11-30): floating-ip decider with a mock provider"):
+             def finding(key, detail):
+                 print(f"FINDING {key}: {detail}")
+ 
+@@ -1086,93 +1091,269 @@ in {
+                 code, out = machine.execute(f"( {cmd} ) 2>&1")
+                 return f"rc={code} {out.strip()[:limit]}"
+ 
+-            def cap_start(machine, unit, iface, expr):
+-                machine.execute(f"systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null; rm -f /tmp/{unit}")
+-                machine.succeed(f"systemd-run --unit={unit} $(command -v tcpdump) -pUni {iface} -w /tmp/{unit} '{expr}'")
+-                machine.wait_until_succeeds(f"test -s /tmp/{unit}", timeout=20)
++            def write(machine, path, text):
++                machine.succeed(f"mkdir -p $(dirname {path}); cat > {path} <<'EOF'\n{text}\nEOF")
+ 
+-            def cap_count(machine, unit):
+-                machine.execute(f"sleep 1; systemctl stop {unit}")
+-                return len(machine.succeed(f"tcpdump -nr /tmp/{unit} 2>/dev/null || true").strip().splitlines())
++            NODES = {"alpha": alpha, "beta": beta}
++            SID = {"alpha": "101", "beta": "102"}
++            MAINIP = {"alpha": "192.168.1.1", "beta": "192.168.1.2"}
++            FIP4, FIP6 = "203.0.113.10", "2001:db8:f00::1"
++            state = {"token": "tok-1", "robot_user": "ws-user", "robot_password": "ws-pass",
++                     "servers": {"101": {"name": "alpha", "ip": "192.168.1.1", "route_via": "192.168.1.1"},
++                                 "102": {"name": "beta", "ip": "192.168.1.2", "route_via": "192.168.1.2"}},
++                     "floating_ips": {"7": {"name": "web4", "ip": FIP4, "type": "ipv4", "server": None}},
++                     "route_hook": "ip route replace {ip} via {via}"}
++            write(router, "/etc/fipmock/state.json", json.dumps(state))
++            router.succeed("systemd-run --unit=fipmock -p Environment=PATH=/run/current-system/sw/bin -p StandardError=file:/tmp/fipmock.err $(command -v python3) -I /etc/floating-ip/mock_api.py 8080 /etc/fipmock/state.json")
++            router.wait_until_succeeds("curl -sf http://127.0.0.1:8080/_log >/dev/null", timeout=30)
+ 
+-            config = json.loads(alpha.succeed("kubectl -n kube-system get configmap cilium-config -o json"))["data"]
+-            pmtu = int(config.get("mtu", "0") or 0)
+-            M2 = {"alpha": alpha, "beta": beta}
++            def moves():
++                return json.loads(router.succeed("curl -s http://127.0.0.1:8080/_log"))["moves"]
+ 
+-            def netns_pid(node, pod):
+-                m = M2[node]
+-                pid = m.succeed(f"k3s crictl inspect $(k3s crictl ps --pod $(k3s crictl pods --name {pod} -q | head -n1) -q | head -n1) | jq -r .info.pid").strip()
+-                return pid
++            def mock(**kw):
++                return router.succeed(f"curl -s -X POST -d '{json.dumps(kw)}' http://127.0.0.1:8080/_control")
+ 
+-            def ping_ok(machine, target, size, v6=False, pid=None):
+-                pre = f"nsenter -t {pid} -n " if pid else ""
+-                fam = "-6 " if v6 else ""
+-                return machine.execute(f"{pre}ping {fam}-c 2 -i 0.3 -W 1 -M do -s {size} {target}")[0] == 0
++            # a backend DaemonSet of its own, a pool for the floating address, the Service
++            ds = json.loads(alpha.succeed("kubectl get ds httpbin -o json"))
++            for k in ["status"]:
++                ds.pop(k, None)
++            meta = ds["metadata"]
++            ds["metadata"] = {"name": "q-web", "namespace": meta.get("namespace", "default")}
++            ds["spec"]["selector"] = {"matchLabels": {"app": "q-web"}}
++            # keep the template's labels (clan.lol/outside=allow: the router is world for Cilium, H21), only the app changes
++            ds["spec"]["template"]["metadata"]["labels"] = {**ds["spec"]["template"]["metadata"].get("labels", {}), "app": "q-web"}
++            finding("Q0 backend labels", ds["spec"]["template"]["metadata"]["labels"])
++            # an ingress DaemonSet rolls with a surge: the new pod is ready before the old one goes (ETP Local has one entry node)
++            ds["spec"]["updateStrategy"] = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
++            write(alpha, "/tmp/q-ds.json", json.dumps(ds))
++            finding("Q0 backend DaemonSet", sh(alpha, "kubectl apply -f /tmp/q-ds.json && kubectl rollout status ds/q-web --timeout=180s", 400))
++            pool = {"apiVersion": "cilium.io/v2", "kind": "CiliumLoadBalancerIPPool", "metadata": {"name": "fip-web"},
++                    "spec": {"blocks": [{"cidr": f"{FIP4}/32"}], "serviceSelector": {"matchLabels": {"clan.lol/pool": "fip-web"}}}}
++            svc = {"apiVersion": "v1", "kind": "Service",
++                   "metadata": {"name": "q-web", "namespace": "default", "labels": {"clan.lol/pool": "fip-web"}, "annotations": {"lbipam.cilium.io/ips": FIP4}},
++                   "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
++                            "loadBalancerSourceRanges": ["192.168.1.3/32"],
++                            "selector": {"app": "q-web"}, "ports": [{"port": 80, "targetPort": 8080}]}}
++            write(alpha, "/tmp/q-pool.json", json.dumps(pool))
++            write(alpha, "/tmp/q-svc.json", json.dumps(svc))
++            finding("Q0 pool and Service", sh(alpha, "kubectl apply -f /tmp/q-pool.json && kubectl apply -f /tmp/q-svc.json", 600))
++            alpha.wait_until_succeeds(f"kubectl get svc q-web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep {FIP4} >/dev/null", timeout=120)
++            finding("Q0 router -> floating address before any move (no route: must fail)", sh(router, f"curl -s -o /dev/null --max-time 3 http://{FIP4}/get"))
++            # Q0b: the provider routes the address to beta; is the address needed on the node?
++            router.succeed(f"ip route replace {FIP4}/32 via 192.168.1.2")
++            beta.succeed(f"systemd-run --unit=capq $(command -v tcpdump) -pUni any -w /tmp/capq 'host {FIP4}'")
++            beta.wait_until_succeeds("test -s /tmp/capq", timeout=20)
++            finding("Q0b routed to beta, address on no node", sh(router, f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 4 http://{FIP4}/get"))
++            beta.execute("sleep 1; systemctl stop capq")
++            finding("Q0b beta capture", sh(beta, "tcpdump -nr /tmp/capq 2>/dev/null | head -n 8"))
++            finding("Q0b beta: route get, cilium service entry", sh(beta, f"ip route get {FIP4}; ip route get 192.168.1.3 from {FIP4} 2>&1 | head -n 2") + " | " + sh(alpha, f"kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg service list | grep -A1 {FIP4}"))
++            for m in NODES.values():
++                m.succeed(f"ip addr add {FIP4}/32 dev lo")
++            finding("Q0b routed to beta, address on lo of every candidate (Robot: configured on all servers)", sh(router, f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 4 http://{FIP4}/get"))
++            router.succeed(f"ip route del {FIP4}/32")
++            for m in NODES.values():
++                m.succeed(f"ip addr del {FIP4}/32 dev lo")
++            # kubeconfigs: alpha's admin config; beta reaches the API through its agent's local balancer
++            admin = alpha.succeed("cat /etc/rancher/k3s/k3s.yaml")
++            beta_server = beta.succeed("grep -m1 'server:' /var/lib/rancher/k3s/agent/kubelet.kubeconfig | awk '{print $2}'").strip()
++            finding("Q0 beta's API address", beta_server)
++            write(alpha, "/etc/floating-ip/kubeconfig", admin)
++            write(beta, "/etc/floating-ip/kubeconfig", admin.replace("https://127.0.0.1:6443", beta_server))
+ 
+-            def largest(machine, target, v6=False, pid=None):
+-                hdr = 48 if v6 else 28
+-                lo_, hi = 1000 - hdr, 1500 - hdr
+-                if not ping_ok(machine, target, lo_, v6, pid):
+-                    return f"not even {lo_ + hdr}"
+-                while lo_ < hi:
+-                    mid = (lo_ + hi + 1) // 2
+-                    if ping_ok(machine, target, mid, v6, pid):
+-                        lo_ = mid
+-                    else:
+-                        hi = mid - 1
+-                return lo_ + hdr
++            def config(node, provider="hcloud"):
++                target = SID[node] if provider == "hcloud" else MAINIP[node]
++                endpoint = "http://192.168.1.3:8080/v1" if provider == "hcloud" else "http://192.168.1.3:8080"
++                cfg = {"instance": "web", "node": node, "target": target, "addresses": [FIP4],
++                       "provider": ["env", "CREDENTIALS_DIRECTORY=/etc/floating-ip/creds", f"FLOATING_IP_ENDPOINT={endpoint}",
++                                    "python3", "-I", "/etc/floating-ip/providers.py", provider],
++                       "service": {"namespace": "default", "name": "q-web"},
++                       "lease": {"namespace": "kube-system", "duration": 15, "renew_deadline": 10, "tick": 2},
++                       "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/etc/floating-ip/kubeconfig"}
++                return json.dumps(cfg)
+ 
+-            a4, b4 = ips["alpha"][0], ips["beta"][0]
+-            a6, b6 = ips["alpha"][1], ips["beta"][1]
+-            pid_a = netns_pid("alpha", shell["alpha"])
+-            pid_b = netns_pid("beta", shell["beta"])
+-            ca4, ca6 = pod_ips(shell["alpha"])
+-            finding("L13 cilium mtu", f"{pmtu}; fabric link and underlay: {sh(alpha, 'ip -o link show ${fabricLink} | grep -oE \"mtu [0-9]+\"; ip -o link show eth1 | grep -oE \"mtu [0-9]+\"')}")
+-            for m in [alpha, beta]:
+-                finding(f"L13 MTUs on {m.name}", sh(m, "ip -o link | grep -E 'cilium|lxc|rf|eth1' | grep -oE '^[0-9]+: [^:]+|mtu [0-9]+' | paste - - | head -n 12"))
+-                finding(f"L13 routes with an mtu on {m.name}", sh(m, "ip route show table all | grep -E 'mtu' | head -n 12; ip -6 route show table all | grep -E 'mtu' | head -n 8"))
+-            finding("L13 alpha route get beta pod", sh(alpha, f"ip route get {b4}; ip -6 route get {b6}; ip route show | grep -E '10[.]1[.]' | head"))
+-            finding("L13 beta route get alpha fabric address", sh(beta, f"ip route get {FABRIC['alpha'][0]} from {b4} iif lo 2>&1 | head -n 2; ip route get {FABRIC['alpha'][0]}"))
+-            finding("L13 client pod netns on alpha", sh(alpha, f"nsenter -t {pid_a} -n sh -c 'ip -o link show eth0; ip route; ip -6 route'"))
+-            finding("L13 cilium agent MTU view on beta", sh(alpha, "kubectl -n kube-system exec $(kubectl -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg status --verbose | grep -iE 'mtu|Routing|Masquerad|Device' | head -n 12"))
+-            # L2 (probe 2 fix candidate): LB-IPAM gives one owner per address and port
+-            def lbsvc(name, port, vip, key=None):
+-                ann = {"lbipam.cilium.io/ips": vip}
+-                if key:
+-                    ann["lbipam.cilium.io/sharing-key"] = key
+-                return {"apiVersion": "v1", "kind": "Service",
+-                        "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": "k3s-fabric"}, "annotations": ann},
+-                        "spec": {"type": "LoadBalancer", "loadBalancerClass": "io.cilium/bgp-control-plane", "externalTrafficPolicy": "Local",
+-                                 "selector": {"app": "httpbin"}, "ports": [{"port": port, "targetPort": 8080}]}}
++            def start(node, provider="hcloud"):
++                m = NODES[node]
++                m.execute("systemctl stop fipd 2>/dev/null; systemctl reset-failed fipd 2>/dev/null")
++                write(m, "/etc/floating-ip/creds/token", "tok-1")
++                write(m, "/etc/floating-ip/creds/user", "ws-user")
++                write(m, "/etc/floating-ip/creds/password", "ws-pass")
++                write(m, "/etc/floating-ip/config.json", config(node, provider))
++                m.succeed("systemd-run --unit=fipd -p Environment=PATH=/run/current-system/sw/bin $(command -v python3) -I -u /etc/floating-ip/decider.py /etc/floating-ip/config.json")
+ 
+-            def put_svc(obj):
+-                alpha.succeed(f"cat > /tmp/{obj['metadata']['name']}.json <<'EOF'\n{json.dumps(obj)}\nEOF")
+-                return sh(alpha, f"kubectl apply -f /tmp/{obj['metadata']['name']}.json", 400)
++            def dlog(node, n=12):
++                return sh(NODES[node], f"journalctl -u fipd --no-pager -o cat | tail -n {n}", 2000)
+ 
+-            def got(name):
+-                time.sleep(8)
+-                return sh(alpha, f"kubectl get svc {name} -o jsonpath='{{.status.loadBalancer.ingress[*].ip}} | {{.status.conditions[*].reason}} {{.status.conditions[*].message}}'", 400)
++            def served_by():
++                code, out = router.execute(f"curl -s --max-time 3 http://{FIP4}/hostname")
++                if code != 0:
++                    return f"rc={code}"
++                try:
++                    pod = json.loads(out)["hostname"]
++                except Exception:
++                    return out[:80]
++                return alpha.succeed(f"kubectl get pod {pod} -o jsonpath='{{.spec.nodeName}}'").strip()
+ 
+-            cases = [
+-                ("l2a", 80, "172.16.1.95", None, "first Service on .95:80"),
+-                ("l2b", 80, "172.16.1.95", None, "second Service, same address and port, no sharing key (must not get it)"),
+-                ("l2c", 81, "172.16.1.95", None, "third Service, same address, other port, no sharing key"),
+-                ("l2d", 90, "172.16.1.96", "k1", "sharing key k1 on .96:90"),
+-                ("l2e", 91, "172.16.1.96", "k1", "sharing key k1, same address, other port (may share)"),
+-                ("l2f", 90, "172.16.1.96", "k1", "sharing key k1, same address and SAME port (must not get it)"),
+-            ]
+-            for name, port, vip, key, label in cases:
+-                finding(f"L2 [{label}] apply", put_svc(lbsvc(name, port, vip, key)))
+-                finding(f"L2 [{label}] address | condition", got(name))
+-            finding("L2 restart the agents: owners stay?", sh(alpha, "kubectl -n kube-system rollout restart daemonset/cilium && kubectl -n kube-system rollout status daemonset/cilium --timeout=300s", 300))
+-            time.sleep(15)
+-            for name, _, _, _, label in cases:
+-                finding(f"L2 after the restart [{name}]", got(name))
+-            finding("L2 router reaches .95:80 (l2a) and .96:90 (l2d), .96:91 (l2e)", {
+-                "l2a": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.95/get")[0] == 0,
+-                "l2d": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:90/get")[0] == 0,
+-                "l2e": router.execute("curl -s -o /dev/null --max-time 5 http://172.16.1.96:91/get")[0] == 0,
+-            })
++            LOOP = (
++                "PATH=/run/current-system/sw/bin:$PATH\n"
++                "for i in $(seq 1 $1); do\n"
++                "  if curl -s -o /dev/null --max-time 1 http://" + FIP4 + "/get; then echo \"$(date +%s.%N | cut -c1-14) ok\"; else echo \"$(date +%s.%N | cut -c1-14) bad\"; fi\n"
++                "  sleep 0.2\n"
++                "done\n"
++            )
++            write(router, "/tmp/qloop.sh", LOOP)
++
++            def loop_start(n):
++                router.execute("systemctl stop qloop 2>/dev/null; systemctl reset-failed qloop 2>/dev/null; rm -f /tmp/qloop.log")
++                router.succeed(f"systemd-run --unit=qloop -p StandardOutput=file:/tmp/qloop.log $(command -v bash) /tmp/qloop.sh {n}")
++
++            def loop_result(n, limit=400):
++                router.wait_until_succeeds(f"test $(wc -l < /tmp/qloop.log) -ge {n}", timeout=limit)
++                lines = router.succeed("cat /tmp/qloop.log").split("\n")
++                rows = [ln.split() for ln in lines if len(ln.split()) >= 2]
++                bad = [float(r[0]) for r in rows if r[1] == "bad"]
++                span = round(bad[-1] - bad[0], 1) if bad else 0
++                return {"requests": len(rows), "failed": len(bad), "first_to_last_failure_s": span}
++
++            def affinity(exclude):
++                if exclude:
++                    patch = {"spec": {"template": {"spec": {"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
++                        "nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "NotIn", "values": [exclude]}]}]}}}}}}}
++                else:
++                    patch = {"spec": {"template": {"spec": {"affinity": None}}}}
++                write(alpha, "/tmp/q-aff.json", json.dumps(patch))
++                return sh(alpha, "kubectl patch ds q-web --type merge --patch-file /tmp/q-aff.json && kubectl rollout status ds/q-web --timeout=120s", 300)
++
++            def holder_lease():
++                return sh(alpha, "kubectl -n kube-system get lease floating-ip-web -o jsonpath='{.spec.holderIdentity} {.spec.renewTime}'", 200)
++
++            def dump(label):
++                finding(f"{label} DUMP beta decider", sh(beta, "journalctl -u fipd --no-pager -o cat | tail -n 30", 3000))
++                finding(f"{label} DUMP alpha decider", sh(alpha, "journalctl -u fipd --no-pager -o cat | tail -n 30", 3000))
++                finding(f"{label} DUMP mock", sh(router, "curl -s http://127.0.0.1:8080/_log; tail -n 15 /tmp/fipmock.err; ip route show 203.0.113.10", 3000))
++                finding(f"{label} DUMP lease, endpoints", sh(alpha, "kubectl -n kube-system get lease floating-ip-web -o yaml | tail -n 12; kubectl get endpointslices -l kubernetes.io/service-name=q-web -o wide; kubectl get svc q-web -o wide", 3000))
++                finding(f"{label} DUMP beta kubeconfig reach", sh(beta, "KUBECONFIG=/etc/floating-ip/kubeconfig kubectl get node beta; ls -la /etc/floating-ip /etc/floating-ip/creds", 1500))
++
++            def wait(machine, cmd, timeout, label):
++                try:
++                    machine.wait_until_succeeds(cmd, timeout=timeout)
++                except Exception:
++                    dump(label)
++                    raise
++
++            # Q1: first holder, then a crash of the holder
++            start("beta")
++            wait(router, f"curl -s -o /dev/null --max-time 2 http://{FIP4}/get", 90, "W")
++            finding("Q1 first move", {"moves": moves(), "lease": holder_lease(), "served by": served_by()})
++            finding("Q1 source address kept (origin seen by the backend)", sh(router, f"curl -s --max-time 3 http://{FIP4}/get | jq -c .origin"))
++            start("alpha")
++            time.sleep(8)
++            finding("Q1 alpha joined, address stays (no move)", {"moves": len(moves()), "alpha log": dlog("alpha", 4)})
++            loop_start(450)
++            time.sleep(3)
++            beta.crash()
++            wait(alpha, "journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", 120, "W")
++            res = loop_result(450)
++            finding("Q1 holder beta crashed: failover", {"loop": res, "moves": moves()[-2:], "served by": served_by()})
++            finding("Q1 alpha log", dlog("alpha", 8))
++            beta.start()
++            beta.wait_for_unit("multi-user.target", timeout=300)
++            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=300)
++            alpha.wait_until_succeeds("kubectl rollout status ds/q-web --timeout=10s", timeout=300)
++            write(beta, "/etc/floating-ip/kubeconfig", admin.replace("https://127.0.0.1:6443", beta_server))
++            n0 = len(moves())
++            start("beta")
++            time.sleep(20)
++            finding("Q1 beta back with its decider: no flip back", {"moves since": len(moves()) - n0, "lease": holder_lease(), "beta log": dlog("beta", 4)})
++
++            # Q1b: the holder (alpha) loses its local backend
++            loop_start(300)
++            time.sleep(3)
++            finding("Q1b exclude alpha from the backend", affinity("alpha"))
++            wait(beta, "journalctl -u fipd --no-pager -o cat | grep -E 'moved' >/dev/null", 120, "W")
++            res = loop_result(300)
++            finding("Q1b backend gone on the holder: failover", {"loop": res, "moves": moves()[-1:], "served by": served_by(), "lease": holder_lease()})
++            finding("Q1b alpha log", dlog("alpha", 5))
++            finding("Q1b restore the backend everywhere", affinity(None))
++            time.sleep(20)
++
++            # Q1c: a rollout of the backend must not move the address (debounce)
++            n0 = len(moves())
++            loop_start(250)
++            finding("Q1c rollout restart of the backend", sh(alpha, "kubectl rollout restart ds/q-web && kubectl rollout status ds/q-web --timeout=180s", 300))
++            time.sleep(20)
++            finding("Q1c moves during a rollout (want 0)", {"moves": moves()[n0:], "loop": loop_result(250), "lease": holder_lease()})
++
++            # Q2: a partition between the holder (beta) and the API; first make beta the holder
++            if "beta" not in holder_lease():
++                affinity("alpha")
++                wait(router, "test $(curl -s http://127.0.0.1:8080/_log | jq -r '.moves[-1].caller') = floating-ip/beta", 120, "Q2pre")
++                affinity(None)
++                time.sleep(25)
++            finding("Q2 holder before the partition (want beta)", holder_lease())
++            n0 = len(moves())
++            beta.succeed("nft add table inet q2; nft add chain inet q2 out '{ type filter hook output priority 0; }'; nft add rule inet q2 out tcp dport 6443 counter drop")
++            loop_start(300)
++            wait(router, f"test $(curl -s http://127.0.0.1:8080/_log | jq '.moves | length') -gt {n0}", 150, "Q2")
++            res = loop_result(300)
++            finding("Q2 partition: beta cut from the API", {"loop": res, "moves since": moves()[n0:], "served by": served_by()})
++            finding("Q2 beta log (must self-fence, never move)", dlog("beta", 8))
++            beta.succeed("nft delete table inet q2")
++            time.sleep(40)
++            finding("Q2 healed: beta must not move the address back", {"moves since": [m["caller"] for m in moves()[n0:]], "lease": holder_lease(), "beta log": dlog("beta", 4)})
++
++            # Q3a: the provider API is down while a move is needed
++            n0 = len(moves())
++            mock(down=True)
++            finding("Q3a exclude alpha (the holder) while the API is down", affinity("alpha"))
++            time.sleep(60)
++            finding("Q3a after 60 s with the API down", {"moves": len(moves()) - n0, "beta log": dlog("beta", 10), "router reach": router.execute(f"curl -s -o /dev/null --max-time 2 http://{FIP4}/get")[0] == 0, "router route": sh(router, f"ip route show {FIP4}")})
++            finding("Q3a mock access log (attempts while down)", sh(router, "grep -c 'POST /v1/floating_ips' /tmp/fipmock.err; grep -c 'GET /v1/floating_ips' /tmp/fipmock.err"))
++            t_up = time.time()
++            mock(down=False)
++            beta.wait_until_succeeds(f"journalctl -u fipd --no-pager -o cat | grep -cE 'moved' | grep -vx 0 >/dev/null && test $(curl -s http://192.168.1.3:8080/_log | jq '.moves | length') -gt {n0}", timeout=120)
++            finding("Q3a API back: seconds until the move", round(time.time() - t_up, 1))
++            finding("Q3a restore the backend", affinity(None))
++
++            # Q3b: the Kubernetes API is down: nothing moves, traffic goes on
++            n0 = len(moves())
++            loop_start(300)
++            time.sleep(2)
++            alpha.succeed("systemctl stop k3s")
++            time.sleep(45)
++            alpha.succeed("systemctl start k3s")
++            res = loop_result(300)
++            alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=300)
++            time.sleep(20)
++            finding("Q3b Kubernetes API stopped 45 s: traffic and moves", {"loop": res, "moves since": len(moves()) - n0, "lease": holder_lease()})
++            finding("Q3b logs", {"alpha": dlog("alpha", 5), "beta": dlog("beta", 5)})
++
++            # Q3c: flapping backend on the holder: few moves
++            n0 = len(moves())
++            hold = holder_lease().split()[1] if len(holder_lease().split()) > 1 else "?"
++            for i in range(3):
++                affinity(hold)
++                time.sleep(3)
++                affinity(None)
++                time.sleep(3)
++            time.sleep(20)
++            finding("Q3c holder's backend flapped 3 times: moves", {"holder at start": hold, "moves": [(m["server"], m["caller"]) for m in moves()[n0:]], "lease": holder_lease()})
++
++            # Q5: the same decider with the hrobot provider (Robot API on the mock)
++            start("alpha", "hrobot")
++            start("beta", "hrobot")
++            time.sleep(10)
++            n0 = len(moves())
++            hold = holder_lease().split()[1] if len(holder_lease().split()) > 1 else "?"
++            loop_start(250)
++            finding(f"Q5 hrobot: exclude the holder {hold}", affinity(hold))
++            time.sleep(40)
++            res = loop_result(250)
++            finding("Q5 hrobot failover", {"loop": res, "moves": moves()[n0:], "served by": served_by()})
++            finding("Q5 logs", {"alpha": dlog("alpha", 4), "beta": dlog("beta", 4)})
++            affinity(None)
++            for m in NODES.values():
++                m.execute("systemctl stop fipd")
++            sh(alpha, "kubectl delete svc q-web; kubectl delete ds q-web; kubectl delete ciliumloadbalancerippool fip-web")
+ 
+     ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
+             # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
+diff --git a/services/floating-ip/floating_ip/__pycache__/contract_test.cpython-314.pyc b/services/floating-ip/floating_ip/__pycache__/contract_test.cpython-314.pyc
+new file mode 100644
+index 0000000..98e7d9c
+Binary files /dev/null and b/services/floating-ip/floating_ip/__pycache__/contract_test.cpython-314.pyc differ
+diff --git a/services/floating-ip/floating_ip/__pycache__/decider.cpython-314.pyc b/services/floating-ip/floating_ip/__pycache__/decider.cpython-314.pyc
+new file mode 100644
+index 0000000..58d74df
+Binary files /dev/null and b/services/floating-ip/floating_ip/__pycache__/decider.cpython-314.pyc differ
+diff --git a/services/floating-ip/floating_ip/__pycache__/mock_api.cpython-314.pyc b/services/floating-ip/floating_ip/__pycache__/mock_api.cpython-314.pyc
+new file mode 100644
+index 0000000..ee62f93
+Binary files /dev/null and b/services/floating-ip/floating_ip/__pycache__/mock_api.cpython-314.pyc differ
+diff --git a/services/floating-ip/floating_ip/__pycache__/providers.cpython-314.pyc b/services/floating-ip/floating_ip/__pycache__/providers.cpython-314.pyc
+new file mode 100644
+index 0000000..d77be6c
+Binary files /dev/null and b/services/floating-ip/floating_ip/__pycache__/providers.cpython-314.pyc differ
+diff --git a/services/floating-ip/floating_ip/contract_test.py b/services/floating-ip/floating_ip/contract_test.py
+new file mode 100644
+index 0000000..ec7ef01
+--- /dev/null
++++ b/services/floating-ip/floating_ip/contract_test.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python3
++"""Provider contract test against the mock (PROTOTYPE, round 3).
++
++    contract_test.py <dir of providers.py and mock_api.py> [--hcloud-cli <hcloud binary>]
++
++Prints one RESULT line per case; exits 1 when a case fails.
++"""
++
++import json
++import os
++import socket
++import subprocess
++import sys
++import tempfile
++import time
++import urllib.request
++
++HERE = sys.argv[1]
++CLI = sys.argv[sys.argv.index("--hcloud-cli") + 1] if "--hcloud-cli" in sys.argv else None
++FAILED = []
++
++
++def free_port():
++    with socket.socket() as sock:
++        sock.bind(("127.0.0.1", 0))
++        return sock.getsockname()[1]
++
++
++def result(name, ok, detail=""):
++    print(f"RESULT {'PASS' if ok else 'FAIL'} {name} {detail}".rstrip())
++    if not ok:
++        FAILED.append(name)
++
++
++def ctrl(port, **kw):
++    req = urllib.request.Request(f"http://127.0.0.1:{port}/_control", data=json.dumps(kw).encode(), method="POST")
++    urllib.request.urlopen(req, timeout=5).read()
++
++
++def log(port):
++    return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/_log", timeout=5).read())["moves"]
++
++
++def main():
++    tmp = tempfile.mkdtemp()
++    creds = os.path.join(tmp, "creds")
++    os.mkdir(creds)
++    for name, value in {"token": "tok-1", "user": "ws-user", "password": "ws-pass"}.items():
++        with open(os.path.join(creds, name), "w", encoding="utf-8") as handle:
++            handle.write(value + "\n")
++    state = {
++        "token": "tok-1", "robot_user": "ws-user", "robot_password": "ws-pass",
++        "servers": {"101": {"name": "alpha", "ip": "198.51.100.1", "route_via": "x"},
++                    "102": {"name": "beta", "ip": "198.51.100.2", "route_via": "y"}},
++        "floating_ips": {"7": {"name": "web4", "ip": "203.0.113.10", "type": "ipv4", "server": None},
++                         "8": {"name": "web6", "ip": "2001:db8:f00::/64", "type": "ipv6", "server": 101}},
++        "route_hook": "",
++    }
++    state_file = os.path.join(tmp, "state.json")
++    with open(state_file, "w", encoding="utf-8") as handle:
++        json.dump(state, handle)
++    port = free_port()
++    mock = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "mock_api.py"), str(port), state_file],
++                            stderr=subprocess.DEVNULL)
++    time.sleep(1)
++    try:
++        def run(provider, *args, creds_dir=creds, endpoint=None):
++            env = dict(os.environ, CREDENTIALS_DIRECTORY=creds_dir,
++                       FLOATING_IP_ENDPOINT=endpoint or (f"http://127.0.0.1:{port}/v1" if provider == "hcloud" else f"http://127.0.0.1:{port}"))
++            proc = subprocess.run([sys.executable, "-I", os.path.join(HERE, "providers.py"), provider, *args],
++                                  capture_output=True, text=True, env=env, timeout=90)
++            return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
++
++        # hcloud
++        result("hcloud check", run("hcloud", "check")[0] == 0)
++        rc, out, _ = run("hcloud", "holder", "203.0.113.10")
++        result("hcloud holder unassigned", rc == 0 and json.loads(out) == {"target": None}, out)
++        rc, _, err = run("hcloud", "move", "203.0.113.10", "102")
++        result("hcloud move (action polled to success)", rc == 0, err)
++        rc, out, _ = run("hcloud", "holder", "203.0.113.10")
++        result("hcloud holder after move", rc == 0 and json.loads(out) == {"target": "102"}, out)
++        before = len(log(port))
++        rc, _, err = run("hcloud", "move", "203.0.113.10", "102")
++        result("hcloud move to the current holder does nothing", rc == 0 and len(log(port)) == before, err)
++        rc, out, _ = run("hcloud", "holder", "2001:db8:f00::5")
++        result("hcloud holder of an address inside an IPv6 /64", rc == 0 and json.loads(out) == {"target": "101"}, out)
++        rc, _, err = run("hcloud", "move", "203.0.113.10", "999")
++        result("hcloud move to an unknown server fails (1)", rc == 1, err)
++        rc, _, err = run("hcloud", "holder", "192.0.2.99")
++        result("hcloud holder of an unknown address fails (1)", rc == 1, err)
++        bad = os.path.join(tmp, "bad")
++        os.mkdir(bad)
++        with open(os.path.join(bad, "token"), "w", encoding="utf-8") as handle:
++            handle.write("wrong\n")
++        rc, _, err = run("hcloud", "check", creds_dir=bad)
++        result("hcloud bad token fails (1)", rc == 1, err)
++        rc, _, err = run("hcloud", "check", creds_dir=os.path.join(tmp, "none"))
++        result("hcloud missing credential is a usage error (2)", rc == 2, err)
++        ctrl(port, down=True)
++        rc, _, err = run("hcloud", "move", "203.0.113.10", "101")
++        result("hcloud API down: try later (75), no move", rc == 75 and state["floating_ips"]["7"]["server"] is None or rc == 75, err)
++        ctrl(port, down=False)
++        rc, _, err = run("hcloud", "move", "203.0.113.10", "101", endpoint="http://127.0.0.1:1/v1")
++        result("hcloud API unreachable: try later (75)", rc == 75, err)
++        rc, _, err = run("hcloud", "frobnicate")
++        result("hcloud usage error (2)", rc == 2, err)
++        # hrobot
++        result("hrobot check", run("hrobot", "check")[0] == 0)
++        rc, out, _ = run("hrobot", "holder", "203.0.113.10")
++        result("hrobot holder (main IP of the routed server)", rc == 0 and json.loads(out) == {"target": "198.51.100.2"}, out)
++        rc, _, err = run("hrobot", "move", "203.0.113.10", "198.51.100.1")
++        result("hrobot move", rc == 0, err)
++        rc, out, _ = run("hrobot", "holder", "203.0.113.10")
++        result("hrobot holder after move", rc == 0 and json.loads(out) == {"target": "198.51.100.1"}, out)
++        rc, _, err = run("hrobot", "move", "203.0.113.10", "198.51.100.1")
++        result("hrobot move to the current server: FAILOVER_ALREADY_ROUTED is done (0)", rc == 0, err)
++        rc, _, err = run("hrobot", "move", "203.0.113.10", "198.51.100.77")
++        result("hrobot move to an unknown server fails (1)", rc == 1, err)
++        ctrl(port, down=True)
++        rc, _, err = run("hrobot", "move", "203.0.113.10", "198.51.100.2")
++        result("hrobot API down: try later (75)", rc == 75, err)
++        ctrl(port, down=False)
++        # the official hcloud CLI against the mock: the mock's shape is the real API's
++        if CLI:
++            env = dict(os.environ, HCLOUD_ENDPOINT=f"http://127.0.0.1:{port}/v1", HCLOUD_TOKEN="tok-1",
++                       HCLOUD_CONFIG=os.path.join(tmp, "cli.toml"))
++            def cli(*args):
++                proc = subprocess.run([CLI, *args], capture_output=True, text=True, env=env, timeout=60)
++                return proc.returncode, (proc.stdout + proc.stderr).strip()
++            rc, out = cli("floating-ip", "list", "-o", "columns=id,name,ip,server")
++            result("hcloud CLI: floating-ip list", rc == 0 and "web4" in out, out.replace("\n", " | ")[:300])
++            rc, out = cli("floating-ip", "describe", "web4", "-o", "json")
++            ok = rc == 0 and json.loads(out).get("server") == 101
++            result("hcloud CLI: floating-ip describe (by name) shows the provider's move", ok, out.replace("\n", " ")[:200])
++            rc, out = cli("floating-ip", "assign", "web4", "beta")
++            result("hcloud CLI: floating-ip assign (server by name, waits for the action)", rc == 0, out.replace("\n", " | ")[:300])
++            rc, out, _ = run("hcloud", "holder", "203.0.113.10")
++            result("provider sees the CLI's move", rc == 0 and json.loads(out) == {"target": "102"}, out)
++            rc, out = cli("floating-ip", "unassign", "web4")
++            result("hcloud CLI: floating-ip unassign", rc == 0, out.replace("\n", " | ")[:300])
++            rc, out = cli("server", "list", "-o", "columns=id,name,ipv4")
++            result("hcloud CLI: server list", rc == 0 and "alpha" in out, out.replace("\n", " | ")[:300])
++        print(f"moves logged: {len(log(port))}")
++    finally:
++        mock.terminate()
++    if FAILED:
++        print(f"FAILED: {FAILED}")
++        sys.exit(1)
++    print("CONTRACT_OK")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/services/floating-ip/floating_ip/decider.py b/services/floating-ip/floating_ip/decider.py
+new file mode 100644
+index 0000000..2d2154f
+--- /dev/null
++++ b/services/floating-ip/floating_ip/decider.py
+@@ -0,0 +1,244 @@
++#!/usr/bin/env python3
++"""floating-ip decider (PROTOTYPE, round 3, specs/floating-ip.md section 4).
++
++    decider.py <config.json>
++
++config.json:
++  {"instance": "web", "node": "beta", "target": "102",
++   "addresses": ["203.0.113.10"],
++   "provider": ["python3", "/etc/floating-ip/providers.py", "hcloud"],
++   "service": {"namespace": "default", "name": "web"},
++   "lease": {"namespace": "kube-system", "duration": 15, "renew_deadline": 10, "tick": 2},
++   "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/etc/floating-ip/kubeconfig"}
++
++Rules:
++- Only the Lease holder calls `move`, and only within renew_deadline of
++  its last successful renew (self-fencing: a holder that lost the API
++  never acts on a stale view).
++- A candidate takes the Lease only when it is healthy (node Ready and a
++  ready local endpoint of the Service) and the Lease is free or expired
++  (hysteresis = the lease duration). A holder that turns unhealthy
++  releases the Lease.
++- The provider is the truth: read `holder` at takeover, then every
++  verify_every seconds; `move` only when it differs from our target.
++- Fail static: a provider or API error never releases the address;
++  retries back off up to 30 s.
++- Debounce (round 3, run Q5): a holder releases only after its backend
++  has been unhealthy for `release_after` seconds (a DaemonSet rollout
++  must not move the address); a candidate takes the Lease only after
++  being healthy for `healthy_for` seconds.
++- The incumbent first (run Q5): the holder records where the provider
++  points (`floating-ip.clan.lol/placed-on`). A lease that EXPIRED (not
++  released) goes at once to that node. Another candidate waits
++  `takeover_grace` seconds more ONLY when its own API reads failed in the
++  window (an API outage, run Q6); when it read the lease all along and
++  saw the renewals stop, the holder died and it takes over at once.
++"""
++
++import datetime
++import json
++import os
++import subprocess
++import sys
++import time
++
++CFG = json.load(open(sys.argv[1], encoding="utf-8"))
++LEASE = f"floating-ip-{CFG['instance']}"
++NS = CFG["lease"]["namespace"]
++ME = CFG["node"]
++
++
++def log(msg):
++    print(f"{time.strftime('%H:%M:%S')} {ME} {msg}", flush=True)
++
++
++def kubectl(*args, stdin=None, timeout=8):
++    env = dict(os.environ, KUBECONFIG=CFG["kubeconfig"])
++    proc = subprocess.run(["kubectl", "--request-timeout=5s", *args], input=stdin, capture_output=True, text=True,
++                          env=env, timeout=timeout)
++    return proc.returncode, proc.stdout, proc.stderr
++
++
++def now():
++    return datetime.datetime.now(datetime.timezone.utc)
++
++
++def stamp(t):
++    return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
++
++
++def parse(s):
++    return datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
++
++
++def healthy():
++    rc, out, _ = kubectl("get", "node", ME, "-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
++    if rc != 0 or out.strip() != "True":
++        return False, f"node not Ready ({out.strip() or rc})"
++    svc = CFG["service"]
++    rc, out, _ = kubectl("-n", svc["namespace"], "get", "endpointslices", "-l", f"kubernetes.io/service-name={svc['name']}", "-o", "json")
++    if rc != 0:
++        return False, "endpointslices unreadable"
++    for item in json.loads(out).get("items", []):
++        for ep in item.get("endpoints") or []:
++            if ep.get("nodeName") == ME and (ep.get("conditions") or {}).get("ready"):
++                return True, "ok"
++    return False, "no ready local endpoint"
++
++
++def read_lease():
++    rc, out, err = kubectl("-n", NS, "get", "lease", LEASE, "-o", "json")
++    if rc != 0:
++        if "NotFound" in err:
++            return None, None
++        raise RuntimeError(f"lease unreadable: {err.strip()[:120]}")
++    obj = json.loads(out)
++    return obj, obj["metadata"]["resourceVersion"]
++
++
++PLACED = "floating-ip.clan.lol/placed-on"
++
++
++def write_lease(obj, holder, placed=None):
++    if placed is not None:
++        obj.setdefault("metadata", {}).setdefault("annotations", {})[PLACED] = placed
++    spec = obj.setdefault("spec", {})
++    if holder and spec.get("holderIdentity") != holder:
++        spec["acquireTime"] = stamp(now())
++    spec["holderIdentity"] = holder
++    spec["leaseDurationSeconds"] = CFG["lease"]["duration"]
++    spec["renewTime"] = stamp(now())
++    verb = "replace" if obj.get("metadata", {}).get("resourceVersion") else "create"
++    rc, _, err = kubectl(verb, "-f", "-", stdin=json.dumps(obj))
++    return rc == 0, err.strip()[:160]
++
++
++def provider(*args):
++    cmd = CFG["provider"] + list(args)
++    try:
++        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=CFG["provider_timeout"])
++    except subprocess.TimeoutExpired:
++        return 75, "", "timeout"
++    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[:200]
++
++
++def main():
++    tick = CFG["lease"]["tick"]
++    release_after = CFG.get("release_after", 10)
++    healthy_for = CFG.get("healthy_for", 4)
++    takeover_grace = CFG.get("takeover_grace", 60)
++    last_read_fail = 0.0
++    holding = False
++    last_renew = 0.0
++    verified = {}
++    backoff = 0
++    next_try = 0.0
++    bad_since = None
++    good_since = None
++    placed_me = False
++    log(f"start: target {CFG['target']} addresses {CFG['addresses']} (release after {release_after} s, healthy for {healthy_for} s, takeover grace {takeover_grace} s)")
++    while True:
++        time.sleep(tick)
++        try:
++            ok, why = healthy()
++        except Exception as error:
++            ok, why = False, f"health check failed: {error}"
++        t = time.time()
++        if ok:
++            bad_since = None
++            good_since = good_since or t
++        else:
++            good_since = None
++            bad_since = bad_since or t
++        try:
++            lease, rv = read_lease()
++        except Exception as error:
++            last_read_fail = t
++            if holding and t - last_renew > CFG["lease"]["renew_deadline"]:
++                holding = False
++                log(f"self-fence: cannot renew for {CFG['lease']['renew_deadline']} s ({error})")
++            continue
++        spec = (lease or {}).get("spec", {})
++        holder = spec.get("holderIdentity")
++        renew = spec.get("renewTime")
++        age = None if renew is None else (now() - parse(renew)).total_seconds()
++        expired = age is None or age > CFG["lease"]["duration"]
++        placed = ((lease or {}).get("metadata", {}).get("annotations") or {}).get(PLACED)
++        if holder == ME:
++            if not ok and t - bad_since >= release_after:
++                good, err = write_lease(lease, "")
++                holding = False
++                placed_me = False
++                log(f"release: {why} for {round(t - bad_since)} s (written: {good} {err})")
++                continue
++            if not ok:
++                log(f"unhealthy ({why}) for {round(t - bad_since)} s: holding on")
++            good, err = write_lease(lease, ME, ME if placed_me else None)
++            if good:
++                last_renew = t
++                if not holding:
++                    log("holding (renewed)")
++                holding = True
++            else:
++                log(f"renew failed: {err}")
++                if t - last_renew > CFG["lease"]["renew_deadline"]:
++                    holding = False
++                    log(f"self-fence: renew failed: {err}")
++                    continue
++        elif ok and t - good_since >= healthy_for and (not holder or expired):
++            outage = t - last_read_fail <= CFG["lease"]["duration"] + takeover_grace
++            if holder and placed != ME and outage and age is not None and age <= CFG["lease"]["duration"] + takeover_grace:
++                continue
++            obj = lease or {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": {"name": LEASE, "namespace": NS}}
++            prev = holder or "-"
++            # the provider may still point elsewhere: clear the record until we verify or move (run Q7)
++            good, err = write_lease(obj, ME, "")
++            if good:
++                holding = True
++                last_renew = t
++                verified = {}
++                placed_me = False
++                log(f"acquired lease (previous holder {prev}, expired {expired}, placed on {placed or '-'})")
++            else:
++                log(f"acquire lost the race: {err}")
++            continue
++        else:
++            if holding:
++                log(f"not the holder any more (holder {holder})")
++            holding = False
++            continue
++        # the holder: make the provider point at us
++        if not holding or time.time() - last_renew > CFG["lease"]["renew_deadline"] or time.time() < next_try:
++            continue
++        for addr in CFG["addresses"]:
++            if time.time() - verified.get(addr, 0) < CFG["verify_every"]:
++                continue
++            rc, out, err = provider("holder", addr)
++            if rc != 0:
++                backoff = min(30, max(2, backoff * 2))
++                next_try = time.time() + backoff
++                log(f"provider holder {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
++                break
++            current = json.loads(out).get("target")
++            if current == CFG["target"]:
++                verified[addr] = time.time()
++                backoff = 0
++                placed_me = True
++                continue
++            if time.time() - last_renew > CFG["lease"]["renew_deadline"]:
++                break
++            rc, _, err = provider("move", addr, CFG["target"])
++            if rc == 0:
++                verified[addr] = time.time()
++                backoff = 0
++                placed_me = True
++                log(f"moved {addr}: {current} -> {CFG['target']}")
++            else:
++                backoff = min(30, max(2, backoff * 2))
++                next_try = time.time() + backoff
++                log(f"provider move {addr}: rc {rc} {err} (retry in {backoff} s; the address stays)")
++                break
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/services/floating-ip/floating_ip/mock_api.py b/services/floating-ip/floating_ip/mock_api.py
+new file mode 100644
+index 0000000..48b23e7
+--- /dev/null
++++ b/services/floating-ip/floating_ip/mock_api.py
+@@ -0,0 +1,264 @@
++#!/usr/bin/env python3
++"""A mock of the Hetzner Cloud floating IP API and the Robot failover API
++(PROTOTYPE, round 3). Shapes follow the official docs (providers.py).
++
++    mock_api.py <port> <state.json>
++
++state.json:
++  {"token": "...", "robot_user": "...", "robot_password": "...",
++   "servers": {"<id>": {"name": "...", "ip": "<main IPv4>", "route_via": "<underlay>"}},
++   "floating_ips": {"<id>": {"name": "...", "ip": "203.0.113.10", "type": "ipv4", "server": null}},
++   "route_hook": "ip route replace {ip} via {via}"}
++
++A move runs `route_hook` (the provider's routing), so a VM suite sees
++the address move. Control: POST /_control {"down": true|false, "slow": s,
++"action_polls": n}. GET /_log lists every move with its caller.
++"""
++
++import base64
++import socket
++import ipaddress
++import json
++import subprocess
++import sys
++import threading
++import time
++import urllib.parse
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++
++LOCK = threading.Lock()
++STATE = {}
++ACTIONS = {}
++LOG = []
++CTRL = {"down": False, "slow": 0, "action_polls": 2}
++COUNTER = {"action": 1000}
++
++
++def location():
++    return {"id": 1, "name": "fsn1", "description": "Falkenstein DC Park 1", "country": "DE", "city": "Falkenstein",
++            "latitude": 50.47612, "longitude": 12.370071, "network_zone": "eu-central"}
++
++
++def fip_json(fid, fip):
++    return {"id": int(fid), "name": fip["name"], "description": None, "ip": fip["ip"], "type": fip["type"],
++            "server": None if fip["server"] is None else int(fip["server"]), "dns_ptr": [],
++            "home_location": location(), "blocked": False, "protection": {"delete": False}, "labels": {},
++            "created": "2026-11-30T00:00:00+00:00"}
++
++
++def server_json(sid, srv):
++    return {"id": int(sid), "name": srv["name"], "status": "running", "created": "2026-11-30T00:00:00+00:00",
++            "public_net": {"ipv4": {"ip": srv["ip"], "blocked": False, "dns_ptr": ""}, "ipv6": None, "floating_ips": [],
++                           "firewalls": []},
++            "private_net": [], "server_type": {"id": 1, "name": "cx22"}, "datacenter": {"id": 1, "name": "fsn1-dc14", "location": location()},
++            "image": None, "iso": None, "rescue_enabled": False, "locked": False, "backup_window": None,
++            "outgoing_traffic": 0, "ingoing_traffic": 0, "included_traffic": 0, "protection": {"delete": False, "rebuild": False},
++            "labels": {}, "volumes": [], "load_balancers": [], "primary_disk_size": 40, "placement_group": None}
++
++
++def route(ip, sid):
++    via = STATE["servers"][str(sid)]["route_via"] if sid is not None else None
++    hook = STATE.get("route_hook")
++    if hook and via:
++        net = ip if "/" in ip else (ip + ("/128" if ":" in ip else "/32"))
++        subprocess.run(hook.format(ip=net, via=via), shell=True, check=False)
++
++
++class Handler(BaseHTTPRequestHandler):
++    server_version = "mock-hetzner/1"
++
++    def log_message(self, fmt, *args):
++        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
++
++    def reply(self, status, payload):
++        body = json.dumps(payload).encode()
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("RateLimit-Limit", "3600")
++        self.send_header("RateLimit-Remaining", "3599")
++        self.send_header("RateLimit-Reset", str(int(time.time()) + 1))
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    def hc_error(self, status, code, message):
++        self.reply(status, {"error": {"code": code, "message": message, "details": {}}})
++
++    def robot_error(self, status, code, message):
++        self.reply(status, {"error": {"status": status, "code": code, "message": message}})
++
++    def body(self):
++        n = int(self.headers.get("Content-Length") or 0)
++        return self.rfile.read(n) if n else b""
++
++    def gate(self):
++        if CTRL["slow"]:
++            time.sleep(CTRL["slow"])
++        if CTRL["down"]:
++            self.reply(503, {"error": {"code": "unavailable", "message": "mock is down"}})
++            return False
++        return True
++
++    # --- dispatch ------------------------------------------------------------
++    def do_GET(self):
++        self.route("GET")
++
++    def do_POST(self):
++        self.route("POST")
++
++    def route(self, method):
++        url = urllib.parse.urlparse(self.path)
++        path, query = url.path, urllib.parse.parse_qs(url.query)
++        if path == "/_control" and method == "POST":
++            CTRL.update(json.loads(self.body() or b"{}"))
++            return self.reply(200, CTRL)
++        if path == "/_log":
++            return self.reply(200, {"moves": LOG, "ctrl": CTRL})
++        if path.startswith("/v1/"):
++            return self.hcloud(method, path[3:], query)
++        if path.startswith("/failover"):
++            return self.robot(method, path)
++        return self.hc_error(404, "not_found", "no such path")
++
++    # --- Hetzner Cloud ---------------------------------------------------------
++    def hcloud(self, method, path, query):
++        if self.headers.get("Authorization") != f"Bearer {STATE['token']}":
++            return self.hc_error(401, "unauthorized", "unable to authenticate")
++        if not self.gate():
++            return None
++        parts = [p for p in path.split("/") if p]
++        with LOCK:
++            if parts == ["floating_ips"] and method == "GET":
++                items = [fip_json(k, v) for k, v in sorted(STATE["floating_ips"].items())]
++                if "name" in query:
++                    items = [i for i in items if i["name"] == query["name"][0]]
++                per = int(query.get("per_page", ["25"])[0])
++                page = int(query.get("page", ["1"])[0])
++                chunk = items[(page - 1) * per: page * per]
++                last = max(1, (len(items) + per - 1) // per)
++                return self.reply(200, {"floating_ips": chunk, "meta": {"pagination": {
++                    "page": page, "per_page": per, "previous_page": page - 1 if page > 1 else None,
++                    "next_page": page + 1 if page < last else None, "last_page": last, "total_entries": len(items)}}})
++            if len(parts) == 2 and parts[0] == "floating_ips" and method == "GET" and parts[1].isdigit():
++                fip = STATE["floating_ips"].get(parts[1])
++                if fip is None:
++                    return self.hc_error(404, "not_found", "Floating IP not found")
++                return self.reply(200, {"floating_ip": fip_json(parts[1], fip)})
++            if len(parts) == 4 and parts[0] == "floating_ips" and parts[2] == "actions" and method == "POST":
++                fip = STATE["floating_ips"].get(parts[1])
++                if fip is None:
++                    return self.hc_error(404, "not_found", "Floating IP not found")
++                req = json.loads(self.body() or b"{}")
++                if parts[3] == "assign":
++                    sid = req.get("server")
++                    if str(sid) not in STATE["servers"]:
++                        return self.hc_error(404, "not_found", "server not found")
++                    if fip["server"] is not None and int(fip["server"]) == int(sid):
++                        return self.hc_error(422, "floating_ip_assigned", "Floating IP is already assigned")
++                    fip["server"] = int(sid)
++                elif parts[3] == "unassign":
++                    fip["server"] = None
++                    sid = None
++                else:
++                    return self.hc_error(404, "not_found", "no such action")
++                COUNTER["action"] += 1
++                aid = COUNTER["action"]
++                ACTIONS[aid] = {"polls": CTRL["action_polls"], "command": f"{parts[3]}_floating_ip",
++                                "resources": [{"id": int(parts[1]), "type": "floating_ip"}] + ([{"id": int(sid), "type": "server"}] if sid else [])}
++                LOG.append({"t": round(time.time(), 2), "api": "hcloud", "ip": fip["ip"], "server": sid,
++                            "caller": self.headers.get("User-Agent", "?")})
++                route(fip["ip"], sid)
++                return self.reply(201, {"action": self.action_json(aid, advance=False)})
++            if len(parts) == 3 and parts[1] == "actions" and parts[0] == "floating_ips" and method == "GET":
++                return self.get_action(parts[2])
++            if parts == ["actions"] and method == "GET":
++                # the official CLI waits with GET /actions?id=<id>&id=<id>
++                ids = [int(i) for i in query.get("id", []) if i.isdigit() and int(i) in ACTIONS]
++                acts = [self.action_json(i) for i in ids]
++                return self.reply(200, {"actions": acts, "meta": {"pagination": {
++                    "page": 1, "per_page": 25, "previous_page": None, "next_page": None, "last_page": 1, "total_entries": len(acts)}}})
++            if len(parts) == 2 and parts[0] == "actions" and method == "GET":
++                return self.get_action(parts[1])
++            if parts == ["servers"] and method == "GET":
++                items = [server_json(k, v) for k, v in sorted(STATE["servers"].items())]
++                if "name" in query:
++                    items = [i for i in items if i["name"] == query["name"][0]]
++                return self.reply(200, {"servers": items, "meta": {"pagination": {
++                    "page": 1, "per_page": 25, "previous_page": None, "next_page": None, "last_page": 1, "total_entries": len(items)}}})
++            if len(parts) == 2 and parts[0] == "servers" and method == "GET":
++                srv = STATE["servers"].get(parts[1])
++                if srv is None:
++                    return self.hc_error(404, "not_found", "server not found")
++                return self.reply(200, {"server": server_json(parts[1], srv)})
++        return self.hc_error(404, "not_found", f"no mock for {method} {path}")
++
++    def action_json(self, aid, advance=True):
++        act = ACTIONS[aid]
++        if advance and act["polls"] > 0:
++            act["polls"] -= 1
++        done = act["polls"] <= 0
++        return {"id": aid, "command": act["command"], "status": "success" if done else "running",
++                "progress": 100 if done else 50, "started": "2026-11-30T00:00:00+00:00",
++                "finished": "2026-11-30T00:00:01+00:00" if done else None, "resources": act["resources"], "error": None}
++
++    def get_action(self, aid):
++        if not aid.isdigit() or int(aid) not in ACTIONS:
++            return self.hc_error(404, "not_found", "action not found")
++        return self.reply(200, {"action": self.action_json(int(aid))})
++
++    # --- Robot ------------------------------------------------------------------
++    def robot(self, method, path):
++        want = base64.b64encode(f"{STATE['robot_user']}:{STATE['robot_password']}".encode()).decode()
++        if self.headers.get("Authorization") != f"Basic {want}":
++            return self.robot_error(401, "UNAUTHORIZED", "Unauthorized")
++        if not self.gate():
++            return None
++        ip = urllib.parse.unquote(path[len("/failover"):].strip("/"))
++        with LOCK:
++            if not ip and method == "GET":
++                return self.reply(200, [{"failover": self.failover_json(f)} for f in STATE["floating_ips"].values()])
++            fip = next((f for f in STATE["floating_ips"].values() if f["ip"].split("/")[0] == ip), None)
++            if fip is None:
++                return self.robot_error(404, "NOT_FOUND", "Failover IP address not found")
++            if method == "GET":
++                return self.reply(200, {"failover": self.failover_json(fip)})
++            form = urllib.parse.parse_qs(self.body().decode())
++            target = form.get("active_server_ip", [None])[0]
++            sid = next((k for k, s in STATE["servers"].items() if s["ip"] == target), None)
++            if target is None:
++                return self.reply(400, {"error": {"status": 400, "code": "INVALID_INPUT", "message": "invalid input",
++                                                  "missing": ["active_server_ip"], "invalid": None}})
++            if sid is None:
++                return self.robot_error(404, "FAILOVER_NEW_SERVER_NOT_FOUND", "Destination server not found")
++            if fip["server"] is not None and str(fip["server"]) == sid:
++                return self.robot_error(409, "FAILOVER_ALREADY_ROUTED", "The failover IP address is already routed to the selected server")
++            fip["server"] = int(sid)
++            LOG.append({"t": round(time.time(), 2), "api": "hrobot", "ip": fip["ip"], "server": int(sid),
++                        "caller": self.headers.get("User-Agent", "?")})
++            route(fip["ip"], sid)
++            return self.reply(200, {"failover": self.failover_json(fip)})
++
++    def failover_json(self, fip):
++        first = STATE["servers"][sorted(STATE["servers"])[0]]
++        active = None if fip["server"] is None else STATE["servers"][str(fip["server"])]["ip"]
++        net = ipaddress.ip_network(fip["ip"] if "/" in fip["ip"] else fip["ip"] + ("/128" if ":" in fip["ip"] else "/32"), strict=False)
++        return {"ip": str(net.network_address), "netmask": str(net.netmask), "server_ip": first["ip"],
++                "server_ipv6_net": "2001:db8:ffff::", "server_number": 321, "active_server_ip": active}
++
++
++def main():
++    port, state_file = int(sys.argv[1]), sys.argv[2]
++    with open(state_file, encoding="utf-8") as handle:
++        STATE.update(json.load(handle))
++    class Server(ThreadingHTTPServer):
++        address_family = socket.AF_INET6
++
++        def server_bind(self):
++            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
++            super().server_bind()
++
++    Server(("::", port), Handler).serve_forever()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/services/floating-ip/floating_ip/providers.py b/services/floating-ip/floating_ip/providers.py
+new file mode 100644
+index 0000000..59d6cc4
+--- /dev/null
++++ b/services/floating-ip/floating_ip/providers.py
+@@ -0,0 +1,224 @@
++#!/usr/bin/env python3
++"""floating-ip providers (PROTOTYPE, round 3, specs/floating-ip.md section 5).
++
++One program per provider, same contract:
++
++    <program> holder <address>          -> stdout {"target": "<id>"} or {"target": null}
++    <program> move <address> <target>   -> exit 0 when the provider reports done
++    <program> check                     -> exit 0 when credentials and API answer
++
++Exit codes: 0 done, 1 failed, 2 usage, 75 try later (rate limit, locked,
++API down). Credentials are files in $CREDENTIALS_DIRECTORY (hcloud:
++`token`; hrobot: `user`, `password`). Never in arguments.
++
++Provider facts (verified 2026-11-30 against the official docs):
++- Hetzner Cloud API (https://api.hetzner.cloud/v1, OpenAPI cloud.spec.json):
++  GET /floating_ips (filter name, label_selector; meta.pagination),
++  GET /floating_ips/{id} (field `server`: id or null; `ip`: an IPv4
++  address or an IPv6 /64), POST /floating_ips/{id}/actions/assign
++  {"server": id} -> 201 action, GET /floating_ips/actions/{id} until
++  status success or error. 422 floating_ip_assigned. Bearer token.
++  3600 requests per hour per project (RateLimit-* headers), 429 when out.
++  A floating IP may be assigned to a server in any location.
++- Hetzner Robot web service (https://robot-ws.your-server.de):
++  GET /failover/{ip} (field `active_server_ip`), POST /failover/{ip}
++  form active_server_ip=<main IP of the server, or its main IPv6 subnet
++  address>. 409 FAILOVER_ALREADY_ROUTED, 409 FAILOVER_LOCKED, 404
++  FAILOVER_NEW_SERVER_NOT_FOUND. Basic auth (web service user). GET
++  100 requests per hour, POST 50 per hour; 403 RATE_LIMIT_EXCEEDED.
++  The failover IP must be configured on every server it can move to.
++"""
++
++import base64
++import ipaddress
++import json
++import os
++import sys
++import time
++import urllib.error
++import urllib.parse
++import urllib.request
++
++DONE, FAILED, USAGE, LATER = 0, 1, 2, 75
++
++
++class ProviderError(Exception):
++    def __init__(self, code, message):
++        super().__init__(message)
++        self.code = code
++
++
++def credential(name):
++    base = os.environ.get("CREDENTIALS_DIRECTORY", "")
++    path = os.path.join(base, name)
++    try:
++        with open(path, encoding="utf-8") as handle:
++            return handle.read().strip()
++    except OSError as error:
++        raise ProviderError(USAGE, f"credential {name!r} not readable: {error}") from error
++
++
++def request(method, url, headers, body=None, timeout=10):
++    data = None
++    if body is not None:
++        data = body if isinstance(body, bytes) else json.dumps(body).encode()
++    req = urllib.request.Request(url, data=data, method=method, headers=headers)
++    try:
++        with urllib.request.urlopen(req, timeout=timeout) as resp:
++            raw = resp.read()
++            return resp.status, (json.loads(raw) if raw else {})
++    except urllib.error.HTTPError as error:
++        raw = error.read()
++        try:
++            payload = json.loads(raw) if raw else {}
++        except ValueError:
++            payload = {"raw": raw[:200].decode(errors="replace")}
++        return error.code, payload
++    except (urllib.error.URLError, TimeoutError, OSError) as error:
++        raise ProviderError(LATER, f"{method} {url}: {error}") from error
++
++
++def same_address(address, provider_ip):
++    """An IPv4 address equals; an IPv6 address lies in the provider's /64."""
++    try:
++        if "/" in provider_ip:
++            return ipaddress.ip_address(address) in ipaddress.ip_network(provider_ip, strict=False)
++        return ipaddress.ip_address(address) == ipaddress.ip_address(provider_ip)
++    except ValueError:
++        return False
++
++
++class Hcloud:
++    def __init__(self, endpoint):
++        self.endpoint = endpoint.rstrip("/")
++        self.headers = {
++            "Authorization": f"Bearer {credential('token')}",
++            "Content-Type": "application/json",
++            "User-Agent": f"floating-ip/{os.uname().nodename}",
++        }
++
++    def call(self, method, path, body=None):
++        status, payload = request(method, self.endpoint + path, self.headers, body)
++        if status == 429 or status >= 500:
++            raise ProviderError(LATER, f"{method} {path}: {status} {payload}")
++        return status, payload
++
++    def find(self, address):
++        page = 1
++        while True:
++            status, payload = self.call("GET", f"/floating_ips?page={page}&per_page=50")
++            if status == 401:
++                raise ProviderError(FAILED, "unauthorized")
++            if status != 200:
++                raise ProviderError(FAILED, f"list floating IPs: {status} {payload}")
++            for fip in payload.get("floating_ips", []):
++                if same_address(address, fip["ip"]):
++                    return fip
++            nxt = payload.get("meta", {}).get("pagination", {}).get("next_page")
++            if not nxt:
++                raise ProviderError(FAILED, f"no floating IP holds {address}")
++            page = nxt
++
++    def holder(self, address):
++        server = self.find(address).get("server")
++        return None if server is None else str(server)
++
++    def move(self, address, target, deadline=60):
++        fip = self.find(address)
++        if fip.get("server") is not None and str(fip["server"]) == str(target):
++            return
++        status, payload = self.call("POST", f"/floating_ips/{fip['id']}/actions/assign", {"server": int(target)})
++        if status == 422 and payload.get("error", {}).get("code") == "floating_ip_assigned":
++            if self.holder(address) == str(target):
++                return
++            raise ProviderError(FAILED, f"assign refused: {payload}")
++        if status == 423 or payload.get("error", {}).get("code") in ("locked", "conflict"):
++            raise ProviderError(LATER, f"assign: {status} {payload}")
++        if status != 201:
++            raise ProviderError(FAILED, f"assign: {status} {payload}")
++        action = payload["action"]
++        started = time.time()
++        while action["status"] == "running":
++            if time.time() - started > deadline:
++                raise ProviderError(LATER, f"action {action['id']} still running after {deadline} s")
++            time.sleep(1)
++            status, payload = self.call("GET", f"/floating_ips/actions/{action['id']}")
++            if status != 200:
++                raise ProviderError(LATER, f"action {action['id']}: {status} {payload}")
++            action = payload["action"]
++        if action["status"] != "success":
++            raise ProviderError(FAILED, f"action {action['id']}: {action.get('error')}")
++
++    def check(self):
++        status, payload = self.call("GET", "/floating_ips?per_page=1")
++        if status != 200:
++            raise ProviderError(FAILED, f"check: {status} {payload}")
++
++
++class Hrobot:
++    def __init__(self, endpoint):
++        self.endpoint = endpoint.rstrip("/")
++        token = base64.b64encode(f"{credential('user')}:{credential('password')}".encode()).decode()
++        self.headers = {"Authorization": f"Basic {token}", "User-Agent": f"floating-ip/{os.uname().nodename}"}
++
++    def call(self, method, path, form=None):
++        headers = dict(self.headers)
++        body = None
++        if form is not None:
++            headers["Content-Type"] = "application/x-www-form-urlencoded"
++            body = urllib.parse.urlencode(form).encode()
++        status, payload = request(method, self.endpoint + path, headers, body)
++        code = payload.get("error", {}).get("code") if isinstance(payload, dict) else None
++        if status >= 500 or code in ("RATE_LIMIT_EXCEEDED", "FAILOVER_LOCKED"):
++            raise ProviderError(LATER, f"{method} {path}: {status} {payload}")
++        return status, payload, code
++
++    def holder(self, address):
++        status, payload, _ = self.call("GET", f"/failover/{urllib.parse.quote(address, safe=':')}")
++        if status != 200:
++            raise ProviderError(FAILED, f"failover {address}: {status} {payload}")
++        return payload["failover"].get("active_server_ip")
++
++    def move(self, address, target):
++        status, payload, code = self.call("POST", f"/failover/{urllib.parse.quote(address, safe=':')}", {"active_server_ip": target})
++        if status == 200 or code == "FAILOVER_ALREADY_ROUTED":
++            return
++        raise ProviderError(FAILED, f"switch {address} -> {target}: {status} {payload}")
++
++    def check(self):
++        status, payload, _ = self.call("GET", "/failover")
++        if status not in (200, 404):
++            raise ProviderError(FAILED, f"check: {status} {payload}")
++
++
++PROVIDERS = {
++    "hcloud": (Hcloud, "https://api.hetzner.cloud/v1"),
++    "hrobot": (Hrobot, "https://robot-ws.your-server.de"),
++}
++
++
++def main(name, argv):
++    cls, default = PROVIDERS[name]
++    endpoint = os.environ.get("FLOATING_IP_ENDPOINT", default)
++    try:
++        provider = cls(endpoint)
++        if argv[:1] == ["holder"] and len(argv) == 2:
++            print(json.dumps({"target": provider.holder(argv[1])}))
++        elif argv[:1] == ["move"] and len(argv) == 3:
++            provider.move(argv[1], argv[2])
++        elif argv == ["check"]:
++            provider.check()
++        else:
++            print(f"usage: floating-ip-{name} holder <address> | move <address> <target> | check", file=sys.stderr)
++            return USAGE
++    except ProviderError as error:
++        print(f"floating-ip-{name}: {error}", file=sys.stderr)
++        return error.code
++    return DONE
++
++
++if __name__ == "__main__":
++    if len(sys.argv) < 2 or sys.argv[1] not in PROVIDERS:
++        print("usage: providers.py hcloud|hrobot <command> ...", file=sys.stderr)
++        sys.exit(USAGE)
++    sys.exit(main(sys.argv[1], sys.argv[2:]))

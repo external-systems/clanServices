@@ -98,6 +98,31 @@
 
   pairEvaled = mkEvaled pairInventory;
 
+  # A cluster a fleet may run as it is: one server and one agent
+  # (`test_configClean`; the two servers of `pairInventory` are refused).
+  cleanEvaled = mkEvaled {
+    instances = {
+      mesh = mkMesh ["alpha" "beta"];
+      k3s = let
+        settings = {
+          network.fabric = fakeFabric;
+          cilium.id = 1;
+        };
+      in {
+        module.name = "k3s";
+        module.input = "self";
+        roles.server = {
+          inherit settings;
+          machines.alpha.settings.clusterInit = true;
+        };
+        roles.agent = {
+          inherit settings;
+          machines.beta = {};
+        };
+      };
+    };
+  };
+
   # Mode scoping (specs/netif.md N4, U2): a single-node cluster that
   # exists only in the machine's `kubernetes` mode.
   modesInstance = machines: {
@@ -221,14 +246,6 @@
   betaTransport = transportEvaled.config.nixosConfigurations.beta.config;
   gammaTransport = transportEvaled.config.nixosConfigurations.gamma.config;
 
-  # distroDefaults opt-in: the service refrains from disabling the distro's
-  # packaged components (D42); servicelb stays disabled in both modes.
-  stockInventory = lib.recursiveUpdate pairInventory {
-    instances.k3s.roles.server.settings.distroDefaults.enable = true;
-  };
-  stockEvaled = mkEvaled stockInventory;
-  alphaStock = stockEvaled.config.nixosConfigurations.alpha.config;
-
   failedAssertion = machineConfig: needle:
     lib.any (item: !item.assertion && lib.hasInfix needle item.message) machineConfig.assertions;
 
@@ -248,7 +265,6 @@
   # clan.kubeClusters seam, and the nixpkgs module mirrors the join URL
   # into serverAddr and the token files into tokenFile).
   alphaRenderedConfig = alphaTransport.clan.kubeClusters.k3s.renderedDistroConfig;
-  alphaStockRenderedConfig = alphaStock.clan.kubeClusters.k3s.renderedDistroConfig;
 
   alphaHaproxyConfig = alphaTransport.services.haproxy.config;
   gammaHaproxyConfig = gammaTransport.services.haproxy.config;
@@ -283,13 +299,11 @@
       (mkEvaled (lib.recursiveUpdate transportInventory {
         instances.k3s.roles.server.settings.pools.owned = {
           blocks = ["192.0.2.128/28"];
-          serviceSelector."clan.lol/pool" = "owned";
           delivery = "node-bgp";
           owner = "beta";
         };
         instances.k3s.roles.agent.settings.pools.owned = {
           blocks = ["192.0.2.128/28"];
-          serviceSelector."clan.lol/pool" = "owned";
           delivery = "node-bgp";
           owner = "beta";
         };
@@ -374,6 +388,11 @@
             type = lib.types.ints.u32;
             description = "Allocated host routing ASN on the fake overlay.";
           };
+          access = lib.mkOption {
+            type = lib.types.enum ["member" "client" "admin"];
+            default = "member";
+            description = "The member's access level, as routed-fabric exports it (DP-F21).";
+          };
         };
       };
       perInstance = {
@@ -393,7 +412,7 @@
         exports = mkExports {
           node_transport = {
             schemaVersion = 1;
-            inherit (own) ipv4 ipv6 asn;
+            inherit (own) ipv4 ipv6 asn access;
             service = "routed-fabric";
             instance = instanceName;
             endpoint = null;
@@ -681,6 +700,40 @@
     };
   };
 in {
+  # A server's and an agent's whole configuration evaluate clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) (map (name: cleanEvaled.config.nixosConfigurations.${name}.config) ["alpha" "beta"]);
+
+  # The shared guards on a node (lib/guards; DP-H1, DP-H3, DP-K9, DP-S1).
+  test_sharedGuards = let
+    guards = alphaTransport.clanServices.guards;
+  in {
+    expr = {
+      inherit (guards) enable tables;
+      inherit (guards.forward) groups;
+      pairs = map (pair: "${pair.from}-${pair.to}") guards.forward.allow;
+      filter = guards.sourceFilter;
+      verifier = alphaTransport.systemd.services ? clan-guard-verifier;
+    };
+    expected = {
+      enable = true;
+      tables = ["inet kube-k3s"];
+      groups = {
+        fabric = ["fk-alpha-1" "fk-alpha-2"];
+        # the fake transport has no outside link: nothing to filter
+        outside = [];
+        pods = ["cilium*" "lxc*"];
+      };
+      pairs = ["pods-pods" "pods-fabric" "fabric-pods" "pods-outside"];
+      filter = {
+        allow = {};
+        # the members, then the pod CIDRs: no outside sender may claim them
+        deny = ["10.42.0.1/32" "fd10:42::1/128" "10.42.0.2/32" "fd10:42::2/128" "10.42.0.3/32" "fd10:42::3/128" "10.1.0.0/16" "fd10:1::/56"];
+        links = [];
+      };
+      verifier = true;
+    };
+  };
+
   test_serviceEnabled = {
     expr = alphaPair.services.k3s.enable;
     expected = true;
@@ -880,20 +933,42 @@ in {
         };
       };
     });
+    leaf = last: access: {
+      settings = {
+        ipv4 = "10.42.0.${toString last}";
+        ipv6 = "fd10:42::${toString last}";
+        mtu = 1400;
+        asn = 4200000000 + last;
+        inherit access;
+      };
+    };
+    withLeaves = mkEvaled (lib.recursiveUpdate d71Inventory {
+      instances.fabric.roles.node.machines = {
+        laptop = leaf 21 "client";
+        ops = leaf 22 "admin";
+        guest = leaf 23 "member";
+      };
+    });
   in {
     expr = {
       origin = lib.hasInfix "'192.168.50.0/24'" (allowedOf fabricZone);
       plainZone = lib.hasInfix "'192.168.50.0/24'" (allowedOf d71Router);
       notDefault = lib.hasInfix "'192.168.50.0/24'" (defaultOf fabricZone);
-      # the allowed list starts with the defaults: its first entry (a
-      # member's address) is in the default patch
-      memberDefault = lib.hasInfix "'${builtins.head (builtins.match "\\['([^']*)'.*" (allowedOf fabricZone))}'" (defaultOf fabricZone);
+      # DP-K13: the defaults are the pod CIDRs, no member by name
+      defaults = defaultOf fabricZone;
+      # DP-F21: a `client` and an `admin` leaf of the fabric may be named
+      # by a Service; a `member` leaf never
+      leaves = map (address: lib.hasInfix "'${address}/32'" (allowedOf withLeaves)) ["10.42.0.21" "10.42.0.22" "10.42.0.23"];
+      leafNotDefault = lib.hasInfix "10.42.0.21" (defaultOf withLeaves);
     };
     expected = {
       origin = true;
       plainZone = false;
       notDefault = false;
-      memberDefault = true;
+      defaults = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ['10.1.0.0/16', 'fd10:1::/56']}]";
+      # client, admin, member
+      leaves = [true true false];
+      leafNotDefault = false;
     };
   };
 
@@ -919,10 +994,10 @@ in {
   };
 
   test_ciliumValuesMtu = {
-    # D58: the cluster-wide minimum interface MTU (the fake links are
-    # 1500 and 1400).
+    # DP-F16: 16 bytes under the cluster-wide minimum interface MTU
+    # (the fake links are 1500 and 1400).
     expr = ciliumConfigData."mtu";
-    expected = "1400";
+    expected = "1384";
   };
 
   test_ciliumValuesApiViaLocalHaproxy = {
@@ -965,12 +1040,21 @@ in {
         # D40 (G11): bounded retries; a changed deployed bundle re-runs it
         && u.unitConfig.StartLimitBurst == 12
         && u.restartTriggers == [alphaTransport.environment.etc."clan-bootstrap/k3s/bundle.yaml".source]
-        && u.after == ["k3s.service"];
+        # R6-2: after this node's images are imported and tagged
+        && u.after == ["k3s.service" "kube-cluster-k3s-image-digest-aliases.service"];
       noManifests = alphaTransport.services.k3s.manifests == {};
       noCharts = alphaTransport.services.k3s.charts == {};
       agentNoBundle = !(gammaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml");
       agentNoUnit = !(gammaTransport.systemd.services ? k3s-k3s-bootstrap-apply);
-      nonInitServerNoUnit = !(betaTransport.systemd.services ? k3s-k3s-bootstrap-apply);
+      # DP-K10: every server applies the bundle on its own deploy, and
+      # keeps and proves the guards on a timer; every node holds the
+      # guard policies as files
+      everyServerApplies = betaTransport.systemd.services ? k3s-k3s-bootstrap-apply && betaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml";
+      guardsTimer = map (node: node.systemd.timers ? k3s-k3s-guards) [alphaTransport betaTransport gammaTransport];
+      policyFiles = map (node: {
+        unit = node.systemd.services ? k3s-k3s-static-policies;
+        directory = lib.elem "d /var/lib/clan-cnp 0755 root root -" node.systemd.tmpfiles.rules;
+      }) [alphaTransport betaTransport gammaTransport];
     };
     expected = {
       bundleEtc = true;
@@ -980,7 +1064,15 @@ in {
       noCharts = true;
       agentNoBundle = true;
       agentNoUnit = true;
-      nonInitServerNoUnit = true;
+      everyServerApplies = true;
+      # servers alpha and beta; gamma is an agent
+      guardsTimer = [true true false];
+      policyFiles =
+        lib.genList (_: {
+          unit = true;
+          directory = true;
+        })
+        3;
     };
   };
 
@@ -1030,26 +1122,51 @@ in {
     };
   };
 
-  # Minimal base disables the helm-controller (phase 3: the bundle
-  # replaced helm-controller delivery); distroDefaults keeps it.
-  test_helmControllerModes = {
+  # DP-K18, probe Z: the node is named like the machine; every node
+  # carries the kubelet's graceful shutdown; a server drains itself
+  # before a planned shutdown (an agent has no admin credential).
+  test_drainAndNodeName = {
     expr = {
-      minimalDisabled = alphaRenderedConfig.disable-helm-controller or false;
-      minimalAddons = alphaRenderedConfig.disable;
-      stockKeeps = !(alphaStockRenderedConfig ? disable-helm-controller);
-      stockAddons = alphaStockRenderedConfig.disable;
+      nodeName = map (node: node.clan.kubeClusters.k3s.renderedDistroConfig.node-name) [alphaTransport gammaTransport];
+      shutdown = map (node: lib.any (lib.hasInfix "agent/etc/kubelet.conf.d/90-clan-shutdown.conf") node.systemd.tmpfiles.rules) [alphaTransport gammaTransport];
+      drain = map (node: node.systemd.services ? k3s-k3s-drain-watch && node.systemd.services ? k3s-k3s-drain) [alphaTransport gammaTransport];
+      inhibit = alphaTransport.services.logind.settings.Login.InhibitDelayMaxSec;
     };
     expected = {
-      minimalDisabled = true;
-      minimalAddons = [
+      nodeName = ["alpha" "gamma"];
+      shutdown = [true true];
+      # alpha is a server, gamma an agent
+      drain = [true false];
+      inhibit = 150;
+    };
+  };
+
+  # DP-K15 (owner P7): the distro runs only what the contract names.
+  # Every packaged add-on is disabled, and no key is rendered that the
+  # distro does not know.
+  test_distroRunsNoPackagedAddon = {
+    expr = {
+      helm = alphaRenderedConfig.disable-helm-controller or false;
+      cloud = alphaRenderedConfig.disable-cloud-controller or false;
+      # a k3s server does not know `disable-apiserver-lb`; an agent does
+      serverLb = alphaRenderedConfig ? disable-apiserver-lb;
+      agentLb = gammaTransport.clan.kubeClusters.k3s.renderedDistroConfig.disable-apiserver-lb or false;
+      addons = alphaRenderedConfig.disable;
+    };
+    expected = {
+      helm = true;
+      cloud = true;
+      serverLb = false;
+      agentLb = true;
+      addons = [
         "servicelb"
         "coredns"
         "traefik"
         "local-storage"
         "metrics-server"
+        "gateway-api-crd"
+        "runtimes"
       ];
-      stockKeeps = true;
-      stockAddons = ["servicelb"];
     };
   };
 
@@ -1059,14 +1176,10 @@ in {
       defaultLbIpam = ciliumConfigData."default-lb-service-ipam";
     };
     expected = {
-      nodeIpam = "true";
-      defaultLbIpam = "nodeipam";
+      # DP-K21: LB-IPAM pools only
+      nodeIpam = "false";
+      defaultLbIpam = "lbipam";
     };
-  };
-
-  test_distroDefaultsOptInEvals = {
-    expr = alphaStock.services.k3s.enable;
-    expected = true;
   };
 
   test_haproxyEnabledEverywhere = {
@@ -1292,7 +1405,7 @@ in {
       alphaMember = kubeClusterExport.members.alpha;
       betaTopology = kubeClusterExport.members.beta.topology;
       poolNames = builtins.attrNames kubeClusterExport.pools;
-      gammaPool = kubeClusterExport.pools.gamma;
+      fabricPool = removeAttrs kubeClusterExport.pools.k3s-fabric ["blocks"];
     };
     expected = {
       schemaVersion = 1;
@@ -1309,7 +1422,6 @@ in {
         nodePort = null;
         replicas = 2;
         vip4 = "172.16.1.79";
-        dnsName = null;
         loadBalancerClass = "io.cilium/bgp-control-plane";
         published = ["https://172.16.1.79:2379"];
       };
@@ -1320,7 +1432,7 @@ in {
           "fk-alpha-2"
         ];
         directRoutingDevice = "fk-alpha-1";
-        mtu = 1400;
+        mtu = 1384;
         internalLoadBalancer = true;
         nodePort = true;
       };
@@ -1353,7 +1465,7 @@ in {
           "fk-alpha-1"
           "fk-alpha-2"
         ];
-        mtu = 1400;
+        mtu = 1384;
         port = 59999;
         topology = {
           region = "k3s";
@@ -1364,31 +1476,22 @@ in {
         region = "k3s";
         zone = "dc2";
       };
-      poolNames = [
-        "alpha"
-        "beta"
-        "gamma"
-        "k3s-fabric"
-      ];
-      gammaPool = {
-        blocks = [
-          "10.42.0.3/32"
-          "fd10:42::3/128"
-        ];
-        serviceSelector."clan.lol/pool" = "gamma";
+      # DP-K21: no pool of node addresses; the fabric pool only
+      poolNames = ["k3s-fabric"];
+      fabricPool = {
+        serviceSelector."clan.lol/pool" = "k3s-fabric";
         owner = null;
-        scope = "per-machine";
-        delivery = "node-fate-bound";
+        public = false;
+        delivery = "shared-bgp";
       };
     };
   };
 
   test_nodeBgpOwnerExported = {
-    expr = {inherit (ownedPoolExport) owner delivery scope;};
+    expr = {inherit (ownedPoolExport) owner delivery;};
     expected = {
       owner = "beta";
       delivery = "node-bgp";
-      scope = "cluster-global";
     };
   };
 
@@ -1708,9 +1811,9 @@ in {
       directDevice = "fk-alpha-1";
       # Devices cover EVERY member's datapath interfaces (one cilium-config
       # serves all nodes); the MTU is the cluster-wide minimum (beta's
-      # 1400-underlay link derives 1300).
+      # 1400-underlay link is 1300), minus 16 (DP-F16).
       devices = "fk-alpha-1 fk-alpha-2 fk-beta-1 fk-beta-2";
-      mtu = "1300";
+      mtu = "1284";
     };
   };
 
@@ -1732,7 +1835,7 @@ in {
             "fk-alpha-2"
           ];
           directRoutingDevice = "fk-alpha-1";
-          mtu = 1300;
+          mtu = 1284;
           internalLoadBalancer = true;
           nodePort = true;
         };
@@ -1741,7 +1844,6 @@ in {
           nodePort = null;
           replicas = 2;
           vip4 = "172.16.1.79";
-          dnsName = null;
           loadBalancerClass = "io.cilium/bgp-control-plane";
           published = ["https://172.16.1.79:2379"];
         };
@@ -1751,7 +1853,6 @@ in {
         nodePort = null;
         replicas = 2;
         vip4 = "172.16.2.79";
-        dnsName = null;
         loadBalancerClass = "io.cilium/bgp-control-plane";
         published = ["https://172.16.2.79:2379"];
       };
@@ -1856,7 +1957,7 @@ in {
     expr = alphaPair.clan.networkFacts.forwarding;
     expected = true;
   };
-  # O7 (specs/design-gateway.md §3.5): pods are forwarded; a CLAT host
+  # O7 (specs/gateway.md): pods are forwarded; a CLAT host
   # leaves the pod links to Cilium
   test_forwardLinksFact = {
     expr = lib.all (link: lib.elem link alphaPair.clan.networkFacts.forwardLinks) ["cilium*" "lxc*"];
@@ -2060,7 +2161,7 @@ in {
 
   # --- Round G11 kube hardening -------------------------------------------
 
-  # D76 (specs/design-kube.md §3.2): the node firewall is one matrix of
+  # D76 (specs/kube.md): the node firewall is one matrix of
   # rows (data); each row opens its ports to classes of sources.
   test_firewallMatrixRows = let
     rows = args:
@@ -2141,7 +2242,7 @@ in {
     expected = true;
   };
 
-  # L1 (specs/design-kube.md §3.3): on a fabric, a pod or Service
+  # L1 (specs/kube.md): on a fabric, a pod or Service
   # address is reached only over the fabric links, the pod links and
   # loopback; any other link is dropped and counted. Every member has
   # fabric links (D76), so every member renders the table.
@@ -2269,33 +2370,42 @@ in {
     expected = true;
   };
 
-  # K14: configOverrides cannot carry a token or replace a rendered key.
-  test_configOverridesDenied = let
-    evaled = mkEvaled (
-      lib.recursiveUpdate pairInventory {
-        instances.k3s.roles.server.settings.configOverrides = {
-          token = "in-the-store";
-          tls-san = ["elsewhere"];
-          kubelet-arg = ["max-pods=200"];
-        };
-      }
-    );
-    alpha = evaled.config.nixosConfigurations.alpha.config;
+  # DP-K12: no free-form distro config. `configOverrides` and
+  # `distroDefaults` do not exist; `kubelet.args` and `apiServer.args`
+  # take the flags of lib/kube-cluster/flags.nix and refuse the rest at
+  # evaluation.
+  test_noFreeFormDistroConfig = let
+    with' = settings:
+      (mkEvaled (lib.recursiveUpdate pairInventory {instances.k3s.roles.server.settings = settings;})).config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig;
+    refused = settings: !(builtins.tryEval (builtins.deepSeq (with' settings) true)).success;
   in {
     expr = {
-      denied = failedAssertion alpha "configOverrides may not set tls-san, token:";
-      allowed = alpha.clan.kubeClusters.k3s.renderedDistroConfig.kubelet-arg;
+      kubelet = (with' {kubelet.args.max-pods = "200";}).kubelet-arg;
+      configOverrides = refused {configOverrides.kubelet-arg = ["max-pods=200"];};
+      distroDefaults = refused {distroDefaults.enable = true;};
+      readOnlyPort = refused {kubelet.args.read-only-port = "10255";};
+      cloudProvider = refused {kubelet.args.cloud-provider = "external";};
+      admissionOff = refused {apiServer.args.disable-admission-plugins = "ValidatingAdmissionPolicy";};
+      featureGates = refused {apiServer.args.feature-gates = "ValidatingAdmissionPolicy=false";};
+      auditFlag = refused {apiServer.args.audit-log-maxage = "1";};
     };
     expected = {
-      denied = true;
-      allowed = ["max-pods=200"];
+      # the service's own node address flag first (DP-K16), then the operator's
+      kubelet = ["node-ip=10.0.0.1,fd00::1" "max-pods=200"];
+      configOverrides = true;
+      distroDefaults = true;
+      readOnlyPort = true;
+      cloudProvider = true;
+      admissionOff = true;
+      featureGates = true;
+      auditFlag = true;
     };
   };
 
   # D78 (owner decision O4): every namespace enforces `baseline` unless
   # labelled; the API server writes a metadata audit log. The service's
-  # API server flags come first; an operator entry for what it owns is
-  # refused, another one is appended.
+  # API server flags come first; the operator's allowlisted flags
+  # (`apiServer.args`) are appended.
   test_podSecurityAndAudit = let
     config = alphaPair.clan.kubeClusters.k3s.renderedDistroConfig;
     psa = builtins.fromJSON alphaPair.environment.etc."rancher/k3s/pod-security.yaml".text;
@@ -2304,11 +2414,10 @@ in {
     withArgs = args:
       mkEvaled (
         lib.recursiveUpdate pairInventory {
-          instances.k3s.roles.server.settings.configOverrides.kube-apiserver-arg = args;
+          instances.k3s.roles.server.settings.apiServer.args = args;
         }
       );
-    merge = withArgs ["request-timeout=2m"];
-    owned = withArgs ["audit-log-maxage=1"];
+    merge = withArgs {request-timeout = "2m";};
   in {
     expr = {
       args = config.kube-apiserver-arg;
@@ -2316,7 +2425,6 @@ in {
       mode = alphaPair.environment.etc."rancher/k3s/pod-security.yaml".mode;
       auditRules = map (r: r.level) policy.rules;
       merged = merge.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig.kube-apiserver-arg;
-      ownedRefused = failedAssertion owned.config.nixosConfigurations.alpha.config "kube-apiserver-arg may not set audit-log-maxage=1";
     };
     expected = {
       args = [
@@ -2354,7 +2462,6 @@ in {
         "audit-log-maxsize=100"
         "request-timeout=2m"
       ];
-      ownedRefused = true;
     };
   };
 

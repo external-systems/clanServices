@@ -102,7 +102,8 @@
 in rec {
   inherit isIpv4 normalizeIpv6 targetHostAddress;
 
-  reservedPolicyTables = [0 200 201 253 254 255 2004 2005];
+  # 250: the router's zone prefixes ahead of `main` (DP-G8)
+  reservedPolicyTables = [0 200 201 250 253 254 255 2004 2005];
 
   # 2^n for small non-negative n.
   pow2 = n: builtins.foldl' (acc: _: acc * 2) 1 (lib.range 1 n);

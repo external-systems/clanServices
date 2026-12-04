@@ -10,9 +10,33 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }: let
   cfg = config.clanServices.netif;
+  baseline = import ../../lib/sysctl-baseline.nix;
+  declared = lib.filterAttrs (_: l: l.kind == "physical") cfg.links;
+  # A DHCP link that owns the IPv4 default and takes no lease routes:
+  # its profile ignores every route of the lease, the router too, and
+  # the dispatcher hook below adds only the lease's default (DP-N7).
+  hookLinks = builtins.attrNames (lib.filterAttrs (_: l: l.dhcp4 && l.default4 && !l.classlessRoutes) declared);
+  defaultHook = pkgs.writeShellScript "netif-nm-lease-default" ''
+    export PATH=${lib.makeBinPath [pkgs.iproute2]}
+    case "$1" in
+      ${lib.concatStringsSep "|" hookLinks}) ;;
+      *) exit 0 ;;
+    esac
+    case "$2" in
+      up|dhcp4-change)
+        # lease values are untrusted: the first router, as one word
+        set -f
+        # shellcheck disable=SC2086
+        set -- "$1" $DHCP4_ROUTERS
+        [ -n "''${2:-}" ] || exit 0
+        ip -4 route replace default via "$2" dev "$1" proto dhcp metric ${toString cfg.routeMetric} onlink ;;
+    esac
+    exit 0
+  '';
   inherit (config.clanServices.networking) mode;
   isV6 = lib.hasInfix ":";
   yes = value:
@@ -34,10 +58,15 @@
     addresses = builtins.filter (address: isV6 address == v6) l.addresses;
     dns = builtins.filter (server: isV6 server == v6) l.nameservers;
     routes = builtins.filter (route: isV6 route.destination == v6) l.routes;
+    auto = dhcp || (v6 && l.ra && addresses == []);
+    linkMtu =
+      if l.mtu != null
+      then l.mtu
+      else 1500;
   in
     {
       method =
-        if dhcp || (v6 && l.ra && addresses == [])
+        if auto
         then "auto"
         else if addresses != []
         then "manual"
@@ -46,6 +75,26 @@
         else "disabled";
       route-metric = toString cfg.routeMetric;
       never-default = yes (!ownsDefault);
+    }
+    // lib.optionalAttrs auto {
+      # The policy of an IfState mode's dhcpcd, as connection settings
+      # (DP-N7, N50): a server names an address and, on the link that
+      # owns the default, a router. No other route, DNS only where
+      # allowed. IPv4: every lease route is ignored (two /1 routes beat
+      # `never-default`); the dispatcher hook adds the default. IPv6: a
+      # link that owns the RA default keeps the advertisement's routes.
+      ignore-auto-routes = yes (
+        if v6
+        then !ownsDefault
+        else !l.classlessRoutes
+      );
+      ignore-auto-dns = yes (!l.dhcpDns);
+    }
+    // lib.optionalAttrs v6 {
+      # never an advertised MTU; stable addresses, no second random one (S5)
+      mtu = toString linkMtu;
+      addr-gen-mode = "eui64";
+      ip6-privacy = "0";
     }
     // numbered "address" (
       lib.imap0 (
@@ -75,7 +124,12 @@
       # above NetworkManager's own "Wired connection" default
       autoconnect-priority = "10";
     };
-    ethernet = lib.optionalAttrs (l.mtu != null) {mtu = toString l.mtu;};
+    # always explicit: a lease's MTU option never sets it (N50)
+    ethernet.mtu = toString (
+      if l.mtu != null
+      then l.mtu
+      else 1500
+    );
     ipv4 = family {
       inherit l;
       v6 = false;
@@ -117,10 +171,32 @@ in {
       # here (N4). Links netif never declares, such as a dock, stay
       # NetworkManager's own.
       unmanaged = map (interface: "interface-name:${interface}") cfg.otherModeInterfaces;
-      ensureProfiles.profiles = lib.mapAttrs' (
-        interface: l: lib.nameValuePair "netif-${interface}" (profile interface l)
-      ) (lib.filterAttrs (_: l: l.kind == "physical") cfg.links);
+      ensureProfiles.profiles =
+        lib.mapAttrs' (
+          interface: l: lib.nameValuePair "netif-${interface}" (profile interface l)
+        )
+        declared;
+      dispatcherScripts = lib.optional (hookLinks != []) {
+        source = defaultHook;
+        type = "basic";
+      };
     };
+
+    # The per-link baseline of an IfState link, on every declared link
+    # here too (DP-N11, N53): IfState writes these keys in its modes;
+    # NetworkManager never touches them. systemd-sysctl sets them at
+    # boot, udev when the link appears. Without `arp4` a link answers
+    # ARP for the addresses of the machine's other links.
+    boot.kernel.sysctl = lib.mkMerge (
+      lib.mapAttrsToList (
+        interface: _:
+          lib.mapAttrs' (key: lib.nameValuePair "net.ipv4.conf.${interface}.${key}") baseline.arp4
+          // lib.mapAttrs' (key: lib.nameValuePair "net.ipv6.conf.${interface}.${key}") {
+            inherit (baseline.raOff6) accept_ra_rt_info_max_plen accept_ra_mtu accept_ra_min_hop_limit;
+          }
+      )
+      declared
+    );
 
     # In an IfState mode IfState renames a NIC found by its MAC. Here
     # udev does, so the link has the same name in every mode (N15).

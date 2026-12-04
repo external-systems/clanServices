@@ -1,7 +1,19 @@
 # Exposing services
 
-Planned. How services on the home network and in the cloud are reached,
-and how metrics reach your monitoring cluster.
+How services on the home network and in the cloud are reached, and how
+metrics reach your monitoring cluster. Most of this page is a plan.
+
+| Part | Status |
+|---|---|
+| No inbound port on the home router by default | built, proven (`hostile-router`) |
+| A port of the router itself open to the internet (`wanPorts`) | built, proven |
+| A public IPv6 address for a Service, `translated` mode (`servicePrefix`) | built, proven (`router`) |
+| The same, `literal` mode | planned |
+| An IPv4 port forward on the router | planned |
+| A cloud gateway that maps a public IPv4 to an IPv6 service | planned |
+| Headscale as a clan service | planned, outside this repo's first scope |
+| Your own address block | planned, design only |
+| Metrics on the fabric address | planned |
 
 ## Systemd or Kubernetes
 
@@ -42,7 +54,7 @@ traffic.
 
 ## Class 3, when you need it
 
-At home:
+At home (the IPv4 port forward is planned; there is no setting yet):
 
 - The router forwards a port to one stable address. It only rewrites the
   destination; it ends no TLS.
@@ -53,7 +65,7 @@ At home:
   the firewall opens one hole. A Kubernetes Service can have its own
   public address too, see below.
 
-In the cloud:
+In the cloud (the IPv4 mapping is planned):
 
 - IPv6 goes straight to the service address.
 - For IPv4, a gateway maps one public IPv4 to an IPv6 service address,
@@ -81,16 +93,29 @@ At home:
   seven.
 - The router is a member of the fabric, so it learns each Service
   address from the cluster and spreads traffic over the nodes.
-- You list what is open: an address, a protocol and ports. Nothing in
-  the service prefix is reachable from the internet until you list it.
+- You list what is open (`servicePrefix.expose`): an address, a
+  protocol and ports. Nothing in the service prefix is reachable from
+  the internet until you list it.
 - An address nobody uses is refused at the router.
+- A device on your LAN reaches a listed Service by its public address
+  too. The router answers for it (hairpin).
+
+```nix
+servicePrefix = {
+  subnet = 15;                 # which /64 of the ISP's block
+  stable = "fd00:10:5::/64";   # the cluster's pool
+  expose = [
+    { address = "fd00:10:5::80"; protocol = "tcp"; ports = [25565]; }
+  ];
+};
+```
 
 The ISP may change your block. So there are two modes:
 
 | Mode | The cluster's pool | Use it when |
 |---|---|---|
-| `translated` (default) | a stable private /64; the router swaps the prefix and keeps the rest of the address | the ISP's block can change |
-| `literal` | the public prefix itself | the block is static, or it is your own |
+| `translated` (built) | a stable private /64; the router swaps the prefix and keeps the rest of the address | the ISP's block can change |
+| `literal` (planned) | the public prefix itself | the block is static, or it is your own |
 
 Limits:
 
@@ -98,8 +123,8 @@ Limits:
   change; that updater is yours to run.
 - A fully static address needs your own block, or a cloud block carried
   home over the fabric.
-- IPv4 players still come in through a forwarded port on your one
-  home IPv4 address.
+- IPv4 players would come in through a forwarded port on your one
+  home IPv4 address. That port forward is planned.
 
 ## Your own address block
 
@@ -134,6 +159,10 @@ Registry records (route objects, ROAs, reverse DNS) are yours to keep
 at the registry. Nothing here writes them.
 
 ## Metrics
+
+Planned. Today CoreDNS and corerad on a router answer on localhost only
+(`[::1]:9153`, `[::1]:9430`), and a gateway's health check writes its
+state to `/run/nat64-gateway/health.json`. The plan:
 
 Each service can expose Prometheus metrics. Prometheus and Grafana run
 in a cluster and are managed by your GitOps repo.

@@ -12,14 +12,16 @@ routing, `local-router` route exchange (daemon-neutral — never
 exposure capabilities. Native-mode Cilium MTU = the minimum interface
 MTU.
 
-Status: the `leaf`/`spine` contract (D59) is implemented —
+Status: the `leaf`/`spine` contract (D59) is built and proven —
 `roles.leaf`/`roles.spine`, the symmetric derived graph (automatic
 spine↔spine pairs, default all-spine leaf attachment, explicit
 `settings.spines` subset), and `routed_fabric`/`networkFacts`
 schemaVersion 1. IfState owns the loopback, per-adjacency WireGuard
 links, static policy routes/rules, and forwarding sysctls; FRR/Zebra owns
-dynamic routes. The hermetic two-spine/three-leaf VM suite passes
-transport, RIB/FIB, MTU, and spine HA failure/restore checks.
+dynamic routes. The suite `routed-fabric` (two spines, three leaves)
+proves transport, RIB/FIB, MTU, and spine HA failure/restore;
+`hostile-fabric`, `routed-fabric-transit` and `routed-fabric-fail-closed`
+prove the guard, the transit tunnels and fail closed.
 
 ## Inventory
 
@@ -27,7 +29,7 @@ transport, RIB/FIB, MTU, and spine HA failure/restore checks.
 inventory.instances.fabric = {
   module.input = "clanServices";
   module.name = "routed-fabric";
-  roles.spine.machines.spine-a.settings.endpoint = "spine-a.example.net";
+  roles.spine.machines.spine-a.settings.endpoint = "203.0.113.10";  # an IP literal; a hostname fails evaluation
   roles.leaf.machines.node-a.settings = {
     spines = [ "spine-a" ];  # explicit subset; default = every spine
     access = "admin";
@@ -53,8 +55,8 @@ No member-facing DNS service is rendered.
 independently of spine membership. Owned prefixes end on the border;
 nothing originates them into the fabric. They are no shorter than /8 or
 /16 and overlap neither the fabric's pools nor a cluster's pod or Service
-CIDRs. `adjacencies.<remote>.extraPrefixes` adds routed-only prefixes to
-one adjacency: a route, an ACL entry and a contract entry on both ends.
+CIDRs. No option adds a prefix to one adjacency (DP-F9): a link
+contract is the routes of its two ends.
 
 A transit tunnel (`border.transit.<upstream> = {}`, D77) is its own
 WireGuard link between the border (the owner) and the member with the
@@ -74,11 +76,13 @@ get the `site` timer profile (BFD 300 ms x3); every other pair gets `wan`
 (BFD 1000 ms x5 plus BGP 10/30 seconds). Set it only on machines that
 share a LAN or a data centre.
 `adjacencies.<remote>.timerProfile` overrides the default symmetrically.
-Upstreams use `wan`. Both ends and upstreams use a five-second fixed
-DelayOpen recovery hold-down (connect-retry is 10 seconds, above it). A
-fabric or Cilium session past 4096 prefixes warns and stays up; an upstream
-session restarts after ten minutes. Sessions use BGP graceful restart (60
-seconds on the fabric, 120 for Cilium): a restart of bgpd or of the Cilium
+Upstreams use `wan`. No session uses DelayOpen (FRR 10.7.1 aborts with it). Every session has
+a hard prefix limit per family: a neighbour past it is torn down alone
+and returns after five minutes (`maxServiceRoutes` sizes a fabric
+session for a cluster's LoadBalancer addresses; the Cilium session
+allows 4096). `fabric-drain` moves traffic away before FRR stops
+(`fabric-drain on|off|status`). Sessions use BGP graceful restart (60
+seconds on the fabric, 300 for Cilium, D80): a restart of bgpd or of the Cilium
 agent keeps the routes, and BFD still drops a dead peer at once. A restart
 of all of FRR may look like a dead node (bfdd stops too; a race); a
 deploy only reloads FRR.
@@ -111,7 +115,9 @@ cannot re-roll unrelated values.
 Member-uniform `loopback4Pool`, `transfer4Pool`, `loopback6Pool` and
 `portRange` settings override those defaults; custom port ranges avoid
 reserved ports and Kubernetes NodePorts. Explicit `ipv4`, `ipv6`, and
-per-adjacency `port` settings win over vars. A pinned `ipv4` lies in
+per-adjacency `port` settings win over vars. `settings.port` (default
+51820) is only published as the base port in `node_transport`; no link
+listens on it. A pinned `ipv4` lies in
 `loopback4Pool`; a pinned `ipv6` lies in `loopback6Pool` (the generated
 ULA cannot be known in advance, so pinning IPv6 needs that setting).
 
@@ -145,6 +151,7 @@ to their owner, a preshared key only to the link's two ends.
 ```console
 vm-test routed-fabric --remote --quiet   # hermetic VM suite on euc-hel-0
 vm-test hostile-fabric --remote --quiet  # a hostile actor against the guard
+vm-test routed-fabric-transit --remote --quiet
 vm-test routed-fabric-fail-closed --remote --quiet
 nix build .#checks.x86_64-linux.coverage
 ```

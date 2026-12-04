@@ -35,10 +35,14 @@
 
   symbol = value: "rf_${builtins.substring 0 16 (builtins.hashString "sha256" value)}";
 
-  # A fabric session past this many prefixes logs a warning and stays up
-  # (`warning-only`): a session reset would take the node's loopback, its
-  # API and etcd with it.
+  # DP-F5: a neighbour cannot fill the route table. Every session has a
+  # hard limit per family; past it the session is torn down alone and
+  # comes back by itself after `limitRestartMinutes`. A fabric session's
+  # limit comes from its contract (the adjacency's `prefixLimit`, counted
+  # by routed-fabric). `routeLimit` is the limit of the node's own Cilium
+  # session: pod blocks and LoadBalancer addresses.
   routeLimit = 4096;
+  limitRestartMinutes = 5;
 
   hostLength = family:
     if family == 4
@@ -99,14 +103,16 @@
       entries = prefixEntries {inherit routes family;};
     };
 
-  # A prefix-list named after what it holds: equal lists share one name
-  # and are rendered once (mkConfig).
-  sharedList = family: entries: {
-    name = "rf_p${toString family}_${builtins.substring 0 16 (builtins.hashString "sha256" (builtins.toJSON entries))}";
-    text = renderPrefixList {
-      inherit family entries;
-      name = "rf_p${toString family}_${builtins.substring 0 16 (builtins.hashString "sha256" (builtins.toJSON entries))}";
-    };
+  # DP-F4: a prefix-list has a STABLE name, the session's, and its
+  # entries are edited in place. A name that changed with the content
+  # made `frr-reload` take the `match` line out of the route-map before
+  # it put the new one in; a route-map entry with no match line permits
+  # everything (455 hijacked routes in 12 reloads, probe FAB-9). Never
+  # set `bgp route-map delay-timer 0`: FRR then never re-applies a
+  # changed policy.
+  namedList = name: family: entries: {
+    inherit name;
+    text = renderPrefixList {inherit name family entries;};
   };
 
   setClauses = {
@@ -137,23 +143,22 @@
   '';
 
   # One direction of one session in one family: the host routes and the
-  # rest in two shared prefix-lists, one route-map entry each.
+  # rest in two prefix-lists of the session's own, one route-map entry
+  # each. Both entries always exist, so a reload never adds or removes a
+  # route-map entry: an empty list denies.
   mkPolicy = {
     name,
     routes,
     family,
     noExport ? false,
   }: let
-    hosts = hostEntries {inherit routes family;};
-    rest = restEntries {inherit routes family;};
-    lists = lib.optional (hosts != []) (sharedList family hosts) ++ lib.optional (rest != []) (sharedList family rest);
-    used =
-      if lists == []
-      then [(sharedList family [])]
-      else lists;
+    lists = [
+      (namedList "${name}_h" family (hostEntries {inherit routes family;}))
+      (namedList "${name}_r" family (restEntries {inherit routes family;}))
+    ];
     sets = lib.concatStringsSep "\n" (setClauses {inherit family noExport;});
   in {
-    lists = used;
+    inherit lists;
     text = lib.concatStrings (
       lib.imap1 (index: list: ''
         route-map ${name} permit ${toString (index * 10)}
@@ -161,14 +166,15 @@
         ${sets}
         exit
       '')
-      used
+      lists
     );
   };
 
-  # `timers connect` (10) outlasts `timers delayopen` (5): FRR 10.7.1
-  # aborts when ConnectRetry expires while DelayOpen runs
-  # (bgp_fsm.c bgp_connect_timer, "assertion (!connection->t_read)";
-  # upstream-facts.md). Equal timers made that a race at every connect.
+  # DP-F31: no `timers delayopen` on any neighbour. FRR 10.7.1 aborts
+  # when ConnectRetry expires while DelayOpen runs (bgp_fsm.c
+  # bgp_connect_timer, "assertion (!connection->t_read)"): 9 aborts in 13
+  # peer returns with it, 0 without, and the sessions are back in 1.4 s
+  # instead of 6.6 s (probe R, upstream-facts.md).
   mkNeighbor = {
     adjacency,
     localAsn,
@@ -212,7 +218,7 @@
        neighbor ${peer} activate
        neighbor ${peer} route-map ${rmIn} in
        neighbor ${peer} route-map ${rmOut} out
-       neighbor ${peer} maximum-prefix ${toString routeLimit} warning-only
+       neighbor ${peer} maximum-prefix ${toString adjacency.prefixLimit} restart ${toString limitRestartMinutes}
        ${lib.optionalString adjacency.nextHopSelf " neighbor ${peer} next-hop-self"}
       exit-address-family
     '';
@@ -231,7 +237,6 @@
        neighbor ${adjacency.remote.ipv4} bfd check-control-plane-failure
        neighbor ${adjacency.remote.ipv4} timers ${bgpTimers}
        neighbor ${adjacency.remote.ipv4} timers connect 10
-       neighbor ${adjacency.remote.ipv4} timers delayopen 5
        neighbor ${adjacency.remote.ipv6} remote-as ${toString adjacency.remoteAsn}
        neighbor ${adjacency.remote.ipv6} description ${adjacency.key}
        neighbor ${adjacency.remote.ipv6} bfd
@@ -239,7 +244,6 @@
        neighbor ${adjacency.remote.ipv6} bfd check-control-plane-failure
        neighbor ${adjacency.remote.ipv6} timers ${bgpTimers}
        neighbor ${adjacency.remote.ipv6} timers connect 10
-       neighbor ${adjacency.remote.ipv6} timers delayopen 5
       ${mkAf {
         family = 4;
         peer = adjacency.remote.ipv4;
@@ -322,13 +326,13 @@
       neighbor ::1 activate
       neighbor ::1 route-map ${rmIn4} in
       neighbor ::1 route-map ${rmOut4} out
-      neighbor ::1 maximum-prefix ${toString routeLimit} warning-only
+      neighbor ::1 maximum-prefix ${toString routeLimit} restart ${toString limitRestartMinutes}
      exit-address-family
      address-family ipv6 unicast
       neighbor ::1 activate
       neighbor ::1 route-map ${rmIn6} in
       neighbor ::1 route-map ${rmOut6} out
-      neighbor ::1 maximum-prefix ${toString routeLimit} warning-only
+      neighbor ::1 maximum-prefix ${toString routeLimit} restart ${toString limitRestartMinutes}
      exit-address-family
   '';
 in rec {
@@ -338,6 +342,7 @@ in rec {
     mkCilium
     mkNeighbor
     mkPrefixList
+    limitRestartMinutes
     mkRouteMap
     prefixEntries
     routeLimit
@@ -401,7 +406,6 @@ in rec {
              neighbor ${peer.address} bfd profile wan
              neighbor ${peer.address} timers 10 30
              neighbor ${peer.address} timers connect 10
-             neighbor ${peer.address} timers delayopen 5
              ${lib.optionalString (peer.ttlSecurity or false) "neighbor ${peer.address} ttl-security hops 1"}
              address-family ipv${suffix} unicast
               neighbor ${peer.address} activate

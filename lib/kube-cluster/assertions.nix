@@ -135,7 +135,6 @@ in {
         "mesh"
         "meshGroup"
         "domain"
-        "distroDefaults"
         "coredns"
         "bootstrap"
         "firewall"
@@ -254,7 +253,7 @@ in {
       assertion = roleDrift == [];
       message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
         lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-      } (set cilium/pools/bgp/fabric/mesh/meshGroup/domain/distroDefaults/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+      } (set cilium/pools/bgp/fabric/mesh/meshGroup/domain/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
     }
     {
       # D58: the transport route exchange and capabilities are uniform
@@ -279,59 +278,11 @@ in {
     lib.optional (serverCount > 2 && lib.mod serverCount 2 == 0)
     "kube-cluster/${instanceName}: ${toString serverCount} servers tolerate the loss of no more servers than ${toString (serverCount - 1)} would; an odd number of servers is the etcd norm";
 
-  # K14: configOverrides merge last into the distro's config.yaml, so a
-  # key the service renders would be replaced silently, and a token would
-  # land in the Nix store. ownedKeys: the keys this service renders for
-  # the machine's role (`disable` is merged, not replaced).
-  mkConfigOverrideAssertions = {
-    instanceName,
-    distro,
-    overrides,
-    ownedKeys,
-  }: let
-    denied = lib.unique (
-      lib.filter (k: k != "disable") ownedKeys
-      ++ [
-        "token"
-        "token-file"
-        "agent-token"
-        "agent-token-file"
-        "server"
-        "cluster-init"
-        "cluster-cidr"
-        "service-cidr"
-        "cluster-dns"
-        "node-ip"
-        # D78: the Pod Security file (rke2) and the profile
-        "pod-security-admission-config-file"
-        "audit-policy-file"
-        "profile"
-      ]
-    );
-    hits = lib.filter (k: lib.elem k denied) (builtins.attrNames overrides);
-    # D78: list keys the service and the operator share (the service's
-    # entries first); an entry may not replace what the service owns:
-    # the Pod Security admission configuration and the audit flags.
-    apiArgs = overrides.kube-apiserver-arg or [];
-    ownedArgs = lib.filter (a: lib.any (prefix: lib.hasPrefix prefix a) ["admission-control-config-file" "audit-"]) (
-      if builtins.isList apiArgs
-      then apiArgs
-      else [apiArgs]
-    );
-  in [
-    {
-      assertion = hits == [];
-      message = "${distro}/${instanceName}: configOverrides may not set ${lib.concatStringsSep ", " hits}: the service renders these keys (an override would replace them silently, and a token would land in the Nix store)";
-    }
-    {
-      assertion = ownedArgs == [];
-      message = "${distro}/${instanceName}: configOverrides.kube-apiserver-arg may not set ${lib.concatStringsSep ", " ownedArgs}: the service owns the Pod Security admission configuration (podSecurity.enforce) and the audit log (audit.enable) (D78)";
-    }
-  ];
-
   # D8 pool assertions, including the fabric pool (D10) and the BGP
   # coupling (§6.12: BGP only for node-bgp/shared-bgp pools, and those pools
-  # require BGP). members: [ { machineName, ipv4, ipv6, poolBlocks } ].
+  # require BGP). members: [ { machineName, ipv4, ipv6 } ].
+  # nodeAddresses: every address a member holds itself (node addresses,
+  # underlay addresses), as CIDRs: no pool block may hold one (DP-K21).
   # ciliumId: the RESOLVED id (fabric blocks derive from it).
   # reservedCidrs: pod/service CIDRs — no pool block may overlap them.
   # The shared-bgp ⊆ border-owned-prefixes assertion is fleet-wide (it
@@ -342,20 +293,9 @@ in {
     members,
     ciliumId,
     reservedCidrs ? [],
+    nodeAddresses ? [],
   }: let
     memberNames = map (m: m.machineName) members;
-
-    autoPools =
-      map (m: {
-        name = m.machineName;
-        blocks =
-          [
-            "${m.ipv4}/32"
-            "${m.ipv6}/128"
-          ]
-          ++ m.poolBlocks;
-      })
-      members;
 
     fabricPool = bgpLib.mkFabricPool {inherit instanceName ciliumId settings;};
     effectivePools =
@@ -369,12 +309,13 @@ in {
       })
       effectivePools;
 
-    allBlocks = lib.concatMap (p: p.blocks) (
-      autoPools ++ map (p: {inherit (p) blocks;}) declaredPools
-    );
+    allBlocks = lib.concatMap (p: p.blocks) declaredPools;
+    # DP-K21: a Service on a node's own address takes the node's ports
+    # (SSH, the kubelet, the API) past its firewall
+    holdsNodeAddress = lib.concatMap (block: map (address: "${block} holds ${address}") (builtins.filter (address: cidr.overlap block address) nodeAddresses)) allBlocks;
     overlapping = cidr.anyOverlap allBlocks;
 
-    # No pool block (auto, declared, or fabric) may overlap the cluster's
+    # No pool block (declared or fabric) may overlap the cluster's
     # pod/service CIDRs.
     reservedOverlap =
       lib.concatMap (
@@ -386,7 +327,6 @@ in {
       )
       allBlocks;
 
-    nodeFateBoundDeclared = lib.filter (p: p.delivery == "node-fate-bound") declaredPools;
     floatingWithoutCoverage =
       lib.filter (
         p:
@@ -395,7 +335,6 @@ in {
           && (p.candidates == [] || !lib.all (c: lib.elem c memberNames) p.candidates)
       )
       declaredPools;
-    nameCollisions = lib.filter (p: lib.elem p.name memberNames) declaredPools;
 
     bgpPoolNames = builtins.attrNames (
       lib.filterAttrs (_: p: p.delivery == "shared-bgp" || p.delivery == "node-bgp") effectivePools
@@ -431,21 +370,13 @@ in {
       }";
     }
     {
-      assertion = nodeFateBoundDeclared == [];
-      message = "kube-cluster/${instanceName}: node-fate-bound delivery is per-machine scope (auto-rendered node pools); invalid on cluster-global pools: ${
-        lib.concatMapStringsSep ", " (p: p.name) nodeFateBoundDeclared
-      }";
+      assertion = holdsNodeAddress == [];
+      message = "kube-cluster/${instanceName}: a pool block holds a node's own address (${lib.concatStringsSep "; " holdsNodeAddress}): a Service there would take the node's own ports past its firewall. Give the pool addresses no machine holds (DP-K21)";
     }
     {
       assertion = floatingWithoutCoverage == [];
       message = "kube-cluster/${instanceName}: floating pools need a non-empty candidate set drawn from cluster members: ${
         lib.concatMapStringsSep ", " (p: p.name) floatingWithoutCoverage
-      }";
-    }
-    {
-      assertion = nameCollisions == [];
-      message = "kube-cluster/${instanceName}: cluster-global pool names collide with auto per-machine node pools: ${
-        lib.concatMapStringsSep ", " (p: p.name) nameCollisions
       }";
     }
     {

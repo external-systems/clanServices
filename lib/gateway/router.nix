@@ -50,16 +50,33 @@
     ''
   );
   # What the router itself offers on each of its links: the one value
-  # both firewalls render from (specs/gateway.md G29, design §3.9 a). A
+  # both firewalls render from (specs/gateway.md G29 a). A
   # port here is accepted by the router's table and opened in the NixOS
   # firewall on that link; a packet must pass both (G25).
   zoneOf = link: lib.findFirst (zone: lib.elem link zone.interfaces) null (builtins.attrValues lanZones);
+  # DP-G7: a zone's `ssh` opens the ports sshd really listens on, not 22
+  sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
+  # the deploy links that do not offer every sshd port
+  lockedOut = lib.filter (link: !(lib.all (port: lib.elem port (offered.${link}.tcp or [])) sshPorts)) cfg.deployLinks;
+  # DP-S2: a host of a zone sends only with a source that is routed
+  # back to its zone's link. The kernel's routes are the truth: the
+  # zone's static prefixes, its delegated /64, a routed subnet behind
+  # it. A forged pod, fabric or other-zone address has its route
+  # elsewhere. Exempt: the unspecified address (a DHCPv4 discover,
+  # duplicate address detection). In prerouting raw, ahead of the
+  # connection tracking; the delegated prefix's own egress check (the
+  # hook's netdev table, G22) runs before it and answers with an error.
+  zoneSourceRules = lib.optionalString (lanLinks != []) ''
+    iifname ${lans} ip saddr 0.0.0.0 udp sport 68 udp dport 67 accept
+    iifname ${lans} ip6 saddr :: accept
+    iifname ${lans} fib saddr . iif oif missing counter drop comment "zone spoofed source"
+  '';
   offered =
     lib.genAttrs lanLinks (link: let
       zone = zoneOf link;
       dns = zone.dns.ipv4 != null || zone.dns.ipv6 != null;
     in {
-      tcp = lib.optional dns 53 ++ lib.optional zone.ssh 22;
+      tcp = lib.optional dns 53 ++ lib.optionals zone.ssh sshPorts;
       udp = lib.optional dns 53 ++ lib.optional (zone.dhcp4 != null) 67;
     })
     // {
@@ -129,6 +146,14 @@
     ipv4 = ["127.0.0.0/8" "224.0.0.0/4" "240.0.0.0/4"] ++ ownPrefixes "ipv4";
     ipv6 = ["::1" "ff00::/8"] ++ ownPrefixes "ipv6";
   };
+
+  # DP-G8: the zones' static IPv6 prefixes, each with its link
+  zoneTable = 250;
+  zonePrefixes6 = lib.concatMap (zone:
+    map (prefix: {
+      inherit prefix;
+      link = builtins.head zone.interfaces;
+    }) (lib.filter (lib.hasInfix ":") zone.prefixes)) (builtins.attrValues lanZones);
 
   # G13: a zone's DHCPv4 subnet id comes from its name, so a new zone
   # renumbers no other zone's leases
@@ -285,6 +310,21 @@ in {
       default = offered;
       description = "The ports the router itself offers per link: the one value its table and the NixOS firewall render from (G29).";
     };
+    deployLinks = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "The router links the machine is deployed over (the service resolves them from the deploy address or `deployZone`). Each must offer every sshd port, or the build fails (DP-G7).";
+    };
+    wanDhcp6 = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The WAN link gets its address by DHCPv6: it then takes no prefix from a router advertisement (DP-G8).";
+    };
+    wanRa = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The WAN link accepts router advertisements: the zones' static IPv6 prefixes are then looked up ahead of `main` (DP-G8).";
+    };
     wanPorts = {
       tcp = mkOption {
         type = types.listOf types.port;
@@ -363,6 +403,11 @@ in {
           message = "router: networking.firewall.enable must stay true: the router's table judges its own links only, the NixOS firewall judges the rest of the machine (specs/gateway.md G25)";
         }
         {
+          # DP-G7: a router cannot lock out its own deploy path
+          assertion = lockedOut == [];
+          message = "router: the machine is deployed over ${lib.concatStringsSep ", " lockedOut} and the router does not offer sshd there (port ${lib.concatMapStringsSep ", " toString sshPorts}): the next deploy would time out. Set `ssh = true` on that zone, or name the port in `wanPorts.tcp` when deploys arrive over the WAN (specs/gateway.md, DP-G7)";
+        }
+        {
           assertion = (cfg.servicePrefix.subnet == null) == (cfg.servicePrefix.stable == null);
           message = "router: servicePrefix needs both 'subnet' and 'stable', or neither (specs/gateway.md G20)";
         }
@@ -387,11 +432,96 @@ in {
       # router that is also a CLAT host)
       forwardLinks = lanLinks ++ [cfg.wan];
     };
+    # The shared guards (lib/guards). The forward table (DP-H1): the
+    # router forwards between its zones and its WAN, and between a
+    # `fabric = true` zone and the links that are not the router's (a
+    # fabric's, a cluster's pods); `inet router` judges each flow. The
+    # router's table is verified (DP-H3).
+    clanServices.guards = {
+      enable = true;
+      tables = ["inet router"];
+      forward = {
+        groups =
+          {
+            zones = lanLinks;
+            wan = [cfg.wan];
+          }
+          // lib.optionalAttrs (fabricZones != []) {
+            fabricZones = zonesOf fabricZones;
+            any = ["*"];
+          };
+        allow =
+          [
+            {
+              from = "zones";
+              to = "zones";
+            }
+            {
+              from = "zones";
+              to = "wan";
+            }
+            {
+              from = "wan";
+              to = "zones";
+            }
+          ]
+          ++ lib.optionals (fabricZones != []) [
+            {
+              from = "fabricZones";
+              to = "any";
+            }
+            {
+              from = "any";
+              to = "fabricZones";
+            }
+          ];
+      };
+    };
+    # DP-S2 on a router that is a kube node: a fabric zone's link is a
+    # Cilium device there (DP-K23), and the source filter ahead of Cilium
+    # denies every inside source on it. The zone's own networks are an
+    # inside source (its fabric origin, D77): at home on their own link.
+    clanServices.guards.sourceFilter.allow = lib.listToAttrs (lib.concatMap (name:
+      map (link: {
+        name = link;
+        value = cfg.zones.${name}.prefixes;
+      })
+      cfg.zones.${name}.interfaces)
+    fabricZones);
     boot.kernel.sysctl = {
       "net.ipv4.conf.all.forwarding" = 1;
       "net.ipv6.conf.all.forwarding" = 1;
       # CoreDNS binds each zone's address before DAD has finished
       "net.ipv6.ip_nonlocal_bind" = 1;
+    };
+    # DP-G8: a forged router advertisement on the WAN must not move a
+    # zone's addresses to the WAN. A WAN with a DHCPv6 address needs no
+    # prefix from an advertisement: it takes none, and makes no address
+    # from one. Every WAN that listens to advertisements: the zones'
+    # static IPv6 prefixes are looked up in a table of their own ahead
+    # of `main`, so a more specific on-link prefix on the WAN changes no
+    # zone route. (A delegated /64 exists only on a DHCPv6 WAN.)
+    networking.ifstate.settings = {
+      interfaces.${cfg.wan}.sysctl.ipv6 = lib.mkIf cfg.wanDhcp6 {
+        accept_ra_pinfo = lib.mkForce 0;
+        autoconf = lib.mkForce 0;
+      };
+      routing = lib.mkIf (cfg.wanRa && zonePrefixes6 != []) {
+        rules =
+          lib.imap0 (index: entry: {
+            to = entry.prefix;
+            table = zoneTable;
+            priority = 90 + index;
+          })
+          zonePrefixes6;
+        routes =
+          map (entry: {
+            to = entry.prefix;
+            dev = entry.link;
+            table = zoneTable;
+          })
+          zonePrefixes6;
+      };
     };
     environment.systemPackages = [
       pkgs.conntrack-tools
@@ -438,6 +568,7 @@ in {
               type filter hook prerouting priority raw;
               iifname ${wan} ip saddr { ${lib.concatStringsSep ", " spoofed.ipv4} } counter drop comment "WAN spoofed source"
               iifname ${wan} ip6 saddr { ${lib.concatStringsSep ", " spoofed.ipv6} } counter drop comment "WAN spoofed source"
+              ${zoneSourceRules}
             }
             chain input {
               type filter hook input priority filter; policy drop;

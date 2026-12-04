@@ -417,7 +417,6 @@ in {
     import re
     import time
 
-    ${import ../../../../tests/suite-lib.nix}
     ${import ../../../../tests/ifstate-noop.nix}
 
     def embed(gateway, ipv4):
@@ -502,7 +501,7 @@ in {
 
     def guard_quiet(machine, netns, when):
         """Nothing legitimate ever meets the guard: after real traffic its
-        two counters are 0 (specs/design-gateway.md R1)."""
+        two counters are 0 (specs/gateway.md R1)."""
         dropped = guard(machine, netns)
         print(f"FINDING P6 {machine.name} {netns} guard counters {when}: {dropped}")
         assert dropped["guard-leftover"] == 0 and dropped["guard-leaving"] == 0, f"{machine.name}: the {netns} guard dropped packets {when}: {dropped}\n" + machine.succeed(f"ip netns exec {netns} nft list table inet guard")
@@ -595,7 +594,11 @@ in {
         machine.fail("jool -i default global display")
         for proto in ["tcp", "udp", "icmp"]:
             pool4 = machine.succeed(f"ip netns exec nat64 jool pool4 display --{proto} --csv")
-            assert pool4.count("192.0.0.2,1100,65535") == 1, pool4
+            if proto == "icmp":
+                # DP-G2: the clients' ids, and by mark the health check's own
+                assert pool4.count("0,ICMP,192.0.0.2,1100,65435") == 1 and pool4.count("100,ICMP,192.0.0.2,65436,65535") == 1, pool4
+            else:
+                assert pool4.count("192.0.0.2,1100,65535") == 1, pool4
         # a declared source is translated, behind the gateway's own IPv4:
         # TCP, ICMP and UDP, from both tiers
         for source in [client, trusted]:
@@ -619,11 +622,25 @@ in {
             before = counted(machine, "nat64-undeclared")
             outsider.fail(cmd)
             dropped[shape] = counted(machine, "nat64-undeclared") - before
-        # G24: nor the beacon
-        for shape, flags in [("beacon udp", ""), ("beacon tcp", "+tcp")]:
-            before = counted(machine, "beacon-undeclared")
-            outsider.fail(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}")
-            dropped[shape] = counted(machine, "beacon-undeclared") - before
+        # G24, DP-G4: the beacon answers the /64 of a declared source,
+        # so a client that asks from another of its addresses still
+        # hears which gateway lives. The outsider shares the clients'
+        # /64: it learns the /96 (no secret) and translates nothing
+        # (above).
+        for flags in ["", "+tcp"]:
+            named = sorted(outsider.succeed(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}").split())
+            assert named == gateway.named, f"{flags}: {named}"
+        # ... and nobody outside those /64s
+        outsider.succeed("ip -6 addr add 2001:db8:e::66/64 dev eth1 nodad")
+        machine.succeed("ip -6 route add 2001:db8:e::/64 dev eth1")
+        try:
+            for shape, flags in [("beacon udp", ""), ("beacon tcp", "+tcp")]:
+                before = counted(machine, "beacon-undeclared")
+                outsider.fail(f"dig -b 2001:db8:e::66 {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}")
+                dropped[shape] = counted(machine, "beacon-undeclared") - before
+        finally:
+            machine.succeed("ip -6 route del 2001:db8:e::/64 dev eth1")
+            outsider.succeed("ip -6 addr del 2001:db8:e::66/64 dev eth1")
         print(f"FINDING {machine.name} dropped from the undeclared source: {dropped}")
         # two echo requests, one datagram, one query; TCP repeats its SYN
         assert dropped["ping"] == 2 and dropped["udp"] == 1 and dropped["beacon udp"] == 1, dropped
@@ -707,19 +724,28 @@ in {
             outsider.fail(http(SERVER_HOST, limit=3))
             outsider.fail(http(G1.server, limit=3))
 
-        with subtest("G2 negative proof: the NixOS forward chain alone lets an undeclared source ping through the translator"):
+        with subtest("G2 negative proof: without the gateway's table and the namespace's allowlist, the NixOS forward chain lets an undeclared source ping through the translator"):
             # the allowlist goes, the masquerade of the same table stays
             gw1.succeed("nft flush chain inet nat64 to_translator")
             try:
-                # the allowlist alone is gone: the translator's answers to
-                # a source that is not declared are still refused
+                # Layer 2 (DP-G1): the host's allowlist is gone; the one
+                # inside the namespace refuses the outsider's request.
+                inside = guard(gw1, "nat64")["guard-undeclared"]
+                outsider.fail(f"ping -c2 -W1 {G1.server}")
+                assert guard(gw1, "nat64")["guard-undeclared"] == inside + 2, guard(gw1, "nat64")
+                # Layer 3: without that one too the request is translated,
+                # and the translator's answers to a source that is not
+                # declared are refused on the way back.
+                gw1.succeed("ip netns exec nat64 nft flush chain inet guard clients")
                 before = counted(gw1, "nat64-return-undeclared")
                 outsider.fail(f"ping -c2 -W1 {G1.server}")
-                assert counted(gw1, "nat64-return-undeclared") == before + 2
+                assert counted(gw1, "nat64-return-undeclared") == before + 2, counted(gw1, "nat64-return-undeclared")
+                # The negative proof: with the third layer gone as well,
+                # the NixOS forward chain alone lets the outsider through.
                 gw1.succeed("nft flush chain inet nat64 from_translator")
                 outsider.succeed(f"ping -c2 -W2 {G1.server}")
             finally:
-                gw1.succeed("systemctl restart nftables.service")
+                gw1.succeed("systemctl restart nftables.service nat64-jool.service")
             before = counted(gw1, "nat64-undeclared")
             outsider.fail(f"ping -c2 -W1 {G1.server}")
             assert counted(gw1, "nat64-undeclared") == before + 2
@@ -972,7 +998,7 @@ in {
             machine.succeed("systemctl is-active nat64-beacon.service")
             client.succeed(names_prefix(G2))
             # G3: the next start repairs it, and a flushed pool4 too
-            remade = "journalctl -b -u nat64-jool -o cat --no-pager | grep -cF 'pool4 is not the one range' || true"
+            remade = "journalctl -b -u nat64-jool -o cat --no-pager | grep -cF 'pool4 is not 192.0.0.2' || true"
             made = int(machine.succeed(remade).strip())
             for broken in ["true", "ip netns exec nat64 jool pool4 flush"]:
                 machine.succeed(broken)
@@ -1311,12 +1337,6 @@ in {
         """Hostile actors against the translator and the CLAT. Every attack
         ends in one verdict; all run, and any gap fails the suite. A new
         attack is a new verdict; never delete one to make the suite pass."""
-        results = []
-
-        def verdict(key, safe, detail=""):
-            results.append((key, bool(safe), detail))
-            print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
         def scan(machine, target):
             family = "-6" if ":" in target else ""
             out = machine.succeed(f"nmap {family} -n -Pn -sS -p- --min-rate 3000 --max-retries 1 -oG - {target} 2>&1")
@@ -1578,6 +1598,56 @@ in {
             gw1.succeed("nft delete table inet hostile; nft delete table inet errors")
             client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=30)
 
+        with subtest("hostile: only declared clients create translator state; the gateway itself does not (DP-G1)"):
+            # The gateway's own packets never pass its forward chain: only
+            # the allowlist inside the namespace can refuse them. A pod
+            # with the host's network, or any local process, sends them.
+            bib = "ip netns exec nat64 jool -i default bib display --icmp --numeric --csv --no-headers"
+            before = guard(gw1, "nat64")["guard-undeclared"]
+            from_link = gw1.execute(f"ping -c1 -W1 -I fd64::1 {G1.server}")[0]
+            from_uplink = gw1.execute(f"ping -c1 -W1 -I {G1.addr} {G1.server}")[0]
+            grown = guard(gw1, "nat64")["guard-undeclared"] - before
+            held = [line for line in gw1.succeed(bib).splitlines() if "fd64::1" in line or f"{G1.addr}," in line]
+            # the check's mappings: its one source, one fixed id per target
+            own = [line for line in held if any(f"fd64::1,{1000 + index}," in line for index in range(len(G1.targets)))]
+            control("N18 a declared client translates the same request", client.execute(f"ping -c1 -W2 {G1.server}")[0] == 0)
+            verdict(
+                "N18 the gateway host creates no translator state: its own packets end at the allowlist inside the namespace",
+                from_link != 0 and from_uplink != 0 and grown >= 2 and held == own,
+                f"rc {from_link}, {from_uplink}; guard-undeclared +{grown}; mappings of the host: {held}",
+            )
+            fact(
+                "N19 the health check's source reaches its own targets through the translator, with one fixed id per target",
+                gw1.execute(f"ping -c1 -W1 -I fd64::1 -e 1000 {embed(G1, G1.targets[0])}")[0] == 0 and len(own) == len(G1.targets),
+                f"{own}",
+            )
+
+        with subtest("hostile: the clients' ICMP ids are used up; the gateway stays in service (DP-G2)"):
+            # the clients' ICMP range cut to 300 ids, so the test is short;
+            # the health check's own range (by mark) is left as it is
+            gw1.succeed("ip netns exec nat64 jool pool4 remove 192.0.0.2 1100-65435 --icmp && ip netns exec nat64 jool pool4 add 192.0.0.2 1100-1399 --icmp")
+            try:
+                trusted.succeed(
+                    "python3 -c 'import socket, struct; s = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6); "
+                    f"[s.sendto(struct.pack(\"!BBHHH\", 128, 0, 0, 2000 + i, 1), (\"{G1.server}\", 0)) for i in range(600)]'"
+                )
+                used = len([line for line in gw1.succeed("ip netns exec nat64 jool -i default bib display --icmp --numeric --csv --no-headers").splitlines() if "${trustedAddr}" in line])
+                control("N20 the clients' ICMP ids are used up: a new echo id of a client gets no answer", used >= 290 and client.execute(f"ping -c1 -W2 {G1.server}")[0] != 0, f"{used} ids held by the attacker")
+                # longer than the window that withdraws a sick gateway
+                samples = []
+                for _ in range(DOWN + 10):
+                    state = health(gw1)
+                    samples.append((len(state["answered"]), state["bad_of_last_2down"], state["state"]))
+                    gw1.succeed("sleep 1")
+                verdict(
+                    "N20 with the clients' ICMP ids used up the health check still answers and the beacon stays",
+                    all(answered == len(G1.targets) and state == "up" for answered, _bad, state in samples) and gw1.execute("systemctl is-active nat64-beacon.service")[0] == 0 and client.execute(names_prefix(G1))[0] == 0,
+                    f"worst sample: {min(samples)}; TCP through the gateway: rc={client.execute(http('198.51.100.80') + ' -o /dev/null')[0]}",
+                )
+            finally:
+                gw1.succeed("systemctl restart nat64-jool.service")
+            client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=90)
+
         with subtest("hostile: forged sources, forged router advertisements and other links against a CLAT host"):
             target = "${clatAddr}"
             # C01: a gateway's /96 with a private IPv4 address inside
@@ -1647,14 +1717,18 @@ in {
             outwards = client.execute("ip netns exec lan ping -c2 -W1 ${outsiderAddr}")[0]
             grown = counted(client, "clat-forward", table="clat") - before
             verdict("C08 a CLAT host forwards IPv6 for its CLAT only: a second link is not reachable through it, in either direction", inwards != 0 and outwards != 0 and grown == 4, f"outsider to the second link: rc={inwards}; second link to the outsider: rc={outwards}; clat-forward +{grown}")
-            # the negative proof: without the client's table the same pings pass
-            client.succeed("nft delete table inet clat")
+            # the negative proof: without the client's table and the shared
+            # forward table (its second layer) the same pings pass. The
+            # verifier would put both back within a second (DP-H3), so it
+            # is stopped for the proof.
+            client.succeed("systemctl stop clan-guard-verifier.service")
+            client.succeed("nft delete table inet clat; nft delete table inet clan-forward")
             try:
                 opened = (outsider.execute("ping -c2 -W1 2001:db8:d::2")[0], client.execute("ip netns exec lan ping -c2 -W1 ${outsiderAddr}")[0])
             finally:
                 client.succeed("systemctl restart nftables.service")
-            print(f"HOSTILE INFO C08 negative proof: without table inet clat the same pings end with rc={opened} (0, 0: the machine forwards between its links)")
-            assert opened == (0, 0), opened
+                client.succeed("systemctl start clan-guard-verifier.service")
+            control("C08 without the client's tables the same pings pass: the machine forwards between its links", opened == (0, 0), f"rc={opened}")
             client.succeed("ip link del lan0; ip netns del lan")
             outsider.succeed("ip -6 route del 2001:db8:d::/64")
             out = client.succeed(http("198.51.100.80")).strip()
@@ -1666,11 +1740,7 @@ in {
             final = {"gw1": guard(gw1, "nat64"), "gw2": guard(gw2, "nat64"), "client": guard(client, "clat"), "trusted": guard(trusted, "clat")}
             verdict("N17 no guard dropped a packet on its way out of a namespace: the host tables refused every attack first", all(found["guard-leaving"] == 0 for found in final.values()), f"{final}")
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in results:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        gaps = [key for key, safe, _ in results if not safe]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/nat-gateway/tests/vm/default.nix" or [])})
 
 
     with state_dump_on_failure([client, gw1, gw2, server4], extra=["ip netns exec nat64 jool instance display", "ip netns exec nat64 jool pool4 display", "ip netns exec clat jool_siit -i clat global display", "journalctl -b --no-pager -u clat-follow -u nat64-health -u nat64-jool -u nat64-beacon | tail -n 80"]):

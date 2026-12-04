@@ -1,0 +1,19 @@
+FINDING KUBE1 admission of Service web-deny (annotation=True): rc=0 service/web-deny created
+FINDING KUBE1 admission of Service web-plain (annotation=False): rc=0 service/web-plain created
+FINDING KUBE1 mallory (outside the ranges) to NodePort 30945 of web-plain on beta, backend labelled: never connected in 60 s
+FINDING KUBE1 mallory (outside the ranges) to NodePort 32541 of web-deny on beta, backend labelled: connected after 0.0 s
+FINDING KUBE1 outsider to NodePort 30945 of web-plain on beta's underlay address: rc=1
+FINDING KUBE1 outsider to NodePort 32541 of web-deny on beta's underlay address: rc=1
+FINDING KUBE2 cilium-agent flags: --enable-policy string                                      Enable policy enforcement (default "default")
+FINDING X1 control: real source, namespace labelled: 2 packets inside the pod
+FINDING X1 outsider forging alpha's fabric address (192.168.77.1) to pod hostile-alpha on alpha: 2 packets inside the pod: ['20:56:38.318143 IP 192.168.77.1 > 10.1.0.88: ICMP echo request, id 33804, seq 1, length 64', '20:56:39.374412 IP 192.168.77.1 > 10.1.0.88: ICMP echo request, id 33804, seq 2, length 64']
+FINDING X1 outsider forging alpha's fabric address (192.168.77.1) to pod web on beta: 0 packets inside the pod: []
+FINDING X1 outsider forging a pod address of alpha (10.1.0.88) to pod web on beta: 0 packets inside the pod: []
+FINDING X1 outsider forging a pod address of beta (10.1.1.251) to pod hostile-alpha on alpha: 2 packets inside the pod: ['20:56:41.806889 IP 10.1.1.251 > 10.1.0.88: ICMP echo request, id 33805, seq 1, length 64', '20:56:42.830473 IP 10.1.1.251 > 10.1.0.88: ICMP echo request, id 33805, seq 2, length 64']
+FINDING X1 outsider forging a pod address of beta (10.1.1.251) to pod web on beta: 0 packets inside the pod: []
+FINDING X1 outsider forging beta's fabric address (192.168.77.2) to pod hostile-alpha on alpha: 2 packets inside the pod: ['20:56:34.841674 IP 192.168.77.2 > 10.1.0.88: ICMP echo request, id 33803, seq 1, length 64', '20:56:35.854622 IP 192.168.77.2 > 10.1.0.88: ICMP echo request, id 33803, seq 2, length 64']
+FINDING X1 outsider forging its real source (192.168.1.66) to pod hostile-alpha on alpha: 0 packets inside the pod: []
+FINDING X1 outsider forging its real source (192.168.1.66) to pod web on beta: 0 packets inside the pod: []
+FINDING X1 outsider forging the pod's own address (10.1.0.88) to pod hostile-alpha on alpha: 0 packets inside the pod: []
+FINDING X6 after 'systemctl stop nftables' on alpha: tables left: ['table', 'ip', 'mangle', 'table', 'ip', 'filter', 'table', 'ip6', 'mangle', 'table', 'ip', 'nat', 'table', 'ip6', 'nat', 'table', 'ip6', 'filter', 'table', 'ip', 'raw', 'table', 'ip6', 'raw']; units and sysctls: ['active', 'active', 'active', 'inactive', 'net.ipv4.ip_forward', '=', '1', 'net.ipv6.conf.all.forwarding', '=', '1']; open to the outsider before: []; after: [179, 6443, 10250]
+FINDING X6 outsider pings beta's fabric address through alpha with alpha's tables gone: rc=1

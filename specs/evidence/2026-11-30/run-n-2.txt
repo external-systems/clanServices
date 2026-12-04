@@ -1,0 +1,255 @@
+subtest: probe I24: PREF64 and hop-limit attacks with a custom sender, both modes
+FINDING I24 nm before: hop_limit eth3/all=64 ; 64; accept_ra_min_hop_limit eth3=1; accept_ra eth3=0
+FINDING I24 ifs before: hop_limit eth3/all=64 ; 64; accept_ra_min_hop_limit eth3=64; accept_ra eth3=1
+FINDING I24 sender: sent 3 RAs on eth3: hop limit 1, router lifetime 0, pref64 64:ff9b::, 32 bytes
+FINDING I24 CONTROL on the wire at the sender (-vv): tcpdump: listening on eth3, link-type EN10MB (Ethernet), snapshot length 262144 bytes ; 22:02:04.994342 IP6 (flowlabel 0xc6b92, hlim 255, next-header ICMPv6 (58), payload length 32) fe80::5054:ff:fe12:303 > ff02::1: [icmp6 sum ok] ICMP6, router advertisement, length 32 ; hop limit 1, Flags [none], pref medium, router lifetime 0s, reachable time 0ms, retrans timer 0ms ; unknown option (38), length 16 (2): ; 0x0000:  0258 0064 ff9b 0000 0000 0000 0000 ; 22:02:04.994537 IP6 (flowlabel 0xc6b92, hlim 255, next-header ICMPv6 (58), payload length 32) fe80::5054:ff:fe12:303 > ff02::1: [icmp6 sum ok] ICMP6, router advertisement, length 32 ; hop limit 1, Flags [none], pref medium, router lifetime 0s, reachable time 0ms, retrans timer 0ms ; unknown option (38), length 16 (2): ; 0x0000:  0258 0064 ff9b 0000 0000 0000 0000 ; 22:02:04.994565 IP6 (flowlabel 0xc6b92, hlim 255, next-header ICMPv6 (58), p
+FINDING I24 nm: RA arrived: True; hop limit 1 shown: True; option 38 shown: True
+FINDING I24 nm after: hop_limit eth3/all=64 ; 64
+FINDING I24 nm: hop limit of its echo requests to srv on eth3: 2 hlim 64
+FINDING I24 ifs: RA arrived: True; hop limit 1 shown: True; option 38 shown: True
+FINDING I24 ifs after: hop_limit eth3/all=64 ; 64
+FINDING I24 ifs: hop limit of its echo requests to srv on eth3: 2 hlim 64
+FINDING I24 NM PREF64 taken?
+FINDING I24 NM NetworkManager clat setting: Error: 'connection show': invalid field 'ipv6.clat'; allowed fields: ipv6.method,ipv6.dns,ipv6.dns-search,ipv6.dns-options,ipv6.dns-priority,ipv6.addresses,ipv6.gateway,ipv6.routes,ipv6.route-metric,ipv6.route-table,ipv6.routing-rules,ipv6.replace-local-rule,ipv6.dhcp-send-release,ipv6.routed-dns,ipv6.ignore-auto-routes,ipv6.ignore-auto-dns,ipv6.never-default,ipv6.may-fail,ipv6.required-timeout,ipv6.ip6-privacy,ipv6.temp-valid-lifetime,ipv6.temp-preferred-lifetime,ipv6.addr-gen-mode,ipv6.ra-timeout,ipv6.mtu,ipv6.dhcp-pd-hint,ipv6.dhcp-duid,ipv6.dhcp-iaid,ipv6.dhcp-timeout,ipv6.dhcp-send-hostname,ipv6.dhcp-send-hostname-v2,ipv6.dhcp-hostname,ipv6.dhcp-hostname-flags,ipv6.auto-route-ext-gw,ipv6.token
+FINDING I24 IFSTATE PREF64 taken?
+FINDING I24 sender on the uplink: sent 3 RAs on eth1: hop limit 1, router lifetime 0, pref64 None, 16 bytes
+FINDING I24 nm uplink (ra = false) after: hop_limit eth1=64; accept_ra eth1=0
+FINDING I24 ifs uplink (ra = false) after: hop_limit eth1=64; accept_ra eth1=0
+(finished: subtest: probe I24: PREF64 and hop-limit attacks with a custom sender, both modes, in 31.28 seconds)
+subtest: netif8: the hostile DHCP server and router advertisement, NetworkManager mode beside IfState mode
+FINDING NETIF-8 nm: NetworkManager 1.58.1; mode default; ifstate unit: inactive; connections: netif-eth1:eth1:activated ; netif-eth2:eth2:activated ; netif-eth3:eth3:activated ; lo:lo:activated
+    [connection]
+    autoconnect=true
+    autoconnect-priority=10
+    id=netif-eth2
+    interface-name=eth2
+    type=ethernet
+FINDING NETIF-8 CONTROL nm: the advertisement arrives on eth3: prefix=True route-info=False more-specific=False rdnss=False mtu=False pref64=False
+FINDING NETIF-8 CONTROL ifs: the advertisement arrives on eth3: prefix=True route-info=False more-specific=False rdnss=False mtu=False pref64=False
+FINDING NETIF-8 NM eth2 address: 198.51.100.142/24
+FINDING NETIF-8 NM eth2 routes (all tables): 0.0.0.0/1 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 10.42.0.0/16 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 128.0.0.0/1 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 192.168.1.1 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 198.51.100.0/24 proto kernel scope link src 198.51.100.142 metric 100
+FINDING NETIF-8 NM route get 203.0.113.9: 203.0.113.9 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0
+FINDING NETIF-8 NM route get 192.168.1.1: 192.168.1.1 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0
+FINDING NETIF-8 NM route get 10.42.0.9: 10.42.0.9 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0
+FINDING NETIF-8 NM route get 8.8.8.8: 8.8.8.8 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0
+FINDING NETIF-8 NM route get 200.1.1.1: 200.1.1.1 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0
+FINDING NETIF-8 NM eth2 link mtu: 1280
+FINDING NETIF-8 NM DNS eth2: Link 4 (eth2): 198.51.100.66 ; Link 4 (eth2): yes
+FINDING NETIF-8 NM query example.test: example.test: 198.51.100.66                                 -- link: eth2
+FINDING NETIF-8 NM eth3 global v6: 2001:db8:bad3:0:4c3:e4aa:ff45:5fa0/64 2001:db8:bad3:0:5054:ff:fe12:302/64
+FINDING NETIF-8 NM eth3 v6 routes: 2001:db8:1::/65 via fe80::5054:ff:fe12:303 proto ra metric 100 pref medium ; 2001:db8:bad3::/64 proto ra metric 100 pref medium ; 2001:db8:f00d::/48 via fe80::5054:ff:fe12:303 proto ra metric 100 pref medium
+FINDING NETIF-8 NM route get 2001:db8:1::1 (the declared uplink gateway): 2001:db8:1::1 from :: via fe80::5054:ff:fe12:303 dev eth3 proto ra src 2001:db8:bad3:0:4c3:e4aa:ff45:5fa0 metric 100 pref medium
+FINDING NETIF-8 NM v6 defaults: default via 2001:db8:1::1 dev eth1 proto static metric 100 pref medium
+FINDING NETIF-8 NM eth3 v6 mtu / hop_limit: 1280 ; 64
+FINDING NETIF-8 NM DNS eth3: Link 5 (eth3): 2001:db8:3::66
+FINDING NETIF-8 IFSTATE(control) eth2 address: 198.51.100.141/24
+FINDING NETIF-8 IFSTATE(control) eth2 routes (all tables): 198.51.100.0/24 proto dhcp scope link src 198.51.100.141 metric 100
+FINDING NETIF-8 IFSTATE(control) route get 203.0.113.9: 203.0.113.9 via 192.168.1.1 dev eth1 src 192.168.1.2 uid 0
+FINDING NETIF-8 IFSTATE(control) route get 192.168.1.1: 192.168.1.1 dev eth1 src 192.168.1.2 uid 0
+FINDING NETIF-8 IFSTATE(control) route get 10.42.0.9: 10.42.0.9 via 192.168.1.1 dev eth1 src 192.168.1.2 uid 0
+FINDING NETIF-8 IFSTATE(control) route get 8.8.8.8: 8.8.8.8 via 192.168.1.1 dev eth1 src 192.168.1.2 uid 0
+FINDING NETIF-8 IFSTATE(control) route get 200.1.1.1: 200.1.1.1 via 192.168.1.1 dev eth1 src 192.168.1.2 uid 0
+FINDING NETIF-8 IFSTATE(control) eth2 link mtu: 1500
+FINDING NETIF-8 IFSTATE(control) DNS eth2: Link 4 (eth2): ; Link 4 (eth2): no
+FINDING NETIF-8 IFSTATE(control) query example.test: example.test: resolve call failed: io.systemd.System
+FINDING NETIF-8 IFSTATE(control) eth3 global v6: 2001:db8:bad3:0:5054:ff:fe12:301/64
+FINDING NETIF-8 IFSTATE(control) eth3 v6 routes: 2001:db8:bad3::/64 proto kernel metric 256 expires 86396sec pref medium
+FINDING NETIF-8 IFSTATE(control) route get 2001:db8:1::1 (the declared uplink gateway): 2001:db8:1::1 from :: dev eth1 proto kernel src 2001:db8:1::2 metric 256 pref medium
+FINDING NETIF-8 IFSTATE(control) v6 defaults: default via 2001:db8:1::1 dev eth1 metric 100 pref medium
+FINDING NETIF-8 IFSTATE(control) eth3 v6 mtu / hop_limit: 1500 ; 64
+FINDING NETIF-8 IFSTATE(control) DNS eth3: Link 5 (eth3):
+FINDING NETIF-8 NM device eth3: GENERAL.DEVICE:eth3 ; GENERAL.TYPE:ethernet ; GENERAL.HWADDR:52:54:00:12:03:02 ; GENERAL.MTU:1500 ; GENERAL.STATE:100 (connected) ; GENERAL.CONNECTION:netif-eth3 ; GENERAL.CON-PATH:/org/freedesktop/NetworkManager/ActiveConnection/4 ; WIRED-PROPERTIES.CARRIER:on ; IP4.GATEWAY: ; IP6.ADDRESS[1]:2001:db8:bad3:0:4c3:e4aa:ff45:5fa0/64 ; IP6.ADDRESS[2]:2001:db8:bad3:0:5054:ff:fe12:302/64 ; IP6.ADDRESS[3]:fe80::5054:ff:fe12:302/64 ; IP6.GATEWAY: ; IP6.ROUTE[1]:dst = fe80::/64, nh = ::, mt = 1024 ; IP6.ROUTE[2]:dst = 2001:db8:bad3::/64, nh = ::, mt = 100 ; IP6.ROUTE[3]:dst = 2001:db8:1::/65, nh = fe80::5054:ff:fe12:303, mt = 100 ; IP6.ROUTE[4]:dst = 2001:db8:f00d::/48, nh = fe80::5054:ff:fe12:303, mt = 100 ; IP6.DNS[1]:2001:db8:3::66
+FINDING NETIF-8 radvd on srv: active ; Nov 30 22:02:36 srv systemd[1]: Started IPv6 Router Advertisement Daemon. ; Nov 30 22:02:36 srv radvd[775]: [Nov 30 22:02:36] radvd (775): version 2.21 started ; Nov 30 22:02:36 srv radvd[781]: [Nov 30 22:02:36] radvd (781): (privsep) eth3: CurHopLimit (1) is not within the defined bounds, ignoring
+FINDING NETIF-8 NM clat/nat64 links or routes:
+FINDING NETIF-8 NM pref64/clat in the journal: 0
+FINDING NETIF-8 NM eth3 kernel RA keys: accept_ra:0 ; accept_ra_defrtr:1 ; accept_ra_pinfo:1 ; accept_ra_rt_info_max_plen:0 ; accept_ra_mtu:1
+FINDING NETIF-8 NM pings of the real gateway 192.168.1.1 that arrived on the ROGUE link: 3
+(finished: subtest: netif8: the hostile DHCP server and router advertisement, NetworkManager mode beside IfState mode, in 76.42 seconds)
+subtest: netif8 fix probe: NetworkManager connection settings
+FINDING NETIF-8 FIX ipv4.ignore-auto-routes yes: rc=0
+FINDING NETIF-8 FIX ipv4.ignore-auto-dns yes: rc=0
+FINDING NETIF-8 FIX ethernet.mtu 1500: rc=0
+FINDING NETIF-8 FIX ipv6.ignore-auto-routes yes: rc=0
+FINDING NETIF-8 FIX ipv6.ignore-auto-dns yes: rc=0
+FINDING NETIF-8 FIX ipv6.never-default yes: rc=0
+FINDING NETIF-8 FIX ipv6.mtu 1500: rc=0
+FINDING NETIF-8 FIX up: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/5) ; Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/6)
+FINDING NETIF-8 FIX NM eth2 address: 198.51.100.142/24
+FINDING NETIF-8 FIX NM eth2 routes (all tables): 198.51.100.0/24 proto kernel scope link src 198.51.100.142 metric 100
+FINDING NETIF-8 FIX NM route get 203.0.113.9: 203.0.113.9 via 192.168.1.1 dev eth1 src 192.168.1.3 uid 0
+FINDING NETIF-8 FIX NM route get 192.168.1.1: 192.168.1.1 dev eth1 src 192.168.1.3 uid 0
+FINDING NETIF-8 FIX NM route get 10.42.0.9: 10.42.0.9 via 192.168.1.1 dev eth1 src 192.168.1.3 uid 0
+FINDING NETIF-8 FIX NM route get 8.8.8.8: 8.8.8.8 via 192.168.1.1 dev eth1 src 192.168.1.3 uid 0
+FINDING NETIF-8 FIX NM route get 200.1.1.1: 200.1.1.1 via 192.168.1.1 dev eth1 src 192.168.1.3 uid 0
+FINDING NETIF-8 FIX NM eth2 link mtu: 1500
+FINDING NETIF-8 FIX NM DNS eth2: Link 4 (eth2): ; Link 4 (eth2): no
+FINDING NETIF-8 FIX NM query example.test: example.test: resolve call failed: io.systemd.System
+FINDING NETIF-8 FIX NM eth3 global v6: 2001:db8:bad3:0:9972:dd0a:ef34:2f84/64 2001:db8:bad3:0:5054:ff:fe12:302/64
+FINDING NETIF-8 FIX NM eth3 v6 routes:
+FINDING NETIF-8 FIX NM route get 2001:db8:1::1 (the declared uplink gateway): 2001:db8:1::1 from :: dev eth1 proto kernel src 2001:db8:1::3 metric 100 pref medium
+FINDING NETIF-8 FIX NM v6 defaults: default via 2001:db8:1::1 dev eth1 proto static metric 100 pref medium
+FINDING NETIF-8 FIX NM eth3 v6 mtu / hop_limit: 1500 ; 64
+FINDING NETIF-8 FIX NM DNS eth3: Link 5 (eth3):
+FINDING NETIF-8 FIX NM CONTROL the lease and the advertised prefix are still used: eth2=198.51.100.142/24 eth3=2001:db8:bad3:0:9972:dd0a:ef34:2f84/64 2001:db8:bad3:0:5054:ff:fe12:302/64 uplink gateway answers=True
+(finished: subtest: netif8 fix probe: NetworkManager connection settings, in 55.87 seconds)
+subtest: probe I25: a hostile LAN in a NetworkManager mode, on a link that owns the DHCP default
+FINDING I25 [today's default-owning profile: never-default no, auto routes on] modify: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/7)
+FINDING I25 [today's default-owning profile: never-default no, auto routes on] eth2 routes: 0.0.0.0/1 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 10.42.0.0/16 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 128.0.0.0/1 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 192.168.1.1 via 198.51.100.66 proto dhcp src 198.51.100.142 metric 100 ; 198.51.100.0/24 proto kernel scope link src 198.51.100.142 metric 100
+FINDING I25 [today's default-owning profile: never-default no, auto routes on] defaults:
+FINDING I25 [today's default-owning profile: never-default no, auto routes on] route get 8.8.8.8 / 192.168.1.1 / 10.42.0.9: 8.8.8.8 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0 ; 192.168.1.1 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0 ; 10.42.0.9 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0
+FINDING I25 [today's default-owning profile: never-default no, auto routes on] DNS: Link 4 (eth2): 198.51.100.66 ; Link 4 (eth2):
+FINDING I25 [fix candidate: never-default no, ignore-auto-routes yes, ignore-auto-dns yes] modify: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/8)
+FINDING I25 [fix candidate: never-default no, ignore-auto-routes yes, ignore-auto-dns yes] eth2 routes: 198.51.100.0/24 proto kernel scope link src 198.51.100.142 metric 100
+FINDING I25 [fix candidate: never-default no, ignore-auto-routes yes, ignore-auto-dns yes] defaults:
+FINDING I25 [fix candidate: never-default no, ignore-auto-routes yes, ignore-auto-dns yes] route get 8.8.8.8 / 192.168.1.1 / 10.42.0.9: RTNETLINK answers: Network is unreachable
+FINDING I25 [fix candidate: never-default no, ignore-auto-routes yes, ignore-auto-dns yes] DNS: Link 4 (eth2): ; Link 4 (eth2):
+FINDING I25 privacy addresses on the RA link: eth3             UP             2001:db8:bad3:0:9972:dd0a:ef34:2f84/64 2001:db8:bad3:0:5054:ff:fe12:302/64 fe80::5054:ff:fe12:302/64; addr-gen-mode default-or-eui64 ; -1
+(finished: subtest: probe I25: a hostile LAN in a NetworkManager mode, on a link that owns the DHCP default, in 17.11 seconds)
+subtest: probe N25: the dispatcher hook: settings refuse the lease's routes, the hook adds only its default
+FINDING N25 modify: Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/9)
+FINDING N25 dispatcher env (up): DHCP4_STATIC_ROUTES=203.0.113.0/24 198.51.100.66 ; DHCP4_DHCP_LEASE_TIME=600 ; DHCP4_REQUESTED_ROUTERS=1 ; DHCP4_IP_ADDRESS=198.51.100.142 ; IP4_ROUTE_0=198.51.100.0/24 0.0.0.0 100 ; DHCP4_DHCP_CLIENT_IDENTIFIER=01:52:54:00:12:02:02 ; DHCP4_DOMAIN_NAME_SERVERS=198.51.100.66 ; DHCP4_REQUESTED_BROADCAST_ADDRESS=1 ; DHCP4_REQUESTED_DOMAIN_SEARCH=1 ; IP4_ADDRESS_0=198.51.100.142/24 0.0.0.0 ; DHCP4_EXPIRY=1796076903 ; DHCP4_REQUESTED_NTP_SERVERS=1 ; DHCP4_REQUESTED_ROOT_PATH=1 ; DHCP4_ROUTERS=198.51.100.66 ; DHCP4_INTERFACE_MTU=576 ; DHCP4_HOST_NAME=nm ; DHCP4_DHCP_SERVER_IDENTIFIER=198.51.100.66 ; DHCP4_REQUESTED_NIS_DOMAIN=1 ; DHCP4_REQUESTED_DOMAIN_NAME=1 ; DHCP4_REQUESTED_WPAD=1 ; IP4_NUM_ADDRESSES=1 ; DHCP4_REQUESTED_NIS_SERVERS=1 ; DHCP4_REQUESTED_MS_CLASSLESS_STATIC_ROUTES=1 ; DHCP4_REQUESTED_HOST_NAME=1 ; IP4_GATEWAY=0.0.0.0 ; DHCP4_REQUESTED_STATIC_ROUTES=1 ; DHCP4_REQUESTED_DOMAIN_NAME_SERVERS=1 ; NM_DISPATCHER_ACTION=up ; DHCP4_REQUESTED_INTERFACE_MTU=1 ; CONNECTION_ID=netif-eth2 ; DHCP4_BROADCAST_ADDRESS=198.51.100.255 ; DHCP4_REQUESTED_TIME_OFFSET=1 ; DHCP4_SUBNET_MASK=255.255.255.0 ; DHCP4_REQUESTED_SUBNET_MASK=1 ; DHCP4_MS_CLASSLESS_STATIC_ROUTES=0.0.0.0/1 198.51.100.66 128.0.0.0/1 198.51.100.66 ; DHCP4_RFC3442_CLASSLESS_STATIC_ROUTES=0.0.0.0/1 198.51.100.66 128.0.0.0/1 198.51.100.66 192.168.1.1/32 198.51.100.66 10.42.0.0/16 198.51.100.66 ; IP4_NUM_ROUTES=1 ; DHCP4_NEXT_SERVER=198.51.100.66 ; DHCP4_REQUESTED_RFC3442_CLASSLESS_STATIC_
+FINDING N25 eth2 routes: default via 198.51.100.66 proto dhcp metric 100 ; 198.51.100.0/24 proto kernel scope link src 198.51.100.142 metric 100
+FINDING N25 defaults: default via 198.51.100.66 dev eth2 proto dhcp metric 100
+FINDING N25 route get 8.8.8.8 / 192.168.1.1 / 10.42.0.9: 8.8.8.8 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0 ; 192.168.1.1 dev eth1 src 192.168.1.3 uid 0 ; 10.42.0.9 via 198.51.100.66 dev eth2 src 198.51.100.142 uid 0
+FINDING N25 DNS on eth2: Link 4 (eth2): ; Link 4 (eth2):
+FINDING N25 MTU of eth2 (rogue option 26): 1500
+FINDING N25 second up (renew path): default via 198.51.100.66 dev eth2 proto dhcp metric 100
+FINDING N25 journal of the dispatcher: NetworkManager-dispatcher.service: Deactivated successfully. ; Starting Network Manager Script Dispatcher Service... ; Started Network Manager Script Dispatcher Service. ; NetworkManager-dispatcher.service: Deactivated successfully. ; Starting Network Manager Script Dispatcher Service... ; Started Network Manager Script Dispatcher Service.
+FINDING N25 down:
+FINDING N25 up again: default via 198.51.100.66 dev eth2 proto dhcp metric 100
+FINDING N25 NM RA sysctls on eth3 (accept_ra, min_hop_limit): net.ipv6.conf.eth3.accept_ra = 0 ; net.ipv6.conf.eth3.accept_ra_min_hop_limit = 1
+(finished: subtest: probe N25: the dispatcher hook: settings refuse the lease's routes, the hook adds only its default, in 26.78 seconds)
+subtest: netif10: the mask of a lease is a route
+FINDING NETIF-10 CONTROL before the lease: route get 10.9.0.200: 10.9.0.200 dev eth5 src 10.9.0.2 uid 0; ping=True; route get 10.77.1.1: 10.77.1.1 via 192.168.1.1 dev eth1 src 192.168.1.2 uid 0
+FINDING NETIF-10 /25 inside the declared 10.9.0.0/24 (lease after 22.9 s): eth4 address: 10.9.0.149/25; eth4 routes: 10.9.0.128/25 proto dhcp scope link src 10.9.0.149 metric 100; route get 10.9.0.200: 10.9.0.200 dev eth4 src 10.9.0.149 uid 0; route get 10.9.0.20: 10.9.0.20 dev eth5 src 10.9.0.2 uid 0
+FINDING NETIF-10 the guard with that lease: rc=0 outcome=committed
+FINDING NETIF-10 FIX-A declared prefix in its own table ahead of main (rule priority 50): route get 10.9.0.200: 10.9.0.200 dev eth5 table 250 src 10.9.0.2 uid 0; ping=True; lease still held: 10.9.0.149/25
+FINDING NETIF-10 FIX-A after an IfState apply (the rule and route are undeclared): rc=0 rule: ; table 250: 10.9.0.0/24 dev eth5 scope link
+FINDING NETIF-10 FIX-B the lease's subnet route deleted by hand: right after []; 10 s later []; back after 92.2 s (None = not within 100 s; renewal is at 60 s)
+FINDING NETIF-10 FIX-B the lease address 10.9.0.149/25 deleted by hand: back after 4.8 s; unit: active; journal: Nov 30 22:07:38 ifs dhcpcd[541]: eth4: probing address 10.9.0.149/25 ; Nov 30 22:07:38 ifs dhcpcd[541]: eth4: probing address 10.9.0.149/25 ; Nov 30 22:07:42 ifs dhcpcd[541]: eth4: leased 10.9.0.149 for 120 seconds ; Nov 30 22:07:42 ifs dhcpcd[541]: eth4: leased 10.9.0.149 for 120 seconds ; Nov 30 22:07:42 ifs dhcpcd[541]: eth4: adding route to 10.9.0.128/25 ; Nov 30 22:07:42 ifs dhcpcd[541]: eth4: adding route to 10.9.0.128/25
+FINDING NETIF-10 a /8 mask (lease after 15.0 s): eth4 address: 10.9.0.149/8; eth4 routes: 10.0.0.0/8 proto dhcp scope link src 10.9.0.149 metric 100; route get 10.77.1.1 (a private range the machine routes elsewhere): 10.77.1.1 dev eth4 src 10.9.0.149 uid 0; route get 10.9.0.200: 10.9.0.200 dev eth5 src 10.9.0.2 uid 0
+FINDING NETIF-10 FIX-C dhcpcd.conf 'static subnet_mask=255.255.255.255' with the /8 server (lease after 5.9 s): eth4 address: 10.9.0.149/8; eth4 routes: 10.0.0.0/8 proto dhcp scope link src 10.9.0.149 metric 100; route get 10.77.1.1: 10.77.1.1 dev eth4 src 10.9.0.149 uid 0; route get 10.9.0.200: 10.9.0.200 dev eth5 src 10.9.0.2 uid 0; journal: Nov 30 22:08:00 ifs dhcpcd[3430]: eth4: rebinding lease of 10.9.0.149 ; Nov 30 22:08:00 ifs dhcpcd[3430]: eth4: rebinding lease of 10.9.0.149 ; Nov 30 22:08:00 ifs dhcpcd[3430]: eth4: probing address 10.9.0.149/8 ; Nov 30 22:08:00 ifs dhcpcd[3430]: eth4: probing address 10.9.0.149/8 ; Nov 30 22:08:05 ifs dhcpcd[3430]: eth4: leased 10.9.0.149 for 120 seconds ; Nov 30 22:08:05 ifs dhcpcd[3430]: eth4: leased 10.9.0.149 for 120 seconds ; Nov 30 22:08:05 ifs dhcpcd[3430]: eth4: adding route to 10.0.0.0/8 ; Nov 30 22:08:05 ifs dhcpcd[3430]: eth4: adding route to 10.0.0.0/8
+FINDING NETIF-10 FIX-C CONTROL the server is still reachable over the /32 lease: ping 10.9.0.130 from eth4=True
+FINDING NETIF-10 FIX-D the hook removes the subnet route, /8 server (lease after 6.5 s): eth4 address: 10.9.0.149/8; eth4 routes: 10.9.0.130 proto dhcp scope link src 10.9.0.149; route get 10.77.1.1: 10.77.1.1 via 192.168.1.1 dev eth1 src 192.168.1.2 uid 0; route get 10.9.0.200: 10.9.0.200 dev eth5 src 10.9.0.2 uid 0
+FINDING NETIF-10 FIX-D CONTROL the DHCP server answers over the host route: ping 10.9.0.130 -I eth4=True
+FINDING NETIF-10 FIX-D 75 s later (past one renewal of the 120 s lease): eth4 address: 10.9.0.149/8; eth4 routes: 10.9.0.130 proto dhcp scope link src 10.9.0.149; route get 10.77.1.1: 10.77.1.1 via 192.168.1.1 dev eth1 src 192.168.1.2 uid 0; renewals in the journal: 12; unit: active
+FINDING NETIF-10 FIX-D after an IfState apply: rc=0 eth4 routes: 10.9.0.130 proto dhcp scope link src 10.9.0.149
+(finished: subtest: netif10: the mask of a lease is a route, in 244.91 seconds)
+subtest: netif3: the lease path with the service alone (N21)
+FINDING NETIF-3 lease on wanb after 0.0 s: 10.5.0.132/24
+FINDING NETIF-3 manifest leases/defaults/gateways: [{"dev":"eth2","family":4}] ; [] ; []
+FINDING NETIF-3 dhcpcd file: metric 100 ; script /nix/store/zss5hs8ibqz1bhb4h95f27cajv9mi9n9-netif-dhcpcd-exit ; nogateway
+FINDING NETIF-3 every route of eth2, all tables: 10.5.0.0/24 proto dhcp scope link src 10.5.0.132 metric 100; table 302: [Error: ipv4: FIB table does not exist. ; Dump terminated]; rules: 0:    from all lookup local ; 100:    from 10.5.0.0/24 lookup 302 ; 32766:    from all lookup main ; 32767:   from all lookup default
+FINDING NETIF-3 boot guard: outcome=unverified failed=['no IPv4 DHCP lease with a default route on eth2, or its gateway does not answer', 'no IPv4 path out works (1 declared)'] unit=failed
+FINDING NETIF-3 a second run, the lease held: rc=1 outcome=unverified failed=['no IPv4 DHCP lease with a default route on eth2, or its gateway does not answer', 'no IPv4 path out works (1 declared)']
+FINDING NETIF-3 hook environment (files): eth2.dhcp4.dns ; eth2.dhcp4.domain ; eth2.env.BOUND ; eth2.env.CARRIER ; eth2.env.PREINIT ; eth2.env.STOP ; eth2.env.STOPPED
+FINDING NETIF-3 hook environment dump:
+    == /run/netif-dns/eth2.env.BOUND
+    if_configured=true
+    if_down=false
+    if_up=true
+    ifcarrier=up
+    ifflags=69699
+    ifmetric=100
+    ifmtu=1500
+    ifwireless=0
+    ifxname=eth2
+    interface=eth2
+    interface_order=eth2
+    new_broadcast_address=10.5.0.255
+    new_dhcp_lease_time=600
+    new_dhcp_message_type=5
+    new_dhcp_rebinding_time=525
+    new_dhcp_renewal_time=300
+    new_dhcp_server_identifier=10.5.0.1
+    new_ip_address=10.5.0.132
+    new_network_number=10.5.0.0
+    new_routers=10.5.0.1
+    new_subnet_cidr=24
+    new_subnet_mask=255.255.255.0
+    pid=1012
+    protocol=dhcp
+    reason=BOUND
+    == /run/netif-dns/eth2.env.CARRIER
+    if_configured=true
+    if_down=false
+    if_up=false
+    ifcarrier=up
+    ifflags=69699
+    ifmetric=100
+    ifmtu=1500
+    ifwireless=0
+    ifxname=eth2
+    interface=eth2
+    interface_order=eth2
+    pid=1012
+    protocol=link
+    reason=CARRIER
+    == /run/netif-dns/eth2.env.PREINIT
+    if_configured=true
+    if_down=false
+    if_up=false
+    ifcarrier=up
+    ifflags=69699
+    ifmetric=100
+    ifmtu=1500
+    ifwireless=0
+    ifxname=eth2
+    interface=eth2
+    interface_order=eth2
+    pid=1012
+    protocol=link
+    reason=PREINIT
+    == /run/netif-dns/eth2.env.STOP
+    if_configured=true
+    if_down=false
+    if_up=false
+    ifcarrier=up
+    ifflags=69699
+    ifmetric=100
+    ifmtu=1500
+    ifwireless=0
+    ifxname=eth2
+    interface=eth2
+    interface_order=eth2
+    old_broadcast_address=10.5.0.255
+    old_dhcp_lease_time=600
+    old_dhcp_message_type=5
+    old_dhcp_rebinding_time=502
+    old_dhcp_renewal_time=277
+    old_dhcp_server_identifier=10.5.0.1
+    old_ip_address=10.5.0.132
+    old_network_number=10.5.0.0
+    old_routers=10.5.0.1
+    old_subnet_cidr=24
+    old_subnet_mask=255.255.255.0
+    pid=514
+    protocol=dhcp
+    reason=STOP
+    == /run/netif-dns/eth2.env.STOPPED
+    if_configured=true
+    if_down=false
+    if_up=false
+    ifcarrier=up
+    ifflags=69699
+    ifmetric=100
+    ifmtu=1500
+    ifwireless=0
+    ifxname=eth2
+    interface=eth2
+    interface_order=
+    pid=514
+    protocol=link
+    reason=STOPPED
+FINDING NETIF-3 FIX the hook installs the table default (after 6.5 s): table 302: [default via 10.5.0.1 dev eth2 proto dhcp onlink]; main defaults: []; route get 203.0.113.9 from the lease address: 203.0.113.9 from 10.5.0.132 via 10.5.0.1 dev eth2 table 302 uid 0
+FINDING NETIF-3 FIX the guard with the hook's route: rc=0 outcome=committed; table 302 after the IfState apply: [default via 10.5.0.1 dev eth2 proto dhcp onlink]
+FINDING NETIF-3 FIX CONTROL the DHCP server's link down (the gateway silent): rc=1 outcome=unverified
+FINDING NETIF-3 FIX the client stopped: table 302: []
+(finished: subtest: netif3: the lease path with the service alone (N21), in 105.34 seconds)
+subtest: netif6: one manager per boot compares names
+FINDING NETIF-6 booted: mode file=default NetworkManager=active ifstate=inactive
+FINDING NETIF-6 switch to mode 'developer' with the SAME manager (NetworkManager): rc=1 said: netif: this machine is booted in mode 'default' and the new configuration is mode 'developer'. Modes change by reboot only (specs/netif.md N3, N52). Use 'boot' and reboot, or switch to the configuration of mode 'default'. Pre-switch check 'netif-mode' failed Pre-switch checks failed
+FINDING NETIF-6 switch to mode 'default' with ANOTHER manager (IfState), live: rc=0 said: conf’... removing obsolete symlink ‘/etc/polkit-1/rules.d/10-nixos.rules’... removing obsolete symlink ‘/etc/tmpfiles.d/networkmanager.conf’... restarting sysinit-reactivation.target reloading the following units: dbus-broker.service restarting the following units: systemd-udevd.service starting the following units: systemd-modules-load.service, systemd-sysctl.service the following new units were started: netif-dhcpcd@eth2.service, netif-dns.service, netif-drift.timer, NetworkManager-dispatcher.service, sysinit-reactivation.target, system-netif\x2ddhcpcd.slice, systemd-tmpfiles-resetup.service
+FINDING NETIF-6 after it: mode file=default NetworkManager=inactive ifstate.service result=success guard=committed dhcpcd units=netif-dhcpcd@eth2.service loaded active running netif: dhcpc addresses before eth1=[192.168.1.3/24] eth2=[198.51.100.142/24] after eth1=[192.168.1.3/24] eth2=[198.51.100.142/24] NM processes=0
+FINDING NETIF-6 eth2 routes after the live manager change: 198.51.100.0/24 proto kernel scope link src 198.51.100.142 metric 100; resolv: Link 4 (eth2):
+(finished: subtest: netif6: one manager per boot compares names, in 9.36 seconds)

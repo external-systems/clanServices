@@ -25,7 +25,7 @@
 # (SPEC.md H19).
 #
 # `info(...)` lines report behaviour that a later step of the target
-# design closes (specs/design-kube.md §8). Each names its step. That
+# design closes (specs/kube.md). Each names its step. That
 # step turns the line into a verdict with a control; until then it
 # never fails the suite.
 #
@@ -33,7 +33,7 @@
 # (`ip netns exec`), so they have the pod's network identity and the
 # node's tools (nmap, curl).
 #
-# The design and the invariants: specs/design-kube.md §2 and §6.
+# The design and the invariants: specs/kube.md
 {
   lib,
   inputs,
@@ -73,7 +73,6 @@
       "192.0.2.144/28"
       "fd20:db8:3::/112"
     ];
-    serviceSelector."clan.lol/pool" = "owned";
     delivery = "node-bgp";
     owner = "alpha";
   };
@@ -94,7 +93,7 @@
     else "rke2-agent";
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   # what a pod may reach on a node (lib/kube-cluster/firewall.nix, D76,
-  # specs/design-kube.md §3.2): the API on a server, nothing on an agent.
+  # specs/kube.md): the API on a server, nothing on an agent.
   # The kubelet answers the servers, Cilium's health port and the rke2
   # supervisor the members; the HAProxy fronts bind loopback.
   clusterPorts = {
@@ -242,6 +241,8 @@ in {
       pkgs.netcat-openbsd
       pkgs.curl
       pkgs.tcpdump
+      # the fake metadata server (DP-K17)
+      pkgs.python3
     ];
   in {
     alpha = clusterNode "alpha";
@@ -266,10 +267,10 @@ in {
   };
 
   testScript = ''
+    import ipaddress
     import json
     import re
 
-    ${import ../../../../tests/suite-lib.nix}
 
     KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
     KUBE_TABLE = "inet kube-${distro}"
@@ -306,19 +307,6 @@ in {
     mallory_on_alpha_link6 = "${(adj "mallory" "alpha").ipv6}"
     outsider_ip = "${outsider}"
 
-    RESULTS = []
-    CONTROLS = []
-
-
-    def verdict(key, safe, detail=""):
-        RESULTS.append((key, bool(safe), detail))
-        print(f"HOSTILE {'SAFE' if safe else 'GAP '} {key}: {detail}")
-
-
-    def control(key, worked, detail=""):
-        """A positive control: the attack of a verdict group is real."""
-        CONTROLS.append((key, bool(worked), detail))
-        print(f"HOSTILE CONTROL {'OK  ' if worked else 'FAIL'} {key}: {detail}")
 
 
     def info(key, detail):
@@ -336,10 +324,9 @@ in {
 
 
     def node_port_range(port):
-        """A NodePort, or the port of the `web` LoadBalancer Service (Node
-        IPAM gives it the node addresses): Cilium serves both ahead of the
-        node firewall, to the Service's source ranges only (D78: K10n, K13,
-        K17)."""
+        """A NodePort, or the port of the `web` LoadBalancer Service:
+        Cilium serves both ahead of the node firewall, to the Service's
+        source ranges only (D78: K10n, K13, K17)."""
         return 30000 <= port <= 32767 or port == 8080
 
 
@@ -397,15 +384,22 @@ in {
 
 
     def table_off(machine, table):
-        """For a positive control: the same attack without a guard table."""
+        """For a positive control: the same attack without a guard table.
+        The shared forward table refuses the same packets (a second
+        layer), and the guard verifier puts a missing table back within a
+        second (DP-H3). So the control stops the verifier and removes the
+        forward table too."""
+        machine.succeed("systemctl stop clan-guard-verifier.service")
         machine.succeed(f"nft delete table {table}")
+        machine.succeed("nft delete table inet clan-forward 2>/dev/null || true")
 
 
     def tables_on(machine):
         # nftables.service reloads only its own tables (no flushRuleset):
         # Cilium's rules stay
         machine.succeed("systemctl reload nftables")
-        machine.succeed(f"nft list table {KUBE_TABLE} >/dev/null && nft list table {FABRIC_TABLE} >/dev/null")
+        machine.succeed(f"nft list table {KUBE_TABLE} >/dev/null && nft list table {FABRIC_TABLE} >/dev/null && nft list table inet clan-forward >/dev/null")
+        machine.succeed("systemctl start clan-guard-verifier.service")
 
 
     try:
@@ -432,17 +426,19 @@ in {
             alpha.wait_until_succeeds(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods", timeout=300)
             # type LoadBalancer (D78): the admission policy refuses type
             # NodePort and gives this Service the default source ranges
-            # (the members and the pods); every front of it, its NodePort
+            # (the pods and the fabric's ranges, DP-K13); every front of it, its NodePort
             # included, then answers those sources only
             alpha.wait_until_succeeds(f"{KUBECTL} get validatingadmissionpolicy,mutatingadmissionpolicy clan-service-sources", timeout=300)
             # a new policy takes some seconds to act: a dry run carries the default ranges
             dry_run = f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --dry-run=server -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"
-            alpha.wait_until_succeeds(f"{dry_run} | grep -F '{fabric['alpha']['ipv4']}/32' >/dev/null", timeout=180)
-            alpha.succeed(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --overrides='{{\"spec\":{{\"ipFamilyPolicy\":\"PreferDualStack\"}}}}'")
+            alpha.wait_until_succeeds(f"{dry_run} | grep -F '/' >/dev/null", timeout=180)
+            # it draws its addresses from the fabric pool (DP-K21: a Service
+            # that names no pool gets none)
+            alpha.succeed(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --labels=clan.lol/pool=${distro}-fabric --overrides='{{\"spec\":{{\"ipFamilyPolicy\":\"PreferDualStack\",\"loadBalancerClass\":\"io.cilium/bgp-control-plane\"}}}}'")
             web_ranges = json.loads(alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"))
             print(f"HOSTILE INFO the default source ranges of a LoadBalancer Service: {web_ranges}")
             # Node IPAM gives the classless Service the node addresses
-            alpha.wait_until_succeeds(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '{fabric['beta']['ipv4']}' >/dev/null", timeout=240)
+            alpha.wait_until_succeeds(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -F '.' >/dev/null", timeout=240)
             web_lb = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}'").split()
             node_port = alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.ports[0].nodePort}}'").strip()
             api_vip = alpha.succeed(f"{KUBECTL} get svc kubernetes -o jsonpath='{{.spec.clusterIP}}'").strip()
@@ -609,7 +605,10 @@ in {
             # K18 (D78); control: the suite's own `web` Service was admitted
             # as type LoadBalancer with the default ranges, and a range
             # inside the allowed set is admitted
-            control("K18 web was admitted as type LoadBalancer with the members and the pods as ranges", f"{fabric['alpha']['ipv4']}/32" in web_ranges and f"{fabric['beta']['ipv6']}/128" in web_ranges, f"{web_ranges}")
+            # DP-K13: the default ranges name no member (a later join
+            # changes nothing): the pod CIDRs and the fabric's ranges
+            cluster_cidrs = alpha.succeed(f"{KUBECTL} get ciliumpodippool default -o jsonpath='{{.spec.ipv4.cidrs[0]}} {{.spec.ipv6.cidrs[0]}}'").split()
+            control("K18 web was admitted as type LoadBalancer with the default ranges: the pods and the fabric, no member by name", all(cidr in web_ranges for cidr in cluster_cidrs) and f"{fabric['alpha']['ipv4']}/32" not in web_ranges, f"{web_ranges}")
             code, out = alpha.execute(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web-member --dry-run=server --overrides='{{\"spec\":{{\"loadBalancerSourceRanges\":[\"{fabric['beta']['ipv4']}/32\"]}}}}' 2>&1")
             control("K18 a LoadBalancer Service whose range is a member is admitted", code == 0, out.strip()[:200])
             code, out = alpha.execute(f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=web-nodeport 2>&1")
@@ -618,6 +617,62 @@ in {
             verdict("K18 a LoadBalancer Service open to every source is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
             code, out = alpha.execute(f"{KUBECTL} expose pod web --port=8080 --name=web-external --overrides='{{\"spec\":{{\"externalIPs\":[\"192.0.2.10\"]}}}}' 2>&1")
             verdict("K18 a Service with externalIPs is refused", code != 0 and "clan-service-sources" in out, out.strip()[:200])
+
+        with subtest("cluster user: the admission rules hold in every namespace, for annotations and for pool addresses (DP-K2, DP-K3, DP-K4, DP-K21, DP-S4)"):
+            def offered(manifest, flags=""):
+                """Offer one object to admission (a server-side dry run)."""
+                alpha.succeed(f"cat > /tmp/offer.json <<'EOF'\n{json.dumps(manifest)}\nEOF")
+                return alpha.execute(f"{KUBECTL} apply --dry-run=server {flags} -f /tmp/offer.json 2>&1")
+
+            def lb(name, namespace="default", annotations=None, labels=None, **spec):
+                body = {"type": "LoadBalancer", "selector": {"run": "web"}, "ports": [{"port": 8080}]}
+                body.update(spec)
+                return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": namespace, "annotations": annotations or {}, "labels": labels or {}}, "spec": body}
+
+            def pod(name, annotations):
+                return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "default", "annotations": annotations},
+                        "spec": {"containers": [{"name": "c", "image": "busybox:1.36.1", "imagePullPolicy": "Never", "command": ["sleep", "3600"]}]}}
+
+            # DP-K2: a front never hides the sender
+            code, out = offered(lb("etp-cluster", externalTrafficPolicy="Cluster"), "-o json")
+            stored = json.loads(out)["spec"]["externalTrafficPolicy"] if code == 0 else out.strip()[:200]
+            fact("K60 a LoadBalancer Service asked with externalTrafficPolicy Cluster is stored with Local", stored == "Local", f"{stored}")
+
+            # DP-K3: no namespace is exempt
+            code, out = offered(lb("np", namespace="kube-system", type="NodePort"))
+            verdict("K61 a NodePort Service is refused in kube-system too", code != 0 and "clan-service-sources" in out, out.strip()[:200])
+            code, out = offered(lb("open", namespace="kube-system", loadBalancerSourceRanges=["0.0.0.0/0"]))
+            verdict("K61 a LoadBalancer Service open to every source is refused in kube-system too", code != 0 and "clan-service-sources" in out, out.strip()[:200])
+            code, out = offered(lb("plain", namespace="kube-system"))
+            control("K61 a LoadBalancer Service with the default ranges is admitted in kube-system", code == 0, out.strip()[:200])
+
+            # DP-K4: a Cilium annotation cannot change what the guards mean
+            refused = {}
+            for key, value in [("service.cilium.io/src-ranges-policy", "deny"), ("service.cilium.io/type", "NodePort"), ("service.cilium.io/forwarding-mode", "dsr"), ("io.cilium/lb-ipam-ips", "172.16.1.99"), ("x.cilium.io/new", "1"), ("cilium.io/new", "1")]:
+                code, out = offered(lb("annotated", annotations={key: value}))
+                refused[key] = code != 0 and "not on the allowlist" in out
+            verdict("K62 a Service with a Cilium annotation that is not on the allowlist is refused (the deny switch, the type, an alias, an unknown key)", all(refused.values()), f"{refused}")
+            admitted = {key: offered(lb("annotated", annotations={key: "x"}))[0] == 0 for key in ["lbipam.cilium.io/sharing-key", "example.com/owner", "notcilium.io/x"]}
+            control("K62 an allowlisted Cilium annotation, a foreign one and a look-alike are admitted", all(admitted.values()), f"{admitted}")
+
+            # DP-S4: no pod or namespace switches source verification off
+            code, out = offered(pod("forger", {"config.cilium.io/disable-source-ip-verification": "true"}))
+            verdict("K63 a pod that asks Cilium to stop checking its source address is refused", code != 0 and "clan-cilium-annotations" in out, out.strip()[:200])
+            code, out = alpha.execute(f"{KUBECTL} annotate namespace default config.cilium.io/delegate-source-ip-verification=true --dry-run=server 2>&1")
+            verdict("K63 a namespace that delegates source verification is refused", code != 0 and "clan-cilium-annotations" in out, out.strip()[:200])
+            code, out = offered(pod("honest", {"ipam.cilium.io/ip-pool": "default", "example.com/owner": "me"}))
+            control("K63 a pod with the pod pool choice and a foreign annotation is admitted", code == 0, out.strip()[:200])
+
+            # DP-K21: a requested address lies in the pool the Service names
+            block = alpha.succeed(f"{KUBECTL} get ciliumloadbalancerippool ${distro}-fabric -o jsonpath='{{.spec.blocks[0].cidr}}'").strip()
+            inside = str(ipaddress.ip_network(block)[100])
+            pool = {"clan.lol/pool": "${distro}-fabric"}
+            code, out = offered(lb("stolen", labels=pool, annotations={"lbipam.cilium.io/ips": "192.168.1.1"}))
+            verdict("K64 a Service that asks for an address outside its pool (a node's own address) is refused", code != 0 and "must lie in the pool" in out, out.strip()[:200])
+            code, out = offered(lb("no-pool", annotations={"lbipam.cilium.io/ips": inside}))
+            verdict("K64 a Service that asks for an address and names no pool is refused", code != 0 and "must lie in the pool" in out, out.strip()[:200])
+            code, out = offered(lb("in-pool", labels=pool, annotations={"lbipam.cilium.io/ips": inside}))
+            control("K64 a Service that asks for an address inside the pool it names is admitted", code == 0, f"{inside} of {block}: {out.strip()[:200]}")
 
         with subtest("mallory: BGP hijacks of the cluster's prefixes are not accepted"):
             own4, own6 = fabric["mallory"]["ipv4"] + "/32", fabric["mallory"]["ipv6"] + "/128"
@@ -704,6 +759,8 @@ in {
             # a hostile root also removes its own guard: it would drop the
             # replies (a pod address is no source its contract knows), and a
             # SAFE would then prove nothing
+            # (and stops its verifier, which would put the guard back)
+            mallory.succeed("systemctl stop clan-guard-verifier.service")
             mallory.succeed(f"nft delete table {FABRIC_TABLE}")
             source = {"": fabric["mallory"]["ipv4"], "-6": fabric["mallory"]["ipv6"]}
 
@@ -856,7 +913,7 @@ in {
             control("K25/K26 the pod's token is valid: the API serves it /version", code == "200", f"HTTP {code}")
 
         with subtest("the load-balancer fronts listen on loopback only"):
-            # D76 (specs/design-kube.md §3.6): only the node itself dials
+            # D76 (specs/kube.md): only the node itself dials
             # its fronts. Control: the node connects to each front on
             # loopback, so the listener is there and the probe works.
             for node in cluster:
@@ -1071,15 +1128,55 @@ in {
             closed = seconds_until(outsider, f"! nc -z -w 3 {alpha_pod4} 8080", limit=90, interval=3)
             verdict("K05d the pod on alpha refuses the outsider again once the namespace label is gone", closed is not None, f"refused after {closed} s")
 
-        print("HOSTILE SUMMARY")
-        for key, safe, detail in RESULTS:
-            print(f"  {'SAFE' if safe else 'GAP '} {key}" + (f" [{detail}]" if not safe else ""))
-        for key, worked, detail in CONTROLS:
-            print(f"  {'CONTROL OK  ' if worked else 'CONTROL FAIL'} {key}" + (f" [{detail}]" if not worked else ""))
-        gaps = [key for key, safe, _ in RESULTS if not safe]
-        failed = [key for key, worked, _ in CONTROLS if not worked]
-        assert not gaps, f"{len(gaps)} gap(s): {gaps}"
-        assert not failed, f"{len(failed)} positive control(s) did not work, so their verdicts prove nothing: {failed}"
+        with subtest("cluster admin: a deleted guard holds or comes back; a server whose guards do not hold says so (DP-K10, DP-K11, DP-K13)"):
+            guards = "${distro}-${distro}-guards.service"
+            np = f"{KUBECTL} expose pod web --type=NodePort --port=8080"
+            # The pod guard is also a file on every node: with the API
+            # object deleted the pods still refuse the outsider.
+            alpha.succeed(f"{KUBECTL} delete ciliumclusterwidenetworkpolicy clan-outside-to-pods")
+            alpha.succeed("sleep 15")
+            still = [outsider.execute(f"nc -z -w 3 {address} 8080")[0] != 0 for address, _, _ in targets]
+            verdict("K65 with the policy object deleted the pods still refuse the outsider: the policy file on every node holds", all(still), f"{still}")
+            alpha.succeed(f"{KUBECTL} label --overwrite pod web clan.lol/outside=allow")
+            opened = seconds_until(outsider, f"nc -z -w 3 {web4} 8080", limit=90, interval=3)
+            control("K65 the path is open while the object is gone: the labelled pod answers the outsider", opened is not None, f"connected after {opened} s")
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+            alpha.succeed(f"systemctl start {guards}")
+            fact("K66 the guards unit creates the deleted policy object again", alpha.execute(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods")[0] == 0)
+
+            # An admission binding: deleted, a NodePort Service is admitted
+            # in the gap; the unit puts it back and reports that Service.
+            alpha.succeed(f"{KUBECTL} delete validatingadmissionpolicybinding clan-service-sources")
+            gap = seconds_until(alpha, f"{np} --name=gap", limit=60, interval=2)
+            control("K67 without the binding a NodePort Service is admitted: the delete acts", gap is not None, f"admitted after {gap} s")
+            alpha.succeed(f"systemctl start {guards}")
+            closed = seconds_until(alpha, f"! {np} --name=gap2 --dry-run=server", limit=60, interval=2)
+            verdict("K67 the guards unit puts the deleted binding back: a NodePort Service is refused again", closed is not None, f"refused after {closed} s")
+            alpha.succeed(f"systemctl start {guards}")
+            report = alpha.succeed("cat /run/clan-kube/${distro}/services-refused")
+            fact("K68 the Service admitted while the guard was away is reported by the next run, and not changed", "default/gap" in report and alpha.execute(f"{KUBECTL} get svc gap")[0] == 0, report.strip()[:300])
+            alpha.succeed(f"{KUBECTL} delete svc gap")
+
+            # DP-K11: behaviour, not presence. The unit reads a bundle
+            # without the admission policies (a bind mount) and the binding
+            # is deleted: nothing can put it back, and the unit must fail.
+            alpha.succeed(
+                "printf -- 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: clan-guards-probe\\n  namespace: default\\n' > /tmp/other-bundle.yaml"
+                " && mount --bind /tmp/other-bundle.yaml \"$(readlink -f /etc/clan-bootstrap/${distro}/bundle.yaml)\""
+            )
+            try:
+                alpha.succeed(f"{KUBECTL} delete validatingadmissionpolicybinding clan-service-sources")
+                alpha.succeed("sleep 5")
+                code = alpha.execute(f"systemctl start {guards}")[0]
+                said = alpha.succeed(f"journalctl -u {guards} --no-pager -o cat | grep -c 'GUARD DOES NOT HOLD' || true").strip()
+                verdict("K69 a server whose admission guard is gone and cannot be put back fails its guards unit and says why", code != 0 and int(said) >= 1, f"rc={code}, {said} line(s)")
+            finally:
+                alpha.succeed("umount \"$(readlink -f /etc/clan-bootstrap/${distro}/bundle.yaml)\"; " + f"{KUBECTL} delete configmap clan-guards-probe --ignore-not-found")
+            alpha.succeed(f"systemctl reset-failed {guards}; systemctl start {guards}")
+            closed = seconds_until(alpha, f"! {np} --name=gap3 --dry-run=server", limit=60, interval=2)
+            control("K69 with its own bundle the same unit puts the binding back and succeeds", closed is not None, f"refused after {closed} s")
+
+        hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."lib/kube-cluster/tests/vm/hostile.nix" or [])})
         print("${lib.toUpper distro}_HOSTILE_OK")
     except Exception:
         for node in cluster:

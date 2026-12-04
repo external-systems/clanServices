@@ -50,11 +50,6 @@
         default = null;
         description = "Override the smallest underlay MTU used for this adjacency. Both ends use the smaller of the two ends' overrides.";
       };
-      extraPrefixes = lib.mkOption {
-        type = lib.types.listOf ip.types.cidr;
-        default = [];
-        description = "Deliberate routed-only prefixes this adjacency carries. Each is a route, an ACL entry and a contract entry: added on both ends to the WireGuard ACL, to the session's import and export prefix-lists (exact match) and to the link's sources and destinations in the guard. The union of both ends' lists.";
-      };
       timerProfile = lib.mkOption {
         type = lib.types.nullOr (
           lib.types.enum [
@@ -159,6 +154,11 @@
         type = lib.types.ints.positive;
         default = 8;
         description = "Maximum equal-cost paths retained for each fabric address family.";
+      };
+      maxServiceRoutes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1024;
+        description = "The most LoadBalancer addresses a fabric session may carry in one family, when a cluster rides the fabric. It is part of each session's hard prefix limit (members, fabric origins, one pod block per node, this and a margin of 16, rounded up to a power of two, 64 at least): a neighbour that sends more is torn down alone and comes back by itself after five minutes (DP-F5). Raise it for a cluster with more LoadBalancer Services.";
       };
       adjacencies = lib.mkOption {
         type = lib.types.attrsOf adjacencyOptions;
@@ -391,7 +391,7 @@
     adjacencyPortGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-port";
     adjacencyTransfer4GeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-transfer4";
     adjacencyTransfer6GeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-transfer6";
-    # D77 (design §3.9): a key pair per adjacency end (same name on both
+    # D77: a key pair per adjacency end (same name on both
     # ends, each machine's own store) and a preshared key per adjacency
     # (shared by its two ends only)
     adjacencyKeyGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-key";
@@ -635,9 +635,12 @@
     ) (pairs allocationPools);
 
     clusterRoutes = facts: let
+      # A public pool (an edge entry, specs/edge-ecmp.md) is no part
+      # of the fabric: its addresses arrive on a border's uplink and
+      # reach a node over an edge tunnel, never over a fabric link.
       pools =
         lib.filterAttrs (
-          _: pool: pool.delivery == "shared-bgp" || pool.delivery == "node-bgp"
+          _: pool: !(pool.public or false) && (pool.delivery == "shared-bgp" || pool.delivery == "node-bgp")
         )
         facts.pools;
     in {
@@ -669,9 +672,12 @@
       pools =
         lib.filterAttrs (
           _: pool:
-            pool.delivery
-            == "shared-bgp"
-            || (pool.delivery == "node-bgp" && pool.owner == name)
+            !(pool.public or false)
+            && (
+              pool.delivery
+              == "shared-bgp"
+              || (pool.delivery == "node-bgp" && pool.owner == name)
+            )
         )
         facts.pools;
     in
@@ -679,6 +685,15 @@
       // {
         vips = lib.unique (lib.concatMap (pool: pool.blocks) (builtins.attrValues pools));
       };
+    # What the local Cilium may announce to this member's FRR: its
+    # origin routes, and the public pools. FRR sends those on over the
+    # edge sessions only (the `edge` service); no fabric session's
+    # filter names them.
+    ciliumRoutes = name: facts: let
+      origin = originRoutes name facts;
+      public = lib.filterAttrs (_: pool: (pool.public or false) && (pool.delivery == "shared-bgp" || (pool.delivery == "node-bgp" && pool.owner == name))) facts.pools;
+    in
+      origin // {vips = lib.unique (origin.vips ++ lib.concatMap (pool: pool.blocks) (builtins.attrValues public));};
     # D77 (fabric origin): networks a service on a member asks the
     # fabric to carry as that member's own routes and sources (a router's
     # fabric zones, specs/gateway.md G32), from the member's
@@ -690,10 +705,21 @@
           lib.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports)
         )
       );
+    # DP-F21 (T19): an `admin` leaf reaches ClusterIPs. Every node of a
+    # cluster originates the cluster's Service CIDRs as one prefix
+    # each; any node serves a ClusterIP that arrives on a fabric link
+    # (Cilium `bpf-lb-external-clusterip`). Only `admin` leaves are sent
+    # the routes. The kube guard still refuses the underlay.
+    serviceAggregates = name:
+      lib.unique (
+        lib.concatMap (facts: [facts.network.serviceCIDRv4 facts.network.serviceCIDRv6]) (
+          builtins.filter (facts: facts.members ? ${name}) clusterList
+        )
+      );
     originRoutesFor = name:
       frr.mergeRoutes (
         [
-          (frr.emptyRoutes // {extra = fabricOriginOf name;})
+          (frr.emptyRoutes // {extra = fabricOriginOf name ++ serviceAggregates name;})
         ]
         ++ map (originRoutes name) (builtins.filter (facts: facts.members ? ${name}) clusterList)
       );
@@ -706,9 +732,26 @@
         ];
       };
 
+    # specs/host-services.md §3, §5 (DP-K20, DP-K25): a member that
+    # scrapes pods, or that pods push to, needs the way back to those
+    # pods: the pod routes of the clusters its `host_service` export
+    # names, and nothing else of them (no Service route, no `admin`).
+    hostServicesOf = name:
+      builtins.filter (value: value != null) (
+        map (value: value.host_service or null) (lib.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports))
+      );
+    hostServiceClusters = name:
+      lib.unique (
+        lib.concatMap (
+          hostService:
+            lib.optionals (hostService.scrape.podPorts != []) hostService.scrape.clusters
+            ++ lib.concatMap (endpoint: endpoint.fromClusters) (lib.attrValues hostService.endpoints)
+        ) (hostServicesOf name)
+      );
     consumptionRoutes = name: let
       access = allMachines.${name}.settings.access;
       includePods = isKubernetes name || access == "admin";
+      hostServicePods = lib.concatMap (facts: (clusterRoutes facts).pods) (builtins.filter (facts: lib.elem facts.name (hostServiceClusters name)) clusterList);
       includeServices = access == "admin" && !isKubernetes name;
       localFacts = builtins.filter (facts: facts.members ? ${name}) clusterList;
       fullPeering = lib.all (facts: (facts.mesh.peers or null) == null) localFacts;
@@ -727,19 +770,40 @@
         )
         clusterList;
       accessibleRoutes = frr.mergeRoutes (map clusterRoutes accessibleFacts);
+      # DP-F21: routes by access level, and no more. A Kubernetes node
+      # gets every LoadBalancer block (native routing needs them); a
+      # `client` or `admin` leaf gets the clusters' fabric pools (the
+      # private LoadBalancer addresses); a `member` leaf gets none.
+      fabricPoolVips = lib.unique (
+        lib.concatMap (facts: lib.optionals facts.fabric.enabled [facts.fabric.ipv4Block facts.fabric.ipv6Block]) accessibleFacts
+      );
+      vips =
+        if isKubernetes name
+        then accessibleRoutes.vips
+        else if access == "client" || access == "admin"
+        then fabricPoolVips
+        else [];
     in {
-      # D77 (design §3.11): every member's loopback is consumed by its
+      # D77: every member's loopback is consumed by its
       # pool (a host route out of it), not one by one, so a member that
       # joins changes only its spines. What a member may originate (a
       # spine's import from a leaf) stays exact.
       hosts = [];
       hostPools = loopbackPools;
-      inherit (accessibleRoutes) vips;
-      pods = lib.optionals includePods accessibleRoutes.pods;
+      inherit vips;
+      pods =
+        if includePods
+        then accessibleRoutes.pods
+        else hostServicePods;
       services = lib.optionals includeServices accessibleRoutes.services;
       # every other member's fabric origin: a pod that answers a router
-      # zone's host needs the route back
-      extra = lib.unique (lib.concatMap fabricOriginOf (builtins.filter (other: other != name) memberNames));
+      # zone's host needs the route back; and for an `admin` leaf the
+      # Service CIDRs of the clusters it may reach (T19: always, not
+      # only when a cluster advertises each ClusterIP)
+      extra = lib.unique (
+        lib.concatMap fabricOriginOf (builtins.filter (other: other != name) memberNames)
+        ++ lib.optionals includeServices (lib.concatMap (facts: [facts.network.serviceCIDRv4 facts.network.serviceCIDRv6]) accessibleFacts)
+      );
     };
 
     # R1: what a spine<->spine session carries. A spine is the only
@@ -758,6 +822,12 @@
       ++ routes.services
       ++ routes.extra;
     spineTransitCidrs = cidrsOf spineTransitRoutes;
+    # DP-F3: the consumed contract, whole: the fabric's pools and
+    # everything any member consumes or originates (pod CIDRs,
+    # LoadBalancer blocks, advertised Service CIDRs, fabric origins). A
+    # destination in it never leaves by a link outside the fabric: not
+    # at boot, not with BGP down, not during a partial deploy.
+    contractCidrs = lib.unique (fabricPools."4" ++ fabricPools."6" ++ spineTransitCidrs);
 
     spineNames = lib.sort builtins.lessThan (builtins.attrNames (roles.spine.machines or {}));
     peerNames =
@@ -873,13 +943,9 @@
         then lib.foldl' lib.min (builtins.head mtuOverrides) mtuOverrides
         else lib.min (underlayMtuOf machine.name) (underlayMtuOf remoteName);
       mtu = fabric.adjacencyMtu underlayMtu;
-      # R6: both ends carry the union of both ends' extra prefixes
-      extraPrefixes = lib.unique ((localOverride.extraPrefixes or []) ++ (remoteOverride.extraPrefixes or []));
-      extraRoutes =
-        frr.emptyRoutes
-        // {
-          extra = extraPrefixes;
-        };
+      # No option widens a link contract (DP-F9): the contract is the
+      # routes of both ends, nothing an operator adds per adjacency.
+      extraRoutes = frr.emptyRoutes;
       localEndpointHost = endpointOf machine.name;
       localFamily = endpointFamily localEndpointHost;
       remoteFamily = endpointFamily endpointHost;
@@ -987,10 +1053,32 @@
       remoteAsn = asnOf remoteName;
       nextHopSelf = ownRole == "spine";
       leaf = ownRole == "leaf";
-      # R3: the most prefixes this session can carry in one family
-      # that eval can count: every member's host route and one pod
-      # block per Kubernetes node
-      knownPrefixes = lib.length memberNames + lib.length kubernetesMachines;
+      # DP-F5: the most prefixes this session may carry in one family,
+      # from the contract: every member's host route, every fabric
+      # origin, one pod block per Kubernetes node and, with a cluster on
+      # the fabric, its LoadBalancer addresses (`maxServiceRoutes`); a
+      # small margin for a change in flight. Past it FRR tears this
+      # session down alone.
+      # The number is a power of two, 64 at least: a member that joins
+      # changes no other member's configuration until a step is crossed
+      # (D77).
+      prefixLimit = let
+        counted =
+          lib.length memberNames
+          + lib.length (lib.concatMap fabricOriginOf memberNames)
+          + lib.length kubernetesMachines
+          + (
+            if kubernetesMachines != []
+            then ownSettings.maxServiceRoutes
+            else 0
+          )
+          + 16;
+        step = limit:
+          if counted <= limit
+          then limit
+          else step (limit * 2);
+      in
+        step 64;
     };
 
     adjacencies = map mkAdjacency peerNames;
@@ -1010,7 +1098,56 @@
         )
     ) (builtins.filter ip.isCidr ownFabricOrigin);
 
-    # D77 (O1, design §3.4): transit tunnels. Declared on the owner
+    # DP-F9, DP-E3: nothing the fabric carries may capture the underlay.
+    # A fabric origin, a LoadBalancer block or a pod CIDR that holds a
+    # member's endpoint, lies in the network of the link that endpoint
+    # is on, or holds this machine's deploy target would win over the
+    # connected route (a more specific prefix) and pull the tunnels and
+    # the deploy into the fabric. Checked for the whole contract beyond
+    # the fabric's own pools (those have their own check).
+    hostCidr = address:
+      if lib.hasInfix ":" address
+      then "${address}/128"
+      else "${address}/32";
+    endpointHosts = builtins.filter (host: host != null && ip.isLiteral host) (map endpointOf memberNames);
+    endpointLinkCidrs = lib.unique (
+      lib.concatMap (
+        value:
+          lib.concatMap (
+            link:
+              lib.optionals (lib.any (address: lib.elem (ip.addressFromCIDR address) endpointHosts) link.addresses) link.addresses
+          ) (builtins.attrValues value.netif.links)
+      )
+      memberNetifExports
+    );
+    contractBeyondPools = builtins.filter (prefix: ip.isCidr prefix && !(lib.any (cidr.overlap prefix) (fabricPools."4" ++ fabricPools."6"))) spineTransitCidrs;
+    underlayCaptures = targetAddress:
+      lib.unique (
+        lib.concatMap (
+          prefix:
+            map (other: "${prefix} holds or overlaps ${other.what} ${other.cidr}") (
+              builtins.filter (other: cidr.overlap prefix other.cidr) (
+                map (host: {
+                  what = "the fabric endpoint";
+                  cidr = hostCidr host;
+                })
+                endpointHosts
+                ++ map (network: {
+                  what = "the underlay network";
+                  cidr = network;
+                })
+                endpointLinkCidrs
+                ++ lib.optional (targetAddress != null && ip.isLiteral targetAddress) {
+                  what = "the deploy target";
+                  cidr = hostCidr targetAddress;
+                }
+              )
+            )
+        )
+        contractBeyondPools
+      );
+
+    # D77 (O1): transit tunnels. Declared on the owner
     # (`border.transit.<upstream>`); the upstream end is derived, as
     # spine pairs are.
     transitOf = name: let
@@ -1149,14 +1286,14 @@
       localAsn = ownAsn;
       inherit (ownSettings) maximumPaths;
       inherit adjacencies border;
-      networks = localRoutes.hosts ++ ownFabricOrigin;
+      networks = localRoutes.hosts ++ ownFabricOrigin ++ serviceAggregates machine.name;
       extraConfig = lib.concatMapStringsSep "\n" (
         facts:
           frr.mkCilium {
             localAsn = ownAsn;
             sourceAddresses = ownAddress;
             cluster = facts;
-            routes = originRoutes machine.name facts;
+            routes = ciliumRoutes machine.name facts;
           }
       ) (builtins.filter (facts: facts.members ? ${machine.name}) clusterList);
     };
@@ -1191,7 +1328,6 @@
     addressFamilyMismatches = builtins.filter (adjacency: adjacency.addressFamilyMismatch) adjacencies;
     hostnameEndpoints = builtins.filter (adjacency: adjacency.hostnameEndpoint) adjacencies;
     portOverrideConflicts = builtins.filter (adjacency: adjacency.portOverrideConflict) adjacencies;
-    nearRouteLimit = builtins.filter (adjacency: adjacency.knownPrefixes * 5 >= frr.routeLimit * 4) adjacencies;
     timerOverrideConflicts = builtins.filter (adjacency: adjacency.timerOverrideConflict) adjacencies;
     inherit (ownSettings) border;
 
@@ -1242,6 +1378,12 @@
         instance = instanceName;
         asn = ownAsn;
         interfaces = transportInterfaces;
+        # DP-S1: a source in the fabric's pools is true on a fabric link
+        # only
+        insideRanges = fabricPools."4" ++ fabricPools."6";
+        # DP-F21: a cluster may admit a `client` or `admin` leaf as a
+        # Service source
+        inherit (ownSettings) access;
         inherit directRoutingDevice;
         endpoint = endpointString (endpointOf machine.name) ownSettings.port;
         native.routeExchange = "local-router";
@@ -1299,7 +1441,7 @@
       pkgs,
       ...
     }: let
-      # D77 (design §3.9): every WireGuard link (an adjacency or a
+      # D77: every WireGuard link (an adjacency or a
       # transit tunnel) has a key pair per end and a preshared key. The
       # key generator has the same name on both ends, in each machine's
       # own store; the preshared key is shared by the two ends only. A
@@ -1405,7 +1547,7 @@
                 state = "up";
                 inherit (adjacency) mtu;
               };
-              # D75 (design §3.8): a fabric link takes no redirect, no
+              # D75: a fabric link takes no redirect, no
               # source route and no router advertisement. The netif
               # baseline (N47) on the link itself, so IfState restores
               # it on every apply. No `rp_filter`: the design does not
@@ -1428,7 +1570,7 @@
           })
           adjacencies
         )
-        # D77 (design §3.4): a transit tunnel has no address, no BGP
+        # D77: a transit tunnel has no address, no BGP
         # and no transfer prefix: it is a link outside the fabric
         // lib.listToAttrs (
           map (transit: {
@@ -1463,11 +1605,17 @@
       # and never follows the default route. The guard's `egress` chain
       # is the second layer, and the only one for a bogus more-specific
       # route.
-      unreachableRoutes = map (prefix: {
-        to = prefix;
-        type = "unreachable";
-        preference = 4294967000;
-      }) (fabricPools."4" ++ fabricPools."6");
+      # DP-F3: an aggregate for every prefix of the contract, not only
+      # the pools. BGP's routes are more specific or have a lower
+      # metric, and so is the connected route of an origin's owner and a
+      # node's own pod block.
+      unreachableRoutes =
+        map (prefix: {
+          to = prefix;
+          type = "unreachable";
+          preference = 4294967000;
+        })
+        contractCidrs;
       # D77: the owner's replies from an owned prefix leave by the
       # tunnel (a policy table whose default is the tunnel, no `via`);
       # the upstream end routes the owner's prefixes into the tunnel.
@@ -1569,6 +1717,28 @@
       upstream6 = map (peer: peer.address) (
         builtins.filter (peer: ip.isIpv6 peer.address) upstreamPeers
       );
+      # DP-K24 (specs/host-services.md §4): what this machine offers to
+      # a cluster's pods, when it is a member and no node of it. One row
+      # per endpoint: the cluster's pod CIDRs, the port, on the fabric
+      # links only. (On a node the kube service renders the row.)
+      hostServiceRules = lib.concatMapStrings (
+        hostService:
+          lib.concatStrings (
+            lib.mapAttrsToList (
+              _: endpoint: let
+                pods = lib.concatMap (facts: [facts.network.podCIDRv4 facts.network.podCIDRv6]) (
+                  builtins.filter (facts: lib.elem facts.name endpoint.fromClusters && !(facts.members ? ${machine.name})) clusterList
+                );
+                rule = family: ranges:
+                  lib.optionalString (ranges != [] && interfaceNames != []) ''
+                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } ${endpoint.protocol} dport ${toString endpoint.port} accept
+                  '';
+              in
+                rule "ip" (builtins.filter (range: range != null && !(isV6 range)) pods) + rule "ip6" (builtins.filter (range: range != null && isV6 range) pods)
+            )
+            hostService.endpoints
+          )
+      ) (hostServicesOf machine.name);
       upstreamFirewallRules =
         lib.optionalString (upstream4 != []) ''
           ip saddr { ${lib.concatStringsSep ", " upstream4} } tcp dport 179 accept
@@ -1711,16 +1881,55 @@
       # What the upstream end never lets into a tunnel as a source: the
       # fabric's addresses, everything any member may originate or
       # consume (pods, Services, VIPs), and the owners' prefixes. Cilium
-      # maps a source address to an identity (design §9 A9).
+      # maps a source address to an identity (specs/routed-fabric.md A9).
       ours = lib.unique (
         fabricAddresses."4"
         ++ fabricAddresses."6"
         ++ spineTransitCidrs
         ++ lib.concatMap (transit: transit.owned) upstreamTransits
       );
+      # DP-F22 (T17, T18): the drain. `on`: BGP graceful-shutdown (every
+      # FRR peer lowers the preference of our routes with no rule of its
+      # own), three seconds for the peers to move, then the BFD profiles
+      # admin down, so a peer does not take FRR's stop for a failure.
+      # `off` undoes both; a restart of FRR does so as well.
+      fabricDrain = pkgs.writeShellApplication {
+        name = "fabric-drain";
+        runtimeInputs = [pkgs.frr pkgs.coreutils pkgs.gnugrep pkgs.util-linux];
+        text = ''
+          asn=${toString ownAsn}
+          bfd() { vtysh -c 'configure terminal' -c 'bfd' -c 'profile site' -c "$1" -c 'exit' -c 'profile wan' -c "$1"; }
+          case "''${1:-status}" in
+            on)
+              vtysh -c 'configure terminal' -c "router bgp $asn" -c 'bgp graceful-shutdown'
+              sleep 3
+              bfd 'shutdown'
+              logger -t fabric-drain drained
+              ;;
+            off)
+              vtysh -c 'configure terminal' -c "router bgp $asn" -c 'no bgp graceful-shutdown'
+              bfd 'no shutdown'
+              logger -t fabric-drain undrained
+              ;;
+            status)
+              if vtysh -c 'show running-config' | grep 'bgp graceful-shutdown' >/dev/null; then
+                echo drained
+              else
+                echo serving
+              fi
+              ;;
+            *)
+              echo "usage: fabric-drain on|off|status" >&2
+              exit 2
+              ;;
+          esac
+        '';
+      };
       guardTable = ''
         ${nftSet "fabric4" "4" fabricAddresses."4"}
         ${nftSet "fabric6" "6" fabricAddresses."6"}
+        ${nftSet "contract4" "4" (v4Of contractCidrs)}
+        ${nftSet "contract6" "6" (v6Of contractCidrs)}
         ${lib.concatMapStrings (adjacency: ''
             ${nftSet "src4_${adjacency.name}" "4" (v4Of adjacency.sources)}
             ${nftSet "src6_${adjacency.name}" "6" (v6Of adjacency.sources)}
@@ -1731,6 +1940,7 @@
               ip6 saddr != @src6_${adjacency.name} counter drop comment "${adjacency.remoteName}: source outside its contract"
               ip daddr != @dst4_${adjacency.name} counter drop comment "${adjacency.remoteName}: destination outside its contract"
               ip6 daddr != @dst6_${adjacency.name} counter drop comment "${adjacency.remoteName}: destination outside its contract"
+              ${lib.optionalString (ownRole == "spine") ''fib daddr oifname ${quoted interfaceNames} notrack comment "relayed: no state"''}
               accept
             }
           '')
@@ -1781,9 +1991,9 @@
         }
         chain egress {
           type filter hook postrouting priority filter; policy accept;
-          oifname ${quoted (interfaceNames ++ localLinks)} accept
-          ip daddr @fabric4 counter drop comment "fabric destination on a link outside the fabric"
-          ip6 daddr @fabric6 counter drop comment "fabric destination on a link outside the fabric"
+          oifname ${quoted (interfaceNames ++ localLinks ++ declaredInside)} accept
+          ip daddr @contract4 counter drop comment "fabric destination on a link outside the fabric"
+          ip6 daddr @contract6 counter drop comment "fabric destination on a link outside the fabric"
         }
         ${lib.optionalString (transits != []) ''
           chain clamp {
@@ -1810,11 +2020,7 @@
           lib.optional (ownDhcp4 && privatePools != []) "routed-fabric/${instanceName}: ${lib.concatStringsSep ", " privatePools} lies in a private or shared IPv4 range and '${machine.name}' takes its underlay address by DHCP: a LAN in that range would have its hosts dropped as fabric sources; the default pools are in 198.18.0.0/15"
           # H5: nothing originates ownedPrefixes; without an upstream
           # session nobody announces them either
-          ++ lib.optional (border != null && border.ownedPrefixes != [] && border.upstreamPeers == []) "routed-fabric/${instanceName}: '${machine.name}' owns ${lib.concatStringsSep ", " border.ownedPrefixes} and has no upstream session: nothing announces them, so the route to them (to the upstream end of its transit tunnels) is the operator's"
-          ++ map (
-            adjacency: "routed-fabric/${instanceName}: adjacency ${adjacency.key} can carry ${toString adjacency.knownPrefixes} prefixes per family, near the ${toString frr.routeLimit}-prefix warning limit of a fabric session (FRR logs past it; the session stays up)"
-          )
-          nearRouteLimit;
+          ++ lib.optional (border != null && border.ownedPrefixes != [] && border.upstreamPeers == []) "routed-fabric/${instanceName}: '${machine.name}' owns ${lib.concatStringsSep ", " border.ownedPrefixes} and has no upstream session: nothing announces them, so the route to them (to the upstream end of its transit tunnels) is the operator's";
 
         assertions =
           modeScope.assertions {
@@ -1998,6 +2204,18 @@
               assertion = badAcceptedPrefixes == [];
               message = "routed-fabric/${instanceName}: border.upstreamPeers.*.acceptedPrefixes entries must be a prefix optionally followed by `ge N` and/or `le N`: ${lib.concatMapStringsSep ", " builtins.toJSON badAcceptedPrefixes}";
             }
+            (let
+              targetHost = config.clan.core.networking.targetHost or null;
+              captures = underlayCaptures (
+                if targetHost == null
+                then null
+                else ip.targetHostAddress targetHost
+              );
+            in {
+              # DP-F9, DP-E3
+              assertion = captures == [];
+              message = "routed-fabric/${instanceName}: a prefix the fabric carries (a fabric origin, a LoadBalancer block, a pod or Service CIDR) must not hold a member's endpoint, the underlay network it is on, or this machine's deploy target: ${lib.concatStringsSep "; " captures}. It would win over the connected route and pull the tunnels or the deploy into the fabric";
+            })
             {
               # D77 (fabric origin)
               assertion = badFabricOrigin == [] && fabricOriginOverlaps == [];
@@ -2397,10 +2615,12 @@
           };
         };
 
-        environment.systemPackages = [
-          pkgs.frr
-          pkgs.wireguard-tools
-        ];
+        environment.systemPackages =
+          [
+            pkgs.frr
+            pkgs.wireguard-tools
+          ]
+          ++ lib.optional (adjacencies != []) fabricDrain;
         # D75 (F20, H16): Linux answers ARP for any local address on any
         # link, so the fabric loopback would answer on the underlay.
         # With these a link answers only for its own addresses. netif's
@@ -2408,6 +2628,57 @@
         boot.kernel.sysctl = {
           "net.ipv4.conf.all.arp_ignore" = lib.mkDefault 1;
           "net.ipv4.conf.all.arp_announce" = lib.mkDefault 2;
+        };
+        # The shared guards (lib/guards). The forward table (DP-H1): a
+        # spine relays between fabric links; a leaf relays nothing between
+        # them whatever its tables say (DP-F2). A declared inside link
+        # and the fabric forward to each other on any member. The end
+        # of a transit tunnel forwards between the tunnel and any link:
+        # the guard table judges the sources and destinations. The guard
+        # table is verified (DP-H3): while it is missing the machine is
+        # locked down and nftables is reloaded.
+        clanServices.guards = {
+          enable = true;
+          tables = lib.optional guard "inet routed-fabric-${instanceName}";
+          forward = {
+            groups =
+              {
+                fabric = interfaceNames;
+                # links whose owner declared them inside the fabric (a
+                # router's fabric zone, a translator's link): their hosts
+                # cross the fabric through this member
+                inside = declaredInside;
+              }
+              // lib.optionalAttrs (transitNames != []) {
+                transit = transitNames;
+                any = ["*"];
+              };
+            allow =
+              lib.optional (ownRole == "spine") {
+                from = "fabric";
+                to = "fabric";
+              }
+              ++ [
+                {
+                  from = "inside";
+                  to = "fabric";
+                }
+                {
+                  from = "fabric";
+                  to = "inside";
+                }
+              ]
+              ++ lib.optionals (transitNames != []) [
+                {
+                  from = "any";
+                  to = "transit";
+                }
+                {
+                  from = "transit";
+                  to = "any";
+                }
+              ];
+          };
         };
         networking = {
           ifstate.settings = {
@@ -2436,6 +2707,7 @@
             # `probe-fabric-session`.
             extraInputRules =
               upstreamFirewallRules
+              + hostServiceRules
               + lib.concatMapStrings (adjacency: ''
                 iifname "${adjacency.name}" ip saddr ${adjacency.remote.ipv4} ip daddr ${adjacency.local.ipv4} tcp dport 179 accept
                 iifname "${adjacency.name}" ip saddr ${adjacency.remote.ipv4} ip daddr ${adjacency.local.ipv4} udp dport 3784 ip ttl 255 accept
@@ -2447,11 +2719,15 @@
             # transit tunnel's sources, not a reverse-path lookup: the
             # owner takes any source from it, and the replies leave by
             # a policy table the strict check does not model
+            # DP-F11: a fabric link is judged by its source sets (the
+            # guard and the WireGuard ACL), never by a reverse-path
+            # lookup: with one best path a strict check drops the other
+            # spine's traffic.
             extraReversePathFilterRules =
               lib.concatMapStrings (name: ''
                 iifname "${name}" accept
               '')
-              transitNames;
+              (interfaceNames ++ transitNames);
             # rendered only when another service filters forwarding (a
             # NAT64 gateway on a spine): transit between fabric links
             extraForwardRules = lib.optionalString (forwarding && interfaceNames != []) ''
@@ -2478,18 +2754,84 @@
         # guard is back. A waiting start is retried forever and starts
         # by itself as soon as the table loads. Not `requires`: a restart
         # of nftables.service must not restart FRR.
-        systemd.services.frr = {
-          after = ["ifstate.service" "nftables.service"];
-          serviceConfig.ExecStartPre = lib.mkIf guard (lib.mkBefore [
-            (pkgs.writeShellScript "routed-fabric-${instanceName}-guard-present" ''
-              for _ in $(${pkgs.coreutils}/bin/seq 1 40); do
-                ${pkgs.nftables}/bin/nft list table inet routed-fabric-${instanceName} >/dev/null 2>&1 && exit 0
-                ${pkgs.coreutils}/bin/sleep 2
+        systemd.services = {
+          frr = {
+            after = ["ifstate.service" "nftables.service"];
+            # DP-F18: the nixpkgs unit allows three starts in three
+            # minutes; a fourth restart in that time left FRR down until
+            # `reset-failed` (probe K8). No start limit: FRR is always
+            # retried.
+            startLimitIntervalSec = lib.mkForce 0;
+            serviceConfig.ExecStartPre = lib.mkIf guard (lib.mkBefore [
+              (pkgs.writeShellScript "routed-fabric-${instanceName}-guard-present" ''
+                for _ in $(${pkgs.coreutils}/bin/seq 1 40); do
+                  ${pkgs.nftables}/bin/nft list table inet routed-fabric-${instanceName} >/dev/null 2>&1 && exit 0
+                  ${pkgs.coreutils}/bin/sleep 2
+                done
+                echo "routed-fabric/${instanceName}: the guard table inet routed-fabric-${instanceName} is missing; FRR stays down" >&2
+                exit 1
+              '')
+            ]);
+          };
+
+          # DP-F22: a planned restart or reboot moves traffic away first.
+          # The unit starts after FRR and is part of it, so it stops
+          # BEFORE FRR on a restart, a stop and a shutdown, and its stop
+          # is the drain (`fabric-drain on`). A reload of FRR (a deploy)
+          # does not touch it. FRR comes back clean: the drain lives in
+          # the running configuration only. FRR wants it: a stop of FRR
+          # stops it, and the next start of FRR must start it again, or
+          # the restart after that one would not drain.
+          fabric-drain = lib.mkIf (adjacencies != []) {
+            description = "Move fabric traffic away before FRR stops (DP-F22)";
+            wantedBy = ["multi-user.target" "frr.service"];
+            after = ["frr.service"];
+            partOf = ["frr.service"];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              ExecStart = "${pkgs.coreutils}/bin/true";
+              ExecStop = "${lib.getExe fabricDrain} on";
+              TimeoutStopSec = 30;
+            };
+          };
+
+          # DP-F18: a fabric link that goes down and up loses its IPv6
+          # addresses, the link-local too, and its IPv6 session then
+          # stays down for good (probe K5). This puts that ONE link's
+          # addresses back when the link comes up; no other link and no
+          # session is touched (probe W: all sessions back after 5.6 s).
+          "routed-fabric-${instanceName}-relink" = lib.mkIf (adjacencies != []) {
+            description = "Put a fabric link's addresses back when the link comes up (DP-F18)";
+            wantedBy = ["multi-user.target"];
+            after = ["ifstate.service"];
+            path = [pkgs.iproute2 pkgs.coreutils];
+            serviceConfig = {
+              Restart = "always";
+              RestartSec = 2;
+            };
+            unitConfig.StartLimitIntervalSec = 0;
+            script = ''
+              relink() {
+                case "$1" in
+                ${lib.concatMapStrings (adjacency: ''
+                  ${adjacency.name})
+                    ip -4 addr replace ${adjacency.local.ipv4}/31 dev ${adjacency.name} scope link
+                    ip -6 addr replace ${adjacency.local.ipv6}/127 dev ${adjacency.name} nodad
+                    ip -6 addr replace ${adjacency.linkLocal}/64 dev ${adjacency.name} nodad
+                    echo "$1 came up: its addresses are back"
+                    ;;
+                '')
+                adjacencies}
+                esac
+              }
+              ip -o monitor link | while read -r _ name flags _; do
+                case "$flags" in
+                  *LOWER_UP*) relink "''${name%%:*}" || true ;;
+                esac
               done
-              echo "routed-fabric/${instanceName}: the guard table inet routed-fabric-${instanceName} is missing; FRR stays down" >&2
-              exit 1
-            '')
-          ]);
+            '';
+          };
         };
         services.ndppd = lib.mkIf (border != null && border.ndpInterfaces != []) {
           enable = true;
@@ -2522,6 +2864,7 @@ in {
         "netif"
         "kube_cluster"
         "fabric_origin"
+        "host_service"
       ];
       out = [
         "networking"
@@ -2564,6 +2907,8 @@ in {
       imports = [
         (import ../../lib/ifstate.nix {inherit ifstateOverlay;})
         ../../lib/frr-check.nix
+        # the forward table and the guard verifier
+        ../../lib/guards
       ];
 
       assertions = [
