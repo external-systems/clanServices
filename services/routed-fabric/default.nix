@@ -690,10 +690,21 @@
           lib.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports)
         )
       );
+    # DP-F21 (T19): an `admin` leaf reaches ClusterIPs. Every node of a
+    # cluster originates the cluster's Service CIDRs as one prefix
+    # each; any node serves a ClusterIP that arrives on a fabric link
+    # (Cilium `bpf-lb-external-clusterip`). Only `admin` leaves are sent
+    # the routes. The kube guard still refuses the underlay.
+    serviceAggregates = name:
+      lib.unique (
+        lib.concatMap (facts: [facts.network.serviceCIDRv4 facts.network.serviceCIDRv6]) (
+          builtins.filter (facts: facts.members ? ${name}) clusterList
+        )
+      );
     originRoutesFor = name:
       frr.mergeRoutes (
         [
-          (frr.emptyRoutes // {extra = fabricOriginOf name;})
+          (frr.emptyRoutes // {extra = fabricOriginOf name ++ serviceAggregates name;})
         ]
         ++ map (originRoutes name) (builtins.filter (facts: facts.members ? ${name}) clusterList)
       );
@@ -727,6 +738,19 @@
         )
         clusterList;
       accessibleRoutes = frr.mergeRoutes (map clusterRoutes accessibleFacts);
+      # DP-F21: routes by access level, and no more. A Kubernetes node
+      # gets every LoadBalancer block (native routing needs them); a
+      # `client` or `admin` leaf gets the clusters' fabric pools (the
+      # private LoadBalancer addresses); a `member` leaf gets none.
+      fabricPoolVips = lib.unique (
+        lib.concatMap (facts: lib.optionals facts.fabric.enabled [facts.fabric.ipv4Block facts.fabric.ipv6Block]) accessibleFacts
+      );
+      vips =
+        if isKubernetes name
+        then accessibleRoutes.vips
+        else if access == "client" || access == "admin"
+        then fabricPoolVips
+        else [];
     in {
       # D77 (design §3.11): every member's loopback is consumed by its
       # pool (a host route out of it), not one by one, so a member that
@@ -734,12 +758,17 @@
       # spine's import from a leaf) stays exact.
       hosts = [];
       hostPools = loopbackPools;
-      inherit (accessibleRoutes) vips;
+      inherit vips;
       pods = lib.optionals includePods accessibleRoutes.pods;
       services = lib.optionals includeServices accessibleRoutes.services;
       # every other member's fabric origin: a pod that answers a router
-      # zone's host needs the route back
-      extra = lib.unique (lib.concatMap fabricOriginOf (builtins.filter (other: other != name) memberNames));
+      # zone's host needs the route back; and for an `admin` leaf the
+      # Service CIDRs of the clusters it may reach (T19: always, not
+      # only when a cluster advertises each ClusterIP)
+      extra = lib.unique (
+        lib.concatMap fabricOriginOf (builtins.filter (other: other != name) memberNames)
+        ++ lib.optionals includeServices (lib.concatMap (facts: [facts.network.serviceCIDRv4 facts.network.serviceCIDRv6]) accessibleFacts)
+      );
     };
 
     # R1: what a spine<->spine session carries. A spine is the only
@@ -1034,6 +1063,55 @@
         )
     ) (builtins.filter ip.isCidr ownFabricOrigin);
 
+    # DP-F9, DP-E3: nothing the fabric carries may capture the underlay.
+    # A fabric origin, a LoadBalancer block or a pod CIDR that holds a
+    # member's endpoint, lies in the network of the link that endpoint
+    # is on, or holds this machine's deploy target would win over the
+    # connected route (a more specific prefix) and pull the tunnels and
+    # the deploy into the fabric. Checked for the whole contract beyond
+    # the fabric's own pools (those have their own check).
+    hostCidr = address:
+      if lib.hasInfix ":" address
+      then "${address}/128"
+      else "${address}/32";
+    endpointHosts = builtins.filter (host: host != null && ip.isLiteral host) (map endpointOf memberNames);
+    endpointLinkCidrs = lib.unique (
+      lib.concatMap (
+        value:
+          lib.concatMap (
+            link:
+              lib.optionals (lib.any (address: lib.elem (ip.addressFromCIDR address) endpointHosts) link.addresses) link.addresses
+          ) (builtins.attrValues value.netif.links)
+      )
+      memberNetifExports
+    );
+    contractBeyondPools = builtins.filter (prefix: ip.isCidr prefix && !(lib.any (cidr.overlap prefix) (fabricPools."4" ++ fabricPools."6"))) spineTransitCidrs;
+    underlayCaptures = targetAddress:
+      lib.unique (
+        lib.concatMap (
+          prefix:
+            map (other: "${prefix} holds or overlaps ${other.what} ${other.cidr}") (
+              builtins.filter (other: cidr.overlap prefix other.cidr) (
+                map (host: {
+                  what = "the fabric endpoint";
+                  cidr = hostCidr host;
+                })
+                endpointHosts
+                ++ map (network: {
+                  what = "the underlay network";
+                  cidr = network;
+                })
+                endpointLinkCidrs
+                ++ lib.optional (targetAddress != null && ip.isLiteral targetAddress) {
+                  what = "the deploy target";
+                  cidr = hostCidr targetAddress;
+                }
+              )
+            )
+        )
+        contractBeyondPools
+      );
+
     # D77 (O1, design §3.4): transit tunnels. Declared on the owner
     # (`border.transit.<upstream>`); the upstream end is derived, as
     # spine pairs are.
@@ -1173,7 +1251,7 @@
       localAsn = ownAsn;
       inherit (ownSettings) maximumPaths;
       inherit adjacencies border;
-      networks = localRoutes.hosts ++ ownFabricOrigin;
+      networks = localRoutes.hosts ++ ownFabricOrigin ++ serviceAggregates machine.name;
       extraConfig = lib.concatMapStringsSep "\n" (
         facts:
           frr.mkCilium {
@@ -2066,6 +2144,18 @@
               assertion = badAcceptedPrefixes == [];
               message = "routed-fabric/${instanceName}: border.upstreamPeers.*.acceptedPrefixes entries must be a prefix optionally followed by `ge N` and/or `le N`: ${lib.concatMapStringsSep ", " builtins.toJSON badAcceptedPrefixes}";
             }
+            (let
+              targetHost = config.clan.core.networking.targetHost or null;
+              captures = underlayCaptures (
+                if targetHost == null
+                then null
+                else ip.targetHostAddress targetHost
+              );
+            in {
+              # DP-F9, DP-E3
+              assertion = captures == [];
+              message = "routed-fabric/${instanceName}: a prefix the fabric carries (a fabric origin, a LoadBalancer block, a pod or Service CIDR) must not hold a member's endpoint, the underlay network it is on, or this machine's deploy target: ${lib.concatStringsSep "; " captures}. It would win over the connected route and pull the tunnels or the deploy into the fabric";
+            })
             {
               # D77 (fabric origin)
               assertion = badFabricOrigin == [] && fabricOriginOverlaps == [];

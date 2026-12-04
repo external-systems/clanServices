@@ -161,13 +161,21 @@ keepalive/hold 10/30 seconds). Set `site` only on machines that share a
 LAN or a data centre. Set
 `adjacencies.<remote>.timerProfile = "site" | "wan"` to override the
 default; conflicting two-sided overrides fail eval. Border upstreams always
-use `wan`. Both ends and upstreams use a five-second FRR DelayOpen fixed
-hold-down before a recovered session establishes; this is not exponential
-flap damping. A fabric session past 4096 prefixes logs a warning and stays
-up (`warning-only`): a reset would take the node's loopback, its API and
-etcd with it. Evaluation warns when an adjacency can carry 80 % of that
-(members plus Kubernetes nodes). An upstream session still restarts after
-ten minutes.
+use `wan`. No session uses DelayOpen: FRR 10.7.1 aborts with it when a peer comes
+back. Every session has a hard prefix limit per family: a neighbour that
+sends more is torn down alone and comes back by itself after five
+minutes. The limit of a fabric session is counted from what the session
+may carry (members, fabric origins, one pod block per node,
+`maxServiceRoutes` LoadBalancer addresses when a cluster rides the
+fabric), rounded up to a power of two, 64 at least. The node's own
+Cilium session allows 4096.
+
+A planned restart or reboot moves traffic away first. `fabric-drain`
+stops before FRR does: it sets BGP graceful-shutdown, waits three
+seconds and puts BFD admin down, so peers move to another path before
+the sessions go. A deploy only reloads FRR and drains nothing. By hand:
+`fabric-drain on`, `fabric-drain off`, `fabric-drain status`. FRR has no
+start limit, so it always comes back.
 
 Sessions use BGP graceful restart: a restart of bgpd alone, or of the
 Cilium agent, keeps the routes (60 s on the fabric, 120 s for Cilium), and

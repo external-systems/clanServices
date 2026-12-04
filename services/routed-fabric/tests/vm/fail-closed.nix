@@ -117,6 +117,9 @@ in {
         with subtest("without the verifier and the guard: FRR does not run, no BGP route, no session (DP-F12)"):
             leaf.succeed("systemctl stop clan-guard-verifier.service")
             leaf.succeed("systemctl stop frr.service")
+            # zebra leaves its routes in the kernel when it stops (-r); a
+            # machine that boots without its guard never learned any
+            leaf.succeed("ip route flush proto bgp; ip -6 route flush proto bgp")
             leaf.succeed("nft delete table inet routed-fabric-fleet")
             leaf.succeed("systemctl start --no-block frr.service")
             leaf.succeed("sleep 30")

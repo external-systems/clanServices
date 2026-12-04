@@ -262,6 +262,19 @@
                   ];
                 };
               };
+            # D10: the private fabric pool, what a `client` leaf is sent
+            fabric = {
+              enabled = true;
+              pool = "fabric";
+              ipv4Block =
+                if second
+                then "172.16.2.0/24"
+                else "172.16.1.0/24";
+              ipv6Block =
+                if second
+                then "fd11:2::/64"
+                else "fd11:1::/64";
+            };
             bgp = {
               enabled = true;
               ciliumAsn =
@@ -1361,6 +1374,46 @@ in {
       };
     };
 
+    # DP-F21: a leaf is sent the routes of its access level and no more
+    # (beside the loopback pool, which every member consumes). `member`:
+    # nothing else. `client`: the clusters' fabric pools, the private
+    # LoadBalancer addresses. `admin`: also the pod blocks and the
+    # Service CIDRs (T19: always, as one prefix each). A Kubernetes node:
+    # every LoadBalancer block and the pod blocks, whatever its access.
+    test_routesByAccessLevel = let
+      got = config: name: builtins.filter (entry: !(lib.hasPrefix "198.18." entry)) (sessionPolicy config name "spine-a").rin4;
+      memberEval = overrideEval {leaf.machines.client.settings.access = "member";};
+    in {
+      expr = {
+        member = got memberEval.config.nixosConfigurations.client.config "client";
+        client = got client "client";
+        admin = got configs.admin.config "admin";
+        node = got node "node-a";
+        nodeAccess = node.clan.networkFacts.fabric.fleet.access;
+        # a node of a cluster originates its Service CIDR, as one prefix
+        nodeOriginates = lib.hasInfix "network 10.2.0.0/16" node.services.frr.config;
+        leafOriginatesNone = lib.hasInfix "network 10.2.0.0/16" client.services.frr.config;
+      };
+      expected = {
+        member = [];
+        client = ["172.16.1.0/24 ge 32 le 32" "172.16.2.0/24 ge 32 le 32"];
+        admin = [
+          "172.16.1.0/24 ge 32 le 32"
+          "172.16.2.0/24 ge 32 le 32"
+          "10.1.0.0/16 ge 24 le 24"
+          "10.3.0.0/16 ge 24 le 24"
+          "10.2.0.0/16 ge 32 le 32"
+          "10.4.0.0/16 ge 32 le 32"
+          "10.2.0.0/16"
+          "10.4.0.0/16"
+        ];
+        node = ["172.16.1.0/24 ge 32 le 32" "172.16.2.0/24 ge 32 le 32" "10.1.0.0/16 ge 24 le 24" "10.3.0.0/16 ge 24 le 24"];
+        nodeAccess = "member";
+        nodeOriginates = true;
+        leafOriginatesNone = false;
+      };
+    };
+
     # DP-F5: every fabric session has a hard prefix limit per family,
     # counted from its contract and rounded up to a power of two; past
     # it the session is torn down alone and returns after five minutes.
@@ -2143,6 +2196,11 @@ in {
         overlapRejected = failedAssertion (originEval ["198.18.0.0/24"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
         notACidrRejected = failedAssertion (originEval ["zone"]).config.nixosConfigurations.client.config "fabric_origin prefixes of 'client'";
         accepted = failedAssertion origin "fabric_origin";
+        # DP-F9, DP-E3: an origin that holds a member's endpoint (the
+        # tunnel would run inside itself) is refused on every member
+        capturesEndpoint = map (name: failedAssertion (originEval ["192.0.2.0/24"]).config.nixosConfigurations.${name}.config "must not hold a member's endpoint") ["client" "spine-a"];
+        capturesEndpointHost = failedAssertion (originEval ["192.0.2.1/32"]).config.nixosConfigurations.client.config "holds or overlaps the fabric endpoint 192.0.2.1/32";
+        cleanOrigin = failedAssertion origin "must not hold a member's endpoint";
       };
       expected = {
         originated = true;
@@ -2156,6 +2214,9 @@ in {
         overlapRejected = true;
         notACidrRejected = true;
         accepted = false;
+        capturesEndpoint = [true true];
+        capturesEndpointHost = true;
+        cleanOrigin = false;
       };
     };
     test_clientContractHasNoPods = {

@@ -57,12 +57,13 @@ on every member (eval).
 | `site` | `null` | Two members with the same site get `site` timers |
 | `port` | `51820` | Base port published in `node_transport` |
 | `portRange.{start,end}` | `10000`, `29999` | Uniform; adjacency ports are drawn here |
-| `underlayMtu` | `1500` | WireGuard MTU is this minus 96, floor 1280 |
+| `underlayMtu` | `1500` | WireGuard MTU is this minus 80, floor 1280 (DP-F16) |
 | `endpoint` | `null` | A literal address. `null` is outbound-only (NAT) |
 | `endpointSources` | `[]` | `{ service; instance; }` exports to read the endpoint and MTU from (netif) |
 | `spines` | `[]` (every spine) | Leaf only |
 | `access` | `member` | `member`, `client`, `admin` (§7) |
 | `maximumPaths` | `8` | ECMP width per family |
+| `maxServiceRoutes` | `1024` | LoadBalancer addresses one session may carry per family, when a cluster rides the fabric. Part of the hard prefix limit (§6) |
 | `adjacencies.<remote>.endpoint` | `null` | Override the remote's endpoint |
 | `adjacencies.<remote>.port` | `null` | Both ends must agree |
 | `adjacencies.<remote>.underlayMtu` | `null` | The smaller of the two ends applies |
@@ -135,7 +136,15 @@ Status: `proven` by `routed-fabric`.
 - Endpoints and MTU come from `endpointSources` (netif's `peer` and
   `netif` exports) unless set by hand. netif's `pathMtu` wins over its
   `mtu` (nix-unit `test_netifPathMtuPreferred`).
-- Link MTU: underlay MTU minus 96, floor 1280.
+- Link MTU: underlay MTU minus 80, floor 1280 (DP-F16, T22). A cluster's
+  pod MTU is 16 bytes under its smallest link: Cilium's BPF host routing
+  drops a pod's packet within 10 bytes of the link MTU, with no ICMP
+  error back. `underlayMtu` must be the real path MTU; a larger value is
+  a black hole (stated limit).
+- A link that goes down and up loses its IPv6 addresses, the link-local
+  too. `routed-fabric-<instance>-relink.service` puts that one link's
+  three addresses back when it comes up (DP-F18). No other link and no
+  session is touched.
 - Link hardening (D75): the netif sysctl baseline and `accept_ra = 0`
   per link; `arp_ignore = 1` and `arp_announce = 2` globally. Fabric
   links take no redirect, no source route, no router advertisement.
@@ -174,8 +183,9 @@ Status: `proven` by `hostile-fabric`.
 | --- | --- |
 | On a fabric link | Source not in `sources`, or destination not in `destinations`: dropped and counted |
 | On any other link | A fabric source, or a destination in `F`: dropped, unless the link is local (`lo`, the fabric dummy, `cilium*`, `lxc*`) or in `fabricInside` |
-| Forwarding | Only a spine relays between fabric links. Pod links and inside links pass |
-| Leaving | A packet to `F` never leaves by a link outside the fabric |
+| Forwarding | Only a spine relays between fabric links. Pod links and inside links pass. The shared forward table says the same (`specs/guards.md`) |
+| Relay state | A spine tracks no connection it relays between fabric links (`notrack`, DP-F10). A leaf has no such rule |
+| Leaving | A packet to any prefix of the consumed contract (the pools, pod CIDRs, LoadBalancer blocks, Service CIDRs, fabric origins) never leaves by a link outside the fabric, an inside link excepted (DP-F3) |
 | Local users | On a member with a Cilium neighbor, TCP 179 on `lo` from a non-root user is rejected |
 
 - A spine enforces `access`: it refuses a destination it sends a leaf
@@ -188,12 +198,21 @@ Status: `proven` by `hostile-fabric`.
 
 Status: `proven` by `routed-fabric-fail-closed`. Decisions D73, D75.
 
-- FRR starts after `nftables.service` and waits up to 80 s for the
-  guard table. Without the table FRR does not start.
-- Every prefix of `F` has an `unreachable` route (metric 4294967000) in
-  the main table. A withdrawn route fails closed, it does not fall to
-  the default route.
-- A guard removed at run time is not noticed.
+- Two layers. The guard verifier (`specs/guards.md` §5) notices a
+  missing guard table within a second, locks the member down and puts
+  the table back; a lockdown also cuts the member's own sessions for
+  about a second. Under it, FRR starts after `nftables.service` and
+  waits up to 80 s for the guard table: without the table FRR does not
+  start. FRR has no start limit, so it starts by itself once the table
+  is there.
+- Every prefix of the consumed contract has an `unreachable` route
+  (metric 4294967000) in the main table: the pools, the pod CIDRs, the
+  LoadBalancer blocks, the Service CIDRs and the fabric origins (DP-F3).
+  A withdrawn route fails closed, it does not fall to the default route.
+  A BGP route, the connected route of an origin's owner and a node's
+  own pod block are more specific or have a lower metric.
+- Fabric links are exempt from the reverse-path check: the source sets
+  judge them (DP-F11).
 
 ### 5.4 Transit tunnels
 
@@ -234,10 +253,25 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
 | `site` | 300 ms x 3 | default | both ends name the same `site` |
 | `wan` | 1000 ms x 5 | keepalive 10 s, hold 30 s | every other pair, and every upstream |
 
-- DelayOpen 5 s on fabric and upstream sessions.
-- Route limit 4096 on fabric and Cilium sessions, warning only: a
-  reset would take the node's loopback, API and etcd. An eval warning
-  at 80 %. Upstream sessions restart after 10 minutes.
+- No DelayOpen on any session (DP-F31): FRR 10.7.1 aborts when
+  ConnectRetry expires while DelayOpen runs.
+- A hard prefix limit per family on every session (DP-F5): past it FRR
+  tears that session down alone and brings it back after five minutes.
+  A fabric session's limit is counted from its contract (members,
+  fabric origins, one pod block per node, `maxServiceRoutes` when a
+  cluster rides the fabric, a margin of 16) and rounded up to a power of
+  two, 64 at least, so a join changes no other member's configuration
+  until a step is crossed. The node's own Cilium session: 4096.
+- Prefix-lists are named after their session and edited in place
+  (DP-F4). A route-map always has its two entries (host routes, the
+  rest); an empty list denies. Never `bgp route-map delay-timer 0`.
+- `frr.service` has no start limit (DP-F18).
+- `fabric-drain.service` starts after FRR and is part of it, so a
+  restart, a stop and a shutdown stop it first; its stop is the drain:
+  BGP graceful-shutdown, 3 s, the BFD profiles admin down (DP-F22).
+  FRR peers honour graceful-shutdown with no rule of their own. A reload
+  (a deploy) does not drain. By hand: `fabric-drain on`, `off`,
+  `status`.
 - Graceful restart (60 s) covers a bgpd restart only. A restart of all
   of FRR is a race at the peer: drain the node first. A deploy reloads
   FRR and restarts nothing.
@@ -265,12 +299,16 @@ Status: `proven` by `routed-fabric` and `hostile-fabric`. Decision D13.
 
 | `access` | Routes the member is sent |
 | --- | --- |
-| `member` (default) | fabric addresses only |
-| `client` | plus fabric-pool LoadBalancer VIPs. Never pods, never ClusterIPs |
-| `admin` | plus pod blocks and advertised ClusterIPs |
+| `member` (default) | fabric addresses only. No LoadBalancer address |
+| `client` | plus the clusters' fabric pools (the private LoadBalancer addresses). Never pods, never ClusterIPs |
+| `admin` | plus pod blocks and the Service CIDRs, one prefix each (T19: always, not only when a cluster advertises each ClusterIP) |
 
-- A Kubernetes node always gets remote pod blocks and VIP routes,
-  whatever its `access`. Native routing needs them.
+- A Kubernetes node always gets remote pod blocks and every LoadBalancer
+  block, whatever its `access`. Native routing needs them.
+- Every node of a cluster originates the cluster's Service CIDRs; any
+  node serves a ClusterIP that arrives on a fabric link (Cilium
+  `bpf-lb-external-clusterip`). The kube guard still refuses the
+  underlay. Status: `built` (DP-F21, nix-unit `test_routesByAccessLevel`).
 - No member is served cluster DNS. Member DNS is day-2 (D22).
 
 ### 7.2 Border
@@ -310,7 +348,7 @@ export. Every leaf has a default.
 
 | Export | Fields |
 | --- | --- |
-| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `service`, `instance`, `asn`, `endpoint`, `port`, `interfaces.<name>.{mtu,outside}`, `directRoutingDevice`, `native.routeExchange`, `internalLoadBalancer`, `nodePort` |
+| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `service`, `instance`, `asn`, `endpoint`, `port`, `interfaces.<name>.{mtu,outside}`, `insideRanges` (the fabric's pools: sources that are true on its links only, DP-S1), `directRoutingDevice`, `native.routeExchange`, `internalLoadBalancer`, `nodePort` |
 | `routed_fabric` | `asn`, `ipv4`, `ipv6`, `topology`, `access`, `border.{enabled,ownedPrefixes}`, `loopback`, `adjacencies.<r>` (name, addresses, port, MTU, timer profile, endpoint, allowed IPs, prefixes), `transit.<r>` |
 | `fabric_origin` | `prefixes` |
 
@@ -377,6 +415,10 @@ Status: `built` (nix-unit). Eval refuses:
   use by netif; rule priorities at or above 32766 or in use;
 - a `fabric_origin` prefix inside `F`, a cluster's CIDRs or another
   member's origin;
+- a prefix the fabric carries (a fabric origin, a LoadBalancer block, a
+  pod or Service CIDR) that holds a member's endpoint, lies in the
+  network of the link that endpoint is on, or holds the machine's deploy
+  target (DP-F9, DP-E3);
 - a deploy target on a fabric address.
 
 `planned`: a check that an HA profile has two reachable spines.
@@ -393,7 +435,7 @@ Status: `built` (nix-unit). Eval refuses:
 8. No default route and no unapproved prefix leaks into the fabric. [proven: `hostile-fabric`]
 9. Outside traffic ends on its border. [proven: `routed-fabric-transit`]
 10. BGP and BFD answer the link's peer only. The fabric is no trust zone. [proven: `hostile-fabric`]
-11. Link MTU is underlay minus 96, floor 1280. [proven: `<distro>-join`]
+11. Link MTU is underlay minus 80, floor 1280; the pod MTU is 16 under the smallest link. [proven: `<distro>-join`]
 12. Facts and exports are version 1, non-secret, and equal in meaning to the rendered configuration. [built]
 13. A separate instance is a hard boundary: no routes, no mesh. [built]
 
@@ -405,7 +447,6 @@ Status: `built` (nix-unit). Eval refuses:
 | Upstream ECMP with a foreign router | proven in part: `<distro>-data-plane` has one foreign router |
 | A consumer diagram build from the facts | planned |
 | Long WAN flap behaviour (soak) | planned |
-| Fabric step 9 of the target design (notrack, I11, floating pool ARP) | planned |
 
 ## 14. Suites
 

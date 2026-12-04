@@ -76,11 +76,13 @@ get the `site` timer profile (BFD 300 ms x3); every other pair gets `wan`
 (BFD 1000 ms x5 plus BGP 10/30 seconds). Set it only on machines that
 share a LAN or a data centre.
 `adjacencies.<remote>.timerProfile` overrides the default symmetrically.
-Upstreams use `wan`. Both ends and upstreams use a five-second fixed
-DelayOpen recovery hold-down (connect-retry is 10 seconds, above it). A
-fabric or Cilium session past 4096 prefixes warns and stays up; an upstream
-session restarts after ten minutes. Sessions use BGP graceful restart (60
-seconds on the fabric, 120 for Cilium): a restart of bgpd or of the Cilium
+Upstreams use `wan`. No session uses DelayOpen (FRR 10.7.1 aborts with it). Every session has
+a hard prefix limit per family: a neighbour past it is torn down alone
+and returns after five minutes (`maxServiceRoutes` sizes a fabric
+session for a cluster's LoadBalancer addresses; the Cilium session
+allows 4096). `fabric-drain` moves traffic away before FRR stops
+(`fabric-drain on|off|status`). Sessions use BGP graceful restart (60
+seconds on the fabric, 300 for Cilium, D80): a restart of bgpd or of the Cilium
 agent keeps the routes, and BFD still drops a dead peer at once. A restart
 of all of FRR may look like a dead node (bfdd stops too; a race); a
 deploy only reloads FRR.
