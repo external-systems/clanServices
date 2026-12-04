@@ -283,10 +283,10 @@ in {
             # the single-homed gamma only through spine-a.
             spine_b.succeed("ip route show ${stable.gamma.ipv4} | grep -E 'via ${spineASpineB}( |$)' >/dev/null")
             spine_a.succeed("ip route show ${stable.gamma.ipv4} | grep -E 'via ${gammaSpineA}( |$)' >/dev/null")
-            beta.wait_until_succeeds("ping -M do -c 1 -W 2 -s 1376 ${stable.spine-a.ipv4}", timeout=60)
-            beta.fail("ping -M do -c 1 -W 2 -s 1377 ${stable.spine-a.ipv4}")
-            beta.wait_until_succeeds("ping -M do -c 1 -W 2 -s 1356 ${stable.spine-a.ipv6}", timeout=60)
-            beta.fail("ping -M do -c 1 -W 2 -s 1357 ${stable.spine-a.ipv6}")
+            beta.wait_until_succeeds("ping -M do -c 1 -W 2 -s 1392 ${stable.spine-a.ipv4}", timeout=60)
+            beta.fail("ping -M do -c 1 -W 2 -s 1393 ${stable.spine-a.ipv4}")
+            beta.wait_until_succeeds("ping -M do -c 1 -W 2 -s 1372 ${stable.spine-a.ipv6}", timeout=60)
+            beta.fail("ping -M do -c 1 -W 2 -s 1373 ${stable.spine-a.ipv6}")
 
         # BGP is exposed on the fabric but not on the underlay. (Replies of
         # a border's owned prefixes leave by a transit tunnel: the
