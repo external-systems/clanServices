@@ -119,7 +119,8 @@ in {
             leaf.succeed("systemctl stop frr.service")
             # zebra leaves its routes in the kernel when it stops (-r); a
             # machine that boots without its guard never learned any
-            leaf.succeed("ip route flush proto bgp || true; ip -6 route flush proto bgp || true")
+            # (one by one: the kernel refuses a flush by protocol for them)
+            leaf.succeed("for f in -4 -6; do ip $f route show proto bgp | while read -r dst _; do ip $f route del \"$dst\" proto bgp; done; done")
             leaf.succeed("nft delete table inet routed-fabric-fleet")
             leaf.succeed("systemctl start --no-block frr.service")
             leaf.succeed("sleep 30")
