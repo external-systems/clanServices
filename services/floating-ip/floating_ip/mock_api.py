@@ -1,6 +1,5 @@
-#!/usr/bin/env python3
 """A mock of the Hetzner Cloud floating IP API and the Robot failover API
-(PROTOTYPE, round 3). Shapes follow the official docs (providers.py).
+ Shapes follow the official docs (providers.py).
 
     mock_api.py <port> <state.json>
 

@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Provider contract test against the mock (PROTOTYPE, round 3).
+"""Provider contract test against the mock 
 
     contract_test.py <dir of providers.py and mock_api.py> [--hcloud-cli <hcloud binary>]
 

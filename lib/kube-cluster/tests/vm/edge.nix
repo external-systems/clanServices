@@ -371,7 +371,8 @@ in {
     def requests(url, count, source, prefix=""):
         """`count` new connections: who answered, and how many failed."""
         out = provider.succeed(
-            f"for i in $(seq {count}); do {prefix} curl -s -m 3 --interface {source} {url}/hostname || echo '{{\"hostname\":\"FAILED\"}}'; echo; done"
+            # one answer, one line (the server prints its JSON over several)
+            f"for i in $(seq {count}); do ({prefix} curl -s -m 3 --interface {source} {url}/hostname || echo '{{\"hostname\":\"FAILED\"}}') | tr -d '\\n '; echo; done"
         )
         served = {}
         for line in out.splitlines():
@@ -392,7 +393,7 @@ in {
     def loop_start(tag, url, source, seconds):
         """One request every 0.1 s for `seconds`, in the background."""
         provider.succeed(
-            f"systemd-run --unit={tag} sh -c 'end=$(( $(date +%s) + {seconds} )); while [ $(date +%s) -lt $end ]; do "
+            f"systemd-run --unit={tag} --setenv=PATH=/run/current-system/sw/bin sh -c 'end=$(( $(date +%s) + {seconds} )); while [ $(date +%s) -lt $end ]; do "
             f"if curl -s -m 1 -o /dev/null --interface {source} {url}/hostname; then echo \"$(date +%s.%N) ok\"; else echo \"$(date +%s.%N) fail\"; fi; sleep 0.1; done > /tmp/{tag}.log'"
         )
 
@@ -497,28 +498,30 @@ in {
             def forged_round(tag):
                 """SYNs from inside sources, sent by the provider: how
                 many leave the border toward a backend."""
-                for index, link in enumerate(ALPHA_OUT):
+                links = ["up0", *ALPHA_OUT]
+                for index, link in enumerate(links):
                     alpha.succeed(f"rm -f /tmp/{tag}-{index}; systemd-run --unit={tag}-{index} $(command -v tcpdump) -pUnli {link} -w /tmp/{tag}-{index} 'tcp[tcpflags] & tcp-syn != 0 and dst host {V4} and ({' or '.join('src host ' + source for source in forged.values())})'")
                 alpha.succeed("sleep 2")
                 for source in forged.values():
                     provider.succeed(f"ip addr add {source}/32 dev lo")
-                    provider.execute(f"for i in 1 2 3; do curl -s -m 1 -o /dev/null --interface {source} {URL4}/hostname; done")
+                    provider.execute(f"for i in 1 2 3; do curl -s -m 2 -o /dev/null --interface {source} {URL4}/hostname; done")
                     provider.succeed(f"ip addr del {source}/32 dev lo")
                 alpha.succeed("sleep 2")
-                seen = 0
-                for index, _ in enumerate(ALPHA_OUT):
+                counts = []
+                for index, _ in enumerate(links):
                     alpha.succeed(f"systemctl stop {tag}-{index}")
-                    seen += int(alpha.succeed(f"tcpdump -nr /tmp/{tag}-{index} 2>/dev/null | wc -l").strip())
-                return seen
+                    counts.append(int(alpha.succeed(f"tcpdump -nr /tmp/{tag}-{index} 2>/dev/null | wc -l").strip()))
+                # (arrived on the uplink, left toward a backend)
+                return counts[0], sum(counts[1:])
 
             before = drops(alpha, "inet edge", "border guard")
-            seen = forged_round("forged")
+            arrived, left = forged_round("forged")
             dropped = drops(alpha, "inet edge", "border guard") - before
-            verdict("E30 a forged pod, member or tunnel source reaches no backend", seen == 0 and dropped >= 3, f"{seen} SYNs left the border; the guard dropped {dropped}")
+            verdict("E30 a forged pod, member or tunnel source reaches no backend", left == 0 and arrived >= 3 and dropped >= arrived, f"{arrived} SYNs arrived on the uplink, {left} left the border; the guard dropped {dropped}")
             border_chain_off(alpha, "guard")
-            seen = forged_round("forged-open")
+            arrived, left = forged_round("forged-open")
             border_table_back(alpha)
-            control("E30 without the border guard the forged SYNs go on to a backend", seen >= 1, f"{seen} SYNs left the border")
+            control("E30 without the border guard the forged SYNs go on to a backend", left >= 1, f"{arrived} SYNs arrived, {left} left the border")
             served = by_node(requests(URL4, 10, C4))
             fact("E31 the real client is served after the guard is back", "FAILED" not in served, f"{served}")
             print("EDGE_BORDER_GUARD_OK")

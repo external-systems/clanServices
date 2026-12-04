@@ -144,8 +144,11 @@ _: {
         rc_id, out_id = login(alpha, KEY["one"], "rb-one", one_port, "id")
         verdict("B05 the instance sshd runs no command of the client's", "uid=" not in out_id, f"rc={rc_id} {out_id.strip()[:80]!r}")
         alpha.execute("(timeout 8 ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L 9922:127.0.0.1:22 one-builder </dev/null >/dev/null 2>/tmp/forward.err &) ; sleep 4")
-        rc_forward, _ = alpha.execute("timeout 3 bash -c 'echo > /dev/tcp/127.0.0.1/9922'")
-        verdict("B06 the instance sshd forwards no port", rc_forward != 0, f"connect rc={rc_forward}; {alpha.execute('cat /tmp/forward.err')[1].strip()[-160:]!r}")
+        # the client's own listener opens; the server must relay nothing:
+        # the machine sshd behind it would greet with "SSH-"
+        _, banner = alpha.execute("timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9922 && head -c 4 <&3' 2>/dev/null")
+        refused = alpha.execute("cat /tmp/forward.err")[1].strip()
+        verdict("B06 the instance sshd forwards no port", "SSH-" not in banner and "prohibited" in refused, f"through the forward: {banner!r}; ssh said {refused[-120:]!r}")
         put(alpha, "/tmp/b05.nix", drv("b05", "echo still-builds > $out"))
         rc, said, content = offload(alpha, "/tmp/b05.nix")
         control("B05/B06 the same connection serves a build", rc == 0 and content == "still-builds", f"rc={rc} {said}")

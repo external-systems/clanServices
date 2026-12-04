@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""floating-ip providers (PROTOTYPE, round 3, specs/floating-ip.md section 5).
+"""floating-ip providers (specs/floating-ip.md section 5).
 
 One program per provider, same contract:
 

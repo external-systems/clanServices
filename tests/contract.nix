@@ -46,6 +46,9 @@
       "DP-B1" = ["B10" "B11"];
       "DP-B3" = ["B20" "B21" "B22"];
     };
+    "services/floating-ip/tests/vm/default.nix" = {
+      "DP-K22" = ["F01" "F02" "F03" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
+    };
     "lib/kube-cluster/tests/vm/edge.nix" = {
       "DP-F23" = ["E01" "E02" "E03"];
       "DP-F24" = ["E10" "E11" "E12" "E13"];

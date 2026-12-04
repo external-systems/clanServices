@@ -1,0 +1,118 @@
+{
+  module,
+  edgeModule,
+  exportInterfaces,
+  clanLib,
+  lib,
+  ...
+}: let
+  machineConfigs = lib.genAttrs ["b1" "b2" "n3"] (_: {
+    nixpkgs.hostPlatform = "x86_64-linux";
+    services.openssh.enable = true;
+  });
+  baseInventory.instances = {
+    edge = {
+      module.name = "edge";
+      module.input = "self";
+      roles.border = {
+        settings = {
+          uplink = "uplink";
+          gateway4 = "203.0.113.1";
+          entries.web = {
+            kind = "floating";
+            addresses = ["198.51.100.10/32"];
+          };
+        };
+        machines.b1.settings.entries.fixed.addresses = ["198.51.100.32/28"];
+        machines.b2 = {};
+      };
+      roles.backend.machines.n3.settings = {
+        asn = 4200000003;
+        endpoint = "192.0.2.3";
+      };
+    };
+    web-ip = {
+      module.name = "floating-ip";
+      module.input = "self";
+      roles.candidate = {
+        settings = {
+          entry = "web";
+          addresses = ["198.51.100.10"];
+        };
+        machines.b1.settings.target = "101";
+        machines.b2.settings.target = "102";
+      };
+    };
+  };
+  mkEvaled = inventory:
+    clanLib.clan {
+      self = {};
+      # the edge fixture holds the borders' public keys
+      directory = ../../edge/tests/fixtures;
+      inherit exportInterfaces inventory;
+      machines = machineConfigs;
+      modules = {
+        edge = edgeModule;
+        floating-ip = module;
+      };
+    };
+  configsOf = inventory: lib.mapAttrs (_: machine: machine.config) (mkEvaled inventory).config.nixosConfigurations;
+  base = configsOf baseInventory;
+  with' = patch: configsOf (lib.recursiveUpdate baseInventory patch);
+  failedAssertion = config: needle: lib.any (item: !item.assertion && lib.hasInfix needle item.message) config.assertions;
+  unit = config: config.systemd.services.floating-ip-web-ip;
+  exported = builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "floating-ip" && scope.machineName == "b1") (mkEvaled baseInventory).config.exports));
+in {
+  # One whole configuration evaluates clean (DP-T5).
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [base.b1 base.b2];
+
+  # DP-K22: a decider per candidate; the provider's credentials are a
+  # clan var handed over as files, never an argument.
+  test_decider = {
+    expr = {
+      b1 = (unit base.b1).serviceConfig.Restart;
+      notOnBackend = base.n3.systemd.services ? floating-ip-web-ip;
+      credentials = map (entry: builtins.head (lib.splitString ":" entry)) (unit base.b1).serviceConfig.LoadCredential;
+      generator = base.b1.clan.core.vars.generators ? floating-ip-web-ip-credentials;
+      shared = base.b1.clan.core.vars.generators.floating-ip-web-ip-credentials.share;
+      robot = map (entry: builtins.head (lib.splitString ":" entry)) (unit (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1).serviceConfig.LoadCredential;
+    };
+    expected = {
+      b1 = "always";
+      notOnBackend = false;
+      credentials = ["token"];
+      generator = true;
+      shared = true;
+      robot = ["password" "user"];
+    };
+  };
+
+  # The export the kube services render the Lease from.
+  test_export = {
+    expr = {inherit (exported.floating_ip) instance lease candidates entry addresses provider;};
+    expected = {
+      instance = "web-ip";
+      lease = "floating-ip-web-ip";
+      candidates = ["b1" "b2"];
+      entry = "web";
+      addresses = ["198.51.100.10"];
+      provider = "hcloud";
+    };
+  };
+
+  # The eval errors.
+  test_assertions = {
+    expr = {
+      notBorder = failedAssertion (with' {instances.web-ip.roles.candidate.machines.n3.settings.target = "103";}).n3 "no border of an edge instance";
+      notFloating = failedAssertion (with' {instances.web-ip.roles.candidate.settings.entry = "fixed";}).b1 "is no 'floating' entry";
+      deadline = failedAssertion (with' {instances.web-ip.roles.candidate.settings.lease.renewDeadline = 20;}).b1 "renewDeadline";
+      clean = failedAssertion base.b1 "floating-ip/";
+    };
+    expected = {
+      notBorder = true;
+      notFloating = true;
+      deadline = true;
+      clean = false;
+    };
+  };
+}
