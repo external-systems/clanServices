@@ -212,6 +212,24 @@
     # the gateway's answers to a mapped pod address in (round 65; without
     # it the guard dropped them and pod IPv4 failed)
     clan._networkFacts.fabricInside = ["clat0"];
+    # ... and its pairs in the shared forward table (DP-H1), as the
+    # service's CLAT does: a node forwards only between declared links
+    clanServices.guards.forward = {
+      groups = {
+        clat = ["clat0"];
+        any = ["*"];
+      };
+      allow = [
+        {
+          from = "any";
+          to = "clat";
+        }
+        {
+          from = "clat";
+          to = "any";
+        }
+      ];
+    };
     # G5: an IPv6-only machine has IPv6 nameservers only. The fixture's
     # IPv4 nameserver goes; the plain resolver is the only one.
     networking.nameservers = lib.mkForce [resolver];

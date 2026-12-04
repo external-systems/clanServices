@@ -532,9 +532,12 @@ in {
                     f"before: {before}; after: {after}; taken: {taken!r}",
                 )
             finally:
-                isp.succeed("systemctl stop rogue-ra")
+                # The rogue sender shares the ISP's link-local address:
+                # its last advertisement (lifetime 0) withdraws the
+                # default router. The ISP's own sender announces again.
+                isp.succeed("systemctl stop rogue-ra; systemctl restart radvd")
             # the default route and the delegation still work
-            assert client.execute(f"ping -6 -c 1 -W 3 {ISP}")[0] == 0, "IPv6 from a LAN host to the ISP after the forged advertisement"
+            client.wait_until_succeeds(f"ping -6 -c 1 -W 3 {ISP}", timeout=90)
 
         with subtest("wan: a declared WAN port answers; its neighbour, odd ICMP types and an echo flood do not"):
             router.succeed("systemctl start wanport.service")

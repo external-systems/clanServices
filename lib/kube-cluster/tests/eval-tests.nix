@@ -199,6 +199,11 @@
           baseManifest
           ;
         kubenixSrc = inputs.kubenix;
+        # the guard policies as the services pass them (DP-K10)
+        guardPolicies = kube.render.mkGuardPolicies {
+          inherit manifestLabels;
+          offLimits = ["2001:db8:a1:0:64::/96"];
+        };
         profile = kube.render.mkCiliumValues {
           inherit settings transportFacts instanceName;
           k8sServiceHost = "kubeapi-test.example.org";
@@ -774,14 +779,19 @@ in {
   # outsidePolicy = false renders no policy.
   test_outsidePolicy = let
     policy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods";
-    off = builtins.fromJSON (mkTestBundleWith {outsidePolicy = false;} baseSettings).json;
+    noOutside = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      outsidePolicy = false;
+    };
+    offBundle = mkTestBundleWith {guardPolicies = noOutside;} baseSettings;
+    off = builtins.fromJSON offBundle.json;
   in {
     expr = {
       inherit (policy) apiVersion;
       inherit (policy.spec) ingressDeny enableDefaultDeny;
       selector = policy.spec.endpointSelector.matchExpressions;
       apiserver = (findObj "Deployment" "clustermesh-apiserver").spec.template.metadata.labels."clan.lol/outside";
-      offRendersNone = lib.all (o: o.kind != "CiliumClusterwideNetworkPolicy") off;
+      offRendersNone = lib.all (o: o.metadata.name != "clan-outside-to-pods") off;
     };
     expected = {
       apiVersion = "cilium.io/v2";
@@ -804,6 +814,56 @@ in {
       ];
       apiserver = "allow";
       offRendersNone = true;
+    };
+  };
+
+  # DP-K7, DP-K10, DP-K17: the guard policies are one list with two
+  # forms: an API object in the bundle and a whole object for a file on
+  # every node. No pod sends to a cloud's metadata address or to a range
+  # another service marks as off limits; `outsideIngress.policy = false`
+  # never removes that one.
+  test_guardPolicies = let
+    policies = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      offLimits = ["2001:db8:a1:0:64::/96"];
+    };
+    files = map kube.render.guardPolicyObject policies;
+    offLimits = findObj "CiliumClusterwideNetworkPolicy" "clan-pods-off-limits";
+    withoutOutside = kube.render.mkGuardPolicies {
+      inherit manifestLabels;
+      outsidePolicy = false;
+    };
+  in {
+    expr = {
+      names = map (policy: policy.name) policies;
+      files = map (object: {inherit (object) apiVersion kind;} // {inherit (object.metadata) name;}) files;
+      # the file and the API object say the same
+      sameSpec = (lib.findFirst (object: object.metadata.name == "clan-pods-off-limits") null files).spec == offLimits.spec;
+      inherit (offLimits.spec) egressDeny enableDefaultDeny endpointSelector;
+      alwaysThere = map (policy: policy.name) withoutOutside;
+    };
+    expected = {
+      names = ["clan-outside-to-pods" "clan-pods-off-limits"];
+      files = [
+        {
+          apiVersion = "cilium.io/v2";
+          kind = "CiliumClusterwideNetworkPolicy";
+          name = "clan-outside-to-pods";
+        }
+        {
+          apiVersion = "cilium.io/v2";
+          kind = "CiliumClusterwideNetworkPolicy";
+          name = "clan-pods-off-limits";
+        }
+      ];
+      sameSpec = true;
+      egressDeny = [{toCIDR = ["169.254.169.254/32" "fd00:ec2::254/128" "2001:db8:a1:0:64::/96"];}];
+      enableDefaultDeny = {
+        ingress = false;
+        egress = false;
+      };
+      endpointSelector = {};
+      alwaysThere = ["clan-pods-off-limits"];
     };
   };
 
@@ -2198,7 +2258,7 @@ in {
     };
     expected = {
       etcSource = "/nix/store/fake-bundle.yaml";
-      after = ["k3s.service"];
+      after = ["k3s.service" "kube-cluster-test-image-digest-aliases.service"];
       requires = ["k3s.service"];
       restartTriggers = ["/nix/store/deployed-bundle.yaml"];
       Type = "oneshot";

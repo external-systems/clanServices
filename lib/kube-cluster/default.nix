@@ -215,6 +215,8 @@ in {
     inherit
       (bundle)
       mkBundle
+      mkGuardPolicies
+      guardPolicyObject
       mkLBService
       mkCoreDNSResources
       normalizeDoc

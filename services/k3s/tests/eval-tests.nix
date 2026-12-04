@@ -1015,12 +1015,21 @@ in {
         # D40 (G11): bounded retries; a changed deployed bundle re-runs it
         && u.unitConfig.StartLimitBurst == 12
         && u.restartTriggers == [alphaTransport.environment.etc."clan-bootstrap/k3s/bundle.yaml".source]
-        && u.after == ["k3s.service"];
+        # R6-2: after this node's images are imported and tagged
+        && u.after == ["k3s.service" "kube-cluster-k3s-image-digest-aliases.service"];
       noManifests = alphaTransport.services.k3s.manifests == {};
       noCharts = alphaTransport.services.k3s.charts == {};
       agentNoBundle = !(gammaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml");
       agentNoUnit = !(gammaTransport.systemd.services ? k3s-k3s-bootstrap-apply);
-      nonInitServerNoUnit = !(betaTransport.systemd.services ? k3s-k3s-bootstrap-apply);
+      # DP-K10: every server applies the bundle on its own deploy, and
+      # keeps and proves the guards on a timer; every node holds the
+      # guard policies as files
+      everyServerApplies = betaTransport.systemd.services ? k3s-k3s-bootstrap-apply && betaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml";
+      guardsTimer = map (node: node.systemd.timers ? k3s-k3s-guards) [alphaTransport betaTransport gammaTransport];
+      policyFiles = map (node: {
+        unit = node.systemd.services ? k3s-k3s-static-policies;
+        directory = lib.elem "d /var/lib/clan-cnp 0755 root root -" node.systemd.tmpfiles.rules;
+      }) [alphaTransport betaTransport gammaTransport];
     };
     expected = {
       bundleEtc = true;
@@ -1030,7 +1039,15 @@ in {
       noCharts = true;
       agentNoBundle = true;
       agentNoUnit = true;
-      nonInitServerNoUnit = true;
+      everyServerApplies = true;
+      # servers alpha and beta; gamma is an agent
+      guardsTimer = [true true false];
+      policyFiles =
+        lib.genList (_: {
+          unit = true;
+          directory = true;
+        })
+        3;
     };
   };
 

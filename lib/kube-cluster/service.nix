@@ -712,6 +712,21 @@
 
       manifestLabels = kube.render.mkManifestLabels {inherit instanceName;};
 
+      # DP-K7: what other services mark as off limits for pods (a NAT64
+      # translator's /96, a router's zones that are no part of the
+      # fabric), on any machine of the clan
+      offLimits = lib.unique (
+        lib.concatMap (value: (value.nat_gateway.offLimits or []) ++ (value.router.offLimits or [])) (
+          lib.attrValues (clanLib.selectExports (scope: lib.elem scope.serviceName ["nat-gateway" "router"]) exports)
+        )
+      );
+      # The guard policies: a file on every node and an API object
+      # (DP-K1, DP-K10)
+      guardPolicies = kube.render.mkGuardPolicies {
+        inherit manifestLabels offLimits;
+        outsidePolicy = settings.outsideIngress.policy;
+      };
+
       # The kubenix bootstrap bundle (D26 layer 2, D40). Evaluated only
       # for the clusterInit node when bootstrap.apply is on.
       bundle = kube.render.mkBundle {
@@ -733,7 +748,7 @@
         k8sServicePort = haproxyKubeapiPort;
         bgp = dp.bgpBundle;
         mesh = meshResolved;
-        outsidePolicy = settings.outsideIngress.policy;
+        inherit guardPolicies;
         # D78: who may reach a Service front. The default ranges of a
         # Service without its own are the least: every member's node
         # addresses and the pod CIDRs. A Service may name more, inside
@@ -1477,14 +1492,38 @@
           }
         ))
 
-        # The bootstrap bundle + apply oneshot on the clusterInit node
-        # only (D40). bootstrap.apply = false is the day-2 off-ramp.
-        (lib.mkIf (modeActive && isInit && settings.bootstrap.apply) (
+        # DP-K1, DP-K10: the guard policies as files, on every node
+        (lib.mkIf modeActive (
+          kube.nixos.mkStaticPolicies {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            directory = ciliumLib.staticPolicyPath;
+            policies =
+              map (policy: {
+                inherit (policy) name;
+                object = kube.render.guardPolicyObject policy;
+              })
+              guardPolicies;
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+          }
+        ))
+
+        # The bootstrap bundle and its apply oneshot on EVERY server
+        # (D40, DP-K10): each applies the bundle of its own generation
+        # on its own deploy, so the guards do not depend on one machine.
+        # A timer on each restores what is absent and proves the guards
+        # (DP-K11). bootstrap.apply = false is the day-2 off-ramp.
+        (lib.mkIf (modeActive && isServer && settings.bootstrap.apply) (
           kube.mkBootstrapApply {
             inherit config pkgs instanceName kubeconfigPath;
             namePrefix = name;
             inherit (distro) serverUnit;
             bundle = bundle.path;
+            verifyAdmission = settings.nodePorts.admission;
+            guardFiles = map (policy: "${ciliumLib.staticPolicyPath}/${policy.name}.yaml") guardPolicies;
           }
         ))
 

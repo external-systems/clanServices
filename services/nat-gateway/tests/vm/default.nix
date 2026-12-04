@@ -728,18 +728,21 @@ in {
             # the allowlist goes, the masquerade of the same table stays
             gw1.succeed("nft flush chain inet nat64 to_translator")
             try:
-                # the allowlist alone is gone: the translator's answers to
-                # a source that is not declared are still refused
-                before = counted(gw1, "nat64-return-undeclared")
-                outsider.fail(f"ping -c2 -W1 {G1.server}")
-                assert counted(gw1, "nat64-return-undeclared") == before + 2
-                gw1.succeed("nft flush chain inet nat64 from_translator")
-                # DP-G1: the allowlist inside the namespace refuses it still
+                # Layer 2 (DP-G1): the host's allowlist is gone; the one
+                # inside the namespace refuses the outsider's request.
                 inside = guard(gw1, "nat64")["guard-undeclared"]
                 outsider.fail(f"ping -c2 -W1 {G1.server}")
-                assert guard(gw1, "nat64")["guard-undeclared"] == inside + 2
-                # without that one too, the NixOS chain alone lets it pass
+                assert guard(gw1, "nat64")["guard-undeclared"] == inside + 2, guard(gw1, "nat64")
+                # Layer 3: without that one too the request is translated,
+                # and the translator's answers to a source that is not
+                # declared are refused on the way back.
                 gw1.succeed("ip netns exec nat64 nft flush chain inet guard clients")
+                before = counted(gw1, "nat64-return-undeclared")
+                outsider.fail(f"ping -c2 -W1 {G1.server}")
+                assert counted(gw1, "nat64-return-undeclared") == before + 2, counted(gw1, "nat64-return-undeclared")
+                # The negative proof: with the third layer gone as well,
+                # the NixOS forward chain alone lets the outsider through.
+                gw1.succeed("nft flush chain inet nat64 from_translator")
                 outsider.succeed(f"ping -c2 -W2 {G1.server}")
             finally:
                 gw1.succeed("systemctl restart nftables.service nat64-jool.service")

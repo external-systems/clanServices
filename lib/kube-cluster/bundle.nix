@@ -612,6 +612,51 @@ in rec {
     };
   };
 
+  # DP-K17: a cloud's metadata service answers every sender on the
+  # link. A pod with the host's network reaches it (a cloud driver
+  # needs it); no other pod does.
+  metadataAddresses = ["169.254.169.254/32" "fd00:ec2::254/128"];
+
+  # The guards that live twice (DP-K1, DP-K10): as a file on every node,
+  # in Cilium's static policy directory (it holds with no API object,
+  # and nobody deletes it through the API), and as an API object in the
+  # bundle (visible, with the cluster's labels). One list renders both.
+  #   - clan-outside-to-pods (D78): no pod takes the outside unless
+  #     labelled;
+  #   - clan-pods-off-limits (DP-K7, DP-K17): no pod sends to a cloud's
+  #     metadata address, nor to a range another service marks as off
+  #     limits (a NAT64 translator's /96, a router's zones that are no
+  #     part of the fabric). A pod with the host's network is the host,
+  #     not a pod: it is not selected.
+  mkGuardPolicies = {
+    manifestLabels,
+    outsidePolicy ? true,
+    offLimits ? [],
+  }:
+    lib.optional outsidePolicy ({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels;})
+    ++ [
+      {
+        name = "clan-pods-off-limits";
+        metadata.labels = manifestLabels;
+        spec = {
+          description = "No pod sends to a cloud's metadata address or to a range that a clan service marks as off limits for pods.";
+          endpointSelector = {};
+          enableDefaultDeny = {
+            ingress = false;
+            egress = false;
+          };
+          egressDeny = [{toCIDR = lib.unique (metadataAddresses ++ offLimits);}];
+        };
+      }
+    ];
+  # one guard policy as a whole object: the content of its file on a node
+  guardPolicyObject = policy: {
+    apiVersion = "cilium.io/v2";
+    kind = "CiliumClusterwideNetworkPolicy";
+    metadata = policy.metadata // {inherit (policy) name;};
+    inherit (policy) spec;
+  };
+
   # SPEC.md D79: rke2's CIS profile puts a NetworkPolicy in kube-system
   # that admits pods of kube-system only, so a ClusterMesh peer could
   # not reach the clustermesh-apiserver. This policy adds exactly the
@@ -1139,8 +1184,9 @@ in rec {
     # exposure, replicas, VIPs, published endpoints, and peer configs.
     # Always non-null — every cluster runs the apiserver from first boot.
     mesh,
-    # D78: render the outside-to-pods policy (outsideIngress.policy)
-    outsidePolicy ? true,
+    # The guard policies (mkGuardPolicies): the same list every node
+    # holds as files
+    guardPolicies ? [],
     # D78: who may reach a Service front, { defaults; allowed; } (the
     # members and pods; also the fabric origins and
     # nodePorts.allowedSources); null renders no admission policy
@@ -1282,9 +1328,9 @@ in rec {
               inherit (settings.coredns) rewrites;
             })
           ]
-          # D78: pods refuse the outside unless labelled
-          ++ lib.optional outsidePolicy {
-            ciliumClusterwideNetworkPolicies.clan-outside-to-pods = mkOutsidePolicyResource {inherit manifestLabels;};
+          # D78, DP-K7, DP-K17: the guard policies, also as API objects
+          ++ lib.optional (guardPolicies != []) {
+            ciliumClusterwideNetworkPolicies = lib.listToAttrs (map (policy: lib.nameValuePair policy.name {inherit (policy) metadata spec;}) guardPolicies);
           }
           # D79: under rke2's CIS profile the default NetworkPolicy of
           # kube-system admits that namespace only; the ClusterMesh API

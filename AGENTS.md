@@ -34,10 +34,13 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   G26–G27), their
   Python helpers (health check, CLAT follower, prefix hook) and the
   fixed names (`names.nix`). One translator, one CLAT and one router per
-  machine; the services assert it. It also holds the fixture suites
-  (`tests/vm/*.nix`, registered in its `flake-module.nix`): the WAN link, IPv6-only hosts and clusters behind a
-  provider's NAT64 and DNS64, `<distro>-clat` and `nat-gateway-kube`,
-  which run on the services (`k3s-clat-mapped` keeps its fixtures). Our
+  machine; the services assert it. It also holds suites
+  (`tests/vm/*.nix`, registered in its `flake-module.nix`): dual WAN
+  (frozen) and the WAN link on fixtures; `netif-v6only`, `<distro>-clat`,
+  `nat-gateway-kube` and `router-kube` on the services' code (the
+  provider of `netif-v6only` is the service's translator, its machines
+  run the service CLAT in `provider` mode). Only `k3s-clat-mapped`
+  keeps a fixture CLAT. Our
   own DNS64 is removed (`specs/gateway.md` G4). A new design
   question starts as a probe (a throwaway suite that prints `FINDING`
   lines) and ends as assertions in a real suite. `checks.clat-follow`

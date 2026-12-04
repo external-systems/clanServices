@@ -13,6 +13,64 @@
 # live TLS dir (K10: rke2 then refuses to start; rotation is
 # `rke2 certificate rotate-ca`).
 {lib, ...}: {
+  # DP-K1, DP-K10: the guard policies as files in Cilium's static policy
+  # directory, on every node. The agent mounts the directory read-only
+  # (type Directory: without it the agent does not start, so a node
+  # never runs pods without its guards) and loads every policy file in
+  # it. Real files, written by a rename: the agent sees this mount only
+  # and must never read half a file.
+  mkStaticPolicies = {
+    pkgs,
+    namePrefix,
+    directory,
+    # [{ name; object; }]
+    policies,
+    # the distro unit of this node
+    runtimeUnit,
+  }: let
+    unitName = "${namePrefix}-static-policies";
+    files =
+      map (policy: {
+        inherit (policy) name;
+        file = pkgs.writeText "${policy.name}.yaml" (builtins.toJSON policy.object);
+      })
+      policies;
+  in {
+    systemd.tmpfiles.rules = ["d ${directory} 0755 root root -"];
+    systemd.services.${unitName} = {
+      description = "The cluster's guard policies as files for Cilium (DP-K10)";
+      wantedBy = [
+        "multi-user.target"
+        runtimeUnit
+      ];
+      before = [runtimeUnit];
+      after = ["systemd-tmpfiles-setup.service"];
+      restartTriggers = map (entry: entry.file) files;
+      path = [pkgs.coreutils];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        set -eu
+        mkdir -p ${directory}
+        ${lib.concatMapStrings (entry: ''
+            install -m 0644 ${entry.file} ${directory}/.${entry.name}.new
+            mv -f ${directory}/.${entry.name}.new ${directory}/${entry.name}.yaml
+          '')
+          files}
+        # a guard that left the configuration leaves the directory
+        for file in ${directory}/clan-*.yaml; do
+          [ -e "$file" ] || continue
+          case "$(basename "$file")" in
+            ${lib.concatMapStringsSep "|" (entry: "${entry.name}.yaml") files}) ;;
+            *) rm -f "$file" ;;
+          esac
+        done
+      '';
+    };
+  };
+
   # The state beacon (SPEC.md D78, specs/design-kube.md §3.7): every
   # member answers one word on <node address>:<port> and closes:
   #   data    <dataDir>/server/db/etcd exists (a failed join leaves it

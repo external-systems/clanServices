@@ -933,11 +933,20 @@ in {
         # D40 (G11): bounded retries; a changed deployed bundle re-runs it
         && u.unitConfig.StartLimitBurst == 12
         && u.restartTriggers == [alphaTransport.environment.etc."clan-bootstrap/rke2/bundle.yaml".source]
-        && u.after == ["rke2-server.service"];
+        # R6-2: after this node's images are imported and tagged
+        && u.after == ["rke2-server.service" "kube-cluster-rke2-image-digest-aliases.service"];
       noManifests = alphaTransport.services.rke2.manifests == {};
       agentNoBundle = !(gammaTransport.environment.etc ? "clan-bootstrap/rke2/bundle.yaml");
       agentNoUnit = !(gammaTransport.systemd.services ? rke2-rke2-bootstrap-apply);
-      nonInitServerNoUnit = !(betaTransport.systemd.services ? rke2-rke2-bootstrap-apply);
+      # DP-K10: every server applies the bundle on its own deploy, and
+      # keeps and proves the guards on a timer; every node holds the
+      # guard policies as files
+      everyServerApplies = betaTransport.systemd.services ? rke2-rke2-bootstrap-apply && betaTransport.environment.etc ? "clan-bootstrap/rke2/bundle.yaml";
+      guardsTimer = map (node: node.systemd.timers ? rke2-rke2-guards) [alphaTransport betaTransport gammaTransport];
+      policyFiles = map (node: {
+        unit = node.systemd.services ? rke2-rke2-static-policies;
+        directory = lib.elem "d /var/lib/clan-cnp 0755 root root -" node.systemd.tmpfiles.rules;
+      }) [alphaTransport betaTransport gammaTransport];
     };
     expected = {
       bundleEtc = true;
@@ -946,7 +955,15 @@ in {
       noManifests = true;
       agentNoBundle = true;
       agentNoUnit = true;
-      nonInitServerNoUnit = true;
+      everyServerApplies = true;
+      # servers alpha and beta; gamma is an agent
+      guardsTimer = [true true false];
+      policyFiles =
+        lib.genList (_: {
+          unit = true;
+          directory = true;
+        })
+        3;
     };
   };
 
