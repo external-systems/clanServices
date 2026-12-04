@@ -556,9 +556,10 @@ in {
                 return code not in (7, 28), code
 
             try:
-                # what the tunnel is for: the entry address, the same way
-                answered, code = through_tunnel(V4, 80)
-                control("E70 the border reaches the entry address through the tunnel", answered, f"curl exit {code}")
+                # what the tunnel is for: a client's request for the entry
+                # address, which the border sends through it to beta
+                through = by_node(requests(URL4, 30, C4)).get("beta", 0)
+                control("E70 the tunnel carries a client's request for the entry address to the backend", through >= 1, f"{through} of 30 requests served by beta")
                 answered, code = through_tunnel(web4, 8080)
                 verdict("E73 the border reaches no pod by its own address through the tunnel, also one labelled for the outside", not answered, f"curl exit {code}")
                 answered, code = through_tunnel(plain4, 8080)

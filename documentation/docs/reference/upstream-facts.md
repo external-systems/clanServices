@@ -1021,3 +1021,8 @@ fabric and the IfState base existed. Each one is still relied on.
 - A ConfigMap is not restricted that way: with a Role that names it, a
   node reads and updates exactly that ConfigMap and no other (suite
   `floating-ip`, F01, F03). The `floating-ip` lock is such a ConfigMap.
+- With the kubelet's graceful node shutdown a pod that was ended at a
+  planned shutdown stays as `Failed` ("Pod was terminated in response
+  to imminent node shutdown") until the pod garbage collector takes it.
+  `cilium status` reports the old operator pod as an error until then
+  (suite `k3s-modes`, the full run of part 2).

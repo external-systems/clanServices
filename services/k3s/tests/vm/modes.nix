@@ -268,6 +268,12 @@ in {
             timeout=900,
         )
         alpha.wait_until_succeeds("kubectl wait --for=condition=Ready node/alpha --timeout=120s", timeout=300)
+        # The kubelet ended every pod before the planned shutdown (the
+        # kube drain). Such a pod stays as `Failed` until the cluster's
+        # pod garbage collection takes it, and `cilium status` counts
+        # the old operator pod as an error: remove them, as the
+        # collector would.
+        alpha.succeed("kubectl delete pods -A --field-selector status.phase=Failed --ignore-not-found --wait=false")
         alpha.wait_until_succeeds("KUBECONFIG=${kubeconfig} cilium status --wait --wait-duration 10s", timeout=300)
     ${indent "    " ''
       # the leaf is on the fabric: FRR, both sessions to the spine, node addresses both ways
