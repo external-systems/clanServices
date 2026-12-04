@@ -391,7 +391,7 @@
     adjacencyPortGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-port";
     adjacencyTransfer4GeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-transfer4";
     adjacencyTransfer6GeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-transfer6";
-    # D77 (design §3.9): a key pair per adjacency end (same name on both
+    # D77: a key pair per adjacency end (same name on both
     # ends, each machine's own store) and a preshared key per adjacency
     # (shared by its two ends only)
     adjacencyKeyGeneratorName = remoteName: "${adjacencyGeneratorBase remoteName}-key";
@@ -784,7 +784,7 @@
         then fabricPoolVips
         else [];
     in {
-      # D77 (design §3.11): every member's loopback is consumed by its
+      # D77: every member's loopback is consumed by its
       # pool (a host route out of it), not one by one, so a member that
       # joins changes only its spines. What a member may originate (a
       # spine's import from a leaf) stays exact.
@@ -1147,7 +1147,7 @@
         contractBeyondPools
       );
 
-    # D77 (O1, design §3.4): transit tunnels. Declared on the owner
+    # D77 (O1): transit tunnels. Declared on the owner
     # (`border.transit.<upstream>`); the upstream end is derived, as
     # spine pairs are.
     transitOf = name: let
@@ -1441,7 +1441,7 @@
       pkgs,
       ...
     }: let
-      # D77 (design §3.9): every WireGuard link (an adjacency or a
+      # D77: every WireGuard link (an adjacency or a
       # transit tunnel) has a key pair per end and a preshared key. The
       # key generator has the same name on both ends, in each machine's
       # own store; the preshared key is shared by the two ends only. A
@@ -1547,7 +1547,7 @@
                 state = "up";
                 inherit (adjacency) mtu;
               };
-              # D75 (design §3.8): a fabric link takes no redirect, no
+              # D75: a fabric link takes no redirect, no
               # source route and no router advertisement. The netif
               # baseline (N47) on the link itself, so IfState restores
               # it on every apply. No `rp_filter`: the design does not
@@ -1570,7 +1570,7 @@
           })
           adjacencies
         )
-        # D77 (design §3.4): a transit tunnel has no address, no BGP
+        # D77: a transit tunnel has no address, no BGP
         # and no transfer prefix: it is a link outside the fabric
         // lib.listToAttrs (
           map (transit: {
@@ -1881,7 +1881,7 @@
       # What the upstream end never lets into a tunnel as a source: the
       # fabric's addresses, everything any member may originate or
       # consume (pods, Services, VIPs), and the owners' prefixes. Cilium
-      # maps a source address to an identity (design §9 A9).
+      # maps a source address to an identity (specs/routed-fabric.md A9).
       ours = lib.unique (
         fabricAddresses."4"
         ++ fabricAddresses."6"

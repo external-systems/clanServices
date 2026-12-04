@@ -566,7 +566,7 @@
 
       # --- Per-node kube-apiserver / supervisor load balancer -------
       # EVERY node runs a local haproxy whose fronts bind loopback only
-      # (D76, specs/design-kube.md §3.6). The kubeapi FQDN resolves to
+      # (D76, specs/kube.md). The kubeapi FQDN resolves to
       # loopback via /etc/hosts, so the kubelet bootstrap, Cilium's API
       # endpoint (k8sServiceHost) and every joining server/agent all go
       # through the local LB, which balances across the servers' node
@@ -1423,7 +1423,7 @@
           networking = {
             nftables = {
               enable = true;
-              # L1 (specs/design-kube.md §3.3): the cluster's pods and
+              # L1 (specs/kube.md): the cluster's pods and
               # Services are reached over the fabric's links, the pod
               # links, or a link whose owner declared it inside
               # (`clan.networkFacts.fabricInside`: a translator's link, a
@@ -1456,7 +1456,7 @@
                 map (iface: ''iifname "${iface}" accept'') transportInterfaces
                 ++ ["meta mark and 0x0f00 == 0x0200 accept"]
               );
-              # D76 (specs/design-kube.md §3.2): neither the fabric links
+              # D76 (specs/kube.md): neither the fabric links
               # (routed-fabric has no option to trust one, D75) nor
               # Cilium's host links are trusted. The cluster opens its own
               # ports only, by source, from one matrix
@@ -1538,7 +1538,7 @@
           # no network unit to start (T3), and `after` orders without
           # requiring. Every server line leaves from this node's fabric
           # address (`source`), which IfState creates on the fabric
-          # loopback (specs/target-design.md §3), so ordering after it
+          # loopback (specs/data-plane-contract.md), so ordering after it
           # makes the first health checks find it. Until the fabric
           # carries the address a backend is DOWN, then UP, with no
           # restart.

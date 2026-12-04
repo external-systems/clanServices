@@ -395,7 +395,7 @@ in {
     };
 
     # Who reaches a pod from outside the cluster (SPEC.md D78,
-    # specs/design-kube.md §3.4).
+    # specs/kube.md).
     outsideIngress = {
       policy = lib.mkOption {
         type = lib.types.bool;
@@ -414,7 +414,7 @@ in {
     };
 
     # Who reaches a Service front (a LoadBalancer address or a NodePort)
-    # from outside the cluster (SPEC.md D78, specs/design-kube.md §3.5).
+    # from outside the cluster (SPEC.md D78, specs/kube.md).
     nodePorts = {
       allowedSources = lib.mkOption {
         type = lib.types.listOf ip.types.cidr;

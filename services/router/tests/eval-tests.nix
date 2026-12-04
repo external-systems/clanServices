@@ -334,7 +334,7 @@ in {
       home = ["enp2s0"];
     };
   };
-  # O7 (specs/design-gateway.md §3.5): the router's links are forward
+  # O7 (specs/gateway.md): the router's links are forward
   # links, judged by its own table, on a router that is a CLAT host too
   test_forwardLinks = {
     expr = lib.sort lib.lessThan base.clan.networkFacts.forwardLinks;
@@ -419,7 +419,7 @@ in {
       startLimit = 0;
     };
   };
-  # G31 (design §3.9 f point 2): no boot marker and no `systemd-run`; a
+  # G31 (specs/routed-fabric.md f point 2): no boot marker and no `systemd-run`; a
   # static timer runs the hook once after the boot window
   test_hookRecheckTimer = {
     expr = {
@@ -467,7 +467,7 @@ in {
     };
   };
   # G10: a router without a resolver address renders no CoreDNS
-  # G29 (design §3.9 a): one value renders both firewalls. For every
+  # G29 (specs/routed-fabric.md a): one value renders both firewalls. For every
   # router link the NixOS firewall opens exactly the offered ports, and
   # the router's table accepts each of them on that link (DNS on the
   # zone's address, every other port by an `offered on` rule).
@@ -621,7 +621,7 @@ in {
       table = true;
     };
   };
-  # G29 (design §3.9 e): ICMP by type; an echo flood meets its rate ahead
+  # G29 (specs/routed-fabric.md e): ICMP by type; an echo flood meets its rate ahead
   # of the connection tracking; no redirects (the netif baseline, N47).
   test_icmpAndRedirects = let
     at = needle: lib.stringLength (builtins.head (lib.splitString needle table));

@@ -46,7 +46,7 @@ STATE = config["state"]
 BEACON = config["beacon"]
 JOOL = ["ip", "netns", "exec", config["netns"], "jool", "-i", "default"]
 POOL_EVERY = 10
-# The namespace's default-deny table (specs/design-gateway.md §3.7): a
+# The namespace's default-deny table (specs/gateway.md): a
 # gateway without it is not healthy. The Jool unit loads it; the check
 # asks for that at most every GUARD_RETRY seconds.
 GUARD = ["ip", "netns", "exec", config["netns"], "nft", "list", "table", "inet", config["guard"]]

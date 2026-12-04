@@ -175,7 +175,7 @@
     # a listener on the node itself: it answers with the source address
     # it saw, so the test can tell whether pod to node was masqueraded
     networking.firewall.allowedTCPPorts = [8099];
-    # specs/design-gateway.md R12: name the IPv4 packets that arrive on
+    # specs/gateway.md R12: name the IPv4 packets that arrive on
     # clat0 for no flow of the host (`clat-unsolicited`), from boot on.
     # It logs only; the CLAT's own table drops them after it.
     networking.nftables.tables.clat-probe = lib.mkIf service {

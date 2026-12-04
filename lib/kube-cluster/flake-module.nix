@@ -11,6 +11,10 @@ in {
   # (`clan.imports`), and the eval-test throwaway clans import it too.
   clan.imports = [kube.fleetChecksModule];
 
+  # DP-E1: the same checks for every consumer. In the fleet's flake:
+  #   clan.imports = [inputs.clanServices.lib.fleetChecksModule];
+  flake.lib.fleetChecksModule = kube.fleetChecksModule;
+
   perSystem = {pkgs, ...}: {
     nix-unit.tests.kube-cluster = import ./tests/eval-tests.nix {
       inherit lib inputs pkgs;

@@ -38,7 +38,7 @@
   ];
 
   # The bundle: everything netif applies for one generation, as one
-  # store path (specs/netif.md N51; specs/design-netif.md §3.1). Its
+  # store path (specs/netif.md N51; specs/netif.md). Its
   # path changes exactly when something netif applies changes.
   bundle = pkgs.linkFarm "netif-bundle" (
     [

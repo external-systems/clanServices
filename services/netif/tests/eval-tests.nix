@@ -452,7 +452,7 @@
       }
     );
   kamOf = eval: eval.config.nixosConfigurations.kamrui-h1.config;
-  # kamrui-h1 with extra links in its home-net instance (design §3.9)
+  # kamrui-h1 with extra links in its home-net instance
   kamWithLinks = links:
     kamOf (mkEvaled (lib.recursiveUpdate baseInventory {
       instances.home-net.roles.default.machines.kamrui-h1.settings.links = links;
@@ -471,7 +471,7 @@
   };
   hotplugKam = kamOf (withKamrui {clanServices.netif.hotplug.interfaces = ["^enx"];} baseInventory);
   hotplugLines = lib.splitString "\n" hotplugKam.clanServices.netif.bundle.entries."dhcpcd-hotplug.conf".text;
-  # N49: evaluation checks (design §3.9).
+  # N49: evaluation checks.
   e1 = link: failedAssertion (kamWithLinks {gw = {interface = "enp9s0";} // link;}) "outside its static subnets";
   e2 = route:
     failedAssertion (kamWithLinks {
@@ -2370,7 +2370,7 @@ in {
     };
   };
 
-  # N51: netif-apply, the one transaction (specs/design-netif.md §3.1,
+  # N51: netif-apply, the one transaction (specs/netif.md,
   # §3.2). The manifest names only what netif declared (I5).
   transaction = {
     # DP-N1, DP-N2, DP-N10: guard roles. The link that holds the deploy

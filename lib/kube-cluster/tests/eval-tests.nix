@@ -757,7 +757,7 @@
     };
   };
 in {
-  # D78 (specs/design-kube.md §3.4): one clusterwide policy refuses
+  # D78 (specs/kube.md): one clusterwide policy refuses
   # `world` to every pod that is not labelled clan.lol/outside=allow
   # (itself or its namespace); the ClusterMesh API server is labelled;
   # outsidePolicy = false renders no policy.
@@ -2172,6 +2172,8 @@ in {
   test_fleetChecksCleanTreePasses = {
     expr = lib.mapAttrs (_: c: c.assertion) fleetChecksPass;
     expected = {
+      edge-entry-one-owner = true;
+      fleet-schema-versions = true;
       kube-cluster-meshed-cidr-overlap = true;
       kube-cluster-mesh-group-fabric = true;
       kube-cluster-mesh-group-uniformity = true;
@@ -2183,6 +2185,48 @@ in {
       kube-cluster-unique-bgp-asns = true;
       kube-cluster-unique-cilium-ids = true;
       kube-cluster-unique-names = true;
+    };
+  };
+
+  # DP-E1, DP-E2: a fleet whose machines carry exports of two schema
+  # versions does not evaluate; an entry address has one owner.
+  test_fleetCheckSchemaAndEntries = let
+    mixed = kube.mkFleetChecks clanLib {
+      "edge:a:border:b1".edge = {
+        schemaVersion = 1;
+        entries.web.addresses = ["203.0.113.0/28"];
+      };
+      "edge:b:border:b2".edge = {
+        schemaVersion = 2;
+        entries.other.addresses = ["203.0.113.8/29"];
+      };
+      "routed-fabric:mesh:leaf:b1".node_transport.schemaVersion = 1;
+    };
+    clean = kube.mkFleetChecks clanLib {
+      "edge:a:border:b1".edge = {
+        schemaVersion = 1;
+        entries.web.addresses = ["203.0.113.0/28"];
+      };
+      # the same instance on another border: one owner
+      "edge:a:border:b2".edge = {
+        schemaVersion = 1;
+        entries.web.addresses = ["203.0.113.0/28"];
+      };
+    };
+  in {
+    expr = {
+      versions = mixed.fleet-schema-versions.assertion;
+      names = lib.hasInfix "edge:b:border:b2: edge has schema version 2" mixed.fleet-schema-versions.message;
+      owners = mixed.edge-entry-one-owner.assertion;
+      cleanVersions = clean.fleet-schema-versions.assertion;
+      cleanOwners = clean.edge-entry-one-owner.assertion;
+    };
+    expected = {
+      versions = false;
+      names = true;
+      owners = false;
+      cleanVersions = true;
+      cleanOwners = true;
     };
   };
 
@@ -3762,7 +3806,7 @@ in {
     expected = [];
   };
 
-  # D76 (specs/design-kube.md §3.2): the matrix renders one rule per
+  # D76 (specs/kube.md): the matrix renders one rule per
   # row and family, by source, guarded by the fabric links and the local
   # pod links. A member without fabric links is refused.
   test_firewallRenderMatrix = let

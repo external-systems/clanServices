@@ -19,7 +19,7 @@
 # working control proves nothing, so a control that did not work fails
 # the suite as a gap does.
 #
-# The design and the invariants: specs/design-routed-fabric.md §2 and §6
+# The design and the invariants: specs/routed-fabric.md
 # (SPEC.md D73).
 {
   lib,
@@ -790,7 +790,7 @@ in {
             victim.wait_until_succeeds(f"ping -c 2 -W 2 {stable['rogue']['ipv4']}", timeout=60)
             fact("F29 the fabric works again after the lockdown", True)
 
-        # D77 (design §3.9, probes P3, P3b): every link has its own key
+        # D77 (specs/routed-fabric.md, probes P3, P3b): every link has its own key
         # pair per end and its own preshared key, held by its two ends
         # only. The behaviour that buys: one link's keys change and the
         # member's other links stay up (I16).

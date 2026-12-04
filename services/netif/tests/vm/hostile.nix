@@ -1,5 +1,5 @@
 # netif-hostile: hostile neighbours on the links of a netif machine
-# (specs/netif.md N46-N50; specs/design-netif.md §6). Hermetic: test
+# (specs/netif.md N46-N50; specs/netif.md). Hermetic: test
 # VLANs only, no real network.
 #
 #   gw        192.168.1.1, 2001:db8:1::1: the real gateway (VLAN 1)
@@ -30,7 +30,7 @@
 # the suite as a gap does (SPEC.md H19).
 #
 # `info(...)` lines report behaviour that a later step of the design
-# closes (specs/design-netif.md §8). Each names its step. That step
+# closes (specs/netif.md). Each names its step. That step
 # turns the line into a verdict; until then it never fails the suite.
 # `FINDING` lines record how the baseline reaches each link (P3, P10).
 {
@@ -236,7 +236,7 @@ in {
     import json
 
 
-    # a boot link of the VM that no instance declares (design §3.4
+    # a boot link of the VM that no instance declares (specs/routed-fabric.md
     # residual, closed by the transaction: N51)
     UNDECLARED_AT_BOOT = "eth0"
 
@@ -677,7 +677,7 @@ in {
         verdict("H20 no redirect and no source route on any link (declared, guest port, hot-plug, veth, bridge, WireGuard)", bad == "", f"links: {' '.join(links)}; not 0: {bad}")
         # I8: router advertisements only where declared. Allowed: `ral`,
         # hot-plug links, and links that exist before systemd-sysctl runs
-        # and that nobody declares (the measured residual of design §3.4:
+        # and that nobody declares (the measured residual of specs/routed-fabric.md:
         # `default` cannot reach them and the RA keys have no glob). `all`
         # has no effect on a link for IPv6.
         taking = {}

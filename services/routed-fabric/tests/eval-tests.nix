@@ -1805,7 +1805,7 @@ in {
         policy = true;
       };
     };
-    # D77 (design §3.4): a transit tunnel is its own link, outside the
+    # D77: a transit tunnel is its own link, outside the
     # fabric. The owner (spine-a) takes 0/0 on it and returns owned
     # replies by it; the upstream end (client, a leaf) is derived: it
     # routes the owned prefixes into it, takes only owned sources, and
@@ -2123,7 +2123,7 @@ in {
     };
     # D73 (I6): `access` is enforced on the spine. A client is sent no
     # pod and no Service route, so it may address neither.
-    # D77 (design §3.11): consumption by pool. A member that joins (admin,
+    # D77: consumption by pool. A member that joins (admin,
     # on spine-a only) changes its spine's rendering and nothing of
     # another leaf: not its FRR configuration, its WireGuard ACLs or its
     # guard table. A spine still imports each leaf's own addresses
@@ -2309,7 +2309,7 @@ in {
         graphEdges = 2;
       };
     };
-    # O7 (specs/design-gateway.md §3.5): the fabric's links are forward
+    # O7 (specs/gateway.md): the fabric's links are forward
     # links, judged by the guard table; a CLAT host leaves them to it
     test_fabricLinksAreForwardLinks = {
       expr = {
@@ -2363,7 +2363,7 @@ in {
         allocationNames;
       expected = true;
     };
-    # D77 (design §3.9, probe P3): a key pair per adjacency end and a
+    # D77 (specs/routed-fabric.md, probe P3): a key pair per adjacency end and a
     # preshared key per adjacency, for transit tunnels too. No machine
     # key: one link's keys rotate alone.
     test_keysPerLink = let
@@ -2972,7 +2972,7 @@ in {
         default = false;
       };
     };
-    # design §3.8: every fabric link takes no redirect, no source route,
+    # specs/routed-fabric.md: every fabric link takes no redirect, no source route,
     # no router advertisement; no rp_filter (it does not hold)
     test_linkSysctls = {
       expr = lib.unique (lib.mapAttrsToList (_: interface: interface.sysctl) (interfacesFor spine // interfacesFor client));

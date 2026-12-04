@@ -50,7 +50,7 @@
     ''
   );
   # What the router itself offers on each of its links: the one value
-  # both firewalls render from (specs/gateway.md G29, design §3.9 a). A
+  # both firewalls render from (specs/gateway.md G29 a). A
   # port here is accepted by the router's table and opened in the NixOS
   # firewall on that link; a packet must pass both (G25).
   zoneOf = link: lib.findFirst (zone: lib.elem link zone.interfaces) null (builtins.attrValues lanZones);

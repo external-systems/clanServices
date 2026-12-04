@@ -1,4 +1,4 @@
-# netif's lockout guard (specs/netif.md N25, N51; specs/design-netif.md
+# netif's lockout guard (specs/netif.md N25, N51; specs/netif.md
 # §3.1, §3.2). IfState has no rollback, and a bad change on a headless
 # machine cuts the only way in.
 #
@@ -20,7 +20,7 @@
   isV6 = lib.hasInfix ":";
   mode = config.clanServices.networking.mode.name;
 
-  # What netif-apply tests (specs/netif.md N51; specs/design-netif.md
+  # What netif-apply tests (specs/netif.md N51; specs/netif.md
   # §3.1): only what netif declared. Every obligation names a netif
   # link or a declared target (I5).
   familyOf = address:

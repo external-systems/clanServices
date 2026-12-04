@@ -27,7 +27,7 @@
   # Links between which the machine forwards IPv6 by another service's
   # rules (a cluster's pod links, a fabric's links, a router's zones)
   forwardLinks = lib.unique (config.clan.networkFacts.forwardLinks ++ cfg.forwardLinks);
-  # The namespace's own ruleset (specs/design-gateway.md §3.5), as in
+  # The namespace's own ruleset (specs/gateway.md), as in
   # nat64.nix: what Jool handed back to the kernel goes nowhere, and
   # only a translated packet leaves. It does not name pool6, so the
   # follower's moves need no reload.
@@ -135,7 +135,7 @@ in {
       type = types.listOf types.str;
       default = [];
       example = ["docker0"];
-      description = "More links between which the machine forwards IPv6 (a container bridge). A CLAT host forwards IPv6 for its CLAT only, and for the links a service declares in `clan.networkFacts.forwardLinks` (specs/design-gateway.md §3.5).";
+      description = "More links between which the machine forwards IPv6 (a container bridge). A CLAT host forwards IPv6 for its CLAT only, and for the links a service declares in `clan.networkFacts.forwardLinks` (specs/gateway.md).";
     };
     mtu = mkOption {
       type = types.ints.positive;
@@ -199,7 +199,7 @@ in {
     };
     environment.systemPackages = [pkgs.jool-cli];
 
-    # specs/design-gateway.md §3.5. The forward chain has no conntrack:
+    # specs/gateway.md The forward chain has no conntrack:
     # Cilium attaches to `${host}` and the uplink on a kube node, and
     # conntrack in FORWARD is not reliable there (specs/gateway.md §16.4).
     networking.nftables.enable = true;

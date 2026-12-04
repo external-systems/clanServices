@@ -25,7 +25,7 @@
 # (SPEC.md H19).
 #
 # `info(...)` lines report behaviour that a later step of the target
-# design closes (specs/design-kube.md §8). Each names its step. That
+# design closes (specs/kube.md). Each names its step. That
 # step turns the line into a verdict with a control; until then it
 # never fails the suite.
 #
@@ -33,7 +33,7 @@
 # (`ip netns exec`), so they have the pod's network identity and the
 # node's tools (nmap, curl).
 #
-# The design and the invariants: specs/design-kube.md §2 and §6.
+# The design and the invariants: specs/kube.md
 {
   lib,
   inputs,
@@ -93,7 +93,7 @@
     else "rke2-agent";
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   # what a pod may reach on a node (lib/kube-cluster/firewall.nix, D76,
-  # specs/design-kube.md §3.2): the API on a server, nothing on an agent.
+  # specs/kube.md): the API on a server, nothing on an agent.
   # The kubelet answers the servers, Cilium's health port and the rke2
   # supervisor the members; the HAProxy fronts bind loopback.
   clusterPorts = {
@@ -913,7 +913,7 @@ in {
             control("K25/K26 the pod's token is valid: the API serves it /version", code == "200", f"HTTP {code}")
 
         with subtest("the load-balancer fronts listen on loopback only"):
-            # D76 (specs/design-kube.md §3.6): only the node itself dials
+            # D76 (specs/kube.md): only the node itself dials
             # its fronts. Control: the node connects to each front on
             # loopback, so the listener is there and the probe works.
             for node in cluster:

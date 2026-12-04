@@ -12,7 +12,7 @@
 #   with 2/3 quorum, new pods still schedule, and the manager returns.
 #
 #   part = "decider" (<distro>-decider): the state beacon and the init
-#   decider (SPEC.md D78, specs/design-kube.md §3.7): the members answer
+#   decider (SPEC.md D78, specs/kube.md): the members answer
 #   `data` (also with their server stopped), the decider refuses while a
 #   member remembers the cluster, waits for silent members and refuses,
 #   founds when every member says `empty` or the found marker exists;

@@ -1,4 +1,4 @@
-# netif-transaction (specs/netif.md N51; specs/design-netif.md §3.2,
+# netif-transaction (specs/netif.md N51; specs/netif.md,
 # §3.3, §9: P1, P2, P5, P8, P9): the one transaction with DHCP links. At
 # boot it starts the clients and waits for the lease; a switch restarts
 # only the client whose file changed; udev never names a unit; a missing

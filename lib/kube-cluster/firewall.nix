@@ -1,5 +1,5 @@
 # The node firewall of a cluster member (SPEC.md §6.12, D76;
-# specs/design-kube.md §3.2): which hosts may reach the Kubernetes
+# specs/kube.md): which hosts may reach the Kubernetes
 # ports in the input hook. One matrix of rows, rendered by source.
 #
 # A row names its ports and the classes of sources it opens them to

@@ -145,7 +145,7 @@ in {
         clean = true;
       };
     };
-    # specs/design-gateway.md §3.3: policy before translation. The
+    # specs/gateway.md: policy before translation. The
     # table's shape: what goes into the namespace is judged in
     # `to_translator` (every meter among it), what comes back out in
     # `from_translator`; the private refusal reads the embedded IPv4.
@@ -325,7 +325,7 @@ in {
         followerAfter = lib.elem "clat.service" node.systemd.services.clat-follow.after;
         clat = {inherit (node.systemd.services.clat.serviceConfig) Restart RestartSec;};
         jool = {inherit (gw1.systemd.services.nat64-jool.serviceConfig) Restart RestartSec;};
-        # specs/design-gateway.md §3.4: the guard is loaded before an
+        # specs/gateway.md: the guard is loaded before an
         # instance can exist, and forwarding is off in both namespaces
         joolGuardFirst = at gw1.systemd.services.nat64-jool.script "nft -f" < at gw1.systemd.services.nat64-jool.script "jool instance add";
         clatGuardFirst = at node.systemd.services.clat.script "nft -f" < at node.systemd.services.clat.script "jool_siit instance add";
@@ -496,7 +496,7 @@ in {
       expr = {
         inherit ((machine eval "gw1").clanServices.gateway.nat64.health) quorum down up;
         defaults = {inherit (gw1.clanServices.gateway.nat64.health) quorum down up;};
-        # specs/design-gateway.md §3.7: a round reads the namespace's
+        # specs/gateway.md: a round reads the namespace's
         # guard, and a missing guard asks the Jool unit to load it
         inherit (settings) guard restart netns;
         nft = lib.any (package: lib.getName package == "nftables") gw1.systemd.services.nat64-health.path;
@@ -563,7 +563,7 @@ in {
   };
 
   # Round G12: gateway steps 1 to 3 of the round-61 design
-  # (specs/gateway.md §18, specs/design-gateway.md §3.3 to §3.5)
+  # (specs/gateway.md §18, specs/gateway.md)
   guards = {
     # the namespace's guard: two chains with policy drop, its link, the
     # gateway's own pool6 and pool4 address as the only sources out
@@ -783,7 +783,7 @@ in {
         netns = builtins.attrNames node.networking.ifstate.settings.namespaces;
         forwarding = node.boot.kernel.sysctl."net.ipv6.conf.all.forwarding";
         acceptRa = node.clan._networkFacts.forwarding;
-        # specs/design-gateway.md §3.5: only a gateway's /96 reaches the
+        # specs/gateway.md: only a gateway's /96 reaches the
         # CLAT, and other IPv6 forwarding is refused (O7)
         gateways = lib.hasInfix "elements = { 2001:db8:a1:0:64::/96, 2001:db8:a2::/96 }" (clatTable node);
         clatForward = lib.hasInfix ''counter drop comment "clat-forward"'' (chain (clatTable node) "forward");

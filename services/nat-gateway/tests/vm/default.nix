@@ -501,7 +501,7 @@ in {
 
     def guard_quiet(machine, netns, when):
         """Nothing legitimate ever meets the guard: after real traffic its
-        two counters are 0 (specs/design-gateway.md R1)."""
+        two counters are 0 (specs/gateway.md R1)."""
         dropped = guard(machine, netns)
         print(f"FINDING P6 {machine.name} {netns} guard counters {when}: {dropped}")
         assert dropped["guard-leftover"] == 0 and dropped["guard-leaving"] == 0, f"{machine.name}: the {netns} guard dropped packets {when}: {dropped}\n" + machine.succeed(f"ip netns exec {netns} nft list table inet guard")

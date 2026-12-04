@@ -54,7 +54,7 @@
   # a source that is in no set of the allowlist
   undeclared = "ip6 saddr != @trusted ip6 saddr != @default ip6 saddr != @custom";
   errors6 = "destination-unreachable, packet-too-big, time-exceeded, parameter-problem";
-  # specs/design-gateway.md I7: one protocol of pool4, and Jool's UDP
+  # specs/gateway.md I7: one protocol of pool4, and Jool's UDP
   # session lifetime, which the unit pins
   # DP-G2: the last hundred ICMP ids are the health check's own range
   # (a pool4 entry with a mark): a full ICMP pool cannot take them.
@@ -103,7 +103,7 @@
     cfg.custom
   );
 
-  # The namespace's own ruleset (specs/design-gateway.md §3.4). Jool's
+  # The namespace's own ruleset (specs/gateway.md). Jool's
   # hook is prerouting priority -75 (Jool 4.1.15, xlator.c); it steals
   # what it translates. What reaches priority 0 is what Jool handed back
   # to the kernel: nothing of it may be delivered or forwarded. Jool
@@ -339,7 +339,7 @@ in {
         message = "nat-gateway: health target(s) ${toString privateTargets} are not public IPv4 addresses: the translator refuses them (`nat64-private`), so the gateway would never be healthy (specs/gateway.md §14.3)";
       }
       {
-        # specs/design-gateway.md I7
+        # specs/gateway.md I7
         assertion = overBound == [];
         message = "nat-gateway: ${lib.concatMapStringsSep ", " (entry: entry.name) overBound}: newFlowsBurst + newFlows x ${toString udpTimeout} s is more than the ${toString pool4Ports} ports pool4 has per protocol; one source /64 could fill the pool (specs/gateway.md §17 G4)";
       }
@@ -455,7 +455,7 @@ in {
             '')
             cfg.custom}
 
-          # specs/design-gateway.md §3.3: policy before translation. What
+          # specs/gateway.md: policy before translation. What
           # can be refused while the packet is IPv6 is refused here, and
           # what comes back out of the namespace is checked against what
           # a translator may emit.

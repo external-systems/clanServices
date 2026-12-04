@@ -1,4 +1,4 @@
-# netif-guard (specs/design-netif.md §3.2): the lockout guard, judged by
+# netif-guard (specs/netif.md): the lockout guard, judged by
 # behaviour. A headless machine whose gateway drops pings. Every case
 # is a real `switch-to-configuration`; the checks are the exit status
 # of the switch, the kernel's state and the outcome `netif-guard status`

@@ -207,7 +207,7 @@
     };
   };
 
-  # The state beacon (SPEC.md D78, specs/design-kube.md §3.7): every
+  # The state beacon (SPEC.md D78, specs/kube.md): every
   # member answers one word on <node address>:<port> and closes:
   #   data    <dataDir>/server/db/etcd exists (a failed join leaves it
   #           too: the answer then errs to the safe side);
@@ -281,7 +281,7 @@
     };
   };
 
-  # The init decider (SPEC.md D78, specs/design-kube.md §3.7; it replaces
+  # The init decider (SPEC.md D78, specs/kube.md; it replaces
   # the first-server guard of round G11). On the `clusterInit` server,
   # before the server starts: founding a cluster needs a positive "I
   # remember no cluster" from EVERY other member (its state beacon). A
@@ -401,7 +401,7 @@
     };
   };
 
-  # The token stamp (T4, SPEC.md D78, specs/design-kube.md §3.8): after a
+  # The token stamp (T4, SPEC.md D78, specs/kube.md): after a
   # good start a server records the hash of its server token; at the next
   # start, when it has etcd data, a different token var is refused with
   # the runbook line. Without it the distro fails later and less clearly

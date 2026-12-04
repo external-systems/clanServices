@@ -1957,7 +1957,7 @@ in {
     expr = alphaPair.clan.networkFacts.forwarding;
     expected = true;
   };
-  # O7 (specs/design-gateway.md §3.5): pods are forwarded; a CLAT host
+  # O7 (specs/gateway.md): pods are forwarded; a CLAT host
   # leaves the pod links to Cilium
   test_forwardLinksFact = {
     expr = lib.all (link: lib.elem link alphaPair.clan.networkFacts.forwardLinks) ["cilium*" "lxc*"];
@@ -2161,7 +2161,7 @@ in {
 
   # --- Round G11 kube hardening -------------------------------------------
 
-  # D76 (specs/design-kube.md §3.2): the node firewall is one matrix of
+  # D76 (specs/kube.md): the node firewall is one matrix of
   # rows (data); each row opens its ports to classes of sources.
   test_firewallMatrixRows = let
     rows = args:
@@ -2242,7 +2242,7 @@ in {
     expected = true;
   };
 
-  # L1 (specs/design-kube.md §3.3): on a fabric, a pod or Service
+  # L1 (specs/kube.md): on a fabric, a pod or Service
   # address is reached only over the fabric links, the pod links and
   # loopback; any other link is dropped and counted. Every member has
   # fabric links (D76), so every member renders the table.

@@ -83,6 +83,56 @@ in rec {
   mkFleetChecks = clanLib: exports: let
     clusters = lib.attrValues (clustersOf clanLib exports);
 
+    # DP-E1, DP-E2: every export this flake's services write has one
+    # schema version, and a fleet that mixes versions (machines built
+    # from two revisions of the services) does not evaluate.
+    schemaVersions = {
+      kube_cluster = 1;
+      node_transport = 1;
+      routed_fabric = 1;
+      netif = 1;
+      router = 1;
+      nat_gateway = 1;
+      fabric_origin = 1;
+      edge = 1;
+      floating_ip = 1;
+      host_service = 1;
+    };
+    wrongVersions = lib.concatLists (
+      lib.mapAttrsToList (
+        scope: value:
+          lib.concatLists (
+            lib.mapAttrsToList (
+              kind: wanted: let
+                found = (value.${kind} or {}).schemaVersion or null;
+              in
+                lib.optional (builtins.isAttrs (value.${kind} or null) && found != null && found != wanted) "${scope}: ${kind} has schema version ${toString found}, this revision reads ${toString wanted}"
+            )
+            schemaVersions
+          )
+      ) (clanLib.selectExports (_: true) exports)
+    );
+
+    # specs/edge-ecmp.md §9.1, DP-K21: an entry address has one owner
+    # in the fleet (two edge instances must not hold overlapping
+    # entries).
+    edgeEntries = lib.unique (
+      lib.concatLists (
+        lib.mapAttrsToList (
+          scope: value:
+            lib.concatLists (
+              lib.mapAttrsToList (name: entry:
+                map (address: {
+                  instance = (clanLib.parseScope scope).instanceName;
+                  inherit name address;
+                })
+                entry.addresses) ((value.edge or {}).entries or {})
+            )
+        ) (clanLib.selectExports (_: true) exports)
+      )
+    );
+    edgeOverlaps = lib.filter (p: p.fst.instance != p.snd.instance && cidr.overlap p.fst.address p.snd.address) (pairs edgeEntries);
+
     # 1. Duplicate cluster names across instances/services (the cluster
     # name = instance name must be fleet-unique, §6.2).
     byName = lib.groupBy (c: c.cluster.name) clusters;
@@ -297,6 +347,18 @@ in rec {
       )
       byVip;
   in {
+    fleet-schema-versions = {
+      assertion = wrongVersions == [];
+      message = "clanServices fleet check: exports of another schema version (DP-E2): ${lib.concatStringsSep "; " wrongVersions}. Every machine of the fleet must be built from one revision of the services";
+    };
+
+    edge-entry-one-owner = {
+      assertion = edgeOverlaps == [];
+      message = "clanServices fleet check: an entry address has two owners (DP-K21): ${
+        lib.concatMapStringsSep "; " (p: "${p.fst.instance}/${p.fst.name} ${p.fst.address} and ${p.snd.instance}/${p.snd.name} ${p.snd.address}") edgeOverlaps
+      }";
+    };
+
     kube-cluster-unique-names = {
       assertion = duplicateNames == {};
       message = "kube-cluster fleet check: duplicate cluster names (cluster name = instance name must be fleet-unique): ${

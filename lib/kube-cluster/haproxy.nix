@@ -3,7 +3,7 @@
 #
 # EVERY node — servers and agents — runs a local haproxy whose fronts
 # bind loopback only (127.0.0.1 and ::1; SPEC.md D76,
-# specs/design-kube.md §3.6). The kubeapi FQDN resolves to loopback via
+# specs/kube.md). The kubeapi FQDN resolves to loopback via
 # /etc/hosts, so the kubelet's bootstrap, Cilium's API endpoint
 # (k8sServiceHost; the Cilium pods are host-network and read the node's
 # /etc/hosts) and every joining server/agent all talk to the LOCAL

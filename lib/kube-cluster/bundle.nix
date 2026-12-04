@@ -578,7 +578,7 @@ in rec {
     value = "allow";
   };
 
-  # SPEC.md D78, specs/design-kube.md §3.4: no pod takes a new connection
+  # SPEC.md D78, specs/kube.md: no pod takes a new connection
   # from outside the cluster (`world`: every address that is no member,
   # no pod of this cluster and no mesh peer) unless it, or its namespace,
   # carries the label `clan.lol/outside`. Deny only: every pod stays

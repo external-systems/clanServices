@@ -295,7 +295,7 @@
     else "rke2-agent";
   # The LB port the agent joins on: k3s joins on the kubeapi frontend,
   # rke2 on the supervisor frontend, which has the supervisor's own port
-  # on an agent (specs/design-kube.md §3.6).
+  # on an agent (specs/kube.md).
   joinPort =
     if k3s
     then "7443"

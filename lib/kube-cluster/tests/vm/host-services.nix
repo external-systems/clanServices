@@ -106,7 +106,8 @@
 
       class Handler(BaseHTTPRequestHandler):
           def do_GET(self):
-              body = self.client_address[0].encode()
+              # an IPv4 client of the dual-stack socket: without the mapping prefix
+              body = self.client_address[0].removeprefix("::ffff:").encode()
               self.send_response(200)
               self.send_header("Content-Length", str(len(body)))
               self.end_headers()
