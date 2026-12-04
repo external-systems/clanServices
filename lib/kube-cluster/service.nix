@@ -755,17 +755,25 @@
         # the allowed sources: also the fabric origins of the cluster's
         # fabric (a router's fabric zones, D79) and
         # nodePorts.allowedSources.
+        # DP-K13: the defaults name no member. They are the pod CIDRs
+        # and the fabric's own ranges (the members' fabric addresses
+        # lie in them), so a machine that joins later changes nothing.
+        # The allowed set adds the members' node addresses, the fabric's
+        # origins, the mesh peers and the declared sources.
         serviceSources =
           if settings.nodePorts.admission
           then let
-            defaults = lib.unique (
+            members =
               lib.concatMap (
                 m: let
                   addr = memberAddr m.machineName;
                 in
                   lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
               )
-              roleMembers
+              roleMembers;
+            fabricRanges = lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts);
+            defaults = lib.unique (
+              fabricRanges
               ++ lib.filter (c: c != null) [
                 resolvedCidrs.podCIDRv4
                 resolvedCidrs.podCIDRv6
@@ -773,9 +781,17 @@
             );
           in {
             inherit defaults;
-            allowed = lib.unique (defaults ++ fabricOrigins ++ settings.nodePorts.allowedSources);
+            allowed = lib.unique (defaults ++ members ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
           }
           else null;
+        # DP-K21: a requested address lies in the pool the Service names
+        admissionPools = lib.mapAttrs' (poolName: pool:
+          lib.nameValuePair (pool.serviceSelector."clan.lol/pool" or poolName) {
+            inherit (pool) blocks;
+            public = pool.public or false;
+          })
+        resolvedPools;
+        refuseHelmCharts = distro.refuseHelmCharts or false;
       };
 
       effectivePackage =

@@ -867,70 +867,90 @@ in {
     };
   };
 
-  # D78 (specs/design-kube.md §3.5): Cilium judges source ranges on
-  # every front; the admission policies refuse a Service that would
-  # answer every source and fill in the default ranges; null renders none.
-  # The default ranges are the defaults only; an allowed source beyond
-  # them (a fabric origin, nodePorts.allowedSources) is never default.
+  # D78, DP-K2, DP-K3, DP-K4, DP-K13, DP-K15, DP-K21, DP-S4: the admission
+  # policies. Cilium judges source ranges on every front; the policies
+  # refuse a Service that would answer every source, fill in the default
+  # ranges, set the traffic policy to Local, keep a requested address in
+  # its pool and allow only listed Cilium annotations. Bound in every
+  # namespace. null renders none.
   test_serviceSources = let
     sources = {
       defaults = [
-        "10.0.0.1/32"
-        "fd00::1/128"
+        "198.19.0.0/16"
         "10.1.0.0/16"
       ];
       allowed = [
-        "10.0.0.1/32"
-        "fd00::1/128"
+        "198.19.0.0/16"
         "10.1.0.0/16"
         "192.0.2.0/24"
       ];
     };
-    objs = builtins.fromJSON (mkTestBundleWith {serviceSources = sources;} baseSettings).json;
-    find = kind: lib.findFirst (o: o.kind == kind && o.metadata.name == "clan-service-sources") null objs;
-    vap = find "ValidatingAdmissionPolicy";
-    map' = find "MutatingAdmissionPolicy";
-    cel = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16']";
-    celAllowed = "['10.0.0.1/32', 'fd00::1/128', '10.1.0.0/16', '192.0.2.0/24']";
+    bundle =
+      mkTestBundleWith {
+        serviceSources = sources;
+        admissionPools = {
+          public = {
+            blocks = ["203.0.113.0/28"];
+            public = true;
+          };
+          test-fabric = {
+            blocks = ["172.16.1.0/24"];
+            public = false;
+          };
+        };
+        refuseHelmCharts = true;
+      }
+      baseSettings;
+    objs = builtins.fromJSON bundle.json;
+    named = name: kind: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objs;
+    policies = lib.filter (o: lib.hasSuffix "AdmissionPolicy" o.kind) objs;
+    bindings = lib.filter (o: lib.hasSuffix "AdmissionPolicyBinding" o.kind) objs;
+    vap = named "clan-service-sources" "ValidatingAdmissionPolicy";
+    variable = name: (lib.findFirst (v: v.name == name) null vap.spec.variables).expression;
+    patchOf = name: (builtins.head (named name "MutatingAdmissionPolicy").spec.mutations).jsonPatch.expression;
+    rulesOf = name: builtins.head (named name "ValidatingAdmissionPolicy").spec.matchConstraints.resourceRules;
   in {
     expr = {
       flag = ciliumConfig."bpf-lb-source-range-all-types";
-      kinds = map (o: o.kind) (lib.filter (o: o.metadata.name == "clan-service-sources") objs);
-      allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
+      policies = lib.sort builtins.lessThan (map (o: "${o.kind}/${o.metadata.name}") policies);
+      allowed = variable "allowed";
+      pools = variable "pools";
       validations = builtins.length vap.spec.validations;
-      failClosed = [
-        vap.spec.failurePolicy
-        map'.spec.failurePolicy
-      ];
-      patch = (builtins.head map'.spec.mutations).jsonPatch.expression;
-      exempt = map (e: e.key) (find "ValidatingAdmissionPolicyBinding").spec.matchResources.namespaceSelector.matchExpressions;
-      deny = (find "ValidatingAdmissionPolicyBinding").spec.validationActions;
+      failClosed = lib.unique (map (o: o.spec.failurePolicy) policies);
+      ranges = patchOf "clan-service-sources";
+      local = patchOf "clan-service-local";
+      # bound in every namespace: no binding carries a selector
+      everyNamespace = lib.all (o: !(o.spec ? matchResources)) bindings && builtins.length bindings == builtins.length policies;
+      deny = lib.unique (map (o: o.spec.validationActions) (lib.filter (o: o.kind == "ValidatingAdmissionPolicyBinding") objs));
+      publicMayTakeAnyRange = lib.any (v: lib.hasInfix "variables.pool in ['public'] ||" v.expression) vap.spec.validations;
+      pods = (rulesOf "clan-cilium-annotations").resources;
+      helm = (rulesOf "clan-no-helm-charts").apiGroups;
       noneByDefault = lib.all (o: o.metadata.name != "clan-service-sources") bundleObjects;
     };
     expected = {
       flag = "true";
-      kinds = [
-        "MutatingAdmissionPolicy"
-        "MutatingAdmissionPolicyBinding"
-        "ValidatingAdmissionPolicy"
-        "ValidatingAdmissionPolicyBinding"
+      policies = [
+        "MutatingAdmissionPolicy/clan-service-local"
+        "MutatingAdmissionPolicy/clan-service-sources"
+        "ValidatingAdmissionPolicy/clan-cilium-annotations"
+        "ValidatingAdmissionPolicy/clan-no-helm-charts"
+        "ValidatingAdmissionPolicy/clan-service-sources"
       ];
-      allowed = celAllowed;
-      validations = 4;
-      failClosed = [
-        "Fail"
-        "Fail"
-      ];
-      patch = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${cel}}]";
-      exempt = [
-        "clan.lol/service-sources"
-        "kubernetes.io/metadata.name"
-      ];
-      deny = ["Deny"];
+      allowed = "['198.19.0.0/16', '10.1.0.0/16', '192.0.2.0/24']";
+      pools = "{'public': ['203.0.113.0/28'], 'test-fabric': ['172.16.1.0/24']}";
+      validations = 7;
+      failClosed = ["Fail"];
+      # DP-K13: the defaults name no member
+      ranges = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ['198.19.0.0/16', '10.1.0.0/16']}]";
+      local = "[JSONPatch{op: 'add', path: '/spec/externalTrafficPolicy', value: 'Local'}]";
+      everyNamespace = true;
+      deny = [["Deny"]];
+      publicMayTakeAnyRange = true;
+      pods = ["pods" "namespaces"];
+      helm = ["helm.cattle.io"];
       noneByDefault = true;
     };
   };
-
   test_ciliumValues_nativeAndMtu = {
     expr = {
       inherit

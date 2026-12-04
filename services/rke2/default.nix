@@ -30,6 +30,10 @@ import ../../lib/kube-cluster/service.nix {
     # rke2 does not know `cluster-init`: a server without a `server:`
     # key founds the cluster.
     clusterInitKey = false;
+    # rke2's helm controller cannot be switched off (DP-K15): every
+    # packaged chart is disabled, and admission refuses a
+    # `helm.cattle.io` object.
+    refuseHelmCharts = true;
 
     corednsHelmValuesMessage = "the HelmChartConfig machinery was removed in phase 3 — the clan CoreDNS of the bundle serves cluster.local (`coredns.rewrites`)";
 
