@@ -67,9 +67,13 @@
         map (link: link.interface) (builtins.filter (link: zone != null && (link.zone or null) == zone && (link.interface or null) != null) netifLinks)
     )
     gateways
+    # the WAN, and the links of the zones with `fabric = true`
+    # (DP-K23): Cilium serves a LoadBalancer address only for traffic
+    # that enters on one of its devices, so without them a guest of
+    # such a zone reaches no VIP through a router that is a node
     ++ lib.concatMap (
       router:
-        map (link: link.interface) (builtins.filter (link: (link.zone or null) == router.router.wanZone && (link.interface or null) != null) netifLinks)
+        map (link: link.interface) (builtins.filter (link: ((link.zone or null) == router.router.wanZone || lib.elem (link.zone or null) (router.router.fabricZones or [])) && (link.interface or null) != null) netifLinks)
     )
     routers;
 
@@ -80,9 +84,10 @@
       )
     );
   # The zone links of a member that is a `router` (specs/gateway.md
-  # G25): the router's firewall judges them, never Cilium.
+  # G25): the router's firewall judges them, never Cilium. Not the
+  # zones with `fabric = true`: those are part of the fabric (DP-K23).
   zoneLinks = clanLib: exports: machineName: let
-    zones = lib.concatMap (value: value.router.zones or []) (exportsOf clanLib exports "router" machineName);
+    zones = lib.concatMap (value: lib.subtractLists (value.router.fabricZones or []) (value.router.zones or [])) (exportsOf clanLib exports "router" machineName);
   in
     map (link: link.interface) (
       builtins.filter (link: lib.elem (link.zone or null) zones && (link.interface or null) != null) (

@@ -233,6 +233,13 @@ in {
           # only a gateway's /96 is translated; another source would
           # come back out of the namespace untranslated
           ip6 saddr != @gateways counter drop comment "clat-foreign-source"
+          # An IPv4 router on the path may have a private address (an
+          # ISP's, or the gateway's own translator link): its "fragmentation
+          # needed" arrives from a /96 address that embeds it. An error
+          # opens nothing: the host takes it only for a flow it tracks
+          # (`input`: related). Dropped here, path MTU discovery through
+          # the CLAT is a black hole (found by `netif-v6only`).
+          ip6 saddr & ::ffff:ffff @private6 icmpv6 type { ${errors6} } accept
           # a forged /96 source that embeds a private IPv4 address would
           # arrive on the host as a pod or a LAN address
           ip6 saddr & ::ffff:ffff @private6 counter drop comment "clat-private-source"

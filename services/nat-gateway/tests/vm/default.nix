@@ -622,11 +622,25 @@ in {
             before = counted(machine, "nat64-undeclared")
             outsider.fail(cmd)
             dropped[shape] = counted(machine, "nat64-undeclared") - before
-        # G24: nor the beacon
-        for shape, flags in [("beacon udp", ""), ("beacon tcp", "+tcp")]:
-            before = counted(machine, "beacon-undeclared")
-            outsider.fail(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}")
-            dropped[shape] = counted(machine, "beacon-undeclared") - before
+        # G24, DP-G4: the beacon answers the /64 of a declared source,
+        # so a client that asks from another of its addresses still
+        # hears which gateway lives. The outsider shares the clients'
+        # /64: it learns the /96 (no secret) and translates nothing
+        # (above).
+        for flags in ["", "+tcp"]:
+            named = sorted(outsider.succeed(f"dig {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}").split())
+            assert named == gateway.named, f"{flags}: {named}"
+        # ... and nobody outside those /64s
+        outsider.succeed("ip -6 addr add 2001:db8:e::66/64 dev eth1 nodad")
+        machine.succeed("ip -6 route add 2001:db8:e::/64 dev eth1")
+        try:
+            for shape, flags in [("beacon udp", ""), ("beacon tcp", "+tcp")]:
+                before = counted(machine, "beacon-undeclared")
+                outsider.fail(f"dig -b 2001:db8:e::66 {flags} +short +time=2 +tries=1 AAAA ipv4only.arpa @{gateway.beacon}")
+                dropped[shape] = counted(machine, "beacon-undeclared") - before
+        finally:
+            machine.succeed("ip -6 route del 2001:db8:e::/64 dev eth1")
+            outsider.succeed("ip -6 addr del 2001:db8:e::66/64 dev eth1")
         print(f"FINDING {machine.name} dropped from the undeclared source: {dropped}")
         # two echo requests, one datagram, one query; TCP repeats its SYN
         assert dropped["ping"] == 2 and dropped["udp"] == 1 and dropped["beacon udp"] == 1, dropped
