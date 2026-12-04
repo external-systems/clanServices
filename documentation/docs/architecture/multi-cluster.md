@@ -82,18 +82,16 @@ required for identity.
 Labels may be only clan-declared/generated labels; a selector matching zero
 nodes is an eval error.
 
-The **exposure enum** is `auto | internal-load-balancer | node-port |
-external-load-balancer`. The inventory surface is: `mesh.peers`, `mesh.placement`
+The **exposure enum** is `auto | internal-load-balancer | node-port`.
+The inventory surface is: `mesh.peers`, `mesh.placement`
 (default `voters`; `workers`/`all`/`labels`),
 `mesh.placementLabels`,
 `mesh.exposure` (default `auto`), `mesh.replicas`
-(internal/external LoadBalancer only —
-null defaults to `min(3, eligible)`; forbidden for `node-port`),
-`mesh.nodePort` (default `32379`), and
-`mesh.external.{loadBalancerClass,dnsName,annotations}` — required, and
-used, only for `external-load-balancer`. An explicit external choice
-requires the non-clan class + DNS name and works regardless of overlay
-capabilities.
+(internal LoadBalancer only: null defaults to `min(3, eligible)`;
+forbidden for `node-port`) and `mesh.nodePort` (default `32379`).
+A cloud's load balancer as exposure (`external-load-balancer`) was
+removed in part 2: ClusterMesh is reached on a private fabric address or
+on node ports.
 
 - **`node-port`** — no replica option: exactly one apiserver per selected
   node, via a Deployment with `replicas` = the selected-node count,
@@ -121,16 +119,6 @@ capabilities.
   is independent of placement: default `min(3, eligible)`, user-configurable
   positive ≤ eligible, with required anti-affinity; the stable VIP means no
   per-node endpoint publication; same rolling update.
-- **`external-load-balancer`** — explicit external always wins on every
-  overlay, regardless of capabilities. It requires an explicit non-clan
-  `mesh.external.loadBalancerClass` and a `mesh.external.dnsName`
-  (a DNS name only, never a literal IP), allows optional provider
-  `mesh.external.annotations` (external-dns stays day-2), and needs no
-  overlay internal
-  capability. The external DNS name goes into peers and certificate SANs;
-  dynamic, eval-unknown DNS (A record) resolution is a runtime
-  prerequisite. Same
-  replica and rolling-update rules as internal.
 - **`auto`** (default) — chooses `internal-load-balancer` when the overlay
   publishes the `internalLoadBalancer` capability, else `node-port`;
   unsupported or no available method is an eval error. An explicit
@@ -178,7 +166,7 @@ machine (identical content on every member). It carries:
 - `mesh.peers` — the explicit selective-peering list, or null for
   full-mesh-by-default; symmetry (A lists B iff B lists A) is eval-asserted;
 - `mesh.exposure` — the apiserver exposure choice (`auto` |
-  `internal-load-balancer` | `node-port` | `external-load-balancer`, D60);
+  `internal-load-balancer` | `node-port`, D60);
 - `controlDomain.role` — always `"standalone"` today (D43 is planned);
 - `members.<machine>` — per-member mesh endpoints: role, node v4/v6,
   endpoint/interface/MTU/port from the consumed generic `node_transport`
@@ -260,12 +248,7 @@ inventory.instances = {
     settings = {
       network.fabric = { service = "routed-fabric"; instance = "fabric"; };
       mesh.peers = [ "cluster-b" ];        # symmetric with B; no A↔C state
-      mesh.exposure = "external-load-balancer";   # always wins
-      mesh.external = {
-        loadBalancerClass = "example.com/ccm";    # non-clan, required
-        dnsName = "mesh-c.clus7er.example.com";   # DNS only, never a literal IP
-        annotations."external-dns.alpha.kubernetes.io/hostname" = "mesh-c.clus7er.example.com";
-      };
+      mesh.exposure = "node-port";         # one pod per selected node
     };
   };
 };

@@ -69,7 +69,7 @@ GitOps repo with the pinned chart of your choice, then:
 
 - Run the data plane as a **DaemonSet** EnvoyProxy on labeled worker
   machines with `externalTrafficPolicy: Local` (the EG default). ETP Local
-  is safe with Node IPAM: real backends produce real EndpointSlices, and the
+  is safe with LB IPAM: real backends produce real EndpointSlices, and the
   Cilium dummy-Endpoints caveat only affects Cilium's own Gateway/Ingress,
   which stay disabled (D1/D41).
 - Draw addresses through pools: pin `io.cilium/bgp-control-plane` for every

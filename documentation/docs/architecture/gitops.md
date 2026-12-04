@@ -89,7 +89,7 @@ source files — zero import-from-derivation (IFD) anywhere in clanServices
 evaluation. **Layer 2 — per-cluster composition (clanServices, pure eval):**
 kubenix imports the base manifest and applies cluster variation by Nix
 module merging over the typed resource tree — cluster name/id, pod CIDRs,
-nodeipam, mesh peers land in the `cilium-config` ConfigMap and sibling CRs,
+LB IPAM, mesh peers land in the `cilium-config` ConfigMap and sibling CRs,
 never in re-run helm values. Fleet-uniform knobs stay frozen in layer 1 by
 design; post-merge validation rejects overrides that violate invariants.
 

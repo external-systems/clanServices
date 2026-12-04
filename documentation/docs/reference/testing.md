@@ -295,8 +295,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   LB replica rules (default min(3, eligible), positive ≤ eligible,
   required anti-affinity); auto choosing internal when capable else
   nodePort; unsupported/no-method eval negatives; ETP Local on every
-  method. VM proof: `<distro>-clustermesh-external`
-  (`<DISTRO>_CLUSTERMESH_EXTERNAL_OK`) for k3s and RKE2.
+  method. The external exposure and its suites were removed in part 2.
 - **Roles and switches:** exactly two topology roles — `leaf` and
   `spine` (D59); plus the orthogonal
   per-machine `access` switch (`member` default,

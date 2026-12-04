@@ -37,7 +37,7 @@ comes from the private library.
 
 ## What is shared
 
-Transport, the Cilium base with Node IPAM, pools/BGP/FRR,
+Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
 ClusterMesh, the bootstrap bundle and its GitOps handoff, the
 control-domain substrate, secrets planes, assertions — all from the shared
 library. Transport facts arrive **only** through the generic
@@ -52,7 +52,7 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 Proven by the suites `rke2-single`, `-join`, `-ha`, `-decider`,
 `-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
-`-clustermesh-selective`, `-clustermesh-external`,
+`-clustermesh-selective`,
 `-clustermesh-nodeport`): bootstrap, `leaf`/`spine` transport, the
 generic `node_transport` profile, full and selective ClusterMesh,
 placement and exposure. Built: read-only `clan.networkFacts`

@@ -219,8 +219,8 @@ frozen (planned for the 0.1.x release).
    network units; D61); one owner each for Cilium and FRR objects; FRR +
    per-pair WireGuard + native routing is the only data plane (D72:
    tunnel mode and `wireguard-mesh` were removed); Cilium is
-   networking-only (D1) and multi-pool; Node IPAM is the classless-LB
-   default (D41); `node-bgp` is owner-only, `shared-bgp` uses ECMP (D8);
+   networking-only (D1) and multi-pool; every LoadBalancer address comes from an
+   LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `node-bgp` is owner-only, `shared-bgp` uses ECMP (D8);
    servicelb stays disabled (D42); the control domain is GitOps-neutral
    (`controlDomain.role`, D43).
 8. VM suites must NEVER enter `checks`; they live under

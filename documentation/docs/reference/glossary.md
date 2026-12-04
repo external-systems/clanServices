@@ -141,9 +141,8 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   advertisement — while the data plane stays dual-stack),
   `node-port` (exactly one apiserver per selected node,
   default NodePort `32379`, selected nodes' stable IPv4 addresses
-  published), or
-  `external-load-balancer` (explicit non-clan class + DNS name, always
-  wins; runtime A record). Cert SANs carry published IPv4/DNS endpoints
+  published).
+  Cert SANs carry published IPv4/DNS endpoints
   only. ETP Local applies to every method; placement selectors are
   voters (default)/workers/all/labels.
 - **AllowedIPs / crypto ACL** — WireGuard's outbound peer selection, which
@@ -163,9 +162,10 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
 - **Alternative overlays** — official mycelium/yggdrasil/wireguard meshes;
   overlays, never underlays; the standard `peer` export set is the seam.
 - **Pool scope** — per-machine with one owner, or cluster-global.
-- **Delivery mode** — node-fate-bound, node-bgp, floating or shared-bgp.
-- **Node IPAM** — Cilium's classless LoadBalancer default; fabric-scoped,
-  distinct from pod `ipam.mode`.
+- **Delivery mode** — node-bgp, floating or shared-bgp.
+- **Node IPAM** — a Cilium feature that gives a Service its nodes' own
+  addresses. Not used: every LoadBalancer address comes from an LB-IPAM
+  pool (DP-K21).
 - **LB IPAM pool** — CiliumLoadBalancerIPPool serving Cilium-handled
   LoadBalancer classes.
 - **Node-fate-bound** — provider/static routing to one node; no BGP.

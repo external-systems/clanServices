@@ -25,7 +25,7 @@ never something clan renders.
   is planned (D38).
 - **Data-plane contract — packets flow correctly.** Cilium-only networking
   (kube-proxy replacement, multi-pool pod IPAM, native routing only,
-  D72), Node IPAM for classless LoadBalancer Services, LB-IPAM pools
+  D72), LB-IPAM pools for every LoadBalancer address (no Node IPAM), pools
   with BGP v2 and per-node FRR/Zebra, and a private routed fabric on by
   default (`routed-fabric` with `leaf`/`spine` topology and generic
   `node_transport` exports). IfState reconciles the static host network

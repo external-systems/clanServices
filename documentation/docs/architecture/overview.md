@@ -32,8 +32,8 @@ packaged add-on runs, servicelb included, and no option turns one back
 on. LoadBalancer addresses come from Cilium LB-IPAM pools.
 
 **Cilium, networking-only (D1).** Cilium is the CNI, kube-proxy replacement,
-multi-pool pod IPAM, Node IPAM for classless LoadBalancer
-Services, LB-IPAM pools, BGP v2 speaker, and ClusterMesh control plane.
+multi-pool pod IPAM, LB-IPAM pools for every LoadBalancer
+address (no Node IPAM), BGP v2 speaker, and ClusterMesh control plane.
 Routing is always native (D72); routed-fabric publishes the generic
 `node_transport` export that distro services consume. Its
 Gateway and Ingress controllers are permanently disabled. See

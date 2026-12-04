@@ -58,7 +58,7 @@ error.
 | `cilium.id` | `null` (hash of the instance name, 1 to 127) | Cilium cluster id, 1 to 255 |
 | `cilium.version` | the org-pkgs default (`lib.cilium.default`) | One Cilium release org-pkgs ships (`lib.cilium.versions`). Cluster-wide: it picks the manifest and the airgap images (D80) |
 | `cilium.helmValues` | `{}` | Overrides, validated after the merge (§4) |
-| `pools.<name>.{blocks,serviceSelector,delivery,owner,candidates}` | `{}` | LB pools (§5) |
+| `pools.<name>.{blocks,public,delivery,owner,candidates}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
 | `bgp.enable` | `true` | Render BGP resources |
 | `bgp.advertiseClusterIPs` | `false` | Advertise ClusterIPs to `admin` members |
 | `bgp.ciliumASN`, `bgp.hostASN` | `null` | Pins. `hostASN` must equal the transport's ASN (D64) |
@@ -68,14 +68,14 @@ error.
 | `mesh.peers` | `null` (full peering) | Selective peers, symmetric |
 | `mesh.placement` | `voters` | `voters`, `workers`, `all`, `labels` |
 | `mesh.placementLabels` | `{}` | For `labels` |
-| `mesh.exposure` | `auto` | `auto`, `internal-load-balancer`, `node-port`, `external-load-balancer` |
+| `mesh.exposure` | `auto` | `auto`, `internal-load-balancer`, `node-port` |
 | `mesh.replicas` | `null` (min of 3 and eligible) | Not on `node-port` |
 | `mesh.nodePort` | `32379` | 30000 to 32767 |
 | `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal in a group |
-| `mesh.external.{loadBalancerClass,dnsName,annotations}` | `null`, `null`, `{}` | External exposure |
+| `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
 | `bootstrap.apply` | `true` | The bundle oneshot (§10) |
 | `outsideIngress.policy` | `true` | Policy `clan-outside-to-pods` (D78) |
-| `nodePorts.allowedSources` | `[]` | Extra allowed Service sources (D78) |
+| `nodePorts.allowedSources` | `[]` | More sources a Service may name (D78) |
 | `nodePorts.admission` | `true` | Policies `clan-service-sources` (D78) |
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
 | `audit.enable` | `true` | API audit log |
@@ -94,7 +94,7 @@ error.
 | `clusterInit` | `false` | Exactly one server sets it |
 | `nodeLabels` | `{}` | Extra node labels |
 | `region`, `zone` | `null` (the instance name) | Topology labels; never empty |
-| `poolBlocks` | `[]` | Per-machine pool addresses (node pools) |
+| `nodeLabels` | `{}` | More node labels |
 
 `controlDomain`, `security.cis` and mirror-Service options do not exist
 (§14). There is no `cloudController` option, by decision (contract §6.1).
@@ -126,7 +126,7 @@ a line says otherwise.
 - One upstream Cilium 1.20 profile on both distros. RKE2's bundled
   Cilium is off.
 - Always: kube-proxy replacement, multi-pool pod IPAM, BPF masquerade
-  and tproxy, Maglev, path-MTU, Node IPAM, kube-proxy off.
+  and tproxy, Maglev, path-MTU, kube-proxy off. No Node IPAM (DP-K21). The BPF ip-masq-agent: a pod keeps its address toward the native ranges and the fabric's ranges (DP-K25).
 - Routing is native (D72): `routing-mode: native`,
   `auto-direct-node-routes: false`. Tunnel mode is an eval error.
   `gatewayAPI` and `ingressController` are off (D1).
@@ -161,38 +161,49 @@ a line says otherwise.
 
 ## 5. Pools, LoadBalancers, BGP
 
-Status: `proven` by `<distro>-data-plane`.
+Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
 
-- A classless `type: LoadBalancer` Service gets node addresses from
-  Node IPAM (D41). This is fabric-scoped, never public exposure.
-- Every explicit pool draw uses class `io.cilium/bgp-control-plane`.
-  The class asks LB IPAM for an address; it does not announce.
+- Every LoadBalancer address comes from an LB-IPAM pool. There is no
+  Node IPAM: a Service that names no pool gets no address (it still has
+  a NodePort for its source ranges).
+- A Service draws from a pool by the label `clan.lol/pool: <pool name>`
+  and the class `io.cilium/bgp-control-plane`. The class asks LB IPAM
+  for an address; it does not announce.
+- A requested address (`lbipam.cilium.io/ips`, `spec.loadBalancerIP`)
+  must lie in the pool the Service names (admission).
+- No pool holds a node's own address: a member's node address or a
+  static address of its netif links (eval). A Service there would take
+  SSH, the kubelet and the API past the node firewall.
+- `public = true`: the pool's addresses are reached from outside the
+  fabric. A Service in a public pool may take any source range.
 - BGP advertisements select `node-bgp` and `shared-bgp` pools only.
 - `bgp.enable` is true exactly when such a pool exists (eval).
 
-| Delivery | Scope | Who delivers |
-| --- | --- | --- |
-| `node-fate-bound` | per machine | Provider or static route. No BGP |
-| `node-bgp` | per machine | Only the owner advertises exact VIPs. No ECMP across nodes |
-| `shared-bgp` | cluster | Every healthy eligible node advertises. ECMP |
-| `floating` | cluster | A runtime controller moves one address. A blackhole window without it |
+| Delivery | Who delivers |
+| --- | --- |
+| `node-bgp` | Only the owner advertises the exact VIPs. No ECMP across nodes |
+| `shared-bgp` | Every healthy eligible node advertises. ECMP |
+| `floating` | A runtime controller moves one address. A blackhole window without it |
 
 - `node-bgp` needs exactly one owner that is a member.
 - `floating` needs candidates that are members.
 - Pool blocks never overlap each other or the pod and Service CIDRs.
-- The fabric pool `<instance>-fabric` is a default `shared-bgp` pool
+- The fabric pool `<instance>-fabric` is the default `shared-bgp` pool
   (D10). Its IPv4 block holds at least 128 addresses (offset 79 exists).
-- ETP Local withdraws a VIP from a node with no local backend. One VIP
-  is never advertised by two clusters.
-- The floating-address mover is its own service or a day-2 workload
-  (`specs/use-cases.md` §3). There is no cloud controller (contract §6.1).
-- `external-class` (a cloud controller delivers) is removed by the
-  owner, 2026-11-30. The code still has it; part 2 deletes it.
+- `externalTrafficPolicy` is `Local` on every LoadBalancer (admission
+  sets it): a VIP is withdrawn from a node with no local backend, and a
+  front never hides the sender. One VIP is never advertised by two
+  clusters.
+- The floating-address mover is its own service
+  (`specs/floating-ip.md`). There is no cloud controller (contract §6.1).
+- Removed in part 2: Node IPAM, the per-machine pools of node addresses,
+  `poolBlocks`, the deliveries `node-fate-bound` and `external-class`,
+  the pool option `serviceSelector`.
 
 ## 6. ClusterMesh
 
 Status: `proven` by `<distro>-clustermesh`, `-clustermesh-nodeport`,
-`-clustermesh-external`, `-clustermesh-selective`.
+`-clustermesh-selective`.
 
 - The clusters on one fabric instance form one mesh group (D54).
   Different fabric instances never mesh.
@@ -212,9 +223,8 @@ Status: `proven` by `<distro>-clustermesh`, `-clustermesh-nodeport`,
 | `internal-load-balancer` | One IPv4 VIP at offset 79 of the fabric pool (`172.16.<id>.79`), pinned with `lbipam.cilium.io/ips` |
 | `node-port` | One pod per selected node. Port 32379 by default. Publishes the nodes' IPv4 addresses. No replica option |
 
-- `external-load-balancer` (a cloud's load balancer) is removed by the
-  owner, 2026-11-30. The code and `<distro>-clustermesh-external` still
-  have it; part 2 deletes them.
+- `external-load-balancer` (a cloud's load balancer) was removed by the
+  owner, 2026-11-30, and the code and `<distro>-clustermesh-external` with it in part 2.
 - The control-plane endpoint is IPv4 only (Cilium 1.20.3 etcd listens
   on IPv4). The mesh data plane is dual-stack. Certificate SANs carry
   published IPv4 and DNS endpoints only.
@@ -338,21 +348,35 @@ Status: `proven` by `<distro>-hostile` (K50 to K53).
 
 ## 10. The bootstrap bundle
 
-Status: `proven` by `<distro>-single`.
+Status: `proven` by `<distro>-single`, `<distro>-ha`.
 
 - One kubenix-rendered manifest set per cluster (D26, D40): Cilium, the
-  clan CoreDNS, pools, BGP resources, ClusterMesh configuration, the two
-  exposure guards.
-- A oneshot on the `clusterInit` server applies it with
-  `kubectl apply --server-side --force-conflicts
-  --field-manager=clan-bootstrap`. It runs at every server start and on
-  every deploy that changes the bundle.
+  clan CoreDNS, pools, BGP resources, ClusterMesh configuration, the
+  guard policies, the admission policies, the ip-masq-agent ConfigMap.
+- A oneshot on EVERY server applies the bundle of its own generation
+  with `kubectl apply --server-side --force-conflicts
+  --field-manager=clan-bootstrap` (DP-K10). It runs at every server
+  start and on every deploy that changes the bundle, after the node's
+  images are imported and tagged.
 - Order: non-CR documents, wait for the CRDs, then the CRs.
 - It prunes an object only when it carries `clan.lol/cluster=<instance>`,
   has a `clan-bootstrap` field manager entry, and left the bundle.
 - Retries are bounded (10 s to 2 min, at most 12 starts an hour), then
   the unit is `failed`. Nothing goes to the distro's manifests directory.
-- `bootstrap.apply = false` removes the unit: the GitOps off-ramp. The
+- **The guards unit** (`<distro>-<instance>-guards`, a timer on every
+  server, every 5 minutes):
+  - restore: every bundle object that is absent is created again. Never
+    an update: a server on an older generation must not put an old
+    object back over a new one;
+  - verify (DP-K11): a dry-run create of a NodePort Service must be
+    refused by the admission policy, and the node's policy files must be
+    there. Otherwise the unit fails ("GUARD DOES NOT HOLD"). It tries
+    for 20 s: a policy that was just put back needs a few seconds;
+  - re-judge (DP-K13): every existing Service is offered to admission
+    again (a dry-run update). One that today's rules refuse is written
+    to `/run/clan-kube/<instance>/services-refused` and logged, never
+    changed.
+- `bootstrap.apply = false` removes both units: the GitOps off-ramp. The
   handoff no-op is `built`, not proven.
 - CoreDNS (D46): one clan-rendered CoreDNS for `cluster.local`, pinned
   to the derived cluster DNS address. It imports the optional
@@ -362,7 +386,16 @@ Status: `proven` by `<distro>-single`.
   one back on (DP-K15): the distro's CoreDNS, ingress, storage, metrics,
   snapshots, the Gateway API CRDs and the RuntimeClasses. k3s also runs
   without its helm controller and its cloud controller. rke2 cannot
-  switch its helm controller off: all twelve charts are disabled.
+  switch its helm controller off: all twelve charts are disabled and
+  admission refuses every `helm.cattle.io` object.
+- The node is named like the machine (`node-name`, DP-K18). No kubelet
+  cloud flag exists (DP-K16).
+- **Drain** (probe Z): every node carries the kubelet's graceful node
+  shutdown (60 s; a drop-in of `agent/etc/kubelet.conf.d`). A server
+  also holds a delay inhibitor: on logind's `PrepareForShutdown` it
+  cordons and drains itself (60 s at most), and the next boot uncordons
+  when its own marker is there. A restart of FRR alone is
+  `fabric-drain`'s and touches none of this.
 
 ## 11. Firewall, guards and assertions
 
@@ -398,28 +431,50 @@ Status: `proven` by `<distro>-hostile` (D74).
 - Limit: a packet that a Cilium device hands to a local pod never
   enters netfilter. §11.3 guards that path.
 
-### 11.3 The exposure guards (Cilium)
+### 11.3 The exposure guards (Cilium and admission)
 
-Status: `proven` by `<distro>-hostile` and `router-kube` (D78, D79).
+Status: `proven` by `<distro>-hostile` and `router-kube` (D78, D79;
+DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
 
-- `CiliumClusterwideNetworkPolicy/clan-outside-to-pods`: a pod refuses
-  `world` unless it, or its namespace, is labelled
-  `clan.lol/outside=allow`. `world` is every address that is no member,
-  no pod of this cluster and no mesh peer.
-- Admission policies `clan-service-sources`:
-  - a LoadBalancer Service without ranges gets the default set: the
-    members and the pod CIDRs;
-  - type NodePort, `externalIPs`, a LoadBalancer without ranges and a
-    range outside the allowed set are refused;
-  - allowed set: members, pod CIDRs, the `fabric_origin` prefixes of
-    the cluster's fabric, `nodePorts.allowedSources`;
-  - `kube-system` and a namespace labelled
-    `clan.lol/service-sources=any` are not judged.
+- **Guard policies**, each a file on every node (`/var/lib/clan-cnp`,
+  Cilium's static policy directory, written before the distro unit
+  starts) AND an API object. A deleted object changes nothing: the file
+  holds. The agent does not start on a node without the directory.
+  - `clan-outside-to-pods`: a pod refuses `world` unless it, or its
+    namespace, is labelled `clan.lol/outside=allow`. `world` is every
+    address that is no member, no pod of this cluster and no mesh peer.
+  - `clan-pods-off-limits`: no pod sends to a cloud's metadata address
+    (`169.254.169.254`, `fd00:ec2::254`) or to a range another service
+    exports as `offLimits` (a NAT64 translator's /96, a router's zones
+    that are no part of the fabric). A pod with the host's network is
+    the host and is not selected.
+- **Admission policies** (CEL in the API server), bound in every
+  namespace, `kube-system` included, no exemption:
+  - `clan-service-sources` (mutating): a LoadBalancer without ranges
+    gets the defaults: the pod CIDRs. No member, no fabric range: a join
+    changes nothing, and no fabric member outside the cluster is inside;
+  - `clan-service-local` (mutating): `externalTrafficPolicy: Local` on
+    every LoadBalancer, also over an explicit `Cluster`;
+  - `clan-service-sources` (validating): type NodePort and
+    `externalIPs` are refused; a LoadBalancer has ranges, all inside the
+    allowed set, unless it names a public pool; it is `Local`; a
+    requested address lies in the pool it names; a Cilium annotation is
+    on the allowlist (`lbipam.cilium.io/ips`, `sharing-key`,
+    `service.cilium.io/global`, `shared`, `affinity`,
+    `global-sync-endpoint-slices`);
+  - allowed set: the defaults, the members' node addresses, the
+    `client` and `admin` leaves of the cluster's fabric (DP-F21; a
+    `member` leaf never), the `fabric_origin` prefixes, the mesh peers'
+    ranges, `nodePorts.allowedSources`;
+  - `clan-cilium-annotations` (validating, pods and namespaces): no
+    Cilium annotation but the pod pool choice (`ipam.cilium.io/*-pool`).
+    Two of them switch source verification off (DP-S4);
+  - rke2: `clan-no-helm-charts` refuses every `helm.cattle.io` object.
 - To expose a workload to an outside source you need both: the source
   in the Service's ranges, and the backends labelled.
-
 - Limit: by-source rules hold against leaves and outsiders. A spine
   can forge a member source; against a spine, TLS, tokens and mTLS hold.
+- Limit: labels on a Service (`service.cilium.io/node`) are not judged.
 
 ### 11.4 Eval assertions
 
@@ -492,10 +547,10 @@ Multus, provider CCMs, a floating-address controller, member-facing DNS
 
 1. Dual-stack inside, always: nodes, pods, Services. [proven: every boot suite]
 2. Cilium is the only CNI: one profile, native routing, multi-pool, networking only. [proven: `<distro>-data-plane`]
-3. Classless Services use Node IPAM; pool draws use the BGP class; only `node-bgp` and `shared-bgp` pools are announced. [proven: `<distro>-data-plane`]
+3. Every LoadBalancer address comes from an LB-IPAM pool; a Service that names no pool gets none; only `node-bgp` and `shared-bgp` pools are announced. [proven: `<distro>-data-plane`]
 4. ETP Local on every clan-rendered external-facing Service. [proven: `<distro>-clustermesh`]
 5. Topology labels are never empty. [built]
-6. One cluster per node; one classless-LB implementation; servicelb never. [built]
+6. One cluster per node; no Node IPAM; servicelb never. [built]
 7. `cluster.local` is never served to clients. [built]
 8. Kubenix renders every clan manifest; no IFD; one bundle, server-side apply. [proven: `<distro>-single`]
 9. Clan vars hold the bootstrap plane only. [built]

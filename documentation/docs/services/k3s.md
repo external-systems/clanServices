@@ -31,7 +31,7 @@ semantics are distro-specific here.
 
 ## What is shared
 
-Transport, the Cilium base with Node IPAM, pools/BGP/FRR,
+Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
 ClusterMesh, the bootstrap bundle and its GitOps handoff, the
 control-domain substrate, secrets planes, assertions — all from the shared
 library. Transport facts arrive **only** through the generic
@@ -46,7 +46,7 @@ machine (D40) — nothing is written to the k3s manifests dir.
 
 Proven by the suites `k3s-single`, `-join`, `-ha`, `-decider`,
 `-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
-`-clustermesh-selective`, `-clustermesh-external`,
+`-clustermesh-selective`,
 `-clustermesh-nodeport`): bootstrap, `leaf`/`spine` transport, the
 generic `node_transport` profile, full and selective ClusterMesh,
 placement and exposure. Built: read-only `clan.networkFacts`

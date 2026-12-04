@@ -3,7 +3,7 @@
 A thin [RKE2](https://docs.rke2.io/) Kubernetes cluster service built on
 `lib/kube-cluster`. It deploys an airgap-ready RKE2 control plane with
 `cni: none` — Cilium (native routing over the `node_transport`, D72;
-kube-proxy replacement, Node IPAM),
+kube-proxy replacement, LB-IPAM pools),
 pools, and a uniform clan-rendered CoreDNS for cluster.local (D46) come
 from the kubenix bootstrap bundle, applied at boot and on each deploy that changes it via server-side apply by a
 systemd oneshot on the `clusterInit` node (D40). The bundled `rke2-cilium`
@@ -155,13 +155,16 @@ The switches, in one place:
 |---|---|---|
 | traffic from outside to a pod | `clan.lol/outside=allow` | pod or namespace label |
 | a source outside the cluster on a Service front | `nodePorts.allowedSources` + the Service's `loadBalancerSourceRanges` | option + Service |
-| a NodePort Service, or one without ranges | `clan.lol/service-sources=any` | namespace label |
+| an address for a LoadBalancer Service | the label `clan.lol/pool: <pool>` and class `io.cilium/bgp-control-plane` | Service |
+| a Service open to any source | a pool with `public = true`, named by the Service | option + Service |
 | no clan policies (day-2 owns them) | `outsideIngress.policy = false`, `nodePorts.admission = false` | options |
 
-`kube-system` is not judged by the admission policies. A member that joins
-later is not in the default ranges of Services that already exist; apply
-them again after the deploy. A chart that creates a NodePort Service needs
-type LoadBalancer or a namespace labelled `clan.lol/service-sources=any`.
+The admission policies hold in every namespace, `kube-system` included.
+A LoadBalancer Service without ranges gets the pod CIDRs; a member that
+joins later changes nothing (members and pods are never judged by
+ranges). A chart that creates a NodePort Service needs type LoadBalancer.
+Every LoadBalancer is stored with `externalTrafficPolicy: Local`. A
+Service that names no pool gets no address: there is no Node IPAM.
 
 The ClusterMesh API Service is type LoadBalancer with source ranges on
 every exposure mode: the members of every cluster of the mesh group and
@@ -404,7 +407,7 @@ vm-test rke2-data-plane --remote --quiet
   profile's NetworkPolicies), and Pod Security, pods across nodes, cluster
   DNS, kube-system and the audit log work under it.
 - `rke2-data-plane` — same data-plane suite as `k3s-data-plane`, on a netif underlay (bundle
-  oneshot, pool allocation, Node IPAM classless Service with ETP-Local
+  oneshot, pool allocation, no address without a pool, ETP-Local
   candidate restriction, firewall positive/negative), hermetic.
 
 ## Modes

@@ -148,34 +148,34 @@ routes before readiness.
 
 ## LoadBalancer arbitration
 
-- **Classless Services → Node IPAM.** `nodeIPAM.enabled=true` and
-  `defaultLBServiceIPAM=nodeipam` provide the ServiceLB-style default.
-  Node IPAM's node-IP answers are **fabric-scoped**; they are how classless
-  Services reach fleet participants.
-- **Explicit pools → `io.cilium/bgp-control-plane`.** Node IPAM owns every
-  unset-class Service, so pool draws need a recognized LB-IPAM class. This
-  class requests allocation, not automatic advertisement; BGP selectors
-  announce only `node-bgp` and `shared-bgp` pools. `io.cilium/lb-ipam` is
-  not a Cilium-handled class.
-- **`node-bgp` and `shared-bgp` pools →
-  `io.cilium/bgp-control-plane`.** Cilium 1.20 announces that class (or an
-  unset class) through BGP.
+- **Every LoadBalancer address comes from an LB-IPAM pool.** There is no
+  Node IPAM. A Service that names no pool gets no address; it still has a
+  NodePort for its source ranges. (Node IPAM let two Services own one
+  node address and port, and a Service on a node address took the node's
+  own ports past its firewall.)
+- **A Service draws from a pool** by the label `clan.lol/pool: <pool name>`
+  and the class `io.cilium/bgp-control-plane`. The class requests an
+  address, not an advertisement; BGP selectors announce only `node-bgp`
+  and `shared-bgp` pools. `io.cilium/lb-ipam` is not a Cilium-handled
+  class.
+- **No pool holds a node's own address** (a build error), and a requested
+  address must lie in the pool the Service names (admission).
+- **`externalTrafficPolicy` is `Local`** on every LoadBalancer: admission
+  sets it. A front never hides the sender.
 
-Public exposure uses **explicit pools** — there is no implicit Internet
-publication of fabric VIPs. `node-bgp` is selected only where BGP delivery
-actually exists (an owner node plus router advertisement); otherwise it is
-not an option. servicelb/klipper stays disabled. Cilium LB IPAM allocates
-addresses; Node IPAM, provider routing, a floating controller, or BGP
-delivers them.
+Public exposure uses **explicit pools** marked `public = true`: only a
+Service in such a pool may take a source range outside the cluster's
+allowed sources. There is no implicit Internet publication of fabric
+VIPs. servicelb/klipper stays disabled. Cilium LB IPAM allocates
+addresses; BGP or a floating controller delivers them.
 
-## Pool scopes and four delivery modes
+## Three delivery modes
 
-| Delivery | Scope | Delivery behavior |
-| --- | --- | --- |
-| `node-fate-bound` | per-machine | Provider/static routing to the owner; no BGP |
-| `node-bgp` | per-machine | Only the owner advertises exact VIPs; no cross-node ECMP |
-| `shared-bgp` | cluster-global | Every healthy eligible node advertises; routers ECMP |
-| `floating` | cluster-global | A runtime controller moves the address; blackhole window without it |
+| Delivery | Delivery behavior |
+| --- | --- |
+| `node-bgp` | Only the owner advertises exact VIPs; no cross-node ECMP |
+| `shared-bgp` | Every healthy eligible node advertises; routers ECMP |
+| `floating` | A runtime controller moves the address; blackhole window without it |
 
 Use `node-bgp` for node-owned public IPv4 extras and carve-outs of the
 node's routed IPv6 subnet, where BGP delivery exists. Per-node
