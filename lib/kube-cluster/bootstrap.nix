@@ -316,10 +316,19 @@
             '')
             guardFiles}
           ${lib.optionalString verifyAdmission ''
-            if out=$(${kubectl} create --dry-run=server -f ${forbidden} 2>&1); then
-              echo "${guardsName}: GUARD DOES NOT HOLD: the API server admitted a NodePort Service in namespace default: $out" >&2
-              failed=1
-            elif ! printf '%s' "$out" | ${pkgs.gnugrep}/bin/grep -e 'ValidatingAdmissionPolicy' >/dev/null; then
+            # a policy that was just put back needs a few seconds to act
+            # (2.5 s in the probes): the proof is tried for 20 s
+            tries=0
+            while out=$(${kubectl} create --dry-run=server -f ${forbidden} 2>&1); do
+              tries=$((tries + 1))
+              if [ "$tries" -ge 10 ]; then
+                echo "${guardsName}: GUARD DOES NOT HOLD: the API server admitted a NodePort Service in namespace default: $out" >&2
+                failed=1
+                break
+              fi
+              ${sleep} 2
+            done
+            if [ "$tries" -lt 10 ] && ! printf '%s' "$out" | ${pkgs.gnugrep}/bin/grep -e 'ValidatingAdmissionPolicy' >/dev/null; then
               echo "${guardsName}: the dry-run was refused, but not by the admission policy: $out" >&2
               failed=1
             fi
