@@ -1,6 +1,7 @@
-# The table test of netif-apply (specs/design-netif.md §3.2, step 5):
-# the decision functions and the obligation list of apply.py, pure,
-# with no network and no VM. `checks.netif-guard-logic` runs it.
+# The table test of netif-apply (specs/netif.md N51; the contract's
+# DP-N1 to DP-N5): the decision functions and the obligation list of
+# apply.py, pure, with no network and no VM. `checks.netif-guard-logic`
+# runs it. The suite `netif-guard` runs the same rows as real switches.
 #
 #   python3 apply-test.py <apply.py>
 #
@@ -22,167 +23,232 @@ def row(number, text):
     print(f"FINDING row {number}: {text}")
 
 
-class DecisionTable(unittest.TestCase):
-    """The eight rows of the table in specs/design-netif.md §3.2."""
-
-    def test_row1_commit(self):
+class Decisions(unittest.TestCase):
+    def test_commit(self):
         for good in (None, L, B):
-            self.assertEqual(apply.decide(True, [], B, good), "commit")
-        row(1, "clean, obligations pass -> committed (any last good)")
+            self.assertEqual(apply.decide(True, [], B, good, good), "commit")
+        row("commit", "clean, everything judged answers -> committed (any last good)")
 
-    def test_row2_unclean(self):
+    def test_unclean(self):
         for good in (None, L, B):
-            self.assertEqual(apply.decide(False, [], B, good), "unclean")
-        row(2, "not clean, obligations pass -> unclean, nothing touched")
+            self.assertEqual(apply.decide(False, [], B, good, good), "unclean")
+        row("unclean", "not clean, everything answers -> unclean, nothing touched")
 
-    def test_row3_unverified(self):
+    def test_unchanged_passes(self):
+        # DP-N3: the bundle is the last good one AND the active one
         for clean in (True, False):
-            self.assertEqual(apply.decide(clean, FAIL, B, None), "unverified")
-            self.assertEqual(apply.decide(clean, FAIL, B, B), "unverified")
-        row(3, "obligations fail, no last good or last good == this -> unverified")
+            self.assertEqual(apply.decide(clean, FAIL, B, B, B), "unchanged")
+        row("unchanged", "fails, last good == active == this bundle -> unchanged-unproven, exit 0")
 
-    def test_row4_rollback_then_bad(self):
+    def test_unverified(self):
         for clean in (True, False):
-            self.assertEqual(apply.decide(clean, FAIL, B, L), "rollback")
+            # first boot: no last good
+            self.assertEqual(apply.decide(clean, FAIL, B, None, None), "unverified")
+            # the last good bundle applied over another network: a change
+            self.assertEqual(apply.decide(clean, FAIL, B, B, L), "unverified")
+        row("unverified", "fails, no last good (or the last good one over another network) -> unverified")
+
+    def test_rollback_then_bad(self):
+        for clean in (True, False):
+            self.assertEqual(apply.decide(clean, FAIL, B, L, L), "rollback")
         self.assertEqual(apply.decide_after_rollback(True, [], False), "bad")
         # the override never applies while the last good network answers
         self.assertEqual(apply.decide_after_rollback(True, [], True), "bad")
-        row(4, "fail, L != B, L passes -> rolled-back, B marked bad (override inert)")
+        row("rolled-back", "fails, L != B, L answers -> rolled-back, B marked bad (override inert)")
 
-    def test_row5_undecided(self):
+    def test_rollback_unclean_is_a_rollback(self):
+        # DP-N4: the rollback apply was not clean, the last good network answers
+        for leave in (False, True):
+            self.assertEqual(apply.decide_after_rollback(False, [], leave), "bad-unclean")
+        row("rolled-back-unclean", "the rollback apply is unclean, L answers -> rolled-back-unclean, B marked bad")
+
+    def test_undecided_and_override(self):
         self.assertEqual(apply.decide_after_rollback(True, FAIL, False), "undecided")
-        row(5, "fail, L fails too -> undecided, the kernel stays on L")
-
-    def test_row5o_override(self):
         self.assertEqual(apply.decide_after_rollback(True, FAIL, True), "commit-unproven")
-        row("5o", "fail, L fails too, guard.replaces == L -> committed-unproven")
+        row("undecided", "fails, L fails too -> undecided (guard.replaces == L: committed-unproven)")
 
-    def test_row6_rollback_failed(self):
-        for failures in ([], FAIL):
-            for leave in (False, True):
-                self.assertEqual(apply.decide_after_rollback(False, failures, leave), "rollback-failed")
-        row(6, "the rollback apply fails -> rollback-failed (only proven here)")
+    def test_rollback_failed(self):
+        for leave in (False, True):
+            self.assertEqual(apply.decide_after_rollback(False, FAIL, leave), "rollback-failed")
+        row("rollback-failed", "only: the rollback apply is unclean AND L does not answer")
 
-    def test_row7_still_rolled_back(self):
+    def test_still_rolled_back(self):
         self.assertTrue(apply.still_bad(B, B, L))
         self.assertFalse(apply.still_bad(B, B, None))
         self.assertFalse(apply.still_bad(B, B, B))
         self.assertFalse(apply.still_bad("", B, L))
         self.assertFalse(apply.still_bad(L, B, L))
-        row(7, "B marked bad, L != B -> still-rolled-back, B not tried")
+        row("still-rolled-back", "B marked bad, L != B -> B not tried")
 
 
-STATIC = {
-    "version": 1,
-    "physical": ["eth1"],
-    "addresses": [
-        {"dev": "eth1", "address": "192.0.2.2/24"},
-        {"dev": "eth1", "address": "2001:db8::2/64"},
-    ],
-    "gateways": [
-        {"family": 4, "dev": "eth1", "address": "192.0.2.1"},
-        {"family": 6, "dev": "eth1", "address": "2001:db8::1"},
-    ],
-    "defaults": [
-        {"family": 4, "dev": "eth1", "source": "static", "gateway": "192.0.2.1"},
-        {"family": 6, "dev": "eth1", "source": "static", "gateway": "2001:db8::1"},
-    ],
-    "targets": [{"kind": "tcp", "address": "192.0.2.10", "port": 22}],
-}
-DHCP = {
-    "version": 1,
-    "physical": ["eth1"],
-    "addresses": [],
-    "gateways": [],
-    "defaults": [{"family": 4, "dev": "eth1", "source": "dhcp"}],
-    "targets": [],
-}
-EMPTY = {"version": 1, "physical": [], "addresses": [], "gateways": [], "defaults": [], "targets": []}
+def manifest(second_gateway="192.168.2.1", roles=None):
+    """The fixture of the review's decision table: eth1 `uplink` is the
+    deploy link with the default route; eth2 `second` has a gateway and no
+    default; wlan0 roams."""
+    return {
+        "version": 2,
+        "roles": roles or {"eth1": "deploy", "eth2": "watched", "wlan0": "exempt"},
+        "addresses": [
+            {"dev": "eth1", "address": "192.168.1.2/24"},
+            {"dev": "eth2", "address": "192.168.2.2/24"},
+            {"dev": "wlan0", "address": "192.168.9.2/24"},
+        ],
+        "gateways": [
+            {"family": 4, "dev": "eth1", "address": "192.168.1.1"},
+            {"family": 4, "dev": "eth2", "address": second_gateway},
+            {"family": 4, "dev": "wlan0", "address": "192.168.9.1"},
+        ],
+        "defaults": [{"family": 4, "dev": "eth1", "source": "static", "gateway": "192.168.1.1"}],
+        "targets": [{"kind": "tcp", "address": "192.0.2.10", "port": 22}],
+    }
 
 
-DUAL_WAN = {
-    "version": 1,
-    "physical": ["eth1", "eth2"],
-    "addresses": [
-        {"dev": "eth1", "address": "2001:db8:a::2/64"},
-        {"dev": "eth2", "address": "2001:db8:b::2/64"},
-    ],
-    "gateways": [
-        {"family": 6, "dev": "eth1", "address": "2001:db8:a::1"},
-        {"family": 6, "dev": "eth2", "address": "2001:db8:b::1"},
-    ],
-    "defaults": [{"family": 4, "dev": "eth1", "source": "dhcp"}],
-    "leases": [{"family": 4, "dev": "eth1"}, {"family": 4, "dev": "eth2"}],
-    "targets": [],
-}
+def answers(*down):
+    """A fake probe: addresses hold; a path answers unless its link or
+    its address is in `down`."""
+    return lambda o: o["kind"] == "address" or not (o.get("dev") in down or o.get("address") in down)
 
 
-def wan_alive(*alive):
-    """A fake probe: addresses hold; a path answers when its link is in `alive`."""
-    return lambda o: o["kind"] == "address" or o.get("dev") in alive
+def outcome(before_down, after_down, new=None, first_boot=False, same=False):
+    """The verdict of one row: the old manifest is active (unless first
+    boot), `before_down` is down before the change, `after_down` after."""
+    old = manifest()
+    new = new or manifest()
+    before = None if first_boot else apply.snapshot(old, old["targets"], answers(*before_down))
+    judged, skipped = apply.obligations(new, new["targets"], before)
+    failed = apply.unmet(judged, answers(*after_down))
+    good = None if first_boot else (B if same else L)
+    active = None if first_boot else (B if same else L)
+    return apply.decide(True, apply.failures_of(failed), B, good, active), skipped
 
 
-class Obligations(unittest.TestCase):
-    def test_static_dual_stack(self):
-        got = apply.obligations(STATIC, STATIC["targets"])
-        kinds = [o["kind"] for o in got]
-        self.assertEqual(kinds, ["address", "address", "any", "any", "tcp"])
-        self.assertIn({"kind": "neigh", "dev": "eth1", "address": "192.0.2.1"}, got[2]["options"])
-        self.assertIn({"kind": "tcp", "address": "192.0.2.10", "port": 22}, got)
-        print(f"FINDING obligations static: {len(got)}")
+class DecisionTable(unittest.TestCase):
+    """The rows of the review (specs/evidence/2026-11-29/probe2-netif.md):
+    every one must come out right under the hybrid rule."""
 
-    def test_dhcp_default(self):
-        got = apply.obligations(DHCP, [])
-        self.assertEqual(got, [{"kind": "any", "family": 4, "options": [{"kind": "default", "family": 4, "dev": "eth1", "source": "dhcp"}]}])
-        print("FINDING obligations dhcp: one learned default, its gateway asked at run time")
+    def test_r1a_no_change_deploy_gateway_down(self):
+        verdict, _ = outcome(["eth1"], ["eth1"], same=True)
+        self.assertEqual(verdict, "unchanged")
+        row("R1a", "no change, the deploy gateway is down -> unchanged-unproven, exit 0")
 
-    def test_nothing_declared(self):
-        self.assertEqual(apply.obligations(EMPTY, []), [])
-        print("FINDING obligations empty: nothing to test")
+    def test_r1b_no_change_second_gateway_down(self):
+        verdict, skipped = outcome(["eth2"], ["eth2"], same=True)
+        self.assertEqual(verdict, "commit")
+        self.assertIn("down before the change, not judged: no answer from 192.168.2.1 on eth2", skipped)
+        row("R1b", "no change, the second gateway is down -> committed (not judged)")
 
-    def test_duplicates_once(self):
-        twice = dict(STATIC, targets=STATIC["targets"] * 2, gateways=STATIC["gateways"] * 2)
-        got = apply.obligations(twice, twice["targets"])
-        self.assertEqual(len(got), 5)
-        self.assertEqual(len(got[2]["options"]), 2)
+    def test_r2_deploy_link_broken(self):
+        for label, down in (("R2a renumbered wrong", ["192.168.1.1"]), ("R2b set down", ["eth1"])):
+            verdict, _ = outcome([], down)
+            self.assertEqual(verdict, "rollback", label)
+        row("R2", "the deploy link is renumbered wrong or set down, the second link works -> rollback")
+
+    def test_r3_second_link_broken_it_worked_before(self):
+        for label, down in (("R3a renumbered wrong", ["192.168.2.1"]), ("R3b set down", ["eth2"])):
+            verdict, _ = outcome([], down)
+            self.assertEqual(verdict, "rollback", label)
+        row("R3", "the second link worked before and is broken by the change -> rollback")
+
+    def test_r4a_second_link_down_before(self):
+        verdict, _ = outcome(["eth2"], ["eth2"])
+        self.assertEqual(verdict, "commit")
+        row("R4a", "the second link is set down, its gateway was down before -> committed")
+
+    def test_r4b_good_change_during_an_outage_elsewhere(self):
+        new = manifest()
+        new["addresses"].append({"dev": "eth1", "address": "192.168.1.3/24"})
+        verdict, _ = outcome(["eth2"], ["eth2"], new=new)
+        self.assertEqual(verdict, "commit")
+        row("R4b", "a good change while the second gateway is down -> committed")
+
+    def test_r4c_renumbered_path_is_a_new_obligation(self):
+        # the old gateway was down; the renumbered link names another one,
+        # which is a new path and must answer
+        verdict, skipped = outcome(["192.168.2.1"], ["192.168.2.77"], new=manifest(second_gateway="192.168.2.77"))
+        self.assertEqual(verdict, "rollback")
+        self.assertEqual([line for line in skipped if "eth2" in line], [])
+        row("R4c", "the second link renumbered wrong while its old gateway was down -> rollback (a new path)")
+
+    def test_r6_deploy_link_changed_during_its_own_outage(self):
+        for label, down in (("R6a renumbered", ["192.168.1.1"]), ("R6b set down", ["eth1"]), ("R6c a good change", ["192.168.1.1"])):
+            verdict, skipped = outcome(["192.168.1.1"], down)
+            # the deploy link is judged whatever was down before
+            self.assertEqual(verdict, "rollback", label)
+            self.assertEqual([line for line in skipped if "eth1" in line], [], label)
+        # ... and the last good network fails too: undecided, the old network stays
+        self.assertEqual(apply.decide_after_rollback(True, FAIL, False), "undecided")
+        row("R6", "a change of the deploy link during a deploy-side outage -> rollback, then undecided (the price: R6c is refused too)")
+
+    def test_r5_first_boot(self):
+        self.assertEqual(outcome([], [], first_boot=True)[0], "commit")
+        # no "before": everything is judged
+        self.assertEqual(outcome([], ["eth2"], first_boot=True)[0], "unverified")
+        self.assertEqual(outcome([], ["eth1"], first_boot=True)[0], "unverified")
+        row("R5", "first boot: all up -> committed; any path down -> unverified, nothing recorded as good")
+
+
+class Roles(unittest.TestCase):
+    def test_exempt_link_is_not_judged(self):
+        judged, skipped = apply.obligations(manifest(), manifest()["targets"], None)
+        self.assertFalse([o for o in judged if o.get("dev") == "wlan0"])
+        self.assertIn("exempt link, not judged: no answer from 192.168.9.1 on wlan0", skipped)
+        print("FINDING roles: an exempt link has no obligation, not even its address")
+
+    def test_required_link_is_proven_alone(self):
+        roles = {"eth1": "deploy", "eth2": "required", "wlan0": "exempt"}
+        new = manifest(roles=roles)
+        before = apply.snapshot(new, new["targets"], answers("eth2"))
+        judged, skipped = apply.obligations(new, new["targets"], before)
+        self.assertIn({"kind": "neigh", "dev": "eth2", "address": "192.168.2.1"}, judged)
+        self.assertFalse([line for line in skipped if "eth2" in line])
+        print("FINDING roles: a required link is judged though it was down before")
+
+    def test_target_without_a_link_is_watched(self):
+        new = manifest()
+        down_before = apply.snapshot(new, new["targets"], answers("192.0.2.10"))
+        judged, skipped = apply.obligations(new, new["targets"], down_before)
+        self.assertNotIn({"kind": "tcp", "address": "192.0.2.10", "port": 22}, judged)
+        up_before = apply.snapshot(new, new["targets"], answers())
+        judged, _ = apply.obligations(new, new["targets"], up_before)
+        self.assertIn({"kind": "tcp", "address": "192.0.2.10", "port": 22}, judged)
+        print("FINDING roles: a declared target is judged before and after")
+
+    def test_every_path_on_its_own(self):
+        # no pooled "any": one dead path of the deploy link fails though another link answers
+        judged, _ = apply.obligations(manifest(), manifest()["targets"], None)
+        self.assertEqual([o["kind"] for o in judged], ["address", "address", "neigh", "neigh", "default", "tcp"])
+        left = apply.unmet(judged, answers("eth1"))
+        self.assertEqual(sorted(o["kind"] for o in left), ["default", "neigh"])
+        self.assertEqual(
+            sorted(apply.failures_of(left)),
+            ["no IPv4 default route from static on eth1, or its gateway does not answer", "no answer from 192.168.1.1 on eth1"],
+        )
+
+    def test_snapshot_asks_twice(self):
+        calls = []
+
+        def flaky(o):
+            calls.append(o["kind"])
+            return len(calls) % 2 == 0
+
+        got = apply.snapshot({"gateways": [{"family": 4, "dev": "eth1", "address": "192.168.1.1"}]}, [], flaky)
+        self.assertEqual(list(got.values()), [True])
+        self.assertEqual(len(calls), 2)
 
     def test_only_own_evidence(self):
-        # I5: every obligation names a netif link or a declared target
-        for o in apply.obligations(STATIC, STATIC["targets"]):
-            for x in o.get("options", [o]):
-                self.assertTrue("dev" in x or x["kind"] in ("tcp", "ping"))
+        # every obligation names a netif link or a declared target
+        judged, _ = apply.obligations(manifest(), manifest()["targets"], None)
+        for o in judged:
+            self.assertTrue("dev" in o or o["kind"] in ("tcp", "ping"))
+
+    def test_duplicates_once(self):
+        twice = manifest()
+        twice["gateways"] = twice["gateways"] * 2
+        judged, _ = apply.obligations(twice, twice["targets"] * 2, None)
+        self.assertEqual(len(judged), 6)
 
 
-class Reachability(unittest.TestCase):
-    """N51 (round 73): the guard proves reachability, not every path."""
-
-    def test_both_wans_up(self):
-        pending = apply.obligations(DUAL_WAN, [])
-        self.assertEqual(apply.unmet(pending, wan_alive("eth1", "eth2")), [])
-        print("FINDING dual WAN, both up: committed")
-
-    def test_one_wan_dead(self):
-        pending = apply.obligations(DUAL_WAN, [])
-        self.assertEqual(apply.unmet(pending, wan_alive("eth2")), [])
-        self.assertEqual(apply.unmet(pending, wan_alive("eth1")), [])
-        print("FINDING dual WAN, one dead: committed (either one)")
-
-    def test_both_wans_dead(self):
-        pending = apply.obligations(DUAL_WAN, [])
-        left = apply.unmet(pending, wan_alive())
-        self.assertEqual([(o["kind"], o["family"]) for o in left], [("any", 4), ("any", 6)])
-        text = apply.failures_of(left)
-        self.assertIn("no IPv4 default route from dhcp on eth1, or its gateway does not answer", text)
-        self.assertIn("no IPv4 DHCP lease with a default route on eth2, or its gateway does not answer", text)
-        self.assertIn("no answer from 2001:db8:a::1 on eth1", text)
-        self.assertIn("no IPv6 path out works (2 declared)", text)
-        print("FINDING dual WAN, both dead: exit 4, every path named")
-
-    def test_addresses_still_all(self):
-        pending = apply.obligations(DUAL_WAN, [])
-        left = apply.unmet(pending, lambda o: o["kind"] != "address" or o["dev"] != "eth2")
-        self.assertEqual(left, [{"kind": "address", "dev": "eth2", "address": "2001:db8:b::2/64"}])
-        print("FINDING dual WAN, a required link lost its address: refused")
+EMPTY = {"version": 2, "physical": [], "addresses": [], "gateways": [], "defaults": [], "targets": []}
 
 
 class Describe(unittest.TestCase):
@@ -210,7 +276,7 @@ class Manifest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as bundle:
             with open(os.path.join(bundle, "manifest.json"), "w") as file:
-                json.dump({"version": 99}, file)
+                json.dump({"version": 1}, file)
             self.assertIsNone(apply.read_manifest(bundle))
             with open(os.path.join(bundle, "manifest.json"), "w") as file:
                 json.dump(EMPTY, file)

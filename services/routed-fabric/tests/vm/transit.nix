@@ -212,7 +212,8 @@ in {
                 check(rt not in home.succeed("vtysh -c 'show running-config'"), "no BGP on the tunnel")
                 check(int(home.succeed(f"cat /sys/class/net/{rt}/mtu").strip()) == rt_mtu, "the tunnel MTU follows border.transit.<upstream>.underlayMtu", rt_mtu)
             fabric_acl = {m.name: m.succeed("wg show all allowed-ips | grep '^rf' || true") for m in [cloud, home]}
-            zero = [name for name, text in fabric_acl.items() if "/0" in text]
+            # whole tokens: a public key may hold "/0" too
+            zero = [name for name, text in fabric_acl.items() if any(token in ("0.0.0.0/0", "::/0") for token in text.split())]
             verdict("T08 the fabric link between the two transit ends has no 0/0 ACL", not zero, f"{fabric_acl}")
 
         with subtest("T00: the fabric's own traffic uses the fabric link, never the transit tunnel"):

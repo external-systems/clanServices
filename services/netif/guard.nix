@@ -30,23 +30,44 @@
   physicalNames = builtins.attrNames (
     lib.filterAttrs (_: interface: (interface.link.kind or null) == "physical") (config.networking.ifstate.settings.interfaces or {})
   );
-  # A static default always; a DHCP or RA default when the machine
-  # needs the link ('required'). Only required links reach here.
-  defaultOf = dev: l: family: source: gateway:
-    lib.optional (source == "static" || (source != null && l.required)) (
+  # DP-N1, DP-N10: the deploy link is proven on its own, always, and
+  # cannot be exempt. It is the link that holds the deploy target's
+  # address. When the target is a name or a leased address the link is
+  # not known at evaluation: then every link that owns a default route
+  # counts as the deploy link (the deploy leaves by one of them).
+  targetHost = config.clan.core.networking.targetHost or null;
+  targetAddress =
+    if targetHost == null
+    then null
+    else ip.normalizeAddress (ip.targetHostAddress targetHost);
+  holdsTarget = l:
+    targetAddress != null && lib.any (address: ip.normalizeAddress (ip.addressFromCIDR address) == targetAddress) (l.static4 ++ l.static6);
+  knownDeployLinks = builtins.attrNames (lib.filterAttrs (_: holdsTarget) cfg.links);
+  deployLinks =
+    if knownDeployLinks != []
+    then knownDeployLinks
+    else builtins.attrNames (lib.filterAttrs (_: l: l.guardRole != "exempt" && (l.defaultSource4 != null || l.defaultSource6 != null)) cfg.links);
+  roleOf = dev: l:
+    if lib.elem dev deployLinks
+    then "deploy"
+    else l.guardRole;
+  # An exempt link is not in the manifest: its addresses, gateways,
+  # leases and defaults are not tested.
+  judged = lib.filterAttrs (dev: l: roleOf dev l != "exempt") cfg.links;
+  defaultOf = dev: family: source: gateway:
+    lib.optional (source != null) (
       {
         inherit dev family source;
       }
       // lib.optionalAttrs (source == "static") {inherit gateway;}
     );
-  # A link with `required = false` is exempt in full: its addresses,
-  # gateways, leases and defaults are not tested (N51, round 73).
-  required = lib.filterAttrs (_: l: l.required) cfg.links;
   manifest = {
-    version = 1;
+    version = 2;
     physical = physicalNames;
+    # deploy | required | watched, per link (apply.py: the guard's rule)
+    roles = lib.mapAttrs roleOf judged;
     addresses = lib.concatLists (
-      lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) required
+      lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) judged
     );
     gateways = lib.concatLists (
       lib.mapAttrsToList (
@@ -56,15 +77,15 @@
             family = familyOf address;
           }) (lib.filter (gateway: gateway != null) [l.gateway4 l.gateway6])
       )
-      required
+      judged
     );
     defaults = lib.concatLists (
       lib.mapAttrsToList (
-        dev: l: defaultOf dev l 4 l.defaultSource4 l.gateway4 ++ defaultOf dev l 6 l.defaultSource6 l.gateway6
+        dev: l: defaultOf dev 4 l.defaultSource4 l.gateway4 ++ defaultOf dev 6 l.defaultSource6 l.gateway6
       )
-      required
+      judged
     );
-    # A DHCPv4 lease is a path out only on a second WAN: a required link
+    # A DHCPv4 lease is a path out only on a second WAN: a link
     # with its own routing table and no main default of netif's. Where
     # netif owns the default, the default is the path. A link without a
     # table takes no router (`nogateway`), so its lease is no way out.
@@ -78,7 +99,7 @@
             family = 4;
           }
       )
-      required
+      judged
     );
     targets =
       map (
@@ -225,11 +246,18 @@ in {
 
   config = lib.mkIf (cfg.transaction && guard.enable) {
     environment.systemPackages = [cli];
+    assertions = [
+      {
+        # DP-N10
+        assertion = lib.all (dev: cfg.links.${dev}.guardRole != "exempt") knownDeployLinks;
+        message = "netif: the link the machine is deployed over (${lib.concatStringsSep ", " knownDeployLinks}, it holds the deploy target ${toString targetAddress}) cannot have guardRole = \"exempt\": the lockout guard always proves the deploy link (DP-N10)";
+      }
+    ];
     warnings =
       lib.optional (guard.replaces != null)
       "netif: 'clanServices.netif.guard.replaces' is set. It lets one unproven network configuration replace ${guard.replaces}. Remove it after that deploy ('netif-guard status' shows whether it is used up) (N51)"
       # E8 (N49): a guard with nothing to test always passes.
       ++ lib.optional (cfg.links != {} && manifest.addresses == [] && manifest.gateways == [] && manifest.defaults == [] && manifest.leases == [] && manifest.targets == [])
-      "netif: the lockout guard has nothing to test on this machine: no static address, no gateway, no required DHCP or RA default, and 'clanServices.netif.guard.targets' is empty. Add a target (the machine you deploy from), or set 'clanServices.netif.guard.enable = false' (N49)";
+      "netif: the lockout guard has nothing to test on this machine: no static address, no gateway, no DHCP or RA default on a link that is not exempt, and 'clanServices.netif.guard.targets' is empty. Add a target (the machine you deploy from), or set 'clanServices.netif.guard.enable = false' (N49)";
   };
 }

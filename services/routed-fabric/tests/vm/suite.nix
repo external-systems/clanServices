@@ -20,7 +20,7 @@
           for machine in machines:
               status = json.loads(machine.succeed("netif-status --json"))
               uplink = [l for l in status["links"] if l["interface"] == "eth1"]
-              assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
+              assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
               # FRR and the fabric own their links, routes and rules:
               # IfState proposes no change, and a real reapply changes nothing
               code, preview = machine.execute("netif-preview")

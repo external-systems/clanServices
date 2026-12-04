@@ -22,7 +22,7 @@
   inherit (cfg) links;
   dhcpLinks = lib.filterAttrs (_: l: l.dhcp4 || l.dhcp6) links;
   dnsLinks = lib.attrNames links;
-  onlineLinks = lib.filterAttrs (_: l: l.required && (l.dhcp4 || l.dhcp6)) links;
+  onlineLinks = lib.filterAttrs (_: l: l.guardRole != "exempt" && (l.dhcp4 || l.dhcp6)) links;
 
   runtimeDir = "/run/netif-dns";
   # One file per delegating link: the delegated prefixes that the ISP
@@ -505,7 +505,7 @@
     deadline=$(( $(date +%s) + ${toString cfg.onlineTimeout} ))
     until ready; do
       if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "netif: no DHCP address on a required link after ${toString cfg.onlineTimeout}s; continuing (links: ${lib.concatStringsSep " " (lib.attrNames onlineLinks)})" >&2
+        echo "netif: no DHCP address on a link the machine waits for after ${toString cfg.onlineTimeout}s; continuing (links: ${lib.concatStringsSep " " (lib.attrNames onlineLinks)})" >&2
         exit 0
       fi
       sleep 0.5
@@ -577,7 +577,7 @@ in {
             dhcp4 = mkOption {type = types.bool;};
             dhcp6 = mkOption {type = types.bool;};
             nameservers = mkOption {type = types.listOf types.str;};
-            required = mkOption {type = types.bool;};
+            guardRole = mkOption {type = types.enum ["required" "watched" "exempt"];};
             default4 = mkOption {type = types.bool;};
             kind = mkOption {type = types.str;};
             zone = mkOption {type = types.nullOr types.str;};

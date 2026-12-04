@@ -180,10 +180,10 @@
           else site.defaultRoute.ipv6;
         inherit (link.dhcp) prefixDelegation classlessRoutes;
         dhcpDns = link.dhcp.dns;
-        required =
-          if link.required != null
-          then link.required
-          else true;
+        guardRole =
+          if link.guardRole != null
+          then link.guardRole
+          else "watched";
       }
     )
     links;
@@ -500,17 +500,25 @@
         };
       };
     };
-    required = mkOption {
-      type = types.nullOr types.bool;
+    guardRole = mkOption {
+      type = types.nullOr (types.enum ["required" "watched" "exempt"]);
       default = null;
       description = ''
-        Whether the machine needs this link. 'network-online.target'
-        waits for a DHCP address on it (up to
-        'clanServices.netif.onlineTimeout' seconds), and the lockout
-        guard requires its DHCP or router-advertised default route when
-        the link owns one: no such default within 'guard.timeout' fails
-        the apply (specs/netif.md N32, N51). Null means yes. A static
-        default and static addresses are always checked.
+        What the lockout guard asks of this link (specs/netif.md N51,
+        DP-N1, DP-N2). Null means `watched`.
+
+        - `required`: the machine needs this link. Its addresses, gateway,
+          default route and lease are proven on their own in every
+          network change, whatever else works.
+        - `watched`: before and after. A path of this link that answered
+          before a change, or that is new, must answer after it. A path
+          that was already down is not judged.
+        - `exempt`: a link that comes and goes (a dock, a second uplink
+          you unplug). The guard asks nothing of it, and
+          'network-online.target' does not wait for its DHCP address.
+
+        The link the machine is deployed over is always proven on its own
+        and cannot be `exempt`.
       '';
     };
     ra = mkOption {
@@ -1691,7 +1699,7 @@ in {
                       dhcp4
                       dhcp6
                       nameservers
-                      required
+                      guardRole
                       default4
                       kind
                       zone

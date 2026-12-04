@@ -177,7 +177,7 @@
               for node in nodes:
                   status = json.loads(node.succeed("netif-status --json"))
                   uplink = [l for l in status["links"] if l["interface"] == "eth1"]
-                  assert len(uplink) == 1 and uplink[0]["state"] == "UP" and not uplink[0]["trusted"], status
+                  assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
                   address = ${builtins.toJSON nodeAddress}[node.name]
                   node.succeed(f"ip -4 -o addr show dev eth1 | grep -F '{address}' >/dev/null")
                   node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")

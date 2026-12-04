@@ -497,7 +497,7 @@
         roles.default.machines.edge-1.settings.links.wan0 = {
           interface = "enp9s0";
           dhcp.ipv4 = true;
-          required = false;
+          guardRole = "exempt";
         };
       };
     }).config.nixosConfigurations.edge-1.config;
@@ -534,7 +534,7 @@
   nasConfig = evaled.config.nixosConfigurations.nas.config;
   notRequiredNas =
     (mkEvaled (lib.recursiveUpdate baseInventory {
-      instances.home-net.roles.default.machines.nas.settings.links.eth.required = false;
+      instances.home-net.roles.default.machines.nas.settings.links.eth.guardRole = "exempt";
     })).config.nixosConfigurations.nas.config;
   secondWanNas =
     (mkEvaled (lib.recursiveUpdate baseInventory {
@@ -1368,7 +1368,7 @@ in {
             logical
             dhcp4
             dhcp6
-            required
+            guardRole
             ;
         };
       };
@@ -1391,7 +1391,7 @@ in {
           logical = "dock";
           dhcp4 = true;
           dhcp6 = false;
-          required = true;
+          guardRole = "watched";
         };
       };
     };
@@ -2338,10 +2338,78 @@ in {
   # N51: netif-apply, the one transaction (specs/design-netif.md §3.1,
   # §3.2). The manifest names only what netif declared (I5).
   transaction = {
+    # DP-N1, DP-N2, DP-N10: guard roles. The link that holds the deploy
+    # target is `deploy`; without a known one, every link that owns a
+    # default route is; a link is `watched` unless it says otherwise; an
+    # exempt link is not in the manifest at all, and the deploy link
+    # cannot be exempt.
+    test_guardRoles = let
+      roles = config: config.clanServices.netif.guard.manifest.roles;
+      refused = config: lib.any (a: !a.assertion && lib.hasInfix "cannot have guardRole" a.message) config.assertions;
+      twoLinks = extra: target:
+        mkEvaledWith (machineConfigs
+          // {
+            edge-1 = {
+              nixpkgs.hostPlatform = "x86_64-linux";
+              clan.core.networking.targetHost = lib.mkForce target;
+            };
+          }) {
+          instances.solo = {
+            module.name = "netif";
+            module.input = "self";
+            roles.default.machines.edge-1.settings.links = {
+              wan0 =
+                {
+                  interface = "enp9s0";
+                  static.ipv4 = ["10.40.0.2/24"];
+                  gateway.ipv4 = "10.40.0.1";
+                }
+                // extra;
+              lan0 = {
+                interface = "enp8s0";
+                static.ipv4 = ["10.41.0.2/24"];
+                defaultRoute.ipv4 = false;
+              };
+            };
+          };
+        };
+      of = extra: target: (twoLinks extra target).config.nixosConfigurations.edge-1.config;
+    in {
+      expr = {
+        # the target is a name: the default-route owner is the deploy link
+        unknownTarget = roles (of {} "root@edge-1.example");
+        # the target's address is on lan0: that link, not the default owner
+        knownTarget = roles (of {} "root@10.41.0.2");
+        required = roles (of {guardRole = "required";} "root@10.41.0.2");
+        exemptLeftOut = roles (of {guardRole = "exempt";} "root@10.41.0.2");
+        exemptLinkHasNoObligation = map (a: a.dev) (of {guardRole = "exempt";} "root@10.41.0.2").clanServices.netif.guard.manifest.addresses;
+        exemptDeployLinkRefused = refused (of {guardRole = "exempt";} "root@10.40.0.2");
+        fine = refused (of {} "root@10.40.0.2");
+      };
+      expected = {
+        unknownTarget = {
+          enp8s0 = "watched";
+          enp9s0 = "deploy";
+        };
+        knownTarget = {
+          enp8s0 = "deploy";
+          enp9s0 = "watched";
+        };
+        required = {
+          enp8s0 = "deploy";
+          enp9s0 = "required";
+        };
+        exemptLeftOut = {enp8s0 = "deploy";};
+        exemptLinkHasNoObligation = ["enp8s0"];
+        exemptDeployLinkRefused = true;
+        fine = false;
+      };
+    };
+
     test_manifestStatic = {
       expr = lib.getAttrs ["version" "physical" "addresses" "gateways" "defaults" "targets" "dhcp"] staticGuardEdge.clanServices.netif.guard.manifest;
       expected = {
-        version = 1;
+        version = 2;
         physical = ["enp9s0"];
         addresses = [
           {
