@@ -427,12 +427,12 @@ in {
             alpha.wait_until_succeeds(f"{KUBECTL} get ciliumclusterwidenetworkpolicy clan-outside-to-pods", timeout=300)
             # type LoadBalancer (D78): the admission policy refuses type
             # NodePort and gives this Service the default source ranges
-            # (the members and the pods); every front of it, its NodePort
+            # (the pods and the fabric's ranges, DP-K13); every front of it, its NodePort
             # included, then answers those sources only
             alpha.wait_until_succeeds(f"{KUBECTL} get validatingadmissionpolicy,mutatingadmissionpolicy clan-service-sources", timeout=300)
             # a new policy takes some seconds to act: a dry run carries the default ranges
             dry_run = f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --dry-run=server -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"
-            alpha.wait_until_succeeds(f"{dry_run} | grep -F '{fabric['alpha']['ipv4']}/32' >/dev/null", timeout=180)
+            alpha.wait_until_succeeds(f"{dry_run} | grep -F '/' >/dev/null", timeout=180)
             alpha.succeed(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web --overrides='{{\"spec\":{{\"ipFamilyPolicy\":\"PreferDualStack\"}}}}'")
             web_ranges = json.loads(alpha.succeed(f"{KUBECTL} get svc web -o jsonpath='{{.spec.loadBalancerSourceRanges}}'"))
             print(f"HOSTILE INFO the default source ranges of a LoadBalancer Service: {web_ranges}")

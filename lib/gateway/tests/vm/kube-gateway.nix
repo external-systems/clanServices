@@ -432,7 +432,10 @@ in
                       status, out = beta.execute(f"dig +short +time=3 +tries=2 {proto} AAAA ipv4only.arpa @{BEACON} 2>&1")
                       check(status == 0 and sorted(out.split()) == want, f"beta's host asks the beacon at {BEACON} over {proto}", f"rc={status} {out.strip()!r}")
                   status, out = pod_exec("beta", f"nslookup -type=AAAA ipv4only.arpa {BEACON}")
-                  check(status == 0 and str(POOL[0xc00000aa]) in out, "a pod on beta asks the beacon", f"rc={status} {out.strip()[-200:]!r}")
+                  # DP-K7: the translator's /96 is off limits for pods, and
+                  # the beacon lives inside it. A pod is no client: its
+                  # node follows the gateways for it.
+                  check(status != 0 and str(POOL[0xc00000aa]) not in out, "a pod on beta gets no answer from the beacon: the gateway's /96 is off limits for pods", f"rc={status} {out.strip()[-200:]!r}")
                   # the answer came from the beacon's address: the DNAT was undone
                   flows = alpha.succeed(f"conntrack -L -f ipv6 2>/dev/null | grep -F 'dst={BEACON} ' || true").strip()
                   print(f"FINDING G33 alpha's conntrack entries for the beacon:\n{flows}")
