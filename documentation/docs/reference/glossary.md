@@ -119,8 +119,7 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   (schemaVersion 1, D58) consumed by both distro services: stable
   dual-stack node addresses/service/instance/endpoint, datapath interfaces keyed
   by Linux name with MTU, one `directRoutingDevice`,
-  `native.routeExchange = local-router`, the independent
-  `internalLoadBalancer`/`nodePort` exposure capabilities, and a `port`
+  `native.routeExchange = local-router`, and a `port`
   plus nullable endpoint. k3s/rke2 never
   branch on service names. routed-fabric exports one interface per
   derived adjacency plus its loopback.
@@ -130,19 +129,11 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
 - **ClusterMesh placement** — which nodes run the clustermesh-apiserver:
   `voters` (default, the servers), `workers` (agents), `all` or `labels`
   (clan-declared labels only; no match is an eval error) (D60).
-- **ClusterMesh exposure** — the apiserver exposure enum (D60):
-  `auto` (default; internal-load-balancer when capable, else node-port),
-  `internal-load-balancer` (ONE pinned IPv4 VIP locked at host offset
-  `0x79` in the `<instance>-fabric` private pool, `lbipam.cilium.io/ips`
-  projection; control-plane exposure is IPv4-only on the pinned Cilium
-  1.20.3 profile — no ClusterMesh IPv6 VIP, no `RequireDualStack`
-  advertisement — while the data plane stays dual-stack),
-  `node-port` (exactly one apiserver per selected node,
-  default NodePort `32379`, selected nodes' stable IPv4 addresses
-  published).
-  Cert SANs carry published IPv4/DNS endpoints
-  only. ETP Local applies to every method; placement selectors are
-  voters (default)/workers/all/labels.
+- **ClusterMesh exposure** — one method (D60, D83): ONE pinned IPv4 VIP
+  at host offset `0x79` of the `<instance>-fabric` private pool
+  (`lbipam.cilium.io/ips`). The control-plane endpoint is IPv4 only; the
+  data plane stays dual-stack. Cert SANs carry the VIP and the DNS name.
+  ETP Local and source ranges (D78). `node-port` was removed (D83).
 - **AllowedIPs / crypto ACL** — WireGuard's outbound peer selection, which
   is also the inbound source ACL; must include authorized transit prefixes.
 - **Network facts** — the per-node `clan.networkFacts` NixOS interface

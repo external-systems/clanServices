@@ -1,6 +1,5 @@
 # Shared ClusterMesh checks of the mesh suites (DP-K8): Python, put into
-# the test script of <distro>-clustermesh, -clustermesh-nodeport and
-# -clustermesh-selective.
+# the test script of <distro>-clustermesh and -clustermesh-selective.
 #
 # `cilium clustermesh status | grep <peer>` is not enough: the agents
 # can show the peer while KVStoreMesh, which caches the peers' state for
@@ -49,7 +48,7 @@
       return True
 
 
-  def assert_kvstoremesh(machine, peers, hold=180, limit=300, summary=True):
+  def assert_kvstoremesh(machine, peers, hold=180, limit=300):
       """KVStoreMesh connects to exactly `peers` in every replica, and stays
       connected for `hold` seconds (run B saw it drop back after minutes
       when a policy denied the peer by identity). Cilium's summary says
@@ -70,15 +69,12 @@
               print(f"KVSTOREMESH {machine.name} {pod}:\n{text}")
           kvstoremesh_diagnose(machine)
       assert took is not None, f"{machine.name}: KVStoreMesh did not report {peers} ready in {limit} s"
-      # cilium-cli cannot read a mesh Service without an address
-      # (node-port exposure): there the replicas' own status is the proof
-      if summary:
-          text = machine.succeed("timeout 150 cilium clustermesh status --wait --wait-duration 120s 2>&1")
-          print(f"CLUSTERMESH STATUS {machine.name}:\n{text}")
-          assert "KVStoreMesh is enabled" in text, f"{machine.name}: KVStoreMesh is not enabled:\n{text}"
-          assert "not connected" not in text, f"{machine.name}: cilium clustermesh status reports a replica or node not connected:\n{text}"
-          for peer in peers:
-              assert peer in text, f"{machine.name}: {peer} is not in cilium clustermesh status"
+      text = machine.succeed("timeout 150 cilium clustermesh status --wait --wait-duration 120s 2>&1")
+      print(f"CLUSTERMESH STATUS {machine.name}:\n{text}")
+      assert "KVStoreMesh is enabled" in text, f"{machine.name}: KVStoreMesh is not enabled:\n{text}"
+      assert "not connected" not in text, f"{machine.name}: cilium clustermesh status reports a replica or node not connected:\n{text}"
+      for peer in peers:
+          assert peer in text, f"{machine.name}: {peer} is not in cilium clustermesh status"
       checks, kept = 0, 0
       begin = _mesh_time.time()
       while _mesh_time.time() - begin < hold:

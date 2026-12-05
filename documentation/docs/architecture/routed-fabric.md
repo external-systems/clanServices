@@ -6,8 +6,7 @@ FRR/BFD/Zebra routing, access-based route policy, and fleet route
 consumption (member-facing DNS is day-2, D22). It is the only transport
 (D72) and the **native Cilium profile** (D58): it publishes the generic
 `node_transport` export (schemaVersion 1) with
-`native.routeExchange = local-router` and the `internalLoadBalancer` and
-`nodePort` exposure capabilities. Its topology roles are
+`native.routeExchange = local-router`. Its topology roles are
 **`leaf`/`spine`** (D59).
 
 > **Status.** Proven: the `leaf`/`spine` graph, transport and spine HA
@@ -240,8 +239,7 @@ As the only transport (D72), routed-fabric publishes the generic
 stable dual-stack node addresses/instance/endpoint, datapath interfaces
 keyed by Linux name with MTU, one `directRoutingDevice`,
 `native.routeExchange = local-router`
-(daemon-neutral), and the `internalLoadBalancer` + `nodePort` exposure
-capabilities. Its provider-specific `routed_fabric` export carries the
+(daemon-neutral). Its provider-specific `routed_fabric` export carries the
 ASN, topology, adjacencies, ACL and `access` facts. Distro
 services never branch on service names — they see only `node_transport`.
 `cilium.helmValues` cannot set tunnel mode or contradict the derived

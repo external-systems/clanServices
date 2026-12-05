@@ -131,31 +131,13 @@ in {
         '';
       };
       exposure = {
-        method = lib.mkOption {
-          type = t.enum [
-            "internal-load-balancer"
-            "node-port"
-          ];
-          default = "internal-load-balancer";
-          description = ''
-            The resolved exposure method (D60): auto never reaches the
-            export — it resolves to internal-load-balancer when the
-            transport exposes that capability, else node-port.
-          '';
-        };
-        nodePort = lib.mkOption {
-          type = t.nullOr (t.ints.between 30000 32767);
-          default = null;
-          description = "The apiserver Service NodePort (node-port exposure only; default 32379).";
-        };
         replicas = lib.mkOption {
           type = t.ints.positive;
           default = 1;
           description = ''
-            The apiserver Deployment replica count: node-port exposure
-            pins it to the selected node count; LoadBalancer methods use
-            min(3, eligible) unless the user pinned a positive count no
-            larger than the eligible set (D60).
+            The apiserver Deployment replica count: min(3, eligible)
+            unless the user pinned a positive count no larger than the
+            eligible set (D60).
           '';
         };
         vip4 = lib.mkOption {
@@ -164,17 +146,15 @@ in {
           description = ''
             The pinned internal IPv4 VIP (host offset 79 of the
             <instance>-fabric pool, class io.cilium/bgp-control-plane,
-            explicit lbipam.cilium.io/ips projection); null on other
-            methods (D60).
+            explicit lbipam.cilium.io/ips projection; D60, D83).
           '';
         };
         loadBalancerClass = lib.mkOption {
           type = t.nullOr t.str;
           default = null;
           description = ''
-            The Service loadBalancerClass: io.cilium/bgp-control-plane on
-            internal exposure, the explicit non-clan class on external
-            exposure, null on node-port (D60).
+            The Service loadBalancerClass: io.cilium/bgp-control-plane
+            (D60, D83).
           '';
         };
         published = lib.mkOption {
@@ -182,8 +162,7 @@ in {
           default = [];
           description = ''
             This cluster's published clustermesh endpoints (what peers
-            dial): the internal IPv4 VIP, every selected node's stable IPv4
-            address on the mesh NodePort, or the external dnsName (D60).
+            dial): the internal IPv4 VIP (D60, D83).
             Peers render these into their cilium-clustermesh /
             cilium-kvstoremesh secrets; no DNS is needed internally.
           '';
@@ -214,16 +193,6 @@ in {
         type = t.nullOr t.ints.positive;
         default = null;
         description = "The cluster's derived Cilium MTU (the minimum interface MTU; null while no member has a node_transport export).";
-      };
-      internalLoadBalancer = lib.mkOption {
-        type = t.bool;
-        default = false;
-        description = "Whether the transport exposes the internal LoadBalancer capability (D58).";
-      };
-      nodePort = lib.mkOption {
-        type = t.bool;
-        default = false;
-        description = "Whether the transport exposes the NodePort capability (D58).";
       };
     };
 
@@ -379,11 +348,6 @@ in {
     # Private fleet fabric facts (D10 round 17): the fabric pool carrying
     # the internal ClusterMesh IPv4 VIP. Member-facing DNS is day-2 (D22).
     fabric = {
-      enabled = lib.mkOption {
-        type = t.bool;
-        default = false;
-        description = "Whether the private fleet fabric pool is rendered (D10).";
-      };
       pool = lib.mkOption {
         type = t.str;
         default = "";

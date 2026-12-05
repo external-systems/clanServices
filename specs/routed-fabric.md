@@ -322,7 +322,7 @@ export. Every leaf has a default.
 
 | Export | Fields |
 | --- | --- |
-| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `service`, `instance`, `asn`, `endpoint`, `port`, `interfaces.<name>.mtu`, `insideRanges` (the fabric's pools: sources that are true on its links only, DP-S1), `directRoutingDevice`, `native.routeExchange`, `internalLoadBalancer`, `nodePort` |
+| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `service`, `instance`, `asn`, `endpoint`, `port`, `interfaces.<name>.mtu`, `insideRanges` (the fabric's pools: sources that are true on its links only, DP-S1), `directRoutingDevice`, `native.routeExchange` |
 | `routed_fabric` | `asn`, `ipv4`, `ipv6`, `topology`, `access`, `loopback`, `adjacencies.<r>` (name, addresses, port, MTU, timer profile, endpoint, allowed IPs, prefixes) |
 | `fabric_origin` | `prefixes` |
 

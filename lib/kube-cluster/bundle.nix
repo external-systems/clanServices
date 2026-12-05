@@ -419,8 +419,8 @@ in rec {
     baseImages = lib.sort builtins.lessThan (imagesOf baseObjects);
 
     svcType = apiserverSvc.spec.type or null;
-    # D78, H22: always LoadBalancer, the only type that takes source
-    # ranges; node-port exposure names a class no controller serves
+    # D78, H22, D83: LoadBalancer on the internal VIP, the only type
+    # that takes source ranges
     expectedType = "LoadBalancer";
 
     checks = [
@@ -449,10 +449,9 @@ in rec {
         msg = "bpf-lb-source-range-all-types=true: a Service's source ranges guard its NodePort too (D78)";
       }
       {
-        # D78: every exposure method carries the members' (and peers')
-        # ranges
+        # D78: the Service carries the members' (and peers') ranges
         ok = apiserverSvc != null && (apiserverSvc.spec.loadBalancerSourceRanges or []) != [];
-        msg = "clustermesh-apiserver Service must carry loadBalancerSourceRanges on ${mesh.method} exposure (D78)";
+        msg = "clustermesh-apiserver Service must carry loadBalancerSourceRanges (D78)";
       }
       {
         ok = cmData."enable-ipv4" == "true" && cmData."enable-ipv6" == "true";
@@ -520,7 +519,7 @@ in rec {
         msg = "every pod-template container must carry a non-empty image (imageless: ${lib.concatStringsSep ", " imageless})";
       }
       {
-        # D60 placement/exposure on the upstream apiserver objects.
+        # D60 placement on the upstream apiserver objects.
         ok = apiserver != null && apiserver.spec.replicas == mesh.replicas;
         msg = "clustermesh-apiserver replicas must equal the resolved placement count (${toString mesh.replicas})";
       }
@@ -543,11 +542,11 @@ in rec {
       }
       {
         ok = apiserverSvc != null && svcType == expectedType;
-        msg = "clustermesh-apiserver Service type must be ${expectedType} (mesh method ${mesh.method})";
+        msg = "clustermesh-apiserver Service type must be ${expectedType} (D83)";
       }
       {
         ok = apiserverSvc != null && apiserverSvc.spec.externalTrafficPolicy == "Local";
-        msg = "clustermesh-apiserver Service must keep ETP Local on every exposure method (D60/invariant 5)";
+        msg = "clustermesh-apiserver Service must keep ETP Local (D60/invariant 5)";
       }
       {
         ok =

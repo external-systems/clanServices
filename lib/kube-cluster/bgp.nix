@@ -108,27 +108,24 @@ in rec {
   # offset-53 / 64-address rule is retired.
 
   # The default private fabric pool (D10): one cluster-global shared-bgp
-  # pool per cluster, on by default. Returns null when fabric.enable=false.
+  # pool per cluster, always rendered (D83).
   mkFabricPool = {
     instanceName,
     ciliumId,
     settings,
-  }:
-    if !settings.fabric.enable
-    then null
-    else let
-      blocks = fabricBlocks {inherit ciliumId settings;};
-    in {
-      name = "${instanceName}-fabric";
-      blocks = [
-        blocks.v4
-        blocks.v6
-      ];
-      serviceSelector."clan.lol/pool" = "${instanceName}-fabric";
-      delivery = "shared-bgp";
-      owner = null;
-      candidates = [];
-    };
+  }: let
+    blocks = fabricBlocks {inherit ciliumId settings;};
+  in {
+    name = "${instanceName}-fabric";
+    blocks = [
+      blocks.v4
+      blocks.v6
+    ];
+    serviceSelector."clan.lol/pool" = "${instanceName}-fabric";
+    delivery = "shared-bgp";
+    owner = null;
+    candidates = [];
+  };
 
   # The BGP v2 resource set (D9 revised), rendered iff node-bgp or
   # shared-bgp pools exist (§6.12). Returns kubenix typed-tree fragments

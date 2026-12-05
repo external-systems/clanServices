@@ -103,7 +103,7 @@
   #   asns              — { cilium, host } (deterministic private 32-bit;
   #                       the fabric's real node ASN supersedes host at the
   #                       consumer, D9 revised)
-  #   fabricPool        — null or the fabric pool attrset (D10)
+  #   fabricPool        — the fabric pool attrset (D10, always rendered)
   #   effectivePools    — settings.pools + the fabric pool
   #   sharedBgpPoolNames / nodeBgpPoolNames / bgpActive / bgpPoolBlocks
   #   bgpBundle         — mkBundle's bgp param (null when bgp inactive)
@@ -117,8 +117,7 @@
   }: let
     asns = bgp.resolveBgpAsns {inherit instanceName settings;};
     fabricPool = bgp.mkFabricPool {inherit instanceName ciliumId settings;};
-    effectivePools =
-      settings.pools // lib.optionalAttrs (fabricPool != null) {${fabricPool.name} = fabricPool;};
+    effectivePools = settings.pools // {${fabricPool.name} = fabricPool;};
     sharedBgpPools = lib.filterAttrs (_: p: p.delivery == "shared-bgp") effectivePools;
     nodeBgpPools = lib.filterAttrs (_: p: p.delivery == "node-bgp") effectivePools;
     sharedBgpPoolNames = builtins.attrNames sharedBgpPools;
@@ -160,19 +159,9 @@
         inherit (settings.bgp) advertiseClusterIPs;
       };
       fabric = {
-        enabled = settings.fabric.enable;
-        pool =
-          if fabricPool != null
-          then fabricPool.name
-          else "";
-        ipv4Block =
-          if settings.fabric.enable
-          then fabricBlocks'.v4
-          else null;
-        ipv6Block =
-          if settings.fabric.enable
-          then fabricBlocks'.v6
-          else null;
+        pool = fabricPool.name;
+        ipv4Block = fabricBlocks'.v4;
+        ipv6Block = fabricBlocks'.v6;
       };
     };
   };

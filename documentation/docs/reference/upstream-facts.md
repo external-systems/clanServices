@@ -433,7 +433,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - A LoadBalancer Service with a `loadBalancerClass` that no controller
   serves gets no address, and Cilium still serves its NodePort. `cilium
   clustermesh status` cannot read such a Service; `cilium-dbg status`
-  can (`k3s-clustermesh-nodeport`).
+  can (`k3s-clustermesh-nodeport`, removed by D83; git keeps it).
 - For some seconds after an agent restart a device may hand packets for
   local pods to the stack (`k3s-probe-net`).
 - Cilium's BGP client to `::1:179` runs as root: a root-only output rule
@@ -449,7 +449,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
   judges it (`k3s-probe-net` `lb-unlabelled`; `<distro>-hostile` K11u).
 - Pods of a ClusterMesh peer carry cluster identities, not `world`: a
   policy that denies `world` leaves the mesh working
-  (`k3s-clustermesh-nodeport`).
+  (`k3s-clustermesh-nodeport`, removed by D83; git keeps it).
 - On a node with eBPF host routing, an nft input rule `iifname "clat0"
   ct state established,related accept` followed by a drop of IPv4 keeps
   the node's own IPv4 through the CLAT and pod egress working; a few

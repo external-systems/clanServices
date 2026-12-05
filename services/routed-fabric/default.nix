@@ -525,7 +525,7 @@
             facts.network.serviceCIDRv4
             facts.network.serviceCIDRv6
           ]
-          ++ lib.optionals facts.fabric.enabled [
+          ++ lib.filter (b: b != null) [
             facts.fabric.ipv4Block
             facts.fabric.ipv6Block
           ]
@@ -686,7 +686,7 @@
       # `client` or `admin` leaf gets the clusters' fabric pools (the
       # private LoadBalancer addresses); a `member` leaf gets none.
       fabricPoolVips = lib.unique (
-        lib.concatMap (facts: lib.optionals facts.fabric.enabled [facts.fabric.ipv4Block facts.fabric.ipv6Block]) accessibleFacts
+        lib.concatMap (facts: lib.filter (b: b != null) [facts.fabric.ipv4Block facts.fabric.ipv6Block]) accessibleFacts
       );
       vips =
         if isKubernetes name
@@ -1189,8 +1189,6 @@
         inherit directRoutingDevice;
         endpoint = endpointString (endpointOf machine.name) ownSettings.port;
         native.routeExchange = "local-router";
-        internalLoadBalancer = true;
-        nodePort = true;
       };
       routed_fabric = {
         schemaVersion = 1;

@@ -25,7 +25,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D82 | Repo-wide decisions | §2 below |
+| D1 to D83 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -35,7 +35,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `hostile-router`, `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D82
+## 2. Decisions D1 to D83
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Where each id family lives:
 | D7 | revoked | Default Gateway pair and `web` listener profile. | kube | none |
 | D8 | proven | Pools: one scope (declared, cluster-wide) and three delivery modes (`node-bgp`, `floating`, `shared-bgp`). A Service draws from a pool by `clan.lol/pool: <name>`. Part 2 removed the per-machine pools of node addresses, `node-fate-bound` and `external-class` (DP-K21). `public = true` marks a pool that is reached from outside. | kube | `<distro>-data-plane`; nix-unit `test_bundlePools`, `test_poolHoldsNodeAddress` |
 | D9 | proven | Every fabric node runs FRR (bgpd, bfdd, Zebra). eBGP per adjacency with unique node ASNs, no iBGP. Cilium dials only its node-local FRR at `::1`, one session for both families. Foreign routers peer through `border.upstreamPeers`. | fabric, kube | `routed-fabric`, `<distro>-data-plane` |
-| D10 | proven | A private fabric pool `<instance>-fabric` is on by default (`172.16.<id>.0/24`, `fd11:<id>::/64`). The ClusterMesh API VIP is the IPv4 address at host offset 79. No CoreDNS VIP. | kube | `<distro>-clustermesh` |
+| D10 | proven | A private fabric pool `<instance>-fabric` is always rendered (D83) (`172.16.<id>.0/24`, `fd11:<id>::/64`). The ClusterMesh API VIP is the IPv4 address at host offset 79. No CoreDNS VIP. | kube | `<distro>-clustermesh` |
 | D11 | proven | `routed-fabric` is the flat layer-3 fabric and one trust domain per instance. Revised by D72: it is the only transport. | fabric | `routed-fabric` |
-| D12 | proven | ClusterMesh API exposure follows D60. ETP Local on every method. | kube | `<distro>-clustermesh`, `-nodeport`, `-external` |
+| D12 | proven | ClusterMesh API exposure follows D60 and D83: the internal VIP, ETP Local. | kube | `<distro>-clustermesh`, `-clustermesh-selective` |
 | D13 | proven | Route consumption by `access`. Kube nodes always get pod and VIP routes. `client`: fabric-pool VIPs only. `admin`: also pod blocks and ClusterIPs. Revised by D73: the spine enforces it. | fabric | `routed-fabric`, `hostile-fabric` |
 | D14 | built | Raw layer-4 workloads use plain `type: LoadBalancer` Services. Tenant objects. Since D78 they need source ranges. | kube | none of its own |
 | D15 | revoked | One IP:443 rule set for all TLS modes. | kube | none |
@@ -96,9 +96,9 @@ Where each id family lives:
 | D55 | proven | The host firewall is nftables only. kube-proxy is off. Cilium's rules use iptables-nft (`install-iptables-rules = true`). | kube | `<distro>-data-plane` |
 | D56 | proven | Two roles, `leaf` and `spine`, no default. `access` is a setting, not a role. | fabric | `routed-fabric` |
 | D57 | built | `clan.networkFacts`: versioned, non-secret, read-only facts per node. No nix-topology dependency. Revised by H9: schema version 1. | all | nix-unit; no VM suite |
-| D58 | built | `node_transport` is the only seam between a transport and the kube services. They never branch on a provider's name. Revised by D72 (no mode field), D71 (devices), D77 (`outside` interfaces), H9 (schema version 1). | fabric, kube | nix-unit (third-party transport, `services/k3s/tests/eval-tests.nix`) |
+| D58 | built | `node_transport` is the only seam between a transport and the kube services. They never branch on a provider's name. Revised by D72 (no mode field), D71 (devices), D77 (`outside` interfaces), H9 (schema version 1), D83 (no exposure capabilities). | fabric, kube | nix-unit (third-party transport, `services/k3s/tests/eval-tests.nix`) |
 | D59 | proven | Roles are `leaf` and `spine`. The graph is derived: every spine pair is adjacent; a leaf attaches every spine unless it names a subset. Revised by H9: schema version 1. | fabric | `routed-fabric` |
-| D60 | proven | ClusterMesh placement (`voters`, `workers`, `all`, `labels`) and exposure (`auto`, `internal-load-balancer`, `node-port`; `external-load-balancer` was removed in part 2). The control-plane endpoint is IPv4 only. Revised by D78 (LoadBalancer type and source ranges on every method), H9 (`kube_cluster` schema version 1). | kube | `<distro>-clustermesh`, `-nodeport`, `-external` |
+| D60 | proven | ClusterMesh placement (`voters`, `workers`, `all`, `labels`). The control-plane endpoint is IPv4 only. Revised by D78 (LoadBalancer type and source ranges), H9 (`kube_cluster` schema version 1), D83 (one exposure: the internal VIP; `auto`, `node-port` and `external-load-balancer` are gone). | kube | `<distro>-clustermesh`, `-clustermesh-selective` |
 | D61 | superseded by specs/netif.md | IfState 2.5.1 is the only static network renderer in IfState modes (netif N2, N5, N6). `wireguard-mesh` left with D72. | netif, fabric | `netif`, `netif-dhcp`; `specs/netif.md` |
 | D62 | built | `org-pkgs` owns artifacts and shared inputs. VM suites never enter `checks`. | repo | `checks` are static only |
 | D63 | proven | BGP and BFD are never open globally. Timer profiles `site` and `wan`. No DelayOpen (DP-F31). A hard prefix limit per family on every session (DP-F5). Graceful restart covers a bgpd restart only. A hostname endpoint is an eval error. Per-adjacency overrides bind both ends. The deploy target never names a fabric address. Revised by D73 (sessions per link), D75 (`firewall.trust` gone), D77 (`externalTransit`, `sourceReturn` gone). | fabric | `routed-fabric`, `k3s-frr-failure` |
@@ -121,6 +121,7 @@ Where each id family lives:
 | D80 | proven | `cilium.version` picks one Cilium release that org-pkgs ships (`lib.cilium.versions`); the default is the org-pkgs default. It is set on the cluster, never per machine. An upgrade stages the new images on a node before the new manifest is applied. FRR keeps a restarting Cilium agent's routes for 300 s, the time Cilium advertises (`lib/kube-cluster/graceful-restart.nix`); fabric sessions keep 60 s. The upgrade suite names no release: it goes from the release just below the default to the default. | kube | `<distro>-cilium-upgrade`; nix-unit `test_ciliumVersion` |
 | D81 | built | The Cilium agent (9962), the operator (9963) and Envoy (9964) serve Prometheus metrics on host ports. No `ServiceMonitor`, no CRD. The node firewall keeps the ports closed until a row names the scraper. Hubble stays off (D1). | kube | probe run V (`specs/evidence/2026-12-03/`); nix-unit `test_yamlPlainScalarOverLines` |
 | D82 | built | routed-fabric has no border: no upstream BGP session, no owned prefixes, no transit tunnel, no proxy NDP. Outside traffic for a cluster enters by the `edge` service (`specs/edge-ecmp.md`): an entry on a border's uplink, spread over edge tunnels. A pool with `public = true` is no fabric space. Supersedes D77's tunnel, H5, H11, R7, R9 (part 2 plan §3.2). | fabric, edge | nix-unit `routed-fabric`; `<distro>-data-plane` (VIPs seen by a fabric spine outside the cluster); `<distro>-edge` |
+| D83 | built | ClusterMesh is reached on the internal VIP only, and every cluster has its private fabric pool and BGP. The options `mesh.exposure`, `mesh.nodePort`, `fabric.enable` and `bgp.enable` and the `node_transport` capabilities `internalLoadBalancer` and `nodePort` are removed: a cluster always rides routed-fabric (D72), so the private pool always exists (owner, 2026-12-04). `<distro>-clustermesh-nodeport` is deleted. | kube | nix-unit; `<distro>-clustermesh`, `-clustermesh-selective` |
 
 ## 3. Owner decisions H1 to H23
 
@@ -150,7 +151,7 @@ them as "SPEC.md H..".
 | H19 | built | Every hostile verdict has a positive control. A missing control fails the suite. | `specs/testing.md` §3 |
 | H20 | proven | No GTSM on fabric sessions. Sessions are pinned by link, peer address and own address. | D73 |
 | H21 | proven | A host of a router zone with `fabric = true` is `world` for Cilium. | D78, D79, `router-kube` |
-| H22 | proven | The ClusterMesh API Service is a LoadBalancer with source ranges on every exposure method. | D78, `<distro>-clustermesh-nodeport` |
+| H22 | proven | The ClusterMesh API Service is a LoadBalancer with source ranges. | D78, `<distro>-clustermesh` (DP-K2 verdicts) |
 | H23 | built | CoreRAD is the router's RA daemon. radvd is a test fixture only. | `specs/gateway.md` |
 
 ## 4. Review findings K1 to K15 and R1 to R11

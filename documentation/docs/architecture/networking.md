@@ -112,13 +112,12 @@ Transport is a generic, neutral **`node_transport` export
 datapath interfaces keyed by Linux interface name with MTU, one
 `directRoutingDevice`, `native.routeExchange` (only `local-router`,
 daemon-neutral — not
-`local-frr`/`local-bgp`), the independent `internalLoadBalancer` and
-`nodePort` exposure capabilities, and a `port` plus nullable endpoint.
+`local-frr`/`local-bgp`), and a `port` plus nullable endpoint.
 k3s/rke2 consume only `node_transport` and never branch on service names
 (a third-party eval overlay proves it). One validated profile exists:
 
 - **`routed-fabric` → native**: Cilium native routing + `local-router`
-  route exchange + `internalLoadBalancer` and `nodePort` capabilities.
+  route exchange.
 
 There is no datapath mode field: routing is always native (D72). The
 schema is open; other route-exchange profiles are representable but

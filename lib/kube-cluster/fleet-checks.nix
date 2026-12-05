@@ -275,30 +275,7 @@ in rec {
       )
       clusters;
 
-    # 10. Duplicate mesh NodePorts per machine (D60): two clusters
-    # exposing the apiserver NodePort on the SAME machine must not share
-    # the port. (One cluster per node is D16, but the check guards the
-    # port set anyway — it is the fleet-visible half of the per-machine
-    # collision rule; the port-range half is type-level.)
-    nodePortClaims =
-      lib.concatMap (
-        c: let
-          np = c.cluster.mesh.exposure.nodePort or null;
-        in
-          lib.optionals (np != null) (
-            map (m: {
-              machine = m;
-              port = np;
-              cluster = "${c.serviceName}/${c.instanceName}";
-            })
-            c.machines
-          )
-      )
-      clusters;
-    byMachinePort = lib.groupBy (x: "${x.machine}:${toString x.port}") nodePortClaims;
-    nodePortCollisions = lib.filterAttrs (_: xs: builtins.length xs > 1) byMachinePort;
-
-    # 11. Pinned internal ClusterMesh IPv4 VIP collisions (D60): every
+    # 10. Pinned internal ClusterMesh IPv4 VIP collisions (D60): every
     # cluster's offset-79 VIP must be fleet-unique (explicit fabric block
     # overrides can collide across clusters).
     vipClaims =
@@ -420,18 +397,6 @@ in rec {
       assertion = peerProblems == [];
       message = "kube-cluster fleet check: ClusterMesh peer problems (D54/D60): ${
         lib.concatMapStringsSep "; " (p: "${p.cluster}: ${p.problem}") peerProblems
-      }";
-    };
-
-    kube-cluster-mesh-nodeport-collisions = {
-      assertion = nodePortCollisions == {};
-      message = "kube-cluster fleet check: duplicate ClusterMesh NodePort on one machine (D60): ${
-        lib.concatStringsSep "; " (
-          lib.mapAttrsToList (
-            k: xs: "${k} claimed by ${lib.concatMapStringsSep ", " (x: x.cluster) xs}"
-          )
-          nodePortCollisions
-        )
       }";
     };
 

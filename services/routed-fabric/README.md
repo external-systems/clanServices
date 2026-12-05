@@ -9,8 +9,7 @@ service (D82).
 
 This service is the **native Cilium transport** (D58): Cilium native
 routing, `local-router` route exchange (daemon-neutral — never
-`local-frr`/`local-bgp`), and the `internalLoadBalancer` + `nodePort`
-exposure capabilities. Native-mode Cilium MTU = the minimum interface
+`local-frr`/`local-bgp`). Native-mode Cilium MTU = the minimum interface
 MTU.
 
 Status: the `leaf`/`spine` contract (D59) is built and proven —
@@ -117,7 +116,7 @@ command.
 
 Per machine: `peer.hosts` (stable dual-stack fabric addresses),
 `node_transport` (schemaVersion 1, D58 — native/local-router with
-`service`/`instance` identity, `internalLoadBalancer` + `nodePort`; datapath interfaces keyed by actual
+`service`/`instance` identity; datapath interfaces keyed by actual
 Linux interface name, each with its MTU; exactly one
 `directRoutingDevice`), and `routed_fabric` (schemaVersion 1, D59 —
 per-node ASN, stable addresses, leaf/spine topology, access, loopback, per-adjacency interface/transfer-prefix/MTU/port/

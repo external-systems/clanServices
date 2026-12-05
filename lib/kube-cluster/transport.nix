@@ -78,8 +78,6 @@ in {
         instance = transport.instance or null;
         asn = transport.asn or null;
         inherit (transport) ipv4 ipv6;
-        internalLoadBalancer = transport.internalLoadBalancer or false;
-        nodePort = transport.nodePort or false;
       };
 
   # The Cilium devices string (space-separated, unique). Supersets are
@@ -88,8 +86,8 @@ in {
   devicesString = profile: lib.concatStringsSep " " (lib.unique profile.interfaces);
 
   # The cluster-uniform projection of a transport profile (D58): one
-  # transport instance must present ONE route-exchange profile and
-  # exposure capability set to every member.
+  # transport instance must present ONE route-exchange profile to every
+  # member.
   # (Interfaces/MTU legitimately vary per machine — the cluster MTU is the
   # minimum across members, computed by the caller.) The `or` fallbacks
   # keep hand-built fact trees (assertion tests, older publishers)
@@ -99,7 +97,5 @@ in {
     then null
     else {
       routeExchange = profile.routeExchange or null;
-      internalLoadBalancer = profile.internalLoadBalancer or false;
-      nodePort = profile.nodePort or false;
     };
 }

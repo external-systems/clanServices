@@ -59,18 +59,14 @@ error.
 | `cilium.version` | the org-pkgs default (`lib.cilium.default`) | One Cilium release org-pkgs ships (`lib.cilium.versions`). Cluster-wide: it picks the manifest and the airgap images (D80) |
 | `cilium.helmValues` | `{}` | Overrides, validated after the merge (§4) |
 | `pools.<name>.{blocks,public,delivery,owner,candidates}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
-| `bgp.enable` | `true` | Render BGP resources |
 | `bgp.advertiseClusterIPs` | `false` | Advertise ClusterIPs to `admin` members |
 | `bgp.ciliumASN`, `bgp.hostASN` | `null` | Pins. `hostASN` must equal the transport's ASN (D64) |
-| `fabric.enable` | `null` | The private fabric pool; `null` follows the transport |
-| `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/64`) | Fabric pool blocks (D10) |
+| `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/64`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
 | `meshGroup` | `null` (the fabric instance) | ClusterMesh group |
 | `mesh.peers` | `null` (full peering) | Selective peers, symmetric |
 | `mesh.placement` | `voters` | `voters`, `workers`, `all`, `labels` |
 | `mesh.placementLabels` | `{}` | For `labels` |
-| `mesh.exposure` | `auto` | `auto`, `internal-load-balancer`, `node-port` |
-| `mesh.replicas` | `null` (min of 3 and eligible) | Not on `node-port` |
-| `mesh.nodePort` | `32379` | 30000 to 32767 |
+| `mesh.replicas` | `null` (min of 3 and eligible) | Replicas behind the internal VIP |
 | `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal in a group |
 | `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
 | `bootstrap.apply` | `true` | The bundle oneshot (§10) |
@@ -177,7 +173,8 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
 - `public = true`: the pool's addresses are reached from outside the
   fabric. A Service in a public pool may take any source range.
 - BGP advertisements select `node-bgp` and `shared-bgp` pools only.
-- `bgp.enable` is true exactly when such a pool exists (eval).
+- The BGP resources are always rendered: the fabric pool is a
+  `shared-bgp` pool (D83).
 
 | Delivery | Who delivers |
 | --- | --- |
@@ -188,8 +185,8 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
 - `node-bgp` needs exactly one owner that is a member.
 - `floating` needs candidates that are members.
 - Pool blocks never overlap each other or the pod and Service CIDRs.
-- The fabric pool `<instance>-fabric` is the default `shared-bgp` pool
-  (D10). Its IPv4 block holds at least 128 addresses (offset 79 exists).
+- The fabric pool `<instance>-fabric` is always rendered, a
+  `shared-bgp` pool (D10, D83). Its IPv4 block holds at least 128 addresses (offset 79 exists).
 - `externalTrafficPolicy` is `Local` on every LoadBalancer (admission
   sets it): a VIP is withdrawn from a node with no local backend, and a
   front never hides the sender. One VIP is never advertised by two
@@ -202,7 +199,7 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
 
 ## 6. ClusterMesh
 
-Status: `proven` by `<distro>-clustermesh`, `-clustermesh-nodeport`,
+Status: `proven` by `<distro>-clustermesh` and
 `-clustermesh-selective`.
 
 - The clusters on one fabric instance form one mesh group (D54).
@@ -217,23 +214,21 @@ Status: `proven` by `<distro>-clustermesh`, `-clustermesh-nodeport`,
 - Placement: `voters` (servers, default), `workers`, `all`, `labels`.
   A selector that matches no node is an eval error.
 
-| Exposure | Rule |
-| --- | --- |
-| `auto` | `internal-load-balancer` when the transport can, else `node-port` |
-| `internal-load-balancer` | One IPv4 VIP at offset 79 of the fabric pool (`172.16.<id>.79`), pinned with `lbipam.cilium.io/ips` |
-| `node-port` | One pod per selected node. Port 32379 by default. Publishes the nodes' IPv4 addresses. No replica option |
+- Exposure: one IPv4 VIP at offset 79 of the fabric pool
+  (`172.16.<id>.79`), pinned with `lbipam.cilium.io/ips` (D83). There is
+  no other method: `node-port` and the `mesh.exposure` option were
+  removed (D83), with `<distro>-clustermesh-nodeport`.
 
 - `external-load-balancer` (a cloud's load balancer) was removed by the
   owner, 2026-11-30, and the code and `<distro>-clustermesh-external` with it in part 2.
 - The control-plane endpoint is IPv4 only (Cilium 1.20.3 etcd listens
   on IPv4). The mesh data plane is dual-stack. Certificate SANs carry
   published IPv4 and DNS endpoints only.
-- The API Service is type LoadBalancer on every method, ETP Local, with
+- The API Service is type LoadBalancer, ETP Local, with
   `loadBalancerSourceRanges` (D78, H22): this cluster's members, the
   members of every cluster in the group, and their IPv4 pod CIDRs.
-- On `node-port` the class is `clan.lol/node-port`, which no controller
-  serves. Use `cilium-dbg status` on the agents, not
-  `cilium clustermesh status`.
+- The mesh suites read KVStoreMesh in every apiserver replica
+  (`kvstoremesh-dbg status`) and `cilium clustermesh status` (DP-K8).
 - Under rke2 `profile = "cis"` the bundle adds the policy
   `clan-clustermesh-apiserver` (D79). `built`; never booted between two
   rke2 clusters.
@@ -492,15 +487,13 @@ Status: `built` (nix-unit). Eval refuses:
   (`lib/kube-cluster/flags.nix`); a flag outside the list fails the
   evaluation with the list of allowed flags;
 - pool overlap, scope and mode violations, `floating` without
-  candidates, `node-bgp` without one member owner, BGP pools without
-  `bgp.enable`, a fabric block without offset 79;
+  candidates, `node-bgp` without one member owner, a fabric block without offset 79;
 - a `bgp.hostASN` that differs from the transport's ASN; a Cilium ASN
   equal to a host ASN;
 - tunnel mode, `auto-direct-node-routes`, kube-proxy, a VPN link in
   `devices`, an override of `nodePort.addresses` or the source-range key;
 - empty topology labels; a placement selector that matches no node;
-  mixed `maxConnectedClusters` in a group; external exposure without a
-  class and a DNS name.
+  mixed `maxConnectedClusters` in a group.
 
 Fleet checks (`lib/kube-cluster/fleet-checks.nix`, read from exports):
 duplicate names, ids and CIDRs, a node in two clusters (D16), duplicate
