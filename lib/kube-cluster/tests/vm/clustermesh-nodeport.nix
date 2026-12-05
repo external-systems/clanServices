@@ -210,6 +210,8 @@ in {
   testScript = ''
     import json
 
+    ${import ./mesh-checks.nix}
+
 
     def fail_dump(m):
         for cmd in [
@@ -336,6 +338,10 @@ in {
             for m, peer in [(alpha, "${clusterB}"), (gamma, "${clusterA}")]:
                 m.wait_until_succeeds("kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status | grep -E 'ClusterMesh: +1/1 remote clusters ready' >/dev/null", timeout=300)
                 m.succeed(f"kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg troubleshoot clustermesh 2>&1 | grep -F '{peer}' >/dev/null")
+
+        with subtest("DP-K8: KVStoreMesh connects every replica to the peer and stays connected"):
+            assert_kvstoremesh(alpha, ["${clusterB}"], summary=False)
+            assert_kvstoremesh(gamma, ["${clusterA}"], summary=False)
 
         with subtest("cross-cluster pod ping over native routing"):
             # --- cross-cluster pod connectivity (native routed pod paths) ------

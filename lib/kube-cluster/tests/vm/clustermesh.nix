@@ -231,6 +231,8 @@ in {
   };
 
   testScript = ''
+    ${import ./mesh-checks.nix}
+
     def fail_dump(m):
         for cmd in [
             "ip -br addr >&2",
@@ -361,6 +363,26 @@ in {
             # --- peering established on BOTH sides -----------------------------
             alpha.wait_until_succeeds("cilium clustermesh status | grep '${clusterB}' >/dev/null", timeout=300)
             gamma.wait_until_succeeds("cilium clustermesh status | grep '${clusterA}' >/dev/null", timeout=300)
+
+        with subtest("DP-K8: KVStoreMesh connects every replica to the peer and stays connected"):
+            assert_kvstoremesh(alpha, ["${clusterB}"])
+            assert_kvstoremesh(gamma, ["${clusterA}"])
+
+        with subtest("DP-K8: the KVStoreMesh check sees a peer that is gone, and its return"):
+            # the control: without the peer's clustermesh-apiserver the same
+            # check must fail, or "ready" above proved nothing
+            gamma.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=0")
+            import time as _control_time
+            begin = _control_time.time()
+            while kvstoremesh_ready(alpha, ["${clusterB}"]) and _control_time.time() - begin < 180:
+                _control_time.sleep(5)
+            gone = round(_control_time.time() - begin, 1)
+            assert not kvstoremesh_ready(alpha, ["${clusterB}"]), "alpha's KVStoreMesh still reports ${clusterB} ready 180 s after its apiserver went away"
+            print(f"KVSTOREMESH alpha: ${clusterB} not ready {gone} s after its apiserver went away")
+            gamma.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=2")
+            gamma.wait_until_succeeds("kubectl -n kube-system rollout status deployment/clustermesh-apiserver --timeout=60s", timeout=300)
+            assert_kvstoremesh(alpha, ["${clusterB}"], hold=60)
+            assert_kvstoremesh(gamma, ["${clusterA}"], hold=30)
 
         with subtest("cross-cluster pod ping over native routed paths"):
             # --- cross-cluster pod connectivity (native routed pod paths) ------

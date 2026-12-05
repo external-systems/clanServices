@@ -239,11 +239,22 @@ in rec {
       )
       peers
     );
+    # DP-K8, DP-K25: the internal VIPs of the peers this cluster dials.
+    # A pod keeps its own address toward them (nonMasqueradeCIDRs): BPF
+    # masquerade would pick the egress link's transfer address, which no
+    # peer's source ranges admit (k3s-clustermesh, 2026-12-04).
+    peerVips = lib.unique (
+      lib.concatMap (p: let
+        vip = peers.${p.name}.mesh.exposure.vip4 or null;
+      in
+        lib.optional (vip != null) vip)
+      peerConfigs
+    );
     # D78, H22: who may dial the ClusterMesh API server's fronts: this
     # cluster's members, the members of every cluster of the mesh group,
     # and the pod CIDRs of all of them (a peer's KVStoreMesh dials from
-    # its pod, and Cilium does not masquerade a pod towards a node it
-    # knows). IPv4 only, as the Service is.
+    # its pod, which keeps its own address toward a peer's node and its
+    # VIP: nonMasqueradeCIDRs). IPv4 only, as the Service is.
     sourceRanges = lib.unique (
       map (a: "${a}/32") (
         lib.concatMap (m: lib.optional (m.ipv4 != null) m.ipv4) members
@@ -258,6 +269,7 @@ in rec {
     builtins.deepSeq vipContained {
       inherit
         sourceRanges
+        peerVips
         method
         eligible
         replicas
