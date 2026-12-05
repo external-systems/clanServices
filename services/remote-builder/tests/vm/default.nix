@@ -1,5 +1,5 @@
 # remote-builder: the service on real machines (specs/remote-builder.md;
-# DP-B1 to DP-B3). Hermetic: every derivation is a shell one-liner.
+# DP-B1 to DP-B4). Hermetic: every derivation is a shell one-liner.
 #
 #   builder   server of the instances `one` and `two` (both untrusted),
 #             beside its own sshd
@@ -153,6 +153,36 @@ _: {
         rc, said, content = offload(alpha, "/tmp/b05.nix")
         control("B05/B06 the same connection serves a build", rc == 0 and content == "still-builds", f"rc={rc} {said}")
         print("REMOTE_BUILDER_OWN_SSHD_OK")
+
+    with subtest("DP-B4: an instance sshd takes a key and modern algorithms only, and runs sandboxed"):
+        def ssh_alias(opts):
+            """Plain ssh through the alias: what the server says."""
+            return alpha.execute(f"timeout 20 ssh -o BatchMode=yes {opts} one-builder true </dev/null 2>&1")
+
+        def store_info(opts):
+            """A store connection through the alias, with extra ssh options."""
+            return alpha.execute(f"NIX_SSHOPTS='{opts}' timeout 30 nix store info --store ssh-ng://one-builder 2>&1")
+
+        rc, out = ssh_alias("-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive")
+        verdict("B07 the instance sshd offers no password and no keyboard-interactive login", rc != 0 and "Permission denied (publickey)" in out, f"rc={rc} {out.strip()[-160:]!r}")
+        rc, out = store_info("-o PreferredAuthentications=publickey")
+        control("B07 the same client logs in with its key", rc == 0, f"rc={rc} {out.strip()[-160:]!r}")
+
+        weak = {
+            "kex": "-o KexAlgorithms=diffie-hellman-group14-sha256",
+            "cipher": "-o Ciphers=aes256-ctr",
+            "hostkey": "-o HostKeyAlgorithms=ecdsa-sha2-nistp256,rsa-sha2-512",
+        }
+        refused = {name: ssh_alias(opts) for name, opts in weak.items()}
+        verdict("B08 the instance sshd refuses a legacy key exchange, a non-AEAD cipher and a non-ed25519 host key", all(rc != 0 and "no matching" in out for rc, out in refused.values()), "; ".join(f"{name}: rc={rc} {out.strip()[-100:]!r}" for name, (rc, out) in refused.items()))
+        rc, out = store_info("-o KexAlgorithms=curve25519-sha256 -o Ciphers=aes256-gcm@openssh.com -o HostKeyAlgorithms=ssh-ed25519")
+        control("B08 the same client with modern algorithms gets through", rc == 0, f"rc={rc} {out.strip()[-160:]!r}")
+
+        lines = [line for line in builder.succeed("cat /etc/remote-builder/one/authorized_keys").splitlines() if line.strip()]
+        caps = builder.succeed("systemctl show remote-builder-one-sshd.service -p CapabilityBoundingSet --value").strip()
+        sandbox = builder.succeed("systemctl show remote-builder-one-sshd.service -p NoNewPrivileges -p ProtectSystem -p ProtectHome -p PrivateDevices").split()
+        fact("B09 every key line is restricted to the store protocol; the instance sshd runs sandboxed without CAP_SYS_ADMIN", len(lines) == 2 and all(line.startswith('restrict,command="') and "nix-daemon --stdio" in line for line in lines) and "cap_sys_admin" not in caps and "cap_setuid" in caps and "NoNewPrivileges=yes" in sandbox and "ProtectSystem=strict" in sandbox, f"{len(lines)} key lines; caps: {caps}; {sandbox}")
+        print("REMOTE_BUILDER_HARDENED_OK")
 
     with subtest("DP-B1: a client cannot change what another client receives"):
         def forged(tag):
