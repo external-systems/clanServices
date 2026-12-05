@@ -9,7 +9,8 @@
   fabric = import ../../lib/kube-cluster/fabric.nix {inherit lib;};
   frr = import ../../lib/kube-cluster/frr.nix {inherit lib;};
   ip = import ../../lib/ip.nix {inherit lib;};
-  baseline = import ../../lib/sysctl-baseline.nix;
+  wireguard = import ../../lib/wireguard.nix;
+  endpointSources = import ../../lib/endpoint-sources.nix {inherit lib clanLib;};
 
   # Fixed fabric constants (no member sets them):
   # the IPv4 transfer pool of the /31 link prefixes,
@@ -123,39 +124,6 @@
       };
     };
   };
-
-  resolveHostValue = host:
-    host.plain or (
-      if host ? var
-      then clanLib.getPublicValue (host.var // {default = "";})
-      else throw "routed-fabric: unsupported peer host value ${builtins.toJSON host}"
-    );
-
-  endpointFromSources = {
-    exports,
-    sources,
-    machineName,
-  }: let
-    hostsForSource = source: let
-      matches = lib.attrValues (
-        clanLib.selectExports (
-          scope:
-            scope.serviceName
-            == source.service
-            && scope.instanceName == source.instance
-            && scope.machineName == machineName
-        )
-        exports
-      );
-    in
-      lib.concatMap (value: value.peer.hosts or []) matches;
-    values = lib.filter (value: value != "" && value != null) (
-      map (host: lib.trim (resolveHostValue host)) (lib.concatMap hostsForSource sources)
-    );
-  in
-    if values == []
-    then null
-    else builtins.head values;
 
   mtuFromSources = {
     exports,
@@ -596,9 +564,7 @@
     hostServiceClusters = name:
       lib.unique (
         lib.concatMap (
-          hostService:
-            lib.optionals (hostService.scrape.podPorts != []) hostService.scrape.clusters
-            ++ lib.concatMap (endpoint: endpoint.fromClusters) (lib.attrValues hostService.endpoints)
+          hostService: lib.concatMap (endpoint: endpoint.fromClusters) (lib.attrValues hostService.endpoints)
         ) (hostServicesOf name)
       );
     consumptionRoutes = name: let
@@ -697,7 +663,8 @@
       if machineSettings.endpoint != null
       then machineSettings.endpoint
       else
-        endpointFromSources {
+        endpointSources.endpointFromSources {
+          who = "routed-fabric";
           inherit exports;
           sources = machineSettings.endpointSources;
           machineName = name;
@@ -1114,12 +1081,6 @@
             default = throw "routed-fabric/${instanceName}: missing public key of '${link.remoteName}' for ${link.key} (${link.keyGenerator}); run: clan vars generate ${link.remoteName} --generator ${link.keyGenerator}";
           }
         );
-      # The netif link hardening (N47) on every WireGuard link of the
-      # fabric: no redirect, no source route, no router advertisement
-      linkSysctl = {
-        ipv4 = baseline.everyLink4;
-        ipv6 = baseline.everyLink6 // {accept_ra = 0;};
-      };
       portScript = ''
         python3 - <<'PY'
         import os
@@ -1135,39 +1096,10 @@
         (out / "port").write_text(f"{port}\n")
         PY
       '';
-      # The shared secret of one link's two ends
-      pskGenerator = {
-        share = true;
-        files.psk = {
-          owner = "root";
-          group = "root";
-          mode = "0400";
-          restartUnits = ["ifstate.service"];
-        };
-        runtimeInputs = [pkgs.wireguard-tools];
-        script = ''
-          wg genpsk > "$out"/psk
-        '';
-      };
-      # A WireGuard key pair: the private key is deployed, the public one
-      # is read by the other end at evaluation
-      keyPairGenerator = {
-        files.privatekey = {
-          owner = "root";
-          group = "root";
-          mode = "0400";
-          restartUnits = ["ifstate.service"];
-        };
-        files.publickey = {
-          secret = false;
-          deploy = false;
-        };
-        runtimeInputs = [pkgs.wireguard-tools];
-        script = ''
-          wg genkey > "$out"/privatekey
-          wg pubkey < "$out"/privatekey > "$out"/publickey
-        '';
-      };
+      # The shared secret of one link's two ends, and a key pair (the
+      # private key is deployed, the public one is read by the other end)
+      pskGenerator = wireguard.pskGenerator pkgs;
+      keyPairGenerator = wireguard.keyPairGenerator pkgs;
       ifstateInterfaces =
         {
           ${loopbackName} = {
@@ -1208,7 +1140,9 @@
               # baseline (N47) on the link itself, so IfState restores
               # it on every apply. No `rp_filter`: the design does not
               # lean on it (I11), and a value set here does not hold.
-              sysctl = linkSysctl;
+              # the netif link hardening (N47): no redirect, no source
+              # route, no router advertisement
+              sysctl = wireguard.linkSysctl;
               wireguard = {
                 private_key = privateKeyOf adjacency;
                 listen_port = adjacency.port;
@@ -1257,7 +1191,7 @@
                 );
                 rule = family: ranges:
                   lib.optionalString (ranges != [] && interfaceNames != []) ''
-                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } ${endpoint.protocol} dport ${toString endpoint.port} accept
+                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } tcp dport ${toString endpoint.port} accept
                   '';
               in
                 rule "ip" (builtins.filter (range: range != null && !(isV6 range)) pods) + rule "ip6" (builtins.filter (range: range != null && isV6 range) pods)

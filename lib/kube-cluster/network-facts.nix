@@ -19,7 +19,6 @@
     nullableStr = fact (t.nullOr t.str) null;
     nullableInt = fact (t.nullOr t.int) null;
     bool = fact t.bool false;
-    attrs = fact (t.attrsOf t.anything) {};
     edge = t.submodule {
       options = {
         from = str "Source node or cluster name.";
