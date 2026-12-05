@@ -57,6 +57,13 @@ The machine may not undo `untrusted`: a `nix.settings.trusted-users`
 with `*`, `rb-<instance>` or `@rb-<instance>`, or a sandbox other than
 `true`, is an eval error.
 
+The daemon admits an untrusted user only through
+`nix.settings.allowed-users`. The service adds every instance user of
+the machine to that list. A list option keeps only the values defined,
+so a server that sets no list of its own would lose NixOS's default
+`*`: that is an eval error. Set the list on the server: `["*"]` keeps
+Nix open to every user, `["root" "@wheel"]` narrows it.
+
 `authorizedKeys` takes `ssh-ed25519` and `sk-ssh-ed25519@openssh.com`
 keys, one line each, without options: the service writes the options.
 

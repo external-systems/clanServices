@@ -161,6 +161,13 @@ Trust:
 - An untrusted instance stays untrusted: the machine's
   `nix.settings.trusted-users` may not hold `*`, `rb-<instance>` or
   `@rb-<instance>` (eval assertion).
+- The daemon admits the instance users: the service adds them to
+  `nix.settings.allowed-users`. A server that sets no list of its own
+  would lose NixOS's default `*` by that; it must set one (eval
+  assertion). Found in the field on 2026-12-05: a server with
+  `["root" "@wheel"]` dropped every client right after the handshake
+  ("Nix daemon disconnected unexpectedly"); the VM suite's servers now
+  set that list.
 - A server of an untrusted instance keeps `nix.settings.sandbox = true`:
   `relaxed` would let a client's `__noChroot` build leave the sandbox
   (eval assertion).

@@ -6,7 +6,14 @@
 }: let
   machines =
     lib.genAttrs ["builder" "laptop" "desk"]
-    (_: {nixpkgs.hostPlatform = "x86_64-linux";});
+    (_: {nixpkgs.hostPlatform = "x86_64-linux";})
+    // {
+      # as on a real fleet: Nix for root and wheel only
+      builder = {
+        nixpkgs.hostPlatform = "x86_64-linux";
+        nix.settings.allowed-users = ["root" "@wheel"];
+      };
+    };
 
   instances = {
     remote-builder = {
@@ -231,6 +238,28 @@ in {
         everyone = true;
         theUser = true;
         relaxed = true;
+      };
+    };
+    # DP-B1: the daemon admits the instance users beside the machine's
+    # own list; a machine that sets no list is told to, instead of
+    # silently losing `*`.
+    test_allowedUsers = let
+      bare = (fleetOf (machines // {builder = {nixpkgs.hostPlatform = "x86_64-linux";};}) instances).builder.config;
+      open = builderWith {nix.settings.allowed-users = ["*"];};
+    in {
+      expr = {
+        allowed = lib.sort lib.lessThan builder.nix.settings.allowed-users;
+        clean = failedAssertion builder "allowed-users";
+        bare = failedAssertion bare "sets no nix.settings.allowed-users";
+        open = lib.elem "*" open.nix.settings.allowed-users && !(failedAssertion open "allowed-users");
+        client = laptop.nix.settings.allowed-users;
+      };
+      expected = {
+        allowed = ["@wheel" "rb-ci-builders" "rb-remote-builder" "root"];
+        clean = false;
+        bare = true;
+        open = true;
+        client = ["*"];
       };
     };
     # DP-B3: one slice per machine. Two instances with the same bound

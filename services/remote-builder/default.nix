@@ -546,6 +546,11 @@ in {
       # an untrusted instance's user is trusted after all when the
       # machine trusts everyone, the user or its group
       trustedUsers = config.nix.settings.trusted-users or [];
+      # DP-B1: an untrusted user reaches the daemon only through
+      # `allowed-users`; without it the daemon drops the connection
+      # right after the handshake
+      servedUsers = map userOf served;
+      allowedUsers = config.nix.settings.allowed-users or [];
       leaks = lib.filter (name: let
         user = userOf name;
       in
@@ -562,6 +567,10 @@ in {
           MemorySwapMax = lib.mkDefault 0;
         };
       };
+      # Added to the machine's list. A machine that sets none loses
+      # NixOS's default `*` (a list option takes the defined values
+      # only); the assertion below makes it say so.
+      nix.settings.allowed-users = lib.mkIf (served != []) servedUsers;
       systemd.services.nix-daemon.serviceConfig = lib.mkIf (served != []) {
         Slice = "remote-builder.slice";
         # a build killed for memory does not take the daemon along
@@ -587,6 +596,10 @@ in {
           # (`__noChroot` under `relaxed`)
           assertion = untrusted == [] || config.nix.settings.sandbox == true;
           message = "remote-builder: '${machine.name}' serves the untrusted instance(s) ${lib.concatStringsSep ", " untrusted} with nix.settings.sandbox = ${builtins.toJSON config.nix.settings.sandbox}. An untrusted client's build must run in the sandbox: set it to true (DP-B1)";
+        }
+        {
+          assertion = served == [] || lib.subtractLists servedUsers allowedUsers != [];
+          message = "remote-builder: '${machine.name}' sets no nix.settings.allowed-users. The service adds the instance users (${lib.concatStringsSep ", " servedUsers}) and so replaces NixOS's default [\"*\"]: no other user could use Nix. Set it on the machine: [\"*\"] keeps every user, [\"root\" \"@wheel\"] narrows it (DP-B1)";
         }
         {
           assertion = leaks == [];
