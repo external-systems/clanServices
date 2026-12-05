@@ -29,15 +29,15 @@
   cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   ip = import ../../lib/ip.nix {inherit lib;};
   wireguard = import ../../lib/wireguard.nix;
+  slots = import ../../lib/slots.nix {inherit lib;};
   inherit (lib) mkOption types;
 
   isV6 = lib.hasInfix ":";
   v4Of = builtins.filter (value: !(isV6 value));
   v6Of = builtins.filter isV6;
   hashOf = builtins.hashString "sha256";
-  # a stable number below `modulus` from a name: allocations that do not
-  # move when another machine or entry is added
-  hashInt = text: modulus: lib.mod (lib.fromHexString (builtins.substring 0 7 (hashOf text))) modulus;
+  # a stable number below `modulus` from a name
+  inherit (slots) hashInt;
   sizeOf = prefix: let
     parsed = cidr.parse prefix;
   in
@@ -89,7 +89,8 @@
   setOf = values: "{ ${lib.concatStringsSep ", " values} }";
 
   # Fixed allocations (they are no options: nothing needs another
-  # value). A hash collision is an eval error that names the fix.
+  # value). Each takes its hashed slot or the next free one
+  # (`lib/slots.nix`): a hash collision moves one value, never fails.
   # The IPv4 and IPv6 ranges of the edge tunnels: one /31 and one /126
   # per border and backend, derived from the two names.
   tunnelPool4 = "10.250.0.0/16";
@@ -254,11 +255,11 @@
 
     # --- one edge tunnel (or the self link) of a border and a backend ---
     pair = border: backend: let
-      key = "${instanceName}:${border}:${backend}";
+      key = pairKeyOf border backend;
       short = builtins.substring 0 10 (hashOf key);
       self = border == backend;
-      slot4 = hashInt key (sizeOf tunnelPool4 / 2);
-      slot6 = hashInt "${key}:6" 1000000000;
+      slot4 = tunnel4Slots.${key};
+      slot6 = tunnel6Slots.${key};
       start4 = (cidr.parse tunnelPool4).start;
     in {
       inherit border backend key self;
@@ -274,7 +275,10 @@
       backend4 = cidr.v4ToString (start4 + 2 * slot4 + 1);
       border6 = short6 (cidr.addressAtV6 tunnelPool6 (4 * slot6 + 1));
       backend6 = short6 (cidr.addressAtV6 tunnelPool6 (4 * slot6 + 2));
-      port = portBase + hashInt "${key}:port" 4000;
+      port =
+        if self
+        then null
+        else portBase + portSlots.${key};
       mtu = lib.min (mtuOf border) (mtuOf backend);
       borderAsn = borderAsnOf border;
       backendAsn = fabricAsnOf backend;
@@ -289,21 +293,51 @@
 
     # --- the entries: the union over the borders ---
     entryNames = lib.unique (lib.concatMap (name: builtins.attrNames (borderSettings name).entries) borders);
+
+    # --- the slots: each value its hashed slot or the next free one ---
+    pairKeyOf = border: backend: "${instanceName}:${border}:${backend}";
+    pairList = lib.concatMap (border: map (backend: {inherit border backend;}) backends) borders;
+    pairKeys = map (p: pairKeyOf p.border p.backend) pairList;
+    tunnel4Slots = slots.allocate {
+      keys = pairKeys;
+      size = sizeOf tunnelPool4 / 2;
+    };
+    tunnel6Slots = slots.allocate {
+      keys = pairKeys;
+      size = 1000000000;
+      hashKey = key: "${key}:6";
+    };
+    # a port is taken per machine: a tunnel's port is free on both ends
+    portSlots = slots.allocate {
+      keys = map (p: pairKeyOf p.border p.backend) (builtins.filter (p: p.border != p.backend) pairList);
+      size = 4000;
+      hashKey = key: "${key}:port";
+      groupsOf = key: lib.attrByPath [key] [] pairEnds;
+    };
+    pairEnds = lib.listToAttrs (map (p: lib.nameValuePair (pairKeyOf p.border p.backend) [p.border p.backend]) pairList);
+    entrySlots = size: suffix:
+      slots.allocate {
+        keys = entryNames;
+        inherit size;
+        hashKey = name: "${instanceName}:${name}${suffix}";
+      };
+    anchor4Slots = entrySlots (sizeOf anchorPool4 - 2) "";
+    anchor6Slots = entrySlots 1000000000 ":6";
+    tableSlots = entrySlots 600 ":table";
     entries =
       map (
         name: let
           candidates = builtins.filter (border: (borderSettings border).entries ? ${name}) borders;
           declared = (borderSettings (builtins.head candidates)).entries.${name};
-          size4 = sizeOf anchorPool4;
         in
           declared
           // {
             inherit name candidates;
             v4 = v4Of declared.addresses;
             v6 = v6Of declared.addresses;
-            anchor4 = cidr.addressAt anchorPool4 (1 + hashInt "${instanceName}:${name}" (size4 - 2));
-            anchor6 = short6 (cidr.addressAtV6 anchorPool6 (1 + hashInt "${instanceName}:${name}:6" 1000000000));
-            table = vrfTable + 1 + hashInt "${instanceName}:${name}:table" 600;
+            anchor4 = cidr.addressAt anchorPool4 (1 + anchor4Slots.${name});
+            anchor6 = short6 (cidr.addressAtV6 anchorPool6 (1 + anchor6Slots.${name}));
+            table = vrfTable + 1 + tableSlots.${name};
             # an entry held for good needs no one to say so
             static = declared.kind != "floating";
           }
@@ -859,19 +893,19 @@
             }
             {
               assertion = duplicates (map (p: p.border4) allPairs) == [] && duplicates (map (p: p.border6) allPairs) == [];
-              message = "edge/${instanceName}: two edge tunnels derive the same address (${lib.concatStringsSep ", " (duplicates (map (p: p.border4) allPairs))}). A hash collision: rename one of the machines";
+              message = "edge/${instanceName}: two edge tunnels derive the same address (${lib.concatStringsSep ", " (duplicates (map (p: p.border4) allPairs))}). The slot allocator (lib/slots.nix) is broken";
             }
             {
               assertion = duplicates (map (p: p.port) (builtins.filter (p: !p.self && (p.border == machine.name || p.backend == machine.name)) allPairs)) == [];
-              message = "edge/${instanceName}: two edge tunnels of '${machine.name}' derive the same UDP port. A hash collision: rename one of its peers";
+              message = "edge/${instanceName}: two edge tunnels of '${machine.name}' derive the same UDP port. The slot allocator (lib/slots.nix) is broken";
             }
             {
               assertion = duplicates tableList == [] && !(lib.elem selfTable tableList) && lib.all (table: !(lib.elem table ip.reservedPolicyTables)) tableList;
-              message = "edge/${instanceName}: two entries derive the same reply table, or a reserved one (${lib.concatMapStringsSep ", " toString (duplicates tableList)}). A hash collision: rename one entry";
+              message = "edge/${instanceName}: two entries derive the same reply table, or a reserved one (${lib.concatMapStringsSep ", " toString (duplicates tableList)}). The slot allocator (lib/slots.nix) is broken";
             }
             {
               assertion = duplicates (lib.concatMap (entry: lib.optional (entry.v4 != []) entry.anchor4) entries) == [];
-              message = "edge/${instanceName}: two entries derive the same anchor address. A hash collision: rename one entry";
+              message = "edge/${instanceName}: two entries derive the same anchor address. The slot allocator (lib/slots.nix) is broken";
             }
             {
               assertion = lib.all (entry: lib.all (border: (borderSettings border).entries.${entry.name} == (borderSettings (builtins.head entry.candidates)).entries.${entry.name}) entry.candidates) entries;
