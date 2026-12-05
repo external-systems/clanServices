@@ -4,7 +4,7 @@
 # the artifact flake's committed Cilium base manifest (imported with the
 # pure-Nix YAML subset parser — zero IFD, D26) merged with per-cluster
 # variation in kubenix's typed resource tree, plus the clan-rendered CRs
-# (CiliumPodIPPool, CiliumLoadBalancerIPPool, coredns-custom ConfigMap).
+# (CiliumPodIPPool, CiliumLoadBalancerIPPool, the clan CoreDNS).
 #
 # Per-cluster variation lands as module merges over the imported objects:
 # the cilium-config ConfigMap data, the agent/operator KUBERNETES_SERVICE_*
@@ -1445,10 +1445,10 @@ in rec {
     # D70: the number of machines in the cluster; CoreDNS spreads over
     # two nodes when there are two.
     memberCount ? 1,
-    # null or { asns, members, sharedBgpPoolNames, nodeBgpPoolNames,
-    # advertiseClusterIPs } — the D9 revised BGP v2 resource set.
-    # Rendered iff node-bgp/shared-bgp pools exist (§6.12).
-    bgp ? null,
+    # { asns, hostAsns, members, sharedBgpPoolNames, nodeBgpPoolOwners,
+    # advertiseClusterIPs } — the D9 revised BGP v2 resource set, always
+    # rendered (every cluster has its fabric pool, D83).
+    bgp,
     # The resolved ClusterMesh facts (mesh.nix resolve, D60): placement,
     # exposure, replicas, VIPs, published endpoints, and peer configs.
     # Always non-null — every cluster runs the apiserver from first boot.
@@ -1688,12 +1688,9 @@ in rec {
             sources = serviceSources;
             pools = admissionPools;
           })
-          # D9: the BGP v2 resource set — iff shared-bgp pools exist
-          # (the enable-bgp-control-plane flag consistency is validated
-          # post-merge in validateBundle).
-          ++ lib.optional (bgp != null) (
-            bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp)
-          )
+          # D9: the BGP v2 resource set (the enable-bgp-control-plane
+          # flag consistency is validated post-merge in validateBundle).
+          ++ [(bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))]
         );
       };
     };

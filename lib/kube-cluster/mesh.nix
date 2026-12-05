@@ -32,7 +32,8 @@
   }:
     {
       cluster = instanceName;
-      inherit role machineName;
+      inherit role;
+      machine = machineName;
       "topology.kubernetes.io/region" =
         if settings.topology.region != null
         then settings.topology.region
@@ -47,14 +48,9 @@ in rec {
   inherit effectiveLabels;
 
   # The pinned internal IPv4 VIP (D60): host offset 79 of the
-  # <instance>-fabric pool's IPv4 block (D10).
-  meshVips = {
-    ciliumId,
-    settings,
-  }: let
-    blocks = bgpLib.fabricBlocks {inherit ciliumId settings;};
-  in {
-    ipv4 = cidrLib.addressAt blocks.v4 vipOffset;
+  # <instance>-fabric pool's IPv4 block (D10; bgp.nix mkFabricPool).
+  meshVips = {fabricBlocks}: {
+    ipv4 = cidrLib.addressAt fabricBlocks.v4 vipOffset;
   };
 
   # Select the placement-eligible member machines (D60). roleMembers:
@@ -97,7 +93,6 @@ in rec {
   resolve = {
     instanceName,
     settings,
-    ciliumId,
     domain,
     members,
     peers,
@@ -132,7 +127,7 @@ in rec {
       else lib.min 3 eligibleCount;
 
     # --- the internal VIP (D60, D83) ----------------------------------
-    vips = meshVips {inherit ciliumId settings;};
+    vips = meshVips {inherit fabricBlocks;};
 
     vipContained = assert cidrLib.contains fabricBlocks.v4 "${vips.ipv4}/32"
     || throw "${who}: internal ClusterMesh VIP ${vips.ipv4} escapes the fabric pool IPv4 block (${fabricBlocks.v4}) — the offset-79 VIP must be pool-contained (D60)"; true;
@@ -140,7 +135,7 @@ in rec {
     # Cilium's clustermesh-apiserver listens on IPv4 only. The mesh data
     # plane stays dual-stack, but the control-plane endpoint is IPv4
     # (D60 amended 2026-10-26).
-    published = ["https://${vips.ipv4}:2379"];
+    endpointOf = vip: "https://${vip}:2379";
 
     sanIps = [
       "127.0.0.1"
@@ -150,16 +145,17 @@ in rec {
     sanDns = ["${instanceName}.mesh.${domain}"];
 
     # --- peers (defensive lookup; fleet-checks diagnoses the details) ----
+    # A peer is dialled at its internal VIP (kube_cluster mesh.exposure.vip4).
     peerConfigs = lib.filter (p: p != null) (
       lib.mapAttrsToList (
         name: peer: let
-          ep = peer.mesh.exposure.published or [];
+          vip = peer.mesh.exposure.vip4 or null;
         in
-          if name == instanceName || ep == [] || (mesh.peers != null && !(lib.elem name mesh.peers))
+          if name == instanceName || vip == null || (mesh.peers != null && !(lib.elem name mesh.peers))
           then null
           else {
-            inherit name;
-            endpoints = ep;
+            inherit name vip;
+            endpoints = [(endpointOf vip)];
           }
       )
       peers
@@ -168,13 +164,7 @@ in rec {
     # A pod keeps its own address toward them (nonMasqueradeCIDRs): BPF
     # masquerade would pick the egress link's transfer address, which no
     # peer's source ranges admit (k3s-clustermesh, 2026-12-04).
-    peerVips = lib.unique (
-      lib.concatMap (p: let
-        vip = peers.${p.name}.mesh.exposure.vip4 or null;
-      in
-        lib.optional (vip != null) vip)
-      peerConfigs
-    );
+    peerVips = lib.unique (map (p: p.vip) peerConfigs);
     # D78, H22: who may dial the ClusterMesh API server's fronts: this
     # cluster's members, the members of every cluster of the mesh group,
     # and the pod CIDRs of all of them (a peer's KVStoreMesh dials from
@@ -197,13 +187,12 @@ in rec {
         peerVips
         eligible
         replicas
-        published
         sanIps
         sanDns
         peerConfigs
         ;
       vip4 = vips.ipv4;
-      pool = "${instanceName}-fabric";
+      pool = bgpLib.fabricPoolName instanceName;
       loadBalancerClass = "io.cilium/bgp-control-plane";
       annotations = {"lbipam.cilium.io/ips" = vips.ipv4;};
       # Pod scheduling: exact nodeSelector for the uniform placements;
@@ -419,16 +408,5 @@ in rec {
         peerConfigs
       );
     };
-  };
-
-  # The eval-visible exposure facts (kube_cluster.mesh.exposure, schema 4).
-  exportFacts = {mesh}: {
-    inherit
-      (mesh)
-      replicas
-      vip4
-      loadBalancerClass
-      published
-      ;
   };
 }

@@ -26,6 +26,9 @@
     if found == []
     then null
     else (builtins.head found).node_transport;
+  # The node exporter's port: the server scrapes it, the target opens it,
+  # and the server's `nodePorts` default carries it to the kube firewall.
+  exporterPort = 9100;
   url = address: port:
     if lib.hasInfix ":" address
     then "[${address}]:${toString port}"
@@ -55,7 +58,7 @@ in {
         };
         nodePorts = mkOption {
           type = types.listOf types.port;
-          default = [9100 9962];
+          default = [exporterPort 9962];
           description = "The ports this server reads on every node of the clusters: the node exporter, the Cilium agent. Each is a row in the nodes' firewall for this server only.";
         };
         port = mkOption {
@@ -174,7 +177,7 @@ in {
                   job_name = "node";
                   static_configs =
                     map (name: {
-                      targets = [(url (transportOf exports name).ipv4 9100)];
+                      targets = [(url (transportOf exports name).ipv4 exporterPort)];
                       labels.instance = name;
                     })
                     known;
@@ -229,18 +232,12 @@ in {
 
   roles.target = {
     description = "Runs the node exporter on its fabric loopback";
-    interface = {
-      options.port = mkOption {
-        type = types.port;
-        default = 9100;
-        description = "The node exporter's port.";
-      };
-    };
+    # no options: the exporter's port is fixed (`exporterPort`)
+    interface = {};
 
     perInstance = {
       instanceName,
       roles,
-      settings,
       machine,
       exports,
       ...
@@ -261,7 +258,7 @@ in {
         services.prometheus.exporters.node = lib.mkIf (own != null) {
           enable = true;
           listenAddress = own.ipv4;
-          inherit (settings) port;
+          port = exporterPort;
         };
         systemd.services.prometheus-node-exporter.after = lib.mkIf (own != null) ["ifstate.service"];
 
@@ -270,8 +267,8 @@ in {
         # kube service renders the same row from the server's export.
         networking.firewall.extraInputRules = lib.mkIf (own != null && links != []) (
           lib.concatMapStrings (server: ''
-            iifname ${quoted} ip saddr ${server.ipv4} tcp dport ${toString settings.port} accept
-            iifname ${quoted} ip6 saddr ${server.ipv6} tcp dport ${toString settings.port} accept
+            iifname ${quoted} ip saddr ${server.ipv4} tcp dport ${toString exporterPort} accept
+            iifname ${quoted} ip6 saddr ${server.ipv6} tcp dport ${toString exporterPort} accept
           '')
           servers
         );

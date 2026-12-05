@@ -951,7 +951,7 @@
             }
             {
               # DP-K21: one owner per entry address
-              assertion = cidr.anyOverlap entryRanges == [] || !(cidr.anyOverlap entryRanges);
+              assertion = cidr.anyOverlap entryRanges == [];
               message = "edge/${instanceName}: two entries overlap";
             }
             {

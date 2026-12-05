@@ -13,8 +13,6 @@
 #                   interface (rke2: `profile`)
 #   clusterInitKey  true: the distro reads `cluster-init` in its
 #                   config.yaml (k3s; rke2 logs "Unknown flag")
-#   corednsHelmValuesMessage
-#                   why `coredns.helmValues` is refused
 #   imagesPackage   {package, arch} -> the distro's airgap image tarball
 #   disabledAddons  the distro's packaged add-ons, all disabled (DP-K15)
 #   serverConfig    {settings, resolvedCidrs} -> the distro's own keys
@@ -292,26 +290,23 @@
       if settings.domain != null
       then settings.domain
       else meta.domain;
-    # D54: the mesh group defaults from the fabric instance; explicit
-    # meshGroup wins.
-    meshGroup =
-      if settings.meshGroup != null
-      then settings.meshGroup
-      else settings.network.fabric.instance;
+    # D54: the mesh group is the fabric instance: the clusters of one
+    # fabric mesh (fully, or by selective peers). It names the shared
+    # ClusterMesh CA.
+    meshGroup = settings.network.fabric.instance;
 
     # --- Data plane (D9/D10/D19/D49/D55): the Cilium-side BGP v2
     # resources and the fabric pool — one resolution seam shared by the
     # bundle, assertions, and the export. The host FRR is owned by
     # routed-fabric (D19); the distro service renders NO routing stack.
+    # The node ASN each member's Cilium dials at `::1`: the fabric's
+    # allocation (node_transport `asn`). A member without an export is
+    # asserted elsewhere.
     hostAsns = lib.filterAttrs (_: asn: asn != null) (
-      lib.mapAttrs (
-        name: facts:
-          if facts == null || facts.routeExchange != "local-router"
-          then null
-          else if allMembers.${name}.settings.bgp.hostASN != null
-          then allMembers.${name}.settings.bgp.hostASN
-          else facts.asn
-      )
+      lib.mapAttrs (_: facts:
+        if facts == null
+        then null
+        else facts.asn)
       allTransportFacts
     );
 
@@ -328,23 +323,9 @@
       extraPools = {${dp.fabricPool.name} = dp.fabricPool;};
     };
 
-    # Effective per-member topology labels (invariant 7: default =
-    # instance name, per-machine override wins; empty = eval-asserted).
-    topologyOf = m: {
-      region =
-        if m.settings.topology.region != null
-        then m.settings.topology.region
-        else instanceName;
-      zone =
-        if m.settings.topology.zone != null
-        then m.settings.topology.zone
-        else instanceName;
-    };
-
-    # The cluster's uniform transport view (D58): mode/protocol/
-    # capabilities from the members (uniformity is asserted in
-    # mkClusterAssertions); the cluster MTU is the minimum of the
-    # members' derived MTUs (one cilium-config serves all nodes).
+    # The cluster's transport view (D58): the first member's facts; the
+    # cluster MTU is the minimum of the members' derived MTUs (one
+    # cilium-config serves all nodes).
     transportProfile = let
       profiles = lib.filter (p: p != null) (lib.attrValues allTransportFacts);
     in
@@ -356,13 +337,13 @@
           mtu = lib.foldl' lib.min 65535 (map (p: p.mtu) profiles);
         };
 
-    # The mesh peers: same-group clusters (self excluded), keyed by
+    # The mesh peers: the other clusters of the same fabric, keyed by
     # cluster name. The bundle renders their published endpoints into
     # the cilium-clustermesh secrets; fleet-checks asserts symmetry,
     # same-group membership and group uniformity (D54/D60).
     peerClusters = let
       all = kube.clustersOf clanLib exports;
-      sameGroup = lib.filter (c: c.cluster.meshGroup == meshGroup && c.cluster.name != instanceName) (
+      sameGroup = lib.filter (c: (c.cluster.network.fabric.instance or null) == meshGroup && c.cluster.name != instanceName) (
         builtins.attrValues all
       );
     in
@@ -379,7 +360,6 @@
     meshResolved = kube.mesh.resolve {
       inherit instanceName domain;
       inherit settings;
-      ciliumId = resolvedCiliumId;
       members =
         map (m: {
           inherit (m) machineName role settings;
@@ -401,52 +381,28 @@
       ip = meshResolved.sanIps;
     };
 
-    # kube_cluster export content (§6.2, schemaVersion 1): identity +
-    # datapath facts (D58) + mesh facts (D60) + pool handoff. No secrets;
-    # every interface option has a default.
+    # kube_cluster export content (§6.2, schemaVersion 1): identity, the
+    # facts its consumers read (routed-fabric, edge, mesh peers, the
+    # fleet checks) and nothing else. No secrets; every interface option
+    # has a default.
     memberExportFacts = lib.listToAttrs (
-      map (
-        m: let
-          addr = memberAddr m.machineName;
-          facts = allTransportFacts.${m.machineName};
-        in {
-          name = m.machineName;
-          value =
-            {
-              inherit (m) role;
-              inherit (addr) ipv4 ipv6;
-              topology = topologyOf m;
-            }
-            // lib.optionalAttrs (facts != null) {
-              inherit
-                (facts)
-                interfaces
-                mtu
-                endpoint
-                port
-                ;
-            };
-        }
-      )
+      map (m: {
+        name = m.machineName;
+        value = {inherit (memberAddr m.machineName) ipv4;};
+      })
       roleMembers
     );
 
     poolExportFacts =
-      lib.mapAttrs (
-        name: p:
-          {
-            inherit (p) blocks serviceSelector;
-            public = p.public or false;
-            owner = null;
-          }
-          // {
-            inherit (dp.effectivePools.${name}) delivery;
-            # D75: routed-fabric lets only the owner originate a
-            # node-bgp pool. resolvePools keeps blocks and selector
-            # only, so the owner comes from the declared pool.
-            owner = dp.effectivePools.${name}.owner or null;
-          }
-      )
+      lib.mapAttrs (name: p: {
+        inherit (p) blocks;
+        public = p.public or false;
+        inherit (dp.effectivePools.${name}) delivery;
+        # D75: routed-fabric lets only the owner originate a node-bgp
+        # pool. resolvePools keeps blocks and selector only, so the
+        # owner comes from the declared pool.
+        owner = dp.effectivePools.${name}.owner or null;
+      })
       resolvedPools;
   in {
     exports = mkExports {
@@ -461,56 +417,25 @@
             podCIDRv6
             serviceCIDRv4
             serviceCIDRv6
-            clusterDNS
             ;
           fabric = {
             inherit (settings.network.fabric) service instance;
           };
         };
-        # D58: the transport-derived datapath facts (routing is always
-        # native, D72).
-        datapath =
-          if transportProfile == null
-          then {
-            routeExchange = null;
-            devices = [];
-            directRoutingDevice = null;
-            mtu = null;
-          }
-          else {
-            inherit
-              (transportProfile)
-              routeExchange
-              mtu
-              ;
-            devices = transportProfile.interfaces;
-            inherit (transportProfile) directRoutingDevice;
-          };
-        inherit meshGroup;
-        # D54: null = full peering within the mesh group; an explicit
-        # list names selective peers (symmetric, non-transitive).
+        # D54: null = full peering among the clusters of the fabric; an
+        # explicit list names selective peers (symmetric, non-transitive).
         mesh = {
           inherit
             (settings.mesh)
             peers
-            placement
             maxConnectedClusters
             ;
-          # D60: the resolved exposure facts (peers dial `published`, the
-          # internal VIP, D83).
-          exposure = kube.mesh.exportFacts {mesh = meshResolved;};
+          # D60, D83: peers dial the internal VIP.
+          exposure.vip4 = meshResolved.vip4;
         };
-        # D43 placeholder: the real controlDomain option lands in
-        # phase 6; the export field is structured now.
-        controlDomain.role = "standalone";
         members = memberExportFacts;
         pools = poolExportFacts;
-        bgp =
-          dp.exportFacts.bgp
-          // {
-            hostAsn = hostAsns.${machine.name} or dp.exportFacts.bgp.hostAsn;
-          };
-        inherit (dp.exportFacts) fabric;
+        inherit (dp.exportFacts) bgp fabric;
       };
     };
 
@@ -565,19 +490,16 @@
       # Every datapath interface of this machine (D58: the transport's
       # exported interfaces — the fabric loopback and one per fabric
       # adjacency). Empty only without an export (asserted).
-      # D77: a transit tunnel (`outside`) is a Cilium device (the
-      # profile's `interfaces`) but never one of these: the guard, the
-      # reverse-path accept and the firewall matrix trust none of it.
       transportInterfaces =
         if ownTransport != null
-        then ownTransport.fabricInterfaces
+        then ownTransport.interfaces
         else [];
       # DP-S1: the Cilium devices that are no fabric link of any member
       # (`devices` is one cluster-wide list; Cilium and the source
       # filter skip a named link a node lacks): underlay and uplink
       # links, a CLAT link, an edge tunnel. They carry outside senders.
       outsideDevices = let
-        fabricOfAll = lib.concatMap (facts: lib.optionals (facts != null) facts.fabricInterfaces) (lib.attrValues allTransportFacts);
+        fabricOfAll = lib.concatMap (facts: lib.optionals (facts != null) facts.interfaces) (lib.attrValues allTransportFacts);
       in
         lib.subtractLists fabricOfAll (lib.filter (device: device != "") (lib.splitString " " (ciliumProfile.devices or "")));
       # ... and what no sender on them may claim to be: a fabric
@@ -622,21 +544,16 @@
         else haproxyKubeapiPort
       )}";
 
-      # Invariant 7: topology labels, defaulting to the instance name
-      # (empty overrides are eval-asserted in mkClusterAssertions).
-      topologyLabels = topologyOf {
-        settings = machineSettings;
-      };
-
-      computedNodeLabels =
-        [
-          "cluster=${instanceName}"
-          "role=${role}"
-          "machine=${machine.name}"
-          "topology.kubernetes.io/region=${topologyLabels.region}"
-          "topology.kubernetes.io/zone=${topologyLabels.zone}"
-        ]
-        ++ lib.mapAttrsToList (k: v: "${k}=${v}") machineSettings.nodeLabels;
+      # Invariant 7: the node's labels, topology defaulting to the
+      # instance name (empty overrides are eval-asserted in
+      # mkClusterAssertions). One source with the mesh placement.
+      computedNodeLabels = lib.mapAttrsToList (k: v: "${k}=${v}") (
+        kube.mesh.effectiveLabels {
+          inherit instanceName role;
+          machineName = machine.name;
+          settings = machineSettings;
+        }
+      );
 
       # The canonical Cilium profile (§6.4) with the admin's
       # cilium.helmValues folded in — translated into bundle patches by
@@ -646,6 +563,7 @@
       # (post-merge validated in mkCiliumValues).
       ciliumProfile = kube.render.mkCiliumValues {
         inherit settings instanceName;
+        ciliumId = resolvedCiliumId;
         memberCount = builtins.length members;
         transportFacts = {
           # Devices cover EVERY cluster member's datapath interfaces
@@ -1236,20 +1154,9 @@
             # ASN makes the Cilium→FRR `::1` session accidental iBGP.
             ++ (kube.assertions.mkBgpAsnAssertions {
               inherit instanceName hostAsns;
-              inherit (dp) bgpActive;
               ciliumAsn = dp.asns.cilium;
               transportFacts = allTransportFacts;
-            })
-            ++ (kube.assertions.mkHostAsnAssertions {
-              inherit instanceName roleMembers;
-              transportFacts = allTransportFacts;
-            })
-            ++ [
-              {
-                assertion = settings.coredns.helmValues == {};
-                message = "${name}/${instanceName}: coredns.helmValues is not supported; ${distro.corednsHelmValuesMessage}";
-              }
-            ];
+            });
 
           warnings = kube.assertions.mkClusterWarnings {inherit instanceName roleMembers;};
 

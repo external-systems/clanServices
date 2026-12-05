@@ -94,9 +94,6 @@ in {
           10.<2id-1>/10.<2id> space overflows the /8 past 127).
           Drives the pod/service CIDR derivation, clusterDNS, and the
           HAProxy ports (7442+id, +1000).
-
-          Migration: deployments predating the hashed default must pin
-          their current id (and v4 CIDRs when > 127) before upgrading.
         '';
       };
       helmValues = lib.mkOption {
@@ -210,16 +207,6 @@ in {
           fleet-wide ASN collision (fleet-asserted).
         '';
       };
-      hostASN = lib.mkOption {
-        type = lib.types.nullOr (lib.types.ints.between 1 4294967295);
-        default = null;
-        description = ''
-          The host-side BGP ASN Cilium peers with at `::1`. null derives
-          the same deterministic node ASN as the native local-router
-          producer. Set this explicitly when a third-party local-router
-          implementation uses a different ASN.
-        '';
-      };
     };
 
     # The private fleet fabric (D10, round 17): one private shared-bgp
@@ -241,23 +228,8 @@ in {
         default = null;
         description = ''
           Fabric pool IPv6 block. null derives fd11:<ciliumId>::/64.
-          Prefix must be /120 or shorter (the ClusterMesh apiserver VIP
-          lives at offset 0x79).
         '';
       };
-    };
-
-    meshGroup = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = ''
-        The mesh (trust-domain) group this cluster belongs to. null =
-        the default group: the fabric instance name
-        (network.fabric.instance). An explicit string names a group; clusters sharing a
-        group form one trust domain (ClusterMesh, control domains — D43/
-        D54). Same-group clusters must consume the same fabric instance
-        (fleet-asserted). Recorded in the kube_cluster export.
-      '';
     };
 
     # D60 normalized ClusterMesh settings (replaces the old flat meshPeers
@@ -454,19 +426,8 @@ in {
         default = [];
         description = ''
           CoreDNS rewrite directives — the argument part of a CoreDNS
-          rewrite directive, one entry per line. Rendered into the bundle
-          as the coredns-custom ConfigMap (kube-system), consumed by the
-          distro CoreDNS where it imports /etc/coredns/custom/*.override
-          (k3s does; rke2 in the minimal base runs no distro CoreDNS).
-        '';
-      };
-      helmValues = lib.mkOption {
-        type = lib.types.attrs;
-        default = {};
-        description = ''
-          Unsupported: clan never renders chart values for the distro's
-          CoreDNS (the HelmChartConfig machinery was removed in phase 3).
-          Must stay empty; eval-asserted.
+          rewrite directive, one entry per line. Folded into the Corefile
+          of the clan CoreDNS the bundle renders (both distros run it).
         '';
       };
     };

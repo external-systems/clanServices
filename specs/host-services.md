@@ -257,7 +257,7 @@ A clan service `monitoring`. Built after §8 exists.
 | Role | Machines | Runs | Exports |
 |---|---|---|---|
 | `server` | one fabric member (recommended), or a node | Prometheus (remote-write receiver on), Alertmanager, Grafana | `host_service.scrape` (node ports), `endpoints.remote-write` |
-| `target` | every machine to watch (a tag), each a fabric member or a node | the node exporter | its port, for the server's row |
+| `target` | every machine to watch (a tag), each a fabric member or a node | the node exporter | port 9100, fixed (the server scrapes it and its `nodePorts` default carries it) |
 
 - **Fabric:** the server and every target hold a fabric role (rule 1).
   Scrapes and pushes travel over the fabric loopbacks only. A machine

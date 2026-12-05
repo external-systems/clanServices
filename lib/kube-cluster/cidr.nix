@@ -11,18 +11,10 @@
     genList
     ;
 
-  inherit (lib) stringToCharacters;
-
-  hexVal = c: let
-    m = match "([0-9a-fA-F])" c;
-    digits = stringToCharacters "0123456789abcdef";
-    idx = lib.findFirst (i: elemAt digits i == lib.toLower c) (-1) (genList (x: x) 16);
-  in
-    if m == null || idx == -1
-    then throw "cidr.nix: bad hex digit '${c}'"
-    else idx;
-
-  parseHexGroup = s: foldl' (acc: c: acc * 16 + hexVal c) 0 (stringToCharacters s);
+  parseHexGroup = s:
+    if match "[0-9a-fA-F]{1,4}" s == null
+    then throw "cidr.nix: bad hex group '${s}'"
+    else lib.fromHexString s;
 
   parseV4 = addr: let
     parts = map fromJSON' (lib.splitString "." addr);

@@ -8,7 +8,7 @@
 }: let
   cidr = import ./cidr.nix {inherit lib;};
   bgpLib = import ./bgp.nix {inherit lib;};
-  transport = import ./transport.nix {inherit lib;};
+  podMask = import ./pod-mask.nix;
 
   prefixLen = block: builtins.fromJSON (builtins.elemAt (lib.splitString "/" block) 1);
 in {
@@ -64,16 +64,16 @@ in {
           )
       )
       resolvedList;
-    # Cilium's pod pool hands every node a /24 (IPv4) and a /64 (IPv6)
-    # (bundle.nix mkPodIPPoolResource maskSize), so the pod CIDRs must be
+    # Cilium's pod pool hands every node one pod block (pod-mask.nix,
+    # bundle.nix mkPodIPPoolResource maskSize), so the pod CIDRs must be
     # at least that large.
     podMaskViolations = lib.optionals (resolvedCidrs != null) (
       lib.optional (
-        resolvedCidrs.podCIDRv4 != null && prefixLen resolvedCidrs.podCIDRv4 > 24
-      ) "pod IPv4 ${resolvedCidrs.podCIDRv4} is smaller than the per-node /24"
+        resolvedCidrs.podCIDRv4 != null && prefixLen resolvedCidrs.podCIDRv4 > podMask.ipv4
+      ) "pod IPv4 ${resolvedCidrs.podCIDRv4} is smaller than the per-node /${toString podMask.ipv4}"
       ++ lib.optional (
-        resolvedCidrs.podCIDRv6 != null && prefixLen resolvedCidrs.podCIDRv6 > 64
-      ) "pod IPv6 ${resolvedCidrs.podCIDRv6} is smaller than the per-node /64"
+        resolvedCidrs.podCIDRv6 != null && prefixLen resolvedCidrs.podCIDRv6 > podMask.ipv6
+      ) "pod IPv6 ${resolvedCidrs.podCIDRv6} is smaller than the per-node /${toString podMask.ipv6}"
     );
     clusterInitMembers = lib.filter (m: m.settings.clusterInit) serverMembers;
 
@@ -97,16 +97,12 @@ in {
     # Resolved id per member (explicit pin or the hashed default); the
     # whole cluster must resolve to ONE id — a per-member pin drift
     # would split CIDRs/DNS/HAProxy ports across the fleet.
-    resolvedId =
-      if settings.cilium.id != null
-      then settings.cilium.id
+    idOf = s:
+      if (s.cilium.id or null) != null
+      then s.cilium.id
       else hashCiliumId instanceName;
-    memberId = m: let
-      explicit = m.settings.cilium.id or null;
-    in
-      if explicit != null
-      then explicit
-      else hashCiliumId instanceName;
+    resolvedId = idOf settings;
+    memberId = m: idOf m.settings;
 
     membersMissingFacts =
       lib.filter (
@@ -133,7 +129,6 @@ in {
         "bgp"
         "fabric"
         "mesh"
-        "meshGroup"
         "domain"
         "coredns"
         "bootstrap"
@@ -253,17 +248,7 @@ in {
       assertion = roleDrift == [];
       message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
         lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-      } (set cilium/pools/bgp/fabric/mesh/meshGroup/domain/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
-    }
-    {
-      # D58: the transport route exchange and capabilities are uniform
-      # across the cluster's members (one transport instance = one trust domain).
-      assertion = lib.all (
-        n:
-          transport.uniformityKey transportFacts.${n}
-          == transport.uniformityKey transportFacts.${builtins.head (builtins.attrNames transportFacts)}
-      ) (lib.drop 1 (builtins.attrNames transportFacts));
-      message = "kube-cluster/${instanceName}: node_transport profiles differ across members — one transport instance must present ONE uniform route-exchange/capability profile (D58)";
+      } (set cilium/pools/bgp/fabric/mesh/domain/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
     }
   ];
 
@@ -342,13 +327,10 @@ in {
       )
       nodeBgpPools;
 
-    # The fabric blocks must hold the well-known internal VIPs: the
-    # clustermesh-apiserver pair at host offset 79 (D60) — at least 128
-    # addresses per v4 block (prefix /25 or shorter) and 256 per v6 block
-    # (prefix /120 or shorter). The old offset-53 / 64-address rule is
-    # retired (D10 round 17).
+    # The fabric IPv4 block must hold the internal ClusterMesh VIP at
+    # host offset 79 (D60): at least 128 addresses (prefix /25 or
+    # shorter). The VIP is IPv4 only, so the IPv6 block has no size rule.
     fabricV4Ok = prefixLen (builtins.elemAt fabricPool.blocks 0) <= 25;
-    fabricV6Ok = prefixLen (builtins.elemAt fabricPool.blocks 1) <= 120;
   in [
     {
       assertion = overlapping == [];
@@ -387,32 +369,29 @@ in {
       }";
     }
     {
-      assertion = fabricV4Ok && fabricV6Ok;
-      message = "kube-cluster/${instanceName}: fabric pool blocks must have at least 128 addresses (v4 /25 or shorter) and 256 (v6 /120 or shorter) — the internal ClusterMesh apiserver VIPs live at host offset 79 (D10 round 17/D60)";
+      assertion = fabricV4Ok;
+      message = "kube-cluster/${instanceName}: the fabric pool IPv4 block must have at least 128 addresses (/25 or shorter): the internal ClusterMesh apiserver VIP lives at host offset 79 (D60)";
     }
   ];
 
   # D9 (round 22 PR review): the fabric-allocated node ASNs (the
   # node_transport export's `asn`, RFC 6996 private range) and the cluster's
   # Cilium ASN (the same private space — the §6.2 hash or a bgp.ciliumASN
-  # pin) must differ on every local-router member. An equality makes the
-  # Cilium→FRR `::1` session accidental iBGP instead of eBGP (D9). Only
-  # enforced while BGP is active: with no node-bgp/shared-bgp pool no
-  # CiliumBGPClusterConfig is rendered and no session exists. A member
-  # without a local-router profile is filtered out of hostAsns upstream.
+  # pin) must differ on every member. An equality makes the Cilium→FRR
+  # `::1` session accidental iBGP instead of eBGP (D9). The BGP plane is
+  # always on (every cluster has its fabric pool, D83).
   mkBgpAsnAssertions = {
     instanceName,
     ciliumAsn,
     hostAsns,
-    bgpActive,
     transportFacts,
   }: let
     colliding = lib.filterAttrs (_: asn: asn == ciliumAsn) hostAsns;
     collidingMachines = builtins.attrNames colliding;
   in [
     {
-      assertion = !bgpActive || colliding == {};
-      message = "kube-cluster/${instanceName}: local-router transport node ASN ${toString ciliumAsn} allocated to machine(s) ${
+      assertion = colliding == {};
+      message = "kube-cluster/${instanceName}: fabric node ASN ${toString ciliumAsn} allocated to machine(s) ${
         lib.concatStringsSep ", " collidingMachines
       } equals the cluster's Cilium BGP ASN — the Cilium→FRR session would be accidental iBGP, not eBGP (both sides draw from the RFC 6996 private range). Fix: pin bgp.ciliumASN to a different ASN, or run: ${
         lib.concatMapStringsSep ", " (
@@ -421,37 +400,6 @@ in {
           in "clan vars generate ${m} --generator ${facts.service}-${facts.instance}-asn --regenerate"
         )
         collidingMachines
-      }";
-    }
-  ];
-
-  # FRR always uses the transport allocation. A hostASN pin therefore only
-  # checks consistency; it must never make Cilium dial a different peer ASN.
-  mkHostAsnAssertions = {
-    instanceName,
-    roleMembers,
-    transportFacts,
-  }: let
-    drifted =
-      lib.filter (
-        m: let
-          facts = transportFacts.${m.machineName} or null;
-          pin = m.settings.bgp.hostASN;
-        in
-          facts != null && facts.routeExchange == "local-router" && pin != null && pin != facts.asn
-      )
-      roleMembers;
-  in [
-    {
-      assertion = drifted == [];
-      message = "kube-cluster/${instanceName}: bgp.hostASN must match the local-router transport ASN; ${
-        lib.concatMapStringsSep "; " (
-          m: let
-            facts = transportFacts.${m.machineName};
-            pin = m.settings.bgp.hostASN;
-          in "machine ${m.machineName} pins ${toString pin} but transport allocates ${toString facts.asn}; remove the bgp.hostASN pin, or run: clan vars generate ${m.machineName} --generator ${facts.service}-${facts.instance}-asn --regenerate"
-        )
-        drifted
       }";
     }
   ];
