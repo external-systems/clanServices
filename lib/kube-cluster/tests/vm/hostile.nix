@@ -993,7 +993,7 @@ in {
                 "openssl x509 -in $(ls /root/ca-*.pem | sort -t- -k2 -n | tail -n1) -outform DER | sha256sum | cut -d' ' -f1"
             ).strip()
             for node in cluster:
-                tokens = node.succeed("find /run/secrets* -path '*rancher-*-token-${distro}*' -type f -name '*-token' -exec cat {} +").split()
+                tokens = node.succeed("find /run/secrets* -path '*kube-*-token-${distro}*' -type f -name '*-token' -exec cat {} +").split()
                 shaped = [t for t in tokens if re.fullmatch(r"K10[0-9a-f]{64}::(server|node):[0-9a-f]{64}", t)]
                 verdict(f"K34 every join token of {node.name} has the full form with a CA pin", tokens and len(shaped) == len(tokens), f"{len(shaped)} of {len(tokens)} in the form; prefixes {sorted({t[:3] for t in tokens})}")
                 pins = sorted({t[3:67] for t in shaped})
@@ -1058,7 +1058,7 @@ in {
                 code, _ = node.execute("echo show info | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock | grep -i pid >/dev/null")
                 control(f"K31 the HAProxy admin socket of {node.name} answers root", code == 0, f"rc={code}")
                 # the join tokens themselves: search for their literal values
-                token_files = node.succeed("find /run/secrets* -path '*rancher-*-token-${distro}*' -type f -name '*-token'").split()
+                token_files = node.succeed("find /run/secrets* -path '*kube-*-token-${distro}*' -type f -name '*-token'").split()
                 tokens = [node.succeed(f"cat '{f}'").strip() for f in token_files]
                 control(f"K32/K33 {node.name} holds its join tokens", tokens and all(len(t) >= 16 for t in tokens), f"{len(tokens)} token(s) in {token_files}")
                 args = node.succeed("ps -eo args")
