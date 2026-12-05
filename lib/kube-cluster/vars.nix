@@ -16,7 +16,7 @@
 #   - ClusterMesh CA + leaf set: the clusterInit server only (its
 #     secrets oneshot is the one reader).
 #
-# Naming is distro-neutral: rancher-<what>-<instance>. The PKI layout the
+# Naming is distro-neutral: kube-<what>-<instance>. The PKI layout the
 # certificates are synced INTO differs per distro (rke2 vs k3s tls dirs) —
 # that is nixos.mkPkiSync's parameter, not the generator's.
 {lib}: let
@@ -28,7 +28,7 @@
     role,
     kind,
   }: {
-    "rancher-${role}-token-${instanceName}" = {
+    "kube-${role}-token-${instanceName}" = {
       share = true;
       dependencies = ["kube-pki-${instanceName}"];
       files."${role}-token" = {};

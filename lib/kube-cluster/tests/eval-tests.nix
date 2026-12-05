@@ -22,12 +22,8 @@
       id = 1;
       helmValues = {};
     };
-    meshGroup = null;
     pools = {};
-    coredns = {
-      rewrites = [];
-      helmValues = {};
-    };
+    coredns.rewrites = [];
     packages = {
       images = [];
     };
@@ -65,9 +61,7 @@
       schemaVersion = 1;
       ipv4 = "10.0.0.1";
       ipv6 = "fd00::1";
-      instance = "fleet";
       endpoint = null;
-      port = 51820;
       interfaces = {
         "wg-fleet-1" = {
           mtu = 1404;
@@ -77,13 +71,22 @@
         };
       };
       directRoutingDevice = "wg-fleet-1";
-      native.routeExchange = "local-router";
     };
   };
 
   instanceName = "test";
 
-  ciliumValues = kube.render.mkCiliumValues {
+  # mkCiliumValues with the resolved Cilium id, as the service passes it
+  mkCilium = args:
+    kube.render.mkCiliumValues (args
+      // {
+        ciliumId = kube.resolveCiliumId {
+          instanceName = args.instanceName or "test";
+          inherit (args) settings;
+        };
+      });
+
+  ciliumValues = mkCilium {
     settings = baseSettings;
     inherit transportFacts instanceName;
     k8sServiceHost = "kubeapi-test.example.org";
@@ -153,7 +156,6 @@
         settings
         peers
         ;
-      ciliumId = 1;
       domain = "example.org";
       members = meshMembers;
       fabricBlocks = kube.bgp.fabricBlocks {
@@ -170,6 +172,8 @@
     dp = kube.resolveDataPlane {
       inherit settings instanceName members;
       ciliumId = 1;
+      # every node's Cilium dials its fabric node ASN
+      hostAsns = lib.genAttrs (map (m: m.machineName) members) (_: 4238856295);
     };
   in
     kube.render.mkBundle ({
@@ -186,13 +190,13 @@
           inherit manifestLabels;
           offLimits = ["2001:db8:a1:0:64::/96"];
         };
-        profile = kube.render.mkCiliumValues {
+        profile = mkCilium {
           inherit settings transportFacts instanceName;
           k8sServiceHost = "kubeapi-test.example.org";
           k8sServicePort = 6443;
         };
         pools = kube.render.resolvePools {
-          inherit settings members;
+          inherit settings;
           extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
         };
         podIPCidr = "10.1.0.0/16,fd10:1::/56";
@@ -289,28 +293,20 @@
 
   # Hand-built kube_cluster exports for the fleet checks (the applied
   # exports tree shape: scope string -> { kube_cluster = { ... }; }).
-  # schemaVersion 1 shape (D58/D60): datapath facts + mesh facts.
+  # schemaVersion 1 shape (D58/D60): the mesh group is the fabric.
   mkKubeExport = {
     name,
     ciliumId,
-    meshGroup ? "clan",
-    fabricService ? "routed-fabric",
     fabricInstance ? "fleet",
     meshPeers ? null,
     maxConnectedClusters ? 255,
-    exposure ? {
-      replicas = 2;
-      vip4 = "172.16.${toString ciliumId}.79";
-      dnsName = null;
-      loadBalancerClass = "io.cilium/bgp-control-plane";
-      published = ["https://172.16.${toString ciliumId}.79:2379"];
-    },
+    exposure ? {vip4 = "172.16.${toString ciliumId}.79";},
     podCIDRv4 ? "10.1.0.0/16",
     podCIDRv6 ? "fd10:1::/56",
     serviceCIDRv4 ? "10.2.0.0/16",
     serviceCIDRv6 ? "fd10:2::/112",
   }: {
-    inherit name ciliumId meshGroup;
+    inherit name ciliumId;
     network = {
       inherit
         podCIDRv4
@@ -318,17 +314,7 @@
         serviceCIDRv4
         serviceCIDRv6
         ;
-      clusterDNS = "10.2.0.10";
-      fabric = {
-        service = fabricService;
-        instance = fabricInstance;
-      };
-    };
-    datapath = {
-      routeExchange = "local-router";
-      devices = ["wg-fleet-1"];
-      directRoutingDevice = "wg-fleet-1";
-      mtu = 1404;
+      fabric = fabricInstance;
     };
     mesh = {
       peers = meshPeers;
@@ -336,9 +322,7 @@
         maxConnectedClusters
         exposure
         ;
-      placement = "voters";
     };
-    controlDomain.role = "standalone";
     members = {};
     pools = {};
     schemaVersion = 1;
@@ -417,7 +401,7 @@
     "k3s:staging:server:beta".kube_cluster = mkKubeExport {
       name = "staging";
       ciliumId = 2;
-      meshGroup = "other";
+      fabricInstance = "other";
       podCIDRv4 = "10.1.128.0/17";
       podCIDRv6 = "fd10:3::/56";
       serviceCIDRv4 = "10.4.0.0/16";
@@ -426,21 +410,6 @@
   };
 
   # Same group, different transport instances → rejected.
-  fleetExportsTransportMixed = {
-    "rke2:prod:server:alpha".kube_cluster = mkKubeExport {
-      name = "prod";
-      ciliumId = 1;
-    };
-    "k3s:staging:server:beta".kube_cluster = mkKubeExport {
-      name = "staging";
-      ciliumId = 2;
-      fabricInstance = "fleet-b";
-      podCIDRv4 = "10.3.0.0/16";
-      podCIDRv6 = "fd10:3::/56";
-      serviceCIDRv4 = "10.4.0.0/16";
-      serviceCIDRv6 = "fd10:4::/112";
-    };
-  };
 
   fleetChecksPass = kube.mkFleetChecks clanLib fleetExportsSeparateGroupsPass;
   fleetExportsSeparateGroupsPass = fleetExportsCidrSeparateGroups;
@@ -463,9 +432,7 @@
       })
       // {
         bgp = {
-          enabled = true;
           ciliumAsn = 4200000001;
-          hostAsn = 4200000002;
         };
       };
     "k3s:staging:server:beta".kube_cluster =
@@ -479,9 +446,7 @@
       })
       // {
         bgp = {
-          enabled = true;
           ciliumAsn = 4200000001;
-          hostAsn = 4200000003;
         };
       };
   };
@@ -509,7 +474,7 @@
 
   ciliumThrows = helmValues:
     !(builtins.tryEval (
-      builtins.deepSeq (kube.render.mkCiliumValues {
+      builtins.deepSeq (mkCilium {
         settings = evalSettings {
           cilium.helmValues = helmValues;
         };
@@ -595,17 +560,12 @@
       })
       // {
         mesh.exposure.vip4 = "172.16.7.79";
-        mesh.exposure.published = ["https://172.16.7.79:2379"];
       };
     "k3s:staging:server:beta".kube_cluster = mkKubeExport {
       name = "staging";
       ciliumId = 2;
       exposure = {
-        replicas = 1;
         vip4 = "172.16.7.79";
-        dnsName = null;
-        loadBalancerClass = "io.cilium/bgp-control-plane";
-        published = ["https://172.16.7.79:2379"];
       };
       podCIDRv4 = "10.3.0.0/16";
       podCIDRv6 = "fd10:3::/56";
@@ -2025,7 +1985,6 @@ in {
       edge-entry-one-owner = true;
       fleet-schema-versions = true;
       kube-cluster-meshed-cidr-overlap = true;
-      kube-cluster-mesh-group-fabric = true;
       kube-cluster-mesh-group-uniformity = true;
       kube-cluster-mesh-peers = true;
       kube-cluster-mesh-vip-collisions = true;
@@ -2139,19 +2098,6 @@ in {
       (kube.mkFleetChecks clanLib fleetExportsCidrSeparateGroups)
       .kube-cluster-meshed-cidr-overlap.assertion;
     expected = true;
-  };
-
-  test_fleetCheckMeshGroupFabricConsistency = {
-    expr = let
-      check = (kube.mkFleetChecks clanLib fleetExportsTransportMixed).kube-cluster-mesh-group-fabric;
-    in {
-      inherit (check) assertion;
-      namesInstances = lib.hasInfix "fleet-b" check.message;
-    };
-    expected = {
-      assertion = false;
-      namesInstances = true;
-    };
   };
 
   # The bootstrap-apply oneshot (D40, revised G11): etc path, SSA apply,
@@ -2269,26 +2215,11 @@ in {
       prod = kube.bgp.hashBgpAsns "prod";
     };
     expected = {
-      foo = {
-        cilium = 4260531340;
-        host = 4240043293;
-      };
-      k3s = {
-        cilium = 4240343820;
-        host = 4202640987;
-      };
-      rke2 = {
-        cilium = 4200812391;
-        host = 4253360446;
-      };
-      test = {
-        cilium = 4250252234;
-        host = 4238856295;
-      };
-      prod = {
-        cilium = 4227504799;
-        host = 4203270962;
-      };
+      foo.cilium = 4260531340;
+      k3s.cilium = 4240343820;
+      rke2.cilium = 4200812391;
+      test.cilium = 4250252234;
+      prod.cilium = 4227504799;
     };
   };
 
@@ -2309,13 +2240,11 @@ in {
       inRange = a: a >= 4200000000 && a <= 4294967294;
     in {
       deterministic = kube.bgp.hashBgpAsns "k3s" == kube.bgp.hashBgpAsns "k3s";
-      allInRange = lib.all (a: inRange a.cilium && inRange a.host) asns;
-      distinct = lib.all (a: a.cilium != a.host) asns;
+      allInRange = lib.all (a: inRange a.cilium) asns;
     };
     expected = {
       deterministic = true;
       allInRange = true;
-      distinct = true;
     };
   };
 
@@ -2327,10 +2256,7 @@ in {
         bgp.ciliumASN = 4290000001;
       };
     };
-    expected = {
-      cilium = 4290000001;
-      host = 4238856295;
-    };
+    expected.cilium = 4290000001;
   };
 
   # D10: the fabric pool derives from the resolved cilium id, stays inside
@@ -2373,8 +2299,10 @@ in {
   # fabric pool's IPv4 block (D10 round 17/D60 amended 2026-10-26).
   test_meshVips = {
     expr = kube.mesh.meshVips {
-      ciliumId = 1;
-      settings = baseSettings;
+      fabricBlocks = kube.bgp.fabricBlocks {
+        ciliumId = 1;
+        settings = baseSettings;
+      };
     };
     expected.ipv4 = "172.16.1.79";
   };
@@ -2661,9 +2589,6 @@ in {
       peer = {
         name = "peer-b";
         mesh.exposure = {
-          published = [
-            "https://172.16.2.79:2379"
-          ];
           vip4 = "172.16.2.79";
         };
       };
@@ -2682,7 +2607,6 @@ in {
             // {
               name = "peer-c";
               mesh.exposure = {
-                published = ["https://172.16.3.79:2379"];
                 vip4 = "172.16.3.79";
               };
             };
@@ -2708,13 +2632,14 @@ in {
           };
         }).peerConfigs;
       remoteConfig = kube.mesh.remoteClusterConfig {
-        endpoints = ["https://10.0.0.1:32379"];
+        endpoints = ["https://172.16.2.79:2379"];
       };
     };
     expected = {
       resolvedPeers = [
         {
           name = "peer-b";
+          vip = "172.16.2.79";
           endpoints = [
             "https://172.16.2.79:2379"
           ];
@@ -2723,6 +2648,7 @@ in {
       selectivePeers = [
         {
           name = "peer-b";
+          vip = "172.16.2.79";
           endpoints = [
             "https://172.16.2.79:2379"
           ];
@@ -2735,7 +2661,7 @@ in {
       users = "users:\n- name: remote-peer-b\n  role: remote\n";
       singletonUsers = "users:\n";
       missingPeerSkipped = [];
-      remoteConfig = "endpoints:\n- https://10.0.0.1:32379\ntrusted-ca-file: /var/lib/cilium/clustermesh/common-etcd-client-ca.crt\nkey-file: /var/lib/cilium/clustermesh/common-etcd-client.key\ncert-file: /var/lib/cilium/clustermesh/common-etcd-client.crt";
+      remoteConfig = "endpoints:\n- https://172.16.2.79:2379\ntrusted-ca-file: /var/lib/cilium/clustermesh/common-etcd-client-ca.crt\nkey-file: /var/lib/cilium/clustermesh/common-etcd-client.key\ncert-file: /var/lib/cilium/clustermesh/common-etcd-client.crt";
     };
   };
 
@@ -2798,7 +2724,6 @@ in {
     expr = {
       nativeMtu = nativeProfile.mtu;
       nativeDevices = nativeProfile.interfaces;
-      nativeRouteExchange = nativeProfile.routeExchange;
     };
     expected = {
       nativeMtu = 1388; # 16 under the minimum interface MTU (1404), DP-F16
@@ -2806,7 +2731,6 @@ in {
         "wg-fleet-1"
         "wg-fleet-2"
       ];
-      nativeRouteExchange = "local-router";
     };
   };
 
@@ -2817,50 +2741,29 @@ in {
         schemaVersion = 2;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
-        instance = "fleet";
         endpoint = null;
-        port = 51820;
         interfaces.wg0.mtu = 1400;
         directRoutingDevice = "wg0";
-        native.routeExchange = "local-router";
-      };
-      badRouteExchange = transportThrows {
-        schemaVersion = 1;
-        ipv4 = "10.0.0.1";
-        ipv6 = "fd00::1";
-        instance = "fleet";
-        endpoint = null;
-        port = 51820;
-        interfaces.wg0.mtu = 1400;
-        directRoutingDevice = "wg0";
-        native.routeExchange = "local-bgp";
       };
       badDirectDevice = transportThrows {
         schemaVersion = 1;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
-        instance = "fleet";
         endpoint = null;
-        port = 51820;
         interfaces.wg0.mtu = 1400;
         directRoutingDevice = "wg-other";
-        native.routeExchange = "local-router";
       };
       emptyInterfaces = transportThrows {
         schemaVersion = 1;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
-        instance = "fleet";
         endpoint = null;
-        port = 51820;
         interfaces = {};
         directRoutingDevice = "wg0";
-        native.routeExchange = "local-router";
       };
     };
     expected = {
       badVersion = true;
-      badRouteExchange = true;
       badDirectDevice = true;
       emptyInterfaces = true;
     };
@@ -2900,7 +2803,7 @@ in {
       # Compatible overrides stay fine (devices superset).
       devicesSupersetOk =
         (builtins.tryEval (
-          builtins.deepSeq (kube.render.mkCiliumValues {
+          builtins.deepSeq (mkCilium {
             settings = evalSettings {
               cilium.helmValues.devices = "wg-fleet-1 eth1";
             };

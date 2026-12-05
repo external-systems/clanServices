@@ -316,7 +316,6 @@
 
     resolvedPools = kube.render.resolvePools {
       inherit settings;
-      members = poolMembers;
       extraPools = {${dp.fabricPool.name} = dp.fabricPool;};
     };
 
