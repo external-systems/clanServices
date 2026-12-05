@@ -26,7 +26,7 @@ how to read it.
 | G | Routers and translators | Only declared clients use the NAT64 translator. |
 | N | Host networking | A change that breaks the deploy link is rolled back. |
 | H | Forwarding hosts | A machine whose guard is gone closes within seconds. |
-| B | Remote builder | One client cannot change what another client receives. |
+| B | Remote builder | One client cannot change what another client receives. A key speaks the store protocol and nothing else. |
 | E | Evaluation | A fleet whose machines disagree does not evaluate. |
 | T | Test honesty | A clause without a proof fails the check. |
 

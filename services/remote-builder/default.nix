@@ -12,6 +12,11 @@
 # every key of the instance is root on the server's store, and such a
 # server serves no other instance (asserted).
 #
+# An instance key speaks the Nix store protocol and nothing else (DP-B4):
+# public keys only (ed25519), modern algorithms only, every key line
+# `restrict` with the forced command, and the instance sshd runs in a
+# systemd sandbox with a short capability set.
+#
 # Every generator, user, unit, alias and known-hosts entry carries the
 # instance name.
 {clanLib, ...}: let
@@ -29,6 +34,18 @@
     then "rb-${instanceName}"
     else "rb-${builtins.substring 0 12 (hashOf instanceName)}";
   aliasOf = instanceName: server: "${instanceName}-${server}";
+  # DP-B4: the algorithms an instance sshd accepts. Post-quantum and
+  # x25519 key exchange, AEAD ciphers only (the MACs apply to none of
+  # them; listed so no weaker one is ever negotiated), ed25519 keys only.
+  crypto = {
+    kex = ["mlkem768x25519-sha256" "sntrup761x25519-sha512" "sntrup761x25519-sha512@openssh.com" "curve25519-sha256" "curve25519-sha256@libssh.org"];
+    ciphers = ["chacha20-poly1305@openssh.com" "aes256-gcm@openssh.com" "aes128-gcm@openssh.com"];
+    macs = ["hmac-sha2-512-etm@openssh.com" "hmac-sha2-256-etm@openssh.com" "umac-128-etm@openssh.com"];
+    keys = ["ssh-ed25519" "sk-ssh-ed25519@openssh.com"];
+  };
+  # one public key: `<type> <base64> [comment]`, one line, no options
+  # (the service writes every line's options itself)
+  keyPattern = "(ssh-ed25519|sk-ssh-ed25519@openssh\\.com) [A-Za-z0-9+/]+={0,2}( [^\n\r]*)?";
 in {
   _class = "clan.service";
   manifest = {
@@ -102,29 +119,31 @@ in {
             cpuWeight = lib.mkOption {
               type = lib.types.ints.between 1 10000;
               default = 20;
-              description = "CPU weight of the slice every build of this machine runs in (the default of a unit is 100): under load the machine's own services come first (DP-B3).";
+              description = "CPU weight of the slice every build of this machine runs in (the default of a unit is 100): under load the machine's own services come first (DP-B3). One slice per machine: every instance this machine serves sets the same value (asserted).";
             };
             memoryMax = lib.mkOption {
               type = lib.types.str;
               default = "80%";
-              description = "Memory limit of that slice (a systemd size or a percentage of the machine's memory). A build that passes it is killed; the daemon and the machine stay up.";
+              description = "Memory limit of that slice (a systemd size or a percentage of the machine's memory). A build that passes it is killed; the daemon and the machine stay up. Every instance this machine serves sets the same value (asserted).";
             };
           };
           ciKey.enabled = lib.mkOption {
             type = lib.types.bool;
             default = false;
             description = ''
-              Generate a shared CI keypair (clan var <instance>-ci,
-              private half never deployed) and authorize it. Put the
-              private half into the CI system's secrets:
-              clan vars get <server> <instance>-ci/id_ed25519
+              Generate a CI key pair (shared clan var `<instance>-ci`)
+              and authorize its public half like a client key: the same
+              `restrict` line, the same trust as the instance. The
+              private half is never deployed to a machine; the operator
+              hands it to CI:
+              `clan vars get <server> <instance>-ci/id_ed25519`.
               Give CI an instance of its own (best: a machine of its own).
             '';
           };
           authorizedKeys = lib.mkOption {
-            type = lib.types.listOf lib.types.str;
+            type = lib.types.listOf (lib.types.strMatching keyPattern);
             default = [];
-            description = "Extra public keys allowed to build (keys not managed by clan).";
+            description = "Extra public keys allowed to build (keys not managed by clan): `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`, one line each, without options. The service writes every line's options (`restrict` and the forced command).";
           };
         };
       };
@@ -162,10 +181,15 @@ in {
               default = null;
             })
           (lib.attrNames (roles.client.machines or {})));
-          keys =
+          keys = map lib.trim (
             clientKeys
             ++ lib.optional (settings.ciKey.enabled && ciPub.exists) ciPub.value
-            ++ settings.authorizedKeys;
+            ++ settings.authorizedKeys
+          );
+          # DP-B4: the store protocol and nothing else. ForceCommand in
+          # the sshd config says the same; the key line holds on its own.
+          forced = "${config.nix.package}/bin/nix-daemon --stdio";
+          keyLine = key: ''restrict,command="${forced}" ${key}'';
           signPub = clanLib.getPublicValue {
             flake = config.clan.core.settings.directory;
             machine = machine.name;
@@ -178,7 +202,8 @@ in {
           # the machine sets itself
           builderDefault = lib.mkOverride 900;
 
-          sshdConfig = pkgs.writeText "${unit}.conf" ''
+          sshdConfig = config.environment.etc."remote-builder/${instanceName}/sshd_config".source;
+          sshdConfigText = ''
             Port ${toString port}
             HostKey ${generators.${hostKeyGen}.files.ssh_host_ed25519_key.path}
             PidFile none
@@ -191,15 +216,39 @@ in {
             PasswordAuthentication no
             KbdInteractiveAuthentication no
             PermitRootLogin no
+            HostbasedAuthentication no
             AuthorizedKeysFile /etc/remote-builder/${instanceName}/authorized_keys
-            ForceCommand ${config.nix.package}/bin/nix-daemon --stdio
+            StrictModes yes
+            ForceCommand ${forced}
             PermitTTY no
             PermitUserRC no
+            PermitUserEnvironment no
             PermitTunnel no
+            DisableForwarding yes
             AllowTcpForwarding no
             AllowStreamLocalForwarding no
             AllowAgentForwarding no
             X11Forwarding no
+            PermitListen none
+            PermitOpen none
+            GatewayPorts no
+            PrintMotd no
+            PrintLastLog no
+            # DP-B4: modern algorithms only, ed25519 keys only
+            KexAlgorithms ${lib.concatStringsSep "," crypto.kex}
+            Ciphers ${lib.concatStringsSep "," crypto.ciphers}
+            MACs ${lib.concatStringsSep "," crypto.macs}
+            HostKeyAlgorithms ssh-ed25519
+            PubkeyAcceptedAlgorithms ${lib.concatStringsSep "," crypto.keys}
+            # a slow or guessing client is cut early; a dead one is
+            # dropped after two minutes (its build slot is freed).
+            # MaxStartups and PerSourcePenalties keep sshd's defaults.
+            LoginGraceTime 20
+            MaxAuthTries 3
+            ClientAliveInterval 30
+            ClientAliveCountMax 4
+            # the key fingerprint of every login goes to the journal
+            LogLevel VERBOSE
           '';
         in {
           clan.core.vars.generators = {
@@ -253,8 +302,10 @@ in {
             description = "remote-builder instance ${instanceName}";
           };
           users.groups.${user} = {};
+          # the instance sshd's config: readable at /etc, run from the store
+          environment.etc."remote-builder/${instanceName}/sshd_config".text = sshdConfigText;
           environment.etc."remote-builder/${instanceName}/authorized_keys" = {
-            text = lib.concatMapStrings (key: key + "\n") keys;
+            text = lib.concatMapStrings (key: keyLine key + "\n") keys;
             mode = "0444";
           };
 
@@ -269,6 +320,47 @@ in {
               Restart = "always";
               RestartSec = 2;
               KillMode = "process";
+
+              # DP-B4: the sandbox. sshd keeps what it needs to switch
+              # to the instance user (setuid, setgid, its privsep
+              # chroot, signalling its children); a session process only
+              # reaches the daemon socket. Builds run in nix-daemon's
+              # own unit, not here.
+              CapabilityBoundingSet = [
+                "CAP_AUDIT_WRITE"
+                "CAP_CHOWN"
+                "CAP_DAC_OVERRIDE"
+                "CAP_DAC_READ_SEARCH"
+                "CAP_FOWNER"
+                "CAP_KILL"
+                "CAP_NET_BIND_SERVICE"
+                "CAP_SETGID"
+                "CAP_SETUID"
+                "CAP_SYS_CHROOT"
+              ];
+              NoNewPrivileges = true;
+              ProtectSystem = "strict";
+              ReadWritePaths = ["/nix/var/nix/daemon-socket"];
+              ProtectHome = true;
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectProc = "invisible";
+              ProtectClock = true;
+              ProtectHostname = true;
+              ProtectKernelLogs = true;
+              ProtectKernelModules = true;
+              ProtectKernelTunables = true;
+              ProtectControlGroups = true;
+              RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
+              RestrictNamespaces = true;
+              RestrictRealtime = true;
+              RestrictSUIDSGID = true;
+              LockPersonality = true;
+              SystemCallArchitectures = "native";
+              # chroot: sshd's privilege separation
+              SystemCallFilter = ["@system-service" "chroot"];
+              SystemCallErrorNumber = "EPERM";
+              UMask = "0077";
             };
             unitConfig.StartLimitIntervalSec = 0;
           };
@@ -306,22 +398,8 @@ in {
             options = lib.mkDefault "--delete-older-than 14d";
           };
 
-          # DP-B3: every build of the machine runs in one slice. The
-          # bound is the daemon's, so it holds for the machine's own
-          # builds too.
-          systemd.slices.remote-builder = {
-            description = "Nix builds (remote-builder, DP-B3)";
-            sliceConfig = {
-              CPUWeight = lib.mkDefault settings.resources.cpuWeight;
-              MemoryMax = lib.mkDefault settings.resources.memoryMax;
-              MemorySwapMax = lib.mkDefault 0;
-            };
-          };
-          systemd.services.nix-daemon.serviceConfig = {
-            Slice = "remote-builder.slice";
-            # a build killed for memory does not take the daemon along
-            OOMPolicy = "continue";
-          };
+          # DP-B3: the build slice is the machine's (one daemon), so it
+          # is rendered once, in `perMachine`.
 
           # Non-native systems via qemu-user (sets extra-platforms).
           boot.binfmt.emulatedSystems = settings.emulatedSystems;
@@ -419,6 +497,9 @@ in {
                   IdentityFile ${keyFile}
                   IdentitiesOnly yes
                   HostKeyAlias ${server.alias}
+                  # only the pinned instance key; never learn a new one
+                  StrictHostKeyChecking yes
+                  UpdateHostKeys no
                   # Fail fast when the builder is down so nix falls back
                   # to the next machine or a local build instead of
                   # waiting on the kernel's ~2 min TCP SYN retries, and
@@ -448,12 +529,45 @@ in {
     machine,
     ...
   }: {
-    nixosModule = {lib, ...}: let
+    nixosModule = {
+      config,
+      lib,
+      ...
+    }: let
       served = lib.filter (name: (instances.${name}.roles.server.machines or {}) ? ${machine.name}) (lib.attrNames instances);
       settingsOf = name: instances.${name}.roles.server.machines.${machine.name}.settings;
       trusted = lib.filter (name: (settingsOf name).trust == "trusted") served;
+      untrusted = lib.subtractLists trusted served;
       ports = map (name: portOf lib name (settingsOf name)) served;
+      # one slice per machine: every served instance must name the same
+      # bound
+      resources = lib.unique (map (name: (settingsOf name).resources) served);
+      shownResources = lib.concatMapStringsSep ", " (name: "${name}: cpuWeight ${toString (settingsOf name).resources.cpuWeight}, memoryMax ${(settingsOf name).resources.memoryMax}") served;
+      # an untrusted instance's user is trusted after all when the
+      # machine trusts everyone, the user or its group
+      trustedUsers = config.nix.settings.trusted-users or [];
+      leaks = lib.filter (name: let
+        user = userOf name;
+      in
+        lib.any (entry: lib.elem entry trustedUsers) ["*" user "@${user}"])
+      untrusted;
     in {
+      # DP-B3: every build of the machine runs in one slice. The bound is
+      # the daemon's, so it holds for the machine's own builds too.
+      systemd.slices.remote-builder = lib.mkIf (served != [] && lib.length resources == 1) {
+        description = "Nix builds (remote-builder, DP-B3)";
+        sliceConfig = {
+          CPUWeight = lib.mkDefault (lib.head resources).cpuWeight;
+          MemoryMax = lib.mkDefault (lib.head resources).memoryMax;
+          MemorySwapMax = lib.mkDefault 0;
+        };
+      };
+      systemd.services.nix-daemon.serviceConfig = lib.mkIf (served != []) {
+        Slice = "remote-builder.slice";
+        # a build killed for memory does not take the daemon along
+        OOMPolicy = "continue";
+      };
+
       assertions = [
         {
           # DP-B1: a trust domain is a machine (one store, one daemon)
@@ -463,6 +577,20 @@ in {
         {
           assertion = lib.length (lib.unique ports) == lib.length ports;
           message = "remote-builder: two instances on '${machine.name}' have the same port (${lib.concatMapStringsSep ", " toString ports}); set 'port' on one";
+        }
+        {
+          assertion = lib.length resources <= 1;
+          message = "remote-builder: the instances on '${machine.name}' set different resources (${shownResources}). They share one daemon and one slice: set the same resources.cpuWeight and resources.memoryMax on each (DP-B3)";
+        }
+        {
+          # DP-B1: an untrusted client may not leave the sandbox
+          # (`__noChroot` under `relaxed`)
+          assertion = untrusted == [] || config.nix.settings.sandbox == true;
+          message = "remote-builder: '${machine.name}' serves the untrusted instance(s) ${lib.concatStringsSep ", " untrusted} with nix.settings.sandbox = ${builtins.toJSON config.nix.settings.sandbox}. An untrusted client's build must run in the sandbox: set it to true (DP-B1)";
+        }
+        {
+          assertion = leaks == [];
+          message = "remote-builder: '${machine.name}' has nix.settings.trusted-users = ${builtins.toJSON trustedUsers}, which trusts the user of the untrusted instance(s) ${lib.concatStringsSep ", " leaks}. Name the trust with `trust = \"trusted\"` instead (DP-B1)";
         }
       ];
     };
