@@ -15,7 +15,7 @@ IPv4 reach for clan machines that have no IPv4 on their network cards
   when the current one's beacon has been gone for 60 s.
 
 A machine with its own IPv4 needs no role. A gateway may be a
-Kubernetes node; it is never a client (`specs/gateway.md` §14.5).
+Kubernetes node; it is never a client (`specs/gateway.md` §3.1).
 
 There is no DNS64: every client runs a CLAT and uses plain IPv6
 resolvers, which netif sets.

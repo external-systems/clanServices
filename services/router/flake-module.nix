@@ -27,7 +27,7 @@ in {
   };
 
   # The service on the router of gateway-router: the same proofs on the
-  # code a machine runs (specs/gateway.md §5, §14.1 point 1).
+  # code a machine runs (specs/gateway.md §8, G1).
   clanTests.router = {
     imports = [./tests/vm/default.nix];
     clan = {

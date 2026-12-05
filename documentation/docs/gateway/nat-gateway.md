@@ -260,10 +260,9 @@ traffic goes through the node's CLAT:
 - a VPN link such as `tailscale0` is never added; the services refuse
   it.
 
-The alternative stays documented: the CLAT maps the whole pod range
-one to one into a prefix of the node, so the gateway sees which pod
-sent a packet. The service does not offer it; the suite
-`k3s-clat-mapped` runs it on a test stand-in.
+The alternative, where the CLAT maps the whole pod range one to one
+into a prefix of the node, is dropped (owner, 2026-12-05): its suite
+`k3s-clat-mapped` is gone; git keeps it.
 
 ## Proof
 
@@ -294,5 +293,5 @@ address, and the provider's NAT64. Open:
 - **Forwarding is on for the whole machine** on a gateway and a client
   (GW-7). Only the translator's own links are judged by these services;
   the shared forward table refuses the rest.
-- **The mapped CLAT mode** is not in the service yet. Its suite keeps a
-  stand-in CLAT.
+- **The mapped CLAT mode** is dropped (owner, 2026-12-05); no suite
+  keeps a stand-in CLAT.

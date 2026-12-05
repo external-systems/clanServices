@@ -1,7 +1,7 @@
 # router: the `router` service on the topology of the fixture suite
-# gateway-router (specs/gateway.md §10.2, §10.3, §10.7; decisions G8,
+# gateway-router (specs/gateway.md decisions G8,
 # G10, G11, G14, G15, G20, G22; specs/netif.md N16, N39). The same
-# proofs on the code a machine runs (§5, §14.1 point 1).
+# proofs on the code a machine runs (§8, G1).
 #
 #   isp ── vlan 1 ── router ── vlan 2 ── client   (zone home, netif)
 #                       │          └──── laptop   (zone home, NetworkManager)
@@ -29,7 +29,7 @@
 #   - G22: IPv6 leaves for the internet from a delegated prefix only; a
 #     retired prefix or a ULA as the source gets an ICMPv6 error at once.
 #   - G14: each zone's resolver answers in that zone only.
-#   - nftables ownership (specs/gateway.md §12.2): one table per owner;
+#   - nftables ownership (specs/gateway.md §5.3): one table per owner;
 #     a restart of one owner leaves the other tables byte-equal.
 #   - An IfState apply changes nothing.
 {
@@ -641,7 +641,7 @@ in {
         assert router.succeed("systemctl show router-prefix.service -P Result").strip() == "success"
 
     def wait_hook_failed(timeout=30):
-        """A run of the hook failed. Since round G11 (specs/gateway.md §17,
+        """A run of the hook failed. Since round G11 (specs/gateway.md §5.5,
         G7) systemd runs it again after 10 s: the unit waits in
         `auto-restart`, or is `failed` when the limit stops it."""
         router.wait_until_succeeds("test \"$(systemctl show router-prefix.service -P Result)\" = exit-code", timeout=timeout)
@@ -676,8 +676,7 @@ in {
         return time.time()
 
     def assert_boot(label):
-        """The hook must not hold up a boot (specs/gateway.md §10.7: a hook
-        that waited for corerad's restart hung the next boot for 300 s)."""
+        """The hook must not hold up a boot (round G7: a hook that waited for corerad's restart hung the next boot for 300 s)."""
         router.wait_for_unit("multi-user.target", timeout=300)
         seconds = round(int(router.succeed("systemctl show multi-user.target -P ActiveEnterTimestampMonotonic")) / 1e6, 1)
         print(f"FINDING {label}: the router reached multi-user.target {seconds}s after the kernel started (bound 90s)")
@@ -732,7 +731,7 @@ in {
         # the host part is kept: <public>::80 became <stable>::80
         router.succeed(f"conntrack -L -f ipv6 2>/dev/null | grep 'src={ISP} dst={base}80 .*src={STABLE} dst={ISP} ' >/dev/null")
         if home:
-            # §14.3: a LAN zone reaches the service through the hairpin
+            # G20: a LAN zone reaches the service through the hairpin
             # rewrite, so the node sees the router's address on its link
             answer = client.succeed(f"curl -sS --max-time 5 'http://[{base}80]/'").strip()
             assert answer in router_addresses("eth3"), f"{label}: the home zone reached the service as {answer}"
@@ -912,7 +911,7 @@ in {
         with subtest("G20: a service /64 of the delegated prefix rewritten to a stable ULA /64"):
             service_routes()
             service_checks("first prefix", FIRST)
-            # §14.3: the hairpin. The servers zone calls the public service
+            # G20: the hairpin. The servers zone calls the public service
             # address; its one host is the service itself. The router
             # rewrites the source, so the reply comes back through it.
             status, out, took = timed(node, f"curl -sS --max-time 3 'http://[{FIRST}:f::80]/'")

@@ -42,7 +42,8 @@
   memberDevices = clanLib: exports: machineName: let
     natGateway = exportsOf clanLib exports "nat-gateway" machineName;
     clients = builtins.filter (value: (value.nat_gateway.clat.interface or null) != null) natGateway;
-    gateways = builtins.filter (value: value.nat_gateway.gateway or false) natGateway;
+    # a gateway exports its uplink zone and no CLAT
+    gateways = builtins.filter (value: (value.nat_gateway.clat.interface or null) == null && (value.nat_gateway.uplinkZone or null) != null) natGateway;
     routers = builtins.filter (value: (value.router.wanZone or null) != null) (exportsOf clanLib exports "router" machineName);
     netifLinks = lib.concatMap (value: builtins.attrValues (value.netif.links or {})) (
       exportsOf clanLib exports "netif" machineName

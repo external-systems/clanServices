@@ -27,7 +27,7 @@
   inherit (lib) types mkOption;
   cfg = config.clanServices.guards;
 
-  quoted = names: "{ ${lib.concatMapStringsSep ", " (name: ''"${name}"'') names} }";
+  quoted = (import ../nft.nix {inherit lib;}).nameSet;
   group = name: lib.unique (cfg.forward.groups.${name} or []);
 
   # one rule per declared pair whose two groups hold a link

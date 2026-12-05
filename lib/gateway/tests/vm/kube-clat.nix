@@ -1,4 +1,4 @@
-# <distro>-clat[-mapped] (specs/gateway.md G5, G23; SPEC.md D67): pod
+# <distro>-clat (specs/gateway.md G5, G23; SPEC.md D67): pod
 # IPv4 egress from a two-node cluster whose NICs carry only IPv6.
 #
 #   alpha, beta (Cilium; NIC IPv6 only; a CLAT each) ── vlan 1 ── gw (Jool
@@ -14,19 +14,11 @@
 #   - the decided design (G5): the CLAT link `clat0` is one of Cilium's
 #     `devices`, Cilium's eBPF masquerade hides pods behind 192.0.0.1,
 #     and the CLAT needs only its one host mapping (G23);
-#   - `mapped = true`, the documented alternative: `clat0` is not a
-#     Cilium device. As shipped, pod IPv4 egress fails, because the
-#     pod's own address reaches the CLAT link: this is why the design is
-#     needed, and a Cilium bump that changes it must show here. Mapping
-#     the cluster IPv4 pod pool into a /112 routed to the node then
-#     works without state on the node;
 #   - the underlay NIC is one of Cilium's `devices` too: a pod's IPv6
-#     leaves with the node's NIC address. Without it (the `-mapped`
-#     suites: the transport's own devices) pod IPv6 egress fails, the
-#     pod's own address reaches the wire, and cluster DNS cannot reach
-#     the node's resolver;
+#     leaves with the node's NIC address, and cluster DNS reaches the
+#     node's resolver;
 #   - the nodes have one nameserver, a plain IPv6 resolver (no DNS64,
-#     specs/gateway.md §14.5 point 1). A node fetches an IPv4-only name
+#     specs/gateway.md G4). A node fetches an IPv4-only name
 #     through its CLAT and NAT64, 2 MB: the path of an image pull. A pod
 #     resolves that name through cluster DNS and fetches it by name and
 #     by the IPv4 literal;
@@ -44,17 +36,11 @@
 #     too.
 {
   inputs,
+  # The services do it (specs/gateway.md G1): netif renders every link,
+  # `nat-gateway` the gateway and each node's CLAT, and k3s/rke2 render
+  # Cilium's `devices` (SPEC.md D71). A plain IPv6 resolver (no DNS64,
+  # specs/gateway.md G4).
   distro,
-  # false: the decided design, the CLAT link joins Cilium's devices and
-  # Cilium's own masquerade covers it. true: the CLAT link stays out of
-  # Cilium's devices and the test maps the pod pool statelessly.
-  mapped ? false,
-  # true: the services do it (specs/gateway.md §14.1 point 1). netif
-  # renders every link, `nat-gateway` the gateway and each node's CLAT,
-  # and k3s/rke2 render Cilium's `devices` (SPEC.md D71). false: the
-  # fixtures of this file (the `-mapped` suite). Both use a plain IPv6
-  # resolver (no DNS64, specs/gateway.md §14.5 point 1).
-  service ? false,
 }: {
   lib,
   nodes,
@@ -68,24 +54,8 @@
     inherit inputs distro;
     # the router is a plain host on the IPv6-only underlay
     routerOnFabric = false;
-    underlay =
-      if service
-      then "netif"
-      else "fixture";
   } {inherit lib nodes;};
   nic = "eth1";
-  # The underlay NIC is a Cilium device in the decided design. The
-  # `-mapped` suites run on the transport's own devices, without it.
-  nicDevice = !mapped;
-  # The devices the fabric gives Cilium (the topology adds the NIC
-  # itself), with or without the NIC, plus the CLAT link.
-  withDevices = settings: {
-    cilium.helmValues.devices = lib.concatStringsSep " " (
-      lib.remove nic (lib.splitString " " settings.cilium.helmValues.devices)
-      ++ lib.optional nicDevice nic
-      ++ lib.optional (!mapped) "clat0"
-    );
-  };
   # D71: with the services nothing is hand-set; the data-plane topology's
   # own `devices` (the fabric plus eth1) goes too.
   dropDevices = settings:
@@ -100,10 +70,7 @@
   roleSettings = lib.genAttrs ["server" "agent"] (role: let
     settings = plain.clan.inventory.instances.${distro}.roles.${role}.settings;
   in {
-    settings =
-      if service
-      then dropDevices settings
-      else lib.recursiveUpdate settings (withDevices settings);
+    settings = dropDevices settings;
   });
   body =
     lib.recursiveUpdateUntil (
@@ -113,13 +80,9 @@
     plain {
       clan.inventory.instances.${distro}.roles = roleSettings;
     };
-  suiteName = "${distro}-clat" + lib.optionalString mapped "-mapped";
+  suiteName = "${distro}-clat";
   # the nodes' resolver: a plain IPv6 resolver on server6
   resolver = server6Addr;
-  python = value:
-    if value
-    then "True"
-    else "False";
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   serverUnit =
     if k3s
@@ -138,14 +101,8 @@
     beta = 2;
   };
   underlay = n: "2001:db8:1::${toString n}";
-  # the prefix routed to node n, as a cloud routes a /64 to a server
-  routed = n: "2001:db8:a${toString n}";
-  # service: an address of the node's own /64, answered for by proxy NDP
-  clatAddr = n:
-    if service
-    then "2001:db8:1::c1a${toString n}"
-    else "${routed n}::c1a7";
-  podMap = n: "${routed n}::a:0:0/112";
+  # an address of the node's own /64, answered for by proxy NDP
+  clatAddr = n: "2001:db8:1::c1a${toString n}";
 
   phys = addresses: {
     inherit addresses;
@@ -155,7 +112,7 @@
     };
   };
 
-  clatNode = name: n: {pkgs, ...}: let
+  clatNode = name: _n: {pkgs, ...}: let
     busyboxImage = pkgs.dockerTools.pullImage {
       imageName = "busybox";
       imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
@@ -163,7 +120,7 @@
       finalImageTag = "1.36.1";
     };
   in {
-    imports = [body.nodes.${name}] ++ lib.optional (!service) (fixtureClat n);
+    imports = [body.nodes.${name}];
     environment.systemPackages = [
       pkgs.jool-cli
       pkgs.curl
@@ -180,7 +137,7 @@
     # specs/gateway.md R12: name the IPv4 packets that arrive on
     # clat0 for no flow of the host (`clat-unsolicited`), from boot on.
     # It logs only; the CLAT's own table drops them after it.
-    networking.nftables.tables.clat-probe = lib.mkIf service {
+    networking.nftables.tables.clat-probe = {
       family = "inet";
       content = ''
         chain input {
@@ -198,133 +155,9 @@
     ];
   };
 
-  # The fixture CLAT of the `-mapped` suite: Jool SIIT in a namespace
-  # that IfState declares, by hand.
-  fixtureClat = n: {
-    config,
-    pkgs,
-    ...
-  }: {
-    boot = {
-      extraModulePackages = [config.boot.kernelPackages.jool];
-      kernel.sysctl."net.ipv6.conf.all.forwarding" = 1;
-    };
-    # The fixture stands in for lib/gateway/clat.nix, which declares its
-    # link inside (D73): the kube guard `inet kube-<instance>` then lets
-    # the gateway's answers to a mapped pod address in (round 65; without
-    # it the guard dropped them and pod IPv4 failed)
-    clan._networkFacts.fabricInside = ["clat0"];
-    # ... and its pairs in the shared forward table (DP-H1), as the
-    # service's CLAT does: a node forwards only between declared links
-    clanServices.guards.forward = {
-      groups = {
-        clat = ["clat0"];
-        any = ["*"];
-      };
-      allow = [
-        {
-          from = "any";
-          to = "clat";
-        }
-        {
-          from = "clat";
-          to = "any";
-        }
-      ];
-    };
-    # G5: an IPv6-only machine has IPv6 nameservers only. The fixture's
-    # IPv4 nameserver goes; the plain resolver is the only one.
-    networking.nameservers = lib.mkForce [resolver];
-    networking.ifstate.settings = {
-      interfaces = {
-        eth1.addresses = lib.mkForce ["${underlay n}/64"];
-        clat0 = {
-          addresses = [
-            "192.0.0.1/29"
-            "fd00:c1a7::1/64"
-          ];
-          link = {
-            kind = "veth";
-            state = "up";
-            peer = "clat1";
-            peer_netns = "clat";
-          };
-        };
-      };
-      namespaces.clat = {
-        interfaces.clat1 = {
-          addresses = [
-            "192.0.0.2/29"
-            "fd00:c1a7::2/64"
-          ];
-          link = {
-            kind = "veth";
-            state = "up";
-            peer = "clat0";
-            peer_netns = null;
-          };
-        };
-        routing.routes = [
-          {
-            to = "::/0";
-            via = "fd00:c1a7::1";
-          }
-          {
-            to = "0.0.0.0/0";
-            via = "192.0.0.1";
-          }
-        ];
-      };
-      routing.routes = [
-        {
-          to = "0.0.0.0/0";
-          via = "192.0.0.2";
-        }
-        {
-          to = "2001:db8:64::/64";
-          via = "2001:db8:1::64";
-        }
-        {
-          to = "${routed n}::/64";
-          via = "fd00:c1a7::2";
-        }
-      ];
-    };
-    systemd.services.clat = {
-      wantedBy = ["multi-user.target"];
-      after = ["ifstate.service"];
-      requires = ["ifstate.service"];
-      path = [
-        pkgs.iproute2
-        pkgs.kmod
-        pkgs.jool-cli
-        pkgs.procps
-        pkgs.gnugrep
-      ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-      };
-      script = ''
-        modprobe jool_siit
-        ip netns exec clat sysctl -w net.ipv4.conf.all.forwarding=1 net.ipv6.conf.all.forwarding=1
-        ip netns exec clat jool_siit instance display | grep clat >/dev/null \
-          || ip netns exec clat jool_siit instance add clat --netfilter --pool6 ${pool}
-        ip netns exec clat jool_siit -i clat eamt add ${clatAddr n} 192.0.0.1 || true
-        ip route replace default via 192.0.0.2 dev clat0 mtu 1480
-      '';
-    };
-  };
-
-  # --- the services (service = true) ---
-  # Names the test script uses, the same text as before for the fixture.
-  # the gateway of both variants is the service's translator
+  # --- the services ---
   gwJool = "nat64-jool.service";
-  # the beacon (service); the fixture gateway runs no DNS
-  gwUnits = [gwJool] ++ lib.optional service "nat64-beacon.service";
-  gwLink = "jool0";
-  # Jool's private IPv4 address in its namespace
-  gwPool4 = "192.0.0.2";
+  gwUnits = [gwJool "nat64-beacon.service"];
 
   serviceInstances = {
     links = {
@@ -412,7 +245,7 @@ in
         server6 = {};
       };
       instances =
-        lib.optionalAttrs service serviceInstances
+        serviceInstances
         // {
           underlay.roles.default.machines = lib.mapAttrs (_: n: {settings.host = underlay n;}) members;
           mesh.roles = {
@@ -425,30 +258,7 @@ in
     nodes =
       lib.mapAttrs clatNode members
       // {
-        gw =
-          if service
-          then serviceGateway
-          else
-            import ./nat64-gateway.nix {
-              inherit base pool;
-              allow = ["2001:db8:1::/64" "2001:db8:a0::/44"];
-              inside = ["${gwInside}/64"];
-              outside = ["198.51.100.1/24"];
-              # an IPv4 default route, as a real gateway has: without one the
-              # kernel drops a private destination before the firewall sees it
-              routes =
-                [
-                  {
-                    to = "0.0.0.0/0";
-                    via = "198.51.100.80";
-                  }
-                ]
-                ++ lib.mapAttrsToList (_: n: {
-                  to = "${routed n}::/64";
-                  via = underlay n;
-                })
-                members;
-            };
+        gw = serviceGateway;
 
         server4 = {pkgs, ...}: {
           imports = [base];
@@ -459,9 +269,8 @@ in
           };
           networking = {
             firewall.enable = false;
-            # with the services, two more addresses: the gateway's
-            # three health targets (§14.3)
-            ifstate.settings.interfaces.eth1 = phys (["198.51.100.80/24"] ++ lib.optionals service ["198.51.100.90/32" "198.51.100.91/32"]);
+            # two more addresses: the gateway's three health targets (G2)
+            ifstate.settings.interfaces.eth1 = phys ["198.51.100.80/24" "198.51.100.90/32" "198.51.100.91/32"];
           };
           systemd.services.echo = {
             wantedBy = ["multi-user.target"];
@@ -518,12 +327,6 @@ in
       ${import ../../../../tests/ifstate-noop.nix}
 
       K = "KUBECONFIG=${kubeconfig}"
-      MAPPED = ${python mapped}
-      # the services' gateway refuses a private destination while the
-      # packet is still IPv6; the fixture gateway behind its translator
-      SERVICE = ${python service}
-      # the underlay NIC is one of Cilium's devices
-      NIC_DEVICE = ${python nicDevice}
       NODES = {"alpha": alpha, "beta": beta}
       UNITS = {"alpha": "${serverUnit}", "beta": "${agentUnit}"}
       NIC6 = {"alpha": "${underlay 1}", "beta": "${underlay 2}"}
@@ -542,7 +345,6 @@ in
       SETTLE_LIMIT = 20
       DOWN_LIMIT = 60
       CLAT6 = {"alpha": "${clatAddr 1}", "beta": "${clatAddr 2}"}
-      MAPS = {"alpha": "${podMap 1}", "beta": "${podMap 2}"}
       SERVER4 = "198.51.100.80"
       PUBLIC4 = "198.51.100.1"
       CLAT4 = "192.0.0.1"
@@ -643,20 +445,15 @@ in
           """`clat0` is a Cilium device exactly in the decided design."""
           devices = masquerade_devices(node)
           show = f"{K} timeout 20 kubectl -n kube-system exec {agent_pod(node)} -c cilium-agent -- bpftool net show dev clat0"
-          if not MAPPED:
-              # the agent lists a device before its loader has attached the
-              # programs (seen 2026-11-21: Ready agent, empty `tc:` section)
-              waited = seconds_until(alpha, f"{show} | grep cil_to_netdev", limit=ATTACH_LIMIT)
-              print(f"FINDING {node}: {when}: Cilium attached to clat0 after {waited} s")
-              assert waited is not None, f"{node}: {when}: Cilium did not attach to clat0 in {ATTACH_LIMIT} s"
+          # the agent lists a device before its loader has attached the
+          # programs (seen 2026-11-21: Ready agent, empty `tc:` section)
+          waited = seconds_until(alpha, f"{show} | grep cil_to_netdev", limit=ATTACH_LIMIT)
+          print(f"FINDING {node}: {when}: Cilium attached to clat0 after {waited} s")
+          assert waited is not None, f"{node}: {when}: Cilium did not attach to clat0 in {ATTACH_LIMIT} s"
           programs = alpha.succeed(show)
           print(f"FINDING {node}: {when}: BPF programs on clat0:\n{programs.rstrip()}")
-          if MAPPED:
-              assert "clat0" not in devices, f"{node}: {when}: clat0 is a masquerade device: {devices}"
-              assert "cil_" not in programs, f"{node}: {when}: Cilium is attached to clat0:\n{programs}"
-          else:
-              assert "clat0" in devices, f"{node}: {when}: clat0 is not a masquerade device: {devices}"
-              assert "cil_to_netdev" in programs, f"{node}: {when}: Cilium is not attached to clat0:\n{programs}"
+          assert "clat0" in devices, f"{node}: {when}: clat0 is not a masquerade device: {devices}"
+          assert "cil_to_netdev" in programs, f"{node}: {when}: Cilium is not attached to clat0:\n{programs}"
 
 
       def host_v4(machine, when):
@@ -762,34 +559,19 @@ in
           status, out = pod_exec(node, f"wget -T 5 -qO- http://[{SERVER6}]/", timeout=20)
           worked = status == 0 and out != ""
           print(f"FINDING {node}: pod IPv6 egress, {when}: {'works' if worked else 'FAILS'}: {out}")
-          if NIC_DEVICE:
-              assert worked, f"{node}: {when}: pod IPv6 egress fails: {out}"
-              assert address(out.splitlines()[-1]) == address(NIC6[node]), f"{node}: {when}: the IPv6 server saw {out!r}, expected {NIC6[node]}"
-              on_wire = capture_stop(server6, "six", NIC6[node])
-              assert on_wire["IP6"] == {address(NIC6[node])}, f"{node}: {when}: sources at the IPv6 server: {on_wire['IP6']}"
-          else:
-              # FINDING: eBPF masquerade covers only Cilium's devices. The
-              # NIC is not one, so the pod's own address is on the wire and
-              # no reply can return.
-              assert not worked, f"{node}: {when}: pod IPv6 egress works without the NIC in Cilium's devices: {out}"
-              on_wire = capture_stop(server6, "six", pod_v6(node))
-              assert on_wire["IP6"] == {address(pod_v6(node))}, f"{node}: {when}: sources at the IPv6 server: {on_wire['IP6']}"
+          assert worked, f"{node}: {when}: pod IPv6 egress fails: {out}"
+          assert address(out.splitlines()[-1]) == address(NIC6[node]), f"{node}: {when}: the IPv6 server saw {out!r}, expected {NIC6[node]}"
+          on_wire = capture_stop(server6, "six", NIC6[node])
+          assert on_wire["IP6"] == {address(NIC6[node])}, f"{node}: {when}: sources at the IPv6 server: {on_wire['IP6']}"
 
 
       def pod_names(node, when):
           """External names from the pod on `node`: cluster DNS forwards to
-          the node's plain IPv6 resolver (only with the NIC in Cilium's
-          devices); an IPv4-only name goes through the CLAT."""
+          the node's plain IPv6 resolver; an IPv4-only name goes through
+          the CLAT."""
           status, answer = pod_exec(node, f"nslookup -type=a {NAME4}", timeout=60)
           found = addresses_in(answer)
           print(f"FINDING {node}: {when}: the pod asked cluster DNS for the A record of {NAME4}: rc={status}\n{answer}")
-          if not NIC_DEVICE:
-              # FINDING: cluster DNS is a pod. Its queries to the node's
-              # IPv6 nameserver leave with a pod address and get no answer.
-              assert address(SERVER4) not in found, f"{node}: {when}: cluster DNS reached the resolver without the NIC in Cilium's devices:\n{answer}"
-              status, out = pod_exec(node, f"wget -T 5 -qO- http://{NAME4}/", timeout=60)
-              assert status != 0, f"{node}: {when}: the pod fetched {NAME4} without the NIC in Cilium's devices: {out}"
-              return
           assert status == 0 and address(SERVER4) in found, f"{node}: {when}: no A record for {NAME4}:\n{answer}"
           source = expected_sources(node)[1]
           capture_start(gw, "eth1", "inside")
@@ -802,10 +584,7 @@ in
 
 
       def expected_sources(node):
-          """The sources a working pod request has, per variant."""
-          if MAPPED:
-              low = int(address(pod_v4(node))) & 0xFFFF
-              return pod_v4(node), ipaddress.ip_network(MAPS[node])[low]
+          """The sources a working pod request has."""
           return CLAT4, CLAT6[node]
 
 
@@ -990,17 +769,14 @@ in
           # every translated packet to a private IPv4 destination, from the
           # first one on: who sent what the gateway refuses
           gw.wait_for_unit("${gwJool}", timeout=300)
-          if SERVICE:
-              # before translation: the IPv4 address is the last four bytes
-              # of the IPv6 destination (bytes 36 to 39 of the header)
-              capture_start(gw, "eth1", "private", expression="ip6 and dst net ${pool} and '(ip6[36] = 10 or (ip6[36] = 100 and ip6[37] & 0xc0 = 64) or (ip6[36] = 169 and ip6[37] = 254) or (ip6[36] = 172 and ip6[37] & 0xf0 = 16) or (ip6[36] = 192 and ip6[37] = 168))'", options="-Q in")
-              # name every packet the CLAT guard stops on its way out
-              # (`guard-leaving` must read 0): a log rule behind its counter
-              for machine in NODES.values():
-                  machine.wait_for_unit("clat.service", timeout=300)
-                  machine.succeed("sysctl -w net.netfilter.nf_log_all_netns=1; ip netns exec clat nft add rule inet guard leaving log prefix '\"guard-leaving: \"' level info")
-          else:
-              capture_start(gw, "${gwLink}", "private", expression="ip and not dst host ${gwPool4} and '(dst net 10.0.0.0/8 or dst net 100.64.0.0/10 or dst net 169.254.0.0/16 or dst net 172.16.0.0/12 or dst net 192.168.0.0/16)'", options="-Q in")
+          # before translation: the IPv4 address is the last four bytes
+          # of the IPv6 destination (bytes 36 to 39 of the header)
+          capture_start(gw, "eth1", "private", expression="ip6 and dst net ${pool} and '(ip6[36] = 10 or (ip6[36] = 100 and ip6[37] & 0xc0 = 64) or (ip6[36] = 169 and ip6[37] = 254) or (ip6[36] = 172 and ip6[37] & 0xf0 = 16) or (ip6[36] = 192 and ip6[37] = 168))'", options="-Q in")
+          # name every packet the CLAT guard stops on its way out
+          # (`guard-leaving` must read 0): a log rule behind its counter
+          for machine in NODES.values():
+              machine.wait_for_unit("clat.service", timeout=300)
+              machine.succeed("sysctl -w net.netfilter.nf_log_all_netns=1; ip netns exec clat nft add rule inet guard leaving log prefix '\"guard-leaving: \"' level info")
 
           with subtest("versions"):
               for machine in [gw, server4]:
@@ -1013,7 +789,7 @@ in
 
           with subtest("the gateway and the IPv4 server are up"):
               # the beacon starts only after 120 clean health rounds
-              # (specs/gateway.md §14.5 point 4): no job is queued before
+              # (specs/gateway.md §3.5): no job is queued before
               for unit in ${builtins.toJSON gwUnits}:
                   gw.wait_until_succeeds(f"systemctl is-active {unit} >/dev/null", timeout=300)
               print_versions(server6, ["coredns"])
@@ -1029,7 +805,7 @@ in
                   assert len(mappings) == 1 and CLAT4 in mappings[0], f"{name}: the CLAT has more than its host mapping: {mappings}"
               print("CLAT_HOST_OK")
 
-          with subtest("each node has one nameserver, a plain IPv6 resolver, and fetches an IPv4-only name through its CLAT, 2 MB (G5, §14.5 point 1; the path of an image pull)"):
+          with subtest("each node has one nameserver, a plain IPv6 resolver, and fetches an IPv4-only name through its CLAT, 2 MB (G5, G4; the path of an image pull)"):
               for name in NODES:
                   assert_nameservers(name, "before the cluster")
                   observe(f"{name}: resolvectl status", NODES[name], "resolvectl status | head -n 12")
@@ -1057,14 +833,14 @@ in
               for machine in NODES.values():
                   machine.wait_until_succeeds(BGP_ALL_UP, timeout=300)
 
-          with subtest("Cilium: native routing; clat0 is a masquerade device only in the decided design (G5)"):
+          with subtest("Cilium: native routing; clat0 and the NIC are masquerade devices (G5)"):
               config = json.loads(kubectl("-n kube-system get configmap cilium-config -o json"))["data"]
               print("FINDING Cilium datapath settings: " + str({key: value for key, value in config.items() if re.search("device|native-routing|masq|routing-mode|tunnel-protocol", key)}))
               print("VERSION alpha cilium: " + agent("alpha", "cilium-dbg version").strip().replace("\n", " "))
               assert config["routing-mode"] == "native", config["routing-mode"]
               assert config["enable-bpf-masquerade"] == "true" and config["enable-ipv4-masquerade"] == "true", config
-              assert ("clat0" in config["devices"].split()) != MAPPED, config["devices"]
-              assert ("${nic}" in config["devices"].split()) == NIC_DEVICE, config["devices"]
+              assert "clat0" in config["devices"].split(), config["devices"]
+              assert "${nic}" in config["devices"].split(), config["devices"]
               for name in NODES:
                   routing = [line.strip() for line in agent(name, "cilium-dbg status --verbose").splitlines() if line.strip().startswith("Routing:")]
                   print(f"FINDING {name}: {routing}")
@@ -1086,21 +862,6 @@ in
               pod_network("before any pod IPv4 egress")
               print("CLAT_POD_NETWORK_OK")
 
-          if MAPPED:
-              with subtest("as shipped, pod IPv4 egress fails: the pod's own address reaches the CLAT link (why G5 is needed)"):
-                  for name in NODES:
-                      # the CLAT has no mapping for the pod, so Jool embeds the
-                      # pod's address in the NAT64 prefix: no reply can return
-                      embedded = ipaddress.ip_network("${pool}")[int(address(pod_v4(name)))]
-                      egress(name, False, pod_v4(name), embedded, "as shipped")
-                  print("CLAT_UNMAPPED_FAILS_OK")
-
-              with subtest("the stateless pod pool mapping (G5, the documented alternative)"):
-                  pod_pool = ".".join(pod_v4("alpha").split(".")[:2]) + ".0.0/16"
-                  for name, machine in NODES.items():
-                      assert address(pod_v4(name)) in ipaddress.ip_network(pod_pool), f"{pod_v4(name)} is outside {pod_pool}"
-                      machine.succeed(f"ip netns exec clat jool_siit -i clat eamt add {MAPS[name]} {pod_pool}")
-
           with subtest("pods reach an IPv4 address: a page with its source, 2 MB down and up, ping, cluster DNS (G5)"):
               for name in NODES:
                   v4, v6 = expected_sources(name)
@@ -1112,20 +873,12 @@ in
               observe("gateway conntrack", gw, f"conntrack -L 2>/dev/null | grep {SERVER4} | head -6")
               print("CLAT_POD_EGRESS_OK")
 
-          with subtest(
-              "pod IPv6 egress: the IPv6 server sees the node's NIC address"
-              if NIC_DEVICE
-              else "without the NIC in Cilium's devices, pod IPv6 egress fails: the pod's own address is on the wire"
-          ):
+          with subtest("pod IPv6 egress: the IPv6 server sees the node's NIC address"):
               for name in NODES:
                   v6_egress(name, "first request")
               print("CLAT_POD_V6_EGRESS_OK")
 
-          with subtest(
-              "pods resolve external names through cluster DNS and the node's resolver, and fetch an IPv4-only name by name through the CLAT"
-              if NIC_DEVICE
-              else "without the NIC in Cilium's devices, cluster DNS cannot reach the node's IPv6 nameserver"
-          ):
+          with subtest("pods resolve external names through cluster DNS and the node's resolver, and fetch an IPv4-only name by name through the CLAT"):
               for name in NODES:
                   pod_names(name, "first request")
               print("CLAT_POD_NAMES_OK")
@@ -1241,9 +994,8 @@ in
               # agent's SYN retries to 6443 and 9345). Bounded by the window,
               # not the count: the retries depend on the agent.
               targets = {match.group(1) for line in strays if (match := re.search(r" > (\S+)\.\d+: ", line)) is not None}
-              if SERVICE:
-                  # the embedded IPv4 address of each IPv6 destination
-                  targets = {str(ipaddress.IPv4Address(int(ipaddress.IPv6Address(target)) & 0xFFFFFFFF)) for target in targets}
+              # the embedded IPv4 address of each IPv6 destination
+              targets = {str(ipaddress.IPv4Address(int(ipaddress.IPv6Address(target)) & 0xFFFFFFFF)) for target in targets}
               node_v4s = {ip for found in node_ips.values() for ip in found if ":" not in ip}
               # Round 65: the other node's pod addresses are fabric routes
               # too. Seen once: Cilium's health check from alpha to beta's
@@ -1268,15 +1020,11 @@ in
                       crossed = moved(before[1], jool_stats(gw, gw_stats))
                       print(f"FINDING {name}: {private}: CLAT counters that moved: {moved(before[0], jool_stats(machine, clat_stats))}")
                       print(f"FINDING {name}: {private}: gateway NAT64 counters that moved: {crossed}")
-                      if SERVICE:
-                          # refused before translation: Jool holds no session
-                          # towards the address (its counters also move with
-                          # the health check's pings, so they prove nothing)
-                          sessions = gw.succeed(f"{gw_stats} session display --tcp --numeric --csv --no-headers")
-                          assert private not in sessions, f"the translator opened a session to {private}:\n{sessions}"
-                      else:
-                          # Jool itself translates the packet; the firewall behind it refuses
-                          assert crossed.get("JSTAT_SUCCESS", 0) > 0, f"the translator did not translate the packet to {private}: {crossed}"
+                      # refused before translation: Jool holds no session
+                      # towards the address (its counters also move with
+                      # the health check's pings, so they prove nothing)
+                      sessions = gw.succeed(f"{gw_stats} session display --tcp --numeric --csv --no-headers")
+                      assert private not in sessions, f"the translator opened a session to {private}:\n{sessions}"
                       now = private_refused()
                       # Round 73 (D78): the refusal's ICMP error comes from
                       # outside the cluster, and Cilium's deny of `world`
@@ -1302,34 +1050,33 @@ in
                       refused = now
               print("CLAT_PRIVATE_REFUSED_OK")
 
-          if SERVICE:
-              with subtest("O7 on a kube node: the CLAT host's own table refused no forwarding the cluster needs, and its guard dropped nothing"):
-                  for name, machine in NODES.items():
-                      table = machine.succeed("nft list table inet clat")
-                      found = dict((comment, int(packets)) for packets, comment in re.findall(r'counter packets (\d+) bytes \d+ drop comment "(clat-[a-z-]+)"', table))
-                      shown = machine.succeed("ip netns exec clat nft list table inet guard")
-                      dropped = dict((comment, int(packets)) for packets, comment in re.findall(r'counter packets (\d+) bytes \d+ (?:drop )?comment "(guard-[a-z-]+)"', shown))
-                      links = re.search(r"iifname \{([^}]*)\} accept", table)
-                      print(f"FINDING O7 {name}: forward links {links.group(1).strip() if links is not None else None}; table inet clat counters {found}; CLAT guard {dropped}")
-                      # R12: what `clat-unsolicited` dropped on this boot
-                      unsolicited = machine.succeed("journalctl -k -b -o cat --no-pager | grep -F 'clat-unsolicited: ' || true").strip()
-                      print(f"FINDING R12 {name}: {len(unsolicited.splitlines()) if unsolicited else 0} unsolicited IPv4 packets on clat0 this boot:\n{unsolicited}")
-                      leaving = machine.succeed("journalctl -k -b -o cat --no-pager | grep -F 'guard-leaving: ' || true").strip().splitlines()
-                      print(f"FINDING guard-leaving {name}: " + "\n".join(leaving))
-                      assert dropped["guard-leftover"] == 0, f"{name}: Jool handed packets back to the CLAT namespace: {dropped}"
-                      # On a kube node a reply to a pod address can take the
-                      # node's IPv4 default route into the CLAT (seen during
-                      # cluster start): Jool translates it with pool6 on both
-                      # sides and the guard stops it. It is no CLAT traffic:
-                      # its source is not the CLAT address, and its
-                      # destination embeds a private IPv4 address the gateway
-                      # refuses anyway (`nat64-private`). Anything else the
-                      # guard stopped is a failure.
-                      stopped = [(match[0], match[1]) for line in leaving for match in re.findall(r"SRC=(\S+) DST=(\S+)", line)]
-                      assert len(stopped) >= dropped["guard-leaving"], f"{name}: the guard stopped {dropped['guard-leaving']} packets, {len(stopped)} logged"
-                      foreign = [(src, dst) for src, dst in stopped if ipaddress.IPv6Address(src) == ipaddress.IPv6Address(CLAT6[name]) or not ipaddress.IPv4Address(int(ipaddress.IPv6Address(dst)) & 0xFFFFFFFF).is_private]
-                      assert not foreign, f"{name}: the CLAT guard stopped CLAT traffic or a public destination: {foreign}"
-                      assert found["clat-spoof"] == 0 and found["clat-not-gateway"] == 0, f"{name}: {found}"
+          with subtest("O7 on a kube node: the CLAT host's own table refused no forwarding the cluster needs, and its guard dropped nothing"):
+              for name, machine in NODES.items():
+                  table = machine.succeed("nft list table inet clat")
+                  found = dict((comment, int(packets)) for packets, comment in re.findall(r'counter packets (\d+) bytes \d+ drop comment "(clat-[a-z-]+)"', table))
+                  shown = machine.succeed("ip netns exec clat nft list table inet guard")
+                  dropped = dict((comment, int(packets)) for packets, comment in re.findall(r'counter packets (\d+) bytes \d+ (?:drop )?comment "(guard-[a-z-]+)"', shown))
+                  links = re.search(r"iifname \{([^}]*)\} accept", table)
+                  print(f"FINDING O7 {name}: forward links {links.group(1).strip() if links is not None else None}; table inet clat counters {found}; CLAT guard {dropped}")
+                  # R12: what `clat-unsolicited` dropped on this boot
+                  unsolicited = machine.succeed("journalctl -k -b -o cat --no-pager | grep -F 'clat-unsolicited: ' || true").strip()
+                  print(f"FINDING R12 {name}: {len(unsolicited.splitlines()) if unsolicited else 0} unsolicited IPv4 packets on clat0 this boot:\n{unsolicited}")
+                  leaving = machine.succeed("journalctl -k -b -o cat --no-pager | grep -F 'guard-leaving: ' || true").strip().splitlines()
+                  print(f"FINDING guard-leaving {name}: " + "\n".join(leaving))
+                  assert dropped["guard-leftover"] == 0, f"{name}: Jool handed packets back to the CLAT namespace: {dropped}"
+                  # On a kube node a reply to a pod address can take the
+                  # node's IPv4 default route into the CLAT (seen during
+                  # cluster start): Jool translates it with pool6 on both
+                  # sides and the guard stops it. It is no CLAT traffic:
+                  # its source is not the CLAT address, and its
+                  # destination embeds a private IPv4 address the gateway
+                  # refuses anyway (`nat64-private`). Anything else the
+                  # guard stopped is a failure.
+                  stopped = [(match[0], match[1]) for line in leaving for match in re.findall(r"SRC=(\S+) DST=(\S+)", line)]
+                  assert len(stopped) >= dropped["guard-leaving"], f"{name}: the guard stopped {dropped['guard-leaving']} packets, {len(stopped)} logged"
+                  foreign = [(src, dst) for src, dst in stopped if ipaddress.IPv6Address(src) == ipaddress.IPv6Address(CLAT6[name]) or not ipaddress.IPv4Address(int(ipaddress.IPv6Address(dst)) & 0xFFFFFFFF).is_private]
+                  assert not foreign, f"{name}: the CLAT guard stopped CLAT traffic or a public destination: {foreign}"
+                  assert found["clat-spoof"] == 0 and found["clat-not-gateway"] == 0, f"{name}: {found}"
 
           with subtest("an IfState apply on each node changes nothing and leaves pod IPv4 egress and the pod network intact"):
               for name, machine in NODES.items():
@@ -1346,26 +1093,25 @@ in
               pod_network("after an IfState apply")
               print("CLAT_IFSTATE_APPLY_OK")
 
-          if not MAPPED:
-              # nothing orders the cluster unit after the CLAT, so Cilium
-              # must take a `clat0` that appears after it started
-              for name in NODES:
-                  with subtest(f"the CLAT link of {name} is made again under a running Cilium and pod load: Cilium attaches to the new link, pod IPv4 egress returns"):
-                      remake(name)
-              print("CLAT_LINK_REMADE_OK")
+          # nothing orders the cluster unit after the CLAT, so Cilium
+          # must take a `clat0` that appears after it started
+          for name in NODES:
+              with subtest(f"the CLAT link of {name} is made again under a running Cilium and pod load: Cilium attaches to the new link, pod IPv4 egress returns"):
+                  remake(name)
+          print("CLAT_LINK_REMADE_OK")
 
-              kubectl("delete pod web --force --grace-period=0")
-              # A reboot of a node on purpose: the Cilium operator loses
-              # its lease, and an agent that starts while the only
-              # server is down finds no API. Both end with a fatal line
-              # and start again; every other abort still fails the suite.
-              expect_daemon_abort(r"Leader election lost, shutting down")
-              expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
-              # beta is the agent, alpha the cluster's only server
-              for name in ["beta", "alpha"]:
-                  with subtest(f"{name} reboots: its CLAT, its nameserver, the node, Cilium on clat0 and pod egress in both families come back"):
-                      reboot(name)
-              print("CLAT_REBOOT_OK")
+          kubectl("delete pod web --force --grace-period=0")
+          # A reboot of a node on purpose: the Cilium operator loses
+          # its lease, and an agent that starts while the only
+          # server is down finds no API. Both end with a fatal line
+          # and start again; every other abort still fails the suite.
+          expect_daemon_abort(r"Leader election lost, shutting down")
+          expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
+          # beta is the agent, alpha the cluster's only server
+          for name in ["beta", "alpha"]:
+              with subtest(f"{name} reboots: its CLAT, its nameserver, the node, Cilium on clat0 and pod egress in both families come back"):
+                  reboot(name)
+          print("CLAT_REBOOT_OK")
 
       print("${lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName)}_OK")
     '';

@@ -1,4 +1,4 @@
-# <distro>-v6only (SPEC.md D67; specs/gateway.md §10.5): the <distro>-join
+# <distro>-v6only (SPEC.md D67): the <distro>-join
 # suite, unchanged, on machines whose only NIC address is IPv6. Node
 # addresses stay the dual-stack fabric addresses; the WireGuard endpoints
 # are the IPv6 underlay addresses. The join suite's test script is the

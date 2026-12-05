@@ -194,7 +194,6 @@ Authority: `specs/gateway.md` §5.
 | `netif-v6only` | A host with IPv6 only behind a provider's NAT64 |
 | `k3s-v6only`, `rke2-v6only` | The join suite on an IPv6-only underlay (D67) |
 | `k3s-clat`, `rke2-clat` | Pod IPv4 egress by CLAT; NodePorts on node addresses only (D69, D71) |
-| `k3s-clat-mapped` | The alternative where the CLAT link is not a Cilium device |
 | `nat-gateway-kube` | A gateway that is a kube node |
 | `router-kube` | A router that is a kube node; a fabric zone's host is `world` (H21, D79) |
 

@@ -40,8 +40,8 @@ in rec {
     ];
 
   # The checks every scoped service makes. `everyMode` is null, or why
-  # this machine may not be limited to some modes (a spine, a border, an
-  # etcd voter of a cluster with other machines).
+  # this machine may not be limited to some modes (a spine, an etcd voter
+  # of a cluster with other machines).
   assertions = {
     service,
     instanceName,

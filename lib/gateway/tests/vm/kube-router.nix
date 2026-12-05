@@ -1,4 +1,4 @@
-# router-kube (specs/gateway.md G25, §14.5 point 7): a `router` that is
+# router-kube (specs/gateway.md G25, G25): a `router` that is
 # also a Kubernetes node, the owner's home box.
 #
 #   internet (IPv4 and IPv6) ── vlan 2, WAN ── alpha ── vlan 3, zone home ── client
@@ -47,7 +47,6 @@
   echo = import ./echo.nix;
   plain = import ../../../kube-cluster/tests/vm/data-plane.nix {
     inherit inputs distro;
-    underlay = "netif";
   } {inherit lib nodes;};
   # D71: nothing is hand-set; the data-plane topology's own `devices` goes
   dropDevices = settings:
