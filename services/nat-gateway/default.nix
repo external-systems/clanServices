@@ -9,7 +9,7 @@
 #   client   an IPv6-only machine: a CLAT (Jool SIIT) that starts on the
 #            first gateway, and a follower that moves it to a live one.
 #
-# DNS64 is not built (specs/gateway.md §14.1 point 3): every client runs
+# DNS64 is not built (specs/gateway.md G4): every client runs
 # a CLAT and uses plain IPv6 resolvers, which netif sets. The mechanism
 # is lib/gateway; this file only resolves the inventory into it.
 {clanLib, ...}: let
@@ -43,7 +43,7 @@
   };
 
   # A client's own numbers: each one that is set replaces its tier's
-  # (specs/gateway.md §14.5 point 3).
+  # (specs/gateway.md §6.1).
   overrideOptions = lib:
     lib.genAttrs ["newFlows" "newFlowsBurst" "packets" "packetsBurst"] (name:
       lib.mkOption {
@@ -52,8 +52,8 @@
         description = "This client's `${name}` on every gateway; null: its tier's.";
       });
 
-  # specs/gateway.md §14.1 point 4: the defaults chosen in round G7;
-  # `trusted.newFlows` lowered in round G11 (§17): with one pool4
+  # specs/gateway.md §3.4: the defaults chosen in round G7;
+  # `trusted.newFlows` lowered in round G11 (§3.4): with one pool4
   # address, burst + rate x 300 s (Jool's UDP timeout) stays under the
   # 64 435 ports of a protocol, so one source cannot fill the pool.
   defaultLimits = {
@@ -70,9 +70,6 @@
       packetsBurst = 400000;
     };
   };
-
-  withoutLength = address: builtins.head (builtins.split "/" address);
-  sortedNames = attrs: builtins.sort builtins.lessThan (builtins.attrNames attrs);
 in {
   _class = "clan.service";
   manifest = {
@@ -117,11 +114,11 @@ in {
               second. A round is bad when fewer than `health.quorum`
               targets answer; the gateway withdraws its beacon when
               `health.down` of the last 2 x `health.down` rounds are bad
-              (specs/gateway.md §14.5 point 4). Give each gateway its
+              (specs/gateway.md §3.5). Give each gateway its
               own list.
             '';
           };
-          # specs/gateway.md §17 (G11): the numbers of §14.5 point 4
+          # specs/gateway.md §6.1: the numbers of §3.5
           health.quorum = lib.mkOption {
             type = lib.types.ints.positive;
             default = 2;
@@ -138,7 +135,7 @@ in {
             description = "A withdrawn or new beacon comes up when the last `up` rounds hold at most 5 % bad ones.";
           };
           # Set once for every gateway with the role's settings
-          # (`roles.gateway.settings.limits`), or per gateway (§14.5 point 3).
+          # (`roles.gateway.settings.limits`), or per gateway (§6.1).
           limits = {
             default = limitOptions lib defaultLimits.default;
             trusted = limitOptions lib defaultLimits.trusted;
@@ -159,7 +156,6 @@ in {
         # Cilium's `devices`, so its pods' IPv4 is masqueraded there
         exports = mkExports {
           nat_gateway = {
-            gateway = true;
             inherit (settings) uplinkZone;
             # DP-K7: a pod is no client of the translator
             offLimits = [settings.pool6];
@@ -170,8 +166,8 @@ in {
           lib,
           ...
         }: let
-          # Members of any kube cluster default to `trusted` (§14.1
-          # point 4): every distro service exports kube_cluster facts per
+          # Members of any kube cluster default to `trusted` (§3.4):
+          # every distro service exports kube_cluster facts per
           # member machine.
           clusterMembers = lib.unique (
             lib.mapAttrsToList (scope: _: (clanLib.parseScope scope).machineName) (
@@ -186,7 +182,7 @@ in {
                 lib.concatMap (
                   link:
                     lib.optionals ((link.zone or null) == zone) (
-                      map withoutLength (builtins.filter (lib.hasInfix ":") (link.addresses or []))
+                      map (ip lib).addressFromCIDR (builtins.filter (lib.hasInfix ":") (link.addresses or []))
                     )
                 ) (builtins.attrValues (value.netif.links or {}))
             ) (builtins.attrValues (
@@ -206,12 +202,12 @@ in {
             sources = lib.unique ([s.clat.address] ++ s.sources ++ netifAddresses name s.uplinkZone);
           };
           # a client on a provider's prefix (DP-G5) uses no gateway
-          clients = map client (lib.filter (name: roles.client.machines.${name}.settings.provider.pool6 == null) (sortedNames (roles.client.machines or {})));
+          clients = map client (lib.filter (name: roles.client.machines.${name}.settings.provider.pool6 == null) (builtins.attrNames (roles.client.machines or {})));
           inTier = builtins.filter (c: c.overrides == {}) clients;
           tierSources = tier: lib.concatMap (c: c.sources) (builtins.filter (c: c.tier == tier) inTier);
           uplinks = config.clanServices.netif.zones.${settings.uplinkZone} or [];
 
-          # specs/gateway.md §17 (G6, G9): facts across machines
+          # specs/gateway.md §3.4 and §3.5: facts across machines
           c = cidr lib;
           i = ip lib;
           asCidr = source:
@@ -234,7 +230,7 @@ in {
               "${a.name} (${group a}) and ${b.name} (${group b})")
             (lib.drop (index + 1) clients))
           clients);
-          others = lib.filter (name: name != machine.name) (sortedNames roles.gateway.machines);
+          others = lib.filter (name: name != machine.name) (builtins.attrNames roles.gateway.machines);
           samePool = lib.filter (name: overlaps settings.pool6 roles.gateway.machines.${name}.settings.pool6) others;
           # addresses compared as addresses, not as strings
           normal = address: let
@@ -262,7 +258,7 @@ in {
             }
             {
               assertion = sharing == [];
-              message = "nat-gateway/${instanceName}: the sources of ${lib.concatStringsSep "; " sharing} overlap: a client with its own limit, and each tier, needs sources of its own (specs/gateway.md §17, G6)";
+              message = "nat-gateway/${instanceName}: the sources of ${lib.concatStringsSep "; " sharing} overlap: a client with its own limit, and each tier, needs sources of its own (specs/gateway.md §3.4)";
             }
           ];
           clanServices.gateway.nat64 = {
@@ -295,7 +291,7 @@ in {
           clat.mtu = lib.mkOption {
             type = lib.types.nullOr lib.types.ints.positive;
             default = null;
-            description = "MTU of the CLAT's IPv4 default route. null: the smallest MTU netif sets on the uplink zone's links (1500 when none is set) less 20, the growth of a packet from IPv4 to IPv6 (specs/gateway.md §17, G12).";
+            description = "MTU of the CLAT's IPv4 default route. null: the smallest MTU netif sets on the uplink zone's links (1500 when none is set) less 20, the growth of a packet from IPv4 to IPv6 (specs/gateway.md §6.1).";
           };
           uplinkZone = lib.mkOption {
             type = lib.types.str;
@@ -327,7 +323,7 @@ in {
           tier = lib.mkOption {
             type = lib.types.nullOr (tierType lib);
             default = null;
-            description = "The gateways' rate-limit tier for this machine. null: `trusted` for a member of a kube cluster, else `default` (specs/gateway.md §14.1 point 4).";
+            description = "The gateways' rate-limit tier for this machine. null: `trusted` for a member of a kube cluster, else `default` (specs/gateway.md §3.4).";
           };
           limits = overrideOptions lib;
         };
@@ -341,15 +337,12 @@ in {
         mkExports,
         ...
       }: let
-        gateways = sortedNames (roles.gateway.machines or {});
+        gateways = builtins.attrNames (roles.gateway.machines or {});
         gatewaySettings = name: roles.gateway.machines.${name}.settings;
       in {
         exports = mkExports {
           nat_gateway = {
-            clat = {
-              interface = names.clat.host;
-              inherit (settings.clat) address;
-            };
+            clat.interface = names.clat.host;
             inherit (settings) uplinkZone;
           };
         };
@@ -367,7 +360,7 @@ in {
           provider = settings.provider.pool6 != null;
           # the static IPv6 addresses of the uplink zone's links: what
           # the gateways read from netif's export for this machine
-          ownAddresses = lib.concatMap (link: map withoutLength (builtins.filter (lib.hasInfix ":") (netif.links.${link}.addresses or []))) (netif.zones.${settings.uplinkZone} or []);
+          ownAddresses = lib.concatMap (link: map (ip lib).addressFromCIDR (builtins.filter (lib.hasInfix ":") (netif.links.${link}.addresses or []))) (netif.zones.${settings.uplinkZone} or []);
         in {
           imports = [../../lib/gateway];
           assertions = [

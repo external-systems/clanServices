@@ -6,7 +6,7 @@
 #
 # Set by services/nat-gateway (role `client`). One CLAT per machine.
 # The link `clat0` is IfState's, so an apply or a restart of the unit
-# never removes and re-adds it (§14.3: Cilium attaches late to a link
+# never removes and re-adds it (§4.1: Cilium attaches late to a link
 # that was made again).
 {
   config,
@@ -22,7 +22,7 @@
   ranges = import ./private.nix {inherit lib;};
   inner4 = "192.0.0.2";
   inner6 = "fd00:c1a7::2";
-  quoted = links: "{ ${lib.concatMapStringsSep ", " (link: ''"${link}"'') links} }";
+  quoted = (import ../nft.nix {inherit lib;}).nameSet;
   errors6 = "destination-unreachable, packet-too-big, time-exceeded, parameter-problem";
   # Links between which the machine forwards IPv6 by another service's
   # rules (a cluster's pod links, a fabric's links, a router's zones)
@@ -71,12 +71,6 @@
 in {
   options.clanServices.gateway.clat = {
     enable = lib.mkEnableOption "the CLAT of specs/gateway.md G23";
-    interface = mkOption {
-      type = types.str;
-      default = host;
-      readOnly = true;
-      description = "The host side of the CLAT link (Cilium `devices`, SPEC.md D71).";
-    };
     address = mkOption {
       type = types.str;
       example = "2001:db8:c::c1a7";
@@ -124,7 +118,7 @@ in {
     followAfter = mkOption {
       type = types.ints.positive;
       default = 60;
-      description = "Seconds without an answer from the current gateway's beacon before the follower moves the CLAT to one that answers (specs/gateway.md §14.5 point 4).";
+      description = "Seconds without an answer from the current gateway's beacon before the follower moves the CLAT to one that answers (specs/gateway.md §3.5).";
     };
     proxyNdp = mkOption {
       type = types.listOf types.str;
@@ -201,7 +195,7 @@ in {
 
     # specs/gateway.md The forward chain has no conntrack:
     # Cilium attaches to `${host}` and the uplink on a kube node, and
-    # conntrack in FORWARD is not reliable there (specs/gateway.md §16.4).
+    # conntrack in FORWARD is not reliable there (specs/gateway.md §4.1).
     networking.nftables.enable = true;
     networking.nftables.tables.${table} = {
       family = "inet";
@@ -391,7 +385,7 @@ in {
         '';
       };
 
-      # G1 (specs/gateway.md §17): `wants`, not `requires`. The CLAT unit
+      # Round G11 (specs/gateway.md §4.1): `wants`, not `requires`. The CLAT unit
       # is a oneshot that every IfState apply restarts; with `requires`
       # one failed restart stopped the follower for good ("dependency
       # failed" is no failure that `Restart` covers). The follower waits

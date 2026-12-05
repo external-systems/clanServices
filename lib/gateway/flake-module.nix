@@ -1,9 +1,9 @@
 # lib/gateway: the private shared implementation of the router and
 # nat-gateway services (specs/gateway.md G1): the modules are
 # default.nix and its imports. This file registers the suites that still
-# run on fixtures (dual WAN, the WAN link, IPv6-only hosts and clusters
-# behind a provider's NAT64, the mapped CLAT alternative) and the
-# <distro>-clat suites, which run on the services. The services' own suites are registered in
+# run on fixtures (the WAN link, IPv6-only hosts and clusters behind a
+# provider's NAT64) and the <distro>-clat suites, which run on the
+# services. The services' own suites are registered in
 # services/nat-gateway and services/router.
 {
   inputs,
@@ -22,39 +22,29 @@
     imports = [(import ./tests/vm/v6only-join.nix {inherit lib inputs distro;})];
     clan = kube distro;
   };
-  # mapped = false: the decided design of specs/gateway.md G5 (the CLAT
-  # link is a Cilium device). true: the documented alternative.
-  clat = distro: mapped: {
-    imports = [
-      (import ./tests/vm/kube-clat.nix {
-        inherit inputs distro mapped;
-        # the decided design runs on the services (§14.1 point 1); the
-        # documented alternative keeps its fixtures
-        service = !mapped;
-      })
-    ];
-    clan =
-      if mapped
-      then kube distro
-      else {
-        modules =
-          (kube distro).modules
-          // {
-            inherit (self.clan.modules) netif nat-gateway;
-          };
-        exportInterfaces =
-          (kube distro).exportInterfaces
-          // {
-            netif = ../../services/netif/netif-interface.nix;
-            nat_gateway = ../../services/nat-gateway/nat-gateway-interface.nix;
-          };
-      };
+  # specs/gateway.md G5: the CLAT link is a Cilium device; the services
+  # render everything (G1)
+  clat = distro: {
+    imports = [(import ./tests/vm/kube-clat.nix {inherit inputs distro;})];
+    clan = {
+      modules =
+        (kube distro).modules
+        // {
+          inherit (self.clan.modules) netif nat-gateway;
+        };
+      exportInterfaces =
+        (kube distro).exportInterfaces
+        // {
+          netif = ../../services/netif/netif-interface.nix;
+          nat_gateway = ../../services/nat-gateway/nat-gateway-interface.nix;
+        };
+    };
   };
   netif = lib.modules.importApply ../../services/netif/default.nix {
     ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
   };
 in {
-  # specs/gateway.md §17 (G2): the CLAT follower's rule, simulated on
+  # specs/gateway.md §4.2: the CLAT follower's rule, simulated on
   # the real script against a fake clock, beacons and Jool. Pure Python
   # in the build sandbox: no VM.
   perSystem = {pkgs, ...}: {
@@ -67,13 +57,12 @@ in {
   clanTests = {
     k3s-v6only = v6only "k3s";
     rke2-v6only = v6only "rke2";
-    k3s-clat = clat "k3s" false;
-    rke2-clat = clat "rke2" false;
-    k3s-clat-mapped = clat "k3s" true;
-    # specs/gateway.md §14.5 point 5: a gateway that is a kube node
+    k3s-clat = clat "k3s";
+    rke2-clat = clat "rke2";
+    # specs/gateway.md §3.1: a gateway that is a kube node
     nat-gateway-kube = {
       imports = [(import ./tests/vm/kube-gateway.nix {inherit inputs;})];
-      inherit ((clat "k3s" false)) clan;
+      inherit ((clat "k3s")) clan;
     };
     # specs/gateway.md G25: a router that is a kube node (the home box)
     router-kube = {

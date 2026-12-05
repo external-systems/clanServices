@@ -1,4 +1,4 @@
-# netif-v6only (specs/netif.md N45, U13; specs/gateway.md G4, G23, §10.6).
+# netif-v6only (specs/netif.md N45, U13; specs/gateway.md G4, G23).
 #
 #   static  ── vlan 1 ── provider ── vlan 2 ── server4 (IPv4 only)
 #   slaac   ── vlan 3 ──────┘
@@ -296,7 +296,7 @@ in {
 
     def two_megabytes(machine, tag, target):
         """2 MB down and up; the bound is far above the 0.06 s sample of
-        specs/gateway.md §10.1."""
+        an old probe."""
         size, seconds = machine.succeed(
             f"curl -sS --max-time 30 -o /dev/null -w '%{{size_download}} %{{time_total}}' {target}/big"
         ).split()
@@ -417,7 +417,7 @@ in {
                 # by name the machine reassembles the answer itself
                 for size in [1232, 1233, 1452]:
                     machine.succeed(f"ping -6 -M do -c2 -W2 -s {size} web.test >/dev/null")
-                # FINDING specs/gateway.md §12.1 (untested): one byte more
+                # FINDING (untested before): one byte more
                 # through the CLAT gets no answer. NAT64 fragments the
                 # reply at 1280 and the CLAT drops the fragments
                 # (JSTAT64_FRAGMENTED_ICMP).

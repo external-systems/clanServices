@@ -25,7 +25,7 @@
   inherit (lib) mkOption types;
   cfg = config.clanServices.gateway.router;
   c = import ../kube-cluster/cidr.nix {inherit lib;};
-  quoted = names: "{ ${lib.concatMapStringsSep ", " (n: ''"${n}"'') names} }";
+  quoted = (import ../nft.nix {inherit lib;}).nameSet;
   lanZones = lib.filterAttrs (_: zone: zone.interfaces != []) cfg.zones;
   lanLinks = lib.concatMap (zone: zone.interfaces) (builtins.attrValues lanZones);
   zonesOf = names: lib.concatMap (name: cfg.zones.${name}.interfaces) names;
@@ -131,7 +131,7 @@
   # opens the service prefix even when no zone takes a delegated /64.
   hookWanted = advertised != {} || cfg.servicePrefix.subnet != null;
 
-  # specs/gateway.md §17 (G14): a packet from the WAN never has a source
+  # specs/gateway.md §5.2: a packet from the WAN never has a source
   # that is the router's own (a zone's static prefixes, the stable
   # service /64; the delegated prefix is the hook's), a loopback or a
   # multicast address. The machine-wide reverse path filter is off (the
@@ -412,13 +412,13 @@ in {
           message = "router: servicePrefix needs both 'subnet' and 'stable', or neither (specs/gateway.md G20)";
         }
         {
-          # specs/gateway.md §17 (G14): a pinhole is into the stable /64
+          # specs/gateway.md §5.2: a pinhole is into the stable /64
           assertion = outsideStable == [];
           message = "router: servicePrefix.expose address(es) ${toString outsideStable} are not inside servicePrefix.stable (${toString cfg.servicePrefix.stable}); the WAN reaches the service /64 only (specs/gateway.md G20)";
         }
         {
           assertion = lib.length (lib.unique (map subnetId (builtins.attrNames dhcpZones))) == lib.length (builtins.attrNames dhcpZones);
-          message = "router: two zones' names give the same DHCPv4 subnet id; rename one (specs/gateway.md §17, G13)";
+          message = "router: two zones' names give the same DHCPv4 subnet id; rename one (specs/gateway.md §5.4)";
         }
       ];
 
@@ -689,7 +689,7 @@ in {
         # its stop would drop the live tables until the next change of
         # the delegation.
         router-prefix-tables = lib.mkIf hookWanted {
-          description = "Router prefix hook tables: removed when the hook is (specs/gateway.md §17)";
+          description = "Router prefix hook tables: removed when the hook is (specs/gateway.md §5.5)";
           wantedBy = ["multi-user.target"];
           restartIfChanged = false;
           serviceConfig = {

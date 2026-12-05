@@ -119,7 +119,7 @@ in {
     };
     test_gatewayRenders = {
       expr = {
-        inherit (gw1.clanServices.gateway.nat64) pool6 beacon uplinks;
+        inherit (gw1.clanServices.gateway.nat64) pool6 uplinks;
         targets = gw1.clanServices.gateway.nat64.health.targets;
         units = units gw1;
         netns = builtins.attrNames gw1.networking.ifstate.settings.namespaces;
@@ -132,8 +132,6 @@ in {
       };
       expected = {
         pool6 = "2001:db8:a1:0:64::/96";
-        # G33: `<pool6>::192.0.0.170`
-        beacon = "2001:db8:a1:0:64:0:c000:aa";
         uplinks = ["eth1"];
         targets = ["1.1.1.1" "8.8.8.8" "9.9.9.9"];
         units = ["nat64-beacon" "nat64-health" "nat64-jool"];
@@ -192,7 +190,7 @@ in {
         trustedSet = true;
       };
     };
-    # §14.5 point 3: one client's own numbers; the rest from its tier on
+    # §6.1: one client's own numbers; the rest from its tier on
     # each gateway. It leaves its tier's set and gets meters of its own.
     test_clientOverride = let
       eval = with' {
@@ -229,7 +227,7 @@ in {
         clean = true;
       };
     };
-    # §14.5 point 3: the role's settings set every gateway's limits once;
+    # §6.1: the role's settings set every gateway's limits once;
     # a machine's own setting still wins.
     test_instanceLimits = let
       eval = with' {
@@ -247,7 +245,7 @@ in {
         gw2Default = 5;
       };
     };
-    # §14.5 point 4 and 5: the stability defaults, and Jool's private
+    # §3.5, §4.2 and §3.1: the stability defaults, and Jool's private
     # IPv4 out of 10.0.0.0/8 (Cilium's native-routing CIDR).
     test_stability = {
       expr = {
@@ -314,7 +312,7 @@ in {
     };
   };
 
-  # Round G11 (specs/gateway.md §17)
+  # Round G11
   g11 = {
     # G1, G8: the follower outlives a failed start of the CLAT unit, and
     # the Jool units try again
@@ -563,7 +561,7 @@ in {
   };
 
   # Round G12: gateway steps 1 to 3 of the round-61 design
-  # (specs/gateway.md §18, specs/gateway.md)
+  # (specs/gateway.md)
   guards = {
     # the namespace's guard: two chains with policy drop, its link, the
     # gateway's own pool6 and pool4 address as the only sources out
@@ -778,7 +776,7 @@ in {
     # The CLAT starts on the first gateway and knows every beacon.
     test_clat = {
       expr = {
-        inherit (node.clanServices.gateway.clat) address pool6 beacons proxyNdp interface;
+        inherit (node.clanServices.gateway.clat) address pool6 beacons proxyNdp;
         units = units node;
         netns = builtins.attrNames node.networking.ifstate.settings.namespaces;
         forwarding = node.boot.kernel.sysctl."net.ipv6.conf.all.forwarding";
@@ -808,7 +806,6 @@ in {
           }
         ];
         proxyNdp = ["enp1s0"];
-        interface = "clat0";
         units = ["clat" "clat-follow"];
         netns = ["clat"];
         forwarding = 1;
@@ -833,25 +830,21 @@ in {
       expected = [
         {
           schemaVersion = 1;
-          clat = {
-            interface = "clat0";
-            address = "2001:db8:c::c1a7";
-          };
+          clat.interface = "clat0";
           uplinkZone = "wan";
-          gateway = false;
           offLimits = [];
         }
       ];
     };
-    # a gateway exports its uplink zone for D71 (§14.5 point 5)
+    # a gateway exports its uplink zone for D71 (§3.1)
     test_gatewayExport = {
       expr = let
         values = builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "nat-gateway" && scope.machineName == "gw1") evaled.config.exports);
       in
-        map (value: {inherit (value.nat_gateway) gateway uplinkZone;}) values;
+        map (value: {inherit (value.nat_gateway) clat uplinkZone;}) values;
       expected = [
         {
-          gateway = true;
+          clat.interface = null;
           uplinkZone = "wan";
         }
       ];

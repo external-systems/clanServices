@@ -1,12 +1,11 @@
-# A provider's NAT64 gateway for VM suites (netif-v6only,
-# k3s-clat-mapped). It is the translator of the `nat-gateway` service
+# A provider's NAT64 gateway for VM suites (netif-v6only). It is the translator of the `nat-gateway` service
 # (lib/gateway/nat64.nix), set directly: every IPv6-only proof runs the
 # service's code (specs/data-plane-contract.md DP-G5). There is no
 # fixture translator.
 #
 # eth1 faces the IPv6 clients, eth2 the IPv4 internet. `corefile` is the
 # provider's DNS64 (`v6only-host.nix`): a provider network may offer one.
-# Our own DNS64 is removed (specs/gateway.md §14.5 point 1); the services
+# Our own DNS64 is removed (specs/gateway.md G4); the services
 # never run one.
 {
   base,

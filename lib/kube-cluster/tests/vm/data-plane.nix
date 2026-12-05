@@ -23,12 +23,10 @@
 # wrappers that pass `distro`. Every distro difference is a `k3s` branch.
 {
   inputs,
+  # The nodes' underlay is declared through the netif service
+  # (specs/netif.md N14: netif proven under Cilium Kubernetes and FRR);
+  # the wrapper adds the netif instance.
   distro,
-  # "fixture": the bare IfState node fixture. "netif": the nodes'
-  # underlay is declared through the netif service (specs/netif.md N14:
-  # netif proven under Cilium Kubernetes and FRR); the wrapper adds the
-  # netif instance.
-  underlay ? "fixture",
   # The machine `router` is a second fabric spine that is no cluster
   # member: the fabric's view of the cluster's VIPs (shared-bgp ECMP,
   # node-bgp owner-only, ETP Local withdrawal). Public addresses enter
@@ -42,47 +40,34 @@
   ...
 }: let
   k3s = distro == "k3s";
-  netifUnderlay = underlay == "netif";
-  # <distro>-data-plane runs with `underlay = "netif"` (the former
-  # <distro>-data-plane-netif folded in, D78); the gateway suites that
-  # build on this body pick their own underlay
+  # the former <distro>-data-plane-netif folded in (D78)
   suiteName = "${distro}-data-plane";
-  fixture = addresses:
-    lib.optional (!netifUnderlay) (
-      import ../../../../tests/ifstate-vm.nix {
-        ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
-        inherit addresses;
-      }
-    );
-  # Python for the netif variant only. Both are empty for the fixture
-  # variant, whose test script must stay exactly as it was.
+  # the netif helpers and phase of the test script
   indent = prefix: text: lib.concatMapStringsSep "\n" (line: lib.optionalString (line != "") (prefix + line)) (lib.splitString "\n" text);
-  netifHelpers = lib.optionalString netifUnderlay (import ../../../../tests/ifstate-noop.nix);
+  netifHelpers = import ../../../../tests/ifstate-noop.nix;
   # one more phase inside the script's `try:` block
-  netifPhase = lib.optionalString netifUnderlay (
-    indent "    " ''
-      with subtest("netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)"):
-          for node in [alpha, beta]:
-              status = json.loads(node.succeed("netif-status --json"))
-              uplink = [l for l in status["links"] if l["interface"] == "eth1"]
-              assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
-              node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
-              # Cilium, FRR and the fabric own their links, routes and rules:
-              # IfState proposes no change, and a real reapply changes nothing
-              status, preview = node.execute("netif-preview")
-              print(preview)
-              if status != 0:
-                  print(node.succeed("ifstatecli --config /etc/ifstate/ifstate.yaml check 2>&1; ip -6 -d addr show | grep -B3 -A3 '/127' || true"))
-              assert status == 0, f"{node.name}: IfState would change a live cluster node:\n{preview}"
-              node.succeed("systemctl start netif-drift.service")
-              assert_ifstate_noop(node)
-          # the cluster and the fabric did not notice
-          alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=120)
-          alpha.succeed("vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null")
-          router.wait_until_succeeds("curl -sf --max-time 5 http://172.16.1.80/get | grep '\"url\"' >/dev/null", timeout=120)
-          print("NETIF_UNDER_KUBERNETES_OK")
-    ''
-  );
+  netifPhase = indent "    " ''
+    with subtest("netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)"):
+        for node in [alpha, beta]:
+            status = json.loads(node.succeed("netif-status --json"))
+            uplink = [l for l in status["links"] if l["interface"] == "eth1"]
+            assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
+            node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
+            # Cilium, FRR and the fabric own their links, routes and rules:
+            # IfState proposes no change, and a real reapply changes nothing
+            status, preview = node.execute("netif-preview")
+            print(preview)
+            if status != 0:
+                print(node.succeed("ifstatecli --config /etc/ifstate/ifstate.yaml check 2>&1; ip -6 -d addr show | grep -B3 -A3 '/127' || true"))
+            assert status == 0, f"{node.name}: IfState would change a live cluster node:\n{preview}"
+            node.succeed("systemctl start netif-drift.service")
+            assert_ifstate_noop(node)
+        # the cluster and the fabric did not notice
+        alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=120)
+        alpha.succeed("vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null")
+        router.wait_until_succeeds("curl -sf --max-time 5 http://172.16.1.80/get | grep '\"url\"' >/dev/null", timeout=120)
+        print("NETIF_UNDER_KUBERNETES_OK")
+  '';
   # RKE2 runs distinct server and agent units; k3s runs one unit on both.
   serverUnit =
     if k3s
@@ -453,12 +438,7 @@ in {
     };
   in {
     alpha = {...}: {
-      imports =
-        [commonNode]
-        ++ fixture [
-          "192.168.1.1/24"
-          "2001:db8:1::1/64"
-        ];
+      imports = [commonNode];
       environment.sessionVariables.KUBECONFIG = "/etc/rancher/${distro}/${distro}.yaml";
       environment.etc."data-plane/probes.json".text = probesJson;
       # Airgap: the workload fixture image (distro + Cilium airgap
@@ -467,12 +447,7 @@ in {
       systemd.tmpfiles.rules = rke2ImageLinks;
     };
     beta = {...}: {
-      imports =
-        [commonNode]
-        ++ fixture [
-          "192.168.1.2/24"
-          "2001:db8:1::2/64"
-        ];
+      imports = [commonNode];
       # The httpbin DaemonSet schedules on every node — preload the
       # fixture image here too (hermetic).
       services.${distro}.images = [httpbinImage];

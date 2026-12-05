@@ -46,13 +46,12 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   Python helpers (health check, CLAT follower, prefix hook) and the
   fixed names (`names.nix`). One translator, one CLAT and one router per
   machine; the services assert it. It also holds suites
-  (`tests/vm/*.nix`, registered in its `flake-module.nix`): dual WAN
-  (frozen) and the WAN link on fixtures; `netif-v6only`, `<distro>-clat`,
+  (`tests/vm/*.nix`, registered in its `flake-module.nix`): the WAN
+  link on fixtures; `netif-v6only`, `<distro>-clat`,
   `nat-gateway-kube` and `router-kube` on the services' code (the
   provider of `netif-v6only` is the service's translator, its machines
-  run the service CLAT in `provider` mode). Only `k3s-clat-mapped`
-  keeps a fixture CLAT. Our
-  own DNS64 is removed (`specs/gateway.md` G4). A new design
+  run the service CLAT in `provider` mode). No suite keeps a fixture
+  CLAT. Our own DNS64 is removed (`specs/gateway.md` G4). A new design
   question starts as a probe (a throwaway suite that prints `FINDING`
   lines) and ends as assertions in a real suite. `checks.clat-follow`
   simulates the CLAT follower's move rule under loss (round G11).
@@ -102,7 +101,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `config-clean.nix` (`test_configClean` of each service),
   `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (62 in all; `vm-test --list` counts them)
+  `flake-module.nix` (61 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`

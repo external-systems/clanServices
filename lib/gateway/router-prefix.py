@@ -196,7 +196,7 @@ def handle(text):
             "    type filter hook forward priority filter - 10;",
             f'    iifname {LANS} oifname {WAN} meta nfproto ipv6 ct direction original ip6 saddr != @delegated counter reject with icmpv6 policy-fail comment "egress source, forward"',
             "  }",
-            # §14.3: a LAN host that calls a public service address gets
+            # §3.5: a LAN host that calls a public service address gets
             # the reply through the router, also from its own zone or
             # from the backend itself; WAN clients keep their address
             "  chain hairpin {",

@@ -1,5 +1,5 @@
 # The systemd sandbox of lib/gateway's long-running helpers (the health
-# check, the CLAT follower; specs/gateway.md §17, G14). They stay root:
+# check, the CLAT follower; specs/gateway.md §5.2). They stay root:
 # `systemctl` and `ip netns exec` need it. Each unit adds the
 # capabilities it uses as `CapabilityBoundingSet`.
 {

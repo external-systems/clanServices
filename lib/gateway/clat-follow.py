@@ -1,4 +1,4 @@
-# The CLAT follower (specs/gateway.md G23, G24, §14.5 point 4).
+# The CLAT follower (specs/gateway.md G23, G24, §3.5).
 #
 # A CLAT has one pool6, so it follows one gateway. Every round the
 # follower reads the CLAT's live pool6 from Jool (its only state) and
@@ -6,7 +6,7 @@
 # is proof only when it names that gateway's own /96 (the inventory's):
 # a forged or wrong answer never moves the CLAT to an unknown prefix.
 #
-# The rule (§14.5 point 4, amended in round G11):
+# The rule (§3.5, amended in round G11):
 #   - while a beacon names the CLAT's /96 it does nothing;
 #   - the clock starts at the first round in which none names it, and
 #     only a round in which one names it again stops it. A round in
@@ -33,7 +33,7 @@ import sys
 import time
 
 WELL_KNOWN = {ipaddress.IPv4Address("192.0.0.170"), ipaddress.IPv4Address("192.0.0.171")}
-# §14.5 point 4: a candidate named its /96 in NEEDED of the last WINDOW rounds
+# §3.5: a candidate named its /96 in NEEDED of the last WINDOW rounds
 WINDOW = 10
 NEEDED = 5
 

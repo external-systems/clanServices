@@ -1,5 +1,5 @@
-# The NAT64 gateway's health check (specs/gateway.md G23, G24, §14.5
-# point 4: stability over fast failover).
+# The NAT64 gateway's health check (specs/gateway.md G23, G24, §3.5:
+# stability over fast failover).
 #
 # Every second it pings each target through the gateway's own translator
 # (the target's IPv4 address inside pool6). A round is good when `quorum`
@@ -18,7 +18,7 @@
 # runs; a beacon that does not stay up is started again at most every
 # BEACON_RETRY seconds and logged once a minute (round G11).
 #
-# pool4 (specs/gateway.md §17, G4): every POOL_EVERY rounds the check
+# pool4 (specs/gateway.md §3.4): every POOL_EVERY rounds the check
 # reads how many of pool4's ports Jool holds per protocol (its BIB
 # entries) and its session count, writes them to the state file and logs
 # a change of band (50, 80, 95 % of a protocol's ports). A full pool4
