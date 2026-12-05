@@ -18,6 +18,9 @@
 }: let
   inherit (lib) mkOption types;
   cfg = config.clanServices.netif;
+  # Longest wait in seconds between two DHCPv4 tries (dhcpcd
+  # `backoff_cutoff`, specs/netif.md N34).
+  dhcpBackoffCutoff = 16;
 
   inherit (cfg) links;
   dhcpLinks = lib.filterAttrs (_: l: l.dhcp4 || l.dhcp6) links;
@@ -243,20 +246,14 @@
     set -f
     d=${runtimeDir}
     # What a lease may route (DP-N7, DP-N8). `table`: the link's own
-    # routing table (a second WAN). `subnet`: the link keeps the lease's
-    # on-link subnet route (`dhcp.subnetRoute`). A hot-plugged link has
-    # neither.
+    # routing table (a second WAN). A hot-plugged link has none. No link
+    # keeps the lease's on-link subnet route (DP-N7).
     table=""
-    subnet=no
     # shellcheck disable=SC2154
     case "$interface" in
       ${lib.concatStrings (
       lib.mapAttrsToList (interface: l: ''
-        ${interface}) table="${toString l.policyTable}"; subnet=${
-          if l.subnetRoute
-          then "yes"
-          else "no"
-        } ;;
+        ${interface}) table="${toString l.policyTable}" ;;
       '')
       dhcpLinks
     )}*) ;;
@@ -269,7 +266,7 @@
         # server and the routers that are on this link, drop the subnet
         # route (DP-N7). Asked before the subnet route goes: a server
         # behind a relay is not on the link and gets no host route.
-        if [ "$subnet" = no ] && [ -n "$new_ip_address" ] && [ -n "$new_subnet_cidr" ] && [ "$new_subnet_cidr" != 32 ]; then
+        if [ -n "$new_ip_address" ] && [ -n "$new_subnet_cidr" ] && [ "$new_subnet_cidr" != 32 ]; then
           for host in $new_dhcp_server_identifier $new_routers; do
             case "$(ip -4 route get "$host" oif "$interface" 2>/dev/null)" in
               *" via "*) ;;
@@ -358,7 +355,7 @@
           "noipv6rs"
           "noipv4ll"
           "metric ${toString cfg.routeMetric}"
-          "backoff_cutoff ${toString cfg.dhcpBackoffCutoff}"
+          "backoff_cutoff ${toString dhcpBackoffCutoff}"
           "script ${dhcpcdScript}"
         ]
         ++ (
@@ -460,7 +457,7 @@
       "noipv4ll"
       "ipv4only"
       "metric ${toString hotplugMetric}"
-      "backoff_cutoff ${toString cfg.dhcpBackoffCutoff}"
+      "backoff_cutoff ${toString dhcpBackoffCutoff}"
       "script ${dhcpcdScript}"
     ]
   );
@@ -578,27 +575,6 @@
     done
   '';
 in {
-  options.clanServices.networking.links = mkOption {
-    readOnly = true;
-    description = ''
-      Every netif link of this machine by instance and logical name,
-      with its resolved interface name, its zone label and its kind
-      (specs/netif.md N10). Read-only: modules reference a link here
-      and never the inventory.
-    '';
-    type = types.attrsOf (
-      types.attrsOf (
-        types.submodule {
-          options = {
-            interface = mkOption {type = types.str;};
-            zone = mkOption {type = types.nullOr types.str;};
-            kind = mkOption {type = types.str;};
-          };
-        }
-      )
-    );
-  };
-
   options.clanServices.netif = {
     transaction = mkOption {
       internal = true;
@@ -652,7 +628,6 @@ in {
             default6 = mkOption {type = types.bool;};
             ra = mkOption {type = types.bool;};
             classlessRoutes = mkOption {type = types.bool;};
-            subnetRoute = mkOption {type = types.bool;};
             dhcpDns = mkOption {type = types.bool;};
             static4 = mkOption {type = types.listOf types.str;};
             static6 = mkOption {type = types.listOf types.str;};
@@ -711,11 +686,6 @@ in {
       default = 100;
       description = "Metric of every default route netif installs or lets dhcpcd install (specs/netif.md N18).";
     };
-    dhcpBackoffCutoff = mkOption {
-      type = types.ints.between 1 64;
-      default = 16;
-      description = "Longest wait in seconds between two DHCPv4 tries (dhcpcd 'backoff_cutoff', specs/netif.md N34).";
-    };
     hotplug.interfaces = mkOption {
       type = types.listOf types.str;
       default = [];
@@ -752,18 +722,6 @@ in {
               inherit interface;
               inherit (l) zone;
             }) (lib.filterAttrs (_: l: l.zone != null) links)
-          )
-        );
-        networking.links = lib.mapAttrs (_: lib.listToAttrs) (
-          lib.groupBy' (acc: entry: acc ++ [entry.value]) [] (entry: entry.instance) (
-            lib.mapAttrsToList (interface: l: {
-              inherit (l) instance;
-              value = lib.nameValuePair l.logical {
-                inherit interface;
-                inherit (l) zone kind;
-              };
-            })
-            links
           )
         );
       };
@@ -896,7 +854,6 @@ in {
     # The transaction (N51): netif-apply is ifstate.service. It applies,
     # starts DHCP, checks, and rolls back, in program order.
     (lib.mkIf cfg.transaction {
-      clanServices.networking.transaction = true;
       systemd.services = {
         ifstate.serviceConfig = {
           ExecStart = lib.mkForce "${cfg.applyCommand} ${lib.optionalString (!cfg.guard.enable) "--no-guard "}${bundle}";

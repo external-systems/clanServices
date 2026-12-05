@@ -8,6 +8,8 @@
   ip = import ../../lib/ip.nix {inherit lib;};
   baseline = import ../../lib/sysctl-baseline.nix;
   cidrLib = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
+  modeScope = import ../../lib/mode-scope.nix {inherit lib;};
+  endpointSources = import ../../lib/endpoint-sources.nix {inherit lib clanLib;};
   # Is a bare address inside one of the static CIDRs of its family?
   insideStatic = address: statics:
     lib.any (static:
@@ -178,7 +180,7 @@
           if link.defaultRoute.ipv6 != null
           then link.defaultRoute.ipv6
           else site.defaultRoute.ipv6;
-        inherit (link.dhcp) prefixDelegation classlessRoutes subnetRoute;
+        inherit (link.dhcp) prefixDelegation classlessRoutes;
         dhcpDns = link.dhcp.dns;
         guardRole =
           if link.guardRole != null
@@ -208,48 +210,12 @@
   # Exported endpoints are bare host addresses: static inventory values
   # carry prefix lengths that must be stripped before dialing.
   isV6 = addr: lib.hasInfix ":" addr;
-  stripPrefix = addr: builtins.head (lib.splitString "/" addr);
   mapOrNull = f: x:
     if x == null
     then null
     else f x;
-  firstV4 = addrs: mapOrNull stripPrefix (lib.findFirst (addr: !isV6 addr) null addrs);
-  firstV6 = addrs: mapOrNull stripPrefix (lib.findFirst isV6 null addrs);
-
-  # Endpoint discovery (D47/D51): explicit endpoint wins, then ordered
-  # peer exports (endpointSources), like routed-fabric.
-  resolveHostValue = hostItem:
-    hostItem.plain or (
-      if hostItem ? var
-      then clanLib.getPublicValue (hostItem.var // {default = "";})
-      else throw "netif: unknown peer host value: ${builtins.toJSON hostItem}"
-    );
-
-  resolveEndpoint = {
-    exports,
-    sources,
-    machineName,
-  }: let
-    hostsForSource = source: let
-      matches = lib.attrValues (
-        clanLib.selectExports (
-          scope:
-            scope.serviceName
-            == source.service
-            && scope.instanceName == source.instance
-            && scope.machineName == machineName
-        )
-        exports
-      );
-    in
-      lib.concatMap (value: value.peer.hosts or []) matches;
-    values = lib.filter (value: value != "" && value != null) (
-      map (host: lib.trim (resolveHostValue host)) (lib.concatMap hostsForSource sources)
-    );
-  in
-    if values == []
-    then null
-    else builtins.head values;
+  firstV4 = addrs: mapOrNull ip.addressFromCIDR (lib.findFirst (addr: !isV6 addr) null addrs);
+  firstV6 = addrs: mapOrNull ip.addressFromCIDR (lib.findFirst isV6 null addrs);
 
   linkOptions = {
     interface = mkOption {
@@ -432,19 +398,6 @@
         type = types.nullOr types.bool;
         default = null;
         description = "DHCPv6 on this link. Null inherits the segment default.";
-      };
-      subnetRoute = mkOption {
-        type = types.bool;
-        default = false;
-        description = ''
-          Keep the on-link route of the subnet a DHCPv4 lease names. Off
-          by default: the mask is the server's word, and a wide mask
-          (a /8) pulls every address in it onto this link. Without it
-          the link keeps host routes to the lease's server and router
-          only, and other hosts of the subnet are reached through the
-          router or a declared 'routes' entry. A link on a LAN whose
-          hosts must be reached directly opts in (DP-N7).
-        '';
       };
       classlessRoutes = mkOption {
         type = types.bool;
@@ -650,7 +603,8 @@
           Underlay policy-routing table for this link (netif owns underlay
           policy routing; routed-fabric owns fabric policy, D53). Null =
           no policy routing; gateways land in the main table. Kernel and
-          Cilium tables {0,200,201,253,254,255,2004,2005} are reserved.
+          Cilium tables {0,200,201,250,253,254,255,2004,2005} are reserved
+          (250: the edge table floor, DP-G8).
         '';
         example = 300;
       };
@@ -677,9 +631,8 @@
       description = ''
         A label for consumers such as a router module ('wan', 'lan',
         'mgmt'). netif gives it no meaning; it publishes it with the
-        link's resolved interface name in
-        'clanServices.networking.links', 'clanServices.netif.zones',
-        'clan.networkFacts' and the export (specs/netif.md N10).
+        link's resolved interface name in 'clanServices.netif.links',
+        'clanServices.netif.zones' and the export (specs/netif.md N10).
       '';
     };
     endpoint = mkOption {
@@ -828,10 +781,6 @@
             message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'dhcp.classlessRoutes' without 'dhcp.ipv4'; only a DHCPv4 lease carries those routes (N50)";
           }
           {
-            assertion = !(r.subnetRoute && !r.dhcp4);
-            message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'dhcp.subnetRoute' without 'dhcp.ipv4'; only a DHCPv4 lease names a subnet (DP-N7)";
-          }
-          {
             assertion = r.dhcpDns == null || r.dhcp4 || r.dhcp6;
             message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'dhcp.dns' without DHCP on the link; it only decides about lease DNS. Remove it, or enable 'dhcp.ipv4' or 'dhcp.ipv6' (N50)";
           }
@@ -868,7 +817,7 @@
               edge = address: let
                 prefix = lib.toInt (lib.last (lib.splitString "/" address));
                 subnet = cidrLib.parse address;
-                host = (cidrLib.parse "${stripPrefix address}/32").start;
+                host = (cidrLib.parse "${ip.addressFromCIDR address}/32").start;
               in
                 prefix < 31 && (host == subnet.start || host == subnet.end);
             in
@@ -1019,18 +968,7 @@ in {
             explicit per-machine overrides.
           '';
         };
-        modes = mkOption {
-          type = types.listOf types.str;
-          default = [];
-          example = ["developer"];
-          description = ''
-            The machine's modes this instance is active in ('default'
-            is the parent configuration; see the 'modes' service). Empty
-            means every mode. In the other modes netif renders none of
-            this instance's links; its exports, vars and facts stay
-            (specs/netif.md N4).
-          '';
-        };
+        modes = modeScope.option;
         targetHost = mkOption {
           type = types.bool;
           default = false;
@@ -1040,15 +978,6 @@ in {
             the explicit 'endpoint', then 'endpointSources', then the
             first endpoint-enabled link's static address. At most one
             netif instance per machine should set this.
-          '';
-        };
-        targetUser = mkOption {
-          type = types.str;
-          default = "root";
-          description = ''
-            SSH user prefixed to the exported deploy target. The fleet
-            sets "deploy" when the deploy key is authorized only on the
-            deploy user.
           '';
         };
         mtu = mkOption {
@@ -1126,7 +1055,8 @@ in {
         if settings.endpoint != null
         then settings.endpoint
         else
-          resolveEndpoint {
+          endpointSources.endpointFromSources {
+            who = "netif";
             inherit exports;
             sources = settings.endpointSources;
             machineName = machine.name;
@@ -1174,8 +1104,8 @@ in {
         if targetHostAddr == null
         then null
         else if isV6 targetHostAddr
-        then "${settings.targetUser}@[${targetHostAddr}]"
-        else "${settings.targetUser}@${targetHostAddr}";
+        then "root@[${targetHostAddr}]"
+        else "root@${targetHostAddr}";
 
       smallest = values:
         if values == []
@@ -1357,54 +1287,25 @@ in {
         )
         resolved
       );
-
-      exportedPrefixDelegation = r: {
-        inherit (r.prefixDelegation) enable hint;
-        assign =
-          map (a: {
-            instance =
-              if a.instance == null
-              then instanceName
-              else a.instance;
-            inherit (a) link subnet length;
-          })
-          r.prefixDelegation.assign;
-        dynamic = true;
-      };
     in {
+      # The export carries what its consumers read: routed-fabric (MTU,
+      # DHCP, addresses), kube (interface, zone, gatewayInMain, addresses).
       exports = mkExports {
-        peer.user = settings.targetUser;
         peer.hosts = hosts;
         netif = {
           schemaVersion = 1;
-          endpoint = machineEndpoint;
           mtu = minMtu;
           pathMtu = minPathMtu;
           links =
             lib.mapAttrs (_: r: {
               inherit
                 (r)
-                kind
                 interface
-                mtu
-                pathMtu
-                nameservers
-                endpoint
-                ra
                 dhcp4
-                dhcp6
-                gateway4
-                gateway6
-                routes
+                zone
                 ;
               addresses = r.static4 ++ r.static6;
               gatewayInMain = v4Default r || v6Default r;
-              defaultRoute = {
-                ipv4 = v4Default r;
-                ipv6 = v6Default r;
-              };
-              prefixDelegation = exportedPrefixDelegation r;
-              inherit (r) zone;
             })
             resolved;
         };
@@ -1419,10 +1320,7 @@ in {
         ifstateInterfaces = mkIfstateInterfaces forwarding;
         ifstateRoutes = mkIfstateRoutes config.clanServices.netif.routeMetric;
         # Mode scoping (N4): rendered only in the instance's modes.
-        inherit (config.clanServices.networking) mode;
-        active = settings.modes == [] || lib.elem mode.name settings.modes;
-        knownModes = ["default"] ++ builtins.attrNames config.clanServices.networking.modes;
-        unknownModes = builtins.filter (name: !(lib.elem name knownModes)) settings.modes;
+        active = modeScope.active config settings.modes;
       in {
         imports = [
           ../../lib/kube-cluster/network-facts.nix
@@ -1460,11 +1358,16 @@ in {
             }
           ]
           ++ linkAssertions instanceName machine.name settings.links resolved
+          # N4: the unknown-mode check; netif itself renders for
+          # NetworkManager modes too, so no manager check.
+          ++ modeScope.assertions {
+            service = "netif";
+            inherit instanceName config;
+            machineName = machine.name;
+            inherit (settings) modes;
+            managerCheck = false;
+          }
           ++ [
-            {
-              assertion = unknownModes == [];
-              message = "netif/${instanceName}: machine '${machine.name}' limits this instance to mode(s) it does not have: ${lib.concatStringsSep ", " unknownModes}. Its modes are ${lib.concatStringsSep ", " knownModes}; declare the mode in the 'modes' service or fix the name (N4)";
-            }
             {
               assertion = extraSettingsCollisions == [];
               message = "netif/${instanceName}: machine '${machine.name}' sets extraSettings that netif already renders: ${lib.concatStringsSep ", " extraSettingsCollisions}; use the link option instead";
@@ -1508,46 +1411,6 @@ in {
           _networkFacts = {
             schemaVersion = 1;
             node.name = machine.name;
-            netif.${instanceName} = {
-              endpoint = machineEndpoint;
-              mtu = minMtu;
-              pathMtu = minPathMtu;
-              links =
-                lib.mapAttrs (_: r: {
-                  inherit
-                    (r)
-                    kind
-                    interface
-                    mtu
-                    pathMtu
-                    nameservers
-                    endpoint
-                    ra
-                    dhcp4
-                    dhcp6
-                    gateway4
-                    gateway6
-                    routes
-                    ;
-                  addresses = r.static4 ++ r.static6;
-                  gatewayInMain = v4Default r || v6Default r;
-                  defaultRoute = {
-                    ipv4 = v4Default r;
-                    ipv6 = v6Default r;
-                  };
-                  prefixDelegation = exportedPrefixDelegation r;
-                  routingPolicy = r.policy;
-                  inherit (r) zone;
-                })
-                resolved;
-            };
-            graphs.underlay =
-              lib.mapAttrsToList (_: r: {
-                from = machine.name;
-                to = r.interface;
-                kind = "link";
-              })
-              resolved;
           };
         };
       };
@@ -1564,12 +1427,8 @@ in {
     nixosModule = {config, ...}: let
       # Only the instances active in this configuration's mode (N4): the
       # same NIC may belong to one instance per mode.
-      currentMode = config.clanServices.networking.mode.name;
       mine = lib.filterAttrs (_: instance: instance.roles ? default && instance.roles.default.machines ? ${machine.name}) instances;
-      activeIn = instance: let
-        inherit (instance.roles.default.machines.${machine.name}.settings) modes;
-      in
-        modes == [] || lib.elem currentMode modes;
+      activeIn = instance: modeScope.active config instance.roles.default.machines.${machine.name}.settings.modes;
       memberships = lib.filterAttrs (_: activeIn) mine;
       # Physical NICs of the instances that belong to other modes: in
       # this mode they are nobody's, and NetworkManager must not adopt
@@ -1727,7 +1586,6 @@ in {
                       mtu
                       routes
                       classlessRoutes
-                      subnetRoute
                       ;
                     # Lease DNS only from a link that owns a default route,
                     # unless declared (N50).

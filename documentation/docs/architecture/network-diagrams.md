@@ -17,13 +17,13 @@ The contract:
 - **Producer-owned, actually read-only.** Leaves use NixOS
   `readOnly = true`. The service owning each fact populates it from the
   **same resolved configuration** used for functional networking and
-  exports — `netif` writes underlay/link facts, `routed-fabric` writes
+  exports — `netif` writes the node identity (its links are in the
+  `netif` export and `clanServices.netif.links`), `routed-fabric` writes
   fabric facts, the distro services write k8s cluster facts. Wrappers and
   consumers only read; they never define or override the values. This
   complements the exports system; there is no second source of truth.
 - **Complete build-time-declared topology and policy.** Node identity;
-  `netif` links/interfaces/networks/addresses/gateways/routes/policy
-  routes/MTU/DNS/firewall trust; fabric leaf/spine/access, edge entries, stable
+  fabric leaf/spine/access, edge entries, stable
   loopbacks, per-adjacency WireGuard links, transfer prefixes, MTU,
   public endpoints, AllowedIPs, ASNs, FRR prefix policy, and
   NAT/source-return intent; and k8s cluster identity, node membership,

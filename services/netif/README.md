@@ -61,12 +61,11 @@ or tunnel addresses.
 - `peer` (standard): `peer.hosts` carries the machine endpoint first
   (explicit `endpoint`, else ordered `endpointSources` peer exports),
   then each `endpoint = true` link's static addresses (IPv4 then IPv6).
-  `peer.user` carries the SSH user. routed-fabric consumes these for
-  WireGuard endpoint discovery.
-- `netif` (custom, versioned `schemaVersion = 1`): resolved per-link
-  kind/interface/MTU/addresses/gateways/DNS plus the machine `endpoint`
-  and the effective underlay `mtu` (smallest link MTU) that routed-fabric
-  derives WireGuard MTUs from.
+  routed-fabric consumes these for WireGuard endpoint discovery.
+- `netif` (custom, versioned `schemaVersion = 1`): only what a consumer
+  reads: per link the interface, static addresses, DHCPv4, the main
+  default and the zone; the smallest `mtu` and `pathMtu`, from which
+  routed-fabric derives WireGuard MTUs.
 - `networking` (standard): instance priority 1100 (direct underlay,
   before VPN overlays).
 
@@ -94,7 +93,7 @@ Beside IfState, netif runs (`host.nix`):
   netif opens UDP 546 on DHCPv6 links itself;
 - `zone` labels a link for other modules, which read
   `clanServices.netif.zones.<zone>` (interface names) or
-  `clanServices.networking.links.<instance>.<link>`;
+  `clanServices.netif.links.<interface>`;
 - `match.path` finds a physical NIC by its udev path (a `.link` file
   renames it before IfState runs); cloud-init's network configuration
   is rejected next to netif;

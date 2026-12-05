@@ -53,8 +53,8 @@ trusted. It does not do NAT, tunnels, Wi-Fi or cluster networking: see
   that owns the IPv6 default needs `ra = true`: DHCPv6 carries no router.
 - **DHCP.** A lease sets an address and, on the link that owns the
   default route, the router. The mask of a lease is no route: the link
-  keeps host routes to the lease's server and router only, unless
-  `dhcp.subnetRoute = true`. The lease's routes only with
+  keeps host routes to the lease's server and router only. The lease's
+  routes only with
   `dhcp.classlessRoutes = true`. Never its MTU. Its DNS servers only on a
   link that owns a default route or says `dhcp.dns = true`.
 - **Spoofed sources.** In an IfState mode a packet is dropped when its
