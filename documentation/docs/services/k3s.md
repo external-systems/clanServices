@@ -23,10 +23,8 @@ semantics are distro-specific here.
   CRDs. LoadBalancer addresses come from Cilium LB-IPAM pools. Cluster
   DNS is the uniform clan-rendered CoreDNS from the bootstrap bundle
   (D46): same Corefile, same image, same behavior on every distro, with
-  `coredns.rewrites` folded in. The clan CoreDNS carries the same
-  `coredns-custom` import convention (D46 amended): day-2 custom config
-  drops in via a GitOps-managed `coredns-custom` ConfigMap. No private
-  member-facing CoreDNS is rendered in either mode — member DNS is day-2
+  `coredns.rewrites` folded in. Its Corefile imports nothing. No
+  private member-facing CoreDNS is rendered — member DNS is day-2
   (D22 amended).
 
 ## What is shared

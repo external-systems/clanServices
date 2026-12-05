@@ -425,17 +425,21 @@ in {
       };
     };
     # Mode scoping (N4): the scoped instance renders nothing in the
-    # default mode, and its facts stay.
+    # default mode, and its exports stay.
     test_scopedInstanceOnlyInItsMode = {
       expr = {
         defaultLinks = builtins.attrNames deck.clanServices.netif.links;
         defaultIfstate = builtins.attrNames deck.networking.ifstate.settings.interfaces;
-        factsStay = builtins.attrNames deck.clan.networkFacts.netif;
+        exportsStay = lib.sort builtins.lessThan (
+          lib.mapAttrsToList (scope: _: (clanLib.parseScope scope).instanceName) (
+            clanLib.selectExports (scope: scope.serviceName == "netif" && scope.machineName == "deck") evaled.config.exports
+          )
+        );
       };
       expected = {
         defaultLinks = ["enp1s0"];
         defaultIfstate = ["enp1s0"];
-        factsStay = [
+        exportsStay = [
           "home"
           "lab"
         ];

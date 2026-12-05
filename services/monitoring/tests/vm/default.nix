@@ -46,10 +46,7 @@
     }
   ];
   clusterSettings = {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     cilium.id = 1;
   };
   busyboxImage = pkgs:
@@ -174,7 +171,6 @@ in {
     modules.routed-fabric = lib.modules.importApply ../../../routed-fabric/default.nix {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
-    exportInterfaces.routed_fabric = ../../../routed-fabric/routed-fabric-interface.nix;
 
     inventory = {
       meta.domain = "test.clan";

@@ -9,7 +9,22 @@
   fabric = import ../../lib/kube-cluster/fabric.nix {inherit lib;};
   frr = import ../../lib/kube-cluster/frr.nix {inherit lib;};
   ip = import ../../lib/ip.nix {inherit lib;};
-  baseline = import ../../lib/sysctl-baseline.nix;
+  wireguard = import ../../lib/wireguard.nix;
+  endpointSources = import ../../lib/endpoint-sources.nix {inherit lib clanLib;};
+
+  # Fixed fabric constants (no member sets them):
+  # the IPv4 transfer pool of the /31 link prefixes,
+  transfer4Pool = "198.19.0.0/16";
+  # the inclusive range of allocated link ports (below the kube NodePorts),
+  portRange = {
+    start = 10000;
+    end = 29999;
+  };
+  # the underlay MTU of a member whose netif export gives none,
+  defaultUnderlayMtu = 1500;
+  # and the LoadBalancer addresses one session may carry per family with
+  # a cluster on the fabric (DP-F5 prefix limit).
+  maxServiceRoutes = 1024;
 
   pairs = values:
     lib.concatMap (
@@ -36,29 +51,9 @@
   adjacencyOptions = lib.types.submodule {
     options = {
       endpoint = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
+        type = lib.types.nullOr ip.types.address;
         default = null;
-        description = "Override the remote peer hostname or address for this adjacency.";
-      };
-      port = lib.mkOption {
-        type = lib.types.nullOr lib.types.port;
-        default = null;
-        description = "Override the allocated UDP port for this adjacency. Both ends use one port: when both set it, the values must match.";
-      };
-      underlayMtu = lib.mkOption {
-        type = lib.types.nullOr lib.types.ints.positive;
-        default = null;
-        description = "Override the smallest underlay MTU used for this adjacency. Both ends use the smaller of the two ends' overrides.";
-      };
-      timerProfile = lib.mkOption {
-        type = lib.types.nullOr (
-          lib.types.enum [
-            "site"
-            "wan"
-          ]
-        );
-        default = null;
-        description = "Override the symmetric adjacency timer profile; null selects site for equal sites and wan otherwise.";
+        description = "Override the remote peer's address for this adjacency (an IP literal: IfState resolves a name once and never again, R4).";
       };
     };
   };
@@ -87,54 +82,21 @@
         default = "198.18.0.0/17";
         description = "Member-uniform IPv4 loopback allocation pool recorded by the shared prefix generator.";
       };
-      transfer4Pool = lib.mkOption {
-        type = ip.types.ipv4Cidr;
-        default = "198.19.0.0/16";
-        description = "Member-uniform IPv4 transfer allocation pool recorded by the shared prefix generator.";
-      };
       site = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
         example = "home";
         description = "Failure-domain site label. Two members that name the same site get the fast `site` timers between them (one LAN). Every other pair, and every member that names none, gets the `wan` timers: fast timers over the internet drop a healthy peer on a second of jitter (specs/gateway.md §16.3 point 3).";
       };
-      port = lib.mkOption {
-        type = lib.types.port;
-        default = 51820;
-        description = "Base transport UDP port published in node_transport; per-adjacency ports are allocated independently.";
-      };
-      portRange = lib.mkOption {
-        type = lib.types.submodule {
-          options = {
-            start = lib.mkOption {
-              type = lib.types.port;
-              default = 10000;
-              description = "First port available to adjacency allocation.";
-            };
-            end = lib.mkOption {
-              type = lib.types.port;
-              default = 29999;
-              description = "Last port available to adjacency allocation; defaults stay below Kubernetes NodePorts.";
-            };
-          };
-        };
-        default = {};
-        description = "Member-uniform inclusive range for allocated adjacency ports.";
-      };
-      underlayMtu = lib.mkOption {
-        type = lib.types.ints.positive;
-        default = 1500;
-        description = "Underlay MTU; WireGuard MTU is this minus the dual-stack overhead with a 1280 floor.";
-      };
       endpoint = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
+        type = lib.types.nullOr ip.types.address;
         default = null;
-        description = "Reachable hostname or address without brackets or a port; null is outbound-only/NAT.";
+        description = "Reachable underlay address (an IP literal, without brackets or a port); null is outbound-only/NAT. IfState resolves a name once and never again (R4).";
       };
       endpointSources = lib.mkOption {
         type = lib.types.listOf endpointSourceOptions;
         default = [];
-        description = "Ordered peer export sources used when endpoint is null.";
+        description = "Ordered peer export sources used when endpoint is null; their first host, and their netif path MTU (else 1500), are this member's endpoint and underlay MTU.";
       };
       spines = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -155,58 +117,13 @@
         default = 8;
         description = "Maximum equal-cost paths retained for each fabric address family.";
       };
-      maxServiceRoutes = lib.mkOption {
-        type = lib.types.ints.positive;
-        default = 1024;
-        description = "The most LoadBalancer addresses a fabric session may carry in one family, when a cluster rides the fabric. It is part of each session's hard prefix limit (members, fabric origins, one pod block per node, this and a margin of 16, rounded up to a power of two, 64 at least): a neighbour that sends more is torn down alone and comes back by itself after five minutes (DP-F5). Raise it for a cluster with more LoadBalancer Services.";
-      };
       adjacencies = lib.mkOption {
         type = lib.types.attrsOf adjacencyOptions;
         default = {};
         description = "Optional per-remote adjacency overrides keyed by remote machine name.";
       };
-      firewall = {
-        openPort = lib.mkOption {
-          type = lib.types.bool;
-          default = true;
-          description = "Open allocated WireGuard UDP listen ports.";
-        };
-      };
     };
   };
-
-  resolveHostValue = host:
-    host.plain or (
-      if host ? var
-      then clanLib.getPublicValue (host.var // {default = "";})
-      else throw "routed-fabric: unsupported peer host value ${builtins.toJSON host}"
-    );
-
-  endpointFromSources = {
-    exports,
-    sources,
-    machineName,
-  }: let
-    hostsForSource = source: let
-      matches = lib.attrValues (
-        clanLib.selectExports (
-          scope:
-            scope.serviceName
-            == source.service
-            && scope.instanceName == source.instance
-            && scope.machineName == machineName
-        )
-        exports
-      );
-    in
-      lib.concatMap (value: value.peer.hosts or []) matches;
-    values = lib.filter (value: value != "" && value != null) (
-      map (host: lib.trim (resolveHostValue host)) (lib.concatMap hostsForSource sources)
-    );
-  in
-    if values == []
-    then null
-    else builtins.head values;
 
   mtuFromSources = {
     exports,
@@ -375,13 +292,8 @@
         builtins.filter (
           value: let
             facts = value.kube_cluster;
-            reference = facts.network.fabric or facts.transport;
           in
-            reference.service
-            != null
-            && reference.instance != null
-            && reference.service == "routed-fabric"
-            && reference.instance == instanceName
+            facts.network.fabric == instanceName
         )
         clusterExports
       );
@@ -413,7 +325,7 @@
     );
     poolRecordDrift =
       lib.optional (loopback4PoolRecord != ownSettings.loopback4Pool) "routed-fabric/${instanceName}: recorded loopback4Pool differs from settings; run: clan vars generate ${machine.name} --generator ${loopback4PoolGenerator} --regenerate to update the record, then regenerate ${node4Generator} to re-roll only unpinned IPv4 loopbacks"
-      ++ lib.optional (transfer4PoolRecord != ownSettings.transfer4Pool) "routed-fabric/${instanceName}: recorded transfer4Pool differs from settings; run: clan vars generate ${machine.name} --generator ${transfer4PoolGenerator} --regenerate to update the record, then regenerate each adjacency -transfer4 generator to re-roll only transfer4 prefixes";
+      ++ lib.optional (transfer4PoolRecord != transfer4Pool) "routed-fabric/${instanceName}: recorded transfer4Pool differs from settings; run: clan vars generate ${machine.name} --generator ${transfer4PoolGenerator} --regenerate to update the record, then regenerate each adjacency -transfer4 generator to re-roll only transfer4 prefixes";
     allocationPools =
       [
         {
@@ -479,9 +391,7 @@
         in
           memberSettings.loopback4Pool
           != ownSettings.loopback4Pool
-          || memberSettings.transfer4Pool != ownSettings.transfer4Pool
           || memberSettings.loopback6Pool != ownSettings.loopback6Pool
-          || memberSettings.portRange != ownSettings.portRange
       )
       memberNames;
     memberNetifExports = lib.attrValues (
@@ -503,7 +413,7 @@
     );
     privatePools = builtins.filter (pool: cidr.validV4Pool pool && lib.any (cidr.overlap pool) ["10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10"]) [
       ownSettings.loopback4Pool
-      ownSettings.transfer4Pool
+      transfer4Pool
     ];
     underlayCidrs = lib.unique (
       lib.concatMap (
@@ -654,9 +564,7 @@
     hostServiceClusters = name:
       lib.unique (
         lib.concatMap (
-          hostService:
-            lib.optionals (hostService.scrape.podPorts != []) hostService.scrape.clusters
-            ++ lib.concatMap (endpoint: endpoint.fromClusters) (lib.attrValues hostService.endpoints)
+          hostService: lib.concatMap (endpoint: endpoint.fromClusters) (lib.attrValues hostService.endpoints)
         ) (hostServicesOf name)
       );
     consumptionRoutes = name: let
@@ -755,7 +663,8 @@
       if machineSettings.endpoint != null
       then machineSettings.endpoint
       else
-        endpointFromSources {
+        endpointSources.endpointFromSources {
+          who = "routed-fabric";
           inherit exports;
           sources = machineSettings.endpointSources;
           machineName = name;
@@ -771,7 +680,7 @@
     in
       if exportedMtu != null
       then exportedMtu
-      else machineSettings.underlayMtu;
+      else defaultUnderlayMtu;
 
     mkAdjacency = remoteName: let
       remoteSettings = allMachines.${remoteName}.settings;
@@ -824,39 +733,17 @@
         then secondAddress
         else firstAddress;
       localOverride = ownSettings.adjacencies.${remoteName} or {};
-      remoteOverride = remoteSettings.adjacencies.${machine.name} or {};
-      port =
-        if (localOverride.port or null) != null
-        then localOverride.port
-        else if (remoteOverride.port or null) != null
-        then remoteOverride.port
-        else allocatedPort;
-      # R6: one port for both ends; two different overrides never meet
-      portOverrideConflict =
-        (localOverride.port or null)
-        != null
-        && (remoteOverride.port or null) != null
-        && localOverride.port != remoteOverride.port;
-      remotePort = port;
+      # R6: one allocated port for both ends
+      port = allocatedPort;
       endpointHost =
         if (localOverride.endpoint or null) != null
         then localOverride.endpoint
         else endpointOf remoteName;
-      endpoint = endpointString endpointHost remotePort;
-      # R6: an override on either end binds both ends (the smaller wins),
-      # so the two ends of one tunnel never differ in MTU
-      mtuOverrides = builtins.filter (mtu: mtu != null) [
-        (localOverride.underlayMtu or null)
-        (remoteOverride.underlayMtu or null)
-      ];
-      underlayMtu =
-        if mtuOverrides != []
-        then lib.foldl' lib.min (builtins.head mtuOverrides) mtuOverrides
-        else lib.min (underlayMtuOf machine.name) (underlayMtuOf remoteName);
+      endpoint = endpointString endpointHost port;
+      # R6: both ends take the smaller underlay MTU, so the two ends of
+      # one tunnel never differ in MTU
+      underlayMtu = lib.min (underlayMtuOf machine.name) (underlayMtuOf remoteName);
       mtu = fabric.adjacencyMtu underlayMtu;
-      # No option widens a link contract (DP-F9): the contract is the
-      # routes of both ends, nothing an operator adds per adjacency.
-      extraRoutes = frr.emptyRoutes;
       localEndpointHost = endpointOf machine.name;
       localFamily = endpointFamily localEndpointHost;
       remoteFamily = endpointFamily endpointHost;
@@ -865,25 +752,15 @@
       hostnameEndpoint =
         (localEndpointHost != null && localFamily == null)
         || (endpointHost != null && remoteFamily == null);
+      # one site: the fast timers; every other pair: the wan timers
       timerProfile =
-        if (localOverride.timerProfile or null) != null
-        then localOverride.timerProfile
-        else if (remoteOverride.timerProfile or null) != null
-        then remoteOverride.timerProfile
-        else if ownSettings.site != null && ownSettings.site == remoteSettings.site
+        if ownSettings.site != null && ownSettings.site == remoteSettings.site
         then "site"
         else "wan";
-      timerOverrideConflict =
-        (localOverride.timerProfile or null)
-        != null
-        && (remoteOverride.timerProfile or null) != null
-        && localOverride.timerProfile != remoteOverride.timerProfile;
       remoteRole = roleFor roles remoteName;
-      importRoutes = frr.mergeRoutes [
-        importBase
-        extraRoutes
-      ];
-      importBase =
+      # No option widens a link contract (DP-F9): the contract is the
+      # routes of both ends, nothing an operator adds per adjacency.
+      importRoutes =
         if ownRole == "spine" && remoteRole == "spine"
         then spineTransitRoutes
         else if ownRole == "spine"
@@ -898,16 +775,12 @@
             ];
           }
         else consumptionRoutes machine.name;
-      export = frr.mergeRoutes [
-        (
-          if ownRole == "spine" && remoteRole == "spine"
-          then spineTransitRoutes
-          else if ownRole == "spine"
-          then consumptionRoutes remoteName
-          else localRoutes
-        )
-        extraRoutes
-      ];
+      export =
+        if ownRole == "spine" && remoteRole == "spine"
+        then spineTransitRoutes
+        else if ownRole == "spine"
+        then consumptionRoutes remoteName
+        else localRoutes;
       # D73 (link contract): `import` is what the peer may announce on
       # this link, and so every source it may send; `export` is what it
       # is sent routes for, and so every destination it may address.
@@ -943,7 +816,6 @@
         hostnameEndpoint
         key
         keyGenerator
-        portOverrideConflict
         linkLocal
         mtu
         name
@@ -955,7 +827,6 @@
         transfer4Generator
         transfer6Generator
         sources
-        timerOverrideConflict
         timerProfile
         underlayMtu
         ;
@@ -980,7 +851,7 @@
           + lib.length kubernetesMachines
           + (
             if kubernetesMachines != []
-            then ownSettings.maxServiceRoutes
+            then maxServiceRoutes
             else 0
           )
           + 16;
@@ -1065,7 +936,7 @@
     # every WireGuard link of this member
     wireguardLinks = map (adjacency: {inherit (adjacency) name port portGenerator key;}) adjacencies;
     ownAsn = asnOf machine.name;
-    poolsValid = cidr.validV4Pool ownSettings.loopback4Pool && cidr.validV4Pool ownSettings.transfer4Pool;
+    poolsValid = cidr.validV4Pool ownSettings.loopback4Pool && cidr.validV4Pool transfer4Pool;
     allocationMembershipErrors =
       if !poolsValid
       then []
@@ -1089,7 +960,7 @@
         memberNames
         ++ lib.concatMap (
           adjacency:
-            lib.optional (!cidr.contains ownSettings.transfer4Pool adjacency.prefixes.ipv4) "${adjacency.key}/transfer4=${adjacency.prefixes.ipv4} outside transfer4Pool=${ownSettings.transfer4Pool}; run: clan vars generate <newer-machine> --generator ${adjacency.transfer4Generator} --regenerate"
+            lib.optional (!cidr.contains transfer4Pool adjacency.prefixes.ipv4) "${adjacency.key}/transfer4=${adjacency.prefixes.ipv4} outside transfer4Pool=${transfer4Pool}; run: clan vars generate <newer-machine> --generator ${adjacency.transfer4Generator} --regenerate"
             ++ lib.optional (!cidr.contains "${ulaBase}:1::/64" adjacency.prefixes.ipv6) "${adjacency.key}/transfer6=${adjacency.prefixes.ipv6} outside ${ulaBase}:1::/64; run: clan vars generate <newer-machine> --generator ${adjacency.transfer6Generator} --regenerate"
         )
         adjacencies;
@@ -1143,8 +1014,6 @@
     listenPorts = map (link: link.port) wireguardLinks;
     addressFamilyMismatches = builtins.filter (adjacency: adjacency.addressFamilyMismatch) adjacencies;
     hostnameEndpoints = builtins.filter (adjacency: adjacency.hostnameEndpoint) adjacencies;
-    portOverrideConflicts = builtins.filter (adjacency: adjacency.portOverrideConflict) adjacencies;
-    timerOverrideConflicts = builtins.filter (adjacency: adjacency.timerOverrideConflict) adjacencies;
 
     # D58/D72: routed-fabric is the native transport — every adjacency
     # WireGuard interface is a datapath interface keyed by its Linux
@@ -1175,9 +1044,6 @@
       node_transport = {
         schemaVersion = 1;
         inherit (ownAddress) ipv4 ipv6;
-        inherit (ownSettings) port;
-        service = "routed-fabric";
-        instance = instanceName;
         asn = ownAsn;
         interfaces = transportInterfaces;
         # DP-S1: a source in the fabric's pools is true on a fabric link
@@ -1187,35 +1053,9 @@
         # Service source
         inherit (ownSettings) access;
         inherit directRoutingDevice;
-        endpoint = endpointString (endpointOf machine.name) ownSettings.port;
-        native.routeExchange = "local-router";
-      };
-      routed_fabric = {
-        schemaVersion = 1;
-        asn = ownAsn;
-        inherit (ownAddress) ipv4 ipv6;
-        inherit (ownSettings) access;
-        topology = ownRole;
-        loopback = loopbackName;
-        adjacencies = lib.listToAttrs (
-          map (adjacency: {
-            name = adjacency.remoteName;
-            value = {
-              inherit
-                (adjacency)
-                allowedIPs
-                endpoint
-                mtu
-                name
-                port
-                prefixes
-                timerProfile
-                ;
-              inherit (adjacency.local) ipv4 ipv6;
-            };
-          })
-          adjacencies
-        );
+        # the bare underlay address edge dials (no port: every link
+        # has its own allocated port)
+        endpoint = endpointOf machine.name;
       };
     };
 
@@ -1241,12 +1081,6 @@
             default = throw "routed-fabric/${instanceName}: missing public key of '${link.remoteName}' for ${link.key} (${link.keyGenerator}); run: clan vars generate ${link.remoteName} --generator ${link.keyGenerator}";
           }
         );
-      # The netif link hardening (N47) on every WireGuard link of the
-      # fabric: no redirect, no source route, no router advertisement
-      linkSysctl = {
-        ipv4 = baseline.everyLink4;
-        ipv6 = baseline.everyLink6 // {accept_ra = 0;};
-      };
       portScript = ''
         python3 - <<'PY'
         import os
@@ -1254,47 +1088,18 @@
         from pathlib import Path
 
         out = Path(os.environ["out"])
-        start = ${toString ownSettings.portRange.start}
-        end = ${toString ownSettings.portRange.end}
+        start = ${toString portRange.start}
+        end = ${toString portRange.end}
         if start > end:
             raise ValueError("portRange.start must not exceed portRange.end")
         port = start + secrets.randbelow(end - start + 1)
         (out / "port").write_text(f"{port}\n")
         PY
       '';
-      # The shared secret of one link's two ends
-      pskGenerator = {
-        share = true;
-        files.psk = {
-          owner = "root";
-          group = "root";
-          mode = "0400";
-          restartUnits = ["ifstate.service"];
-        };
-        runtimeInputs = [pkgs.wireguard-tools];
-        script = ''
-          wg genpsk > "$out"/psk
-        '';
-      };
-      # A WireGuard key pair: the private key is deployed, the public one
-      # is read by the other end at evaluation
-      keyPairGenerator = {
-        files.privatekey = {
-          owner = "root";
-          group = "root";
-          mode = "0400";
-          restartUnits = ["ifstate.service"];
-        };
-        files.publickey = {
-          secret = false;
-          deploy = false;
-        };
-        runtimeInputs = [pkgs.wireguard-tools];
-        script = ''
-          wg genkey > "$out"/privatekey
-          wg pubkey < "$out"/privatekey > "$out"/publickey
-        '';
-      };
+      # The shared secret of one link's two ends, and a key pair (the
+      # private key is deployed, the public one is read by the other end)
+      pskGenerator = wireguard.pskGenerator pkgs;
+      keyPairGenerator = wireguard.keyPairGenerator pkgs;
       ifstateInterfaces =
         {
           ${loopbackName} = {
@@ -1335,7 +1140,9 @@
               # baseline (N47) on the link itself, so IfState restores
               # it on every apply. No `rp_filter`: the design does not
               # lean on it (I11), and a value set here does not hold.
-              sysctl = linkSysctl;
+              # the netif link hardening (N47): no redirect, no source
+              # route, no router advertisement
+              sysctl = wireguard.linkSysctl;
               wireguard = {
                 private_key = privateKeyOf adjacency;
                 listen_port = adjacency.port;
@@ -1370,8 +1177,6 @@
           preference = 4294967000;
         })
         contractCidrs;
-      ifstateRoutes = unreachableRoutes;
-      ifstateRules = [];
       # DP-K24 (specs/host-services.md §4): what this machine offers to
       # a cluster's pods, when it is a member and no node of it. One row
       # per endpoint: the cluster's pod CIDRs, the port, on the fabric
@@ -1386,7 +1191,7 @@
                 );
                 rule = family: ranges:
                   lib.optionalString (ranges != [] && interfaceNames != []) ''
-                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } ${endpoint.protocol} dport ${toString endpoint.port} accept
+                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } tcp dport ${toString endpoint.port} accept
                   '';
               in
                 rule "ip" (builtins.filter (range: range != null && !(isV6 range)) pods) + rule "ip6" (builtins.filter (range: range != null && isV6 range) pods)
@@ -1431,7 +1236,7 @@
       portRangeConflicts =
         builtins.filter (
           range:
-            ownSettings.portRange.start <= range.end && range.start <= ownSettings.portRange.end
+            portRange.start <= range.end && range.start <= portRange.end
         ) (
           reservedPortRanges
           ++ lib.optional (isKubernetes machine.name) {
@@ -1498,7 +1303,6 @@
       v6Of = builtins.filter isV6;
       # F: the fabric's own addresses, its pools (A5: a pinned
       # loopback lies in its pool)
-      fabricAddresses = fabricPools;
       quoted = names: "{ ${lib.concatMapStringsSep ", " (name: ''"${name}"'') names} }";
       nftSet = name: family: elements: ''
         set ${name} {
@@ -1510,7 +1314,6 @@
           ${lib.optionalString (elements != []) "elements = { ${lib.concatStringsSep ", " elements} }"}
         }
       '';
-      contractLinks = adjacencies;
       localLinks = ["lo" loopbackName "cilium*" "lxc*"];
       podLinks = ["cilium*" "lxc*"];
       declaredInside = config.clan.networkFacts.fabricInside;
@@ -1557,8 +1360,8 @@
         '';
       };
       guardTable = ''
-        ${nftSet "fabric4" "4" fabricAddresses."4"}
-        ${nftSet "fabric6" "6" fabricAddresses."6"}
+        ${nftSet "fabric4" "4" fabricPools."4"}
+        ${nftSet "fabric6" "6" fabricPools."6"}
         ${nftSet "contract4" "4" (v4Of contractCidrs)}
         ${nftSet "contract6" "6" (v6Of contractCidrs)}
         ${lib.concatMapStrings (adjacency: ''
@@ -1575,11 +1378,11 @@
               accept
             }
           '')
-          contractLinks}
+          adjacencies}
         chain ingress {
           type filter hook prerouting priority raw; policy accept;
-          ${lib.optionalString (contractLinks != []) ''
-          iifname vmap { ${lib.concatMapStringsSep ", " (adjacency: ''"${adjacency.name}" : goto link_${adjacency.name}'') contractLinks} }
+          ${lib.optionalString (adjacencies != []) ''
+          iifname vmap { ${lib.concatMapStringsSep ", " (adjacency: ''"${adjacency.name}" : goto link_${adjacency.name}'') adjacencies} }
         ''}
           iifname ${quoted localLinks} accept
           ip saddr @fabric4 counter drop comment "fabric source from outside the fabric"
@@ -1686,14 +1489,14 @@
               message = lib.concatStringsSep "\n" poolRecordDrift;
             }
             {
-              assertion = cidr.validV4Pool ownSettings.loopback4Pool && cidr.validV4Pool ownSettings.transfer4Pool;
-              message = "routed-fabric/${instanceName}: loopback4Pool and transfer4Pool must be canonical IPv4 CIDRs with host bits clear and at least four addresses";
+              assertion = cidr.validV4Pool ownSettings.loopback4Pool;
+              message = "routed-fabric/${instanceName}: loopback4Pool must be a canonical IPv4 CIDR with host bits clear and at least four addresses";
             }
             {
               assertion = unequalPoolMembers == [];
               message = "routed-fabric/${instanceName}: allocation settings differ on ${
                 lib.concatStringsSep ", " unequalPoolMembers
-              }; set loopback4Pool, transfer4Pool, and portRange identically on every member";
+              }; set loopback4Pool and loopback6Pool identically on every member";
             }
             {
               assertion = internalPoolOverlaps == [];
@@ -1714,12 +1517,12 @@
               }); move the conflicting prefix or set loopback4Pool/transfer4Pool away from it; a deliberate ULA renumber requires: clan vars generate ${machine.name} --generator ${ulaGenerator} --regenerate";
             }
             {
-              assertion = ownSettings.portRange.start <= ownSettings.portRange.end;
+              assertion = portRange.start <= portRange.end;
               message = "routed-fabric/${instanceName}: portRange.start must not exceed portRange.end; set an inclusive range such as 10000–29999 on every member";
             }
             {
               assertion = portRangeConflicts == [];
-              message = "routed-fabric/${instanceName}: portRange ${toString ownSettings.portRange.start}-${toString ownSettings.portRange.end} overlaps reserved or Kubernetes NodePort ranges; set a disjoint member-uniform portRange";
+              message = "routed-fabric/${instanceName}: portRange ${toString portRange.start}-${toString portRange.end} overlaps reserved or Kubernetes NodePort ranges; set a disjoint member-uniform portRange";
             }
             {
               assertion = explicitAddressOverlaps == [];
@@ -1817,18 +1620,6 @@
                 lib.concatMapStringsSep ", " (adjacency: adjacency.key) hostnameEndpoints
               } uses a hostname. IfState resolves a WireGuard endpoint name once, when it applies, drops the endpoint when DNS fails at that moment, and never resolves it again, so after a power cut or a DNS outage the adjacency stays down until someone reapplies. Give the side with a fixed address its IP literal; a side whose address changes (dynamic DNS) sets endpoint = null and dials out to the fixed side.";
             }
-            {
-              assertion = portOverrideConflicts == [];
-              message = "routed-fabric/${instanceName}: both ends of an adjacency listen on one port; adjacencies.<remote>.port differs on the two ends of ${
-                lib.concatMapStringsSep ", " (adjacency: adjacency.key) portOverrideConflicts
-              }: set it on one end, or the same value on both";
-            }
-            {
-              assertion = timerOverrideConflicts == [];
-              message = "routed-fabric/${instanceName}: both sides of an adjacency must select the same timerProfile; conflicting ${
-                lib.concatMapStringsSep ", " (adjacency: adjacency.key) timerOverrideConflicts
-              }";
-            }
           ];
 
         clan = {
@@ -1877,7 +1668,7 @@
                   secret = false;
                   deploy = false;
                 };
-                validation.pool = ownSettings.transfer4Pool;
+                validation.pool = transfer4Pool;
                 runtimeInputs = [pkgs.python3];
                 script = ''
                   python3 - <<'PY'
@@ -1885,7 +1676,7 @@
                   from pathlib import Path
 
                   out = Path(os.environ["out"])
-                  (out / "pool").write_text("${ownSettings.transfer4Pool}\n")
+                  (out / "pool").write_text("${transfer4Pool}\n")
                   PY
                 '';
               };
@@ -1967,8 +1758,8 @@
                         deploy = false;
                       };
                       validation = {
-                        portStart = toString ownSettings.portRange.start;
-                        portEnd = toString ownSettings.portRange.end;
+                        portStart = toString portRange.start;
+                        portEnd = toString portRange.end;
                       };
                       runtimeInputs = [pkgs.python3];
                       script = portScript;
@@ -2144,8 +1935,8 @@
           ifstate.settings = {
             interfaces = ifstateInterfaces;
             routing = {
-              routes = ifstateRoutes;
-              rules = ifstateRules;
+              routes = unreachableRoutes;
+              rules = [];
             };
             sysctl_conf = lib.mkIf forwarding ''
               net.ipv4.ip_forward = 1
@@ -2158,7 +1949,7 @@
             content = guardTable;
           };
           firewall = {
-            allowedUDPPorts = lib.optionals ownSettings.firewall.openPort listenPorts;
+            allowedUDPPorts = listenPorts;
             # D73 (I9): BGP and BFD of a link answer that link's peer
             # address only, sent to this end's address on the link. BFD
             # is single hop (port 3784, TTL 255). No `ttl-security` on
@@ -2307,10 +2098,8 @@ in {
         "host_service"
       ];
       out = [
-        "networking"
         "peer"
         "node_transport"
-        "routed_fabric"
       ];
     };
   };

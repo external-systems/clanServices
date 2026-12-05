@@ -37,7 +37,7 @@ decides anything.
 | Instance settings | `provider.package`, `provider.args` (never secrets), `provider.credentials` (clan var names), `addresses` (v4 /32, v6 /64), candidate order, hysteresis seconds. |
 | Per candidate | `target`: the provider's name or id for that server. It is account data: it comes from the private values repo through the fleet repo, never from this repo. |
 | Eval assertions | All candidates of an instance share one provider (hcloud addresses may move between locations; Robot's rule is not documented in its API). Candidates are members of the cluster that consumes the export and borders of the `edge` instance that holds the entry. A border's uplink is NOT a Cilium device (`specs/edge-ecmp.md` §4). No host address is needed on a candidate. |
-| Export | `floating_ip` (schema version 1): `addresses`, `subnets`, `candidates`, `provider`. The kube services render a `floating` pool from it; the pool is public (T16: `externalTrafficPolicy: Local`). |
+| Export | `floating_ip` (schema version 1): `lease` and `candidates`, all a cluster reads: the kube services render the Lease and give the candidate nodes the right to it. The address is an `edge` entry of kind `floating`, never a kube pool. |
 | Secrets | The provider token (a shared clan var, prompted once) and a small kubeconfig with rights to one Lease and node status only (clan owns bootstrap kubeconfigs, D35). Files only on candidates, given to the provider by systemd `LoadCredential`. Never in the store, never in `args`. |
 
 ## 4. The decider

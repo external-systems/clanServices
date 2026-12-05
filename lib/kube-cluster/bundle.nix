@@ -4,7 +4,7 @@
 # the artifact flake's committed Cilium base manifest (imported with the
 # pure-Nix YAML subset parser — zero IFD, D26) merged with per-cluster
 # variation in kubenix's typed resource tree, plus the clan-rendered CRs
-# (CiliumPodIPPool, CiliumLoadBalancerIPPool, coredns-custom ConfigMap).
+# (CiliumPodIPPool, CiliumLoadBalancerIPPool, the clan CoreDNS).
 #
 # Per-cluster variation lands as module merges over the imported objects:
 # the cilium-config ConfigMap data, the agent/operator KUBERNETES_SERVICE_*
@@ -21,7 +21,6 @@
   yaml = import ./yaml.nix {inherit lib;};
   bgpLib = import ./bgp.nix {inherit lib;};
   meshLib = import ./mesh.nix {inherit lib;};
-  hostServices = import ./host-services.nix {inherit lib;};
 
   boolStr = b:
     if b
@@ -585,11 +584,7 @@ in rec {
   # connections and their replies pass). It is the guard on a link that
   # is a Cilium device, where eBPF hands a packet to a local pod before
   # netfilter sees it (probe P1). Probe P2 proved this exact object.
-  mkOutsidePolicyResource = {
-    manifestLabels,
-    # DP-K20: the members that scrape pods directly, as /32 and /128
-    podScrapers ? [],
-  }: {
+  mkOutsidePolicyResource = {manifestLabels}: {
     metadata.labels = manifestLabels;
     spec = {
       description = "No pod takes traffic from outside the cluster unless it, or its namespace, is labelled ${outsideLabel.key}=${outsideLabel.value}.";
@@ -609,28 +604,9 @@ in rec {
         ingress = false;
         egress = false;
       };
-      # With a scraper the guard names every address but the
-      # scrapers'; `clan-scrape-pods` and `clan-scrape-ports` then
-      # narrow them. The three are rendered together or not at all: the
-      # exception alone opens every pod to the scraper
+      # No exception: a scraper reads node ports, never a pod
       # (specs/host-services.md §3).
-      ingressDeny =
-        if podScrapers == []
-        then [{fromEntities = ["world"];}]
-        else [
-          {
-            fromCIDRSet = [
-              {
-                cidr = "0.0.0.0/0";
-                except = builtins.filter (range: !(lib.hasInfix ":" range)) podScrapers;
-              }
-              {
-                cidr = "::/0";
-                except = builtins.filter (lib.hasInfix ":") podScrapers;
-              }
-            ];
-          }
-        ];
+      ingressDeny = [{fromEntities = ["world"];}];
     };
   };
 
@@ -650,10 +626,6 @@ in rec {
   #     limits (a NAT64 translator's /96, a router's zones that are no
   #     part of the fabric). A pod with the host's network is the host,
   #     not a pod: it is not selected.
-  #   - clan-scrape-pods, clan-scrape-ports (DP-K20): with a member
-  #     that scrapes pods, only pods labelled `clan.lol/scrape=true` (or
-  #     in a namespace so labelled) answer it, on the declared ports
-  #     only; no UDP, no ping;
   #   - clan-host-service-<name> (DP-K24): no pod reaches a host
   #     service unless its NAMESPACE is labelled `clan.lol/to-<name>=allow`
   #     (a pod label alone does not pass: whoever may create a pod could
@@ -662,96 +634,22 @@ in rec {
     manifestLabels,
     outsidePolicy ? true,
     offLimits ? [],
-    podScrapers ? [],
-    podPorts ? [],
-    # [{ name; port; protocol; onNode; address = { ipv4; ipv6; }; }]
+    # [{ name; port; onNode; address = { ipv4; ipv6; }; }] (TCP)
     hostEndpoints ? [],
   }: let
     noDeny = {
       ingress = false;
       egress = false;
     };
-    scraping = outsidePolicy && podScrapers != [];
   in
-    lib.optional outsidePolicy ({name = "clan-outside-to-pods";}
-      // mkOutsidePolicyResource {
-        inherit manifestLabels;
-        podScrapers = lib.optionals scraping podScrapers;
-      })
-    ++ lib.optionals scraping [
-      {
-        name = "clan-scrape-pods";
-        metadata.labels = manifestLabels;
-        spec = {
-          description = "A scraper reaches only pods labelled clan.lol/scrape=true (pod or namespace).";
-          endpointSelector.matchExpressions = [
-            {
-              key = "clan.lol/scrape";
-              operator = "NotIn";
-              values = ["true"];
-            }
-            {
-              key = "io.cilium.k8s.namespace.labels.clan.lol/scrape";
-              operator = "NotIn";
-              values = ["true"];
-            }
-          ];
-          enableDefaultDeny = noDeny;
-          ingressDeny = [{fromCIDR = podScrapers;}];
-        };
-      }
-      {
-        name = "clan-scrape-ports";
-        metadata.labels = manifestLabels;
-        spec = {
-          description = "A scraper reaches only the declared pod ports.";
-          endpointSelector = {};
-          enableDefaultDeny = noDeny;
-          ingressDeny = [
-            {
-              fromCIDR = podScrapers;
-              toPorts = [
-                {
-                  ports =
-                    hostServices.outsidePorts podPorts
-                    ++ [
-                      {
-                        port = "1";
-                        endPort = 65535;
-                        protocol = "UDP";
-                      }
-                    ];
-                }
-              ];
-            }
-            {
-              fromCIDR = podScrapers;
-              icmps = [
-                {
-                  fields = [
-                    {
-                      type = 8;
-                      family = "IPv4";
-                    }
-                    {
-                      type = 128;
-                      family = "IPv6";
-                    }
-                  ];
-                }
-              ];
-            }
-          ];
-        };
-      }
-    ]
+    lib.optional outsidePolicy ({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels;})
     ++ map (endpoint: let
       ports = [
         {
           ports = [
             {
               port = toString endpoint.port;
-              protocol = lib.toUpper endpoint.protocol;
+              protocol = "TCP";
             }
           ];
         }
@@ -1445,10 +1343,10 @@ in rec {
     # D70: the number of machines in the cluster; CoreDNS spreads over
     # two nodes when there are two.
     memberCount ? 1,
-    # null or { asns, members, sharedBgpPoolNames, nodeBgpPoolNames,
-    # advertiseClusterIPs } — the D9 revised BGP v2 resource set.
-    # Rendered iff node-bgp/shared-bgp pools exist (§6.12).
-    bgp ? null,
+    # { asns, hostAsns, members, sharedBgpPoolNames, nodeBgpPoolOwners,
+    # advertiseClusterIPs } — the D9 revised BGP v2 resource set, always
+    # rendered (every cluster has its fabric pool, D83).
+    bgp,
     # The resolved ClusterMesh facts (mesh.nix resolve, D60): placement,
     # exposure, replicas, VIPs, published endpoints, and peer configs.
     # Always non-null — every cluster runs the apiserver from first boot.
@@ -1688,12 +1586,9 @@ in rec {
             sources = serviceSources;
             pools = admissionPools;
           })
-          # D9: the BGP v2 resource set — iff shared-bgp pools exist
-          # (the enable-bgp-control-plane flag consistency is validated
-          # post-merge in validateBundle).
-          ++ lib.optional (bgp != null) (
-            bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp)
-          )
+          # D9: the BGP v2 resource set (the enable-bgp-control-plane
+          # flag consistency is validated post-merge in validateBundle).
+          ++ [(bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))]
         );
       };
     };

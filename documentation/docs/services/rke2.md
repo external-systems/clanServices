@@ -28,9 +28,7 @@ comes from the private library.
   Cilium LB-IPAM pools.
   Cluster DNS (D46): the uniform clan-rendered CoreDNS from the
   bootstrap bundle serves `cluster.local` — Service pinned to the derived
-  clusterDNS IP, `coredns.rewrites` folded into its Corefile, with the
-  built-in `coredns-custom` import seam for day-2 custom config (D46
-  amended). No
+  clusterDNS IP, `coredns.rewrites` folded into its Corefile; the Corefile imports nothing. No
   private member-facing CoreDNS is rendered — member DNS
   is day-2 (D22 amended).
 - **PKI sync is non-destructive**: a later, different CA set is staged, never copied into the live TLS directory.

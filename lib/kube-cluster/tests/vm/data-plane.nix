@@ -10,8 +10,6 @@
 #     Cilium/FRR sessions, seen by a fabric spine outside the cluster,
 #   - ETP-Local withdrawal: when beta dies, shared VIPs stay reachable via
 #     alpha and beta's node-owned VIPs withdraw,
-#   - floating-pool documented blackhole window (D8): no controller in the
-#     VM, so the floating VIP dies with its holding node,
 #   - firewall positive (LB port and BGP on the fabric link) AND
 #     negative (unexposed ports and the LB port on the untrusted underlay),
 #   - hermetic: all images preloaded (distro airgap + artifact-flake Cilium
@@ -25,12 +23,10 @@
 # wrappers that pass `distro`. Every distro difference is a `k3s` branch.
 {
   inputs,
+  # The nodes' underlay is declared through the netif service
+  # (specs/netif.md N14: netif proven under Cilium Kubernetes and FRR);
+  # the wrapper adds the netif instance.
   distro,
-  # "fixture": the bare IfState node fixture. "netif": the nodes'
-  # underlay is declared through the netif service (specs/netif.md N14:
-  # netif proven under Cilium Kubernetes and FRR); the wrapper adds the
-  # netif instance.
-  underlay ? "fixture",
   # The machine `router` is a second fabric spine that is no cluster
   # member: the fabric's view of the cluster's VIPs (shared-bgp ECMP,
   # node-bgp owner-only, ETP Local withdrawal). Public addresses enter
@@ -44,47 +40,34 @@
   ...
 }: let
   k3s = distro == "k3s";
-  netifUnderlay = underlay == "netif";
-  # <distro>-data-plane runs with `underlay = "netif"` (the former
-  # <distro>-data-plane-netif folded in, D78); the gateway suites that
-  # build on this body pick their own underlay
+  # the former <distro>-data-plane-netif folded in (D78)
   suiteName = "${distro}-data-plane";
-  fixture = addresses:
-    lib.optional (!netifUnderlay) (
-      import ../../../../tests/ifstate-vm.nix {
-        ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
-        inherit addresses;
-      }
-    );
-  # Python for the netif variant only. Both are empty for the fixture
-  # variant, whose test script must stay exactly as it was.
+  # the netif helpers and phase of the test script
   indent = prefix: text: lib.concatMapStringsSep "\n" (line: lib.optionalString (line != "") (prefix + line)) (lib.splitString "\n" text);
-  netifHelpers = lib.optionalString netifUnderlay (import ../../../../tests/ifstate-noop.nix);
+  netifHelpers = import ../../../../tests/ifstate-noop.nix;
   # one more phase inside the script's `try:` block
-  netifPhase = lib.optionalString netifUnderlay (
-    indent "    " ''
-      with subtest("netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)"):
-          for node in [alpha, beta]:
-              status = json.loads(node.succeed("netif-status --json"))
-              uplink = [l for l in status["links"] if l["interface"] == "eth1"]
-              assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
-              node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
-              # Cilium, FRR and the fabric own their links, routes and rules:
-              # IfState proposes no change, and a real reapply changes nothing
-              status, preview = node.execute("netif-preview")
-              print(preview)
-              if status != 0:
-                  print(node.succeed("ifstatecli --config /etc/ifstate/ifstate.yaml check 2>&1; ip -6 -d addr show | grep -B3 -A3 '/127' || true"))
-              assert status == 0, f"{node.name}: IfState would change a live cluster node:\n{preview}"
-              node.succeed("systemctl start netif-drift.service")
-              assert_ifstate_noop(node)
-          # the cluster and the fabric did not notice
-          alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=120)
-          alpha.succeed("vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null")
-          router.wait_until_succeeds("curl -sf --max-time 5 http://172.16.1.80/get | grep '\"url\"' >/dev/null", timeout=120)
-          print("NETIF_UNDER_KUBERNETES_OK")
-    ''
-  );
+  netifPhase = indent "    " ''
+    with subtest("netif under a live cluster: status, drift watch, a reapply that changes nothing (N14)"):
+        for node in [alpha, beta]:
+            status = json.loads(node.succeed("netif-status --json"))
+            uplink = [l for l in status["links"] if l["interface"] == "eth1"]
+            assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
+            node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
+            # Cilium, FRR and the fabric own their links, routes and rules:
+            # IfState proposes no change, and a real reapply changes nothing
+            status, preview = node.execute("netif-preview")
+            print(preview)
+            if status != 0:
+                print(node.succeed("ifstatecli --config /etc/ifstate/ifstate.yaml check 2>&1; ip -6 -d addr show | grep -B3 -A3 '/127' || true"))
+            assert status == 0, f"{node.name}: IfState would change a live cluster node:\n{preview}"
+            node.succeed("systemctl start netif-drift.service")
+            assert_ifstate_noop(node)
+        # the cluster and the fabric did not notice
+        alpha.wait_until_succeeds("kubectl get nodes --no-headers | grep -c ' Ready ' | grep -x 2 >/dev/null", timeout=120)
+        alpha.succeed("vtysh -c 'show bgp summary json' | jq -e '[.. | objects | select(has(\"state\")) | .state] | length > 0 and all(. == \"Established\")' >/dev/null")
+        router.wait_until_succeeds("curl -sf --max-time 5 http://172.16.1.80/get | grep '\"url\"' >/dev/null", timeout=120)
+        print("NETIF_UNDER_KUBERNETES_OK")
+  '';
   # RKE2 runs distinct server and agent units; k3s runs one unit on both.
   serverUnit =
     if k3s
@@ -156,9 +139,6 @@
       "${routerFabric.ipv4}/32"
       "${routerFabric.ipv6}/128"
     ];
-  floatService = lib.recursiveUpdate fixtures.floatService {
-    spec.loadBalancerSourceRanges = routerSources;
-  };
   httpbinDaemonSet = lib.recursiveUpdate fixtures.httpbinDaemonSet {
     spec.template.metadata.labels."clan.lol/outside" = "allow";
     spec.template.spec.containers =
@@ -292,10 +272,7 @@
   # Cluster-level settings, identical on every role (cross-role parity is
   # eval-asserted).
   clusterSettings = {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports and the fabric
     # pool blocks (172.16.1.0/24 + fd11:1::/64) stable.
     cilium.id = 1;
@@ -305,7 +282,7 @@
     # D78: the foreign router may be named in a Service's source ranges
     nodePorts.allowedSources = routerSources;
     pools = {
-      inherit (fixtures.pools) dataplane floaty;
+      inherit (fixtures.pools) dataplane;
       nodepool = {
         blocks = [
           "192.0.2.128/28"
@@ -325,7 +302,6 @@
       poolService
       fabricService
       nodeService
-      floatService
       httpbinPinned
       classlessService
       clientDaemonSet
@@ -344,7 +320,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../../lib/node-transport-interface.nix;
     };
 
@@ -463,12 +438,7 @@ in {
     };
   in {
     alpha = {...}: {
-      imports =
-        [commonNode]
-        ++ fixture [
-          "192.168.1.1/24"
-          "2001:db8:1::1/64"
-        ];
+      imports = [commonNode];
       environment.sessionVariables.KUBECONFIG = "/etc/rancher/${distro}/${distro}.yaml";
       environment.etc."data-plane/probes.json".text = probesJson;
       # Airgap: the workload fixture image (distro + Cilium airgap
@@ -477,12 +447,7 @@ in {
       systemd.tmpfiles.rules = rke2ImageLinks;
     };
     beta = {...}: {
-      imports =
-        [commonNode]
-        ++ fixture [
-          "192.168.1.2/24"
-          "2001:db8:1::2/64"
-        ];
+      imports = [commonNode];
       # The httpbin DaemonSet schedules on every node — preload the
       # fixture image here too (hermetic).
       services.${distro}.images = [httpbinImage];
@@ -916,21 +881,6 @@ in {
                 timeout=120,
             )
 
-        with subtest("floating-pool placement"):
-            # --- Floating pool: documented blackhole window (D8) ------------
-            # Allocation happened (LB IPAM) but no controller exists in the VM;
-            # simulate the controller's placement on beta + upstream routing.
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-float -o jsonpath='{.status.loadBalancer.ingress}' | grep 192.0.2.100 >/dev/null",
-                timeout=240,
-            )
-            beta.succeed("ip addr add 192.0.2.100/32 dev lo")
-            router.succeed("ip route add 192.0.2.100/32 via 192.168.1.2")
-            router.wait_until_succeeds(
-                "curl -sf --max-time 5 http://192.0.2.100:82/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-
         with subtest("node firewall: the underlay is refused, the fabric opens the cluster's ports only"):
             # --- Firewall: positive + negative ------------------------------
             # Ported from the tunnel suite (D72): eth1 is a Cilium device
@@ -992,8 +942,8 @@ in {
             router.fail("nc -z -w3 192.168.1.1 179")
             router.fail("nc -z -w3 192.168.1.1 4179")
 
-    ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
-            # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
+    ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal"):
+            # --- ETP-Local withdrawal (beta dies) ---------------------------
             # the Cilium operator of the node that goes down gives up its
             # lease: an exit it means
             expect_daemon_abort(r"Leader election lost, shutting down")
@@ -1016,9 +966,6 @@ in {
             router.wait_until_fails("ip route show 192.0.2.130 | grep . >/dev/null", timeout=300)
             router.wait_until_fails("ip -6 route show fd20:db8:2::130 | grep . >/dev/null", timeout=300)
             router.fail("curl -sf --max-time 5 http://192.0.2.130/get")
-            # The floating VIP blackholes: no controller re-homes it. This
-            # assertion DOCUMENTS the window (D8) — it must keep failing.
-            router.fail("curl -sf --max-time 5 http://192.0.2.100:82/get")
 
         with subtest("beta is gone: the cluster notices, ClusterIP drops it, alpha keeps working"):
             # Ported from the tunnel suite (D72).

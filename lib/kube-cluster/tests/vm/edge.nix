@@ -57,10 +57,7 @@
     }
   ];
   clusterSettings = {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     cilium.id = 1;
     pools.public = {
       blocks = [entry4 entry6];
@@ -140,7 +137,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../node-transport-interface.nix;
     };
 

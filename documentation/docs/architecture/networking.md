@@ -107,23 +107,14 @@ The NixOS module does not open BGP or BFD firewall ports automatically.
 
 ## The transport seam (D58)
 
-Transport is a generic, neutral **`node_transport` export
-(schemaVersion 1)** — stable dual-stack node addresses/instance/endpoint,
-datapath interfaces keyed by Linux interface name with MTU, one
-`directRoutingDevice`, `native.routeExchange` (only `local-router`,
-daemon-neutral — not
-`local-frr`/`local-bgp`), and a `port` plus nullable endpoint.
-k3s/rke2 consume only `node_transport` and never branch on service names
-(a third-party eval overlay proves it). One validated profile exists:
-
-- **`routed-fabric` → native**: Cilium native routing + `local-router`
-  route exchange.
-
-There is no datapath mode field: routing is always native (D72). The
-schema is open; other route-exchange profiles are representable but
-**rejected until implemented and tested**. The Cilium MTU is the minimum
-interface MTU. `cilium.helmValues` may not set tunnel mode or contradict
-the derived devices, `directRoutingDevice`, MTU, or exposure.
+The transport is routed-fabric's **`node_transport` export
+(schemaVersion 1)** — stable dual-stack node addresses, the node ASN, the
+bare underlay endpoint, datapath interfaces keyed by Linux interface name
+with MTU, and one `directRoutingDevice`. A cluster names its fabric
+instance in `network.fabric` and reads only that instance's export (D72,
+D84). There is no route-exchange or mode field: routing is always native. The Cilium MTU is the minimum interface MTU.
+`cilium.helmValues` may not set tunnel mode or contradict the derived
+devices, `directRoutingDevice` or MTU.
 
 ## Native-routed Cilium
 

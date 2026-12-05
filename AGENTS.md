@@ -46,13 +46,12 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   Python helpers (health check, CLAT follower, prefix hook) and the
   fixed names (`names.nix`). One translator, one CLAT and one router per
   machine; the services assert it. It also holds suites
-  (`tests/vm/*.nix`, registered in its `flake-module.nix`): dual WAN
-  (frozen) and the WAN link on fixtures; `netif-v6only`, `<distro>-clat`,
+  (`tests/vm/*.nix`, registered in its `flake-module.nix`): the WAN
+  link on fixtures; `netif-v6only`, `<distro>-clat`,
   `nat-gateway-kube` and `router-kube` on the services' code (the
   provider of `netif-v6only` is the service's translator, its machines
-  run the service CLAT in `provider` mode). Only `k3s-clat-mapped`
-  keeps a fixture CLAT. Our
-  own DNS64 is removed (`specs/gateway.md` G4). A new design
+  run the service CLAT in `provider` mode). No suite keeps a fixture
+  CLAT. Our own DNS64 is removed (`specs/gateway.md` G4). A new design
   question starts as a probe (a throwaway suite that prints `FINDING`
   lines) and ends as assertions in a real suite. `checks.clat-follow`
   simulates the CLAT follower's move rule under loss (round G11).
@@ -102,7 +101,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `config-clean.nix` (`test_configClean` of each service),
   `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (62 in all; `vm-test --list` counts them)
+  `flake-module.nix` (61 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`
@@ -131,7 +130,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   Standing rules: a router judges its own links only and the NixOS
   firewall stays on (G25): never set `networking.firewall.enable = false`
   in a service.
-- `specs/decisions.md` — one row per repo-wide decision (D1–D83, H, K,
+- `specs/decisions.md` — one row per repo-wide decision (D1–D84, H, K,
   R): the current rule and its status. Read the row before changing a
   decision.
 - `specs/testing.md` — the testing contract: seams, rules, hostile
@@ -224,7 +223,7 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1–D83) before implementing a
+7. Read `specs/decisions.md` (D1–D84) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.1 is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +
@@ -233,7 +232,7 @@ frozen (planned for the 0.1.x release).
    networking-only (D1) and multi-pool; every LoadBalancer address comes from an
    LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `node-bgp` is owner-only, `shared-bgp` uses ECMP (D8);
    servicelb stays disabled (D42); the control domain is GitOps-neutral
-   (`controlDomain.role`, D43).
+   (D43, planned).
 8. VM suites must NEVER enter `checks`; they live under
    `legacyPackages.<system>.vmTests`. If a VM derivation ever appears in
    `checks`, fix the output boundary; never work around it with

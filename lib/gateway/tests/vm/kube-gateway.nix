@@ -1,4 +1,4 @@
-# nat-gateway-kube (specs/gateway.md §14.5 point 5): a `nat-gateway`
+# nat-gateway-kube (specs/gateway.md §3.1): a `nat-gateway`
 # gateway that is also a Kubernetes node, and a node behind it.
 #
 #   alpha (k3s server; gateway: Jool NAT64 in a namespace, public IPv4 on
@@ -40,7 +40,6 @@
     inherit inputs distro;
     # the router is a plain host on the IPv6-only underlay
     routerOnFabric = false;
-    underlay = "netif";
   } {inherit lib nodes;};
   # D71: nothing is hand-set; the data-plane topology's own `devices` goes
   dropDevices = settings:
@@ -389,7 +388,7 @@ in
                   alpha.wait_for_unit(unit, timeout=120)
               for unit in ["clat.service", "clat-follow.service"]:
                   beta.wait_for_unit(unit, timeout=120)
-              # a gateway is never a client (§14.5 point 5)
+              # a gateway is never a client (§3.1)
               alpha.fail("systemctl cat clat.service")
               alpha.fail("ip link show clat0")
               alpha.wait_until_succeeds("systemctl is-active nat64-beacon.service >/dev/null", timeout=UP + 180)

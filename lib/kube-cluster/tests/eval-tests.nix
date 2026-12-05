@@ -12,10 +12,7 @@
   baseConfig = {
     inherit domain;
     network = {
-      fabric = {
-        service = "routed-fabric";
-        instance = "fleet";
-      };
+      fabric = "fleet";
       podCIDRv4 = null;
       podCIDRv6 = null;
       serviceCIDRv4 = null;
@@ -25,12 +22,8 @@
       id = 1;
       helmValues = {};
     };
-    meshGroup = null;
     pools = {};
-    coredns = {
-      rewrites = [];
-      helmValues = {};
-    };
+    coredns.rewrites = [];
     packages = {
       images = [];
     };
@@ -68,9 +61,7 @@
       schemaVersion = 1;
       ipv4 = "10.0.0.1";
       ipv6 = "fd00::1";
-      instance = "fleet";
       endpoint = null;
-      port = 51820;
       interfaces = {
         "wg-fleet-1" = {
           mtu = 1404;
@@ -80,13 +71,22 @@
         };
       };
       directRoutingDevice = "wg-fleet-1";
-      native.routeExchange = "local-router";
     };
   };
 
   instanceName = "test";
 
-  ciliumValues = kube.render.mkCiliumValues {
+  # mkCiliumValues with the resolved Cilium id, as the service passes it
+  mkCilium = args:
+    kube.render.mkCiliumValues (args
+      // {
+        ciliumId = kube.resolveCiliumId {
+          instanceName = args.instanceName or "test";
+          inherit (args) settings;
+        };
+      });
+
+  ciliumValues = mkCilium {
     settings = baseSettings;
     inherit transportFacts instanceName;
     k8sServiceHost = "kubeapi-test.example.org";
@@ -156,7 +156,6 @@
         settings
         peers
         ;
-      ciliumId = 1;
       domain = "example.org";
       members = meshMembers;
       fabricBlocks = kube.bgp.fabricBlocks {
@@ -173,6 +172,8 @@
     dp = kube.resolveDataPlane {
       inherit settings instanceName members;
       ciliumId = 1;
+      # every node's Cilium dials its fabric node ASN
+      hostAsns = lib.genAttrs (map (m: m.machineName) members) (_: 4238856295);
     };
   in
     kube.render.mkBundle ({
@@ -189,13 +190,13 @@
           inherit manifestLabels;
           offLimits = ["2001:db8:a1:0:64::/96"];
         };
-        profile = kube.render.mkCiliumValues {
+        profile = mkCilium {
           inherit settings transportFacts instanceName;
           k8sServiceHost = "kubeapi-test.example.org";
           k8sServicePort = 6443;
         };
         pools = kube.render.resolvePools {
-          inherit settings members;
+          inherit settings;
           extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
         };
         podIPCidr = "10.1.0.0/16,fd10:1::/56";
@@ -292,28 +293,20 @@
 
   # Hand-built kube_cluster exports for the fleet checks (the applied
   # exports tree shape: scope string -> { kube_cluster = { ... }; }).
-  # schemaVersion 1 shape (D58/D60): datapath facts + mesh facts.
+  # schemaVersion 1 shape (D58/D60): the mesh group is the fabric.
   mkKubeExport = {
     name,
     ciliumId,
-    meshGroup ? "clan",
-    fabricService ? "routed-fabric",
     fabricInstance ? "fleet",
     meshPeers ? null,
     maxConnectedClusters ? 255,
-    exposure ? {
-      replicas = 2;
-      vip4 = "172.16.${toString ciliumId}.79";
-      dnsName = null;
-      loadBalancerClass = "io.cilium/bgp-control-plane";
-      published = ["https://172.16.${toString ciliumId}.79:2379"];
-    },
+    exposure ? {vip4 = "172.16.${toString ciliumId}.79";},
     podCIDRv4 ? "10.1.0.0/16",
     podCIDRv6 ? "fd10:1::/56",
     serviceCIDRv4 ? "10.2.0.0/16",
     serviceCIDRv6 ? "fd10:2::/112",
   }: {
-    inherit name ciliumId meshGroup;
+    inherit name ciliumId;
     network = {
       inherit
         podCIDRv4
@@ -321,17 +314,7 @@
         serviceCIDRv4
         serviceCIDRv6
         ;
-      clusterDNS = "10.2.0.10";
-      fabric = {
-        service = fabricService;
-        instance = fabricInstance;
-      };
-    };
-    datapath = {
-      routeExchange = "local-router";
-      devices = ["wg-fleet-1"];
-      directRoutingDevice = "wg-fleet-1";
-      mtu = 1404;
+      fabric = fabricInstance;
     };
     mesh = {
       peers = meshPeers;
@@ -339,9 +322,7 @@
         maxConnectedClusters
         exposure
         ;
-      placement = "voters";
     };
-    controlDomain.role = "standalone";
     members = {};
     pools = {};
     schemaVersion = 1;
@@ -420,7 +401,7 @@
     "k3s:staging:server:beta".kube_cluster = mkKubeExport {
       name = "staging";
       ciliumId = 2;
-      meshGroup = "other";
+      fabricInstance = "other";
       podCIDRv4 = "10.1.128.0/17";
       podCIDRv6 = "fd10:3::/56";
       serviceCIDRv4 = "10.4.0.0/16";
@@ -429,21 +410,6 @@
   };
 
   # Same group, different transport instances → rejected.
-  fleetExportsTransportMixed = {
-    "rke2:prod:server:alpha".kube_cluster = mkKubeExport {
-      name = "prod";
-      ciliumId = 1;
-    };
-    "k3s:staging:server:beta".kube_cluster = mkKubeExport {
-      name = "staging";
-      ciliumId = 2;
-      fabricInstance = "fleet-b";
-      podCIDRv4 = "10.3.0.0/16";
-      podCIDRv6 = "fd10:3::/56";
-      serviceCIDRv4 = "10.4.0.0/16";
-      serviceCIDRv6 = "fd10:4::/112";
-    };
-  };
 
   fleetChecksPass = kube.mkFleetChecks clanLib fleetExportsSeparateGroupsPass;
   fleetExportsSeparateGroupsPass = fleetExportsCidrSeparateGroups;
@@ -466,9 +432,7 @@
       })
       // {
         bgp = {
-          enabled = true;
           ciliumAsn = 4200000001;
-          hostAsn = 4200000002;
         };
       };
     "k3s:staging:server:beta".kube_cluster =
@@ -482,9 +446,7 @@
       })
       // {
         bgp = {
-          enabled = true;
           ciliumAsn = 4200000001;
-          hostAsn = 4200000003;
         };
       };
   };
@@ -512,7 +474,7 @@
 
   ciliumThrows = helmValues:
     !(builtins.tryEval (
-      builtins.deepSeq (kube.render.mkCiliumValues {
+      builtins.deepSeq (mkCilium {
         settings = evalSettings {
           cilium.helmValues = helmValues;
         };
@@ -598,17 +560,12 @@
       })
       // {
         mesh.exposure.vip4 = "172.16.7.79";
-        mesh.exposure.published = ["https://172.16.7.79:2379"];
       };
     "k3s:staging:server:beta".kube_cluster = mkKubeExport {
       name = "staging";
       ciliumId = 2;
       exposure = {
-        replicas = 1;
         vip4 = "172.16.7.79";
-        dnsName = null;
-        loadBalancerClass = "io.cilium/bgp-control-plane";
-        published = ["https://172.16.7.79:2379"];
       };
       podCIDRv4 = "10.3.0.0/16";
       podCIDRv6 = "fd10:3::/56";
@@ -1264,7 +1221,8 @@ in {
   };
 
   # DP-K21: the deliveries that needed Node IPAM or a cloud controller
-  # are gone: the option type refuses them.
+  # are gone, and so is `floating` (a moving address is a floating edge
+  # entry, DP-K22): the option type refuses them.
   test_poolScopeModeAssertion = {
     expr = map (delivery:
       (builtins.tryEval (builtins.deepSeq
@@ -1274,26 +1232,8 @@ in {
             inherit delivery;
           };
         }).pools
-        true)).success) ["node-fate-bound" "external-class" "shared-bgp"];
-    expected = [false false true];
-  };
-
-  test_poolFloatingCoverageAssertion = {
-    expr = failedAssertion (kube.assertions.mkPoolAssertions {
-      inherit instanceName members;
-      ciliumId = 1;
-      settings = evalSettings {
-        pools.float = {
-          blocks = ["198.51.100.16/28"];
-          delivery = "floating";
-          candidates = [
-            "node-1"
-            "not-a-member"
-          ];
-        };
-      };
-    }) "floating pools need a non-empty candidate set";
-    expected = true;
+        true)).success) ["node-fate-bound" "external-class" "floating" "shared-bgp"];
+    expected = [false false false true];
   };
 
   # No pool is made for a machine any more, so a pool may carry a
@@ -1389,8 +1329,8 @@ in {
       agent = builtins.attrNames (kube.vars.mkAgentTokenGenerator args);
     };
     expected = {
-      server = ["rancher-server-token-test"];
-      agent = ["rancher-agent-token-test"];
+      server = ["kube-server-token-test"];
+      agent = ["kube-agent-token-test"];
     };
   };
 
@@ -1404,7 +1344,7 @@ in {
           coreutils = fakePackage;
         };
         inherit instanceName;
-      })."rancher-haproxy-test".files;
+      })."kube-haproxy-test".files;
     expected = [
       "kubeapi-ca.crt"
       "kubeapi-client.pem"
@@ -1421,7 +1361,7 @@ in {
         };
         inherit instanceName;
       };
-      gen = pki."rancher-pki-${instanceName}";
+      gen = pki."kube-pki-${instanceName}";
     in {
       inherit (gen) share;
       secretFiles = builtins.sort builtins.lessThan (
@@ -1465,7 +1405,7 @@ in {
             coreutils = fakePackage;
           };
           inherit instanceName;
-        })."rancher-haproxy-${instanceName}";
+        })."kube-haproxy-${instanceName}";
     in {
       inherit (gen) share dependencies;
       clientPem =
@@ -1477,7 +1417,7 @@ in {
     };
     expected = {
       share = true;
-      dependencies = ["rancher-pki-test"];
+      dependencies = ["kube-pki-test"];
       clientPem = {
         owner = "haproxy";
         group = "haproxy";
@@ -1498,14 +1438,14 @@ in {
           };
           inherit instanceName;
           server = "https://kubeapi-test.example.org:7443";
-        })."rancher-admin-kubeconfig-${instanceName}";
+        })."kube-admin-kubeconfig-${instanceName}";
     in {
       inherit (gen) share dependencies;
       hasServerUrl = lib.hasInfix "server: https://kubeapi-test.example.org:7443" gen.script;
     };
     expected = {
       share = true;
-      dependencies = ["rancher-pki-test"];
+      dependencies = ["kube-pki-test"];
       hasServerUrl = true;
     };
   };
@@ -1525,20 +1465,20 @@ in {
         (kube.vars.mkPkiGenerator {
           pkgs = fakePkgs;
           inherit instanceName;
-        })."rancher-pki-${instanceName}".script;
+        })."kube-pki-${instanceName}".script;
       haproxy =
         (kube.vars.mkHaproxyGenerator {
           pkgs = fakePkgs;
           inherit instanceName;
-        })."rancher-haproxy-${instanceName}".script;
+        })."kube-haproxy-${instanceName}".script;
       admin =
         (kube.vars.mkAdminKubeconfigGenerator {
           pkgs = fakePkgs;
           inherit instanceName;
           server = "https://kubeapi-test.example.org:7443";
-        })."rancher-admin-kubeconfig-${instanceName}".script;
-      mesh = meshCertGen."rancher-clustermesh-test".script;
-      meshCa = meshCaGen."rancher-clustermesh-ca-clan".script;
+        })."kube-admin-kubeconfig-${instanceName}".script;
+      mesh = meshCertGen."kube-clustermesh-test".script;
+      meshCa = meshCaGen."kube-clustermesh-ca-clan".script;
     };
     days = script: map builtins.head (builtins.filter builtins.isList (builtins.split "-days ([0-9]+)" script));
   in {
@@ -1593,8 +1533,8 @@ in {
           }
         ];
         lbKubeapiPort = 7443;
-        caCrtPath = "/run/secrets/shared/rancher-haproxy-test/kubeapi-ca.crt";
-        clientPemPath = "/run/secrets/shared/rancher-haproxy-test/kubeapi-client.pem";
+        caCrtPath = "/run/secrets/shared/kube-haproxy-test/kubeapi-ca.crt";
+        clientPemPath = "/run/secrets/shared/kube-haproxy-test/kubeapi-client.pem";
         healthCheckSni = "kubeapi-test.example.org";
       };
     in {
@@ -1645,17 +1585,17 @@ in {
           writeShellScript = name: text: "script:${name}:${text}";
         };
         pkiGenerator.files = {
-          "server-ca.crt".path = "/run/secrets/shared/rancher-pki-test/server-ca.crt";
-          "server-ca.key".path = "/run/secrets/shared/rancher-pki-test/server-ca.key";
-          "client-ca.crt".path = "/run/secrets/shared/rancher-pki-test/client-ca.crt";
-          "client-ca.key".path = "/run/secrets/shared/rancher-pki-test/client-ca.key";
-          "request-header-ca.crt".path = "/run/secrets/shared/rancher-pki-test/request-header-ca.crt";
-          "request-header-ca.key".path = "/run/secrets/shared/rancher-pki-test/request-header-ca.key";
-          "etcd-peer-ca.crt".path = "/run/secrets/shared/rancher-pki-test/etcd-peer-ca.crt";
-          "etcd-peer-ca.key".path = "/run/secrets/shared/rancher-pki-test/etcd-peer-ca.key";
-          "etcd-server-ca.crt".path = "/run/secrets/shared/rancher-pki-test/etcd-server-ca.crt";
-          "etcd-server-ca.key".path = "/run/secrets/shared/rancher-pki-test/etcd-server-ca.key";
-          "service.key".path = "/run/secrets/shared/rancher-pki-test/service.key";
+          "server-ca.crt".path = "/run/secrets/shared/kube-pki-test/server-ca.crt";
+          "server-ca.key".path = "/run/secrets/shared/kube-pki-test/server-ca.key";
+          "client-ca.crt".path = "/run/secrets/shared/kube-pki-test/client-ca.crt";
+          "client-ca.key".path = "/run/secrets/shared/kube-pki-test/client-ca.key";
+          "request-header-ca.crt".path = "/run/secrets/shared/kube-pki-test/request-header-ca.crt";
+          "request-header-ca.key".path = "/run/secrets/shared/kube-pki-test/request-header-ca.key";
+          "etcd-peer-ca.crt".path = "/run/secrets/shared/kube-pki-test/etcd-peer-ca.crt";
+          "etcd-peer-ca.key".path = "/run/secrets/shared/kube-pki-test/etcd-peer-ca.key";
+          "etcd-server-ca.crt".path = "/run/secrets/shared/kube-pki-test/etcd-server-ca.crt";
+          "etcd-server-ca.key".path = "/run/secrets/shared/kube-pki-test/etcd-server-ca.key";
+          "service.key".path = "/run/secrets/shared/kube-pki-test/service.key";
         };
         tlsDir = "/var/lib/rancher/rke2/server/tls";
         beforeUnit = "rke2-server.service";
@@ -1679,7 +1619,7 @@ in {
       pathUnits = {};
       before = ["rke2-server.service"];
       requiredBy = ["rke2-server.service"];
-      asserted = "/run/secrets/shared/rancher-pki-test/server-ca.key";
+      asserted = "/run/secrets/shared/kube-pki-test/server-ca.key";
       skippable = false;
       syncsTlsDir = true;
       syncsEtcdCas = true;
@@ -1907,10 +1847,7 @@ in {
           role = "server";
           settings = {
             clusterInit = true;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
         {
@@ -1918,10 +1855,7 @@ in {
           role = "agent";
           settings = {
             clusterInit = false;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
       ];
@@ -1949,10 +1883,7 @@ in {
           role = "server";
           settings = {
             clusterInit = true;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
         {
@@ -1960,10 +1891,7 @@ in {
           role = "agent";
           settings = {
             clusterInit = false;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
       ];
@@ -2057,7 +1985,6 @@ in {
       edge-entry-one-owner = true;
       fleet-schema-versions = true;
       kube-cluster-meshed-cidr-overlap = true;
-      kube-cluster-mesh-group-fabric = true;
       kube-cluster-mesh-group-uniformity = true;
       kube-cluster-mesh-peers = true;
       kube-cluster-mesh-vip-collisions = true;
@@ -2173,19 +2100,6 @@ in {
     expected = true;
   };
 
-  test_fleetCheckMeshGroupFabricConsistency = {
-    expr = let
-      check = (kube.mkFleetChecks clanLib fleetExportsTransportMixed).kube-cluster-mesh-group-fabric;
-    in {
-      inherit (check) assertion;
-      namesInstances = lib.hasInfix "fleet-b" check.message;
-    };
-    expected = {
-      assertion = false;
-      namesInstances = true;
-    };
-  };
-
   # The bootstrap-apply oneshot (D40, revised G11): etc path, SSA apply,
   # re-run on a changed bundle, CRDs before CRs, bounded retry, prune.
   test_bootstrapApplyFragment = {
@@ -2256,7 +2170,7 @@ in {
     expr = let
       files =
         lib.genAttrs ["ca.crt" "server.crt" "server.key" "admin.crt" "admin.key" "remote.crt" "remote.key" "local.crt" "local.key"]
-        (f: {path = "/run/secrets/rancher-clustermesh-test/${f}";});
+        (f: {path = "/run/secrets/kube-clustermesh-test/${f}";});
       frag = kube.mkClustermeshSecretsApply {
         pkgs = {
           kubectl = "/nix/store/fake-kubectl";
@@ -2272,8 +2186,8 @@ in {
       };
       script = frag.systemd.services."k3s-test-clustermesh-secrets".serviceConfig.ExecStart;
     in {
-      restartUnits = lib.mapAttrs (_: f: f.restartUnits) frag.clan.core.vars.generators."rancher-clustermesh-test".files;
-      keyViaRawfile = lib.hasInfix "--rawfile key /run/secrets/rancher-clustermesh-test/server.key" script;
+      restartUnits = lib.mapAttrs (_: f: f.restartUnits) frag.clan.core.vars.generators."kube-clustermesh-test".files;
+      keyViaRawfile = lib.hasInfix "--rawfile key /run/secrets/kube-clustermesh-test/server.key" script;
       noKeyOnCmdline = !(lib.hasInfix "base64 -w0" script) && !(lib.hasInfix "--arg key" script);
       digestState = lib.hasInfix "clan.lol/mesh-secrets" script;
       noBlindRestart = !(lib.hasInfix "rollout restart" script);
@@ -2301,26 +2215,11 @@ in {
       prod = kube.bgp.hashBgpAsns "prod";
     };
     expected = {
-      foo = {
-        cilium = 4260531340;
-        host = 4240043293;
-      };
-      k3s = {
-        cilium = 4240343820;
-        host = 4202640987;
-      };
-      rke2 = {
-        cilium = 4200812391;
-        host = 4253360446;
-      };
-      test = {
-        cilium = 4250252234;
-        host = 4238856295;
-      };
-      prod = {
-        cilium = 4227504799;
-        host = 4203270962;
-      };
+      foo.cilium = 4260531340;
+      k3s.cilium = 4240343820;
+      rke2.cilium = 4200812391;
+      test.cilium = 4250252234;
+      prod.cilium = 4227504799;
     };
   };
 
@@ -2341,13 +2240,11 @@ in {
       inRange = a: a >= 4200000000 && a <= 4294967294;
     in {
       deterministic = kube.bgp.hashBgpAsns "k3s" == kube.bgp.hashBgpAsns "k3s";
-      allInRange = lib.all (a: inRange a.cilium && inRange a.host) asns;
-      distinct = lib.all (a: a.cilium != a.host) asns;
+      allInRange = lib.all (a: inRange a.cilium) asns;
     };
     expected = {
       deterministic = true;
       allInRange = true;
-      distinct = true;
     };
   };
 
@@ -2359,10 +2256,7 @@ in {
         bgp.ciliumASN = 4290000001;
       };
     };
-    expected = {
-      cilium = 4290000001;
-      host = 4238856295;
-    };
+    expected.cilium = 4290000001;
   };
 
   # D10: the fabric pool derives from the resolved cilium id, stays inside
@@ -2382,7 +2276,6 @@ in {
       serviceSelector."clan.lol/pool" = "test-fabric";
       delivery = "shared-bgp";
       owner = null;
-      candidates = [];
     };
   };
 
@@ -2406,8 +2299,10 @@ in {
   # fabric pool's IPv4 block (D10 round 17/D60 amended 2026-10-26).
   test_meshVips = {
     expr = kube.mesh.meshVips {
-      ciliumId = 1;
-      settings = baseSettings;
+      fabricBlocks = kube.bgp.fabricBlocks {
+        ciliumId = 1;
+        settings = baseSettings;
+      };
     };
     expected.ipv4 = "172.16.1.79";
   };
@@ -2694,9 +2589,6 @@ in {
       peer = {
         name = "peer-b";
         mesh.exposure = {
-          published = [
-            "https://172.16.2.79:2379"
-          ];
           vip4 = "172.16.2.79";
         };
       };
@@ -2715,7 +2607,6 @@ in {
             // {
               name = "peer-c";
               mesh.exposure = {
-                published = ["https://172.16.3.79:2379"];
                 vip4 = "172.16.3.79";
               };
             };
@@ -2741,13 +2632,14 @@ in {
           };
         }).peerConfigs;
       remoteConfig = kube.mesh.remoteClusterConfig {
-        endpoints = ["https://10.0.0.1:32379"];
+        endpoints = ["https://172.16.2.79:2379"];
       };
     };
     expected = {
       resolvedPeers = [
         {
           name = "peer-b";
+          vip = "172.16.2.79";
           endpoints = [
             "https://172.16.2.79:2379"
           ];
@@ -2756,6 +2648,7 @@ in {
       selectivePeers = [
         {
           name = "peer-b";
+          vip = "172.16.2.79";
           endpoints = [
             "https://172.16.2.79:2379"
           ];
@@ -2768,7 +2661,7 @@ in {
       users = "users:\n- name: remote-peer-b\n  role: remote\n";
       singletonUsers = "users:\n";
       missingPeerSkipped = [];
-      remoteConfig = "endpoints:\n- https://10.0.0.1:32379\ntrusted-ca-file: /var/lib/cilium/clustermesh/common-etcd-client-ca.crt\nkey-file: /var/lib/cilium/clustermesh/common-etcd-client.key\ncert-file: /var/lib/cilium/clustermesh/common-etcd-client.crt";
+      remoteConfig = "endpoints:\n- https://172.16.2.79:2379\ntrusted-ca-file: /var/lib/cilium/clustermesh/common-etcd-client-ca.crt\nkey-file: /var/lib/cilium/clustermesh/common-etcd-client.key\ncert-file: /var/lib/cilium/clustermesh/common-etcd-client.crt";
     };
   };
 
@@ -2831,7 +2724,6 @@ in {
     expr = {
       nativeMtu = nativeProfile.mtu;
       nativeDevices = nativeProfile.interfaces;
-      nativeRouteExchange = nativeProfile.routeExchange;
     };
     expected = {
       nativeMtu = 1388; # 16 under the minimum interface MTU (1404), DP-F16
@@ -2839,7 +2731,6 @@ in {
         "wg-fleet-1"
         "wg-fleet-2"
       ];
-      nativeRouteExchange = "local-router";
     };
   };
 
@@ -2850,50 +2741,29 @@ in {
         schemaVersion = 2;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
-        instance = "fleet";
         endpoint = null;
-        port = 51820;
         interfaces.wg0.mtu = 1400;
         directRoutingDevice = "wg0";
-        native.routeExchange = "local-router";
-      };
-      badRouteExchange = transportThrows {
-        schemaVersion = 1;
-        ipv4 = "10.0.0.1";
-        ipv6 = "fd00::1";
-        instance = "fleet";
-        endpoint = null;
-        port = 51820;
-        interfaces.wg0.mtu = 1400;
-        directRoutingDevice = "wg0";
-        native.routeExchange = "local-bgp";
       };
       badDirectDevice = transportThrows {
         schemaVersion = 1;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
-        instance = "fleet";
         endpoint = null;
-        port = 51820;
         interfaces.wg0.mtu = 1400;
         directRoutingDevice = "wg-other";
-        native.routeExchange = "local-router";
       };
       emptyInterfaces = transportThrows {
         schemaVersion = 1;
         ipv4 = "10.0.0.1";
         ipv6 = "fd00::1";
-        instance = "fleet";
         endpoint = null;
-        port = 51820;
         interfaces = {};
         directRoutingDevice = "wg0";
-        native.routeExchange = "local-router";
       };
     };
     expected = {
       badVersion = true;
-      badRouteExchange = true;
       badDirectDevice = true;
       emptyInterfaces = true;
     };
@@ -2933,7 +2803,7 @@ in {
       # Compatible overrides stay fine (devices superset).
       devicesSupersetOk =
         (builtins.tryEval (
-          builtins.deepSeq (kube.render.mkCiliumValues {
+          builtins.deepSeq (mkCilium {
             settings = evalSettings {
               cilium.helmValues.devices = "wg-fleet-1 eth1";
             };
@@ -3029,24 +2899,24 @@ in {
 
   test_meshVarsGenerators = {
     expr = {
-      caFiles = builtins.attrNames meshCaGen."rancher-clustermesh-ca-clan".files;
-      certFiles = builtins.attrNames meshCertGen."rancher-clustermesh-test".files;
-      caShare = meshCaGen."rancher-clustermesh-ca-clan".share;
-      certShare = meshCertGen."rancher-clustermesh-test".share;
-      certDeps = meshCertGen."rancher-clustermesh-test".dependencies;
-      certValidation = meshCertGen."rancher-clustermesh-test".validation.endpoints;
+      caFiles = builtins.attrNames meshCaGen."kube-clustermesh-ca-clan".files;
+      certFiles = builtins.attrNames meshCertGen."kube-clustermesh-test".files;
+      caShare = meshCaGen."kube-clustermesh-ca-clan".share;
+      certShare = meshCertGen."kube-clustermesh-test".share;
+      certDeps = meshCertGen."kube-clustermesh-test".dependencies;
+      certValidation = meshCertGen."kube-clustermesh-test".validation.endpoints;
       caSecretDeploy =
-        meshCaGen."rancher-clustermesh-ca-clan".files."ca.key".secret
-        && !meshCaGen."rancher-clustermesh-ca-clan".files."ca.key".deploy;
+        meshCaGen."kube-clustermesh-ca-clan".files."ca.key".secret
+        && !meshCaGen."kube-clustermesh-ca-clan".files."ca.key".deploy;
       certFilesDeploy = lib.all (file: file.deploy or true) (
-        builtins.attrValues meshCertGen."rancher-clustermesh-test".files
+        builtins.attrValues meshCertGen."kube-clustermesh-test".files
       );
       # The remote cert CN is the etcd user remote clusters dial with.
-      remoteCn = lib.hasInfix "CN=remote-test" meshCertGen."rancher-clustermesh-test".script;
+      remoteCn = lib.hasInfix "CN=remote-test" meshCertGen."kube-clustermesh-test".script;
       sanInServer =
         lib.hasInfix
         "subjectAltName=IP:172.16.1.79,IP:10.0.0.1,DNS:test.mesh.example.org,DNS:mesh.example.org"
-        meshCertGen."rancher-clustermesh-test".script;
+        meshCertGen."kube-clustermesh-test".script;
     };
     expected = {
       caFiles = [
@@ -3066,7 +2936,7 @@ in {
       ];
       caShare = true;
       certShare = true;
-      certDeps = ["rancher-clustermesh-ca-clan"];
+      certDeps = ["kube-clustermesh-ca-clan"];
       certValidation = builtins.toJSON {
         dns = [
           "test.mesh.example.org"
@@ -3340,9 +3210,9 @@ in {
   # The Cilium chart writes `controller-group-metrics` as a plain scalar
   # on the lines after its key (agent metrics on). The reader folds it.
   # specs/host-services.md §8: what one cluster reads from the fleet's
-  # `host_service` exports. A scraper that is a node opens no pod (a
-  # node's host reaches every pod already); a machine with no fabric
-  # role, two endpoints on one port and two of one name are errors.
+  # `host_service` exports: the scrapers of its nodes' host ports, the
+  # endpoints its pods may reach (TCP). A machine with no fabric role,
+  # two endpoints on one port and two of one name are errors.
   test_hostServiceResolve = let
     transport = index: {
       schemaVersion = 1;
@@ -3359,39 +3229,30 @@ in {
         "app:apps:default:mon".host_service = {
           scrape = {
             clusters = ["k3s"];
-            nodePorts = [9100];
-            podPorts = [8080];
+            hostPorts = [9100];
           };
           endpoints.remote-write = {
             port = 9090;
-            protocol = "tcp";
-            kind = "host";
             fromClusters = ["k3s" "other"];
           };
         };
         "app:apps:default:alpha".host_service = {
           scrape = {
             clusters = ["k3s"];
-            nodePorts = [];
-            podPorts = [9999];
+            hostPorts = [];
           };
           endpoints.remote-write = {
             port = 9191;
-            protocol = "tcp";
-            kind = "host";
             fromClusters = ["k3s"];
           };
         };
         "app:apps:default:lost".host_service = {
           scrape = {
             clusters = ["other"];
-            nodePorts = [1];
-            podPorts = [];
+            hostPorts = [1];
           };
           endpoints.stray = {
             port = 7;
-            protocol = "udp";
-            kind = "host";
             fromClusters = ["k3s"];
           };
         };
@@ -3399,8 +3260,7 @@ in {
     };
   in {
     expr = {
-      scrapers = map (scraper: scraper.machine) resolved.scrapers;
-      inherit (resolved) podScrapers podPorts;
+      scrapers = map (scraper: "${scraper.machine}:${toString scraper.hostPorts}") resolved.scrapers;
       endpoints =
         map (endpoint: "${endpoint.machine}:${endpoint.name}:${toString endpoint.port}:${
           if endpoint.onNode
@@ -3411,32 +3271,26 @@ in {
       inherit (resolved) withoutFabric duplicates;
     };
     expected = {
-      scrapers = ["alpha" "mon"];
-      # alpha is a node: its host reaches every pod already
-      podScrapers = ["192.168.77.3/32" "fd00:77::3/128"];
-      podPorts = [8080];
+      # alpha reads no host port: it scrapes nothing
+      scrapers = ["mon:9100"];
       endpoints = ["alpha:remote-write:9191:node" "lost:stray:7:member" "mon:remote-write:9090:member"];
       withoutFabric = ["'lost' offers 'stray' to k3s and holds no routed-fabric role"];
       duplicates = ["two host endpoints are named 'remote-write': the name is the namespace label clan.lol/to-remote-write"];
     };
   };
 
-  # DP-K20 (specs/host-services.md §3): the three scrape objects are
-  # rendered together or not at all; the guard's exception alone would
-  # open every pod to the scraper. DP-K24: one egress deny per endpoint,
-  # by the NAMESPACE label; a service on a node is `host` and
-  # `remote-node`, one on a member its loopback.
+  # DP-K20 (specs/host-services.md §3): a scraper reads node ports and
+  # no pod: the outside guard has no exception for it, and there is no
+  # scrape object. DP-K24: one egress deny per endpoint, by the
+  # NAMESPACE label; a service on a node is `host` and `remote-node`,
+  # one on a member its loopback.
   test_hostServiceGuards = let
-    scrapers = ["192.168.77.3/32" "fd00:77::3/128"];
     with' = kube.render.mkGuardPolicies {
       inherit manifestLabels;
-      podScrapers = scrapers;
-      podPorts = [8080 9100];
       hostEndpoints = [
         {
           name = "remote-write";
           port = 9090;
-          protocol = "tcp";
           onNode = false;
           address = {
             ipv4 = "192.168.77.3";
@@ -3446,7 +3300,6 @@ in {
         {
           name = "node-app";
           port = 9191;
-          protocol = "tcp";
           onNode = true;
           address = {
             ipv4 = "192.168.77.1";
@@ -3460,65 +3313,20 @@ in {
     noOutside = kube.render.mkGuardPolicies {
       inherit manifestLabels;
       outsidePolicy = false;
-      podScrapers = scrapers;
-      podPorts = [8080];
     };
   in {
     expr = {
       names = map (policy: policy.name) with';
       guard = (by "clan-outside-to-pods").spec.ingressDeny;
-      labelled = (by "clan-scrape-pods").spec.ingressDeny;
-      inherit ((builtins.head (builtins.head (by "clan-scrape-ports").spec.ingressDeny).toPorts)) ports;
-      ping = (builtins.elemAt (by "clan-scrape-ports").spec.ingressDeny 1) ? icmps;
       member = (by "clan-host-service-remote-write").spec.egressDeny;
       node = map (rule: rule.toEntities) (by "clan-host-service-node-app").spec.egressDeny;
       namespaceOnly = map (expression: expression.key) (by "clan-host-service-remote-write").spec.endpointSelector.matchExpressions;
       plainNames = map (policy: policy.name) plain;
-      plainGuard = (builtins.head plain).spec.ingressDeny;
-      # without the guard there is nothing to make an exception in
       noOutsideNames = map (policy: policy.name) noOutside;
-      gaps = kube.hostServices.outsidePorts [1 65535];
     };
     expected = {
-      names = ["clan-outside-to-pods" "clan-scrape-pods" "clan-scrape-ports" "clan-host-service-remote-write" "clan-host-service-node-app" "clan-pods-off-limits"];
-      guard = [
-        {
-          fromCIDRSet = [
-            {
-              cidr = "0.0.0.0/0";
-              except = ["192.168.77.3/32"];
-            }
-            {
-              cidr = "::/0";
-              except = ["fd00:77::3/128"];
-            }
-          ];
-        }
-      ];
-      labelled = [{fromCIDR = scrapers;}];
-      ports = [
-        {
-          port = "1";
-          endPort = 8079;
-          protocol = "TCP";
-        }
-        {
-          port = "8081";
-          endPort = 9099;
-          protocol = "TCP";
-        }
-        {
-          port = "9101";
-          endPort = 65535;
-          protocol = "TCP";
-        }
-        {
-          port = "1";
-          endPort = 65535;
-          protocol = "UDP";
-        }
-      ];
-      ping = true;
+      names = ["clan-outside-to-pods" "clan-host-service-remote-write" "clan-host-service-node-app" "clan-pods-off-limits"];
+      guard = [{fromEntities = ["world"];}];
       member = [
         {
           toCIDR = ["192.168.77.3/32" "fd00:77::3/128"];
@@ -3537,15 +3345,7 @@ in {
       node = [["host" "remote-node"]];
       namespaceOnly = ["io.cilium.k8s.namespace.labels.clan.lol/to-remote-write"];
       plainNames = ["clan-outside-to-pods" "clan-pods-off-limits"];
-      plainGuard = [{fromEntities = ["world"];}];
       noOutsideNames = ["clan-pods-off-limits"];
-      gaps = [
-        {
-          port = "2";
-          endPort = 65534;
-          protocol = "TCP";
-        }
-      ];
     };
   };
 

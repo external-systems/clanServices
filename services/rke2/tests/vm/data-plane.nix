@@ -7,7 +7,6 @@
     (import ../../../../lib/kube-cluster/tests/vm/data-plane.nix {
       inherit inputs;
       distro = "rke2";
-      underlay = "netif";
     })
   ];
 

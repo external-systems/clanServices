@@ -11,10 +11,7 @@
       module.name = "k3s";
       module.input = "self";
       roles.server = {
-        settings.network.fabric = {
-          service = "routed-fabric";
-          instance = "fabric";
-        };
+        settings.network.fabric = "fabric";
         machines.alpha.settings.clusterInit = true;
       };
     };

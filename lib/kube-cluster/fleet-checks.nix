@@ -65,20 +65,20 @@
             snd = builtins.elemAt xs j;
           }) (lib.range (i + 1) (builtins.length xs - 1))
       ) (lib.range 0 (builtins.length xs - 2));
-in rec {
-  inherit clustersOf;
 
-  # Mesh-group helpers shared with the distro services (peer resolution).
-  # cluster values are the kube_cluster export attrsets; the defensive
-  # `or` fallbacks keep hand-built export trees (tests) evaluable.
-  meshGroupsOf = clusters: lib.groupBy (c: c.cluster.meshGroup or "") clusters;
+  # D54: the mesh group of a cluster is the fabric instance it consumes:
+  # the clusters of one fabric mesh (fully, or by selective peers).
+  fabricOf = c: c.cluster.network.fabric or "";
 
-  # The peering edge view used by the symmetry + bounds checks: an explicit
-  # peer list names edges; null = full peering with every same-group peer.
+  # The peering edge view used by the symmetry check: an explicit peer
+  # list names edges; null = full peering with every cluster of the
+  # fabric.
   peerEdge = a: b:
     if (a.cluster.mesh.peers or null) == null
     then true
     else lib.elem b.cluster.name (a.cluster.mesh.peers or []);
+in rec {
+  inherit clustersOf;
 
   mkFleetChecks = clanLib: exports: let
     clusters = lib.attrValues (clustersOf clanLib exports);
@@ -89,7 +89,6 @@ in rec {
     schemaVersions = {
       kube_cluster = 1;
       node_transport = 1;
-      routed_fabric = 1;
       netif = 1;
       router = 1;
       nat_gateway = 1;
@@ -143,9 +142,9 @@ in rec {
     byId = lib.groupBy (c: toString c.cluster.ciliumId) clusters;
     duplicateIds = lib.filterAttrs (_: cs: builtins.length cs > 1) byId;
 
-    # 3. Same mesh group ⇒ pairwise non-overlapping pod AND service
-    # CIDRs (D33: meshed clusters share a routed trust domain).
-    byGroup = lib.groupBy (c: c.cluster.meshGroup) clusters;
+    # 3. Same fabric ⇒ pairwise non-overlapping pod AND service CIDRs
+    # (D33: the clusters of one fabric share a routed trust domain).
+    byGroup = lib.groupBy fabricOf clusters;
     cidrOverlaps = lib.concatMap (
       groupClusters:
         lib.filter (
@@ -179,44 +178,23 @@ in rec {
       clusters;
     doubleClaimed = lib.filterAttrs (_: ks: builtins.length (lib.unique ks) > 1) machineClusters;
 
-    # 5. Mesh-group fabric consistency (§6.3/D54): same-group clusters
-    # must consume the same fabric instance — one mesh group = one
-    # routed-fabric instance.
-    fabricInconsistent = lib.concatMap (
-      groupClusters:
-        lib.filter (
-          p:
-            (p.fst.cluster.network.fabric.service or null)
-            != (p.snd.cluster.network.fabric.service or null)
-            || (p.fst.cluster.network.fabric.instance or null) != (p.snd.cluster.network.fabric.instance or null)
-        ) (pairs groupClusters)
-    ) (lib.attrValues byGroup);
-
-    # 6. BGP ASN collisions (D9): the hashed per-cluster Cilium-side and
-    # host-side ASNs must be unique fleet-wide (the escape hatch is the
-    # bgp.ciliumASN/bgp.hostASN pin). Defensive `or null` keeps
-    # hand-built export trees (tests, older publishers) evaluable.
+    # 5. BGP ASN collisions (D9): the hashed per-cluster Cilium-side
+    # ASNs must be unique fleet-wide (the escape hatch is the
+    # bgp.ciliumASN pin): a collision breaks AS_PATH loop detection
+    # between two clusters. The node ASNs are the fabric's, unique per
+    # fabric. Defensive `or null` keeps hand-built export trees (tests)
+    # evaluable.
     asnClaims =
-      lib.concatMap (
-        c:
-          lib.optionals (c.cluster.bgp.enabled or false) [
-            {
-              asn = c.cluster.bgp.ciliumAsn or null;
-              who = "${c.serviceName}/${c.instanceName} (cilium)";
-            }
-            {
-              asn = c.cluster.bgp.hostAsn or null;
-              who = "${c.serviceName}/${c.instanceName} (host)";
-            }
-          ]
-      )
+      map (c: {
+        asn = c.cluster.bgp.ciliumAsn or null;
+        who = "${c.serviceName}/${c.instanceName} (cilium)";
+      })
       clusters;
     byAsn = lib.groupBy (x: toString x.asn) (builtins.filter (x: x.asn != null) asnClaims);
     duplicateAsns = lib.filterAttrs (_: xs: builtins.length (lib.unique (map (x: x.who) xs)) > 1) byAsn;
 
-    # 8. ClusterMesh group uniformity (D60): identical
-    # maxConnectedClusters across every member (routing is always
-    # native, D72).
+    # 6. ClusterMesh group uniformity (D60): identical
+    # maxConnectedClusters across the clusters of one fabric.
     groupUniformity = lib.concatMap (
       groupClusters:
         lib.filter (
@@ -226,12 +204,13 @@ in rec {
           in
             (a.mesh.maxConnectedClusters or 255) != (b.mesh.maxConnectedClusters or 255)
         ) (pairs groupClusters)
-    ) (lib.attrValues (meshGroupsOf clusters));
+    ) (lib.attrValues byGroup);
 
-    # 9. Selective ClusterMesh peers (D54/D60): explicit peers must
-    # resolve to same-group clusters and be symmetric (A↔B). Full peering
-    # (null) covers every same-group peer, so an explicit edge toward a
-    # full-peering cluster is consistent iff the reverse holds.
+    # 7. Selective ClusterMesh peers (D54/D60): explicit peers must
+    # resolve to clusters of the same fabric and be symmetric (A↔B). Full
+    # peering (null) covers every cluster of the fabric, so an explicit
+    # edge toward a full-peering cluster is consistent iff the reverse
+    # holds.
     peerProblems =
       lib.concatMap (
         c: let
@@ -240,10 +219,10 @@ in rec {
             if explicit == null
             then []
             else explicit;
-          group = c.cluster.meshGroup or "";
+          group = fabricOf c;
           groupClusters =
             lib.filter (
-              o: o.cluster.name != c.cluster.name && (o.cluster.meshGroup or "") == group
+              o: o.cluster.name != c.cluster.name && fabricOf o == group
             )
             clusters;
           knownNames = map (o: o.cluster.name) clusters;
@@ -263,7 +242,7 @@ in rec {
             unknown
             ++ map (n: {
               cluster = "${c.serviceName}/${c.instanceName}";
-              problem = "peer '${n}' is not in mesh group '${group}' (selective peers are same-trust-domain only, D54)";
+              problem = "peer '${n}' is not on fabric '${group}' (selective peers are same-trust-domain only, D54)";
             })
             wrongGroup
             ++ map (o: {
@@ -275,7 +254,7 @@ in rec {
       )
       clusters;
 
-    # 10. Pinned internal ClusterMesh IPv4 VIP collisions (D60): every
+    # 8. Pinned internal ClusterMesh IPv4 VIP collisions (D60): every
     # cluster's offset-79 VIP must be fleet-unique (explicit fabric block
     # overrides can collide across clusters).
     vipClaims =
@@ -336,7 +315,7 @@ in rec {
 
     kube-cluster-meshed-cidr-overlap = {
       assertion = cidrOverlaps == [];
-      message = "kube-cluster fleet check: overlapping pod/service CIDRs between clusters sharing a mesh group (D33): ${
+      message = "kube-cluster fleet check: overlapping pod/service CIDRs between clusters of one fabric (D33): ${
         lib.concatMapStringsSep "; " (
           p: "${p.fst.serviceName}/${p.fst.instanceName} ~ ${p.snd.serviceName}/${p.snd.instanceName}"
         )
@@ -356,16 +335,6 @@ in rec {
       }";
     };
 
-    kube-cluster-mesh-group-fabric = {
-      assertion = fabricInconsistent == [];
-      message = "kube-cluster fleet check: clusters in one mesh group must consume the same fabric instance (one group = one routed-fabric instance, D54): ${
-        lib.concatMapStringsSep "; " (
-          p: "${p.fst.serviceName}/${p.fst.instanceName} (${builtins.toJSON p.fst.cluster.network.fabric}) vs ${p.snd.serviceName}/${p.snd.instanceName} (${builtins.toJSON p.snd.cluster.network.fabric})"
-        )
-        fabricInconsistent
-      }";
-    };
-
     kube-cluster-unique-bgp-asns = {
       assertion = duplicateAsns == {};
       message = "kube-cluster fleet check: BGP ASN collision (D9 — pin bgp.ciliumASN on all but one cluster claimant): ${
@@ -380,7 +349,7 @@ in rec {
 
     kube-cluster-mesh-group-uniformity = {
       assertion = groupUniformity == [];
-      message = "kube-cluster fleet check: ClusterMesh group members must share maxConnectedClusters (D60): ${
+      message = "kube-cluster fleet check: the clusters of one fabric must share maxConnectedClusters (D60): ${
         lib.concatMapStringsSep "; " (
           p: "${p.fst.serviceName}/${p.fst.instanceName} ~ ${p.snd.serviceName}/${p.snd.instanceName} (${
             builtins.toJSON {

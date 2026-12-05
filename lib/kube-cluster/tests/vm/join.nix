@@ -312,7 +312,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../node-transport-interface.nix;
     };
 
@@ -388,10 +387,7 @@ in {
             settings =
               lib.optionalAttrs cis {inherit profile;}
               // {
-                network.fabric = {
-                  service = "routed-fabric";
-                  instance = "mesh";
-                };
+                network.fabric = "mesh";
                 # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
                 cilium.id = 1;
               };
@@ -402,10 +398,7 @@ in {
             settings =
               lib.optionalAttrs cis {inherit profile;}
               // {
-                network.fabric = {
-                  service = "routed-fabric";
-                  instance = "mesh";
-                };
+                network.fabric = "mesh";
                 cilium.id = 1;
               };
             machines.beta = {};
@@ -542,10 +535,10 @@ in {
         # The server token joins the control plane; it and the ClusterMesh
         # keys stay off the agent (SPEC.md §6.9).
         with subtest("the agent holds no server token and no mesh keys"):
-            alpha.succeed("find /run/secrets* -path '*rancher-server-token-${distro}*' -name server-token | grep . >/dev/null")
-            beta.succeed("find /run/secrets* -path '*rancher-agent-token-${distro}*' -name agent-token | grep . >/dev/null")
-            beta.fail("find /run/secrets* -path '*rancher-server-token*' | grep . >/dev/null")
-            beta.fail("find /run/secrets* -path '*rancher-clustermesh*' | grep . >/dev/null")
+            alpha.succeed("find /run/secrets* -path '*kube-server-token-${distro}*' -name server-token | grep . >/dev/null")
+            beta.succeed("find /run/secrets* -path '*kube-agent-token-${distro}*' -name agent-token | grep . >/dev/null")
+            beta.fail("find /run/secrets* -path '*kube-server-token*' | grep . >/dev/null")
+            beta.fail("find /run/secrets* -path '*kube-clustermesh*' | grep . >/dev/null")
 
         # --- Both nodes Ready with fabric InternalIPs (dual-stack) -------
         with subtest("both nodes Ready with dual-stack fabric InternalIPs"):

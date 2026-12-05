@@ -5,14 +5,15 @@
 config.json:
   {"instance": "web", "node": "beta", "target": "102",
    "addresses": ["203.0.113.10"],
-   "entry": "web", "entry_prefixes": ["203.0.113.10/32"], "vrf": "edge",
+   "entry": "web", "entry_prefixes": ["203.0.113.10/32"],
    "provider": ["/nix/store/...-floating-ip-hcloud/bin/floating-ip-hcloud"],
    "hold": ["edge-entry", "hold", "web"], "release": ["edge-entry", "release", "web"],
    "lease": {"namespace": "kube-system", "name": "floating-ip-web",  # a ConfigMap
              "duration": 15, "renew_deadline": 10, "tick": 2},
    "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/path",
-   "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
-   "fenced_check_every": 60}
+   "release_after": 10, "healthy_for": 4, "takeover_grace": 60}
+
+Every key is written by the service: none has a default here.
 
 Rules:
 - Only the Lease holder calls `move`, and only within renew_deadline of
@@ -38,7 +39,7 @@ Rules:
   this border holds the entry (`hold`) while the provider points at it,
   and releases it once the Lease says the provider points elsewhere. A
   border that cannot read the Lease asks the provider itself, at most
-  every `fenced_check_every` seconds, and stays put when nobody answers.
+  every FENCED_CHECK_EVERY seconds, and stays put when nobody answers.
 """
 
 import datetime
@@ -55,6 +56,10 @@ LEASE = CFG["lease"]["name"]
 NS = CFG["lease"]["namespace"]
 ME = CFG["node"]
 PREFIXES = [ipaddress.ip_network(prefix, strict=False) for prefix in CFG["entry_prefixes"]]
+# The edge service's VRF: its name is fixed (services/edge).
+VRF = "edge"
+# A fenced border asks the provider at most this often (seconds).
+FENCED_CHECK_EVERY = 60
 
 
 def log(msg):
@@ -96,7 +101,7 @@ def entry_paths():
     new."""
     found = 0
     for family in ("ip", "ipv6"):
-        code, out, _ = run(["vtysh", "-c", f"show {family} route vrf {CFG['vrf']} bgp json"])
+        code, out, _ = run(["vtysh", "-c", f"show {family} route vrf {VRF} bgp json"])
         if code != 0:
             return 0
         try:
@@ -178,10 +183,9 @@ class Anchor:
 def main():
     lease_cfg = CFG["lease"]
     tick = lease_cfg["tick"]
-    release_after = CFG.get("release_after", 10)
-    healthy_for = CFG.get("healthy_for", 4)
-    takeover_grace = CFG.get("takeover_grace", 60)
-    fenced_check_every = CFG.get("fenced_check_every", 60)
+    release_after = CFG["release_after"]
+    healthy_for = CFG["healthy_for"]
+    takeover_grace = CFG["takeover_grace"]
     anchor = Anchor()
     last_read_fail = 0.0
     last_fenced_check = 0.0
@@ -216,7 +220,7 @@ def main():
                 log(f"self-fence: cannot renew for {lease_cfg['renew_deadline']} s ({error})")
             # Cut off from the cluster: the provider says whether the
             # address is still ours. Nobody answers: stay put.
-            if not holding and anchor.held is not False and t - last_fenced_check >= fenced_check_every:
+            if not holding and anchor.held is not False and t - last_fenced_check >= FENCED_CHECK_EVERY:
                 last_fenced_check = t
                 code, out, _ = provider("holder", CFG["addresses"][0])
                 if code == 0 and json.loads(out).get("target") != CFG["target"]:

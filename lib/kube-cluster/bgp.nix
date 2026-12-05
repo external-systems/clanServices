@@ -14,68 +14,39 @@
 # Cilium agents never peer with each other. Public addresses reach a
 # cluster through the `edge` service (specs/edge-ecmp.md), never by BGP.
 #
-# Determinism (D9): two deterministic private 32-bit ASNs per cluster
-# (RFC 6996 range 4200000000–4294967294) hashed from the instance name: the
-# Cilium-side ASN and the host-side ASN (used until the fabric's real node
-# ASN arrives from routed_fabric's export, which wins). Router ids: Cilium's
-# default allocation (the node's IPv4 address).
+# Determinism (D9): one deterministic private 32-bit Cilium-side ASN per
+# cluster (RFC 6996 range 4200000000–4294967294) hashed from the instance
+# name. The node side is the fabric's own ASN (node_transport `asn`).
+# Router ids: Cilium's default allocation (the node's IPv4 address).
 {lib}: let
   gracefulRestartSeconds = import ./graceful-restart.nix;
   # First 8 hex chars of sha256(s) as a 32-bit int (same scheme as the
   # cilium id hash in default.nix; pure Nix, no IFD).
-  hash32 = s: let
-    hexVal = c: let
-      digits = lib.stringToCharacters "0123456789abcdef";
-      idx = lib.findFirst (i: builtins.elemAt digits i == c) (-1) (lib.genList (x: x) 16);
-    in
-      if idx == -1
-      then throw "kube-cluster/bgp: bad hex digit '${c}' in hash"
-      else idx;
-  in
-    lib.foldl' (acc: c: acc * 16 + hexVal c) 0 (
-      lib.stringToCharacters (lib.substring 0 8 (builtins.hashString "sha256" s))
-    );
+  hash32 = s: lib.fromHexString (lib.substring 0 8 (builtins.hashString "sha256" s));
 
   asnBase = 4200000000;
   asnSpan = 4294967294 - asnBase; # 94967294 values
 
   mergeAttrs = items: lib.foldl' (acc: item: acc // item) {} items;
 in rec {
-  # D9: two deterministic private 32-bit ASNs per cluster. Derivation:
-  # sha256("kube-cluster-bgp-cilium:<instance>") / ("...-host:<instance>"),
-  # first 8 hex chars as u32, mapped into 4200000000..4294967293 by modulo
-  # (the top of the RFC 6996 range is excluded so the collision fallback
-  # +1 stays in range).
-  hashBgpAsns = instanceName: let
+  # D9: one deterministic private 32-bit Cilium-side ASN per cluster.
+  # Derivation: sha256("kube-cluster-bgp-cilium:<instance>"), first 8 hex
+  # chars as u32, mapped into 4200000000..4294967293 by modulo.
+  hashBgpAsns = instanceName: {
     cilium = asnBase + lib.mod (hash32 "kube-cluster-bgp-cilium:${instanceName}") asnSpan;
-    host0 = asnBase + lib.mod (hash32 "kube-cluster-bgp-host:${instanceName}") asnSpan;
-    host =
-      if host0 == cilium
-      then host0 + 1
-      else host0;
-  in {
-    inherit cilium host;
   };
 
-  # Resolved ASNs: explicit pins win over the hashed defaults — the escape
-  # hatch for a fleet-wide ASN collision (fleet-asserted), parallel to the
-  # cilium.id pin (§6.2). `host` is the fallback host-side ASN; the fabric
-  # node ASN from routed_fabric's export supersedes it wherever the fabric
-  # reference resolves (D9 revised).
+  # Resolved ASNs: an explicit pin wins over the hashed default — the
+  # escape hatch for a fleet-wide ASN collision (fleet-asserted),
+  # parallel to the cilium.id pin (§6.2).
   resolveBgpAsns = {
     instanceName,
     settings,
-  }: let
-    hashed = hashBgpAsns instanceName;
-  in {
+  }: {
     cilium =
       if settings.bgp.ciliumASN != null
       then settings.bgp.ciliumASN
-      else hashed.cilium;
-    host =
-      if settings.bgp.hostASN != null
-      then settings.bgp.hostASN
-      else hashed.host;
+      else (hashBgpAsns instanceName).cilium;
   };
 
   # Fabric pool blocks (D10): RFC1918 + ULA derived from the resolved
@@ -98,14 +69,16 @@ in rec {
       else "fd11:${toString ciliumId}::/64";
   };
 
-  # Well-known internal VIPs inside the fabric blocks: the D10-locked host
-  # offset 79 (0x79) is the clustermesh-apiserver's pinned dual VIP pair
-  # (D60, see mesh.nix meshVips). No CoreDNS VIP is pinned or rendered
+  # Well-known internal VIP inside the fabric IPv4 block: the D10-locked
+  # host offset 79 (0x79) is the clustermesh-apiserver's pinned VIP (D60,
+  # IPv4 only; see mesh.nix meshVips). No CoreDNS VIP is pinned or rendered
   # (member-facing DNS is wholly day-2, D22 amended / D10 round 17).
   #
   # Capacity rule (D10 round 17): the IPv4 block MUST hold at least 128
   # addresses (host offset 79 contained) — prefix /25 or shorter; the old
   # offset-53 / 64-address rule is retired.
+
+  fabricPoolName = instanceName: "${instanceName}-fabric";
 
   # The default private fabric pool (D10): one cluster-global shared-bgp
   # pool per cluster, always rendered (D83).
@@ -116,19 +89,18 @@ in rec {
   }: let
     blocks = fabricBlocks {inherit ciliumId settings;};
   in {
-    name = "${instanceName}-fabric";
+    name = fabricPoolName instanceName;
     blocks = [
       blocks.v4
       blocks.v6
     ];
-    serviceSelector."clan.lol/pool" = "${instanceName}-fabric";
+    serviceSelector."clan.lol/pool" = fabricPoolName instanceName;
     delivery = "shared-bgp";
     owner = null;
-    candidates = [];
   };
 
-  # The BGP v2 resource set (D9 revised), rendered iff node-bgp or
-  # shared-bgp pools exist (§6.12). Returns kubenix typed-tree fragments
+  # The BGP v2 resource set (D9 revised), always rendered: every cluster
+  # has its shared-bgp fabric pool (D83). Returns kubenix typed-tree fragments
   # (custom types registered in bundle.nix).
   #
   # ONE node-local `::1` session per node (no localPort, both AFs, D55);
@@ -140,7 +112,8 @@ in rec {
   mkBgpResources = {
     instanceName,
     asns,
-    hostAsns ? {},
+    # machine -> the node ASN its Cilium dials (the fabric's allocation)
+    hostAsns,
     # [ machineName ] — one CiliumBGPClusterConfig per node (overlapping
     # node selectors are rejected by Cilium, so we never share one).
     members,
@@ -169,7 +142,7 @@ in rec {
               ];
             };
           }
-          // lib.optionalAttrs (sharedBgpPoolNames != []) {
+          // {
             "${instanceName}-${m}-service-vips" = {
               metadata.labels = labels;
               spec.advertisements = [
@@ -288,7 +261,7 @@ in rec {
                 peers = [
                   {
                     name = "frr";
-                    peerASN = hostAsns.${m} or asns.host;
+                    peerASN = hostAsns.${m};
                     peerAddress = "::1";
                     peerConfigRef.name = "${instanceName}-${m}-frr";
                   }

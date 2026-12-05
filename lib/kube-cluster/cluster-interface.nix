@@ -16,36 +16,15 @@ in {
 
     network = {
       fabric = lib.mkOption {
-        type = lib.types.submodule {
-          options = {
-            service = lib.mkOption {
-              type = lib.types.str;
-              description = ''
-                Name of the clanService that exports the generic
-                node_transport interface (the transport source — e.g.
-                routed-fabric, or any third-party native router
-                implementing the neutral schemaVersion 1 seam, D58,
-                D72). The cluster consumes that instance's node_transport
-                export ONLY; it never branches on provider service names.
-              '';
-            };
-            instance = lib.mkOption {
-              type = lib.types.str;
-              description = "Name of the transport instance to consume.";
-            };
-          };
-        };
-        example = {
-          service = "routed-fabric";
-          instance = "fabric";
-        };
+        type = lib.types.str;
+        example = "fabric";
         description = ''
-          Required. The transport source consumed through the generic
-          node_transport schemaVersion 1 export (D58): every member's
-          node addresses, links and MTU come from it. routed-fabric is
-          the only transport (D72); a one-machine cluster is a
-          one-machine fabric (SPEC.md D76). The mesh group defaults to
-          the transport instance name (D54).
+          Required. The routed-fabric instance this cluster's nodes are
+          members of: every member's node addresses, links, MTU and ASN
+          come from that instance's node_transport export (D58).
+          routed-fabric is the only transport (D72); a one-machine
+          cluster is a one-machine fabric (SPEC.md D76). The clusters of
+          one fabric form one mesh group (D54).
         '';
       };
       podCIDRv4 = lib.mkOption {
@@ -94,9 +73,6 @@ in {
           10.<2id-1>/10.<2id> space overflows the /8 past 127).
           Drives the pod/service CIDR derivation, clusterDNS, and the
           HAProxy ports (7442+id, +1000).
-
-          Migration: deployments predating the hashed default must pin
-          their current id (and v4 CIDRs when > 127) before upgrading.
         '';
       };
       helmValues = lib.mkOption {
@@ -138,12 +114,13 @@ in {
             delivery = lib.mkOption {
               type = lib.types.enum [
                 "node-bgp"
-                "floating"
                 "shared-bgp"
               ];
               description = ''
                 How traffic reaches pool addresses + failure semantics
-                (D8). node-bgp is the
+                (D8). An address that moves between machines is a
+                `floating` edge entry, moved by the `floating-ip`
+                service (DP-K22), not a pool kind. node-bgp is the
                 owner-only BGP delivery: exactly one `owner` machine
                 advertises the pool's exact /32+/128 VIPs (no cross-node
                 ECMP), on the BGP plane (always rendered) and
@@ -163,15 +140,6 @@ in {
                 The machine that owns a node-bgp pool: only that node's
                 Cilium advertises the pool's VIPs (D8 owner-only delivery).
                 Required for node-bgp pools; null otherwise.
-              '';
-            };
-            candidates = lib.mkOption {
-              type = lib.types.listOf lib.types.str;
-              default = [];
-              description = ''
-                Machine names a floating pool's runtime controller may move
-                addresses to. floating ⇒ must cover the full candidate set
-                (eval-asserted non-empty and subset of cluster members).
               '';
             };
           };
@@ -210,16 +178,6 @@ in {
           fleet-wide ASN collision (fleet-asserted).
         '';
       };
-      hostASN = lib.mkOption {
-        type = lib.types.nullOr (lib.types.ints.between 1 4294967295);
-        default = null;
-        description = ''
-          The host-side BGP ASN Cilium peers with at `::1`. null derives
-          the same deterministic node ASN as the native local-router
-          producer. Set this explicitly when a third-party local-router
-          implementation uses a different ASN.
-        '';
-      };
     };
 
     # The private fleet fabric (D10, round 17): one private shared-bgp
@@ -241,23 +199,8 @@ in {
         default = null;
         description = ''
           Fabric pool IPv6 block. null derives fd11:<ciliumId>::/64.
-          Prefix must be /120 or shorter (the ClusterMesh apiserver VIP
-          lives at offset 0x79).
         '';
       };
-    };
-
-    meshGroup = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = ''
-        The mesh (trust-domain) group this cluster belongs to. null =
-        the default group: the fabric instance name
-        (network.fabric.instance). An explicit string names a group; clusters sharing a
-        group form one trust domain (ClusterMesh, control domains — D43/
-        D54). Same-group clusters must consume the same fabric instance
-        (fleet-asserted). Recorded in the kube_cluster export.
-      '';
     };
 
     # D60 normalized ClusterMesh settings (replaces the old flat meshPeers
@@ -454,19 +397,8 @@ in {
         default = [];
         description = ''
           CoreDNS rewrite directives — the argument part of a CoreDNS
-          rewrite directive, one entry per line. Rendered into the bundle
-          as the coredns-custom ConfigMap (kube-system), consumed by the
-          distro CoreDNS where it imports /etc/coredns/custom/*.override
-          (k3s does; rke2 in the minimal base runs no distro CoreDNS).
-        '';
-      };
-      helmValues = lib.mkOption {
-        type = lib.types.attrs;
-        default = {};
-        description = ''
-          Unsupported: clan never renders chart values for the distro's
-          CoreDNS (the HelmChartConfig machinery was removed in phase 3).
-          Must stay empty; eval-asserted.
+          rewrite directive, one entry per line. Folded into the Corefile
+          of the clan CoreDNS the bundle renders (both distros run it).
         '';
       };
     };

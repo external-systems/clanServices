@@ -5,7 +5,7 @@
 # Roles:
 #   server  Prometheus (remote-write receiver on), Alertmanager, Grafana.
 #           Every listener binds the machine's fabric loopback. It
-#           exports what it needs: the node ports it reads on the
+#           exports what it needs: the host ports it reads on the
 #           clusters' nodes, and the endpoint `remote-write` for the
 #           clusters' pods. It writes no policy in a cluster.
 #   target  the node exporter, on the machine's fabric loopback.
@@ -26,6 +26,9 @@
     if found == []
     then null
     else (builtins.head found).node_transport;
+  # The node exporter's port: the server scrapes it, the target opens it,
+  # and the server's `hostPorts` default carries it to the kube firewall.
+  exporterPort = 9100;
   url = address: port:
     if lib.hasInfix ":" address
     then "[${address}]:${toString port}"
@@ -53,9 +56,9 @@ in {
           example = ["k3s"];
           description = "The cluster instances this server watches: it reads their nodes' metrics ports, and their pods may push to it from namespaces labelled `clan.lol/to-remote-write=allow`.";
         };
-        nodePorts = mkOption {
+        hostPorts = mkOption {
           type = types.listOf types.port;
-          default = [9100 9962];
+          default = [exporterPort 9962];
           description = "The ports this server reads on every node of the clusters: the node exporter, the Cilium agent. Each is a row in the nodes' firewall for this server only.";
         };
         port = mkOption {
@@ -106,13 +109,10 @@ in {
       exports = mkExports {
         host_service = {
           scrape = {
-            inherit (settings) clusters nodePorts;
-            # direct pod scrape is not this service's default path
-            podPorts = [];
+            inherit (settings) clusters hostPorts;
           };
           endpoints.remote-write = {
             inherit (settings) port;
-            protocol = "tcp";
             fromClusters = settings.clusters;
           };
         };
@@ -174,7 +174,7 @@ in {
                   job_name = "node";
                   static_configs =
                     map (name: {
-                      targets = [(url (transportOf exports name).ipv4 9100)];
+                      targets = [(url (transportOf exports name).ipv4 exporterPort)];
                       labels.instance = name;
                     })
                     known;
@@ -229,18 +229,12 @@ in {
 
   roles.target = {
     description = "Runs the node exporter on its fabric loopback";
-    interface = {
-      options.port = mkOption {
-        type = types.port;
-        default = 9100;
-        description = "The node exporter's port.";
-      };
-    };
+    # no options: the exporter's port is fixed (`exporterPort`)
+    interface = {};
 
     perInstance = {
       instanceName,
       roles,
-      settings,
       machine,
       exports,
       ...
@@ -261,7 +255,7 @@ in {
         services.prometheus.exporters.node = lib.mkIf (own != null) {
           enable = true;
           listenAddress = own.ipv4;
-          inherit (settings) port;
+          port = exporterPort;
         };
         systemd.services.prometheus-node-exporter.after = lib.mkIf (own != null) ["ifstate.service"];
 
@@ -270,8 +264,8 @@ in {
         # kube service renders the same row from the server's export.
         networking.firewall.extraInputRules = lib.mkIf (own != null && links != []) (
           lib.concatMapStrings (server: ''
-            iifname ${quoted} ip saddr ${server.ipv4} tcp dport ${toString settings.port} accept
-            iifname ${quoted} ip6 saddr ${server.ipv6} tcp dport ${toString settings.port} accept
+            iifname ${quoted} ip saddr ${server.ipv4} tcp dport ${toString exporterPort} accept
+            iifname ${quoted} ip6 saddr ${server.ipv6} tcp dport ${toString exporterPort} accept
           '')
           servers
         );

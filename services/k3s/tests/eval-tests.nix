@@ -33,7 +33,6 @@
           nat_gateway = ../../nat-gateway/nat-gateway-interface.nix;
           router = ../../router/router-interface.nix;
           # the README quick start rides a routed-fabric instance
-          routed_fabric = ../../routed-fabric/routed-fabric-interface.nix;
           # a router's fabric zones (SPEC.md D77, D79)
           fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
         };
@@ -52,10 +51,7 @@
 
   # D76: every cluster rides a fabric. `mkMesh` is a fake-transport
   # instance holding the given machines (10.0.0.<n>, fd00::<n>).
-  fakeFabric = {
-    service = "fake-transport";
-    instance = "mesh";
-  };
+  fakeFabric = "mesh";
   meshAddrs = {
     alpha = 1;
     beta = 2;
@@ -177,7 +173,7 @@
     bpffs = config.fileSystems ? "/sys/fs/bpf";
     seed = config.systemd.services ? "k3s-k3s-pki-seed";
     # what clan reads from the parent configuration stays in every mode
-    generator = config.clan.core.vars.generators ? "rancher-pki-k3s";
+    generator = config.clan.core.vars.generators ? "kube-pki-k3s";
     checks = failedAssertion config "k3s/k3s";
   };
   alphaPair = pairEvaled.config.nixosConfigurations.alpha.config;
@@ -212,10 +208,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "mesh";
-            };
+            network.fabric = "mesh";
             cilium.id = 1;
           };
           machines = {
@@ -229,10 +222,7 @@
         };
         roles.agent = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "mesh";
-            };
+            network.fabric = "mesh";
             cilium.id = 1;
           };
           machines.gamma = {};
@@ -338,10 +328,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "mesh";
-            };
+            network.fabric = "mesh";
             cilium.id = 2;
           };
           machines.alpha.settings.clusterInit = true;
@@ -396,7 +383,6 @@
         };
       };
       perInstance = {
-        instanceName,
         machine,
         roles,
         mkExports,
@@ -413,10 +399,7 @@
           node_transport = {
             schemaVersion = 1;
             inherit (own) ipv4 ipv6 asn access;
-            service = "routed-fabric";
-            instance = instanceName;
             endpoint = null;
-            port = 59999;
             interfaces = {
               ${builtins.head ifaces} = {
                 mtu = own.mtu - 100;
@@ -426,7 +409,6 @@
               };
             };
             directRoutingDevice = builtins.head ifaces;
-            native.routeExchange = "local-router";
           };
         };
         nixosModule = _: {};
@@ -471,10 +453,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 1;
           };
           machines = {
@@ -488,10 +467,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 2;
           };
           machines = {
@@ -639,10 +615,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 1;
             mesh.peers = ["k3s-b"];
           };
@@ -657,10 +630,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 2;
           };
           machines = {
@@ -682,10 +652,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 1;
             cilium.helmValues.routingMode = "tunnel";
           };
@@ -805,13 +772,13 @@ in {
   test_generatorNamesServer = {
     expr = builtins.attrNames alphaPair.clan.core.vars.generators;
     expected = [
-      "rancher-admin-kubeconfig-k3s"
-      "rancher-agent-token-k3s"
-      "rancher-clustermesh-ca-mesh"
-      "rancher-clustermesh-k3s"
-      "rancher-haproxy-k3s"
-      "rancher-pki-k3s"
-      "rancher-server-token-k3s"
+      "kube-admin-kubeconfig-k3s"
+      "kube-agent-token-k3s"
+      "kube-clustermesh-ca-mesh"
+      "kube-clustermesh-k3s"
+      "kube-haproxy-k3s"
+      "kube-pki-k3s"
+      "kube-server-token-k3s"
       "state-version"
     ];
   };
@@ -822,8 +789,8 @@ in {
     # or the admin kubeconfig.
     expr = builtins.attrNames gammaTransport.clan.core.vars.generators;
     expected = [
-      "rancher-agent-token-k3s"
-      "rancher-haproxy-k3s"
+      "kube-agent-token-k3s"
+      "kube-haproxy-k3s"
       "state-version"
     ];
   };
@@ -833,20 +800,20 @@ in {
   test_generatorNamesJoiningServer = {
     expr = builtins.attrNames betaTransport.clan.core.vars.generators;
     expected = [
-      "rancher-admin-kubeconfig-k3s"
-      "rancher-agent-token-k3s"
-      "rancher-haproxy-k3s"
-      "rancher-server-token-k3s"
+      "kube-admin-kubeconfig-k3s"
+      "kube-agent-token-k3s"
+      "kube-haproxy-k3s"
+      "kube-server-token-k3s"
       "state-version"
     ];
   };
 
   # D78 (K34): both join tokens carry the CA pin, the PKI's root hash.
   test_tokensCarryCaPin = let
-    gen = role: alphaTransport.clan.core.vars.generators."rancher-${role}-token-k3s";
+    gen = role: alphaTransport.clan.core.vars.generators."kube-${role}-token-k3s";
     shape = role: word: {
       deps = (gen role).dependencies;
-      pinned = lib.hasInfix "$in/rancher-pki-k3s/ca-hash" (gen role).script;
+      pinned = lib.hasInfix "$in/kube-pki-k3s/ca-hash" (gen role).script;
       form = lib.hasInfix "K10%s::${word}:%s" (gen role).script;
     };
   in {
@@ -855,7 +822,7 @@ in {
       (shape "agent" "node")
     ];
     expected = lib.replicate 2 {
-      deps = ["rancher-pki-k3s"];
+      deps = ["kube-pki-k3s"];
       pinned = true;
       form = true;
     };
@@ -1261,7 +1228,7 @@ in {
       joiningServerHas = betaTransport.systemd.services ? k3s-k3s-pki-seed;
       agentHas = gammaTransport.systemd.services ? k3s-k3s-pki-seed;
       initPathWatcher = alphaTransport.systemd.paths ? k3s-k3s-pki-seed;
-      joiningServerGenerator = betaTransport.clan.core.vars.generators ? rancher-pki-k3s;
+      joiningServerGenerator = betaTransport.clan.core.vars.generators ? kube-pki-k3s;
     };
     expected = {
       initHas = true;
@@ -1391,17 +1358,12 @@ in {
         schemaVersion
         name
         ciliumId
-        meshGroup
         ;
       inherit (kubeClusterExport) network;
       meshPeers = kubeClusterExport.mesh.peers;
-      meshPlacement = kubeClusterExport.mesh.placement;
       meshExposure = kubeClusterExport.mesh.exposure;
-      inherit (kubeClusterExport) datapath;
-      controlRole = kubeClusterExport.controlDomain.role;
       memberNames = builtins.attrNames kubeClusterExport.members;
       alphaMember = kubeClusterExport.members.alpha;
-      betaTopology = kubeClusterExport.members.beta.topology;
       poolNames = builtins.attrNames kubeClusterExport.pools;
       fabricPool = removeAttrs kubeClusterExport.pools.k3s-fabric ["blocks"];
     };
@@ -1409,24 +1371,10 @@ in {
       schemaVersion = 1;
       name = "k3s";
       ciliumId = 1;
-      meshGroup = "mesh";
       meshPeers = null;
-      meshPlacement = "voters";
       # D60, D83: the internal LoadBalancer on the fabric VIP (offset 79).
       meshExposure = {
-        replicas = 2;
         vip4 = "172.16.1.79";
-        loadBalancerClass = "io.cilium/bgp-control-plane";
-        published = ["https://172.16.1.79:2379"];
-      };
-      datapath = {
-        routeExchange = "local-router";
-        devices = [
-          "fk-alpha-1"
-          "fk-alpha-2"
-        ];
-        directRoutingDevice = "fk-alpha-1";
-        mtu = 1384;
       };
       network = {
         podCIDRv4 = "10.1.0.0/16";
@@ -1436,42 +1384,19 @@ in {
         podMaskSizeV6 = 64;
         serviceCIDRv4 = "10.2.0.0/16";
         serviceCIDRv6 = "fd10:2::/112";
-        clusterDNS = "10.2.0.10";
-        fabric = {
-          service = "fake-transport";
-          instance = "mesh";
-        };
+        fabric = "mesh";
       };
-      controlRole = "standalone";
       memberNames = [
         "alpha"
         "beta"
         "gamma"
       ];
       alphaMember = {
-        role = "server";
         ipv4 = "10.42.0.1";
-        ipv6 = "fd10:42::1";
-        endpoint = null;
-        interfaces = [
-          "fk-alpha-1"
-          "fk-alpha-2"
-        ];
-        mtu = 1384;
-        port = 59999;
-        topology = {
-          region = "k3s";
-          zone = "k3s";
-        };
-      };
-      betaTopology = {
-        region = "k3s";
-        zone = "dc2";
       };
       # DP-K21: no pool of node addresses; the fabric pool only
       poolNames = ["k3s-fabric"];
       fabricPool = {
-        serviceSelector."clan.lol/pool" = "k3s-fabric";
         owner = null;
         public = false;
         delivery = "shared-bgp";
@@ -1500,8 +1425,8 @@ in {
     expr = alphaTransport.services.k3s.nodeLabel;
     expected = [
       "cluster=k3s"
-      "role=server"
       "machine=alpha"
+      "role=server"
       "topology.kubernetes.io/region=k3s"
       "topology.kubernetes.io/zone=k3s"
     ];
@@ -1515,7 +1440,7 @@ in {
     ];
   };
 
-  # --- all-or-none transport posture (§6.3) ---------------------------------
+  # --- every member needs a fabric export (D76) ---------------------------------
 
   test_postureMissingMemberRejected = {
     expr = failedAssertion postureEvaled.config.nixosConfigurations.alpha.config "no node_transport export from network.fabric";
@@ -1650,59 +1575,6 @@ in {
     };
   };
 
-  # FRR ignores a hostASN override, so a pin that differs from the allocated
-  # transport ASN is rejected instead of silently changing Cilium's peer.
-  test_bgpHostAsnPinMismatchRejected = {
-    expr = let
-      bad = mkEvaled (
-        lib.recursiveUpdate fakeInventory {
-          instances.k3s-a.roles.server.machines = {
-            alpha.settings.bgp.hostASN = 4258224172;
-            beta.settings.bgp.hostASN = 4255026608;
-          };
-        }
-      );
-      badAlpha = bad.config.nixosConfigurations.alpha.config;
-    in {
-      fired = failedAssertion badAlpha "bgp.hostASN must match the local-router transport ASN";
-      namesMachine = failedAssertion badAlpha "machine beta";
-      namesPin = failedAssertion badAlpha "pins 4255026608";
-      namesAllocated = failedAssertion badAlpha "transport allocates 4258224173";
-      namesRemoveFix = failedAssertion badAlpha "remove the bgp.hostASN pin";
-      namesRegenerateFix = failedAssertion badAlpha "clan vars generate beta --generator routed-fabric-fabric-asn --regenerate";
-    };
-    expected = {
-      fired = true;
-      namesMachine = true;
-      namesPin = true;
-      namesAllocated = true;
-      namesRemoveFix = true;
-      namesRegenerateFix = true;
-    };
-  };
-
-  # A pin equal to the transport allocation is a valid consistency check.
-  test_bgpHostAsnPinEqualAccepted = {
-    expr = let
-      fixed = mkEvaled (
-        lib.recursiveUpdate fakeInventory {
-          instances.k3s-a.roles.server.machines = {
-            alpha.settings.bgp.hostASN = 4258224172;
-            beta.settings.bgp.hostASN = 4258224173;
-          };
-        }
-      );
-      fixedAlpha = fixed.config.nixosConfigurations.alpha.config;
-    in {
-      hostPin = failedAssertion fixedAlpha "bgp.hostASN must match";
-      collision = failedAssertion fixedAlpha "accidental iBGP";
-    };
-    expected = {
-      hostPin = false;
-      collision = false;
-    };
-  };
-
   # D19 revised: the Cilium side dials the node-local FRR at `::1` in ONE
   # dual-AF session (no localPort) — the rendered bundle carries no
   # Cilium-to-Cilium peering and no per-cluster listener port.
@@ -1742,21 +1614,16 @@ in {
     expr = {
       inherit
         (kubeClusterExport.bgp)
-        enabled
         ciliumAsn
-        hostAsn
         advertiseClusterIPs
         ;
       inherit (kubeClusterExport) fabric;
       fabricPoolAbsent = !(kubeClusterExport.pools ? k3s-fabric);
     };
     expected = {
-      enabled = true;
       ciliumAsn = 4240343820;
-      hostAsn = 4258224172;
       advertiseClusterIPs = false;
       fabric = {
-        pool = "k3s-fabric";
         ipv4Block = "172.16.1.0/24";
         ipv6Block = "fd11:1::/64";
       };
@@ -1797,37 +1664,14 @@ in {
 
   test_fakeTransportExportFacts = {
     expr = {
-      a = {
-        inherit (fakeExportOf "k3s-a") meshGroup datapath;
-        exposure = (fakeExportOf "k3s-a").mesh.exposure;
-      };
+      aFabric = (fakeExportOf "k3s-a").network.fabric;
+      aExposure = (fakeExportOf "k3s-a").mesh.exposure;
       bExposure = (fakeExportOf "k3s-b").mesh.exposure;
     };
     expected = {
-      a = {
-        meshGroup = "fabric";
-        datapath = {
-          routeExchange = "local-router";
-          devices = [
-            "fk-alpha-1"
-            "fk-alpha-2"
-          ];
-          directRoutingDevice = "fk-alpha-1";
-          mtu = 1284;
-        };
-        exposure = {
-          replicas = 2;
-          vip4 = "172.16.1.79";
-          loadBalancerClass = "io.cilium/bgp-control-plane";
-          published = ["https://172.16.1.79:2379"];
-        };
-      };
-      bExposure = {
-        replicas = 2;
-        vip4 = "172.16.2.79";
-        loadBalancerClass = "io.cilium/bgp-control-plane";
-        published = ["https://172.16.2.79:2379"];
-      };
+      aFabric = "fabric";
+      aExposure.vip4 = "172.16.1.79";
+      bExposure.vip4 = "172.16.2.79";
     };
   };
 
@@ -1909,7 +1753,7 @@ in {
       nonInitNoUnit = !(gammaFake.systemd.services ? k3s-k3s-a-clustermesh-secrets);
       caGen =
         fakeEvaled.config.nixosConfigurations.alpha.config.clan.core.vars.generators
-          ? "rancher-clustermesh-ca-fabric";
+          ? "kube-clustermesh-ca-fabric";
     };
     expected = {
       initHasUnit = true;

@@ -22,8 +22,6 @@ in
       # k3s reads `cluster-init` in its config.yaml.
       clusterInitKey = true;
 
-      corednsHelmValuesMessage = "k3s uses its bundled CoreDNS with coredns.rewrites";
-
       imagesPackage = {
         package,
         arch,

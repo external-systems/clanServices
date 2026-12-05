@@ -16,7 +16,7 @@
 #   - ClusterMesh CA + leaf set: the clusterInit server only (its
 #     secrets oneshot is the one reader).
 #
-# Naming is distro-neutral: rancher-<what>-<instance>. The PKI layout the
+# Naming is distro-neutral: kube-<what>-<instance>. The PKI layout the
 # certificates are synced INTO differs per distro (rke2 vs k3s tls dirs) —
 # that is nixos.mkPkiSync's parameter, not the generator's.
 {lib}: let
@@ -28,9 +28,9 @@
     role,
     kind,
   }: {
-    "rancher-${role}-token-${instanceName}" = {
+    "kube-${role}-token-${instanceName}" = {
       share = true;
-      dependencies = ["rancher-pki-${instanceName}"];
+      dependencies = ["kube-pki-${instanceName}"];
       files."${role}-token" = {};
       runtimeInputs = [
         pkgs.openssl
@@ -38,7 +38,7 @@
       ];
       script = ''
         set -euo pipefail
-        pin=$(tr -d '\n' < "$in/rancher-pki-${instanceName}/ca-hash")
+        pin=$(tr -d '\n' < "$in/kube-pki-${instanceName}/ca-hash")
         printf 'K10%s::${kind}:%s\n' "$pin" "$(openssl rand -hex 32)" > "$out/${role}-token"
       '';
     };
@@ -89,7 +89,7 @@ in {
     pkgs,
     instanceName,
   }: {
-    "rancher-pki-${instanceName}" = {
+    "kube-pki-${instanceName}" = {
       share = true;
       files = {
         "root-ca.pem" = {
@@ -215,9 +215,9 @@ in {
     pkgs,
     instanceName,
   }: {
-    "rancher-haproxy-${instanceName}" = {
+    "kube-haproxy-${instanceName}" = {
       share = true;
-      dependencies = ["rancher-pki-${instanceName}"];
+      dependencies = ["kube-pki-${instanceName}"];
       files = {
         "kubeapi-ca.crt" = {
           secret = false;
@@ -236,7 +236,7 @@ in {
       ];
       script = ''
         set -euo pipefail
-        cp "$in/rancher-pki-${instanceName}/server-ca.crt" "$out/kubeapi-ca.crt"
+        cp "$in/kube-pki-${instanceName}/server-ca.crt" "$out/kubeapi-ca.crt"
         # Scratch inside $out: the vars executor sandbox has no writable
         # TMPDIR; the trap removes it before vars are consumed.
         WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
@@ -255,8 +255,8 @@ in {
         # its own; it is regenerated with the cluster's vars.
         openssl x509 -req -days 3650 \
           -in "$WORK_DIR/haproxy.csr" \
-          -CA "$in/rancher-pki-${instanceName}/client-ca.crt" \
-          -CAkey "$in/rancher-pki-${instanceName}/client-ca.key" \
+          -CA "$in/kube-pki-${instanceName}/client-ca.crt" \
+          -CAkey "$in/kube-pki-${instanceName}/client-ca.key" \
           -set_serial "0x$(openssl rand -hex 16)" \
           -extfile "$WORK_DIR/ext.cnf" \
           -out "$WORK_DIR/haproxy.crt"
@@ -284,7 +284,7 @@ in {
     pkgs,
     group,
   }: {
-    "rancher-clustermesh-ca-${group}" = {
+    "kube-clustermesh-ca-${group}" = {
       share = true;
       files = {
         "ca.crt" = {
@@ -348,9 +348,9 @@ in {
       }
     ];
   in {
-    "rancher-clustermesh-${instanceName}" = {
+    "kube-clustermesh-${instanceName}" = {
       share = true;
-      dependencies = ["rancher-clustermesh-ca-${group}"];
+      dependencies = ["kube-clustermesh-ca-${group}"];
       validation.endpoints = builtins.toJSON sans;
       files = lib.listToAttrs (
         lib.concatMap (l: [
@@ -379,7 +379,7 @@ in {
         set -euo pipefail
         WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
         trap 'rm -rf "$WORK_DIR"' EXIT
-        cp "$in/rancher-clustermesh-ca-${group}/ca.crt" "$out/ca.crt"
+        cp "$in/kube-clustermesh-ca-${group}/ca.crt" "$out/ca.crt"
         ${lib.concatMapStringsSep "\n" (l: ''
             openssl ecparam -name prime256v1 -genkey -noout -out "$out/${l.name}.key"
             openssl req -new \
@@ -396,8 +396,8 @@ in {
             } > "$WORK_DIR/${l.name}.ext"
             openssl x509 -req -sha256 -days 3650 \
               -in "$WORK_DIR/${l.name}.csr" \
-              -CA "$in/rancher-clustermesh-ca-${group}/ca.crt" \
-              -CAkey "$in/rancher-clustermesh-ca-${group}/ca.key" \
+              -CA "$in/kube-clustermesh-ca-${group}/ca.crt" \
+              -CAkey "$in/kube-clustermesh-ca-${group}/ca.key" \
               -set_serial "0x$(openssl rand -hex 16)" \
               -extfile "$WORK_DIR/${l.name}.ext" \
               -out "$out/${l.name}.crt"
@@ -411,15 +411,15 @@ in {
   # -> cluster-admin) signed by the vars client CA, with `server` as the
   # API endpoint (the distro service passes the per-node haproxy endpoint:
   # https://<kubeapi FQDN>:<kubeapi LB port>). Fully derived from the
-  # rancher-pki vars — no prompts.
+  # kube-pki vars — no prompts.
   mkAdminKubeconfigGenerator = {
     pkgs,
     instanceName,
     server,
   }: {
-    "rancher-admin-kubeconfig-${instanceName}" = {
+    "kube-admin-kubeconfig-${instanceName}" = {
       share = true;
-      dependencies = ["rancher-pki-${instanceName}"];
+      dependencies = ["kube-pki-${instanceName}"];
       files."kubeconfig.yaml" = {
         secret = true;
         deploy = true;
@@ -443,20 +443,20 @@ in {
           > "$WORK_DIR/admin-ext.cnf"
         # K10 (SPEC.md §6.10): a system:masters identity lives 365 days.
         # Renew: `clan vars generate --regenerate --generator
-        # rancher-admin-kubeconfig-${instanceName}` on a branch, then
+        # kube-admin-kubeconfig-${instanceName}` on a branch, then
         # deploy the servers (same CA: the cluster is untouched).
         # A random serial: -CAcreateserial would write next to the
         # read-only $in CA, and a fixed one repeats across renewals.
         openssl x509 -req -sha256 -days 365 \
           -in "$WORK_DIR/admin.csr" \
-          -CA "$in/rancher-pki-${instanceName}/client-ca.crt" \
-          -CAkey "$in/rancher-pki-${instanceName}/client-ca.key" \
+          -CA "$in/kube-pki-${instanceName}/client-ca.crt" \
+          -CAkey "$in/kube-pki-${instanceName}/client-ca.key" \
           -set_serial "0x$(openssl rand -hex 16)" \
           -extfile "$WORK_DIR/admin-ext.cnf" \
           -out "$WORK_DIR/admin.crt"
         CRT=$(base64 -w0 "$WORK_DIR/admin.crt")
         KEY=$(base64 -w0 "$WORK_DIR/admin.key")
-        CA=$(base64 -w0 "$in/rancher-pki-${instanceName}/server-ca.crt")
+        CA=$(base64 -w0 "$in/kube-pki-${instanceName}/server-ca.crt")
         cat > "$out/kubeconfig.yaml" <<KUBECONFIG_EOF
         apiVersion: v1
         kind: Config

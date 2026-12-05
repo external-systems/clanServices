@@ -119,8 +119,8 @@ in {
     };
   };
 
-  # The server exports what it needs and writes no policy: the node
-  # ports for the clusters' nodes, the endpoint for their pods.
+  # The server exports what it needs and writes no policy: the host
+  # ports of the clusters' nodes, the endpoint for their pods.
   test_export = {
     expr = {
       inherit (exported.host_service) scrape;
@@ -129,13 +129,10 @@ in {
     expected = {
       scrape = {
         clusters = ["k3s"];
-        nodePorts = [9100 9962];
-        podPorts = [];
+        hostPorts = [9100 9962];
       };
       endpoint = {
         port = 9090;
-        protocol = "tcp";
-        kind = "host";
         fromClusters = ["k3s"];
       };
     };

@@ -37,10 +37,6 @@
     interface = config.clan.networkFacts.fabric.fleet.adjacencies.${remoteName}.interface;
   in
     (builtins.head (lib.attrValues config.networking.ifstate.settings.interfaces.${interface}.wireguard.peers)).allowedips;
-  nodeAsn = machine:
-    builtins.fromJSON (
-      lib.trim (builtins.readFile ./fixtures/vars/per-machine/${machine}/routed-fabric-fleet-asn/asn/value)
-    );
 
   machineConfigs =
     lib.genAttrs [
@@ -199,38 +195,24 @@
                 if second
                 then "fd10:4::/112"
                 else "fd10:2::/112";
-              clusterDNS =
-                if second
-                then "10.4.0.10"
-                else "10.2.0.10";
               podMaskSizeV4 =
                 if split
                 then 26
                 else 24;
-              fabric = {
-                service = "routed-fabric";
-                instance = "fleet";
-              };
+              fabric = "fleet";
             };
             members =
               lib.optionalAttrs split {
                 isolated-b = {
-                  role = "agent";
                   ipv4 = "198.18.77.21";
-                  ipv6 = "fd77::21";
                 };
               }
               // {
                 ${member} = {
-                  role = "server";
                   ipv4 =
                     if second
                     then "198.18.77.2"
                     else "198.18.77.4";
-                  ipv6 =
-                    if second
-                    then "fd77::2"
-                    else "fd77::4";
                 };
               };
             # D75: a node-bgp pool owned by isolated-a (the split cluster)
@@ -261,7 +243,6 @@
               };
             # D10: the private fabric pool, what a `client` leaf is sent
             fabric = {
-              pool = "fabric";
               ipv4Block =
                 if second
                 then "172.16.2.0/24"
@@ -272,12 +253,10 @@
                 else "fd11:1::/64";
             };
             bgp = {
-              enabled = true;
               ciliumAsn =
                 if second
                 then 4200000002
                 else 4200000001;
-              hostAsn = nodeAsn member;
               advertiseClusterIPs = true;
             };
           };
@@ -415,7 +394,8 @@
   );
   portEval = mkEvaled (
     lib.recursiveUpdate baseInventory {
-      instances.fleet.roles.leaf.machines.client.settings.adjacencies.spine-a.port = 52820;
+      # an explicit adjacency endpoint (an IP literal) on the client
+      instances.fleet.roles.leaf.machines.client.settings.adjacencies.spine-a.endpoint = "192.0.2.1";
     }
   );
   portClient = portEval.config.nixosConfigurations.client.config;
@@ -606,13 +586,6 @@
   splitSpineB = splitEval.config.nixosConfigurations.spine-b.config;
   # R6: one-sided adjacency overrides
   overrideEval = settings: mkEvaled (lib.recursiveUpdate baseInventory {instances.fleet.roles = settings;});
-  portConflictEval = overrideEval {
-    leaf.machines.client.settings.adjacencies.spine-a.port = 52820;
-    spine.machines.spine-a.settings.adjacencies.client.port = 52821;
-  };
-  mtuOverrideEval = overrideEval {
-    leaf.machines.client.settings.adjacencies.spine-a.underlayMtu = 1400;
-  };
   maximumPathsEval = overrideEval {
     spine.machines.spine-a.settings.maximumPaths = 4;
   };
@@ -621,23 +594,10 @@
   unequalPoolEval = mkEvaled (pairInventory {
     leafSettings.loopback4Pool = "198.18.64.0/18";
   });
-  unequalPortRangeEval = mkEvaled (pairInventory {
-    leafSettings.portRange.start = 20000;
-  });
   internalPoolOverlapEval = mkEvaled (pairInventory {
     instanceName = "overlap";
     spine = "overlap-a";
     leaf = "overlap-b";
-  });
-  invalidPortRangeEval = mkEvaled (pairInventory {
-    spineSettings.portRange = {
-      start = 30000;
-      end = 20000;
-    };
-    leafSettings.portRange = {
-      start = 30000;
-      end = 20000;
-    };
   });
   membershipDriftEval = mkEvaled (pairInventory {
     instanceName = "overlap";
@@ -645,10 +605,6 @@
     leaf = "overlap-b";
     spineSettings.loopback4Pool = "198.18.64.0/18";
     leafSettings.loopback4Pool = "198.18.64.0/18";
-  });
-  transferPoolDriftEval = mkEvaled (pairInventory {
-    spineSettings.transfer4Pool = "198.19.128.0/17";
-    leafSettings.transfer4Pool = "198.19.128.0/17";
   });
   poolEvalWithLoopback = value:
     mkEvaled (pairInventory {
@@ -673,18 +629,6 @@
       };
     }
   ) (pairInventory {});
-  nodePortRangeEval = mkEvaled (
-    lib.recursiveUpdate baseInventory {
-      instances.fleet.roles.spine.settings.portRange = {
-        start = 31000;
-        end = 32000;
-      };
-      instances.fleet.roles.leaf.settings.portRange = {
-        start = 31000;
-        end = 32000;
-      };
-    }
-  );
   explicitForeignPoolEval = mkEvaled (
     lib.recursiveUpdate baseInventory {
       instances.fleet.roles.leaf.machines.client.settings.ipv4 = "198.18.128.1";
@@ -914,17 +858,6 @@
     lib.recursiveUpdate baseInventory {
       instances.fleet.roles.spine.machines.spine-a.settings.site = "home";
       instances.fleet.roles.spine.machines.spine-b.settings.site = "home";
-    }
-  );
-  timerOverrideEval = mkEvaled (
-    lib.recursiveUpdate wanInventory {
-      instances.fleet.roles.spine.machines.spine-a.settings.adjacencies.spine-b.timerProfile = "site";
-    }
-  );
-  timerConflictEval = mkEvaled (
-    lib.recursiveUpdate baseInventory {
-      instances.fleet.roles.spine.machines.spine-a.settings.adjacencies.spine-b.timerProfile = "site";
-      instances.fleet.roles.spine.machines.spine-b.settings.adjacencies.spine-a.timerProfile = "wan";
     }
   );
   targetHostOverrideEval =
@@ -1272,10 +1205,6 @@ in {
       expr = map (config: config.systemd.services.frr.reloadIfChanged) [spine client node];
       expected = lib.replicate 3 true;
     };
-    test_adjacencyTimerOverride = {
-      expr = timerOverrideEval.config.nixosConfigurations.spine-a.config.clan.networkFacts.fabric.fleet.adjacencies.spine-b.timerProfile;
-      expected = "site";
-    };
     test_oneInterfacePerAdjacency = {
       expr = {
         dualHomedLeaf = builtins.length (builtins.attrNames (interfacesFor client));
@@ -1294,36 +1223,18 @@ in {
       expr = let
         remoteNames =
           builtins.attrNames
-          (clanLib.getExport {
-              serviceName = "routed-fabric";
-              instanceName = "fleet";
-              roleName = "spine";
-              machineName = "spine-a";
-            }
-            evaled.config.exports).routed_fabric.adjacencies;
+          evaled.config.nixosConfigurations.spine-a.config.clan.networkFacts.fabric.fleet.adjacencies;
       in {
         # The spine<->spine adjacency exists with no settings on either side.
         spinePairOnA = builtins.elem "spine-b" remoteNames;
         spinePairOnB = builtins.elem "spine-a" (
           builtins.attrNames
-          (clanLib.getExport {
-              serviceName = "routed-fabric";
-              instanceName = "fleet";
-              roleName = "spine";
-              machineName = "spine-b";
-            }
-            evaled.config.exports).routed_fabric.adjacencies
+          evaled.config.nixosConfigurations.spine-b.config.clan.networkFacts.fabric.fleet.adjacencies
         );
         noLeafLeaf =
           !(builtins.elem "client" (
             builtins.attrNames
-            (clanLib.getExport {
-                serviceName = "routed-fabric";
-                instanceName = "fleet";
-                roleName = "leaf";
-                machineName = "admin";
-              }
-              evaled.config.exports).routed_fabric.adjacencies
+            evaled.config.nixosConfigurations.admin.config.clan.networkFacts.fabric.fleet.adjacencies
           ));
       };
       expected = {
@@ -1361,20 +1272,6 @@ in {
           listenPort = 20002;
           allowedDefaultAclOnly = true;
         }
-      ];
-    };
-    test_adjacencyPortOverride = {
-      expr = let
-        key = fabric.adjacencyKey "fleet" "client" "spine-a";
-        interfaceName = fabric.adjacencyName key;
-      in
-        map (config: config.networking.ifstate.settings.interfaces.${interfaceName}.wireguard.listen_port) [
-          portClient
-          portSpine
-        ];
-      expected = [
-        52820
-        52820
       ];
     };
     test_netifExportMtuDerivation = {
@@ -1862,33 +1759,27 @@ in {
         transport = exported.node_transport;
       in {
         transportVersion = transport.schemaVersion;
-        fabricVersion = exported.routed_fabric.schemaVersion;
-        role = exported.routed_fabric.topology;
-        access = exported.routed_fabric.access;
-        adjacencyCount = builtins.length (builtins.attrNames exported.routed_fabric.adjacencies);
+        inherit (transport) access;
+        # the loopback and one link per adjacency
+        adjacencyCount = builtins.length (builtins.attrNames transport.interfaces) - 1;
         noDatapathMode = !(transport ? datapath);
-        routeExchange = transport.native.routeExchange;
         interfacesKeyedByLinuxName = lib.all (
           name:
-            name == exported.routed_fabric.loopback || (lib.hasPrefix "rf" name && lib.stringLength name == 15)
+            name == transport.directRoutingDevice || (lib.hasPrefix "rf" name && lib.stringLength name == 15)
         ) (builtins.attrNames transport.interfaces);
         directRoutingDeviceNamesInterface = builtins.elem transport.directRoutingDevice (
           builtins.attrNames transport.interfaces
         );
-        directRoutingDeviceIsStableLoopback =
-          transport.directRoutingDevice == exported.routed_fabric.loopback;
+        directRoutingDeviceIsStableLoopback = lib.hasPrefix "rflo" transport.directRoutingDevice;
         everyInterfaceHasMtu = lib.all (iface: iface.mtu == 1420) (
           builtins.attrValues transport.interfaces
         );
       };
       expected = {
         transportVersion = 1;
-        fabricVersion = 1;
-        role = "leaf";
         access = "client";
         adjacencyCount = 2;
         noDatapathMode = true;
-        routeExchange = "local-router";
         interfacesKeyedByLinuxName = true;
         directRoutingDeviceNamesInterface = true;
         directRoutingDeviceIsStableLoopback = true;
@@ -2078,53 +1969,27 @@ in {
     };
     test_hostnameEndpointRejected = {
       expr = {
-        # the machine with the name and every machine that dials it
-        named = failedAssertion hostnameEndpointEval.config.nixosConfigurations.spine-a.config "uses a hostname";
-        dialer = failedAssertion hostnameEndpointEval.config.nixosConfigurations.client.config "uses a hostname";
+        # an endpoint is typed an IP literal: a name is a type error
+        named = typeError hostnameEndpointEval "spine-a" (config: map (item: item.assertion) config.assertions);
         literalBase = failedAssertion client "uses a hostname";
         literalBaseWarnings = client.warnings;
       };
       expected = {
         named = true;
-        dialer = true;
         literalBase = false;
         literalBaseWarnings = [];
       };
     };
-    test_adjacencyPortOverrideConflictRejected = {
-      expr = map (name: failedAssertion portConflictEval.config.nixosConfigurations.${name}.config "listen on one port") [
-        "client"
-        "spine-a"
-        "spine-b"
-      ];
-      expected = [
-        true
-        true
-        false
-      ];
-    };
-    test_adjacencyMtuOverrideBindsBothEnds = {
-      expr = [
-        mtuOverrideEval.config.nixosConfigurations.client.config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.mtu
-        mtuOverrideEval.config.nixosConfigurations.spine-a.config.clan.networkFacts.fabric.fleet.adjacencies.client.mtu
-      ];
-      expected = lib.replicate 2 (fabric.adjacencyMtu 1400);
-    };
+
     # DP-F9: no option widens a link contract. `extraPrefixes` is gone,
     # so a default route (or any prefix) cannot be added to one adjacency.
     test_noExtraPrefixes = {
-      expr =
-        (builtins.tryEval (builtins.deepSeq
-          (overrideEval {
-            leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = ["0.0.0.0/0"];
-          }).config.nixosConfigurations.client.config.clan.networkFacts.fabric.fleet.adjacencies.spine-a.mtu
-          true)).success;
-      expected = false;
-    };
-    test_conflictingTimerProfilesRejected = {
-      expr = failedAssertion timerConflictEval.config.nixosConfigurations.spine-a.config "must select the same timerProfile";
+      expr = typeError (overrideEval {
+        leaf.machines.client.settings.adjacencies.spine-a.extraPrefixes = ["0.0.0.0/0"];
+      }) "client" (config: map (item: item.assertion) config.assertions);
       expected = true;
     };
+
     test_targetHostFabricAddressRejected = {
       expr = failedAssertion targetHostFabricEval.config.nixosConfigurations.client.config "keep the deploy target on the underlay";
       expected = true;
@@ -2217,11 +2082,7 @@ in {
       };
     };
     test_unequalPoolsRejected = {
-      expr = failedAssertion unequalPoolEval.config.nixosConfigurations.spine-a.config "allocation settings differ on client; set loopback4Pool, transfer4Pool, and portRange identically on every member";
-      expected = true;
-    };
-    test_unequalPortRangeRejected = {
-      expr = failedAssertion unequalPortRangeEval.config.nixosConfigurations.spine-a.config "allocation settings differ on client; set loopback4Pool, transfer4Pool, and portRange identically on every member";
+      expr = failedAssertion unequalPoolEval.config.nixosConfigurations.spine-a.config "allocation settings differ on client; set loopback4Pool and loopback6Pool identically on every member";
       expected = true;
     };
     test_internalPoolOverlapRejected = {
@@ -2240,10 +2101,6 @@ in {
       expr = failedAssertion kubePoolOverlapEval.config.nixosConfigurations.node-a.config "loopback4Pool=198.18.0.0/17 with 198.18.0.0/16";
       expected = true;
     };
-    test_invalidPortRangeRejected = {
-      expr = failedAssertion invalidPortRangeEval.config.nixosConfigurations.spine-a.config "portRange.start must not exceed portRange.end; set an inclusive range such as 10000–29999 on every member";
-      expected = true;
-    };
     test_allocatedValueOutsidePoolRejected = {
       expr = failedAssertion membershipDriftEval.config.nixosConfigurations.overlap-a.config "overlap-a/ipv4=198.19.0.10 outside loopback4Pool=198.18.64.0/18";
       expected = true;
@@ -2260,20 +2117,8 @@ in {
         other = false;
       };
     };
-    test_recordedTransferPoolDriftNamesOnlyTransferGenerator = {
-      expr = let
-        config = transferPoolDriftEval.config.nixosConfigurations.spine-a.config;
-      in {
-        own = failedAssertion config "routed-fabric/fleet: recorded transfer4Pool differs from settings; run: clan vars generate spine-a --generator routed-fabric-fleet-transfer4-pool --regenerate to update the record, then regenerate each adjacency -transfer4 generator to re-roll only transfer4 prefixes";
-        other = failedAssertion config "--generator routed-fabric-fleet-loopback4-pool --regenerate";
-      };
-      expected = {
-        own = true;
-        other = false;
-      };
-    };
     test_nonCanonicalPoolRejected = {
-      expr = failedAssertion canonicalPoolEval.config.nixosConfigurations.overlap-a.config "must be canonical IPv4 CIDRs with host bits clear";
+      expr = failedAssertion canonicalPoolEval.config.nixosConfigurations.overlap-a.config "must be a canonical IPv4 CIDR with host bits clear";
       expected = true;
     };
     # D75: a pool that is no IPv4 prefix is a type error; one with host
@@ -2281,7 +2126,7 @@ in {
     test_malformedPoolsAreTypeErrors = {
       expr = {
         malformed = map (eval: typeError eval "overlap-a" (config: map (item: item.assertion) config.assertions)) malformedPoolEvals;
-        hostBits = failedAssertion canonicalPoolEval.config.nixosConfigurations.overlap-a.config "must be canonical IPv4 CIDRs with host bits clear";
+        hostBits = failedAssertion canonicalPoolEval.config.nixosConfigurations.overlap-a.config "must be a canonical IPv4 CIDR with host bits clear";
       };
       expected = {
         malformed = [true true true];
@@ -2290,10 +2135,6 @@ in {
     };
     test_reservedPortRangeRejected = {
       expr = failedAssertion reservedPortRangeEval.config.nixosConfigurations.spine-a.config "portRange 10000-29999 overlaps reserved or Kubernetes NodePort ranges";
-      expected = true;
-    };
-    test_kubernetesNodePortRangeRejected = {
-      expr = failedAssertion nodePortRangeEval.config.nixosConfigurations.spine-b.config "portRange 31000-32000 overlaps reserved or Kubernetes NodePort ranges";
       expected = true;
     };
     test_crossServicePoolOverlapRejected = {
@@ -2307,14 +2148,10 @@ in {
     test_explicitOverridesBeatVars = {
       expr = {
         inherit (client.clan.networkFacts.fabric.fleet) ipv4 ipv6;
-        port = portClient.clan.networkFacts.fabric.fleet.adjacencies.spine-a.port;
-        collision = failedAssertion portClient "collides with";
       };
       expected = {
         ipv4 = "198.18.77.10";
         ipv6 = "fd77::10";
-        port = 52820;
-        collision = false;
       };
     };
   };

@@ -29,7 +29,6 @@ in {
           // {
             node_transport = ../../lib/node-transport-interface.nix;
             kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
-            routed_fabric = ../routed-fabric/routed-fabric-interface.nix;
           };
       };
     };

@@ -12,7 +12,6 @@
   pkgs,
   ...
 }: let
-  inherit (lib) mkOption types;
   cfg = config.clanServices.netif;
   ifstatecli = lib.getExe' config.networking.ifstate.package "ifstatecli";
   linksJson = pkgs.writeText "netif-links.json" (builtins.toJSON cfg.links);
@@ -213,17 +212,6 @@
     '';
   };
 in {
-  options.clanServices.netif.driftInterval = mkOption {
-    type = types.str;
-    default = "1h";
-    example = "15min";
-    description = ''
-      How often 'netif-drift.service' compares the network with the
-      configuration (a systemd time span). The check is a dry run and
-      never changes anything (specs/netif.md N38).
-    '';
-  };
-
   # The tools read IfState; a NetworkManager mode has nmcli.
   config = lib.mkIf (cfg.links != {} && config.clanServices.networking.mode.manager == "ifstate") {
     environment.systemPackages = [
@@ -245,7 +233,7 @@ in {
         wantedBy = ["timers.target"];
         timerConfig = {
           OnBootSec = "15min";
-          OnUnitActiveSec = cfg.driftInterval;
+          OnUnitActiveSec = "1h";
           RandomizedDelaySec = "5min";
         };
       };

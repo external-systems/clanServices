@@ -19,7 +19,6 @@
     nullableStr = fact (t.nullOr t.str) null;
     nullableInt = fact (t.nullOr t.int) null;
     bool = fact t.bool false;
-    attrs = fact (t.attrsOf t.anything) {};
     edge = t.submodule {
       options = {
         from = str "Source node or cluster name.";
@@ -54,28 +53,6 @@
         destinations = strList "The link contract's destinations: what the peer is sent routes for, and this end's transfer address.";
       };
     };
-    link = t.submodule {
-      options = {
-        kind = str "Physical, VLAN, bond, or bridge.";
-        interface = nullableStr "Resolved interface name.";
-        mtu = nullableInt "Declared effective MTU.";
-        pathMtu = nullableInt "Declared path MTU towards peers through this link (N17).";
-        addresses = strList "Declared static addresses; dynamic addresses are not invented.";
-        dhcp4 = bool "Whether DHCPv4 is declared.";
-        dhcp6 = bool "Whether DHCPv6 is declared.";
-        ra = fact t.bool false "Whether IPv6 router advertisements are accepted (opt-in, specs/netif.md N48).";
-        gateway4 = nullableStr "Declared IPv4 gateway.";
-        gateway6 = nullableStr "Declared IPv6 gateway.";
-        gatewayInMain = bool "Whether this link declares a main-table default route.";
-        defaultRoute = attrs "Which families' main-table default route this link owns: { ipv4; ipv6; } (N21).";
-        nameservers = strList "Declared DNS servers.";
-        routes = fact (t.listOf t.attrs) [] "Declared static route objects.";
-        prefixDelegation = attrs "Declared prefix-delegation intent; the prefix itself is a runtime fact.";
-        routingPolicy = attrs "Declared underlay policy-routing intent.";
-        zone = nullableStr "The link's zone label for router and gateway modules (N10).";
-        endpoint = bool "Whether static addresses are exported as peer endpoints.";
-      };
-    };
   in {
     schemaVersion = fact t.ints.positive 1 "Network facts schema version.";
     forwarding = bool "Whether any declared service enables host packet forwarding.";
@@ -85,26 +62,6 @@
       name = str "Clan machine identity.";
     };
     allocationPools = fact (t.attrsOf (t.listOf allocationPool)) {} "Allocation pools keyed by service/instance.";
-    netif = lib.mkOption {
-      type = t.attrsOf (
-        t.submodule {
-          options = {
-            endpoint = nullableStr "Resolved deploy or fabric endpoint when declared.";
-            mtu = nullableInt "Smallest declared underlay MTU in this instance.";
-            pathMtu = nullableInt "Smallest declared path MTU in this instance; consumers prefer it over mtu (N17).";
-            links = lib.mkOption {
-              type = t.attrsOf link;
-              default = {};
-              inherit readOnly;
-              description = "Declared underlay links keyed by logical name.";
-            };
-          };
-        }
-      );
-      default = {};
-      inherit readOnly;
-      description = "Declared netif instances and their underlay attachments.";
-    };
     fabric = lib.mkOption {
       type = t.attrsOf (
         t.submodule {
@@ -139,24 +96,6 @@
             podCIDRv6 = nullableStr "Declared IPv6 pod CIDR.";
             serviceCIDRv4 = nullableStr "Declared IPv4 Service CIDR.";
             serviceCIDRv6 = nullableStr "Declared IPv6 Service CIDR.";
-            clusterDNS = nullableStr "Declared cluster DNS address.";
-            fabric = {
-              service = nullableStr "Fabric service name.";
-              instance = nullableStr "Fabric instance and trust-domain name.";
-            };
-            pools = attrs "Declared pool scope, delivery, owner, blocks, and selectors.";
-            meshPeers =
-              fact (t.nullOr (
-                t.listOf t.str
-              ))
-              null "Explicit symmetric mesh peers, or null for full peering.";
-            controlDomain = {
-              role = str "Standalone, hub, or spoke control-domain role.";
-            };
-            api = {
-              endpoints = strList "Declared API transport endpoints.";
-              mirror = nullableStr "Declared API mirror Service name when exported.";
-            };
           };
         }
       );
@@ -165,10 +104,7 @@
       description = "Declared Kubernetes cluster and native datapath facts.";
     };
     graphs = {
-      underlay = graph "Declared netif underlay edges.";
       fabric = graph "Declared routed-fabric adjacency edges.";
-      clusterMesh = graph "Declared ClusterMesh peering edges.";
-      controlDomain = graph "Declared GitOps control-domain edges.";
     };
   };
 in {

@@ -10,9 +10,9 @@
 #
 # Why a namespace: in the host namespace Jool takes a packet in
 # PREROUTING and emits the translated one in POSTROUTING; the forward
-# chain never sees it (§10.1). Why a table of its own: the NixOS
+# chain never sees it (upstream-facts.md, Jool). Why a table of its own: the NixOS
 # `forward-allow` chain accepts every ICMPv6 type before
-# `extraForwardRules` (§13.1).
+# `extraForwardRules`.
 {
   config,
   lib,
@@ -50,7 +50,7 @@
     then import ./beacon.nix {inherit lib;} cfg.pool6
     else "::";
   beaconPort = 5364;
-  quoted = links: "{ ${lib.concatMapStringsSep ", " (link: ''"${link}"'') links} }";
+  quoted = (import ../nft.nix {inherit lib;}).nameSet;
   # a source that is in no set of the allowlist
   undeclared = "ip6 saddr != @trusted ip6 saddr != @default ip6 saddr != @custom";
   errors6 = "destination-unreachable, packet-too-big, time-exceeded, parameter-problem";
@@ -233,12 +233,6 @@ in {
       example = "2001:db8:a1:0:64::/96";
       description = "The gateway's own /96, inside a prefix routed to the machine (G4).";
     };
-    beacon = mkOption {
-      type = types.str;
-      readOnly = true;
-      default = beacon;
-      description = "The health beacon's address, `<pool6>::192.0.0.170` (G24, G33). Clients ask it for `ipv4only.arpa`.";
-    };
     uplinks = mkOption {
       type = types.listOf types.str;
       description = "The links that carry the public IPv4 (netif zone links). The masquerade leaves through them.";
@@ -273,7 +267,7 @@ in {
         };
       });
       default = [];
-      description = "Clients with a limit of their own (specs/gateway.md §14.5 point 3): allowed, with meters of their own, before the tiers.";
+      description = "Clients with a limit of their own (specs/gateway.md §6.1): allowed, with meters of their own, before the tiers.";
     };
     limits = {
       default = mkOption {
@@ -298,12 +292,12 @@ in {
       down = mkOption {
         type = types.ints.positive;
         default = 30;
-        description = "The beacon is withdrawn when this many of the last 2 x `down` rounds are bad: a dead upstream after `down` rounds (specs/gateway.md §14.5 point 4).";
+        description = "The beacon is withdrawn when this many of the last 2 x `down` rounds are bad: a dead upstream after `down` rounds (specs/gateway.md §3.5).";
       };
       up = mkOption {
         type = types.ints.positive;
         default = 120;
-        description = "A withdrawn or new beacon comes up when the last `up` rounds hold at most 5 % bad ones (specs/gateway.md §14.5 point 4).";
+        description = "A withdrawn or new beacon comes up when the last `up` rounds hold at most 5 % bad ones (specs/gateway.md §3.5).";
       };
       resume = mkOption {
         type = types.ints.positive;
@@ -330,18 +324,18 @@ in {
         message = "nat-gateway: pool6 '${cfg.pool6}' is not a /96 (specs/gateway.md G4)";
       }
       {
-        # specs/gateway.md §17 (G9)
+        # specs/gateway.md §3.5
         assertion = pool6Valid;
         message = "nat-gateway: pool6 '${cfg.pool6}' is not a /96 network with its host bits zero outside ::/8, fe80::/10 and ff00::/8 (specs/gateway.md G4)";
       }
       {
         assertion = privateTargets == [];
-        message = "nat-gateway: health target(s) ${toString privateTargets} are not public IPv4 addresses: the translator refuses them (`nat64-private`), so the gateway would never be healthy (specs/gateway.md §14.3)";
+        message = "nat-gateway: health target(s) ${toString privateTargets} are not public IPv4 addresses: the translator refuses them (`nat64-private`), so the gateway would never be healthy (specs/gateway.md §3.5)";
       }
       {
         # specs/gateway.md I7
         assertion = overBound == [];
-        message = "nat-gateway: ${lib.concatMapStringsSep ", " (entry: entry.name) overBound}: newFlowsBurst + newFlows x ${toString udpTimeout} s is more than the ${toString pool4Ports} ports pool4 has per protocol; one source /64 could fill the pool (specs/gateway.md §17 G4)";
+        message = "nat-gateway: ${lib.concatMapStringsSep ", " (entry: entry.name) overBound}: newFlowsBurst + newFlows x ${toString udpTimeout} s is more than the ${toString pool4Ports} ports pool4 has per protocol; one source /64 could fill the pool (specs/gateway.md §3.4)";
       }
       {
         assertion = cfg.uplinks != [];
@@ -349,10 +343,10 @@ in {
       }
       {
         assertion = lib.length cfg.health.targets >= 3;
-        message = "nat-gateway: a health check needs three or more targets in different networks (specs/gateway.md §14.3); got ${toString (lib.length cfg.health.targets)}";
+        message = "nat-gateway: a health check needs three or more targets in different networks (specs/gateway.md §3.5); got ${toString (lib.length cfg.health.targets)}";
       }
       {
-        # specs/gateway.md §12.2 point 8: the kernel the machine runs
+        # specs/gateway.md `checks.jool-available`: the kernel the machine runs
         assertion = !(config.boot.kernelPackages.jool.meta.broken or false);
         message = "nat-gateway: Jool is marked broken for kernel ${config.boot.kernelPackages.kernel.version}";
       }
@@ -442,7 +436,7 @@ in {
             ${set beaconSources}
           }
           ${ranges.sets}
-          # One entry per source /64 (specs/gateway.md §17, G5), forgotten
+          # One entry per source /64 (specs/gateway.md §3.4), forgotten
           # after a minute of quiet. The source sets above merge what
           # overlaps: a CLAT address inside a declared prefix loads (G6).
           set flows_trusted { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }
@@ -488,8 +482,8 @@ in {
             # full the `update` fails and its rule does not match: the
             # rule after each meter drops a source that has no entry, so
             # a full meter refuses new sources instead of letting them
-            # pass unlimited (specs/gateway.md §16.3).
-            # specs/gateway.md §14.5 point 3: a client's own limit first
+            # pass unlimited (specs/gateway.md §3.4).
+            # specs/gateway.md §6.1: a client's own limit first
             ${lib.concatImapStrings (index: client: let
               sources = "{ ${lib.concatStringsSep ", " client.sources} }";
               c = "c${toString index}";
@@ -500,7 +494,7 @@ in {
               ip6 saddr ${sources} ${per64} != @packets_${c} counter drop comment "nat64-packets-client-${client.name}-full"
             '')
             cfg.custom}
-            # specs/gateway.md §14.1 point 4: a limit per source, two tiers
+            # specs/gateway.md §3.4: a limit per source, two tiers
             ip6 saddr @trusted ct state new update @flows_trusted { ${per64} limit rate over ${toString cfg.limits.trusted.newFlows}/second burst ${toString cfg.limits.trusted.newFlowsBurst} packets } counter drop comment "nat64-flows-trusted"
             ip6 saddr @trusted ct state new ${per64} != @flows_trusted counter drop comment "nat64-flows-trusted-full"
             ip6 saddr @trusted update @packets_trusted { ${per64} limit rate over ${toString cfg.limits.trusted.packets}/second burst ${toString cfg.limits.trusted.packetsBurst} packets } counter drop comment "nat64-packets-trusted"
@@ -719,7 +713,7 @@ in {
         '';
       };
 
-      # G23, §14.5 point 4: hysteresis on both sides, over windows of
+      # G23, §3.5: hysteresis on both sides, over windows of
       # rounds (`down` and `up`, nat64-health.py). While
       # healthy the beacon runs and names the /96; while unhealthy it is
       # stopped, so a query is refused at once. The runtime directory

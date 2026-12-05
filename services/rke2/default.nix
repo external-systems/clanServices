@@ -35,8 +35,6 @@ import ../../lib/kube-cluster/service.nix {
     # `helm.cattle.io` object.
     refuseHelmCharts = true;
 
-    corednsHelmValuesMessage = "the HelmChartConfig machinery was removed in phase 3 — the clan CoreDNS of the bundle serves cluster.local (`coredns.rewrites`)";
-
     imagesPackage = {
       package,
       arch,
@@ -163,7 +161,7 @@ import ../../lib/kube-cluster/service.nix {
         effectiveImages;
     };
 
-    # PKI sync (servers only): the pre-generated rancher-pki CA tree
+    # PKI sync (servers only): the pre-generated kube-pki CA tree
     # lands in rke2's tls dir BEFORE rke2-server starts, so rke2 adopts
     # the custom CAs instead of generating its own.
     pki = {

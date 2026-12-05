@@ -59,11 +59,12 @@ prefixes a spine readvertises. The FRR filters and the guard table read
 the same two sets, so the three cannot drift. No fabric link carries a
 0/0 ACL.
 
-As the native profile (D58), routed-fabric publishes the generic
-`node_transport` export (schemaVersion 1) with
-`native.routeExchange = local-router` and the allocated host ASN; the
-provider-specific `routed_fabric` export carries ASN, topology, adjacencies,
-ACL and `access`.
+routed-fabric is the only transport (D58, D72). It publishes the
+`node_transport` export (schemaVersion 1) with the allocated node ASN and
+the bare underlay endpoint; a cluster reads it by naming the instance in
+`network.fabric`. The per-adjacency facts live in
+`clan.networkFacts.fabric.<instance>`; there is no `routed_fabric` export
+(D84).
 FRR exchanges eBGP routes per address family, uses BFD on every fabric
 path, and installs accepted routes through Zebra. Cilium peers only with
 local FRR over `::1`; FRR rewrites its next hop before redistribution, and
@@ -81,7 +82,7 @@ generators record the member-uniform pools (defaults `198.18.0.0/17` and
 has independent `node4` and `node6` generators: `node4` depends only on the
 loopback pool record and `node6` only on the ULA. Each adjacency likewise has
 independent `-port`, `-transfer4`, and `-transfer6` generators. Ports validate
-only `portRange`; transfer4 depends only on the transfer pool record;
+only the fixed port range 10000–29999; transfer4 depends only on the transfer pool record;
 transfer6 depends only on the ULA. Evaluation asserts that
 pool records still equal the settings and that every allocated address or
 transfer lies inside its pool or ULA `/64`. Loopback IPv6 uses the ULA's
@@ -89,8 +90,8 @@ transfer lies inside its pool or ULA `/64`. Loopback IPv6 uses the ULA's
 repairing an address collision does not reset BGP sessions.
 
 A `loopback4Pool` change re-rolls only unpinned IPv4 loopbacks when `node4`
-is regenerated. A `transfer4Pool` change re-rolls only `transfer4`; a
-`portRange` change re-rolls only ports. These edits never re-roll the ULA,
+is regenerated. The transfer pool (`198.19.0.0/16`) and the port range are
+fixed (D84). These edits never re-roll the ULA,
 IPv6 loopbacks, transfer6, ASNs, or unrelated adjacency values. Addresses
 and prefixes are typed (D75): `ipv4`, `ipv6`, the pools
 A pin with a prefix length or
@@ -107,10 +108,10 @@ never change when a member joins. Evaluation warns when a pool lies in a
 private or shared IPv4 range on a member whose underlay takes DHCP: a LAN
 in that range would have its hosts dropped as fabric sources.
 
-`portRange` defaults to 10000–29999 and must be equal on every member. Custom
-ranges must avoid `clanServices.networking.reservedPorts` and, on Kubernetes
-members, NodePorts 30000–32767. Explicit `ipv4`, `ipv6`, and
-`adjacencies.<remote>.port` settings override allocated values. Evaluation
+The adjacency port range is fixed at 10000–29999 (D84). Evaluation
+refuses it when `clanServices.networking.reservedPorts` overlaps it, and on
+Kubernetes members it stays below the NodePorts 30000–32767. Explicit
+`ipv4` and `ipv6` override allocated values. Evaluation
 rejects missing values, fleet-wide duplicate loopbacks/ASNs, same-host
 port/transfer collisions, unequal pools, and overlap with member netif
 underlay, kube-cluster CIDRs, or another instance/service pool on the host.
@@ -148,15 +149,14 @@ D63 makes convergence deliberately stable. `settings.site` is unset by
 default. Two members that name the same site use the `site` profile (BFD
 300 ms x3); every other pair uses `wan` (BFD 1000 ms x5 plus BGP
 keepalive/hold 10/30 seconds). Set `site` only on machines that share a
-LAN or a data centre. Set
-`adjacencies.<remote>.timerProfile = "site" | "wan"` to override the
-default; conflicting two-sided overrides fail eval.
+LAN or a data centre. There is no per-adjacency override: both ends
+always agree.
 No session uses DelayOpen: FRR 10.7.1 aborts with it when a peer comes
 back. Every session has a hard prefix limit per family: a neighbour that
 sends more is torn down alone and comes back by itself after five
 minutes. The limit of a fabric session is counted from what the session
 may carry (members, fabric origins, one pod block per node,
-`maxServiceRoutes` LoadBalancer addresses when a cluster rides the
+1024 LoadBalancer addresses when a cluster rides the
 fabric), rounded up to a power of two, 64 at least. The node's own
 Cilium session allows 4096.
 
@@ -277,13 +277,10 @@ changes (dynamic DNS) sets `endpoint = null` and dials out to a peer with
 a fixed address. Declared endpoints on an adjacency must share an address
 family. A full per-host underlay-family reachability check is planned.
 
-`settings.port` (default 51820) is only published, as the base port in
-`node_transport`. No link listens on it: every adjacency port is
-allocated from `portRange`, or pinned with `adjacencies.<remote>.port`.
+Every adjacency port is allocated from the fixed range and never pinned;
+there is no base port.
 
-Per-adjacency overrides bind both ends. Two different
-`adjacencies.<remote>.port` values on the two ends are an eval error; the
-smaller `underlayMtu` override of the two ends is the MTU of both. No option adds a prefix to one
+The two ends of a link take the smaller underlay MTU of the two. No option adds a prefix to one
 adjacency (DP-F9).
 
 A member consumes the others' loopbacks by pool (D77): its spines send

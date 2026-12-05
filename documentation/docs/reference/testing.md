@@ -215,14 +215,13 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 - **IfState (D61):** live static reconfiguration with apply/check/restore,
   real DHCPv4 and SLAAC/default-route convergence, one persistent DHCP
   client across reapply, and clean `ifstatecli check` output.
-- **Generic transport (D58):** a third-party eval overlay proves k3s/rke2
-  consume only the generic `node_transport` export and never branch on
-  service names; profile validation accepts the one validated profile
-  (routed-fabric → native + local-router)
-  and rejects every other route exchange; `cilium.helmValues` that set
-  tunnel mode or contradict the derived devices/directRoutingDevice/MTU/
-  exposure are eval negatives; the Cilium MTU is the minimum interface
-  MTU.
+- **Transport seam (D58):** a fake-transport eval overlay proves k3s/rke2
+  read only the `node_transport` export of the instance named in
+  `network.fabric` (D84); profile validation refuses another schema
+  version, an empty interface set and a direct-routing device that names
+  no interface; `cilium.helmValues` that set tunnel mode or contradict
+  the derived devices/directRoutingDevice/MTU are eval negatives; the
+  Cilium MTU is the minimum interface MTU.
 - **netif:** multi-instance and multi-link inventories, static and
   DHCP/RA addressing, on-link and policy routes, conflicting-ownership
   and duplicate-default-route eval negatives, MTU derivation, exports,
@@ -245,7 +244,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   IPAM classless Services at
   fabric scope, ETP-Local candidates, node-bgp owner-only advertisement
   and withdrawal, shared-bgp dual-stack ECMP and single-path
-  withdrawal, floating-pool blackhole window, Cilium
+  withdrawal, Cilium
   `install-iptables-rules=true` through `iptables-nft`, no legacy
   iptables or kube-proxy rules, and firewall positive/negative exposure.
   Single-path checks handle Linux `ip -j`
@@ -263,10 +262,11 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   maxConnectedClusters). VM proof covers
   k3s/RKE2 on the native profile: selected edges' authenticated
   health and global-Service backends, A/B/C backend sets, and native
-  dual-stack route isolation on non-transit leaves. A dedicated spine carries
+  dual-stack route isolation on non-transit leaves, and pods by address:
+  peered pairs reach each other's pods, while for the unpeered pair a capture
+  on the far node sees no ICMP or UDP packet (a peer's packets are the
+  control). The mesh group is the fabric (D84). A dedicated spine carries
   the union leaves consume; that is the eval-visible routed-only exception.
-  The full-peering defaults and the external suites also pass on the
-  selective-aware resolver (the tunnel twins were removed by D72).
 - **ClusterMesh exposure and placement (D60, D83):** one exposure, the
   internal VIP: ONE pinned IPv4 VIP at host offset `0x79` of the
   `<instance>-fabric` pool's IPv4 `/24`, explicit `lbipam.cilium.io/ips`

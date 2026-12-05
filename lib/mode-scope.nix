@@ -1,5 +1,5 @@
 # Mode scoping for the services that render into a machine
-# (specs/netif.md N4): `routed-fabric`, `k3s`, `rke2`.
+# (specs/netif.md N4): `netif`, `routed-fabric`, `k3s`, `rke2`.
 # Each has a per-machine `modes` setting. In the other modes of the
 # machine the service renders nothing; what clan reads from the parent
 # configuration stays.
@@ -40,8 +40,9 @@ in rec {
     ];
 
   # The checks every scoped service makes. `everyMode` is null, or why
-  # this machine may not be limited to some modes (a spine, a border, an
-  # etcd voter of a cluster with other machines).
+  # this machine may not be limited to some modes (a spine, an etcd
+  # voter of a cluster with other machines). `managerCheck = false`
+  # skips the IfState-only check (netif renders for NetworkManager too).
   assertions = {
     service,
     instanceName,
@@ -49,6 +50,7 @@ in rec {
     config,
     modes,
     everyMode ? null,
+    managerCheck ? true,
   }: let
     inherit (config.clanServices.networking) mode;
     known = lib.unique (["default"] ++ builtins.attrNames config.clanServices.networking.modes);
@@ -61,7 +63,7 @@ in rec {
       message = "${name} limits this instance to mode(s) it does not have: ${lib.concatStringsSep ", " unknown}. Its modes are ${lib.concatStringsSep ", " known}; declare the mode in the 'modes' service or fix the name (N4)";
     }
     {
-      assertion = !(active config modes) || mode.manager == "ifstate";
+      assertion = !managerCheck || !(active config modes) || mode.manager == "ifstate";
       message = "${name} is active in mode '${mode.name}', which uses NetworkManager; ${service} needs IfState. Limit the instance to the machine's IfState modes with 'modes = [ ... ]' in its settings, or give the mode 'manager = \"ifstate\"' (N4)";
     }
     {

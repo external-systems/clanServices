@@ -4,9 +4,8 @@
 ordinary NixOS machines. It owns per-adjacency WireGuard,
 FRR/BFD/Zebra routing, access-based route policy, and fleet route
 consumption (member-facing DNS is day-2, D22). It is the only transport
-(D72) and the **native Cilium profile** (D58): it publishes the generic
-`node_transport` export (schemaVersion 1) with
-`native.routeExchange = local-router`. Its topology roles are
+(D72): it publishes the `node_transport` export (schemaVersion 1) that a
+cluster reads when it names the instance in `network.fabric`. Its topology roles are
 **`leaf`/`spine`** (D59).
 
 > **Status.** Proven: the `leaf`/`spine` graph, transport and spine HA
@@ -234,14 +233,13 @@ default-on). None of them is clan-rendered in the MVP.
 
 ## The native Cilium profile (D58)
 
-As the only transport (D72), routed-fabric publishes the generic
-`node_transport` export (schemaVersion 1) for both distro services:
-stable dual-stack node addresses/instance/endpoint, datapath interfaces
-keyed by Linux name with MTU, one `directRoutingDevice`,
-`native.routeExchange = local-router`
-(daemon-neutral). Its provider-specific `routed_fabric` export carries the
-ASN, topology, adjacencies, ACL and `access` facts. Distro
-services never branch on service names — they see only `node_transport`.
+As the only transport (D72), routed-fabric publishes the `node_transport`
+export (schemaVersion 1): stable dual-stack node addresses, the node ASN,
+the bare underlay endpoint, datapath interfaces keyed by Linux name with
+MTU, and one `directRoutingDevice`. A cluster reads the export of the
+instance it names in `network.fabric` (D84). The per-adjacency facts are
+in `clan.networkFacts.fabric.<instance>`; there is no `routed_fabric`
+export.
 `cilium.helmValues` cannot set tunnel mode or contradict the derived
 devices, `directRoutingDevice`, MTU, or exposure. See
 [Networking](networking.md) for the transport seam and

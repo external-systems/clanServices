@@ -8,14 +8,14 @@
 # and the subnet id netif assigns from the delegated prefix (N16), so no
 # fact is written twice. The mechanism is lib/gateway/router.nix.
 #
-# Frozen (§14.1 point 2), not built: IPv6-mostly (G9; `pref64` is only
+# Frozen (G9), not built: IPv6-mostly (G9; `pref64` is only
 # the advertisement), a second WAN (G16), several routers (G17), flow
 # records (G19).
 {clanLib, ...}: {lib, ...}: let
   c = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   i = import ../../lib/ip.nix {inherit lib;};
   # The network of an address with its length, IPv6 printed short
-  # (specs/gateway.md §17: the WAN's spoofed-source rule; G32: the
+  # (specs/gateway.md §5.2: the WAN's spoofed-source rule; G32: the
   # fabric origin).
   network = address: let
     p = c.parse address;
@@ -282,7 +282,6 @@ in {
         wanLinks = netif.zones.${settings.wanZone} or [];
         wan = builtins.head wanLinks;
         assigned = (netif.links.${wan} or {prefixDelegation.assign = [];}).prefixDelegation.assign;
-        withoutLength = address: builtins.head (lib.splitString "/" address);
         resolve = name: zone: let
           links = netif.zones.${name} or [];
           first = builtins.head links;
@@ -305,17 +304,17 @@ in {
             ipv4 =
               if v4 == null
               then null
-              else withoutLength v4;
+              else i.addressFromCIDR v4;
             ipv6 =
               if v6 == null
               then null
-              else withoutLength v6;
+              else i.addressFromCIDR v6;
           };
           dhcp4 =
             if zone.dhcp && v4 != null
             then {
               subnet = "${c.v4ToString parsed.start}/${length}";
-              router = withoutLength v4;
+              router = i.addressFromCIDR v4;
               pool = "${c.v4ToString (parsed.start + size / 2)} - ${c.v4ToString (parsed.end - 1)}";
             }
             else null;
@@ -334,7 +333,7 @@ in {
           first = builtins.head zone.interfaces;
           v4 = lib.findFirst (a: !(lib.hasInfix ":" a)) null (netif.links.${first} or {addresses = [];}).addresses;
           net = c.parse v4;
-          own = (c.parse "${withoutLength v4}/32").start;
+          own = (c.parse "${i.addressFromCIDR v4}/32").start;
         in
           zone.dhcp4 != null && own >= net.start + (net.end - net.start + 1) / 2 && own < net.end) (builtins.attrNames resolved);
         resolved = lib.mapAttrs resolve (lib.filterAttrs (name: _: (netif.zones.${name} or []) != []) settings.zones);
@@ -353,7 +352,7 @@ in {
           if targetHost == null
           then null
           else i.normalizeAddress (i.targetHostAddress targetHost);
-        holders = builtins.filter (link: targetAddress != null && lib.any (address: i.normalizeAddress (withoutLength address) == targetAddress) (netif.links.${link}.addresses or [])) (builtins.attrNames netif.links);
+        holders = builtins.filter (link: targetAddress != null && lib.any (address: i.normalizeAddress (i.addressFromCIDR address) == targetAddress) (netif.links.${link}.addresses or [])) (builtins.attrNames netif.links);
         routerLinks = wanLinks ++ zoneLinks;
         deployZones = builtins.attrNames settings.zones ++ [settings.wanZone "unzoned"];
         deployLinks =
@@ -372,7 +371,7 @@ in {
           }
           {
             assertion = lib.length wanLinks == 1;
-            message = "router/${instanceName}: machine '${machine.name}' needs exactly one netif link in zone '${settings.wanZone}'; got ${toString wanLinks} (one WAN; a second is G16, frozen)";
+            message = "router/${instanceName}: machine '${machine.name}' needs exactly one netif link in zone '${settings.wanZone}'; got ${toString wanLinks} (one WAN; a second is G16, planned)";
           }
           {
             assertion = missing == [];
@@ -418,7 +417,8 @@ in {
           inherit wan deployLinks;
           wanDhcp6 = netif.links.${wan}.dhcp6 or false;
           wanRa = netif.links.${wan}.ra or false;
-          zones = lib.mapAttrs resolve settings.zones;
+          # missing == [] here, so every zone resolved
+          zones = resolved;
           inherit (settings) domain pref64 servicePrefix wanPorts;
           dns = {
             inherit (settings.dns) blocklist records upstream;

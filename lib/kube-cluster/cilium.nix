@@ -10,8 +10,6 @@
 # native (D72): an override to tunnel mode throws too.
 {
   lib,
-  cidrs,
-  hashCiliumId,
   cidrLib,
 }: let
   # Resolve CIDRs from explicit options or derive them from the RESOLVED
@@ -19,14 +17,12 @@
   # dual-stack strings (distro config) plus the per-family components and
   # clusterDNS (exports/pools/assertions consume the structure).
   #
-  # clusterDNS: the 10th address of the service v4 CIDR when explicit,
-  # else derived from the resolved id (10.<2id>.0.10 — identical to the
-  # derivation when the service CIDR is derived).
+  # clusterDNS: the 10th address of the service v4 CIDR (10.<2id>.0.10
+  # when the service CIDR is derived).
   resolveCidrs = {
     settings,
     ciliumId,
   }: let
-    derived = cidrs ciliumId;
     explicitPod = settings.network.podCIDRv4 != null || settings.network.podCIDRv6 != null;
     explicitService = settings.network.serviceCIDRv4 != null || settings.network.serviceCIDRv6 != null;
 
@@ -61,10 +57,7 @@
         serviceCIDRv6
       ]
     );
-    clusterDNS =
-      if settings.network.serviceCIDRv4 != null
-      then cidrLib.addressAt settings.network.serviceCIDRv4 10
-      else derived.clusterDNS;
+    clusterDNS = cidrLib.addressAt serviceCIDRv4 10;
     inherit
       podCIDRv4
       podCIDRv6
@@ -129,6 +122,8 @@ in {
     # minimum interface MTU.
     transportFacts,
     instanceName,
+    # the resolved Cilium cluster id (kube.resolveCiliumId)
+    ciliumId,
     k8sServiceHost,
     k8sServicePort ? 6443,
     # D69: every member's node addresses. NodePorts answer on these and
@@ -148,10 +143,7 @@ in {
       lib.recursiveUpdate {
         cluster = {
           name = instanceName;
-          id =
-            if settings.cilium.id != null
-            then settings.cilium.id
-            else hashCiliumId instanceName;
+          id = ciliumId;
         };
         kubeProxyReplacement = true;
         inherit k8sServiceHost k8sServicePort;

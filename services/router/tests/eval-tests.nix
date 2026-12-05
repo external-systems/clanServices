@@ -147,7 +147,7 @@ in {
         ssh = true;
         hostPorts = false;
         fabric = false;
-        # the networks of the zone link's static addresses (§17, G14)
+        # the networks of the zone link's static addresses (§5.2)
         prefixes = ["192.168.10.0/24" "fd00:10:1::/64"];
         subnet = 1;
         dns = {
@@ -352,7 +352,7 @@ in {
       inside = [];
     };
   };
-  # specs/gateway.md §16.3 item 14: a zone is one /64
+  # a zone is one /64 (specs/gateway.md §5)
   test_zoneNotA64 = {
     expr = failedAssertion (with' {
       instances.wan.roles.default.machines.router.settings.links.wan.dhcp.prefixDelegation.assign = [
@@ -455,7 +455,7 @@ in {
     expr = failedAssertion (with' {instances.edge.roles.router.machines.router.settings.zones.mgmt.allowTo = ["guest"];}) "zone 'mgmt' may reach unknown zones";
     expected = true;
   };
-  # Round G11 (specs/gateway.md §17)
+  # Round G11
   # G7: the prefix hook tries again, and loads its two tables apart
   test_hookRetries = {
     expr = {

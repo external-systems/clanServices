@@ -2,14 +2,12 @@
 # shared lib) consume ONLY the neutral schemaVersion 1 `node_transport`
 # export — never provider service names or provider-specific exports.
 # This module validates the transport profile and derives the
-# Cilium-facing facts. Every transport is native routing (D72): Cilium
-# routing-mode native, native.routeExchange = local-router, MTU = 16
-# bytes under the minimum interface MTU (DP-F16).
+# Cilium-facing facts. Every transport is native routing through the
+# node's local FRR (D72): Cilium routing-mode native, MTU = 16 bytes
+# under the minimum interface MTU (DP-F16).
 #
-# Unsupported profiles (unknown route exchange, empty interface set,
-# directRoutingDevice not naming an exported interface, schemaVersion !=
-# 2) throw at eval — the schema is open but only validated profiles are
-# consumable until implemented and tested (D58).
+# Unsupported profiles (empty interface set, directRoutingDevice not
+# naming an exported interface, schemaVersion != 1) throw at eval.
 {lib}: let
   inherit (builtins) attrNames;
   fabric = import ./fabric.nix {inherit lib;};
@@ -35,7 +33,6 @@ in {
       ifaceNames = attrNames interfaces;
       mtuOf = name: interfaces.${name}.mtu or 0;
       mtus = map mtuOf ifaceNames;
-      routeExchange = transport.native.routeExchange or null;
       directRoutingDevice = transport.directRoutingDevice or "";
       minMtu = minOf mtus;
 
@@ -51,8 +48,6 @@ in {
         ++ lib.optional (
           mtus != [] && minMtu > 0 && minMtu < 1296
         ) "the smallest interface MTU is ${toString minMtu}: pods need 1296 at least (a pod MTU of 1280 plus 16, DP-F16). Raise the underlay MTU to 1376"
-        ++ lib.optional (routeExchange != "local-router")
-        "unsupported native.routeExchange ${builtins.toJSON routeExchange} (only local-router is implemented, D58)"
         ++ lib.optional (!(lib.elem directRoutingDevice ifaceNames))
         "directRoutingDevice '${directRoutingDevice}' does not name an exported interface (${lib.concatStringsSep ", " ifaceNames})"
       );
@@ -60,42 +55,15 @@ in {
       if problems != ""
       then throw "${who}: unsupported node_transport profile: ${problems}"
       else {
-        inherit
-          routeExchange
-          directRoutingDevice
-          minMtu
-          ;
+        inherit directRoutingDevice;
         # Cilium MTU: 16 bytes under the minimum interface MTU (DP-F16;
         # ./fabric.nix `podMtu`).
         mtu = fabric.podMtu minMtu;
+        # the fabric loopback and one link per adjacency
         interfaces = sorted ifaceNames;
-        fabricInterfaces = sorted ifaceNames;
         # DP-S1: sources that are true on these links only
         insideRanges = transport.insideRanges or [];
-        endpoint = transport.endpoint or null;
-        port = transport.port or null;
-        service = transport.service or null;
-        instance = transport.instance or null;
         asn = transport.asn or null;
         inherit (transport) ipv4 ipv6;
       };
-
-  # The Cilium devices string (space-separated, unique). Supersets are
-  # allowed post-merge (extra NICs for VIP ingress); dropping a transport
-  # device contradicts the transport and is rejected post-merge.
-  devicesString = profile: lib.concatStringsSep " " (lib.unique profile.interfaces);
-
-  # The cluster-uniform projection of a transport profile (D58): one
-  # transport instance must present ONE route-exchange profile to every
-  # member.
-  # (Interfaces/MTU legitimately vary per machine — the cluster MTU is the
-  # minimum across members, computed by the caller.) The `or` fallbacks
-  # keep hand-built fact trees (assertion tests, older publishers)
-  # evaluable.
-  uniformityKey = profile:
-    if profile == null
-    then null
-    else {
-      routeExchange = profile.routeExchange or null;
-    };
 }

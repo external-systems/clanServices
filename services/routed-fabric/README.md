@@ -7,15 +7,15 @@ controls route consumption. The fabric carries inside traffic only:
 outside traffic for a cluster's public addresses enters by the `edge`
 service (D82).
 
-This service is the **native Cilium transport** (D58): Cilium native
-routing, `local-router` route exchange (daemon-neutral — never
-`local-frr`/`local-bgp`). Native-mode Cilium MTU = the minimum interface
+This service is the **only Cilium transport** (D58, D72): a cluster names
+the instance in `network.fabric`, and Cilium routes natively through the
+node-local FRR. Native-mode Cilium MTU = the minimum interface
 MTU.
 
 Status: the `leaf`/`spine` contract (D59) is built and proven —
 `roles.leaf`/`roles.spine`, the symmetric derived graph (automatic
 spine↔spine pairs, default all-spine leaf attachment, explicit
-`settings.spines` subset), and `routed_fabric`/`networkFacts`
+`settings.spines` subset), and `networkFacts`
 schemaVersion 1. IfState owns the loopback, per-adjacency WireGuard
 links, static policy routes/rules, and forwarding sysctls; FRR/Zebra owns
 dynamic routes. The suite `routed-fabric` (two spines, three leaves)
@@ -59,11 +59,11 @@ no transit tunnel (D82): a public address is an `edge` entry
 get the `site` timer profile (BFD 300 ms x3); every other pair gets `wan`
 (BFD 1000 ms x5 plus BGP 10/30 seconds). Set it only on machines that
 share a LAN or a data centre.
-`adjacencies.<remote>.timerProfile` overrides the default symmetrically.
+There is no override: the two ends always agree.
 No session uses DelayOpen (FRR 10.7.1 aborts with it). Every session has
 a hard prefix limit per family: a neighbour past it is torn down alone
-and returns after five minutes (`maxServiceRoutes` sizes a fabric
-session for a cluster's LoadBalancer addresses; the Cilium session
+and returns after five minutes (a fabric session counts 1024
+LoadBalancer addresses per family when a cluster rides it; the Cilium session
 allows 4096). `fabric-drain` moves traffic away before FRR stops
 (`fabric-drain on|off|status`). Sessions use BGP graceful restart (60
 seconds on the fabric, 300 for Cilium, D80): a restart of bgpd or of the Cilium
@@ -95,14 +95,12 @@ node ASNs, and each adjacency's port and transfer prefixes. Defaults are
 only on their own pool, the ULA, or the port range from which each value is
 cut; the ASN is independent too. Thus an IPv4 pool, port range, or ULA edit
 cannot re-roll unrelated values.
-Member-uniform `loopback4Pool`, `transfer4Pool`, `loopback6Pool` and
-`portRange` settings override those defaults; custom port ranges avoid
-reserved ports and Kubernetes NodePorts. Explicit `ipv4`, `ipv6`, and
-per-adjacency `port` settings win over vars. `settings.port` (default
-51820) is only published as the base port in `node_transport`; no link
-listens on it. A pinned `ipv4` lies in
-`loopback4Pool`; a pinned `ipv6` lies in `loopback6Pool` (the generated
-ULA cannot be known in advance, so pinning IPv6 needs that setting).
+Member-uniform `loopback4Pool` and `loopback6Pool` settings override the
+loopback defaults. The transfer pool and the port range are fixed (D84);
+every adjacency port is allocated, never pinned. Explicit `ipv4` and
+`ipv6` win over vars. A pinned `ipv4` lies in `loopback4Pool`; a pinned
+`ipv6` lies in `loopback6Pool` (the generated ULA cannot be known in
+advance, so pinning IPv6 needs that setting).
 
 Eval rejects missing or duplicate allocations and pool collisions with a
 targeted `clan vars generate <machine> --generator <generator> --regenerate`
@@ -114,13 +112,14 @@ command.
 
 ## Exports
 
-Per machine: `peer.hosts` (stable dual-stack fabric addresses),
-`node_transport` (schemaVersion 1, D58 — native/local-router with
-`service`/`instance` identity; datapath interfaces keyed by actual
-Linux interface name, each with its MTU; exactly one
-`directRoutingDevice`), and `routed_fabric` (schemaVersion 1, D59 —
-per-node ASN, stable addresses, leaf/spine topology, access, loopback, per-adjacency interface/transfer-prefix/MTU/port/
-endpoint/AllowedIPs facts). No secrets are exported.
+Per machine: `peer.hosts` (stable dual-stack fabric addresses) and
+`node_transport` (schemaVersion 1, D58): stable addresses, the node ASN,
+the bare underlay endpoint, `access`, datapath interfaces keyed by actual
+Linux interface name, each with its MTU, exactly one
+`directRoutingDevice`, and the fabric's pools as `insideRanges`. The
+per-adjacency facts (interface, transfer prefixes, MTU, port, endpoint,
+AllowedIPs) are in `clan.networkFacts.fabric.<instance>`. No secrets are
+exported.
 
 The same generation command creates one WireGuard key pair per link end
 and one preshared key per link (D77), so one link's keys rotate alone. Public keys and

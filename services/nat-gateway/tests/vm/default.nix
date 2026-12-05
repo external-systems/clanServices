@@ -1,7 +1,7 @@
 # nat-gateway: the service on two gateways and two clients
-# (specs/gateway.md G2–G6, G23, G24, §14.1, §14.3, §14.5). Ported from
+# (specs/gateway.md G2–G6, G23, G24, §3.1, §3.4, §3.5). Ported from
 # the removed fixture suite gateway-nat64: the same proofs on the code a
-# machine runs, without DNS64 (removed, §14.5 point 1), with the
+# machine runs, without DNS64 (removed, G4), with the
 # decisions of round G5 (the rate limit per source in two tiers, several
 # health targets per gateway) and of round G8 (stability over fast
 # failover, a client's own limit). Timing bounds are the defaults:
@@ -50,7 +50,7 @@
   cappedAddr = "2001:db8:c::30";
   cappedClat = "2001:db8:c::c1a9";
   # Three health targets per gateway, each its own /32 on server4, so
-  # one can die while the server stays (§14.3).
+  # one can die while the server stays (§3.5).
   targets = {
     gw1 = ["198.51.100.90" "198.51.100.91" "198.51.100.92"];
     gw2 = ["198.51.100.93" "198.51.100.94" "198.51.100.95"];
@@ -62,7 +62,7 @@
     packets = 500;
     packetsBurst = 1000;
   };
-  # the defaults of lib/gateway (specs/gateway.md §14.5 point 4)
+  # the defaults of lib/gateway (specs/gateway.md §3.5)
   down = 30;
   up = 120;
   followAfter = 60;
@@ -371,7 +371,7 @@ in {
             };
             client.machines = {
               client.settings.clat.address = clatAddr;
-              # §14.5 point 3: a packet limit of its own on every
+              # §6.1: a packet limit of its own on every
               # gateway; its other numbers are its tier's
               capped.settings = {
                 clat.address = cappedClat;
@@ -439,7 +439,7 @@ in {
     assert (G1.server, G2.server) == ("${server1}", "${server2}")
     SERVER_HOST = "2001:db8:a1:0:65:0:c633:6450"
     PRIVATE = ["10.0.0.1", "100.64.0.1", "169.254.0.1", "172.16.0.1", "192.168.1.1"]
-    # specs/gateway.md §14.5 point 4: withdrawn when DOWN of the last
+    # specs/gateway.md §3.5: withdrawn when DOWN of the last
     # 2 x DOWN rounds are bad, back when the last UP rounds are clean, a
     # client moves after FOLLOW_AFTER s without its beacon
     DOWN = ${toString down}
@@ -830,7 +830,7 @@ in {
             assert guard(gateway.machine, "nat64")["guard-leaving"] == 0
             assert guard(client, "clat")["guard-leaving"] == 0
 
-        with subtest("§14.1 point 4: a rate limit per source, two tiers"):
+        with subtest("§3.4: a rate limit per source, two tiers"):
             # gw2's `default` tier: 5 new flows a second, a burst of 10.
             # The client opens 40 at once and loses most; the trusted
             # client does the same and loses none.
@@ -859,7 +859,7 @@ in {
             # gw1 keeps the default limits: the same burst passes there
             got = int(client.succeed(f"python3 /etc/suite/shapes.py burst {G1.server} 9002 40").strip())
             assert got == 40, got
-            # §14.5 point 3: `capped` has a packet limit of its own (500 a
+            # §6.1: `capped` has a packet limit of its own (500 a
             # second, burst 1000) on gw1, where the tiers would let the
             # flood pass; its own meters count it, the tiers' do not
             before = {name: counted(gw1, name) for name in ["nat64-packets-client-capped", "nat64-packets-default", "nat64-packets-trusted"]}
@@ -1033,14 +1033,14 @@ in {
 
 
     def failover_phases():
-        """A dead gateway, restarts and reboots (§14.5 point 4). The three
+        """A dead gateway, restarts and reboots (§3.5). The three
         failover suites run side by side; each starts with both gateways
         healthy and the CLATs on gw1, and ends with both healthy."""
         first = clat_gateway()
         second = other(first)
         assert first is G1
 
-        with subtest("G23, §14.5 point 4: 90 s on a gateway with 30 % packet loss towards the clients, the follower does not move"):
+        with subtest("G23, §3.5: 90 s on a gateway with 30 % packet loss towards the clients, the follower does not move"):
             client.succeed(f"systemd-run --unit=idle python3 /etc/suite/shapes.py idle {second.server} 9002 /tmp/idle-go /tmp/idle")
             client.wait_until_succeeds("grep open /tmp/idle >/dev/null", timeout=30)
             before = moves()
@@ -1051,7 +1051,7 @@ in {
             finally:
                 first.machine.succeed("tc qdisc del dev eth1 root")
 
-        with subtest("§12.1: a TCP flow that was idle for 40 s still passes the translator"):
+        with subtest("a TCP flow that was idle for 40 s still passes the translator"):
             client.succeed("touch /tmp/idle-go")
             client.wait_until_succeeds("grep ok /tmp/idle >/dev/null", timeout=30)
             idle = int(client.succeed("cat /tmp/idle").split()[1])
@@ -1138,9 +1138,9 @@ in {
 
     def withdraw_phases():
         """Dead health targets and a dead translator: a gateway withdraws its
-        beacon and comes back; both withdrawn; the fail-safe (§14.3,
-        §14.5 point 4)."""
-        with subtest("§14.3, §14.5 point 4: one health target dies; the gateway stays healthy for 75 s"):
+        beacon and comes back; both withdrawn; the fail-safe (§3.5,
+        §3.5)."""
+        with subtest("§3.5, §3.5: one health target dies; the gateway stays healthy for 75 s"):
             current = clat_gateway()
             before = moves()
             server4.succeed(f"ip addr del {current.targets[0]}/32 dev eth1")
@@ -1150,7 +1150,7 @@ in {
             finally:
                 server4.succeed(f"ip addr add {current.targets[0]}/32 dev eth1")
 
-        with subtest("G23, §14.3: every target of a gateway dies; it withdraws its beacon and the CLATs move"):
+        with subtest("G23, §3.5: every target of a gateway dies; it withdraws its beacon and the CLATs move"):
             sick, healthy = clat_gateway(), other(clat_gateway())
             before = moves()
             for target in sick.targets:
@@ -1177,7 +1177,7 @@ in {
             before = moves()
             holds_for(client, stays(healthy, before), 10, interval=2)
 
-        with subtest("§14.3: a gateway whose own translator fails withdraws its beacon; the CLATs move"):
+        with subtest("§3.5: a gateway whose own translator fails withdraws its beacon; the CLATs move"):
             sick, healthy = clat_gateway(), other(clat_gateway())
             before = moves()
             sick.machine.succeed("ip netns exec nat64 jool instance remove default")
@@ -1254,7 +1254,7 @@ in {
 
     def loss_phases():
         """A lossy and a flapping upstream, a flapping target, a silent beacon
-        with loss towards the other gateway (§14.5 point 4)."""
+        with loss towards the other gateway (§3.5)."""
         def flap(machine, unit, on, off, rounds):
             """A unit that runs `off`, waits 5 s, runs `on`, waits 5 s, `rounds` times."""
             shell = machine.succeed("readlink -f $(command -v sh)").strip()
@@ -1262,7 +1262,7 @@ in {
             machine.succeed(f"systemd-run --unit={unit} {shell} -c 'export PATH=/run/current-system/sw/bin; for i in $(seq {rounds}); do {off}; sleep 5; {on}; sleep 5; done'")
             machine.succeed(f"systemctl is-active {unit}.service >/dev/null")
 
-        with subtest("§14.5 point 4: 80 % loss on a gateway's upstream: it withdraws, the CLATs move once, and it stays withdrawn while lossy and while its upstream flaps"):
+        with subtest("§3.5: 80 % loss on a gateway's upstream: it withdraws, the CLATs move once, and it stays withdrawn while lossy and while its upstream flaps"):
             sick, healthy = clat_gateway(), other(clat_gateway())
             before = moves()
             tc = sick.machine.succeed("readlink -f $(command -v tc)").strip()
@@ -1296,7 +1296,7 @@ in {
             assert clat_gateway() is healthy and moves() == before + 1
             print("NAT_GATEWAY_LOSSY_OK")
 
-        with subtest("§14.5 point 4: one target of the current gateway flaps every 5 s for 100 s; the gateway stays up and nobody moves"):
+        with subtest("§3.5: one target of the current gateway flaps every 5 s for 100 s; the gateway stays up and nobody moves"):
             current = clat_gateway()
             before = moves()
             target = current.targets[0]
@@ -1309,7 +1309,7 @@ in {
             current.machine.succeed("systemctl is-active nat64-beacon.service")
             print("NAT_GATEWAY_FLAPPING_OK")
 
-        with subtest("§14.5 point 4 (round G11): the current gateway's beacon goes silent and 10 % of the packets towards the other are lost; the CLAT moves in about a minute"):
+        with subtest("§3.5 (round G11): the current gateway's beacon goes silent and 10 % of the packets towards the other are lost; the CLAT moves in about a minute"):
             current, candidate = clat_gateway(), other(clat_gateway())
             before = moves()
             # silent, not refused: the queries vanish

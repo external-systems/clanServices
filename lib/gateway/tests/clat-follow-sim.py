@@ -1,4 +1,4 @@
-# A simulation of the CLAT follower (specs/gateway.md §14.5 point 4,
+# A simulation of the CLAT follower (specs/gateway.md §3.5,
 # round G11): the real `follow()` loop of clat-follow.py runs against a
 # fake clock, fake beacons and a fake Jool. A dig that gets no answer
 # costs 1 s (`+time=1`), as on a machine.

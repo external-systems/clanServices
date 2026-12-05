@@ -1,5 +1,5 @@
 # The data-plane suite's workload and pools that do not depend on BGP:
-# the go-httpbin image and Deployment, the floating and dataplane pools.
+# the go-httpbin image and Deployment, the dataplane pool.
 # BGP-delivered Services and pools (shared-bgp, node-bgp) live in
 # data-plane.nix (SPEC.md D8). Native routing on routed-fabric only
 # (D72).
@@ -70,25 +70,6 @@ in rec {
     extraSpec = dualStack;
   };
 
-  # The floating-pool probe (D8): allocated from the floating pool (class
-  # io.cilium/bgp-control-plane — never BGP-advertised). With no runtime controller
-  # in the VM, the test places the VIP on beta by hand and documents the
-  # blackhole window when beta dies.
-  floatService = kube.render.mkLBService {
-    name = "httpbin-float";
-    inherit manifestLabels;
-    labels."clan.lol/pool" = "floaty";
-    annotations."lbipam.cilium.io/ips" = "192.0.2.100,fd20:db8:1::100";
-    ports = [
-      {
-        port = 82;
-        targetPort = 8080;
-      }
-    ];
-    selector.app = "httpbin";
-    extraSpec = dualStack;
-  };
-
   # The classless probe: backend pinned to beta only — Node IPAM must
   # advertise ONLY beta's addresses (ETP-Local candidate restriction).
   httpbinPinned = {
@@ -151,18 +132,6 @@ in rec {
         "fd20:db8::/120"
       ];
       delivery = "shared-bgp";
-    };
-    # No runtime controller: the VM proves the floating blackhole window.
-    floaty = {
-      blocks = [
-        "192.0.2.96/28"
-        "fd20:db8:1::/112"
-      ];
-      delivery = "floating";
-      candidates = [
-        "alpha"
-        "beta"
-      ];
     };
   };
 }

@@ -29,46 +29,38 @@ node. For hard trust isolation, use separate routed-fabric instances
 
 ## Mesh groups and trust domains
 
-A mesh group is a set of mutually trusted cluster instances, and it is
-**derived from the fabric**: a cluster's `settings.network.fabric`
-reference supplies the mesh group (`meshGroup = null`, the default, is
-the fabric instance name; an explicit string names a group, and clusters
-of one group must use one fabric). The trust domain also bounds the
-planned control domains (D43): a hub and its spokes must share one fabric. But mesh ≠
-control domain — standalone clusters can be full mesh members with no hub
-relationship to anyone.
+**One fabric = one mesh group** (D54, D84). A cluster names its
+routed-fabric instance in `settings.network.fabric`. The clusters that
+name one instance are one mesh group: one trust domain. There is no
+separate group option, so full peering and the fabric's route bounds
+always agree. Clusters on different fabric instances never mesh: that is
+the trust-domain boundary. Planned control domains (D43) also stay
+inside one fabric. Mesh is not a control domain: standalone clusters
+can be full mesh members with no hub.
 
-**One fabric = one mesh group** (D54): a cluster joins by referencing the
-routed-fabric instance in `settings.network.fabric`, and consumes that
-fabric's `node_transport` exports. Cross-cluster traffic uses the
-fabric's per-adjacency WireGuard and FRR routes. Clusters referencing
-different fabric instances never mesh; that is the trust-domain boundary.
-Distro services consume **only** the generic `node_transport` export
-(schemaVersion 1) — stable dual-stack node addresses/instance/endpoint,
-datapath interfaces keyed by Linux name with MTU, one
-`directRoutingDevice`, route exchange,
-and exposure capabilities — never the provider-specific `routed_fabric`
-export, and never a service name.
+A cluster reads only the `node_transport` export of its fabric instance
+(schemaVersion 1): stable dual-stack node addresses, the bare underlay
+endpoint, the node ASN, every datapath interface keyed by its Linux name
+with its MTU, and one `directRoutingDevice`. Cross-cluster traffic uses
+the fabric's per-adjacency WireGuard links and FRR routes.
 
-Every cluster in a mesh group uses the same `maxConnectedClusters` (D54);
+Every cluster on one fabric uses the same `maxConnectedClusters`;
 routing is always native (D72).
 
-On a local-router member, routed-fabric owns FRR's `router bgp` ASN through its
-`routed-fabric-<inst>-asn` allocation. The cluster's `bgp.hostASN` setting is
-only a consistency pin: leave it null or set it exactly to the transport
-fact's `asn`. A different value changes only the ASN Cilium dials and is
-rejected at evaluation. Remove the pin or regenerate that machine's ASN
-generator to repair drift. If the allocated host ASN collides with the Cilium
-ASN, either pin `bgp.ciliumASN` to a different value or regenerate the real
-fabric instance's `-asn` generator; pinning `bgp.hostASN` is not a remedy.
+Cilium dials the node-local FRR with the fabric's node ASN (the
+`routed-fabric-<inst>-asn` allocation). There is no host-ASN option
+(D84). Only the Cilium-side ASN is hashed from the instance name; pin
+`bgp.ciliumASN` to escape a fleet collision. If an allocated node ASN
+equals the Cilium ASN, pin `bgp.ciliumASN` or regenerate the fabric's
+`-asn` generator.
 
-Native members keep non-overlapping pod CIDRs: dual-stack
-native-routing CIDRs cover every pod CIDR of every peered cluster, and FRR
+Native members keep non-overlapping pod CIDRs: the dual-stack
+native-routing CIDRs cover every pod CIDR of a peered cluster, and FRR
 must install cross-cluster pod routes before ClusterMesh is ready.
 
-Every eligible cluster runs clustermesh-apiserver and mesh certificates from
-first boot (a singleton's peer list is simply empty). Peering is rendered
-into `clustermesh.config.clusters` from exports.
+Every cluster runs clustermesh-apiserver and mesh certificates from
+first boot (a singleton's peer list is simply empty). Peering is
+rendered into `clustermesh.config.clusters` from exports.
 
 ## ClusterMesh apiserver placement and exposure (D60)
 
@@ -113,7 +105,7 @@ DNS is supported by Cilium for LoadBalancer Services; external-dns remains
 day-2 only. Consumers are mesh members, so the control plane takes the
 fewest dependencies.
 
-Mesh identity comes from a shared `rancher-clustermesh-ca-<group>` vars
+Mesh identity comes from a shared `kube-clustermesh-ca-<group>` vars
 generator (the group derived from the fabric) with per-cluster dependent
 cert generators. SANs include every published IPv4/DNS endpoint; a
 membership or peering change reissues certificates before the new
@@ -139,51 +131,35 @@ globals. MCS-API is off.
 
 ## The `kube_cluster` export
 
-Both distro services publish a `kube_cluster` export per cluster member
-machine (identical content on every member). It carries:
+Both distro services publish a `kube_cluster` export on every member
+machine (identical content). It carries only what a consumer reads
+(D84):
 
-- `schemaVersion` — **1**; a breaking schema change bumps it and ships
-  without compatibility shims;
-- cluster identity: `name` (= instance name), the resolved `ciliumId`, and
-  the resolved dual-stack `network.{podCIDRv4,podCIDRv6,serviceCIDRv4,serviceCIDRv6,clusterDNS}`;
-- `network.fabric` — the consumed routed-fabric `{service, instance}`
-  reference; it derives the default mesh group;
-- `mesh.peers` — the explicit selective-peering list, or null for
-  full-mesh-by-default; symmetry (A lists B iff B lists A) is eval-asserted;
-- `mesh.exposure` — the published internal VIP and replica count (D60, D83);
-- `controlDomain.role` — always `"standalone"` today (D43 is planned);
-- `members.<machine>` — per-member mesh endpoints: role, node v4/v6,
-  endpoint/interface/MTU/port from the consumed generic `node_transport`
-  export, and the effective `topology.{region,zone}` labels;
-- `pools.<name>` — pool handoff facts (scope, delivery mode, owner, blocks,
-  serviceSelector), Cilium-side ASN and advertisement facts for
-  routed-fabric; the fabric separately carries node ASN, per-adjacency
-  transport, and router-prefix facts.
+- `schemaVersion` — **1**; a breaking change bumps it, with no shims;
+- `name` (= instance name) and the resolved `ciliumId`;
+- `network.{podCIDRv4,podCIDRv6,serviceCIDRv4,serviceCIDRv6}` and
+  `podMaskSizeV4/V6`;
+- `network.fabric` — the routed-fabric instance name (the mesh group);
+- `mesh.peers` — the selective peers, or null for full peering;
+  symmetry (A lists B iff B lists A) is fleet-asserted;
+- `mesh.maxConnectedClusters`;
+- `mesh.exposure.vip4` — the internal VIP peers dial at
+  `https://<vip4>:2379` (D60, D83);
+- `members.<machine>.ipv4` — the node addresses a peer's front admits;
+- `pools.<name>` — `blocks`, `public`, `delivery`, `owner`, for
+  routed-fabric;
+- `bgp.{ciliumAsn,advertiseClusterIPs}` and `fabric.{ipv4Block,ipv6Block}`.
 
-The generic **`node_transport` export (schemaVersion 1)** is the only
-transport view distro services consume: stable dual-stack node
-addresses/instance/endpoint; every datapath interface keyed by its Linux
-name with MTU; exactly one `directRoutingDevice`;
-`native.routeExchange = local-router` (daemon-neutral, not
-`local-frr`/`local-bgp`); and a `port` plus nullable endpoint. The
-provider-specific **`routed_fabric` export (schemaVersion 1)** remains for
-ASN, topology, adjacencies, ACL and `access`. Because there are
-no external consumers and breaking changes need no migration shims, the
-schema stays open with strict validated profiles initially; a third-party
-eval overlay proves k3s/rke2 never branch on service names.
-
-The fleet-wide assertions (duplicate cluster names/ids, peering-symmetric
-`mesh.peers`, same-fabric CIDR overlap, node-in-two-clusters across
-rke2+k3s, fabric-reference consistency) are computed from these exports as
-`clan.checks` by the shared library's fleet-checks module — wire it into a
-consumer clan with
+The fleet checks (duplicate cluster names, ids and Cilium ASNs,
+symmetric same-fabric `mesh.peers`, same-fabric CIDR overlap, a node in
+two clusters across rke2 and k3s, mixed `maxConnectedClusters`, mesh VIP
+collisions) are computed from exports by the shared library's
+fleet-checks module. Wire it into a consumer clan with
 `clan.imports = [ <kube-cluster fleetChecksModule> ]` (this flake's own
 clan and the eval-test clans already do). No secrets ever appear in
-exports. The same resolved facts — underlay, fabric, ClusterMesh, and
-control-domain graphs — are what each owning service publishes to the
-per-node `clan.networkFacts` interface (D57), the neutral seam
-consumer-owned diagram tooling reads; see
-[Network diagrams](network-diagrams.md).
+exports. Each owning service also publishes per-node
+`clan.networkFacts` (D57), which consumer-owned diagram tooling reads;
+see [Network diagrams](network-diagrams.md).
 
 ## Inventory example
 
@@ -206,7 +182,7 @@ inventory.instances = {
     module.name = "k3s";
     roles.server.machines.hel-a-1 = { };
     settings = {
-      network.fabric = { service = "routed-fabric"; instance = "fabric"; };
+      network.fabric = "fabric";
       mesh.peers = [ "cluster-b" ];        # selective: no cluster-c peering
       mesh.placement = "voters";           # default; or workers | all | labels
     };
@@ -215,7 +191,7 @@ inventory.instances = {
     module.input = "clanServices";
     module.name = "rke2";
     settings = {
-      network.fabric = { service = "routed-fabric"; instance = "fabric"; };
+      network.fabric = "fabric";
       mesh.peers = [ "cluster-a" "cluster-c" ];   # symmetry is eval-asserted
       mesh.placement = "labels";
       mesh.placementLabels = { region = "hel" };  # clan-declared only
@@ -226,7 +202,7 @@ inventory.instances = {
     module.input = "clanServices";
     module.name = "k3s";
     settings = {
-      network.fabric = { service = "routed-fabric"; instance = "fabric"; };
+      network.fabric = "fabric";
       mesh.peers = [ "cluster-b" ];        # symmetric with B; no A↔C state
     };
   };

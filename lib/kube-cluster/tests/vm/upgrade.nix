@@ -131,10 +131,7 @@
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   bootstrapUnit = "${distro}-${distro}-bootstrap-apply.service";
   clusterSettings = {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     cilium = {
       id = 1;
       version = oldVersion;
@@ -151,7 +148,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../node-transport-interface.nix;
     };
 

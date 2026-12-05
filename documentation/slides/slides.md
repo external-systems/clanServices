@@ -463,7 +463,7 @@ node-bgp where there is no BGP or a node-bgp pool with two owners.
 <p class="hint">↓ hub and spoke</p>
 
 Note:
-A mesh group defaults to everything on one fabric instance. You can list
+A mesh group is everything on one fabric instance. You can list
 peers explicitly instead. Peering is symmetric and not transitive: A and C
 both peer with B but cannot see each other, and VM tests prove that.
 

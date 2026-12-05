@@ -45,10 +45,7 @@
   # One server and one agent per cluster (SPEC.md §6.12: two servers are
   # refused); the mesh apiserver runs on both nodes.
   clusterSettings = id: {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     cilium.id = id;
     mesh.placement = "all";
   };
@@ -66,7 +63,6 @@ in {
     };
     exportInterfaces = {
       node_transport = ../../../../lib/node-transport-interface.nix;
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
     };
 
     inventory = {

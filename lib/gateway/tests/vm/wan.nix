@@ -1,4 +1,4 @@
-# gateway-wan (specs/gateway.md PR5, §10.4; specs/netif.md N43, N44).
+# gateway-wan (specs/gateway.md PR5; specs/netif.md N43, N44).
 #
 #   isp eth1 ── vlan 1 ── router `wan`   (found by its permanent MAC, presents another MAC)
 #   isp eth2.0 ─ vlan 2 ── router `wan0` (the ISP speaks only frames tagged with VLAN 0)
@@ -423,7 +423,7 @@ in {
             theirs = [line for line in both if " 52:54:00:12:02:02 > " not in line]
             assert ours and not any("802.1Q" in line for line in ours), f"a tagged frame from the router: {ours}"
             assert theirs and all("vlan 0, p 0," in line for line in theirs), f"an untagged frame from the ISP: {theirs}"
-            # FINDING contradicts specs/gateway.md §10.4 ("the kernel did
+            # FINDING contradicts an old probe note ("the kernel did
             # not answer the ISP's tagged ARP on the plain link"): Linux
             # takes a frame tagged with VLAN 0 on a link without a VLAN 0
             # child as untagged. The router hears the ISP and answers its

@@ -30,10 +30,7 @@ networking invariants, and delivery plan, see [SPEC.md](../../SPEC.md).
       module.name = "k3s";
       module.input = "self";
       roles.server = {
-        settings.network.fabric = {
-          service = "routed-fabric";
-          instance = "fabric";
-        };
+        settings.network.fabric = "fabric";
         machines.alpha.settings.clusterInit = true;
       };
     };
@@ -158,22 +155,22 @@ ranges). A chart that creates a NodePort Service needs type LoadBalancer.
 Every LoadBalancer is stored with `externalTrafficPolicy: Local`. A
 Service that names no pool gets no address: there is no Node IPAM.
 
-The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster of the mesh group and
+The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster on the same fabric and
 their pod CIDRs. The mesh checks read `kvstoremesh-dbg status` in every
 `clustermesh-apiserver` replica and `cilium clustermesh status` (DP-K8).
 
 ## Exports
 
-The service consumes `node_transport` (schemaVersion 1, D58) and
-publishes `kube_cluster` per member
-machine: schema version, cluster identity (name, resolved
-cilium id, resolved dual-stack pod/service CIDRs, clusterDNS), mesh group,
-transport
-source, per-member mesh endpoints with effective topology labels, and pool
-handoff facts. Fleet-wide assertions (duplicate names/ids, meshed-CIDR overlap,
-node-in-two-clusters incl. cross-distro, mesh-group transport consistency) are
-computed from these exports as `clan.checks` by the shared lib's fleet-checks
-module.
+The service consumes the `node_transport` export of the routed-fabric
+instance named in `network.fabric` (schemaVersion 1, D58) and publishes
+`kube_cluster` on every member machine. It carries only what a consumer
+reads (D84): name, resolved cilium id, pod and Service CIDRs, the fabric
+instance, selective peers and `maxConnectedClusters`, the internal mesh
+VIP peers dial, member node IPv4 addresses, pool facts, the Cilium ASN
+and the fabric blocks. Fleet-wide assertions (duplicate names, ids and
+Cilium ASNs, CIDR overlap on one fabric, a node in two clusters incl.
+cross-distro, selective peers) are computed from these exports as
+`clan.checks` by the shared lib's fleet-checks module.
 
 ## The per-node haproxy kube-apiserver LB
 
@@ -209,13 +206,13 @@ on loopback only (`127.0.0.1` and `::1`, D76):
 
 `clan vars generate` pre-generates everything; nothing prompts:
 
-- `rancher-pki-<instance>` (initializing server only) — the cluster CA tree and
+- `kube-pki-<instance>` (initializing server only) — the cluster CA tree and
   service-account key. A oneshot unit (`k3s-<instance>-pki-seed`) installs the CA
   material into `/var/lib/rancher/k3s/server/tls` before the first `k3s.service`
   start. It does not overwrite an initialized TLS tree and has no path watcher.
   Joining servers receive the cluster CA through k3s's normal bootstrap flow.
-- `rancher-server-token-<instance>` (servers only) /
-  `rancher-agent-token-<instance>` (every node) — join tokens. An agent joins
+- `kube-server-token-<instance>` (servers only) /
+  `kube-agent-token-<instance>` (every node) — join tokens. An agent joins
   with the agent token and never holds the server token. Both carry the CA
   pin, `K10<ca-hash>::server:<secret>` and `K10<ca-hash>::node:<secret>`
   (SPEC.md D78): a joining node trusts only a root whose hash is the pin
@@ -224,12 +221,12 @@ on loopback only (`127.0.0.1` and `::1`, D76):
   (`k3s-<instance>-token-stamp`); rotate first with `k3s token rotate
   --new-token=<new>` on a live server, then remove
   `/var/lib/rancher/k3s/server/token-stamp-<instance>` and restart.
-- `rancher-clustermesh-ca-<group>` / `rancher-clustermesh-<instance>`
+- `kube-clustermesh-ca-<group>` / `kube-clustermesh-<instance>`
   (the `clusterInit` server only) — the ClusterMesh CA and leaf set; the
   secrets oneshot there is their one reader.
-- `rancher-haproxy-<instance>` (every node) — the `/readyz` healthcheck client
+- `kube-haproxy-<instance>` (every node) — the `/readyz` healthcheck client
   cert + CA chain.
-- `rancher-admin-kubeconfig-<instance>` (servers only) — an operator client cert
+- `kube-admin-kubeconfig-<instance>` (servers only) — an operator client cert
   (CN=admin, O=system:masters, 365 days, random serial; renew with
   `clan vars generate --regenerate` on a branch) signed by the vars client CA; server URL is the
   kubeapi FQDN on the LB port. Linked to
@@ -254,14 +251,9 @@ name/id, CIDRs, KPR endpoint, devices/MTU, LB IPAM) into the typed
 resource tree — the chart is never re-run here (D26).
 
 k3s's bundled CoreDNS is disabled (`--disable=coredns`) and the
-clan-rendered CoreDNS of the bundle serves `cluster.local` (D46). The
-clan Corefile imports the `coredns-custom` ConfigMap per the k3s
-convention. The ConfigMap is optional and GitOps-owned: clan never
-renders it, and the deployment boots cleanly without it.
-`coredns.rewrites` renders Corefile rewrites into the clan CoreDNS,
-never into the ConfigMap. `coredns.helmValues` is rejected: the clan
-CoreDNS is no Helm chart. No member-facing private DNS service or VIP
-exists (D22, day-2).
+clan-rendered CoreDNS of the bundle serves `cluster.local` (D46). Its
+Corefile imports nothing: `coredns.rewrites` folds into it. No
+member-facing private DNS service or VIP exists (D22, day-2).
 
 ## Packaged add-ons
 

@@ -4,7 +4,7 @@
 # own tls dir and unit name. Returns plain attrsets for the caller to
 # mkMerge into its node config.
 #
-# The PKI sync installs the rancher-pki-<instance> var files (deployed by
+# The PKI sync installs the kube-pki-<instance> var files (deployed by
 # the clan vars machinery) into the distro's tls dir BEFORE the server
 # starts: rke2/k3s then adopt the pre-generated CAs instead of generating
 # their own (the "custom CA" flow), keeping every server on one CA tree
@@ -465,7 +465,7 @@
 
   mkPkiSync = {
     pkgs,
-    # config.clan.core.vars.generators."rancher-pki-<instance>"
+    # config.clan.core.vars.generators."kube-pki-<instance>"
     pkiGenerator,
     # e.g. "/var/lib/rancher/rke2/server/tls"
     tlsDir,
