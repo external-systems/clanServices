@@ -27,11 +27,18 @@ inventory.instances.remote-builder = {
   own port, own host key (a clan var), own user `rb-<instance>`, forced
   `nix-daemon --stdio`, no shell, no terminal, no forwarding. The machine's
   sshd and its host keys are not touched. Two instances work on one server.
+  Hardened (DP-B4): every key line is `restrict` with the forced command;
+  public keys only (ed25519); post-quantum or x25519 key exchange and AEAD
+  ciphers only; short login grace and three tries; a sandboxed unit
+  (`ProtectSystem=strict`, `NoNewPrivileges`, ten capabilities, the
+  `@system-service` syscalls). The config is
+  `/etc/remote-builder/<instance>/sshd_config`.
 - **client**: its own key pair, one `nix.buildMachines` entry per server and
   system class, `builders-use-substitutes`, and an ssh alias
   `<instance>-<server>` that carries the address, the port, the user and the
   pinned host key. The alias fails fast when the server is down
   (`ConnectTimeout 5`, a dead connection is dropped after about 45 s).
+  It accepts only the pinned host key (`StrictHostKeyChecking yes`).
   Plain `ssh <server>` stays the machine's own.
 
 ## Trust
@@ -46,6 +53,13 @@ What untrusted costs: an input the client built on its own (a
 `nix.settings.max-jobs = 0` on such a client: then everything is built
 on the server.
 
+The machine may not undo `untrusted`: a `nix.settings.trusted-users`
+with `*`, `rb-<instance>` or `@rb-<instance>`, or a sandbox other than
+`true`, is an eval error.
+
+`authorizedKeys` takes `ssh-ed25519` and `sk-ssh-ed25519@openssh.com`
+keys, one line each, without options: the service writes the options.
+
 The port is `port`, or one derived from the instance name (22000 to
 22999). `openFirewall` (default on) opens it.
 
@@ -55,23 +69,72 @@ Every build of the server runs in `remote-builder.slice`:
 `resources.cpuWeight` (default 20; a unit's default is 100) and
 `resources.memoryMax` (default `80%`). A build that passes the limit is
 killed; the daemon and the machine stay up. The bound is the daemon's:
-it holds for the machine's own builds too.
+it holds for the machine's own builds too. There is one slice per
+machine: two instances on one server set the same `resources` (an eval
+error names both otherwise).
 
 `emulatedSystems` (default `aarch64-linux`, through binfmt) are offered
 without `kvm` and `nixos-test`: an emulated build has no KVM.
 
 ## CI
 
-`ciKey.enabled` is off by default. Give CI an instance of its own (best:
-a machine of its own) and turn it on there. The private half is never
-deployed:
+`ciKey.enabled` is off by default. Turn it on for the server (best: an
+instance of its own for CI, on a machine of its own):
 
-```sh
-clan vars get <server> <instance>-ci/id_ed25519
+```nix
+roles.server.machines.builder.settings.ciKey.enabled = true;
 ```
 
-The runner needs the alias's settings: host, port, user `rb-<instance>`
-and the host key (`clan vars get <server> <instance>-host-key/ssh_host_ed25519_key.pub`).
+`clan vars generate <server>` then makes the shared var `<instance>-ci`.
+Its public half is authorized like a client key: the same `restrict`
+line and the instance's trust (untrusted by default). The private half
+is never deployed to a machine; only the clan's users can read it.
+
+What the owner copies into the CI secrets (GitHub shown; the key goes
+from `clan` into `gh` and is never printed):
+
+```sh
+# the private key
+clan vars get <server> <instance>-ci/id_ed25519 \
+  | gh secret set REMOTE_BUILDER_KEY -R <owner>/<repo>
+# the pinned host key of the instance's sshd (public)
+clan vars get <server> <instance>-host-key/ssh_host_ed25519_key.pub \
+  | gh secret set REMOTE_BUILDER_HOST_KEY -R <owner>/<repo>
+# address and port: read them from a client's alias
+ssh -G <instance>-<server> | awk '$1 == "hostname" {print $2}' \
+  | gh secret set REMOTE_BUILDER_HOST -R <owner>/<repo>
+ssh -G <instance>-<server> | awk '$1 == "port" {print $2}' \
+  | gh secret set REMOTE_BUILDER_PORT -R <owner>/<repo>
+```
+
+The runner's nix-daemon opens the connection as root, so the key and the
+ssh config go to root. The user is `rb-<instance>`:
+
+```yaml
+- name: Remote builder
+  env:
+    KEY: ${{ secrets.REMOTE_BUILDER_KEY }}
+    HOST_KEY: ${{ secrets.REMOTE_BUILDER_HOST_KEY }}
+    HOST: ${{ secrets.REMOTE_BUILDER_HOST }}
+    PORT: ${{ secrets.REMOTE_BUILDER_PORT }}
+  run: |
+    sudo install -d -m 0700 /root/.ssh
+    printf '%s\n' "$KEY" | sudo install -m 0600 /dev/stdin /root/.ssh/remote-builder
+    printf 'remote-builder %s\n' "$HOST_KEY" | sudo tee /root/.ssh/known_hosts > /dev/null
+    printf 'Host remote-builder\n  HostName %s\n  Port %s\n  User rb-<instance>\n  IdentityFile /root/.ssh/remote-builder\n  IdentitiesOnly yes\n  HostKeyAlias remote-builder\n  StrictHostKeyChecking yes\n' \
+      "$HOST" "$PORT" | sudo tee /root/.ssh/config > /dev/null
+    sudo nix store info --store ssh-ng://remote-builder
+- run: >
+    nix build --max-jobs 0 --builders-use-substitutes
+    --builders 'ssh-ng://remote-builder x86_64-linux - 16 10 benchmark,big-parallel,kvm,nixos-test'
+    .#<attr>
+```
+
+`--builders` needs the runner's user in the runner's `trusted-users`
+(the usual Nix installer actions set it). `--max-jobs 0`: on an
+untrusted instance an input CI built itself is refused, so everything
+is built on the server. The runner's OpenSSH needs `sntrup761x25519`
+or `curve25519` key exchange (OpenSSH 6.5 and later).
 
 ## Order of operations
 
@@ -98,6 +161,7 @@ nix build --max-jobs 0 --rebuild nixpkgs#hello             # local jobs off: mus
 
 ## Status
 
-Proven by the VM suite `remote-builder` (DP-B1 to DP-B3): a forged path
-is refused, two instances run beside the machine sshd, a build that eats
+Proven by the VM suite `remote-builder` (DP-B1 to DP-B4): a forged path
+is refused, two instances run beside the machine sshd, the instance sshd
+offers publickey only and refuses legacy algorithms, a build that eats
 memory is killed alone. Contract: `specs/remote-builder.md`.

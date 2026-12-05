@@ -47,6 +47,7 @@
       "DP-B2" = ["B01" "B02" "B03" "B04" "B05" "B06"];
       "DP-B1" = ["B10" "B11"];
       "DP-B3" = ["B20" "B21" "B22"];
+      "DP-B4" = ["B07" "B08" "B09"];
     };
     "services/floating-ip/tests/vm/default.nix" = {
       "DP-K22" = ["F01" "F02" "F03" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];

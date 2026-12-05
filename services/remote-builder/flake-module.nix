@@ -14,8 +14,8 @@ in {
     };
   };
 
-  # DP-B1 to DP-B3 on real machines: the forged path, two instances
-  # beside the machine sshd, the slice.
+  # DP-B1 to DP-B4 on real machines: the forged path, two instances
+  # beside the machine sshd, the hardened sshd, the slice.
   clanTests.remote-builder = {
     imports = [./tests/vm/default.nix];
     clan.modules.remote-builder = module;
