@@ -279,6 +279,111 @@ in {
     };
   };
 
+  # lib/slots.nix: each key its hashed slot or the next free one, in the
+  # order of home slot, then key; the result depends on the key set only.
+  test_slots = let
+    slots = import ../../../lib/slots.nix {inherit lib;};
+    same = _: "one home";
+    home = slots.hashInt "one home" 10;
+    at = n: lib.mod (home + n) 10;
+  in {
+    expr = {
+      distinct = lib.sort (a: b: a < b) (builtins.attrValues (slots.allocate {
+        keys = ["a" "b" "c" "d" "e"];
+        size = 5;
+      }));
+      collide = slots.allocate {
+        keys = ["c" "b"];
+        size = 10;
+        hashKey = same;
+      };
+      # a new key that sorts first takes the home slot: the others move on
+      addedFirst = slots.allocate {
+        keys = ["c" "b" "a"];
+        size = 10;
+        hashKey = same;
+      };
+      # a new key that sorts last moves nothing
+      addedLast = slots.allocate {
+        keys = ["c" "b" "d"];
+        size = 10;
+        hashKey = same;
+      };
+      # keys conflict only when they share a group (a machine, for ports)
+      groups = slots.allocate {
+        keys = ["x:n1" "y:n2" "z:n1"];
+        size = 10;
+        hashKey = same;
+        groupsOf = key: [(lib.last (lib.splitString ":" key))];
+      };
+      reserved =
+        (slots.allocate {
+          keys = ["a"];
+          size = 10;
+          hashKey = same;
+          reserved = [home (at 1)];
+        }).a;
+      full =
+        (builtins.tryEval (builtins.deepSeq (slots.allocate {
+            keys = ["a" "b"];
+            size = 1;
+          })
+          true)).success;
+    };
+    expected = {
+      distinct = [0 1 2 3 4];
+      collide = {
+        b = home;
+        c = at 1;
+      };
+      addedFirst = {
+        a = home;
+        b = at 1;
+        c = at 2;
+      };
+      addedLast = {
+        b = home;
+        c = at 1;
+        d = at 2;
+      };
+      groups = {
+        "x:n1" = home;
+        "y:n2" = home;
+        "z:n1" = at 1;
+      };
+      reserved = at 2;
+      full = false;
+    };
+  };
+
+  # Entry names whose hashes collide (found by search) get distinct
+  # values, and no assertion fails: e11 and e35 share a reply table slot
+  # (299), e27 and e34 an anchor slot (236).
+  test_collisionsResolve = let
+    withEntries = names:
+      with' {
+        instances.edge.roles.border.machines.b1.settings.entries = lib.listToAttrs (lib.imap0 (i: name: lib.nameValuePair name {addresses = ["198.51.100.${toString (64 + i)}/32"];}) names);
+      };
+    tableConfig = (withEntries ["e11" "e35"]).b1;
+    anchorConfig = (withEntries ["e27" "e34"]).b1;
+    holds = config: map (address: address.address or address) (links config)."eo-hold".addresses;
+  in {
+    expr = {
+      tableClean = failedAssertion tableConfig "edge/";
+      anchorClean = failedAssertion anchorConfig "edge/";
+      # home slot 299: e11 (first by name) takes it, e35 the next
+      tables = map (n: has "table ${toString n}\n" tableConfig.services.frr.config) [4600 4601];
+      # home slot 236 is anchor .237: e27 takes it, e34 the next
+      anchors = map (address: lib.elem address (holds anchorConfig)) ["10.251.0.237/32" "10.251.0.238/32"];
+    };
+    expected = {
+      tableClean = false;
+      anchorClean = false;
+      tables = [true true];
+      anchors = [true true];
+    };
+  };
+
   # The eval errors.
   test_assertions = {
     expr = {
