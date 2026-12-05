@@ -22,22 +22,6 @@
       then address
       else address.address
     );
-  # IfState 2.5.1 only warns when a declared physical NIC is missing and
-  # exits 0. netif makes that loud (specs/netif.md P3a): the unit fails
-  # and the journal names the link.
-  physicalNames = builtins.attrNames (
-    lib.filterAttrs (_: interface: (interface.link.kind or null) == "physical") (config.networking.ifstate.settings.interfaces or {})
-  );
-  physicalCheck = pkgs.writeShellScript "ifstate-physical-links-present" ''
-    missing=""
-    for name in ${lib.escapeShellArgs physicalNames}; do
-      [ -e "/sys/class/net/$name" ] || missing="$missing $name"
-    done
-    if [ -n "$missing" ]; then
-      echo "netif: declared physical links missing after IfState apply:$missing" >&2
-      exit 1
-    fi
-  '';
   wireguardInterfaces = builtins.filter (
     interface: (interface.link.kind or null) == "wireguard" && (interface.wireguard.listen_port or null) != null
   ) (builtins.attrValues (config.networking.ifstate.settings.interfaces or {}));
@@ -88,30 +72,15 @@ in {
     ./modes.nix
   ];
 
-  options.clanServices.networking.transaction = lib.mkOption {
-    type = lib.types.bool;
-    default = false;
-    internal = true;
-    description = "Set by netif: ifstate.service runs netif-apply, which checks the physical NICs itself, after DHCP and DNS (specs/netif.md N51).";
-  };
-
   options.clanServices.networking.reservedPorts = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [];
-    example = ["30000-32767"];
+    example = ["7000-7100"];
     description = "Additional ports or ranges reserved against ephemeral allocation alongside every WireGuard listen port.";
   };
 
   config = {
     assertions = [
-      {
-        assertion = !config.systemd.network.enable;
-        message = "clanServices networking is IfState-only; systemd-networkd must stay disabled";
-      }
-      {
-        assertion = !config.networking.useDHCP;
-        message = "clanServices networking is IfState-only; declare DHCP per link in netif (dhcp.ipv4, dhcp.ipv6) instead of networking.useDHCP";
-      }
       {
         assertion = !ifstateMode || lib.versionAtLeast config.networking.ifstate.package.version "2.5";
         message = "clanServices requires IfState >= 2.5; apply inputs.org-pkgs.overlays.ifstate or provide an equivalent newer package";
@@ -202,12 +171,9 @@ in {
       network.enable = lib.mkForce false;
       # the unit exists only in an IfState mode
       services = lib.mkIf ifstateMode {
-        ifstate.serviceConfig = {
-          KillMode = "process";
-          # Without netif's transaction only: netif-apply runs this check
-          # itself, after DHCP and DNS, so a missing NIC blocks nothing (N51).
-          ExecStartPost = lib.mkIf (physicalNames != [] && !config.clanServices.networking.transaction) [physicalCheck];
-        };
+        # A missing declared NIC is netif-apply's check (N51): physical
+        # links come from netif only, whose transaction is ifstate.service.
+        ifstate.serviceConfig.KillMode = "process";
       };
     };
   };

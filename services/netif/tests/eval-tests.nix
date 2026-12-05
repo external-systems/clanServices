@@ -736,7 +736,7 @@
     };
   };
   # Cloud NICs by udev path (N26) and the path MTU (N17).
-  pathEdge = withEdgeLinks {
+  pathLinks = {
     cloud0 = {
       match.path = "pci-0000:00:03.0";
       dhcp.ipv4 = true;
@@ -746,6 +746,19 @@
     };
     vswitch.pathMtu = 1400;
   };
+  pathEdge = withEdgeLinks pathLinks;
+  pathExport =
+    clanLib.getExport {
+      serviceName = "netif";
+      instanceName = "dmz-net";
+      roleName = "default";
+      machineName = "edge-1";
+    }
+    (mkEvaled (
+      lib.recursiveUpdate baseInventory {
+        instances.dmz-net.roles.default.machines.edge-1.settings.links = pathLinks;
+      }
+    )).config.exports;
   pathAndMacEdge = withEdgeLinks {
     cloud0 = {
       match.path = "pci-0000:00:03.0";
@@ -916,17 +929,13 @@ in {
     # The path MTU is published, never set on the link (N17).
     test_pathMtuExported = {
       expr = {
-        facts = {
-          inherit (pathEdge.clan.networkFacts.netif.dmz-net) mtu pathMtu;
-          link = pathEdge.clan.networkFacts.netif.dmz-net.links.cloud0.pathMtu;
-        };
+        export = {inherit (pathExport.netif) mtu pathMtu;};
         linkMtu = pathEdge.networking.ifstate.settings.interfaces.cloud0.link.mtu;
       };
       expected = {
-        facts = {
+        export = {
           mtu = 1500;
           pathMtu = 1400;
-          link = 1460;
         };
         linkMtu = 1500;
       };
@@ -1157,12 +1166,12 @@ in {
         true
       ];
     };
-    # With netif's transaction the physical-NIC check is a step of
-    # netif-apply (after DHCP and DNS), not an ExecStartPost (N51).
+    # The physical-NIC check is a step of netif-apply (after DHCP and
+    # DNS), from the guard manifest; no ExecStartPost (N51).
     test_physicalPresenceCheck = {
       expr =
         map (c: {
-          post = lib.count (lib.hasInfix "ifstate-physical-links-present") (map toString (lib.toList (c.systemd.services.ifstate.serviceConfig.ExecStartPost or [])));
+          post = c.systemd.services.ifstate.serviceConfig ? ExecStartPost;
           inherit (c.clanServices.netif.guard.manifest) physical;
         }) [
           edge
@@ -1170,11 +1179,11 @@ in {
         ];
       expected = [
         {
-          post = 0;
+          post = false;
           physical = edge.clanServices.netif.guard.manifest.physical;
         }
         {
-          post = 0;
+          post = false;
           physical = macEdge.clanServices.netif.guard.manifest.physical;
         }
       ];
@@ -1506,26 +1515,12 @@ in {
         ia_pd = lib.elem "ia_pd ${iaid}/::/60 enp1s0f1np1/1/64" lines;
         ipv4only = lib.elem "ipv4only" lines;
         ipv6only = lib.elem "ipv6only" lines;
-        fact = pdEdge.clan.networkFacts.netif.uplink-a.links.sfp0.prefixDelegation;
       };
       expected = {
         ia_na = true;
         ia_pd = true;
         ipv4only = false;
         ipv6only = true;
-        fact = {
-          enable = true;
-          hint = 60;
-          assign = [
-            {
-              instance = "uplink-b";
-              link = "sfp1";
-              subnet = 1;
-              length = 64;
-            }
-          ];
-          dynamic = true;
-        };
       };
     };
     test_onlineWaitsForDhcpLinksOnly = {
@@ -1689,13 +1684,13 @@ in {
     # exist on a link or a segment, the facts carry no `trusted` field,
     # and a declared link in the NixOS list is refused.
     test_noLinkIsTrusted = let
-      refused = patch: !(builtins.tryEval (builtins.deepSeq (mkEvaled (lib.recursiveUpdate baseInventory patch)).config.nixosConfigurations.edge-1.config.clan.networkFacts.netif.dmz-net.links true)).success;
+      refused = patch: !(builtins.tryEval (builtins.deepSeq (mkEvaled (lib.recursiveUpdate baseInventory patch)).config.nixosConfigurations.edge-1.config.clanServices.netif.links true)).success;
     in {
       expr = {
         default = kam.networking.firewall.trustedInterfaces;
         segmentOption = refused {instances.dmz-net.roles.default.settings.firewall.trust = true;};
         linkOption = refused {instances.dmz-net.roles.default.machines.edge-1.settings.links.virbr0.firewall.trust = true;};
-        fact = lib.any (link: link ? trusted) (lib.attrValues edge.clan.networkFacts.netif.dmz-net.links);
+        fact = lib.any (link: link ? trusted) (lib.attrValues edge.clanServices.netif.links);
       };
       expected = {
         default = ["lo"]; # the firewall's own default
@@ -1719,9 +1714,9 @@ in {
     test_zoneSeam = {
       expr = {
         inherit (zoneEdge.clanServices.netif) zones;
-        link = zoneEdge.clanServices.networking.links.uplink-a.sfp0;
-        unlabelled = zoneEdge.clanServices.networking.links.dmz-net.virbr0;
-        fact = zoneEdge.clan.networkFacts.netif.uplink-a.links.sfp0.zone;
+        link = zoneEdge.clanServices.netif.links.enp1s0f0np0.zone;
+        unlabelled = zoneEdge.clanServices.netif.links.virbr0.zone;
+        fact = (zoneExport "uplink-a").netif.links.sfp0.zone;
         export = (zoneExport "uplink-b").netif.links.sfp1.zone;
       };
       expected = {
@@ -1732,16 +1727,8 @@ in {
           ];
           wan = ["enp1s0f0np0"];
         };
-        link = {
-          interface = "enp1s0f0np0";
-          zone = "wan";
-          kind = "physical";
-        };
-        unlabelled = {
-          interface = "virbr0";
-          zone = null;
-          kind = "bridge";
-        };
+        link = "wan";
+        unlabelled = null;
         fact = "wan";
         export = "lan";
       };
@@ -1770,83 +1757,43 @@ in {
         }
       ];
     };
-    test_peerUser = {
+    # No `peer.user` (null): the clan CLI's default user is root.
+    test_noPeerUser = {
       expr = (memberExport "kamrui-h1" "home-net").peer.user;
-      expected = "root";
+      expected = null;
     };
     # netif export: versioned, resolved link/interface/address/MTU facts.
     test_netifExport = {
       expr = (memberExport "kamrui-h1" "home-net").netif;
       expected = {
         schemaVersion = 1;
-        endpoint = null;
         mtu = 1500;
         pathMtu = null;
         links = {
           dock = {
-            kind = "physical";
             interface = "enp4s0";
-            mtu = 1500;
-            nameservers = ["192.168.10.1"];
-            endpoint = false;
             addresses = [];
             dhcp4 = true;
-            dhcp6 = false;
-            ra = false; # opt-in (N48)
-            gateway4 = null;
-            gateway6 = null;
-            routes = [];
             gatewayInMain = true; # DHCP lease default
-            defaultRoute = {
-              ipv4 = true;
-              ipv6 = false; # no source: RAs are opt-in (N48)
-            };
             zone = null;
-            pathMtu = null;
-            prefixDelegation = {
-              enable = false;
-              hint = 56;
-              assign = [];
-              dynamic = true;
-            };
           };
           eth = {
-            kind = "physical";
             interface = "enp3s0";
-            mtu = 1500;
-            nameservers = ["192.168.10.1"];
-            endpoint = true;
             addresses = [
               "192.168.10.10/24"
               "2001:db8:10::10/64"
             ];
             dhcp4 = false;
-            dhcp6 = false;
-            ra = false;
-            gateway4 = null;
-            gateway6 = null;
-            routes = [];
             gatewayInMain = false;
-            defaultRoute = {
-              ipv4 = false;
-              ipv6 = false;
-            };
             zone = null;
-            pathMtu = null;
-            prefixDelegation = {
-              enable = false;
-              hint = 56;
-              assign = [];
-              dynamic = true;
-            };
           };
         };
       };
     };
     # netif -> netif endpoint discovery via ordered endpointSources.
     test_endpointSources = {
-      expr = (memberExport "kamrui-h1" "mgmt").netif.endpoint;
-      expected = "192.168.10.10";
+      expr = (memberExport "kamrui-h1" "mgmt").peer.hosts;
+      expected = [{plain = "192.168.10.10";}];
     };
     test_mgmtPeerHosts = {
       expr = (memberExport "kamrui-h1" "mgmt").peer.hosts;
@@ -1857,45 +1804,27 @@ in {
       ];
     };
     test_explicitEndpointPrecedesSources = {
-      expr = {
-        inherit (explicitEndpointExport.netif) endpoint;
-        inherit (explicitEndpointExport.peer) hosts;
-      };
-      expected = {
-        endpoint = "mgmt.test";
-        hosts = [{plain = "mgmt.test";}];
-      };
+      expr = explicitEndpointExport.peer.hosts;
+      expected = [{plain = "mgmt.test";}];
     };
     test_networkFactsDeepEvalAndParity = {
       expr = {
         deep = builtins.deepSeq kam.clan.networkFacts true;
         node = kam.clan.networkFacts.node.name;
-        mtu = kam.clan.networkFacts.netif.home-net.mtu;
-        interface = kam.clan.networkFacts.netif.home-net.links.eth.interface;
-        graphEdges = builtins.length kam.clan.networkFacts.graphs.underlay;
       };
       expected = {
         deep = true;
         node = "kamrui-h1";
-        mtu = 1500;
-        interface = "enp3s0";
-        graphEdges = 3;
       };
     };
     # Uplink facts for routed-fabric: gateway-in-main + null MTU when unset.
     test_uplinkExport = {
       expr = {
-        sfp0 = {
-          gatewayInMain = (memberExport "edge-1" "uplink-a").netif.links.sfp0.gatewayInMain;
-          gateway4 = (memberExport "edge-1" "uplink-a").netif.links.sfp0.gateway4;
-        };
+        sfp0.gatewayInMain = (memberExport "edge-1" "uplink-a").netif.links.sfp0.gatewayInMain;
         mtu = (memberExport "edge-1" "uplink-a").netif.mtu;
       };
       expected = {
-        sfp0 = {
-          gatewayInMain = true;
-          gateway4 = "203.0.113.1";
-        };
+        sfp0.gatewayInMain = true;
         mtu = null;
       };
     };
@@ -1920,7 +1849,6 @@ in {
         nogateway = lib.elem "nogateway" (confLines privateNoDefault "enp7s0");
         ownerKeepsGateway = lib.elem "nogateway" (confLines privateNoDefault "enp4s0");
         ra = privateNoDefault.networking.ifstate.settings.interfaces.enp7s0.sysctl.ipv6;
-        facts = privateNoDefault.clan.networkFacts.netif.cloud-private.links.priv0.defaultRoute;
       };
       expected = {
         clean = true;
@@ -1935,10 +1863,6 @@ in {
             autoconf = 1;
             accept_ra_pinfo = 1;
           };
-        facts = {
-          ipv4 = false;
-          ipv6 = false;
-        };
       };
     };
     test_secondDhcp4DefaultRejected = {
@@ -2563,7 +2487,7 @@ in {
       in {
         headless = kam.clanServices.netif.guard.enable;
         desktop = desktopKam.clanServices.netif.guard.enable;
-        transaction = kam.clanServices.networking.transaction;
+        transaction = kam.clanServices.netif.transaction;
         bundle = lib.hasSuffix " ${kam.clanServices.netif.bundle}" (exec kam);
         guarded = lib.hasInfix "--no-guard" (exec kam);
         unguarded = lib.hasInfix "--no-guard" (exec desktopKam);

@@ -32,7 +32,6 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `endpoint` | null | An explicit address other machines dial. |
 | `endpointSources` | `[]` | Other instances whose peer hosts give the endpoint. First match wins. |
 | `targetHost` | false | Export this machine's deploy target from this instance. One instance per machine. |
-| `targetUser` | `root` | SSH user of the deploy target. |
 | `mtu`, `nameservers`, `dhcp.ipv4`, `dhcp.ipv6`, `gateway.ipv4`, `gateway.ipv6`, `defaultRoute.ipv4`, `defaultRoute.ipv6` | none, DHCP off, default route allowed | Segment defaults for the link settings of the same name. |
 
 ## Link settings
@@ -51,7 +50,6 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `static.ipv4`, `static.ipv6` | `[]` | Static addresses with prefix length. |
 | `dhcp.ipv4`, `dhcp.ipv6` | segment | DHCP on the link. Not together with static addresses of the same family. |
 | `dhcp.classlessRoutes` | false | Install the routes a DHCPv4 lease carries. |
-| `dhcp.subnetRoute` | false | Keep the on-link route of the subnet a DHCPv4 lease names. Off: host routes to the lease's server and router only. |
 | `dhcp.dns` | null | Use the lease's DNS servers. Null: only when the link owns a default route. |
 | `dhcp.prefixDelegation` | off | `enable`, `hint` (56), `assign = [{ instance; link; subnet; length; }]`. See [Home router](../netif/router.md#prefix-delegation). |
 | `ra` | false | Accept IPv6 router advertisements. |
@@ -81,8 +79,6 @@ Set in the machine's NixOS configuration.
 | `clanServices.netif.routeMetric` | 100 | Metric of netif's default routes. |
 | `clanServices.netif.hotplug.interfaces` | `[]` | Name prefixes (`^enx`) of docks and USB adapters. |
 | `clanServices.netif.onlineTimeout` | 30 | Seconds "online" waits for DHCP. |
-| `clanServices.netif.dhcpBackoffCutoff` | 16 | Longest wait between two DHCPv4 tries. |
-| `clanServices.netif.driftInterval` | `1h` | How often the drift watch runs. |
 | `clanServices.networking.owners.<name>` | presets | The [ownership registry](../netif/ownership.md). |
 
 ## What runs on the machine
@@ -126,18 +122,15 @@ owns fabric policy routing; netif never renders fabric rules.
 
 | Export | Content |
 |---|---|
-| `peer` | `user` and `hosts`: the endpoint first, then each `endpoint = true` link's first static IPv4 and IPv6 address. |
-| `netif` (schema version 1) | Per machine: `endpoint`, the smallest `mtu` and `pathMtu`. Per link: `kind`, `interface`, `mtu`, `pathMtu`, `addresses`, `dhcp4`, `dhcp6`, `ra`, `gateway4`, `gateway6`, `gatewayInMain`, `defaultRoute`, `zone`, `trusted`, `nameservers`, `routes`, `prefixDelegation`, `endpoint`. |
+| `peer` | `hosts`: the endpoint first, then each `endpoint = true` link's first static IPv4 and IPv6 address. |
+| `netif` (schema version 1) | Per machine: the smallest `mtu` and `pathMtu`. Per link: `interface`, `addresses`, `dhcp4`, `gatewayInMain`, `zone`. Only what a consumer reads. |
 | `networking` | Priority 1100: the direct underlay is tried before VPN overlays. |
 
 - `routed-fabric` dials the peer hosts and sizes its tunnels from
   `pathMtu`, then `mtu`.
-- `nat-gateway`, `k3s` and `rke2` read the `netif` export.
-- The same facts are in `clan.networkFacts.netif.<instance>` on the
-  machine ([Network diagrams](../architecture/network-diagrams.md)).
+- `k3s` and `rke2` read the `netif` export.
 - Other modules on the machine read
-  `clanServices.netif.zones.<zone>`,
-  `clanServices.networking.links.<instance>.<link>` and
+  `clanServices.netif.zones.<zone>` and
   `clanServices.netif.links.<interface>`.
 - A delegated prefix is never exported. It is in
   `/run/netif/pd/<interface>` on the running machine.

@@ -88,8 +88,6 @@ uses those:
 
 - `clanServices.netif.zones.<zone>`: the interface names of every link
   with that zone, for example `zones.wan = ["wan"]`;
-- `clanServices.networking.links.<instance>.<link>`: one link's Linux
-  name, kind and zone;
 - `clanServices.netif.links.<interface>`: every resolved fact of a link.
 
 ## The network step of a deploy
