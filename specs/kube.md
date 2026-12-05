@@ -58,7 +58,7 @@ error.
 | `cilium.id` | `null` (hash of the instance name, 1 to 127) | Cilium cluster id, 1 to 255 |
 | `cilium.version` | the org-pkgs default (`lib.cilium.default`) | One Cilium release org-pkgs ships (`lib.cilium.versions`). Cluster-wide: it picks the manifest and the airgap images (D80) |
 | `cilium.helmValues` | `{}` | Overrides, validated after the merge (§4) |
-| `pools.<name>.{blocks,public,delivery,owner,candidates}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
+| `pools.<name>.{blocks,public,delivery,owner}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
 | `bgp.advertiseClusterIPs` | `false` | Advertise ClusterIPs to `admin` members |
 | `bgp.ciliumASN`, `bgp.hostASN` | `null` | Pins. `hostASN` must equal the transport's ASN (D64) |
 | `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/64`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
@@ -486,8 +486,7 @@ Status: `built` (nix-unit). Eval refuses:
 - `kubelet.args` and `apiServer.args` take allowlisted flags only
   (`lib/kube-cluster/flags.nix`); a flag outside the list fails the
   evaluation with the list of allowed flags;
-- pool overlap, scope and mode violations, `floating` without
-  candidates, `node-bgp` without one member owner, a fabric block without offset 79;
+- pool overlap, scope and mode violations, `node-bgp` without one member owner, a fabric block without offset 79;
 - a `bgp.hostASN` that differs from the transport's ASN; a Cilium ASN
   equal to a host ASN;
 - tunnel mode, `auto-direct-node-routes`, kube-proxy, a VPN link in

@@ -1261,7 +1261,8 @@ in {
   };
 
   # DP-K21: the deliveries that needed Node IPAM or a cloud controller
-  # are gone: the option type refuses them.
+  # are gone, and so is `floating` (a moving address is a floating edge
+  # entry, DP-K22): the option type refuses them.
   test_poolScopeModeAssertion = {
     expr = map (delivery:
       (builtins.tryEval (builtins.deepSeq
@@ -1271,26 +1272,8 @@ in {
             inherit delivery;
           };
         }).pools
-        true)).success) ["node-fate-bound" "external-class" "shared-bgp"];
-    expected = [false false true];
-  };
-
-  test_poolFloatingCoverageAssertion = {
-    expr = failedAssertion (kube.assertions.mkPoolAssertions {
-      inherit instanceName members;
-      ciliumId = 1;
-      settings = evalSettings {
-        pools.float = {
-          blocks = ["198.51.100.16/28"];
-          delivery = "floating";
-          candidates = [
-            "node-1"
-            "not-a-member"
-          ];
-        };
-      };
-    }) "floating pools need a non-empty candidate set";
-    expected = true;
+        true)).success) ["node-fate-bound" "external-class" "floating" "shared-bgp"];
+    expected = [false false false true];
   };
 
   # No pool is made for a machine any more, so a pool may carry a
@@ -2367,7 +2350,6 @@ in {
       serviceSelector."clan.lol/pool" = "test-fabric";
       delivery = "shared-bgp";
       owner = null;
-      candidates = [];
     };
   };
 
@@ -3325,9 +3307,9 @@ in {
   # The Cilium chart writes `controller-group-metrics` as a plain scalar
   # on the lines after its key (agent metrics on). The reader folds it.
   # specs/host-services.md §8: what one cluster reads from the fleet's
-  # `host_service` exports. A scraper that is a node opens no pod (a
-  # node's host reaches every pod already); a machine with no fabric
-  # role, two endpoints on one port and two of one name are errors.
+  # `host_service` exports: the scrapers of its nodes' host ports, the
+  # endpoints its pods may reach (TCP). A machine with no fabric role,
+  # two endpoints on one port and two of one name are errors.
   test_hostServiceResolve = let
     transport = index: {
       schemaVersion = 1;
@@ -3344,39 +3326,30 @@ in {
         "app:apps:default:mon".host_service = {
           scrape = {
             clusters = ["k3s"];
-            nodePorts = [9100];
-            podPorts = [8080];
+            hostPorts = [9100];
           };
           endpoints.remote-write = {
             port = 9090;
-            protocol = "tcp";
-            kind = "host";
             fromClusters = ["k3s" "other"];
           };
         };
         "app:apps:default:alpha".host_service = {
           scrape = {
             clusters = ["k3s"];
-            nodePorts = [];
-            podPorts = [9999];
+            hostPorts = [];
           };
           endpoints.remote-write = {
             port = 9191;
-            protocol = "tcp";
-            kind = "host";
             fromClusters = ["k3s"];
           };
         };
         "app:apps:default:lost".host_service = {
           scrape = {
             clusters = ["other"];
-            nodePorts = [1];
-            podPorts = [];
+            hostPorts = [1];
           };
           endpoints.stray = {
             port = 7;
-            protocol = "udp";
-            kind = "host";
             fromClusters = ["k3s"];
           };
         };
@@ -3384,8 +3357,7 @@ in {
     };
   in {
     expr = {
-      scrapers = map (scraper: scraper.machine) resolved.scrapers;
-      inherit (resolved) podScrapers podPorts;
+      scrapers = map (scraper: "${scraper.machine}:${toString scraper.hostPorts}") resolved.scrapers;
       endpoints =
         map (endpoint: "${endpoint.machine}:${endpoint.name}:${toString endpoint.port}:${
           if endpoint.onNode
@@ -3396,32 +3368,26 @@ in {
       inherit (resolved) withoutFabric duplicates;
     };
     expected = {
-      scrapers = ["alpha" "mon"];
-      # alpha is a node: its host reaches every pod already
-      podScrapers = ["192.168.77.3/32" "fd00:77::3/128"];
-      podPorts = [8080];
+      # alpha reads no host port: it scrapes nothing
+      scrapers = ["mon:9100"];
       endpoints = ["alpha:remote-write:9191:node" "lost:stray:7:member" "mon:remote-write:9090:member"];
       withoutFabric = ["'lost' offers 'stray' to k3s and holds no routed-fabric role"];
       duplicates = ["two host endpoints are named 'remote-write': the name is the namespace label clan.lol/to-remote-write"];
     };
   };
 
-  # DP-K20 (specs/host-services.md §3): the three scrape objects are
-  # rendered together or not at all; the guard's exception alone would
-  # open every pod to the scraper. DP-K24: one egress deny per endpoint,
-  # by the NAMESPACE label; a service on a node is `host` and
-  # `remote-node`, one on a member its loopback.
+  # DP-K20 (specs/host-services.md §3): a scraper reads node ports and
+  # no pod: the outside guard has no exception for it, and there is no
+  # scrape object. DP-K24: one egress deny per endpoint, by the
+  # NAMESPACE label; a service on a node is `host` and `remote-node`,
+  # one on a member its loopback.
   test_hostServiceGuards = let
-    scrapers = ["192.168.77.3/32" "fd00:77::3/128"];
     with' = kube.render.mkGuardPolicies {
       inherit manifestLabels;
-      podScrapers = scrapers;
-      podPorts = [8080 9100];
       hostEndpoints = [
         {
           name = "remote-write";
           port = 9090;
-          protocol = "tcp";
           onNode = false;
           address = {
             ipv4 = "192.168.77.3";
@@ -3431,7 +3397,6 @@ in {
         {
           name = "node-app";
           port = 9191;
-          protocol = "tcp";
           onNode = true;
           address = {
             ipv4 = "192.168.77.1";
@@ -3445,65 +3410,20 @@ in {
     noOutside = kube.render.mkGuardPolicies {
       inherit manifestLabels;
       outsidePolicy = false;
-      podScrapers = scrapers;
-      podPorts = [8080];
     };
   in {
     expr = {
       names = map (policy: policy.name) with';
       guard = (by "clan-outside-to-pods").spec.ingressDeny;
-      labelled = (by "clan-scrape-pods").spec.ingressDeny;
-      inherit ((builtins.head (builtins.head (by "clan-scrape-ports").spec.ingressDeny).toPorts)) ports;
-      ping = (builtins.elemAt (by "clan-scrape-ports").spec.ingressDeny 1) ? icmps;
       member = (by "clan-host-service-remote-write").spec.egressDeny;
       node = map (rule: rule.toEntities) (by "clan-host-service-node-app").spec.egressDeny;
       namespaceOnly = map (expression: expression.key) (by "clan-host-service-remote-write").spec.endpointSelector.matchExpressions;
       plainNames = map (policy: policy.name) plain;
-      plainGuard = (builtins.head plain).spec.ingressDeny;
-      # without the guard there is nothing to make an exception in
       noOutsideNames = map (policy: policy.name) noOutside;
-      gaps = kube.hostServices.outsidePorts [1 65535];
     };
     expected = {
-      names = ["clan-outside-to-pods" "clan-scrape-pods" "clan-scrape-ports" "clan-host-service-remote-write" "clan-host-service-node-app" "clan-pods-off-limits"];
-      guard = [
-        {
-          fromCIDRSet = [
-            {
-              cidr = "0.0.0.0/0";
-              except = ["192.168.77.3/32"];
-            }
-            {
-              cidr = "::/0";
-              except = ["fd00:77::3/128"];
-            }
-          ];
-        }
-      ];
-      labelled = [{fromCIDR = scrapers;}];
-      ports = [
-        {
-          port = "1";
-          endPort = 8079;
-          protocol = "TCP";
-        }
-        {
-          port = "8081";
-          endPort = 9099;
-          protocol = "TCP";
-        }
-        {
-          port = "9101";
-          endPort = 65535;
-          protocol = "TCP";
-        }
-        {
-          port = "1";
-          endPort = 65535;
-          protocol = "UDP";
-        }
-      ];
-      ping = true;
+      names = ["clan-outside-to-pods" "clan-host-service-remote-write" "clan-host-service-node-app" "clan-pods-off-limits"];
+      guard = [{fromEntities = ["world"];}];
       member = [
         {
           toCIDR = ["192.168.77.3/32" "fd00:77::3/128"];
@@ -3522,15 +3442,7 @@ in {
       node = [["host" "remote-node"]];
       namespaceOnly = ["io.cilium.k8s.namespace.labels.clan.lol/to-remote-write"];
       plainNames = ["clan-outside-to-pods" "clan-pods-off-limits"];
-      plainGuard = [{fromEntities = ["world"];}];
       noOutsideNames = ["clan-pods-off-limits"];
-      gaps = [
-        {
-          port = "2";
-          endPort = 65534;
-          protocol = "TCP";
-        }
-      ];
     };
   };
 

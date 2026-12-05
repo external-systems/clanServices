@@ -286,7 +286,7 @@ in {
     declaredPools =
       lib.mapAttrsToList (name: p: {
         inherit name;
-        inherit (p) blocks delivery candidates;
+        inherit (p) blocks delivery;
         owner = p.owner or null;
       })
       effectivePools;
@@ -308,15 +308,6 @@ in {
           }) (builtins.filter (r: cidr.overlap b r) reservedCidrs)
       )
       allBlocks;
-
-    floatingWithoutCoverage =
-      lib.filter (
-        p:
-          p.delivery
-          == "floating"
-          && (p.candidates == [] || !lib.all (c: lib.elem c memberNames) p.candidates)
-      )
-      declaredPools;
 
     # D8: node-bgp pools are owner-only — the owner must be declared and
     # must be a cluster member.
@@ -347,12 +338,6 @@ in {
     {
       assertion = holdsNodeAddress == [];
       message = "kube-cluster/${instanceName}: a pool block holds a node's own address (${lib.concatStringsSep "; " holdsNodeAddress}): a Service there would take the node's own ports past its firewall. Give the pool addresses no machine holds (DP-K21)";
-    }
-    {
-      assertion = floatingWithoutCoverage == [];
-      message = "kube-cluster/${instanceName}: floating pools need a non-empty candidate set drawn from cluster members: ${
-        lib.concatMapStringsSep ", " (p: p.name) floatingWithoutCoverage
-      }";
     }
     {
       # D8: node-bgp pools need exactly one owner and it must be a member.

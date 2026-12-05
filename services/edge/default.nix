@@ -28,7 +28,7 @@
 }: let
   cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   ip = import ../../lib/ip.nix {inherit lib;};
-  baseline = import ../../lib/sysctl-baseline.nix;
+  wireguard = import ../../lib/wireguard.nix;
   inherit (lib) mkOption types;
 
   isV6 = lib.hasInfix ":";
@@ -88,6 +88,26 @@
   quoted = names: "{ ${lib.concatMapStringsSep ", " (name: ''"${name}"'') names} }";
   setOf = values: "{ ${lib.concatStringsSep ", " values} }";
 
+  # Fixed allocations (they are no options: nothing needs another
+  # value). A hash collision is an eval error that names the fix.
+  # The IPv4 and IPv6 ranges of the edge tunnels: one /31 and one /126
+  # per border and backend, derived from the two names.
+  tunnelPool4 = "10.250.0.0/16";
+  tunnelPool6 = "fd00:250::/64";
+  # The ranges of the entry anchors: one address per entry, announced
+  # by its holder.
+  anchorPool4 = "10.251.0.0/24";
+  anchorPool6 = "fd00:251::/64";
+  # The route table of the VRF `edge`; the entries' reply tables are
+  # derived above it (4301 to 4900), the self link's is 5000.
+  vrfTable = 4300;
+  # The edge tunnels take their UDP ports from 52000 to 55999.
+  portBase = 52000;
+  # The most backends one entry address is spread over.
+  maximumPaths = 16;
+  # A machine outside the fabric: a common underlay of 1500 minus 80.
+  defaultMtu = 1420;
+
   entryOptions = {
     options = {
       addresses = mkOption {
@@ -124,11 +144,6 @@
         default = 1220;
         description = "The largest TCP segment of an IPv6 connection to this entry (DP-F28).";
       };
-      table = mkOption {
-        type = types.nullOr (types.ints.between 1 4294967295);
-        default = null;
-        description = "The entry's reply table on the backends. Null derives one from the entry's name.";
-      };
     };
   };
 
@@ -137,11 +152,6 @@
       type = types.nullOr ip.types.address;
       default = null;
       description = "The underlay address the other end of an edge tunnel dials. Null takes the machine's routed-fabric endpoint.";
-    };
-    mtu = mkOption {
-      type = types.ints.between 1280 9000;
-      default = 1420;
-      description = "The MTU of this machine's edge tunnels: its underlay MTU minus 80.";
     };
   };
 
@@ -173,55 +183,10 @@
           default = null;
           description = "The AS number of the border's edge BGP instance. Null derives a private one from the machine's name. It differs from every backend's.";
         };
-        tunnelPool4 = mkOption {
-          type = ip.types.ipv4Cidr;
-          default = "10.250.0.0/16";
-          description = "The IPv4 range of this border's edge tunnels: one /31 per backend, derived from the two names.";
-        };
-        tunnelPool6 = mkOption {
-          type = ip.types.ipv6Cidr;
-          default = "fd00:250::/64";
-          description = "The IPv6 range of this border's edge tunnels: one /126 per backend.";
-        };
-        anchorPool4 = mkOption {
-          type = ip.types.ipv4Cidr;
-          default = "10.251.0.0/24";
-          description = "The IPv4 range of the entry anchors: one address per entry, announced by its holder. The same on every border.";
-        };
-        anchorPool6 = mkOption {
-          type = ip.types.ipv6Cidr;
-          default = "fd00:251::/64";
-          description = "The IPv6 range of the entry anchors.";
-        };
-        table = mkOption {
-          type = types.ints.between 1 4294967295;
-          default = 4300;
-          description = "The route table of the VRF `edge`. The entries' reply tables are derived above it.";
-        };
-        portBase = mkOption {
-          type = types.port;
-          default = 52000;
-          description = "The first of 4000 UDP ports the edge tunnels of this border take theirs from.";
-        };
-        maximumPaths = mkOption {
-          type = types.ints.between 1 64;
-          default = 16;
-          description = "The most backends one entry address is spread over.";
-        };
       };
   };
 
-  backendInterface = {
-    options =
-      sharedOptions
-      // {
-        asn = mkOption {
-          type = types.nullOr (types.ints.between 1 4294967295);
-          default = null;
-          description = "The AS number of this machine's BGP instance. Null takes the routed-fabric one (the usual case).";
-        };
-      };
-  };
+  backendInterface.options = sharedOptions;
 
   mk = {
     instanceName,
@@ -258,12 +223,6 @@
     );
     clustersOf = name: builtins.filter (cluster: lib.elem name cluster.members) clusters;
 
-    hostOfEndpoint = endpoint:
-      if endpoint == null
-      then null
-      else if lib.hasPrefix "[" endpoint
-      then builtins.head (builtins.match "\\[(.*)]:[0-9]+" endpoint)
-      else builtins.head (lib.splitString ":" endpoint);
     settingsOf = name:
       if lib.elem name borders
       then borderSettings name
@@ -275,16 +234,19 @@
       if own != null
       then own
       else if transport != null
-      then hostOfEndpoint (transport.endpoint or null)
+      then transport.endpoint or null
       else null;
-    fabricAsnOf = name: let
+    # A backend is a routed-fabric member: its BGP instance is the
+    # fabric's (asserted).
+    fabricAsnOf = name: (transportOf name).asn or null;
+    # The MTU of a machine's edge tunnels: its underlay MTU minus 80,
+    # which is the MTU of its fabric loopback (node_transport).
+    mtuOf = name: let
       transport = transportOf name;
     in
-      if (backendSettings name).asn != null
-      then (backendSettings name).asn
-      else if transport != null
-      then transport.asn
-      else null;
+      if transport == null
+      then defaultMtu
+      else (transport.interfaces.${transport.directRoutingDevice or ""} or {}).mtu or defaultMtu;
     borderAsnOf = name:
       if (borderSettings name).asn != null
       then (borderSettings name).asn
@@ -294,11 +256,10 @@
     pair = border: backend: let
       key = "${instanceName}:${border}:${backend}";
       short = builtins.substring 0 10 (hashOf key);
-      settings = borderSettings border;
       self = border == backend;
-      slot4 = hashInt key (sizeOf settings.tunnelPool4 / 2);
+      slot4 = hashInt key (sizeOf tunnelPool4 / 2);
       slot6 = hashInt "${key}:6" 1000000000;
-      start4 = (cidr.parse settings.tunnelPool4).start;
+      start4 = (cidr.parse tunnelPool4).start;
     in {
       inherit border backend key self;
       eo =
@@ -311,10 +272,10 @@
         else "ei-${short}";
       border4 = cidr.v4ToString (start4 + 2 * slot4);
       backend4 = cidr.v4ToString (start4 + 2 * slot4 + 1);
-      border6 = short6 (cidr.addressAtV6 settings.tunnelPool6 (4 * slot6 + 1));
-      backend6 = short6 (cidr.addressAtV6 settings.tunnelPool6 (4 * slot6 + 2));
-      port = settings.portBase + hashInt "${key}:port" 4000;
-      mtu = lib.min settings.mtu (settingsOf backend).mtu;
+      border6 = short6 (cidr.addressAtV6 tunnelPool6 (4 * slot6 + 1));
+      backend6 = short6 (cidr.addressAtV6 tunnelPool6 (4 * slot6 + 2));
+      port = portBase + hashInt "${key}:port" 4000;
+      mtu = lib.min (mtuOf border) (mtuOf backend);
       borderAsn = borderAsnOf border;
       backendAsn = fabricAsnOf backend;
       pskGenerator = "edge-${instanceName}-psk-${short}";
@@ -327,29 +288,22 @@
     selfPair = lib.findFirst (p: p.self) null borderPairs;
 
     # --- the entries: the union over the borders ---
-    reference =
-      if borders == []
-      then null
-      else borderSettings (builtins.head borders);
     entryNames = lib.unique (lib.concatMap (name: builtins.attrNames (borderSettings name).entries) borders);
     entries =
       map (
         name: let
           candidates = builtins.filter (border: (borderSettings border).entries ? ${name}) borders;
           declared = (borderSettings (builtins.head candidates)).entries.${name};
-          size4 = sizeOf reference.anchorPool4;
+          size4 = sizeOf anchorPool4;
         in
           declared
           // {
             inherit name candidates;
             v4 = v4Of declared.addresses;
             v6 = v6Of declared.addresses;
-            anchor4 = cidr.addressAt reference.anchorPool4 (1 + hashInt "${instanceName}:${name}" (size4 - 2));
-            anchor6 = short6 (cidr.addressAtV6 reference.anchorPool6 (1 + hashInt "${instanceName}:${name}:6" 1000000000));
-            table =
-              if declared.table != null
-              then declared.table
-              else reference.table + 1 + hashInt "${instanceName}:${name}:table" 600;
+            anchor4 = cidr.addressAt anchorPool4 (1 + hashInt "${instanceName}:${name}" (size4 - 2));
+            anchor6 = short6 (cidr.addressAtV6 anchorPool6 (1 + hashInt "${instanceName}:${name}:6" 1000000000));
+            table = vrfTable + 1 + hashInt "${instanceName}:${name}:table" 600;
             # an entry held for good needs no one to say so
             static = declared.kind != "floating";
           }
@@ -366,8 +320,8 @@
     # --- what counts as inside (DP-S6): no sender on an uplink may
     # claim one of these, and a reply from an entry to one of these is
     # not the border's to carry
-    tunnelRanges = lib.unique (lib.concatMap (border: [(borderSettings border).tunnelPool4 (borderSettings border).tunnelPool6]) borders);
-    anchorRanges = lib.optionals (reference != null) [reference.anchorPool4 reference.anchorPool6];
+    tunnelRanges = lib.optionals (borders != []) [tunnelPool4 tunnelPool6];
+    anchorRanges = lib.optionals (borders != []) [anchorPool4 anchorPool6];
     insideRanges = lib.unique (
       lib.concatMap (
         name: let
@@ -384,10 +338,7 @@
     holdLink = "eo-hold";
     keyGenerator = "edge-${instanceName}-key";
     # a border's own pods leave through the self link
-    selfTable =
-      if reference == null
-      then 0
-      else reference.table + 700;
+    selfTable = vrfTable + 700;
 
     # --- FRR ---
     hostLength = prefix:
@@ -417,7 +368,6 @@
     limit4 = lib.max 1 (lib.foldl' (sum: range: sum + hostsOf range) 0 (v4Of entryRanges));
     limit6 = lib.max 1 (lib.foldl' (sum: range: sum + hostsOf range) 0 (v6Of entryRanges));
     borderFrr = let
-      settings = borderSettings machine.name;
       neighbours = lib.concatMapStringsSep "\n" (p: ''
         neighbor ${p.backend4} remote-as ${toString p.backendAsn}
         neighbor ${p.backend4} timers 3 9
@@ -451,12 +401,12 @@
        bgp bestpath as-path multipath-relax
        ${lib.replaceStrings ["\n"] ["\n "] neighbours}
        address-family ipv4 unicast
-        maximum-paths ${toString settings.maximumPaths}
+        maximum-paths ${toString maximumPaths}
         redistribute connected route-map EDGE-OUT4
         ${lib.concatMapStringsSep "\n  " (p: activate p.backend4 "4" limit4) borderPairs}
        exit-address-family
        address-family ipv6 unicast
-        maximum-paths ${toString settings.maximumPaths}
+        maximum-paths ${toString maximumPaths}
         redistribute connected route-map EDGE-OUT6
         ${lib.concatMapStringsSep "\n  " (p: activate p.backend6 "6" limit6) borderPairs}
        exit-address-family
@@ -540,7 +490,6 @@
       # VRF device as its input link in the later hooks: both names.
       eoNames = map (p: p.eo) borderPairs ++ [vrf];
       match4 = lib.optionalString (v4Of ownRanges != []);
-      arriving6 = v6Of (statelessRanges ++ publicRanges);
     in ''
       chain guard {
         type filter hook prerouting priority -310; policy accept;
@@ -582,17 +531,15 @@
       }
       chain own-pods {
         type nat hook postrouting priority srcnat; policy accept;
-        oifname "${settings.uplink}" ip saddr ${settings.tunnelPool4} counter masquerade comment "the border's own pods"
-        oifname "${settings.uplink}" ip6 saddr ${settings.tunnelPool6} counter masquerade comment "the border's own pods"
+        oifname "${settings.uplink}" ip saddr ${tunnelPool4} counter masquerade comment "the border's own pods"
+        oifname "${settings.uplink}" ip6 saddr ${tunnelPool6} counter masquerade comment "the border's own pods"
       }
-      # ${toString (builtins.length arriving6)} IPv6 ranges arrive on the uplink
     '';
   in {
     exports = mkExports {
       edge = {
         schemaVersion = 1;
         border = isBorder;
-        backend = isBackend;
         uplink =
           if isBorder
           then (borderSettings machine.name).uplink
@@ -613,10 +560,7 @@
       ...
     }: let
       settings = borderSettings machine.name;
-      linkSysctl = {
-        ipv4 = baseline.everyLink4;
-        ipv6 = baseline.everyLink6 // {accept_ra = 0;};
-      };
+      inherit (wireguard) linkSysctl;
       privateKey = "!include ${config.clan.core.vars.generators.${keyGenerator}.files.privatekey.path}";
       publicKeyOf = name:
         lib.trim (
@@ -674,7 +618,7 @@
           ${vrf}.link = {
             kind = "vrf";
             state = "up";
-            vrf_table = settings.table;
+            vrf_table = vrfTable;
           };
           # the anchors of the entries this border holds: BGP announces
           # what is on this link
@@ -737,21 +681,21 @@
           via = settings.gateway4;
           dev = settings.uplink;
           onlink = true;
-          inherit (settings) table;
+          table = vrfTable;
         }
         ++ lib.optional (settings.gateway6 != null) {
           to = "::/0";
           via = settings.gateway6;
           dev = settings.uplink;
           onlink = true;
-          inherit (settings) table;
+          table = vrfTable;
         }
         # DP-F25: an entry address nobody serves is refused at once
         ++ map (range: {
           to = range;
           type = "unreachable";
           preference = 4294967000;
-          inherit (settings) table;
+          table = vrfTable;
         })
         ownRanges
         ++ lib.optionals (selfPair != null) [
@@ -776,7 +720,7 @@
           priority = 900;
           iif = settings.uplink;
           to = range;
-          inherit (settings) table;
+          table = vrfTable;
         })
         ownRanges
         # replies to the border's own pods (masqueraded at the uplink):
@@ -785,14 +729,14 @@
           {
             priority = 50;
             iif = settings.uplink;
-            to = settings.tunnelPool4;
-            inherit (settings) table;
+            to = tunnelPool4;
+            table = vrfTable;
           }
           {
             priority = 50;
             iif = settings.uplink;
-            to = settings.tunnelPool6;
-            inherit (settings) table;
+            to = tunnelPool6;
+            table = vrfTable;
           }
         ]
         ++ lib.optionals (selfPair != null) (
@@ -911,27 +855,23 @@
             }
             {
               assertion = lib.all (name: fabricAsnOf name != null) backends;
-              message = "edge/${instanceName}: these backends are no routed-fabric member and set no 'asn': ${lib.concatStringsSep ", " (builtins.filter (name: fabricAsnOf name == null) backends)}. A backend announces its entry addresses from its fabric BGP instance";
+              message = "edge/${instanceName}: these backends are no routed-fabric member: ${lib.concatStringsSep ", " (builtins.filter (name: fabricAsnOf name == null) backends)}. A backend announces its entry addresses from its fabric BGP instance";
             }
             {
               assertion = duplicates (map (p: p.border4) allPairs) == [] && duplicates (map (p: p.border6) allPairs) == [];
-              message = "edge/${instanceName}: two edge tunnels derive the same address (${lib.concatStringsSep ", " (duplicates (map (p: p.border4) allPairs))}). Give one border another 'tunnelPool4' and 'tunnelPool6'";
+              message = "edge/${instanceName}: two edge tunnels derive the same address (${lib.concatStringsSep ", " (duplicates (map (p: p.border4) allPairs))}). A hash collision: rename one of the machines";
             }
             {
               assertion = duplicates (map (p: p.port) (builtins.filter (p: !p.self && (p.border == machine.name || p.backend == machine.name)) allPairs)) == [];
-              message = "edge/${instanceName}: two edge tunnels of '${machine.name}' derive the same UDP port. Give one border another 'portBase'";
+              message = "edge/${instanceName}: two edge tunnels of '${machine.name}' derive the same UDP port. A hash collision: rename one of its peers";
             }
             {
               assertion = duplicates tableList == [] && !(lib.elem selfTable tableList) && lib.all (table: !(lib.elem table ip.reservedPolicyTables)) tableList;
-              message = "edge/${instanceName}: two entries derive the same reply table, or a reserved one (${lib.concatMapStringsSep ", " toString (duplicates tableList)}). Set 'entries.<name>.table' on one";
+              message = "edge/${instanceName}: two entries derive the same reply table, or a reserved one (${lib.concatMapStringsSep ", " toString (duplicates tableList)}). A hash collision: rename one entry";
             }
             {
               assertion = duplicates (lib.concatMap (entry: lib.optional (entry.v4 != []) entry.anchor4) entries) == [];
-              message = "edge/${instanceName}: two entries derive the same anchor address. Rename one, or widen 'anchorPool4'";
-            }
-            {
-              assertion = lib.all (border: let s = borderSettings border; in s.anchorPool4 == reference.anchorPool4 && s.anchorPool6 == reference.anchorPool6 && s.table == reference.table) borders;
-              message = "edge/${instanceName}: 'anchorPool4', 'anchorPool6' and 'table' must be the same on every border (set them on the role)";
+              message = "edge/${instanceName}: two entries derive the same anchor address. A hash collision: rename one entry";
             }
             {
               assertion = lib.all (entry: lib.all (border: (borderSettings border).entries.${entry.name} == (borderSettings (builtins.head entry.candidates)).entries.${entry.name}) entry.candidates) entries;
@@ -965,40 +905,10 @@
           ];
 
           clan.core.vars.generators =
-            {
-              ${keyGenerator} = {
-                files.privatekey = {
-                  owner = "root";
-                  group = "root";
-                  mode = "0400";
-                  restartUnits = ["ifstate.service"];
-                };
-                files.publickey = {
-                  secret = false;
-                  deploy = false;
-                };
-                runtimeInputs = [pkgs.wireguard-tools];
-                script = ''
-                  wg genkey > "$out"/privatekey
-                  wg pubkey < "$out"/privatekey > "$out"/publickey
-                '';
-              };
-            }
+            {${keyGenerator} = wireguard.keyPairGenerator pkgs;}
             // lib.listToAttrs (map (p: {
               name = p.pskGenerator;
-              value = {
-                share = true;
-                files.psk = {
-                  owner = "root";
-                  group = "root";
-                  mode = "0400";
-                  restartUnits = ["ifstate.service"];
-                };
-                runtimeInputs = [pkgs.wireguard-tools];
-                script = ''
-                  wg genpsk > "$out"/psk
-                '';
-              };
+              value = wireguard.pskGenerator pkgs;
             }) (tunnelsOut ++ tunnelsIn));
 
           services.frr = {

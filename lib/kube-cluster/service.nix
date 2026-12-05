@@ -614,7 +614,6 @@
       guardPolicies = kube.render.mkGuardPolicies {
         inherit manifestLabels offLimits;
         outsidePolicy = settings.outsideIngress.policy;
-        inherit (hostServices) podScrapers podPorts;
         hostEndpoints = builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints;
       };
 
@@ -642,7 +641,7 @@
         inherit guardPolicies;
         # DP-K24: no Service and no pod takes a port a host service owns
         # on a node
-        hostPorts = lib.unique (map (endpoint: endpoint.port) (builtins.filter (endpoint: endpoint.onNode && endpoint.protocol == "tcp") hostServices.endpoints));
+        hostPorts = lib.unique (map (endpoint: endpoint.port) (builtins.filter (endpoint: endpoint.onNode) hostServices.endpoints));
         # DP-K22: the Leases of the floating-ip instances whose
         # candidates are members of this cluster
         nodeLeases = lib.unique (
@@ -1232,15 +1231,6 @@
             ];
           };
 
-          # Floating pools (D8): a runtime controller puts these addresses
-          # on a candidate machine. They are that controller's, so a network
-          # reapply must not remove them (specs/netif.md N6).
-          clanServices.networking.owners."${instanceName}-floating".addresses = lib.concatMap (pool: pool.blocks) (
-            lib.filter (pool: pool.delivery == "floating" && lib.elem machine.name pool.candidates) (
-              builtins.attrValues dp.effectivePools
-            )
-          );
-
           # The shared guards (lib/guards). The forward table: pods and
           # the fabric, and pods out by an outside link; every other
           # pair is refused (DP-K9), so a node never routes between two
@@ -1347,14 +1337,13 @@
                     hostServiceRows =
                       map (scraper: {
                         name = "scrape-${scraper.machine}";
-                        ports = scraper.nodePorts;
+                        ports = scraper.hostPorts;
                         from = ["scraper-${scraper.machine}"];
-                      }) (builtins.filter (scraper: scraper.nodePorts != [] && scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
+                      }) (builtins.filter (scraper: scraper.hostPorts != [] && scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
                       ++ map (endpoint: {
                         name = "host-service-${endpoint.name}";
                         ports = [endpoint.port];
                         from = ["pods"];
-                        inherit (endpoint) protocol;
                       }) (builtins.filter (endpoint: endpoint.machine == machine.name) hostServices.endpoints);
                   };
                   sources =

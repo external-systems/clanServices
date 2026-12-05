@@ -29,7 +29,7 @@ Everything is closed until a row names it.
 | Opening | Who renders it |
 |---|---|
 | The node exporter of a target, for the servers | the target itself, on the fabric links |
-| `nodePorts` (9100, 9962) on the nodes of `clusters`, for the server | the kube services, from the server's `host_service` export |
+| `hostPorts` (9100, 9962) on the nodes of `clusters`, for the server | the kube services, from the server's `host_service` export |
 | The remote-write port, for the pods of `clusters` | the fabric (on a member) or the kube services (on a node): the clusters' pod CIDRs |
 | Which pods may push | a namespace label: `clan.lol/to-remote-write=allow`. Every other namespace is refused in the cluster |
 
@@ -95,6 +95,4 @@ Grafana's admin password and secret key are clan vars of the instance
 
 ## Not built
 
-Direct pod scrape by the server (it needs a cluster token on the
-server; the network side exists: `host_service.scrape.podPorts`).
 Two servers for one cluster.

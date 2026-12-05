@@ -19,16 +19,11 @@ in {
         default = [];
         description = "The cluster instances this machine scrapes.";
       };
-      nodePorts = mkOption {
+      hostPorts = mkOption {
         type = types.listOf types.port;
         default = [];
         example = [9100];
-        description = "TCP ports of the nodes' hosts this machine reads (a node exporter, Cilium's metrics): one row in every node's firewall.";
-      };
-      podPorts = mkOption {
-        type = types.listOf types.port;
-        default = [];
-        description = "TCP ports of pods labelled `clan.lol/scrape=true` this machine reads directly. Empty: no pod is opened.";
+        description = "TCP ports on the host network of the nodes this machine reads (a node exporter, Cilium's metrics): one row in every node's firewall. A scraper reads no pod: pods push (specs/host-services.md §3).";
       };
     };
     endpoints = mkOption {
@@ -36,17 +31,7 @@ in {
         options = {
           port = mkOption {
             type = types.port;
-            description = "The port the service listens on.";
-          };
-          protocol = mkOption {
-            type = types.enum ["tcp" "udp"];
-            default = "tcp";
-            description = "Its protocol.";
-          };
-          kind = mkOption {
-            type = types.enum ["host" "container"];
-            default = "host";
-            description = "`host`: a systemd service. `container`: a container with the host's network.";
+            description = "The TCP port the service listens on (a systemd service, or a container with the host's network).";
           };
           fromClusters = mkOption {
             type = types.listOf types.str;

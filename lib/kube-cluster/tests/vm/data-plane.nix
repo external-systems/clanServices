@@ -10,8 +10,6 @@
 #     Cilium/FRR sessions, seen by a fabric spine outside the cluster,
 #   - ETP-Local withdrawal: when beta dies, shared VIPs stay reachable via
 #     alpha and beta's node-owned VIPs withdraw,
-#   - floating-pool documented blackhole window (D8): no controller in the
-#     VM, so the floating VIP dies with its holding node,
 #   - firewall positive (LB port and BGP on the fabric link) AND
 #     negative (unexposed ports and the LB port on the untrusted underlay),
 #   - hermetic: all images preloaded (distro airgap + artifact-flake Cilium
@@ -156,9 +154,6 @@
       "${routerFabric.ipv4}/32"
       "${routerFabric.ipv6}/128"
     ];
-  floatService = lib.recursiveUpdate fixtures.floatService {
-    spec.loadBalancerSourceRanges = routerSources;
-  };
   httpbinDaemonSet = lib.recursiveUpdate fixtures.httpbinDaemonSet {
     spec.template.metadata.labels."clan.lol/outside" = "allow";
     spec.template.spec.containers =
@@ -302,7 +297,7 @@
     # D78: the foreign router may be named in a Service's source ranges
     nodePorts.allowedSources = routerSources;
     pools = {
-      inherit (fixtures.pools) dataplane floaty;
+      inherit (fixtures.pools) dataplane;
       nodepool = {
         blocks = [
           "192.0.2.128/28"
@@ -322,7 +317,6 @@
       poolService
       fabricService
       nodeService
-      floatService
       httpbinPinned
       classlessService
       clientDaemonSet
@@ -912,21 +906,6 @@ in {
                 timeout=120,
             )
 
-        with subtest("floating-pool placement"):
-            # --- Floating pool: documented blackhole window (D8) ------------
-            # Allocation happened (LB IPAM) but no controller exists in the VM;
-            # simulate the controller's placement on beta + upstream routing.
-            alpha.wait_until_succeeds(
-                "kubectl get service httpbin-float -o jsonpath='{.status.loadBalancer.ingress}' | grep 192.0.2.100 >/dev/null",
-                timeout=240,
-            )
-            beta.succeed("ip addr add 192.0.2.100/32 dev lo")
-            router.succeed("ip route add 192.0.2.100/32 via 192.168.1.2")
-            router.wait_until_succeeds(
-                "curl -sf --max-time 5 http://192.0.2.100:82/get | grep '\"url\"' >/dev/null",
-                timeout=120,
-            )
-
         with subtest("node firewall: the underlay is refused, the fabric opens the cluster's ports only"):
             # --- Firewall: positive + negative ------------------------------
             # Ported from the tunnel suite (D72): eth1 is a Cilium device
@@ -988,8 +967,8 @@ in {
             router.fail("nc -z -w3 192.168.1.1 179")
             router.fail("nc -z -w3 192.168.1.1 4179")
 
-    ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal and floating blackhole"):
-            # --- ETP-Local withdrawal + floating blackhole (beta dies) ------
+    ${netifPhase}    with subtest("beta dies: ETP-Local withdrawal"):
+            # --- ETP-Local withdrawal (beta dies) ---------------------------
             # the Cilium operator of the node that goes down gives up its
             # lease: an exit it means
             expect_daemon_abort(r"Leader election lost, shutting down")
@@ -1012,9 +991,6 @@ in {
             router.wait_until_fails("ip route show 192.0.2.130 | grep . >/dev/null", timeout=300)
             router.wait_until_fails("ip -6 route show fd20:db8:2::130 | grep . >/dev/null", timeout=300)
             router.fail("curl -sf --max-time 5 http://192.0.2.130/get")
-            # The floating VIP blackholes: no controller re-homes it. This
-            # assertion DOCUMENTS the window (D8) — it must keep failing.
-            router.fail("curl -sf --max-time 5 http://192.0.2.100:82/get")
 
         with subtest("beta is gone: the cluster notices, ClusterIP drops it, alpha keeps working"):
             # Ported from the tunnel suite (D72).

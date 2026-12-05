@@ -44,7 +44,7 @@ machine of the cluster's fabric that is no node (`mon`).
 | # | Direction | Gate at the sender | Gate at the receiver | Proven |
 |---|---|---|---|---|
 | A | Host scrapes **nodes** (node exporter, kubelet, Cilium metrics) | — | One row in the node firewall matrix (D76): source machine, ports | Q7, S6, M1 |
-| B | Member scrapes **pods** | Pod-block routes for that member only | Three Cilium deny rules (§3) | Q2, Q3, S2, S7, M5 |
+| B | Member scrapes **pods** | — | Not built (owner, 2026-12-05): the pod guard drops it (§3). Pods push (§9.2) | Q1, S1 |
 | B' | A node's host scrapes pods | — | none: a node reaches every pod port (P6). See §6 | P6, Q8, S8 |
 | C | Pod reaches a host service on a **node** | Cilium egress deny for namespaces without the label (§4) | One node-firewall row: pod CIDRs, port | P1, Q4, S5 |
 | D | Pod reaches a host service on a **member** | The same egress deny | The member's firewall row: pod CIDRs, port. Needs the pod's address kept (§5) | Q5, S4, S5, M3 |
@@ -54,46 +54,23 @@ Kept closed in every probe: the outside to a pod open to scraping, the
 API port to the scraper, other ports of the host service, ICMP to pods,
 the host service to the outside.
 
-## 3. Scraping pods from a member (direction B)
+## 3. No member scrapes a pod (direction B)
 
 A member that is no node is `world` to Cilium, so the pod guard (DP-K1)
-drops it (Q1, S1). The scraper must be named in the guard. One typed
-allowance renders three objects, always together:
+drops it (Q1, S1). The guard has no exception: a scraper reads the host
+ports of the nodes (direction A) and pods push to it (§4, §9.2).
 
-```text
-allowance { machine = mon; podPorts = [ 8080 ]; nodePorts = [ 9100 10250 ]; }
+- Decision (owner, 2026-12-05): direct pod scrape is not built. It
+  needed the guard's exception for the scraper, two deny rules to
+  narrow it again (the exception alone opens every pod, Q2), a
+  read-only cluster token on the monitoring host and an API row. Push
+  needs none of it.
+- `<distro>-host-services` H01 to H03: the scraper reaches no port of
+  a pod, labelled `clan.lol/scrape=true` or not, and pings none; a pod
+  labelled `clan.lol/outside=allow` answers it (the control: the path
+  is open, the guard decides).
 
-clan-outside-to-pods   (the guard, DP-K1)
-  pods without clan.lol/outside=allow
-    ingressDeny fromCIDRSet 0.0.0.0/0 except <scrapers /32>
-                            ::/0      except <scrapers /128>
-clan-scrape-pods
-  pods without clan.lol/scrape=true (pod or namespace)
-    ingressDeny fromCIDR <scrapers>
-clan-scrape-ports
-  every pod
-    ingressDeny fromCIDR <scrapers>  TCP: every port range outside podPorts
-                                     UDP: all;  ICMP echo
-```
-
-- Result (S2, k3s and rke2): the scraper reaches `podPorts` of pods
-  labelled `clan.lol/scrape=true`, and nothing else. On every node,
-  the spine included, IPv4 and IPv6, after agent restarts.
-- The guard's exception alone opens every pod to the scraper (Q2). The
-  renderer emits all three or none; nix-unit pins that.
-- With no allowance the guard stays `fromEntities: world` as today.
-- The three objects are files on every node (`static-cnp-path`,
-  DP-K10). Held with no API object at all, and from the first moment
-  of an agent restart (S7).
-- Ports are one list per scraper, not per pod.
-- The member's side: pod-block routes with its loopback as source,
-  WireGuard allowed-ips and the fabric contracts, for that member
-  only. The scraper stays `access = "member"`: no Service routes, no
-  `admin` (S1, S2 with the probe option `podRoutes`).
-- Run M's port filter in the spine's netfilter chain is dropped from
-  the design: Cilium enforces the ports at every pod.
-
-This replaces the mechanism column of DP-K20.
+This is the mechanism column of DP-K20 for pods.
 
 ## 4. Pods to a host service (directions C and D)
 
@@ -130,9 +107,9 @@ S3).
 - Fix (Q5, S4): BPF ip-masq-agent with `nonMasqueradeCIDRs` = the
   native ranges and the fabric loopback pools, IPv4 and IPv6. DP-K8's
   fix (ClusterMesh) needs the same agent: one mechanism for both.
-- The member needs routes back to the pod blocks: the routes of §3.
-  So every member that pods push to gets the pod routes, scraper or
-  not.
+- The member needs routes back to the pod blocks: routed-fabric gives
+  every member that pods push to the pod routes of those clusters, and
+  no other member.
 - Pod traffic to the outside is still masqueraded (S4: the outside
   sees the node's address before and after).
 
@@ -225,15 +202,13 @@ machine. The kube service consumes the exports that name its instance.
 ```nix
 # from the monitoring service, on machine `mon`
 host_service = {
-  scrape = {                      # directions A and B
+  scrape = {                      # direction A
     clusters = [ "k3s" ];
-    nodePorts = [ 9100 ];         # always: no credential needed
-    podPorts = [ ];               # direct pod scrape: off by default (§9.3)
+    hostPorts = [ 9100 ];         # TCP ports on the nodes' host network
   };
   endpoints.remote-write = {      # directions C and D
-    port = 9090;
-    protocol = "tcp";
-    kind = "host";                # or "container": host network (§7.2)
+    port = 9090;                  # TCP; a systemd service, or a container
+                                  # with the host network (§7.2)
     fromClusters = [ "k3s" ];     # namespace label clan.lol/to-remote-write=allow
   };
 };
@@ -241,10 +216,10 @@ host_service = {
 
 | Consumer | Renders |
 |---|---|
-| kube (every node) | Matrix rows: `nodePorts` from the scraper's loopbacks; endpoint ports from the pod CIDRs when the machine is a node |
-| kube (files on every node) | §3's three objects when `podPorts` is not empty; §4's egress deny per endpoint |
+| kube (every node) | Matrix rows: `hostPorts` from the scraper's loopbacks; endpoint ports from the pod CIDRs when the machine is a node |
+| kube (files on every node) | §4's egress deny per endpoint |
 | kube (bundle) | The ip-masq-agent ranges (§5); the two admission policies with the exported ports and addresses (§7.1) |
-| routed-fabric | Pod-block routes, allowed-ips and contracts for every member that scrapes pods or that pods push to |
+| routed-fabric | Pod-block routes, allowed-ips and contracts for every member that pods push to |
 | the app service's machine, when a member | Its own firewall row for each endpoint (pod CIDRs from the `kube_cluster` export) |
 | a machine with Docker | §7.2's daemon default, range check and table |
 
@@ -257,7 +232,7 @@ A clan service `monitoring`. Built after §8 exists.
 | Role | Machines | Runs | Exports |
 |---|---|---|---|
 | `server` | one fabric member (recommended), or a node | Prometheus (remote-write receiver on), Alertmanager, Grafana | `host_service.scrape` (node ports), `endpoints.remote-write` |
-| `target` | every machine to watch (a tag), each a fabric member or a node | the node exporter | port 9100, fixed (the server scrapes it and its `nodePorts` default carries it) |
+| `target` | every machine to watch (a tag), each a fabric member or a node | the node exporter | port 9100, fixed (the server scrapes it and its `hostPorts` default carries it) |
 
 - **Fabric:** the server and every target hold a fabric role (rule 1).
   Scrapes and pushes travel over the fabric loopbacks only. A machine
@@ -298,18 +273,14 @@ A clan service `monitoring`. Built after §8 exists.
 | Scale | per cluster; shard the agent when one is not enough | one server walks every cluster |
 | `up` for a target | measured by the agent | measured by the server itself |
 
-**Decision (owner, 2026-12-03): both are built.** Push is the default
-(no cluster credential on the monitoring host). Direct pod scrape is
-built too, off by default: it costs no CPU and no memory in the
-cluster.
+**Decision (owner, 2026-12-05): push only.** No cluster credential on
+the monitoring host, and no exception in the pod guard. Direct pod
+scrape is not built (§3).
 
 - **Always direct, no credential:** node exporters and Cilium's own
   metrics (agent 9962, operator 9963, Envoy 9964; V-M6). They are host
   ports on the nodes; a firewall row for the server is the whole
   opening (direction A). No agent in the cluster is needed for them.
-- **Direct pod scrape** (`podPorts`, off by default). The network side
-  is proven (S2, M5). It needs a scrape identity as a clan var (a
-  read-only token) and an API row for the server.
 
 ### 9.3 What runs in the cluster, and are CRDs needed (owner's question, 2026-12-03)
 
@@ -325,7 +296,7 @@ metrics on.
 | Node exporter on every machine | not involved | the server pulls it, one firewall row | nothing (a host service) |
 | Cilium agent, operator, Envoy | the agent finds them by their `prometheus.io` annotations (V-M6); a row for the pod CIDR plus the egress deny | the server pulls the node ports, one firewall row (V-M6) | nothing new: the ports are on with the pkgs profile |
 | Kubelet and container metrics (10250) | the agent, with its own ServiceAccount token | the server, with the scrape token | push: nothing more. Direct: the token |
-| Pods' own metrics | the agent finds labelled pods through the API | the server finds them through the API, reaches them through the three scrape objects (§3) | the label `clan.lol/scrape=true` |
+| Pods' own metrics | the agent finds labelled pods through the API | not built (§3) | the agent's config |
 | API server, etcd | day-2: the agent with its token; etcd's port is loopback only | not built | |
 | Object state (`kube-state-metrics`) | day-2: a Deployment the owner adds; the agent scrapes it like any pod | the same pod, scraped directly | a Deployment, GitOps-owned |
 
@@ -335,9 +306,6 @@ What each path deploys in the cluster:
   ServiceAccount, a read-only ClusterRole and binding, its config, and
   the namespace label `clan.lol/to-remote-write=allow`. GitOps-owned;
   the service ships it as a reference manifest. No CRD.
-- **Direct scrape:** no workload at all. A ServiceAccount, the same
-  read-only ClusterRole, and a token for the server (a clan var). Clan
-  renders the guards (§3) and the API row. No CRD.
 - **Neither** (node exporters and Cilium metrics only): nothing in the
   cluster.
 
@@ -360,6 +328,7 @@ What each path deploys in the cluster:
 
 | Option | Why not |
 |---|---|
+| Direct pod scrape from a member (the guard's exception for the scraper and two deny rules, run S2) | Built once, removed (owner, 2026-12-05): an exception in the pod guard and a cluster token on the monitoring host, where push needs neither (§3, §9.2) |
 | Label the metrics pods `clan.lol/outside=allow` | Opens them to every outside sender, not to the scraper |
 | An allow policy for the scraper | Switches default deny on for the selected pods (run M) |
 | Routes and fabric contracts only (run M's verdict) | The pod guard drops the scraper on 1.20.5 (Q1, S1) |
@@ -377,25 +346,24 @@ What each path deploys in the cluster:
 2. The `host_service` export; the matrix rows; the evaluation errors
    (§1 rule 1, §7.1, §7.2): static, nix-unit.
 3. The admission policies (§7.1), delivered like the others.
-4. The egress deny and the scrape objects as files on every node
-   (§3, §4).
+4. The egress deny as files on every node (§4).
 5. routed-fabric: pod routes and contracts for a named member.
 6. Docker and Podman on a fabric machine: the daemon default
    (Docker), the range check over both, the table (§7.2, §7.3).
 7. One suite, `<distro>-host-services`: run S's matrices as
    assertions, both distros, both families.
 8. The `monitoring` service and its suite: node exporters and
-   Cilium's metrics direct, push for pods (default), direct pod scrape
-   (off by default). Both are built (owner, 2026-12-03).
+   Cilium's metrics direct, push for pods (owner, 2026-12-05: push
+   only).
 
 ## 12. As built (part 2, slices 10 and 11)
 
 | Piece | Where | Proof |
 |---|---|---|
-| The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,nodePorts,podPorts}`, `endpoints.<name>.{port,protocol,kind,fromClusters}` | nix-unit |
+| The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,hostPorts}`, `endpoints.<name>.{port,fromClusters}` (TCP) | nix-unit |
 | What one cluster reads from the fleet's exports | `lib/kube-cluster/host-services.nix` (`resolve`): scrapers, endpoints, the eval errors (a machine with no fabric role, two endpoints on one port, two of one name) | nix-unit |
 | Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from its fabric addresses only; a row per endpoint of THIS node for the pod CIDRs | `<distro>-host-services` H04, H05, H12 |
-| The three scrape objects (§3) | Guard policies (a file on every node and an API object): `clan-outside-to-pods` with the scrapers as exceptions, `clan-scrape-pods`, `clan-scrape-ports`. Rendered together or not at all | H01 to H03; nix-unit `test_hostServiceGuards` |
+| No scraper reaches a pod (§3) | Guard policy `clan-outside-to-pods` with no exception | H01 to H03; nix-unit `test_hostServiceGuards` |
 | The egress deny per endpoint (§4) | Guard policy `clan-host-service-<name>`: by the namespace label `clan.lol/to-<name>=allow`; `host` and `remote-node` for a service on a node, the member's loopback for one on a member | H10, H12, H14 |
 | Pods keep their address toward a member (§5) | The ip-masq-agent ranges (slice 7) and the member's pod routes | H11 |
 | A member's side (§3, §4) | routed-fabric: the pod routes of the clusters a member's export names (its WireGuard allowed-ips and contracts follow), and the member's own firewall row per endpoint, for those clusters' pod CIDRs, on the fabric links | H10, H13 |
@@ -410,6 +378,5 @@ Left open:
 | An LB-IPAM address that names a host service's entry address (§7.1 row 3) | with host backends of edge ECMP (`edge-ecmp.md` §9), not in part 2 |
 | A host endpoint on a port the cluster itself uses on that node (§7.1) | not an eval error yet |
 | Docker and Podman on a fabric machine in a suite; the runtime guard unit | built, not booted |
-| Direct pod scrape by the monitoring server (§9.2) | the network side is built and proven (H01 to H03); the server's token and API row are not |
 | Two monitoring servers | not run |
 

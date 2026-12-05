@@ -97,7 +97,6 @@ in rec {
     serviceSelector."clan.lol/pool" = fabricPoolName instanceName;
     delivery = "shared-bgp";
     owner = null;
-    candidates = [];
   };
 
   # The BGP v2 resource set (D9 revised), always rendered: every cluster
