@@ -60,6 +60,9 @@ _: {
       imports = [common];
       # the machine's own sshd, with its own host keys
       services.openssh.enable = true;
+      # as on a real fleet: Nix for root and wheel only; the instance
+      # users get through by the service alone (DP-B1)
+      nix.settings.allowed-users = ["root" "@wheel"];
       # the hog build of the suite must hit the limit soon
       systemd.slices.remote-builder.sliceConfig.MemoryMax = "300M";
       # the test instrumentation panics the VM on any OOM kill, also a
