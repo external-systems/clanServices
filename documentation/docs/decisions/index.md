@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D83 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D84 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -54,6 +54,7 @@ Rules:
 | D77 | Every fabric link has its own key pair and a preshared key. (Its transit tunnel is gone: D82.) |
 | D82 | The fabric has no border: no upstream BGP session, no owned prefixes, no transit tunnel. Public addresses enter by the `edge` service. |
 | D83 | ClusterMesh uses the private LoadBalancer VIP only. Every cluster always has its private fabric pool and BGP; `node-port`, `fabric.enable` and `bgp.enable` are gone. |
+| D84 | One-value options and unread export fields are gone: BGP always on, Cilium dials the fabric's node ASN, `network.fabric` names the routed-fabric instance and is the mesh group, `kube_cluster` carries only what consumers read, the vars generators are `kube-*`. |
 | D76 | A cluster always runs on a fabric. The API load balancer (HAProxy) listens on loopback only. Cluster ports open by source, from one firewall matrix. |
 | D74, D78 | Pods refuse connections from outside the cluster unless labelled `clan.lol/outside=allow`. A Service front answers only the sources in its `loadBalancerSourceRanges`. Join tokens carry the CA pin. Namespaces enforce Pod Security `baseline`. |
 | G25 | A router judges its own links only. The NixOS firewall stays on in every service. |

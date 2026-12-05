@@ -31,8 +31,8 @@ Code comments cite old `SPEC.md` sections. The map:
   seeded. A fix goes in `service.nix` unless it is a distro field.
 - `lib/kube-cluster/` is private, not a clan service.
 - A cluster always rides a fabric (D76). `network.fabric` is required.
-  The services read only the `node_transport` export of that fabric
-  (D58). They never branch on the provider's name.
+  It names the routed-fabric instance (D84). The services read only
+  that instance's `node_transport` export (D58).
 - Cilium is the only CNI and is networking only (D1).
 - The services render no FRR text. `routed-fabric` owns FRR (D19).
 - IfState owns static host networking (`specs/netif.md`). Cilium owns
@@ -52,7 +52,7 @@ error.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `domain` | `null` | Domain for names; matches `[a-z0-9]([-a-z0-9.]*[a-z0-9])?` |
-| `network.fabric.{service,instance}` | required | The transport instance to ride (D76) |
+| `network.fabric` | required | The routed-fabric instance the nodes are members of (D76, D84). It is also the mesh group (D54) |
 | `network.podCIDRv4`, `podCIDRv6` | `null` (derived from `cilium.id`) | Set both or neither |
 | `network.serviceCIDRv4`, `serviceCIDRv6` | `null` (derived) | Set both or neither |
 | `cilium.id` | `null` (hash of the instance name, 1 to 127) | Cilium cluster id, 1 to 255 |
@@ -60,14 +60,13 @@ error.
 | `cilium.helmValues` | `{}` | Overrides, validated after the merge (§4) |
 | `pools.<name>.{blocks,public,delivery,owner}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
 | `bgp.advertiseClusterIPs` | `false` | Advertise ClusterIPs to `admin` members |
-| `bgp.ciliumASN`, `bgp.hostASN` | `null` | Pins. `hostASN` must equal the transport's ASN (D64) |
+| `bgp.ciliumASN` | `null` (hashed from the instance name) | Pin to escape a fleet ASN collision. The node side is always the fabric's node ASN (D64, D84) |
 | `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/64`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
-| `meshGroup` | `null` (the fabric instance) | ClusterMesh group |
 | `mesh.peers` | `null` (full peering) | Selective peers, symmetric |
 | `mesh.placement` | `voters` | `voters`, `workers`, `all`, `labels` |
 | `mesh.placementLabels` | `{}` | For `labels` |
 | `mesh.replicas` | `null` (min of 3 and eligible) | Replicas behind the internal VIP |
-| `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal in a group |
+| `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal on one fabric |
 | `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
 | `bootstrap.apply` | `true` | The bundle oneshot (§10) |
 | `outsideIngress.policy` | `true` | Policy `clan-outside-to-pods` (D78) |
@@ -77,7 +76,6 @@ error.
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
 | `coredns.rewrites` | `[]` | Extra Corefile rewrite lines |
-| `coredns.helmValues` | `{}` | Refused with a message: the HelmChartConfig path is gone |
 | `packages.{k3s,rke2}` | `null` (the overlaid package) | Runtime package |
 | `packages.images` | `[]` | Airgap image set override |
 | `kubelet.args`, `apiServer.args` | `{}` | Distro flags as `flag = "value"`. Only the flags of `lib/kube-cluster/flags.nix`; any other flag is an eval error. There is no free-form distro config (DP-K12) |
@@ -202,14 +200,15 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
 Status: `proven` by `<distro>-clustermesh` and
 `-clustermesh-selective`.
 
-- The clusters on one fabric instance form one mesh group (D54).
-  Different fabric instances never mesh.
+- The clusters on one fabric instance form one mesh group (D54, D84).
+  There is no separate group option, so full peering and the fabric's
+  route bounds always agree. Different fabric instances never mesh.
 - Peering is full by default. `mesh.peers` makes it selective:
   explicit, symmetric, not transitive. Peering also bounds the
   cross-cluster route policy in the fabric filters.
 - Known limit: a spine carries the union its leaves consume. Route
   isolation between non-peered clusters holds on leaves only.
-- Group members share `maxConnectedClusters`.
+- The clusters of one fabric share `maxConnectedClusters`.
 - Peers are rendered from exports. No CLI step.
 - Placement: `voters` (servers, default), `workers`, `all`, `labels`.
   A selector that matches no node is an eval error.
@@ -374,8 +373,8 @@ Status: `proven` by `<distro>-single`, `<distro>-ha`.
 - `bootstrap.apply = false` removes both units: the GitOps off-ramp. The
   handoff no-op is `built`, not proven.
 - CoreDNS (D46): one clan-rendered CoreDNS for `cluster.local`, pinned
-  to the derived cluster DNS address. It imports the optional
-  `coredns-custom` ConfigMap, which clan never renders. In a cluster of
+  to the derived cluster DNS address. Its Corefile imports nothing:
+  `coredns.rewrites` folds into it. In a cluster of
   two or more members the replicas never share a node (D70, `<distro>-ha`).
 - Every packaged add-on of the distro is off, with no option to turn
   one back on (DP-K15): the distro's CoreDNS, ingress, storage, metrics,
@@ -481,34 +480,34 @@ Status: `built` (nix-unit). Eval refuses:
 - half-set CIDR pairs, overlapping CIDRs, pod CIDRs smaller than /24
   and /64, pod CIDRs outside the native-routing CIDRs;
 - a member without a `node_transport` export; duplicate node addresses;
-  differing transport profiles in one cluster;
 - cluster-level settings that differ between members;
 - `kubelet.args` and `apiServer.args` take allowlisted flags only
   (`lib/kube-cluster/flags.nix`); a flag outside the list fails the
   evaluation with the list of allowed flags;
 - pool overlap, scope and mode violations, `node-bgp` without one member owner, a fabric block without offset 79;
-- a `bgp.hostASN` that differs from the transport's ASN; a Cilium ASN
-  equal to a host ASN;
+- a Cilium ASN equal to a member's fabric node ASN;
 - tunnel mode, `auto-direct-node-routes`, kube-proxy, a VPN link in
   `devices`, an override of `nodePort.addresses` or the source-range key;
 - empty topology labels; a placement selector that matches no node;
-  mixed `maxConnectedClusters` in a group.
+  mixed `maxConnectedClusters` on one fabric.
 
 Fleet checks (`lib/kube-cluster/fleet-checks.nix`, read from exports):
-duplicate names, ids and CIDRs, a node in two clusters (D16), duplicate
-mesh NodePorts per machine, mesh-group consistency.
+duplicate names, ids and Cilium ASNs, overlapping CIDRs on one fabric,
+a node in two clusters (D16), selective peers (known, same fabric,
+symmetric), mixed `maxConnectedClusters`, mesh VIP collisions.
 
 ## 12. Exports and facts
 
 Status: `built`. Every schema is version 1 (H9).
 
 - `kube_cluster` (`lib/kube-cluster/kube-cluster-interface.nix`):
-  name, `ciliumId`, the fabric source, pod and Service CIDRs,
-  `podMaskSizeV4/V6`, cluster DNS, mesh group, mesh settings and the
-  published exposure, datapath facts, members (role, addresses,
-  topology), pools, BGP facts, the fabric pool.
-- `kube_cluster.controlDomain.role` is always `standalone` (a
-  placeholder, §14).
+  only what a consumer reads (D84): name, `ciliumId`,
+  `network.fabric` (the instance), pod and Service CIDRs,
+  `podMaskSizeV4/V6`, `mesh.{peers,maxConnectedClusters}`,
+  `mesh.exposure.vip4` (peers dial `https://<vip4>:2379`), members
+  (name and node IPv4), pools (blocks, public, delivery, owner),
+  `bgp.{ciliumAsn,advertiseClusterIPs}`, the fabric blocks.
+- No control-domain field until D43 is built (§14).
 - No secret is in an export. Every leaf has a default.
 - Facts: the services set `clan.networkFacts` cluster facts,
   `forwarding`, and `forwardLinks = ["cilium*" "lxc*"]`.
@@ -524,8 +523,8 @@ Multus, provider CCMs, a floating-address controller, member-facing DNS
 
 | Item | Decision | What exists today |
 | --- | --- | --- |
-| Control domain (`standalone`, `hub`, `spoke`) | D43 | The export field, always `standalone` |
-| API mirror Services | D30 | A fact field only |
+| Control domain (`standalone`, `hub`, `spoke`) | D43 | Nothing (the placeholder export field went with D84) |
+| API mirror Services | D30 | Nothing |
 | Read-only credential | D38 | Nothing |
 | `gitops-hub` identities, hub secret sync | D43 | Nothing |
 | No cloud controller: assertions and the metadata-reach proof | contract §6.1 (DP-K16 to DP-K19) | The behaviour, unasserted. In part 2 |

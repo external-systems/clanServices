@@ -83,11 +83,10 @@ How the parts meet:
   `specs/netif.md`).
 - `routed-fabric` is the only transport (D72). The graph is a derived
   spine/leaf: spines relay with next-hop-self, leaves never relay.
-- Every transport publishes the neutral `node_transport` export. The
-  kube services read only that and never branch on a provider's name
-  (D58).
+- routed-fabric publishes the `node_transport` export. A cluster names the
+  instance in `network.fabric` and reads only that export (D58, D84).
 - Cilium: CNI, kube-proxy replacement, native routing only, multi-pool
-  pod IPAM, Node IPAM, LB-IPAM pools, BGP, ClusterMesh. Networking only
+  pod IPAM, LB-IPAM pools, BGP, ClusterMesh. Networking only
   (D1). kube-proxy is off.
 - The local Cilium agent advertises pod pools and VIPs to its
   node-local FRR over one session. FRR carries filtered routes across
@@ -162,7 +161,7 @@ they differ from the contract, the contract wins.
 
 - A GitOps controller (Flux or Argo) and its takeover of the bundle.
 - Envoy Gateway, cert-manager, external-dns (member DNS lands here),
-  custom in-cluster DNS through the `coredns-custom` ConfigMap, Sealed
+  a custom in-cluster DNS server, Sealed
   Secrets, OpenEBS, KubeVirt, Multus, provider CCMs, floating-address
   movers.
 - They are recipes in `documentation/`. Operators pin them in their

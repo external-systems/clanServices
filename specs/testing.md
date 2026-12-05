@@ -135,9 +135,9 @@ Source of this list: the `clanTests` registrations. A suite name is a
 | `<distro>-ha` | Three servers, each through its own HAProxy: etcd quorum, the unclean loss of one server and its return, CoreDNS spread (D70) |
 | `<distro>-decider` | The same three servers: the init decider founds, refuses and rejoins (D78) |
 | `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, Service fronts by source, tokens with the CA pin, Pod Security (D74, D76, D78) |
-| `<distro>-data-plane` | Native pod routes, multi-pool, Node IPAM, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, iptables-nft and no kube-proxy rules, the `::1` session, a foreign router |
+| `<distro>-data-plane` | Native pod routes, multi-pool, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, iptables-nft and no kube-proxy rules, the `::1` session |
 | `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes |
-| `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves |
+| `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves: KVStoreMesh and global Services follow the edges; pods reach peered pods by address; for A and C a capture on the far node sees no ICMP or UDP packet (a peer's packets are the control) |
 | `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
 | `k3s-frr-failure` | A killed bgpd recovers; a rejected FRR config is refused at reload; a deploy reloads; a full restart (D72) |
 | `k3s-modes` | A cluster that exists in one netif mode only (N4) |

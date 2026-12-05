@@ -13,7 +13,7 @@ Code comments cite old `SPEC.md` sections. The map:
 | §6.7 FRR parts | §6 |
 | §6.13 routed-fabric service | §1, §7, §8 |
 | §6.15 network facts | §10 |
-| §6.2 exports (`routed_fabric`, `node_transport`) | §9 |
+| §6.2 exports (`node_transport`) | §9 |
 | §6.12 fabric assertions | §11 |
 | §6.3 netif paragraph | `specs/netif.md` |
 
@@ -55,22 +55,21 @@ on every member (eval).
 | `ipv4`, `ipv6` | `null` (the allocated var) | Pin a loopback; it must lie in its pool |
 | `loopback4Pool` | `198.18.0.0/17` | Uniform |
 | `loopback6Pool` | `null` (`<ula>:0::/64`) | Uniform; for pinned IPv6 loopbacks |
-| `transfer4Pool` | `198.19.0.0/16` | Uniform |
 | `site` | `null` | Two members with the same site get `site` timers |
-| `port` | `51820` | Base port published in `node_transport` |
-| `portRange.{start,end}` | `10000`, `29999` | Uniform; adjacency ports are drawn here |
-| `underlayMtu` | `1500` | WireGuard MTU is this minus 80, floor 1280 (DP-F16) |
 | `endpoint` | `null` | A literal address. `null` is outbound-only (NAT) |
 | `endpointSources` | `[]` | `{ service; instance; }` exports to read the endpoint and MTU from (netif) |
 | `spines` | `[]` (every spine) | Leaf only |
 | `access` | `member` | `member`, `client`, `admin` (§7) |
 | `maximumPaths` | `8` | ECMP width per family |
-| `maxServiceRoutes` | `1024` | LoadBalancer addresses one session may carry per family, when a cluster rides the fabric. Part of the hard prefix limit (§6) |
-| `adjacencies.<remote>.endpoint` | `null` | Override the remote's endpoint |
-| `adjacencies.<remote>.port` | `null` | Both ends must agree |
-| `adjacencies.<remote>.underlayMtu` | `null` | The smaller of the two ends applies |
-| `adjacencies.<remote>.timerProfile` | `null` | `site` or `wan`; both ends must agree |
-| `firewall.openPort` | `true` | Open the allocated WireGuard ports |
+| `adjacencies.<remote>.endpoint` | `null` | Override the remote's endpoint (an IP literal) |
+
+Fixed values, no option (D84): the IPv4 transfer pool
+`198.19.0.0/16`; the adjacency port range 10000–29999 (below the
+NodePorts); the underlay MTU 1500 when no netif export gives one; 1024
+LoadBalancer addresses per family in the prefix limit (§6). Every
+adjacency port is allocated, never pinned; its MTU is the smaller of
+the two ends'; its timers come from `site`. The allocated ports are
+always open on the firewall.
 
 Removed options: `adjacencies.<remote>.extraPrefixes` (DP-F9: no option
 widens a link contract), `firewall.trust`, `extraAllowedIPs`, `externalTransit`,
@@ -132,7 +131,7 @@ Status: `proven` by `routed-fabric`.
 - Link MTU: underlay MTU minus 80, floor 1280 (DP-F16, T22). A cluster's
   pod MTU is 16 bytes under its smallest link: Cilium's BPF host routing
   drops a pod's packet within 10 bytes of the link MTU, with no ICMP
-  error back. `underlayMtu` must be the real path MTU; a larger value is
+  error back. The netif MTU must be the real path MTU; a larger value is
   a black hole (stated limit).
 - A link that goes down and up loses its IPv6 addresses, the link-local
   too. `routed-fabric-<instance>-relink.service` puts that one link's
@@ -234,7 +233,7 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
 - A hard prefix limit per family on every session (DP-F5): past it FRR
   tears that session down alone and brings it back after five minutes.
   A fabric session's limit is counted from its contract (members,
-  fabric origins, one pod block per node, `maxServiceRoutes` when a
+  fabric origins, one pod block per node, 1024 LoadBalancer addresses when a
   cluster rides the fabric, a margin of 16) and rounded up to a power of
   two, 64 at least, so a join changes no other member's configuration
   until a step is crossed. The node's own Cilium session: 4096.
@@ -322,14 +321,15 @@ export. Every leaf has a default.
 
 | Export | Fields |
 | --- | --- |
-| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `service`, `instance`, `asn`, `endpoint`, `port`, `interfaces.<name>.mtu`, `insideRanges` (the fabric's pools: sources that are true on its links only, DP-S1), `directRoutingDevice`, `native.routeExchange` |
-| `routed_fabric` | `asn`, `ipv4`, `ipv6`, `topology`, `access`, `loopback`, `adjacencies.<r>` (name, addresses, port, MTU, timer profile, endpoint, allowed IPs, prefixes) |
+| `node_transport` (`lib/node-transport-interface.nix`) | `ipv4`, `ipv6`, `asn`, `endpoint` (the bare underlay address, no port), `interfaces.<name>.mtu`, `insideRanges` (the fabric's pools: sources that are true on its links only, DP-S1), `access`, `directRoutingDevice` |
+| `peer` | `hosts` (the loopbacks) |
 | `fabric_origin` | `prefixes` |
 
-- `node_transport` is the only seam to the kube services (D58). It is
-  neutral: another transport may implement it.
-- `native.routeExchange` is `local-router`. There is no mode field:
-  routing is always native.
+- `node_transport` is the only seam to the kube services (D58). A
+  cluster names its routed-fabric instance in `network.fabric` and reads
+  the export of that instance (D72, D84).
+- Routing is always native through the node-local FRR. There is no
+  mode field and no route-exchange field.
 - routed-fabric exports its loopback as `directRoutingDevice` and
   every adjacency link. Kube reads them for its guard, its firewall and
   Cilium `devices`.
@@ -342,8 +342,7 @@ Status: `built` (nix-unit). Decision D57.
   versioned (1), non-secret, with a default on every leaf.
 - The service that owns a fact fills it from the same resolved values
   that render its configuration and exports.
-- It keeps four graphs apart: underlay, fabric, ClusterMesh, control
-  domain.
+- It has one graph: the fabric adjacency edges.
 - routed-fabric publishes: role, access, loopbacks, per
   adjacency the link, transfer prefixes, endpoint, MTU, the link
   contract (`sources`, `destinations`), generator names
@@ -372,7 +371,6 @@ Status: `built` (nix-unit). Eval refuses:
   sets `spines`;
 - an adjacency with no endpoint on either end; a hostname endpoint;
   mixed address families;
-- different `port` or `timerProfile` on the two ends;
 - missing allocations; values outside their pool; recorded pools that
   differ from the settings; pools that differ between members;
 - duplicate loopbacks or ASNs; port collisions on a host; pool overlap
@@ -380,7 +378,8 @@ Status: `built` (nix-unit). Eval refuses:
 - a pinned loopback outside its pool;
 - interface names that collide or pass 15 characters; an MTU outside
   the budget;
-- a `portRange` that overlaps reserved ports or the NodePort range;
+- the fixed port range overlapping reserved ports or the NodePort
+  range;
 - a `fabric_origin` prefix inside `F`, a cluster's CIDRs or another
   member's origin;
 - a prefix the fabric carries (a fabric origin, a LoadBalancer block, a

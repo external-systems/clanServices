@@ -115,17 +115,15 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   adjacent to every other spine, forwarding and readvertising between
   leaves with `next-hop-self`. Two spines are the HA default with no
   arbitrary maximum; leaves never provide transit.
-- **node_transport** — the generic shared neutral transport export
-  (schemaVersion 1, D58) consumed by both distro services: stable
-  dual-stack node addresses/service/instance/endpoint, datapath interfaces keyed
-  by Linux name with MTU, one `directRoutingDevice`,
-  `native.routeExchange = local-router`, and a `port`
-  plus nullable endpoint. k3s/rke2 never
-  branch on service names. routed-fabric exports one interface per
-  derived adjacency plus its loopback.
-- **Mesh group** — the cluster instances that form one ClusterMesh;
-  defaults to the fabric instance; members share `maxConnectedClusters`
-  (D54, D60).
+- **node_transport** — routed-fabric's transport export (schemaVersion 1,
+  D58) read by both distro services: stable dual-stack node addresses, the
+  node ASN, the bare underlay endpoint, datapath interfaces keyed by Linux
+  name with MTU, one `directRoutingDevice`. A cluster reads the export of
+  the instance it names in `network.fabric` (D84). routed-fabric exports
+  one interface per derived adjacency plus its loopback.
+- **Mesh group** — the cluster instances that form one ClusterMesh: the
+  clusters on one routed-fabric instance (no separate option, D84);
+  members share `maxConnectedClusters` (D54, D60).
 - **ClusterMesh placement** — which nodes run the clustermesh-apiserver:
   `voters` (default, the servers), `workers` (agents), `all` or `labels`
   (clan-declared labels only; no match is an eval error) (D60).
@@ -138,8 +136,8 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   is also the inbound source ACL; must include authorized transit prefixes.
 - **Network facts** — the per-node `clan.networkFacts` NixOS interface
   (D57): versioned, JSON-serializable, non-secret, producer-owned
-  build-time topology facts (underlay/fabric/ClusterMesh/control-domain
-  graphs) populated through `readOnly = true` options by the service
+  build-time topology facts (the fabric adjacency graph and per-node
+  facts) populated through `readOnly = true` options by the service
   owning each fact; read by consumer-owned diagram wrappers and
   complementary to exports. The schema is version 1 (the reset of H9).
 - **Underlay, fabric and ClusterMesh graphs** — three separate graphs:
