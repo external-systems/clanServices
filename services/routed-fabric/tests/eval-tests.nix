@@ -207,10 +207,7 @@
                 if split
                 then 26
                 else 24;
-              fabric = {
-                service = "routed-fabric";
-                instance = "fleet";
-              };
+              fabric = "fleet";
             };
             members =
               lib.optionalAttrs split {

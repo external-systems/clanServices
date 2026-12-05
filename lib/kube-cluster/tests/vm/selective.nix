@@ -49,10 +49,7 @@
     }
   }";
   clusterSettings = id: peers: {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     cilium.id = id;
     mesh.peers = peers;
   };
@@ -81,6 +78,7 @@
       pkgs.cilium-cli
       pkgs.jq
       pkgs.socat
+      pkgs.tcpdump
     ];
     services.${distro}.images = [(busyboxImage pkgs)];
   };
@@ -95,7 +93,6 @@ in {
     };
     exportInterfaces = {
       node_transport = ../../../../lib/node-transport-interface.nix;
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
     };
     inventory = {
       meta.domain = "test.clan";
@@ -298,6 +295,41 @@ in {
                 if seen_c == {"CLUSTER_B", "CLUSTER_C"}:
                     break
             assert seen_c == {"CLUSTER_B", "CLUSTER_C"}, f"C selective peers: {seen_c!r}"
+
+        # Pod to pod, by address, without a Service: a peering pair
+        # reaches, a pair that is not peered sends nothing that arrives.
+        # TCP alone cannot show it (the reply has no route back), so the
+        # far node captures: a packet of the unpeered pair never reaches
+        # it, while the same probe from a peer does (the control).
+        with subtest("pods reach peered pods only"):
+            def pod_ip(m, selector):
+                return m.succeed(f"kubectl get pod {selector} -o jsonpath='{{.items[0].status.podIP}}'").strip()
+
+            web = {m.name: pod_ip(m, "-l app=global-web") for m in machines}
+            probe = {m.name: pod_ip(m, "--field-selector metadata.name=probe") for m in machines}
+
+            # peered pairs reach each other's pods directly
+            for src, dst in [(alpha, beta), (beta, alpha), (beta, gamma), (gamma, beta)]:
+                src.wait_until_succeeds(f"kubectl exec probe -- wget -qO- --timeout=5 http://{web[dst.name]}/ | grep CLUSTER >/dev/null", timeout=120)
+
+            def arrives(sender, target):
+                # capture on the target node, then send ICMP and UDP from
+                # the sender's probe pod to the target's web pod
+                target.succeed(f"(timeout 25 tcpdump -ni any -c 1 'src host {probe[sender.name]} and dst host {web[target.name]}' >/tmp/cap-{sender.name} 2>&1; echo $? >/tmp/cap-{sender.name}.rc) >/dev/null 2>&1 &")
+                target.sleep(3)
+                sender.succeed(f"kubectl exec probe -- ping -c 5 -W 1 {web[target.name]} || true")
+                sender.succeed(f"kubectl exec probe -- sh -c 'for i in 1 2 3 4 5; do echo x | nc -u -w 1 {web[target.name]} 9999; done' || true")
+                target.wait_until_succeeds(f"test -s /tmp/cap-{sender.name}.rc", timeout=60)
+                return target.succeed(f"cat /tmp/cap-{sender.name}.rc").strip() == "0"
+
+            # the control: a peer's packets arrive (the capture works)
+            assert arrives(beta, gamma), "control: B's probe never reached C's pod"
+            assert arrives(beta, alpha), "control: B's probe never reached A's pod"
+            # A and C are not peered: nothing of theirs arrives
+            assert not arrives(alpha, gamma), "A's pod reached C's pod: selective peering leaks"
+            assert not arrives(gamma, alpha), "C's pod reached A's pod: selective peering leaks"
+            alpha.fail(f"kubectl exec probe -- wget -qO- --timeout=5 http://{web['gamma']}/")
+            gamma.fail(f"kubectl exec probe -- wget -qO- --timeout=5 http://{web['alpha']}/")
         print("${marker}")
     except Exception:
         for m in [alpha, beta, gamma] + [delta]:

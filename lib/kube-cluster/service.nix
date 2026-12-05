@@ -56,21 +56,18 @@
   # the whole export scope value, or null.
   transportExportFor = {
     exports,
-    transport,
+    fabric,
     machineName,
   }: let
     matches = lib.attrValues (
       clanLib.selectExports (
-        scope:
-          scope.serviceName
-          == transport.service
-          && scope.instanceName == transport.instance
-          && scope.machineName == machineName
+        # inventory instance names are unique across services
+        scope: scope.instanceName == fabric && scope.machineName == machineName
       )
       exports
     );
   in
-    if matches == []
+    if matches == [] || (builtins.head matches).node_transport or null == null
     then null
     else builtins.head matches;
 
@@ -197,7 +194,7 @@
       name:
         transportExportFor {
           inherit exports;
-          transport = settings.network.fabric;
+          fabric = settings.network.fabric;
           machineName = name;
         }
     );
@@ -230,7 +227,7 @@
     onFabric = name:
       transportExportFor {
         inherit exports;
-        transport = settings.network.fabric;
+        fabric = settings.network.fabric;
         machineName = name;
       }
       != null;
@@ -293,7 +290,7 @@
     # D54: the mesh group is the fabric instance: the clusters of one
     # fabric mesh (fully, or by selective peers). It names the shared
     # ClusterMesh CA.
-    meshGroup = settings.network.fabric.instance;
+    meshGroup = settings.network.fabric;
 
     # --- Data plane (D9/D10/D19/D49/D55): the Cilium-side BGP v2
     # resources and the fabric pool — one resolution seam shared by the
@@ -343,7 +340,7 @@
     # same-group membership and group uniformity (D54/D60).
     peerClusters = let
       all = kube.clustersOf clanLib exports;
-      sameGroup = lib.filter (c: (c.cluster.network.fabric.instance or null) == meshGroup && c.cluster.name != instanceName) (
+      sameGroup = lib.filter (c: (c.cluster.network.fabric or null) == meshGroup && c.cluster.name != instanceName) (
         builtins.attrValues all
       );
     in
@@ -418,9 +415,7 @@
             serviceCIDRv4
             serviceCIDRv6
             ;
-          fabric = {
-            inherit (settings.network.fabric) service instance;
-          };
+          inherit (settings.network) fabric;
         };
         # D54: null = full peering among the clusters of the fabric; an
         # explicit list names selective peers (symmetric, non-transitive).
@@ -771,15 +766,15 @@
         else defaultImages;
 
       serverTokenPath =
-        config.clan.core.vars.generators."rancher-server-token-${instanceName}".files.server-token.path;
+        config.clan.core.vars.generators."kube-server-token-${instanceName}".files.server-token.path;
       agentTokenPath =
-        config.clan.core.vars.generators."rancher-agent-token-${instanceName}".files.agent-token.path;
+        config.clan.core.vars.generators."kube-agent-token-${instanceName}".files.agent-token.path;
 
       # --- HAProxy healthcheck material (vars) ---------------------
-      # The rancher-haproxy-<instance> shared generator renders the
+      # The kube-haproxy-<instance> shared generator renders the
       # kube-apiserver healthcheck client cert (signed by the PKI's
       # client CA). The stats page is read-only on loopback (K15).
-      haproxyHealthcheckFiles = config.clan.core.vars.generators."rancher-haproxy-${instanceName}".files;
+      haproxyHealthcheckFiles = config.clan.core.vars.generators."kube-haproxy-${instanceName}".files;
 
       haproxyConfig = kube.render.mkHaproxyConfig {
         inherit
@@ -965,8 +960,8 @@
           dataDir
           ;
         adminKubeconfigPath =
-          config.clan.core.vars.generators."rancher-admin-kubeconfig-${instanceName}".files."kubeconfig.yaml".path;
-        pkiGenerator = config.clan.core.vars.generators."rancher-pki-${instanceName}";
+          config.clan.core.vars.generators."kube-admin-kubeconfig-${instanceName}".files."kubeconfig.yaml".path;
+        pkiGenerator = config.clan.core.vars.generators."kube-pki-${instanceName}";
       };
     in {
       imports = [
@@ -1039,11 +1034,7 @@
                   podCIDRv6
                   serviceCIDRv4
                   serviceCIDRv6
-                  clusterDNS
                   ;
-                fabric = {
-                  inherit (settings.network.fabric) service instance;
-                };
               };
             };
             kubeClusters.${instanceName} = {
@@ -1155,7 +1146,7 @@
             ++ (kube.assertions.mkBgpAsnAssertions {
               inherit instanceName hostAsns;
               ciliumAsn = dp.asns.cilium;
-              transportFacts = allTransportFacts;
+              inherit (settings.network) fabric;
             });
 
           warnings = kube.assertions.mkClusterWarnings {inherit instanceName roleMembers;};
@@ -1537,7 +1528,7 @@
             namePrefix = name;
             inherit (distro) serverUnit;
             bootstrapUnit = "${name}-${instanceName}-bootstrap-apply.service";
-            files = config.clan.core.vars.generators."rancher-clustermesh-${instanceName}".files;
+            files = config.clan.core.vars.generators."kube-clustermesh-${instanceName}".files;
           }
         ))
 

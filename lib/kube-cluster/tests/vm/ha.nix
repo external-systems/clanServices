@@ -301,7 +301,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../node-transport-interface.nix;
     };
 
@@ -352,10 +351,7 @@ in {
 
           roles.server = {
             settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
-              };
+              network.fabric = "mesh";
               # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
               cilium.id = 1;
             };

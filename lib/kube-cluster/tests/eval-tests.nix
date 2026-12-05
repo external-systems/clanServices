@@ -12,10 +12,7 @@
   baseConfig = {
     inherit domain;
     network = {
-      fabric = {
-        service = "routed-fabric";
-        instance = "fleet";
-      };
+      fabric = "fleet";
       podCIDRv4 = null;
       podCIDRv6 = null;
       serviceCIDRv4 = null;
@@ -1389,8 +1386,8 @@ in {
       agent = builtins.attrNames (kube.vars.mkAgentTokenGenerator args);
     };
     expected = {
-      server = ["rancher-server-token-test"];
-      agent = ["rancher-agent-token-test"];
+      server = ["kube-server-token-test"];
+      agent = ["kube-agent-token-test"];
     };
   };
 
@@ -1404,7 +1401,7 @@ in {
           coreutils = fakePackage;
         };
         inherit instanceName;
-      })."rancher-haproxy-test".files;
+      })."kube-haproxy-test".files;
     expected = [
       "kubeapi-ca.crt"
       "kubeapi-client.pem"
@@ -1421,7 +1418,7 @@ in {
         };
         inherit instanceName;
       };
-      gen = pki."rancher-pki-${instanceName}";
+      gen = pki."kube-pki-${instanceName}";
     in {
       inherit (gen) share;
       secretFiles = builtins.sort builtins.lessThan (
@@ -1465,7 +1462,7 @@ in {
             coreutils = fakePackage;
           };
           inherit instanceName;
-        })."rancher-haproxy-${instanceName}";
+        })."kube-haproxy-${instanceName}";
     in {
       inherit (gen) share dependencies;
       clientPem =
@@ -1477,7 +1474,7 @@ in {
     };
     expected = {
       share = true;
-      dependencies = ["rancher-pki-test"];
+      dependencies = ["kube-pki-test"];
       clientPem = {
         owner = "haproxy";
         group = "haproxy";
@@ -1498,14 +1495,14 @@ in {
           };
           inherit instanceName;
           server = "https://kubeapi-test.example.org:7443";
-        })."rancher-admin-kubeconfig-${instanceName}";
+        })."kube-admin-kubeconfig-${instanceName}";
     in {
       inherit (gen) share dependencies;
       hasServerUrl = lib.hasInfix "server: https://kubeapi-test.example.org:7443" gen.script;
     };
     expected = {
       share = true;
-      dependencies = ["rancher-pki-test"];
+      dependencies = ["kube-pki-test"];
       hasServerUrl = true;
     };
   };
@@ -1525,20 +1522,20 @@ in {
         (kube.vars.mkPkiGenerator {
           pkgs = fakePkgs;
           inherit instanceName;
-        })."rancher-pki-${instanceName}".script;
+        })."kube-pki-${instanceName}".script;
       haproxy =
         (kube.vars.mkHaproxyGenerator {
           pkgs = fakePkgs;
           inherit instanceName;
-        })."rancher-haproxy-${instanceName}".script;
+        })."kube-haproxy-${instanceName}".script;
       admin =
         (kube.vars.mkAdminKubeconfigGenerator {
           pkgs = fakePkgs;
           inherit instanceName;
           server = "https://kubeapi-test.example.org:7443";
-        })."rancher-admin-kubeconfig-${instanceName}".script;
-      mesh = meshCertGen."rancher-clustermesh-test".script;
-      meshCa = meshCaGen."rancher-clustermesh-ca-clan".script;
+        })."kube-admin-kubeconfig-${instanceName}".script;
+      mesh = meshCertGen."kube-clustermesh-test".script;
+      meshCa = meshCaGen."kube-clustermesh-ca-clan".script;
     };
     days = script: map builtins.head (builtins.filter builtins.isList (builtins.split "-days ([0-9]+)" script));
   in {
@@ -1593,8 +1590,8 @@ in {
           }
         ];
         lbKubeapiPort = 7443;
-        caCrtPath = "/run/secrets/shared/rancher-haproxy-test/kubeapi-ca.crt";
-        clientPemPath = "/run/secrets/shared/rancher-haproxy-test/kubeapi-client.pem";
+        caCrtPath = "/run/secrets/shared/kube-haproxy-test/kubeapi-ca.crt";
+        clientPemPath = "/run/secrets/shared/kube-haproxy-test/kubeapi-client.pem";
         healthCheckSni = "kubeapi-test.example.org";
       };
     in {
@@ -1645,17 +1642,17 @@ in {
           writeShellScript = name: text: "script:${name}:${text}";
         };
         pkiGenerator.files = {
-          "server-ca.crt".path = "/run/secrets/shared/rancher-pki-test/server-ca.crt";
-          "server-ca.key".path = "/run/secrets/shared/rancher-pki-test/server-ca.key";
-          "client-ca.crt".path = "/run/secrets/shared/rancher-pki-test/client-ca.crt";
-          "client-ca.key".path = "/run/secrets/shared/rancher-pki-test/client-ca.key";
-          "request-header-ca.crt".path = "/run/secrets/shared/rancher-pki-test/request-header-ca.crt";
-          "request-header-ca.key".path = "/run/secrets/shared/rancher-pki-test/request-header-ca.key";
-          "etcd-peer-ca.crt".path = "/run/secrets/shared/rancher-pki-test/etcd-peer-ca.crt";
-          "etcd-peer-ca.key".path = "/run/secrets/shared/rancher-pki-test/etcd-peer-ca.key";
-          "etcd-server-ca.crt".path = "/run/secrets/shared/rancher-pki-test/etcd-server-ca.crt";
-          "etcd-server-ca.key".path = "/run/secrets/shared/rancher-pki-test/etcd-server-ca.key";
-          "service.key".path = "/run/secrets/shared/rancher-pki-test/service.key";
+          "server-ca.crt".path = "/run/secrets/shared/kube-pki-test/server-ca.crt";
+          "server-ca.key".path = "/run/secrets/shared/kube-pki-test/server-ca.key";
+          "client-ca.crt".path = "/run/secrets/shared/kube-pki-test/client-ca.crt";
+          "client-ca.key".path = "/run/secrets/shared/kube-pki-test/client-ca.key";
+          "request-header-ca.crt".path = "/run/secrets/shared/kube-pki-test/request-header-ca.crt";
+          "request-header-ca.key".path = "/run/secrets/shared/kube-pki-test/request-header-ca.key";
+          "etcd-peer-ca.crt".path = "/run/secrets/shared/kube-pki-test/etcd-peer-ca.crt";
+          "etcd-peer-ca.key".path = "/run/secrets/shared/kube-pki-test/etcd-peer-ca.key";
+          "etcd-server-ca.crt".path = "/run/secrets/shared/kube-pki-test/etcd-server-ca.crt";
+          "etcd-server-ca.key".path = "/run/secrets/shared/kube-pki-test/etcd-server-ca.key";
+          "service.key".path = "/run/secrets/shared/kube-pki-test/service.key";
         };
         tlsDir = "/var/lib/rancher/rke2/server/tls";
         beforeUnit = "rke2-server.service";
@@ -1679,7 +1676,7 @@ in {
       pathUnits = {};
       before = ["rke2-server.service"];
       requiredBy = ["rke2-server.service"];
-      asserted = "/run/secrets/shared/rancher-pki-test/server-ca.key";
+      asserted = "/run/secrets/shared/kube-pki-test/server-ca.key";
       skippable = false;
       syncsTlsDir = true;
       syncsEtcdCas = true;
@@ -1907,10 +1904,7 @@ in {
           role = "server";
           settings = {
             clusterInit = true;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
         {
@@ -1918,10 +1912,7 @@ in {
           role = "agent";
           settings = {
             clusterInit = false;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
       ];
@@ -1949,10 +1940,7 @@ in {
           role = "server";
           settings = {
             clusterInit = true;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
         {
@@ -1960,10 +1948,7 @@ in {
           role = "agent";
           settings = {
             clusterInit = false;
-            network.fabric = {
-              service = "routed-fabric";
-              instance = "fleet";
-            };
+            network.fabric = "fleet";
           };
         }
       ];
@@ -2256,7 +2241,7 @@ in {
     expr = let
       files =
         lib.genAttrs ["ca.crt" "server.crt" "server.key" "admin.crt" "admin.key" "remote.crt" "remote.key" "local.crt" "local.key"]
-        (f: {path = "/run/secrets/rancher-clustermesh-test/${f}";});
+        (f: {path = "/run/secrets/kube-clustermesh-test/${f}";});
       frag = kube.mkClustermeshSecretsApply {
         pkgs = {
           kubectl = "/nix/store/fake-kubectl";
@@ -2272,8 +2257,8 @@ in {
       };
       script = frag.systemd.services."k3s-test-clustermesh-secrets".serviceConfig.ExecStart;
     in {
-      restartUnits = lib.mapAttrs (_: f: f.restartUnits) frag.clan.core.vars.generators."rancher-clustermesh-test".files;
-      keyViaRawfile = lib.hasInfix "--rawfile key /run/secrets/rancher-clustermesh-test/server.key" script;
+      restartUnits = lib.mapAttrs (_: f: f.restartUnits) frag.clan.core.vars.generators."kube-clustermesh-test".files;
+      keyViaRawfile = lib.hasInfix "--rawfile key /run/secrets/kube-clustermesh-test/server.key" script;
       noKeyOnCmdline = !(lib.hasInfix "base64 -w0" script) && !(lib.hasInfix "--arg key" script);
       digestState = lib.hasInfix "clan.lol/mesh-secrets" script;
       noBlindRestart = !(lib.hasInfix "rollout restart" script);
@@ -3029,24 +3014,24 @@ in {
 
   test_meshVarsGenerators = {
     expr = {
-      caFiles = builtins.attrNames meshCaGen."rancher-clustermesh-ca-clan".files;
-      certFiles = builtins.attrNames meshCertGen."rancher-clustermesh-test".files;
-      caShare = meshCaGen."rancher-clustermesh-ca-clan".share;
-      certShare = meshCertGen."rancher-clustermesh-test".share;
-      certDeps = meshCertGen."rancher-clustermesh-test".dependencies;
-      certValidation = meshCertGen."rancher-clustermesh-test".validation.endpoints;
+      caFiles = builtins.attrNames meshCaGen."kube-clustermesh-ca-clan".files;
+      certFiles = builtins.attrNames meshCertGen."kube-clustermesh-test".files;
+      caShare = meshCaGen."kube-clustermesh-ca-clan".share;
+      certShare = meshCertGen."kube-clustermesh-test".share;
+      certDeps = meshCertGen."kube-clustermesh-test".dependencies;
+      certValidation = meshCertGen."kube-clustermesh-test".validation.endpoints;
       caSecretDeploy =
-        meshCaGen."rancher-clustermesh-ca-clan".files."ca.key".secret
-        && !meshCaGen."rancher-clustermesh-ca-clan".files."ca.key".deploy;
+        meshCaGen."kube-clustermesh-ca-clan".files."ca.key".secret
+        && !meshCaGen."kube-clustermesh-ca-clan".files."ca.key".deploy;
       certFilesDeploy = lib.all (file: file.deploy or true) (
-        builtins.attrValues meshCertGen."rancher-clustermesh-test".files
+        builtins.attrValues meshCertGen."kube-clustermesh-test".files
       );
       # The remote cert CN is the etcd user remote clusters dial with.
-      remoteCn = lib.hasInfix "CN=remote-test" meshCertGen."rancher-clustermesh-test".script;
+      remoteCn = lib.hasInfix "CN=remote-test" meshCertGen."kube-clustermesh-test".script;
       sanInServer =
         lib.hasInfix
         "subjectAltName=IP:172.16.1.79,IP:10.0.0.1,DNS:test.mesh.example.org,DNS:mesh.example.org"
-        meshCertGen."rancher-clustermesh-test".script;
+        meshCertGen."kube-clustermesh-test".script;
     };
     expected = {
       caFiles = [
@@ -3066,7 +3051,7 @@ in {
       ];
       caShare = true;
       certShare = true;
-      certDeps = ["rancher-clustermesh-ca-clan"];
+      certDeps = ["kube-clustermesh-ca-clan"];
       certValidation = builtins.toJSON {
         dns = [
           "test.mesh.example.org"

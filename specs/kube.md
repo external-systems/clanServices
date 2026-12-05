@@ -326,7 +326,7 @@ Status: `built`; no suite runs a rotation.
   `<distro> certificate rotate`.
 - CA: a staged directory and `rotate-ca`.
 - Admin kubeconfig: `clan vars generate --regenerate --generator
-  rancher-admin-kubeconfig-<instance>`, then deploy the servers.
+  kube-admin-kubeconfig-<instance>`, then deploy the servers.
 - Removing a machine from the inventory drains nothing: a runbook.
 
 ### 9.4 Pod Security and audit

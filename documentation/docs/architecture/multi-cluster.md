@@ -113,7 +113,7 @@ DNS is supported by Cilium for LoadBalancer Services; external-dns remains
 day-2 only. Consumers are mesh members, so the control plane takes the
 fewest dependencies.
 
-Mesh identity comes from a shared `rancher-clustermesh-ca-<group>` vars
+Mesh identity comes from a shared `kube-clustermesh-ca-<group>` vars
 generator (the group derived from the fabric) with per-cluster dependent
 cert generators. SANs include every published IPv4/DNS endpoint; a
 membership or peering change reissues certificates before the new
@@ -206,7 +206,7 @@ inventory.instances = {
     module.name = "k3s";
     roles.server.machines.hel-a-1 = { };
     settings = {
-      network.fabric = { service = "routed-fabric"; instance = "fabric"; };
+      network.fabric = "fabric";
       mesh.peers = [ "cluster-b" ];        # selective: no cluster-c peering
       mesh.placement = "voters";           # default; or workers | all | labels
     };
@@ -215,7 +215,7 @@ inventory.instances = {
     module.input = "clanServices";
     module.name = "rke2";
     settings = {
-      network.fabric = { service = "routed-fabric"; instance = "fabric"; };
+      network.fabric = "fabric";
       mesh.peers = [ "cluster-a" "cluster-c" ];   # symmetry is eval-asserted
       mesh.placement = "labels";
       mesh.placementLabels = { region = "hel" };  # clan-declared only
@@ -226,7 +226,7 @@ inventory.instances = {
     module.input = "clanServices";
     module.name = "k3s";
     settings = {
-      network.fabric = { service = "routed-fabric"; instance = "fabric"; };
+      network.fabric = "fabric";
       mesh.peers = [ "cluster-b" ];        # symmetric with B; no A↔C state
     };
   };

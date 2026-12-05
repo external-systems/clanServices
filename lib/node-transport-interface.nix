@@ -17,16 +17,6 @@ in {
       default = null;
       description = "Stable dual-stack node IPv6 address on the transport.";
     };
-    service = lib.mkOption {
-      type = t.nullOr t.str;
-      default = null;
-      description = "Transport service name used with instance for targeted allocation remedies.";
-    };
-    instance = lib.mkOption {
-      type = t.nullOr t.str;
-      default = null;
-      description = "Transport instance (trust domain) name.";
-    };
     asn = lib.mkOption {
       type = t.nullOr t.ints.u32;
       default = null;
@@ -35,12 +25,7 @@ in {
     endpoint = lib.mkOption {
       type = t.nullOr t.str;
       default = null;
-      description = "Reachable transport endpoint (host and port) when one exists; null is outbound-only or unknown.";
-    };
-    port = lib.mkOption {
-      type = t.nullOr t.port;
-      default = null;
-      description = "Base transport UDP port.";
+      description = "The member's reachable underlay address (no port; edge dials its tunnels there); null is outbound-only or unknown.";
     };
     interfaces = lib.mkOption {
       type = t.attrsOf (
@@ -75,13 +60,6 @@ in {
       type = t.str;
       default = "";
       description = "Exactly one direct-routing device, naming one of the exported interfaces; empty is the deep-eval default.";
-    };
-    native = {
-      routeExchange = lib.mkOption {
-        type = t.nullOr t.str;
-        default = null;
-        description = "Daemon-neutral route-exchange profile; the schema is open, while consumers reject profiles without a validated implementation.";
-      };
     };
   };
 }

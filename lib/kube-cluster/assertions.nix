@@ -384,7 +384,8 @@ in {
     instanceName,
     ciliumAsn,
     hostAsns,
-    transportFacts,
+    # the routed-fabric instance (network.fabric), for the remedy
+    fabric,
   }: let
     colliding = lib.filterAttrs (_: asn: asn == ciliumAsn) hostAsns;
     collidingMachines = builtins.attrNames colliding;
@@ -395,9 +396,7 @@ in {
         lib.concatStringsSep ", " collidingMachines
       } equals the cluster's Cilium BGP ASN — the Cilium→FRR session would be accidental iBGP, not eBGP (both sides draw from the RFC 6996 private range). Fix: pin bgp.ciliumASN to a different ASN, or run: ${
         lib.concatMapStringsSep ", " (
-          m: let
-            facts = transportFacts.${m};
-          in "clan vars generate ${m} --generator ${facts.service}-${facts.instance}-asn --regenerate"
+          m: "clan vars generate ${m} --generator routed-fabric-${fabric}-asn --regenerate"
         )
         collidingMachines
       }";

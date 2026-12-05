@@ -72,10 +72,10 @@ module wiring, and airgap tarball selection stay OUT of this library.
 | `mkFleetChecks` / `fleetChecksModule` | Fleet-wide assertions (§6.2) computed from the `kube_cluster` exports as `clan.checks`: duplicate names/ids, same-group CIDR overlap, node-in-two-clusters (D16, cross-service), mesh-group transport consistency. Wire into a clan with `clan.imports = [ kube.fleetChecksModule ]`. |
 | `mkBootstrapApply` | The bootstrap-apply oneshot fragment (bundle etc path + SSA apply unit, D40): re-runs when the deployed bundle changes, CRDs before CRs, bounded retry, prunes only its own labelled objects. |
 | `mkImageDigestAliases` | Per-node oneshot tagging each preloaded pinned image under its `name@digest` alias — the bundle references images digest-pinned, and containerd's CRI resolves digested references only via that canonical alias (offline airgap would otherwise ImagePullBackOff). |
-| `vars.mkServerTokenGenerator` / `vars.mkAgentTokenGenerator` | Join token generators (`rancher-server-token-<instance>`, servers only / `rancher-agent-token-<instance>`, every node). |
-| `vars.mkPkiGenerator` | `rancher-pki-<instance>` — the pre-generated cluster CA tree. |
-| `vars.mkHaproxyGenerator` | `rancher-haproxy-<instance>` — LB healthcheck client cert. |
-| `vars.mkAdminKubeconfigGenerator` | `rancher-admin-kubeconfig-<instance>` — operator kubeconfig (server URL parameterized). |
+| `vars.mkServerTokenGenerator` / `vars.mkAgentTokenGenerator` | Join token generators (`kube-server-token-<instance>`, servers only / `kube-agent-token-<instance>`, every node). |
+| `vars.mkPkiGenerator` | `kube-pki-<instance>` — the pre-generated cluster CA tree. |
+| `vars.mkHaproxyGenerator` | `kube-haproxy-<instance>` — LB healthcheck client cert. |
+| `vars.mkAdminKubeconfigGenerator` | `kube-admin-kubeconfig-<instance>` — operator kubeconfig (server URL parameterized). |
 | `nixos.mkPkiSync` | systemd service + path unit syncing the PKI vars into the distro TLS dir. |
 | `nixos.mkInitGuard` | The first-server guard before a `clusterInit` server without etcd data: after IfState and FRR, refuses when a peer's API answers or stays unknown past the deadline; an override file allows one start (SPEC.md §6.10). |
 | `render.mkInputRules` | The node firewall's input rules: the cluster ports by source (members, pod CIDRs), etcd from servers only, on fabric and local pod links (SPEC.md §6.12). |
@@ -86,17 +86,17 @@ module wiring, and airgap tarball selection stay OUT of this library.
 All generators are `share = true` — one CA tree / token set per cluster
 instance. Role placement is the distro service's job:
 
-- **every node**: `rancher-agent-token-*` and `rancher-haproxy-*` (agents
+- **every node**: `kube-agent-token-*` and `kube-haproxy-*` (agents
   join and serve API traffic through their own haproxy; the healthcheck
   client cert deploys to all, 0400 owner haproxy);
-- **servers only**: `rancher-server-token-*` (it joins the control plane, so
-  an agent never holds it) and `rancher-admin-kubeconfig-*`. `rancher-pki-*`
+- **servers only**: `kube-server-token-*` (it joins the control plane, so
+  an agent never holds it) and `kube-admin-kubeconfig-*`. `kube-pki-*`
   is declared on rke2 servers but only on k3s's initializing server (CA keys
   never leave the control plane);
-- **the `clusterInit` server only**: `rancher-clustermesh-ca-*` and
-  `rancher-clustermesh-*` (its secrets oneshot is their one reader).
+- **the `clusterInit` server only**: `kube-clustermesh-ca-*` and
+  `kube-clustermesh-*` (its secrets oneshot is their one reader).
 
-`rancher-pki-<instance>` produces a root CA + intermediate CA (both
+`kube-pki-<instance>` produces a root CA + intermediate CA (both
 `deploy = false` — generator inputs only) and the leaf CAs the distro
 consumes (`server-ca`, `client-ca`, `request-header-ca`, `etcd-peer-ca`,
 `etcd-server-ca`, `service.key`); leaf `.crt` files are full chains. RKE2

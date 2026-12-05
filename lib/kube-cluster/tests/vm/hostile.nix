@@ -125,7 +125,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../node-transport-interface.nix;
     };
 
@@ -174,10 +173,7 @@ in {
           module.input = "self";
           roles.server = {
             settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
-              };
+              network.fabric = "mesh";
               cilium.id = 1;
               inherit pools nodePorts;
             };
@@ -185,10 +181,7 @@ in {
           };
           roles.agent = {
             settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
-              };
+              network.fabric = "mesh";
               cilium.id = 1;
               inherit pools nodePorts;
             };

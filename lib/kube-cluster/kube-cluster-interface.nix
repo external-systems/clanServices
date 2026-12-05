@@ -33,17 +33,10 @@ in {
     };
 
     network = {
-      fabric = {
-        service = lib.mkOption {
-          type = t.nullOr t.str;
-          default = null;
-          description = "Service name of the consumed node_transport source; null = no export from it yet.";
-        };
-        instance = lib.mkOption {
-          type = t.nullOr t.str;
-          default = null;
-          description = "Instance name of the consumed node_transport source; null = no export from it yet.";
-        };
+      fabric = lib.mkOption {
+        type = t.nullOr t.str;
+        default = null;
+        description = "The routed-fabric instance the cluster's nodes are members of.";
       };
       podCIDRv4 = lib.mkOption {
         type = t.nullOr t.str;

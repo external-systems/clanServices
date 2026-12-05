@@ -35,7 +35,6 @@
           nat_gateway = ../../nat-gateway/nat-gateway-interface.nix;
           router = ../../router/router-interface.nix;
           # the README quick start rides a routed-fabric instance
-          routed_fabric = ../../routed-fabric/routed-fabric-interface.nix;
           # a router exports its fabric zones (SPEC.md D77, D79)
           fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
         };
@@ -55,10 +54,7 @@
 
   # D76: every cluster rides a fabric. `mkMesh` is a fake-transport
   # instance holding the given machines (10.0.0.<n>, fd00::<n>).
-  fakeFabric = {
-    service = "fake-transport";
-    instance = "mesh";
-  };
+  fakeFabric = "mesh";
   meshAddrs = {
     alpha = 1;
     beta = 2;
@@ -157,10 +153,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "mesh";
-            };
+            network.fabric = "mesh";
             cilium.id = 1;
           };
           machines = {
@@ -174,10 +167,7 @@
         };
         roles.agent = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "mesh";
-            };
+            network.fabric = "mesh";
             cilium.id = 1;
           };
           machines.gamma = {};
@@ -247,7 +237,7 @@
     bpffs = config.fileSystems ? "/sys/fs/bpf";
     pkiSync = lib.any (lib.hasInfix "pki") (builtins.attrNames config.systemd.services);
     # what clan reads from the parent configuration stays in every mode
-    generator = config.clan.core.vars.generators ? "rancher-pki-rke2";
+    generator = config.clan.core.vars.generators ? "kube-pki-rke2";
     checks = failedAssertion config "rke2/rke2";
   };
 
@@ -318,10 +308,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "mesh";
-            };
+            network.fabric = "mesh";
             cilium.id = 2;
           };
           machines.alpha.settings.clusterInit = true;
@@ -370,7 +357,6 @@
         };
       };
       perInstance = {
-        instanceName,
         machine,
         roles,
         mkExports,
@@ -387,10 +373,7 @@
           node_transport = {
             schemaVersion = 1;
             inherit (own) ipv4 ipv6 asn;
-            service = "routed-fabric";
-            instance = instanceName;
             endpoint = null;
-            port = 59999;
             interfaces = {
               ${builtins.head ifaces} = {
                 mtu = own.mtu - 100;
@@ -400,7 +383,6 @@
               };
             };
             directRoutingDevice = builtins.head ifaces;
-            native.routeExchange = "local-router";
           };
         };
         nixosModule = _: {};
@@ -445,10 +427,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 1;
           };
           machines = {
@@ -462,10 +441,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 2;
           };
           machines = {
@@ -613,10 +589,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 1;
             mesh.peers = ["rke2-b"];
           };
@@ -631,10 +604,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 2;
           };
           machines = {
@@ -655,10 +625,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = {
-              service = "fake-transport";
-              instance = "fabric";
-            };
+            network.fabric = "fabric";
             cilium.id = 1;
             cilium.helmValues.MTU = 9000;
           };
@@ -781,13 +748,13 @@ in {
   test_generatorNamesServer = {
     expr = builtins.attrNames alphaPair.clan.core.vars.generators;
     expected = [
-      "rancher-admin-kubeconfig-rke2"
-      "rancher-agent-token-rke2"
-      "rancher-clustermesh-ca-mesh"
-      "rancher-clustermesh-rke2"
-      "rancher-haproxy-rke2"
-      "rancher-pki-rke2"
-      "rancher-server-token-rke2"
+      "kube-admin-kubeconfig-rke2"
+      "kube-agent-token-rke2"
+      "kube-clustermesh-ca-mesh"
+      "kube-clustermesh-rke2"
+      "kube-haproxy-rke2"
+      "kube-pki-rke2"
+      "kube-server-token-rke2"
       "state-version"
     ];
   };
@@ -798,8 +765,8 @@ in {
     # or the admin kubeconfig.
     expr = builtins.attrNames gammaTransport.clan.core.vars.generators;
     expected = [
-      "rancher-agent-token-rke2"
-      "rancher-haproxy-rke2"
+      "kube-agent-token-rke2"
+      "kube-haproxy-rke2"
       "state-version"
     ];
   };
@@ -809,11 +776,11 @@ in {
   test_generatorNamesJoiningServer = {
     expr = builtins.attrNames betaTransport.clan.core.vars.generators;
     expected = [
-      "rancher-admin-kubeconfig-rke2"
-      "rancher-agent-token-rke2"
-      "rancher-haproxy-rke2"
-      "rancher-pki-rke2"
-      "rancher-server-token-rke2"
+      "kube-admin-kubeconfig-rke2"
+      "kube-agent-token-rke2"
+      "kube-haproxy-rke2"
+      "kube-pki-rke2"
+      "kube-server-token-rke2"
       "state-version"
     ];
   };
@@ -823,7 +790,7 @@ in {
     gen = role: alphaTransport.clan.core.vars.generators."rancher-${role}-token-rke2";
     shape = role: word: {
       deps = (gen role).dependencies;
-      pinned = lib.hasInfix "$in/rancher-pki-rke2/ca-hash" (gen role).script;
+      pinned = lib.hasInfix "$in/kube-pki-rke2/ca-hash" (gen role).script;
       form = lib.hasInfix "K10%s::${word}:%s" (gen role).script;
     };
   in {
@@ -832,7 +799,7 @@ in {
       (shape "agent" "node")
     ];
     expected = lib.replicate 2 {
-      deps = ["rancher-pki-rke2"];
+      deps = ["kube-pki-rke2"];
       pinned = true;
       form = true;
     };
@@ -1348,17 +1315,12 @@ in {
         schemaVersion
         name
         ciliumId
-        meshGroup
         ;
       inherit (kubeClusterExport) network;
       meshPeers = kubeClusterExport.mesh.peers;
-      meshPlacement = kubeClusterExport.mesh.placement;
       meshExposure = kubeClusterExport.mesh.exposure;
-      inherit (kubeClusterExport) datapath;
-      controlRole = kubeClusterExport.controlDomain.role;
       memberNames = builtins.attrNames kubeClusterExport.members;
       alphaMember = kubeClusterExport.members.alpha;
-      betaTopology = kubeClusterExport.members.beta.topology;
       poolNames = builtins.attrNames kubeClusterExport.pools;
       fabricPool = removeAttrs kubeClusterExport.pools.rke2-fabric ["blocks"];
     };
@@ -1366,24 +1328,10 @@ in {
       schemaVersion = 1;
       name = "rke2";
       ciliumId = 1;
-      meshGroup = "mesh";
       meshPeers = null;
-      meshPlacement = "voters";
       # D60, D83: the internal LoadBalancer on the fabric VIP (offset 79).
       meshExposure = {
-        replicas = 2;
         vip4 = "172.16.1.79";
-        loadBalancerClass = "io.cilium/bgp-control-plane";
-        published = ["https://172.16.1.79:2379"];
-      };
-      datapath = {
-        routeExchange = "local-router";
-        devices = [
-          "fk-alpha-1"
-          "fk-alpha-2"
-        ];
-        directRoutingDevice = "fk-alpha-1";
-        mtu = 1384;
       };
       network = {
         podCIDRv4 = "10.1.0.0/16";
@@ -1393,42 +1341,19 @@ in {
         podMaskSizeV6 = 64;
         serviceCIDRv4 = "10.2.0.0/16";
         serviceCIDRv6 = "fd10:2::/112";
-        clusterDNS = "10.2.0.10";
-        fabric = {
-          service = "fake-transport";
-          instance = "mesh";
-        };
+        fabric = "mesh";
       };
-      controlRole = "standalone";
       memberNames = [
         "alpha"
         "beta"
         "gamma"
       ];
       alphaMember = {
-        role = "server";
         ipv4 = "10.42.0.1";
-        ipv6 = "fd10:42::1";
-        endpoint = null;
-        interfaces = [
-          "fk-alpha-1"
-          "fk-alpha-2"
-        ];
-        mtu = 1384;
-        port = 59999;
-        topology = {
-          region = "rke2";
-          zone = "rke2";
-        };
-      };
-      betaTopology = {
-        region = "rke2";
-        zone = "dc2";
       };
       # DP-K21: no pool of node addresses; the fabric pool only
       poolNames = ["rke2-fabric"];
       fabricPool = {
-        serviceSelector."clan.lol/pool" = "rke2-fabric";
         owner = null;
         public = false;
         delivery = "shared-bgp";
@@ -1854,7 +1779,7 @@ in {
       nonInitNoUnit = !(gammaFake.systemd.services ? rke2-rke2-a-clustermesh-secrets);
       caGen =
         fakeEvaled.config.nixosConfigurations.alpha.config.clan.core.vars.generators
-          ? "rancher-clustermesh-ca-fabric";
+          ? "kube-clustermesh-ca-fabric";
     };
     expected = {
       initHasUnit = true;

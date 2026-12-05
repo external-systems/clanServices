@@ -63,8 +63,6 @@ in {
         interfaces = sorted ifaceNames;
         # DP-S1: sources that are true on these links only
         insideRanges = transport.insideRanges or [];
-        service = transport.service or null;
-        instance = transport.instance or null;
         asn = transport.asn or null;
         inherit (transport) ipv4 ipv6;
       };

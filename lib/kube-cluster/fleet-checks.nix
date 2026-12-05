@@ -68,7 +68,7 @@
 
   # D54: the mesh group of a cluster is the fabric instance it consumes:
   # the clusters of one fabric mesh (fully, or by selective peers).
-  fabricOf = c: c.cluster.network.fabric.instance or "";
+  fabricOf = c: c.cluster.network.fabric or "";
 
   # The peering edge view used by the symmetry check: an explicit peer
   # list names edges; null = full peering with every cluster of the

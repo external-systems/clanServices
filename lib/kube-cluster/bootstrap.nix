@@ -384,7 +384,7 @@
     bootstrapUnit,
     serverUnit,
     kubeconfigPath,
-    # the rancher-clustermesh-<instance> generator's files attrset
+    # the kube-clustermesh-<instance> generator's files attrset
     files,
   }: let
     unitName = "${namePrefix}-${instanceName}-clustermesh-secrets";
@@ -415,7 +415,7 @@
     # public certificates are store paths in the script, so a new one
     # changes the unit itself). Set here, on the clusterInit node that
     # has the unit, not in the shared generator.
-    clan.core.vars.generators."rancher-clustermesh-${instanceName}".files = lib.genAttrs (map (l: "${l}.key") leaves) (_: {
+    clan.core.vars.generators."kube-clustermesh-${instanceName}".files = lib.genAttrs (map (l: "${l}.key") leaves) (_: {
       restartUnits = ["${unitName}.service"];
     });
 

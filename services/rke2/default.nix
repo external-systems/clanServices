@@ -161,7 +161,7 @@ import ../../lib/kube-cluster/service.nix {
         effectiveImages;
     };
 
-    # PKI sync (servers only): the pre-generated rancher-pki CA tree
+    # PKI sync (servers only): the pre-generated kube-pki CA tree
     # lands in rke2's tls dir BEFORE rke2-server starts, so rke2 adopts
     # the custom CAs instead of generating its own.
     pki = {

@@ -37,7 +37,6 @@ in {
     };
     exportInterfaces = {
       node_transport = ../../../../lib/node-transport-interface.nix;
-      routed_fabric = ../../../routed-fabric/routed-fabric-interface.nix;
     };
 
     inventory = {
@@ -109,10 +108,7 @@ in {
           module.input = "self";
           roles.server = {
             settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
-              };
+              network.fabric = "mesh";
               # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
               cilium.id = 1;
             };

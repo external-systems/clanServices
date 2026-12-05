@@ -54,10 +54,7 @@
     }
   ];
   clusterSettings = {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     cilium.id = 1;
   };
   # the suite's app service: it only exports
@@ -185,7 +182,6 @@ in {
       app = appModule;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../node-transport-interface.nix;
       host_service = ../../../host-service-interface.nix;
     };

@@ -139,24 +139,6 @@
             podCIDRv6 = nullableStr "Declared IPv6 pod CIDR.";
             serviceCIDRv4 = nullableStr "Declared IPv4 Service CIDR.";
             serviceCIDRv6 = nullableStr "Declared IPv6 Service CIDR.";
-            clusterDNS = nullableStr "Declared cluster DNS address.";
-            fabric = {
-              service = nullableStr "Fabric service name.";
-              instance = nullableStr "Fabric instance and trust-domain name.";
-            };
-            pools = attrs "Declared pool scope, delivery, owner, blocks, and selectors.";
-            meshPeers =
-              fact (t.nullOr (
-                t.listOf t.str
-              ))
-              null "Explicit symmetric mesh peers, or null for full peering.";
-            controlDomain = {
-              role = str "Standalone, hub, or spoke control-domain role.";
-            };
-            api = {
-              endpoints = strList "Declared API transport endpoints.";
-              mirror = nullableStr "Declared API mirror Service name when exported.";
-            };
           };
         }
       );
@@ -167,8 +149,6 @@
     graphs = {
       underlay = graph "Declared netif underlay edges.";
       fabric = graph "Declared routed-fabric adjacency edges.";
-      clusterMesh = graph "Declared ClusterMesh peering edges.";
-      controlDomain = graph "Declared GitOps control-domain edges.";
     };
   };
 in {

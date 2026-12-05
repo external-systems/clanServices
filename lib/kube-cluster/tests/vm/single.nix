@@ -52,7 +52,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../node-transport-interface.nix;
     };
 
@@ -100,10 +99,7 @@ in {
 
           roles.server = {
             settings = {
-              network.fabric = {
-                service = "routed-fabric";
-                instance = "mesh";
-              };
+              network.fabric = "mesh";
 
               # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
               cilium.id = 1;
@@ -512,7 +508,7 @@ in {
         # differs from the one it last started with, and names the runbook.
         with subtest("a changed server token var is refused at the next start"):
             stamp = "/var/lib/rancher/${distro}/server/token-stamp-${distro}"
-            token_file = alpha.succeed("find /run/secrets* -path '*rancher-server-token-${distro}*' -type f -name server-token").strip()
+            token_file = alpha.succeed("find /run/secrets* -path '*kube-server-token-${distro}*' -type f -name server-token").strip()
             with soft_checks("token stamp") as check:
                 same = alpha.succeed(f"sha256sum < {token_file} | cut -d' ' -f1").strip() == alpha.succeed(f"cat {stamp}").strip()
                 check(same, "the stamp holds the hash of the running server token")

@@ -292,10 +292,7 @@
   # Cluster-level settings, identical on every role (cross-role parity is
   # eval-asserted).
   clusterSettings = {
-    network.fabric = {
-      service = "routed-fabric";
-      instance = "mesh";
-    };
+    network.fabric = "mesh";
     # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports and the fabric
     # pool blocks (172.16.1.0/24 + fd11:1::/64) stable.
     cilium.id = 1;
@@ -344,7 +341,6 @@ in {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
     exportInterfaces = {
-      routed_fabric = ../../../../services/routed-fabric/routed-fabric-interface.nix;
       node_transport = ../../../../lib/node-transport-interface.nix;
     };
 

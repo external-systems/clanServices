@@ -16,36 +16,15 @@ in {
 
     network = {
       fabric = lib.mkOption {
-        type = lib.types.submodule {
-          options = {
-            service = lib.mkOption {
-              type = lib.types.str;
-              description = ''
-                Name of the clanService that exports the generic
-                node_transport interface (the transport source — e.g.
-                routed-fabric, or any third-party native router
-                implementing the neutral schemaVersion 1 seam, D58,
-                D72). The cluster consumes that instance's node_transport
-                export ONLY; it never branches on provider service names.
-              '';
-            };
-            instance = lib.mkOption {
-              type = lib.types.str;
-              description = "Name of the transport instance to consume.";
-            };
-          };
-        };
-        example = {
-          service = "routed-fabric";
-          instance = "fabric";
-        };
+        type = lib.types.str;
+        example = "fabric";
         description = ''
-          Required. The transport source consumed through the generic
-          node_transport schemaVersion 1 export (D58): every member's
-          node addresses, links and MTU come from it. routed-fabric is
-          the only transport (D72); a one-machine cluster is a
-          one-machine fabric (SPEC.md D76). The mesh group defaults to
-          the transport instance name (D54).
+          Required. The routed-fabric instance this cluster's nodes are
+          members of: every member's node addresses, links, MTU and ASN
+          come from that instance's node_transport export (D58).
+          routed-fabric is the only transport (D72); a one-machine
+          cluster is a one-machine fabric (SPEC.md D76). The clusters of
+          one fabric form one mesh group (D54).
         '';
       };
       podCIDRv4 = lib.mkOption {
