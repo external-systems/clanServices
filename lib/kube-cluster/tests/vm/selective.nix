@@ -316,13 +316,16 @@ in {
                 # the sender's probe pod sends ICMP and UDP to the target's
                 # web pod in the background, after a delay; the capture on
                 # the target runs in the foreground and SIGKILL bounds it
-                # (exit 0: a packet arrived; 137: nothing in 20 s)
+                # (exit 0: a packet arrived; 137: nothing in 20 s).
+                # --foreground: timeout signals tcpdump only, not its whole
+                # process group (that would kill the driver's command too)
                 dst = web[target.name]
                 sender.succeed(f"(sleep 3; kubectl exec probe -- ping -c 3 -W 1 {dst}; kubectl exec probe -- sh -c 'for i in 1 2 3; do echo x | nc -u -w 1 {dst} 9999; done') >/dev/null 2>&1 &")
-                rc = target.succeed(f"timeout -s KILL 20 tcpdump -ni any -c 1 'src host {probe[sender.name]} and dst host {dst}' >/dev/null 2>&1; echo $?", timeout=40).strip()
+                status, _ = target.execute(f"timeout --foreground -s KILL 20 tcpdump -ni any -c 1 'src host {probe[sender.name]} and dst host {dst}' >/dev/null 2>&1", timeout=40)
+                assert status in (0, 137), f"capture on {target.name} broke: exit {status}"
                 # [p] keeps pgrep from matching this command itself
                 sender.wait_until_succeeds("! pgrep -f 'kubectl exec [p]robe'", timeout=30)
-                return rc == "0"
+                return status == 0
 
             # the control: a peer's packets arrive (the capture works)
             assert arrives(beta, gamma), "control: B's probe never reached C's pod"
