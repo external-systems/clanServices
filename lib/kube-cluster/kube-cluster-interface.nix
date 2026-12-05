@@ -144,7 +144,6 @@ in {
             delivery = lib.mkOption {
               type = t.enum [
                 "node-bgp"
-                "floating"
                 "shared-bgp"
               ];
               default = "shared-bgp";

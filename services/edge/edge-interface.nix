@@ -16,11 +16,6 @@ in {
       default = false;
       description = "The machine holds entry addresses.";
     };
-    backend = mkOption {
-      type = types.bool;
-      default = false;
-      description = "The machine serves entries through the borders.";
-    };
     uplink = mkOption {
       type = types.nullOr types.str;
       default = null;

@@ -19,6 +19,27 @@
       addresses = ["198.51.100.10/32" "2001:db8:5::100/120"];
     };
   };
+  # A backend is a routed-fabric member: a fake transport exports the
+  # node_transport facts edge reads (its ASN, its loopback MTU).
+  fakeTransport = import ../../../tests/fake-transport.nix;
+
+  baseInventory.instances.fabric = {
+    module.name = "fake-transport";
+    module.input = "self";
+    roles.node.machines = {
+      b1.settings = {
+        ipv4 = "10.9.0.1";
+        ipv6 = "fd09::1";
+        asn = 4200000001;
+      };
+      n3.settings = {
+        ipv4 = "10.9.0.3";
+        ipv6 = "fd09::3";
+        asn = 4200000003;
+        mtu = 1380;
+      };
+    };
+  };
   baseInventory.instances.edge = {
     module.name = "edge";
     module.input = "self";
@@ -35,11 +56,8 @@
       machines.b2 = {};
     };
     roles.backend.machines = {
-      b1.settings.asn = 4200000001;
-      n3.settings = {
-        asn = 4200000003;
-        endpoint = "192.0.2.3";
-      };
+      b1 = {};
+      n3.settings.endpoint = "192.0.2.3";
     };
   };
 
@@ -49,7 +67,10 @@
       directory = ./fixtures;
       inherit exportInterfaces inventory;
       machines = machineConfigs;
-      modules.edge = module;
+      modules = {
+        edge = module;
+        fake-transport = fakeTransport;
+      };
     };
   configsOf = inventory: lib.mapAttrs (_: machine: machine.config) (mkEvaled inventory).config.nixosConfigurations;
   base = configsOf baseInventory;
@@ -109,17 +130,30 @@ in {
     };
   };
 
+  # An edge tunnel's MTU is the smaller of its two ends' underlay MTU
+  # minus 80: a fabric member's fabric loopback MTU, else 1420.
+  test_mtu = {
+    expr = {
+      n3 = lib.unique (map (name: (links base.n3).${name}.link.mtu) (builtins.filter (lib.hasPrefix "ei-") (builtins.attrNames (links base.n3))));
+      b1 = lib.unique (map (name: (links base.b1).${name}.link.mtu) (builtins.filter (name: lib.hasPrefix "eo-" name && (links base.b1).${name}.link.kind == "wireguard") (builtins.attrNames (links base.b1))));
+    };
+    expected = {
+      n3 = [1380];
+      b1 = [1380];
+    };
+  };
+
   # The export: the kube services make the edge tunnels Cilium devices
   # and keep a border's uplink out.
   test_export = {
     expr = {
       b1 = {
-        inherit ((exported "b1").edge) border backend uplink;
+        inherit ((exported "b1").edge) border uplink;
         ciliumLinks = builtins.length (exported "b1").edge.ciliumLinks;
         self = lib.elem "ei-self" (exported "b1").edge.ciliumLinks;
       };
       n3 = {
-        inherit ((exported "n3").edge) border backend uplink;
+        inherit ((exported "n3").edge) border uplink;
         links = builtins.length (exported "n3").edge.ciliumLinks;
         entries = builtins.attrNames (exported "n3").edge.entries;
       };
@@ -127,7 +161,6 @@ in {
     expected = {
       b1 = {
         border = true;
-        backend = true;
         uplink = "uplink";
         self = true;
         # the self link, and the tunnel to the other border
@@ -135,7 +168,6 @@ in {
       };
       n3 = {
         border = false;
-        backend = true;
         uplink = null;
         links = 2;
         entries = ["fixed" "home" "web"];
@@ -250,7 +282,7 @@ in {
   # The eval errors.
   test_assertions = {
     expr = {
-      noAsn = failedAssertion (with' {instances.edge.roles.backend.machines.n3.settings.asn = null;}).n3 "no routed-fabric member";
+      noAsn = failedAssertion (with' {instances.fabric.roles.node.machines.n3.settings.asn = null;}).n3 "no routed-fabric member";
       routedTwice = failedAssertion (with' {instances.edge.roles.border.settings.entries.web.kind = "routed";}).b1 "belongs to one border";
       translated = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.home.public6 = null;}).b1 "'translated' entry has 'public6'";
       inside = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.fixed.addresses = ["10.250.7.0/24"];}).b1 "lies inside";

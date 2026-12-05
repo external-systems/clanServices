@@ -5,8 +5,8 @@
 #   alpha   server, spine. A host service of its own: `node-app` (9191)
 #   beta    agent, leaf
 #   mon     a fabric member, no node (`access = "member"`). It scrapes
-#           the nodes (9100) and pods (8080), and offers `remote-write`
-#           (9090) to the cluster's pods
+#           the nodes' host port 9100 (never a pod), and offers
+#           `remote-write` (9090) to the cluster's pods
 #   other   a fabric member with no export: the control
 #
 # The app services are one small clan service of the suite, `app`, which
@@ -168,7 +168,9 @@
       }
       (pod "pusher" "allowed" {})
       (pod "stranger" "default" {})
+      # a scrape label opens nothing; the outside label is the control
       (pod "target" "default" {"clan.lol/scrape" = "true";})
+      (pod "opened" "default" {"clan.lol/outside" = "allow";})
       (pod "plain" "default" {})
     ];
   };
@@ -249,8 +251,7 @@ in {
             mon.settings.hostService = {
               scrape = {
                 clusters = [distro];
-                nodePorts = [9100];
-                podPorts = [8080];
+                hostPorts = [9100];
               };
               endpoints.remote-write = {
                 port = 9090;
@@ -345,10 +346,10 @@ in {
             start_all()
             alpha.wait_for_unit("${serverUnit}.service", timeout=900)
             alpha.wait_until_succeeds(f"test $({KUBECTL} get nodes --no-headers | grep -c ' Ready ') -eq 2", timeout=900)
-            alpha.wait_until_succeeds(f"{KUBECTL} get ccnp clan-scrape-ports clan-scrape-pods clan-host-service-remote-write clan-host-service-node-app", timeout=600)
+            alpha.wait_until_succeeds(f"{KUBECTL} get ccnp clan-outside-to-pods clan-host-service-remote-write clan-host-service-node-app", timeout=600)
             print_versions(alpha, ["kernel", "${distro}", "cilium", "frr", "nftables"])
             alpha.succeed(f"{KUBECTL} apply -f /etc/host-services/workload.json")
-            alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/target pod/plain pod/stranger --timeout=60s && {KUBECTL} -n allowed wait --for=condition=Ready pod/pusher --timeout=60s", timeout=600)
+            alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/target pod/opened pod/plain pod/stranger --timeout=60s && {KUBECTL} -n allowed wait --for=condition=Ready pod/pusher --timeout=60s", timeout=600)
             for machine in (mon, other):
                 machine.wait_until_succeeds(f"ping -c 1 -W 2 {FABRIC['alpha']['ipv4']} && ping -c 1 -W 2 {FABRIC['beta']['ipv6']}", timeout=300)
             # a namespace label takes about 20 s to take effect
@@ -357,15 +358,15 @@ in {
             observe("other: no pod route", other, "ip route | grep -E '^10\\.' ; ip -6 route | grep -E '^fd10'")
             print("HOST_SERVICES_UP_OK")
 
-        with subtest("DP-K20: the scraper reaches the declared ports of nodes and of labelled pods, and nothing else"):
-            target, plain = pod_ips("default", "target"), pod_ips("default", "plain")
-            mon.wait_until_succeeds(f"curl -s -m 4 {url(target[0], 8080)}", timeout=120)
-            ok, detail = both(lambda i: (fetch(mon, target[i], 8080)[0], f"{target[i]}:8080 {fetch(mon, target[i], 8080)}"))
-            control("H01/H02/H03 the scraper reads the declared port of a labelled pod", ok, detail)
-            ok, detail = both(lambda i: (not fetch(mon, target[i], 8081)[0], f"{target[i]}:8081 {fetch(mon, target[i], 8081)}"))
-            verdict("H01 the scraper reaches no pod port that is not declared", ok, detail)
+        with subtest("DP-K20: the scraper reaches the declared host ports of nodes, and no pod"):
+            target, plain, opened = pod_ips("default", "target"), pod_ips("default", "plain"), pod_ips("default", "opened")
+            mon.wait_until_succeeds(f"curl -s -m 4 {url(opened[0], 8080)}", timeout=120)
+            ok, detail = both(lambda i: (fetch(mon, opened[i], 8080)[0], f"{opened[i]}:8080 {fetch(mon, opened[i], 8080)}"))
+            control("H01/H02/H03 the scraper reaches a pod labelled clan.lol/outside=allow: the path is open, the guard decides", ok, detail)
+            ok, detail = both(lambda i: (not fetch(mon, target[i], 8080)[0] and not fetch(mon, target[i], 8081)[0], f"{target[i]}:8080 and :8081"))
+            verdict("H01 the scraper reaches no port of a pod labelled clan.lol/scrape=true", ok, detail)
             ok, detail = both(lambda i: (not fetch(mon, plain[i], 8080)[0], f"{plain[i]}:8080 {fetch(mon, plain[i], 8080)}"))
-            verdict("H02 the scraper reaches no pod without the scrape label", ok, detail)
+            verdict("H02 the scraper reaches no pod without a label", ok, detail)
             ok, detail = both(lambda i: (mon.execute(f"ping -c 2 -W 2 {target[i]}")[0] != 0, f"ping {target[i]} rc={mon.execute(f'ping -c 1 -W 2 {target[i]}')[0]}"))
             verdict("H03 the scraper pings no pod", ok, detail)
 

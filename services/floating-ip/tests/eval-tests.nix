@@ -26,9 +26,16 @@
         machines.b1.settings.entries.fixed.addresses = ["198.51.100.32/28"];
         machines.b2 = {};
       };
-      roles.backend.machines.n3.settings = {
+      roles.backend.machines.n3.settings.endpoint = "192.0.2.3";
+    };
+    # the backend is a fabric member (its ASN)
+    fabric = {
+      module.name = "fake-transport";
+      module.input = "self";
+      roles.node.machines.n3.settings = {
+        ipv4 = "10.9.0.3";
+        ipv6 = "fd09::3";
         asn = 4200000003;
-        endpoint = "192.0.2.3";
       };
     };
     web-ip = {
@@ -54,6 +61,7 @@
       modules = {
         edge = edgeModule;
         floating-ip = module;
+        fake-transport = import ../../../tests/fake-transport.nix;
       };
     };
   configsOf = inventory: lib.mapAttrs (_: machine: machine.config) (mkEvaled inventory).config.nixosConfigurations;
@@ -89,14 +97,10 @@ in {
 
   # The export the kube services render the Lease from.
   test_export = {
-    expr = {inherit (exported.floating_ip) instance lease candidates entry addresses provider;};
+    expr = {inherit (exported.floating_ip) lease candidates;};
     expected = {
-      instance = "web-ip";
       lease = "floating-ip-web-ip";
       candidates = ["b1" "b2"];
-      entry = "web";
-      addresses = ["198.51.100.10"];
-      provider = "hcloud";
     };
   };
 

@@ -148,10 +148,7 @@ in {
       exports = mkExports {
         floating_ip = {
           schemaVersion = 1;
-          instance = instanceName;
           inherit lease candidates;
-          inherit (settings) entry addresses;
-          provider = settings.provider.kind;
         };
       };
 
@@ -164,7 +161,7 @@ in {
           pkgs.writers.writePython3Bin name {
             flakeIgnore = ["E501" "E731" "W503"];
           } (builtins.readFile file);
-        providers = pkgs.writers.writePython3Bin "floating-ip-providers" {flakeIgnore = ["E501" "E731" "W503"];} (builtins.readFile ./floating_ip/providers.py);
+        providers = program "floating-ip-providers" ./floating_ip/providers.py;
         builtIn = pkgs.writeShellScriptBin "floating-ip-${settings.provider.kind}" ''
           exec ${lib.getExe providers} ${settings.provider.kind} "$@"
         '';
@@ -183,7 +180,6 @@ in {
             if entry == null
             then []
             else entry.addresses;
-          vrf = "edge";
           provider =
             if settings.provider.command != null
             then settings.provider.command

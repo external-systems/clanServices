@@ -5,7 +5,7 @@
 # Roles:
 #   server  Prometheus (remote-write receiver on), Alertmanager, Grafana.
 #           Every listener binds the machine's fabric loopback. It
-#           exports what it needs: the node ports it reads on the
+#           exports what it needs: the host ports it reads on the
 #           clusters' nodes, and the endpoint `remote-write` for the
 #           clusters' pods. It writes no policy in a cluster.
 #   target  the node exporter, on the machine's fabric loopback.
@@ -27,7 +27,7 @@
     then null
     else (builtins.head found).node_transport;
   # The node exporter's port: the server scrapes it, the target opens it,
-  # and the server's `nodePorts` default carries it to the kube firewall.
+  # and the server's `hostPorts` default carries it to the kube firewall.
   exporterPort = 9100;
   url = address: port:
     if lib.hasInfix ":" address
@@ -56,7 +56,7 @@ in {
           example = ["k3s"];
           description = "The cluster instances this server watches: it reads their nodes' metrics ports, and their pods may push to it from namespaces labelled `clan.lol/to-remote-write=allow`.";
         };
-        nodePorts = mkOption {
+        hostPorts = mkOption {
           type = types.listOf types.port;
           default = [exporterPort 9962];
           description = "The ports this server reads on every node of the clusters: the node exporter, the Cilium agent. Each is a row in the nodes' firewall for this server only.";
@@ -109,13 +109,10 @@ in {
       exports = mkExports {
         host_service = {
           scrape = {
-            inherit (settings) clusters nodePorts;
-            # direct pod scrape is not this service's default path
-            podPorts = [];
+            inherit (settings) clusters hostPorts;
           };
           endpoints.remote-write = {
             inherit (settings) port;
-            protocol = "tcp";
             fromClusters = settings.clusters;
           };
         };

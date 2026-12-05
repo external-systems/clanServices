@@ -135,12 +135,13 @@ in {
             delivery = lib.mkOption {
               type = lib.types.enum [
                 "node-bgp"
-                "floating"
                 "shared-bgp"
               ];
               description = ''
                 How traffic reaches pool addresses + failure semantics
-                (D8). node-bgp is the
+                (D8). An address that moves between machines is a
+                `floating` edge entry, moved by the `floating-ip`
+                service (DP-K22), not a pool kind. node-bgp is the
                 owner-only BGP delivery: exactly one `owner` machine
                 advertises the pool's exact /32+/128 VIPs (no cross-node
                 ECMP), on the BGP plane (always rendered) and
@@ -160,15 +161,6 @@ in {
                 The machine that owns a node-bgp pool: only that node's
                 Cilium advertises the pool's VIPs (D8 owner-only delivery).
                 Required for node-bgp pools; null otherwise.
-              '';
-            };
-            candidates = lib.mkOption {
-              type = lib.types.listOf lib.types.str;
-              default = [];
-              description = ''
-                Machine names a floating pool's runtime controller may move
-                addresses to. floating ⇒ must cover the full candidate set
-                (eval-asserted non-empty and subset of cluster members).
               '';
             };
           };

@@ -245,7 +245,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   IPAM classless Services at
   fabric scope, ETP-Local candidates, node-bgp owner-only advertisement
   and withdrawal, shared-bgp dual-stack ECMP and single-path
-  withdrawal, floating-pool blackhole window, Cilium
+  withdrawal, Cilium
   `install-iptables-rules=true` through `iptables-nft`, no legacy
   iptables or kube-proxy rules, and firewall positive/negative exposure.
   Single-path checks handle Linux `ip -j`
