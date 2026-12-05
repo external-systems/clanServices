@@ -32,8 +32,8 @@ design is frozen for the 0.1.x release.
   clan-core's `clanTest` and hands it to `vmTests.tests`. k3s and RKE2
   suites that test one contract share a body in
   `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join`, `ha`,
-  `data-plane`, `hostile`, `clustermesh`, `clustermesh-nodeport`, `external`,
-  `selective`); the files under `services/{k3s,rke2}/tests/vm/` are thin
+  `data-plane`, `hostile`, `clustermesh`, `selective`, `edge`,
+  `host-services`); the files under `services/{k3s,rke2}/tests/vm/` are thin
   wrappers that pass `distro`, and every distro difference is an explicit
   branch in the shared body.
 - **Running suites,** on the remote builder (euc-hel-0):
@@ -218,7 +218,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 - **Generic transport (D58):** a third-party eval overlay proves k3s/rke2
   consume only the generic `node_transport` export and never branch on
   service names; profile validation accepts the one validated profile
-  (routed-fabric → native + local-router + internalLoadBalancer/nodePort)
+  (routed-fabric → native + local-router)
   and rejects every other route exchange; `cilium.helmValues` that set
   tunnel mode or contradict the derived devices/directRoutingDevice/MTU/
   exposure are eval negatives; the Cilium MTU is the minimum interface
@@ -267,32 +267,17 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   the union leaves consume; that is the eval-visible routed-only exception.
   The full-peering defaults and the external suites also pass on the
   selective-aware resolver (the tunnel twins were removed by D72).
-- **ClusterMesh exposure and placement (D60):** native internal
-  ClusterMesh (ONE pinned IPv4 VIP locked at host offset `0x79` in the
-  `<instance>-fabric` private pool's IPv4 `/24`, explicit
-  `lbipam.cilium.io/ips` projection, collision-checked against other pinned
-  clan VIPs and pool-contained; NO ClusterMesh IPv6 VIP and NO
-  `RequireDualStack` advertisement — the pinned Cilium 1.20.3
-  clustermesh-apiserver etcd listens on an IPv4 wildcard with no
-  dual-stack listener knob; cert SANs carry published IPv4/DNS endpoints
-  only); NodePort
-  ClusterMesh, VM-proven by `<distro>-clustermesh-nodeport`
-  (`<DISTRO>_CLUSTERMESH_NODEPORT_OK`; it sets `mesh.exposure =
-  "node-port"` because `auto` picks the internal LB on the fabric)
-  (exactly one apiserver per selected node — Deployment
-  replicas = selected count, required hostname anti-affinity +
-  nodeSelector — with stable selected node IPv4 addresses + default
-  NodePort `32379`, optional explicit override, collision-checked per
-  machine,
-  maxSurge=0/maxUnavailable=1);
-  external class + DNS name (explicit non-clan
-  loadBalancerClass, DNS-only name, external DNS name in peers and cert
-  SANs, runtime A record); placement selectors (voters/workers/all/labels)
-  with clan-declared/generated labels only and zero-match eval negatives;
-  LB replica rules (default min(3, eligible), positive ≤ eligible,
-  required anti-affinity); auto choosing internal when capable else
-  nodePort; unsupported/no-method eval negatives; ETP Local on every
-  method. The external exposure and its suites were removed in part 2.
+- **ClusterMesh exposure and placement (D60, D83):** one exposure, the
+  internal VIP: ONE pinned IPv4 VIP at host offset `0x79` of the
+  `<instance>-fabric` pool's IPv4 `/24`, explicit `lbipam.cilium.io/ips`
+  projection, collision-checked against other pinned clan VIPs and
+  pool-contained; no ClusterMesh IPv6 VIP (the apiserver's etcd listens
+  on IPv4 only); cert SANs carry the VIP and the DNS name. Placement
+  selectors (voters/workers/all/labels) with clan-declared/generated
+  labels only and zero-match eval negatives; replica rules (default
+  min(3, eligible), positive ≤ eligible, required anti-affinity,
+  maxSurge=0/maxUnavailable=1); ETP Local. `node-port` and the external
+  exposure were removed (D83, part 2).
 - **Roles and switches:** exactly two topology roles — `leaf` and
   `spine` (D59); plus the orthogonal
   per-machine `access` switch (`member` default,
@@ -334,8 +319,7 @@ group with a working positive control; the RA verdicts that netif step
 2 closes are `info` lines; `specs/netif.md` N47);
 k3s/RKE2 single/join/HA and native data planes; and the native,
 selective and external ClusterMesh variants. Since D72 the tunnel
-variants are gone; `<distro>-clustermesh-nodeport` carries the
-NodePort exposure on the fabric. The moved, merged and ported suites
+variants are gone; since D83 the NodePort exposure is gone too. The moved, merged and ported suites
 need a new run. The selective proofs
 include symmetric A↔B and B↔C edges, non-transitive A/C global-Service
 isolation, and dual-stack route isolation on non-transit leaves. The

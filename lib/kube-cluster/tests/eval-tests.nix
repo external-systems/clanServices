@@ -42,12 +42,12 @@
       modules = [
         kube.interfaces.cluster
         (_: {
-          config = lib.recursiveUpdate baseConfig (lib.recursiveUpdate {fabric.enable = true;} extraConfig);
+          config = lib.recursiveUpdate baseConfig extraConfig;
         })
       ];
     }).config;
 
-  baseSettings = evalSettings {fabric.enable = true;};
+  baseSettings = evalSettings {};
 
   # Native transport device facts: EVERY datapath interface, smallest
   # interface MTU (D58 — the derived profile MTU).
@@ -81,8 +81,6 @@
       };
       directRoutingDevice = "wg-fleet-1";
       native.routeExchange = "local-router";
-      internalLoadBalancer = true;
-      nodePort = true;
     };
   };
 
@@ -147,10 +145,7 @@
 
   manifestLabels = kube.render.mkManifestLabels {inherit instanceName;};
 
-  # The ClusterMesh resolution seam the distro services use (D60). The
-  # fixture transport exposes BOTH capabilities (routed-fabric-like);
-  # exposure follows the settings (auto → internal-load-balancer when the
-  # fabric pool renders, else node-port).
+  # The ClusterMesh resolution seam the distro services use (D60, D83).
   mkTestMesh = {
     settings,
     peers ? {},
@@ -164,18 +159,10 @@
       ciliumId = 1;
       domain = "example.org";
       members = meshMembers;
-      transport = {
-        internalLoadBalancer = true;
-        nodePort = true;
+      fabricBlocks = kube.bgp.fabricBlocks {
+        ciliumId = 1;
+        inherit settings;
       };
-      fabricBlocks =
-        if settings.fabric.enable
-        then
-          kube.bgp.fabricBlocks {
-            ciliumId = 1;
-            inherit settings;
-          }
-        else null;
     };
 
   mkTestBundle = mkTestBundleWith {};
@@ -315,8 +302,6 @@
     meshPeers ? null,
     maxConnectedClusters ? 255,
     exposure ? {
-      method = "internal-load-balancer";
-      nodePort = null;
       replicas = 2;
       vip4 = "172.16.${toString ciliumId}.79";
       dnsName = null;
@@ -347,8 +332,6 @@
       devices = ["wg-fleet-1"];
       directRoutingDevice = "wg-fleet-1";
       mtu = 1404;
-      internalLoadBalancer = true;
-      nodePort = true;
     };
     mesh = {
       peers = meshPeers;
@@ -467,32 +450,11 @@
 
   # --- BGP / fabric fixtures (D9/D10/D19/D49/D55) --------------------------
 
-  findObjKind = objects: kind: name:
-    lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objects;
-
   # D13 opt-in on (ClusterIP); pod-pool advertisements are always on.
   bundleD13Objects =
     builtins.fromJSON
     (mkTestBundle (evalSettings {
       bgp.advertiseClusterIPs = true;
-    })).json;
-
-  # BGP off: fabric off + bgp.enable=false (the consistent pair). The
-  # fabric pool is gone, so auto exposure resolves to node-port (D60).
-  bundleNoBgpObjects =
-    builtins.fromJSON
-    (mkTestBundle (evalSettings {
-      fabric.enable = false;
-      bgp.enable = false;
-    })).json;
-
-  # node-port exposure bundle (explicit; no pool draw).
-  bundleNodePortObjects =
-    builtins.fromJSON
-    (mkTestBundle (evalSettings {
-      fabric.enable = false;
-      bgp.enable = false;
-      mesh.exposure = "node-port";
     })).json;
 
   # BGP ASN collision via the export facts (phase-5 schema).
@@ -536,20 +498,6 @@
   meshThrows = extraMesh:
     !(builtins.tryEval (
       builtins.deepSeq (mkTestMesh {settings = evalSettings {mesh = extraMesh;};}) true
-    )).success;
-
-  meshThrowsWithTransport = extraMesh: transport:
-    !(builtins.tryEval (
-      builtins.deepSeq (kube.mesh.resolve {
-        inherit instanceName transport;
-        settings = evalSettings {mesh = extraMesh;};
-        ciliumId = 1;
-        domain = "example.org";
-        members = meshMembers;
-        peers = {};
-        fabricBlocks = null;
-      })
-      true
     )).success;
 
   transportThrows = transport:
@@ -640,44 +588,6 @@
     };
   };
 
-  # NodePort collision fleet check: two clusters claiming the same machine
-  # with the same NodePort (machine-level claims, D60).
-  fleetExportsNodePortCollision = {
-    "rke2:prod:server:alpha".kube_cluster =
-      (mkKubeExport {
-        name = "prod";
-        ciliumId = 1;
-      })
-      // {
-        mesh.exposure = {
-          method = "node-port";
-          nodePort = 32379;
-          replicas = 1;
-          vip4 = null;
-          dnsName = null;
-          loadBalancerClass = null;
-          published = ["https://10.0.0.1:32379"];
-        };
-      };
-    "k3s:prod2:server:alpha".kube_cluster = mkKubeExport {
-      name = "prod2";
-      ciliumId = 2;
-      exposure = {
-        method = "node-port";
-        nodePort = 32379;
-        replicas = 1;
-        vip4 = null;
-        dnsName = null;
-        loadBalancerClass = null;
-        published = ["https://10.0.0.1:32379"];
-      };
-      podCIDRv4 = "10.3.0.0/16";
-      podCIDRv6 = "fd10:3::/56";
-      serviceCIDRv4 = "10.4.0.0/16";
-      serviceCIDRv6 = "fd10:4::/112";
-    };
-  };
-
   # VIP collision fleet check: explicit fabric block pins colliding at
   # offset 79 across clusters.
   fleetExportsVipCollision = {
@@ -694,8 +604,6 @@
       name = "staging";
       ciliumId = 2;
       exposure = {
-        method = "internal-load-balancer";
-        nodePort = null;
         replicas = 1;
         vip4 = "172.16.7.79";
         dnsName = null;
@@ -2134,7 +2042,7 @@ in {
         }
         {
           name = "agent/beta";
-          settings = evalSettings {fabric.enable = false;};
+          settings = evalSettings {fabric.ipv4Block = "100.64.7.0/24";};
         }
       ];
     }) "identical across all machines";
@@ -2151,7 +2059,6 @@ in {
       kube-cluster-meshed-cidr-overlap = true;
       kube-cluster-mesh-group-fabric = true;
       kube-cluster-mesh-group-uniformity = true;
-      kube-cluster-mesh-nodeport-collisions = true;
       kube-cluster-mesh-peers = true;
       kube-cluster-mesh-vip-collisions = true;
       kube-cluster-node-in-two-clusters = true;
@@ -2479,32 +2386,20 @@ in {
     };
   };
 
-  test_fabricPoolOverrideAndDisabled = {
-    expr = {
-      custom =
-        (kube.bgp.mkFabricPool {
-          instanceName = "test";
-          ciliumId = 1;
-          settings = evalSettings {
-            fabric.ipv4Block = "100.64.7.0/24";
-            fabric.ipv6Block = "fd12:7::/64";
-          };
-        }).blocks;
-      disabled = kube.bgp.mkFabricPool {
+  test_fabricPoolOverride = {
+    expr =
+      (kube.bgp.mkFabricPool {
         instanceName = "test";
         ciliumId = 1;
         settings = evalSettings {
-          fabric.enable = false;
+          fabric.ipv4Block = "100.64.7.0/24";
+          fabric.ipv6Block = "fd12:7::/64";
         };
-      };
-    };
-    expected = {
-      custom = [
-        "100.64.7.0/24"
-        "fd12:7::/64"
-      ];
-      disabled = null;
-    };
+      }).blocks;
+    expected = [
+      "100.64.7.0/24"
+      "fd12:7::/64"
+    ];
   };
 
   # The internal ClusterMesh IPv4 VIP is pinned at host offset 79 of the
@@ -2659,33 +2554,6 @@ in {
     };
   };
 
-  # §6.12: no BGP pools (fabric off, none declared) + bgp.enable = false ⇒
-  # no BGP resources. D41 keeps the explicit-pool LB-IPAM class registered.
-  # The ClusterMesh apiserver still renders (node-port exposure — the
-  # fabric pool is off, D60).
-  test_bundleNoBgpWithoutSharedBgp = {
-    expr = let
-      bgpKinds = builtins.filter (o: lib.hasPrefix "CiliumBGP" o.kind) bundleNoBgpObjects;
-      cm = (findObjKind bundleNoBgpObjects "ConfigMap" "cilium-config").data;
-      fabricPool = findObjKind bundleNoBgpObjects "CiliumLoadBalancerIPPool" "test-fabric";
-      apiserver = findObjKind bundleNoBgpObjects "Deployment" "clustermesh-apiserver";
-      apiserverSvc = findObjKind bundleNoBgpObjects "Service" "clustermesh-apiserver";
-    in {
-      bgpResourceCount = builtins.length bgpKinds;
-      flag = cm."enable-bgp-control-plane";
-      fabricPoolAbsent = fabricPool == null;
-      # D78, H22: node-port exposure is a LoadBalancer Service with a
-      # class no controller serves
-      apiserverNodePort = apiserver != null && apiserverSvc.spec.type == "LoadBalancer" && apiserverSvc.spec.loadBalancerClass == "clan.lol/node-port";
-    };
-    expected = {
-      bgpResourceCount = 0;
-      flag = "true";
-      fabricPoolAbsent = true;
-      apiserverNodePort = true;
-    };
-  };
-
   # D13 opt-in renders the ClusterIP advertisement on top of the always-on
   # pod-pool + Service-VIP advertisements.
   test_bundleBgpD13OptIn = {
@@ -2700,44 +2568,6 @@ in {
       "test-node-2-pod-pools"
       "test-node-2-service-vips"
     ];
-  };
-
-  # §6.12 coupling: bgp.enable must equal "shared-bgp pools exist".
-  test_bgpCouplingAssertions = {
-    expr = {
-      # fabric off but bgp still enabled → error
-      fabricOffBgpOn = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
-        ciliumId = 1;
-        settings = evalSettings {
-          fabric.enable = false;
-        };
-      }) "BGP only for node-bgp/shared-bgp pools";
-      # declared shared-bgp pool with BGP disabled → error
-      poolWithoutBgp = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
-        ciliumId = 1;
-        settings = evalSettings {
-          fabric.enable = false;
-          bgp.enable = false;
-          pools.public = {
-            blocks = ["203.0.113.0/28"];
-            delivery = "shared-bgp";
-          };
-        };
-      }) "such pools require BGP";
-      # defaults (fabric on, bgp on) → no coupling failure
-      defaultsOk = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
-        ciliumId = 1;
-        settings = baseSettings;
-      }) "BGP";
-    };
-    expected = {
-      fabricOffBgpOn = true;
-      poolWithoutBgp = true;
-      defaultsOk = false;
-    };
   };
 
   # Fabric/pool blocks may not overlap the pod/service CIDRs
@@ -2849,41 +2679,6 @@ in {
     };
   };
 
-  # Node-port exposure (D78, H22): a LoadBalancer Service with the class
-  # clan.lol/node-port (no controller serves it, so it gets no address),
-  # its fixed NodePort 32379 answering the source ranges only, ETP Local,
-  # replicas = selected node count, per-machine node affinity.
-  test_clustermeshNodePortExposure = {
-    expr = let
-      d = findObjKind bundleNodePortObjects "Deployment" "clustermesh-apiserver";
-      s = findObjKind bundleNodePortObjects "Service" "clustermesh-apiserver";
-      terms =
-        d.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms;
-    in {
-      replicas = d.spec.replicas;
-      machineAffinity = lib.flatten (
-        map (t: map (e: e.key + ":" + builtins.concatStringsSep "," e.values) t.matchExpressions) terms
-      );
-      type = s.spec.type;
-      etp = s.spec.externalTrafficPolicy;
-      nodePort = lib.head (map (port: port.nodePort) s.spec.ports);
-      class = s.spec.loadBalancerClass;
-      ranges = s.spec.loadBalancerSourceRanges;
-    };
-    expected = {
-      replicas = 2;
-      machineAffinity = ["machine:node-1,node-2"];
-      type = "LoadBalancer";
-      etp = "Local";
-      nodePort = 32379;
-      class = "clan.lol/node-port";
-      ranges = [
-        "10.0.0.1/32"
-        "10.0.0.2/32"
-      ];
-    };
-  };
-
   # The provider's balancer as a mesh exposure is gone (part 2 §3.2): the
   # option type refuses it.
   test_clustermeshExternalExposure = {
@@ -2981,11 +2776,6 @@ in {
 
   test_clustermeshPlacementNegatives = {
     expr = {
-      # replicas on node-port is FORBIDDEN (no replica knob).
-      replicasOnNodePort = meshThrows {
-        exposure = "node-port";
-        replicas = 2;
-      };
       # replicas beyond the eligible count.
       tooManyReplicas = meshThrows {
         replicas = 3; # only two fixture servers
@@ -3001,29 +2791,9 @@ in {
       };
     };
     expected = {
-      replicasOnNodePort = true;
       tooManyReplicas = true;
       zeroMatchLabels = true;
       emptyLabels = true;
-    };
-  };
-
-  test_clustermeshExposureNegatives = {
-    expr = {
-      # explicit internal-load-balancer without the capability.
-      internalNotCapable = meshThrowsWithTransport {exposure = "internal-load-balancer";} {
-        internalLoadBalancer = false;
-        nodePort = true;
-      };
-      # explicit internal LB without the fabric pool.
-      internalNoPool = meshThrowsWithTransport {exposure = "internal-load-balancer";} {
-        internalLoadBalancer = true;
-        nodePort = true;
-      };
-    };
-    expected = {
-      internalNotCapable = true;
-      internalNoPool = true;
     };
   };
 
@@ -3086,8 +2856,6 @@ in {
         interfaces.wg0.mtu = 1400;
         directRoutingDevice = "wg0";
         native.routeExchange = "local-router";
-        internalLoadBalancer = true;
-        nodePort = true;
       };
       badRouteExchange = transportThrows {
         schemaVersion = 1;
@@ -3099,8 +2867,6 @@ in {
         interfaces.wg0.mtu = 1400;
         directRoutingDevice = "wg0";
         native.routeExchange = "local-bgp";
-        internalLoadBalancer = true;
-        nodePort = true;
       };
       badDirectDevice = transportThrows {
         schemaVersion = 1;
@@ -3112,8 +2878,6 @@ in {
         interfaces.wg0.mtu = 1400;
         directRoutingDevice = "wg-other";
         native.routeExchange = "local-router";
-        internalLoadBalancer = true;
-        nodePort = true;
       };
       emptyInterfaces = transportThrows {
         schemaVersion = 1;
@@ -3125,8 +2889,6 @@ in {
         interfaces = {};
         directRoutingDevice = "wg0";
         native.routeExchange = "local-router";
-        internalLoadBalancer = true;
-        nodePort = true;
       };
     };
     expected = {
@@ -3230,7 +2992,6 @@ in {
       in
         checks."kube-cluster-mesh-group-uniformity".assertion
         && checks."kube-cluster-mesh-peers".assertion
-        && checks."kube-cluster-mesh-nodeport-collisions".assertion
         && checks."kube-cluster-mesh-vip-collisions".assertion;
     };
     expected = {
@@ -3244,17 +3005,6 @@ in {
 
   test_clustermeshCollisionFleetChecks = {
     expr = {
-      nodePort =
-        !(kube.mkFleetChecks clanLib fleetExportsNodePortCollision)
-        ."kube-cluster-mesh-nodeport-collisions".assertion;
-      nodePortMessage = let
-        check =
-          (kube.mkFleetChecks clanLib fleetExportsNodePortCollision)
-          ."kube-cluster-mesh-nodeport-collisions";
-      in
-        lib.hasInfix "alpha:32379 claimed by" check.message
-        && lib.hasInfix "rke2/prod" check.message
-        && lib.hasInfix "k3s/prod2" check.message;
       vip =
         !(kube.mkFleetChecks clanLib fleetExportsVipCollision)."kube-cluster-mesh-vip-collisions".assertion;
       vipMessage = let
@@ -3266,12 +3016,9 @@ in {
       distinctOk = let
         checks = kube.mkFleetChecks clanLib fleetExportsOverlap;
       in
-        checks."kube-cluster-mesh-nodeport-collisions".assertion
-        && checks."kube-cluster-mesh-vip-collisions".assertion;
+        checks."kube-cluster-mesh-vip-collisions".assertion;
     };
     expected = {
-      nodePort = true;
-      nodePortMessage = true;
       vip = true;
       vipMessage = true;
       distinctOk = true;

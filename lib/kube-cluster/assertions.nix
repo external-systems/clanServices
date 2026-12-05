@@ -296,8 +296,7 @@ in {
     memberNames = map (m: m.machineName) members;
 
     fabricPool = bgpLib.mkFabricPool {inherit instanceName ciliumId settings;};
-    effectivePools =
-      settings.pools // lib.optionalAttrs (fabricPool != null) {${fabricPool.name} = fabricPool;};
+    effectivePools = settings.pools // {${fabricPool.name} = fabricPool;};
 
     declaredPools =
       lib.mapAttrsToList (name: p: {
@@ -334,10 +333,6 @@ in {
       )
       declaredPools;
 
-    bgpPoolNames = builtins.attrNames (
-      lib.filterAttrs (_: p: p.delivery == "shared-bgp" || p.delivery == "node-bgp") effectivePools
-    );
-
     # D8: node-bgp pools are owner-only — the owner must be declared and
     # must be a cluster member.
     nodeBgpPools = lib.filter (p: p.delivery == "node-bgp") declaredPools;
@@ -352,8 +347,8 @@ in {
     # addresses per v4 block (prefix /25 or shorter) and 256 per v6 block
     # (prefix /120 or shorter). The old offset-53 / 64-address rule is
     # retired (D10 round 17).
-    fabricV4Ok = fabricPool == null || prefixLen (builtins.elemAt fabricPool.blocks 0) <= 25;
-    fabricV6Ok = fabricPool == null || prefixLen (builtins.elemAt fabricPool.blocks 1) <= 120;
+    fabricV4Ok = prefixLen (builtins.elemAt fabricPool.blocks 0) <= 25;
+    fabricV6Ok = prefixLen (builtins.elemAt fabricPool.blocks 1) <= 120;
   in [
     {
       assertion = overlapping == [];
@@ -376,12 +371,6 @@ in {
       message = "kube-cluster/${instanceName}: floating pools need a non-empty candidate set drawn from cluster members: ${
         lib.concatMapStringsSep ", " (p: p.name) floatingWithoutCoverage
       }";
-    }
-    {
-      # §6.12: BGP only for node-bgp/shared-bgp pools; those pools only
-      # with BGP. The two knobs are locked together.
-      assertion = settings.bgp.enable == (bgpPoolNames != []);
-      message = "kube-cluster/${instanceName}: bgp.enable = ${builtins.toJSON settings.bgp.enable} but node-bgp/shared-bgp pools = [${lib.concatStringsSep ", " bgpPoolNames}] (§6.12: BGP only for node-bgp/shared-bgp pools, and such pools require BGP — with the default fabric a shared-bgp pool always exists, so disabling fabric requires bgp.enable = false.)";
     }
     {
       # D8: node-bgp pools need exactly one owner and it must be a member.

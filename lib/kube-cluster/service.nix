@@ -315,37 +315,17 @@
       allTransportFacts
     );
 
-    localRouter =
-      transportProfile != null && transportProfile.routeExchange == "local-router";
-    effectiveSettings =
-      settings
-      // {
-        fabric =
-          settings.fabric
-          // {
-            enable =
-              if settings.fabric.enable != null
-              then settings.fabric.enable
-              else localRouter;
-          };
-        bgp =
-          settings.bgp
-          // {
-            enable = settings.bgp.enable && localRouter;
-          };
-      };
-
     dp = kube.resolveDataPlane {
       inherit instanceName hostAsns;
-      settings = effectiveSettings;
+      inherit settings;
       ciliumId = resolvedCiliumId;
       members = poolMembers;
     };
 
     resolvedPools = kube.render.resolvePools {
-      settings = effectiveSettings;
+      inherit settings;
       members = poolMembers;
-      extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
+      extraPools = {${dp.fabricPool.name} = dp.fabricPool;};
     };
 
     # Effective per-member topology labels (invariant 7: default =
@@ -394,22 +374,12 @@
         sameGroup
       );
 
-    # --- ClusterMesh resolution (D60): placement, exposure, replicas,
+    # --- ClusterMesh resolution (D60, D83): placement, replicas,
     # VIPs, published endpoints, peer configs, cert SANs.
     meshResolved = kube.mesh.resolve {
       inherit instanceName domain;
-      settings = effectiveSettings;
+      inherit settings;
       ciliumId = resolvedCiliumId;
-      transport =
-        if transportProfile == null
-        then
-          # No member has a fabric export yet (asserted): no internal
-          # LB capability, node-port keeps the evaluation going.
-          {
-            internalLoadBalancer = false;
-            nodePort = true;
-          }
-        else transportProfile;
       members =
         map (m: {
           inherit (m) machineName role settings;
@@ -418,13 +388,10 @@
         roleMembers;
       peers = peerClusters;
       inherit (resolvedCidrs) podCIDRv4;
-      fabricBlocks =
-        if dp.fabricPool != null
-        then {
-          v4 = builtins.elemAt dp.fabricPool.blocks 0;
-          v6 = builtins.elemAt dp.fabricPool.blocks 1;
-        }
-        else null;
+      fabricBlocks = {
+        v4 = builtins.elemAt dp.fabricPool.blocks 0;
+        v6 = builtins.elemAt dp.fabricPool.blocks 1;
+      };
     };
 
     # The cert SANs (D60) — every exported member address, the published
@@ -509,16 +476,12 @@
             devices = [];
             directRoutingDevice = null;
             mtu = null;
-            internalLoadBalancer = false;
-            nodePort = false;
           }
           else {
             inherit
               (transportProfile)
               routeExchange
               mtu
-              internalLoadBalancer
-              nodePort
               ;
             devices = transportProfile.interfaces;
             inherit (transportProfile) directRoutingDevice;
@@ -533,7 +496,8 @@
             placement
             maxConnectedClusters
             ;
-          # D60: the resolved exposure facts (peers dial `published`).
+          # D60: the resolved exposure facts (peers dial `published`, the
+          # internal VIP, D83).
           exposure = kube.mesh.exportFacts {mesh = meshResolved;};
         };
         # D43 placeholder: the real controlDomain option lands in
@@ -749,7 +713,7 @@
           instanceName
           manifestLabels
           ;
-        settings = effectiveSettings;
+        inherit settings;
         kubenixSrc = inputs.kubenix;
         baseManifest = ciliumRelease.manifest;
         profile = ciliumProfile;
@@ -1235,7 +1199,7 @@
             })
             ++ (kube.assertions.mkPoolAssertions {
               inherit instanceName;
-              settings = effectiveSettings;
+              inherit settings;
               members = poolMembers;
               ciliumId = resolvedCiliumId;
               reservedCidrs = [

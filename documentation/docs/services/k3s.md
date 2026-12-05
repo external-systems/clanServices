@@ -46,10 +46,9 @@ machine (D40) — nothing is written to the k3s manifests dir.
 
 Proven by the suites `k3s-single`, `-join`, `-ha`, `-decider`,
 `-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
-`-clustermesh-selective`,
-`-clustermesh-nodeport`): bootstrap, `leaf`/`spine` transport, the
+`-clustermesh-selective`): bootstrap, `leaf`/`spine` transport, the
 generic `node_transport` profile, full and selective ClusterMesh,
-placement and exposure. Built: read-only `clan.networkFacts`
+placement and the internal VIP. Built: read-only `clan.networkFacts`
 (schemaVersion 1). Planned: the control domain (D43), mirror Services
 (D30) and the read-only credential (D38). Every suite runs on
 `routed-fabric` with native routing (D72). The canonical dual-shape remains kamrui-h1: a single-node k3s

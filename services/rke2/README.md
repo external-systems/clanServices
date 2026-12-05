@@ -166,14 +166,9 @@ ranges). A chart that creates a NodePort Service needs type LoadBalancer.
 Every LoadBalancer is stored with `externalTrafficPolicy: Local`. A
 Service that names no pool gets no address: there is no Node IPAM.
 
-The ClusterMesh API Service is type LoadBalancer with source ranges on
-every exposure mode: the members of every cluster of the mesh group and
-their pod CIDRs. On `mesh.exposure = "node-port"` its class
-`clan.lol/node-port` names no controller, so it has no address and its
-fixed NodePort answers the ranges only. `cilium clustermesh status` cannot
-read such a Service; ask the agents instead:
-`kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status`
-(`ClusterMesh: 1/1 remote clusters ready`).
+The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster of the mesh group and
+their pod CIDRs. The mesh checks read `kvstoremesh-dbg status` in every
+`clustermesh-apiserver` replica and `cilium clustermesh status` (DP-K8).
 
 ## Exports
 

@@ -185,7 +185,7 @@ in {
         defaultLBServiceIPAM = "lbipam";
         nodeIPAM.enabled = false;
         # D41: explicit pools use the BGP class for LB-IPAM allocation even
-        # without BGP resources; D9's bgp.enable controls those resources.
+        # without BGP resources; the BGP resources are always rendered (D83).
         bgpControlPlane.enabled = true;
         ipv4.enabled = true;
         ipv6.enabled = true;

@@ -353,7 +353,7 @@
   # --- D58: a THIRD-PARTY overlay implementing the neutral node_transport
   # schemaVersion 1 seam — k3s must consume it with NO provider branching.
   # The fake transport publishes a NATIVE profile (local-router exchange,
-  # both exposure capabilities) with per-link MTUs to exercise the
+  # per-link MTUs to exercise the
   # minimum-MTU derivation.
   fakeTransportModule = {
     _class = "clan.service";
@@ -427,8 +427,6 @@
             };
             directRoutingDevice = builtins.head ifaces;
             native.routeExchange = "local-router";
-            internalLoadBalancer = true;
-            nodePort = true;
           };
         };
         nixosModule = _: {};
@@ -1414,12 +1412,8 @@ in {
       meshGroup = "mesh";
       meshPeers = null;
       meshPlacement = "voters";
-      # D60: a native transport exposes the internalLoadBalancer capability
-      # and the default fabric pool exists → auto resolves to the internal
-      # LoadBalancer on the fabric VIP (offset 79).
+      # D60, D83: the internal LoadBalancer on the fabric VIP (offset 79).
       meshExposure = {
-        method = "internal-load-balancer";
-        nodePort = null;
         replicas = 2;
         vip4 = "172.16.1.79";
         loadBalancerClass = "io.cilium/bgp-control-plane";
@@ -1433,8 +1427,6 @@ in {
         ];
         directRoutingDevice = "fk-alpha-1";
         mtu = 1384;
-        internalLoadBalancer = true;
-        nodePort = true;
       };
       network = {
         podCIDRv4 = "10.1.0.0/16";
@@ -1616,19 +1608,6 @@ in {
     expected = true;
   };
 
-  # §6.12: disabling the fabric while leaving bgp.enable on is an eval error.
-  test_bgpCouplingServiceAssertion = {
-    expr = let
-      bad = mkEvaled (
-        lib.recursiveUpdate fakeInventory {
-          instances.k3s-a.roles.server.settings.fabric.enable = false;
-        }
-      );
-    in
-      failedAssertion bad.config.nixosConfigurations.alpha.config "BGP only for node-bgp/shared-bgp pools";
-    expected = true;
-  };
-
   # D9 (round 22 PR review): a routed-fabric node ASN equal to the cluster's
   # Cilium ASN would make the Cilium→FRR `::1` session accidental iBGP. The
   # default fake fleet's allocations are disjoint and no host pin is set.
@@ -1777,7 +1756,6 @@ in {
       hostAsn = 4258224172;
       advertiseClusterIPs = false;
       fabric = {
-        enabled = true;
         pool = "k3s-fabric";
         ipv4Block = "172.16.1.0/24";
         ipv6Block = "fd11:1::/64";
@@ -1836,12 +1814,8 @@ in {
           ];
           directRoutingDevice = "fk-alpha-1";
           mtu = 1284;
-          internalLoadBalancer = true;
-          nodePort = true;
         };
         exposure = {
-          method = "internal-load-balancer";
-          nodePort = null;
           replicas = 2;
           vip4 = "172.16.1.79";
           loadBalancerClass = "io.cilium/bgp-control-plane";
@@ -1849,8 +1823,6 @@ in {
         };
       };
       bExposure = {
-        method = "internal-load-balancer";
-        nodePort = null;
         replicas = 2;
         vip4 = "172.16.2.79";
         loadBalancerClass = "io.cilium/bgp-control-plane";

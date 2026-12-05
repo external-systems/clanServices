@@ -73,7 +73,7 @@ into `clustermesh.config.clusters` from exports.
 ## ClusterMesh apiserver placement and exposure (D60)
 
 The ClusterMesh apiserver is exposed with `externalTrafficPolicy: Local`
-for **every** exposure method — ETP Local everywhere. ClientIP session
+for the internal VIP — ETP Local everywhere. ClientIP session
 affinity is useful, but **mTLS is identity**: source preservation is not
 required for identity.
 
@@ -82,25 +82,14 @@ required for identity.
 Labels may be only clan-declared/generated labels; a selector matching zero
 nodes is an eval error.
 
-The **exposure enum** is `auto | internal-load-balancer | node-port`.
-The inventory surface is: `mesh.peers`, `mesh.placement`
-(default `voters`; `workers`/`all`/`labels`),
-`mesh.placementLabels`,
-`mesh.exposure` (default `auto`), `mesh.replicas`
-(internal LoadBalancer only: null defaults to `min(3, eligible)`;
-forbidden for `node-port`) and `mesh.nodePort` (default `32379`).
-A cloud's load balancer as exposure (`external-load-balancer`) was
-removed in part 2: ClusterMesh is reached on a private fabric address or
-on node ports.
+There is one exposure (D83): the internal LoadBalancer VIP. The
+inventory surface is: `mesh.peers`, `mesh.placement` (default `voters`;
+`workers`/`all`/`labels`), `mesh.placementLabels` and `mesh.replicas`
+(null defaults to `min(3, eligible)`). `node-port` and a cloud's load
+balancer (`external-load-balancer`) were removed: ClusterMesh is reached
+on a private fabric address only.
 
-- **`node-port`** — no replica option: exactly one apiserver per selected
-  node, via a Deployment with `replicas` = the selected-node count,
-  required hostname anti-affinity + nodeSelector. All selected nodes'
-  stable IPv4 addresses are published with a deterministic, collision-checked
-  NodePort — **default `32379`** (the upstream default), with an optional
-  explicit `mesh.nodePort` override, collision-checked per machine.
-  Rolling update `maxSurge=0`, `maxUnavailable=1`.
-- **`internal-load-balancer`** — ONE pinned IPv4 literal VIP from the
+- **The internal VIP** — ONE pinned IPv4 literal VIP from the
   existing D10 `<instance>-fabric` private pool,
   `loadBalancerClass: io.cilium/bgp-control-plane`; remote clusters connect
   to the pinned VIP; no DNS is required; existing private-pool names are
@@ -119,10 +108,6 @@ on node ports.
   is independent of placement: default `min(3, eligible)`, user-configurable
   positive ≤ eligible, with required anti-affinity; the stable VIP means no
   per-node endpoint publication; same rolling update.
-- **`auto`** (default) — chooses `internal-load-balancer` when the overlay
-  publishes the `internalLoadBalancer` capability, else `node-port`;
-  unsupported or no available method is an eval error. An explicit
-  `internal-load-balancer` choice requires the capability.
 
 DNS is supported by Cilium for LoadBalancer Services; external-dns remains
 day-2 only. Consumers are mesh members, so the control plane takes the
@@ -165,8 +150,7 @@ machine (identical content on every member). It carries:
   reference; it derives the default mesh group;
 - `mesh.peers` — the explicit selective-peering list, or null for
   full-mesh-by-default; symmetry (A lists B iff B lists A) is eval-asserted;
-- `mesh.exposure` — the apiserver exposure choice (`auto` |
-  `internal-load-balancer` | `node-port`, D60);
+- `mesh.exposure` — the published internal VIP and replica count (D60, D83);
 - `controlDomain.role` — always `"standalone"` today (D43 is planned);
 - `members.<machine>` — per-member mesh endpoints: role, node v4/v6,
   endpoint/interface/MTU/port from the consumed generic `node_transport`
@@ -181,8 +165,7 @@ transport view distro services consume: stable dual-stack node
 addresses/instance/endpoint; every datapath interface keyed by its Linux
 name with MTU; exactly one `directRoutingDevice`;
 `native.routeExchange = local-router` (daemon-neutral, not
-`local-frr`/`local-bgp`); the independent `internalLoadBalancer` and
-`nodePort` exposure capabilities; and a `port` plus nullable endpoint. The
+`local-frr`/`local-bgp`); and a `port` plus nullable endpoint. The
 provider-specific **`routed_fabric` export (schemaVersion 1)** remains for
 ASN, topology, adjacencies, ACL and `access`. Because there are
 no external consumers and breaking changes need no migration shims, the
@@ -226,7 +209,6 @@ inventory.instances = {
       network.fabric = { service = "routed-fabric"; instance = "fabric"; };
       mesh.peers = [ "cluster-b" ];        # selective: no cluster-c peering
       mesh.placement = "voters";           # default; or workers | all | labels
-      mesh.exposure = "auto";              # default; see the enum above
     };
   };
   cluster-b = {
@@ -237,9 +219,7 @@ inventory.instances = {
       mesh.peers = [ "cluster-a" "cluster-c" ];   # symmetry is eval-asserted
       mesh.placement = "labels";
       mesh.placementLabels = { region = "hel" };  # clan-declared only
-      mesh.exposure = "internal-load-balancer";   # requires the capability
-      # mesh.replicas = 2;                 # LB only; default min(3, eligible)
-      # mesh.nodePort = 32379;             # node-port only; default 32379
+      # mesh.replicas = 2;                 # default min(3, eligible)
     };
   };
   cluster-c = {
@@ -248,7 +228,6 @@ inventory.instances = {
     settings = {
       network.fabric = { service = "routed-fabric"; instance = "fabric"; };
       mesh.peers = [ "cluster-b" ];        # symmetric with B; no A↔C state
-      mesh.exposure = "node-port";         # one pod per selected node
     };
   };
 };

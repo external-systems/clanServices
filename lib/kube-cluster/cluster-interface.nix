@@ -146,8 +146,7 @@ in {
                 (D8). node-bgp is the
                 owner-only BGP delivery: exactly one `owner` machine
                 advertises the pool's exact /32+/128 VIPs (no cross-node
-                ECMP), requiring the BGP plane (bgp.enable — locked
-                together, eval-asserted) and
+                ECMP), on the BGP plane (always rendered) and
                 loadBalancerClass: io.cilium/bgp-control-plane on drawing
                 Services (Cilium announces only that class or unset).
                 shared-bgp likewise requires the BGP plane and the
@@ -187,23 +186,11 @@ in {
       '';
     };
 
-    # BGP v2 control plane (D9 revised). `enable` is locked to the presence
-    # of node-bgp/shared-bgp pools (invariant 6, eval-asserted): BGP exists
-    # only to deliver BGP pool VIPs (plus the always-on pod-pool
-    # advertisements native routing requires, D49), and those pools cannot
-    # work without it. With the default fabric (D10, fabric.enable = true)
-    # a shared-bgp pool always exists, so the default here is consistent.
+    # BGP v2 control plane (D9 revised): always rendered (D83). It
+    # delivers the BGP pool VIPs, the fabric pool's among them (D10,
+    # always rendered), and the pod-pool advertisements native routing
+    # requires (D49).
     bgp = {
-      enable = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = ''
-          Render the BGP v2 resources (CiliumBGPClusterConfig per node,
-          CiliumBGPPeerConfig, CiliumBGPAdvertisement). Must equal "any
-          node-bgp or shared-bgp pool exists" — both directions are
-          eval-asserted (§6.12).
-        '';
-      };
       advertiseClusterIPs = lib.mkOption {
         type = lib.types.bool;
         default = false;
@@ -240,17 +227,6 @@ in {
     # internal ClusterMesh apiserver IPv4 VIP at host offset 79 (D60).
     # Member-facing private DNS is wholly day-2 (D22 amended).
     fabric = {
-      enable = lib.mkOption {
-        type = lib.types.nullOr lib.types.bool;
-        default = null;
-        description = ''
-          Render the private fleet fabric (D10): a cluster-global
-          shared-bgp pool "<instance>-fabric" carrying the internal
-          ClusterMesh apiserver IPv4 VIP (offset 79, D60). null defaults on
-          for local-router transports (routed-fabric) and off for any
-          other. Explicitly enabling it requires local-router BGP.
-        '';
-      };
       ipv4Block = lib.mkOption {
         type = lib.types.nullOr ip.types.ipv4Cidr;
         default = null;
@@ -329,40 +305,14 @@ in {
         '';
       };
 
-      exposure = lib.mkOption {
-        type = lib.types.enum [
-          "auto"
-          "internal-load-balancer"
-          "node-port"
-        ];
-        default = "auto";
-        description = ''
-          clustermesh-apiserver exposure (D60): auto (default) picks
-          internal-load-balancer when the transport exposes that
-          capability, else node-port; unsupported or no-method selections
-          are eval errors. ETP Local on every method.
-        '';
-      };
-
       replicas = lib.mkOption {
         type = lib.types.nullOr (lib.types.ints.between 1 500);
         default = null;
         description = ''
-          Independent clustermesh-apiserver replica count — internal and
-          external LoadBalancer exposure ONLY. null (default) =
-          min(3, eligible nodes); a user value must be positive and no
-          larger than the eligible node count. FORBIDDEN on node-port
-          exposure (replicas there equal the selected node count, D60).
-        '';
-      };
-
-      nodePort = lib.mkOption {
-        type = lib.types.ints.between 30000 32767;
-        default = 32379;
-        description = ''
-          Node-port exposure port (Kubernetes NodePort range 30000–32767).
-          Collision-checked per machine against every other mesh NodePort
-          (D60).
+          Independent clustermesh-apiserver replica count behind the
+          internal VIP. null (default) = min(3, eligible nodes); a user
+          value must be positive and no larger than the eligible node
+          count (D60).
         '';
       };
 

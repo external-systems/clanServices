@@ -61,8 +61,7 @@ the same two sets, so the three cannot drift. No fabric link carries a
 
 As the native profile (D58), routed-fabric publishes the generic
 `node_transport` export (schemaVersion 1) with
-`native.routeExchange = local-router`, the allocated host ASN, and the
-`internalLoadBalancer` + `nodePort` exposure capabilities; the
+`native.routeExchange = local-router` and the allocated host ASN; the
 provider-specific `routed_fabric` export carries ASN, topology, adjacencies,
 ACL and `access`.
 FRR exchanges eBGP routes per address family, uses BFD on every fabric

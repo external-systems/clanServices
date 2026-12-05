@@ -21,8 +21,7 @@ Secrets, storage, GitOps controllers) is never rendered here (SPEC.md §3.3).
 Both distro services consume the generic `node_transport` schemaVersion 1
 (SPEC.md D58) — stable dual-stack node addresses, per-interface MTU keyed
 by Linux name, one `directRoutingDevice`, `routeExchange =
-local-router` (routing is always native, D72), and the
-`internalLoadBalancer`/`nodePort` exposure capabilities — and never branch
+local-router` (routing is always native, D72) — and never branch
 on provider service names. The schema is declared by the transport
 services, not by this library. The Cilium profile (devices, MTU)
 derives from the transport; admin overrides cannot set tunnel mode or
@@ -69,7 +68,7 @@ module wiring, and airgap tarball selection stay OUT of this library.
 | `assertions.mkClusterAssertions` | Eval-time assertions about cluster shape (clusterInit count, never exactly two servers, the instance name as Cilium cluster name, addresses, resolved-id uniformity, id>127 ⇒ explicit v4 CIDRs, CIDR pairs set together, no pod/service overlap, pod CIDRs at least /24 and /64, all-or-none transport posture, topology non-empty). |
 | `assertions.mkClusterWarnings` | Warning strings: an even server count above two. |
 | `assertions.mkConfigOverrideAssertions` | `configOverrides` may not set a key the service renders, nor a token. |
-| `assertions.mkPoolAssertions` | D8 pool assertions: block overlap (incl. against pod/service CIDRs), scope⇒mode, floating coverage, node-name collisions, bgp.enable⇔shared-bgp coupling, fabric block size (§6.12). |
+| `assertions.mkPoolAssertions` | D8 pool assertions: block overlap (incl. against pod/service CIDRs), scope⇒mode, floating coverage, node-name collisions, fabric block size (§6.12). |
 | `mkFleetChecks` / `fleetChecksModule` | Fleet-wide assertions (§6.2) computed from the `kube_cluster` exports as `clan.checks`: duplicate names/ids, same-group CIDR overlap, node-in-two-clusters (D16, cross-service), mesh-group transport consistency. Wire into a clan with `clan.imports = [ kube.fleetChecksModule ]`. |
 | `mkBootstrapApply` | The bootstrap-apply oneshot fragment (bundle etc path + SSA apply unit, D40): re-runs when the deployed bundle changes, CRDs before CRs, bounded retry, prunes only its own labelled objects. |
 | `mkImageDigestAliases` | Per-node oneshot tagging each preloaded pinned image under its `name@digest` alias — the bundle references images digest-pinned, and containerd's CRI resolves digested references only via that canonical alias (offline airgap would otherwise ImagePullBackOff). |

@@ -1,18 +1,16 @@
-# ClusterMesh placement and exposure resolution (SPEC.md §6.5, D54/D60).
+# ClusterMesh placement and exposure resolution (SPEC.md §6.5, D54/D60, D83).
 #
 # One resolution seam shared by both distro services: the bundle (apiserver
 # Deployment/Service patches + peer remote configs), the cert SANs (clan
 # vars), and the kube_cluster export all see the same facts.
 #
 #   placement = voters (default) | workers | all | labels
-#   exposure  = auto (default) | internal-load-balancer | node-port
-#               (ETP Local on EVERY method)
+#   exposure  = the internal LoadBalancer VIP only (D83), ETP Local
 #
 # Full peering within one mesh group is the default; explicit mesh.peers is
 # selective (symmetric + same-group, fleet-asserted in fleet-checks.nix).
-# Peers dial a cluster through its PUBLISHED endpoints:
-#   internal-load-balancer → the pinned IPv4 VIP at fabric-pool offset 79
-#   node-port              → every selected node's stable IPv4 address
+# Peers dial a cluster through its PUBLISHED endpoint: the pinned IPv4
+# VIP at fabric-pool offset 79.
 #
 # Group uniformity (maxConnectedClusters) is
 # NOT checked here — it needs every group member's export and lives in
@@ -23,8 +21,6 @@
 
   # D10-locked host offset of the internal clustermesh-apiserver IPv4 VIP.
   vipOffset = 79;
-
-  defaultNodePort = 32379;
 
   # Every cluster node's clan-declared + generated labels (the only labels
   # selectable by placement = labels, D60).
@@ -48,7 +44,7 @@
     }
     // settings.nodeLabels;
 in rec {
-  inherit effectiveLabels defaultNodePort;
+  inherit effectiveLabels;
 
   # The pinned internal IPv4 VIP (D60): host offset 79 of the
   # <instance>-fabric pool's IPv4 block (D10).
@@ -93,21 +89,19 @@ in rec {
       else map (m: m.machineName) (lib.filter matches roleMembers);
 
   # The complete mesh resolution. members: [ { machineName, role, ipv4,
-  # ipv6, settings } ] (roleMembers enriched with addresses). transport: the
-  # cluster's (uniform) transport profile from transport.nix. peers:
+  # ipv6, settings } ] (roleMembers enriched with addresses). peers:
   # { name = <peer kube_cluster export> } of same-group clusters (self
   # excluded; defensive about missing exports — fleet-checks diagnoses).
-  # fabricBlocks: { v4, v6 } of this cluster's fabric pool (null when
-  # fabric.enable = false).
+  # fabricBlocks: { v4, v6 } of this cluster's fabric pool (D10, always
+  # rendered).
   resolve = {
     instanceName,
     settings,
     ciliumId,
     domain,
     members,
-    transport,
     peers,
-    fabricBlocks ? null,
+    fabricBlocks,
     # this cluster's IPv4 pod CIDR (a source range of the API Service)
     podCIDRv4 ? null,
   }: let
@@ -119,109 +113,40 @@ in rec {
 
     who = "kube-cluster/${instanceName}";
 
-    # --- exposure ------------------------------------------------------
-    method =
-      if mesh.exposure == "internal-load-balancer"
-      then
-        if !transport.internalLoadBalancer
-        then throw "${who}: mesh.exposure = internal-load-balancer requires the internalLoadBalancer transport capability (D58/D60); use auto or node-port on this transport"
-        else "internal-load-balancer"
-      else if mesh.exposure == "node-port"
-      then
-        if !transport.nodePort
-        then throw "${who}: mesh.exposure = node-port requires the nodePort transport capability (D58/D60)"
-        else "node-port"
-      else if mesh.exposure == "auto"
-      then
-        # D60: auto picks internal-load-balancer when the transport
-        # exposes that capability, ELSE node-port. The internal method
-        # also needs the private fabric pool (its VIPs draw from it) —
-        # without the pool (fabric.enable = false) auto falls back to
-        # node-port. NodePort is the universal fallback (a Kubernetes
-        # primitive); only EXPLICIT
-        # unsupported selections eval-error.
-        if transport.internalLoadBalancer && fabricBlocks != null
-        then "internal-load-balancer"
-        else "node-port"
-      else throw "${who}: unsupported mesh.exposure '${mesh.exposure}'";
-
-    internal = method == "internal-load-balancer";
-    nodePort = method == "node-port";
-
     # --- placement / replicas ------------------------------------------
     eligible' =
       if eligible == []
       then throw "${who}: mesh placement '${mesh.placement}' (labels ${builtins.toJSON mesh.placementLabels}) matches zero cluster nodes (D60: zero matches is an eval error)"
       else eligible;
 
-    # Forced on every path (replicas pins it into the result): a
-    # zero-match placement must throw regardless of the exposure method.
+    # Forced through replicas, which pins it into the result: a
+    # zero-match placement throws.
     eligibleCount = builtins.length eligible';
 
     replicas =
-      if nodePort
-      then
-        if mesh.replicas != null
-        then throw "${who}: mesh.replicas is FORBIDDEN on node-port exposure — the Deployment replicas equal the selected node count (${toString eligibleCount}, D60)"
-        else eligibleCount
-      else if mesh.replicas != null
+      if mesh.replicas != null
       then
         if mesh.replicas > eligibleCount
         then throw "${who}: mesh.replicas = ${toString mesh.replicas} exceeds the eligible node count ${toString eligibleCount} (placement '${mesh.placement}')"
         else mesh.replicas
       else lib.min 3 eligibleCount;
 
-    # --- internal VIPs ---------------------------------------------------
-    vips =
-      if internal
-      then
-        if fabricBlocks == null
-        then throw "${who}: mesh.exposure = internal-load-balancer requires the private fabric pool (D10/D60: the VIPs draw from <instance>-fabric by lbipam projection) — fabric.enable = false removes the method"
-        else meshVips {inherit ciliumId settings;}
-      else null;
+    # --- the internal VIP (D60, D83) ----------------------------------
+    vips = meshVips {inherit ciliumId settings;};
 
-    vipContained =
-      if vips == null
-      then true
-      else
-        assert cidrLib.contains fabricBlocks.v4 "${vips.ipv4}/32"
-        || throw "${who}: internal ClusterMesh VIP ${vips.ipv4} escapes the fabric pool IPv4 block (${fabricBlocks.v4}) — the offset-79 VIP must be pool-contained (D60)"; true;
+    vipContained = assert cidrLib.contains fabricBlocks.v4 "${vips.ipv4}/32"
+    || throw "${who}: internal ClusterMesh VIP ${vips.ipv4} escapes the fabric pool IPv4 block (${fabricBlocks.v4}) — the offset-79 VIP must be pool-contained (D60)"; true;
 
-    # Cilium 1.20.3's clustermesh-apiserver listens on IPv4 only. The mesh
-    # data plane stays dual-stack, but control-plane endpoints do not
-    # advertise unreachable IPv6 addresses (D60 amended 2026-10-26).
-    eligibleAddrs = lib.concatMap (m: lib.optional (m.ipv4 != null) m.ipv4) (
-      lib.filter (m: lib.elem m.machineName eligible') members
-    );
+    # Cilium's clustermesh-apiserver listens on IPv4 only. The mesh data
+    # plane stays dual-stack, but the control-plane endpoint is IPv4
+    # (D60 amended 2026-10-26).
+    published = ["https://${vips.ipv4}:2379"];
 
-    port =
-      if nodePort
-      then
-        (
-          if mesh.nodePort != null
-          then mesh.nodePort
-          else defaultNodePort
-        )
-      else 2379;
-
-    published =
-      if internal
-      then ["https://${vips.ipv4}:2379"]
-      else map (a: "https://${a}:${toString port}") eligibleAddrs;
-
-    sanIps = lib.unique (
-      [
-        "127.0.0.1"
-        "::1"
-      ]
-      ++ (
-        if internal
-        then [vips.ipv4]
-        else if nodePort
-        then eligibleAddrs
-        else []
-      )
-    );
+    sanIps = [
+      "127.0.0.1"
+      "::1"
+      vips.ipv4
+    ];
     sanDns = ["${instanceName}.mesh.${domain}"];
 
     # --- peers (defensive lookup; fleet-checks diagnoses the details) ----
@@ -270,36 +195,22 @@ in rec {
       inherit
         sourceRanges
         peerVips
-        method
         eligible
         replicas
-        port
         published
         sanIps
         sanDns
         peerConfigs
         ;
-      vip4 =
-        if internal
-        then vips.ipv4
-        else null;
-      pool =
-        if internal
-        then "${instanceName}-fabric"
-        else null;
-      loadBalancerClass =
-        if internal
-        then "io.cilium/bgp-control-plane"
-        else null;
-      annotations =
-        if internal
-        then {"lbipam.cilium.io/ips" = vips.ipv4;}
-        else {};
+      vip4 = vips.ipv4;
+      pool = "${instanceName}-fabric";
+      loadBalancerClass = "io.cilium/bgp-control-plane";
+      annotations = {"lbipam.cilium.io/ips" = vips.ipv4;};
       # Pod scheduling: exact nodeSelector for the uniform placements;
       # nodeAffinity matchExpressions where the selection needs In/AND over
-      # arbitrary labels (node-port's per-machine set, labels placement).
+      # arbitrary labels (labels placement).
       selector =
-        if nodePort || mesh.placement == "labels"
+        if mesh.placement == "labels"
         then null
         else if mesh.placement == "voters"
         then {
@@ -318,19 +229,7 @@ in rec {
           cluster = instanceName;
         };
       machineAffinityTerms =
-        if nodePort
-        then [
-          {
-            matchExpressions = [
-              {
-                key = "machine";
-                operator = "In";
-                values = eligible';
-              }
-            ];
-          }
-        ]
-        else if mesh.placement == "labels"
+        if mesh.placement == "labels"
         then [
           {
             matchExpressions = lib.mapAttrsToList (k: v: {
@@ -424,55 +323,32 @@ in rec {
     };
   };
 
-  # The clustermesh-apiserver Service per exposure method (ETP Local on
-  # EVERY method, D60/invariant 5). Always type LoadBalancer (D78, H22):
-  # Kubernetes takes source ranges on no other type.
-  #   - internal-load-balancer: the peers dial the address; no NodePort
-  #     is allocated;
-  #   - node-port: the class `clan.lol/node-port` names no controller, so
-  #     the Service gets no address and answers on its fixed NodePort
-  #     only, to its ranges;
+  # The clustermesh-apiserver Service (D60/invariant 5, D83): type
+  # LoadBalancer on the internal VIP, ETP Local, no NodePort allocated,
+  # source ranges (D78, H22).
   apiserverServicePatch = {mesh}: {
     "core"."v1".Service."clustermesh-apiserver" = {
       metadata = {
         annotations = lib.mkForce mesh.annotations;
-        labels = lib.optionalAttrs (mesh.pool != null) {
-          "clan.lol/pool" = mesh.pool;
-        };
+        labels."clan.lol/pool" = mesh.pool;
       };
-      spec =
-        {
-          type = lib.mkForce "LoadBalancer";
-          externalTrafficPolicy = lib.mkForce "Local";
-          ports = lib.mkForce [
-            (
-              {
-                name = "etcd";
-                port = 2379;
-                targetPort = 2379;
-                protocol = "TCP";
-              }
-              // lib.optionalAttrs (mesh.method == "node-port") {
-                nodePort = mesh.port;
-              }
-            )
-          ];
-          ipFamilies = lib.mkForce ["IPv4"];
-          ipFamilyPolicy = lib.mkForce "SingleStack";
-        }
-        // {
-          loadBalancerClass = lib.mkForce (
-            if mesh.method == "node-port"
-            then "clan.lol/node-port"
-            else mesh.loadBalancerClass
-          );
-        }
-        // lib.optionalAttrs (mesh.method == "internal-load-balancer") {
-          allocateLoadBalancerNodePorts = lib.mkForce false;
-        }
-        // {
-          loadBalancerSourceRanges = lib.mkForce mesh.sourceRanges;
-        };
+      spec = {
+        type = lib.mkForce "LoadBalancer";
+        externalTrafficPolicy = lib.mkForce "Local";
+        ports = lib.mkForce [
+          {
+            name = "etcd";
+            port = 2379;
+            targetPort = 2379;
+            protocol = "TCP";
+          }
+        ];
+        ipFamilies = lib.mkForce ["IPv4"];
+        ipFamilyPolicy = lib.mkForce "SingleStack";
+        loadBalancerClass = lib.mkForce mesh.loadBalancerClass;
+        allocateLoadBalancerNodePorts = lib.mkForce false;
+        loadBalancerSourceRanges = lib.mkForce mesh.sourceRanges;
+      };
     };
   };
 
@@ -549,15 +425,10 @@ in rec {
   exportFacts = {mesh}: {
     inherit
       (mesh)
-      method
       replicas
       vip4
       loadBalancerClass
       published
       ;
-    nodePort =
-      if mesh.method == "node-port"
-      then mesh.port
-      else null;
   };
 }

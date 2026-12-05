@@ -261,7 +261,6 @@
               };
             # D10: the private fabric pool, what a `client` leaf is sent
             fabric = {
-              enabled = true;
               pool = "fabric";
               ipv4Block =
                 if second
@@ -1869,7 +1868,6 @@ in {
         adjacencyCount = builtins.length (builtins.attrNames exported.routed_fabric.adjacencies);
         noDatapathMode = !(transport ? datapath);
         routeExchange = transport.native.routeExchange;
-        inherit (transport) internalLoadBalancer nodePort;
         interfacesKeyedByLinuxName = lib.all (
           name:
             name == exported.routed_fabric.loopback || (lib.hasPrefix "rf" name && lib.stringLength name == 15)
@@ -1891,8 +1889,6 @@ in {
         adjacencyCount = 2;
         noDatapathMode = true;
         routeExchange = "local-router";
-        internalLoadBalancer = true;
-        nodePort = true;
         interfacesKeyedByLinuxName = true;
         directRoutingDeviceNamesInterface = true;
         directRoutingDeviceIsStableLoopback = true;

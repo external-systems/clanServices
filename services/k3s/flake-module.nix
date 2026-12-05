@@ -122,11 +122,6 @@ in rec {
       imports = [./tests/vm/clustermesh.nix];
       inherit clan;
     };
-    # ClusterMesh with node-port exposure (D60), native routing.
-    k3s-clustermesh-nodeport = {
-      imports = [./tests/vm/clustermesh-nodeport.nix];
-      inherit clan;
-    };
     k3s-clustermesh-selective = {
       imports = [./tests/vm/clustermesh-selective.nix];
       inherit clan;

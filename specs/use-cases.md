@@ -94,7 +94,7 @@ It is not a raw throughput number.
 | T8 | The fabric border (upstream BGP peers, owned prefixes, transit tunnel) | Deleted. Part 2 removes the code and DP-F6 to DP-F8. |
 | T9 | "Kubernetes off" mode | **Dropped** (owner, 2026-11-30, after probe 22): not needed, adds complexity. No kube or fabric role is scoped by mode on a cluster member; N4 stays as it is. Part 2 removes the `everyMode = null` idea and builds nothing for it. |
 | T10 | Scrape allowance (UC6) | A typed list of source machine and ports, rendered into the firewall matrix and the pod guards. No blanket `admin`. |
-| T11 | `mesh.exposure = external-load-balancer` | Deleted. ClusterMesh is reached on a private fabric address (or node ports). |
+| T11 | `mesh.exposure = external-load-balancer` | Deleted. ClusterMesh is reached on a private fabric address only (D83). |
 | T12 | Dual WAN | Not now. Needed later for an office site with two carriers: G16 and G17 stay `planned`. The `gateway-dual-wan` suite is deleted (git keeps it: `lib/gateway/tests/vm/dual-wan.nix` at `07b4427`). |
 | T13 | Steam Deck `developer` mode | IfState with iwd. |
 

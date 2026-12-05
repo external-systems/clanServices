@@ -83,15 +83,5 @@ in {
         description = "Daemon-neutral route-exchange profile; the schema is open, while consumers reject profiles without a validated implementation.";
       };
     };
-    internalLoadBalancer = lib.mkOption {
-      type = t.bool;
-      default = false;
-      description = "Whether the transport exposes the internal LoadBalancer capability.";
-    };
-    nodePort = lib.mkOption {
-      type = t.bool;
-      default = false;
-      description = "Whether the transport exposes the NodePort capability.";
-    };
   };
 }

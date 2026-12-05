@@ -23,8 +23,8 @@ What the tests must prove and how to run them. The human page is
   step and nothing to commit.
 - k3s and rke2 suites that test one contract share a body in
   `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join`, `ha`,
-  `data-plane`, `hostile`, `clustermesh`, `clustermesh-nodeport`,
-  `external`, `selective`). The files in `services/{k3s,rke2}/tests/vm/`
+  `data-plane`, `hostile`, `clustermesh`, `selective`, `edge`,
+  `host-services`). The files in `services/{k3s,rke2}/tests/vm/`
   are thin wrappers. A distro difference is an explicit `distro` branch.
 - Shared fixtures are in `tests/`: `ifstate-vm.nix`, `ifstate-noop.nix`,
   `headscale-vm.nix`, `wifi-ap.nix`.
@@ -137,7 +137,6 @@ Source of this list: the `clanTests` registrations. A suite name is a
 | `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, Service fronts by source, tokens with the CA pin, Pod Security (D74, D76, D78) |
 | `<distro>-data-plane` | Native pod routes, multi-pool, Node IPAM, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, the floating blackhole window, iptables-nft and no kube-proxy rules, the `::1` session, a foreign router |
 | `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes |
-| `<distro>-clustermesh-nodeport` | `node-port` exposure with source ranges (H22) |
 | `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves |
 | `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
 | `k3s-frr-failure` | A killed bgpd recovers; a rejected FRR config is refused at reload; a deploy reloads; a full restart (D72) |
