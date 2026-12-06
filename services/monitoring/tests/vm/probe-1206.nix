@@ -91,7 +91,14 @@
     })
   ];
   rke2ImageLink = image: "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf image)} - - - - ${image}";
-  images = pkgs: [(busyboxImage pkgs)] ++ hubbleImages pkgs;
+  nftImage = pkgs:
+    pkgs.dockerTools.buildImage {
+      name = "nfttool";
+      tag = "probe";
+      copyToRoot = [pkgs.nftables pkgs.busybox];
+      config.Entrypoint = ["/bin/sleep" "infinity"];
+    };
+  images = pkgs: [(busyboxImage pkgs) (nftImage pkgs)] ++ hubbleImages pkgs;
 
   # The Hubble objects of the pinned chart (1.20.5), rendered with
   # supplied certificates (existingSecret), Relay and UI on.
@@ -377,6 +384,27 @@
       ];
     };
   };
+  # a pod that may set marks in its own netns (NET_ADMIN)
+  forger = builtins.toJSON {
+    apiVersion = "v1";
+    kind = "Pod";
+    metadata = {
+      name = "forger";
+      namespace = "default";
+      labels.app = "forger";
+    };
+    spec = {
+      nodeName = "beta";
+      terminationGracePeriodSeconds = 1;
+      containers = [
+        {
+          name = "main";
+          image = "nfttool:probe";
+          securityContext.capabilities.add = ["NET_ADMIN"];
+        }
+      ];
+    };
+  };
   # tier B: the monitoring host's identity, metrics only
   metricsRbac = builtins.toJSON {
     apiVersion = "v1";
@@ -513,6 +541,20 @@ in {
     };
   in {
     alpha = {pkgs, ...}: {
+      services.prometheus.exporters = {
+        frr = {
+          enable = true;
+          listenAddress = "127.0.0.1";
+        };
+        wireguard = {
+          enable = true;
+          listenAddress = "127.0.0.1";
+        };
+        systemd = {
+          enable = true;
+          listenAddress = "127.0.0.1";
+        };
+      };
       imports = [
         (clusterNode "alpha" (
           if k3s
@@ -527,6 +569,7 @@ in {
           "probe/hubble-config.json".text = hubbleConfig;
           "probe/hubble-ds.json".text = hubbleDaemonSet;
           "probe/metrics-rbac.json".text = metricsRbac;
+          "probe/forger.json".text = forger;
         }
         // lib.mapAttrs' (name: text: lib.nameValuePair "probe/cnp-${name}.json" {inherit text;}) policies;
     };
@@ -673,76 +716,113 @@ in {
         observe("P2 the monitoring host reaches 4244 / 9965 / 9963 / 9964 on alpha?", mon, " ; ".join(f"echo {p}: $(curl -s -m 4 -o /dev/null -w '%{{http_code}}' http://{fabric['alpha']['ipv4']}:{p}/metrics)" for p in (4244, 9965, 9962, 9963, 9964)))
         print("PROBE_HUBBLE_OK")
 
-    with subtest("P8 why L7 redirects fail: lift one layer at a time"):
-        alpha.succeed(f"{KUBECTL} run near --image=busybox:1.36.1 --labels=app=client --overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"terminationGracePeriodSeconds\":1}}}}' -- sleep infinity")
-        alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/near --timeout=30s", timeout=300)
+    with subtest("P9 the exact proxy-mark exemption, a forged mark, availability, resources, metrics, exporters"):
         web4 = pod_ip("web", 4)
         web6 = pod_ip("web", 6)
         dns = alpha.succeed(f"{KUBECTL} -n kube-system get svc kube-dns -o jsonpath='{{.spec.clusterIP}}'").strip()
+        alpha.succeed(f"{KUBECTL} run near --image=busybox:1.36.1 --labels=app=client --overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"terminationGracePeriodSeconds\":1}}}}' -- sleep infinity")
+        alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/near --timeout=30s", timeout=300)
+        # log every proxy-marked packet once per interface (prerouting and input)
         for node in (alpha, beta):
-            observe(f"P8 ip rules and proxy tables on {node.name}", node, "ip rule; ip -6 rule; ip route show table 2004; ip route show table 2005; ip -6 route show table 2004")
-            observe(f"P8 TPROXY rules on {node.name}", node, "nft list ruleset | grep -n -i -B3 -A3 tproxy | head -80")
-            observe(f"P8 nft tables on {node.name}", node, "nft list tables")
-            observe(f"P8 rp_filter on {node.name}", node, "sysctl -a 2>/dev/null | grep -E '\\.rp_filter' | grep -v ' = 0$' | head -20")
+            node.succeed(
+                "nft add table inet probe;"
+                "nft 'add chain inet probe pre { type filter hook prerouting priority -500; }';"
+                "nft 'add chain inet probe inp { type filter hook input priority -500; }';"
+                "nft add rule inet probe pre meta mark and 0x00000f00 '{ 0x00000200, 0x00000a00, 0x00000b00 }' limit rate 20/minute log prefix '\"probe-pre \"' flags all;"
+                "nft add rule inet probe inp meta mark and 0x00000f00 '{ 0x00000200, 0x00000a00, 0x00000b00 }' limit rate 20/minute log prefix '\"probe-inp \"' flags all"
+            )
         apply_policy("web-l7")
         apply_policy("client-dns")
-        def attempt(level):
-            for node in (alpha, beta):
-                node.succeed("nft list ruleset > /tmp/nft-before")
-            pods = {}
-            for node in ("alpha", "beta"):
-                pods[node] = agent_pod(node)
-                alpha.execute(f"sh -c 'timeout 20 {KUBECTL} -n kube-system exec {pods[node]} -c cilium-agent -- cilium-dbg monitor --type drop --type l7 --type policy-verdict > /tmp/monitor-{node}.txt 2>&1 &'")
-            time.sleep(3)
+        def l7_round(level):
             results = {}
             for who in ("client", "near"):
                 for ip in (web4, web6):
                     for path in ("/ok", "/deny"):
                         status, seconds, out = fetch(who, ip, path, timeout=6)
-                        results[f"{who} {path} {'v6' if ':' in ip else 'v4'}"] = f"rc={status} {seconds}s {out.splitlines()[-1] if out else '-'}"
+                        results[f"{who} {path} {'v6' if ':' in ip else 'v4'}"] = f"rc={status} {seconds}s"
                 status, out = kexec(who, f"nslookup web.default.svc.cluster.local {dns}", timeout=20)
-                results[f"{who} dns web"] = f"rc={status} {out.splitlines()[-1] if out else '-'}"
+                results[f"{who} dns web"] = f"rc={status}"
                 status, out = kexec(who, f"nslookup kubernetes.default.svc.cluster.local {dns}", timeout=20)
-                results[f"{who} dns kubernetes (not allowed)"] = f"rc={status} {out.splitlines()[-1] if out else '-'}"
-            finding(f"P8 {level}: results", "\n" + "\n".join(f"  {key}: {value}" for key, value in results.items()))
-            time.sleep(18)
-            for node in ("alpha", "beta"):
-                observe(f"P8 {level}: cilium monitor on {node}", alpha, f"grep -v -E '^(Listening|Press)' /tmp/monitor-{node}.txt | head -40")
+                results[f"{who} dns kubernetes (refused expected)"] = f"rc={status} {out.splitlines()[-1] if out else '-'}"
+            finding(f"P9 {level}", "\n" + "\n".join(f"  {key}: {value}" for key, value in results.items()))
+            return results
+        def exemptions(rules, tag):
             for node in (alpha, beta):
-                observe(f"P8 {level}: nft counters that moved on {node.name}", node, "nft list ruleset > /tmp/nft-after; diff /tmp/nft-before /tmp/nft-after | grep -E '^[<>]' | head -40")
-            observe(f"P8 {level}: Envoy on alpha", alpha, f"{KUBECTL} -n kube-system logs $({KUBECTL} -n kube-system get pod -l k8s-app=cilium-envoy --field-selector spec.nodeName=alpha -o name) --tail=15")
-        attempt("L0 as rendered")
-        marks = "{ 0x00000200, 0x00000a00, 0x00000b00 }"
+                for chain, rule in rules:
+                    node.succeed(f"nft insert rule inet nixos-fw {chain} {rule} counter accept comment {tag}")
+        def drop_exemptions(tag):
+            for node in (alpha, beta):
+                node.succeed(f"for chain in rpfilter input; do for h in $(nft -a list chain inet nixos-fw $chain | grep 'comment \"{tag}\"' | sed 's/.*# handle //'); do nft delete rule inet nixos-fw $chain handle $h; done; done")
+        def counters(tag):
+            for node in (alpha, beta):
+                observe(f"P9 counters {tag} on {node.name}", node, f"nft list chain inet nixos-fw rpfilter | grep {tag}; nft list chain inet nixos-fw input | grep {tag}")
+        narrow = [("rpfilter", "meta mark and 0x00000f00 == 0x00000200 socket transparent 1"), ("input", "meta mark and 0x00000f00 == 0x00000200 socket transparent 1")]
+        exemptions(narrow, "narrow")
+        l7_round("N1 both chains: mark 0x200 AND socket transparent")
+        counters("narrow")
         for node in (alpha, beta):
-            observe(f"P8 the rpfilter chain on {node.name}", node, "nft list chain inet nixos-fw rpfilter")
-            observe(f"P8 exempt Cilium's proxy marks from rpfilter on {node.name}", node, f"nft insert rule inet nixos-fw rpfilter meta mark and 0x00000f00 == {marks} counter accept comment probe-proxy-mark")
-        attempt("L1 rpfilter exempts the proxy marks")
+            observe(f"P9 the kernel log of proxy-marked packets on {node.name}", node, "journalctl -k --no-pager -o cat | grep -E 'probe-(pre|inp)' | sed -E 's/(MACSRC|MACDST|MACPROTO|LEN|TOS|PREC|TTL|ID|WINDOW|RES|URGP|OPT \\([0-9A-F]*\\))=?[^ ]* ?//g' | sort | uniq -c | sort -rn | head -30")
+        drop_exemptions("narrow")
+        broad = [("rpfilter", "meta mark and 0x00000f00 == { 0x00000200, 0x00000a00, 0x00000b00 }"), ("input", "meta mark and 0x00000f00 == 0x00000200")]
+        # forged mark: does a pod's own mark reach the host, and does an exemption let it in?
+        observe("P9 the forger pod is admitted (NET_ADMIN)", alpha, f"{KUBECTL} apply -f /etc/probe/forger.json && {KUBECTL} wait --for=condition=Ready pod/forger --timeout=120s")
+        forged = kexec("forger", "sh -c 'nft add table ip t && nft add chain ip t o \"{ type route hook output priority 0; }\" && nft add rule ip t o meta mark set 0x200 && nft add table ip6 t && nft add chain ip6 t o \"{ type route hook output priority 0; }\" && nft add rule ip6 t o meta mark set 0x200 && nft list ruleset'", timeout=30)
+        finding("P9 the forger marks its own packets 0x200", f"rc={forged[0]} {forged[1][-300:]}")
+        def forge_round(level):
+            out = {}
+            for node in ("beta", "alpha"):
+                for port in (10250, 9963):
+                    status, text = kexec("forger", f"nc -z -w 3 {fabric[node]['ipv4']} {port}", timeout=20)
+                    out[f"forger -> {node}:{port}"] = "OPEN" if status == 0 else "closed"
+            finding(f"P9 forged mark, {level}", out)
+            for node in (alpha, beta):
+                observe(f"P9 forged mark, {level}: logged on {node.name}", node, "journalctl -k --no-pager -o cat | grep -E 'probe-(pre|inp)' | grep -E 'DPT=(10250|9963)' | tail -4")
+        forge_round("no exemption")
+        exemptions(narrow, "narrow")
+        forge_round("narrow exemption")
+        drop_exemptions("narrow")
+        exemptions(broad, "broad")
+        forge_round("broad exemption")
+        drop_exemptions("broad")
+        exemptions(narrow, "narrow")
+        # availability: DNS across an agent restart, HTTP across an Envoy restart
+        def loop(pod, cmd, seconds, action, action_at=5):
+            alpha.succeed(f"sh -c '{KUBECTL} exec {pod} -- sh -c \"end=\\$((\\$(date +%s)+{seconds})); ok=0; bad=0; while [ \\$(date +%s) -lt \\$end ]; do if {cmd} >/dev/null 2>&1; then ok=\\$((ok+1)); else bad=\\$((bad+1)); echo bad \\$(date +%s); fi; sleep 0.2; done; echo ok=\\$ok bad=\\$bad\" > /tmp/loop-{pod}.txt 2>&1 &'")
+            time.sleep(action_at)
+            alpha.execute(action)
+            time.sleep(seconds - action_at + 8)
+            observe(f"P9 loop in {pod} ({cmd})", alpha, f"cat /tmp/loop-{pod}.txt | tail -25")
+        loop("client", f"nslookup web.default.svc.cluster.local {dns}", 70, f"{KUBECTL} -n kube-system delete pod {agent_pod('beta')} --wait=false")
+        wait_ready(limit=300)
+        loop("near", f"wget -q -T 2 -O /dev/null http://{web4}:8080/ok", 60, f"{KUBECTL} -n kube-system delete pod $({KUBECTL} -n kube-system get pod -l k8s-app=cilium-envoy --field-selector spec.nodeName=alpha -o name) --wait=false")
+        alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system rollout status ds/cilium-envoy --timeout=5s", timeout=300)
+        # resources at rest and under L7 load
         for node in (alpha, beta):
-            observe(f"P8 the exemption's counter on {node.name}", node, "nft list chain inet nixos-fw rpfilter | grep probe-proxy-mark")
-            observe(f"P8 also accept the proxy mark in the firewall input on {node.name}", node, "nft insert rule inet nixos-fw input meta mark and 0x00000f00 == 0x00000200 counter accept comment probe-proxy-input")
-        attempt("L2 rpfilter exemption + input accepts the proxy mark")
-        for node in (alpha, beta):
-            observe(f"P8 counters of both exemptions on {node.name}", node, "nft list ruleset | grep -E 'probe-proxy-(mark|input)'")
-        status, out = dbg("alpha", "hubble observe --last 40 --protocol http -o compact")
-        finding("P8 Hubble HTTP flows on alpha", "\n" + out[-3000:])
-        status, out = dbg("beta", "hubble observe --last 30 --protocol dns -o compact")
-        finding("P8 Hubble DNS flows on beta", "\n" + out[-2500:])
-        status, out = fetch("client", web4, "/ok?token=secret123", timeout=6)[0], ""
-        status, out = dbg("alpha", "hubble observe --last 5 --protocol http -o json")
-        finding("P8 Hubble keeps no URL query value (redaction)", f"secret123 in flows: {'secret123' in out}; sample: {out[-600:]}")
-        delete_policy("web-l7")
-        delete_policy("client-dns")
-        bw4 = pod_ip("bw", 4)
-        for name in ("bw-dns", "bw-http", "bw-ingress-http"):
-            apply_policy(name)
-            status, listing = dbg("beta", "cilium-dbg bpf bandwidth list")
-            egress = fetch("web", bw4, "/big")
-            ingress = fetch("bw", web4, "/big")
-            finding(f"P8 bandwidth with {name}", f"list:\n{listing}\n  web <- bw (bw egress): rc={egress[0]} {egress[1]} s\n  bw <- web (bw ingress): rc={ingress[0]} {ingress[1]} s")
-            status, out = kexec("bw", f"nslookup web.default.svc.cluster.local {dns}", timeout=20)
-            finding(f"P8 bw resolves under {name}", f"rc={status} {out.splitlines()[-1] if out else '-'}")
-            delete_policy(name)
-        print("PROBE_L7_DIAG_OK")
+            observe(f"P9 RSS at rest on {node.name}", node, "ps -eo rss,comm | grep -E 'cilium-envoy|cilium-agent|cilium-operator|hubble' | sort -k2")
+        alpha.execute(f"timeout 60 {KUBECTL} exec near -- sh -c 'i=0; while [ $i -lt 2000 ]; do wget -q -T 2 -O /dev/null http://{web4}:8080/ok; i=$((i+1)); done'")
+        observe("P9 RSS after 2000 L7 requests on alpha", alpha, "ps -eo rss,pcpu,comm | grep -E 'cilium-envoy|cilium-agent' | sort -k3")
+        # Hubble metrics cardinality, with and without IP labels
+        observe("P9 Hubble series with IP labels (alpha)", alpha, f"curl -s http://{fabric['alpha']['ipv4']}:9965/metrics | grep -v '^#' | wc -l; curl -s http://{fabric['alpha']['ipv4']}:9965/metrics | grep -c '^hubble_http'")
+        alpha.succeed(f"{KUBECTL} -n kube-system patch cm cilium-config --type merge -p '{{\"data\":{{\"hubble-metrics\":\"dns drop tcp flow icmp httpV2:exemplars=true;labelsContext=source_namespace,source_workload,destination_namespace,destination_workload,traffic_direction\"}}}}'")
+        alpha.succeed(f"{KUBECTL} -n kube-system rollout restart ds/cilium")
+        wait_ready(limit=300)
+        alpha.execute(f"timeout 60 {KUBECTL} exec near -- sh -c 'i=0; while [ $i -lt 2000 ]; do wget -q -T 2 -O /dev/null http://{web4}:8080/ok; i=$((i+1)); done'")
+        alpha.execute(f"timeout 60 {KUBECTL} exec client -- sh -c 'i=0; while [ $i -lt 300 ]; do wget -q -T 2 -O /dev/null http://{web4}:8080/ok; i=$((i+1)); done'")
+        observe("P9 Hubble series with workload labels only (alpha)", alpha, f"curl -s http://{fabric['alpha']['ipv4']}:9965/metrics | grep -v '^#' | wc -l; curl -s http://{fabric['alpha']['ipv4']}:9965/metrics | grep -c '^hubble_http'")
+        # tier A exporters
+        for port, name in ((9342, "frr"), (9586, "wireguard"), (9558, "systemd")):
+            observe(f"P9 the {name} exporter", alpha, f"systemctl is-active prometheus-{name}-exporter; curl -s -m 5 http://127.0.0.1:{port}/metrics | grep -v '^#' | wc -l; curl -s -m 5 http://127.0.0.1:{port}/metrics | grep -v '^#' | grep -E '^(frr_bgp_peer_state|frr_bfd|wireguard_latest_handshake|wireguard_peer|systemd_unit_state)' | head -4")
+            observe(f"P9 the {name} exporter journal", alpha, f"journalctl -u prometheus-{name}-exporter --no-pager -n 6 -o cat")
+        # the kubelet's address, waited for properly
+        beta.succeed(f"mkdir -p /etc/rancher/{DISTRO}/config.yaml.d && printf 'kubelet-arg:\\n  - \"address={fabric['beta']['ipv4']}\"\\n' > /etc/rancher/{DISTRO}/config.yaml.d/99-probe.yaml")
+        beta.execute(f"timeout 300 systemctl restart {AGENT_UNIT}.service")
+        got = seconds_until(beta, "ss -tlnH | grep -E ':10250 '", limit=240)
+        finding("P9 kubelet address = fabric IPv4: 10250 back after (s)", got)
+        observe("P9 beta's kubelet listeners", beta, "ss -tlnpH | grep -E ':(10250|10248) '")
+        time.sleep(20)
+        observe("P9 logs and exec to a pod on beta", alpha, f"{KUBECTL} logs client --tail=1; {KUBECTL} exec client -- true && echo exec-ok")
+        observe("P9 kubelet metrics over the fabric IPv6 with the address set", alpha, f"curl -s -m 5 -k -o /dev/null -w '%{{http_code}}' https://[{fabric['beta']['ipv6']}]:10250/healthz")
+        print("PROBE_P9_OK")
 
     if RUN_ALL:
         with subtest("P3 bandwidth limits with and without L7 rules"):
