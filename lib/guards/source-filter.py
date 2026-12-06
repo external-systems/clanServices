@@ -10,7 +10,9 @@ filter (lib/guards/source-filter.bpf.c, DP-S1, DP-S5).
                                              link that exists
     clan-source-filter hits                  the hit counter of each entry
                                              (a guarded destination ends
-                                             with `guarded`)
+                                             with `guarded`, a link that
+                                             admits only some destinations
+                                             with `admit`)
 
 The config: {"object": path, "links": [names], "deny": [cidrs],
 "allow": {link: [cidrs]}, "guard": {"links": [names], "destinations":
@@ -19,12 +21,15 @@ The config: {"object": path, "links": [names], "deny": [cidrs],
 The guard holds on every link the program is on (`links` and
 `guard.links`): a packet to `guard.destinations` passes only from
 `guard.sources`. A link only in `guard.links` is inside: the deny sets
-do not apply there.
+do not apply there. `admit` ({link: [cidrs]}, links of `links` only)
+names the only destinations a link takes: any other is dropped and
+counted on the link (DP-F26).
 
 State lives in bpffs under /sys/fs/bpf/clan-source-filter: the pinned
 program (`prog/clan_src_filter`) and its maps (`maps/deny4`,
 `maps/deny6`, `maps/allow4`, `maps/allow6`, `maps/gdst4`, `maps/gdst6`,
-`maps/gsrc4`, `maps/gsrc6`, `maps/inside`). A new program object
+`maps/gsrc4`, `maps/gsrc6`, `maps/admit4`, `maps/admit6`,
+`maps/admitting`, `maps/inside`). A new program object
 replaces the old one link by link (attach the new one first, then
 detach the old one), and keeps the maps. A link that left the config is
 detached. An entry that stays keeps its counter.
@@ -149,7 +154,7 @@ def link_key_of(link, network):
     return (32 + network.prefixlen).to_bytes(4, sys.byteorder) + socket.if_nametoindex(link).to_bytes(4, sys.byteorder) + network.network_address.packed
 
 
-MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "inside")
+MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "inside")
 
 
 def map_args():
@@ -284,6 +289,12 @@ def apply(config):
     sync_map(f"{MAPS}/gdst6", {key_of(n) for n in guarded if n.version == 6})
     sync_map(f"{MAPS}/gsrc4", {key_of(n) for n in sources if n.version == 4})
     sync_map(f"{MAPS}/gsrc6", {key_of(n) for n in sources if n.version == 6})
+    # the admitted destinations, by the links' indexes of now; a link
+    # enters `admitting` only with its entries in place
+    admitted = [(link, ipaddress.ip_network(cidr, strict=False)) for link, cidrs in config.get("admit", {}).items() if link in config["links"] and present(link) for cidr in cidrs]
+    sync_map(f"{MAPS}/admit4", {link_key_of(link, n) for link, n in admitted if n.version == 4})
+    sync_map(f"{MAPS}/admit6", {link_key_of(link, n) for link, n in admitted if n.version == 6})
+    sync_map(f"{MAPS}/admitting", {socket.if_nametoindex(link).to_bytes(4, sys.byteorder) for link in config.get("admit", {}) if link in config["links"] and present(link)})
     sync_map(f"{MAPS}/inside", {socket.if_nametoindex(link).to_bytes(4, sys.byteorder) for link in guard.get("links", []) if link not in config["links"] and present(link)})
 
     ours = prog_id(PROG)
@@ -343,6 +354,16 @@ def hits():
             address = ipaddress.ip_address(raw[4:4 + size])
             suffix = " guarded" if family.startswith("gdst") else ""
             print(f"{address}/{int.from_bytes(raw[:4], sys.byteorder)} {count}{suffix}")
+    done = bpftool("-j", "map", "dump", "pinned", f"{MAPS}/admitting")
+    for entry in json.loads(done.stdout or "[]"):
+        index = int.from_bytes(bytes(int(byte, 16) for byte in entry["key"]), sys.byteorder)
+        value = entry["value"]
+        count = int.from_bytes(bytes(int(byte, 16) for byte in value), sys.byteorder) if isinstance(value, list) else int(value)
+        try:
+            name = socket.if_indextoname(index)
+        except OSError:
+            name = f"ifindex {index}"
+        print(f"{name} {count} admit")
 
 
 def main():

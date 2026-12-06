@@ -1187,26 +1187,35 @@
           };
           clan._networkFacts.forwarding = lib.mkIf isBorder true;
 
-          clanServices.guards = lib.mkIf isBorder {
-            enable = true;
-            tables = ["inet edge"];
-            forward = {
-              groups = {
-                edge-uplink = [settings.uplink];
-                edge-tunnels = eoNames;
+          clanServices.guards = lib.mkMerge [
+            # DP-F26: a backend's edge tunnel, and the self link's
+            # backend end, take the entry addresses and their own
+            # addresses only, ahead of Cilium: a packet sent into a tunnel
+            # to a pod's own address never reaches the pod, labelled for
+            # the outside or not. IPv6 link-local and multicast stay open
+            # for the link. The kube guards put the filter on these links.
+            {sourceFilter.admit = lib.listToAttrs (map (p: lib.nameValuePair p.ei (entryRanges ++ ["${p.backend4}/32" "${p.backend6}/128" "fe80::/10" "ff00::/8"])) backendPairs);}
+            (lib.mkIf isBorder {
+              enable = true;
+              tables = ["inet edge"];
+              forward = {
+                groups = {
+                  edge-uplink = [settings.uplink];
+                  edge-tunnels = eoNames;
+                };
+                allow = [
+                  {
+                    from = "edge-uplink";
+                    to = "edge-tunnels";
+                  }
+                  {
+                    from = "edge-tunnels";
+                    to = "edge-uplink";
+                  }
+                ];
               };
-              allow = [
-                {
-                  from = "edge-uplink";
-                  to = "edge-tunnels";
-                }
-                {
-                  from = "edge-tunnels";
-                  to = "edge-uplink";
-                }
-              ];
-            };
-          };
+            })
+          ];
 
           environment.systemPackages = lib.optional isBorder entryTool;
 

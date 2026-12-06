@@ -17,6 +17,11 @@
 // its own address. A link marked inside (a fabric link) skips the
 // source deny sets: its senders are inside by definition.
 //
+// A link may also admit only some destinations (DP-F26): on such a link
+// a packet to any other destination is dropped and counted on the link.
+// An edge tunnel carries outside sources to entry addresses only; Cilium
+// would hand a packet to a pod's own address straight to the pod.
+//
 // The address is read relative to the NETWORK header, so one program
 // fits a link with an Ethernet header and a link without one (WireGuard).
 // Each deny and each guarded destination entry counts its hits (DP-H2).
@@ -110,6 +115,28 @@ struct {
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 4096);
 } gsrc6 SEC(".maps");
+/* the admitted destinations of a link (key: index, then address), and
+ * the links that admit only those, by index (value: the drop count) */
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__type(key, struct linkkey4);
+	__type(value, __u64);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1024);
+} admit4 SEC(".maps");
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__type(key, struct linkkey6);
+	__type(value, __u64);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1024);
+} admit6 SEC(".maps");
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, __u32);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} admitting SEC(".maps");
 /* links whose senders are inside (no source deny), by index */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -138,6 +165,14 @@ int clan_src_filter(struct __sk_buff *skb)
 			__sync_fetch_and_add(hits, 1);
 			return TCX_DROP;
 		}
+		hits = bpf_map_lookup_elem(&admitting, &ifindex);
+		if (hits) {
+			own.addr = dst.addr;
+			if (!bpf_map_lookup_elem(&admit4, &own)) {
+				__sync_fetch_and_add(hits, 1);
+				return TCX_DROP;
+			}
+		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
 		own.addr = key.addr;
@@ -157,6 +192,14 @@ int clan_src_filter(struct __sk_buff *skb)
 		if (hits && !bpf_map_lookup_elem(&gsrc6, &key)) {
 			__sync_fetch_and_add(hits, 1);
 			return TCX_DROP;
+		}
+		hits = bpf_map_lookup_elem(&admitting, &ifindex);
+		if (hits) {
+			__builtin_memcpy(own.addr, dst.addr, 16);
+			if (!bpf_map_lookup_elem(&admit6, &own)) {
+				__sync_fetch_and_add(hits, 1);
+				return TCX_DROP;
+			}
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;

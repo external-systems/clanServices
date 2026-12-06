@@ -92,14 +92,16 @@
     }
   '';
 
-  filterOn = cfg.sourceFilter.links != [] || cfg.sourceFilter.guard.links != [];
+  filterOn = filterSets.links != [] || cfg.sourceFilter.guard.links != [];
   filterObject = pkgs.runCommand "clan-source-filter.o" {nativeBuildInputs = [pkgs.llvmPackages.clang-unwrapped];} ''
     clang -O2 -g -target bpf -I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include -c ${./source-filter.bpf.c} -o $out
   '';
   filterSets = {
-    links = lib.unique cfg.sourceFilter.links;
+    # a link with an admit list is an outside link: the filter is on it
+    links = lib.unique (cfg.sourceFilter.links ++ builtins.attrNames cfg.sourceFilter.admit);
     deny = lib.unique cfg.sourceFilter.deny;
     allow = lib.mapAttrs (_: lib.unique) (lib.filterAttrs (link: _: lib.elem link cfg.sourceFilter.links) cfg.sourceFilter.allow);
+    admit = lib.mapAttrs (_: lib.unique) cfg.sourceFilter.admit;
     guard = {
       links = lib.unique cfg.sourceFilter.guard.links;
       destinations = lib.unique cfg.sourceFilter.guard.destinations;
@@ -274,6 +276,20 @@ in {
       '';
     };
 
+    sourceFilter.admit = mkOption {
+      type = types.attrsOf (types.listOf types.str);
+      default = {};
+      example = {"ei-0123456789" = ["203.0.113.10/32" "10.250.0.1/32"];};
+      description = ''
+        Per link: the only destinations the link takes (CIDRs, both
+        families). The filter is attached to the link (it joins `links`).
+        Any other destination is dropped and counted on the link, ahead
+        of Cilium, which would hand a packet to a pod's
+        own address straight to the pod (an edge tunnel carries outside
+        sources to entry addresses only, DP-F26).
+      '';
+    };
+
     # The destination guard (DP-K1, DP-F21): part of the same program, so
     # it runs ahead of Cilium too.
     sourceFilter.guard = {
@@ -354,6 +370,10 @@ in {
         message = "clanServices.guards: forward.allow names a group that forward.groups does not define: ${
           lib.concatStringsSep ", " (lib.unique (lib.concatMap (pair: lib.filter (name: !(cfg.forward.groups ? ${name})) [pair.from pair.to]) cfg.forward.allow))
         }";
+      }
+      {
+        assertion = lib.all (cidrs: cidrs != []) (builtins.attrValues cfg.sourceFilter.admit);
+        message = "clanServices.guards: a link in sourceFilter.admit has no destinations: it would take nothing";
       }
       {
         assertion = cfg.sourceFilter.links == [] || cfg.sourceFilter.deny != [];

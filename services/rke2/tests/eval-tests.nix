@@ -663,6 +663,7 @@ in {
       };
       pairs = ["pods-pods" "pods-fabric" "fabric-pods" "pods-outside"];
       filter = {
+        admit = {};
         allow = {};
         # the members, then the pod CIDRs: no outside sender may claim them
         deny = ["10.42.0.1/32" "fd10:42::1/128" "10.42.0.2/32" "fd10:42::2/128" "10.42.0.3/32" "fd10:42::3/128" "10.1.0.0/16" "fd10:1::/56"];

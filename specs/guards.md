@@ -36,13 +36,14 @@ words: `planned`, `built`, `proven`.
 | `sourceFilter.links` | `[]` | Exact link names the filter is attached to |
 | `sourceFilter.deny` | `[]` | CIDRs no sender on those links may claim |
 | `sourceFilter.allow.<link>` | `{}` | CIDRs that are at home on that one link and pass there |
+| `sourceFilter.admit.<link>` | `{}` | The only destinations that link takes (CIDRs); every other one is dropped and counted on the link. The filter is attached to the link (DP-F26) |
 
 What stays open in a lockdown is no option: every port sshd listens on
 (`services.openssh.ports` and the ports of its `listenAddresses`), the
 deploy path.
 
 Evaluation errors: a pair that names an undefined group; links to
-filter with an empty deny set.
+filter with an empty deny set; an empty admit list.
 
 ## 3. The forward table
 
@@ -77,9 +78,15 @@ fabric, but not the WAN to the fabric.
   link (`prepend`), so it runs ahead of Cilium's programs.
 - It reads the source address relative to the network header. One
   program fits a link with an Ethernet header and a WireGuard link.
-- Lookup order: the link's own allow set (by link index), then the
-  deny set. A hit in the allow set passes. A hit in the deny set is
-  dropped and counted per entry.
+- Lookup order: the destination guard; then, on a link with an admit
+  list, the destination: one outside the list is dropped and counted on
+  the link (`hits` prints `<link> <count> admit`); then the link's own
+  allow set (by link index), then the deny set. A hit in the allow set
+  passes. A hit in the deny set is dropped and counted per entry.
+- The admit list exists because Cilium hands a packet for a local pod's
+  own address straight to the pod, ahead of netfilter: an edge tunnel
+  (`ei-*`, and the self link's backend end) admits the entry addresses,
+  its own addresses, IPv6 link-local and multicast only (DP-F26).
 - `clan-source-filter apply` loads the program once, makes the sets
   equal the configuration (an entry that stays keeps its counter) and
   attaches the program on every configured link that exists. A new

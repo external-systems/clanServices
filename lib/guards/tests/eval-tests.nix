@@ -204,19 +204,28 @@ in {
           eth1 = ["10.1.9.0/24"];
           eth9 = ["10.1.8.0/24"];
         };
+        admit = {
+          eth1 = ["203.0.113.10/32" "203.0.113.10/32" "fe80::/10"];
+          # a link named only here is filtered too
+          eth2 = ["198.51.100.1/32"];
+        };
       };
     };
     inherit (config.clanServices.guards.rendered) filter;
   in {
     expr = {
-      inherit (filter) links deny allow;
+      inherit (filter) links deny allow admit;
       unit = config.systemd.services ? clan-source-filter;
       first = lib.elem "network-pre.target" config.systemd.services.clan-source-filter.after;
     };
     expected = {
-      links = ["eth1"];
+      links = ["eth1" "eth2"];
       deny = ["10.1.0.0/16" "fd10:1::/56"];
       allow.eth1 = ["10.1.9.0/24"];
+      admit = {
+        eth1 = ["203.0.113.10/32" "fe80::/10"];
+        eth2 = ["198.51.100.1/32"];
+      };
       unit = true;
       first = true;
     };
@@ -263,11 +272,20 @@ in {
         forward.groups.pods = ["lxc*"];
       });
       filterWithoutDeny = failed (eval {sourceFilter.links = ["eth1"];});
+      # DP-F26: an empty admit list would take nothing
+      admitEmpty = failed (eval {
+        sourceFilter = {
+          links = ["eth1"];
+          deny = ["10.1.0.0/16"];
+          admit.eth1 = [];
+        };
+      });
       fine = failed base;
     };
     expected = {
       undefinedGroup = ["clanServices.guards: forward.allow names a group that forward.groups does not define: nowhere"];
       filterWithoutDeny = ["clanServices.guards: sourceFilter.links is set and sourceFilter.deny is empty: the filter would drop nothing"];
+      admitEmpty = ["clanServices.guards: a link in sourceFilter.admit has no destinations: it would take nothing"];
       fine = [];
     };
   };

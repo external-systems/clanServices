@@ -30,6 +30,10 @@ a pod, a cluster member or a fabric machine.
 - It works the same on an Ethernet link and on a WireGuard link.
 - A link may have its own allow list: a router's zone sends from its
   own range on its own link, and nowhere else.
+- A link may also take only some destinations (its admit list). An
+  edge tunnel takes the entry addresses and its own addresses only.
+  Cilium would hand a packet for a pod's own address straight to the
+  pod, before the firewall sees it.
 - `clan-source-filter hits` shows how many packets each entry dropped.
 - Two runs of `clan-source-filter apply` never collide: they take
   turns. A run that crashed halfway leaves nothing that blocks the next

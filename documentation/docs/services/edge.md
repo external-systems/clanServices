@@ -75,6 +75,9 @@ The cluster declares the same blocks as an LB-IPAM pool with
   origin, tunnel and anchor range.
 - The uplink opens no connection to an edge tunnel address. The border
   masquerades only its own pods (its self link).
+- A backend's edge tunnel takes packets to the entry addresses and to
+  its own addresses only. A border that sends to a pod's own address
+  reaches no pod, also one labelled for the outside (DP-F26).
 
 ## Limits
 

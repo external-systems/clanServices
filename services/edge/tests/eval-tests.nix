@@ -311,6 +311,39 @@ in {
     };
   };
 
+  # DP-F26: a backend's edge tunnels and the self link's backend end
+  # take the entry addresses and their own addresses only (the source
+  # filter drops every other destination ahead of Cilium; the link's
+  # link-local address is inside fe80::/10); a machine that is a border
+  # only admits nothing.
+  test_tunnelAdmit = let
+    admit = config: config.clanServices.guards.sourceFilter.admit;
+    tunnels = config: builtins.filter (lib.hasPrefix "ei-") (builtins.attrNames (links config));
+    own = address: let
+      host = builtins.head (lib.splitString "/" address);
+    in
+      if lib.hasInfix ":" host
+      then "${host}/128"
+      else "${host}/32";
+    entryAddresses = ["198.51.100.32/28" "fd11:1::100/120" "198.51.100.10/32" "2001:db8:5::100/120"];
+    exact = config: lib.mapAttrs (name: cidrs: lib.sort lib.lessThan cidrs == lib.sort lib.lessThan (entryAddresses ++ ["fe80::/10" "ff00::/8"] ++ map own (builtins.filter (address: !lib.hasPrefix "fe80:" address) (links config).${name}.addresses))) (admit config);
+  in {
+    expr = {
+      n3 = builtins.attrNames (admit base.n3) == tunnels base.n3;
+      b1 = builtins.attrNames (admit base.b1) == tunnels base.b1;
+      exact = lib.all (same: same) (builtins.attrValues (exact base.n3) ++ builtins.attrValues (exact base.b1));
+      count = map (config: builtins.length (builtins.attrNames (admit config))) [base.n3 base.b1];
+      b2 = admit base.b2;
+    };
+    expected = {
+      n3 = true;
+      b1 = true;
+      exact = true;
+      count = [2 2];
+      b2 = {};
+    };
+  };
+
   # DP-F27, item 16: an entry's allowlist, stateless, on the border.
   test_allow = let
     config =
