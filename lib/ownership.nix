@@ -52,6 +52,7 @@
     ownerList;
 
   ownedAddresses = lib.concatMap (owner: owner.addresses) ownerList;
+  ownedQdiscs = lib.unique (lib.concatMap (owner: owner.qdiscs) ownerList);
   ifstateMode = config.clanServices.networking.mode.manager == "ifstate";
   nmOwners = lib.concatMap (owner: owner.interfaces) (builtins.filter (owner: owner.name != "iwd") ownerList);
   isPrefix' = regex: lib.hasPrefix "^" regex && builtins.match "[A-Za-z0-9_.-]+" (lib.removePrefix "^" regex) != null;
@@ -231,6 +232,12 @@
         example = ["192.0.2.96/28"];
         description = "Address ranges (CIDR) whose addresses another program puts on links at run time, such as a floating IP moved by a failover controller. IfState leaves an address inside them alone on every link.";
       };
+      qdiscs = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["^rf0$"];
+        description = "Interface-name regexes (POSIX ERE, matched from the start) whose root qdisc and tc state the owner sets at run time, on links netif may declare. A reapply leaves their tc alone and still cleans the rest (N6).";
+      };
       tables = mkOption {
         type = types.listOf types.ints.unsigned;
         default = [];
@@ -386,6 +393,27 @@ in {
     networking.networkmanager.unmanaged = lib.mkIf (!ifstateMode) (
       map (regex: "interface-name:${lib.removePrefix "^" regex}*") nmUnmanaged
     );
+
+    # A qdisc claim (N6): IfState's built-in default clears the tc state
+    # of every link, declared ones included, on each reapply. These
+    # links get the same default with tc kept: Cilium's bandwidth
+    # manager puts fq on its devices, and a reapply took it off
+    # (nat-gateway-kube, full run of 2026-12-05). The first matching
+    # default wins; the built-in one stays last for every other link.
+    networking.ifstate.settings.parameters.defaults = lib.mkIf (ownedQdiscs != []) [
+      {
+        match = map (regex: {ifname = regex;}) ownedQdiscs;
+        clear_addresses = true;
+        clear_altnames = true;
+        clear_fdb = true;
+        clear_neighbours = true;
+        clear_tc = false;
+        link = {
+          state = "down";
+          master = null;
+        };
+      }
+    ];
 
     networking.ifstate.settings.parameters.ignore = {
       ifname = lib.concatMap (owner: owner.interfaces) ownerList;

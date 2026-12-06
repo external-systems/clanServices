@@ -28,13 +28,15 @@ _: {
       frr = {
         serviceConfig = {
           Type = "oneshot";
-          ExecStart = "${pkgs.coreutils}/bin/echo 'bgp_connect_timer(): assertion (!connection->t_read) failed'";
+          # an assertion, and a child daemon that crashed under watchfrr
+          ExecStart = "${pkgs.bash}/bin/bash -c \"echo 'bgp_connect_timer(): assertion (!connection->t_read) failed'; echo 'Received signal 11 at 1764928800 (si_addr 0x0, PC 0x55d4); aborting...'\"";
         };
       };
       k3s = {
         serviceConfig = {
           Type = "oneshot";
-          ExecStart = "${pkgs.coreutils}/bin/echo 'Unknown flag --disable-apiserver-lb found in config.yaml, skipping'";
+          # an unknown flag, and a Go panic of the distro
+          ExecStart = "${pkgs.bash}/bin/bash -c \"echo 'Unknown flag --disable-apiserver-lb found in config.yaml, skipping'; echo 'panic: send on closed channel'\"";
         };
       };
     };
@@ -113,17 +115,21 @@ _: {
         box.succeed("systemctl start abort-me.service && systemctl kill -s ABRT abort-me.service")
         box.wait_until_succeeds("journalctl -b --no-pager -o cat -t systemd | grep -E 'abort-me.*(code=dumped|status=6/ABRT)' >/dev/null", timeout=60)
         box.succeed("systemctl start frr.service k3s.service")
-        box.succeed("mkdir -p /var/log/pods/kube-system_cilium-abcde_1/cilium-agent && echo 'panic: runtime error: invalid memory address' > /var/log/pods/kube-system_cilium-abcde_1/cilium-agent/0.log")
-        box.wait_until_succeeds("journalctl -b --no-pager -o cat -u k3s.service | grep 'Unknown flag' >/dev/null", timeout=60)
+        # a real container log line: the CRI prefix, then the panic
+        box.succeed("mkdir -p /var/log/pods/kube-system_cilium-abcde_1/cilium-agent && echo '2026-12-05T10:00:00.000000000Z stderr F panic: runtime error: invalid memory address' > /var/log/pods/kube-system_cilium-abcde_1/cilium-agent/0.log")
+        box.wait_until_succeeds("journalctl -b --no-pager -o cat -u k3s.service | grep '^panic: ' >/dev/null", timeout=60)
+        box.wait_until_succeeds("journalctl -b --no-pager -o cat -u frr.service | grep 'Received signal 11' >/dev/null", timeout=60)
         found = daemon_aborts(box)
         print(f"KERNEL found: {found}")
-        for needle in ["abort-me", "assertion (!connection->t_read) failed", "Unknown flag --disable-apiserver-lb", "panic: runtime error"]:
+        for needle in ["abort-me", "assertion (!connection->t_read) failed", "Received signal 11", "Unknown flag --disable-apiserver-lb", "panic: send on closed channel", "panic: runtime error"]:
             assert any(needle in line for line in found), f"the suite end does not see {needle!r}: {found}"
         must_fail("a suite with daemon aborts", lambda: suite_end("suite-kernel", [box]), "a daemon aborted during the run")
         # the same lines, expected: this suite made them
         expect_daemon_abort(r"abort-me\.service")
         expect_daemon_abort(r"bgp_connect_timer\(\): assertion")
+        expect_daemon_abort(r"Received signal 11 at")
         expect_daemon_abort(r"Unknown flag --disable-apiserver-lb")
+        expect_daemon_abort(r"panic: send on closed channel")
         expect_daemon_abort(r"panic: runtime error")
         assert daemon_aborts(box) == [], daemon_aborts(box)
 

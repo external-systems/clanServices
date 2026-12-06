@@ -257,7 +257,6 @@
                 if second
                 then 4200000002
                 else 4200000001;
-              advertiseClusterIPs = true;
             };
           };
         };
@@ -586,8 +585,13 @@
   splitSpineB = splitEval.config.nixosConfigurations.spine-b.config;
   # R6: one-sided adjacency overrides
   overrideEval = settings: mkEvaled (lib.recursiveUpdate baseInventory {instances.fleet.roles = settings;});
-  maximumPathsEval = overrideEval {
-    spine.machines.spine-a.settings.maximumPaths = 4;
+  # DP-F22: a member kept drained by its settings
+  drainedEval = overrideEval {
+    spine.machines.spine-a.settings.drained = true;
+  };
+  # item 16: an underlay MTU for a member whose endpoint is no netif export
+  underlayMtuEval = overrideEval {
+    leaf.machines.client.settings.underlayMtu = 1450;
   };
   missingNodeEval = mkEvaledAt ./fixtures-missing-node machineConfigs (pairInventory {});
   missingAdjacencyEval = mkEvaledAt ./fixtures-missing-adj machineConfigs (pairInventory {});
@@ -1144,8 +1148,6 @@ in {
           "172.16.2.0/24 ge 32 le 32"
           "10.1.0.0/16 ge 24 le 24"
           "10.3.0.0/16 ge 24 le 24"
-          "10.2.0.0/16 ge 32 le 32"
-          "10.4.0.0/16 ge 32 le 32"
           "10.2.0.0/16"
           "10.4.0.0/16"
         ];
@@ -1174,20 +1176,68 @@ in {
         warningOnly = false;
       };
     };
-    # R8: maximum-paths once per address family, from the setting
-    test_maximumPathsRenderedOnce = {
+    # R8: no maximum-paths line: FRR's default (its compile-time limit,
+    # 64) is the width, and a rendered default would make every reload's
+    # diff non-empty; there is no member option
+    test_maximumPathsIsFrrDefault = {
       expr = let
-        count = config: builtins.length (builtins.filter (lib.hasInfix "maximum-paths") (lib.splitString "\n" config.services.frr.config));
-        set = maximumPathsEval.config.nixosConfigurations.spine-a.config;
+        lines = config: builtins.filter (lib.hasInfix "maximum-paths") (lib.splitString "\n" config.services.frr.config);
       in {
-        default = count spine;
-        set = count set;
-        value = lib.hasInfix "maximum-paths 4" set.services.frr.config && !(lib.hasInfix "maximum-paths 8" set.services.frr.config);
+        spine = lines spine;
+        client = lines client;
+        noOption = !(spine.clan.networkFacts.fabric.fleet ? maximumPaths);
       };
       expected = {
-        default = 2;
-        set = 2;
-        value = true;
+        spine = [];
+        client = [];
+        noOption = true;
+      };
+    };
+    # DP-F22: `settings.drained` puts the drain into frr.conf (a reload
+    # keeps it) and into the facts; the default renders neither line.
+    test_drainedSetting = let
+      drained = drainedEval.config.nixosConfigurations.spine-a.config;
+      lines = config: map lib.trim (lib.splitString "\n" config.services.frr.config);
+      count = line: config: builtins.length (builtins.filter (entry: entry == line) (lines config));
+    in {
+      expr = {
+        drained = {
+          gshut = count "bgp graceful-shutdown" drained;
+          bfdShutdown = count "shutdown" drained;
+          fact = drained.clan.networkFacts.fabric.fleet.drained;
+        };
+        serving = {
+          gshut = count "bgp graceful-shutdown" spine;
+          bfdShutdown = count "shutdown" spine;
+          fact = spine.clan.networkFacts.fabric.fleet.drained;
+        };
+        # the peer of a drained spine renders as before
+        peerUnchanged = drainedEval.config.nixosConfigurations.client.config.services.frr.config == client.services.frr.config;
+      };
+      expected = {
+        drained = {
+          gshut = 1;
+          # profiles site and wan
+          bfdShutdown = 2;
+          fact = true;
+        };
+        serving = {
+          gshut = 0;
+          bfdShutdown = 0;
+          fact = false;
+        };
+        peerUnchanged = true;
+      };
+    };
+    # DP-F18 (item 10): ECMP hashes per flow (L4) on every member
+    test_multipathHashPerFlow = {
+      expr = map (config: {
+        ipv4 = config.boot.kernel.sysctl."net.ipv4.fib_multipath_hash_policy";
+        ipv6 = config.boot.kernel.sysctl."net.ipv6.fib_multipath_hash_policy";
+      }) [spine client node];
+      expected = lib.replicate 3 {
+        ipv4 = 1;
+        ipv6 = 1;
       };
     };
     # R10: a host set is one prefix-list, shared by every session that
@@ -1280,6 +1330,24 @@ in {
         1320
         1320
       ];
+    };
+    # item 16: `underlayMtu` sets the underlay of a member with no netif
+    # export (1450 - 80 on both of its links; the default is 1500), and a
+    # netif export still wins over it
+    test_underlayMtuSetting = {
+      expr = {
+        set = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor underlayMtuEval.config.nixosConfigurations.client.config));
+        netifWins = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor
+          (mkEvaled (
+            lib.recursiveUpdate mtuInventory {
+              instances.fleet.roles.leaf.machines.client.settings.underlayMtu = 1450;
+            }
+          )).config.nixosConfigurations.client.config));
+      };
+      expected = {
+        set = [1370 1370];
+        netifWins = [1320 1320];
+      };
     };
     test_netifPathMtuPreferred = {
       expr = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor pathMtuClient));
@@ -2228,7 +2296,7 @@ in {
       expr = {
         frrStartLimit = units.frr.startLimitIntervalSec;
         drain = {
-          inherit (units.fabric-drain) after partOf wantedBy;
+          inherit (units.fabric-drain) after partOf wantedBy restartIfChanged;
           inherit (units.fabric-drain.serviceConfig) Type RemainAfterExit TimeoutStopSec;
           stopDrains = lib.hasSuffix "/bin/fabric-drain on" units.fabric-drain.serviceConfig.ExecStop;
         };
@@ -2250,6 +2318,8 @@ in {
           partOf = ["frr.service"];
           # FRR wants it: a start of FRR starts the drain unit again
           wantedBy = ["multi-user.target" "frr.service"];
+          # a deploy that changes the unit never stops it (no drain)
+          restartIfChanged = false;
           Type = "oneshot";
           RemainAfterExit = true;
           TimeoutStopSec = 30;

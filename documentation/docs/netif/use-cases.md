@@ -31,21 +31,21 @@ machine. No real machine runs netif yet.
 | Machine | Part | Proven by | Open |
 |---|---|---|---|
 | **kamrui-h1** | default: KDE, NetworkManager, Tailscale | `netif-desktop` | Steam itself (cannot run in a VM) |
-| | joins unknown Wi-Fi and wired networks, any mode | `netif-wifi`, `netif-desktop`, `netif-hotplug` | |
+| | joins unknown Wi-Fi and wired networks, any mode | `netif-modes`, `netif-desktop`, `netif-hotplug` | |
 | | `developer`: fabric leaf with FRR and WireGuard in one mode | `netif-modes` | reaching another cluster's pod and Service IPs from that leaf, in one test |
-| | `developer`: Tailscale, Docker, Podman, virtual machines | `netif-registry`, `netif-containers`, `netif-vmhost` | all of them on one machine at once |
+| | `developer`: Tailscale, Docker, Podman, virtual machines | `netif-owners` | virtual machines beside Docker on one machine (two machines in the test) |
 | | `kubernetes`: a single-node k3s with Cilium in one mode | `k3s-modes` | that cluster in a ClusterMesh while its machine roams |
-| **Steam Deck** | default: NetworkManager, Tailscale, Wi-Fi and wired ad hoc | `netif-desktop`, `netif-wifi` | gamescope and Steam's network settings: one check on the Deck |
-| | `developer`: fabric leaf, Tailscale, a dock | `netif-modes`, `netif-registry`, `netif-hotplug` | |
+| **Steam Deck** | default: NetworkManager, Tailscale, Wi-Fi and wired ad hoc | `netif-desktop`, `netif-modes` | gamescope and Steam's network settings: one check on the Deck |
+| | `developer`: fabric leaf, Tailscale, a dock | `netif-modes`, `netif-owners`, `netif-hotplug` | |
 | **euc-hel-0** | RKE2 with Cilium on netif, FRR, static addresses | `rke2-data-plane` | |
-| | guests with their own public address and MAC | `netif-vmhost` | a real KubeVirt with Multus guest |
+| | guests with their own public address and MAC | `netif-owners` | a real KubeVirt with Multus guest |
 | | a bad change does not lock you out | `netif-guard`, `netif-transaction` | the known gaps of the guard ([Home router](router.md#known-gaps)) |
 | **Gaming desktop** | default: KDE, NetworkManager, static LAN | `netif-desktop` | |
 | | `developer`: fabric leaf, Tailscale | `netif-modes`, `netif-desktop` | |
 | **Home router** | WAN by DHCP with prefix delegation, zones, untrusted WAN | `netif-dhcp` | |
 | | the ISP gateway's MAC on the WAN, a VLAN 0 WAN | `gateway-wan` | |
 | | NAT, DHCP server, advertisements | `router` (the [router service](../gateway/router.md)) | |
-| **Cloud VMs** | DHCP and static addresses, two NICs, NICs by slot, a `/32` lease | `netif-dhcp`, `netif-match`, `netif`, `netif-transaction` | a run on a real cloud |
+| **Cloud VMs** | DHCP and static addresses, two NICs, NICs by slot, a `/32` lease | `netif-dhcp`, `netif`, `netif-transaction` | a run on a real cloud |
 | **IPv6-only machine** | boot, apply, reboot, the guard over IPv6 | `netif-v6only` | |
 | **Any machine** | a hostile host on the LAN gains nothing | `netif-hostile` | the same in a NetworkManager mode |
 

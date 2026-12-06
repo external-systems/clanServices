@@ -159,6 +159,14 @@ in rec {
         "enable-ipv6-masquerade" = boolStr profile.enableIPv6Masquerade;
         "enable-bpf-masquerade" = boolStr profile.bpf.masquerade;
         "enable-bpf-tproxy" = boolStr profile.bpf.tproxy;
+        # DP-F19: BPF host routing, explicit (the datapath check on every
+        # node reads back what the agent runs)
+        "enable-host-legacy-routing" = boolStr profile.bpf.hostLegacyRouting;
+        "datapath-mode" = profile.bpf.datapathMode;
+        # DP-K13: socket LB, explicit (KPR turns it on anyway)
+        "bpf-lb-sock" = boolStr profile.socketLB.enabled;
+        "enable-bandwidth-manager" = boolStr profile.bandwidthManager.enabled;
+        "enable-bbr" = boolStr (profile.bandwidthManager.enabled && profile.bandwidthManager.bbr);
         "cni-chaining-mode" = profile.cni.chainingMode;
         "cni-exclusive" = boolStr profile.cni.exclusive;
         "bpf-lb-algorithm" = profile.loadBalancer.algorithm;
@@ -279,6 +287,26 @@ in rec {
     [
       "bpf"
       "tproxy"
+    ]
+    [
+      "bpf"
+      "hostLegacyRouting"
+    ]
+    [
+      "bpf"
+      "datapathMode"
+    ]
+    [
+      "socketLB"
+      "enabled"
+    ]
+    [
+      "bandwidthManager"
+      "enabled"
+    ]
+    [
+      "bandwidthManager"
+      "bbr"
     ]
     [
       "cni"
@@ -444,6 +472,18 @@ in rec {
         msg = "install-iptables-rules=true is required by Cilium KPR/BPF masquerade (iptables-nft host, D55)";
       }
       {
+        ok = cmData."enable-host-legacy-routing" == "false";
+        msg = "enable-host-legacy-routing=false: BPF host routing is the only fast path (DP-F19)";
+      }
+      {
+        ok = cmData."bpf-lb-sock" == "true";
+        msg = "bpf-lb-sock=true: members and pods reach Services through connect() translation (DP-K13)";
+      }
+      {
+        ok = cmData."datapath-mode" == "veth" || cmData."enable-bpf-tproxy" == "false";
+        msg = "enable-bpf-tproxy must be false with datapath-mode ${cmData."datapath-mode"}: BPF TPROXY is incompatible with netkit";
+      }
+      {
         ok = cmData."bpf-lb-source-range-all-types" == "true";
         msg = "bpf-lb-source-range-all-types=true: a Service's source ranges guard its NodePort too (D78)";
       }
@@ -584,7 +624,14 @@ in rec {
   # connections and their replies pass). It is the guard on a link that
   # is a Cilium device, where eBPF hands a packet to a local pod before
   # netfilter sees it (probe P1). Probe P2 proved this exact object.
-  mkOutsidePolicyResource = {manifestLabels}: {
+  mkOutsidePolicyResource = {
+    manifestLabels,
+    # DP-K1, DP-F21: the `admin` leaves' exact addresses ("admin reaches
+    # all"); every other sender outside the cluster stays refused
+    adminSources ? [],
+  }: let
+    family = v6: builtins.filter (cidr: lib.hasInfix ":" cidr == v6) adminSources;
+  in {
     metadata.labels = manifestLabels;
     spec = {
       description = "No pod takes traffic from outside the cluster unless it, or its namespace, is labelled ${outsideLabel.key}=${outsideLabel.value}.";
@@ -604,9 +651,29 @@ in rec {
         ingress = false;
         egress = false;
       };
-      # No exception: a scraper reads node ports, never a pod
-      # (specs/host-services.md §3).
-      ingressDeny = [{fromEntities = ["world"];}];
+      # No exception for a scraper: it reads node ports, never a pod
+      # (specs/host-services.md §3). The one exception is an `admin`
+      # leaf: `world` minus its exact addresses, as CIDRs (a CIDR
+      # selector selects no node and no pod, so this is `world` with
+      # holes). A ClusterIP's sender is judged by the destination guard
+      # ahead of Cilium (lib/guards), so both paths agree.
+      ingressDeny =
+        if adminSources == []
+        then [{fromEntities = ["world"];}]
+        else [
+          {
+            fromCIDRSet = [
+              {
+                cidr = "0.0.0.0/0";
+                except = family false;
+              }
+              {
+                cidr = "::/0";
+                except = family true;
+              }
+            ];
+          }
+        ];
     };
   };
 
@@ -634,22 +701,24 @@ in rec {
     manifestLabels,
     outsidePolicy ? true,
     offLimits ? [],
-    # [{ name; port; onNode; address = { ipv4; ipv6; }; }] (TCP)
+    # [{ name; port; protocol; onNode; address = { ipv4; ipv6; }; }]
     hostEndpoints ? [],
+    # DP-K1, DP-F21: the `admin` leaves the pod guard admits
+    adminSources ? [],
   }: let
     noDeny = {
       ingress = false;
       egress = false;
     };
   in
-    lib.optional outsidePolicy ({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels;})
+    lib.optional outsidePolicy ({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels adminSources;})
     ++ map (endpoint: let
       ports = [
         {
           ports = [
             {
               port = toString endpoint.port;
-              protocol = "TCP";
+              protocol = lib.toUpper (endpoint.protocol or "tcp");
             }
           ];
         }
@@ -763,9 +832,9 @@ in rec {
   #     only, and Cilium (`bpf-lb-source-range-all-types`) enforces them
   #     on every front. So type NodePort and `externalIPs` are refused:
   #     they answer every source.
-  #   - A LoadBalancer without ranges gets `defaults`: the pod CIDRs and
-  #     the fabric's ranges. No member list: a machine that joins later
-  #     changes nothing (DP-K13). Every range must lie inside `allowed`,
+  #   - A LoadBalancer without ranges gets `defaults`: the pod CIDRs.
+  #     No member list: a machine that joins later changes nothing
+  #     (DP-K13). Every range must lie inside `allowed`,
   #     unless the Service names a public pool: that one may take any
   #     range (DP-K21).
   #   - `externalTrafficPolicy` is `Local`: a front never hides the
@@ -779,8 +848,23 @@ in rec {
   # Pods and namespaces (`clan-cilium-annotations`): no Cilium annotation
   # but the pod pool choice. Two of them switch Cilium's source check
   # off, and then a pod forges any source (DP-S4).
+  # Status writes (`clan-status-annotations`): an update of `pods/status`,
+  # `services/status` or `namespaces/status` stores metadata too (probe
+  # F d). It may not add or change a Cilium annotation off the
+  # allowlist, nor a Service's `clan.lol/pool`. Only a change is judged:
+  # a kubelet's status write of a pod touches neither and passes.
+  # Pods (`clan-host-ports-pods`): no `hostPort` (DP-K3, DP-K6). Cilium
+  # serves it in eBPF on every node address, with no source range and
+  # ahead of the firewall matrix. In every namespace, `kube-system`
+  # included. A pod on the host's network is exempt: its ports are host
+  # sockets behind the firewall, and the API server mirrors each
+  # containerPort into hostPort there (the Cilium agent, envoy and
+  # operator carry them).
   # rke2 (`clan-no-helm-charts`): its helm controller cannot be switched
-  # off; no `helm.cattle.io` object is admitted (DP-K15).
+  # off; no `helm.cattle.io` object is admitted (DP-K15). One update
+  # passes: of an object being deleted, so its finalizer can go (run W
+  # W1).
+  # Every policy renders always (DP-K12): no option switches one off.
   # Ranges judge sources outside the cluster only: a member or a pod is
   # translated at connect() and never judged.
   # JSONPatch, not ApplyConfiguration: the ranges are an atomic list,
@@ -789,6 +873,31 @@ in rec {
   serviceLocalName = "clan-service-local";
   annotationsName = "clan-cilium-annotations";
   noHelmName = "clan-no-helm-charts";
+  statusName = "clan-status-annotations";
+  # The fields the mutating policies own. The DP-K13 re-judge reports a
+  # Service whose dry-run update changes one: today's rules would not
+  # admit it as it is, and the mutation hides that from the validating
+  # rules.
+  # The guard copy in the cluster (item 3, DP-K10): one ConfigMap,
+  # written by the clusterInit server's apply, read by every server's
+  # guards unit. A ConfigMap holds at most 1 MiB; the copy stays far
+  # below (an eval assertion keeps it under half of that).
+  guardCopy = {
+    name = "clan-guards";
+    namespace = "kube-system";
+    key = "guards.json";
+    maxBytes = 512 * 1024;
+    kinds = [
+      "ValidatingAdmissionPolicy"
+      "ValidatingAdmissionPolicyBinding"
+      "MutatingAdmissionPolicy"
+      "MutatingAdmissionPolicyBinding"
+    ];
+  };
+  mutatedFields = [
+    "loadBalancerSourceRanges"
+    "externalTrafficPolicy"
+  ];
   serviceAnnotations = [
     "lbipam.cilium.io/ips"
     "lbipam.cilium.io/sharing-key"
@@ -802,7 +911,7 @@ in rec {
     "ipam.cilium.io/ipv4-pool"
     "ipam.cilium.io/ipv6-pool"
   ];
-  mkServiceSourceResources = {
+  mkAdmissionResources = {
     manifestLabels,
     # CIDRs, both families: { defaults; allowed; }
     sources,
@@ -810,9 +919,10 @@ in rec {
     pools ? {},
     # rke2: refuse `helm.cattle.io` objects
     refuseHelmCharts ? false,
-    # DP-K24 (specs/host-services.md §7.1): the TCP ports host services
-    # own on the nodes. A Service or a pod that claimed one would take
-    # every packet from the host socket, silently.
+    # DP-K24 (specs/host-services.md §7.1): the ports host services own
+    # on the nodes, TCP or UDP. A Service or a pod that claimed one
+    # would take every packet from the host socket, silently; the port
+    # is refused in both protocols.
     hostPorts ? [],
   }: let
     portList = "[${lib.concatMapStringsSep ", " toString hostPorts}]";
@@ -834,6 +944,21 @@ in rec {
       }
     ];
     services = rules ["services"];
+    # B8: a status write keeps metadata; it has no CREATE
+    statusRules = [
+      {
+        apiGroups = [""];
+        apiVersions = ["v1"];
+        operations = ["UPDATE"];
+        resources = [
+          "pods/status"
+          "services/status"
+          "namespaces/status"
+        ];
+      }
+    ];
+    oldAnnotationsOf = "(has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})";
+    labelsOf = value: "(has(${value}.metadata.labels) && 'clan.lol/pool' in ${value}.metadata.labels ? ${value}.metadata.labels['clan.lol/pool'] : '')";
     isLb = "object.spec.type == 'LoadBalancer'";
     v1 = "admissionregistration.k8s.io";
     mutating = name: condition: patch: {
@@ -957,6 +1082,40 @@ in rec {
               messageExpression = "'Cilium annotations are not allowed on a pod or a namespace (they can switch source verification off): ' + variables.foreign.join(', ')";
             }
           ])
+        (validating statusName statusRules [
+            {
+              name = "allowed";
+              expression = "request.resource.resource == 'services' ? ${celOf serviceAnnotations} : ${celOf podAnnotations}";
+            }
+            {
+              name = "changed";
+              expression = "${annotationsOf}.filter(k, ${isCilium "k"} && !(k in variables.allowed) && (!(k in ${oldAnnotationsOf}) || ${oldAnnotationsOf}[k] != ${annotationsOf}[k]))";
+            }
+          ] [
+            {
+              expression = "size(variables.changed) == 0";
+              messageExpression = "'a status write may not add or change a Cilium annotation off the allowlist: ' + variables.changed.join(', ')";
+            }
+            {
+              expression = "request.resource.resource != 'services' || ${labelsOf "object"} == ${labelsOf "oldObject"}";
+              message = "a status write may not change the label clan.lol/pool";
+            }
+          ])
+        (validating "clan-host-ports-pods" (rules ["pods"]) [
+            {
+              name = "containers";
+              expression = "object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])";
+            }
+          ] ([
+              {
+                expression = "(has(object.spec.hostNetwork) && object.spec.hostNetwork) || variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort)))";
+                message = "a hostPort answers every source on every node address, ahead of the firewall: use a LoadBalancer Service (its ports answer loadBalancerSourceRanges only)";
+              }
+            ]
+            ++ lib.optional (hostPorts != []) {
+              expression = "variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || !(p.hostPort in ${portList})))";
+              message = "a hostPort of this pod is a port a host service owns on the nodes (${portList})";
+            }))
       ]
       ++ lib.optionals (hostPorts != []) [
         (validating "clan-host-ports-services" services [] [
@@ -967,12 +1126,6 @@ in rec {
           {
             expression = "!(${isLb}) || !has(object.spec.ports) || object.spec.ports.all(p, !(p.port in ${portList}))";
             message = "a port of this LoadBalancer Service is a port a host service owns on the nodes (${portList})";
-          }
-        ])
-        (validating "clan-host-ports-pods" (rules ["pods"]) [] [
-          {
-            expression = "(object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])).all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || !(p.hostPort in ${portList})))";
-            message = "a hostPort of this pod is a port a host service owns on the nodes (${portList})";
           }
         ])
       ]
@@ -988,7 +1141,8 @@ in rec {
           }
         ] [] [
           {
-            expression = "false";
+            # an object being deleted may lose its finalizer (run W W1)
+            expression = "request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp)";
             message = "this cluster runs no chart through the distro's helm controller: render the objects with clan, or apply them with your GitOps tool";
           }
         ])
@@ -1343,8 +1497,8 @@ in rec {
     # D70: the number of machines in the cluster; CoreDNS spreads over
     # two nodes when there are two.
     memberCount ? 1,
-    # { asns, hostAsns, members, sharedBgpPoolNames, nodeBgpPoolOwners,
-    # advertiseClusterIPs } — the D9 revised BGP v2 resource set, always
+    # { asns, hostAsns, members, sharedBgpPoolNames, nodeBgpPoolOwners }
+    # — the D9 revised BGP v2 resource set, always
     # rendered (every cluster has its fabric pool, D83).
     bgp,
     # The resolved ClusterMesh facts (mesh.nix resolve, D60): placement,
@@ -1354,16 +1508,17 @@ in rec {
     # The guard policies (mkGuardPolicies): the same list every node
     # holds as files
     guardPolicies ? [],
-    # D78: who may reach a Service front, { defaults; allowed; } (the
-    # members and pods; also the fabric origins and
-    # nodePorts.allowedSources); null renders no admission policy
-    serviceSources ? null,
+    # D78: who may reach a Service front, { defaults; allowed; }: the
+    # defaults are the pod CIDRs; the allowed set adds the members, the
+    # fabric's leaves and origins, the mesh peers and
+    # nodePorts.allowedSources. The admission policies render always.
+    serviceSources,
     # DP-K21: the pools as admission sees them, label value ->
     # { blocks; public; }
     admissionPools ? {},
     # DP-K15: rke2 cannot switch its helm controller off
     refuseHelmCharts ? false,
-    # DP-K24: the TCP ports host services own on the nodes
+    # DP-K24: the ports host services own on the nodes (both protocols)
     hostPorts ? [],
     # DP-K25, DP-K8: the destinations toward which a pod keeps its own
     # address (the BPF ip-masq-agent's `nonMasqueradeCIDRs`): the native
@@ -1427,25 +1582,25 @@ in rec {
           }
           {
             group = "cilium.io";
-            version = "v2alpha1";
+            version = "v2";
             kind = "CiliumLoadBalancerIPPool";
             attrName = "ciliumLoadBalancerIPPools";
           }
           {
             group = "cilium.io";
-            version = "v2alpha1";
+            version = "v2";
             kind = "CiliumBGPClusterConfig";
             attrName = "ciliumBGPClusterConfigs";
           }
           {
             group = "cilium.io";
-            version = "v2alpha1";
+            version = "v2";
             kind = "CiliumBGPPeerConfig";
             attrName = "ciliumBGPPeerConfigs";
           }
           {
             group = "cilium.io";
-            version = "v2alpha1";
+            version = "v2";
             kind = "CiliumBGPAdvertisement";
             attrName = "ciliumBGPAdvertisements";
           }
@@ -1580,12 +1735,15 @@ in rec {
           ++ lib.optional ((settings.profile or null) == "cis") {
             ciliumNetworkPolicies.${meshPolicyName} = mkMeshPolicyResource {inherit manifestLabels mesh;};
           }
-          # D78: every Service front carries source ranges
-          ++ lib.optional (serviceSources != null) (mkServiceSourceResources {
-            inherit manifestLabels refuseHelmCharts hostPorts;
-            sources = serviceSources;
-            pools = admissionPools;
-          })
+          # D78: the admission policies (every Service front carries
+          # source ranges; no hostPort; no foreign Cilium annotation)
+          ++ [
+            (mkAdmissionResources {
+              inherit manifestLabels refuseHelmCharts hostPorts;
+              sources = serviceSources;
+              pools = admissionPools;
+            })
+          ]
           # D9: the BGP v2 resource set (the enable-bgp-control-plane
           # flag consistency is validated post-merge in validateBundle).
           ++ [(bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))]
@@ -1682,6 +1840,33 @@ in rec {
         objects;
     };
 
+    # Item 3 (owner 2026-12-05): the guard copy. The writer (the
+    # clusterInit server) applies it with the bundle; every server's
+    # guards unit restores absent guards from it, never from its own
+    # generation (DP-K10). It holds the admission policies and their
+    # bindings and the guard policies' API objects, labelled as applied.
+    guardNames = map (policy: policy.name) guardPolicies;
+    guardObjects = builtins.filter (o: lib.elem o.kind guardCopy.kinds || (o.kind == "CiliumClusterwideNetworkPolicy" && lib.elem o.metadata.name guardNames)) withHash.objects;
+    guardsJson = builtins.toJSON {
+      apiVersion = "v1";
+      kind = "List";
+      items = guardObjects;
+    };
+    guardsConfigMap = {
+      apiVersion = "v1";
+      kind = "ConfigMap";
+      metadata = {
+        inherit (guardCopy) name namespace;
+        labels =
+          manifestLabels
+          // {
+            "clan.lol/config-hash" = builtins.substring 0 32 withHash.configHash;
+          };
+      };
+      data.${guardCopy.key} = guardsJson;
+    };
+    final = withHash.objects ++ [guardsConfigMap];
+
     upstreamables = import "${kubenixSrc}/lib/upstreamables.nix" {inherit lib pkgs;};
   in
     assert unsupported
@@ -1689,9 +1874,18 @@ in rec {
     || throw "kube-cluster/${instanceName}: cilium.helmValues keys have no layer-2 (ConfigMap/env) translation and would be silently dropped: ${
       lib.concatMapStringsSep ", " (lib.concatStringsSep ".") unsupported
     }";
-    assert builtins.deepSeq _validated _validated; {
-      inherit (withHash) objects configHash;
-      json = builtins.toJSON withHash.objects;
-      path = upstreamables.toMultiDocumentYaml "clan-bootstrap-${instanceName}.yaml" withHash.objects;
+    assert builtins.deepSeq _validated _validated;
+    assert lib.stringLength guardsJson
+    < guardCopy.maxBytes
+    || throw "kube-cluster/${instanceName}: the guard copy is ${toString (lib.stringLength guardsJson)} bytes; a ConfigMap holds at most 1 MiB"; {
+      inherit (withHash) configHash;
+      objects = final;
+      json = builtins.toJSON final;
+      path = upstreamables.toMultiDocumentYaml "clan-bootstrap-${instanceName}.yaml" final;
+      # the guard copy as stored (eval tests; its size)
+      guards = {
+        objects = guardObjects;
+        bytes = lib.stringLength guardsJson;
+      };
     };
 }

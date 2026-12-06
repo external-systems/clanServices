@@ -48,6 +48,14 @@ inventory.instances.edge = {
 };
 ```
 
+Two optional settings per entry:
+
+- `allow = [{ protocol = "tcp"; ports = [443]; }]`: what the border
+  lets through to the entry from the uplink, without state. ICMP errors
+  always pass. Null (the default): everything.
+- `slot = 300;`: pins the entry's anchor and reply table, so adding or
+  removing other entries never moves them.
+
 The cluster declares the same blocks as an LB-IPAM pool with
 `public = true`. A Service names the pool (`clan.lol/pool`), sets
 `externalTrafficPolicy: Local`, and its pods carry
@@ -59,7 +67,17 @@ The cluster declares the same blocks as an LB-IPAM pool with
   cluster member uses for a default-route link (netif `match.mac`).
 - A backend is a `routed-fabric` member.
 - One edge instance per machine.
-- An entry address lies outside every fabric, pod and Service range.
+- An instance with a border has at least one backend.
+- A border's AS number differs from every backend's and every cluster's
+  Cilium AS number.
+- An entry's `mss4` and `mss6` fit the border's smallest edge tunnel.
+- An entry address lies outside every fabric, pod, Service, fabric
+  origin, tunnel and anchor range.
+- The uplink opens no connection to an edge tunnel address. The border
+  masquerades only its own pods (its self link).
+- A backend's edge tunnel takes packets to the entry addresses and to
+  its own addresses only. A border that sends to a pod's own address
+  reaches no pod, also one labelled for the outside (DP-F26).
 
 ## Limits
 

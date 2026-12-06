@@ -118,7 +118,11 @@
   linksOf = name: prefix: builtins.filter (lib.hasPrefix prefix) (builtins.attrNames nodes.${name}.networking.ifstate.settings.interfaces);
   # alpha's edge tunnel to beta, and beta's address on it
   alphaTunnel = lib.findFirst (name: !(lib.elem name ["eo-self" "eo-hold"])) null (linksOf "alpha" "eo-");
-  betaOnTunnel = lib.head (lib.splitString "/" (lib.head nodes.beta.networking.ifstate.settings.interfaces."ei-${lib.removePrefix "eo-" alphaTunnel}".addresses));
+  betaTunnel = "ei-${lib.removePrefix "eo-" alphaTunnel}";
+  betaOnTunnel = lib.head (lib.splitString "/" (lib.head nodes.beta.networking.ifstate.settings.interfaces.${betaTunnel}.addresses));
+  alphaOnTunnel = lib.head (lib.splitString "/" (lib.head nodes.alpha.networking.ifstate.settings.interfaces.${alphaTunnel}.addresses));
+  # the backend end of alpha's self link (its own pods leave with it)
+  alphaSelf = lib.head (lib.splitString "/" (lib.head nodes.alpha.networking.ifstate.settings.interfaces."ei-self".addresses));
   replyRule = lib.findFirst (rule: (rule.priority or 0) == 950 && rule.from == entry4) null nodes.beta.networking.ifstate.settings.routing.rules;
   busyboxImage = pkgs:
     pkgs.dockerTools.pullImage {
@@ -338,6 +342,7 @@ in {
     ALPHA_OUT = ${builtins.toJSON (linksOf "alpha" "eo-")}
     BETA_TABLE = ${toString replyRule.table}
     TUNNEL, BETA_ON_TUNNEL = "${alphaTunnel}", "${betaOnTunnel}"
+    BETA_TUNNEL, ALPHA_ON_TUNNEL, ALPHA_SELF = "${betaTunnel}", "${alphaOnTunnel}", "${alphaSelf}"
     URL4, URL6 = f"http://{V4}", f"http://[{V6}]"
 
     def vtysh_json(machine, command):
@@ -529,6 +534,45 @@ in {
             fact("E31 the real client is served after the guard is back", "FAILED" not in served, f"{served}")
             print("EDGE_BORDER_GUARD_OK")
 
+        with subtest("DP-F26: the uplink opens no connection to a tunnel address"):
+            def uplink_round(tag):
+                """Pings and SYNs from an outside source (the provider's
+                client) to beta's tunnel address and to the backend end of
+                alpha's self link: how many arrive at each."""
+                beta.succeed(f"rm -f /tmp/{tag}-b; systemd-run --unit={tag}-b $(command -v tcpdump) -pUnli {BETA_TUNNEL} -w /tmp/{tag}-b 'src host {C4}'")
+                alpha.succeed(f"rm -f /tmp/{tag}-a; systemd-run --unit={tag}-a $(command -v tcpdump) -pUnli ei-self -w /tmp/{tag}-a 'src host {C4}'")
+                alpha.succeed("sleep 2")
+                for target in (BETA_ON_TUNNEL, ALPHA_SELF):
+                    provider.execute(
+                        f"ping -c 2 -W 1 -I {C4} {target}; curl -s -m 2 -o /dev/null --interface {C4} http://{target}:22/;"
+                        f" curl -sk -m 2 -o /dev/null --interface {C4} https://{target}:10250/"
+                    )
+                alpha.succeed("sleep 2")
+                beta.succeed(f"systemctl stop {tag}-b")
+                alpha.succeed(f"systemctl stop {tag}-a")
+                at_beta = int(beta.succeed(f"tcpdump -nr /tmp/{tag}-b 2>/dev/null | wc -l").strip())
+                at_self = int(alpha.succeed(f"tcpdump -nr /tmp/{tag}-a 2>/dev/null | wc -l").strip())
+                return at_beta, at_self
+
+            # the provider (or any neighbour on the uplink) routes the
+            # tunnel pool to the border
+            provider.succeed(f"ip route replace 10.250.0.0/16 via {UNDERLAY['alpha']} dev eth1")
+            try:
+                at_beta, at_self = uplink_round("uplink")
+                verdict("E32 a packet from the uplink side reaches no backend's tunnel address and not the border's self link", at_beta == 0 and at_self == 0, f"beta's tunnel link saw {at_beta}, alpha's self link {at_self}")
+                # the attack is real: with the whole tunnel pool steered into
+                # the VRF and new connections let through, the packets arrive
+                alpha.succeed("ip rule add pref 50 iif up0 to 10.250.0.0/16 lookup 4300")
+                border_chain_off(alpha, "uplink-new")
+                at_beta, at_self = uplink_round("uplink-open")
+                alpha.succeed("ip rule del pref 50 iif up0 to 10.250.0.0/16 lookup 4300")
+                border_table_back(alpha)
+                control("E32 with the whole tunnel pool steered and new connections let through, the provider's packets reach both", at_beta >= 1 and at_self >= 1, f"beta's tunnel link saw {at_beta}, alpha's self link {at_self}")
+            finally:
+                provider.succeed(f"ip route del 10.250.0.0/16 via {UNDERLAY['alpha']} dev eth1")
+            provider.wait_until_succeeds(f"curl -s -m 3 --interface {C4} {URL4}/hostname", timeout=60)
+            print("EDGE_UPLINK_TUNNEL_OK")
+
         with subtest("DP-F26: a border that sends something else into an edge tunnel reaches no unlabelled pod, no node port and no fabric address"):
             alpha.succeed(
                 f"{KUBECTL} run plain --image=${fixtures.httpbinImageRef} --restart=Never "
@@ -542,15 +586,27 @@ in {
             peer = alpha.succeed(f"wg show {TUNNEL} peers").strip()
             allowed = alpha.succeed(f"wg show {TUNNEL} allowed-ips | cut -f2-").strip().replace(" ", ",")
             alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips 0.0.0.0/0,::/0")
+            # and drops its own fabric guard, which keeps fabric addresses
+            # off a link outside the fabric: what stops it must be beta
+            alpha.succeed("nft flush chain inet routed-fabric-mesh egress")
 
             def through_tunnel(address, port, scheme="http"):
                 """A request of the border itself, sent into the tunnel: (answered, curl's exit code)."""
-                alpha.succeed(f"ip route replace {address}/32 via {BETA_ON_TUNNEL} dev {TUNNEL} table 4300")
+                # rule 40 comes before the backend's rule 940 (inside
+                # ranges stay on the main table) and the VRF's own rule
+                alpha.succeed(f"ip route replace {address}/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to {address}/32 lookup 4300")
                 code = alpha.execute(f"curl -sk -m 3 -o /dev/null --interface {TUNNEL} {scheme}://{address}:{port}/")[0]
-                alpha.succeed(f"ip route del {address}/32 table 4300")
+                alpha.succeed(f"ip rule del pref 40 to {address}/32 lookup 4300; ip route del {address}/32 table 4300")
                 # 7: refused or unreachable, 28: no answer in time
                 return code not in (7, 28), code
 
+            # beta's end of the tunnel sees every probe of the border: a
+            # refused probe was refused at beta, not lost on the way
+            beta.succeed(
+                f"rm -f /tmp/probe; systemd-run --unit=probe $(command -v tcpdump) -pUnli {BETA_TUNNEL} -w /tmp/probe"
+                f" 'src host {ALPHA_ON_TUNNEL} and ((tcp and (dst port 8080 or dst port 10250)) or (icmp and dst host 192.168.77.2))'"
+            )
+            alpha.succeed("sleep 2")
             try:
                 # what the tunnel is for: a client's request for the entry
                 # address, which the border sends through it to beta
@@ -562,10 +618,23 @@ in {
                 verdict("E70 the border reaches no unlabelled pod through the tunnel", not answered, f"curl exit {code}")
                 kubelet = [through_tunnel(BETA_ON_TUNNEL, 10250, "https"), through_tunnel("192.168.77.2", 10250, "https")]
                 verdict("E71 the border reaches no node port, on the tunnel address or the fabric address", not any(answered for answered, _ in kubelet), f"{kubelet}")
-                verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} table 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; ip route del 192.168.77.2/32 table 4300; exit $code")[0] != 0)
+                verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to 192.168.77.2/32 lookup 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; ip rule del pref 40 to 192.168.77.2/32 lookup 4300; ip route del 192.168.77.2/32 table 4300; exit $code")[0] != 0)
                 control("E71/E72/E73 the tunnel itself carries the border's own packets: the backend's tunnel address answers a ping", alpha.execute(f"ping -c 2 -W 2 -I {TUNNEL} {BETA_ON_TUNNEL}")[0] == 0)
+                alpha.succeed("sleep 1")
+                beta.succeed("systemctl stop probe")
+                seen = beta.succeed("tcpdump -nr /tmp/probe 2>/dev/null").splitlines()
+                entered = {
+                    "web pod": sum(1 for line in seen if f"> {web4}.8080:" in line),
+                    "plain pod": sum(1 for line in seen if f"> {plain4}.8080:" in line),
+                    "tunnel address port": sum(1 for line in seen if f"> {BETA_ON_TUNNEL}.10250:" in line),
+                    "fabric address port": sum(1 for line in seen if "> 192.168.77.2.10250:" in line),
+                    "fabric address ping": sum(1 for line in seen if "> 192.168.77.2: ICMP" in line),
+                }
+                control("E70/E71/E72/E73 every probe of the border entered the tunnel: beta's tunnel link saw each one", all(count >= 1 for count in entered.values()), f"{entered}")
             finally:
                 alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips {allowed}")
+                border_table_back(alpha)
+                alpha.wait_until_succeeds("nft list chain inet routed-fabric-mesh egress | grep 'outside the fabric' >/dev/null", timeout=30)
                 alpha.succeed(f"{KUBECTL} delete pod plain --wait=false")
             provider.wait_until_succeeds(f"curl -s -m 3 --interface {C4} {URL4}/hostname", timeout=60)
             print("EDGE_TUNNEL_OK")

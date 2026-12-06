@@ -1,6 +1,6 @@
 # k3s-frr-failure (SPEC.md D72): FRR is on every node, and there is no
 # second data plane to fall back on. This suite is the answer D72 gives
-# for that cost: the k3s-join cluster (alpha a spine and the server, beta
+# for that cost: the join cluster (alpha a spine and the server, beta
 # a leaf and the agent; Cilium native routing over routed-fabric) runs
 # its join script unchanged, then two failures on the spine:
 #

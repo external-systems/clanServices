@@ -18,13 +18,14 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 60 suites are registered (§4). `vm-test --list` prints them.
+- 51 suites are registered (§4). `vm-test --list` prints them. Suites
+  that share a shape share one boot (D93).
 - Test vars are generated during evaluation. There is no update-vars
   step and nothing to commit.
 - k3s and rke2 suites that test one contract share a body in
-  `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join`, `ha`,
-  `data-plane`, `hostile`, `clustermesh`, `selective`, `edge`,
-  `host-services`). The files in `services/{k3s,rke2}/tests/vm/`
+  `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join` (run by
+  `<distro>-v6only`), `ha`, `data-plane`, `hostile`, `clustermesh`,
+  `selective`, `edge`). The files in `services/{k3s,rke2}/tests/vm/`
   are thin wrappers. A distro difference is an explicit `distro` branch.
 - Shared fixtures are in `tests/`: `ifstate-vm.nix`, `ifstate-noop.nix`,
   `headscale-vm.nix`, `wifi-ap.nix`.
@@ -60,7 +61,9 @@ Mechanics:
 - After it, `clan-tests.nix` adds the suite end, `suite_end(...)`
   (DP-T7). It fails the suite when a daemon aborted on a machine that
   is up: a unit that dumped core or died of SIGABRT or SIGSEGV, an FRR
-  assertion, a distro `Unknown flag` line, a Cilium panic. A suite that
+  assertion or an FRR daemon that crashed on a signal (watchfrr's
+  restart hides it from systemd), a distro `Unknown flag` line or Go
+  panic, a Cilium panic (container log lines carry the CRI prefix). A suite that
   aborts a daemon on purpose calls `expect_daemon_abort(<pattern>)`.
   It also fails when verdicts were collected and never judged.
 - A `soft_checks` block in which no check ran fails.
@@ -77,7 +80,7 @@ Mechanics:
 ## 3. Hostile suites and positive controls
 
 Status: `proven` for the kernel (`suite-kernel`, `checks.contract`);
-the suites below are registered. 59 controls are still owed
+the suites below are registered. 14 controls are still owed
 (`tests/contract.nix` `pendingControls`).
 
 The verdict kernel (`tests/suite-lib.nix`, DP-T2). One implementation
@@ -102,6 +105,11 @@ for every suite:
   `pendingControls`; an id there that has a control fails too. The
   suite passes the same list to `hostile_finish`.
 - A positive proof is a `fact`, never a `verdict` without a control.
+- A proof cell of the contract that cites a verdict id must cite one
+  that `tests/contract.nix` maps to that clause; a `proven` clause
+  needs a mapped verdict or a named check (`checks.contract`).
+- A control proves its verdict only on the same source, destination
+  and port (a review rule: the check cannot see paths).
 
 - A hostile suite puts an attacker VM beside the system. It scans,
   spoofs and hijacks. It collects every verdict and fails at the end.
@@ -115,10 +123,10 @@ for every suite:
 
 | Suite | Attacker | States the safety behaviour of |
 | --- | --- | --- |
-| `hostile-fabric` | An outsider on the underlay, a leaf, a `client` leaf | `specs/routed-fabric.md` §5 |
-| `k3s-hostile`, `rke2-hostile` | An outsider on the node LAN, a fabric leaf outside the cluster, a pod, a local user | `specs/kube.md` §11 |
+| `hostile-fabric` | An outsider on the underlay, a leaf, a `client` leaf, a flooding neighbour | `specs/routed-fabric.md` §5 |
+| `k3s-hostile`, `rke2-hostile` | An outsider on the node LAN and on a Cilium device LAN (forged sources), `member` and `client` leaves, a scraper, a pod, a local user; the `admin` leaf is the control | `specs/kube.md` §11, `specs/host-services.md` |
 | `netif-hostile` | Hostile neighbours: rogue RA, rogue DHCP, redirects, spoofed sources | `specs/netif.md` N46 to N50 |
-| `hostile-router` | The ISP side, a LAN host | `specs/gateway.md` |
+| `router` (hostile phases) | The ISP side, a LAN host | `specs/gateway.md` §8.3 |
 | `nat-gateway-hostile` | A client of the translator | `specs/gateway.md` G26 to G28 |
 
 ## 4. The suites
@@ -126,19 +134,19 @@ for every suite:
 Source of this list: the `clanTests` registrations. A suite name is a
 `proven` reference only for what its row says.
 
-### 4.1 Kube (`services/k3s`, `services/rke2`): 25
+### 4.1 Kube (`services/k3s`, `services/rke2`): 21
 
 | Suite | Proves |
 | --- | --- |
-| `<distro>-single` | One server (a lone spine): bootstrap, the bundle applied and pruned, CoreDNS, an outside host refused |
-| `<distro>-join` | A server and an agent on netif underlay links: join through the local HAProxy, secrets by role, the link MTU |
-| `<distro>-ha` | Three servers, each through its own HAProxy: etcd quorum, the unclean loss of one server and its return, CoreDNS spread (D70) |
+| `<distro>-single` | One server (a lone spine): bootstrap, the bundle applied and pruned, CoreDNS, an outside host refused; no cloud controller, flag or taint; the datapath check (BPF host routing, netkit, BBR); no Cilium encryption; the guards keeper green |
+| `<distro>-ha` | Three servers, each through its own HAProxy: etcd quorum, the unclean loss of one server and its return, CoreDNS spread (D70); one bundle writer, every server restores guards from the copy, also with the writer down (D85) |
 | `<distro>-decider` | The same three servers: the init decider founds, refuses and rejoins (D78) |
-| `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, Service fronts by source, tokens with the CA pin, Pod Security (D74, D76, D78) |
-| `<distro>-data-plane` | Native pod routes, multi-pool, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, iptables-nft and no kube-proxy rules, the `::1` session |
+| `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, `admin` reaches all and `member` nothing, Service fronts by source, `hostPort` and status subresources, the guard copy, the source filter on a Cilium device, tokens with the CA pin, Pod Security, host services and scrape allowances (D74, D76, D78, D85, D86, D88; `specs/host-services.md` §12) |
+| `<distro>-data-plane` | Native pod routes, multi-pool, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, iptables-nft and no kube-proxy rules, the `::1` session; no encapsulation inside a fabric link, a same-node flow stays on the node, no outside-to-outside forwarding |
 | `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes |
 | `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves: KVStoreMesh and global Services follow the edges; pods reach peered pods by address; for A and C a capture on the far node sees no ICMP or UDP packet (a peer's packets are the control) |
 | `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
+| `<distro>-edge` | Edge ECMP: entries over every node with a ready backend, the client address kept, replies by the holder, the border guard, the uplink opens nothing to a tunnel address, no state on the border, the MSS clamp, BFD loss (`specs/edge-ecmp.md` §10) |
 | `k3s-frr-failure` | A killed bgpd recovers; a rejected FRR config is refused at reload; a deploy reloads; a full restart (D72) |
 | `k3s-modes` | A cluster that exists in one netif mode only (N4) |
 | `rke2-cis` | `profile = "cis"` on one cluster: Pod Security, DNS, the audit log |
@@ -149,37 +157,35 @@ and the suite end (one small machine; every dishonest shape must fail).
 | Suite | Proves |
 | --- | --- |
 | `guards` | The shared guards alone on one forwarding machine (`specs/guards.md` §6; DP-H1, DP-H3, DP-S1, DP-S5) |
+| `floating-ip` | The decider with the mock provider: lock, health, hysteresis, outages (DP-K22) |
+| `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24) |
+| `remote-builder` | Trust modes, own sshd per instance, hardening, the slice (DP-B1 to DP-B4) |
 | `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite |
 
-### 4.2 Fabric (`services/routed-fabric`): 4
+### 4.2 Fabric (`services/routed-fabric`): 2
 
 | Suite | Proves |
 | --- | --- |
-| `routed-fabric` | Two spines, three leaves on netif underlays: allocations, handshakes, BFD, RIB equals FIB, next-hop-self, no leaf transit, MTU, spine failure and restore, no-op reload |
-| `routed-fabric-fail-closed` | No guard table: FRR does not run, fabric prefixes stay unreachable (D75) |
-| `hostile-fabric` | Link contracts and the guard (D73) |
+| `routed-fabric` | Two spines, three leaves on netif underlays: allocations, handshakes, BFD, RIB equals FIB, next-hop-self, no leaf transit, MTU, spine failure and restore, no-op reload; the hop bound (TTL matrix), per-flow ECMP, relay without conntrack, a path-checked drain, a deploy does not drain |
+| `hostile-fabric` | Link contracts and the guard (D73); no leaf transit, the reload loop, a route flood; fail closed: no guard table means FRR does not run, no BGP route, unreachable with a LAN default route, no start limit, a boot without the guard (D75) |
 
-### 4.3 netif and modes (`services/netif`, `services/modes`): 13
+### 4.3 netif and modes (`services/netif`, `services/modes`): 9
 
 Authority: `specs/netif.md`.
 
 | Suite | Proves |
 | --- | --- |
-| `netif` | Static links, VLAN, bond, bridge, multi-instance, live apply and restore |
+| `netif` | Static links, VLAN, bond, bridge, multi-instance, live apply and restore, tools; a NIC found by MAC or udev path; a missing NIC fails loudly |
 | `netif-dhcp` | dhcpcd under netif: leases, prefix delegation, flaps, DNS |
 | `netif-hotplug` | A NIC that arrives and leaves at run time |
 | `netif-guard` | The lockout guard: keep, roll back, override |
 | `netif-transaction` | The one network transaction with DHCP links (N51) |
-| `netif-match` | Links found by MAC or udev path; a missing NIC fails loudly |
-| `netif-containers` | Docker and Podman beside netif |
-| `netif-vmhost` | A VM host's bridges and guest ports |
-| `netif-registry` | The ownership registry with Tailscale and iwd |
+| `netif-owners` | Foreign owners beside IfState: Docker, Podman, Tailscale, iwd on one host; a VM host's bridges and guest ports; the ownership registry |
 | `netif-hostile` | Hostile neighbours (§3) |
-| `netif-modes` | NetworkManager mode and IfState mode on one machine |
-| `netif-wifi` | iwd owns Wi-Fi in both modes |
+| `netif-modes` | NetworkManager mode and IfState mode on one machine; iwd owns Wi-Fi in both modes |
 | `netif-desktop` | A desktop specialisation |
 
-### 4.4 Gateway (`services/nat-gateway`, `services/router`, `lib/gateway`): 17
+### 4.4 Gateway (`services/nat-gateway`, `services/router`, `lib/gateway`): 14
 
 Authority: `specs/gateway.md` §5.
 
@@ -188,11 +194,10 @@ Authority: `specs/gateway.md` §5.
 | `nat-gateway` | The translator on two gateways and two clients |
 | `nat-gateway-failover`, `-withdraw`, `-loss` | What it does when a gateway fails, withdraws, or loses packets |
 | `nat-gateway-hostile` | What an attacker cannot make it do |
-| `router` | The router service: zones, WAN, prefix delegation |
-| `hostile-router` | Hostile actors against the router |
+| `router` | The router service: zones, WAN, prefix delegation; then hostile actors against it on the same boot |
 | `gateway-wan` | The WAN link: MAC override, VLAN 0 |
 | `netif-v6only` | A host with IPv6 only behind a provider's NAT64 |
-| `k3s-v6only`, `rke2-v6only` | The join suite on an IPv6-only underlay (D67) |
+| `k3s-v6only`, `rke2-v6only` | A server and an agent on netif underlay links, IPv6 only: join through the local HAProxy, secrets by role, the link MTU, two machine classes (D67) |
 | `k3s-clat`, `rke2-clat` | Pod IPv4 egress by CLAT; NodePorts on node addresses only (D69, D71) |
 | `nat-gateway-kube` | A gateway that is a kube node |
 | `router-kube` | A router that is a kube node; a fabric zone's host is `world` (H21, D79) |
@@ -206,7 +211,7 @@ All in `checks`, all without a VM.
 | `checks.treefmt` | Formatting and lint |
 | `checks.nix-unit` | The nix-unit tests |
 | `checks.coverage` | Every service has a nix-unit suite that runs tests; no test leaf is mistyped (DP-T4) |
-| `checks.contract` | Every clause has a proof and a status; a `proven` clause names a suite that exists; every verdict id has a clause; every verdict has a control or is listed as owing one (DP-T1). Runs its own self-test: nine wrong trees must fail |
+| `checks.contract` | Every clause has a proof and a status; a `proven` clause names a suite that exists and has a mapped verdict or a check; a verdict id cited in a proof cell is mapped to that clause; every verdict id has a clause; every verdict has a control or is listed as owing one (DP-T1). Runs its own self-test: eleven wrong trees must fail |
 | `checks.version-gate` | The versions table of `upstream-facts.md` equals the pins (DP-T6) |
 | `checks.lock-sync` | `flake.lock` and `devenv.lock` pin one nixpkgs |
 | `checks.spec-headings` | Section numbers of `SPEC.md` and `specs/*.md` ascend |
@@ -214,6 +219,7 @@ All in `checks`, all without a VM.
 | `checks.frr-conf` | The build-time `vtysh --dryrun` check rejects a bad `frr.conf` |
 | `checks.netif-guard-logic` | The decision table of netif's guard |
 | `checks.clat-follow` | The CLAT follower's move rule under loss |
+| `checks.floating-ip-contract`, `checks.floating-ip-decider` | The provider contract against the mock; the decider's rules (clock, anchor, failed move, provider output) with controls |
 | docs and deck builds | The site and the slides build |
 
 `check` fails on dangerous evaluation warnings (org-pkgs

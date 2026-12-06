@@ -38,7 +38,8 @@ inventory.instances.web-ip = {
 | Debounce | A holder gives up after `releaseAfter` (10 s) of bad health; a candidate takes over after `healthyFor` (4 s) of good health |
 | Fail static | The provider or the cluster does not answer: the address stays |
 | The provider is the truth | The holder reads where the address points and moves it only when that differs |
-| The entry follows | The border holds the entry (`edge-entry hold`) while the provider points at it, and releases it when the lock says it points elsewhere |
+| The entry follows | The border holds the entry (`edge-entry hold`, again every tick) while the provider points at it, and releases it when the lock says it points elsewhere. A failed move of one address keeps the entry while another address points here |
+| Clocks | Every interval is measured on the machine's monotonic clock. A lock is expired when the candidate has seen no change of it for `lease.duration`: clock skew between machines moves nothing |
 
 The decider needs no secret for the cluster: the node's own kubelet
 identity may read and update exactly its instance's lock. The cluster's

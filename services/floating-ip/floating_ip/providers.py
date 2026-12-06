@@ -10,6 +10,11 @@ Exit codes: 0 done, 1 failed, 2 usage, 75 try later (rate limit, locked,
 API down). Credentials are files in $CREDENTIALS_DIRECTORY (hcloud:
 `token`; hrobot: `user`, `password`). Never in arguments.
 
+$FLOATING_IP_DEADLINE (seconds, default 60): the program gives up (exit
+75) before then. The decider sets it below the time it kills the
+program at, so a `move` that may still be running at the provider is
+reported as "try later", never cut off silently.
+
 Provider facts (verified 2026-11-30 against the official docs):
 - Hetzner Cloud API (https://api.hetzner.cloud/v1, OpenAPI cloud.spec.json):
   GET /floating_ips (filter name, label_selector; meta.pagination),
@@ -39,6 +44,16 @@ import urllib.parse
 import urllib.request
 
 DONE, FAILED, USAGE, LATER = 0, 1, 2, 75
+# When this program gives up (monotonic seconds), see the module text.
+DEADLINE = time.monotonic() + float(os.environ.get("FLOATING_IP_DEADLINE") or 60)
+
+
+def remaining(cap=None):
+    """Seconds left before the deadline (at most `cap`); none left: give up."""
+    left = DEADLINE - time.monotonic()
+    if left <= 0:
+        raise ProviderError(LATER, "deadline reached")
+    return left if cap is None else min(cap, left)
 
 
 class ProviderError(Exception):
@@ -57,7 +72,9 @@ def credential(name):
         raise ProviderError(USAGE, f"credential {name!r} not readable: {error}") from error
 
 
-def request(method, url, headers, body=None, timeout=10):
+def request(method, url, headers, body=None, cap=10):
+    """One HTTP call, within `cap` seconds and the deadline."""
+    timeout = remaining(cap)
     data = None
     if body is not None:
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -122,7 +139,7 @@ class Hcloud:
         server = self.find(address).get("server")
         return None if server is None else str(server)
 
-    def move(self, address, target, deadline=60):
+    def move(self, address, target):
         fip = self.find(address)
         if fip.get("server") is not None and str(fip["server"]) == str(target):
             return
@@ -136,10 +153,11 @@ class Hcloud:
         if status != 201:
             raise ProviderError(FAILED, f"assign: {status} {payload}")
         action = payload["action"]
-        started = time.time()
         while action["status"] == "running":
-            if time.time() - started > deadline:
-                raise ProviderError(LATER, f"action {action['id']} still running after {deadline} s")
+            # the action may still finish at the provider: "try later"
+            # (the decider reads the holder again before it moves)
+            if remaining() <= 1:
+                raise ProviderError(LATER, f"action {action['id']} still running at the deadline")
             time.sleep(1)
             status, payload = self.call("GET", f"/floating_ips/actions/{action['id']}")
             if status != 200:
@@ -166,7 +184,9 @@ class Hrobot:
         if form is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             body = urllib.parse.urlencode(form).encode()
-        status, payload = request(method, self.endpoint + path, headers, body)
+        # a switch may take Robot 90 to 110 s (limit L11): a POST waits
+        # up to the deadline, a read 10 s
+        status, payload = request(method, self.endpoint + path, headers, body, cap=None if form is not None else 10)
         code = payload.get("error", {}).get("code") if isinstance(payload, dict) else None
         if status >= 500 or code in ("RATE_LIMIT_EXCEEDED", "FAILOVER_LOCKED"):
             raise ProviderError(LATER, f"{method} {path}: {status} {payload}")

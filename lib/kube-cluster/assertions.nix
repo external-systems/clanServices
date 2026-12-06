@@ -142,6 +142,7 @@ in {
       // lib.getAttrs (lib.filter (n: rs ? ${n}) extraClusterLevel) rs
       // {
         networkFabric = rs.network.fabric or null;
+        nativeRouting = [(rs.network.nativeRoutingCIDRv4 or null) (rs.network.nativeRoutingCIDRv6 or null)];
       };
     roleDrift =
       if builtins.length roleSettings < 2
@@ -150,107 +151,129 @@ in {
         first = clusterLevelOf (builtins.head roleSettings).settings;
       in
         lib.filter (r: clusterLevelOf r.settings != first) (lib.drop 1 roleSettings);
-  in [
-    {
-      assertion = builtins.length clusterInitMembers == 1;
-      message = "kube-cluster/${instanceName}: exactly one server must set clusterInit = true (found ${toString (builtins.length clusterInitMembers)})";
-    }
-    {
-      # K11: the instance name is Cilium's cluster-name
-      assertion = builtins.match "[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?" instanceName != null;
-      message = "kube-cluster/${instanceName}: the instance name is the Cilium cluster name: at most 32 characters, lower-case letters, digits and '-', starting and ending with a letter or digit";
-    }
-    {
-      # K7: two etcd voters need both for quorum, so losing either stops
-      # the cluster: worse than one
-      assertion = serverCount != 2;
-      message = "kube-cluster/${instanceName}: two servers is refused: etcd needs both for quorum, so the loss of either stops the cluster. Use one server or three (make the second machine an agent)";
-    }
-    {
-      assertion = !(halfPair settings.network.podCIDRv4 settings.network.podCIDRv6);
-      message = "kube-cluster/${instanceName}: set network.podCIDRv4 and network.podCIDRv6 together, or neither (both are derived from cilium.id)";
-    }
-    {
-      assertion = !(halfPair settings.network.serviceCIDRv4 settings.network.serviceCIDRv6);
-      message = "kube-cluster/${instanceName}: set network.serviceCIDRv4 and network.serviceCIDRv6 together, or neither (both are derived from cilium.id)";
-    }
-    {
-      assertion = cidrOverlaps == [];
-      message = "kube-cluster/${instanceName}: the pod and service CIDRs must not overlap: ${lib.concatStringsSep "; " cidrOverlaps}";
-    }
-    {
-      assertion = podMaskViolations == [];
-      message = "kube-cluster/${instanceName}: ${lib.concatStringsSep "; " podMaskViolations}";
-    }
-    {
-      assertion =
-        builtins.length (lib.unique (lib.filter (x: x != null) memberIpv4s))
-        == builtins.length (lib.filter (x: x != null) memberIpv4s);
-      message = "kube-cluster/${instanceName}: every cluster member needs a unique IPv4 address";
-    }
-    {
-      assertion =
-        builtins.length (lib.unique (lib.filter (x: x != null) memberIpv6s))
-        == builtins.length (lib.filter (x: x != null) memberIpv6s);
-      message = "kube-cluster/${instanceName}: every cluster member needs a unique IPv6 address";
-    }
-    {
-      assertion = lib.all (r: r != "" && !lib.hasInfix "\n" r) settings.coredns.rewrites;
-      message = "kube-cluster/${instanceName}: every coredns.rewrites entry must be a single non-empty line";
-    }
-    {
-      # §6.2: explicit ids above 127 cannot derive v4 CIDRs (the /8
-      # overflows), so both v4 CIDRs must be pinned explicitly.
-      assertion =
-        settings.cilium.id
-        == null
-        || settings.cilium.id <= 127
-        || (settings.network.podCIDRv4 != null && settings.network.serviceCIDRv4 != null);
-      message = "kube-cluster/${instanceName}: cilium.id ${
-        toString (settings.cilium.id or 0)
-      } is above 127 — set network.podCIDRv4 and network.serviceCIDRv4 explicitly (the derived 10.<2id-1>/10.<2id> space overflows the /8)";
-    }
-    {
-      assertion = lib.all (m: memberId m == resolvedId) roleMembers;
-      message = "kube-cluster/${instanceName}: all members must resolve the same cilium.id (resolved here: ${toString resolvedId}); check for per-member cilium.id drift";
-    }
-    {
-      assertion = membersMissingFacts == [];
-      message = "kube-cluster/${instanceName}: these members have no node_transport export from network.fabric (add them to that routed-fabric instance): ${
-        lib.concatMapStringsSep ", " (m: m.machineName) membersMissingFacts
-      }";
-    }
-    {
-      assertion = emptyTopology == [];
-      message = "kube-cluster/${instanceName}: topology.region/zone must be non-empty when set (null defaults to the instance name, invariant 7): ${
-        lib.concatMapStringsSep ", " (m: m.machineName) emptyTopology
-      }";
-    }
-    {
-      assertion =
-        settings.network.podCIDRv4
-        == null
-        || cidr.contains "10.0.0.0/8" settings.network.podCIDRv4;
-      message = "kube-cluster/${instanceName}: network.podCIDRv4 must be contained in ipv4NativeRoutingCIDR 10.0.0.0/8 (D49)";
-    }
-    {
-      assertion =
-        settings.network.podCIDRv6
-        == null
-        || cidr.contains "fd10::/16" settings.network.podCIDRv6;
-      message = "kube-cluster/${instanceName}: network.podCIDRv6 must be contained in ipv6NativeRoutingCIDR fd10::/16 (D49)";
-    }
-    {
-      # Cluster-level settings are one logical cluster configuration:
-      # they must be identical on every machine of every role
-      # (server/agent), otherwise the bundle, the per-member exports,
-      # and the assertions disagree silently.
-      assertion = roleDrift == [];
-      message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
-        lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-      } (set cilium/pools/bgp/fabric/mesh/domain/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
-    }
-  ];
+  in
+    [
+      {
+        assertion = builtins.length clusterInitMembers == 1;
+        message = "kube-cluster/${instanceName}: exactly one server must set clusterInit = true (found ${toString (builtins.length clusterInitMembers)})";
+      }
+      {
+        # K11: the instance name is Cilium's cluster-name
+        assertion = builtins.match "[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?" instanceName != null;
+        message = "kube-cluster/${instanceName}: the instance name is the Cilium cluster name: at most 32 characters, lower-case letters, digits and '-', starting and ending with a letter or digit";
+      }
+      {
+        # K7: two etcd voters need both for quorum, so losing either stops
+        # the cluster: worse than one
+        assertion = serverCount != 2;
+        message = "kube-cluster/${instanceName}: two servers is refused: etcd needs both for quorum, so the loss of either stops the cluster. Use one server or three (make the second machine an agent)";
+      }
+      {
+        assertion = !(halfPair settings.network.podCIDRv4 settings.network.podCIDRv6);
+        message = "kube-cluster/${instanceName}: set network.podCIDRv4 and network.podCIDRv6 together, or neither (both are derived from cilium.id)";
+      }
+      {
+        assertion = !(halfPair settings.network.serviceCIDRv4 settings.network.serviceCIDRv6);
+        message = "kube-cluster/${instanceName}: set network.serviceCIDRv4 and network.serviceCIDRv6 together, or neither (both are derived from cilium.id)";
+      }
+      {
+        assertion = cidrOverlaps == [];
+        message = "kube-cluster/${instanceName}: the pod and service CIDRs must not overlap: ${lib.concatStringsSep "; " cidrOverlaps}";
+      }
+      {
+        assertion = podMaskViolations == [];
+        message = "kube-cluster/${instanceName}: ${lib.concatStringsSep "; " podMaskViolations}";
+      }
+      {
+        assertion =
+          builtins.length (lib.unique (lib.filter (x: x != null) memberIpv4s))
+          == builtins.length (lib.filter (x: x != null) memberIpv4s);
+        message = "kube-cluster/${instanceName}: every cluster member needs a unique IPv4 address";
+      }
+      {
+        assertion =
+          builtins.length (lib.unique (lib.filter (x: x != null) memberIpv6s))
+          == builtins.length (lib.filter (x: x != null) memberIpv6s);
+        message = "kube-cluster/${instanceName}: every cluster member needs a unique IPv6 address";
+      }
+      {
+        assertion = lib.all (r: r != "" && !lib.hasInfix "\n" r) settings.coredns.rewrites;
+        message = "kube-cluster/${instanceName}: every coredns.rewrites entry must be a single non-empty line";
+      }
+      {
+        # §6.2: explicit ids above 127 cannot derive v4 CIDRs (the /8
+        # overflows), so both v4 CIDRs must be pinned explicitly.
+        assertion =
+          settings.cilium.id
+          == null
+          || settings.cilium.id <= 127
+          || (settings.network.podCIDRv4 != null && settings.network.serviceCIDRv4 != null);
+        message = "kube-cluster/${instanceName}: cilium.id ${
+          toString (settings.cilium.id or 0)
+        } is above 127 — set network.podCIDRv4 and network.serviceCIDRv4 explicitly (the derived 10.<2id-1>/10.<2id> space overflows the /8)";
+      }
+      {
+        assertion = lib.all (m: memberId m == resolvedId) roleMembers;
+        message = "kube-cluster/${instanceName}: all members must resolve the same cilium.id (resolved here: ${toString resolvedId}); check for per-member cilium.id drift";
+      }
+      {
+        assertion = membersMissingFacts == [];
+        message = "kube-cluster/${instanceName}: these members have no node_transport export from network.fabric (add them to that routed-fabric instance): ${
+          lib.concatMapStringsSep ", " (m: m.machineName) membersMissingFacts
+        }";
+      }
+      {
+        assertion = emptyTopology == [];
+        message = "kube-cluster/${instanceName}: topology.region/zone must be non-empty when set (null defaults to the instance name, invariant 7): ${
+          lib.concatMapStringsSep ", " (m: m.machineName) emptyTopology
+        }";
+      }
+    ]
+    # D49: the pod and Service CIDRs (explicit or derived) lie inside
+    # the native-routing CIDRs; outside them Cilium would masquerade
+    # pod traffic toward the cluster's own and its peers' pods
+    ++ lib.concatMap (
+      check: let
+        value =
+          if resolvedCidrs == null
+          then null
+          else resolvedCidrs.${check.cidr};
+        native = settings.network.${check.native};
+      in
+        lib.optional (value != null && !(cidr.contains native value)) {
+          assertion = false;
+          message = "kube-cluster/${instanceName}: network.${check.cidr} ${value} must lie inside network.${check.native} ${native} (D49); set network.${check.cidr} inside it";
+        }
+    ) [
+      {
+        cidr = "podCIDRv4";
+        native = "nativeRoutingCIDRv4";
+      }
+      {
+        cidr = "serviceCIDRv4";
+        native = "nativeRoutingCIDRv4";
+      }
+      {
+        cidr = "podCIDRv6";
+        native = "nativeRoutingCIDRv6";
+      }
+      {
+        cidr = "serviceCIDRv6";
+        native = "nativeRoutingCIDRv6";
+      }
+    ]
+    ++ [
+      {
+        # Cluster-level settings are one logical cluster configuration:
+        # they must be identical on every machine of every role
+        # (server/agent), otherwise the bundle, the per-member exports,
+        # and the assertions disagree silently.
+        assertion = roleDrift == [];
+        message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
+          lib.concatStringsSep ", " (map (r: r.name) roleDrift)
+        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+      }
+    ];
 
   # K7: an even number of etcd voters above two tolerates no more
   # failures than one voter less. A list of warning strings.

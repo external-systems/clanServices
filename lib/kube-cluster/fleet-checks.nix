@@ -194,15 +194,18 @@ in rec {
     duplicateAsns = lib.filterAttrs (_: xs: builtins.length (lib.unique (map (x: x.who) xs)) > 1) byAsn;
 
     # 6. ClusterMesh group uniformity (D60): identical
-    # maxConnectedClusters across the clusters of one fabric.
+    # maxConnectedClusters and native-routing CIDRs (D49: a peer's pods
+    # lie in the native ranges, so they are never masqueraded toward
+    # each other) across the clusters of one fabric.
+    uniform = c: {
+      maxConnectedClusters = c.mesh.maxConnectedClusters or 255;
+      nativeRoutingCIDRv4 = c.network.nativeRoutingCIDRv4 or "10.0.0.0/8";
+      nativeRoutingCIDRv6 = c.network.nativeRoutingCIDRv6 or "fd10::/16";
+    };
     groupUniformity = lib.concatMap (
       groupClusters:
         lib.filter (
-          p: let
-            a = p.fst.cluster;
-            b = p.snd.cluster;
-          in
-            (a.mesh.maxConnectedClusters or 255) != (b.mesh.maxConnectedClusters or 255)
+          p: uniform p.fst.cluster != uniform p.snd.cluster
         ) (pairs groupClusters)
     ) (lib.attrValues byGroup);
 
@@ -349,12 +352,12 @@ in rec {
 
     kube-cluster-mesh-group-uniformity = {
       assertion = groupUniformity == [];
-      message = "kube-cluster fleet check: the clusters of one fabric must share maxConnectedClusters (D60): ${
+      message = "kube-cluster fleet check: the clusters of one fabric must share maxConnectedClusters (D60) and network.nativeRoutingCIDRv4/v6 (D49): ${
         lib.concatMapStringsSep "; " (
           p: "${p.fst.serviceName}/${p.fst.instanceName} ~ ${p.snd.serviceName}/${p.snd.instanceName} (${
             builtins.toJSON {
-              fst = p.fst.cluster.mesh.maxConnectedClusters or 255;
-              snd = p.snd.cluster.mesh.maxConnectedClusters or 255;
+              fst = uniform p.fst.cluster;
+              snd = uniform p.snd.cluster;
             }
           })"
         )

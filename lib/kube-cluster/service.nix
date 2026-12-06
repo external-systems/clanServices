@@ -158,6 +158,19 @@
             to the service. Cluster-level: every server must agree.
           '';
         };
+        # One distro package: `packages.k3s` on k3s, `packages.rke2` on rke2
+        packages.${name} = lib.mkOption {
+          # a derivation; `anything` with a check, since a role
+          # interface must be JSON-serialisable (clan services)
+          type = lib.types.nullOr (lib.types.addCheck lib.types.anything lib.isDerivation);
+          default = null;
+          defaultText = lib.literalExpression "pkgs.${name}";
+          description = ''
+            The ${distro.displayName} package: the runtime and the source
+            of its airgap images. null takes nixpkgs' `${name}`. Set it
+            on the instance, so every member runs one version.
+          '';
+        };
       };
   };
 
@@ -243,6 +256,24 @@
             lib.optional ((facts.ipv4 or null) != null) "${facts.ipv4}/32" ++ lib.optional ((facts.ipv6 or null) != null) "${facts.ipv6}/128"
           )
       ) (lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName) exports))
+    );
+    # DP-K1, DP-F21 (owner 2026-12-05, "admin reaches all"): the `admin`
+    # leaves of the fabric, by their exact fabric addresses, both
+    # families. The pod guard admits them to every pod, and only they
+    # pass the destination guard to the Service CIDRs, which runs ahead
+    # of Cilium on every link of every node (so a ClusterIP whose
+    # backend is on another node, where Cilium hides the sender behind
+    # the entry node, is judged on the sender). A member of this
+    # cluster is a node, not an admin leaf.
+    adminSources = lib.unique (
+      lib.concatMap (
+        value: let
+          facts = value.node_transport or {};
+        in
+          lib.optionals ((facts.access or "member") == "admin") (
+            lib.optional ((facts.ipv4 or null) != null) "${facts.ipv4}/32" ++ lib.optional ((facts.ipv6 or null) != null) "${facts.ipv6}/128"
+          )
+      ) (lib.attrValues (clanLib.selectExports (scope: onFabric scope.machineName && !(allMembers ? ${scope.machineName})) exports))
     );
     fabricOrigins = lib.unique (
       lib.concatMap (value: value.fabric_origin.prefixes or []) (
@@ -414,7 +445,7 @@
             serviceCIDRv4
             serviceCIDRv6
             ;
-          inherit (settings.network) fabric;
+          inherit (settings.network) fabric nativeRoutingCIDRv4 nativeRoutingCIDRv6;
         };
         # D54: null = full peering among the clusters of the fabric; an
         # explicit list names selective peers (symmetric, non-transitive).
@@ -611,13 +642,13 @@
         members = builtins.attrNames allMembers;
       };
       guardPolicies = kube.render.mkGuardPolicies {
-        inherit manifestLabels offLimits;
+        inherit manifestLabels offLimits adminSources;
         outsidePolicy = settings.outsideIngress.policy;
         hostEndpoints = builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints;
       };
 
       # The kubenix bootstrap bundle (D26 layer 2, D40). Evaluated only
-      # for the clusterInit node when bootstrap.apply is on.
+      # on the clusterInit node (the writer) when bootstrap.apply is on.
       bundle = kube.render.mkBundle {
         inherit
           pkgs
@@ -653,11 +684,8 @@
           ) (lib.attrValues (clanLib.selectExports (scope: scope.serviceName == "floating-ip") exports))
         );
         # D78: who may reach a Service front. The default ranges of a
-        # Service without its own are the least: every member's node
-        # addresses and the pod CIDRs. A Service may name more, inside
-        # the allowed sources: also the fabric origins of the cluster's
-        # fabric (a router's fabric zones, D79) and
-        # nodePorts.allowedSources.
+        # Service without its own are the least: the pod CIDRs. A
+        # Service may name more, inside the allowed sources.
         # DP-K13: the defaults name no member, so a machine that joins
         # later changes nothing: they are the pod CIDRs. A member or a
         # pod is translated at connect() and never judged by ranges, and
@@ -668,26 +696,24 @@
         # node addresses, the `client` and `admin` leaves of the fabric
         # (DP-F21; a `member` leaf never), the fabric's origins, the
         # mesh peers and the declared sources.
-        serviceSources =
-          if settings.nodePorts.admission
-          then let
-            members =
-              lib.concatMap (
-                m: let
-                  addr = memberAddr m.machineName;
-                in
-                  lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
-              )
-              roleMembers;
-            defaults = lib.filter (c: c != null) [
-              resolvedCidrs.podCIDRv4
-              resolvedCidrs.podCIDRv6
-            ];
-          in {
-            inherit defaults;
-            allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
-          }
-          else null;
+        # DP-K12: the admission policies render always.
+        serviceSources = let
+          members =
+            lib.concatMap (
+              m: let
+                addr = memberAddr m.machineName;
+              in
+                lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
+            )
+            roleMembers;
+          defaults = lib.filter (c: c != null) [
+            resolvedCidrs.podCIDRv4
+            resolvedCidrs.podCIDRv6
+          ];
+        in {
+          inherit defaults;
+          allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
+        };
         # DP-K21: a requested address lies in the pool the Service names
         admissionPools = lib.mapAttrs' (poolName: pool:
           lib.nameValuePair poolName {
@@ -853,6 +879,26 @@
         ];
       };
 
+      # registries.yaml (`registries`): the hosts whose password is a
+      # clan vars prompt, and where each password lives on the machine
+      registryFileName = host: lib.replaceStrings [":" "*"] ["_" "any"] host;
+      promptedRegistries = builtins.attrNames (lib.filterAttrs (_: c: c.auth.passwordPrompt) settings.registries.configs);
+      registryPasswords = lib.mapAttrs (
+        host: c:
+          if c.auth.passwordPrompt
+          then config.clan.core.vars.generators."kube-registries-${instanceName}".files."${registryFileName host}-password".path
+          else c.auth.passwordFile
+      ) (lib.filterAttrs (_: c: c.auth.passwordPrompt || c.auth.passwordFile != null) settings.registries.configs);
+
+      # The machine's typed taints (`nodeTaints`), `key[=value]:Effect`
+      nodeTaintConfig = lib.optionalAttrs (machineSettings.nodeTaints != []) {
+        node-taint =
+          map (
+            taint: "${taint.key}${lib.optionalString (taint.value != null) "=${taint.value}"}:${taint.effect}"
+          )
+          machineSettings.nodeTaints;
+      };
+
       # The keys the service renders. The distro adds its own (CNI off,
       # kube-proxy off, the helm controller and the cloud controller).
       ownedServerConfig =
@@ -879,6 +925,7 @@
           disable-kube-proxy = true;
           node-label = computedNodeLabels;
         }
+        // nodeTaintConfig
         // lib.optionalAttrs (isInit && distro.clusterInitKey) {
           cluster-init = true;
         }
@@ -901,6 +948,7 @@
           # DP-K18: the node is named like the machine
           node-name = machine.name;
         }
+        // nodeTaintConfig
         // distro.agentConfig {inherit settings nodeIPv4 nodeIPv6;};
 
       baseServerConfig =
@@ -1052,6 +1100,27 @@
                 then "an etcd voter of a cluster with other machines"
                 else null;
             }
+            # netkit pod devices need kernel 6.7, BBR for pods 5.18
+            ++ [
+              {
+                assertion = lib.all (c: !(c.auth.passwordPrompt && c.auth.passwordFile != null)) (lib.attrValues settings.registries.configs);
+                message = "${name}/${instanceName}: registries.configs.<host>.auth: set passwordPrompt or passwordFile, not both";
+              }
+              {
+                assertion = lib.all (c: (c.auth.passwordPrompt || c.auth.passwordFile != null) -> c.auth.username != null) (lib.attrValues settings.registries.configs);
+                message = "${name}/${instanceName}: registries.configs.<host>.auth: a password needs a username";
+              }
+            ]
+            ++ [
+              {
+                assertion = ciliumProfile.bpf.datapathMode == "veth" || lib.versionAtLeast config.boot.kernelPackages.kernel.version "6.7";
+                message = "${name}/${instanceName}: Cilium's datapath mode '${ciliumProfile.bpf.datapathMode}' needs Linux 6.7 or newer; this machine runs ${config.boot.kernelPackages.kernel.version}. Use a newer boot.kernelPackages or set cilium.helmValues.bpf.datapathMode = \"veth\"";
+              }
+              {
+                assertion = !ciliumProfile.bandwidthManager.bbr || lib.versionAtLeast config.boot.kernelPackages.kernel.version "5.18";
+                message = "${name}/${instanceName}: BBR for pods needs Linux 5.18 or newer; this machine runs ${config.boot.kernelPackages.kernel.version}";
+              }
+            ]
             # specs/host-services.md §1 rule 1, §7.1
             ++ map (message: {
               assertion = false;
@@ -1186,6 +1255,22 @@
               then isServer
               else isInit
             ) (kube.vars.mkPkiGenerator {inherit pkgs instanceName;})
+            # registry passwords asked by `clan vars generate`, never in
+            # the store (`registries.configs.<host>.auth.passwordPrompt`)
+            ++ lib.optional (promptedRegistries != []) {
+              "kube-registries-${instanceName}" = {
+                share = true;
+                prompts = lib.listToAttrs (map (host: {
+                    name = "${registryFileName host}-password";
+                    value = {
+                      description = "The ${host} registry password of cluster ${instanceName}";
+                      type = "hidden";
+                      persist = true;
+                    };
+                  })
+                  promptedRegistries);
+              };
+            }
           );
 
           boot = {
@@ -1230,6 +1315,14 @@
             ];
           };
 
+          # Cilium's bandwidth manager owns the root qdisc (fq) of every
+          # `devices` link; an IfState reapply leaves it (N6). A name
+          # ending in `+` is Cilium's prefix form.
+          clanServices.networking.owners.cilium.qdiscs = map (device:
+            if lib.hasSuffix "+" device
+            then "^${lib.escapeRegex (lib.removeSuffix "+" device)}"
+            else "^${lib.escapeRegex device}$") (lib.filter (device: device != "") (lib.splitString " " (ciliumProfile.devices or "")));
+
           # The shared guards (lib/guards). The forward table: pods and
           # the fabric, and pods out by an outside link; every other
           # pair is refused (DP-K9), so a node never routes between two
@@ -1270,6 +1363,18 @@
             sourceFilter = {
               links = outsideDevices;
               deny = insideSources;
+              # DP-K1, DP-F21: the Service CIDRs take only the `admin`
+              # leaves, judged ahead of Cilium on every Cilium link: on
+              # the fabric links (inside: no source deny there) and the
+              # outside ones
+              guard = {
+                links = transportInterfaces;
+                destinations = lib.filter (c: c != null) [
+                  resolvedCidrs.serviceCIDRv4
+                  resolvedCidrs.serviceCIDRv6
+                ];
+                sources = adminSources;
+              };
             };
           };
 
@@ -1342,8 +1447,16 @@
                       ++ map (endpoint: {
                         name = "host-service-${endpoint.name}";
                         ports = [endpoint.port];
+                        inherit (endpoint) protocol;
                         from = ["pods"];
-                      }) (builtins.filter (endpoint: endpoint.machine == machine.name) hostServices.endpoints);
+                        # the fabric address only: the Cilium policy
+                        # judges the namespace on a node address, and an
+                        # underlay address is no Cilium device (K20)
+                        to = {
+                          v4 = nonNull [endpoint.address.ipv4];
+                          v6 = nonNull [endpoint.address.ipv6];
+                        };
+                      }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints);
                   };
                   sources =
                     {
@@ -1432,6 +1545,7 @@
             etcdDir = "${dataDir}/server/db/etcd";
             foundMark = "${dataDir}/server/allow-new-cluster-${instanceName}";
             rejoinMark = "${dataDir}/server/rejoin-${instanceName}";
+            startedMark = "${dataDir}/server/started-${instanceName}";
             rejoinDropin = "/etc/rancher/${name}/config.yaml.d/90-rejoin-${instanceName}.yaml";
             inherit (distro) clusterInitKey;
             peers = map (
@@ -1491,18 +1605,72 @@
           }
         ))
 
-        # The bootstrap bundle and its apply oneshot on EVERY server
-        # (D40, DP-K10): each applies the bundle of its own generation
-        # on its own deploy, so the guards do not depend on one machine.
-        # A timer on each restores what is absent and proves the guards
-        # (DP-K11). bootstrap.apply = false is the day-2 off-ramp.
-        (lib.mkIf (modeActive && isServer && settings.bootstrap.apply) (
+        # The distro's registries.yaml, written before it starts
+        (lib.mkIf (modeActive && (settings.registries.mirrors != {} || settings.registries.configs != {})) (
+          kube.nixos.mkRegistries {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            file = "/etc/rancher/${name}/registries.yaml";
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+            inherit (settings) registries;
+            passwords = registryPasswords;
+          }
+        ))
+
+        # DP-F19, DP-K13: the agent runs the profile's datapath (BPF host
+        # routing, socket LB, netkit, bandwidth manager), on every node
+        (lib.mkIf modeActive (
+          kube.nixos.mkDatapathCheck {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+            expect = {
+              hostRouting = "BPF";
+              socketLB = true;
+              inherit (ciliumProfile.bpf) datapathMode;
+              bandwidthManager = ciliumProfile.bandwidthManager.enabled;
+              congestionControl =
+                if !ciliumProfile.bandwidthManager.enabled
+                then "none"
+                else if ciliumProfile.bandwidthManager.bbr
+                then "bbr"
+                else "cubic";
+            };
+          }
+        ))
+
+        # The bootstrap bundle and its apply oneshot on the clusterInit
+        # server ONLY: the one writer (D40; owner 2026-12-05). It applies
+        # and prunes the bundle and stores the guard copy with it. No
+        # other server holds the bundle, so none on an older generation
+        # can write it. bootstrap.apply = false is the day-2 off-ramp.
+        (lib.mkIf (modeActive && isInit && settings.bootstrap.apply) (
           kube.mkBootstrapApply {
             inherit config pkgs instanceName kubeconfigPath;
             namePrefix = name;
             inherit (distro) serverUnit;
             bundle = bundle.path;
-            verifyAdmission = settings.nodePorts.admission;
+          }
+        ))
+
+        # The guards keeper on EVERY server (DP-K10, DP-K11, DP-K13): a
+        # timer restores absent guards from the cluster's copy (never
+        # from this server's generation), proves every policy by
+        # behaviour and re-judges the Services. The writer being down
+        # stops no guard.
+        (lib.mkIf (modeActive && isServer && settings.bootstrap.apply) (
+          kube.mkGuardsKeeper {
+            inherit pkgs instanceName kubeconfigPath;
+            namePrefix = name;
+            inherit (distro) serverUnit;
+            inherit (kube.render) guardCopy mutatedFields;
+            refuseHelmCharts = distro.refuseHelmCharts or false;
             guardFiles = map (policy: "${ciliumLib.staticPolicyPath}/${policy.name}.yaml") guardPolicies;
           }
         ))

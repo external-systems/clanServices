@@ -32,21 +32,34 @@ every verdict has a positive control).
 
 Pods refuse the outside (D78). One clusterwide Cilium policy,
 `clan-outside-to-pods`, drops every new connection from Cilium's `world`
-(no member, no pod of the cluster, no ClusterMesh peer) to a pod that is
+(no node, no pod of the cluster, no ClusterMesh peer) to a pod that is
 not labelled `clan.lol/outside=allow`, itself or through its namespace.
 nftables cannot be that guard: on a link that is a Cilium device, eBPF
 hands a packet to a local pod before netfilter sees it. A fabric member
 outside the cluster and a host of a router zone with `fabric = true` are
 `world` too.
 
+Admin reaches all (owner, 2026-12-05). The fabric's `admin` leaves are
+the one exception: the policy admits their exact addresses, so they
+reach every pod. They are also the only senders that reach a ClusterIP.
+Cilium answers a ClusterIP from outside before netfilter and, when the
+backend is on another node, forwards it with the entry node's address,
+so the backend cannot tell who sent it. The sender is therefore judged
+first: the source filter program, attached ahead of Cilium on every
+Cilium link of every node, drops a packet to the Service CIDRs from
+anyone but an `admin` leaf. A `member` or `client` leaf reaches no
+ClusterIP and no unlabelled pod, on any backend placement.
+
 Service fronts answer by source (D78). Cilium enforces a Service's
 `loadBalancerSourceRanges` on every front, its NodePort included
 (`bpf-lb-source-range-all-types`). Admission policies refuse a Service
 that would answer every source (type NodePort, `externalIPs`, a range
 outside the members, the pods, a router's fabric zones on the cluster's
-fabric and `nodePorts.allowedSources`; despite its name that option
-governs LoadBalancer fronts and NodePorts alike) and give a
-LoadBalancer Service without ranges the members and the pods. Exposing a
+fabric and `nodePorts.allowedSources`; a NodePort is always refused)
+and give a LoadBalancer Service without ranges the pod CIDRs. They
+refuse a `hostPort` in every namespace (a pod on the host's network
+excepted: its ports are host sockets behind the firewall), and a status
+write that adds a Cilium annotation. No option switches them off. Exposing a
 workload to an outside source takes both: the source in the Service's
 ranges and the pods labelled. The ClusterMesh API Service carries the
 mesh members' ranges on every exposure mode.
@@ -57,7 +70,7 @@ data refuses a server token var that changed since its last start.
 
 A machine holds only the secrets its role reads: an agent has the agent
 token and the HAProxy health-check certificate, never the server token or
-the ClusterMesh keys (`<distro>-join`).
+the ClusterMesh keys (`<distro>-v6only`).
 
 ## Secrets planes (D35)
 

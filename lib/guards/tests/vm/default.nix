@@ -1,5 +1,6 @@
 # The shared guards on one machine, with no service around them
-# (lib/guards; DP-H1, DP-H3, DP-S1, DP-S5).
+# (lib/guards; DP-H1, DP-H3, DP-S1, DP-S5). Every peer runs a listener
+# on 8080, so a refused connection is the guard's doing.
 #
 #   inside  ── vlan 1 ──┐
 #   outside ── vlan 2 ──┤ gate (forwards; the guards)
@@ -16,7 +17,6 @@
     gateway4,
     gateway6,
     vlan,
-    web ? false,
   }: {pkgs, ...}: {
     virtualisation = {
       cores = 1;
@@ -41,7 +41,7 @@
         '';
       };
       # a listener for the forwarded flows
-      web = lib.mkIf web {
+      web = {
         wantedBy = ["multi-user.target"];
         serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 8080 --bind ::";
       };
@@ -135,13 +135,11 @@ in {
       gateway4 = "192.168.2.1";
       gateway6 = "2001:db8:2::1";
       vlan = 2;
-      web = true;
     };
     other = peer {
       gateway4 = "192.168.3.1";
       gateway6 = "2001:db8:3::1";
       vlan = 3;
-      web = true;
     };
   };
 
@@ -154,10 +152,10 @@ in {
         machine.wait_for_unit("multi-user.target")
     gate.wait_for_unit("clan-guard-verifier.service")
     gate.wait_for_unit("clan-source-filter.service")
-    outside.wait_for_unit("web.service")
-    other.wait_for_unit("web.service")
     for machine in [inside, outside, other]:
         machine.wait_for_unit("routes.service")
+        machine.wait_for_unit("web.service")
+        machine.wait_for_open_port(8080)
 
 
     def address(machine, family, link="eth1"):
@@ -209,9 +207,11 @@ in {
                 in_addr = address(inside, family)
                 before = drops(gate, "inet clan-forward", "forward: no declared pair")
                 control(f"G01/G02/G03 inside reaches outside through gate (IPv{family})", connects(inside, web_out))
+                # inside's listener answers on its own link: a refusal from outside is gate's
+                control(f"G03 inside's listener answers on its own link (IPv{family})", connects(gate, in_addr))
                 verdict(f"G01 other does not reach outside through gate (IPv{family})", not connects(other, web_out))
                 verdict(f"G02 inside does not reach other through gate (IPv{family})", not connects(inside, web_other))
-                verdict(f"G03 outside opens no connection to inside (IPv{family})", not connects(outside, in_addr, 22))
+                verdict(f"G03 outside opens no connection to inside's listener (IPv{family})", not connects(outside, in_addr))
                 moved = drops(gate, "inet clan-forward", "forward: no declared pair") - before
                 fact(f"G04 the refused packets are counted (IPv{family})", moved >= 3, f"{moved} drops")
 
@@ -260,6 +260,49 @@ in {
             verdict("G14 a forged inside source does not arrive once the verifier runs", arrived("again4") == 0, f"{arrived('again4')} of 5")
             gate.succeed("journalctl -b -u clan-guard-verifier --no-pager | grep 'source filter attached again' >/dev/null")
             gate.fail("nft list table inet clan-lockdown")
+
+        with subtest("DP-S5: a filter that cannot be attached keeps gate locked (10 s sampled), then recovers"):
+            pin = "/sys/fs/bpf/clan-source-filter"
+            since = gate.succeed("date +%s").strip()
+            # apply cannot work: the pin dir moves aside and a dangling link takes its name
+            gate.succeed(f"mv {pin} {pin}-aside && ln -s /nonexistent {pin}")
+            gate.succeed("bpftool net detach tcx_ingress dev eth2")
+            gate.fail(f"clan-source-filter apply {config}")
+            locked_after = seconds_until(gate, "nft list table inet clan-lockdown", limit=10)
+            fact("G17 a filter that cannot be attached locks gate", locked_after is not None, f"after {locked_after} s")
+            samples = gate.succeed(
+                "for i in $(seq 40); do if nft list table inet clan-lockdown >/dev/null 2>&1; "
+                "then echo locked; else echo open; fi; sleep 0.25; done"
+            ).split()
+            verdict(
+                "G17 the lockdown stays while the filter cannot be attached",
+                locked_after is not None and samples.count("open") == 0,
+                f"open in {samples.count('open')} of {len(samples)} samples",
+            )
+            loads = int(gate.succeed(f"journalctl -u clan-guard-verifier --since @{since} --no-pager | grep -c 'lockdown loaded' || true").strip() or 0)
+            fact("G17 the lockdown was loaded once: it does not flap", loads == 1, f"loaded {loads} times")
+            fact("G21 the filter lockdown: SSH answers", connects(outside, gate4, 22))
+            # the cause goes: the verifier attaches the filter and lifts the lockdown
+            gate.succeed(f"rm {pin} && mv {pin}-aside {pin}")
+            back = seconds_until(gate, f"clan-source-filter check {config} && ! nft list table inet clan-lockdown", limit=10)
+            control("G17 once apply works again the filter is back and the lockdown lifted", back is not None, f"after {back} s")
+            send(outside, "10.77.0.5", gate4, "recovered4")
+            verdict("G14 a forged inside source does not arrive after the recovery", arrived("recovered4") == 0, f"{arrived('recovered4')} of 5")
+
+        with subtest("DP-S5: two applies at once both succeed and attach the filter once"):
+            gate.succeed("systemctl stop clan-guard-verifier.service")
+            gate.succeed("bpftool net detach tcx_ingress dev eth2")
+            codes = gate.succeed(
+                f"clan-source-filter apply {config} >/tmp/apply1.log 2>&1 & one=$!; "
+                f"clan-source-filter apply {config} >/tmp/apply2.log 2>&1 & two=$!; "
+                "a=0; b=0; wait $one || a=$?; wait $two || b=$?; echo $a $b"
+            ).split()
+            observe("the two applies", gate, "cat /tmp/apply1.log /tmp/apply2.log")
+            copies = int(gate.succeed("bpftool net show dev eth2 | grep -c clan_src_filter || true").strip() or 0)
+            fact("G18 two applies at once both succeed", codes == ["0", "0"], f"exit codes {codes}")
+            fact("G18 the filter is attached once and first", copies == 1 and gate.execute(f"clan-source-filter check {config}")[0] == 0, f"{copies} attachment(s)")
+            gate.succeed("systemctl start clan-guard-verifier.service")
+            gate.wait_until_fails("nft list table inet clan-lockdown", timeout=10)
 
         with subtest("DP-H3: a machine whose guard is gone closes and recovers; sshd is never stopped"):
             target = address(gate, 4, "eth2")

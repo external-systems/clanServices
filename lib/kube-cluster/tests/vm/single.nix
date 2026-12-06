@@ -171,7 +171,7 @@ in {
         (pkgs.writeText "k4-extra-pool.yaml" ''
 
           ---
-          apiVersion: cilium.io/v2alpha1
+          apiVersion: cilium.io/v2
           kind: CiliumLoadBalancerIPPool
           metadata:
             name: k4-extra
@@ -194,6 +194,8 @@ in {
   };
 
   testScript = ''
+    import json
+
 
     def fail_dump(m):
         for cmd in [
@@ -384,16 +386,78 @@ in {
                 "KUBECONFIG=${kubeconfig} cilium status", timeout=180
             )
 
+        # DP-K16: no node waits for a cloud controller. The service runs
+        # none (disable-cloud-controller), passes the kubelet no cloud
+        # flag, and the node keeps no cloud startup taint.
+        with subtest("no cloud controller: no pod, no kubelet cloud flag, no cloud taint (DP-K16)"):
+            pods = alpha.succeed("kubectl get pods -A -o jsonpath='{.items[*].metadata.name}'").split()
+            control("K90 the pod listing shows the cluster's own controllers", any(p.startswith("cilium-operator") for p in pods), f"{pods}")
+            ccm = [p for p in pods if "cloud-controller" in p]
+            verdict("K90 no cloud-controller-manager pod runs", ccm == [], f"{ccm}")
+            ${indent 8 (
+      if k3s
+      then ''
+        # k3s runs the kubelet in its own process and logs its flags
+        kubelet = alpha.succeed("journalctl -u k3s --no-pager -o cat | grep -o 'Running kubelet .*' || true")''
+      else ''
+        # rke2 runs the kubelet as a process of its own
+        kubelet = alpha.succeed("ps -o args= -C kubelet || true")''
+    )}
+            control("K91 the kubelet's flags are read: it runs with the node's addresses", "--node-ip=" in kubelet, kubelet[:300])
+            verdict("K91 the kubelet runs without a cloud-provider flag", "--cloud-provider" not in kubelet, kubelet[:300])
+            alpha.succeed("kubectl taint node alpha k92-probe=yes:PreferNoSchedule")
+            taints = alpha.succeed("kubectl get node alpha -o jsonpath='{.spec.taints[*].key}'").split()
+            control("K92 a taint on the node is seen", "k92-probe" in taints, f"{taints}")
+            alpha.succeed("kubectl taint node alpha k92-probe=yes:PreferNoSchedule-")
+            taints = alpha.succeed("kubectl get node alpha -o jsonpath='{.spec.taints[*].key}'").split()
+            verdict("K92 the node keeps no cloud startup taint", not any(t.startswith("node.cloudprovider.kubernetes.io/") for t in taints), f"{taints}")
+
+        # DP-F19: the fast path is in use. The datapath check (a oneshot
+        # on a timer) compares what the agent reports with the profile;
+        # the agent runs netkit and the bandwidth manager with BBR.
+        with subtest("the datapath check passes: BPF host routing, netkit, BBR (DP-F19)"):
+            check_unit = "${distro}-${distro}-datapath-check"
+            code, out = alpha.execute(f"systemctl start {check_unit}.service", timeout=1500)
+            report = alpha.succeed(f"journalctl -u {check_unit} --no-pager -o cat | grep -E 'datapath ok|DATAPATH CHECK FAILED' | tail -n 1 || true").strip()
+            fact("K93 the datapath check unit succeeds and reports BPF host routing", code == 0 and '"hostRouting":"BPF"' in report, f"rc={code} {report}")
+            status = alpha.succeed("kubectl -n kube-system exec ds/cilium -- cilium-dbg status --verbose")
+            bandwidth = [line.strip() for line in status.splitlines() if line.strip().startswith("BandwidthManager:")]
+            fact("K94 the agent runs netkit", "netkit" in status.lower(), "no netkit in cilium-dbg status")
+            fact("K94b the agent runs the bandwidth manager with BBR", len(bandwidth) == 1 and "BBR" in bandwidth[0], f"{bandwidth}")
+
+        # DP-F15: a packet is encrypted once, by the fabric link: Cilium's
+        # own encryption is off.
+        with subtest("Cilium's own encryption is off (DP-F15)"):
+            config = json.loads(alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data}'"))
+            control("K95 the Cilium configuration is read: native routing", config.get("routing-mode") == "native", f"{config.get('routing-mode')}")
+            on = {key: config.get(key) for key in ["enable-wireguard", "enable-ipsec"] if config.get(key, "false").lower() == "true"}
+            verdict("K95 Cilium WireGuard and IPsec are off", on == {}, f"{on}")
+
+        # DP-K10: the guards keeper of the server proves every guard by
+        # behaviour. It fails until the writer's first apply has stored the
+        # guard copy (bootstrap-apply succeeded above), then passes.
+        with subtest("the guards keeper passes after boot (DP-K10)"):
+            keeper = "${distro}-${distro}-guards"
+            alpha.wait_until_succeeds("systemctl show -p Result --value ${applyUnit} | grep '^success$' >/dev/null", timeout=600)
+            passed = True
+            try:
+                alpha.wait_until_succeeds(f"systemctl start {keeper}.service", timeout=600)
+            except Exception:
+                passed = False
+            journal = alpha.succeed(f"journalctl -u {keeper} --no-pager -o cat | tail -n 20")
+            fact("K96 the guards keeper passes: every guard holds", passed, journal[-600:])
+            hostile_finish()
+
         # D40 (K4/K5): a deploy that changes the bundle re-applies it
         # without restarting the server; one that drops an object prunes
         # it, and only it: hand-made pools stay.
         with subtest("a changed bundle is re-applied and pruned without a server restart"):
             pid = alpha.succeed("systemctl show -p MainPID --value ${serverUnit}").strip()
             alpha.succeed(
-                "echo '{\"apiVersion\":\"cilium.io/v2alpha1\",\"kind\":\"CiliumLoadBalancerIPPool\",\"metadata\":{\"name\":\"hand-unlabelled\"},\"spec\":{\"blocks\":[{\"cidr\":\"198.51.100.32/28\"}]}}' | kubectl create -f -"
+                "echo '{\"apiVersion\":\"cilium.io/v2\",\"kind\":\"CiliumLoadBalancerIPPool\",\"metadata\":{\"name\":\"hand-unlabelled\"},\"spec\":{\"blocks\":[{\"cidr\":\"198.51.100.32/28\"}]}}' | kubectl create -f -"
             )
             alpha.succeed(
-                "echo '{\"apiVersion\":\"cilium.io/v2alpha1\",\"kind\":\"CiliumLoadBalancerIPPool\",\"metadata\":{\"name\":\"hand-labelled\",\"labels\":{\"clan.lol/cluster\":\"${distro}\"}},\"spec\":{\"blocks\":[{\"cidr\":\"198.51.100.48/28\"}]}}' | kubectl create -f -"
+                "echo '{\"apiVersion\":\"cilium.io/v2\",\"kind\":\"CiliumLoadBalancerIPPool\",\"metadata\":{\"name\":\"hand-labelled\",\"labels\":{\"clan.lol/cluster\":\"${distro}\"}},\"spec\":{\"blocks\":[{\"cidr\":\"198.51.100.48/28\"}]}}' | kubectl create -f -"
             )
             alpha.fail("kubectl get ciliumloadbalancerippool k4-extra")
             alpha.succeed("/run/booted-system/specialisation/morepool/bin/switch-to-configuration test >&2")

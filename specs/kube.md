@@ -55,11 +55,11 @@ error.
 | `network.fabric` | required | The routed-fabric instance the nodes are members of (D76, D84). It is also the mesh group (D54) |
 | `network.podCIDRv4`, `podCIDRv6` | `null` (derived from `cilium.id`) | Set both or neither |
 | `network.serviceCIDRv4`, `serviceCIDRv6` | `null` (derived) | Set both or neither |
+| `network.nativeRoutingCIDRv4`, `nativeRoutingCIDRv6` | `10.0.0.0/8`, `fd10::/16` | Cilium's native-routing CIDRs (D49). The pod and Service CIDRs lie inside them (eval error otherwise); equal on one fabric (fleet check). Change them when an underlay uses 10/8, and set the CIDRs inside |
 | `cilium.id` | `null` (hash of the instance name, 1 to 127) | Cilium cluster id, 1 to 255 |
 | `cilium.version` | the org-pkgs default (`lib.cilium.default`) | One Cilium release org-pkgs ships (`lib.cilium.versions`). Cluster-wide: it picks the manifest and the airgap images (D80) |
 | `cilium.helmValues` | `{}` | Overrides, validated after the merge (§4) |
 | `pools.<name>.{blocks,public,delivery,owner}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
-| `bgp.advertiseClusterIPs` | `false` | Advertise ClusterIPs to `admin` members |
 | `bgp.ciliumASN` | `null` (hashed from the instance name) | Pin to escape a fleet ASN collision. The node side is always the fabric's node ASN (D64, D84) |
 | `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/64`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
 | `mesh.peers` | `null` (full peering) | Selective peers, symmetric |
@@ -68,15 +68,16 @@ error.
 | `mesh.replicas` | `null` (min of 3 and eligible) | Replicas behind the internal VIP |
 | `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal on one fabric |
 | `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
-| `bootstrap.apply` | `true` | The bundle oneshot (§10) |
+| `bootstrap.apply` | `true` | The bundle writer and the guards keeper (§10) |
 | `outsideIngress.policy` | `true` | Policy `clan-outside-to-pods` (D78) |
 | `nodePorts.allowedSources` | `[]` | More sources a Service may name (D78) |
-| `nodePorts.admission` | `true` | Policies `clan-service-sources` (D78) |
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
 | `coredns.rewrites` | `[]` | Extra Corefile rewrite lines |
-| `packages.{k3s,rke2}` | `null` (the overlaid package) | Runtime package |
+| `packages.k3s` (k3s), `packages.rke2` (rke2) | `null` (nixpkgs' package) | The distro package, type package; each distro has only its own |
+| `registries.mirrors.<host>.{endpoints,rewrite}` | `{}` | The distro's `registries.yaml` mirrors |
+| `registries.configs.<host>.{auth,tls}` | `{}` | Per-host auth and TLS. A password comes from a clan vars prompt (`auth.passwordPrompt`) or a file on the machine (`auth.passwordFile`), never the store; the file is written before the distro starts |
 | `packages.images` | `[]` | Airgap image set override |
 | `kubelet.args`, `apiServer.args` | `{}` | Distro flags as `flag = "value"`. Only the flags of `lib/kube-cluster/flags.nix`; any other flag is an eval error. There is no free-form distro config (DP-K12) |
 | `profile` (rke2 only) | `null` | `"cis"` turns on `cisHardening` (D78) |
@@ -87,8 +88,8 @@ error.
 | --- | --- | --- |
 | `clusterInit` | `false` | Exactly one server sets it |
 | `nodeLabels` | `{}` | Extra node labels |
+| `nodeTaints` | `[]` | Typed taints `{ key; value; effect; }`, rendered as `node-taint`; set when the node registers. Keys under `node.kubernetes.io/`, `node.cloudprovider.kubernetes.io/`, `node.cilium.io/`, `node-role.kubernetes.io/` are refused |
 | `region`, `zone` | `null` (the instance name) | Topology labels; never empty |
-| `nodeLabels` | `{}` | More node labels |
 
 `controlDomain`, `security.cis` and mirror-Service options do not exist
 (§14). There is no `cloudController` option, by decision (contract §6.1).
@@ -106,8 +107,10 @@ Status: `built` (eval assertions, nix-unit).
   pools, assertions, exports and facts.
 - The pod and Service CIDRs never overlap. The pod CIDRs are at least a
   /24 and a /64.
-- Pod CIDRs lie inside the native-routing CIDRs `10.0.0.0/8` and
-  `fd10::/16`.
+- Pod and Service CIDRs lie inside the native-routing CIDRs
+  (`network.nativeRoutingCIDRv4/v6`, default `10.0.0.0/8` and
+  `fd10::/16`), explicit or derived. Every cluster of one fabric uses
+  the same native-routing CIDRs (fleet check).
 - Node addresses come from `node_transport` and are unique.
 - `region` and `zone` default to the instance name. The cluster domain
   is `cluster.local` (D21).
@@ -119,8 +122,27 @@ a line says otherwise.
 
 - One upstream Cilium 1.20 profile on both distros. RKE2's bundled
   Cilium is off.
-- Always: kube-proxy replacement, multi-pool pod IPAM, BPF masquerade
-  and tproxy, Maglev, path-MTU, kube-proxy off. No Node IPAM (DP-K21). The BPF ip-masq-agent: a pod keeps its address toward the native ranges and the fabric's ranges (DP-K25).
+- Always: kube-proxy replacement, multi-pool pod IPAM, BPF masquerade,
+  Maglev, path-MTU, kube-proxy off. No Node IPAM (DP-K21). The BPF ip-masq-agent: a pod keeps its address toward the native ranges and the fabric's ranges (DP-K25).
+- The fast path, explicit (DP-F19, decision 9 of 2026-12-05):
+  `enable-host-legacy-routing: false` (BPF host routing) and
+  `bpf-lb-sock: true` (socket LB; kube-proxy replacement turns it on
+  anyway). `cilium.helmValues` cannot turn either off. Every node runs
+  `<distro>-<instance>-datapath-check` (a timer: a minute after boot,
+  then every five minutes): it reads the agent's status from its API
+  socket and fails with `DATAPATH CHECK FAILED` when host routing is not
+  BPF, socket LB is off, or the datapath mode or bandwidth manager
+  differ from the profile. It waits for the agent at most 20 minutes
+  after boot, then 2 minutes a round. `built`.
+- Pod devices are netkit (`datapath-mode: netkit`, Linux 6.7 or newer,
+  eval-asserted). BPF TPROXY is off (Cilium: incompatible with netkit);
+  the L7 proxy uses iptables TPROXY rules on the nft backend (D55). The
+  host side keeps the `lxc` names. `built`.
+- The bandwidth manager with BBR for pods (Linux 5.18 or newer): fq
+  qdiscs on Cilium's devices. A bandwidth limit does not apply to a pod
+  that an egress L7 policy selects. `built`.
+- The BGP and LB-IPAM resources are `cilium.io/v2`;
+  `CiliumPodIPPool` stays `v2alpha1` (no v2 in 1.20).
 - Routing is native (D72): `routing-mode: native`,
   `auto-direct-node-routes: false`. Tunnel mode is an eval error.
   `gatewayAPI` and `ingressController` are off (D1).
@@ -236,7 +258,7 @@ Status: `proven` by `<distro>-clustermesh` and
 
 ## 7. HAProxy and the kube API
 
-Status: `proven` by `<distro>-join`, `<distro>-ha`, `<distro>-hostile`.
+Status: `proven` by `<distro>-v6only`, `<distro>-ha`, `<distro>-hostile`.
 
 - Every node runs a clan-rendered HAProxy in front of the cluster's
   servers.
@@ -255,7 +277,7 @@ Status: `proven` by `<distro>-join`, `<distro>-ha`, `<distro>-hostile`.
 
 ## 8. Secrets and PKI
 
-Status: `built`; token and placement rules `proven` by `<distro>-join`
+Status: `built`; token and placement rules `proven` by `<distro>-v6only`
 and `<distro>-hostile`.
 
 - Clan vars hold the bootstrap plane only (D35): cluster CAs, tokens,
@@ -301,7 +323,8 @@ Status: `proven` by `<distro>-decider` and `<distro>-hostile` (K28).
 | It finds | It does |
 | --- | --- |
 | Rejoin marker `<dataDir>/server/rejoin-<instance>` | Writes the drop-in `90-rejoin-<instance>.yaml` and joins |
-| A drop-in or etcd data | Starts |
+| A drop-in, or etcd data with the started mark `<dataDir>/server/started-<instance>` (written after every good start) | Starts |
+| Etcd data without the started mark (a failed join, a crash before the first start) | Asks the members, as with no data |
 | Found marker `<dataDir>/server/allow-new-cluster-<instance>` | Starts once |
 | Any member `data` or `joined` | Refuses and names the members |
 | Every member `empty` | Founds |
@@ -309,6 +332,9 @@ Status: `proven` by `<distro>-decider` and `<distro>-hostile` (K28).
 
 - A closed port proves nothing; only a member's own `empty` counts.
   Rejoin a wiped server: `kubectl delete node`, the marker, restart.
+- Moving `clusterInit` to another server: pick a Ready etcd member. A
+  server whose join failed has an etcd directory but no started mark,
+  so the decider asks the members and refuses beside a live cluster.
 
 ### 9.2 Tokens
 
@@ -342,34 +368,73 @@ Status: `proven` by `<distro>-hostile` (K50 to K53).
 
 ## 10. The bootstrap bundle
 
-Status: `proven` by `<distro>-single`, `<distro>-ha`.
+Status: `proven` by `<distro>-single`, `<distro>-ha`. The one writer
+and the guard copy: `built` (nix-unit `test_guardCopy`,
+`test_guardsKeeperWiring`, `test_bootstrapBundleWiring`).
 
 - One kubenix-rendered manifest set per cluster (D26, D40): Cilium, the
   clan CoreDNS, pools, BGP resources, ClusterMesh configuration, the
-  guard policies, the admission policies, the ip-masq-agent ConfigMap.
-- A oneshot on EVERY server applies the bundle of its own generation
+  guard policies, the admission policies, the ip-masq-agent ConfigMap
+  and the guard copy.
+- **One writer** (D40): only the `clusterInit` server holds the bundle
+  and its oneshot, `<distro>-<instance>-bootstrap-apply`. It applies
   with `kubectl apply --server-side --force-conflicts
-  --field-manager=clan-bootstrap` (DP-K10). It runs at every server
-  start and on every deploy that changes the bundle, after the node's
-  images are imported and tagged.
-- Order: non-CR documents, wait for the CRDs, then the CRs.
+  --field-manager=clan-bootstrap` at every start of that server and on
+  every deploy that changes the bundle, after its images are imported
+  and tagged. No other server holds a bundle, so a server on an older
+  generation can never write an old object over a new one, nor bring
+  back one the writer pruned.
+- Order: non-CR documents (the guard copy among them), wait for the
+  CRDs, then the CRs.
 - It prunes an object only when it carries `clan.lol/cluster=<instance>`,
   has a `clan-bootstrap` field manager entry, and left the bundle.
 - Retries are bounded (10 s to 2 min, at most 12 starts an hour), then
   the unit is `failed`. Nothing goes to the distro's manifests directory.
-- **The guards unit** (`<distro>-<instance>-guards`, a timer on every
-  server, every 5 minutes):
-  - restore: every bundle object that is absent is created again. Never
-    an update: a server on an older generation must not put an old
-    object back over a new one;
-  - verify (DP-K11): a dry-run create of a NodePort Service must be
-    refused by the admission policy, and the node's policy files must be
-    there. Otherwise the unit fails ("GUARD DOES NOT HOLD"). It tries
-    for 20 s: a policy that was just put back needs a few seconds;
+- **The guard copy**: the ConfigMap `kube-system/clan-guards`, key
+  `guards.json`, a `List` of the guard objects exactly as the writer
+  applies them: every admission policy and binding, and the guard
+  policies' API objects (`clan-outside-to-pods`, `clan-pods-off-limits`,
+  `clan-host-service-*`). No Cilium object, pool or other bundle object.
+  It is part of the bundle, so the writer's apply stores it and its
+  prune keeps it. An eval assertion keeps it under 512 KiB (a ConfigMap
+  holds 1 MiB); the test bundle's copy, with the helm policy, is 14 KB.
+- **The guards keeper** (`<distro>-<instance>-guards`, a timer on every
+  server, the writer included, every 5 minutes):
+  - restore (DP-K10): every guard object of the copy that is absent is
+    created again (one `kubectl create` of the list). Never an update,
+    never from this server's own generation. A copy that is gone fails
+    the unit ("GUARD COPY MISSING", limit L2): the writer stores it
+    again at its next apply;
+  - verify (DP-K11): dry-run creates that each policy must refuse, by
+    name: a NodePort Service in `default` and in `kube-system`, a pod
+    with a Cilium annotation in `default` (it passes Pod Security
+    `restricted`), a pod with a `hostPort` in `kube-system`, on rke2 a
+    `HelmChart`; and a LoadBalancer without ranges and with the traffic
+    policy `Cluster` must come back with the default ranges and
+    `Local`. The node's policy files must be there. Otherwise the unit
+    fails ("GUARD DOES NOT HOLD"). It tries for 20 s: a policy that was
+    just put back needs a few seconds;
   - re-judge (DP-K13): every existing Service is offered to admission
-    again (a dry-run update). One that today's rules refuse is written
-    to `/run/clan-kube/<instance>/services-refused` and logged, never
-    changed.
+    again, all in one dry-run update. A Service is reported when a
+    validating policy refuses it, or when a field a mutating policy owns
+    (`spec.loadBalancerSourceRanges`, `spec.externalTrafficPolicy`)
+    comes back changed: a mutation would otherwise hide a LoadBalancer
+    without ranges or with `Cluster` from the validating rules. Reports
+    go to `/run/clan-kube/<instance>/services-refused` and the log; the
+    Service is never changed.
+- **Writer down**: no new bundle is applied (correct: only a deploy of
+  the writer changes the bundle); every other server still restores and
+  proves the guards from the copy.
+- **Writer lost**: move `clusterInit` to another server that is a Ready
+  etcd member and deploy every server. That server restarts with its
+  etcd data and stays a member: `cluster-init` and a missing `server:`
+  are ignored once data exists (upstream facts, `<distro>-probe-rejoin`
+  P4d). A server without etcd data refuses to found (§9.1). Never move it
+  to a server whose join failed: a failed join leaves `server/db/etcd`
+  behind, and a server with that directory and no `server:` founds a new
+  cluster (`k3s-probe-rejoin` run 2).
+- A non-guard bundle object that is deleted comes back at the writer's
+  next apply (its restart or a deploy), not on the timer.
 - `bootstrap.apply = false` removes both units: the GitOps off-ramp. The
   handoff no-op is `built`, not proven.
 - CoreDNS (D46): one clan-rendered CoreDNS for `cluster.local`, pinned
@@ -378,12 +443,17 @@ Status: `proven` by `<distro>-single`, `<distro>-ha`.
   two or more members the replicas never share a node (D70, `<distro>-ha`).
 - Every packaged add-on of the distro is off, with no option to turn
   one back on (DP-K15): the distro's CoreDNS, ingress, storage, metrics,
-  snapshots, the Gateway API CRDs and the RuntimeClasses. k3s also runs
-  without its helm controller and its cloud controller. rke2 cannot
+  snapshots, the Gateway API CRDs and the RuntimeClasses. Both run
+  without their cloud controller (`disable-cloud-controller`; rke2 ran
+  one as a static pod and set `--cloud-provider=external` on every
+  kubelet until 2026-12-05). k3s also runs without its helm controller.
+  rke2 cannot
   switch its helm controller off: all twelve charts are disabled and
   admission refuses every `helm.cattle.io` object.
 - The node is named like the machine (`node-name`, DP-K18). No kubelet
-  cloud flag exists (DP-K16).
+  cloud flag exists (DP-K16). With the cloud controller off the distro
+  passes the kubelet no `node-ip` for a dual-stack node, so both
+  distros pass `node-ip=<v4>,<v6>` themselves.
 - **Drain** (probe Z): every node carries the kubelet's graceful node
   shutdown (60 s; a drop-in of `agent/etc/kubelet.conf.d`). A server
   also holds a delay inhibitor: on logind's `PrepareForShutdown` it
@@ -422,8 +492,9 @@ Status: `proven` by `<distro>-hostile` (D74).
   links, `lo`, `cilium*`, `lxc*` and `clan.networkFacts.fabricInside`.
   From any other link it is dropped and counted (comment "outside to
   the cluster's pods and Services").
-- Limit: a packet that a Cilium device hands to a local pod never
-  enters netfilter. §11.3 guards that path.
+- Limit: a packet that a Cilium device hands to a local pod, or a
+  ClusterIP that Cilium answers, never enters netfilter. §11.3 guards
+  those paths.
 
 ### 11.3 The exposure guards (Cilium and admission)
 
@@ -436,7 +507,28 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
   holds. The agent does not start on a node without the directory.
   - `clan-outside-to-pods`: a pod refuses `world` unless it, or its
     namespace, is labelled `clan.lol/outside=allow`. `world` is every
-    address that is no member, no pod of this cluster and no mesh peer.
+    address that is no node of this cluster, no pod of it and no mesh
+    peer: a fabric member that is no node is `world`. The one exception
+    is the fabric's `admin` leaves, by their exact addresses from the
+    inventory, both families (DP-K1, DP-F21, owner 2026-12-05 "admin
+    reaches all"): the deny is then `world` as CIDRs (`0.0.0.0/0`,
+    `::/0`) with those addresses as `except`. Without admin leaves it
+    is `fromEntities: [world]`.
+- **The destination guard** (in the source filter program, ahead of
+  Cilium on every Cilium link of every node, fabric links included):
+  a packet to the cluster's Service CIDRs passes only from an `admin`
+  leaf, and is dropped and counted otherwise (`clan-source-filter hits`,
+  suffix `guarded`). Cilium answers a ClusterIP from outside
+  (`bpf-lb-external-clusterip`) before netfilter and, for a backend on
+  another node, forwards it with the entry node's address: the backend
+  then cannot tell the sender (probe 2026-12-05). So the sender is
+  judged before that: a `member` or `client` leaf, an outside host, a
+  node of another cluster never reaches a ClusterIP, on any backend
+  placement. A non-kube spine's link guard also drops a leaf's packet
+  to a destination outside its contract (D73); on a kube node that is a
+  spine, Cilium runs first, so the destination guard is the judge
+  there. The fabric's routes agree: only `admin` leaves get the Service
+  CIDRs (DP-F21).
   - `clan-pods-off-limits`: no pod sends to a cloud's metadata address
     (`169.254.169.254`, `fd00:ec2::254`) or to a range another service
     exports as `offLimits` (a NAT64 translator's /96, a router's zones
@@ -463,7 +555,25 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
   - `clan-cilium-annotations` (validating, pods and namespaces): no
     Cilium annotation but the pod pool choice (`ipam.cilium.io/*-pool`).
     Two of them switch source verification off (DP-S4);
-  - rke2: `clan-no-helm-charts` refuses every `helm.cattle.io` object.
+  - `clan-status-annotations` (validating, `pods/status`,
+    `services/status`, `namespaces/status`, UPDATE): a status write
+    stores metadata too. It may not add or change a Cilium annotation
+    off the allowlist, nor a Service's `clan.lol/pool` label. Only a
+    change is judged, so a kubelet's status write of a pod passes;
+  - `clan-host-ports-pods` (validating, pods): no `hostPort`, in every
+    namespace, `kube-system` included. Cilium serves a hostPort in eBPF
+    on every node address with no source range, ahead of the firewall
+    matrix. A pod on the host's network is exempt: its ports are host
+    sockets behind the firewall (the API server copies each
+    `containerPort` into `hostPort` there; the Cilium agent, envoy and
+    operator carry them). No bundle pod off the host network has one.
+    It also refuses a hostPort a host service owns (DP-K24);
+  - rke2: `clan-no-helm-charts` refuses every `helm.cattle.io` object,
+    but an update of an object that is being deleted (its finalizer
+    goes, run W §W1).
+- Every admission policy renders always: no option switches one off
+  (DP-K12). The main policies do not match the status subresources: a
+  status write cannot change the spec they judge.
 - To expose a workload to an outside source you need both: the source
   in the Service's ranges, and the backends labelled.
 - Limit: by-source rules hold against leaves and outsiders. A spine
@@ -506,7 +616,7 @@ Status: `built`. Every schema is version 1 (H9).
   `podMaskSizeV4/V6`, `mesh.{peers,maxConnectedClusters}`,
   `mesh.exposure.vip4` (peers dial `https://<vip4>:2379`), members
   (name and node IPv4), pools (blocks, public, delivery, owner),
-  `bgp.{ciliumAsn,advertiseClusterIPs}`, the fabric blocks.
+  `bgp.ciliumAsn`, the native-routing CIDRs, the fabric blocks.
 - No control-domain field until D43 is built (§14).
 - No secret is in an export. Every leaf has a default.
 - Facts: the services set `clan.networkFacts` cluster facts,
@@ -551,6 +661,7 @@ Multus, provider CCMs, a floating-address controller, member-facing DNS
 13. A pod refuses the outside unless labelled; a Service front answers its source ranges only. [proven: `<distro>-hostile`]
 14. The rke2 supervisor and every HAProxy front answer members or loopback only. [proven: `<distro>-hostile`]
 15. A `clusterInit` server never founds a second cluster beside a live one. [proven: `<distro>-decider`]
+16. The bundle has one writer, the `clusterInit` server; every server restores the guards from the cluster's copy, never from its own generation. [built: nix-unit]
 
 ## 16. Suites
 

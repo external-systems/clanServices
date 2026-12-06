@@ -28,7 +28,10 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   default (`specs/remote-builder.md`).
   netif's network step is one transaction, `services/netif/apply.py`
   (`ifstate.service`, N51); `checks.netif-guard-logic` runs its
-  decision-table test (beside `checks.clat-follow`). A router publishes
+  decision-table test (beside `checks.clat-follow`).
+  floating-ip's decider rules run in `checks.floating-ip-decider`
+  (beside `checks.floating-ip-contract`); `lib/slots.nix` takes
+  `pinned` slots. A router publishes
   its `fabric = true` zones as `fabric_origin`, which routed-fabric
   carries (D77) and kube admits as Service sources (D79).
   `routed-fabric` is the only transport: `wireguard-mesh` and Cilium
@@ -101,12 +104,13 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `config-clean.nix` (`test_configClean` of each service),
   `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (61 in all; `vm-test --list` counts them)
+  `flake-module.nix` (51 in all; `vm-test --list` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`
-  (`single`, `join`, `ha`, `data-plane`, `hostile`, `clustermesh`,
-  `selective`, `edge`, `host-services`); `services/{k3s,rke2}/tests/vm/` hold thin
+  (`single`, `join` (run by `<distro>-v6only`), `ha`, `data-plane`,
+  `hostile` (with the host-service phases), `clustermesh`,
+  `selective`, `edge`); `services/{k3s,rke2}/tests/vm/` hold thin
   wrappers, and the body branches on `distro` explicitly.
 - `devenv.yaml`/`devenv.nix` — the org dev shell (`fmt`, `check`,
   `sync-locks`, `docs-build`, `docs`, `slides`, `vm-test`). `flake.lock`
@@ -130,7 +134,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   Standing rules: a router judges its own links only and the NixOS
   firewall stays on (G25): never set `networking.firewall.enable = false`
   in a service.
-- `specs/decisions.md` — one row per repo-wide decision (D1–D84, H, K,
+- `specs/decisions.md` — one row per repo-wide decision (D1–D94, H, K,
   R): the current rule and its status. Read the row before changing a
   decision.
 - `specs/testing.md` — the testing contract: seams, rules, hostile
@@ -223,7 +227,7 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1–D84) before implementing a
+7. Read `specs/decisions.md` (D1–D94) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.1 is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +

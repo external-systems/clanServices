@@ -22,6 +22,58 @@
       '';
     };
 
+    # Rendered as the distro's `node-taint` (the kubelet's
+    # --register-with-taints): applied when the node registers.
+    nodeTaints = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.submodule {
+          options = {
+            key = lib.mkOption {
+              # a qualified name; the prefixes Kubernetes, the cloud
+              # controllers and Cilium manage are refused (DP-K16: no
+              # node keeps a cloud startup taint)
+              type = lib.types.addCheck (lib.types.strMatching "([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?") (
+                key: !(lib.any (prefix: lib.hasPrefix prefix key) ["node.kubernetes.io/" "node.cloudprovider.kubernetes.io/" "node.cilium.io/" "node-role.kubernetes.io/"])
+              );
+              example = "CriticalAddonsOnly";
+              description = "The taint key. Keys under `node.kubernetes.io/`, `node.cloudprovider.kubernetes.io/`, `node.cilium.io/` and `node-role.kubernetes.io/` are refused: their owners set and remove them.";
+            };
+            value = lib.mkOption {
+              type = lib.types.nullOr (lib.types.strMatching "([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?");
+              default = null;
+              example = "true";
+              description = "The taint value; null for none.";
+            };
+            effect = lib.mkOption {
+              type = lib.types.enum [
+                "NoSchedule"
+                "PreferNoSchedule"
+                "NoExecute"
+              ];
+              description = "What the taint does to pods that do not tolerate it.";
+            };
+          };
+        }
+      );
+      default = [];
+      example = [
+        {
+          key = "CriticalAddonsOnly";
+          value = "true";
+          effect = "NoExecute";
+        }
+      ];
+      description = ''
+        Taints of this machine's Kubernetes node, rendered as
+        `node-taint` (`key=value:Effect`). The kubelet sets them when the
+        node registers; a later change does not touch a registered node
+        (`kubectl taint` it, or delete the node object and restart the
+        distro). The bundle's own pods (Cilium, CoreDNS) tolerate
+        `CriticalAddonsOnly`; keep at least one node that takes ordinary
+        pods.
+      '';
+    };
+
     # Topology labels (invariant 7): rendered as
     # topology.kubernetes.io/region|zone node labels. null (default) =
     # the cluster's instance name; a per-machine string overrides; the

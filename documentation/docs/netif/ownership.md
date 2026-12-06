@@ -48,7 +48,8 @@ the build:
 - in a NetworkManager mode, an owner pattern that is not a plain name
   prefix (`^tap`).
 
-The test `netif-registry` runs Tailscale and a Wi-Fi link beside IfState.
+The test `netif-owners` runs Tailscale, a Wi-Fi link, Docker and Podman
+beside IfState on one machine.
 Two applies change nothing. A dry run without the registry lists what
 IfState would remove: that is the control.
 
@@ -64,7 +65,7 @@ have no name, so IfState never sees them.
 The `containers` preset owns all of it: the four link patterns and the
 `netns-` namespaces. With it, Docker and Podman keep every link, their
 default and user-made networks, and a published port reached from another
-machine, across reapplies (test `netif-containers`).
+machine, across reapplies (test `netif-owners`).
 
 The build also fails when Docker's or Podman's address pool overlaps an
 address range of the fleet. Rootless Podman creates no host links and
@@ -91,7 +92,7 @@ preset). That covers a port created between the listing and the apply.
 
 A bridge over one NIC found by `match.mac` takes that NIC's MAC, so a
 provider that filters by MAC keeps accepting the host's traffic. `mac`
-sets one by hand. A bridge can sit on a VLAN. Test: `netif-vmhost`.
+sets one by hand. A bridge can sit on a VLAN. Test: `netif-owners`.
 
 ## Default routes from several owners
 

@@ -1,4 +1,4 @@
-# <distro>-join: one server + one agent on the routed fabric (routed-fabric,
+# The join body: one server + one agent on the routed fabric (routed-fabric,
 # FRR, per-pair WireGuard, Cilium native routing): the server is a spine,
 # the agent a leaf.
 # The agent joins through its LOCAL haproxy: the kubeapi FQDN resolves to
@@ -14,12 +14,15 @@
 # Shared by the k3s and rke2 suites; every distro difference is a `k3s`
 # branch below.
 #
-# <distro>-join runs with `underlay = "netif"`: the nodes' underlay is
+# <distro>-v6only (lib/gateway/tests/vm/v6only-join.nix) runs this body
+# with `underlay = "netif"` and `v6only = true`: the nodes' underlay is
 # declared through the netif service, as on a real machine (specs/netif.md
 # N14: netif proven under Cilium Kubernetes, here with native routing over
-# the routed fabric). The former <distro>-join-netif was folded in (D78).
-# The bare IfState fixture (`underlay = "fixture"`, the default) stays for
-# the suites that build on this body (frr-failure, v6only). The netif
+# the routed fabric), and the NIC holds an IPv6 address only (D67). The
+# former <distro>-join and <distro>-join-netif were folded in (D78, item
+# 18 of the 2026-12-05 review). The bare IfState fixture
+# (`underlay = "fixture"`, the default) stays for the suites that build on
+# this body (k3s-frr-failure, rke2-cis). The netif
 # phases pin: the fabric derives its
 # adjacency MTU from the netif link (N17); pods reach each other across
 # nodes in both families over the adjacency; `ifstatecli check` proposes
@@ -35,7 +38,15 @@
   # rke2 only: "cis" is the suite rke2-cis (D78), the same cluster with
   # `profile = "cis"` and the CIS phases instead of the netif ones
   profile ? null,
-}: let
+  # the NIC holds an IPv6 address only (<distro>-v6only, D67); the node
+  # addresses stay the dual-stack fabric addresses
+  v6only ? false,
+  # DP-K19: the two machines are of two classes (a cloud machine and a
+  # bare-metal one), told apart by `nodeLabels` and `topology`
+  nodeClasses ? false,
+}:
+assert v6only -> underlay == "netif";
+assert nodeClasses -> underlay == "netif"; let
   k3s = distro == "k3s";
   cis = profile == "cis";
   netifUnderlay = underlay == "netif";
@@ -93,10 +104,59 @@
               check(code == 0, "the audit log holds the namespace's events at the Metadata level")
     ''
   );
-  nodeAddress = {
-    alpha = "192.168.1.1/24";
-    beta = "192.168.1.2/24";
+  # DP-K19: a cluster of two machine classes. Each node carries its class
+  # label and its topology labels, set by the service at registration
+  # (no cloud controller sets or removes them), and both are Ready.
+  classPhase = lib.optionalString nodeClasses (
+    indent "    " ''
+      with subtest("two machine classes: each node carries its class and topology labels, both Ready (DP-K19)"):
+          alpha.succeed("KUBECONFIG=${kubeconfig} kubectl wait --for=condition=Ready node/alpha node/beta --timeout=60s")
+          classes = ${builtins.toJSON classLabels}
+          topology = ${builtins.toJSON expectedLabels}
+          with soft_checks("node classes") as check:
+              for name in ["alpha", "beta"]:
+                  labels = json.loads(alpha.succeed(f"KUBECONFIG=${kubeconfig} kubectl get node {name} -o jsonpath='{{.metadata.labels}}'"))
+                  for key, value in {**classes[name], **topology[name]}.items():
+                      check(labels.get(key) == value, f"{name} carries {key}={value}", labels.get(key, "absent"))
+              check(classes["alpha"] != classes["beta"], "the two nodes are of two classes", f"{classes}")
+              check(topology["alpha"] != topology["beta"], "the two nodes are in two topology domains", f"{topology}")
+          print("NODE_CLASSES_OK")
+    ''
+    + "\n"
+  );
+  nodeAddress =
+    if v6only
+    then {
+      alpha = "2001:db8:1::1/64";
+      beta = "2001:db8:1::2/64";
+    }
+    else {
+      alpha = "192.168.1.1/24";
+      beta = "192.168.1.2/24";
+    };
+  # the underlay endpoints: IP literals (a hostname endpoint is an eval
+  # error, routed-fabric R4)
+  underlayHost = lib.mapAttrs (_: address: lib.head (lib.splitString "/" address)) nodeAddress;
+  # DP-K19: every node's class labels and its topology labels. alpha
+  # keeps the default topology (the instance name, invariant 7); beta,
+  # the bare-metal machine, sets its own.
+  classSettings = lib.optionalAttrs nodeClasses {
+    alpha.nodeLabels."example.com/class" = "cloud";
+    beta = {
+      nodeLabels."example.com/class" = "metal";
+      topology = {
+        region = "home";
+        zone = "home-rack1";
+      };
+    };
   };
+  expectedLabels =
+    lib.mapAttrs (name: _: {
+      "topology.kubernetes.io/region" = classSettings.${name}.topology.region or distro;
+      "topology.kubernetes.io/zone" = classSettings.${name}.topology.zone or distro;
+    })
+    nodeAddress;
+  classLabels = lib.mapAttrs (name: _: classSettings.${name}.nodeLabels or {}) nodeAddress;
   # The netif link's declared path MTU, and what the fabric derives from
   # it (routed-fabric adjacency MTU: path MTU minus 80, DP-F16; 1420 without netif).
   pathMtu = 1500;
@@ -179,7 +239,7 @@
                   uplink = [l for l in status["links"] if l["interface"] == "eth1"]
                   assert len(uplink) == 1 and uplink[0]["state"] == "UP" and "trusted" not in uplink[0], status
                   address = ${builtins.toJSON nodeAddress}[node.name]
-                  node.succeed(f"ip -4 -o addr show dev eth1 | grep -F '{address}' >/dev/null")
+                  node.succeed(f"ip -o addr show dev eth1 | grep -F ' {address} ' >/dev/null")
                   node.succeed("grep '\"outcome\": \"committed\"' /run/netif/guard/status.json >/dev/null")
                   mtu = int(node.succeed(f"cat /sys/class/net/{adjacency[node.name]}/mtu"))
                   assert mtu == ${toString adjacencyMtu}, f"{node.name}: {adjacency[node.name]} MTU {mtu}, expected ${toString pathMtu} - 80"
@@ -250,7 +310,7 @@
               beta.shutdown()
               beta.start()
               # `Result` reads "success" before the unit ran: wait for what it renders
-              beta.wait_until_succeeds("ip -4 -o addr show dev eth1 | grep -F '192.168.1.2/24' >/dev/null", timeout=300)
+              beta.wait_until_succeeds("ip -o addr show dev eth1 | grep -F ' ${nodeAddress.beta} ' >/dev/null", timeout=300)
               beta.wait_until_succeeds(f"ip link show {adjacency['beta']} >/dev/null && test \"$(systemctl show -p ActiveState --value ifstate.service)\" != activating", timeout=120)
               beta.succeed("test $(systemctl show -p Result --value ifstate.service) = success")
               beta.succeed("ip -br addr show ${loopback} | grep '192.168.77.2/32' >/dev/null")
@@ -326,12 +386,7 @@ in {
       instances = {
         underlay = {
           module.name = "internet";
-          roles.default.machines = {
-            # IP literals: a hostname endpoint is an eval error
-            # (routed-fabric R4)
-            alpha.settings.host = "192.168.1.1";
-            beta.settings.host = "192.168.1.2";
-          };
+          roles.default.machines = lib.mapAttrs (_: host: {settings = {inherit host;};}) underlayHost;
         };
 
         mesh = {
@@ -371,7 +426,11 @@ in {
             lib.mapAttrs (_: address: {
               settings.links.uplink = {
                 interface = "eth1";
-                static.ipv4 = [address];
+                static.${
+                  if v6only
+                  then "ipv6"
+                  else "ipv4"
+                } = [address];
                 ra = false;
                 inherit pathMtu;
               };
@@ -391,7 +450,7 @@ in {
                 # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
                 cilium.id = 1;
               };
-            machines.alpha.settings.clusterInit = true;
+            machines.alpha.settings = {clusterInit = true;} // classSettings.alpha or {};
           };
 
           roles.agent = {
@@ -401,7 +460,7 @@ in {
                 network.fabric = "mesh";
                 cilium.id = 1;
               };
-            machines.beta = {};
+            machines.beta.settings = classSettings.beta or {};
           };
         };
       };
@@ -434,7 +493,11 @@ in {
 
       virtualisation = {
         cores = 2;
-        memorySize = 3584;
+        # RKE2 needs 4 GiB (AGENTS.md)
+        memorySize =
+          if k3s
+          then 3584
+          else 4096;
         diskSize = 8192;
       };
 
@@ -552,15 +615,15 @@ in {
                 )
                 for ip in ips:
                     assert ip in out, f"{name} InternalIP {out.strip()!r} is missing the node address {ip}"
-                # Topology labels default to the instance name (invariant 7).
-                alpha.succeed(
-                    f"KUBECONFIG=${kubeconfig} kubectl get node {name} --show-labels | grep 'topology.kubernetes.io/region=${distro}' >/dev/null"
-                )
-                alpha.succeed(
-                    f"KUBECONFIG=${kubeconfig} kubectl get node {name} --show-labels | grep 'topology.kubernetes.io/zone=${distro}' >/dev/null"
-                )
+                # Topology labels default to the instance name (invariant 7);
+                # a machine's own `topology` overrides them (DP-K19).
+                for key, value in ${builtins.toJSON expectedLabels}[name].items():
+                    alpha.succeed(
+                        f"KUBECONFIG=${kubeconfig} kubectl get node {name} --show-labels | grep '{key}={value}' >/dev/null"
+                    )
 
-        # --- Cilium healthy (cluster-wide check covers the agent) --------
+
+    ${classPhase}    # --- Cilium healthy (cluster-wide check covers the agent) --------
         with subtest("Cilium healthy cluster-wide"):
             alpha.wait_until_succeeds(
                 "KUBECONFIG=${kubeconfig} cilium status", timeout=180

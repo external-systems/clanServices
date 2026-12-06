@@ -8,7 +8,8 @@
 in {
   clan.modules.modes = module;
 
-  # netif-modes boots one machine into each of its modes (N2, N3, N24).
+  # netif-modes boots one machine into each of its modes (N2, N3, N24),
+  # with iwd owning Wi-Fi in both (N5, N18).
   clanTests = let
     clan = {
       modules = {
@@ -31,11 +32,6 @@ in {
             kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
           };
       };
-    };
-    # netif-wifi: iwd in a NetworkManager and an IfState mode (N5, N18).
-    netif-wifi = {
-      imports = [./tests/vm/wifi.nix];
-      inherit clan;
     };
     # netif-desktop: a KDE machine in a NetworkManager and an IfState mode (N14).
     netif-desktop = {

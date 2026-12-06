@@ -12,6 +12,7 @@
     netif = ../netif/netif-interface.nix;
     node_transport = ../../lib/node-transport-interface.nix;
     kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+    fabric_origin = ../routed-fabric/fabric-origin-interface.nix;
   };
 in {
   clan = {
@@ -33,6 +34,18 @@ in {
         nativeBuildInputs = [pkgs.python3];
       } ''
         python3 ${./floating_ip/contract_test.py} ${./floating_ip} | tee $out
+      '';
+
+    # The decider's rules (specs/floating-ip.md §4) against a fake
+    # world: the anchor is put back every tick, a failed move keeps an
+    # entry another address still needs, bad provider output backs off,
+    # the Lease expires on the candidate's own clock, an unhealthy holder
+    # never moves. Each case with its control.
+    checks.floating-ip-decider =
+      pkgs.runCommand "floating-ip-decider" {
+        nativeBuildInputs = [pkgs.python3];
+      } ''
+        python3 ${./floating_ip/decider_test.py} ${./floating_ip} | tee $out
       '';
   };
 

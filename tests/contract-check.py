@@ -9,7 +9,10 @@ Fails when:
     or to a clause or decision row that does not exist;
   - the map names an id the file no longer has;
   - a verdict id has no control and is not listed as owing one, or is
-    listed and has one.
+    listed and has one;
+  - a proof cell cites a verdict id (`K05`, `E01 to E03`) that no suite
+    file maps to that clause, or a `proven` clause has no mapped verdict
+    and names no check, nix-unit test or `*_OK` marker.
 """
 
 import argparse
@@ -20,6 +23,9 @@ import sys
 
 STATUS = ["proven", "built", "planned", "broken", "fix-held", "withdrawn"]
 ID = re.compile(r"^([A-Z]+)([0-9]+)([a-z0-9]*)$")
+# a verdict id cited in a proof cell: one capital, two digits, an optional
+# variant; not part of a clause id (DP-K22), a file name or a decision row
+CITED = re.compile(r"(?<![-/.\w])([A-Z][0-9]{2})[a-z]?(?![\w.-])")
 CALL = re.compile(r"\b(verdict|control|fact)\(\s*f?\"([^\"]*)\"")
 SPEC_OF = {"D": "specs/decisions.md", "N": "specs/netif.md", "G": "specs/gateway.md"}
 
@@ -156,6 +162,21 @@ def main():
             )
         if "hostile_finish(" not in text:
             problems.append(f"{name}: collects verdicts and never calls hostile_finish()")
+    # what each clause's ids are, over every suite file
+    ids_of = {}
+    for name, targets in verdict_map.items():
+        for target, ids in targets.items():
+            ids_of.setdefault(target, set()).update(ids)
+    for clause, (status, proof) in sorted(clauses.items()):
+        if "`withdrawn`" in status:
+            continue
+        cited = set(CITED.findall(proof))
+        wrong = sorted(one for one in cited if one not in ids_of.get(clause, set()))
+        if wrong:
+            problems.append(f"{clause}: its proof cites verdict id(s) that no suite file maps to it in tests/contract.nix: {wrong}")
+        words = re.findall(r"`([a-z-]+)`", status)
+        if set(w for w in words if w in STATUS) == {"proven"} and not ids_of.get(clause) and not re.search(r"nix-unit|checks\.|`check|_OK`|\bCI\b|self-test|`suite-kernel`", proof):
+            problems.append(f"{clause}: `proven`, and no suite verdict is mapped to it and its proof names no check, nix-unit test or *_OK marker")
     for name in sorted((set(verdict_map) | set(pending)) - seen_files):
         problems.append(f"tests/contract.nix: {name} has no verdict (or does not exist)")
 

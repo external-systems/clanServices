@@ -42,7 +42,7 @@ machine (D40) — nothing is written to the k3s manifests dir.
 
 ## Status
 
-Proven by the suites `k3s-single`, `-join`, `-ha`, `-decider`,
+Proven by the suites `k3s-single`, `-v6only`, `-ha`, `-decider`,
 `-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
 `-clustermesh-selective`): bootstrap, `leaf`/`spine` transport, the
 generic `node_transport` profile, full and selective ClusterMesh,

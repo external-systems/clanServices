@@ -1,10 +1,13 @@
 # The bootstrap-apply oneshot (D40). Renders the bundle into a clan-owned
 # etc path (NEVER the distro's watched manifests dir — §6.12) and a systemd
-# oneshot on the clusterInit node that waits for local apiserver health and
-# applies the bundle via SSA at every server start and on every deploy that
-# changes it, then prunes the labelled objects it applied before that the
-# bundle no longer has (D40, revised round G11). SSA is a no-op when the
-# cluster state already matches, so re-running (boots, retries) is safe.
+# oneshot on the clusterInit node ONLY (the one writer) that waits for
+# local apiserver health and applies the bundle via SSA at every start of
+# that server and on every deploy that changes it, then prunes the
+# labelled objects it applied before that the bundle no longer has (D40,
+# revised round G11). SSA is a no-op when the cluster state already
+# matches, so re-running (boots, retries) is safe. The bundle carries the
+# guard copy; the guards unit of every server (mkGuardsKeeper) restores
+# from it.
 #
 # The Cilium CRDs are created by the cilium operator at runtime (the chart
 # ships no crds/ dir): the unit applies the non-CR documents, waits until
@@ -91,6 +94,12 @@
     };
   };
 
+  # The bundle writer (D40; item 3, owner 2026-12-05): ONLY the
+  # clusterInit server applies and prunes the bundle. Every other server
+  # keeps and proves the guards from the copy the writer stored in the
+  # cluster (mkGuardsKeeper below), never from its own generation, so a
+  # server on an older generation never puts an old object back over a
+  # new one, nor brings back one the writer pruned.
   mkBootstrapApply = {
     pkgs,
     # the node's NixOS config: the unit re-runs when the DEPLOYED bundle
@@ -104,31 +113,11 @@
     # the distro's admin kubeconfig (loopback apiserver endpoint):
     # /etc/rancher/k3s/k3s.yaml / /etc/rancher/rke2/rke2.yaml
     kubeconfigPath,
-    # the rendered bundle (derivation or path)
+    # the rendered bundle (derivation or path); it holds the guard copy
+    # (bundle.nix guardCopy), so the apply stores it
     bundle,
-    # DP-K11: the admission policies are rendered (nodePorts.admission):
-    # the guards unit proves them by a refused dry-run
-    verifyAdmission ? true,
-    # DP-K10: the node's policy files that must be there, by path
-    guardFiles ? [],
   }: let
     unitName = "${namePrefix}-${instanceName}-bootstrap-apply";
-    guardsName = "${namePrefix}-${instanceName}-guards";
-    # A Service no cluster admits: a NodePort answers every source (D78).
-    # In `default`: the policies are bound in every namespace.
-    forbidden = pkgs.writeText "clan-guards-forbidden-service.json" (builtins.toJSON {
-      apiVersion = "v1";
-      kind = "Service";
-      metadata = {
-        name = "clan-guards-verify";
-        namespace = "default";
-      };
-      spec = {
-        type = "NodePort";
-        selector.app = "clan-guards-verify";
-        ports = [{port = 65000;}];
-      };
-    });
     etcName = "clan-bootstrap/${instanceName}/bundle.yaml";
     kubectl = "${pkgs.kubectl}/bin/kubectl";
     jq = "${pkgs.jq}/bin/jq";
@@ -196,7 +185,7 @@
           ${jq} '{apiVersion: "v1", kind: "List", items: [.[] | select(${isCr} | not)]}' "$work/all.json" > "$work/base.json"
           ${jq} '{apiVersion: "v1", kind: "List", items: [.[] | select(${isCr})]}' "$work/all.json" > "$work/crs.json"
 
-          # 1. Everything but the custom resources.
+          # 1. Everything but the custom resources (the guard copy too).
           ${apply} -f "$work/base.json"
 
           # 2. The Cilium operator creates its CRDs at runtime (the chart
@@ -248,21 +237,164 @@
         '';
       };
     };
+  };
 
-    # DP-K10, DP-K11, DP-K13: the guards are kept and proven, on every
-    # server, on a timer.
-    #   restore   every object of the bundle that is absent is created
-    #             again. Never an update: several servers run this, and a
-    #             server on an older generation must not put an old object
-    #             back over a new one. Updates are the apply unit's, on a
-    #             deploy.
-    #   verify    behaviour, not presence: a dry-run create of a Service
-    #             that the guards must refuse. Admitted, or a policy file
-    #             missing on this node: the unit fails.
-    #   re-judge  every existing Service is offered to admission again
-    #             (a dry-run update). One that today's rules refuse was
-    #             admitted under older rules or while a guard was away: it
-    #             is reported, never changed.
+  # DP-K10, DP-K11, DP-K13: the guards are kept and proven, on EVERY
+  # server, on a timer (the clusterInit server included).
+  #   restore   every guard object of the cluster's own copy (the
+  #             ConfigMap the writer stored with the bundle) that is
+  #             absent is created again. Never an update and never from
+  #             this server's own generation: the copy is the writer's.
+  #             A copy that is gone fails the unit (limit L2).
+  #   verify    behaviour, not presence: dry-run creates that each policy
+  #             must refuse (a NodePort in `default` and in `kube-system`,
+  #             a Cilium annotation on a pod, a hostPort in `kube-system`,
+  #             on rke2 a HelmChart) and a LoadBalancer without ranges
+  #             that the mutating policies must fix. A guard that does
+  #             not hold, or a policy file missing on this node: the unit
+  #             fails.
+  #   re-judge  every existing Service is offered to admission again, all
+  #             in one dry-run update. One that today's validating rules
+  #             refuse, or whose fields a mutating policy would change
+  #             (bundle.nix mutatedFields: the mutation would otherwise
+  #             hide it), was admitted under older rules or while a guard
+  #             was away: it is reported, never changed.
+  mkGuardsKeeper = {
+    pkgs,
+    instanceName,
+    namePrefix,
+    serverUnit,
+    kubeconfigPath,
+    # bundle.nix guardCopy: { name; namespace; key; }
+    guardCopy,
+    # bundle.nix mutatedFields: the Service spec fields the mutating
+    # policies own
+    mutatedFields,
+    # DP-K15: the cluster refuses `helm.cattle.io` objects (rke2)
+    refuseHelmCharts ? false,
+    # DP-K10: the node's policy files that must be there, by path
+    guardFiles ? [],
+  }: let
+    guardsName = "${namePrefix}-${instanceName}-guards";
+    kubectl = "${pkgs.kubectl}/bin/kubectl";
+    jq = "${pkgs.jq}/bin/jq";
+    grep = "${pkgs.gnugrep}/bin/grep";
+    sed = "${pkgs.gnused}/bin/sed";
+    sleep = "${pkgs.coreutils}/bin/sleep";
+    verifyName = "clan-guards-verify";
+    meta = namespace: {
+      name = verifyName;
+      inherit namespace;
+    };
+    # Services no cluster admits: a NodePort answers every source (D78).
+    # The policies are bound in every namespace, `kube-system` included.
+    nodePort = namespace: {
+      apiVersion = "v1";
+      kind = "Service";
+      metadata = meta namespace;
+      spec = {
+        type = "NodePort";
+        selector.app = verifyName;
+        ports = [{port = 65000;}];
+      };
+    };
+    # A pod that passes Pod Security `restricted`, so the admission
+    # policy (not Pod Security) is what refuses it.
+    pod = namespace: extra: {
+      apiVersion = "v1";
+      kind = "Pod";
+      metadata = meta namespace // (extra.metadata or {});
+      spec = {
+        securityContext = {
+          runAsNonRoot = true;
+          runAsUser = 65534;
+          seccompProfile.type = "RuntimeDefault";
+        };
+        containers = [
+          ({
+              name = "verify";
+              image = "registry.invalid/clan-guards-verify:0";
+              securityContext = {
+                allowPrivilegeEscalation = false;
+                capabilities.drop = ["ALL"];
+              };
+            }
+            // (extra.container or {}))
+        ];
+      };
+    };
+    # [{ what; policy; object; optional }]: each must be refused by the
+    # named policy. `optional`: refused because the kind does not exist
+    # is fine too (no helm CRD means no chart).
+    refusals =
+      [
+        {
+          what = "a NodePort Service in namespace default";
+          policy = "clan-service-sources";
+          object = nodePort "default";
+        }
+        {
+          what = "a NodePort Service in namespace kube-system";
+          policy = "clan-service-sources";
+          object = nodePort "kube-system";
+        }
+        {
+          what = "a pod with a Cilium annotation in namespace default";
+          policy = "clan-cilium-annotations";
+          object = pod "default" {metadata.annotations."policy.cilium.io/proxy-visibility" = "<Ingress/80/TCP/HTTP>";};
+        }
+        {
+          # Pod Security exempts kube-system: only the policy stands
+          what = "a pod with a hostPort in namespace kube-system";
+          policy = "clan-host-ports-pods";
+          object = pod "kube-system" {
+            container.ports = [
+              {
+                containerPort = 65000;
+                hostPort = 65000;
+              }
+            ];
+          };
+        }
+      ]
+      ++ lib.optional refuseHelmCharts {
+        what = "a HelmChart in namespace default";
+        policy = "clan-no-helm-charts";
+        object = {
+          apiVersion = "helm.cattle.io/v1";
+          kind = "HelmChart";
+          metadata = meta "default";
+          spec.chart = verifyName;
+        };
+        optional = true;
+      };
+    # A LoadBalancer without ranges and with the traffic policy Cluster:
+    # admitted, with the default ranges and Local (the mutating policies)
+    unranged = pkgs.writeText "clan-guards-unranged-service.json" (builtins.toJSON {
+      apiVersion = "v1";
+      kind = "Service";
+      metadata = meta "default";
+      spec = {
+        type = "LoadBalancer";
+        externalTrafficPolicy = "Cluster";
+        selector.app = verifyName;
+        ports = [{port = 65000;}];
+      };
+    });
+    fileOf = index: refusal: pkgs.writeText "clan-guards-refusal-${toString index}.json" (builtins.toJSON refusal.object);
+    checks =
+      lib.imap0 (index: refusal: ''
+        if ! refused ${fileOf index refusal} '${refusal.policy}' ${
+          if refusal.optional or false
+          then "optional"
+          else "required"
+        }; then
+          bad="$bad
+          ${refusal.what} was admitted or refused by something else than ${refusal.policy}: $(printf '%s' "$out" | ${pkgs.coreutils}/bin/tr '\n' ' ')"
+        fi
+      '')
+      refusals;
+  in {
     systemd.timers.${guardsName} = {
       description = "Keep and prove the ${instanceName} guards (DP-K10)";
       wantedBy = ["timers.target"];
@@ -273,94 +405,145 @@
       };
     };
     systemd.services.${guardsName} = {
-      description = "Restore absent bundle objects, prove the guards, re-judge Services (${instanceName})";
+      description = "Restore absent guards from the cluster's copy, prove the guards, re-judge Services (${instanceName})";
       after = [serverUnit];
       serviceConfig = {
         Type = "oneshot";
         RuntimeDirectory = "clan-kube/${instanceName}";
         RuntimeDirectoryPreserve = true;
-        ExecStart = pkgs.writeShellScript guardsName ''
-          set -uo pipefail
-          export KUBECONFIG="${kubeconfigPath}"
-          bundle=/etc/${etcName}
-          report=/run/clan-kube/${instanceName}/services-refused
-          work=$(${pkgs.coreutils}/bin/mktemp -d)
-          trap '${pkgs.coreutils}/bin/rm -rf "$work"' EXIT
-          # a server that is down or still starting is not judged
-          if ! ${kubectl} get --raw=/readyz >/dev/null 2>&1; then
-            echo "${guardsName}: the local API server does not answer; nothing done"
-            exit 0
-          fi
-          failed=0
+        ExecStart =
+          (pkgs.writeShellScript guardsName ''
+            set -uo pipefail
+            export KUBECONFIG="${kubeconfigPath}"
+            report=/run/clan-kube/${instanceName}/services-refused
+            work=$(${pkgs.coreutils}/bin/mktemp -d)
+            trap '${pkgs.coreutils}/bin/rm -rf "$work"' EXIT
+            # a server that is down or still starting is not judged
+            if ! ${kubectl} get --raw=/readyz >/dev/null 2>&1; then
+              echo "${guardsName}: the local API server does not answer; nothing done"
+              exit 0
+            fi
+            failed=0
 
-          # restore: create what is absent
-          ${pkgs.yq-go}/bin/yq eval-all -o=json '[.] | map(select(. != null))' "$bundle" \
-            | ${jq} '{apiVersion: "v1", kind: "List", items: .}' > "$work/all.json"
-          ${kubectl} create -f "$work/all.json" > "$work/created" 2> "$work/errors" || true
-          if [ -s "$work/created" ]; then
-            ${pkgs.gnused}/bin/sed 's/^/${guardsName}: restored: /' "$work/created"
-          fi
-          # a custom resource whose CRD is not there yet is the apply
-          # unit's to wait for; every other error is one. A Service that
-          # exists is refused for its address ("is already allocated")
-          # before the API server looks at its name; a deprecation
-          # warning is no error.
-          if ${pkgs.gnugrep}/bin/grep -v -e 'AlreadyExists' -e 'already exists' -e 'is already allocated' -e '^Warning: ' -e 'no matches for kind' -e 'ensure CRDs are installed' "$work/errors" | ${pkgs.gnugrep}/bin/grep . > "$work/real"; then
-            ${pkgs.gnused}/bin/sed 's/^/${guardsName}: restore: /' "$work/real" >&2
-            failed=1
-          fi
-
-          # verify
-          ${lib.concatMapStrings (file: ''
-              if [ ! -s ${file} ]; then
-                echo "${guardsName}: GUARD MISSING: the policy file ${file} is not on this node" >&2
+            # restore: create the absent guards from the cluster's copy
+            if ${kubectl} get configmap -n ${guardCopy.namespace} ${guardCopy.name} -o json > "$work/copy.json" 2> "$work/copy-errors"; then
+              if ${jq} -e --arg key '${guardCopy.key}' '.data[$key] | fromjson | select(.kind == "List")' "$work/copy.json" > "$work/guards.json" 2>/dev/null; then
+                ${kubectl} create -f "$work/guards.json" > "$work/created" 2> "$work/errors" || true
+                if [ -s "$work/created" ]; then
+                  ${sed} 's/^/${guardsName}: restored from the guard copy: /' "$work/created"
+                fi
+                # a guard policy whose CRD is not there yet is the
+                # writer's to wait for; every other error is one; a
+                # deprecation warning is no error
+                if ${grep} -v -e 'AlreadyExists' -e 'already exists' -e '^Warning: ' -e 'no matches for kind' -e 'ensure CRDs are installed' "$work/errors" | ${grep} . > "$work/real"; then
+                  ${sed} 's/^/${guardsName}: restore: /' "$work/real" >&2
+                  failed=1
+                fi
+              else
+                echo "${guardsName}: GUARD COPY BROKEN: configmap ${guardCopy.namespace}/${guardCopy.name} holds no object list under ${guardCopy.key}; the clusterInit server writes it again at its next bundle apply" >&2
                 failed=1
               fi
-            '')
-            guardFiles}
-          ${lib.optionalString verifyAdmission ''
+            elif ${grep} -e NotFound "$work/copy-errors" >/dev/null; then
+              echo "${guardsName}: GUARD COPY MISSING: configmap ${guardCopy.namespace}/${guardCopy.name} is not in the cluster, so no guard can be restored. The clusterInit server writes it with the bundle: deploy it or restart its bootstrap-apply unit" >&2
+              failed=1
+            else
+              ${sed} 's/^/${guardsName}: cannot read the guard copy: /' "$work/copy-errors" >&2
+              failed=1
+            fi
+
+            # verify: the node's policy files
+            ${lib.concatMapStrings (file: ''
+                if [ ! -s ${file} ]; then
+                  echo "${guardsName}: GUARD MISSING: the policy file ${file} is not on this node" >&2
+                  failed=1
+                fi
+              '')
+              guardFiles}
+
+            # verify: behaviour. $1 the object, $2 the policy that must
+            # refuse it, $3 "optional" when an unknown kind is fine.
+            refused() {
+              if out=$(${kubectl} create --dry-run=server -f "$1" 2>&1); then
+                return 1
+              fi
+              if printf '%s' "$out" | ${grep} -e "ValidatingAdmissionPolicy '$2'" >/dev/null; then
+                return 0
+              fi
+              [ "$3" = optional ] && printf '%s' "$out" | ${grep} -e 'no matches for kind' >/dev/null
+            }
             # a policy that was just put back needs a few seconds to act
             # (2.5 s in the probes): the proof is tried for 20 s
             tries=0
-            while out=$(${kubectl} create --dry-run=server -f ${forbidden} 2>&1); do
+            while :; do
+              bad=""
+              ${lib.concatStrings checks}
+              if fixed=$(${kubectl} create --dry-run=server -o json -f ${unranged} 2>&1) \
+                && printf '%s' "$fixed" | ${jq} -e '.spec.externalTrafficPolicy == "Local" and ((.spec.loadBalancerSourceRanges // []) | length > 0)' >/dev/null 2>&1; then
+                :
+              else
+                bad="$bad
+              a LoadBalancer Service without ranges was not given the default ranges and the traffic policy Local: $(printf '%s' "$fixed" | ${pkgs.coreutils}/bin/tr '\n' ' ')"
+              fi
+              if [ -z "$bad" ]; then
+                break
+              fi
               tries=$((tries + 1))
               if [ "$tries" -ge 10 ]; then
-                echo "${guardsName}: GUARD DOES NOT HOLD: the API server admitted a NodePort Service in namespace default: $out" >&2
+                printf '%s\n' "$bad" | ${grep} . | ${sed} 's/^ */${guardsName}: GUARD DOES NOT HOLD: /' >&2
                 failed=1
                 break
               fi
               ${sleep} 2
             done
-            if [ "$tries" -lt 10 ] && ! printf '%s' "$out" | ${pkgs.gnugrep}/bin/grep -e 'ValidatingAdmissionPolicy' >/dev/null; then
-              echo "${guardsName}: the dry-run was refused, but not by the admission policy: $out" >&2
-              failed=1
-            fi
 
-            # re-judge every Service under today's rules
+            # re-judge every Service under today's rules, in one dry-run
             : > "$work/refused"
             if ${kubectl} get services -A -o json > "$work/services.json"; then
-              ${jq} -c '.items[] | del(.status, .metadata.managedFields, .metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp)' "$work/services.json" > "$work/each"
-              while IFS= read -r service; do
-                name=$(printf '%s' "$service" | ${jq} -r '.metadata.namespace + "/" + .metadata.name')
-                if ! out=$(printf '%s' "$service" | ${kubectl} replace --dry-run=server -f - 2>&1); then
-                  if printf '%s' "$out" | ${pkgs.gnugrep}/bin/grep -e 'ValidatingAdmissionPolicy' >/dev/null; then
-                    printf '%s: %s\n' "$name" "$(printf '%s' "$out" | ${pkgs.coreutils}/bin/tr '\n' ' ')" >> "$work/refused"
-                  fi
-                fi
-              done < "$work/each"
+              ${jq} '{apiVersion: "v1", kind: "List", items: [.items[] | del(.status, .metadata.managedFields, .metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp)]}' "$work/services.json" > "$work/each.json"
+              if [ "$(${jq} '.items | length' "$work/each.json")" -gt 0 ]; then
+                ${kubectl} replace --dry-run=server -o json -f "$work/each.json" > "$work/judged.json" 2> "$work/judge-errors" || true
+                # refused: absent from the output, with an admission
+                # policy's refusal naming it; changed: a field a mutating
+                # policy owns differs (today's rules would not admit the
+                # Service as it is stored)
+                ${jq} -r -n \
+                  --slurpfile services "$work/each.json" \
+                  --slurpfile judged "$work/judged.json" \
+                  --rawfile errors "$work/judge-errors" \
+                  --argjson fields '${builtins.toJSON mutatedFields}' '
+                  ($judged | map(if .kind == "List" then .items[] else . end) | map({key: (.metadata.namespace + "/" + .metadata.name), value: .}) | from_entries) as $out
+                  | ($errors | split("\n")) as $lines
+                  | $services[0].items[]
+                  | . as $s
+                  | ($s.metadata.namespace + "/" + $s.metadata.name) as $id
+                  | if $out[$id] == null then
+                      ($lines | map(select(contains("services \"" + $s.metadata.name + "\"") and contains("ValidatingAdmissionPolicy")))) as $why
+                      | if ($why | length) > 0 then "\($id): \($why | join(" "))" else empty end
+                    else
+                      $out[$id] as $j
+                      | [$fields[] | select($s.spec[.] != $j.spec[.])] as $changed
+                      | if ($changed | length) > 0 then "\($id): a mutating admission policy would change \($changed | map("spec.\(.) to \($j.spec[.] | tojson)") | join(", ")); as stored, today'"'"'s rules do not admit it" else empty end
+                    end
+                ' > "$work/refused" 2> "$work/judge-jq" || {
+                  ${sed} 's/^/${guardsName}: re-judge: /' "$work/judge-jq" >&2
+                  failed=1
+                }
+              fi
             fi
             ${pkgs.coreutils}/bin/mv "$work/refused" "$report"
             if [ -s "$report" ]; then
-              ${pkgs.gnused}/bin/sed 's/^/${guardsName}: SERVICE REFUSED BY TODAY'"'"'S RULES (admitted earlier; not changed): /' "$report" >&2
+              ${sed} 's/^/${guardsName}: SERVICE REFUSED BY TODAY'"'"'S RULES (admitted earlier; not changed): /' "$report" >&2
             fi
-          ''}
-          exit "$failed"
-        '';
+            exit "$failed"
+          '').overrideAttrs
+          (_: {
+            # the verify set, for eval tests (the script text is not
+            # eval-inspectable)
+            passthru.refusals = map (refusal: {inherit (refusal) what policy;}) refusals;
+          });
       };
     };
   };
-
-  # (continued: the guards unit of mkBootstrapApply is defined with it)
 
   # The ClusterMesh apiserver TLS secrets (D60): this oneshot supplies the
   # clan vars material on the clusterInit node (the shared mesh group CA +

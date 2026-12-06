@@ -690,10 +690,18 @@ in {
       };
       pairs = ["pods-pods" "pods-fabric" "fabric-pods" "pods-outside"];
       filter = {
+        admit = {};
         allow = {};
         # the members, then the pod CIDRs: no outside sender may claim them
         deny = ["10.42.0.1/32" "fd10:42::1/128" "10.42.0.2/32" "fd10:42::2/128" "10.42.0.3/32" "fd10:42::3/128" "10.1.0.0/16" "fd10:1::/56"];
         links = [];
+        # DP-K1, DP-F21: the Service CIDRs, judged ahead of Cilium on
+        # the fabric links; no `admin` leaf here, so nobody passes
+        guard = {
+          links = ["fk-alpha-1" "fk-alpha-2"];
+          destinations = ["10.2.0.0/16" "fd10:2::/112"];
+          sources = [];
+        };
       };
       verifier = true;
     };
@@ -837,13 +845,14 @@ in {
       init = (stamp alphaTransport).requiredBy;
       joining = (stamp betaTransport).requiredBy;
       agent = stamp gammaTransport;
+      # the token stamp writer and the init decider's started mark
       written = builtins.length alphaTransport.systemd.services."k3s".serviceConfig.ExecStartPost;
     };
     expected = {
       init = ["k3s.service"];
       joining = ["k3s.service"];
       agent = null;
-      written = 1;
+      written = 2;
     };
   };
 
@@ -937,6 +946,109 @@ in {
     };
   };
 
+  # DP-K1, DP-F21 (owner 2026-12-05, "admin reaches all"): the pod
+  # guard admits the `admin` leaves of the fabric by exact address, and
+  # the destination guard ahead of Cilium lets only them reach the
+  # Service CIDRs, on the fabric links and the outside links. A
+  # `client` and a `member` leaf stay refused.
+  test_adminReachesAll = let
+    leaf = last: access: {
+      settings = {
+        ipv4 = "10.42.0.${toString last}";
+        ipv6 = "fd10:42::${toString last}";
+        mtu = 1400;
+        asn = 4200000000 + last;
+        inherit access;
+      };
+    };
+    evaled = mkEvaled (lib.recursiveUpdate d71Inventory {
+      instances.fabric.roles.node.machines = {
+        laptop = leaf 21 "client";
+        ops = leaf 22 "admin";
+        guest = leaf 23 "member";
+      };
+    });
+    alpha = evaled.config.nixosConfigurations.alpha.config;
+    objs = builtins.fromJSON alpha.clan.kubeClusters.k3s-a.bundleJson;
+    policy = lib.findFirst (o: o.kind == "CiliumClusterwideNetworkPolicy" && o.metadata.name == "clan-outside-to-pods") null objs;
+    inherit (alpha.clanServices.guards.rendered.filter) guard;
+  in {
+    expr = {
+      except = map (set: set.except) (builtins.head policy.spec.ingressDeny).fromCIDRSet;
+      inherit (guard) destinations sources;
+      # inside links only: the outside links carry the source deny
+      fabricLinks = guard.links != [] && lib.all (link: !(lib.elem link alpha.clanServices.guards.sourceFilter.links)) guard.links;
+      unit = alpha.systemd.services ? clan-source-filter;
+    };
+    expected = {
+      except = [["10.42.0.22/32"] ["fd10:42::22/128"]];
+      destinations = ["10.2.0.0/16" "fd10:2::/112"];
+      sources = ["10.42.0.22/32" "fd10:42::22/128"];
+      fabricLinks = true;
+      unit = true;
+    };
+  };
+
+  # Per-machine taints, registry mirrors with a password that never
+  # enters the store, and the datapath check on every node (DP-F19).
+  test_nodeTaintsRegistriesDatapath = let
+    evaled = mkEvaled (lib.recursiveUpdate pairInventory {
+      instances.k3s.roles.server = {
+        settings.registries = {
+          mirrors."docker.io".endpoints = ["https://mirror.example.org"];
+          configs."mirror.example.org".auth = {
+            username = "pull";
+            passwordFile = "/run/keys/registry";
+          };
+        };
+        machines.alpha.settings.nodeTaints = [
+          {
+            key = "CriticalAddonsOnly";
+            value = "true";
+            effect = "NoExecute";
+          }
+          {
+            key = "example.org/border";
+            effect = "NoSchedule";
+          }
+        ];
+      };
+    });
+    alpha = evaled.config.nixosConfigurations.alpha.config;
+    registries = alpha.systemd.services.k3s-k3s-registries;
+    template = builtins.head (builtins.filter (t: lib.hasSuffix "-registries.json" (toString t)) registries.restartTriggers);
+    refused = taint:
+      !(builtins.tryEval (builtins.deepSeq
+        (mkEvaled (lib.recursiveUpdate pairInventory {
+          instances.k3s.roles.server.machines.alpha.settings.nodeTaints = [taint];
+        })).config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig
+        true)).success;
+  in {
+    expr = {
+      taints = alpha.clan.kubeClusters.k3s.renderedDistroConfig.node-taint;
+      cloudTaint = refused {
+        key = "node.cloudprovider.kubernetes.io/uninitialized";
+        effect = "NoSchedule";
+      };
+      readsPassword = lib.hasInfix "/run/keys/registry" registries.script;
+      beforeDistro = registries.before;
+      distroRestarts = lib.elem template alpha.systemd.services.k3s.restartTriggers;
+      noTaintsOnBeta = !(evaled.config.nixosConfigurations.beta.config.clan.kubeClusters.k3s.renderedDistroConfig ? node-taint);
+      datapathTimer = alpha.systemd.timers.k3s-k3s-datapath-check.timerConfig.OnUnitActiveSec;
+      datapathNotBoot = !(alpha.systemd.services.k3s-k3s-datapath-check ? wantedBy) || alpha.systemd.services.k3s-k3s-datapath-check.wantedBy == [];
+    };
+    expected = {
+      taints = ["CriticalAddonsOnly=true:NoExecute" "example.org/border:NoSchedule"];
+      cloudTaint = true;
+      readsPassword = true;
+      beforeDistro = ["k3s.service"];
+      distroRestarts = true;
+      noTaintsOnBeta = true;
+      datapathTimer = "5min";
+      datapathNotBoot = true;
+    };
+  };
+
   # D58/D72: the transport derives the native routing profile.
   test_ciliumValuesNativeMode = {
     expr = {
@@ -992,6 +1104,24 @@ in {
   # The bootstrap bundle replaces the distro manifests dir and charts
   # (D40): bundle at the clan-owned etc path, SSA oneshot on the
   # clusterInit node, and NO distro manifests/charts wiring.
+  # KUBE GUARDS (item 3, DP-K10, DP-K11): the guards keeper runs on
+  # every server, the writer included, and proves each admission policy
+  # by a refused dry-run.
+  test_guardsKeeperWiring = let
+    keeper = node: node.systemd.services.k3s-k3s-guards or null;
+  in {
+    expr = {
+      onServers = map (node: keeper node != null) [alphaTransport betaTransport gammaTransport];
+      inherit ((keeper betaTransport)) after;
+      refusals = map (r: r.policy) (keeper betaTransport).serviceConfig.ExecStart.passthru.refusals;
+    };
+    expected = {
+      onServers = [true true false];
+      after = ["k3s.service"];
+      refusals = ["clan-service-sources" "clan-service-sources" "clan-cilium-annotations" "clan-host-ports-pods"];
+    };
+  };
+
   test_bootstrapBundleWiring = {
     expr = {
       bundleEtc = alphaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml";
@@ -1011,10 +1141,10 @@ in {
       noCharts = alphaTransport.services.k3s.charts == {};
       agentNoBundle = !(gammaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml");
       agentNoUnit = !(gammaTransport.systemd.services ? k3s-k3s-bootstrap-apply);
-      # DP-K10: every server applies the bundle on its own deploy, and
-      # keeps and proves the guards on a timer; every node holds the
-      # guard policies as files
-      everyServerApplies = betaTransport.systemd.services ? k3s-k3s-bootstrap-apply && betaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml";
+      # D40 (item 3): the clusterInit server is the one writer; every
+      # server keeps and proves the guards on a timer from the
+      # cluster's copy; every node holds the guard policies as files
+      onlyInitWrites = !(betaTransport.systemd.services ? k3s-k3s-bootstrap-apply) && !(betaTransport.environment.etc ? "clan-bootstrap/k3s/bundle.yaml");
       guardsTimer = map (node: node.systemd.timers ? k3s-k3s-guards) [alphaTransport betaTransport gammaTransport];
       policyFiles = map (node: {
         unit = node.systemd.services ? k3s-k3s-static-policies;
@@ -1029,7 +1159,7 @@ in {
       noCharts = true;
       agentNoBundle = true;
       agentNoUnit = true;
-      everyServerApplies = true;
+      onlyInitWrites = true;
       # servers alpha and beta; gamma is an agent
       guardsTimer = [true true false];
       policyFiles =
@@ -1068,7 +1198,8 @@ in {
     };
   };
 
-  # bootstrap.apply = false removes the oneshot (day-2 off-ramp).
+  # bootstrap.apply = false removes the oneshot and the guards keeper
+  # (day-2 off-ramp).
   test_bootstrapApplyOffRamp = {
     expr = let
       off = mkEvaled (
@@ -1080,10 +1211,13 @@ in {
     in {
       noUnit = !(alphaOff.systemd.services ? k3s-k3s-bootstrap-apply);
       noEtc = !(alphaOff.environment.etc ? "clan-bootstrap/k3s/bundle.yaml");
+      # the guards keeper goes with it, on every server
+      noKeeper = !(alphaOff.systemd.services ? k3s-k3s-guards) && !(off.config.nixosConfigurations.beta.config.systemd.timers ? k3s-k3s-guards);
     };
     expected = {
       noUnit = true;
       noEtc = true;
+      noKeeper = true;
     };
   };
 
@@ -1385,6 +1519,9 @@ in {
         serviceCIDRv4 = "10.2.0.0/16";
         serviceCIDRv6 = "fd10:2::/112";
         fabric = "mesh";
+        # D49: the native-routing CIDRs, equal on one fabric
+        nativeRoutingCIDRv4 = "10.0.0.0/8";
+        nativeRoutingCIDRv6 = "fd10::/16";
       };
       memberNames = [
         "alpha"
@@ -1539,11 +1676,9 @@ in {
   test_bgpAsnCollisionSilentByDefault = {
     expr = {
       collision = failedAssertion alphaFake "accidental iBGP";
-      hostPin = failedAssertion alphaFake "bgp.hostASN must match";
     };
     expected = {
       collision = false;
-      hostPin = false;
     };
   };
 
@@ -1612,17 +1747,14 @@ in {
   # private fabric pool (D9, D10).
   test_kubeClusterExportBgpFabric = {
     expr = {
-      inherit
-        (kubeClusterExport.bgp)
-        ciliumAsn
-        advertiseClusterIPs
-        ;
+      inherit (kubeClusterExport.bgp) ciliumAsn;
+      noClusterIpFact = !(kubeClusterExport.bgp ? advertiseClusterIPs);
       inherit (kubeClusterExport) fabric;
       fabricPoolAbsent = !(kubeClusterExport.pools ? k3s-fabric);
     };
     expected = {
       ciliumAsn = 4240343820;
-      advertiseClusterIPs = false;
+      noClusterIpFact = true;
       fabric = {
         ipv4Block = "172.16.1.0/24";
         ipv6Block = "fd11:1::/64";

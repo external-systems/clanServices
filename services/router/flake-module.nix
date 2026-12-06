@@ -27,24 +27,10 @@ in {
   };
 
   # The service on the router of gateway-router: the same proofs on the
-  # code a machine runs (specs/gateway.md §8, G1).
+  # code a machine runs (specs/gateway.md §8, G1), then the hostile
+  # phases on the same boot (§8.3).
   clanTests.router = {
     imports = [./tests/vm/default.nix];
-    clan = {
-      modules = {
-        router = module;
-        inherit (self.clan.modules) netif;
-      };
-      exportInterfaces = {
-        netif = ../netif/netif-interface.nix;
-        router = ./router-interface.nix;
-        fabric_origin = ../routed-fabric/fabric-origin-interface.nix;
-      };
-    };
-  };
-
-  clanTests.hostile-router = {
-    imports = [./tests/vm/hostile.nix];
     clan = {
       modules = {
         router = module;

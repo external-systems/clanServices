@@ -74,6 +74,9 @@
     merged,
     transportFacts,
     maxConnectedClusters,
+    # D49: the cluster's `network.nativeRoutingCIDRv4/v6`
+    nativeRoutingCIDRv4 ? "10.0.0.0/8",
+    nativeRoutingCIDRv6 ? "fd10::/16",
     # the rendered nodePort.addresses (D69)
     nodePortAddresses ? merged.nodePort.addresses or [],
   }: let
@@ -85,12 +88,24 @@
       "routingMode '${merged.routingMode}' is not native; Cilium tunnel mode was removed (D72)"
       ++ lib.optional (merged ? tunnelProtocol)
       "tunnelProtocol ${builtins.toJSON merged.tunnelProtocol} is set; Cilium tunnel mode was removed (D72)"
-      # D49/D72: pod CIDR containment is asserted against these constants
-      # (assertions.nix); an override would masquerade peer-cluster pods.
-      ++ lib.optional (merged.ipv4NativeRoutingCIDR != "10.0.0.0/8")
-      "ipv4NativeRoutingCIDR '${merged.ipv4NativeRoutingCIDR}' contradicts the native-routing CIDR 10.0.0.0/8 (D49/D72)"
-      ++ lib.optional (merged.ipv6NativeRoutingCIDR != "fd10::/16")
-      "ipv6NativeRoutingCIDR '${merged.ipv6NativeRoutingCIDR}' contradicts the native-routing CIDR fd10::/16 (D49/D72)"
+      # D49/D72: pod and Service CIDR containment is asserted against
+      # `network.nativeRoutingCIDRv4/v6` (assertions.nix); a helm-value
+      # override would masquerade peer-cluster pods.
+      ++ lib.optional (merged.ipv4NativeRoutingCIDR != nativeRoutingCIDRv4)
+      "ipv4NativeRoutingCIDR '${merged.ipv4NativeRoutingCIDR}' contradicts network.nativeRoutingCIDRv4 ${nativeRoutingCIDRv4} (D49/D72); set the option instead"
+      ++ lib.optional (merged.ipv6NativeRoutingCIDR != nativeRoutingCIDRv6)
+      "ipv6NativeRoutingCIDR '${merged.ipv6NativeRoutingCIDR}' contradicts network.nativeRoutingCIDRv6 ${nativeRoutingCIDRv6} (D49/D72); set the option instead"
+      # DP-F19: the fast path, no fallback. Legacy host routing hands
+      # every pod packet to the netfilter stack.
+      ++ lib.optional (merged.bpf.hostLegacyRouting or false)
+      "bpf.hostLegacyRouting cannot be turned on: BPF host routing is the only fast path (DP-F19)"
+      # DP-K13: a member or a pod is translated at connect() and never
+      # judged by a Service's source ranges
+      ++ lib.optional (!(merged.socketLB.enabled or false))
+      "socketLB.enabled cannot be turned off: members and pods reach Services through connect() translation (DP-K13)"
+      # Cilium: BPF TPROXY does not work with netkit devices
+      ++ lib.optional ((merged.bpf.datapathMode or "veth") != "veth" && (merged.bpf.tproxy or false))
+      "bpf.tproxy cannot be on with bpf.datapathMode '${merged.bpf.datapathMode}': Cilium's BPF TPROXY is incompatible with netkit"
       ++ lib.optional (merged.MTU != transportFacts.mtu)
       "MTU ${toString merged.MTU} contradicts the transport-derived MTU ${toString transportFacts.mtu} (D58)"
       ++ lib.optional (merged.nodePort.directRoutingDevice != transportFacts.directRoutingDevice)
@@ -160,8 +175,9 @@ in {
           # (Cilium's default guards the LoadBalancer address only)
           "bpf-lb-source-range-all-types" = true;
         };
-        ipv4NativeRoutingCIDR = "10.0.0.0/8";
-        ipv6NativeRoutingCIDR = "fd10::/16";
+        # D49: the native ranges are an option (network.nativeRoutingCIDRv4/v6)
+        ipv4NativeRoutingCIDR = settings.network.nativeRoutingCIDRv4;
+        ipv6NativeRoutingCIDR = settings.network.nativeRoutingCIDRv6;
         devices = lib.concatStringsSep " " (lib.unique transportFacts.interfaces);
         nodePort.directRoutingDevice = transportFacts.directRoutingDevice;
         # D69: Cilium serves a NodePort in eBPF, before the node firewall,
@@ -185,7 +201,29 @@ in {
         enableIPv6Masquerade = true;
         bpf = {
           masquerade = true;
-          tproxy = true;
+          # Off for netkit (Cilium: BPF TPROXY does not work with netkit
+          # devices). The L7 proxy then uses iptables TPROXY rules,
+          # which `install-iptables-rules` keeps on the nft backend (D55).
+          tproxy = false;
+          # DP-F19: BPF host routing, set explicitly. Cilium falls back
+          # to legacy routing silently when a requirement is missing;
+          # the datapath check on every node then fails (nixos.nix).
+          hostLegacyRouting = false;
+          # netkit pod devices (kernel 6.7 or newer): host-like latency
+          # for pods. Needs BPF host routing. The host side keeps the
+          # `lxc` names, so the firewall and forward groups are unchanged.
+          datapathMode = "netkit";
+        };
+        # DP-K13: socket LB, explicit. kube-proxy-replacement turns it on
+        # anyway (probe 2026-12-05); the key says so instead of `false`.
+        socketLB.enabled = true;
+        # Pod egress shaping: fq qdiscs on Cilium's devices and BBR for
+        # pods (kernel 5.18 or newer), for lossy, high-RTT cross-cloud
+        # paths. Bandwidth limits do not apply to pods an egress L7
+        # policy selects.
+        bandwidthManager = {
+          enabled = true;
+          bbr = true;
         };
         cni = {
           chainingMode = "none";
@@ -212,6 +250,7 @@ in {
 
     bad = contradictions {
       inherit merged transportFacts;
+      inherit (settings.network) nativeRoutingCIDRv4 nativeRoutingCIDRv6;
       maxConnectedClusters = settings.mesh.maxConnectedClusters;
       nodePortAddresses = map hostCidr nodeAddresses;
     };

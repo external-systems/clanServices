@@ -33,7 +33,8 @@ in {
     # the state beacon (D78); null: no row
     beaconPort ? null,
     # DP-K20, DP-K24: rows for the fleet's host services, each with its
-    # own source class: [{ name; ports; from; protocol ? "tcp"; }]
+    # own source class: [{ name; ports; from; protocol ? "tcp";
+    # to ? { v4; v6; } }]
     hostServiceRows ? [],
   }:
     lib.filter (row: row.on) (map (row: row // {on = true;}) hostServiceRows
@@ -97,9 +98,14 @@ in {
       guard = "iifname ${setOf (quoted (guardInterfaces ++ ["lxc*" "cilium*"]))} ";
       line = family: key: row: let
         from = lib.unique (lib.concatMap (class: sources.${class}.${key}) row.from);
+        # a row with `to` opens its ports on those addresses only: a
+        # host service is offered on the fabric address, never on the
+        # underlay (DP-K24)
+        to = row.to.${key} or null;
+        daddr = lib.optionalString (to != null) "${family} daddr ${setOf to} ";
       in
-        lib.optionalString (from != [])
-        "${guard}${family} saddr ${setOf from} ${row.protocol or "tcp"} dport ${portSet row.ports} accept";
+        lib.optionalString (from != [] && to != [])
+        "${guard}${family} saddr ${setOf from} ${daddr}${row.protocol or "tcp"} dport ${portSet row.ports} accept";
     in
       lib.concatStringsSep "\n" (
         lib.filter (l: l != "") (lib.concatMap (row: [(line "ip" "v4" row) (line "ip6" "v6" row)]) rows)

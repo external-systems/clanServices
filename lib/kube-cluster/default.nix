@@ -106,14 +106,10 @@
         nodeBgpPoolOwners
         ;
       members = map (m: m.machineName) members;
-      inherit (settings.bgp) advertiseClusterIPs;
     };
 
     exportFacts = {
-      bgp = {
-        ciliumAsn = asns.cilium;
-        inherit (settings.bgp) advertiseClusterIPs;
-      };
+      bgp.ciliumAsn = asns.cilium;
       fabric = {
         ipv4Block = builtins.elemAt fabricPool.blocks 0;
         ipv6Block = builtins.elemAt fabricPool.blocks 1;
@@ -150,6 +146,8 @@ in {
       mkBundle
       mkGuardPolicies
       guardPolicyObject
+      guardCopy
+      mutatedFields
       mkLBService
       normalizeDoc
       ;
@@ -166,10 +164,11 @@ in {
   # The distro flags an operator may set (DP-K12).
   flags = import ./flags.nix;
 
-  # Bootstrap-apply oneshot fragment (D40) + the ClusterMesh secrets-apply
+  # Bootstrap-apply oneshot fragment (D40, the clusterInit server) + the
+  # guards keeper (DP-K10, every server) + the ClusterMesh secrets-apply
   # oneshot (D60) + the image digest-alias oneshot (offline digest-pinned
   # references, D26/D40 airgap).
-  inherit (bootstrap) mkBootstrapApply mkClustermeshSecretsApply mkImageDigestAliases;
+  inherit (bootstrap) mkBootstrapApply mkGuardsKeeper mkClustermeshSecretsApply mkImageDigestAliases;
 
   # Vars generators (bare generator attrsets — the distro service merges
   # them into clan.core.vars.generators, gated by role as documented in

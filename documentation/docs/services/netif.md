@@ -30,7 +30,6 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `links` | `{}` | The machine's links in this segment. |
 | `modes` | `[]` | The machine's modes this instance is active in. Empty: all. See [Modes](../netif/modes.md). |
 | `endpoint` | null | An explicit address other machines dial. |
-| `endpointSources` | `[]` | Other instances whose peer hosts give the endpoint. First match wins. |
 | `targetHost` | false | Export this machine's deploy target from this instance. One instance per machine. |
 | `mtu`, `nameservers`, `dhcp.ipv4`, `dhcp.ipv6`, `gateway.ipv4`, `gateway.ipv6`, `defaultRoute.ipv4`, `defaultRoute.ipv6` | none, DHCP off, default route allowed | Segment defaults for the link settings of the same name. |
 
@@ -192,6 +191,5 @@ instead of `gateway.ipv4`.
 ## Tests
 
 `netif`, `netif-dhcp`, `netif-transaction`, `netif-guard`, `netif-hostile`,
-`netif-hotplug`, `netif-match`, `netif-registry`, `netif-containers`,
-`netif-vmhost`, `netif-modes`, `netif-wifi`, `netif-desktop`,
+`netif-hotplug`, `netif-owners`, `netif-modes`, `netif-desktop`,
 `netif-v6only`. What each proves: `specs/netif.md` §9.

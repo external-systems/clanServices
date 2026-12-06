@@ -20,7 +20,8 @@
     start = 10000;
     end = 29999;
   };
-  # the underlay MTU of a member whose netif export gives none,
+  # the underlay MTU of a member whose netif export and underlayMtu
+  # give none,
   defaultUnderlayMtu = 1500;
   # and the LoadBalancer addresses one session may carry per family with
   # a cluster on the fabric (DP-F5 prefix limit).
@@ -96,7 +97,7 @@
       endpointSources = lib.mkOption {
         type = lib.types.listOf endpointSourceOptions;
         default = [];
-        description = "Ordered peer export sources used when endpoint is null; their first host, and their netif path MTU (else 1500), are this member's endpoint and underlay MTU.";
+        description = "Ordered peer export sources used when endpoint is null; their first host, and their netif path MTU (else underlayMtu, else 1500), are this member's endpoint and underlay MTU.";
       };
       spines = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -112,10 +113,16 @@
         default = "member";
         description = "What this member is sent routes for: member, fabric VIP client, or pod/ClusterIP admin. Enforced on the spine: a member reaches only what it is sent routes for (the link's destinations in the guard).";
       };
-      maximumPaths = lib.mkOption {
-        type = lib.types.ints.positive;
-        default = 8;
-        description = "Maximum equal-cost paths retained for each fabric address family.";
+      underlayMtu = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 1360 9000);
+        default = null;
+        example = 1450;
+        description = "This member's underlay MTU (the path its WireGuard packets cross), used only when no netif export from endpointSources gives one. Null: 1500. Set it for a member whose endpoint is a literal or comes from another service, on a network with a smaller MTU (a cloud's 1450), or every link would black-hole large packets.";
+      };
+      drained = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Keep this member drained (DP-F22): frr.conf carries BGP graceful-shutdown and the BFD profiles admin down, so every FRR reload, deploy and restart keeps traffic away until this is false again. For maintenance that must survive deploys; `fabric-drain on|off` stays for a drain of the running configuration only.";
       };
       adjacencies = lib.mkOption {
         type = lib.types.attrsOf adjacencyOptions;
@@ -325,7 +332,7 @@
     );
     poolRecordDrift =
       lib.optional (loopback4PoolRecord != ownSettings.loopback4Pool) "routed-fabric/${instanceName}: recorded loopback4Pool differs from settings; run: clan vars generate ${machine.name} --generator ${loopback4PoolGenerator} --regenerate to update the record, then regenerate ${node4Generator} to re-roll only unpinned IPv4 loopbacks"
-      ++ lib.optional (transfer4PoolRecord != transfer4Pool) "routed-fabric/${instanceName}: recorded transfer4Pool differs from settings; run: clan vars generate ${machine.name} --generator ${transfer4PoolGenerator} --regenerate to update the record, then regenerate each adjacency -transfer4 generator to re-roll only transfer4 prefixes";
+      ++ lib.optional (transfer4PoolRecord != transfer4Pool) "routed-fabric/${instanceName}: recorded transfer4Pool differs from the fixed transfer pool ${transfer4Pool}; run: clan vars generate ${machine.name} --generator ${transfer4PoolGenerator} --regenerate to update the record, then regenerate each adjacency -transfer4 generator to re-roll only transfer4 prefixes";
     allocationPools =
       [
         {
@@ -478,10 +485,9 @@
           mask = facts.network.podMaskSizeV6;
         }
       ];
-      services = lib.optionals facts.bgp.advertiseClusterIPs [
-        facts.network.serviceCIDRv4
-        facts.network.serviceCIDRv6
-      ];
+      # No ClusterIP is announced one by one: an `admin` leaf gets each
+      # Service CIDR as one prefix (`serviceAggregates`, T19)
+      services = [];
       extra = [];
     };
     # D75 (R-A5, I10): what a member may originate. A shared-bgp pool
@@ -554,7 +560,7 @@
       };
 
     # specs/host-services.md §3, §5 (DP-K20, DP-K25): a member that
-    # scrapes pods, or that pods push to, needs the way back to those
+    # pods push to (no member scrapes a pod) needs the way back to those
     # pods: the pod routes of the clusters its `host_service` export
     # names, and nothing else of them (no Service route, no `admin`).
     hostServicesOf = name:
@@ -680,6 +686,8 @@
     in
       if exportedMtu != null
       then exportedMtu
+      else if machineSettings.underlayMtu != null
+      then machineSettings.underlayMtu
       else defaultUnderlayMtu;
 
     mkAdjacency = remoteName: let
@@ -969,7 +977,7 @@
       routerId = ownAddress.ipv4;
       sourceAddresses = ownAddress;
       localAsn = ownAsn;
-      inherit (ownSettings) maximumPaths;
+      inherit (ownSettings) drained;
       inherit adjacencies;
       networks = localRoutes.hosts ++ ownFabricOrigin ++ serviceAggregates machine.name;
       extraConfig = lib.concatMapStringsSep "\n" (
@@ -1191,7 +1199,7 @@
                 );
                 rule = family: ranges:
                   lib.optionalString (ranges != [] && interfaceNames != []) ''
-                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } tcp dport ${toString endpoint.port} accept
+                    iifname ${quoted interfaceNames} ${family} saddr { ${lib.concatStringsSep ", " ranges} } ${endpoint.protocol or "tcp"} dport ${toString endpoint.port} accept
                   '';
               in
                 rule "ip" (builtins.filter (range: range != null && !(isV6 range)) pods) + rule "ip6" (builtins.filter (range: range != null && isV6 range) pods)
@@ -1326,7 +1334,8 @@
       # FRR peer lowers the preference of our routes with no rule of its
       # own), three seconds for the peers to move, then the BFD profiles
       # admin down, so a peer does not take FRR's stop for a failure.
-      # `off` undoes both; a restart of FRR does so as well.
+      # `off` undoes both; a restart or reload of FRR puts back what
+      # frr.conf says (`settings.drained`).
       fabricDrain = pkgs.writeShellApplication {
         name = "fabric-drain";
         runtimeInputs = [pkgs.frr pkgs.coreutils pkgs.gnugrep pkgs.util-linux];
@@ -1843,7 +1852,7 @@
             allocationPools."routed-fabric/${instanceName}" = allocationPools;
             fabric.${instanceName} = {
               topology = ownRole;
-              inherit (ownSettings) access;
+              inherit (ownSettings) access drained;
               inherit forwarding;
               asn = ownAsn;
               inherit (ownAddress) ipv4 ipv6;
@@ -1896,6 +1905,13 @@
         boot.kernel.sysctl = {
           "net.ipv4.conf.all.arp_ignore" = lib.mkDefault 1;
           "net.ipv4.conf.all.arp_announce" = lib.mkDefault 2;
+          # DP-F18: ECMP per flow, not per address pair. Policy 0 (the
+          # IPv4 default) hashes source and destination only, so every
+          # flow between two loopbacks or two pods takes one spine.
+          # Policy 1 adds the ports (L4). Cilium's bpf_fib_lookup follows
+          # it too. mkDefault: edge sets the same value on its borders.
+          "net.ipv4.fib_multipath_hash_policy" = lib.mkDefault 1;
+          "net.ipv6.fib_multipath_hash_policy" = lib.mkDefault 1;
         };
         # The shared guards (lib/guards). The forward table (DP-H1): a
         # spine relays between fabric links; a leaf relays nothing between
@@ -2024,15 +2040,22 @@
           # The unit starts after FRR and is part of it, so it stops
           # BEFORE FRR on a restart, a stop and a shutdown, and its stop
           # is the drain (`fabric-drain on`). A reload of FRR (a deploy)
-          # does not touch it. FRR comes back clean: the drain lives in
-          # the running configuration only. FRR wants it: a stop of FRR
-          # stops it, and the next start of FRR must start it again, or
-          # the restart after that one would not drain.
+          # does not touch it. FRR comes back as frr.conf says: serving,
+          # or drained with `settings.drained`. FRR wants it: a stop of
+          # FRR stops it, and the next start of FRR must start it again,
+          # or the restart after that one would not drain.
+          #
+          # restartIfChanged = false: a deploy that changes this unit (a
+          # new ASN, script or FRR store path) must not stop it, or its
+          # stop would drain the member in the middle of a switch and
+          # leave it drained when FRR is not reloaded too. The new stop
+          # command takes effect at the next FRR start.
           fabric-drain = lib.mkIf (adjacencies != []) {
             description = "Move fabric traffic away before FRR stops (DP-F22)";
             wantedBy = ["multi-user.target" "frr.service"];
             after = ["frr.service"];
             partOf = ["frr.service"];
+            restartIfChanged = false;
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;

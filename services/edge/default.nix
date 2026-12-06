@@ -90,18 +90,27 @@
 
   # Fixed allocations (they are no options: nothing needs another
   # value). Each takes its hashed slot or the next free one
-  # (`lib/slots.nix`): a hash collision moves one value, never fails.
+  # (`lib/slots.nix`): a hash collision never fails; it may move the
+  # values of its probed run, which the large pools keep rare. An
+  # entry's `slot` pins its anchor and table.
   # The IPv4 and IPv6 ranges of the edge tunnels: one /31 and one /126
   # per border and backend, derived from the two names.
   tunnelPool4 = "10.250.0.0/16";
   tunnelPool6 = "fd00:250::/64";
   # The ranges of the entry anchors: one address per entry, announced
-  # by its holder.
-  anchorPool4 = "10.251.0.0/24";
+  # by its holder. The last /24 of the IPv4 pool holds the borders'
+  # router ids, never an anchor.
+  anchorPool4 = "10.251.0.0/16";
   anchorPool6 = "fd00:251::/64";
-  # The route table of the VRF `edge`; the entries' reply tables are
-  # derived above it (4301 to 4900), the self link's is 5000.
+  # anchors 10.251.0.1 to 10.251.254.255
+  anchorSlots = 254 * 256;
+  routerIdBase = "10.251.255.0";
+  # The route table of the VRF `edge` and the self link's (5000).
   vrfTable = 4300;
+  # The entries' reply tables: 2^20 ids from 2^28, far above every
+  # reserved table and the self link's (table ids are 32 bits).
+  replyTableBase = 268435456;
+  replyTableSlots = 1048576;
   # The edge tunnels take their UDP ports from 52000 to 55999.
   portBase = 52000;
   # The most backends one entry address is spread over.
@@ -144,6 +153,45 @@
         type = types.ints.between 1220 1440;
         default = 1220;
         description = "The largest TCP segment of an IPv6 connection to this entry (DP-F28).";
+      };
+      allow = mkOption {
+        type = types.nullOr (types.listOf (types.submodule {
+          options = {
+            protocol = mkOption {
+              type = types.enum ["tcp" "udp" "sctp" "icmp" "icmpv6" "esp" "gre"];
+              description = "The protocol.";
+            };
+            ports = mkOption {
+              type = types.listOf types.port;
+              default = [];
+              description = "The destination ports (`tcp`, `udp`, `sctp`). Empty: every port of the protocol.";
+            };
+          };
+        }));
+        default = null;
+        example = [
+          {
+            protocol = "tcp";
+            ports = [80 443];
+          }
+          {
+            protocol = "udp";
+            ports = [443];
+          }
+        ];
+        description = ''
+          What the border lets through to this entry from the uplink,
+          without state (DP-F27): every other packet is dropped on the
+          border before it enters a tunnel. ICMP errors (unreachable,
+          too big, time exceeded, parameter problem) always pass: path
+          MTU discovery needs them. Null: everything passes (the
+          backends' Cilium and guards still judge it).
+        '';
+      };
+      slot = mkOption {
+        type = types.nullOr (types.ints.between 0 (anchorSlots - 1));
+        default = null;
+        description = "Pins the entry's anchor (`10.251.0.0/16`, `fd00:251::/64`) and reply table to this slot, so adding or removing other entries never moves them. Null: a slot hashed from the name (it may move when a colliding entry is added or removed).";
       };
     };
   };
@@ -252,6 +300,16 @@
       if (borderSettings name).asn != null
       then (borderSettings name).asn
       else 4210000000 + hashInt "${instanceName}:${name}:asn" 80000000;
+    # The border's BGP router id: its own slot in the last /24 of the
+    # anchor pool. It depends on the border's name only, so a backend
+    # that comes or goes never changes it (a new router id resets every
+    # session of the instance).
+    routerIdSlots = slots.allocate {
+      keys = borders;
+      size = 254;
+      hashKey = name: "${instanceName}:${name}:router-id";
+    };
+    routerIdOf = name: cidr.v4ToString ((cidr.parse "${routerIdBase}/24").start + 1 + routerIdSlots.${name});
 
     # --- one edge tunnel (or the self link) of a border and a backend ---
     pair = border: backend: let
@@ -315,20 +373,24 @@
       groupsOf = key: lib.attrByPath [key] [] pairEnds;
     };
     pairEnds = lib.listToAttrs (map (p: lib.nameValuePair (pairKeyOf p.border p.backend) [p.border p.backend]) pairList);
+    # an entry's `slot` pins its anchors and table
+    declaredOf = name: (borderSettings (builtins.head (builtins.filter (border: (borderSettings border).entries ? ${name}) borders))).entries.${name};
+    entryPins = lib.filterAttrs (_: slot: slot != null) (lib.genAttrs entryNames (name: (declaredOf name).slot));
     entrySlots = size: suffix:
       slots.allocate {
         keys = entryNames;
         inherit size;
         hashKey = name: "${instanceName}:${name}${suffix}";
+        pinned = entryPins;
       };
-    anchor4Slots = entrySlots (sizeOf anchorPool4 - 2) "";
+    anchor4Slots = entrySlots anchorSlots "";
     anchor6Slots = entrySlots 1000000000 ":6";
-    tableSlots = entrySlots 600 ":table";
+    tableSlots = entrySlots replyTableSlots ":table";
     entries =
       map (
         name: let
           candidates = builtins.filter (border: (borderSettings border).entries ? ${name}) borders;
-          declared = (borderSettings (builtins.head candidates)).entries.${name};
+          declared = declaredOf name;
         in
           declared
           // {
@@ -337,7 +399,7 @@
             v6 = v6Of declared.addresses;
             anchor4 = cidr.addressAt anchorPool4 (1 + anchor4Slots.${name});
             anchor6 = short6 (cidr.addressAtV6 anchorPool6 (1 + anchor6Slots.${name}));
-            table = vrfTable + 1 + tableSlots.${name};
+            table = replyTableBase + tableSlots.${name};
             # an entry held for good needs no one to say so
             static = declared.kind != "floating";
           }
@@ -356,6 +418,14 @@
     # not the border's to carry
     tunnelRanges = lib.optionals (borders != []) [tunnelPool4 tunnelPool6];
     anchorRanges = lib.optionals (borders != []) [anchorPool4 anchorPool6];
+    # D77: the networks a fabric member originates (a router's fabric
+    # zones). Every fabric origin of the clan: a home LAN source never
+    # arrives from a provider's uplink.
+    fabricOrigins = lib.unique (
+      lib.concatMap (value: value.fabric_origin.prefixes or []) (
+        builtins.attrValues (clanLib.selectExports (_: true) exports)
+      )
+    );
     insideRanges = lib.unique (
       lib.concatMap (
         name: let
@@ -364,15 +434,23 @@
           lib.optionals (transport != null) (transport.insideRanges or [])
       ) (lib.unique (borders ++ backends))
       ++ lib.concatMap (cluster: builtins.filter (value: value != null) [cluster.podCIDRv4 cluster.podCIDRv6 cluster.serviceCIDRv4 cluster.serviceCIDRv6]) clusters
+      ++ fabricOrigins
       ++ tunnelRanges
       ++ anchorRanges
     );
 
     vrf = "edge";
     holdLink = "eo-hold";
+    # how an address of the anchor pools starts, as `ip addr` prints it
+    anchorPrefix4 = "10.251.";
+    anchorPrefix6 = "fd00:251:";
     keyGenerator = "edge-${instanceName}-key";
     # a border's own pods leave through the self link
     selfTable = vrfTable + 700;
+    # The self link's backend end: the address the border's own pods
+    # leave with (Cilium masquerades to it). The steering of replies
+    # (pref 50) and the uplink masquerade name it alone.
+    selfSources = lib.optionals (selfPair != null) ["${selfPair.backend4}/32" "${selfPair.backend6}/128"];
 
     # --- FRR ---
     hostLength = prefix:
@@ -430,7 +508,7 @@
        match ipv6 address prefix-list EDGE-ANC6
       exit
       router bgp ${toString (borderAsnOf machine.name)} vrf ${vrf}
-       bgp router-id ${(builtins.head borderPairs).border4}
+       bgp router-id ${routerIdOf machine.name}
        no bgp default ipv4-unicast
        bgp bestpath as-path multipath-relax
        ${lib.replaceStrings ["\n"] ["\n "] neighbours}
@@ -524,11 +602,54 @@
       # VRF device as its input link in the later hooks: both names.
       eoNames = map (p: p.eo) borderPairs ++ [vrf];
       match4 = lib.optionalString (v4Of ownRanges != []);
+      # DP-F27: an entry's allowlist, without state. The chain is named
+      # by a hash: an entry's name is free text.
+      allowChain = entry: "allow-${builtins.substring 0 10 (hashOf "${instanceName}:${entry.name}")}";
+      allowed = builtins.filter (entry: entry.allow != null) ownEntries;
+      # what arrives on the uplink for the entry (a translated entry:
+      # its public prefix, before the rewrite)
+      arriving6 = entry:
+        if entry.kind == "translated" && entry.public6 != null
+        then [entry.public6]
+        else entry.v6;
+      allowJumps =
+        lib.concatMapStringsSep "\n  " (
+          entry:
+            lib.concatStringsSep "\n  " (
+              lib.optional (entry.v4 != []) ''iifname "${settings.uplink}" ip daddr ${setOf entry.v4} jump ${allowChain entry}''
+              ++ lib.optional (arriving6 entry != []) ''iifname "${settings.uplink}" ip6 daddr ${setOf (arriving6 entry)} jump ${allowChain entry}''
+            )
+        )
+        allowed;
+      allowChains =
+        lib.concatMapStrings (entry: let
+          whole = map (rule: rule.protocol) (builtins.filter (rule: rule.ports == []) entry.allow);
+          ported = lib.concatMap (rule: map (port: "${rule.protocol} . ${toString port}") rule.ports) entry.allow;
+        in ''
+          chain ${allowChain entry} {
+            icmp type { destination-unreachable, time-exceeded, parameter-problem } return
+            icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } return
+            ${lib.optionalString (whole != []) "meta l4proto ${setOf (lib.unique whole)} return"}
+            ${lib.optionalString (ported != []) "meta l4proto . th dport ${setOf (lib.unique ported)} return"}
+            counter drop comment "entry ${entry.name}: not allowed"
+          }
+        '')
+        allowed;
     in ''
       chain guard {
         type filter hook prerouting priority -310; policy accept;
         ${match4 ''iifname "${settings.uplink}" ip daddr ${setOf (v4Of ownRanges)} ip saddr ${setOf (v4Of (insideRanges ++ ownRanges))} counter drop comment "border guard"''}
         ${lib.optionalString (v6Of (ownRanges ++ publicRanges) != []) ''iifname "${settings.uplink}" ip6 daddr ${setOf (v6Of (ownRanges ++ publicRanges))} ip6 saddr ${setOf (v6Of (insideRanges ++ ownRanges ++ publicRanges))} counter drop comment "border guard"''}
+        ${allowJumps}
+      }
+      ${allowChains}
+      chain uplink-new {
+        type filter hook forward priority filter; policy accept;
+        # DP-F26: the uplink opens no connection to a tunnel address
+        # (the pref-50 steering carries only replies to the border's
+        # own pods, de-masqueraded and tracked)
+        iifname "${settings.uplink}" ip daddr ${tunnelPool4} ct state new counter drop comment "uplink to tunnel"
+        iifname "${settings.uplink}" ip6 daddr ${tunnelPool6} ct state new counter drop comment "uplink to tunnel"
       }
       chain untracked {
         type filter hook prerouting priority raw; policy accept;
@@ -563,11 +684,13 @@
         )
         ownEntries}
       }
-      chain own-pods {
-        type nat hook postrouting priority srcnat; policy accept;
-        oifname "${settings.uplink}" ip saddr ${tunnelPool4} counter masquerade comment "the border's own pods"
-        oifname "${settings.uplink}" ip6 saddr ${tunnelPool6} counter masquerade comment "the border's own pods"
-      }
+      ${lib.optionalString (selfPair != null) ''
+        chain own-pods {
+          type nat hook postrouting priority srcnat; policy accept;
+          oifname "${settings.uplink}" ip saddr ${selfPair.backend4} counter masquerade comment "the border's own pods"
+          oifname "${settings.uplink}" ip6 saddr ${selfPair.backend6} counter masquerade comment "the border's own pods"
+        }
+      ''}
     '';
   in {
     exports = mkExports {
@@ -582,7 +705,10 @@
         ciliumLinks = lib.optionals isBackend (map (p: p.ei) backendPairs);
         entries = lib.listToAttrs (map (entry: {
             inherit (entry) name;
-            value = {inherit (entry) addresses kind candidates;};
+            value = {
+              inherit (entry) addresses kind candidates;
+              anchors = lib.optional (entry.v4 != []) entry.anchor4 ++ lib.optional (entry.v6 != []) entry.anchor6;
+            };
           })
           entries);
       };
@@ -757,22 +883,15 @@
           table = vrfTable;
         })
         ownRanges
-        # replies to the border's own pods (masqueraded at the uplink):
-        # into the VRF before the `local` rule
-        ++ [
-          {
-            priority = 50;
-            iif = settings.uplink;
-            to = tunnelPool4;
-            table = vrfTable;
-          }
-          {
-            priority = 50;
-            iif = settings.uplink;
-            to = tunnelPool6;
-            table = vrfTable;
-          }
-        ]
+        # replies to the border's own pods (masqueraded at the uplink to
+        # the self link's address): into the VRF before the `local` rule
+        ++ map (to: {
+          priority = 50;
+          iif = settings.uplink;
+          inherit to;
+          table = vrfTable;
+        })
+        selfSources
         ++ lib.optionals (selfPair != null) (
           lib.concatMap (cluster:
             map (range: {
@@ -829,13 +948,35 @@
             { [ -z "$anchor4" ] || ip -4 -o addr show dev ${holdLink} | grep -F " $anchor4/32" >/dev/null; } \
               && { [ -z "$anchor6" ] || ip -6 -o addr show dev ${holdLink} | grep -F " $anchor6/128" >/dev/null; }
           }
+          # Every anchor this border may hold now. An address of the
+          # anchor pools on ${holdLink} that is none of them is stale (a
+          # deploy moved an entry's anchor, or removed the entry): its
+          # announcement would draw another entry's replies.
+          current=" ${lib.concatMapStringsSep " " (entry: lib.concatStringsSep " " (lib.optional (entry.v4 != []) "${entry.anchor4}/32" ++ lib.optional (entry.v6 != []) "${entry.anchor6}/128")) ownEntries} "
+          reconcile() {
+            ip -o addr show dev ${holdLink} | while read -r _ _ _ address _; do
+              case "$address" in
+                ${anchorPrefix4}* | ${anchorPrefix6}*)
+                  case "$current" in
+                    *" $address "*) ;;
+                    *)
+                      echo "edge-entry: removing the stale anchor $address" >&2
+                      ip addr del "$address" dev ${holdLink} 2>/dev/null || true
+                      ;;
+                  esac
+                  ;;
+              esac
+            done
+          }
           case "$action" in
             status)
               if held; then echo "$entry held"; else echo "$entry released"; fi
               ;;
             hold)
+              # idempotent: the decider calls it every tick
               [ -z "$anchor4" ] || ip addr replace "$anchor4/32" dev ${holdLink}
               [ -z "$anchor6" ] || ip -6 addr replace "$anchor6/128" dev ${holdLink} nodad
+              reconcile
               echo "$entry held"
               ;;
             release)
@@ -873,6 +1014,18 @@
       allPairs = lib.concatMap (border: map (pair border) backends) borders;
       duplicates = values: lib.unique (builtins.filter (value: lib.count (other: other == value) values > 1) values);
       tableList = map (entry: entry.table) entries;
+      # an equal AS number turns an edge session into iBGP
+      thisBorderAsn = borderAsnOf machine.name;
+      asnClashes = lib.unique (
+        builtins.filter (name: fabricAsnOf name == thisBorderAsn) backends
+        ++ map (cluster: "cluster ${cluster.name}") (builtins.filter (cluster: cluster.ciliumAsn == thisBorderAsn) clusters)
+      );
+      # DP-F28: a clamp above the tunnel would need path MTU discovery,
+      # which an IPv4 pod does not get (specs/edge-ecmp.md §7)
+      tunnelMtu = lib.foldl' lib.min 65535 (map (p: p.mtu) tunnelsOut);
+      mssTooBig = builtins.filter (entry: entry.mss4 > tunnelMtu - 40 || entry.mss6 > tunnelMtu - 60) ownEntries;
+      pinList = builtins.attrValues entryPins;
+      portless = ["icmp" "icmpv6" "esp" "gre"];
     in {
       imports = [
         (import ../../lib/ifstate.nix {inherit ifstateOverlay;})
@@ -886,6 +1039,30 @@
             {
               assertion = borders != [];
               message = "edge/${instanceName}: no machine holds the role 'border'";
+            }
+            {
+              assertion = borders == [] || backends != [];
+              message = "edge/${instanceName}: no machine holds the role 'backend'. A border spreads its entries over the backends' edge tunnels: give the instance at least one backend (a border that is a kube node may be its own)";
+            }
+            {
+              assertion = !isBorder || asnClashes == [];
+              message = "edge/${instanceName}: the border '${machine.name}' has AS number ${toString thisBorderAsn}, the same as ${lib.concatStringsSep ", " asnClashes}. An edge session would become iBGP: set another 'asn' on the border";
+            }
+            {
+              assertion = !isBorder || mssTooBig == [];
+              message = "edge/${instanceName}: the MSS of ${lib.concatMapStringsSep ", " (entry: "'${entry.name}'") mssTooBig} exceeds the border's smallest edge tunnel (MTU ${toString tunnelMtu}: 'mss4' at most ${toString (tunnelMtu - 40)}, 'mss6' at most ${toString (tunnelMtu - 60)}; DP-F28)";
+            }
+            {
+              assertion = duplicates pinList == [];
+              message = "edge/${instanceName}: two entries pin the same 'slot' (${lib.concatMapStringsSep ", " toString (duplicates pinList)})";
+            }
+            {
+              assertion = lib.all (entry: entry.allow == null || entry.allow != []) entries;
+              message = "edge/${instanceName}: an entry's 'allow' is an empty list, which would refuse every packet. Leave it null to allow everything";
+            }
+            {
+              assertion = lib.all (entry: entry.allow == null || lib.all (rule: !(lib.elem rule.protocol portless) || rule.ports == []) entry.allow) entries;
+              message = "edge/${instanceName}: an 'allow' rule names ports for a protocol without ports (${lib.concatStringsSep ", " portless})";
             }
             {
               assertion = lib.all (name: fabricAsnOf name != null) backends;
@@ -1010,26 +1187,35 @@
           };
           clan._networkFacts.forwarding = lib.mkIf isBorder true;
 
-          clanServices.guards = lib.mkIf isBorder {
-            enable = true;
-            tables = ["inet edge"];
-            forward = {
-              groups = {
-                edge-uplink = [settings.uplink];
-                edge-tunnels = eoNames;
+          clanServices.guards = lib.mkMerge [
+            # DP-F26: a backend's edge tunnel, and the self link's
+            # backend end, take the entry addresses and their own
+            # addresses only, ahead of Cilium: a packet sent into a tunnel
+            # to a pod's own address never reaches the pod, labelled for
+            # the outside or not. IPv6 link-local and multicast stay open
+            # for the link. The kube guards put the filter on these links.
+            {sourceFilter.admit = lib.listToAttrs (map (p: lib.nameValuePair p.ei (entryRanges ++ ["${p.backend4}/32" "${p.backend6}/128" "fe80::/10" "ff00::/8"])) backendPairs);}
+            (lib.mkIf isBorder {
+              enable = true;
+              tables = ["inet edge"];
+              forward = {
+                groups = {
+                  edge-uplink = [settings.uplink];
+                  edge-tunnels = eoNames;
+                };
+                allow = [
+                  {
+                    from = "edge-uplink";
+                    to = "edge-tunnels";
+                  }
+                  {
+                    from = "edge-tunnels";
+                    to = "edge-uplink";
+                  }
+                ];
               };
-              allow = [
-                {
-                  from = "edge-uplink";
-                  to = "edge-tunnels";
-                }
-                {
-                  from = "edge-tunnels";
-                  to = "edge-uplink";
-                }
-              ];
-            };
-          };
+            })
+          ];
 
           environment.systemPackages = lib.optional isBorder entryTool;
 
@@ -1081,6 +1267,8 @@ in {
       inputs = [
         "node_transport"
         "kube_cluster"
+        # D77: a fabric origin is an inside source (DP-S6)
+        "fabric_origin"
       ];
       out = ["edge"];
     };

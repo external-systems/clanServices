@@ -30,7 +30,14 @@ a pod, a cluster member or a fabric machine.
 - It works the same on an Ethernet link and on a WireGuard link.
 - A link may have its own allow list: a router's zone sends from its
   own range on its own link, and nowhere else.
+- A link may also take only some destinations (its admit list). An
+  edge tunnel takes the entry addresses and its own addresses only.
+  Cilium would hand a packet for a pod's own address straight to the
+  pod, before the firewall sees it.
 - `clan-source-filter hits` shows how many packets each entry dropped.
+- Two runs of `clan-source-filter apply` never collide: they take
+  turns. A run that crashed halfway leaves nothing that blocks the next
+  one.
 
 ## The verifier
 
@@ -44,16 +51,29 @@ rules or deletes a table. Without it the ports behind it would be open.
   machine's own routing sessions drop for that second too: a missing
   guard closes the machine.
 - SSH is never closed and sshd is never restarted, so a deploy can
-  always get in.
+  always get in. The SSH ports are sshd's own; there is no option for
+  them.
 - If the source filter is detached, the loop attaches it again within a
   second.
+- If the filter cannot be attached, the machine stays locked until it
+  can. Then the loop lifts the lockdown.
+
+!!! warning "Limit: on a cluster node the lockdown closes the host only"
+    The lockdown is a firewall table. On a cluster node, Cilium hands
+    packets to pods, NodePorts and LoadBalancer addresses before the
+    firewall sees them. So there the source filter itself is the guard.
+    While the filter cannot be attached, the node is locked, but its
+    pods, NodePorts and LoadBalancer addresses are open to a forged
+    inside source. The journal of `clan-guard-verifier` says
+    `guard missing (source filter)`.
 
 ## What is proven
 
 The suite `guards` runs the three guards on one machine with no service
 around them: declared pairs only, no forged inside address, the filter
-back after a detach, and a port that stays closed while nftables is
-stopped, flushed or missing a table. The hostile suites of each service
+back after a detach, a lockdown that holds while the filter cannot be
+attached, two filter runs at once, and a port that stays closed while
+nftables is stopped, flushed or missing a table. The hostile suites of each service
 prove the same on a real cluster, fabric, router and gateway.
 
 Contract clauses: DP-H1, DP-H3, DP-S1, DP-S5, DP-K9

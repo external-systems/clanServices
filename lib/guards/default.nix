@@ -61,6 +61,11 @@
 
   forwardTable = "clan-forward";
   lockdownTable = "clan-lockdown";
+  # The deploy path stays open in a lockdown: every port sshd listens on.
+  deployPorts = lib.unique (
+    config.services.openssh.ports
+    ++ lib.filter (port: port != null) (map (listen: listen.port or null) config.services.openssh.listenAddresses)
+  );
   # The NixOS firewall's table is a guard on every machine: it stays on
   # in every service (G25).
   guardTables = lib.unique (
@@ -76,7 +81,7 @@
       chain input {
         type filter hook input priority -450; policy drop;
         iifname "lo" accept
-        tcp dport { ${lib.concatMapStringsSep ", " toString cfg.lockdown.tcpPorts} } accept
+        ${lib.optionalString (deployPorts != []) "tcp dport { ${lib.concatMapStringsSep ", " toString deployPorts} } accept"}
         meta l4proto ipv6-icmp accept
         counter drop comment "lockdown input"
       }
@@ -87,34 +92,53 @@
     }
   '';
 
-  filterOn = cfg.sourceFilter.links != [];
+  filterOn = filterSets.links != [] || cfg.sourceFilter.guard.links != [];
   filterObject = pkgs.runCommand "clan-source-filter.o" {nativeBuildInputs = [pkgs.llvmPackages.clang-unwrapped];} ''
     clang -O2 -g -target bpf -I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include -c ${./source-filter.bpf.c} -o $out
   '';
   filterSets = {
-    links = lib.unique cfg.sourceFilter.links;
+    # a link with an admit list is an outside link: the filter is on it
+    links = lib.unique (cfg.sourceFilter.links ++ builtins.attrNames cfg.sourceFilter.admit);
     deny = lib.unique cfg.sourceFilter.deny;
     allow = lib.mapAttrs (_: lib.unique) (lib.filterAttrs (link: _: lib.elem link cfg.sourceFilter.links) cfg.sourceFilter.allow);
+    admit = lib.mapAttrs (_: lib.unique) cfg.sourceFilter.admit;
+    guard = {
+      links = lib.unique cfg.sourceFilter.guard.links;
+      destinations = lib.unique cfg.sourceFilter.guard.destinations;
+      sources = lib.unique cfg.sourceFilter.guard.sources;
+    };
   };
   filterConfig = pkgs.writeText "clan-source-filter.json" (builtins.toJSON (filterSets // {object = "${filterObject}";}));
   filterTool = pkgs.writers.writePython3Bin "clan-source-filter" {flakeIgnore = ["E501"];} (builtins.readFile ./source-filter.py);
 
   verifier = pkgs.writeShellApplication {
     name = "clan-guard-verifier";
-    runtimeInputs = [pkgs.nftables pkgs.coreutils pkgs.gnugrep pkgs.systemd] ++ lib.optionals filterOn [filterTool pkgs.bpftools];
+    runtimeInputs = [pkgs.nftables pkgs.coreutils pkgs.systemd] ++ lib.optionals filterOn [filterTool pkgs.bpftools];
     text = ''
-      # The guard tables that must exist, one "family name" per line.
-      wanted=${lib.escapeShellArg (lib.concatStringsSep "\n" guardTables)}
+      # The guard tables that must exist, as "family name".
+      wanted=(${lib.escapeShellArgs guardTables})
 
-      missing_table() {
-        local have
-        have=$(nft list tables 2>/dev/null) || { echo "nft does not answer"; return 0; }
-        while IFS= read -r table; do
-          printf '%s\n' "$have" | grep -Fx -- "table $table" >/dev/null || { echo "$table"; return 0; }
-        done <<< "$wanted"
-        return 1
+      # One nft call a round: `have` lists the tables, `reason` names a
+      # missing guard table (empty while every one is there). Matching is
+      # done in the shell: no fork per table.
+      have=""
+      reason=""
+      look() {
+        reason=""
+        if ! have=$(nft list tables 2>/dev/null); then
+          reason="nft does not answer"
+          return 0
+        fi
+        local table
+        for table in "''${wanted[@]}"; do
+          if [[ $'\n'"$have"$'\n' != *$'\n'"table $table"$'\n'* ]]; then
+            reason=$table
+            return 0
+          fi
+        done
+        return 0
       }
-      locked() { nft list table inet ${lockdownTable} >/dev/null 2>&1; }
+      locked() { [[ $'\n'"$have"$'\n' == *$'\n'"table inet ${lockdownTable}"$'\n'* ]]; }
       lock() { locked || { nft -f ${lockdownRules} && echo "guard missing ($1): lockdown loaded"; }; }
       unlock() { if locked; then nft delete table inet ${lockdownTable} && echo "guards back: lockdown lifted"; fi; }
 
@@ -122,34 +146,46 @@
       restore() {
         # at most one restore every five seconds: a guard that cannot
         # come back leaves the machine locked, not in a reload loop
-        local now
-        now=$(date +%s)
-        [ $((now - last)) -ge 5 ] || return 0
-        last=$now
+        [ $((EPOCHSECONDS - last)) -ge 5 ] || return 0
+        last=$EPOCHSECONDS
         "$@" || true
       }
 
+      # The result of the last source filter check: a failed filter keeps
+      # the machine locked until a later check passes (DP-S5).
+      filter_ok=1
       tick=0
       while true; do
         tick=$((tick + 1))
+        look
         # A restart of nftables.service leaves no table for a moment: look
         # twice, 0.2 s apart, before the machine is closed. A lockdown
         # drops BFD on every link, so it is for a guard that stays away.
-        if missing_table >/dev/null && sleep 0.2 && reason=$(missing_table); then
+        if [ -n "$reason" ]; then
+          sleep 0.2
+          look
+        fi
+        ${lib.optionalString filterOn ''
+        # the filter check starts a program: every third round, and in the
+        # first, so a restarted loop never lifts a filter lockdown unchecked
+        if [ $((tick % 3)) = 1 ]; then
+          if clan-source-filter check ${filterConfig} >/dev/null 2>&1; then
+            filter_ok=1
+          # A link that came up, or a filter that was detached: attach at
+          # once. Only when that fails the machine closes.
+          elif clan-source-filter apply ${filterConfig} && clan-source-filter check ${filterConfig} >/dev/null; then
+            echo "source filter attached again"
+            filter_ok=1
+          else
+            filter_ok=0
+          fi
+        fi
+      ''}
+        if [ -n "$reason" ]; then
           lock "table $reason"
           restore systemctl reload-or-restart nftables.service
-        ${lib.optionalString filterOn ''
-        # the filter check starts a program: every third round
-        elif [ $((tick % 3)) = 0 ] && ! clan-source-filter check ${filterConfig} >/dev/null 2>&1; then
-          # A link that came up, or a filter that was detached: attach
-          # at once. Only when that fails the machine closes.
-          if clan-source-filter apply ${filterConfig} && clan-source-filter check ${filterConfig} >/dev/null; then
-            echo "source filter attached again"
-            unlock
-          else
-            lock "source filter"
-          fi
-      ''}
+        elif [ "$filter_ok" = 0 ]; then
+          lock "source filter"
         else
           unlock
         fi
@@ -240,18 +276,55 @@ in {
       '';
     };
 
+    sourceFilter.admit = mkOption {
+      type = types.attrsOf (types.listOf types.str);
+      default = {};
+      example = {"ei-0123456789" = ["203.0.113.10/32" "10.250.0.1/32"];};
+      description = ''
+        Per link: the only destinations the link takes (CIDRs, both
+        families). The filter is attached to the link (it joins `links`).
+        Any other destination is dropped and counted on the link, ahead
+        of Cilium, which would hand a packet to a pod's
+        own address straight to the pod (an edge tunnel carries outside
+        sources to entry addresses only, DP-F26).
+      '';
+    };
+
+    # The destination guard (DP-K1, DP-F21): part of the same program, so
+    # it runs ahead of Cilium too.
+    sourceFilter.guard = {
+      links = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        description = ''
+          Inside links (exact names, a fabric link) the program is also
+          attached to, for the destination guard only: the deny sets do
+          not apply there. The guard also holds on `sourceFilter.links`.
+        '';
+      };
+      destinations = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["10.2.0.0/16" "fd10:2::/112"];
+        description = ''
+          Guarded destinations (CIDRs, both families): on every link the
+          program is on, a packet to one of them passes only from
+          `sources`, and is dropped and counted otherwise. Used for a
+          cluster's Service CIDRs, which Cilium answers ahead of netfilter.
+        '';
+      };
+      sources = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        description = "The sources that may reach `destinations` (exact addresses or CIDRs).";
+      };
+    };
+
     rendered = mkOption {
       type = types.raw;
       internal = true;
       readOnly = true;
-      description = "What the verifier checks and the filter loads, for tests: `tables`, `filter`.";
-    };
-
-    lockdown.tcpPorts = mkOption {
-      type = types.listOf types.port;
-      default = config.services.openssh.ports;
-      defaultText = lib.literalExpression "config.services.openssh.ports";
-      description = "TCP ports that stay open while the machine is locked down: the deploy path.";
+      description = "What the verifier checks, the filter loads and a lockdown keeps open, for tests: `tables`, `filter`, `deployPorts`.";
     };
   };
 
@@ -281,6 +354,7 @@ in {
     clanServices.guards.rendered = {
       tables = guardTables;
       filter = filterSets;
+      inherit deployPorts;
     };
 
     assertions = [
@@ -298,12 +372,12 @@ in {
         }";
       }
       {
-        assertion = !filterOn || cfg.sourceFilter.deny != [];
-        message = "clanServices.guards: sourceFilter.links is set and sourceFilter.deny is empty: the filter would drop nothing";
+        assertion = lib.all (cidrs: cidrs != []) (builtins.attrValues cfg.sourceFilter.admit);
+        message = "clanServices.guards: a link in sourceFilter.admit has no destinations: it would take nothing";
       }
       {
-        assertion = cfg.lockdown.tcpPorts != [];
-        message = "clanServices.guards: lockdown.tcpPorts is empty: a lockdown would cut the deploy path (DP-H3)";
+        assertion = cfg.sourceFilter.links == [] || cfg.sourceFilter.deny != [];
+        message = "clanServices.guards: sourceFilter.links is set and sourceFilter.deny is empty: the filter would drop nothing";
       }
     ];
 

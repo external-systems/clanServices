@@ -88,18 +88,12 @@
         };
       };
 
-      # Second netif instance on kamrui-h1: endpoint discovery from the
-      # home-net peer export (netif -> netif, routed-fabric pattern).
+      # Second netif instance on kamrui-h1: no endpoint and no
+      # endpoint-enabled link, so it exports no peer hosts.
       mgmt = {
         module.name = "netif";
         module.input = "self";
         roles.default.machines.kamrui-h1.settings = {
-          endpointSources = [
-            {
-              service = "netif";
-              instance = "home-net";
-            }
-          ];
           defaultRoute.ipv6 = false;
           links.mgmt0 = {
             interface = "enp6s0";
@@ -654,6 +648,7 @@
       }
       baseInventory);
   floatingKam = kamOf (withKamrui {clanServices.networking.owners.failover.addresses = ["192.0.2.96/28"];} baseInventory);
+  qdiscKam = kamOf (withKamrui {clanServices.networking.owners.shaper.qdiscs = ["^rf0$" "^eth9$"];} baseInventory);
   dockerKam = kamOf (withKamrui {virtualisation.docker.enable = true;} baseInventory);
   podmanKam = kamOf (withKamrui {virtualisation.podman.enable = true;} baseInventory);
   dockerV6Kam = kamOf (withKamrui {
@@ -1317,6 +1312,31 @@ in {
         none = false;
       };
     };
+    # A qdisc claim (N6): the claimed links get IfState's built-in
+    # default with tc kept; without a claim the built-in one applies.
+    test_ownerQdiscs = {
+      expr = {
+        owned = qdiscKam.networking.ifstate.settings.parameters.defaults;
+        none = kam.networking.ifstate.settings.parameters ? defaults;
+      };
+      expected = {
+        owned = [
+          {
+            match = [{ifname = "^rf0$";} {ifname = "^eth9$";}];
+            clear_addresses = true;
+            clear_altnames = true;
+            clear_fdb = true;
+            clear_neighbours = true;
+            clear_tc = false;
+            link = {
+              state = "down";
+              master = null;
+            };
+          }
+        ];
+        none = false;
+      };
+    };
     test_presetsCleanOnBaseInventory = {
       expr = map (c: failedAssertion c "clanServices:") [
         tailscaleKam
@@ -1790,20 +1810,12 @@ in {
         };
       };
     };
-    # netif -> netif endpoint discovery via ordered endpointSources.
-    test_endpointSources = {
+    # No endpoint and no endpoint-enabled link: no peer hosts.
+    test_mgmtPeerHostsEmpty = {
       expr = (memberExport "kamrui-h1" "mgmt").peer.hosts;
-      expected = [{plain = "192.168.10.10";}];
+      expected = [];
     };
-    test_mgmtPeerHosts = {
-      expr = (memberExport "kamrui-h1" "mgmt").peer.hosts;
-      expected = [
-        {
-          plain = "192.168.10.10";
-        }
-      ];
-    };
-    test_explicitEndpointPrecedesSources = {
+    test_explicitEndpointExported = {
       expr = explicitEndpointExport.peer.hosts;
       expected = [{plain = "mgmt.test";}];
     };

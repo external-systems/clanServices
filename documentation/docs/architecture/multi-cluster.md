@@ -148,7 +148,8 @@ machine (identical content). It carries only what a consumer reads
 - `members.<machine>.ipv4` — the node addresses a peer's front admits;
 - `pools.<name>` — `blocks`, `public`, `delivery`, `owner`, for
   routed-fabric;
-- `bgp.{ciliumAsn,advertiseClusterIPs}` and `fabric.{ipv4Block,ipv6Block}`.
+- `bgp.ciliumAsn` and `fabric.{ipv4Block,ipv6Block}`.
+- `network.nativeRoutingCIDRv4/v6`: equal on every cluster of one fabric.
 
 The fleet checks (duplicate cluster names, ids and Cilium ASNs,
 symmetric same-fabric `mesh.peers`, same-fabric CIDR overlap, a node in

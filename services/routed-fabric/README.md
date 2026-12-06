@@ -19,9 +19,9 @@ spine↔spine pairs, default all-spine leaf attachment, explicit
 schemaVersion 1. IfState owns the loopback, per-adjacency WireGuard
 links, static policy routes/rules, and forwarding sysctls; FRR/Zebra owns
 dynamic routes. The suite `routed-fabric` (two spines, three leaves)
-proves transport, RIB/FIB, MTU, and spine HA failure/restore;
-`hostile-fabric` and `routed-fabric-fail-closed` prove the guard and
-fail closed.
+proves transport, RIB/FIB, MTU, spine HA failure/restore, per-flow
+ECMP, the hop bound and the drain; `hostile-fabric` proves the guard
+and fail closed.
 
 ## Inventory
 
@@ -65,7 +65,11 @@ a hard prefix limit per family: a neighbour past it is torn down alone
 and returns after five minutes (a fabric session counts 1024
 LoadBalancer addresses per family when a cluster rides it; the Cilium session
 allows 4096). `fabric-drain` moves traffic away before FRR stops
-(`fabric-drain on|off|status`). Sessions use BGP graceful restart (60
+(`fabric-drain on|off|status`); a deploy that changes the unit does not
+drain. `settings.drained = true` keeps a member drained across reloads,
+deploys and restarts (rendered into `frr.conf`). ECMP hashes per flow
+(L4) on every member, as wide as FRR's default (64). `settings.underlayMtu`
+gives the underlay MTU of a member that no netif export describes. Sessions use BGP graceful restart (60
 seconds on the fabric, 300 for Cilium, D80): a restart of bgpd or of the Cilium
 agent keeps the routes, and BFD still drops a dead peer at once. A restart
 of all of FRR may look like a dead node (bfdd stops too; a race); a
@@ -130,8 +134,7 @@ to their owner, a preshared key only to the link's two ends.
 
 ```console
 vm-test routed-fabric --remote --quiet   # hermetic VM suite on euc-hel-0
-vm-test hostile-fabric --remote --quiet  # a hostile actor against the guard
-vm-test routed-fabric-fail-closed --remote --quiet
+vm-test hostile-fabric --remote --quiet  # a hostile actor against the guard, and fail closed
 nix build .#checks.x86_64-linux.coverage
 ```
 

@@ -208,7 +208,11 @@ in {
       ];
       virtualisation = {
         cores = 2;
-        memorySize = 3584;
+        # RKE2 needs 4 GiB (AGENTS.md)
+        memorySize =
+          if k3s
+          then 3584
+          else 4096;
         diskSize = 8192;
       };
       environment.sessionVariables.KUBECONFIG = "/etc/rancher/${distro}/${distro}.yaml";

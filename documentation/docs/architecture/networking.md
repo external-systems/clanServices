@@ -58,17 +58,17 @@ even with BGP accepted. AllowedIPs and FRR route filters come from one
 resolved policy. Shared VIPs are allowed on each advertiser interface,
 node-owned BGP VIPs only on the owner interface, pod routes on
 Kubernetes/admin interfaces, and ClusterIPs only on admin interfaces. A
-default route never enters the fabric as an installed route; an
-external-transit link may list default entries purely as a crypto ACL, and
-Internet ingress requires source-policy return routing via the correct
-fabric egress.
+default route never enters the fabric, as a route or as an ACL entry
+(D77). Outside traffic enters by the `edge` service, never by the fabric
+(D82).
 
-NAT or outbound-only leaves omit an endpoint and use a 25-second keepalive,
-dialing reachable spines; two NAT sites both work through the spines.
+Every link keeps a 25-second WireGuard keepalive. NAT or outbound-only
+leaves omit an endpoint and dial reachable spines; the keepalive holds
+their NAT mapping open. Two NAT sites both work through the spines.
 Private endpoints are acceptable when actually reachable — every adjacency
 needs at least one reachable side, checked before peering is advertised.
-MTU derives from the underlay link export; Cilium uses the WireGuard
-MTU directly (D58).
+MTU derives from the underlay link export, else from the member's
+`underlayMtu`, else 1500; Cilium uses the WireGuard MTU directly (D58).
 
 ## FRR and Zebra
 
@@ -82,9 +82,10 @@ session per address family over each adjacency, with `next-hop-self` on
 spine readvertisement. There is **no iBGP and no route reflector** (D51) —
 the spine topology replaces them. Policy is mandatory: `bgp
 ebgp-requires-policy`, explicit address-family activation, prefix-lists/route-maps, and
-maximum-prefix limits. `maximum-paths` and
+maximum-prefix limits. FRR's default ECMP width (64, its compile-time limit; no option) and
 `bgp bestpath as-path multipath-relax` preserve shared-VIP and dual-spine
-ECMP. BFD monitors every FRR-FRR path.
+ECMP; every member hashes ECMP per flow (L4,
+`fib_multipath_hash_policy = 1`). BFD monitors every FRR-FRR path.
 
 Cilium has no BFD in 1.20, so its local session uses 3-second keepalive,
 9-second hold, and 5-second connect retry. Cilium dials only local FRR at
@@ -118,11 +119,22 @@ devices, `directRoutingDevice` or MTU.
 
 ## Native-routed Cilium
 
-The canonical Cilium 1.20+ profile uses kube-proxy replacement,
-`routing-mode: native`, multi-pool pod IPAM, dual-stack, BPF
-masquerade+tproxy, Maglev, PMTU, and Node IPAM. VXLAN/Geneve and Cilium
-L7/Gateway/Ingress features are off. Multi-pool remains mandatory unless
-the operator explicitly selects `ipam.mode: kubernetes`.
+The canonical Cilium 1.20+ profile uses kube-proxy replacement with
+socket LB, `routing-mode: native`, BPF host routing (set explicitly;
+`enable-host-legacy-routing: false`), netkit pod devices, the bandwidth
+manager with BBR, multi-pool pod IPAM, dual-stack, BPF masquerade,
+Maglev and PMTU. There is no Node IPAM: every LoadBalancer address comes
+from an LB-IPAM pool. BPF TPROXY is off (it does not work with netkit).
+VXLAN/Geneve and Cilium Gateway/Ingress features are off. Multi-pool
+remains mandatory unless the operator explicitly selects
+`ipam.mode: kubernetes`.
+
+Every node runs a datapath check (a timer, every five minutes). It reads
+what the Cilium agent runs from its API socket and fails with
+`DATAPATH CHECK FAILED` when host routing fell back to legacy, socket LB
+is off, or the datapath mode or bandwidth manager differ from the
+profile. Netkit needs Linux 6.7 or newer (an evaluation error
+otherwise); the pinned NixOS kernel is 6.18.
 
 `auto-direct-node-routes` is false because the per-adjacency WireGuard
 fabric is routed L3, not shared L2. Cilium advertises local
@@ -130,8 +142,11 @@ fabric is routed L3, not shared L2. Cilium advertises local
 installs remote routes. Native Cilium delegates non-local pod traffic to
 that FIB.
 
-Dual-stack native-routing CIDRs cover every pod CIDR in the ClusterMesh
-trust domain. Cilium device configuration covers all fabric interfaces.
+Dual-stack native-routing CIDRs (`network.nativeRoutingCIDRv4/v6`,
+default `10.0.0.0/8` and `fd10::/16`) cover every pod and Service CIDR
+in the ClusterMesh trust domain: an evaluation error otherwise, and a
+fleet check keeps them equal on one fabric. Change them when an
+underlay uses 10/8, and set the pod and Service CIDRs inside. Cilium device configuration covers all fabric interfaces.
 A ClusterMesh group shares one `maxConnectedClusters` (D54 revised):
 members need non-overlapping pod CIDRs and working cross-cluster pod
 routes before readiness.
@@ -173,9 +188,9 @@ advertisements select only that owner's pool. ETP Local withdraws the VIP
 when no eligible local backend exists, so consumers must keep eligible
 backends on the owner.
 
-Use `shared-bgp` for private fabric VIPs and upstream-router pools. Every
-healthy eligible node advertises the same `/32` or `/128`; FRR and the
-upstream router retain all equal paths. One VIP is never advertised from
+Use `shared-bgp` for private fabric VIPs. Every healthy eligible node
+advertises the same `/32` or `/128`; FRR keeps all equal paths (up to
+64, its default) and hashes per flow. One VIP is never advertised from
 two clusters.
 
 The default private `<instance>-fabric` pool is shared-bgp and carries the
@@ -213,7 +228,8 @@ KPR/BPF masquerade; its required datapath rules use the `iptables-nft`
 backend. Legacy iptables and kube-proxy rules remain forbidden. The API
 listens on transport only. Public ports open only where a Service exposes
 them. WireGuard is restricted to configured underlays; BGP/BFD is
-restricted to loopback and expected fabric/upstream peers. The fabric is
+restricted to the node-local Cilium session on the loopback and to the
+peer of each fabric link, on that link. The fabric is
 no trust zone: each fabric link carries only its link contract, enforced
 by one guard table per member (D73), and the cluster ports open by
 source from one matrix (D76). VM tests assert positive connectivity and

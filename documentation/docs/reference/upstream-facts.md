@@ -70,10 +70,13 @@ that names an older version was verified on that version.
   source outside that peer's `allowed-ips` is dropped silently and
   counted only as an rx error of the interface (`ip -s link`); tcpdump
   on the interface never sees it. So an outside source crosses exactly
-  the links whose ACL is 0/0: since D77 only the owner's end of a
-  routed-fabric transit tunnel; the upstream end of the tunnel counts
-  a source outside the owned prefixes as an rx error
-  (`routed-fabric-transit` probe, round 60, 2026-11-26; T06).
+  the links whose ACL is 0/0. No routed-fabric link has one (D77). The
+  only such link is the backend's end of an `edge` tunnel (`ei-*`): a
+  client's address arrives there, and Cilium and the source filter judge
+  it (DP-F26, DP-S1). The border's end of the same tunnel allows the
+  backend's tunnel address and the entry ranges only, and counts any
+  other source as an rx error (the WireGuard fact: `routed-fabric-transit`
+  probe, round 60, 2026-11-26; T06).
 - FRR 10.7.1 on NixOS: when `frr.conf` has a line vtysh rejects,
   `frrinit.sh reload` (the unit's `ExecReload`) logs
   "vtysh failed to process new configuration" and still exits 0. systemd
@@ -232,6 +235,11 @@ Evidence: `specs/evidence/2026-12-01/` (`run-g.md`, `run-h.md`,
 
 ### FRR 10.7.1
 
+- `frr-reload.py --reload <file>` runs `vtysh write` after it applies
+  any file other than `<confdir>/frr.conf`: the running config replaces
+  `<confdir>/frr.conf`. A later reload of that path then applies nothing.
+  A test that applies variants restores the rendered file after each one
+  (`hostile-fabric` F31).
 - zebra reverts an outside change to a kernel next-hop group that a
   route it knows uses: `Kernel updated a nexthop group with ID (…) that
   we are still using for a route, sending it back down` (H8). No helper
@@ -641,7 +649,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
   boot (13 to 19 packets). `meta pkttype != host` matches it
   (`nat-gateway`).
 - In one flood all echo requests are one conntrack flow: a rate limit
-  behind `ct state established accept` never applies (`hostile-router`
+  behind `ct state established accept` never applies (`router`
   R20).
 - `iifname vmap { "x" : goto c }`, wildcard names in anonymous sets, and
   a filter chain on `postrouting` in `inet` (it sees local packets) all
@@ -681,6 +689,13 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 
 ### IfState 2.5.1
 
+- The built-in default `clear_tc: true` applies to declared interfaces
+  too: a reapply sets the root qdisc of a declared link without a `tc`
+  block back to the kernel's. With Cilium's bandwidth manager on, a
+  fabric link's `fq` became `noqueue` (`nat-gateway-kube`, full run of
+  2026-12-05). The first matching `parameters.defaults` entry wins, so a
+  default with `clear_tc: false` for those links keeps it (netif N6).
+
 - Routes with `type = "unreachable"` apply in the main table and in
   `namespaces.<ns>.routing.routes`; the metric key is `preference`; a
   reapply is a no-op (`nat-gateway`, `NAT_GATEWAY_IFSTATE_OK`;
@@ -704,18 +719,18 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
   (the old `specs/netif.md` (git commit `07b4427`) N8).
 - Every bridge gets a generated MAC (`build_iface_mac`, from the
   interface name), not its member's. It is stable on one machine and
-  differed between two builds of the same VM (`netif-vmhost`).
+  differed between two builds of the same VM (`netif-owners`).
 - The orphan cleanup decides by interface name and namespace only; a
   port's bridge plays no part. The built-in ignores cover `docker0`,
   `br-<12 hex>` and `veth*`, not `podman0` and no namespace
-  (`netif-vmhost`, `netif-containers`).
+  (`netif-owners`).
 - The per-interface `sysctl.ipv6` schema rejects `ra_defrtr_metric`, so
   netif writes it before each apply.
 - The nixpkgs module checks the settings against IfState's schema at
   build time and then turns `'!include …'` strings into the YAML tag.
   One included string inside `parameters.ignore.ifname` is valid at
   build time and a regex at run time. The included file must exist
-  before any `ifstatecli` run, `check` included (`netif-vmhost`).
+  before any `ifstatecli` run, `check` included (`netif-owners`).
 - `identify.parent_dev_name` of a virtio NIC is `virtio<N>`, where `N`
   counts every virtio device in probe order (disks too): adding a disk
   renumbers the NICs. A VLAN with id 0 is accepted and named
@@ -771,7 +786,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - With `net.ipv6.conf.default.accept_ra = 0`, a Wi-Fi link under iwd
   (alone, or as NetworkManager's backend) still gets its IPv6 default
   route: iwd and NetworkManager handle router advertisements for their
-  own links (`netif-wifi`). A wired NetworkManager link with SLAAC is
+  own links (`netif-modes`). A wired NetworkManager link with SLAAC is
   not tested.
 - A tmpfiles `f` line never overwrites an existing file:
   `/run/netif/mode` keeps the content it got at boot across a
@@ -797,7 +812,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
   `ifstate.service` after it, so the tables load before a link is
   configured (0.10 s to 0.16 s in five boots). `systemd-sysctl` turns
   forwarding on about 1.7 s before the tables load, while no link is
-  configured (`hostile-router`, probe P5).
+  configured (`router`, probe P5).
 - systemd drops a path unit's event that fires while the triggered
   service still runs. The service must read the file again before it
   exits (`router`, the hook phase).
@@ -808,7 +823,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
   deprecation like the kernel client (`router`, the G22 phases).
 - udev's `ID_PATH` names the PCI slot of every NIC, virtio included. A
   `.link` file with `Path=` renames the NIC before IfState runs, with
-  systemd-networkd off (`netif-match`, `NETIF_MATCH_PATH_OK`).
+  systemd-networkd off (`netif`, `NETIF_MATCH_PATH_OK`).
 - The kernel does not act on the RDNSS option of a router advertisement,
   and systemd-resolved reads no advertisements: RA-only DNS needs a
   daemon (`specs/netif.md` N39).
@@ -835,7 +850,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
   above 3/4 of `MaxRtrAdvInterval`: with `MaxRtrAdvInterval 4` alone it
   logs the error and sends nothing, and `systemctl start radvd` still
   succeeds. A rogue-RA fixture needs `MinRtrAdvInterval 3` and a control
-  that the RA arrived (`netif-hostile`, `hostile-router` R15).
+  that the RA arrived (`netif-hostile`, `router` R15).
 - With `nooption classless_static_routes` and a lease that carries both
   option 121 and option 3, dhcpcd installs the router of option 3
   (`netif-hostile` H18a).
@@ -898,20 +913,20 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - iwd with `RoutePriorityOffset = 300` installs its IPv4 default
   (`proto dhcp`) and its IPv6 default (`proto ra`) at metric 307. iwd
   handles router advertisements itself and sets the link's `accept_ra`
-  to 0 (`netif-wifi`).
+  to 0 (`netif-modes`).
 - NetworkManager's default `iwd-config-path = auto` writes each Wi-Fi
   profile to `/var/lib/iwd`, and NetworkManager lists networks iwd
   already knows: known networks are shared both ways between a
-  NetworkManager mode and an iwd-only mode (`netif-wifi`,
+  NetworkManager mode and an iwd-only mode (`netif-modes`,
   `NETIF_WIFI_SHARED_OK`).
 - Tailscale installs rules 5210, 5230, 5250 and 5270 (`lookup 52`) in
   both families, ahead of `main`: an accepted subnet route wins over a
   route in `main` for the same prefix. It installs no main-table default
-  (`netif-registry`).
+  (`netif-owners`).
 - Rootful Podman (netavark) puts each container in a named namespace
   `netns-<uuid>`; Docker's namespaces have no name. Docker turns IPv4
   forwarding on at run time and leaves IPv6 forwarding off
-  (`netif-containers`).
+  (`netif-owners`).
 
 ## Stage-0 probes (2026-10-24 to 2026-11-17)
 

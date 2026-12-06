@@ -7,7 +7,8 @@ rules, a Docker coexistence check and a built monitoring service. Every
 mechanism below held in a VM before the build, on k3s and rke2, unless
 a line says NOT-RUN. Evidence: `specs/evidence/2026-12-02/run-p.md`,
 `run-q.md`, `run-s.md`, `run-k.md`. The proofs on the service code are
-the `<distro>-host-services` and `monitoring` suites.
+the host-service phases of `<distro>-hostile` and the `monitoring`
+suite.
 
 First use case: a monitoring stack on a host (Prometheus, Alertmanager,
 Grafana, node exporters) that scrapes nodes and takes pushes from pods.
@@ -65,7 +66,7 @@ ports of the nodes (direction A) and pods push to it (§4, §9.2).
   narrow it again (the exception alone opens every pod, Q2), a
   read-only cluster token on the monitoring host and an API row. Push
   needs none of it.
-- `<distro>-host-services` H01 to H03: the scraper reaches no port of
+- `<distro>-hostile` H01 to H03: the scraper reaches no port of
   a pod, labelled `clan.lol/scrape=true` or not, and pings none; a pod
   labelled `clan.lol/outside=allow` answers it (the control: the path
   is open, the guard decides).
@@ -77,8 +78,8 @@ This is the mechanism column of DP-K20 for pods.
 ```text
 export { name = "remote-write"; port = 9090; protocol = "tcp"; fromClusters = [ "k3s" ]; }
 
-on the host        nixos-fw: ip  saddr <pod CIDRs v4 of k3s> tcp dport 9090 accept
-                             ip6 saddr <pod CIDRs v6 of k3s> tcp dport 9090 accept
+on the host        nixos-fw: ip  saddr <pod CIDRs v4 of k3s> [ip daddr <own loopback v4>] tcp dport 9090 accept
+                             ip6 saddr <pod CIDRs v6 of k3s> [ip6 daddr <own loopback v6>] tcp dport 9090 accept
 in the cluster     clan-host-service-remote-write
                      pods whose NAMESPACE lacks clan.lol/to-remote-write=allow
                        egressDeny  to host, remote-node   port 9090   (service on a node)
@@ -92,6 +93,11 @@ in the cluster     clan-host-service-remote-write
   not pass (S5): anyone who may create a pod could set it.
 - A namespace label takes about 20 s to take effect (S5).
 - The egress deny is a file on every node too (S7).
+- On a node the row names the node's fabric loopback as destination.
+  Cilium judges a pod's destination by identity, and an underlay
+  address that is no Cilium device is `world`, not `host`: without the
+  destination a pod of any namespace reached the service there (full
+  run of 2026-12-05, K20).
 - Limit: the row trusts the pod CIDR. A node that is taken over can
   send as any pod. This is the cluster's trust boundary (contract L2).
 
@@ -148,11 +154,12 @@ address, so any LoadBalancer port can hit a host port.
 | A pod `hostPort` that a host service owns | admission (`clan-host-ports-pods`), every namespace | refused, in `kube-system` too | C5 |
 | Any `hostPort` outside exempt namespaces | Pod Security `baseline` | refused already | C5, P6 |
 | A host endpoint on a port the cluster itself uses on that node (kubelet, API, etcd, Cilium, HAProxy) | evaluation | error against the firewall matrix's port list | paper |
-| Two host endpoints, one machine, one port | evaluation | error | paper |
+| Two host endpoints, one machine, one port and protocol | evaluation | error | paper |
 | An edge entry address and port with two declared owners | evaluation | error (`edge-ecmp.md` §9.1) | paper |
 
 - The two admission policies take their port and address lists from
-  the `host_service` exports. They are delivered and re-applied like
+  the `host_service` exports. A port is refused in both protocols,
+  whatever the endpoint's protocol (one rule, the stronger one). They are delivered and re-applied like
   the other admission policies (DP-K10) and judged in every namespace.
 - Controls that stay admitted: another nodePort, another address, a
   ClusterIP on a host port (a ClusterIP is no node address).
@@ -207,8 +214,9 @@ host_service = {
     hostPorts = [ 9100 ];         # TCP ports on the nodes' host network
   };
   endpoints.remote-write = {      # directions C and D
-    port = 9090;                  # TCP; a systemd service, or a container
+    port = 9090;                  # a systemd service, or a container
                                   # with the host network (§7.2)
+    protocol = "tcp";             # "tcp" (default) or "udp"
     fromClusters = [ "k3s" ];     # namespace label clan.lol/to-remote-write=allow
   };
 };
@@ -216,11 +224,11 @@ host_service = {
 
 | Consumer | Renders |
 |---|---|
-| kube (every node) | Matrix rows: `hostPorts` from the scraper's loopbacks; endpoint ports from the pod CIDRs when the machine is a node |
-| kube (files on every node) | §4's egress deny per endpoint |
+| kube (every node) | Matrix rows: `hostPorts` (TCP) from the scraper's loopbacks; endpoint ports, in the endpoint's protocol, from the pod CIDRs to the node's fabric loopback when the machine is a node |
+| kube (files on every node) | §4's egress deny per endpoint, in the endpoint's protocol |
 | kube (bundle) | The ip-masq-agent ranges (§5); the two admission policies with the exported ports and addresses (§7.1) |
 | routed-fabric | Pod-block routes, allowed-ips and contracts for every member that pods push to |
-| the app service's machine, when a member | Its own firewall row for each endpoint (pod CIDRs from the `kube_cluster` export) |
+| the app service's machine, when a member | Its own firewall row for each endpoint, in its protocol (pod CIDRs from the `kube_cluster` export; routed-fabric renders it) |
 | a machine with Docker | §7.2's daemon default, range check and table |
 
 ## 9. The monitoring service (first consumer)
@@ -350,8 +358,8 @@ What each path deploys in the cluster:
 5. routed-fabric: pod routes and contracts for a named member.
 6. Docker and Podman on a fabric machine: the daemon default
    (Docker), the range check over both, the table (§7.2, §7.3).
-7. One suite, `<distro>-host-services`: run S's matrices as
-   assertions, both distros, both families.
+7. The host-service phases of `<distro>-hostile`: run S's matrices
+   as assertions, both distros, both families.
 8. The `monitoring` service and its suite: node exporters and
    Cilium's metrics direct, push for pods (owner, 2026-12-05: push
    only).
@@ -362,7 +370,7 @@ What each path deploys in the cluster:
 |---|---|---|
 | The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,hostPorts}`, `endpoints.<name>.{port,fromClusters}` (TCP) | nix-unit |
 | What one cluster reads from the fleet's exports | `lib/kube-cluster/host-services.nix` (`resolve`): scrapers, endpoints, the eval errors (a machine with no fabric role, two endpoints on one port, two of one name) | nix-unit |
-| Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from its fabric addresses only; a row per endpoint of THIS node for the pod CIDRs | `<distro>-host-services` H04, H05, H12 |
+| Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from its fabric addresses only; a row per endpoint of THIS node for the pod CIDRs | `<distro>-hostile` H04, H05, H12 |
 | No scraper reaches a pod (§3) | Guard policy `clan-outside-to-pods` with no exception | H01 to H03; nix-unit `test_hostServiceGuards` |
 | The egress deny per endpoint (§4) | Guard policy `clan-host-service-<name>`: by the namespace label `clan.lol/to-<name>=allow`; `host` and `remote-node` for a service on a node, the member's loopback for one on a member | H10, H12, H14 |
 | Pods keep their address toward a member (§5) | The ip-masq-agent ranges (slice 7) and the member's pod routes | H11 |

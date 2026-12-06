@@ -43,12 +43,16 @@ link: say it with `deployZone` (a zone, the WAN zone, or `"unzoned"`
 for a VPN or a fabric).
 Proof: the suite `router` runs the service: leases, advertisements,
 NAT, default deny, the resolver, the service prefix and every case of
-a prefix change. The suite `hostile-router` puts
-a hostile ISP, an intruder in a zone and a host of another zone beside
-the router: scans, zone crossing, forged sources and a rogue router
-advertisement on a LAN link. Each attack has a control that proves it
-ran; the rogue advertisement is captured on the router's link and a
-LAN neighbour takes its prefix, while the router takes nothing. The
+a prefix change. Its last phases, on the same boot, put a hostile
+ISP, an intruder in a zone and a host of another zone beside the
+router: scans, zone crossing, forged sources and a rogue router
+advertisement on a LAN link. Each refusal is judged on the router's own
+counters where it has one, and each attack has a control that proves
+it ran: the same scan finds the declared WAN port and the service
+pinhole; the intruder's own sources reach the ISP on the same path; the
+rogue advertisement is captured on the router's link and a LAN
+neighbour takes its prefix, while the router's routes (also those it
+learned from advertisements) and addresses stay the same. The
 router's own advertisements come from CoreRAD; radvd is only the
 attacker's tool in the test.
 

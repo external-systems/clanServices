@@ -489,6 +489,7 @@ in {
 
   testScript = ''
     import json
+    import re
     import time
 
     ${netifHelpers}FABRIC = {"alpha": ("192.168.77.1", "fd77::1"), "beta": ("192.168.77.2", "fd77::2")}
@@ -557,6 +558,48 @@ in {
                 "kubectl get service " + service + " -o jsonpath='{.status.loadBalancer.ingress[*].ip}'"
             ).split()
         )
+
+
+    # Captures (DP-F15, DP-F19, DP-K9): one tcpdump per link, as a
+    # transient unit, line-buffered text; stopped before it is read.
+    def capture_start(node, links, flt, name):
+        for index, link in enumerate(links):
+            unit = f"cap-{name}-{index}"
+            node.succeed(f"rm -f /tmp/{unit}.txt /tmp/{unit}.log")
+            node.succeed(
+                f"systemd-run --unit={unit} --property=RuntimeMaxSec=300 $(command -v sh) -c "
+                f"\"exec $(command -v tcpdump) -i {link} -nn -l -c 20000 '{flt}' >/tmp/{unit}.txt 2>/tmp/{unit}.log\""
+            )
+            node.wait_until_succeeds(f"grep 'listening on' /tmp/{unit}.log >/dev/null", timeout=30)
+
+
+    def capture_lines(node, links, name):
+        lines = []
+        for index, _ in enumerate(links):
+            unit = f"cap-{name}-{index}"
+            node.execute(f"systemctl stop {unit}; systemctl reset-failed {unit}")
+            lines += [line for line in node.succeed(f"cat /tmp/{unit}.txt").splitlines() if line.strip()]
+        return lines
+
+
+    _TCPDUMP_FLOW = re.compile(r"\bIP6? (\S+) > (\S+?):? ")
+
+
+    def _tcpdump_address(token):
+        if ":" in token:
+            return token.rsplit(".", 1)[0] if "." in token else token
+        return ".".join(token.split(".")[:4])
+
+
+    def endpoints(line):
+        """The outer source and destination address of a tcpdump line."""
+        match = _TCPDUMP_FLOW.search(line)
+        return {_tcpdump_address(match.group(1)), _tcpdump_address(match.group(2))} if match else set()
+
+
+    # a tunnel header: VXLAN, Geneve, GRE, ESP, IP in IP (a second IP
+    # header right after the first), or the tunnel ports undecoded
+    ENCAPSULATED = re.compile(r"VXLAN|Geneve|GREv[0-9]|ESP\(|ip-proto-(4|41|47|50)\b|\.(8472|4789|6081): |: IP6? \S+ > ")
 
 
     def fail_dump(m):
@@ -738,6 +781,40 @@ in {
                     alpha.wait_until_succeeds(from_pod(shell[source], url(ip, 8080)) + " | grep '\"url\"' >/dev/null", timeout=120)
                     alpha.succeed(from_pod(shell[source], url(ip, 8080, "/bytes/200000")) + " | wc -c | grep -x 200000 >/dev/null")
 
+        with subtest("inside the fabric link a pod packet travels with the pod addresses, never encapsulated (DP-F15)"):
+            # Inside a WireGuard link a capture sees what WireGuard
+            # encrypts: the outer header there must be the pods' own, and
+            # no tunnel header (VXLAN, Geneve, IP in IP, GRE, ESP) may
+            # carry it. Every fabric link of alpha is captured whole.
+            alpha_links = alpha.succeed("wg show interfaces").split()
+            assert "${fabricLink}" in alpha_links, f"alpha's fabric links: {alpha_links}"
+            # the httpbin pods and the client pods that ask them
+            pod_set = {ip for name in ["alpha", "beta"] for ip in ips[name] + pod_ips(shell[name])}
+            capture_start(alpha, alpha_links, "", "f15")
+            for source, target in [("beta", "alpha"), ("alpha", "beta")]:
+                for ip in ips[target]:
+                    alpha.succeed(from_pod(shell[source], url(ip, 8080, "/bytes/20000")) + " | wc -c | grep -x 20000 >/dev/null")
+            lines = capture_lines(alpha, alpha_links, "f15")
+            pod_pairs = [line for line in lines if endpoints(line) and endpoints(line) <= pod_set]
+            encapsulated = [line for line in lines if ENCAPSULATED.search(line)]
+            control("K97 the capture inside alpha's fabric links sees the pod flows with the pod addresses as outer addresses", len(pod_pairs) >= 8, f"{len(pod_pairs)} of {len(lines)} lines: {lines[:5]}")
+            verdict("K97 no packet inside a fabric link is encapsulated", encapsulated == [], f"{encapsulated[:5]}")
+
+        with subtest("a flow between two pods of one node never leaves it (DP-F19)"):
+            # BPF host routing hands the packet from pod to pod on the
+            # node: no fabric link and no underlay link sees it.
+            target = " or ".join(f"host {ip}" for ip in ips["alpha"])
+            capture_start(alpha, alpha_links + ["eth1"], target, "f19same")
+            for ip in ips["alpha"]:
+                alpha.succeed(from_pod(shell["alpha"], url(ip, 8080, "/bytes/200000")) + " | wc -c | grep -x 200000 >/dev/null")
+            same_node = capture_lines(alpha, alpha_links + ["eth1"], "f19same")
+            capture_start(alpha, alpha_links + ["eth1"], target, "f19cross")
+            for ip in ips["alpha"]:
+                alpha.succeed(from_pod(shell["beta"], url(ip, 8080, "/bytes/200000")) + " | wc -c | grep -x 200000 >/dev/null")
+            cross_node = capture_lines(alpha, alpha_links + ["eth1"], "f19cross")
+            control("K98 the same capture sees the flow from the pod on beta to the pod on alpha", len(cross_node) >= 4, f"{len(cross_node)} lines")
+            verdict("K98 a flow between two pods on alpha shows 0 packets on any fabric or underlay link", same_node == [], f"{same_node[:5]}")
+
         with subtest("ClusterIP Service from pods: both families, backends on both nodes, DNS"):
             cluster_ips = alpha.succeed("kubectl get service httpbin-cluster -o jsonpath='{.spec.clusterIPs[*]}'").split()
             assert len(cluster_ips) == 2 and ":" not in cluster_ips[0] and ":" in cluster_ips[1], f"ClusterIPs: {cluster_ips!r}"
@@ -789,6 +866,37 @@ in {
                 alpha.fail(HOST_HTTP + url(ip, 81))
                 alpha.fail(HOST_HTTP + url(ip, 83))
             print("DATA_PLANE_NO_NODE_IPAM_OK")
+
+        with subtest("a node forwards nothing from an outside link to an outside link (DP-K9)"):
+            # The router sends its ICMP for beta's underlay address to
+            # alpha (a policy rule: only ICMP, so its WireGuard to beta
+            # keeps the direct path). alpha would have to send it back out
+            # of eth1, the link it came in by: no declared pair allows it.
+            echo = "icmp[icmptype] == icmp-echo and src host 192.168.1.3 and dst host 192.168.1.2"
+            # a redirect from alpha must not move the router to the direct path
+            router.succeed("sysctl -w net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.eth1.accept_redirects=0")
+            router.succeed("ip route replace 192.168.1.2/32 via 192.168.1.1 dev eth1 table 175")
+            router.succeed("ip rule add ipproto icmp to 192.168.1.2/32 table 175 priority 175")
+            # the test VLAN is a hub and tcpdump listens promiscuously: beta
+            # sees the router's frames to alpha too. A packet alpha
+            # forwards carries alpha's MAC as its source.
+            alpha_mac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
+            capture_start(alpha, ["eth1"], echo, "k9in")
+            capture_start(beta, ["eth1"], f"ether src {alpha_mac} and {echo}", "k9out")
+            router.execute("ping -c 5 -i 0.3 -W 1 192.168.1.2")
+            reached_alpha = capture_lines(alpha, ["eth1"], "k9in")
+            forwarded = capture_lines(beta, ["eth1"], "k9out")
+            router.succeed("ip rule del ipproto icmp to 192.168.1.2/32 table 175 priority 175")
+            router.succeed("ip route del 192.168.1.2/32 table 175")
+            control("K99 the router's packets for beta reach alpha's outside link", len(reached_alpha) >= 3, f"{len(reached_alpha)} lines")
+            verdict("K99 alpha forwards none of them out of an outside link", forwarded == [], f"{forwarded[:3]}")
+            # the same packets on the direct path arrive: beta's capture works
+            capture_start(beta, ["eth1"], echo, "k9direct")
+            # five sent, three needed: the last may still sit in the
+            # capture's buffer when it stops
+            router.execute("ping -c 5 -i 0.3 -W 1 192.168.1.2")
+            direct = capture_lines(beta, ["eth1"], "k9direct")
+            control("K99 the same packets on the direct path arrive at beta", len(direct) >= 3, f"{len(direct)} lines")
 
         with subtest("DP-K17: a cloud's metadata address answers the host, not a pod"):
             # A fake metadata server on the LAN (the foreign router), as a

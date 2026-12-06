@@ -88,6 +88,14 @@
         echo '| DP-Z3 | a promise | nobody | none | fine | `guards` |' >> t/specs/data-plane-contract.md
         expect "a clause without a status word" "DP-Z3: no status word"
 
+        fresh
+        echo '| DP-Z4 | a promise | nobody | none | `built` | `guards` G14, Q98 |' >> t/specs/data-plane-contract.md
+        expect "a proof cell that cites a verdict mapped to another clause" "DP-Z4: its proof cites verdict id(s) that no suite file maps to it in tests/contract.nix: ['G14', 'Q98']"
+
+        fresh
+        echo '| DP-Z5 | a promise | nobody | none | `proven` | `guards` |' >> t/specs/data-plane-contract.md
+        expect "a proven clause with no mapped verdict and no check" "DP-Z5: \`proven\`, and no suite verdict is mapped to it"
+
         touch $out
       '';
   };

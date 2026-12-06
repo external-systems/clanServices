@@ -1138,9 +1138,8 @@ in {
 
     def withdraw_phases():
         """Dead health targets and a dead translator: a gateway withdraws its
-        beacon and comes back; both withdrawn; the fail-safe (§3.5,
-        §3.5)."""
-        with subtest("§3.5, §3.5: one health target dies; the gateway stays healthy for 75 s"):
+        beacon and comes back; both withdrawn; the fail-safe (§3.5)."""
+        with subtest("§3.5: one health target dies; the gateway stays healthy for 75 s"):
             current = clat_gateway()
             before = moves()
             server4.succeed(f"ip addr del {current.targets[0]}/32 dev eth1")
@@ -1381,6 +1380,7 @@ in {
             verdict("N02 a declared client finds no TCP port open on the gateway's own address (the beacon is inside pool6, G33)", not found, f"open: {found}")
             found = scan(client, G1.beacon)
             verdict("N02 a declared client finds only the beacon (53) open on the beacon's address inside pool6", found == [53], f"open: {found}")
+            control("N02 the same scan from the same client finds the beacon's open port", 53 in found, f"open: {found}")
             found = scan(server4, G1.v4)
             verdict("N03 the IPv4 side finds no TCP port open on the gateway", not found, f"open: {found}")
             server4.succeed(f"ip route add 192.0.0.0/24 via {G1.v4}")
@@ -1393,6 +1393,10 @@ in {
                 code, _ = client.execute(http(embed(G1, target), limit=2))
                 ping, _ = client.execute(f"ping -c1 -W1 {embed(G1, target)}")
                 verdict(f"N05 a declared client reaches nothing at {target} through the translator", code != 0 and ping != 0, f"curl rc={code}, ping rc={ping}")
+            control(
+                "N05 the same client reaches the public server through the same translator, by HTTP and by ping",
+                client.execute(http(G1.server, limit=2))[0] == 0 and client.execute(f"ping -c1 -W1 {G1.server}")[0] == 0,
+            )
             refused = {name: counted(gw1, name) for name in ["nat64-private", "nat64-private-post", "nat64-host"]}
             leaving = guard(gw1, "nat64")
             verdict("N05 every private destination was refused while the packet was IPv6: nothing private came out of the translator, the guard dropped nothing", refused["nat64-private"] >= 16 and refused["nat64-private-post"] == 0 and leaving["guard-leaving"] == 0 and leaving["guard-leftover"] == 0, f"{refused}, guard {leaving}")
@@ -1403,7 +1407,7 @@ in {
             before = counted(client, "clat-foreign-source", table="clat")
             outsider.execute("ping -c1 -W2 -t 64 ${clatAddr}")
             crossings = counted_on(client)
-            assert crossings >= 1, "the echo request never reached the client: the attack did not run"
+            control("N06 the foreign echo request reached the client: the attack ran", crossings >= 1, f"{crossings} crossings")
             verdict("N06 a foreign packet to a CLAT address crosses the client once", crossings <= 1, f"{crossings} crossings of one echo request with hop limit 64")
             verdict("N06 the client's own table refuses the foreign packet: it never enters the CLAT namespace", counted_on(client, "passed") == 0 and counted(client, "clat-foreign-source", table="clat") == before + 1, f"let through: {counted_on(client, 'passed')}, clat-foreign-source +{counted(client, 'clat-foreign-source', table='clat') - before}")
             # the layers below, each alone: the client's table lets everything
@@ -1429,7 +1433,7 @@ in {
             client.succeed(raw253(G1.server))
             gw1.succeed("sleep 2")
             crossings = counted_on(gw1)
-            assert crossings >= 1, "the packet never reached the gateway: the attack did not run"
+            control("N07 the untranslatable packet reached the gateway: the attack ran", crossings >= 1, f"{crossings} crossings")
             verdict("N07 an untranslatable packet to pool6 crosses the gateway once", crossings <= 1, f"{crossings} crossings of one packet")
             verdict("N07 the gateway's own table refuses the protocol: it never enters the translator namespace", counted_on(gw1, "passed") == 0 and counted(gw1, "nat64-protocol") == before + 1, f"let through: {counted_on(gw1, 'passed')}, nat64-protocol +{counted(gw1, 'nat64-protocol') - before}")
             gw1.succeed("nft delete table inet passed")
@@ -1459,6 +1463,7 @@ in {
             lines = [line.split(",") for line in bib.splitlines() if "${trustedAddr}" in line and ",40000," in line]
             assert lines, f"no mapping for the trusted client's flow:\n{bib}"
             mapped = lines[0][4]
+            control("N08/N09 the trusted client's own flow through the same translator works: its mapping is live and the server's answer arrived", "hello" in trusted.succeed("cat /tmp/hairpin"), f"mapped port {mapped}")
             target = embed(G1, "192.0.0.2")
             before = counted(gw1, "nat64-private")
             client.execute(f"python3 -c 'import socket; s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); [s.sendto(b\"evil\", (\"{target}\", {mapped})) for _ in range(3)]'")
@@ -1484,7 +1489,8 @@ in {
             # the health check's own pings end at the guard too while there is no instance
             verdict("N10 with no Jool instance a declared client's packet crosses the gateway once and ends at the guard", crossings == 1 and handed == 1 and left == 0 and grown >= 1, f"{crossings} crossings of one echo request; Jool handed {handed} packet of the client back to the kernel; {left} packets left the namespace behind the guard; guard-leftover +{grown} (with the health check's pings)")
             gw1.succeed("ip netns exec nat64 nft delete table inet handed; ip netns exec nat64 nft delete table inet left")
-            client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=30)
+            took = seconds_until(client, f"ping -c1 -W2 {G1.server}", limit=30)
+            control("N10 with its Jool instance back the same ping from the same client is translated", took is not None, f"after {took} s")
 
             # N11: the host table and the guard are taken away; the
             # unreachable route alone ends an untranslatable packet. The
@@ -1500,6 +1506,7 @@ in {
             finally:
                 gw1.succeed("systemctl restart nftables.service")
             verdict("N11 without the gateway's table and without the guard the namespace still forwards nothing (forwarding is off there, and pool6 is an unreachable route): one crossing", crossings == 1, f"{crossings} crossings of one packet")
+            control("N11 the untranslatable packet reached the gateway: the attack ran", crossings >= 1, f"{crossings} crossings")
             seen = seconds_until(gw1, "grep -F '\"guard\": false' /run/nat64-gateway/health.json", limit=30, interval=0.2)
             back = seconds_until(gw1, "ip netns exec nat64 nft list table inet guard", limit=75)
             since = round(time.time() - removed, 1)
@@ -1537,6 +1544,7 @@ in {
             gw1.succeed("sleep 1")
             grown = counted(gw1, "nat64-icmp-type") - before
             verdict("N12 neighbour discovery and MLD towards pool6 never enter the translator", grown == 3 and counted_on(gw1, "passed") == 0, f"nat64-icmp-type +{grown}, let through: {counted_on(gw1, 'passed')}")
+            control("N12 the three forged packets reached the gateway's table (nat64-icmp-type counted them)", grown == 3, f"+{grown}")
 
             # N13: a forged ICMPv6 error about no flow, from an undeclared host
             count_on(gw1, "ip6 daddr ${pool1} ip6 saddr ${outsiderAddr}", priority=-5, name="passed")
@@ -1545,6 +1553,7 @@ in {
             gw1.succeed("sleep 1")
             grown = counted(gw1, "nat64-undeclared") - before
             verdict("N13 a forged ICMPv6 error from an undeclared host is not `related`: dropped", grown == 1 and counted_on(gw1, "passed") == 0, f"nat64-undeclared +{grown}, let through: {counted_on(gw1, 'passed')}")
+            control("N13 the forged error reached the gateway's table (nat64-undeclared counted it)", grown == 1, f"+{grown}")
 
             # N15: fragments. An allowed destination is delivered; a
             # private one is refused as one reassembled packet.
@@ -1555,6 +1564,7 @@ in {
             client.execute(udp(private, 3000))
             grown = refused_private(gw1) - before
             verdict("N15 a fragmented datagram is delivered to an allowed destination and refused to a private one before translation", delivered and grown == 1 and counted_on(gw1, "passed") == 0, f"3000 bytes echoed: {delivered}; nat64-private +{grown}; let through: {counted_on(gw1, 'passed')}")
+            control("N15 the same fragmented datagram to an allowed destination is delivered", delivered)
             gw1.succeed("nft delete table inet passed")
 
             # N14: the IPv4 side, from an address no flow goes to
@@ -1567,6 +1577,7 @@ in {
             server4.succeed(f"nmap -n -Pn -sS -S 198.51.100.95 -e eth1 -p {mapped},1100-1120 --max-retries 0 {G1.v4} >/dev/null 2>&1 || true")
             trusted.succeed("sleep 2")
             got = trusted.succeed("cat /tmp/hairpin")
+            control("N14 the trusted client's mapping is live: the answer to its own flow arrived", "hello" in got, got.strip())
             verdict("N14 the IPv4 side opens no flow into the translator: nothing unsolicited reaches the translator's link or a client's mapping", counted_on(gw1) == 0 and "evil4" not in got, f"IPv4 packets from the stranger towards jool0: {counted_on(gw1)}; nat64-unsolicited4: {counted(gw1, 'nat64-unsolicited4')}; the client heard: {got.strip()}")
             trusted.execute("systemctl stop hairpin-listener2")
             gw1.succeed("nft delete table inet hostile")
@@ -1590,7 +1601,8 @@ in {
                 crossings, errors = counted_on(gw1), counted_on(gw1, "errors")
                 print(f"FINDING P3 a full pool4 (10 UDP ports) and 300 new flows: {crossings} packets crossed towards the translator; Jool counters that moved: {grown}; guard {guard_before} -> {guard_after}; ICMPv6 errors back to the client: {errors}")
                 heard = echoes("/tmp/talk-full")
-                client.wait_until_succeeds(f"test \"$(grep -c echo /tmp/talk-full)\" -ge {heard + 3}", timeout=30)
+                went_on = seconds_until(client, f"test \"$(grep -c echo /tmp/talk-full)\" -ge {heard + 3}", limit=30)
+                control("N16 the open flow of the other client goes on: its echoes keep coming", went_on is not None, f"three more echoes after {went_on} s")
                 verdict("N16 on a full pool4 every new flow crosses the gateway once, an open flow of another client goes on, the beacon stays", crossings == 300 and guard_after["guard-leaving"] == 0 and client.execute("grep error /tmp/talk-full")[0] != 0 and gw1.execute("systemctl is-active nat64-beacon.service")[0] == 0, f"{crossings} crossings of 300 datagrams; guard-leftover +{guard_after['guard-leftover'] - guard_before['guard-leftover']}; ICMPv6 errors to the client: {errors}")
             finally:
                 gw1.succeed("systemctl restart nat64-jool.service")
@@ -1657,6 +1669,7 @@ in {
             client.succeed("sleep 1")
             grown = counted(client, "clat-private-source", table="clat") - before
             verdict("C01 a forged gateway source that embeds a private IPv4 address never enters the CLAT", grown == 1 and counted_on(client, "passed") == 0, f"clat-private-source +{grown}, let through: {counted_on(client, 'passed')}")
+            control("C01 the forged packet reached the client's table (clat-private-source counted it)", grown == 1, f"+{grown}")
 
             # C02, C03, C07: a forged gateway source that embeds a public
             # IPv4 address is translated once; the host takes nothing
@@ -1672,6 +1685,7 @@ in {
             grown = counted(client, "clat-unsolicited", table="clat") - before
             heard = client.execute("test -s /tmp/heard")[0] == 0
             verdict("C02 C03 C07 forged packets from a gateway's /96 are translated once and the host takes nothing unsolicited: no answer, no datagram to an open port, no loop", grown == 3 and counted_on(client, "passed") == 3 and not heard and counted_on(client, "answers") == 0 and counted_on(client) == 0, f"let through to the CLAT: {counted_on(client, 'passed')}; clat-unsolicited +{grown}; the open UDP port heard something: {heard}; answers sent: {counted_on(client, 'answers')}; packets forwarded back from clat0: {counted_on(client)}")
+            control("C02 the three forged packets reached the CLAT: let through to it and counted by clat-unsolicited", grown == 3 and counted_on(client, "passed") == 3, f"+{grown}, let through {counted_on(client, 'passed')}")
             client.execute("systemctl stop udp-open.service")
             client.succeed("nft delete table inet passed; nft delete table inet answers; nft delete table inet hostile")
 
@@ -1699,7 +1713,8 @@ in {
                 client.succeed("systemctl restart clat.service")
             verdict("C06 with no CLAT instance the host's packet crosses the link once and ends at the guard", sent == 1 and returned == 0 and grown == 1, f"sent {sent}, came back {returned}, guard-leftover +{grown}")
             client.succeed("nft delete table inet sent; nft delete table inet returned")
-            client.wait_until_succeeds(http("198.51.100.80"), timeout=FOLLOW_AFTER + 60)
+            took = seconds_until(client, http("198.51.100.80"), limit=FOLLOW_AFTER + 60)
+            control("C06 with its CLAT instance back the same host reaches the IPv4 server", took is not None, f"after {took} s")
 
             # C08 (O7): the CLAT turns IPv6 forwarding on, machine-wide.
             # A second link of the client (a namespace `lan` behind a

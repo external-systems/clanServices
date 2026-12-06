@@ -109,16 +109,20 @@ its fronts, its NodePort included. Kubernetes takes ranges on type
 LoadBalancer only, so the admission policies `clan-service-sources`:
 
 - refuse type NodePort and `externalIPs` (they would answer every source);
-- give a LoadBalancer Service without ranges the default: the members'
-  node addresses and the pod CIDRs;
+- give a LoadBalancer Service without ranges the default: the pod CIDRs;
 - refuse a range outside the members, the pods, the networks of a
   router's `fabric = true` zones on the cluster's fabric (derived from
   the router's fabric origin, nothing to copy) and
   `nodePorts.allowedSources`.
 
 To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
-the outer limit) and in the Service. Despite its name the option governs
-every Service front: LoadBalancer addresses and NodePorts alike.
+the outer limit) and in the Service. A NodePort is always refused, so the
+option governs LoadBalancer fronts.
+
+The admission policies also refuse a `hostPort` in every namespace,
+`kube-system` included (a pod on the host's network excepted), and a
+status write that adds a Cilium annotation. No option switches any of
+them off.
 
 ```yaml
 apiVersion: v1
@@ -146,7 +150,7 @@ The switches, in one place:
 | a source outside the cluster on a Service front | `nodePorts.allowedSources` + the Service's `loadBalancerSourceRanges` | option + Service |
 | an address for a LoadBalancer Service | the label `clan.lol/pool: <pool>` and class `io.cilium/bgp-control-plane` | Service |
 | a Service open to any source | a pool with `public = true`, named by the Service | option + Service |
-| no clan policies (day-2 owns them) | `outsideIngress.policy = false`, `nodePorts.admission = false` | options |
+| no clan pod guard (day-2 owns it) | `outsideIngress.policy = false` | option |
 
 The admission policies hold in every namespace, `kube-system` included.
 A LoadBalancer Service without ranges gets the pod CIDRs; a member that
@@ -353,7 +357,7 @@ bodies are shared with RKE2 in `lib/kube-cluster/tests/vm/`; the files in
 
 ```bash
 vm-test k3s-single --remote --quiet
-vm-test k3s-join --remote --quiet
+vm-test k3s-v6only --remote --quiet
 vm-test k3s-hostile --remote --quiet
 vm-test k3s-ha --remote --quiet
 vm-test k3s-decider --remote --quiet
@@ -364,13 +368,16 @@ vm-test k3s-data-plane --remote --quiet
   through the LB, certificate lifetimes and random serials, a changed bundle
   re-applied and pruned without a server restart, Cilium health, ClusterIP round-trip, CoreDNS (default +
   rewrite), a workload pod, and an etcd write/read smoke.
-- `k3s-join` — one server + one agent on a netif underlay. The agent joins
+- `k3s-v6only` — one server + one agent on an IPv6-only netif underlay
+  (the former `k3s-join`), with two machine classes. The agent joins
   through its LOCAL haproxy (loopback fronts), both nodes Ready with mesh
   InternalIPs, Cilium healthy on both; the agent holds no server token;
   netif renders the underlay, pods reach each other across the fabric
   adjacency, a netif reapply changes nothing, and the agent reboots.
 - `k3s-hostile` — hostile actors: an outsider on the node LAN, a fabric
-  leaf outside the cluster (`access = "client"`), a pod and a local user
+  leaf outside the cluster (`access = "client"`), a `member` leaf, an
+  outsider on a Cilium device LAN, a scraper, a pod and a local user;
+  the `admin` leaf is the control
   attack the cluster (scans, forced routes, BGP hijacks, the kubelet,
   etcd, the supervisor, secrets on disk). Every verdict prints
   `HOSTILE SAFE|GAP` with a positive control; any gap or failed control

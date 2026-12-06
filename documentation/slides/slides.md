@@ -251,12 +251,6 @@ Cilium own their own objects; IfState is told to leave them alone.
 <text x="90" y="198" font-size="20" text-anchor="start">each line: one WireGuard</text>
 <text x="90" y="224" font-size="20" text-anchor="start">interface + eBGP + BFD</text>
 </g>
-<g class="fragment fade-in" data-fragment-index="2">
-<line x1="875" y1="70" x2="985" y2="70" stroke="#8fa876" stroke-width="2" data-arrow/>
-<image href="icons/lucide-globe.svg" x="995" y="45" width="48" height="48"/>
-<text x="1060" y="66" font-size="20" text-anchor="start">border</text>
-<text x="1060" y="92" font-size="17" fill="#b0aea5" text-anchor="start">to upstream</text>
-</g>
 </svg>
 </div>
 
@@ -267,8 +261,9 @@ Cilium own their own objects; IfState is told to leave them alone.
 Note:
 Every leaf peers with every spine, and spines peer with each other.
 Each pair gets its own WireGuard interface with eBGP and BFD on top.
-Spines readvertise with next-hop-self; leaves never carry transit. A spine
-can also be a border towards an upstream router.
+Spines readvertise with next-hop-self; leaves never carry transit. No
+fabric machine peers with an upstream router: public ingress is edge
+ECMP.
 
 --
 
@@ -384,7 +379,7 @@ the right leaf.
 <ul class="ticks">
 <li>leaf ↔ spine adjacencies, FRR BGP</li>
 <li>Cilium native routing, no tunnel</li>
-<li>borders, upstream ECMP, many sites</li>
+<li>edge ECMP for public entries, many sites</li>
 </ul>
 </div>
 <div>
@@ -414,7 +409,7 @@ test kills bgpd and feeds FRR a bad config to prove it recovers.
 <div class="kinds">
 <div class="kind"><img src="icons/lucide-server.svg" alt=""><code>node-fate-bound</code><span>a provider or static route to one node, no BGP</span><span class="who">per machine</span></div>
 <div class="kind"><img src="icons/lucide-route.svg" alt=""><code>node-bgp</code><span>exactly one owner advertises the /32 and /128</span><span class="who">per machine</span></div>
-<div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every healthy node advertises; upstream ECMP</span><span class="who">cluster-wide</span></div>
+<div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every healthy node advertises; fabric ECMP</span><span class="who">cluster-wide</span></div>
 <div class="kind"><img src="icons/lucide-refresh-cw.svg" alt=""><code>floating</code><span>a runtime controller moves one address</span><span class="who">cluster-wide</span></div>
 </div>
 

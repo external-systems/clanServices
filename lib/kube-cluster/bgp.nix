@@ -108,7 +108,8 @@ in rec {
   # native routing — FRR distributes remote pod-pool routes, D49/D13) plus
   # the pool VIPs of the BGP-delivered pools (shared-bgp: every healthy
   # eligible node; node-bgp: owner-only by pool serviceSelector + ETP
-  # Local). ClusterIP stays an explicit opt-in (D13).
+  # Local). A ClusterIP is never announced one by one: an `admin` leaf
+  # gets each Service CIDR as one prefix from the fabric (T19, DP-F21).
   mkBgpResources = {
     instanceName,
     asns,
@@ -121,7 +122,6 @@ in rec {
     sharedBgpPoolNames,
     # owners of the cluster's node-bgp pools (D8)
     nodeBgpPoolOwners ? {},
-    advertiseClusterIPs ? false,
     manifestLabels,
   }: let
     nodeAdvertLabel = m: {"clan.lol/bgp-advertisement-node" = m;};
@@ -154,24 +154,6 @@ in rec {
                       key = "clan.lol/pool";
                       operator = "In";
                       values = sharedBgpPoolNames;
-                    }
-                  ];
-                }
-              ];
-            };
-          }
-          // lib.optionalAttrs advertiseClusterIPs {
-            "${instanceName}-${m}-cluster-ips" = {
-              metadata.labels = labels;
-              spec.advertisements = [
-                {
-                  advertisementType = "Service";
-                  service.addresses = ["ClusterIP"];
-                  selector.matchExpressions = [
-                    {
-                      key = "clan.lol/cluster";
-                      operator = "NotIn";
-                      values = ["never"];
                     }
                   ];
                 }

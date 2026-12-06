@@ -34,6 +34,9 @@ Code comments cite old `SPEC.md` sections. The map:
 - The graph is derived. Every spine pair is adjacent. A leaf attaches
   every spine, or the subset in `settings.spines`. There are no
   leaf-to-leaf links and no mutual lists.
+- A path between two members is the graph's shortest path with spines
+  as the only relays: leaf, spine, leaf; or leaf, spine, spine, leaf
+  (DP-F13; `routed-fabric` F40, a TTL matrix of every pair).
 - One spine is the minimum. Two are the HA profile. HA is ECMP over
   both spines with eBGP and BFD. No VRRP, no shared gateway VIP.
 - `access` is a setting, independent of the role (§7). There is no
@@ -60,18 +63,22 @@ on every member (eval).
 | `endpointSources` | `[]` | `{ service; instance; }` exports to read the endpoint and MTU from (netif) |
 | `spines` | `[]` (every spine) | Leaf only |
 | `access` | `member` | `member`, `client`, `admin` (§7) |
-| `maximumPaths` | `8` | ECMP width per family |
+| `underlayMtu` | `null` (1500) | 1360 to 9000; the underlay MTU when no netif export gives one (§4) |
+| `drained` | `false` | Keep the member drained in `frr.conf` (§6, DP-F22) |
 | `adjacencies.<remote>.endpoint` | `null` | Override the remote's endpoint (an IP literal) |
 
 Fixed values, no option (D84): the IPv4 transfer pool
 `198.19.0.0/16`; the adjacency port range 10000–29999 (below the
-NodePorts); the underlay MTU 1500 when no netif export gives one; 1024
-LoadBalancer addresses per family in the prefix limit (§6). Every
+NodePorts); the underlay MTU 1500 when neither a netif export nor
+`underlayMtu` gives one; 1024 LoadBalancer addresses per family in the
+prefix limit (§6); the ECMP width (FRR's default, §6); the per-flow
+ECMP hash (§6). Every
 adjacency port is allocated, never pinned; its MTU is the smaller of
 the two ends'; its timers come from `site`. The allocated ports are
 always open on the firewall.
 
-Removed options: `adjacencies.<remote>.extraPrefixes` (DP-F9: no option
+Removed options: `maximumPaths` (FRR's default now, §6),
+`adjacencies.<remote>.extraPrefixes` (DP-F9: no option
 widens a link contract), `firewall.trust`, `extraAllowedIPs`, `externalTransit`,
 `sourceReturn`, `sourceReturnTable`, `sourceReturnPriority`,
 `border.forwarding` (D75, D77), and the whole `border` setting with
@@ -98,7 +105,6 @@ Decision D64.
 | `routed-fabric-<i>-adj-<hash>-transfer4`, `-transfer6` | shared by the pair | a `/31` and a `/127` |
 | `<adjacency base>-key` | per end | a WireGuard key pair (D77) |
 | `<adjacency base>-psk` | shared by the pair | a preshared key (D77) |
-| `routed-fabric-<i>-transit-<hash>-{port,key}` | per tunnel | port and keys |
 
 - Transfer IPv6 comes from `<ula>:1::/64`; loopback IPv6 from
   `<ula>:0::/64`.
@@ -120,14 +126,19 @@ Status: `proven` by `routed-fabric`.
 
 - One point-to-point WireGuard link per adjacency: one peer, one UDP
   session. Never one link per remote machine (D47).
-- An adjacency needs one reachable endpoint. A member without an
-  endpoint dials out with keepalive 25 s. Two such members never peer
-  directly; they talk through spines. `built`; no suite boots a NAT site.
+- An adjacency needs one reachable endpoint. Every link keeps a
+  WireGuard keepalive of 25 s. A member without an endpoint dials out,
+  and the keepalive holds its NAT mapping open. Two such members never
+  peer directly; they talk through spines. `built`; no suite boots a NAT
+  site.
 - An endpoint is an IP literal. A hostname is an eval error (R4). Two
   literal endpoints of one adjacency share an address family.
 - Endpoints and MTU come from `endpointSources` (netif's `peer` and
   `netif` exports) unless set by hand. netif's `pathMtu` wins over its
-  `mtu` (nix-unit `test_netifPathMtuPreferred`).
+  `mtu` (nix-unit `test_netifPathMtuPreferred`). A member with no netif
+  export (a literal endpoint, or `clan-core/internet`) states its
+  underlay MTU in `underlayMtu`; else 1500 is assumed. A netif export
+  wins over `underlayMtu` (nix-unit `test_underlayMtuSetting`).
 - Link MTU: underlay MTU minus 80, floor 1280 (DP-F16, T22). A cluster's
   pod MTU is 16 bytes under its smallest link: Cilium's BPF host routing
   drops a pod's packet within 10 bytes of the link MTU, with no ICMP
@@ -176,19 +187,23 @@ Status: `proven` by `hostile-fabric`.
 | On a fabric link | Source not in `sources`, or destination not in `destinations`: dropped and counted |
 | On any other link | A fabric source, or a destination in `F`: dropped, unless the link is local (`lo`, the fabric dummy, `cilium*`, `lxc*`) or in `fabricInside` |
 | Forwarding | Only a spine relays between fabric links. Pod links and inside links pass. The shared forward table says the same (`specs/guards.md`) |
-| Relay state | A spine tracks no connection it relays between fabric links (`notrack`, DP-F10). A leaf has no such rule |
+| Relay state | A spine tracks no connection it relays between fabric links (`notrack`, DP-F10; `routed-fabric` F43). A leaf has no such rule |
 | Leaving | A packet to any prefix of the consumed contract (the pools, pod CIDRs, LoadBalancer blocks, Service CIDRs, fabric origins) never leaves by a link outside the fabric, an inside link excepted (DP-F3) |
 | Local users | On a member with a Cilium neighbor, TCP 179 on `lo` from a non-root user is rejected |
 
 - A spine enforces `access`: it refuses a destination it sends a leaf
   no route for.
+- A leaf gives no transit (DP-F2), in three layers: the spine's link
+  contract sends a leaf nothing addressed beyond it, the leaf's guard
+  drops it, and what a hostile leaf relays anyway is refused by the next
+  spine's source contract (`hostile-fabric` F30a, F30, F30b).
 - Limits: a packet for a pod on a kube node enters Cilium before
   netfilter, so pods are guarded by `specs/kube.md` §11.3. A rooted
   spine can forge member sources. A member can reset its own session.
 
 ### 5.3 Fail closed
 
-Status: `proven` by `routed-fabric-fail-closed`. Decisions D73, D75.
+Status: `proven` by `hostile-fabric`. Decisions D73, D75.
 
 - Two layers. The guard verifier (`specs/guards.md` §5) notices a
   missing guard table within a second, locks the member down and puts
@@ -197,6 +212,10 @@ Status: `proven` by `routed-fabric-fail-closed`. Decisions D73, D75.
   waits up to 80 s for the guard table: without the table FRR does not
   start. FRR has no start limit, so it starts by itself once the table
   is there.
+- Proof (`hostile-fabric`): F26 (FRR does not run without the table),
+  F26c (no BGP route, no session), F21c (unreachable with a LAN default
+  route, the guard gone), F26d (no start limit), F26b (FRR starts by
+  itself), F29b (a boot without the guard).
 - Every prefix of the consumed contract has an `unreachable` route
   (metric 4294967000) in the main table: the pools, the pod CIDRs, the
   LoadBalancer blocks, the Service CIDRs and the fabric origins (DP-F3).
@@ -213,11 +232,18 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
 
 - Every member runs FRR 10.7+: bgpd, bfdd, Zebra. One integrated
   configuration per host (D19).
+- ECMP: no `maximum-paths` line and no option. FRR's eBGP default is
+  its compile-time limit (64). Every path passed the same contract
+  filter, so fewer would only cut a spread short. FRR omits a default
+  from its running config, so a rendered default would make every
+  reload's diff non-empty. Every member hashes per flow (`fib_multipath_hash_policy = 1`,
+  IPv4 and IPv6): the flows between two addresses spread over the
+  spines, and each flow keeps one path (DP-F18; `routed-fabric` F41,
+  F42). Cilium's FIB lookup follows the same policy.
 - eBGP per adjacency, one session per address family, unique node
   ASNs. No iBGP, no route reflectors.
 - Always set: `bgp ebgp-requires-policy`, explicit address-family
-  activation, prefix-lists, `maximum-paths` (once per family),
-  `bgp bestpath as-path multipath-relax`.
+  activation, prefix-lists, `bgp bestpath as-path multipath-relax`.
 - Spines readvertise with next-hop-self. Leaves never relay.
 - A spine pair carries the union of what every member consumes or
   originates, the same on both ends (R1).
@@ -226,7 +252,7 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
 | Profile | BFD | BGP | Used when |
 | --- | --- | --- | --- |
 | `site` | 300 ms x 3 | default | both ends name the same `site` |
-| `wan` | 1000 ms x 5 | keepalive 10 s, hold 30 s | every other pair, and every upstream |
+| `wan` | 1000 ms x 5 | keepalive 10 s, hold 30 s | every other pair |
 
 - No DelayOpen on any session (DP-F31): FRR 10.7.1 aborts when
   ConnectRetry expires while DelayOpen runs.
@@ -237,24 +263,42 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
   cluster rides the fabric, a margin of 16) and rounded up to a power of
   two, 64 at least, so a join changes no other member's configuration
   until a step is crossed. The node's own Cilium session: 4096.
+  FRR counts accepted routes only, so a flood outside the contract is
+  filtered, and a flood inside it tears the session down
+  (`hostile-fabric` F32, F32b, F32c).
 - Prefix-lists are named after their session and edited in place
-  (DP-F4). A route-map always has its two entries (host routes, the
+  (DP-F4; `hostile-fabric` F31: twelve reloads with a changing contract
+  while a rogue leaf announces hijacks install none). A route-map always has its two entries (host routes, the
   rest); an empty list denies. Never `bgp route-map delay-timer 0`.
 - `frr.service` has no start limit (DP-F18).
 - `fabric-drain.service` starts after FRR and is part of it, so a
   restart, a stop and a shutdown stop it first; its stop is the drain:
   BGP graceful-shutdown, 3 s, the BFD profiles admin down (DP-F22).
-  FRR peers honour graceful-shutdown with no rule of their own. A reload
-  (a deploy) does not drain. By hand: `fabric-drain on`, `off`,
-  `status`.
+  FRR peers honour graceful-shutdown with no rule of their own.
+- A deploy never drains or undrains. A reload of FRR does not touch the
+  unit, and the unit has `restartIfChanged = false`: a deploy that
+  changes it (a new script, ASN or FRR path) does not stop it, so its
+  stop does not run mid-switch. The new unit takes effect at the next
+  FRR start.
+- By hand: `fabric-drain on`, `off`, `status`. A hand drain lives in
+  the running configuration only: the next reload or restart of FRR
+  puts back what `frr.conf` says.
+- `drained = true` is the persistent drain: `frr.conf` carries
+  `bgp graceful-shutdown` and `shutdown` in both BFD profiles, so every
+  reload, deploy and restart keeps the member drained. BFD admin down is
+  no failure at the peer. The facts carry `drained` (nix-unit
+  `test_drainedSetting`; `checks.frr-conf` parses the drained text).
+- Proof (`routed-fabric`): F44 (a restart of the spine that carries a
+  flow loses none of it), F45 (a switch to a generation with a changed
+  drain unit does not drain).
 - Graceful restart (60 s) covers a bgpd restart only. A restart of all
   of FRR is a race at the peer: drain the node first. A deploy reloads
   FRR and restarts nothing.
 - A no-op reload changes nothing: peer uptimes and routes stay.
 - Sessions (D73): TCP 179 and UDP 3784 are accepted only from the
   link's peer transfer address to this end's address, on that link. No
-  GTSM on fabric sessions (H20). Upstream peers are accepted from their
-  declared literal address only. Nothing is open globally.
+  GTSM on fabric sessions (H20). The node-local Cilium session is on the
+  loopback (§5.2). Nothing is open globally.
 - A config that FRR rejects fails the build (`vtysh --dryrun`,
   `lib/frr-check.nix`), not the deploy.
 - Origin (D75): a member may originate every `shared-bgp` pool of its
@@ -343,11 +387,11 @@ Status: `built` (nix-unit). Decision D57.
 - The service that owns a fact fills it from the same resolved values
   that render its configuration and exports.
 - It has one graph: the fabric adjacency edges.
-- routed-fabric publishes: role, access, loopbacks, per
+- routed-fabric publishes: role, access, `drained`, loopbacks, per
   adjacency the link, transfer prefixes, endpoint, MTU, the link
   contract (`sources`, `destinations`), generator names
-  (`generator`, `keyGenerator`, `pskGenerator`), ASNs, upstreams,
-  allocation pools.
+  (`generator`, `keyGenerator`, `pskGenerator`), ASNs, allocation
+  pools.
 - Facts describe what was declared at build time. DHCP leases, learned
   routes, handshakes and health are never claimed.
 - clanServices has no nix-topology dependency. A consumer may translate
@@ -360,7 +404,7 @@ Three facts are contracts between services. A setter writes
 | --- | --- | --- |
 | `fabricInside` | the CLAT and NAT64 links; a router zone with `fabric = true` | the fabric guard (§5.2), the kube guard |
 | `forwardLinks` | k3s and rke2, routed-fabric, the router | the CLAT host's table `inet clat` |
-| `forwarding` | spines, transit upstream ends, kube nodes | netif (`accept_ra = 2` on RA links) |
+| `forwarding` | spines, edge borders, a Docker daemon with IPv6 | netif (`accept_ra = 2` on RA links) |
 
 ## 11. Eval assertions
 
@@ -398,11 +442,11 @@ Status: `built` (nix-unit). Eval refuses:
 4. Spines relay with next-hop-self; leaves never relay. [proven: `hostile-fabric`]
 5. A fabric link carries a packet only if its source is in `sources` and its destination in `destinations`. [proven: `hostile-fabric`]
 6. Another link carries no fabric source and reaches no fabric address unless its owner declared it inside. [proven: `hostile-fabric`]
-7. A fabric destination never leaves by a link outside the fabric. [proven: `hostile-fabric`, `routed-fabric-fail-closed`]
+7. A fabric destination never leaves by a link outside the fabric. [proven: `hostile-fabric`]
 8. No default route and no unapproved prefix leaks into the fabric. [proven: `hostile-fabric`]
 9. Outside traffic never enters the fabric: no upstream session, no owned prefix, no transit tunnel; it enters by `edge`. [built: D82; `<distro>-edge`]
 10. BGP and BFD answer the link's peer only. The fabric is no trust zone. [proven: `hostile-fabric`]
-11. Link MTU is underlay minus 80, floor 1280; the pod MTU is 16 under the smallest link. [proven: `<distro>-join`]
+11. Link MTU is underlay minus 80, floor 1280; the pod MTU is 16 under the smallest link. [proven: `<distro>-v6only`]
 12. Facts and exports are version 1, non-secret, and equal in meaning to the rendered configuration. [built]
 13. A separate instance is a hard boundary: no routes, no mesh. [built]
 
@@ -411,12 +455,11 @@ Status: `built` (nix-unit). Eval refuses:
 | Claim | Status |
 | --- | --- |
 | Two NAT sites talk through spines; keepalive 25 s | built |
-| Upstream ECMP with a foreign router | proven in part: `<distro>-data-plane` has one foreign router |
 | A consumer diagram build from the facts | planned |
 | Long WAN flap behaviour (soak) | planned |
 
 ## 14. Suites
 
 Details: `specs/testing.md` §4. Fabric suites: `routed-fabric`,
-`routed-fabric-fail-closed`, `hostile-fabric`,
-`k3s-frr-failure`. The kube suites all ride the fabric.
+`hostile-fabric` (with fail closed), `k3s-frr-failure`. The kube suites
+all ride the fabric.

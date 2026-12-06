@@ -5,7 +5,7 @@
   lib,
   ...
 }: let
-  machineConfigs = lib.genAttrs ["mon" "alpha" "plain"] (_: {
+  machineConfigs = lib.genAttrs ["mon" "alpha" "beta" "plain"] (_: {
     nixpkgs.hostPlatform = "x86_64-linux";
   });
   # a stand-in for routed-fabric: it only exports the transport facts
@@ -43,13 +43,52 @@
       };
     };
   };
+  # stand-in for a kube service: only exports the cluster's members
+  cluster = {
+    _class = "clan.service";
+    manifest = {
+      name = "cluster";
+      description = "A test cluster";
+      readme = "A test service: exports kube_cluster and renders nothing.";
+      exports.out = ["kube_cluster"];
+    };
+    roles.default = {
+      description = "A cluster member";
+      perInstance = {
+        instanceName,
+        roles,
+        mkExports,
+        ...
+      }: {
+        exports = mkExports {
+          kube_cluster = {
+            name = instanceName;
+            members = lib.genAttrs (builtins.attrNames roles.default.machines) (_: {});
+          };
+        };
+        nixosModule = {};
+      };
+    };
+  };
   baseInventory.instances = {
+    # beta is a node of the watched cluster and no target; plain is a
+    # node outside the fabric
+    k3s = {
+      module.name = "cluster";
+      module.input = "self";
+      roles.default.machines = {
+        alpha = {};
+        beta = {};
+        plain = {};
+      };
+    };
     mesh = {
       module.name = "transport";
       module.input = "self";
       roles.default.machines = {
         mon.settings.index = 3;
         alpha.settings.index = 1;
+        beta.settings.index = 2;
       };
     };
     monitoring = {
@@ -69,7 +108,7 @@
       inherit exportInterfaces inventory;
       machines = machineConfigs;
       modules = {
-        inherit transport;
+        inherit transport cluster;
         monitoring = module;
       };
     };
@@ -81,6 +120,33 @@
 in {
   # One whole configuration per role evaluates clean (DP-T5).
   test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [base.mon base.alpha];
+
+  # The server reads every host port it opened: the node exporter on
+  # every target and every node of a watched cluster, Cilium's 9962 on
+  # every node (a node outside the fabric is skipped).
+  test_scrape = let
+    jobs = lib.listToAttrs (map (job: lib.nameValuePair job.job_name (map (entry: builtins.head entry.targets) job.static_configs)) base.mon.services.prometheus.scrapeConfigs);
+  in {
+    expr = jobs;
+    expected = {
+      node = ["192.168.77.1:9100" "192.168.77.3:9100" "192.168.77.2:9100"];
+      host-9962 = ["192.168.77.1:9962" "192.168.77.2:9962"];
+    };
+  };
+
+  # Both families: pods of an IPv6-only cluster push over IPv6.
+  test_listenersV6 = {
+    expr = {
+      prometheus = lib.elem "--web.listen-address=[fd00:77::3]:9090" base.mon.services.prometheus.extraFlags;
+      alertmanager = base.mon.services.prometheus.alertmanager.extraFlags;
+      exporter = base.alpha.services.prometheus.exporters.node.extraFlags;
+    };
+    expected = {
+      prometheus = true;
+      alertmanager = ["--web.listen-address=[fd00:77::3]:9093"];
+      exporter = ["--web.listen-address=[fd00:77::1]:9100"];
+    };
+  };
 
   # specs/host-services.md §9.1: every listener binds the fabric
   # loopback; Grafana's secrets are clan vars read from files.
@@ -115,6 +181,10 @@ in {
           targets = ["192.168.77.3:9100"];
           instance = "mon";
         }
+        {
+          targets = ["192.168.77.2:9100"];
+          instance = "beta";
+        }
       ];
     };
   };
@@ -133,6 +203,7 @@ in {
       };
       endpoint = {
         port = 9090;
+        protocol = "tcp";
         fromClusters = ["k3s"];
       };
     };
@@ -154,11 +225,23 @@ in {
       target = failedAssertion (with' {instances.monitoring.roles.target.machines.plain = {};}).plain "holds no routed-fabric role";
       server = failedAssertion (with' {instances.monitoring.roles.target.machines.plain = {};}).mon "these targets hold no routed-fabric role: plain";
       clean = failedAssertion base.mon "monitoring/";
+      twoServers =
+        failedAssertion
+        (with' {
+          instances.second = {
+            module.name = "monitoring";
+            module.input = "self";
+            roles.server.machines.mon = {};
+          };
+        }).mon "more than one monitoring instance";
+      oneServer = failedAssertion base.mon "more than one monitoring instance";
     };
     expected = {
       target = true;
       server = true;
       clean = false;
+      twoServers = true;
+      oneServer = false;
     };
   };
 }
