@@ -616,6 +616,63 @@ in {
         observe("P1 the kube-dns pods' labels", alpha, f"{KUBECTL} -n kube-system get pods -l k8s-app=kube-dns --show-labels")
         print("PROBE_UP_OK")
 
+    with subtest("P2 Hubble with supplied certificates, Relay and UI"):
+        cluster = alpha.succeed(f"{KUBECTL} -n kube-system get cm cilium-config -o jsonpath='{{.data.cluster-name}}'").strip()
+        finding("P2 cluster-name", cluster)
+        alpha.succeed(
+            "set -e; mkdir -p /tmp/hubble && cd /tmp/hubble;"
+            "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -keyout ca.key -out ca.crt -subj /CN=hubble-ca;"
+            f"openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr -subj /CN=*.{cluster}.hubble-grpc.cilium.io;"
+            f"printf 'subjectAltName=DNS:*.{cluster}.hubble-grpc.cilium.io\\nextendedKeyUsage=serverAuth,clientAuth\\n' > server.ext;"
+            "openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile server.ext -out server.crt;"
+            "openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout relay.key -out relay.csr -subj /CN=*.hubble-relay.cilium.io;"
+            "printf 'subjectAltName=DNS:*.hubble-relay.cilium.io\\nextendedKeyUsage=clientAuth\\n' > relay.ext;"
+            "openssl x509 -req -in relay.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile relay.ext -out relay.crt"
+        )
+        alpha.succeed(f"cd /tmp/hubble && {KUBECTL} -n kube-system create secret generic hubble-server-certs --type=kubernetes.io/tls --from-file=ca.crt=ca.crt --from-file=tls.crt=server.crt --from-file=tls.key=server.key")
+        alpha.succeed(f"cd /tmp/hubble && {KUBECTL} -n kube-system create secret generic hubble-relay-client-certs --type=kubernetes.io/tls --from-file=ca.crt=ca.crt --from-file=tls.crt=relay.crt --from-file=tls.key=relay.key")
+        alpha.succeed(f"sed 's/cluster-name: default/cluster-name: {cluster}/' /etc/probe/hubble-objects.yaml > /tmp/hubble/objects.yaml")
+        observe("P2 apply the Hubble objects", alpha, f"{KUBECTL} apply -f /tmp/hubble/objects.yaml")
+        observe("P2 patch cilium-config", alpha, f"{KUBECTL} -n kube-system patch cm cilium-config --type merge --patch-file /etc/probe/hubble-config.json")
+        observe("P2 patch the agent DaemonSet", alpha, f"{KUBECTL} -n kube-system patch ds cilium --type strategic --patch-file /etc/probe/hubble-ds.json")
+        observe("P2 the agents roll", alpha, f"timeout 400 {KUBECTL} -n kube-system rollout status ds/cilium --timeout=380s")
+        got = seconds_until(alpha, f"{KUBECTL} -n kube-system rollout status deploy/hubble-relay --timeout=5s && {KUBECTL} -n kube-system rollout status deploy/hubble-ui --timeout=5s", limit=400)
+        finding("P2 Relay and UI ready after (s)", got)
+        observe("P2 Hubble pods", alpha, f"{KUBECTL} -n kube-system get pods -o wide | grep -E 'hubble|cilium-'")
+        status, out = dbg("beta", "hubble status")
+        finding("P2 hubble status on beta (local socket)", f"rc={status}\n{out}")
+        relay = alpha.succeed(f"{KUBECTL} -n kube-system get svc hubble-relay -o jsonpath='{{.spec.clusterIP}}'").strip()
+        time.sleep(20)
+        status, out = dbg("beta", f"hubble status --server {relay}:80")
+        finding("P2 hubble status through Relay (before any firewall change)", f"rc={status}\n{out}")
+        status, out = dbg("beta", f"hubble list nodes --server {relay}:80")
+        finding("P2 hubble list nodes through Relay (before)", f"rc={status}\n{out}")
+        observe("P2 Relay log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --tail=25")
+        observe("P2 Relay previous log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --previous --tail=15")
+        observe("P2 hubble-peer endpoints", alpha, f"{KUBECTL} -n kube-system get endpointslices -l kubernetes.io/service-name=hubble-peer -o wide; {KUBECTL} -n kube-system get svc hubble-peer -o wide")
+        for node in ("alpha", "beta"):
+            status, out = kexec("client", f"nc -z -w 3 {fabric[node]['ipv4']} 4244")
+            finding(f"P2 a pod reaches {node}:4244 (before)", f"rc={status} {out}")
+        observe("P2 4244 listeners", alpha, "ss -tlnpH | grep -E ':4244|:9965' || true")
+        observe("P2 nixos-fw chains", alpha, "nft list chains inet nixos-fw 2>&1 | grep chain")
+        for node in (alpha, beta):
+            observe(f"P2 temporary accept 4244 on {node.name}", node, "nft insert rule inet nixos-fw input tcp dport 4244 accept")
+        for node in ("alpha", "beta"):
+            status, out = kexec("client", f"nc -z -w 3 {fabric[node]['ipv4']} 4244")
+            finding(f"P2 a pod reaches {node}:4244 (after)", f"rc={status} {out}")
+        alpha.succeed(f"{KUBECTL} -n kube-system delete pod -l k8s-app=hubble-relay --wait=false")
+        got = seconds_until(alpha, f"{KUBECTL} -n kube-system rollout status deploy/hubble-relay --timeout=5s", limit=180)
+        finding("P2 a fresh Relay is ready after (s), 4244 accepted", got)
+        status, out = dbg("beta", f"hubble list nodes --server {relay}:80")
+        finding("P2 hubble list nodes through Relay (after accepting 4244 on the nodes)", f"rc={status}\n{out}")
+        observe("P2 Relay log (after)", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --tail=15")
+        ui = alpha.succeed(f"{KUBECTL} -n kube-system get svc hubble-ui -o jsonpath='{{.spec.clusterIP}}'").strip()
+        observe("P2 UI answers on its ClusterIP", alpha, f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' http://{ui}/")
+        observe("P2 UI backend log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-ui -c backend --tail=15")
+        observe("P2 Hubble metrics on the node (9965)", alpha, f"curl -s -m 10 http://{fabric['alpha']['ipv4']}:9965/metrics | grep -c '^hubble_' ; curl -s -m 10 http://[{fabric['alpha']['ipv6']}]:9965/metrics | grep -m3 '^hubble_'")
+        observe("P2 the monitoring host reaches 4244 / 9965 / 9963 / 9964 on alpha?", mon, " ; ".join(f"echo {p}: $(curl -s -m 4 -o /dev/null -w '%{{http_code}}' http://{fabric['alpha']['ipv4']}:{p}/metrics)" for p in (4244, 9965, 9962, 9963, 9964)))
+        print("PROBE_HUBBLE_OK")
+
     with subtest("P8 why L7 redirects fail: lift one layer at a time"):
         alpha.succeed(f"{KUBECTL} run near --image=busybox:1.36.1 --labels=app=client --overrides='{{\"spec\":{{\"nodeName\":\"alpha\",\"terminationGracePeriodSeconds\":1}}}}' -- sleep infinity")
         alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/near --timeout=30s", timeout=300)
@@ -655,76 +712,39 @@ in {
                 observe(f"P8 {level}: nft counters that moved on {node.name}", node, "nft list ruleset > /tmp/nft-after; diff /tmp/nft-before /tmp/nft-after | grep -E '^[<>]' | head -40")
             observe(f"P8 {level}: Envoy on alpha", alpha, f"{KUBECTL} -n kube-system logs $({KUBECTL} -n kube-system get pod -l k8s-app=cilium-envoy --field-selector spec.nodeName=alpha -o name) --tail=15")
         attempt("L0 as rendered")
+        marks = "{ 0x00000200, 0x00000a00, 0x00000b00 }"
         for node in (alpha, beta):
-            observe(f"P8 lift rpfilter on {node.name}", node, "nft flush chain inet nixos-fw rpfilter; sysctl -w net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0")
-        attempt("L1 no reverse-path filter")
+            observe(f"P8 the rpfilter chain on {node.name}", node, "nft list chain inet nixos-fw rpfilter")
+            observe(f"P8 exempt Cilium's proxy marks from rpfilter on {node.name}", node, f"nft insert rule inet nixos-fw rpfilter meta mark and 0x00000f00 == {marks} counter accept comment probe-proxy-mark")
+        attempt("L1 rpfilter exempts the proxy marks")
         for node in (alpha, beta):
-            observe(f"P8 lift the NixOS firewall input on {node.name}", node, "nft insert rule inet nixos-fw input accept")
-        attempt("L2 no reverse-path filter, firewall input accepts")
+            observe(f"P8 the exemption's counter on {node.name}", node, "nft list chain inet nixos-fw rpfilter | grep probe-proxy-mark")
+            observe(f"P8 also accept the proxy mark in the firewall input on {node.name}", node, "nft insert rule inet nixos-fw input meta mark and 0x00000f00 == 0x00000200 counter accept comment probe-proxy-input")
+        attempt("L2 rpfilter exemption + input accepts the proxy mark")
         for node in (alpha, beta):
-            observe(f"P8 flush every non-Cilium table except nixos-fw on {node.name}", node, "nft list tables | grep -v -E 'cilium|nixos-fw' | while read -r _ family name; do echo flush $family $name; nft flush table $family $name; done")
-        attempt("L3 no guard tables either")
-        observe("P8 tcx and BPF programs on alpha", alpha, "bpftool net show 2>/dev/null | head -60 || tc filter show dev lo ingress")
+            observe(f"P8 counters of both exemptions on {node.name}", node, "nft list ruleset | grep -E 'probe-proxy-(mark|input)'")
+        status, out = dbg("alpha", "hubble observe --last 40 --protocol http -o compact")
+        finding("P8 Hubble HTTP flows on alpha", "\n" + out[-3000:])
+        status, out = dbg("beta", "hubble observe --last 30 --protocol dns -o compact")
+        finding("P8 Hubble DNS flows on beta", "\n" + out[-2500:])
+        status, out = fetch("client", web4, "/ok?token=secret123", timeout=6)[0], ""
+        status, out = dbg("alpha", "hubble observe --last 5 --protocol http -o json")
+        finding("P8 Hubble keeps no URL query value (redaction)", f"secret123 in flows: {'secret123' in out}; sample: {out[-600:]}")
+        delete_policy("web-l7")
+        delete_policy("client-dns")
+        bw4 = pod_ip("bw", 4)
+        for name in ("bw-dns", "bw-http", "bw-ingress-http"):
+            apply_policy(name)
+            status, listing = dbg("beta", "cilium-dbg bpf bandwidth list")
+            egress = fetch("web", bw4, "/big")
+            ingress = fetch("bw", web4, "/big")
+            finding(f"P8 bandwidth with {name}", f"list:\n{listing}\n  web <- bw (bw egress): rc={egress[0]} {egress[1]} s\n  bw <- web (bw ingress): rc={ingress[0]} {ingress[1]} s")
+            status, out = kexec("bw", f"nslookup web.default.svc.cluster.local {dns}", timeout=20)
+            finding(f"P8 bw resolves under {name}", f"rc={status} {out.splitlines()[-1] if out else '-'}")
+            delete_policy(name)
         print("PROBE_L7_DIAG_OK")
 
     if RUN_ALL:
-        with subtest("P2 Hubble with supplied certificates, Relay and UI"):
-            cluster = alpha.succeed(f"{KUBECTL} -n kube-system get cm cilium-config -o jsonpath='{{.data.cluster-name}}'").strip()
-            finding("P2 cluster-name", cluster)
-            alpha.succeed(
-                "set -e; mkdir -p /tmp/hubble && cd /tmp/hubble;"
-                "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -keyout ca.key -out ca.crt -subj /CN=hubble-ca;"
-                f"openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr -subj /CN=*.{cluster}.hubble-grpc.cilium.io;"
-                f"printf 'subjectAltName=DNS:*.{cluster}.hubble-grpc.cilium.io\\nextendedKeyUsage=serverAuth,clientAuth\\n' > server.ext;"
-                "openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile server.ext -out server.crt;"
-                "openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout relay.key -out relay.csr -subj /CN=*.hubble-relay.cilium.io;"
-                "printf 'subjectAltName=DNS:*.hubble-relay.cilium.io\\nextendedKeyUsage=clientAuth\\n' > relay.ext;"
-                "openssl x509 -req -in relay.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile relay.ext -out relay.crt"
-            )
-            alpha.succeed(f"cd /tmp/hubble && {KUBECTL} -n kube-system create secret generic hubble-server-certs --type=kubernetes.io/tls --from-file=ca.crt=ca.crt --from-file=tls.crt=server.crt --from-file=tls.key=server.key")
-            alpha.succeed(f"cd /tmp/hubble && {KUBECTL} -n kube-system create secret generic hubble-relay-client-certs --type=kubernetes.io/tls --from-file=ca.crt=ca.crt --from-file=tls.crt=relay.crt --from-file=tls.key=relay.key")
-            alpha.succeed(f"sed 's/cluster-name: default/cluster-name: {cluster}/' /etc/probe/hubble-objects.yaml > /tmp/hubble/objects.yaml")
-            observe("P2 apply the Hubble objects", alpha, f"{KUBECTL} apply -f /tmp/hubble/objects.yaml")
-            observe("P2 patch cilium-config", alpha, f"{KUBECTL} -n kube-system patch cm cilium-config --type merge --patch-file /etc/probe/hubble-config.json")
-            observe("P2 patch the agent DaemonSet", alpha, f"{KUBECTL} -n kube-system patch ds cilium --type strategic --patch-file /etc/probe/hubble-ds.json")
-            observe("P2 the agents roll", alpha, f"timeout 400 {KUBECTL} -n kube-system rollout status ds/cilium --timeout=380s")
-            got = seconds_until(alpha, f"{KUBECTL} -n kube-system rollout status deploy/hubble-relay --timeout=5s && {KUBECTL} -n kube-system rollout status deploy/hubble-ui --timeout=5s", limit=400)
-            finding("P2 Relay and UI ready after (s)", got)
-            observe("P2 Hubble pods", alpha, f"{KUBECTL} -n kube-system get pods -o wide | grep -E 'hubble|cilium-'")
-            status, out = dbg("beta", "hubble status")
-            finding("P2 hubble status on beta (local socket)", f"rc={status}\n{out}")
-            relay = alpha.succeed(f"{KUBECTL} -n kube-system get svc hubble-relay -o jsonpath='{{.spec.clusterIP}}'").strip()
-            time.sleep(20)
-            status, out = dbg("beta", f"hubble status --server {relay}:80")
-            finding("P2 hubble status through Relay (before any firewall change)", f"rc={status}\n{out}")
-            status, out = dbg("beta", f"hubble list nodes --server {relay}:80")
-            finding("P2 hubble list nodes through Relay (before)", f"rc={status}\n{out}")
-            observe("P2 Relay log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --tail=25")
-            observe("P2 Relay previous log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --previous --tail=15")
-            observe("P2 hubble-peer endpoints", alpha, f"{KUBECTL} -n kube-system get endpointslices -l kubernetes.io/service-name=hubble-peer -o wide; {KUBECTL} -n kube-system get svc hubble-peer -o wide")
-            for node in ("alpha", "beta"):
-                status, out = kexec("client", f"nc -z -w 3 {fabric[node]['ipv4']} 4244")
-                finding(f"P2 a pod reaches {node}:4244 (before)", f"rc={status} {out}")
-            observe("P2 4244 listeners", alpha, "ss -tlnpH | grep -E ':4244|:9965' || true")
-            observe("P2 nixos-fw chains", alpha, "nft list chains inet nixos-fw 2>&1 | grep chain")
-            for node in (alpha, beta):
-                observe(f"P2 temporary accept 4244 on {node.name}", node, "nft insert rule inet nixos-fw input tcp dport 4244 accept")
-            for node in ("alpha", "beta"):
-                status, out = kexec("client", f"nc -z -w 3 {fabric[node]['ipv4']} 4244")
-                finding(f"P2 a pod reaches {node}:4244 (after)", f"rc={status} {out}")
-            alpha.succeed(f"{KUBECTL} -n kube-system delete pod -l k8s-app=hubble-relay --wait=false")
-            got = seconds_until(alpha, f"{KUBECTL} -n kube-system rollout status deploy/hubble-relay --timeout=5s", limit=180)
-            finding("P2 a fresh Relay is ready after (s), 4244 accepted", got)
-            status, out = dbg("beta", f"hubble list nodes --server {relay}:80")
-            finding("P2 hubble list nodes through Relay (after accepting 4244 on the nodes)", f"rc={status}\n{out}")
-            observe("P2 Relay log (after)", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --tail=15")
-            ui = alpha.succeed(f"{KUBECTL} -n kube-system get svc hubble-ui -o jsonpath='{{.spec.clusterIP}}'").strip()
-            observe("P2 UI answers on its ClusterIP", alpha, f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' http://{ui}/")
-            observe("P2 UI backend log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-ui -c backend --tail=15")
-            observe("P2 Hubble metrics on the node (9965)", alpha, f"curl -s -m 10 http://{fabric['alpha']['ipv4']}:9965/metrics | grep -c '^hubble_' ; curl -s -m 10 http://[{fabric['alpha']['ipv6']}]:9965/metrics | grep -m3 '^hubble_'")
-            observe("P2 the monitoring host reaches 4244 / 9965 / 9963 / 9964 on alpha?", mon, " ; ".join(f"echo {p}: $(curl -s -m 4 -o /dev/null -w '%{{http_code}}' http://{fabric['alpha']['ipv4']}:{p}/metrics)" for p in (4244, 9965, 9962, 9963, 9964)))
-            print("PROBE_HUBBLE_OK")
-
         with subtest("P3 bandwidth limits with and without L7 rules"):
             bw4 = pod_ip("bw", 4)
             web4 = pod_ip("web", 4)
