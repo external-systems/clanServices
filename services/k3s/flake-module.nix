@@ -110,6 +110,11 @@ in rec {
       imports = [./tests/vm/clustermesh.nix];
       inherit clan;
     };
+    # probe 1206 part B (throwaway, branch probes-2026-12-06)
+    probe-mesh-hubble = {
+      imports = [./tests/vm/probe-mesh-hubble.nix];
+      inherit clan;
+    };
     k3s-clustermesh-selective = {
       imports = [./tests/vm/clustermesh-selective.nix];
       inherit clan;
