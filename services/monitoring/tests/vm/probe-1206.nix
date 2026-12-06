@@ -95,7 +95,7 @@
     pkgs.dockerTools.buildImage {
       name = "nfttool";
       tag = "probe";
-      copyToRoot = [pkgs.nftables pkgs.busybox];
+      copyToRoot = [pkgs.nftables pkgs.busybox pkgs.iputils];
       config.Entrypoint = ["/bin/sleep" "infinity"];
     };
   images = pkgs: [(busyboxImage pkgs) (nftImage pkgs)] ++ hubbleImages pkgs;
@@ -659,46 +659,67 @@ in {
         observe("P1 the kube-dns pods' labels", alpha, f"{KUBECTL} -n kube-system get pods -l k8s-app=kube-dns --show-labels")
         print("PROBE_UP_OK")
 
-    with subtest("P10 a forged proxy mark from a privileged pod"):
-        alpha.succeed(f"{KUBECTL} create namespace forge && {KUBECTL} label namespace forge pod-security.kubernetes.io/enforce=privileged")
-        alpha.succeed(f"sed 's/\"namespace\":\"default\"/\"namespace\":\"forge\"/' /etc/probe/forger.json > /tmp/forger.json && {KUBECTL} apply -f /tmp/forger.json")
-        alpha.wait_until_succeeds(f"{KUBECTL} -n forge wait --for=condition=Ready pod/forger --timeout=30s", timeout=300)
-        forger_ip = json.loads(alpha.succeed(f"{KUBECTL} -n forge get pod forger -o jsonpath='{{.status.podIPs}}'"))[0]["ip"]
-        finding("P10 forger admitted in a privileged namespace", forger_ip)
-        for node in (alpha, beta):
-            node.succeed(
-                "nft add table inet probe;"
-                "nft 'add chain inet probe pre { type filter hook prerouting priority -500; }';"
-                f"nft add rule inet probe pre ip saddr {forger_ip} tcp dport '{{ 10250, 9963 }}' log prefix '\"probe-forge \"' flags all"
-            )
-        out = alpha.execute(f"{KUBECTL} -n forge exec forger -- sh -c 'nft add table ip t && nft add chain ip t o \"{{ type route hook output priority 0; }}\" && nft add rule ip t o meta mark set 0x200 && nft list ruleset' 2>&1")
-        finding("P10 the forger marks its own packets 0x200", f"rc={out[0]} {out[1][-300:]}")
-        def forge_round(level):
-            result = {}
-            for node in ("beta", "alpha"):
-                for port in (10250, 9963):
-                    status, _ = alpha.execute(f"timeout 20 {KUBECTL} -n forge exec forger -- nc -z -w 3 {fabric[node]['ipv4']} {port}")
-                    result[f"forger -> {node}:{port}"] = "OPEN" if status == 0 else "closed"
-            finding(f"P10 {level}", result)
-            for node in (alpha, beta):
-                observe(f"P10 {level}: the mark the host sees on {node.name}", node, "journalctl -k --no-pager -o cat | grep probe-forge | grep -o -E 'IN=[^ ]* .*DPT=[0-9]+|MARK=[^ ]*' | paste - - | sort | uniq -c | tail -6")
-        def exempt(rules, tag):
-            for node in (alpha, beta):
-                for chain, rule in rules:
-                    node.succeed(f"nft insert rule inet nixos-fw {chain} {rule} counter accept comment {tag}")
-        def unexempt(tag):
-            for node in (alpha, beta):
-                node.succeed(f"for chain in rpfilter input; do for h in $(nft -a list chain inet nixos-fw $chain | grep 'comment \"{tag}\"' | sed 's/.*# handle //'); do nft delete rule inet nixos-fw $chain handle $h; done; done")
-        forge_round("no exemption")
-        exempt([("rpfilter", "meta mark and 0x00000f00 == 0x00000200 socket transparent 1"), ("input", "meta mark and 0x00000f00 == 0x00000200 socket transparent 1")], "narrow")
-        forge_round("narrow exemption (mark and socket transparent)")
-        unexempt("narrow")
-        exempt([("rpfilter", "meta mark and 0x00000f00 == { 0x00000200, 0x00000a00, 0x00000b00 }"), ("input", "meta mark and 0x00000f00 == 0x00000200")], "broad")
-        forge_round("broad exemption (mark only)")
-        unexempt("broad")
-        print("PROBE_FORGE_OK")
+    with subtest("P11 full-size pod packets over the WireGuard fabric (cilium#49915)"):
+        alpha.succeed(f"{KUBECTL} run mtu --image=nfttool:probe --overrides='{{\"spec\":{{\"nodeName\":\"beta\",\"terminationGracePeriodSeconds\":1}}}}'")
+        alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/mtu --timeout=30s", timeout=300)
+        mtu = int(alpha.succeed(f"{KUBECTL} exec mtu -- cat /sys/class/net/eth0/mtu").strip())
+        observe("P11 device MTUs on beta", beta, "ip -o link | grep -E ' rf| cilium_host' | sed -E 's/^[0-9]+: ([^:@]+).* mtu ([0-9]+).*/\\1 \\2/'")
+        for family in (4, 6):
+            ip = pod_ip("web", family)
+            header = 28 if family == 4 else 48
+            status, out = alpha.execute(f"{KUBECTL} exec mtu -- ping -{family} -c 2 -W 2 {ip} 2>&1")
+            finding(f"P11 control ping IPv{family} (56 bytes)", f"rc={status} {out.strip().splitlines()[-1] if out.strip() else '-'}")
+            results = {}
+            for size in (mtu - header - 300, mtu - header - 20, mtu - header - 11, mtu - header - 10, mtu - header - 5, mtu - header - 1, mtu - header):
+                status, out = alpha.execute(f"{KUBECTL} exec mtu -- ping -{family} -M do -c 3 -W 2 -s {size} {ip} 2>&1")
+                results[size + header] = "ok" if status == 0 else "LOST " + (out.strip().splitlines()[-1] if out.strip() else "-")
+            finding(f"P11 mtu (beta) -> web (alpha) IPv{family}, packet size, pod MTU {mtu}", results)
+            status, out = alpha.execute(f"{KUBECTL} exec mtu -- ping -{family} -M do -c 2 -W 2 -s {mtu - header + 1} {ip} 2>&1")
+            finding(f"P11 one byte over the pod MTU IPv{family}", f"rc={status} {out.strip().splitlines()[-1] if out.strip() else '-'}")
+        status, seconds, out = fetch("mtu", pod_ip("web", 4), "/big", timeout=30)
+        finding("P11 12 MiB TCP web -> mtu over the fabric", f"rc={status} {seconds} s")
+        print("PROBE_MTU_OK")
 
     if RUN_ALL:
+        with subtest("P10 a forged proxy mark from a privileged pod"):
+            alpha.succeed(f"{KUBECTL} create namespace forge && {KUBECTL} label namespace forge pod-security.kubernetes.io/enforce=privileged")
+            alpha.succeed(f"sed 's/\"namespace\":\"default\"/\"namespace\":\"forge\"/' /etc/probe/forger.json > /tmp/forger.json && {KUBECTL} apply -f /tmp/forger.json")
+            alpha.wait_until_succeeds(f"{KUBECTL} -n forge wait --for=condition=Ready pod/forger --timeout=30s", timeout=300)
+            forger_ip = json.loads(alpha.succeed(f"{KUBECTL} -n forge get pod forger -o jsonpath='{{.status.podIPs}}'"))[0]["ip"]
+            finding("P10 forger admitted in a privileged namespace", forger_ip)
+            for node in (alpha, beta):
+                node.succeed(
+                    "nft add table inet probe;"
+                    "nft 'add chain inet probe pre { type filter hook prerouting priority -500; }';"
+                    f"nft add rule inet probe pre ip saddr {forger_ip} tcp dport '{{ 10250, 9963 }}' log prefix '\"probe-forge \"' flags all"
+                )
+            out = alpha.execute(f"{KUBECTL} -n forge exec forger -- sh -c 'nft add table ip t && nft add chain ip t o \"{{ type route hook output priority 0; }}\" && nft add rule ip t o meta mark set 0x200 && nft list ruleset' 2>&1")
+            finding("P10 the forger marks its own packets 0x200", f"rc={out[0]} {out[1][-300:]}")
+            def forge_round(level):
+                result = {}
+                for node in ("beta", "alpha"):
+                    for port in (10250, 9963):
+                        status, _ = alpha.execute(f"timeout 20 {KUBECTL} -n forge exec forger -- nc -z -w 3 {fabric[node]['ipv4']} {port}")
+                        result[f"forger -> {node}:{port}"] = "OPEN" if status == 0 else "closed"
+                finding(f"P10 {level}", result)
+                for node in (alpha, beta):
+                    observe(f"P10 {level}: the mark the host sees on {node.name}", node, "journalctl -k --no-pager -o cat | grep probe-forge | grep -o -E 'IN=[^ ]* .*DPT=[0-9]+|MARK=[^ ]*' | paste - - | sort | uniq -c | tail -6")
+            def exempt(rules, tag):
+                for node in (alpha, beta):
+                    for chain, rule in rules:
+                        node.succeed(f"nft insert rule inet nixos-fw {chain} {rule} counter accept comment {tag}")
+            def unexempt(tag):
+                for node in (alpha, beta):
+                    node.succeed(f"for chain in rpfilter input; do for h in $(nft -a list chain inet nixos-fw $chain | grep 'comment \"{tag}\"' | sed 's/.*# handle //'); do nft delete rule inet nixos-fw $chain handle $h; done; done")
+            forge_round("no exemption")
+            exempt([("rpfilter", "meta mark and 0x00000f00 == 0x00000200 socket transparent 1"), ("input", "meta mark and 0x00000f00 == 0x00000200 socket transparent 1")], "narrow")
+            forge_round("narrow exemption (mark and socket transparent)")
+            unexempt("narrow")
+            exempt([("rpfilter", "meta mark and 0x00000f00 == { 0x00000200, 0x00000a00, 0x00000b00 }"), ("input", "meta mark and 0x00000f00 == 0x00000200")], "broad")
+            forge_round("broad exemption (mark only)")
+            unexempt("broad")
+            print("PROBE_FORGE_OK")
+
         with subtest("P2 Hubble with supplied certificates, Relay and UI"):
             cluster = alpha.succeed(f"{KUBECTL} -n kube-system get cm cilium-config -o jsonpath='{{.data.cluster-name}}'").strip()
             finding("P2 cluster-name", cluster)
