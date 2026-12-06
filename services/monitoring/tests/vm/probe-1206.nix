@@ -23,6 +23,7 @@
   ...
 }: let
   k3s = distro == "k3s";
+  pkgsForPing = inputs.org-pkgs.inputs.nixpkgs.legacyPackages.x86_64-linux;
   suiteName = "probe-1206" + lib.optionalString (!k3s) "-rke2";
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   serverUnit =
@@ -95,7 +96,7 @@
     pkgs.dockerTools.buildImage {
       name = "nfttool";
       tag = "probe";
-      copyToRoot = [pkgs.nftables pkgs.busybox pkgs.iputils];
+      copyToRoot = [pkgs.nftables pkgs.busybox pkgsForPing.iputils];
       config.Entrypoint = ["/bin/sleep" "infinity"];
     };
   images = pkgs: [(busyboxImage pkgs) (nftImage pkgs)] ++ hubbleImages pkgs;
@@ -598,6 +599,7 @@ in {
     SERVER_UNIT = "${serverUnit}"
     AGENT_UNIT = "${agentUnit}"
     fabric = ${builtins.toJSON fabricAddress}
+    IPUTILS = "${pkgsForPing.iputils}/bin/ping"
     RUN_ALL = False
 
     def finding(label, value):
@@ -671,10 +673,10 @@ in {
             finding(f"P11 control ping IPv{family} (56 bytes)", f"rc={status} {out.strip().splitlines()[-1] if out.strip() else '-'}")
             results = {}
             for size in (mtu - header - 300, mtu - header - 20, mtu - header - 11, mtu - header - 10, mtu - header - 5, mtu - header - 1, mtu - header):
-                status, out = alpha.execute(f"{KUBECTL} exec mtu -- ping -{family} -M do -c 3 -W 2 -s {size} {ip} 2>&1")
+                status, out = alpha.execute(f"{KUBECTL} exec mtu -- {IPUTILS} -{family} -M do -c 3 -W 2 -s {size} {ip} 2>&1")
                 results[size + header] = "ok" if status == 0 else "LOST " + (out.strip().splitlines()[-1] if out.strip() else "-")
             finding(f"P11 mtu (beta) -> web (alpha) IPv{family}, packet size, pod MTU {mtu}", results)
-            status, out = alpha.execute(f"{KUBECTL} exec mtu -- ping -{family} -M do -c 2 -W 2 -s {mtu - header + 1} {ip} 2>&1")
+            status, out = alpha.execute(f"{KUBECTL} exec mtu -- {IPUTILS} -{family} -M do -c 2 -W 2 -s {mtu - header + 1} {ip} 2>&1")
             finding(f"P11 one byte over the pod MTU IPv{family}", f"rc={status} {out.strip().splitlines()[-1] if out.strip() else '-'}")
         status, seconds, out = fetch("mtu", pod_ip("web", 4), "/big", timeout=30)
         finding("P11 12 MiB TCP web -> mtu over the fabric", f"rc={status} {seconds} s")
