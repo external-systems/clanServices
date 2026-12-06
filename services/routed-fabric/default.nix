@@ -23,8 +23,9 @@
   # the underlay MTU of a member whose netif export and underlayMtu
   # give none,
   defaultUnderlayMtu = 1500;
-  # and the LoadBalancer addresses one session may carry per family with
-  # a cluster on the fabric (DP-F5 prefix limit).
+  # and the most LoadBalancer addresses one cluster adds to a session in
+  # one family (DP-F5 prefix limit): its fabric-delivered pools' size,
+  # capped here.
   maxServiceRoutes = 1024;
 
   pairs = values:
@@ -314,6 +315,10 @@
       lib.concatMap (facts: builtins.attrNames facts.members) clusterList
     );
     isKubernetes = name: builtins.elem name kubernetesMachines;
+    # DP-F5: the LoadBalancer routes the fabric carries, counted per
+    # cluster: the addresses of its fabric-delivered pools in the larger
+    # family, at most `maxServiceRoutes` for one cluster.
+    serviceRoutes = fabric.serviceRoutes maxServiceRoutes (map (facts: (clusterRoutes facts).vips) clusterList);
 
     poolFile = generator:
       allocation {
@@ -845,8 +850,8 @@
       leaf = ownRole == "leaf";
       # DP-F5: the most prefixes this session may carry in one family,
       # from the contract: every member's host route, every fabric
-      # origin, one pod block per Kubernetes node and, with a cluster on
-      # the fabric, its LoadBalancer addresses (`maxServiceRoutes`); a
+      # origin, one pod block per Kubernetes node, the LoadBalancer
+      # addresses of every cluster on the fabric (`serviceRoutes`); a
       # small margin for a change in flight. Past it FRR tears this
       # session down alone.
       # The number is a power of two, 64 at least: a member that joins
@@ -857,11 +862,7 @@
           lib.length memberNames
           + lib.length (lib.concatMap fabricOriginOf memberNames)
           + lib.length kubernetesMachines
-          + (
-            if kubernetesMachines != []
-            then maxServiceRoutes
-            else 0
-          )
+          + serviceRoutes
           + 16;
         step = limit:
           if counted <= limit

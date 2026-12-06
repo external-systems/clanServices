@@ -178,9 +178,11 @@ that names an older version was verified on that version.
   held transport address, so its line count is the ports in use; `jool
   stats display --all --csv` has `JSTAT_BIB_ENTRIES` and
   `JSTAT_SESSIONS` (`nat-gateway`, `NAT_GATEWAY_POOL4_OK`).
-- k3s and RKE2 embedded etcd: the metrics port 2381 listens on loopback
-  only; a peer that dials a server's node address on 2381 gets
-  "connection refused" while the server runs. A k3s or RKE2 agent writes
+- k3s and RKE2 embedded etcd: by default the metrics port 2381 listens
+  on loopback only; a peer that dials a server's node address on 2381
+  gets "connection refused" while the server runs. clanServices binds it
+  to loopback and the node's fabric addresses too (`etcd-arg
+  listen-metrics-urls`, D97; probe 1206 P7). A k3s or RKE2 agent writes
   no kubeconfig of its own (`/etc/rancher/<distro>/<distro>.yaml` exists on
   servers only). Suites `<distro>-ha` and `<distro>-clustermesh`,
   round G11.
@@ -198,6 +200,143 @@ that names an older version was verified on that version.
   unless `--show-managed-fields` is given, so a filter on the field
   manager sees nothing without it. The bootstrap prune (D40) passes it
   (`k3s-single`, 2026-11-26).
+
+## Probe round of 2026-12-06 (probe 1206)
+
+Throwaway suites `probe-1206` (k3s), `probe-1206-rke2` and
+`probe-mesh-hubble`. Evidence: `specs/evidence/2026-12-06/probe-1206.md`
+(branch `probes-2026-12-06`), runs 1 to 8 and part B. Cilium 1.20.5,
+k3s and rke2 1.37.1, Linux 6.18.59, netkit, BPF host routing,
+`enable-bpf-tproxy: false`.
+
+### Cilium 1.20.5: the L7 proxy on netkit
+
+- Cilium refuses BPF TPROXY with netkit (cilium#39892) and refuses L7
+  without `install-iptables-rules` or BPF TPROXY. With netkit the
+  netfilter TPROXY path is the only L7 path (P4).
+- Cilium writes its proxy rules with the iptables tools (nft backend).
+  In the kernel they are nftables tables (`ip mangle`, `ip6 mangle`, …)
+  with native expressions: `socket transparent 1`, `tproxy to :<port>`,
+  `meta mark set 0x200`. No legacy x_tables (P4).
+- With `enable-l7-proxy: true` and `external-envoy-proxy: true` Envoy
+  runs as the `cilium-envoy` DaemonSet. It listens on 9964 (metrics,
+  every address) and 9878 (loopback). A DNS rule refuses a name with
+  `refused` (P1).
+- A redirected packet carries mark `0x200` under mask `0xf00`, routes by
+  `fwmark 0x200/0xf00 lookup 2004` (`local default dev lo`) and enters
+  the input hook with the pod's destination port. A packet from the
+  wire carries no skb mark; only Cilium's BPF sets it (P4, P8).
+- On NixOS every connection an L7 rule selects times out: HTTP and DNS
+  rules, both families, same node and across nodes. Two drops: the
+  rpfilter (`fib saddr . mark … oif exists`; a local route gives no
+  oif) and the input chain's drop policy. An exemption in rpfilter
+  alone is not enough (run 3, run 4 L1, L2).
+- One rule in each of `inet nixos-fw` rpfilter and input is enough:
+  `meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept`.
+  HTTP and DNS rules then work, both families, same node and across
+  nodes (P9).
+- Only `0x…0200` marks were seen (the port in the upper bits), never
+  `0xa00` or `0xb00`. An ingress redirect arrives on the fabric link
+  for a remote client and on `lxc…` for a local one; a DNS redirect on
+  `lxc…`. A rule limited to pod links misses the cross-node case (P9).
+- A forged mark: a pod with `NET_ADMIN` (only in a `privileged`
+  namespace; `baseline` refuses it) that marks all its packets `0x200`
+  shows `MARK=0x…0f01` (Cilium's own) on its node and no mark across
+  nodes. Kubelet 10250 and 9963 stay closed, with the narrow exemption
+  and with a broad one (P10).
+- Without `dnsProxy.proxyPort` the DNS proxy takes a port the OS picks
+  at each start, so no firewall rule or doc can name it (probe 1206).
+  The profile pins 10094.
+- Restarts: DNS (DNS rule) while the client node's agent restarts, 2 of
+  275 lookups failed; HTTP (HTTP rule) while the server node's Envoy
+  restarts, 0 of 277 (P9).
+- RSS: cilium-agent 284 to 300 MB, cilium-envoy 47 to 51 MB (unchanged
+  after 2000 L7 requests), cilium-operator 104 to 113 MB, hubble-relay
+  42 MB (P9).
+
+### Cilium 1.20.5: the bandwidth manager with L7 rules
+
+- A pod with `egress-bandwidth` and `ingress-bandwidth` 10M, 12 MiB
+  each way: no policy, an egress DNS rule and an egress HTTP rule all
+  keep both limits (about 10 s each).
+- An ingress L7 rule removes the pod's egress limit for the traffic
+  Envoy answers: 0.37 s, as fast as a pod with no limit. The ingress
+  limit holds (P3, P8).
+
+### Cilium 1.20.5: Hubble
+
+- The chart renders with `hubble.tls.auto.enabled=false` and
+  `existingSecret` for the server and the Relay client: no keys in the
+  manifest. The server certificate SAN is
+  `*.<cluster-name>.hubble-grpc.cilium.io` (P2).
+- The agent listens on `*:4244` (peer service) and `*:9965` (metrics,
+  both families) (P2).
+- Relay crash-loops while the node firewall drops a pod's connection
+  to a node's 4244. With 4244 accepted a fresh Relay is ready in 12.6 s
+  (P2).
+- Mesh-wide with one CA per mesh group: the peer service announces the
+  other cluster's nodes through ClusterMesh, and Relay dials their
+  fabric addresses with TLS. Each cluster's Relay lists all four nodes
+  and returns flows of both clusters. Sources on 4244 are the Relay pods
+  of both clusters' pod ranges, over `lxc…` and fabric links (part B).
+- The UI answers 200 on its ClusterIP; its backend talks to Relay
+  without TLS (P2).
+- An L7 flow shows the HTTP code. With `hubble-redact-http-urlquery`
+  the URL carries no query value (P8).
+- `httpV2` metrics: 370 series with `source_ip` and `destination_ip`,
+  277 with workload labels only (two clients) (P9).
+
+### Cilium 1.20.5: MTU (cilium#49915)
+
+- Pod MTU 1404, WireGuard links 1420: `ping -M do` from a pod to a pod
+  on another node passes every size up to 1404 in both families; 1405
+  is refused. The bug (drops from the device MTU − 10) does not hit
+  this MTU plan (runs 7, 8).
+
+### k3s and rke2 1.37.1
+
+- etcd: `etcd-arg` `listen-metrics-urls` and `listen-client-urls` with
+  loopback plus the fabric IPv4 and IPv6 work on k3s and rke2; metrics
+  answer in both families (P7).
+- k3s `kube-apiserver-arg bind-address=<fabric4>` moves k3s's internal
+  API port 6444 off loopback and breaks the server (run 1).
+- k3s's own `bind-address: <fabric4>` gives 6443 on `127.0.0.1`, `::1`
+  and the fabric IPv4, not the fabric IPv6 (run 1).
+- rke2 `kube-apiserver-arg bind-address=<fabric4>` binds only the
+  fabric IPv4; the local kubeconfig (`https://127.0.0.1:6443`) is
+  refused and the server does not recover (run 2).
+- `kubelet-arg address=<fabric4>`: 10250 comes back after 29.8 s on the
+  fabric IPv4 only (no IPv6, no loopback), and `kubectl exec` to a pod
+  on that node fails (P9).
+- A client certificate of the cluster's client CA with a ClusterRole
+  of `nodes/metrics` get and `nonResourceURLs: /metrics` get reads the
+  kubelet's `/metrics`, `/metrics/cadvisor`, `/metrics/resource` and
+  `/metrics/probes` (200) and the API server's `/metrics`; `/pods`,
+  `/stats/summary`, pods, Secrets and nodes are 403. TLS verifies
+  against `server-ca.crt`; the kubelet's serving certificate carries
+  the fabric IPv4 and IPv6 (P5).
+- The kubelet caches a denial: right after the binding it still says
+  403; 45 s later it says 200 (runs 1, 2). Wait before a retry counts
+  as a failure.
+- Listeners on a node: kubelet 10250, Cilium 9962 to 9965 and 4244, a
+  NodePort reservation by cilium-agent, BGP 179 on every address;
+  etcd 2381 and 2382, controller-manager 10257, scheduler 10259 and
+  kubelet healthz 10248 on loopback; etcd 2379 and 2380 on loopback and
+  the fabric IPv4 (P6).
+
+### systemd, Prometheus exporters
+
+- systemd-resolved answers LLMNR on UDP and TCP 5355 on every address
+  by default (P6). netif turns it off (N55).
+- Alertmanager opens its cluster port 9094 (TCP and UDP) on every
+  address by default (P6); `--cluster.listen-address=` turns it off.
+- `prometheus-frr-exporter` 1.10.0: 98 series, BGP and BFD peers; it
+  reads FRR's socket through the `frrvty` group. Its `ospf` collector
+  logs an error at every scrape when no ospfd runs (P9).
+- `prometheus-wireguard-exporter` 3.6.6: a handshake series per peer;
+  labels carry the peer's public key and allowed IPs. It needs
+  `CAP_NET_ADMIN` (P9).
+- `prometheus-systemd-exporter` 0.7.0: 2578 series unfiltered (P9).
 
 ## Probe rounds of 2026-12-01 (round 5) and 2026-12-03 (runs W, X)
 
@@ -974,7 +1113,8 @@ fabric and the IfState base existed. Each one is still relied on.
 - The chart has no `installIptablesRules` value (setting it does
   nothing); the key is `extraConfig."install-iptables-rules"`. The agent
   exits at start when kube-proxy replacement or BPF masquerade is
-  combined with `install-iptables-rules=false`.
+  combined with `install-iptables-rules=false`. The L7 proxy needs it
+  too on netkit (probe 1206, below).
 - The kubelet creates `KUBE-FIREWALL`, `KUBE-IPTABLES-HINT` and
   `KUBE-KUBELET-CANARY` without kube-proxy.
 - `nodePort.directRoutingDevice` alone is not enough: `cilium-config`

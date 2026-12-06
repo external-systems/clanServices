@@ -1,0 +1,344 @@
+## subtest: P1 the cluster and the workload come up; versions; the L7 proxy as shipped
+FINDING P1 kernel on beta: rc=0
+6.18.59
+FINDING P1 Envoy as a DaemonSet: rc=0
+NAME           DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR            AGE   CONTAINERS     IMAGES                                                                                                                                                            SELECTOR
+cilium         2         2         2       2            2           kubernetes.io/os=linux   48s   cilium-agent   quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526                                                             k8s-app=cilium
+cilium-envoy   2         2         2       2            2           kubernetes.io/os=linux   48s   cilium-envoy   quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7   k8s-app=cilium-envoy
+FINDING P1 cilium-config L7 keys: rc=0
+{
+  "cluster-name": "k3s",
+  "datapath-mode": "netkit",
+  "datapath-plugins-state-dir": "/var/run/cilium/plugins",
+  "dnsproxy-enable-transparent-mode": "true",
+  "dnsproxy-socket-linger-timeout": "10",
+  "enable-bandwidth-manager": "true",
+  "enable-bpf-tproxy": "false",
+  "enable-datapath-plugins": "false",
+  "enable-l7-proxy": "true",
+  "envoy-access-log-buffer-size": "4096",
+  "envoy-access-log-enabled": "true",
+  "envoy-base-id": "0",
+  "envoy-keep-cap-netbindservice": "false",
+  "envoy-node-locality-enabled": "false",
+  "external-envoy-proxy": "true",
+  "kube-proxy-replacement": "true",
+  "kube-proxy-replacement-healthz-bind-address": "",
+  "proxy-cluster-max-connections": "1024",
+  "proxy-cluster-max-pending-requests": "1024",
+  "proxy-cluster-max-requests": "1024",
+  "proxy-connect-timeout": "2",
+  "proxy-idle-timeout-seconds": "60",
+  "proxy-initial-fetch-timeout": "30",
+  "proxy-max-active-downstream-connections": "50000",
+  "proxy-max-concurrent-retries": "128",
+  "proxy-max-connection-duration-seconds": "0",
+  "proxy-max-requests-per-connection": "0",
+  "proxy-use-original-source-address": "true",
+  "proxy-xff-num-trusted-hops-egress": "0",
+  "proxy-xff-num-trusted-hops-ingress": "0",
+  "tofqdns-dns-reject-response-code": "refused",
+  "tofqdns-enable-dns-compression": "true",
+  "tofqdns-endpoint-max-ip-per-hostname": "1000",
+  "tofqdns-idle-connection-grace-period": "0s",
+  "tofqdns-max-deferred-connection-deletes": "10000",
+  "tofqdns-preallocate-identities": "true",
+  "tofqdns-proxy-response-max-delay": "100ms"
+}
+FINDING P1 cilium-dbg status (proxy, bandwidth, datapath lines):
+KubeProxyReplacement:   True   [rf66cac445797bf    198.19.6.219 fda3:122d:ac0c:1:abe4:56fd:5896:dcbd fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd00:77::2 fe80::183d:fcff:feb4:af03 (Direct Routing)]
+BandwidthManager:       EDT with BPF [BBR] [rf66cac445797bf, rflod30ca7a7a3]
+Device Mode:            netkit
+Masquerading:           BPF (ip-masq-agent)   [rf66cac445797bf, rflod30ca7a7a3]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+Proxy Status:            OK, ip 10.1.1.190, 0 redirects active on ports 10000-20000, Envoy: external
+Hubble:                  Disabled   Metrics: Disabled
+KubeProxyReplacement Details:
+  - service.cilium.io/proxy-delegation
+  IPv4 masquerading agent       16384
+  IPv6 masquerading agent       16384
+  │   ├── ciliumenvoyconfig
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (1s, x3)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (1s, x2)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (1s, x3)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (1s, x2)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (1s, x2)
+  │   ├── envoy-proxy
+  │   ├── hubble
+  │   │   └── timer-job-hubble-namespace-cleanup                  [OK] Primed (26s, x1)
+  │   ├── l7-proxy
+  │   │   └── timer-job-proxy-ports-checkpoint                    [OK] OK (311.771µs) (26s, x1)
+  ├── datapath
+  │   ├── bandwidth-manager
+  │       └── timer-job-sync-userspace-and-datapath               [OK] OK (1.937956ms) (26s, x1)
+FINDING P1 the kube-dns pods' labels: rc=0
+NAME                       READY   STATUS              RESTARTS   AGE   LABELS
+coredns-667fc8774b-rgwtq   1/1     Running             0          48s   app.kubernetes.io/managed-by=clan,clan.lol/cluster=k3s,clan.lol/component=bootstrap,clan.lol/kube-cluster=core-component,k8s-app=kube-dns,pod-template-hash=667fc8774b,topology.kubernetes.io/region=k3s,topology.kubernetes.io/zone=k3s
+coredns-667fc8774b-x5fsl   0/1     ContainerCreating   0          48s   app.kubernetes.io/managed-by=clan,clan.lol/cluster=k3s,clan.lol/component=bootstrap,clan.lol/kube-cluster=core-component,k8s-app=kube-dns,pod-template-hash=667fc8774b,topology.kubernetes.io/region=k3s,topology.kubernetes.io/zone=k3s
+PROBE_UP_OK
+## subtest: P8 why L7 redirects fail: lift one layer at a time
+FINDING P8 ip rules and proxy tables on alpha: rc=2
+9:   from all fwmark 0x200/0xf00 lookup 2004
+100: from all lookup local
+32766:       from all lookup main
+32767:       from all lookup default
+9:   from all fwmark 0x200/0xf00 lookup 2004
+100: from all lookup local
+32766:       from all lookup main
+local default dev lo proto kernel scope host
+FINDING P8 TPROXY rules on alpha: rc=0
+262-
+263- chain CILIUM_PRE_mangle {
+264-         oifname != "lo" socket wildcard 0 socket transparent 1 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000800 comment "cilium: any->pod redirect proxied traffic to host proxy" counter packets 0 bytes 0 meta mark set 0x200
+265:         meta l4proto tcp meta mark 0x6db00200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :45165 meta mark set 0x200 accept
+266:         meta l4proto udp meta mark 0x6db00200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :45165 meta mark set 0x200 accept
+267- }
+268-}
+269-table ip filter {
+--
+322-
+323- chain CILIUM_PRE_mangle {
+324-         oifname != "lo" socket wildcard 0 socket transparent 1 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000800 comment "cilium: any->pod redirect proxied traffic to host proxy" counter packets 0 bytes 0 meta mark set 0x200
+325:         meta l4proto tcp meta mark 0x6db00200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :45165 meta mark set 0x200 accept
+326:         meta l4proto udp meta mark 0x6db00200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :45165 meta mark set 0x200 accept
+327- }
+328-}
+329-table ip nat {
+FINDING P8 nft tables on alpha: rc=0
+table inet clan-forward
+table inet kube-k3s
+table inet nixos-fw
+table inet routed-fabric-mesh
+table ip mangle
+table ip filter
+table ip6 mangle
+table ip nat
+table ip6 nat
+table ip6 filter
+table ip raw
+table ip6 raw
+FINDING P8 rp_filter on alpha: rc=1
+net.ipv4.conf.default.rp_filter = 2
+net.ipv4.conf.eth0.rp_filter = 2
+net.ipv4.conf.eth1.rp_filter = 2
+net.ipv4.conf.lo.rp_filter = 2
+net.ipv4.conf.rf3910951509c56.rp_filter = 2
+net.ipv4.conf.rf66cac445797bf.rp_filter = 2
+net.ipv4.conf.rflod30ca7a7a3.rp_filter = 2
+FINDING P8 ip rules and proxy tables on beta: rc=2
+9:   from all fwmark 0x200/0xf00 lookup 2004
+100: from all lookup local
+32766:       from all lookup main
+32767:       from all lookup default
+9:   from all fwmark 0x200/0xf00 lookup 2004
+100: from all lookup local
+32766:       from all lookup main
+local default dev lo proto kernel scope host
+FINDING P8 TPROXY rules on beta: rc=0
+207-
+208- chain CILIUM_PRE_mangle {
+209-         oifname != "lo" socket wildcard 0 socket transparent 1 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000800 comment "cilium: any->pod redirect proxied traffic to host proxy" counter packets 0 bytes 0 meta mark set 0x200
+210:         meta l4proto tcp meta mark 0xa1a30200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :41889 meta mark set 0x200 accept
+211:         meta l4proto udp meta mark 0xa1a30200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :41889 meta mark set 0x200 accept
+212- }
+213-}
+214-table ip filter {
+--
+267-
+268- chain CILIUM_PRE_mangle {
+269-         oifname != "lo" socket wildcard 0 socket transparent 1 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000800 comment "cilium: any->pod redirect proxied traffic to host proxy" counter packets 0 bytes 0 meta mark set 0x200
+270:         meta l4proto tcp meta mark 0xa1a30200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :41889 meta mark set 0x200 accept
+271:         meta l4proto udp meta mark 0xa1a30200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :41889 meta mark set 0x200 accept
+272- }
+273-}
+274-table ip nat {
+FINDING P8 nft tables on beta: rc=0
+table inet clan-forward
+table inet kube-k3s
+table inet nixos-fw
+table inet routed-fabric-mesh
+table ip mangle
+table ip filter
+table ip6 mangle
+table ip nat
+table ip6 nat
+table ip6 filter
+table ip raw
+table ip6 raw
+FINDING P8 rp_filter on beta: rc=1
+net.ipv4.conf.default.rp_filter = 2
+net.ipv4.conf.eth0.rp_filter = 2
+net.ipv4.conf.eth1.rp_filter = 2
+net.ipv4.conf.lo.rp_filter = 2
+net.ipv4.conf.rf66cac445797bf.rp_filter = 2
+net.ipv4.conf.rflod30ca7a7a3.rp_filter = 2
+FINDING P8 L0 as rendered: results:
+  client /ok v4: rc=1 6.21s command terminated with exit code 1
+  client /deny v4: rc=1 6.27s command terminated with exit code 1
+  client /ok v6: rc=1 6.23s command terminated with exit code 1
+  client /deny v6: rc=1 6.25s command terminated with exit code 1
+  client dns web: rc=1 command terminated with exit code 1
+  client dns kubernetes (not allowed): rc=1 command terminated with exit code 1
+  near /ok v4: rc=1 6.23s command terminated with exit code 1
+  near /deny v4: rc=1 6.19s command terminated with exit code 1
+  near /ok v6: rc=1 6.23s command terminated with exit code 1
+  near /deny v6: rc=1 6.17s command terminated with exit code 1
+  near dns web: rc=1 command terminated with exit code 1
+  near dns kubernetes (not allowed): rc=1 command terminated with exit code 1
+FINDING P8 L0 as rendered: cilium monitor on alpha: rc=0
+time=2026-12-06T16:20:18.849878531Z level=info msg="Initializing dissection cache..."
+Policy verdict log: flow 0x2965a1cc local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:48639 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x75ef215d local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:49037 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x0 local EP ID 2324, remote ID 83553, proto 6, ingress, action redirect, auth: disabled, match L3-L4, 10.1.1.204:58018 -> 10.1.0.230:8080 tcp SYN
+Policy verdict log: flow 0x5e892174 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:56886 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x1f512d4e local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:56535 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xd61ff6b2 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:56262 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xd79c8e3c local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:57669 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xd596ffd local EP ID 526, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.0.1:60236 -> 10.1.0.119:8080 tcp SYN
+Policy verdict log: flow 0xf58b77f local EP ID 526, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.0.1:41150 -> 10.1.0.119:8181 tcp SYN
+Policy verdict log: flow 0x54670621 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:53165 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x3cf4ee4d local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:49261 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x0 local EP ID 2324, remote ID 83553, proto 6, ingress, action redirect, auth: disabled, match L3-L4, 10.1.1.204:60250 -> 10.1.0.230:8080 tcp SYN
+Policy verdict log: flow 0x55d815ad local EP ID 1594, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.0.1:40048 -> 10.1.0.161:4240 tcp SYN
+Policy verdict log: flow 0x73028021 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:45951 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x8cdafc72 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:47673 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x0 local EP ID 1594, remote ID remote-node, proto 58, ingress, action allow, auth: disabled, match all, fd00:77::2 -> fd10:1::d31a icmp EchoRequest
+Policy verdict log: flow 0x0 local EP ID 1594, remote ID remote-node, proto 6, ingress, action allow, auth: disabled, match all, [fd00:77::2]:49968 -> [fd10:1::d31a]:4240 tcp SYN
+Policy verdict log: flow 0x80a09150 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:58398 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xc247adfc local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:36556 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x0 local EP ID 2324, remote ID 83553, proto 6, ingress, action redirect, auth: disabled, match L3-L4, [fd10:1:0:1::210d]:40562 -> [fd10:1::9a52]:8080 tcp SYN
+Policy verdict log: flow 0x5738ac53 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:54679 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xcb26c04b local EP ID 526, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.0.1:48826 -> 10.1.0.119:8080 tcp SYN
+Policy verdict log: flow 0x70155701 local EP ID 526, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.0.1:39680 -> 10.1.0.119:8181 tcp SYN
+Policy verdict log: flow 0x37a6b13a local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:35235 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x229e1d40 local EP ID 526, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.0.119:59642 -> 192.168.1.254:53 udp
+FINDING P8 L0 as rendered: cilium monitor on beta: rc=0
+time=2026-12-06T16:20:18.280862357Z level=info msg="Initializing dissection cache..."
+Policy verdict log: flow 0x76838b21 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:50274 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xf878e63f local EP ID 3497, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.1.190:51970 -> 10.1.1.214:8181 tcp SYN
+Policy verdict log: flow 0x8aa01743 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:41870 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x0 local EP ID 182, remote ID kube-apiserver, proto 1, ingress, action allow, auth: disabled, match all, 192.168.77.1 -> 10.1.1.162 icmp EchoRequest
+Policy verdict log: flow 0x0 local EP ID 182, remote ID kube-apiserver, proto 6, ingress, action allow, auth: disabled, match all, 192.168.77.1:37530 -> 10.1.1.162:4240 tcp SYN
+Policy verdict log: flow 0x67dfc3a8 local EP ID 2051, remote ID 113090, proto 6, egress, action allow, auth: disabled, match L3-L4, 10.1.1.204:58018 -> 10.1.0.230:8080 tcp SYN
+Policy verdict log: flow 0x3cc466a6 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:54772 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xdb4ca6b6 local EP ID 3497, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.1.190:37364 -> 10.1.1.214:8080 tcp SYN
+Policy verdict log: flow 0x223d37c local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:48814 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x5120ec93 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:56967 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x505b4a02 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:47854 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xdf960fe9 local EP ID 2051, remote ID 113090, proto 6, egress, action allow, auth: disabled, match L3-L4, 10.1.1.204:60250 -> 10.1.0.230:8080 tcp SYN
+Policy verdict log: flow 0x557ef79b local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:41001 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xa64c2e97 local EP ID 182, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.1.190:55150 -> 10.1.1.162:4240 tcp SYN
+Policy verdict log: flow 0x38152be1 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:58160 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xf82b4a00 local EP ID 3497, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.1.190:56592 -> 10.1.1.214:8181 tcp SYN
+Policy verdict log: flow 0xa9206ad2 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:39995 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xf3189cda local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:56032 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xa3759aa1 local EP ID 3497, remote ID host, proto 6, ingress, action allow, auth: disabled, match all, 10.1.1.190:46616 -> 10.1.1.214:8080 tcp SYN
+Policy verdict log: flow 0xd3ea30d3 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:44980 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xb2252552 local EP ID 2051, remote ID 113090, proto 6, egress, action allow, auth: disabled, match L3-L4, [fd10:1:0:1::210d]:40562 -> [fd10:1::9a52]:8080 tcp SYN
+Policy verdict log: flow 0x6140c85f local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:55160 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0xf844ab47 local EP ID 3497, remote ID world-ipv4, proto 17, egress, action allow, auth: disabled, match all, 10.1.1.214:48414 -> 192.168.1.254:53 udp
+Policy verdict log: flow 0x0 local EP ID 182, remote ID remote-node, proto 58, ingress, action allow, auth: disabled, match all, fd00:77::1 -> fd10:1:0:1::9b72 icmp EchoRequest
+Policy verdict log: flow 0x0 local EP ID 182, remote ID remote-node, proto 6, ingress, action allow, auth: disabled, match all, [fd00:77::1]:49000 -> [fd10:1:0:1::9b72]:4240 tcp SYN
+FINDING P8 L0 as rendered: nft counters that moved on alpha: rc=1
+<            iifname { "rf3910951509c56", "rf66cac445797bf", "rflod30ca7a7a3" } oifname { "rf3910951509c56", "rf66cac445797bf", "rflod30ca7a7a3" } counter packets 412 bytes 532364 accept comment "pair fabric-fabric"
+>            iifname { "rf3910951509c56", "rf66cac445797bf", "rflod30ca7a7a3" } oifname { "rf3910951509c56", "rf66cac445797bf", "rflod30ca7a7a3" } counter packets 801 bytes 1184532 accept comment "pair fabric-fabric"
+<            comment "cilium-feeder: CILIUM_POST_mangle" counter packets 17814 bytes 15403592 jump CILIUM_POST_mangle
+>            comment "cilium-feeder: CILIUM_POST_mangle" counter packets 36927 bytes 26309542 jump CILIUM_POST_mangle
+<            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 17306 bytes 13628946 jump CILIUM_PRE_mangle
+>            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 36048 bytes 23016693 jump CILIUM_PRE_mangle
+<            meta l4proto udp meta mark 0x6db00200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :45165 meta mark set 0x200 accept
+<            meta l4proto tcp meta mark 0xa13e0200 comment "cilium: TPROXY to host cilium-http-ingress proxy" counter packets 0 bytes 0 tproxy to :16033 meta mark set 0x200 accept
+>            meta l4proto udp meta mark 0x6db00200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 8 bytes 628 tproxy to :45165 meta mark set 0x200 accept
+>            meta l4proto tcp meta mark 0xa13e0200 comment "cilium: TPROXY to host cilium-http-ingress proxy" counter packets 24 bytes 1440 tproxy to :16033 meta mark set 0x200 accept
+<            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 17591 bytes 15075076 jump CILIUM_OUTPUT
+<            counter packets 39510 bytes 48374778 jump KUBE-FIREWALL
+>            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 36315 bytes 25328858 jump CILIUM_OUTPUT
+>            counter packets 58234 bytes 58628560 jump KUBE-FIREWALL
+<            comment "cilium-feeder: CILIUM_INPUT" counter packets 17083 bytes 13300430 jump CILIUM_INPUT
+<            counter packets 38268 bytes 44168994 jump KUBE-FIREWALL
+>            comment "cilium-feeder: CILIUM_INPUT" counter packets 35436 bytes 22036009 jump CILIUM_INPUT
+>            counter packets 56589 bytes 52902505 jump KUBE-FIREWALL
+<            comment "cilium-feeder: CILIUM_FORWARD" counter packets 230 bytes 333970 jump CILIUM_FORWARD
+>            comment "cilium-feeder: CILIUM_FORWARD" counter packets 619 bytes 986138 jump CILIUM_FORWARD
+<            meta mark & 0x00000f00 == 0x00000200 comment "cilium: ACCEPT for proxy traffic" counter packets 0 bytes 0 accept
+>            meta mark & 0x00000f00 == 0x00000200 comment "cilium: ACCEPT for proxy traffic" counter packets 32 bytes 2068 accept
+<            meta mark & 0x00000f00 != 0x00000d00 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000400 meta mark & 0x00000e00 != 0x00000a00 meta mark & 0x00000e00 != 0x00000800 comment "cilium: host->any mark as from host" counter packets 17591 bytes 15075076 meta mark set mark and 0xfffff0ff xor 0xc00
+>            meta mark & 0x00000f00 != 0x00000d00 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000400 meta mark & 0x00000e00 != 0x00000a00 meta mark & 0x00000e00 != 0x00000800 comment "cilium: host->any mark as from host" counter packets 36315 bytes 25328858 meta mark set mark and 0xfffff0ff xor 0xc00
+<            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 1703 bytes 717959 jump CILIUM_PRE_mangle
+>            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 3858 bytes 1158180 jump CILIUM_PRE_mangle
+<            meta l4proto tcp meta mark 0xa13e0200 comment "cilium: TPROXY to host cilium-http-ingress proxy" counter packets 0 bytes 0 tproxy to :16033 meta mark set 0x200 accept
+>            meta l4proto tcp meta mark 0xa13e0200 comment "cilium: TPROXY to host cilium-http-ingress proxy" counter packets 24 bytes 1920 tproxy to :16033 meta mark set 0x200 accept
+<            comment "cilium-feeder: CILIUM_POST_nat" counter packets 518 bytes 28048 jump CILIUM_POST_nat
+>            comment "cilium-feeder: CILIUM_POST_nat" counter packets 1385 bytes 74444 jump CILIUM_POST_nat
+<            comment "cilium-feeder: CILIUM_OUTPUT_nat" counter packets 518 bytes 28048 jump CILIUM_OUTPUT_nat
+>            comment "cilium-feeder: CILIUM_OUTPUT_nat" counter packets 1385 bytes 74444 jump CILIUM_OUTPUT_nat
+<            comment "cilium-feeder: CILIUM_PRE_nat" counter packets 395 bytes 20684 jump CILIUM_PRE_nat
+>            comment "cilium-feeder: CILIUM_PRE_nat" counter packets 1109 bytes 57956 jump CILIUM_PRE_nat
+<            comment "cilium-feeder: CILIUM_POST_nat" counter packets 388 bytes 28056 jump CILIUM_POST_nat
+>            comment "cilium-feeder: CILIUM_POST_nat" counter packets 1111 bytes 80280 jump CILIUM_POST_nat
+<            comment "cilium-feeder: CILIUM_INPUT" counter packets 1702 bytes 717774 jump CILIUM_INPUT
+>            comment "cilium-feeder: CILIUM_INPUT" counter packets 3857 bytes 1157995 jump CILIUM_INPUT
+<            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 1679 bytes 870459 jump CILIUM_OUTPUT
+>            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 3814 bytes 1423244 jump CILIUM_OUTPUT
+FINDING P8 L0 as rendered: nft counters that moved on beta: rc=1
+<            comment "cilium-feeder: CILIUM_POST_mangle" counter packets 2599 bytes 1157299 jump CILIUM_POST_mangle
+>            comment "cilium-feeder: CILIUM_POST_mangle" counter packets 7355 bytes 3164348 jump CILIUM_POST_mangle
+<            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 2834 bytes 1456597 jump CILIUM_PRE_mangle
+>            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 7376 bytes 2498059 jump CILIUM_PRE_mangle
+<            meta l4proto udp meta mark 0xa1a30200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 0 bytes 0 tproxy to :41889 meta mark set 0x200 accept
+>            meta l4proto udp meta mark 0xa1a30200 comment "cilium: TPROXY to host cilium-dns-egress proxy" counter packets 8 bytes 628 tproxy to :41889 meta mark set 0x200 accept
+<            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 2598 bytes 1157197 jump CILIUM_OUTPUT
+<            counter packets 4228 bytes 1646459 jump KUBE-FIREWALL
+>            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 7354 bytes 3164246 jump CILIUM_OUTPUT
+>            counter packets 8984 bytes 3653508 jump KUBE-FIREWALL
+<            comment "cilium-feeder: CILIUM_INPUT" counter packets 2831 bytes 1456319 jump CILIUM_INPUT
+<            counter packets 5442 bytes 4225960 jump KUBE-FIREWALL
+>            comment "cilium-feeder: CILIUM_INPUT" counter packets 7373 bytes 2497781 jump CILIUM_INPUT
+>            counter packets 9976 bytes 5266794 jump KUBE-FIREWALL
+<            meta mark & 0x00000f00 == 0x00000200 comment "cilium: ACCEPT for proxy traffic" counter packets 0 bytes 0 accept
+>            meta mark & 0x00000f00 == 0x00000200 comment "cilium: ACCEPT for proxy traffic" counter packets 8 bytes 628 accept
+<            meta mark & 0x00000f00 != 0x00000d00 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000400 meta mark & 0x00000e00 != 0x00000a00 meta mark & 0x00000e00 != 0x00000800 comment "cilium: host->any mark as from host" counter packets 2598 bytes 1157197 meta mark set mark and 0xfffff0ff xor 0xc00
+>            meta mark & 0x00000f00 != 0x00000d00 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000400 meta mark & 0x00000e00 != 0x00000a00 meta mark & 0x00000e00 != 0x00000800 comment "cilium: host->any mark as from host" counter packets 7354 bytes 3164246 meta mark set mark and 0xfffff0ff xor 0xc00
+<            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 1482 bytes 818919 jump CILIUM_PRE_mangle
+>            comment "cilium-feeder: CILIUM_PRE_mangle" counter packets 2795 bytes 1131917 jump CILIUM_PRE_mangle
+<            comment "cilium-feeder: CILIUM_POST_nat" counter packets 270 bytes 14580 jump CILIUM_POST_nat
+>            comment "cilium-feeder: CILIUM_POST_nat" counter packets 721 bytes 38817 jump CILIUM_POST_nat
+<            comment "cilium-feeder: CILIUM_OUTPUT_nat" counter packets 270 bytes 14580 jump CILIUM_OUTPUT_nat
+>            comment "cilium-feeder: CILIUM_OUTPUT_nat" counter packets 721 bytes 38817 jump CILIUM_OUTPUT_nat
+<            comment "cilium-feeder: CILIUM_PRE_nat" counter packets 189 bytes 9836 jump CILIUM_PRE_nat
+>            comment "cilium-feeder: CILIUM_PRE_nat" counter packets 537 bytes 27932 jump CILIUM_PRE_nat
+<            comment "cilium-feeder: CILIUM_POST_nat" counter packets 204 bytes 15232 jump CILIUM_POST_nat
+>            comment "cilium-feeder: CILIUM_POST_nat" counter packets 575 bytes 42112 jump CILIUM_POST_nat
+<            comment "cilium-feeder: CILIUM_INPUT" counter packets 1476 bytes 817963 jump CILIUM_INPUT
+>            comment "cilium-feeder: CILIUM_INPUT" counter packets 2789 bytes 1130961 jump CILIUM_INPUT
+<            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 1466 bytes 670868 jump CILIUM_OUTPUT
+>            comment "cilium-feeder: CILIUM_OUTPUT" counter packets 2774 bytes 869438 jump CILIUM_OUTPUT
+<            meta mark & 0x00000f00 != 0x00000d00 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000400 meta mark & 0x00000e00 != 0x00000a00 meta mark & 0x00000e00 != 0x00000800 comment "cilium: host->any mark as from host" counter packets 1466 bytes 670868 meta mark set mark and 0xfffff0ff xor 0xc00
+>            meta mark & 0x00000f00 != 0x00000d00 meta mark & 0x00000f00 != 0x00000e00 meta mark & 0x00000f00 != 0x00000400 meta mark & 0x00000e00 != 0x00000a00 meta mark & 0x00000e00 != 0x00000800 comment "cilium: host->any mark as from host" counter packets 2774 bytes 869438 meta mark set mark and 0xfffff0ff xor 0xc00
+<            comment "cilium-feeder: CILIUM_OUTPUT_raw" counter packets 2596 bytes 1157021 jump CILIUM_OUTPUT_raw
+>            comment "cilium-feeder: CILIUM_OUTPUT_raw" counter packets 7352 bytes 3164070 jump CILIUM_OUTPUT_raw
+<            comment "cilium-feeder: CILIUM_PRE_raw" counter packets 2834 bytes 1456597 jump CILIUM_PRE_raw
+>            comment "cilium-feeder: CILIUM_PRE_raw" counter packets 7376 bytes 2498059 jump CILIUM_PRE_raw
+<            meta mark & 0x00000f00 == 0x00000200 comment "cilium: NOTRACK for proxy traffic" counter packets 0 bytes 0 notrack
+>            meta mark & 0x00000f00 == 0x00000200 comment "cilium: NOTRACK for proxy traffic" counter packets 8 bytes 628 notrack
+FINDING P8 L0 as rendered: Envoy on alpha: rc=0
+[2026-12-06 16:19:10.007][8][info][config] [external/envoy/source/server/configuration_impl.cc:132] loading 0 static secret(s)
+[2026-12-06 16:19:10.007][8][info][config] [external/envoy/source/server/configuration_impl.cc:138] loading 6 cluster(s)
+[2026-12-06 16:19:10.012][8][info][config] [external/envoy/source/server/configuration_impl.cc:148] loading 2 listener(s)
+[2026-12-06 16:19:10.014][8][info][config] [external/envoy/source/server/configuration_impl.cc:164] loading stats configuration
+[2026-12-06 16:19:10.014][8][info][runtime] [external/envoy/source/common/runtime/runtime_impl.cc:567] RTDS has finished initialization
+[2026-12-06 16:19:10.014][8][info][upstream] [external/envoy/source/common/upstream/cluster_manager_impl.cc:246] cm init: initializing cds
+[2026-12-06 16:19:10.015][8][info][main] [external/envoy/source/server/server.cc:1077] starting main dispatch loop
+[2026-12-06 16:19:31.591][8][info][upstream] [external/envoy/source/common/upstream/cds_api_helper.cc:31] cds: response indicates 0 added/updated cluster(s), 6 removed cluster(s); applying changes
+[2026-12-06 16:19:31.592][8][info][upstream] [external/envoy/source/common/upstream/cds_api_helper.cc:91] cds: added/updated 0 cluster(s) (skipped 0 unmodified cluster(s)); removed 0 cluster(s)
+[2026-12-06 16:19:31.592][8][info][upstream] [external/envoy/source/common/upstream/cluster_manager_impl.cc:250] cm init: all clusters initialized
+[2026-12-06 16:19:31.592][8][info][main] [external/envoy/source/server/server.cc:1057] all clusters initialized. initializing init manager
+[2026-12-06 16:19:31.594][8][info][config] [external/envoy/source/common/listener_manager/listener_manager_impl.cc:1067] all dependencies initialized. starting workers
+[2026-12-06 16:20:01.139][8][info][upstream] [external/envoy/source/common/listener_manager/lds_api.cc:109] lds: add/update listener 'cilium-http-ingress:16033'
+[2026-12-06 16:20:01.144][8][info][config] [cilium/network_policy.cc:2196] New NetworkPolicy stream 2
+[2026-12-06 16:20:01.144][8][info][config] [cilium/network_policy.cc:2032] Reopening ipcache on new stream
+FINDING P8 lift rpfilter on alpha: rc=0
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 0
+FINDING P8 lift rpfilter on beta: rc=0
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 0

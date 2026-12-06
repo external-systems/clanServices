@@ -146,8 +146,27 @@ a line says otherwise.
 - Routing is native (D72): `routing-mode: native`,
   `auto-direct-node-routes: false`. Tunnel mode is an eval error.
   `gatewayAPI` and `ingressController` are off (D1).
-- `install-iptables-rules = true` through iptables-nft (D55). No legacy
-  iptables rules and no kube-proxy rules.
+- `install-iptables-rules = true` through iptables-nft (D55): native
+  nftables tables in the kernel, no legacy x_tables, no kube-proxy
+  rules. KPR, BPF masquerade and the L7 proxy's TPROXY rules need it.
+- The L7 proxy is on (D1): HTTP and DNS policy rules, through Envoy as
+  its own DaemonSet (`external-envoy-proxy`). Envoy rolls one node at a
+  time with a 15 s drain; the DNS proxy listens on 10094. The node
+  firewall lets the redirected connection through (DP-K27, §11.1).
+  North-south L7 is never Cilium's: Gateway API, the ingress controller,
+  CiliumEnvoyConfig and L7 Service load balancing are off. `built`.
+- An ingress L7 rule removes a pod's egress bandwidth limit for the
+  traffic Envoy answers (probe 1206 P8). Bandwidth limits are day-2
+  pod annotations.
+- Hubble, Relay and UI are always on (D96). TLS from clan vars: one
+  Hubble CA per mesh group, the agents' server certificate
+  (`*.<cluster>.hubble-grpc.cilium.io`) and Relay's client certificate,
+  applied as Secrets before the bundle. Every Relay of the group reads
+  every node of the group (4244, §11.1). Flows redact URL queries, user
+  info, `Authorization` and `Cookie`; metrics (9965) carry workload
+  labels, no address. The UI has no auth and stays a ClusterIP
+  Service: exposing it is day 2, through Envoy Gateway with auth.
+  `built`: `<distro>-single` K37, `<distro>-clustermesh`.
 - `devices`, `directRoutingDevice` and MTU come from `node_transport`
   and netif facts (D58, D71). The direct routing device is the fabric
   loopback, equal on every node. Cilium MTU is the smallest interface MTU.
@@ -162,16 +181,21 @@ a line says otherwise.
   both families, hold 9 s, keepalive 3 s, connect-retry 5 s, graceful
   restart 300 s on both sides (D80,
   `lib/kube-cluster/graceful-restart.nix`). FRR installs remote routes.
-- The agent (9962), the operator (9963) and Envoy (9964) serve
-  Prometheus metrics on host ports. The firewall matrix keeps them
-  closed until a row names the scraper (D81). `built`.
+- The agent (9962), the operator (9963), Envoy (9964) and Hubble
+  (9965) serve Prometheus metrics on host ports. The firewall matrix
+  keeps them closed until a row names the scraper (D81). `built`.
 - The release is `cilium.version` (D80). `proven` by
   `<distro>-cilium-upgrade`: from the release just below the default to
   the default, 0 failed requests.
-- `cilium.helmValues` is limited to keys the profile can express and is
-  validated after the merge. An override cannot contradict routing mode,
-  devices, MTU, IPAM, dual-stack or exposure. `ipam.mode: kubernetes`
-  is an allowed override (`built`, no suite).
+- Every static value is the pkgs profile's (`pkgs/cilium/values.nix`,
+  D95). clanServices sets the per-cluster facts only: cluster name and
+  id, the API endpoint, `devices`, the direct routing device, NodePort
+  addresses, MTU, the native-routing CIDRs, operator replicas and
+  `clustermesh.maxConnectedClusters`. `cilium.helmValues` may name
+  those keys only (any other is an eval error) and cannot contradict a
+  derived one. Every promise of this section is checked on the rendered
+  ConfigMap at eval (`validateBundle`), so a pkgs change that breaks one
+  fails the build.
 - IPv6-only underlay: proven by `<distro>-v6only` and `<distro>-clat`
   (D67).
 
@@ -231,6 +255,9 @@ Status: `proven` by `<distro>-clustermesh` and
 - Known limit: a spine carries the union its leaves consume. Route
   isolation between non-peered clusters holds on leaves only.
 - The clusters of one fabric share `maxConnectedClusters`.
+- The mesh runs on fabric IPv4; the underlay may be IPv6-only (D98).
+  clustermesh-apiserver's etcd listens on IPv4 only upstream, and
+  inside the fabric every member is dual-stack.
 - Peers are rendered from exports. No CLI step.
 - Placement: `voters` (servers, default), `workers`, `all`, `labels`.
   A selector that matches no node is an eval error.
@@ -281,7 +308,8 @@ Status: `built`; token and placement rules `proven` by `<distro>-v6only`
 and `<distro>-hostile`.
 
 - Clan vars hold the bootstrap plane only (D35): cluster CAs, tokens,
-  the admin kubeconfig, ClusterMesh material, HAProxy check material.
+  the admin kubeconfig, ClusterMesh and Hubble material, HAProxy check
+  material.
 - Nothing secret is in the Nix store or an export. A machine holds
   only what its role reads (K1):
 
@@ -292,13 +320,16 @@ and `<distro>-hostile`.
 | PKI (rke2) | every server |
 | PKI seed (k3s) | the `clusterInit` server |
 | ClusterMesh CA and leaves | the `clusterInit` server |
+| Hubble CA (per mesh group) and leaves (D96) | the `clusterInit` server |
+| A monitoring server's metrics certificate (D97, from the client CA) | the monitoring server |
 
 - Both join tokens carry the CA pin: `K10<pin>::server:<secret>` and
   `K10<pin>::node:<secret>` (D78). The pin is the hash of the root
   certificate.
 - Secrets are encrypted at rest in etcd on both distros.
 - Certificate lives: admin kubeconfig 365 days; HAProxy check
-  certificate and ClusterMesh leaves 3650 days; CAs 3700 and 7300 days.
+  certificate, ClusterMesh and Hubble leaves 3650 days; the monitoring
+  certificate 365 days; CAs 3700 and 7300 days.
   Every serial is random.
 - rke2 installs the vars CAs before a server's first start only. A
   later, different set is staged in `<tls>-staged`, never copied into
@@ -473,6 +504,7 @@ Status: `proven` by `<distro>-hostile`. Source:
 | `api` | 6443 | servers | members, pod CIDRs |
 | `supervisor` (rke2) | 9345 | servers | members |
 | `kubelet` | 10250 | every node | servers (pod CIDRs only with `firewall.kubeletFromPods`) |
+| `hubble` | 4244 | every node | the pod CIDRs of every cluster of the mesh group (D96); the server wants the group's client certificate (hostile K29) |
 | `cilium-health` | 4240 | every node | members |
 | `etcd` | 2379, 2380 | servers | servers |
 | `state-beacon` | `9442 + id` | every node | servers |
@@ -481,7 +513,18 @@ Status: `proven` by `<distro>-hostile`. Source:
   `cilium*`).
 - No link is trusted. A pod is a source like any other. The NixOS
   firewall stays on.
-- The HAProxy fronts and etcd metrics (2381) are on loopback: no row.
+- The HAProxy fronts are on loopback: no row. etcd's metrics (2381)
+  listen on loopback and the node's fabric addresses; only a
+  scraper's row opens them (D97).
+- A scraper (`host_service.scrape`) gets one row on every node: its
+  `hostPorts`, plus with `kubeMetrics` the kubelet (10250) and, on a
+  server, the API port (D97).
+- DP-K27: one rule in `nixos-fw` rpfilter and in input, on every link:
+  `meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept`.
+  It lets the connection Cilium's L7 rules redirect to Envoy or the DNS
+  proxy reach the proxy's socket (the redirect routes to `lo` by table
+  2004 and keeps the pod's destination port). Nothing else carries the
+  mark: Cilium overwrites a pod's own mark. `built`; hostile K35, K36.
 
 ### 11.2 The kube guard table
 
@@ -611,11 +654,12 @@ symmetric), mixed `maxConnectedClusters`, mesh VIP collisions.
 Status: `built`. Every schema is version 1 (H9).
 
 - `kube_cluster` (`lib/kube-cluster/kube-cluster-interface.nix`):
-  only what a consumer reads (D84): name, `ciliumId`,
+  only what a consumer reads (D84): name, `apiPort`, `ciliumId`,
   `network.fabric` (the instance), pod and Service CIDRs,
   `podMaskSizeV4/V6`, `mesh.{peers,maxConnectedClusters}`,
   `mesh.exposure.vip4` (peers dial `https://<vip4>:2379`), members
-  (name and node IPv4), pools (blocks, public, delivery, owner),
+  (name, node IPv4, whether a server: the monitoring server reads etcd
+  and the API there), pools (blocks, public, delivery, owner),
   `bgp.ciliumAsn`, the native-routing CIDRs, the fabric blocks.
 - No control-domain field until D43 is built (§14).
 - No secret is in an export. Every leaf has a default.

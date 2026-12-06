@@ -31,7 +31,7 @@ tree reaches the distro. The base is minimal and the same on every distro (D42, 
 packaged add-on runs, servicelb included, and no option turns one back
 on. LoadBalancer addresses come from Cilium LB-IPAM pools.
 
-**Cilium, networking-only (D1).** Cilium is the CNI, kube-proxy replacement,
+**Cilium: networking, L7 policy and Hubble (D1).** Cilium is the CNI, kube-proxy replacement,
 multi-pool pod IPAM, LB-IPAM pools for every LoadBalancer
 address (no Node IPAM), BGP v2 speaker, and ClusterMesh control plane.
 Routing is always native (D72); routed-fabric publishes the generic

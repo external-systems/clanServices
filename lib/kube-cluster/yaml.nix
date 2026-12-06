@@ -280,9 +280,11 @@
         # several (the Cilium chart writes `controller-group-metrics:`
         # this way): deeper lines that are neither a sequence item nor a
         # mapping line. YAML folds them with one space. The test is one
-        # regex (no ':' at all): it runs for every key with a nested
-        # value, and a scan by character there costs evaluation memory.
-        isPlainLine = k: k < n && indentAt k > parentInd && !isSeqLine (contentAt k) && match "[^:]*" (contentAt k) != null;
+        # regex (every ':' followed by a non-blank, so no `key:` and no
+        # `key: value`; Hubble's `httpV2:exemplars=true` is a plain
+        # scalar): it runs for every key with a nested value, and a scan
+        # by character there costs evaluation memory.
+        isPlainLine = k: k < n && indentAt k > parentInd && !isSeqLine (contentAt k) && match "([^:]|:[^ ])*" (contentAt k) != null;
         plainFold = cur: acc: let
           k = skipIgnored cur;
         in

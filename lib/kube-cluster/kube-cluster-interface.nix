@@ -26,6 +26,12 @@ in {
       description = "Cluster name (= the clan instance name).";
     };
 
+    apiPort = lib.mkOption {
+      type = t.port;
+      default = 6443;
+      description = "The API server's port on every server (the monitoring server reads `/metrics` there, D97).";
+    };
+
     ciliumId = lib.mkOption {
       type = t.nullOr (t.ints.between 1 255);
       default = null;
@@ -129,6 +135,11 @@ in {
               type = t.nullOr t.str;
               default = null;
               description = "The member's node IPv4 (from the node_transport export).";
+            };
+            server = lib.mkOption {
+              type = t.bool;
+              default = false;
+              description = "The member is a server (runs etcd and the API server; the monitoring server reads them there).";
             };
           };
         }

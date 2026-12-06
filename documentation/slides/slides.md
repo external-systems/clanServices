@@ -413,7 +413,7 @@ test kills bgpd and feeds FRR a bad config to prove it recovers.
 <div class="kind"><img src="icons/lucide-refresh-cw.svg" alt=""><code>floating</code><span>a runtime controller moves one address</span><span class="who">cluster-wide</span></div>
 </div>
 
-<div class="takeaway">Cilium LB IPAM <strong>allocates</strong>; the pool's delivery mode decides <strong>how traffic arrives</strong>. Node IPAM covers the classless default.</div>
+<div class="takeaway">Cilium LB IPAM <strong>allocates</strong>; the pool's delivery mode decides <strong>how traffic arrives</strong>. A Service that names no pool gets no address (no Node IPAM).</div>
 
 Note:
 Allocation and delivery are separate. Each pool has a scope and one of

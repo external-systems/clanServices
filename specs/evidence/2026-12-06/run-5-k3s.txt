@@ -1,0 +1,340 @@
+## subtest: P1 the cluster and the workload come up; versions; the L7 proxy as shipped
+FINDING P1 kernel on beta: rc=0
+6.18.59
+FINDING P1 Envoy as a DaemonSet: rc=0
+NAME           DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR            AGE   CONTAINERS     IMAGES                                                                                                                                                            SELECTOR
+cilium         2         2         2       2            2           kubernetes.io/os=linux   52s   cilium-agent   quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526                                                             k8s-app=cilium
+cilium-envoy   2         2         2       2            2           kubernetes.io/os=linux   52s   cilium-envoy   quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7   k8s-app=cilium-envoy
+FINDING P1 cilium-config L7 keys: rc=0
+{
+  "cluster-name": "k3s",
+  "datapath-mode": "netkit",
+  "datapath-plugins-state-dir": "/var/run/cilium/plugins",
+  "dnsproxy-enable-transparent-mode": "true",
+  "dnsproxy-socket-linger-timeout": "10",
+  "enable-bandwidth-manager": "true",
+  "enable-bpf-tproxy": "false",
+  "enable-datapath-plugins": "false",
+  "enable-l7-proxy": "true",
+  "envoy-access-log-buffer-size": "4096",
+  "envoy-access-log-enabled": "true",
+  "envoy-base-id": "0",
+  "envoy-keep-cap-netbindservice": "false",
+  "envoy-node-locality-enabled": "false",
+  "external-envoy-proxy": "true",
+  "kube-proxy-replacement": "true",
+  "kube-proxy-replacement-healthz-bind-address": "",
+  "proxy-cluster-max-connections": "1024",
+  "proxy-cluster-max-pending-requests": "1024",
+  "proxy-cluster-max-requests": "1024",
+  "proxy-connect-timeout": "2",
+  "proxy-idle-timeout-seconds": "60",
+  "proxy-initial-fetch-timeout": "30",
+  "proxy-max-active-downstream-connections": "50000",
+  "proxy-max-concurrent-retries": "128",
+  "proxy-max-connection-duration-seconds": "0",
+  "proxy-max-requests-per-connection": "0",
+  "proxy-use-original-source-address": "true",
+  "proxy-xff-num-trusted-hops-egress": "0",
+  "proxy-xff-num-trusted-hops-ingress": "0",
+  "tofqdns-dns-reject-response-code": "refused",
+  "tofqdns-enable-dns-compression": "true",
+  "tofqdns-endpoint-max-ip-per-hostname": "1000",
+  "tofqdns-idle-connection-grace-period": "0s",
+  "tofqdns-max-deferred-connection-deletes": "10000",
+  "tofqdns-preallocate-identities": "true",
+  "tofqdns-proxy-response-max-delay": "100ms"
+}
+FINDING P1 cilium-dbg status (proxy, bandwidth, datapath lines):
+KubeProxyReplacement:   True   [rf66cac445797bf    198.19.6.219 fda3:122d:ac0c:1:abe4:56fd:5896:dcbd fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd00:77::2 fe80::f081:42ff:feca:322c (Direct Routing)]
+BandwidthManager:       EDT with BPF [BBR] [rf66cac445797bf, rflod30ca7a7a3]
+Device Mode:            netkit
+Masquerading:           BPF (ip-masq-agent)   [rf66cac445797bf, rflod30ca7a7a3]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+Proxy Status:            OK, ip 10.1.1.204, 0 redirects active on ports 10000-20000, Envoy: external
+Hubble:                  Disabled   Metrics: Disabled
+KubeProxyReplacement Details:
+  - service.cilium.io/proxy-delegation
+  IPv4 masquerading agent       16384
+  IPv6 masquerading agent       16384
+  │   ├── ciliumenvoyconfig
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (0s, x2)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (0s, x2)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (0s, x3)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (0s, x2)
+  │   │   │   ├── datapath-regenerate                             [OK] Endpoint regeneration successful (0s, x3)
+  │   ├── envoy-proxy
+  │   ├── hubble
+  │   │   └── timer-job-hubble-namespace-cleanup                  [OK] Primed (26s, x1)
+  │   ├── l7-proxy
+  │   │   └── timer-job-proxy-ports-checkpoint                    [OK] OK (277.13µs) (30s, x1)
+  ├── datapath
+  │   ├── bandwidth-manager
+  │       └── timer-job-sync-userspace-and-datapath               [OK] OK (480.229µs) (26s, x1)
+FINDING P1 the kube-dns pods' labels: rc=0
+NAME                       READY   STATUS              RESTARTS   AGE   LABELS
+coredns-667fc8774b-b2nmz   1/1     Running             0          52s   app.kubernetes.io/managed-by=clan,clan.lol/cluster=k3s,clan.lol/component=bootstrap,clan.lol/kube-cluster=core-component,k8s-app=kube-dns,pod-template-hash=667fc8774b,topology.kubernetes.io/region=k3s,topology.kubernetes.io/zone=k3s
+coredns-667fc8774b-xwtxd   0/1     ContainerCreating   0          52s   app.kubernetes.io/managed-by=clan,clan.lol/cluster=k3s,clan.lol/component=bootstrap,clan.lol/kube-cluster=core-component,k8s-app=kube-dns,pod-template-hash=667fc8774b,topology.kubernetes.io/region=k3s,topology.kubernetes.io/zone=k3s
+PROBE_UP_OK
+## subtest: P2 Hubble with supplied certificates, Relay and UI
+FINDING P2 cluster-name: k3s
+FINDING P2 apply the Hubble objects: rc=0
+serviceaccount/hubble-relay created
+serviceaccount/hubble-ui created
+configmap/hubble-relay-config created
+configmap/hubble-ui-nginx created
+clusterrole.rbac.authorization.k8s.io/hubble-ui created
+clusterrolebinding.rbac.authorization.k8s.io/hubble-ui created
+service/hubble-relay created
+service/hubble-ui created
+service/hubble-metrics created
+service/hubble-peer created
+deployment.apps/hubble-relay created
+deployment.apps/hubble-ui created
+FINDING P2 patch cilium-config: rc=0
+configmap/cilium-config patched
+FINDING P2 patch the agent DaemonSet: rc=0
+daemonset.apps/cilium patched
+FINDING P2 the agents roll: rc=0
+Waiting for daemon set "cilium" rollout to finish: 0 out of 2 new pods have been updated...
+Waiting for daemon set "cilium" rollout to finish: 0 out of 2 new pods have been updated...
+Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+Waiting for daemon set "cilium" rollout to finish: 1 out of 2 new pods have been updated...
+Waiting for daemon set "cilium" rollout to finish: 1 of 2 updated pods are available...
+daemon set "cilium" successfully rolled out
+FINDING P2 Relay and UI ready after (s): None
+FINDING P2 Hubble pods: rc=0
+cilium-62s6f                            1/1     Running            0             7m11s   192.168.77.1   alpha   <none>           <none>
+cilium-envoy-brw98                      1/1     Running            0             7m59s   192.168.77.2   beta    <none>           <none>
+cilium-envoy-wm8v6                      1/1     Running            0             8m8s    192.168.77.1   alpha   <none>           <none>
+cilium-operator-5564c4868c-bmpjk        1/1     Running            0             8m8s    192.168.77.1   alpha   <none>           <none>
+cilium-operator-5564c4868c-fxmf5        1/1     Running            0             8m8s    192.168.77.2   beta    <none>           <none>
+cilium-vntph                            1/1     Running            0             6m58s   192.168.77.2   beta    <none>           <none>
+hubble-relay-688557cc79-wrlkk           0/1     CrashLoopBackOff   5 (20s ago)   7m15s   10.1.1.79      beta    <none>           <none>
+hubble-ui-75477fcf69-nv2v2              2/2     Running            0             7m14s   10.1.1.135     beta    <none>           <none>
+FINDING P2 hubble status on beta (local socket): rc=0
+Healthcheck (via unix:///var/run/cilium/hubble.sock): Ok
+Current/Max Flows: 4,095/4,095 (100.00%)
+Flows/s: 10.92
+
+FINDING P2 hubble status through Relay (before any firewall change): rc=1
+failed getting status: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 10.2.132.181:80: connect: no route to host"
+command terminated with exit code 1
+
+FINDING P2 hubble list nodes through Relay (before): rc=1
+rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 10.2.132.181:80: connect: no route to host"
+command terminated with exit code 1
+
+FINDING P2 Relay log: rc=0
+time=2026-12-06T16:58:11.824852966Z level=info msg="Starting gRPC health server..." subsys=hubble-relay address=:4222
+time=2026-12-06T16:58:11.825011925Z level=info msg="Starting gRPC server..." subsys=hubble-relay options="{peerTarget:hubble-peer.kube-system.svc.cluster.local.:443 retryTimeout:30000000000 listenAddress::4245 healthListenAddress::4222 metricsListenAddress: log:0x3a2c187be720 serverTLSConfig:<nil> insecureServer:true clientTLSConfig:0x3a2c187becc0 clusterName:k3s insecureClient:false observerOptions:[0x21c5fc0 0x21c60e0] grpcMetrics:<nil> grpcUnaryInterceptors:[0x232f360] grpcStreamInterceptors:[0x232f420]}"
+time=2026-12-06T16:58:31.830870489Z level=info msg="Failed to create peer notify client for peers change notification; will try again after the timeout has expired" subsys=hubble-relay error="rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.2.51.49:443: i/o timeout\"" connectionTimeout=30s
+time=2026-12-06T16:59:20.633078585Z level=info msg="Stopping server..." subsys=hubble-relay
+FINDING P2 Relay previous log: rc=0
+time=2026-12-06T16:58:11.824852966Z level=info msg="Starting gRPC health server..." subsys=hubble-relay address=:4222
+time=2026-12-06T16:58:11.825011925Z level=info msg="Starting gRPC server..." subsys=hubble-relay options="{peerTarget:hubble-peer.kube-system.svc.cluster.local.:443 retryTimeout:30000000000 listenAddress::4245 healthListenAddress::4222 metricsListenAddress: log:0x3a2c187be720 serverTLSConfig:<nil> insecureServer:true clientTLSConfig:0x3a2c187becc0 clusterName:k3s insecureClient:false observerOptions:[0x21c5fc0 0x21c60e0] grpcMetrics:<nil> grpcUnaryInterceptors:[0x232f360] grpcStreamInterceptors:[0x232f420]}"
+time=2026-12-06T16:58:31.830870489Z level=info msg="Failed to create peer notify client for peers change notification; will try again after the timeout has expired" subsys=hubble-relay error="rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.2.51.49:443: i/o timeout\"" connectionTimeout=30s
+time=2026-12-06T16:59:20.633078585Z level=info msg="Stopping server..." subsys=hubble-relay
+FINDING P2 hubble-peer endpoints: rc=0
+NAME                ADDRESSTYPE   PORTS   ENDPOINTS                   AGE
+hubble-peer-wjq77   IPv4          4244    192.168.77.1,192.168.77.2   7m37s
+NAME          TYPE        CLUSTER-IP   EXTERNAL-IP   PORT(S)   AGE     SELECTOR
+hubble-peer   ClusterIP   10.2.51.49   <none>        443/TCP   7m37s   k8s-app=cilium
+FINDING P2 a pod reaches alpha:4244 (before): rc=1 command terminated with exit code 1
+FINDING P2 a pod reaches beta:4244 (before): rc=1 command terminated with exit code 1
+FINDING P2 4244 listeners: rc=0
+LISTEN 0      4096               *:9965        *:* users:(("cilium-agent",pid=5870,fd=85))
+LISTEN 0      4096               *:4244        *:* users:(("cilium-agent",pid=5870,fd=91))
+FINDING P2 nixos-fw chains: rc=0
+     chain forward {
+     chain ingress {
+     chain rpfilter {
+     chain rpfilter-allow {
+     chain input {
+     chain input-allow {
+     chain link_rf66cac445797bf {
+     chain link_rf3910951509c56 {
+     chain ingress {
+     chain forward {
+     chain from_fabric {
+     chain into_fabric {
+     chain egress {
+     chain local_out {
+FINDING P2 temporary accept 4244 on alpha: rc=0
+
+FINDING P2 temporary accept 4244 on beta: rc=0
+
+FINDING P2 a pod reaches alpha:4244 (after): rc=0
+FINDING P2 a pod reaches beta:4244 (after): rc=0
+FINDING P2 a fresh Relay is ready after (s), 4244 accepted: 12.6
+FINDING P2 hubble list nodes through Relay (after accepting 4244 on the nodes): rc=0
+NAME        STATUS      AGE     FLOWS/S   CURRENT/MAX-FLOWS
+k3s/alpha   Connected   7m45s   6.58      3122/4095 ( 76.24%)
+k3s/beta    Connected   7m32s   11.02     4095/4095 (100.00%)
+
+FINDING P2 Relay log (after): rc=0
+time=2026-12-06T17:00:10.731209487Z level=info msg="Starting gRPC server..." subsys=hubble-relay options="{peerTarget:hubble-peer.kube-system.svc.cluster.local.:443 retryTimeout:30000000000 listenAddress::4245 healthListenAddress::4222 metricsListenAddress: log:0x24b70f06e8b0 serverTLSConfig:<nil> insecureServer:true clientTLSConfig:0x24b70f06ebc0 clusterName:k3s insecureClient:false observerOptions:[0x21c5fc0 0x21c60e0] grpcMetrics:<nil> grpcUnaryInterceptors:[0x232f360] grpcStreamInterceptors:[0x232f420]}"
+time=2026-12-06T17:00:10.73097482Z level=info msg="Starting gRPC health server..." subsys=hubble-relay address=:4222
+time=2026-12-06T17:00:10.758156208Z level=info msg="Received peer change notification" subsys=hubble-relay changeNotification="name:\"k3s/beta\"  address:\"192.168.77.2:4244\"  type:PEER_ADDED  tls:{server_name:\"beta.k3s.hubble-grpc.cilium.io\"}"
+time=2026-12-06T17:00:10.758448424Z level=info msg="Received peer change notification" subsys=hubble-relay changeNotification="name:\"k3s/alpha\"  address:\"192.168.77.1:4244\"  type:PEER_ADDED  tls:{server_name:\"alpha.k3s.hubble-grpc.cilium.io\"}"
+time=2026-12-06T17:00:10.758820259Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.1:4244 tls=true peer=k3s/alpha
+time=2026-12-06T17:00:10.758869427Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.2:4244 tls=true peer=k3s/beta
+time=2026-12-06T17:00:10.758922506Z level=info msg=Connected subsys=hubble-relay address=192.168.77.2:4244 tls=true peer=k3s/beta
+time=2026-12-06T17:00:10.759084259Z level=info msg=Connected subsys=hubble-relay address=192.168.77.1:4244 tls=true peer=k3s/alpha
+FINDING P2 UI answers on its ClusterIP: rc=0
+200
+FINDING P2 UI backend log: rc=0
+time=2026-12-06T16:52:28.578861406Z level=info msg="using fallback value for env var" subsys=ui-backend var=GOPS_ENABLED fallback=false
+time=2026-12-06T16:52:28.579381305Z level=info msg="using fallback value for env var" subsys=ui-backend var=TLS_TO_RELAY_ENABLED fallback=false
+time=2026-12-06T16:52:28.579411756Z level=info msg="TLS to hubble-relay is not enabled" subsys=ui-backend
+time=2026-12-06T16:52:28.579427679Z level=info msg="using fallback value for env var" subsys=ui-backend var=CORS_ENABLED fallback=false
+time=2026-12-06T16:52:28.579443882Z level=info msg="using fallback value for env var" subsys=ui-backend var=E2E_TEST_MODE fallback=false
+time=2026-12-06T16:52:28.579459527Z level=info msg="using fallback value for env var" subsys=ui-backend var=E2E_LOGFILES_BASEPATH fallback=""
+time=2026-12-06T16:52:28.582362969Z level=info msg="running ListenAndServe" subsys=ui-backend component=APIServer port=8090 apipath=/api
+FINDING P2 Hubble metrics on the node (9965): rc=23
+32
+hubble_drop_total{protocol="ICMPv6",reason="INVALID_SOURCE_IP"} 2
+hubble_drop_total{protocol="ICMPv6",reason="STALE_OR_UNROUTABLE_IP"} 1
+hubble_flows_processed_total{protocol="ICMPv4",subtype="",type="PolicyVerdict",verdict="FORWARDED"} 6
+FINDING P2 the monitoring host reaches 4244 / 9965 / 9963 / 9964 on alpha?: rc=0
+4244: 000
+9965: 000
+9962: 200
+9963: 000
+9964: 000
+PROBE_HUBBLE_OK
+## subtest: P9 the exact proxy-mark exemption, a forged mark, availability, resources, metrics, exporters
+FINDING P9 N1 both chains: mark 0x200 AND socket transparent:
+  client /ok v4: rc=0 0.25s
+  client /deny v4: rc=1 0.19s
+  client /ok v6: rc=0 0.18s
+  client /deny v6: rc=1 0.19s
+  client dns web: rc=0
+  client dns kubernetes (refused expected): rc=1 command terminated with exit code 1
+  near /ok v4: rc=0 0.2s
+  near /deny v4: rc=1 0.19s
+  near /ok v6: rc=0 0.22s
+  near /deny v6: rc=1 0.19s
+  near dns web: rc=0
+  near dns kubernetes (refused expected): rc=1 command terminated with exit code 1
+FINDING P9 counters narrow on alpha: rc=0
+             meta mark & 0x00000f00 == 0x00000200 socket transparent 1 counter packets 76 bytes 6386 accept comment "narrow"
+             meta mark & 0x00000f00 == 0x00000200 socket transparent 1 counter packets 76 bytes 6386 accept comment "narrow"
+FINDING P9 counters narrow on beta: rc=0
+             meta mark & 0x00000f00 == 0x00000200 socket transparent 1 counter packets 6 bytes 566 accept comment "narrow"
+             meta mark & 0x00000f00 == 0x00000200 socket transparent 1 counter packets 6 bytes 566 accept comment "narrow"
+FINDING P9 the kernel log of proxy-marked packets on alpha: rc=0
+      1 probe-pre IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661488 ACK=1510920058 ACK MARK=0xc480200
+      1 probe-pre IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661488 ACK=1510920055 ACK MARK=0xc480200
+      1 probe-pre IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661408 ACK=1510919824 ACK PSH MARK=0xc480200
+      1 probe-pre IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661408 ACK=1510919824 ACK MARK=0xc480200
+      1 probe-pre IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661407 ACK=0 SYN MARK=0xc480200
+      1 probe-inp IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661408 ACK=1510919824 ACK PSH UGMARK=0x200
+      1 probe-inp IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661408 ACK=1510919824 ACK MARK=0x200
+      1 probe-inp IN=rf66cac445797bf OUT= MAC= SRC=10.1.1.213 DST=10.1.0.128 DF PROTO=TCP SPT=36558 DPT=8080 SEQ=3531661407 ACK=0 SYN UGMARK=0x200
+      1 probe-inp IN=lxca10c02ee1e7e OUT= SRC=10.1.0.128 DST=10.1.0.108 DF PROTO=TCP SPT=8080 DPT=47404 SEQ=1695807092 ACK=2021684940 ACK UGMARK=0x200
+      1 probe-inp IN=lxca10c02ee1e7e OUT= SRC=10.1.0.128 DST=10.1.0.108 DF PROTO=TCP SPT=8080 DPT=47404 SEQ=1695807091 ACK=2021684737 ACK SYN UGMARK=0x200
+FINDING P9 the kernel log of proxy-marked packets on beta: rc=0
+      2 probe-pre IN=lxcc7716eb09605 OUT= SRC=10.1.1.104 DST=10.1.1.213 DF PROTO=UDP SPT=53 DPT=46063 MARK=0x200
+      2 probe-pre IN=lxc38da58aab737 OUT= SRC=10.1.1.213 DST=10.1.1.104 DF PROTO=UDP SPT=46063 DPT=53 MARK=0xdb870200
+      2 probe-inp IN=lxcc7716eb09605 OUT= SRC=10.1.1.104 DST=10.1.1.213 DF PROTO=UDP SPT=53 DPT=46063 UGMARK=0x200
+      2 probe-inp IN=lxc38da58aab737 OUT= SRC=10.1.1.213 DST=10.1.1.104 DF PROTO=UDP SPT=46063 DPT=53 UGMARK=0x200
+      1 probe-pre IN=lxc38da58aab737 OUT= SRC=10.1.1.213 DST=10.1.0.63 DF PROTO=UDP SPT=54003 DPT=53 MARK=0xdb870200
+      1 probe-inp IN=lxc38da58aab737 OUT= SRC=10.1.1.213 DST=10.1.0.63 DF PROTO=UDP SPT=54003 DPT=53 UGMARK=0x200
+FINDING P9 the forger pod is admitted (NET_ADMIN): rc=1
+
+FINDING P9 the forger marks its own packets 0x200: rc=1 Error from server (NotFound): pods "forger" not found
+FINDING P9 forged mark, no exemption: {'forger -> beta:10250': 'closed', 'forger -> beta:9963': 'closed', 'forger -> alpha:10250': 'closed', 'forger -> alpha:9963': 'closed'}
+FINDING P9 forged mark, no exemption: logged on alpha: rc=1
+
+FINDING P9 forged mark, no exemption: logged on beta: rc=1
+
+FINDING P9 forged mark, narrow exemption: {'forger -> beta:10250': 'closed', 'forger -> beta:9963': 'closed', 'forger -> alpha:10250': 'closed', 'forger -> alpha:9963': 'closed'}
+FINDING P9 forged mark, narrow exemption: logged on alpha: rc=1
+
+FINDING P9 forged mark, narrow exemption: logged on beta: rc=1
+
+FINDING P9 forged mark, broad exemption: {'forger -> beta:10250': 'closed', 'forger -> beta:9963': 'closed', 'forger -> alpha:10250': 'closed', 'forger -> alpha:9963': 'closed'}
+FINDING P9 forged mark, broad exemption: logged on alpha: rc=1
+
+FINDING P9 forged mark, broad exemption: logged on beta: rc=1
+
+FINDING P9 loop in client (nslookup web.default.svc.cluster.local 10.2.0.10): rc=0
+bad 1796576468
+bad 1796576473
+ok=273 bad=2
+FINDING P9 loop in near (wget -q -T 2 -O /dev/null http://10.1.0.128:8080/ok): rc=0
+ok=277 bad=0
+FINDING P9 RSS at rest on alpha: rc=0
+283940 cilium-agent
+46748 cilium-envoy
+ 2116 cilium-envoy-st
+112820 cilium-operator
+42288 hubble-relay
+FINDING P9 RSS at rest on beta: rc=0
+292832 cilium-agent
+51408 cilium-envoy
+ 2260 cilium-envoy-st
+104356 cilium-operator
+FINDING P9 RSS after 2000 L7 requests on alpha: rc=0
+299064 11.9 cilium-agent
+46764  0.8 cilium-envoy
+ 2116  0.0 cilium-envoy-st
+FINDING P9 Hubble series with IP labels (alpha): rc=0
+370
+64
+FINDING P9 Hubble series with workload labels only (alpha): rc=0
+277
+15
+FINDING P9 the frr exporter: rc=0
+active
+98
+frr_bfd_peer_count 4
+frr_bfd_peer_state{iface="rf3910951509c56",local="198.19.45.206",peer="198.19.45.207",vrf="default"} 1
+frr_bfd_peer_state{iface="rf3910951509c56",local="fda3:122d:ac0c:1:d7bf:8e35:b1d7:178a",peer="fda3:122d:ac0c:1:d7bf:8e35:b1d7:178b",vrf="default"} 1
+frr_bfd_peer_state{iface="rf66cac445797bf",local="198.19.6.218",peer="198.19.6.219",vrf="default"} 1
+FINDING P9 the frr exporter journal: rc=0
+time=2026-12-06T16:50:39.603Z level=INFO source=frr_exporter.go:39 msg="Starting frr_exporter" version="(version=1.10.0, branch=unknown, revision=v1.10.0)"
+time=2026-12-06T16:50:39.604Z level=INFO source=frr_exporter.go:40 msg="Build context" build_context="(go=go1.26.10, platform=linux/amd64, user=, date=, tags=unknown)"
+time=2026-12-06T16:50:39.606Z level=INFO source=tls_config.go:354 msg="Listening on" address=127.0.0.1:9342
+time=2026-12-06T16:50:39.606Z level=INFO source=tls_config.go:357 msg="TLS is disabled." http2=false address=127.0.0.1:9342
+time=2026-12-06T17:04:34.220Z level=ERROR source=collector.go:124 msg="collector scrape failed" name=ospf duration_seconds=3.6038e-05 err="dial unix /var/run/frr/ospfd.vty: connect: no such file or directory"
+time=2026-12-06T17:04:34.241Z level=ERROR source=collector.go:124 msg="collector scrape failed" name=ospf duration_seconds=3.4641e-05 err="dial unix /var/run/frr/ospfd.vty: connect: no such file or directory"
+FINDING P9 the wireguard exporter: rc=0
+active
+8
+wireguard_latest_handshake_seconds{interface="rf3910951509c56",public_key="Veht0gFTi7uA785smda/ZgN3laJoP38mDzFkpPH8LG4=",allowed_ips="fd00:77::3/128,192.168.77.3/32,fda3:122d:ac0c:1:d7bf:8e35:b1d7:178b/128,198.19.45.207/32"} 1796576563
+wireguard_latest_handshake_seconds{interface="rf66cac445797bf",public_key="kswLkz7k3B47F1x13SiYuY5WlAMNImUWDsf4OTL6xGg=",allowed_ips="198.19.6.219/32,fd11:1::/64,fda3:122d:ac0c:1:abe4:56fd:5896:dcbd/128,10.1.0.0/16,fd00:77::2/128,192.168.77.2/32,fd10:2::/112,10.2.0.0/16,fd10:1::/56,172.16.1.0/24"} 1796576563
+FINDING P9 the wireguard exporter journal: rc=0
+Started prometheus-wireguard-exporter.service.
+[2026-12-06T16:50:39Z INFO  prometheus_wireguard_exporter] prometheus_wireguard_exporter v3.6.6 starting...
+[2026-12-06T16:50:39Z INFO  prometheus_wireguard_exporter] using options: Options { verbose: false, prepend_sudo: false, separate_allowed_ips: false, extract_names_config_files: None, interfaces: None, export_remote_ip_and_port: false, export_latest_handshake_delay: false }
+[2026-12-06T16:50:39Z INFO  prometheus_wireguard_exporter] starting exporter on http://127.0.0.1:9586/metrics
+[2026-12-06T16:50:39Z INFO  prometheus_exporter_base] Listening on http://127.0.0.1:9586/metrics
+FINDING P9 the systemd exporter: rc=2
+active
+2578
+systemd_unit_state{name="-.mount",state="activating",type="mount"} 0
+systemd_unit_state{name="-.mount",state="active",type="mount"} 1
+systemd_unit_state{name="-.mount",state="deactivating",type="mount"} 0
+systemd_unit_state{name="-.mount",state="failed",type="mount"} 0
+FINDING P9 the systemd exporter journal: rc=0
+Started prometheus-systemd-exporter.service.
+time=2026-12-06T16:50:39.592Z level=INFO source=main.go:60 msg="Starting systemd_exporter" version="(version=0.7.0, branch=unknown, revision=unknown)"
+time=2026-12-06T16:50:39.592Z level=INFO source=main.go:61 msg="Build context" build_context="(go=go1.26.10, platform=linux/amd64, user=nix@nixpkgs, date=unknown, tags=unknown)"
+time=2026-12-06T16:50:39.595Z level=INFO source=tls_config.go:347 msg="Listening on" address=127.0.0.1:9558
+time=2026-12-06T16:50:39.595Z level=INFO source=tls_config.go:350 msg="TLS is disabled." http2=false address=127.0.0.1:9558
+FINDING P9 kubelet address = fabric IPv4: 10250 back after (s): 29.8
+FINDING P9 beta's kubelet listeners: rc=0
+LISTEN 0      4096       127.0.0.1:10248 0.0.0.0:* users:(("k3s-agent",pid=16086,fd=30))
+LISTEN 0      4096    192.168.77.2:10250 0.0.0.0:* users:(("k3s-agent",pid=16086,fd=27))
+FINDING P9 logs and exec to a pod on beta: rc=1
+
+FINDING P9 kubelet metrics over the fabric IPv6 with the address set: rc=7
+000
+PROBE_P9_OK
+PROBE_1206_OK
+SUITE END alpha: 0 daemon abort line(s)
+SUITE END beta: 0 daemon abort line(s)
+SUITE END mon: 0 daemon abort line(s)
+SUITE END OK probe-1206: verdicts judged 0, no daemon abort

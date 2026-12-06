@@ -1,8 +1,9 @@
 # Host services and a cluster (specs/host-services.md; DP-K20, DP-K24):
 # what the `host_service` exports of the fleet mean for ONE cluster.
 #
-#   scrapers   machines that read this cluster: their fabric addresses
-#              and the host ports of the nodes they read (never a pod)
+#   scrapers   machines that read this cluster: their fabric addresses,
+#              the host ports of the nodes they read (never a pod) and
+#              whether they read the kubelet and API metrics (tier B)
 #   endpoints  what machines offer to this cluster's pods: name, port,
 #              protocol (tcp or udp),
 #              the machine's fabric addresses, and whether the machine
@@ -38,9 +39,10 @@ in {
       map (entry: {
         inherit (entry) machine;
         inherit (entry.host_service.scrape) hostPorts;
+        kubeMetrics = entry.host_service.scrape.kubeMetrics or false;
         address = addressOf entry.machine;
       }) (
-        builtins.filter (entry: lib.elem clusterName entry.host_service.scrape.clusters && entry.host_service.scrape.hostPorts != [])
+        builtins.filter (entry: lib.elem clusterName entry.host_service.scrape.clusters && (entry.host_service.scrape.hostPorts != [] || (entry.host_service.scrape.kubeMetrics or false)))
         hostServices
       );
     endpoints =

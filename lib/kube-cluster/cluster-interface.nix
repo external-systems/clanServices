@@ -107,11 +107,12 @@ in {
         type = lib.types.attrs;
         default = {};
         description = ''
-          Admin override hatch for the canonical Cilium profile (§6.4).
-          Merged post-profile and translated into bundle patches
-          (cilium-config ConfigMap data / KPR env); keys without a layer-2
-          translation throw at eval. Post-merge invariants are validated
-          and violations are eval errors.
+          Overrides of the per-cluster Cilium facts only (specs/kube.md §4,
+          D95): `devices`, `operator.replicas`, and keys that must equal
+          their derived value (MTU, direct routing device, NodePort
+          addresses, native-routing CIDRs, `clustermesh.maxConnectedClusters`).
+          Every static value is the pkgs profile's; any other key is an eval
+          error, and so is a value that contradicts a derived one.
         '';
       };
     };

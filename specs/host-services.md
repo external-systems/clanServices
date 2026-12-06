@@ -211,7 +211,8 @@ machine. The kube service consumes the exports that name its instance.
 host_service = {
   scrape = {                      # direction A
     clusters = [ "k3s" ];
-    hostPorts = [ 9100 ];         # TCP ports on the nodes' host network
+    hostPorts = [ 2381 9962 9963 9964 9965 ];  # TCP ports on the nodes' host network
+    kubeMetrics = true;           # tier B: kubelet and API metrics (§9.5)
   };
   endpoints.remote-write = {      # directions C and D
     port = 9090;                  # a systemd service, or a container
@@ -224,9 +225,9 @@ host_service = {
 
 | Consumer | Renders |
 |---|---|
-| kube (every node) | Matrix rows: `hostPorts` (TCP) from the scraper's loopbacks; endpoint ports, in the endpoint's protocol, from the pod CIDRs to the node's fabric loopback when the machine is a node |
+| kube (every node) | Matrix rows: `hostPorts` (TCP) from the scraper's loopbacks, plus with `kubeMetrics` the kubelet and (on a server) the API port; endpoint ports, in the endpoint's protocol, from the pod CIDRs to the node's fabric loopback when the machine is a node |
 | kube (files on every node) | §4's egress deny per endpoint, in the endpoint's protocol |
-| kube (bundle) | The ip-masq-agent ranges (§5); the two admission policies with the exported ports and addresses (§7.1) |
+| kube (bundle) | The ip-masq-agent ranges (§5); the two admission policies with the exported ports and addresses (§7.1); with `kubeMetrics`, the ClusterRole `clan-metrics-reader` for the user `clan-monitoring` (§9.5) |
 | routed-fabric | Pod-block routes, allowed-ips and contracts for every member that pods push to |
 | the app service's machine, when a member | Its own firewall row for each endpoint, in its protocol (pod CIDRs from the `kube_cluster` export; routed-fabric renders it) |
 | a machine with Docker | §7.2's daemon default, range check and table |
@@ -240,7 +241,7 @@ A clan service `monitoring`. Built after §8 exists.
 | Role | Machines | Runs | Exports |
 |---|---|---|---|
 | `server` | one fabric member (recommended), or a node | Prometheus (remote-write receiver on), Alertmanager, Grafana | `host_service.scrape` (node ports), `endpoints.remote-write` |
-| `target` | every machine to watch (a tag), each a fabric member or a node | the node exporter | port 9100, fixed (the server scrapes it and its `hostPorts` default carries it) |
+| `target` | every machine to watch (a tag), each a fabric member or a node | the node, FRR, WireGuard and systemd exporters | ports 9100, 9342, 9586, 9558, fixed; opened to the server only |
 
 - **Fabric:** the server and every target hold a fabric role (rule 1).
   Scrapes and pushes travel over the fabric loopbacks only. A machine
@@ -281,9 +282,10 @@ A clan service `monitoring`. Built after §8 exists.
 | Scale | per cluster; shard the agent when one is not enough | one server walks every cluster |
 | `up` for a target | measured by the agent | measured by the server itself |
 
-**Decision (owner, 2026-12-05): push only.** No cluster credential on
-the monitoring host, and no exception in the pod guard. Direct pod
-scrape is not built (§3).
+**Decision (owner, 2026-12-05): push for pods.** No exception in the
+pod guard; direct pod scrape is not built (§3). Amended 2026-12-06
+(§9.5): what Nix deploys is scraped, the kubelet and API metrics too,
+with a metrics-only certificate; what GitOps deploys pushes.
 
 - **Always direct, no credential:** node exporters and Cilium's own
   metrics (agent 9962, operator 9963, Envoy 9964; V-M6). They are host
@@ -332,6 +334,30 @@ What each path deploys in the cluster:
    namespace, which a host firewall cannot see.
 3. Two servers (the agent writes to both) are NOT-RUN.
 
+### 9.5 Tiers A and B (owner, 2026-12-06; D97)
+
+- One server per instance (an eval error otherwise), no HA.
+- The rule: what Nix deploys is scraped; what GitOps deploys on day 2
+  pushes (remote-write stays the day-2 path).
+- Tier A, no credential, one firewall row per port for the server:
+  - on every target: the node (9100), FRR (9342, no OSPF collector),
+    WireGuard (9586) and systemd (9558, services and timers) exporters,
+    on the fabric loopback;
+  - on every node of a watched cluster: Cilium's agent (9962),
+    operator (9963), Envoy (9964), Hubble (9965); on a server, etcd
+    (2381, bound to loopback and the node's fabric addresses).
+- Tier B (`kubeMetrics`, default on): the kubelet's `/metrics`,
+  `/metrics/cadvisor`, `/metrics/resource`, `/metrics/probes` on every
+  node and the API server's `/metrics` on every server, TLS verified
+  by the cluster's server CA. The client certificate
+  `O=clan-monitoring,CN=clan-monitoring` is a clan var of the server,
+  signed by the cluster's client CA (365 days). The bundle binds the
+  user to `clan-metrics-reader`: `nodes/metrics` get and the
+  non-resource URL `/metrics` get. It lists no pod, Secret or node
+  (`monitoring` M22). The kubelet caches a denial about 30 s.
+- Alertmanager runs without its cluster port (9094).
+- Proof: `monitoring` M20 to M24.
+
 ## 10. Rejected
 
 | Option | Why not |
@@ -368,7 +394,7 @@ What each path deploys in the cluster:
 
 | Piece | Where | Proof |
 |---|---|---|
-| The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,hostPorts}`, `endpoints.<name>.{port,fromClusters}` (TCP) | nix-unit |
+| The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,hostPorts,kubeMetrics}`, `endpoints.<name>.{port,fromClusters}` (TCP) | nix-unit |
 | What one cluster reads from the fleet's exports | `lib/kube-cluster/host-services.nix` (`resolve`): scrapers, endpoints, the eval errors (a machine with no fabric role, two endpoints on one port, two of one name) | nix-unit |
 | Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from its fabric addresses only; a row per endpoint of THIS node for the pod CIDRs | `<distro>-hostile` H04, H05, H12 |
 | No scraper reaches a pod (§3) | Guard policy `clan-outside-to-pods` with no exception | H01 to H03; nix-unit `test_hostServiceGuards` |
@@ -377,7 +403,7 @@ What each path deploys in the cluster:
 | A member's side (§3, §4) | routed-fabric: the pod routes of the clusters a member's export names (its WireGuard allowed-ips and contracts follow), and the member's own firewall row per endpoint, for those clusters' pod CIDRs, on the fabric links | H10, H13 |
 | Admission (§7.1) | `clan-host-ports-services` (no nodePort and no LoadBalancer port on a port a host service owns on the nodes) and `clan-host-ports-pods` (no `hostPort` there, in every namespace) | H20, H21 |
 | Docker and Podman (§7.2, §7.3) | `lib/guards`: a container network may start connections, no forward pair leads into one; Docker publishes on loopback by default; a declared container that publishes wider is an eval error. `lib/ownership.nix`: on a machine of a cluster or a fabric the runtimes' own next pools count in the range check; the unit `clan-container-networks` (a timer) fails when a network made by hand sits on a protected range | nix-unit `test_containers`; not booted on a fabric machine |
-| The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy | `monitoring` M01 to M14 |
+| The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy; tiers A and B (§9.5) | `monitoring` M01 to M14, M20 to M24 |
 
 Left open:
 

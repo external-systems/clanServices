@@ -785,6 +785,8 @@ in {
       "kube-clustermesh-ca-mesh"
       "kube-clustermesh-k3s"
       "kube-haproxy-k3s"
+      "kube-hubble-ca-mesh"
+      "kube-hubble-k3s"
       "kube-pki-k3s"
       "kube-server-token-k3s"
       "state-version"
@@ -1185,9 +1187,11 @@ in {
     in {
       serverHasUnit = unit != null;
       agentHasUnit = gammaTransport.systemd.services ? kube-cluster-k3s-image-digest-aliases;
-      # 4 Cilium images + 1 clan CoreDNS, every alias in name@digest form
+      # 7 Cilium images (agent, Envoy, operator, clustermesh-apiserver,
+      # Hubble Relay, UI and UI backend) + 1 clan CoreDNS, every alias in
+      # name@digest form
       aliasesPinnedDigests =
-        builtins.length aliases == 5 && lib.all (a: lib.hasInfix "@sha256:" a.alias) aliases;
+        builtins.length aliases == 8 && lib.all (a: lib.hasInfix "@sha256:" a.alias) aliases;
       afterRuntime = unit == null || unit.after == ["k3s.service"];
     };
     expected = {
@@ -1271,7 +1275,7 @@ in {
 
   test_ciliumNodeIpamDefault = {
     expr = {
-      nodeIpam = ciliumConfigData."enable-node-ipam";
+      nodeIpam = ciliumConfigData."enable-node-ipam" or "false";
       defaultLbIpam = ciliumConfigData."default-lb-service-ipam";
     };
     expected = {
@@ -1390,7 +1394,9 @@ in {
     expr = {
       nftables = alphaTransport.networking.nftables.enable;
       reversePathTransport = lib.hasInfix ''iifname "fk-alpha-1" accept'' alphaTransport.networking.firewall.extraReversePathFilterRules;
-      reversePathProxy = lib.hasInfix "meta mark and 0x0f00 == 0x0200 accept" alphaTransport.networking.firewall.extraReversePathFilterRules;
+      # DP-K27: only a proxy-marked packet on a transparent socket
+      reversePathProxy = lib.hasInfix "meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept" alphaTransport.networking.firewall.extraReversePathFilterRules;
+      inputProxy = lib.hasInfix "meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept" alphaTransport.networking.firewall.extraInputRules;
       fromPods = lib.hasInfix ''iifname { "cilium*", "lxc*" } accept'' alphaTransport.networking.firewall.extraForwardRules;
       toPods = lib.hasInfix ''oifname { "cilium*", "lxc*" } accept'' alphaTransport.networking.firewall.extraForwardRules;
     };
@@ -1398,6 +1404,7 @@ in {
       nftables = true;
       reversePathTransport = true;
       reversePathProxy = true;
+      inputProxy = true;
       fromPods = true;
       toPods = true;
     };
@@ -1530,6 +1537,7 @@ in {
       ];
       alphaMember = {
         ipv4 = "10.42.0.1";
+        server = true;
       };
       # DP-K21: no pool of node addresses; the fabric pool only
       poolNames = ["k3s-fabric"];
@@ -1825,7 +1833,6 @@ in {
       # K5: `data` (base64), never `stringData`
       peersEndpoints = fakeClustermeshSecret.data."k3s-b" or null;
       peersStringData = fakeClustermeshSecret ? stringData;
-      clustermeshEnable = fakeCiliumConfigData."clustermesh-enable";
     };
     expected = {
       replicas = 2;
@@ -1846,7 +1853,6 @@ in {
       # base64 of "endpoints:\n- https://172.16.2.79:2379\n…" (coreutils base64)
       peersEndpoints = "ZW5kcG9pbnRzOgotIGh0dHBzOi8vMTcyLjE2LjIuNzk6MjM3OQp0cnVzdGVkLWNhLWZpbGU6IC92YXIvbGliL2NpbGl1bS9jbHVzdGVybWVzaC9jb21tb24tZXRjZC1jbGllbnQtY2EuY3J0CmtleS1maWxlOiAvdmFyL2xpYi9jaWxpdW0vY2x1c3Rlcm1lc2gvY29tbW9uLWV0Y2QtY2xpZW50LmtleQpjZXJ0LWZpbGU6IC92YXIvbGliL2NpbGl1bS9jbHVzdGVybWVzaC9jb21tb24tZXRjZC1jbGllbnQuY3J0";
       peersStringData = false;
-      clustermeshEnable = "true";
     };
   };
 
@@ -2135,8 +2141,8 @@ in {
       kubeletFromPods = kubelet {kubeletFromPods = true;};
     };
     expected = {
-      server = ["api" "kubelet" "cilium-health" "etcd"];
-      agent = ["kubelet" "cilium-health"];
+      server = ["api" "kubelet" "hubble" "cilium-health" "etcd"];
+      agent = ["kubelet" "hubble" "cilium-health"];
       kubelet = ["servers"];
       kubeletFromPods = ["servers" "pods"];
     };

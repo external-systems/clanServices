@@ -63,7 +63,8 @@
         exports = mkExports {
           kube_cluster = {
             name = instanceName;
-            members = lib.genAttrs (builtins.attrNames roles.default.machines) (_: {});
+            # alpha is the server
+            members = lib.genAttrs (builtins.attrNames roles.default.machines) (name: {server = name == "alpha";});
           };
         };
         nixosModule = {};
@@ -121,16 +122,65 @@ in {
   # One whole configuration per role evaluates clean (DP-T5).
   test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [base.mon base.alpha];
 
-  # The server reads every host port it opened: the node exporter on
-  # every target and every node of a watched cluster, Cilium's 9962 on
-  # every node (a node outside the fabric is skipped).
+  # D97: tier A, the targets' exporters and every node's Cilium and
+  # Hubble ports, etcd on a server; tier B, the kubelet's metrics on
+  # every node and the API server on a server, over TLS. A node outside
+  # the fabric is skipped.
   test_scrape = let
     jobs = lib.listToAttrs (map (job: lib.nameValuePair job.job_name (map (entry: builtins.head entry.targets) job.static_configs)) base.mon.services.prometheus.scrapeConfigs);
+    byName = lib.listToAttrs (map (job: lib.nameValuePair job.job_name job) base.mon.services.prometheus.scrapeConfigs);
   in {
-    expr = jobs;
+    expr = {
+      inherit jobs;
+      cadvisor = {
+        inherit (byName.k3s-cadvisor) scheme metrics_path;
+        tls = builtins.attrNames (lib.filterAttrs (_: value: value != null && value != false) byName.k3s-cadvisor.tls_config);
+      };
+      apiserver = byName.k3s-apiserver.scheme;
+      label = (builtins.head byName.k3s-hubble.static_configs).labels;
+    };
     expected = {
-      node = ["192.168.77.1:9100" "192.168.77.3:9100" "192.168.77.2:9100"];
-      host-9962 = ["192.168.77.1:9962" "192.168.77.2:9962"];
+      jobs = {
+        node = ["192.168.77.1:9100" "192.168.77.3:9100"];
+        frr = ["192.168.77.1:9342" "192.168.77.3:9342"];
+        wireguard = ["192.168.77.1:9586" "192.168.77.3:9586"];
+        systemd = ["192.168.77.1:9558" "192.168.77.3:9558"];
+        k3s-cilium-agent = ["192.168.77.1:9962" "192.168.77.2:9962"];
+        k3s-cilium-operator = ["192.168.77.1:9963" "192.168.77.2:9963"];
+        k3s-cilium-envoy = ["192.168.77.1:9964" "192.168.77.2:9964"];
+        k3s-hubble = ["192.168.77.1:9965" "192.168.77.2:9965"];
+        k3s-etcd = ["192.168.77.1:2381"];
+        k3s-kubelet = ["192.168.77.1:10250" "192.168.77.2:10250"];
+        k3s-cadvisor = ["192.168.77.1:10250" "192.168.77.2:10250"];
+        k3s-kubelet-resource = ["192.168.77.1:10250" "192.168.77.2:10250"];
+        k3s-kubelet-probes = ["192.168.77.1:10250" "192.168.77.2:10250"];
+        k3s-apiserver = ["192.168.77.1:6443"];
+      };
+      cadvisor = {
+        scheme = "https";
+        metrics_path = "/metrics/cadvisor";
+        tls = ["ca_file" "cert_file" "key_file"];
+      };
+      apiserver = "https";
+      label = {
+        instance = "alpha";
+        cluster = "k3s";
+      };
+    };
+  };
+
+  # D97: tier B's client certificate comes from the cluster's client CA
+  # (the shared kube PKI); off, the server holds no cluster credential.
+  test_kubeMetricsCredential = {
+    expr = {
+      on = base.mon.clan.core.vars.generators.monitoring-monitoring-kube-k3s.dependencies;
+      off = (with' {instances.monitoring.roles.server.machines.mon.settings.kubeMetrics = false;}).mon.clan.core.vars.generators ? monitoring-monitoring-kube-k3s;
+      offJobs = lib.any (job: lib.hasPrefix "k3s-kubelet" job.job_name) (with' {instances.monitoring.roles.server.machines.mon.settings.kubeMetrics = false;}).mon.services.prometheus.scrapeConfigs;
+    };
+    expected = {
+      on = ["kube-pki-k3s"];
+      off = false;
+      offJobs = false;
     };
   };
 
@@ -143,7 +193,8 @@ in {
     };
     expected = {
       prometheus = true;
-      alertmanager = ["--web.listen-address=[fd00:77::3]:9093"];
+      # one Alertmanager: no cluster port
+      alertmanager = ["--web.listen-address=[fd00:77::3]:9093" "--cluster.listen-address="];
       exporter = ["--web.listen-address=[fd00:77::1]:9100"];
     };
   };
@@ -163,7 +214,7 @@ in {
           inherit (entry) targets;
           inherit (entry.labels) instance;
         })
-        (builtins.head base.mon.services.prometheus.scrapeConfigs).static_configs;
+        (lib.findFirst (job: job.job_name == "node") null base.mon.services.prometheus.scrapeConfigs).static_configs;
     };
     expected = {
       prometheus = "192.168.77.3:9090";
@@ -181,10 +232,6 @@ in {
           targets = ["192.168.77.3:9100"];
           instance = "mon";
         }
-        {
-          targets = ["192.168.77.2:9100"];
-          instance = "beta";
-        }
       ];
     };
   };
@@ -199,7 +246,8 @@ in {
     expected = {
       scrape = {
         clusters = ["k3s"];
-        hostPorts = [9100 9962];
+        hostPorts = [2381 9962 9963 9964 9965];
+        kubeMetrics = true;
       };
       endpoint = {
         port = 9090;
@@ -209,14 +257,31 @@ in {
     };
   };
 
-  # A target opens its exporter to the servers only, on the fabric
+  # A target opens its exporters to the servers only, on the fabric
   # links only (never a link outside the fabric).
   test_targetRow = {
     expr = base.alpha.networking.firewall.extraInputRules;
     expected = ''
-      iifname { "rf0" } ip saddr 192.168.77.3 tcp dport 9100 accept
-      iifname { "rf0" } ip6 saddr fd00:77::3 tcp dport 9100 accept
+      iifname { "rf0" } ip saddr 192.168.77.3 tcp dport { 9342, 9100, 9558, 9586 } accept
+      iifname { "rf0" } ip6 saddr fd00:77::3 tcp dport { 9342, 9100, 9558, 9586 } accept
     '';
+  };
+
+  # D97: the target's exporters bind the fabric loopback; FRR's skips
+  # OSPF, systemd's reads services and timers only.
+  test_targetExporters = let
+    e = base.alpha.services.prometheus.exporters;
+  in {
+    expr = {
+      listen = map (name: "${e.${name}.listenAddress}:${toString e.${name}.port}") ["node" "frr" "wireguard" "systemd"];
+      ospf = lib.elem "--no-collector.ospf" e.frr.extraFlags;
+      units = lib.elem "--systemd.collector.unit-include=.+[.](service|timer)" e.systemd.extraFlags;
+    };
+    expected = {
+      listen = ["192.168.77.1:9100" "192.168.77.1:9342" "192.168.77.1:9586" "192.168.77.1:9558"];
+      ospf = true;
+      units = true;
+    };
   };
 
   # A machine outside the fabric is no target and no server.
@@ -235,6 +300,9 @@ in {
           };
         }).mon "more than one monitoring instance";
       oneServer = failedAssertion base.mon "more than one monitoring instance";
+      # D97: exactly one server per instance
+      secondServer = failedAssertion (with' {instances.monitoring.roles.server.machines.alpha.settings.clusters = ["k3s"];}).mon "exactly one server";
+      unknownCluster = failedAssertion (with' {instances.monitoring.roles.server.machines.mon.settings.clusters = ["k3s" "nope"];}).mon "these clusters export no facts: nope";
     };
     expected = {
       target = true;
@@ -242,6 +310,8 @@ in {
       clean = false;
       twoServers = true;
       oneServer = false;
+      secondServer = true;
+      unknownCluster = true;
     };
   };
 }

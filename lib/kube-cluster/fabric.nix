@@ -20,4 +20,30 @@
   # the link MTU (its FIB check; probe L: the real limit was 1394 at
   # 1404, with no ICMP error back). Never under the IPv6 minimum.
   podMtu = linkMtu: lib.max 1280 (linkMtu - 16);
+
+  # DP-F5: the LoadBalancer routes a fabric session carries in one
+  # family, counted per cluster: the addresses of each cluster's
+  # fabric-delivered pools (`blocks`, one list per cluster) in its larger
+  # family, at most `perCluster` for one cluster.
+  serviceRoutes = perCluster: clusters: let
+    pow = n:
+      if n == 0
+      then 1
+      else 2 * pow (n - 1);
+    # the addresses of a block, capped (an IPv6 /64 would overflow)
+    size = prefix: let
+      hostBits =
+        (
+          if lib.hasInfix ":" prefix
+          then 128
+          else 32
+        )
+        - lib.toInt (lib.last (lib.splitString "/" prefix));
+    in
+      if hostBits >= 30
+      then perCluster
+      else lib.min perCluster (pow hostBits);
+    family = v6: blocks: lib.foldl' builtins.add 0 (map size (builtins.filter (block: lib.hasInfix ":" block == v6) blocks));
+  in
+    lib.foldl' builtins.add 0 (map (blocks: lib.min perCluster (lib.max (family false blocks) (family true blocks))) clusters);
 }

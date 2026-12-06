@@ -25,6 +25,11 @@ in {
         example = [9100];
         description = "TCP ports on the host network of the nodes this machine reads (a node exporter, Cilium's metrics): one row in every node's firewall. A scraper reads no pod: pods push (specs/host-services.md §3).";
       };
+      kubeMetrics = mkOption {
+        type = types.bool;
+        default = false;
+        description = "This machine reads the kubelet's and the API server's metrics with a metrics-only client certificate (user `clan-monitoring`, specs/host-services.md §9.5): the cluster renders the role, and rows for the kubelet port on every node and the API port on every server.";
+      };
     };
     endpoints = mkOption {
       type = types.attrsOf (types.submodule {

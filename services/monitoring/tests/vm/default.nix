@@ -6,6 +6,10 @@
 #   mon     a fabric member, no node: the server, and a target
 #   other   a fabric member with no role in the service: the control
 #
+# Tier A (D97): the targets' node, FRR, WireGuard and systemd exporters,
+# and the nodes' Cilium, Hubble and etcd ports. Tier B: the kubelet's and
+# the API server's metrics with the server's metrics-only certificate.
+#
 # In the cluster: a Prometheus in agent mode (namespace `monitoring`,
 # labelled `clan.lol/to-remote-write=allow`) that pushes to the server,
 # and a pod in a namespace without the label.
@@ -296,13 +300,22 @@ in {
     def in_pod(namespace, name):
         return f"{KUBECTL} -n {namespace} exec {name} --"
 
+    def wait_for(check, limit=120, interval=2):
+        """Seconds until the Python `check()` holds, or None."""
+        started = time.time()
+        while time.time() - started < limit:
+            if check():
+                return round(time.time() - started, 1)
+            time.sleep(interval)
+        return None
+
     with state_dump_on_failure([alpha, beta, mon, other], extra=["systemctl status prometheus grafana alertmanager prometheus-node-exporter --no-pager -n 5 || true"]):
         with subtest("the cluster, the fabric, the server and the agent come up"):
             start_all()
             alpha.wait_for_unit("k3s.service", timeout=900)
             alpha.wait_until_succeeds(f"test $({KUBECTL} get nodes --no-headers | grep -c ' Ready ') -eq 2", timeout=900)
             alpha.wait_until_succeeds(f"{KUBECTL} get ccnp clan-host-service-remote-write", timeout=600)
-            for unit in ("prometheus.service", "alertmanager.service", "grafana.service", "prometheus-node-exporter.service"):
+            for unit in ("prometheus.service", "alertmanager.service", "grafana.service", "prometheus-node-exporter.service", "prometheus-frr-exporter.service", "prometheus-wireguard-exporter.service", "prometheus-systemd-exporter.service"):
                 mon.wait_for_unit(unit, timeout=300)
             print_versions(alpha, ["kernel", "k3s", "cilium", "frr"])
             observe("mon: its listeners", mon, "ss -tlnp | grep -E ':(9090|9093|3000|9100) '")
@@ -319,6 +332,62 @@ in {
             control("M13 the server reads a target's exporter", reaches(mon, ALPHA, 9100, path="/metrics"))
             verdict("M13 another fabric member reads no exporter", not reaches(other, ALPHA, 9100, path="/metrics") and not reaches(other, MON, 9100, path="/metrics"))
             print("MONITORING_TARGETS_OK")
+
+        with subtest("tier A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and the API server (D97)"):
+            # every job of the server, with the instances it must see up
+            expected = {
+                "node": {"alpha", "beta", "mon"},
+                "frr": {"alpha", "beta", "mon"},
+                "wireguard": {"alpha", "beta", "mon"},
+                "systemd": {"alpha", "beta", "mon"},
+                "k3s-cilium-agent": {"alpha", "beta"},
+                "k3s-cilium-operator": {"alpha", "beta"},
+                "k3s-cilium-envoy": {"alpha", "beta"},
+                "k3s-hubble": {"alpha", "beta"},
+                "k3s-etcd": {"alpha"},
+                "k3s-kubelet": {"alpha", "beta"},
+                "k3s-cadvisor": {"alpha", "beta"},
+                "k3s-kubelet-resource": {"alpha", "beta"},
+                "k3s-kubelet-probes": {"alpha", "beta"},
+                "k3s-apiserver": {"alpha"},
+            }
+
+            def up_by_job():
+                result = {}
+                for sample in query("up == 1"):
+                    result.setdefault(sample["metric"]["job"], set()).add(sample["metric"]["instance"])
+                return result
+
+            got = wait_for(lambda: all(up_by_job().get(job, set()) >= hosts for job, hosts in expected.items()), limit=300, interval=5)
+            seen = up_by_job()
+            missing = {job: sorted(hosts - seen.get(job, set())) for job, hosts in expected.items() if hosts - seen.get(job, set())}
+            if missing:
+                observe("the server's targets", mon, f"curl -s {API}/targets | jq -c '.data.activeTargets[] | select(.health != \"up\") | {{job: .labels.job, instance: .labels.instance, error: .lastError}}'")
+            fact("M20 every tier A and tier B job is up on every host it reads", got is not None, f"after {got} s; missing {missing}")
+            series = {name: len(query(f"count({name})")) for name in ("container_cpu_usage_seconds_total", "apiserver_request_total", "etcd_server_has_leader", "frr_bgp_peer_state", "wireguard_latest_handshake_seconds", "systemd_unit_state", "hubble_flows_processed_total")}
+            fact("M20 cAdvisor, the API server, etcd, FRR, WireGuard, systemd and Hubble series arrive", all(series.values()), json.dumps(series))
+            # the scraper's rows on a node, for the server only
+            ports = (9962, 9965, 2381, 10250, 6443)
+            from_mon = {port: mon.execute(f"curl -s -k -m 4 -o /dev/null https://{ALPHA}:{port}/ || curl -s -m 4 -o /dev/null http://{ALPHA}:{port}/")[0] == 0 for port in ports}
+            control("M21 the server reaches the node ports it reads", all(from_mon.values()), json.dumps(from_mon))
+            from_other = {port: other.execute(f"curl -s -k -m 4 -o /dev/null https://{ALPHA}:{port}/ || curl -s -m 4 -o /dev/null http://{ALPHA}:{port}/")[0] == 0 for port in ports}
+            verdict("M21 another fabric member reaches none of them", not any(from_other.values()), json.dumps(from_other))
+            # the certificate reads metrics and nothing else
+            cert = mon.succeed("find /run/secrets /run/secrets-for-users -name client.crt -path '*monitoring-monitoring-kube-k3s*' 2>/dev/null | sed -n 1p").strip()
+            key = cert.removesuffix("client.crt") + "client.key"
+            ca = cert.removesuffix("client.crt") + "server-ca.crt"
+
+            def api(path):
+                return mon.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' --cacert {ca} --cert {cert} --key {key} https://{ALPHA}:6443{path}").strip()
+
+            control("M22 the certificate reads the API server's /metrics, TLS verified", api("/metrics") == "200", cert)
+            refused = {path: api(path) for path in ("/api/v1/pods", "/api/v1/namespaces/kube-system/secrets", "/api/v1/nodes")}
+            verdict("M22 the certificate lists no pod, no Secret and no node", all(code == "403" for code in refused.values()), json.dumps(refused))
+            gossip = mon.succeed("ss -Htuln | grep -c ':9094 ' || true").strip()
+            fact("M23 Alertmanager opens no cluster port", gossip == "0", f"{gossip} listener(s) on 9094")
+            llmnr = {machine.name: machine.succeed("ss -Htuln | grep -c ':5355 ' || true").strip() for machine in (alpha, beta, mon, other)}
+            fact("M24 no machine answers LLMNR (N55)", all(count == "0" for count in llmnr.values()), json.dumps(llmnr))
+            print("MONITORING_TIERS_OK")
 
         with subtest("pods push to the server, through an outage of the server"):
             got = seconds_until(mon, f"curl -s -G --data-urlencode 'query=up{{cluster=\"k3s\"}}' {API}/query | jq -e '.data.result | length >= 1'", limit=240)

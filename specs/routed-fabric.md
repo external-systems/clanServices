@@ -70,8 +70,8 @@ on every member (eval).
 Fixed values, no option (D84): the IPv4 transfer pool
 `198.19.0.0/16`; the adjacency port range 10000–29999 (below the
 NodePorts); the underlay MTU 1500 when neither a netif export nor
-`underlayMtu` gives one; 1024 LoadBalancer addresses per family in the
-prefix limit (§6); the ECMP width (FRR's default, §6); the per-flow
+`underlayMtu` gives one; at most 1024 LoadBalancer addresses per
+cluster and family in the prefix limit (§6); the ECMP width (FRR's default, §6); the per-flow
 ECMP hash (§6). Every
 adjacency port is allocated, never pinned; its MTU is the smaller of
 the two ends'; its timers come from `site`. The allocated ports are
@@ -259,10 +259,14 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
 - A hard prefix limit per family on every session (DP-F5): past it FRR
   tears that session down alone and brings it back after five minutes.
   A fabric session's limit is counted from its contract (members,
-  fabric origins, one pod block per node, 1024 LoadBalancer addresses when a
-  cluster rides the fabric, a margin of 16) and rounded up to a power of
+  fabric origins, one pod block per node, the LoadBalancer addresses of
+  every cluster on the fabric, a margin of 16) and rounded up to a power of
   two, 64 at least, so a join changes no other member's configuration
-  until a step is crossed. The node's own Cilium session: 4096.
+  until a step is crossed. The LoadBalancer addresses are counted per
+  cluster: its fabric-delivered pools in the larger family, at most
+  1024 for one cluster (`lib/kube-cluster/fabric.nix` `serviceRoutes`;
+  nix-unit `test_serviceRoutesPerCluster`). The node's own Cilium
+  session: 4096.
   FRR counts accepted routes only, so a flood outside the contract is
   filtered, and a flood inside it tears the session down
   (`hostile-fabric` F32, F32b, F32c).

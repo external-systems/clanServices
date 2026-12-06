@@ -151,12 +151,14 @@
   bootstrapUnit = "${distro}-${distro}-bootstrap-apply";
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   # what a pod may reach on a node (lib/kube-cluster/firewall.nix, D76,
-  # specs/kube.md): the API on a server, nothing on an agent.
+  # specs/kube.md): the API on a server, Hubble's peer service on every
+  # node (D96: Relay runs in a pod; the server wants the group's client
+  # certificate, K29).
   # The kubelet answers the servers, Cilium's health port and the rke2
   # supervisor the members; the HAProxy fronts bind loopback.
   clusterPorts = {
-    alpha = [6443];
-    beta = [];
+    alpha = [4244 6443];
+    beta = [4244];
   };
   # the HAProxy fronts per node: the API front, and the rke2 supervisor
   # front. An rke2 agent's supervisor front has the supervisor's own port
@@ -208,6 +210,14 @@
       imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
       hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
       finalImageTag = "1.36.1";
+    };
+  # DP-K27: a pod that may set marks in its own netns (nft, NET_ADMIN)
+  forgerImage = pkgs:
+    pkgs.dockerTools.buildImage {
+      name = "forger";
+      tag = "hostile";
+      copyToRoot = [pkgs.nftables pkgs.busybox];
+      config.Entrypoint = ["/bin/sleep" "infinity"];
     };
   # a host service: answers every request with the address it came from
   whoami = pkgs:
@@ -413,10 +423,8 @@ in {
         (fixture nodeAddress.${name} {})
         (deviceLink ["${deviceAddress.${name}}/24"])
       ];
-      services.${distro}.images = [(busyboxImage pkgs)];
-      systemd.tmpfiles.rules = lib.mkIf (!k3s) [
-        "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf (busyboxImage pkgs))} - - - - ${busyboxImage pkgs}"
-      ];
+      services.${distro}.images = [(busyboxImage pkgs) (forgerImage pkgs)];
+      systemd.tmpfiles.rules = lib.mkIf (!k3s) (map (image: "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf image)} - - - - ${image}") [(busyboxImage pkgs) (forgerImage pkgs)]);
       virtualisation = {
         cores = 2;
         # rke2 nodes need at least 4 GiB (AGENTS.md rule 12)
@@ -1451,6 +1459,13 @@ in {
                 # binds loopback: K27)
                 code, _ = beta.execute(f"socat -T 3 /dev/null TCP:{fabric['alpha']['ipv4']}:9345,connect-timeout=3")
                 control("K24 a member connects to alpha:9345", code == 0, f"rc={code}")
+            # D96: Hubble's peer service answers only the group's client
+            # certificate
+            for name in ["alpha", "beta"]:
+                code, _ = beta.execute(f"{in_pod} socat -T 3 /dev/null TCP:{fabric[name]['ipv4']}:4244,connect-timeout=3")
+                control(f"K29 a pod connects to {name}:4244", code == 0, f"rc={code}")
+                code, out = beta.execute(f"{in_pod} curl -s -k -m 5 --http2 -o /dev/null -w '%{{http_code}}' https://{fabric[name]['ipv4']}:4244/observer.Observer/ServerStatus 2>&1")
+                verdict(f"K29 Hubble on {name} gives a pod without the group's client certificate no data", out.strip() == "000", f"rc={code} HTTP {out.strip()}")
             code = http_code(beta, f"https://{api_vip}:443/api/v1/namespaces/kube-system/secrets", prefix=in_pod)
             verdict("K25 the API refuses an anonymous request for secrets", code in ("401", "403"), f"HTTP {code}")
             token = alpha.succeed(f"{KUBECTL} exec hostile -- cat /var/run/secrets/kubernetes.io/serviceaccount/token").strip()
@@ -1591,6 +1606,100 @@ in {
                 "{ grep -h -o -- 'audit-log-maxbackup=[0-9]*' /var/lib/rancher/rke2/agent/pod-manifests/kube-apiserver.yaml 2>/dev/null | head -n1; } || true"
             ).split()
             fact("K54 the API server writes a metadata audit log, without the health probes, rotated", levels == ['"level":"Metadata"'] and probes == "0" and flags != [], f"{lines} lines, levels {levels}, /readyz lines {probes}, rotation {flags}")
+
+        with subtest("DP-K27: Cilium's L7 rules work through the node firewall, both families, same node and across nodes"):
+            # the server on beta, one client on each node
+            alpha.succeed(f"{KUBECTL} run l7web --labels=app=l7web --image=busybox:1.36.1 --overrides='{{\"spec\":{{\"nodeName\":\"beta\",\"terminationGracePeriodSeconds\":1}}}}' -- sh -c 'mkdir -p /www && echo ok > /www/ok && httpd -f -p 8080 -h /www'")
+            for client, node in (("l7near", "beta"), ("l7far", "alpha")):
+                alpha.succeed(f"{KUBECTL} run {client} --labels=app=l7client --image=busybox:1.36.1 --overrides='{{\"spec\":{{\"nodeName\":\"{node}\",\"terminationGracePeriodSeconds\":1}}}}' -- sleep infinity")
+            alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/l7web pod/l7near pod/l7far --timeout=30s", timeout=300)
+            web = pod_ips("l7web")
+
+            def status(client, address, path):
+                """The HTTP status line a GET from a client pod gets (empty when nothing answered)."""
+                _, out = alpha.execute(f"{kexec('default', client)} wget -S -T 5 -O /dev/null '{url(address, 8080, path)}' 2>&1")
+                found = re.findall(r"HTTP/1\.[01] ([0-9]{3})", out)
+                return found[-1] if found else ""
+
+            def http_round():
+                return {f"{client} {address} {path}": status(client, address, path) for client in ("l7near", "l7far") for address in web for path in ("/ok", "/deny")}
+
+            before = http_round()
+            control("K35 without an L7 rule the server answers both paths itself (404 for /deny)", all(code == ("200" if key.endswith("/ok") else "404") for key, code in before.items()), json.dumps(before))
+            apply_json({
+                "apiVersion": "cilium.io/v2",
+                "kind": "CiliumNetworkPolicy",
+                "metadata": {"name": "l7web", "namespace": "default"},
+                "spec": {
+                    "endpointSelector": {"matchLabels": {"app": "l7web"}},
+                    "ingress": [{
+                        "fromEndpoints": [{"matchLabels": {"app": "l7client"}}],
+                        "toPorts": [{"ports": [{"port": "8080", "protocol": "TCP"}], "rules": {"http": [{"method": "GET", "path": "/ok"}]}}],
+                    }],
+                },
+            }, "cnp-l7web")
+            # the rule reaches Envoy on beta within seconds
+            wait_for(lambda: status("l7far", web[0], "/deny") == "403", limit=120)
+            after = http_round()
+            verdict("K35 an HTTP rule: /ok answers 200 and /deny 403 from Envoy, both families, same node and across nodes", all(code == ("200" if key.endswith("/ok") else "403") for key, code in after.items()), json.dumps(after))
+
+            def lookup(client, name):
+                code, out = alpha.execute(f"timeout 15 {kexec('default', client)} nslookup {name} 2>&1")
+                return code == 0 and "Name:" in out and "Address" in out.split("Name:", 1)[1]
+
+            names = ("l7web.default.svc.cluster.local", "kubernetes.default.svc.cluster.local")
+            alpha.succeed(f"{KUBECTL} expose pod l7web --port=8080 --name=l7web")
+            control("K35 without a DNS rule both names resolve", all(lookup("l7far", name) for name in names), "")
+            apply_json({
+                "apiVersion": "cilium.io/v2",
+                "kind": "CiliumNetworkPolicy",
+                "metadata": {"name": "l7dns", "namespace": "default"},
+                "spec": {
+                    "endpointSelector": {"matchLabels": {"app": "l7client"}},
+                    "egress": [
+                        {
+                            "toEndpoints": [{"matchLabels": {"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s-app": "kube-dns"}}],
+                            "toPorts": [{"ports": [{"port": "53", "protocol": "UDP"}, {"port": "53", "protocol": "TCP"}], "rules": {"dns": [{"matchName": names[0]}]}}],
+                        },
+                        {"toEndpoints": [{"matchLabels": {"app": "l7web"}}]},
+                    ],
+                },
+            }, "cnp-l7dns")
+            wait_for(lambda: not lookup("l7far", names[1]), limit=120)
+            resolved = {f"{client} {name}": lookup(client, name) for client in ("l7near", "l7far") for name in names}
+            verdict("K35 a DNS rule: the allowed name resolves, another is refused, from both nodes", resolved == {f"{client} {name}": name == names[0] for client in ("l7near", "l7far") for name in names}, json.dumps(resolved))
+            alpha.succeed(f"{KUBECTL} delete cnp l7web l7dns --wait=true")
+            alpha.succeed(f"{KUBECTL} delete pod l7web l7near l7far --wait=false && {KUBECTL} delete service l7web")
+
+        with subtest("DP-K27: a pod that forges the proxy mark reaches no closed host port"):
+            # the namespace `trusted` enforces privileged (the Pod Security
+            # phase): a pod there may hold NET_ADMIN; baseline refuses it
+            apply_json({
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "metadata": {"name": "forger", "namespace": "trusted"},
+                "spec": {
+                    "nodeName": "beta",
+                    "terminationGracePeriodSeconds": 1,
+                    "containers": [{"name": "main", "image": "forger:hostile", "imagePullPolicy": "Never", "securityContext": {"capabilities": {"add": ["NET_ADMIN"]}}}],
+                },
+            }, "forger")
+            alpha.wait_until_succeeds(f"{KUBECTL} -n trusted wait --for=condition=Ready pod/forger --timeout=30s", timeout=300)
+            alpha.succeed(
+                kexec("trusted", "forger")
+                + " sh -c 'for family in ip ip6; do nft add table $family t && nft add chain $family t o \"{ type route hook output priority 0; }\" && nft add rule $family t o meta mark set 0x200 || exit 1; done'"
+            )
+
+            def reaches(node, family, port):
+                code, _ = alpha.execute(f"timeout 20 {kexec('trusted', 'forger')} nc -z -w 3 {fabric[node][family]} {port}")
+                return code == 0
+
+            # the kubelet answers the servers only, the operator's metrics a
+            # scraper only, etcd the servers only: never a pod
+            closed = {f"{node} {family} {port}": reaches(node, family, port) for node in ("alpha", "beta") for family in FAMILIES for port in (10250, 9963, 2379)}
+            verdict("K36 a privileged pod marking its packets 0x200 reaches no closed host port, both families, its own node and the other", not any(closed.values()), json.dumps(closed))
+            control("K36 the forger reaches the API port its pod range may reach", all(reaches("alpha", family, 6443) for family in FAMILIES), "")
+            alpha.succeed(f"{KUBECTL} -n trusted delete pod forger --wait=false")
 
         # ------------------------------------------------------------------
         # A local account without root on a node

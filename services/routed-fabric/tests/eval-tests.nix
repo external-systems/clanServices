@@ -1170,10 +1170,31 @@ in {
         warningOnly = lib.hasInfix "warning-only" spine.services.frr.config;
       };
       expected = {
-        # members, origins, pod blocks, 1024 LoadBalancer addresses and the margin
-        limits = ["2048 restart 5"];
+        # members, origins, pod blocks, 1024 LoadBalancer addresses for
+        # each of the fixture's three clusters (an IPv6 /64 pool) and the
+        # margin
+        limits = ["4096 restart 5"];
         count = 8;
         warningOnly = false;
+      };
+    };
+    # DP-F5: the LoadBalancer routes are counted per cluster: its
+    # fabric-delivered pools in the larger family, at most 1024 for one
+    # cluster
+    test_serviceRoutesPerCluster = {
+      expr = {
+        one = fabric.serviceRoutes 1024 [["172.16.1.0/24" "fd11:1::/120"]];
+        three = fabric.serviceRoutes 1024 [
+          ["172.16.1.0/24" "fd11:1::/120"]
+          ["172.16.2.0/25" "fd11:2::/64"]
+          ["172.16.3.0/26" "172.16.4.0/26" "fd11:3::/122"]
+        ];
+        none = fabric.serviceRoutes 1024 [];
+      };
+      expected = {
+        one = 256;
+        three = 256 + 1024 + 128;
+        none = 0;
       };
     };
     # R8: no maximum-paths line: FRR's default (its compile-time limit,

@@ -155,10 +155,15 @@ No session uses DelayOpen: FRR 10.7.1 aborts with it when a peer comes
 back. Every session has a hard prefix limit per family: a neighbour that
 sends more is torn down alone and comes back by itself after five
 minutes. The limit of a fabric session is counted from what the session
-may carry (members, fabric origins, one pod block per node,
-1024 LoadBalancer addresses when a cluster rides the
-fabric), rounded up to a power of two, 64 at least. The node's own
-Cilium session allows 4096.
+may carry, rounded up to a power of two, 64 at least:
+
+- the members and the fabric origins;
+- one pod block per node;
+- the LoadBalancer addresses, counted per cluster (DP-F5): the
+  addresses of each cluster's fabric-delivered pools in its larger
+  family, at most 1024 per cluster.
+
+The node's own Cilium session allows 4096.
 
 A planned restart or reboot moves traffic away first. `fabric-drain`
 stops before FRR does: it sets BGP graceful-shutdown, waits three
@@ -299,6 +304,11 @@ else `settings.underlayMtu` (1360 to 9000; for a member whose endpoint is
 a literal or comes from another service, on a cloud network of 1450),
 else 1500. No option adds a prefix to one
 adjacency (DP-F9).
+
+The pod MTU is 16 bytes under the smallest link MTU (DP-F16): link 1420,
+pod 1404. Cilium's bug cilium#49915 (drops from the device MTU − 10)
+does not hit this plan: every pod packet up to 1404 bytes crosses a
+WireGuard link in both families (probe 1206).
 
 A member consumes the others' loopbacks by pool (D77): its spines send
 it host routes out of the loopback pools, and its link contract and ACL

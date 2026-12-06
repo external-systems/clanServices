@@ -133,51 +133,20 @@ in rec {
     k8sServiceHost,
     k8sServicePort,
   }: let
+    # Only the per-cluster keys (cilium.nix perClusterPaths): every
+    # static key is the pkgs profile's, in the base manifest (D95).
     cmData = lib.mapAttrs (_: lib.mkForce) (
       {
         "cluster-name" = profile.cluster.name;
         "cluster-id" = toString profile.cluster.id;
-        "kube-proxy-replacement" = boolStr profile.kubeProxyReplacement;
-        "routing-mode" = profile.routingMode;
-        "auto-direct-node-routes" = boolStr profile.autoDirectNodeRoutes;
-        # D55: Cilium's required KPR rules use the host's nft backend.
-        "install-iptables-rules" = boolStr profile.extraConfig."install-iptables-rules";
-        # D78: source ranges guard every front of a Service
-        "bpf-lb-source-range-all-types" = boolStr profile.extraConfig."bpf-lb-source-range-all-types";
         "devices" = profile.devices;
         "direct-routing-device" = profile.nodePort.directRoutingDevice;
         "mtu" = toString profile.MTU;
-        "ipam" = profile.ipam.mode;
-        # DP-K21: LB-IPAM pools only, no Node IPAM
-        "default-lb-service-ipam" = profile.defaultLBServiceIPAM;
-        "enable-node-ipam" = boolStr profile.nodeIPAM.enabled;
-        # D9: BGP v2 control plane (locked to shared-bgp pool presence).
-        "enable-bgp-control-plane" = boolStr profile.bgpControlPlane.enabled;
-        "enable-ipv4" = boolStr profile.ipv4.enabled;
-        "enable-ipv6" = boolStr profile.ipv6.enabled;
-        "enable-ipv4-masquerade" = boolStr profile.enableIPv4Masquerade;
-        "enable-ipv6-masquerade" = boolStr profile.enableIPv6Masquerade;
-        "enable-bpf-masquerade" = boolStr profile.bpf.masquerade;
-        "enable-bpf-tproxy" = boolStr profile.bpf.tproxy;
-        # DP-F19: BPF host routing, explicit (the datapath check on every
-        # node reads back what the agent runs)
-        "enable-host-legacy-routing" = boolStr profile.bpf.hostLegacyRouting;
-        "datapath-mode" = profile.bpf.datapathMode;
-        # DP-K13: socket LB, explicit (KPR turns it on anyway)
-        "bpf-lb-sock" = boolStr profile.socketLB.enabled;
-        "enable-bandwidth-manager" = boolStr profile.bandwidthManager.enabled;
-        "enable-bbr" = boolStr (profile.bandwidthManager.enabled && profile.bandwidthManager.bbr);
-        "cni-chaining-mode" = profile.cni.chainingMode;
-        "cni-exclusive" = boolStr profile.cni.exclusive;
-        "bpf-lb-algorithm" = profile.loadBalancer.algorithm;
-        "enable-pmtu-discovery" = boolStr profile.pmtuDiscovery.enabled;
-        # D60: the ClusterMesh control plane is part of the canonical
-        # profile (clustermesh-apiserver + agents, from first boot).
-        "clustermesh-enable" = boolStr profile.clusterMesh.enable;
-        "max-connected-clusters" = toString profile.clusterMesh.maxConnectedClusters;
         # D49: the native-routing CIDRs (routing is always native, D72).
         "ipv4-native-routing-cidr" = profile.ipv4NativeRoutingCIDR;
         "ipv6-native-routing-cidr" = profile.ipv6NativeRoutingCIDR;
+        # D60: group-uniform
+        "max-connected-clusters" = toString profile.clustermesh.maxConnectedClusters;
       }
       # D69: NodePorts only on the node addresses. Unset (an empty list)
       # keeps Cilium's default: the first address of every device.
@@ -214,136 +183,26 @@ in rec {
     # The datapath forwards while an agent restarts, and FRR keeps the
     # node's routes (graceful restart).
     "apps"."v1".DaemonSet."cilium".spec.template.metadata.annotations."clan.lol/cilium-config-hash" = builtins.hashString "sha256" (builtins.toJSON cmData);
-    "apps"."v1".DaemonSet."cilium".spec.updateStrategy = lib.mkForce {
-      type = "RollingUpdate";
-      rollingUpdate.maxUnavailable = 1;
-    };
   };
 
-  # Helm-values keys the layer-2 translation supports (the full profile
-  # tree). Anything else the admin puts in cilium.helmValues cannot be
-  # expressed without re-running the chart and throws.
+  # The keys of the per-cluster profile (cilium.nix mkCiliumValues): the
+  # only Cilium values clanServices sets, and the only keys
+  # cilium.helmValues may name. Every static value is the pkgs profile's
+  # (org-pkgs pkgs/cilium/values.nix, D95), checked on the rendered
+  # ConfigMap (validateBundle); an override of it throws.
   knownProfilePaths = [
-    [
-      "cluster"
-      "name"
-    ]
-    [
-      "cluster"
-      "id"
-    ]
-    ["kubeProxyReplacement"]
+    ["cluster" "name"]
+    ["cluster" "id"]
     ["k8sServiceHost"]
     ["k8sServicePort"]
-    ["routingMode"]
-    ["autoDirectNodeRoutes"]
-    [
-      "extraConfig"
-      "install-iptables-rules"
-    ]
-    [
-      "extraConfig"
-      "bpf-lb-source-range-all-types"
-    ]
     ["ipv4NativeRoutingCIDR"]
     ["ipv6NativeRoutingCIDR"]
     ["devices"]
-    [
-      "nodePort"
-      "directRoutingDevice"
-    ]
-    [
-      "nodePort"
-      "addresses"
-    ]
+    ["nodePort" "directRoutingDevice"]
+    ["nodePort" "addresses"]
     ["MTU"]
-    [
-      "ipam"
-      "mode"
-    ]
-    ["defaultLBServiceIPAM"]
-    [
-      "nodeIPAM"
-      "enabled"
-    ]
-    [
-      "bgpControlPlane"
-      "enabled"
-    ]
-    [
-      "ipv4"
-      "enabled"
-    ]
-    [
-      "ipv6"
-      "enabled"
-    ]
-    ["enableIPv4Masquerade"]
-    ["enableIPv6Masquerade"]
-    [
-      "bpf"
-      "masquerade"
-    ]
-    [
-      "bpf"
-      "tproxy"
-    ]
-    [
-      "bpf"
-      "hostLegacyRouting"
-    ]
-    [
-      "bpf"
-      "datapathMode"
-    ]
-    [
-      "socketLB"
-      "enabled"
-    ]
-    [
-      "bandwidthManager"
-      "enabled"
-    ]
-    [
-      "bandwidthManager"
-      "bbr"
-    ]
-    [
-      "cni"
-      "chainingMode"
-    ]
-    [
-      "cni"
-      "exclusive"
-    ]
-    [
-      "operator"
-      "replicas"
-    ]
-    [
-      "gatewayAPI"
-      "enabled"
-    ]
-    [
-      "ingressController"
-      "enabled"
-    ]
-    [
-      "loadBalancer"
-      "algorithm"
-    ]
-    [
-      "pmtuDiscovery"
-      "enabled"
-    ]
-    [
-      "clusterMesh"
-      "enable"
-    ]
-    [
-      "clusterMesh"
-      "maxConnectedClusters"
-    ]
+    ["operator" "replicas"]
+    ["clustermesh" "maxConnectedClusters"]
   ];
 
   # Attr paths (dotted) present in an attrset tree.
@@ -450,13 +309,27 @@ in rec {
     # that takes source ranges
     expectedType = "LoadBalancer";
 
+    # A key the chart renders only when it is on reads as off.
+    off = key: (cmData.${key} or "false") == "false";
+    on = key: (cmData.${key} or "false") == "true";
+
+    hubbleRelay =
+      lib.findFirst (
+        o: o.kind == "Deployment" && o.metadata.name == "hubble-relay"
+      )
+      null
+      objects;
+
+    # The static profile is the pkgs profile's (D95): these checks read
+    # it back from the rendered ConfigMap, so a pkgs change that breaks a
+    # promise fails here, at eval.
     checks = [
       {
-        ok = cmData."kube-proxy-replacement" == "true" && profile.kubeProxyReplacement == true;
+        ok = on "kube-proxy-replacement";
         msg = "kube-proxy-replacement must stay enabled (KPR)";
       }
       {
-        ok = cmData."routing-mode" == "native" && profile.routingMode == "native";
+        ok = cmData."routing-mode" == "native";
         msg = "routing-mode must be native (D72)";
       }
       {
@@ -464,27 +337,27 @@ in rec {
         msg = "native-routing CIDRs must render (D49)";
       }
       {
-        ok = cmData."auto-direct-node-routes" == "false" && profile.autoDirectNodeRoutes == false;
+        ok = off "auto-direct-node-routes";
         msg = "auto-direct-node-routes=false is invariant (remote pod routes ride the transport, §6.4/D58)";
       }
       {
-        ok = cmData."install-iptables-rules" == "true";
-        msg = "install-iptables-rules=true is required by Cilium KPR/BPF masquerade (iptables-nft host, D55)";
+        ok = on "install-iptables-rules";
+        msg = "install-iptables-rules=true is required by Cilium KPR/BPF masquerade and the L7 proxy's TPROXY rules (iptables-nft, D55)";
       }
       {
-        ok = cmData."enable-host-legacy-routing" == "false";
+        ok = off "enable-host-legacy-routing";
         msg = "enable-host-legacy-routing=false: BPF host routing is the only fast path (DP-F19)";
       }
       {
-        ok = cmData."bpf-lb-sock" == "true";
+        ok = on "bpf-lb-sock";
         msg = "bpf-lb-sock=true: members and pods reach Services through connect() translation (DP-K13)";
       }
       {
-        ok = cmData."datapath-mode" == "veth" || cmData."enable-bpf-tproxy" == "false";
+        ok = cmData."datapath-mode" == "veth" || off "enable-bpf-tproxy";
         msg = "enable-bpf-tproxy must be false with datapath-mode ${cmData."datapath-mode"}: BPF TPROXY is incompatible with netkit";
       }
       {
-        ok = cmData."bpf-lb-source-range-all-types" == "true";
+        ok = on "bpf-lb-source-range-all-types";
         msg = "bpf-lb-source-range-all-types=true: a Service's source ranges guard its NodePort too (D78)";
       }
       {
@@ -493,42 +366,54 @@ in rec {
         msg = "clustermesh-apiserver Service must carry loadBalancerSourceRanges (D78)";
       }
       {
-        ok = cmData."enable-ipv4" == "true" && cmData."enable-ipv6" == "true";
+        ok = on "enable-ipv4" && on "enable-ipv6";
         msg = "dual-stack stays on (invariant 2)";
       }
       {
-        ok = cmData."cni-chaining-mode" == "none" && cmData."cni-exclusive" == "true";
-        msg = "cni.chainingMode=none + exclusive (Multus flip is a separate explicit switch)";
+        ok = (cmData."cni-chaining-mode" or "none") == "none" && on "cni-exclusive";
+        msg = "cni.chainingMode=none + exclusive";
       }
       {
-        ok = lib.elem cmData."ipam" [
-          "multi-pool"
-          "kubernetes"
-        ];
-        msg = "ipam.mode must be multi-pool or kubernetes (kubernetes = allowed explicit override, D41)";
+        ok = cmData."ipam" == "multi-pool";
+        msg = "ipam must be multi-pool (D41)";
       }
       {
-        ok = profile.gatewayAPI.enabled == false && profile.ingressController.enabled == false;
-        msg = "gatewayAPI/ingressController stay disabled (D1)";
+        ok = off "enable-gateway-api" && off "enable-ingress-controller" && off "enable-envoy-config";
+        msg = "Gateway API, the ingress controller and CiliumEnvoyConfig stay off: north-south L7 is never Cilium's (D1)";
       }
       {
-        ok = cmData."enable-node-ipam" == "false" && cmData."default-lb-service-ipam" == "lbipam";
+        # D1: L7 policy rules (HTTP, DNS) through Envoy as its own
+        # DaemonSet
+        ok = on "enable-l7-proxy" && on "external-envoy-proxy";
+        msg = "the L7 proxy stays on, with Envoy as its own DaemonSet (D1)";
+      }
+      {
+        ok = off "enable-node-ipam" && cmData."default-lb-service-ipam" == "lbipam";
         msg = "Node IPAM stays off: every LoadBalancer address comes from an LB-IPAM pool (DP-K21)";
       }
       {
-        # D41: the BGP class is the explicit-pool LB-IPAM class even when
-        # D9 renders no BGP resources.
-        ok = cmData."enable-bgp-control-plane" == "true";
+        # D41: the BGP class is the explicit-pool LB-IPAM class
+        ok = on "enable-bgp-control-plane";
         msg = "enable-bgp-control-plane=true is required to register the explicit-pool LB-IPAM class (D41)";
       }
       {
-        # D60: the ClusterMesh subsystem is part of the canonical profile.
-        ok = cmData."clustermesh-enable" == "true";
-        msg = "clustermesh-enable=true is required (ClusterMesh from first boot, D60)";
+        # D96: Hubble always on, with TLS from clan vars and redaction
+        ok =
+          on "enable-hubble"
+          && off "hubble-disable-tls"
+          && (cmData."hubble-listen-address" or "") == ":4244"
+          && on "hubble-redact-enabled"
+          && hubbleRelay != null;
+        msg = "Hubble stays on with TLS on :4244, redaction and Relay (D96)";
       }
       {
-        ok = cmData."max-connected-clusters" == toString profile.clusterMesh.maxConnectedClusters;
+        ok = cmData."max-connected-clusters" == toString profile.clustermesh.maxConnectedClusters;
         msg = "max-connected-clusters must match the mesh setting (group uniformity, D60)";
+      }
+      {
+        # the agent rolls one node at a time (specs/gateway.md §16.3)
+        ok = (agent.spec.updateStrategy.rollingUpdate.maxUnavailable or null) == 1;
+        msg = "the cilium DaemonSet must roll one node at a time (maxUnavailable 1)";
       }
       {
         # Every base-manifest image reference must survive unchanged
@@ -590,13 +475,13 @@ in rec {
       {
         ok =
           maxConnArg "--max-connected-clusters=" (apiserverArgsOf "apiserver")
-          == "--max-connected-clusters=${toString profile.clusterMesh.maxConnectedClusters}";
+          == "--max-connected-clusters=${toString profile.clustermesh.maxConnectedClusters}";
         msg = "apiserver container --max-connected-clusters must match the mesh setting (D60)";
       }
       {
         ok =
           maxConnArg "--max-connected-clusters=" (apiserverArgsOf "kvstoremesh")
-          == "--max-connected-clusters=${toString profile.clusterMesh.maxConnectedClusters}";
+          == "--max-connected-clusters=${toString profile.clustermesh.maxConnectedClusters}";
         msg = "kvstoremesh container --max-connected-clusters must match the mesh setting (D60)";
       }
     ];
@@ -1520,6 +1405,8 @@ in rec {
     refuseHelmCharts ? false,
     # DP-K24: the ports host services own on the nodes (both protocols)
     hostPorts ? [],
+    # D97: render the metrics-only role for the user `clan-monitoring`
+    metricsReader ? false,
     # DP-K25, DP-K8: the destinations toward which a pod keeps its own
     # address (the BPF ip-masq-agent's `nonMasqueradeCIDRs`): the native
     # ranges and the fabric's ranges, both families. Toward everything
@@ -1725,6 +1612,41 @@ in rec {
             };
           })
           nodeLeases
+          # D97 (tier B): the monitoring host's client certificate
+          # (`CN=clan-monitoring`, from the cluster's client CA) reads
+          # metrics only: the kubelet's `/metrics*` (nodes/metrics) and the
+          # API server's `/metrics`. No pod, Secret or node object.
+          ++ lib.optional metricsReader {
+            "rbac.authorization.k8s.io"."v1".ClusterRole."clan-metrics-reader" = {
+              metadata.labels = manifestLabels;
+              rules = [
+                {
+                  apiGroups = [""];
+                  resources = ["nodes/metrics"];
+                  verbs = ["get"];
+                }
+                {
+                  nonResourceURLs = ["/metrics"];
+                  verbs = ["get"];
+                }
+              ];
+            };
+            "rbac.authorization.k8s.io"."v1".ClusterRoleBinding."clan-metrics-reader" = {
+              metadata.labels = manifestLabels;
+              roleRef = {
+                apiGroup = "rbac.authorization.k8s.io";
+                kind = "ClusterRole";
+                name = "clan-metrics-reader";
+              };
+              subjects = [
+                {
+                  apiGroup = "rbac.authorization.k8s.io";
+                  kind = "User";
+                  name = "clan-monitoring";
+                }
+              ];
+            };
+          }
           # D78, DP-K7, DP-K17: the guard policies, also as API objects
           ++ lib.optional (guardPolicies != []) {
             ciliumClusterwideNetworkPolicies = lib.listToAttrs (map (policy: lib.nameValuePair policy.name {inherit (policy) metadata spec;}) guardPolicies);

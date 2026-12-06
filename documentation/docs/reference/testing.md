@@ -220,9 +220,10 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   read only the `node_transport` export of the instance named in
   `network.fabric` (D84); profile validation refuses another schema
   version, an empty interface set and a direct-routing device that names
-  no interface; `cilium.helmValues` that set tunnel mode or contradict
-  the derived devices/directRoutingDevice/MTU are eval negatives; the
-  Cilium MTU is the minimum interface MTU.
+  no interface; `cilium.helmValues` that name a key outside the
+  per-cluster facts (D95), or contradict the derived
+  devices/directRoutingDevice/MTU, are eval negatives; the Cilium MTU is
+  16 bytes under the minimum interface MTU (DP-F16).
 - **netif:** multi-instance and multi-link inventories, static and
   DHCP/RA addressing, on-link and policy routes, conflicting-ownership
   and duplicate-default-route eval negatives, MTU derivation, exports,
@@ -241,15 +242,33 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   0.0.0.0/0 or ::/0 on any fabric link (public traffic enters by the
   `edge` service, `<distro>-edge`); route-filter negatives; MTU/PMTU.
 - **Data plane per distro:** native pod-to-pod without any tunnel or
-  overlay on the routed-fabric profile, multi-pool remote routes, Node
-  IPAM classless Services at
-  fabric scope, ETP-Local candidates, node-bgp owner-only advertisement
+  overlay on the routed-fabric profile, multi-pool remote routes,
+  LB-IPAM pool Services at fabric scope, ETP-Local candidates, node-bgp owner-only advertisement
   and withdrawal, shared-bgp dual-stack ECMP and single-path
   withdrawal, Cilium
   `install-iptables-rules=true` through `iptables-nft`, no legacy
   iptables or kube-proxy rules, and firewall positive/negative exposure.
   Single-path checks handle Linux `ip -j`
   output instead of assuming a `nexthops` array.
+- **L7 policy (DP-K27):** `<distro>-hostile` K35: an HTTP rule answers
+  `/ok` and refuses `/deny` (403 from Envoy); a DNS rule resolves the
+  allowed name only. Both families, same node and across nodes.
+  Control: without an L7 rule both pass. K36: a privileged pod that
+  marks its packets `0x200` reaches no closed host port, on its own node
+  or the other. Control: it reaches the API port its pod range may
+  reach.
+- **Hubble (D96):** `<distro>-single` K37: Relay lists the node over
+  TLS from the group's Hubble CA; the UI answers on its ClusterIP and is
+  no other type. `<distro>-clustermesh`
+  (`<DISTRO>_CLUSTERMESH_HUBBLE_OK`): each cluster's Relay lists every
+  node of both clusters.
+- **Monitoring (D97):** `monitoring` M20: every tier A and tier B job
+  is up on every host it reads, and cAdvisor, API server, etcd, FRR,
+  WireGuard, systemd and Hubble series arrive. M21: the server reaches
+  9962, 9965, 2381, 10250 and 6443 on a node; another fabric member
+  reaches none. M22: the metrics certificate reads `/metrics` (TLS
+  verified) and lists no pod, Secret or node. M23: Alertmanager opens no
+  9094. M24: no machine answers LLMNR (N55).
 - **VIPs seen from the fabric:** a second spine outside the cluster (the
   data-plane router) sees shared-bgp ECMP over both nodes' links,
   node-bgp from its owner only, and the withdrawal when a node dies.

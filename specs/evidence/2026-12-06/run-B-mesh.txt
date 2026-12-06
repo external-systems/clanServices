@@ -1,0 +1,138 @@
+## subtest: nodes boot: ifstate, haproxy and k3s up
+## subtest: bootstrap bundles and mesh secrets applied
+## subtest: nodes Ready on both clusters
+## subtest: the agents get their cluster's admin kubeconfig
+## subtest: Cilium healthy with BGP config, advertisements and peers
+## subtest: apiserver placement: 2 replicas, one per node
+## subtest: internal-load-balancer VIPs, IPv4, ETP Local
+## subtest: VIP reachable over mTLS from every node
+## subtest: peering established on both sides
+## subtest: DP-K8: KVStoreMesh connects every replica to the peer and stays connected
+## subtest: DP-K8: the KVStoreMesh check sees a peer that is gone, and its return
+## subtest: cross-cluster pod ping over native routed paths
+## subtest: global Service merges backends from both clusters
+## subtest: ETP Local withdraws and restores the VIP's ECMP
+## subtest: H mesh-wide Hubble with one shared CA
+FINDING H cluster names: {'A': 'k3s-a', 'B': 'k3s-b'}
+FINDING H before any firewall change: cluster A's Relay lists: rc=1
+rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 10.2.208.183:80: connect: no route to host"
+command terminated with exit code 1
+
+FINDING H before any firewall change: cluster A's Relay log:
+time=2026-12-06T17:10:25.425375888Z level=info msg="Starting gRPC health server..." subsys=hubble-relay address=:4222
+time=2026-12-06T17:10:25.425742974Z level=info msg="Starting gRPC server..." subsys=hubble-relay options="{peerTarget:hubble-peer.kube-system.svc.cluster.local.:443 retryTimeout:30000000000 listenAddress::4245 healthListenAddress::4222 metricsListenAddress: log:0x311b8d70bc00 serverTLSConfig:<nil> insecureServer:true clientTLSConfig:0x311b8d7aa450 clusterName:k3s-a insecureClient:false observerOptions:[0x21c5fc0 0x21c60e0] grpcMetrics:<nil> grpcUnaryInterceptors:[0x232f360] grpcStreamInterceptors:[0x232f420]}"
+time=2026-12-06T17:10:45.439118135Z level=info msg="Failed to create peer notify client for peers change notification; will try again after the timeout has expired" subsys=hubble-relay error="rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.2.6.145:443: i/o timeout\"" connectionTimeout=30s
+
+gamma: must succeed: kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'
+gamma: (finished: must succeed: kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}', in 0.10 seconds)
+gamma # [  955.291482] k3s[1005]: E1206 17:11:23.331283    1005 conn.go:353] "Error on socket receive" err="read tcp 127.0.0.1:10250->127.0.0.1:37406: use of closed network connection"
+FINDING H before any firewall change: cluster B's Relay lists: rc=1
+rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 10.4.184.136:80: connect: no route to host"
+command terminated with exit code 1
+
+FINDING H before any firewall change: cluster B's Relay log:
+time=2026-12-06T17:10:25.348492653Z level=info msg="Starting gRPC health server..." subsys=hubble-relay address=:4222
+time=2026-12-06T17:10:25.348897732Z level=info msg="Starting gRPC server..." subsys=hubble-relay options="{peerTarget:hubble-peer.kube-system.svc.cluster.local.:443 retryTimeout:30000000000 listenAddress::4245 healthListenAddress::4222 metricsListenAddress: log:0x16dba8997b50 serverTLSConfig:<nil> insecureServer:true clientTLSConfig:0x16dba8997e50 clusterName:k3s-b insecureClient:false observerOptions:[0x21c5fc0 0x21c60e0] grpcMetrics:<nil> grpcUnaryInterceptors:[0x232f360] grpcStreamInterceptors:[0x232f420]}"
+time=2026-12-06T17:10:45.357775115Z level=info msg="Failed to create peer notify client for peers change notification; will try again after the timeout has expired" subsys=hubble-relay error="rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.4.66.158:443: i/o timeout\"" connectionTimeout=30s
+
+FINDING H 4244 accepted on every node: cluster A's Relay lists: rc=0
+NAME          STATUS      AGE     FLOWS/S   CURRENT/MAX-FLOWS
+k3s-a/alpha   Connected   1m47s   10.68     1230/4095 ( 30.04%)
+k3s-a/beta    Connected   1m34s   11.60     1173/4095 ( 28.64%)
+k3s-b/delta   Connected   1m33s   12.27     1227/4095 ( 29.96%)
+k3s-b/gamma   Connected   1m45s   10.68     1207/4095 ( 29.47%)
+
+FINDING H 4244 accepted on every node: cluster A's Relay log:
+time=2026-12-06T17:11:25.289442683Z level=info msg="Received peer change notification" subsys=hubble-relay changeNotification="name:\"k3s-b/delta\"  address:\"192.168.77.4:4244\"  type:PEER_ADDED  tls:{server_name:\"delta.k3s-b.hubble-grpc.cilium.io\"}"
+time=2026-12-06T17:11:25.290245578Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.4:4244 tls=true peer=k3s-b/delta
+time=2026-12-06T17:11:25.290656245Z level=info msg=Connected subsys=hubble-relay address=192.168.77.4:4244 tls=true peer=k3s-b/delta
+time=2026-12-06T17:11:25.290757375Z level=info msg="Received peer change notification" subsys=hubble-relay changeNotification="name:\"k3s-b/gamma\"  address:\"192.168.77.3:4244\"  type:PEER_ADDED  tls:{server_name:\"gamma.k3s-b.hubble-grpc.cilium.io\"}"
+time=2026-12-06T17:11:25.290866328Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.3:4244 tls=true peer=k3s-b/gamma
+time=2026-12-06T17:11:25.290974721Z level=info msg=Connected subsys=hubble-relay address=192.168.77.3:4244 tls=true peer=k3s-b/gamma
+time=2026-12-06T17:11:25.290800956Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.1:4244 tls=true peer=k3s-a/alpha
+time=2026-12-06T17:11:25.291084512Z level=info msg=Connected subsys=hubble-relay address=192.168.77.1:4244 tls=true peer=k3s-a/alpha
+
+gamma: must succeed: kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'
+gamma: (finished: must succeed: kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}', in 0.10 seconds)
+FINDING H 4244 accepted on every node: cluster B's Relay lists: rc=0
+NAME          STATUS      AGE     FLOWS/S   CURRENT/MAX-FLOWS
+k3s-a/alpha   Connected   1m47s   10.86     1249/4095 ( 30.50%)
+k3s-a/beta    Connected   1m35s   11.53     1178/4095 ( 28.77%)
+k3s-b/delta   Connected   1m33s   12.66     1263/4095 ( 30.84%)
+k3s-b/gamma   Connected   1m46s   10.74     1224/4095 ( 29.89%)
+
+FINDING H 4244 accepted on every node: cluster B's Relay log:
+time=2026-12-06T17:11:37.068671885Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.2:4244 tls=true peer=k3s-a/beta
+time=2026-12-06T17:11:37.068905993Z level=info msg=Connected subsys=hubble-relay address=192.168.77.2:4244 tls=true peer=k3s-a/beta
+time=2026-12-06T17:11:37.069213295Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.1:4244 tls=true peer=k3s-a/alpha
+time=2026-12-06T17:11:37.069348787Z level=info msg=Connected subsys=hubble-relay address=192.168.77.1:4244 tls=true peer=k3s-a/alpha
+time=2026-12-06T17:11:37.069454387Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.3:4244 tls=true peer=k3s-b/gamma
+time=2026-12-06T17:11:37.069511098Z level=info msg=Connected subsys=hubble-relay address=192.168.77.3:4244 tls=true peer=k3s-b/gamma
+time=2026-12-06T17:11:37.069601892Z level=info msg=Connecting subsys=hubble-relay address=192.168.77.4:4244 tls=true peer=k3s-b/delta
+time=2026-12-06T17:11:37.069667543Z level=info msg=Connected subsys=hubble-relay address=192.168.77.4:4244 tls=true peer=k3s-b/delta
+
+FINDING H who reaches alpha:4244:
+     26 IN=lxc662479382576 SRC=10.1.0.235 DST=192.168.77.1
+     12 IN=rf688b66ea1bc1a SRC=10.3.1.42 DST=192.168.77.1
+
+FINDING H who reaches beta:4244:
+     10 IN=rf66cac445797bf SRC=10.1.0.235 DST=192.168.77.2
+     13 IN=rf66cac445797bf SRC=10.3.1.42 DST=192.168.77.2
+
+FINDING H who reaches gamma:4244:
+     10 IN=rf92850ddd09860 SRC=10.1.0.235 DST=192.168.77.3
+     12 IN=rfdbe7fcd9128de SRC=10.3.1.42 DST=192.168.77.3
+
+FINDING H who reaches delta:4244:
+     14 IN=lxc62aa80d1e7c8 SRC=10.3.1.66 DST=192.168.77.4
+     24 IN=lxcb26f043923aa SRC=10.3.1.42 DST=192.168.77.4
+     11 IN=rf688b66ea1bc1a SRC=10.1.0.235 DST=192.168.77.4
+
+FINDING H flows seen through cluster A's Relay, by cluster: rc=0
+   1395 "cluster_name":"k3s-a"
+    621 "cluster_name":"k3s-b"
+
+FINDING H cluster A's UI: 200
+## subtest: M full-size pod packets over the WireGuard fabric (cilium#49915)
+FINDING M pod link MTU (mtu-a1): 26: eth0@if27: <BROADCAST,MULTICAST,NOARP,UP,LOWER_UP> mtu 1404 qdisc noqueue state UP mode DEFAULT group default qlen 1000\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff link-netnsid 0\    altname cilium_cni:eth0
+
+FINDING M fabric and Cilium device MTUs on alpha: cilium_host 1404
+cilium_net 1404
+lxc15e374944a6b 1404
+lxc4296773bafb1 1404
+lxc662479382576 1404
+lxc982b5f43996d 1404
+lxcc2674f8631e2 1404
+lxc_health 1404
+rf66cac445797bf 1420
+rf688b66ea1bc1a 1420
+rf92850ddd09860 1420
+rflod30ca7a7a3 1420
+
+FINDING M fabric and Cilium device MTUs on beta: cilium_host 1404
+cilium_net 1404
+lxc190711a601cf 1404
+lxc22ed94a0bd2e 1404
+lxc462cb46b9308 1404
+lxc736d01c72f16 1404
+lxcd90241c6ac2f 1404
+lxc_health 1404
+rf66cac445797bf 1420
+rf6f7585cef28f7 1420
+rflod30ca7a7a3 1420
+
+FINDING M mtu-a1 -> mtu-a2 IPv4, packet size (pod MTU 1404): {1204: 'LOST', 1384: 'LOST', 1393: 'LOST', 1394: 'LOST', 1403: 'LOST', 1404: 'LOST'}
+FINDING M mtu-a1 -> mtu-a2 IPv6, packet size (pod MTU 1404): {1204: 'LOST', 1384: 'LOST', 1393: 'LOST', 1394: 'LOST', 1403: 'LOST', 1404: 'LOST'}
+gamma: must succeed: kubectl get pod mtu-b1 -o jsonpath='{.status.podIPs}'
+gamma: (finished: must succeed: kubectl get pod mtu-b1 -o jsonpath='{.status.podIPs}', in 0.09 seconds)
+FINDING M mtu-a1 -> mtu-b1 IPv4, packet size (pod MTU 1404): {1204: 'LOST', 1384: 'LOST', 1393: 'LOST', 1394: 'LOST', 1403: 'LOST', 1404: 'LOST'}
+gamma: must succeed: kubectl get pod mtu-b1 -o jsonpath='{.status.podIPs}'
+gamma: (finished: must succeed: kubectl get pod mtu-b1 -o jsonpath='{.status.podIPs}', in 0.08 seconds)
+FINDING M mtu-a1 -> mtu-b1 IPv6, packet size (pod MTU 1404): {1204: 'LOST', 1384: 'LOST', 1393: 'LOST', 1394: 'LOST', 1403: 'LOST', 1404: 'LOST'}
+PROBE_MTU_OK
+PROBE_MESH_HUBBLE_OK
+SUITE END alpha: 0 daemon abort line(s)
+SUITE END beta: 0 daemon abort line(s)
+SUITE END delta: 0 daemon abort line(s)
+SUITE END gamma: 0 daemon abort line(s)
+SUITE END OK probe-mesh-hubble: verdicts judged 0, no daemon abort
