@@ -132,3 +132,77 @@ addresses; the rest on the fabric loopback.
 
 `services.prometheus.exporters.frr` (9342, reads FRR's socket through the
 `frrvty` group), `.wireguard` (9586, `CAP_NET_ADMIN`), `.systemd` (9558).
+
+## Round 2 (runs 5–8, part B)
+
+Runs: 5 (k3s, P9), 6 (k3s, P10 forged mark), 7–8 (k3s, P11 MTU; run 7's
+`-M do` pings used busybox ping and are void), B (`probe-mesh-hubble`:
+the k3s-clustermesh suite plus Hubble).
+
+### The exact proxy-mark exemption (P9)
+
+- One rule in each of `inet nixos-fw rpfilter` and `input` is enough:
+  `meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept`.
+  HTTP rule (`/ok` 200, `/deny` refused) and DNS rule (allowed name
+  resolves, other refused), both families, same node and across nodes.
+- Logged proxy-marked packets (prerouting/input): marks `0x…0200` only
+  (the port in the upper bits); `0xa00`/`0xb00` never seen. Ingress
+  redirects arrive on the fabric link (`rf…`) for a remote client and on
+  `lxc…` for a local one; DNS redirects on `lxc…`. A rule limited to pod
+  links would miss the cross-node case.
+
+### A forged mark (P10)
+
+- Pod Security `baseline` (the cluster default) refuses `NET_ADMIN`.
+- In a namespace labelled `pod-security.kubernetes.io/enforce=privileged`
+  a pod with `NET_ADMIN` marks all its packets `0x200` in its own netns.
+  The host sees `MARK=0x…0f01` (Cilium's own) on the same node and no
+  mark across nodes. Kubelet 10250 and 9963 stay closed with no
+  exemption, the narrow one and the broad one.
+
+### Availability and resources (P9)
+
+- DNS (DNS rule) while the Cilium agent on the client's node restarts:
+  2 of 275 lookups (0.2 s apart) failed.
+- HTTP (HTTP rule) while Envoy on the server's node restarts: 0 of 277
+  short requests failed.
+- RSS: cilium-agent 284–300 MB, cilium-envoy 47–51 MB (unchanged after
+  2000 L7 requests), cilium-operator 104–113 MB, hubble-relay 42 MB.
+
+### Hubble metrics (P9)
+
+- With `source_ip`/`destination_ip` in `httpV2`: 370 series, 64
+  `hubble_http*`. Workload labels only: 277 and 15 (two clients).
+
+### Tier A exporters (P9, on a fabric spine)
+
+- `prometheus-frr-exporter` (1.10.0): 98 series, BGP and BFD peers; its
+  `ospf` collector logs an error each scrape (no ospfd).
+- `prometheus-wireguard-exporter` (3.6.6): handshakes per peer; labels
+  carry the peer public key and allowed IPs.
+- `prometheus-systemd-exporter` (0.7.0): 2578 series unfiltered.
+
+### Kubelet address (P9)
+
+- `kubelet-arg address=<fabric4>`: 10250 back after 29.8 s on the
+  fabric IPv4 only (no IPv6, no loopback); `kubectl exec` to a pod on
+  that node then failed.
+
+### Mesh-wide Hubble with one CA (part B)
+
+- Without a row for 4244 neither cluster's Relay starts.
+- With 4244 accepted on every node, each cluster's Relay lists all four
+  nodes (`k3s-a/alpha`, `k3s-a/beta`, `k3s-b/gamma`, `k3s-b/delta`):
+  the peer service announces the other cluster's nodes through
+  ClusterMesh; Relay dials their fabric addresses with TLS.
+- Sources seen on 4244: the Relay pods' own addresses from both
+  clusters' pod ranges, over `lxc…` (same node) and fabric links.
+- Cluster A's Relay returned flows of both clusters (1395 `k3s-a`,
+  621 `k3s-b`); the UI answers 200.
+
+### Full-size pod packets over WireGuard (P11, cilium#49915)
+
+- Pod MTU 1404, WireGuard links 1420, `cilium_host` 1404.
+- `ping -M do` from a pod on beta to a pod on alpha: every size up to
+  1404 passes, IPv4 and IPv6; 1405 is refused. 12 MiB TCP in 0.34 s.
+  The bug (drops from the device MTU − 10) does not hit this MTU plan.
