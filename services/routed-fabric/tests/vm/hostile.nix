@@ -335,7 +335,14 @@ in {
 
 
     def frr_apply(machine, path):
-        machine.succeed(f"/etc/frr-reload.py --reload --stdout --bindir /run/current-system/sw/bin --confdir /etc/frr --rundir /var/run/frr {path} >/dev/null 2>&1")
+        """Apply a frr.conf with frr-reload, as a reload does. After it
+        applies any other file, frr-reload writes the running config over
+        /etc/frr/frr.conf: the rendered file is put back each time."""
+        machine.succeed(
+            "cp -P /etc/frr/frr.conf /tmp/frr.conf.rendered"
+            f" && {{ /etc/frr-reload.py --reload --stdout --bindir /run/current-system/sw/bin --confdir /etc/frr --rundir /var/run/frr {path} >/dev/null 2>&1; rc=$?; }}"
+            " ; rm -f /etc/frr/frr.conf && cp -P /tmp/frr.conf.rendered /etc/frr/frr.conf && exit $rc"
+        )
 
 
     def bgp_routes(machine, family, neighbor):
@@ -524,6 +531,7 @@ in {
 
         with subtest("rogue: hijacks announced in a loop while the contract changes and FRR reloads are never installed (DP-F4)"):
             conf = hub.succeed("cat /etc/frr/frr.conf")
+            hub.succeed("cp /etc/frr/frr.conf /tmp/f31.base")
             rin4 = first_group(rf"neighbor {re.escape(rogue_on_hub_link4)} route-map (\S+) in", conf)
             rin6 = first_group(rf"neighbor {re.escape(rogue_on_hub_link6)} route-map (\S+) in", conf)
             hijack4 = ["0.0.0.0/0", "10.66.0.0/16"]
@@ -554,7 +562,7 @@ in {
             rogue.succeed("vtysh " + " ".join(f"-c '{c}'" for c in announce))
             applied = 0
             for _ in range(6):
-                for path in ["/tmp/f31.changed", "/etc/frr/frr.conf"]:
+                for path in ["/tmp/f31.changed", "/tmp/f31.base"]:
                     rogue.succeed(f"vtysh -c 'clear bgp {hub_on_rogue_link4} soft out' -c 'clear bgp {hub_on_rogue_link6} soft out'")
                     frr_apply(hub, path)
                     running = hub.succeed("vtysh -c 'show running-config'")
@@ -571,7 +579,7 @@ in {
             rogue.succeed(f"vtysh -c 'clear bgp {hub_on_rogue_link4} soft out'")
             loosened = seconds_until(hub, "ip route show 10.66.0.0/16 | grep via", limit=60)
             control("F31 with the rogue's route-map entry stripped of its match line the hub installs the hijack", loosened is not None, f"after {loosened} s")
-            frr_apply(hub, "/etc/frr/frr.conf")
+            frr_apply(hub, "/tmp/f31.base")
             hub.wait_until_fails("ip route show 10.66.0.0/16 | grep via >/dev/null", timeout=60)
             withdraw = ["conf t", f"router bgp {asn['rogue']}", "address-family ipv4 unicast"]
             withdraw += [f"no network {prefix}" for prefix in hijack4] + ["exit-address-family", "address-family ipv6 unicast"]

@@ -892,7 +892,9 @@ in {
             verdict("K99 alpha forwards none of them out of an outside link", forwarded == [], f"{forwarded[:3]}")
             # the same packets on the direct path arrive: beta's capture works
             capture_start(beta, ["eth1"], echo, "k9direct")
-            router.execute("ping -c 3 -i 0.3 -W 1 192.168.1.2")
+            # five sent, three needed: the last may still sit in the
+            # capture's buffer when it stops
+            router.execute("ping -c 5 -i 0.3 -W 1 192.168.1.2")
             direct = capture_lines(beta, ["eth1"], "k9direct")
             control("K99 the same packets on the direct path arrive at beta", len(direct) >= 3, f"{len(direct)} lines")
 

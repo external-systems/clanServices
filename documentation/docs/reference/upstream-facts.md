@@ -235,6 +235,11 @@ Evidence: `specs/evidence/2026-12-01/` (`run-g.md`, `run-h.md`,
 
 ### FRR 10.7.1
 
+- `frr-reload.py --reload <file>` runs `vtysh write` after it applies
+  any file other than `<confdir>/frr.conf`: the running config replaces
+  `<confdir>/frr.conf`. A later reload of that path then applies nothing.
+  A test that applies variants restores the rendered file after each one
+  (`hostile-fabric` F31).
 - zebra reverts an outside change to a kernel next-hop group that a
   route it knows uses: `Kernel updated a nexthop group with ID (…) that
   we are still using for a route, sending it back down` (H8). No helper

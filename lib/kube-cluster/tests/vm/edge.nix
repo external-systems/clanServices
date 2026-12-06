@@ -586,6 +586,9 @@ in {
             peer = alpha.succeed(f"wg show {TUNNEL} peers").strip()
             allowed = alpha.succeed(f"wg show {TUNNEL} allowed-ips | cut -f2-").strip().replace(" ", ",")
             alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips 0.0.0.0/0,::/0")
+            # and drops its own fabric guard, which keeps fabric addresses
+            # off a link outside the fabric: what stops it must be beta
+            alpha.succeed("nft flush chain inet routed-fabric-mesh egress")
 
             def through_tunnel(address, port, scheme="http"):
                 """A request of the border itself, sent into the tunnel: (answered, curl's exit code)."""
@@ -630,6 +633,8 @@ in {
                 control("E70/E71/E72/E73 every probe of the border entered the tunnel: beta's tunnel link saw each one", all(count >= 1 for count in entered.values()), f"{entered}")
             finally:
                 alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips {allowed}")
+                border_table_back(alpha)
+                alpha.wait_until_succeeds("nft list chain inet routed-fabric-mesh egress | grep 'outside the fabric' >/dev/null", timeout=30)
                 alpha.succeed(f"{KUBECTL} delete pod plain --wait=false")
             provider.wait_until_succeeds(f"curl -s -m 3 --interface {C4} {URL4}/hostname", timeout=60)
             print("EDGE_TUNNEL_OK")
