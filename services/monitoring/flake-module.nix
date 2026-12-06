@@ -6,7 +6,25 @@
 }: let
   module = lib.modules.importApply ./default.nix {clanLib = inputs.clan-core.lib;};
   clanLib = inputs.clan-core.lib;
+  # probe-1206: throwaway probe suites (branch probes-2026-12-06), never merged.
+  probe = distro: {
+    imports = [(import ./tests/vm/probe-1206.nix {inherit distro;})];
+    clan = {
+      modules = {
+        ${distro} = self.clan.modules.${distro};
+        monitoring = module;
+      };
+      exportInterfaces = {
+        host_service = ../../lib/host-service-interface.nix;
+        node_transport = ../../lib/node-transport-interface.nix;
+        kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+      };
+    };
+  };
 in {
+  clanTests.probe-1206 = probe "k3s";
+  clanTests.probe-1206-rke2 = probe "rke2";
+
   clan.modules.monitoring = module;
 
   perSystem = _: {
