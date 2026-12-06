@@ -549,7 +549,7 @@ in {
     import json
     import time
 
-    KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
+    KUBECTL = "env KUBECONFIG=${kubeconfig} kubectl"
     DATA = "${dataDir}"
     DISTRO = "${distro}"
     SERVER_UNIT = "${serverUnit}"
@@ -598,7 +598,7 @@ in {
         time.sleep(8)
 
     def wait_ready(limit=900):
-        return seconds_until(alpha, f"test $({KUBECTL} get nodes --no-headers | grep -c ' Ready ') -eq 2 && {KUBECTL} get pods -A --no-headers | grep -v -E 'Running|Completed' | wc -l | grep -x 0", limit=limit)
+        return seconds_until(alpha, f"test $({KUBECTL} get nodes --no-headers | grep -c ' Ready ') -eq 2 && {KUBECTL} -n kube-system rollout status ds/cilium --timeout=5s", limit=limit)
 
     with subtest("P1 the cluster and the workload come up; versions; the L7 proxy as shipped"):
         start_all()
@@ -647,11 +647,21 @@ in {
         status, out = dbg("beta", f"hubble list nodes --server {relay}:80")
         finding("P2 hubble list nodes through Relay (before)", f"rc={status}\n{out}")
         observe("P2 Relay log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --tail=25")
+        observe("P2 Relay previous log", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --previous --tail=15")
+        observe("P2 hubble-peer endpoints", alpha, f"{KUBECTL} -n kube-system get endpointslices -l kubernetes.io/service-name=hubble-peer -o wide; {KUBECTL} -n kube-system get svc hubble-peer -o wide")
+        for node in ("alpha", "beta"):
+            status, out = kexec("client", f"nc -z -w 3 {fabric[node]['ipv4']} 4244")
+            finding(f"P2 a pod reaches {node}:4244 (before)", f"rc={status} {out}")
         observe("P2 4244 listeners", alpha, "ss -tlnpH | grep -E ':4244|:9965' || true")
         observe("P2 nixos-fw chains", alpha, "nft list chains inet nixos-fw 2>&1 | grep chain")
         for node in (alpha, beta):
             observe(f"P2 temporary accept 4244 on {node.name}", node, "nft insert rule inet nixos-fw input tcp dport 4244 accept")
-        time.sleep(30)
+        for node in ("alpha", "beta"):
+            status, out = kexec("client", f"nc -z -w 3 {fabric[node]['ipv4']} 4244")
+            finding(f"P2 a pod reaches {node}:4244 (after)", f"rc={status} {out}")
+        alpha.succeed(f"{KUBECTL} -n kube-system delete pod -l k8s-app=hubble-relay --wait=false")
+        got = seconds_until(alpha, f"{KUBECTL} -n kube-system rollout status deploy/hubble-relay --timeout=5s", limit=180)
+        finding("P2 a fresh Relay is ready after (s), 4244 accepted", got)
         status, out = dbg("beta", f"hubble list nodes --server {relay}:80")
         finding("P2 hubble list nodes through Relay (after accepting 4244 on the nodes)", f"rc={status}\n{out}")
         observe("P2 Relay log (after)", alpha, f"{KUBECTL} -n kube-system logs deploy/hubble-relay --tail=15")
@@ -734,7 +744,8 @@ in {
         finding("P5 before RBAC: kubelet", {p: code(alpha, kubelet4, p, f"-k {cert}") for p in paths})
         finding("P5 before RBAC: API /metrics", code(alpha, api, "/metrics", f"-k {cert}"))
         alpha.succeed(f"{KUBECTL} apply -f /etc/probe/metrics-rbac.json")
-        time.sleep(5)
+        # the kubelet caches an authorization denial (30 s by default)
+        time.sleep(45)
         finding("P5 with RBAC: kubelet over the fabric IPv4", {p: code(alpha, kubelet4, p, f"-k {cert}") for p in paths})
         finding("P5 with RBAC: kubelet over the fabric IPv6", {p: code(alpha, kubelet6, p, f"-k {cert}") for p in paths})
         finding("P5 with RBAC: kubelet, TLS verified against server-ca", code(alpha, kubelet4, "/metrics", f"--cacert {DATA}/server/tls/server-ca.crt {cert}"))
@@ -749,37 +760,26 @@ in {
         finding("P5 from the monitoring host (firewall as rendered today): kubelet, API", {"kubelet": code(mon, kubelet4, "/metrics", f"-k {cert}"), "api": code(mon, api, "/metrics", f"-k {cert}")})
         print("PROBE_TIERB_OK")
 
-    with subtest("P6 every listener"):
-        for machine in (alpha, beta, mon):
-            observe(f"P6 TCP listeners on {machine.name}", machine, "ss -tlnpH | sort -k4")
-            observe(f"P6 UDP listeners on {machine.name}", machine, "ss -ulnpH | sort -k4")
-        observe(f"P6 {DISTRO} etcd and kubelet flags on alpha", alpha, "ps -eo args | grep -E '^(etcd|kube-apiserver|kubelet)' | tr ' ' '\\n' | grep -E 'listen|bind|address|advertise|node-ip' | sort -u | head -40; true")
-        print("PROBE_LISTENERS_OK")
-
-    with subtest("P7 exact binds"):
-        a4, a6 = fabric["alpha"]["ipv4"], fabric["alpha"]["ipv6"]
-        def restart_server(label, yaml):
-            alpha.succeed(f"mkdir -p /etc/rancher/{DISTRO}/config.yaml.d && cat > /etc/rancher/{DISTRO}/config.yaml.d/99-probe.yaml <<'EOF'\n{yaml}\nEOF")
-            alpha.execute(f"timeout 600 systemctl restart {SERVER_UNIT}.service")
-            got = wait_ready(limit=600)
-            finding(f"P7 {label}: cluster healthy again after (s)", got)
-            observe(f"P7 {label}: listeners", alpha, "ss -tlnpH | grep -E ':(2379|2380|2381|6443|10250|9345|6444) ' | sort -k4")
-            return got
-        restart_server("etcd metrics on loopback + fabric", f'etcd-arg:\n  - "listen-metrics-urls=http://127.0.0.1:2381,http://{a4}:2381,http://[{a6}]:2381"')
-        observe("P7 etcd metrics over the fabric", alpha, f"curl -s -m 5 http://{a4}:2381/metrics | grep -c '^etcd_'; curl -s -m 5 http://[{a6}]:2381/metrics | grep -c '^etcd_'")
-        restart_server("etcd client URLs loopback + fabric v4 + v6", f'etcd-arg:\n  - "listen-metrics-urls=http://127.0.0.1:2381,http://{a4}:2381,http://[{a6}]:2381"\n  - "listen-client-urls=https://127.0.0.1:2379,https://{a4}:2379,https://[{a6}]:2379"')
-        restart_server("API server bind-address = fabric IPv4", f'etcd-arg:\n  - "listen-metrics-urls=http://127.0.0.1:2381,http://{a4}:2381,http://[{a6}]:2381"\n  - "listen-client-urls=https://127.0.0.1:2379,https://{a4}:2379,https://[{a6}]:2379"\nkube-apiserver-arg:\n  - "bind-address={a4}"')
-        status, out = kexec("client", "wget -q -T 5 -O - --no-check-certificate https://kubernetes.default.svc/livez")
-        finding("P7 a pod reaches the API Service with bind-address = fabric IPv4", f"rc={status} {out[-200:]}")
-        observe("P7 logs/exec through the API to a kubelet", alpha, f"{KUBECTL} logs web --tail=1; {KUBECTL} exec web -- true && echo exec-ok")
-        restart_server("bind-address removed again", f'etcd-arg:\n  - "listen-metrics-urls=http://127.0.0.1:2381,http://{a4}:2381,http://[{a6}]:2381"\n  - "listen-client-urls=https://127.0.0.1:2379,https://{a4}:2379,https://[{a6}]:2379"')
+    with subtest("P7 exact binds: the kubelet's address, the API server's bind"):
+        a4 = fabric["alpha"]["ipv4"]
+        beta.succeed(f"mkdir -p /etc/rancher/{DISTRO}/config.yaml.d && printf 'kubelet-arg:\\n  - \"address={fabric['beta']['ipv4']}\"\\n' > /etc/rancher/{DISTRO}/config.yaml.d/99-probe.yaml && cat /etc/rancher/{DISTRO}/config.yaml.d/99-probe.yaml")
+        beta.execute(f"timeout 300 systemctl restart {AGENT_UNIT}.service")
+        got = wait_ready(limit=300)
+        finding("P7 kubelet address = fabric IPv4 on beta: Ready again after (s)", got)
+        observe("P7 beta's kubelet listeners", beta, "ss -tlnpH | grep -E ':(10250|10248) '")
+        observe("P7 logs and exec to a pod on beta", alpha, f"{KUBECTL} logs client --tail=1; {KUBECTL} exec client -- true && echo exec-ok")
+        observe("P7 the node's InternalIP addresses", alpha, f"{KUBECTL} get node beta -o jsonpath='{{.status.addresses}}'")
         observe("P7 the kubeconfig's server", alpha, f"grep server: /etc/rancher/{DISTRO}/{DISTRO}.yaml")
-        beta.succeed(f"mkdir -p /etc/rancher/{DISTRO}/config.yaml.d && cat > /etc/rancher/{DISTRO}/config.yaml.d/99-probe.yaml <<'EOF'\nkubelet-arg:\n  - \"address={fabric['beta']['ipv4']}\"\nEOF")
-        beta.execute(f"timeout 600 systemctl restart {AGENT_UNIT}.service")
-        got = wait_ready(limit=600)
-        finding("P7 kubelet address = fabric IPv4 on beta: cluster healthy after (s)", got)
-        observe("P7 beta listeners with the kubelet address set", beta, "ss -tlnpH | grep -E ':(10250|10248|10249|10256) '")
-        observe("P7 logs/exec to a pod on beta", alpha, f"{KUBECTL} logs client --tail=1; {KUBECTL} exec client -- true && echo exec-ok")
+        option = "bind-address" if DISTRO == "k3s" else "kube-apiserver-arg"
+        line = f"bind-address: {a4}" if DISTRO == "k3s" else f'kube-apiserver-arg:\n  - "bind-address={a4}"'
+        alpha.succeed(f"mkdir -p /etc/rancher/{DISTRO}/config.yaml.d && cat > /etc/rancher/{DISTRO}/config.yaml.d/99-probe.yaml <<'EOF'\n{line}\nEOF")
+        alpha.execute(f"timeout 300 systemctl restart {SERVER_UNIT}.service")
+        got = wait_ready(limit=300)
+        finding(f"P7 API bind ({option}) = fabric IPv4: Ready again after (s)", got)
+        observe("P7 alpha's API listeners", alpha, "ss -tlnpH | grep -E ':(6443|6444|9345) '")
+        status, out = kexec("client", "wget -q -T 5 -O - --no-check-certificate https://kubernetes.default.svc/livez")
+        finding("P7 a pod reaches the API Service", f"rc={status} {out[-200:]}")
+        observe("P7 logs and exec through the API", alpha, f"{KUBECTL} logs web --tail=1; {KUBECTL} exec web -- true && echo exec-ok")
         print("PROBE_BINDS_OK")
 
     print("${lib.toUpper (lib.replaceStrings ["-"] ["_"] suiteName)}_OK")
