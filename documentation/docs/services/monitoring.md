@@ -19,8 +19,13 @@ inventory.instances.monitoring = {
 
 | Role | Runs | Listens on |
 |---|---|---|
-| `server` | Prometheus (remote-write receiver on), Alertmanager, Grafana | the machine's fabric loopback: 9090, 9093, 3000 |
-| `target` | the node exporter | the machine's fabric loopback: 9100 |
+| `server` | Prometheus (remote-write receiver on), Alertmanager, Grafana | the machine's fabric loopback, both families: 9090, 9093; IPv4: 3000 (Grafana binds one address) |
+| `target` | the node exporter | the machine's fabric loopback, both families: 9100 |
+
+The server scrapes the node exporter on every target and on every node
+of `clusters`, and every other `hostPorts` entry (Cilium's 9962 by
+default) on every node of `clusters` (job `host-<port>`). One server
+per machine (an eval error otherwise).
 
 Every machine of the service holds a `routed-fabric` role. Put the
 server on a fabric member that is no cluster node when least privilege

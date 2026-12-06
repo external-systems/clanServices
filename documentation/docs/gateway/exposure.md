@@ -5,7 +5,7 @@ metrics reach your monitoring cluster. Most of this page is a plan.
 
 | Part | Status |
 |---|---|
-| No inbound port on the home router by default | built, proven (`hostile-router`) |
+| No inbound port on the home router by default | built, proven (`router`, hostile phases) |
 | A port of the router itself open to the internet (`wanPorts`) | built, proven |
 | A public IPv6 address for a Service, `translated` mode (`servicePrefix`) | built, proven (`router`) |
 | The same, `literal` mode | planned |

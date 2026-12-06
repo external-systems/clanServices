@@ -44,10 +44,20 @@ inventory.instances.remote-builder = {
 | `untrusted` (default) | The instance's user is no trusted Nix user. A client may build. It may upload only paths signed by a key the server trusts (its caches, itself). It cannot put a path of its choice into the server's store. The server signs what it builds |
 | `trusted` | Every key of the instance may write any path into the server's store. It decides what every other user of that store receives. A server of a trusted instance serves no other instance (eval error) |
 
-What untrusted costs: an input the client built on its own (a
-`writeText`, a build made while the server was down) is refused. Set
-`nix.settings.max-jobs = 0` on such a client: then everything is built
-on the server.
+Which mode to pick:
+
+- `untrusted` (the default) is for CI and for machines that never build
+  locally. They set `nix.settings.max-jobs = 0`: every build runs on the
+  server.
+- An untrusted instance refuses every input a client built itself
+  (contract limit L5): a `writeText`, the files of a VM suite, a docs
+  build, anything built while the server was down. Nix does not fall
+  back to a local build: the build fails ("lacks a signature by a
+  trusted key"). A machine that builds locally and offloads cannot use
+  an untrusted instance.
+- `trusted` is for machines of one trust domain that build locally and
+  offload, such as one owner's PCs. Every key of the instance is root
+  on the server's store, so that server serves no other instance.
 
 The machine may not undo `untrusted`: a `nix.settings.trusted-users`
 with `*`, `rb-<instance>` or `@rb-<instance>`, or a sandbox other than

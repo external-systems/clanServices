@@ -42,15 +42,12 @@ in rec {
       imports = [./tests/vm/default.nix];
       clan = clan // {modules = clan.modules // {inherit (self.clan.modules) netif;};};
     };
-    # D73: a hostile actor against the guard and the link contracts
+    # D73: a hostile actor against the guard and the link contracts; D75:
+    # fail closed (a member without its guard runs no FRR, holds no BGP
+    # route, and gets the guard back; round 1205 folded
+    # `routed-fabric-fail-closed` in)
     hostile-fabric = {
       imports = [./tests/vm/hostile.nix];
-      inherit clan;
-    };
-    # D75: a member that boots without its guard runs no FRR and holds
-    # no BGP route; FRR starts by itself when the guard loads
-    routed-fabric-fail-closed = {
-      imports = [./tests/vm/fail-closed.nix];
       inherit clan;
     };
   };

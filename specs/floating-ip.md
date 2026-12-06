@@ -45,6 +45,13 @@ decides anything.
 1. A systemd daemon on every candidate.
 2. **Lock:** a Kubernetes Lease per instance. Only the holder may call
    `move`. Two holders at once cannot happen (etcd decides).
+2b. **Clocks:** every interval (debounce, backoff, verify, renew
+   deadline) is measured on the candidate's own monotonic clock. A
+   Lease is expired when this candidate has seen no change of it
+   (resource version, holder, renew time) for `duration` seconds. The
+   holder's written times are never compared with the local clock, so
+   clock skew between machines moves nothing. A candidate that just
+   started waits one `duration` before it takes a held Lease.
 3. **Health:** the node is Ready and the entry has at least one ECMP
    path in the border's edge table (a backend somewhere announces it).
    A move goes only to a border that can deliver.
@@ -62,11 +69,19 @@ decides anything.
    itself only after it verified or moved the provider (run Q7: a stale
    record caused an extra move; run Q9: 0 moves).
 5. **The provider is the truth:** read `holder` first, move only when it
-   differs.
+   differs. An unhealthy holder never moves (it only keeps the Lease
+   through `release_after`). An answer that is no `{"target": ...}`
+   object is a provider error: back off, never a crash.
 6. **Fail static:** the API or the cluster does not answer → the address
    stays where it is.
 7. **Limits:** a timeout on every provider call (the decider kills it),
-   its own rate limit under the provider's.
+   its own rate limit under the provider's. The decider tells the
+   provider its deadline (`FLOATING_IP_DEADLINE`, 3 s below the
+   timeout), so a built-in provider stops waiting on its own first.
+8. **The anchor:** a held anchor is put back every tick (`edge-entry
+   hold` is idempotent and removes stale anchors). A failed `move` of
+   one address releases the entry only when no address of the instance
+   points here.
 
 Recommended workload shape: the ingress proxy as a DaemonSet on every
 candidate, rolled with `maxSurge: 1, maxUnavailable: 0` (ETP Local has
@@ -81,10 +96,11 @@ Any executable. Credentials arrive as files named by
 | Command | Must do | Output |
 | --- | --- | --- |
 | `holder <address>` | Report who holds the address now. | stdout JSON `{"target": "<server>"}` or `{"target": null}`; exit 0 |
-| `move <address> <target>` | Point the address at that server and return when the provider reports it done. Moving to the current holder does nothing. | exit 0 = done; any other = failed |
+| `move <address> <target>` | Point the address at that server and return when the provider reports it done, or exit 75 at `$FLOATING_IP_DEADLINE` seconds (the move may still finish). Moving to the current holder does nothing. | exit 0 = done; any other = failed |
 | `check` | Credentials valid, API reachable. | exit 0 = ok |
 
-A failed or timed-out `move` means "stay put". A contract test in
+A failed or timed-out `move` means "stay put". `holder` output that is
+not such an object counts as a failure. A contract test in
 `checks` runs every command and failure case against a mock API; anyone
 writing a provider runs the same test.
 
@@ -129,7 +145,8 @@ From the official documentation (`run-q.md`, Q4):
 
 The mock (`mock_api.py`) follows these shapes; the official `hcloud` CLI
 1.70.0 lists, describes, assigns and unassigns against it. The provider
-contract test passes 26 of 26 cases for both providers.
+contract test passes every case for both providers (22, plus 6 with
+the hcloud CLI).
 
 ## 8. Not provable in VMs
 
@@ -151,7 +168,7 @@ loss; run Q). The provider's switch comes on top: Hetzner Robot takes
 | The cluster's side | The kube services read the `floating_ip` export and render, in the bundle, that ConfigMap (no data) and a Role and RoleBinding in `kube-system`: the candidate nodes may `get` and `update` exactly that object. Nobody may create one |
 | The decider's identity | The node's own kubelet identity (`system:node:<name>`). No kubeconfig is minted and no secret is added: §3's "small kubeconfig" is not needed |
 | Health (§4 item 3) | The node is Ready (the node reads its own object) and FRR holds at least one BGP route inside the entry in the border's edge table. FRR is asked, not the kernel: zebra leaves its routes in the kernel while it is stopped (found by the suite) |
-| The entry follows the provider | The border holds the entry (`edge-entry hold`) once the provider points at it, and just before its own `move`. It releases it when the lock's `placedOn` names another node. A border that cannot read the lock asks the provider itself, at most once a minute, and releases only when the provider answers and points elsewhere. Nobody answers: it stays (fail static) |
+| The entry follows the provider | The border holds the entry (`edge-entry hold`) once the provider points at it, and just before its own `move`; while it holds it, it runs `hold` again every tick (idempotent; it also removes anchor-pool addresses on `eo-hold` that are no current entry's). It releases it when the lock's `placedOn` names another node, or when a `move` failed and no address of the instance points here. A border that cannot read the lock asks the provider itself, at most once a minute, and releases only when the provider answers and no address points here. Nobody answers: it stays (fail static). The entry's anchors are in the decider's config: a deploy that moves them restarts it |
 | Credentials | A shared clan var per instance with prompts (hcloud: `token`; hrobot: `user`, `password`), handed to the provider by `LoadCredential`. `provider.credentials` names other files |
 | Programs (§6) | `floating-ip-decider`, `floating-ip-hcloud` or `floating-ip-hrobot` (one source, `providers.py`). The mock API (`mock_api.py`) is test code: the suite runs it on the provider machine and points `hcloud` at it. There is no separate `floating-ip-fake` program |
 | The pool | The cluster declares the entry's blocks as a pool with `public = true` by hand, as for every edge entry. The kube services do not derive a pool from the export |
@@ -168,7 +185,14 @@ Proofs:
 | F40 | The holder dies: the other candidate serves the address after one move |
 
 `checks.floating-ip-contract`: every command and failure case of both
-providers against the mock (26 cases).
+providers against the mock (22 cases; the provider's deadline is one).
+
+`checks.floating-ip-decider`: the decider's rules against a fake world,
+each with its control: the anchor is put back every tick; a failed move
+keeps the entry while another address points here; bad provider output
+backs off; a skewed live holder keeps the Lease and a silent one
+expires on the candidate's clock; an unhealthy holder never moves; the
+provider's deadline is below the timeout.
 
 Open: the real API calls (§8); a partition in which the old holder
 keeps its edge tunnels and reaches neither the cluster nor the provider

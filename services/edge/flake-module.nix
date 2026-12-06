@@ -11,6 +11,7 @@
     edge = ./edge-interface.nix;
     node_transport = ../../lib/node-transport-interface.nix;
     kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+    fabric_origin = ../routed-fabric/fabric-origin-interface.nix;
   };
 in {
   clan = {

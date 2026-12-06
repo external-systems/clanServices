@@ -24,7 +24,10 @@ comes from the private library.
   to turn one back on; they are day-2, and whoever installs them brings
   their own CRDs. RKE2 has no flag that switches its helm controller
   off: it is left with nothing to act on, and an admission policy
-  refuses `helm.cattle.io` objects. LoadBalancer addresses come from
+  refuses `helm.cattle.io` objects. Its cloud controller is off
+  (`disable-cloud-controller`, DP-K16): no kubelet runs with
+  `--cloud-provider=external`, and the service passes both node
+  addresses itself (`node-ip`). LoadBalancer addresses come from
   Cilium LB-IPAM pools.
   Cluster DNS (D46): the uniform clan-rendered CoreDNS from the
   bootstrap bundle serves `cluster.local` — Service pinned to the derived
@@ -48,7 +51,7 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 ## Status
 
-Proven by the suites `rke2-single`, `-join`, `-ha`, `-decider`,
+Proven by the suites `rke2-single`, `-v6only`, `-ha`, `-decider`,
 `-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
 `-clustermesh-selective`): bootstrap, `leaf`/`spine` transport, the
 generic `node_transport` profile, full and selective ClusterMesh,

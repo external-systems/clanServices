@@ -44,6 +44,11 @@ in {
             default = [];
             description = "The borders that may hold the entry.";
           };
+          anchors = mkOption {
+            type = types.listOf types.str;
+            default = [];
+            description = "The entry's anchor addresses (one per family): its holder announces them, every backend's reply table points at them.";
+          };
         };
       });
       default = {};

@@ -30,10 +30,11 @@ matrices in your GitOps repos.
   `nix flake update org-pkgs` lock refresh (then `sync-locks` in the same
   commit), not parallel packaging edits (D62, D66).
 - **Cilium upgrades after handoff.** pkgs bump → rebuild → republish →
-  GitOps applies (D40). Before the handoff the bootstrap unit re-applies the
-  bundle on every deploy that changes it and prunes its own objects that
-  left it; post adoption (`bootstrap.apply = false`) your GitOps owns the
-  bundle's lifecycle (a publish-freshness CI gate is planned).
+  GitOps applies (D40). Before the handoff the clusterInit server's
+  bootstrap unit re-applies the bundle on every deploy that changes it
+  and prunes its own objects that left it; post adoption
+  (`bootstrap.apply = false`) your GitOps owns the bundle's lifecycle (a
+  publish-freshness CI gate is planned).
 - **Cilium patch upgrades before handoff (D80).** pkgs ships
   several Cilium releases side by side. Set `cilium.version` on the
   instance (one of `lib.cilium.versions`; the default is the newest), then
@@ -47,9 +48,37 @@ matrices in your GitOps repos.
   it upgrades from the release just below the pkgs default to the
   default. When pkgs ships a new default, run the suite before you
   deploy: it then tests exactly the step you are about to take.
+- **Any bundle change: deploy the clusterInit server last.** The
+  clusterInit server is the bundle's only writer (D40). Its deploy
+  applies the new bundle, prunes what left it and stores the new guard
+  copy. Every other server only keeps the guards from that copy, so
+  deploying them first changes nothing in the cluster.
 - **Day-2 component upgrades.** Entirely your GitOps repos' concern — pin,
   review, roll out.
 - **Base upgrades preserve operator CRDs.**
+
+## The bundle writer
+
+- **Writer down** (the clusterInit server is off or broken): no bundle
+  change reaches the cluster until it is back. The guards hold: every
+  other server restores a deleted guard from the copy in
+  `kube-system/clan-guards` and proves the guards every 5 minutes.
+- **Writer lost for good**: move `clusterInit = true` to another server
+  and deploy every server, that one last.
+    - Pick a server that is a Ready etcd member now
+      (`kubectl get nodes` shows it Ready with the `etcd` role). It keeps
+      its etcd data and stays a member: `cluster-init` and a missing
+      `server:` are ignored once data exists.
+    - Never pick a server whose join failed. A failed join leaves
+      `server/db/etcd` behind; with that directory and no `server:` the
+      distro founds a second cluster.
+    - A server with no etcd data cannot take the role on a live
+      cluster: its init decider refuses to found while any member
+      remembers the cluster.
+- **Guard copy deleted** (a cluster admin removed
+  `kube-system/clan-guards`): every server's guards unit fails with
+  `GUARD COPY MISSING` until the writer applies again. Restart the
+  writer's `<distro>-<instance>-bootstrap-apply` unit to store it now.
 
 Disruptive changes — pools, CIDRs, cluster ids, CA roots, mesh membership —
 are reviewed operational changes, not incidental edits.

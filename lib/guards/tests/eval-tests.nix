@@ -166,6 +166,33 @@ in {
     };
   };
 
+  # DP-H3: a lockdown keeps the deploy path open: every port sshd
+  # listens on, also one named only in a listen address. It is no
+  # option: the deploy path is sshd's.
+  test_lockdownKeepsDeployPorts = {
+    expr = {
+      plain = base.clanServices.guards.rendered.deployPorts;
+      listen =
+        (evalWith {} {
+          services.openssh.listenAddresses = [
+            {
+              addr = "0.0.0.0";
+              port = 2200;
+            }
+            {addr = "[::]";}
+          ];
+        })
+        .clanServices
+        .guards
+        .rendered
+        .deployPorts;
+    };
+    expected = {
+      plain = [22 2222];
+      listen = [22 2222 2200];
+    };
+  };
+
   # DP-S1: with a link to filter, the unit and the tool exist, and the
   # allow sets of links that are not filtered are left out.
   test_sourceFilter = let
@@ -195,6 +222,34 @@ in {
     };
   };
 
+  # DP-K1, DP-F21: the destination guard alone (inside links, no deny
+  # set) brings the filter unit; the deny set is not required for it.
+  test_destinationGuard = let
+    config = eval {
+      sourceFilter.guard = {
+        links = ["wg0"];
+        destinations = ["10.2.0.0/16" "fd10:2::/112"];
+        sources = ["192.168.77.3/32"];
+      };
+    };
+  in {
+    expr = {
+      inherit (config.clanServices.guards.rendered.filter) guard links;
+      unit = config.systemd.services ? clan-source-filter;
+      noDenyNeeded = failed config;
+    };
+    expected = {
+      guard = {
+        links = ["wg0"];
+        destinations = ["10.2.0.0/16" "fd10:2::/112"];
+        sources = ["192.168.77.3/32"];
+      };
+      links = [];
+      unit = true;
+      noDenyNeeded = [];
+    };
+  };
+
   # Mistakes fail the evaluation.
   test_assertions = {
     expr = {
@@ -208,13 +263,11 @@ in {
         forward.groups.pods = ["lxc*"];
       });
       filterWithoutDeny = failed (eval {sourceFilter.links = ["eth1"];});
-      noDeployPort = failed (eval {lockdown.tcpPorts = [];});
       fine = failed base;
     };
     expected = {
       undefinedGroup = ["clanServices.guards: forward.allow names a group that forward.groups does not define: nowhere"];
       filterWithoutDeny = ["clanServices.guards: sourceFilter.links is set and sourceFilter.deny is empty: the filter would drop nothing"];
-      noDeployPort = ["clanServices.guards: lockdown.tcpPorts is empty: a lockdown would cut the deploy path (DP-H3)"];
       fine = [];
     };
   };

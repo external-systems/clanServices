@@ -1,5 +1,5 @@
-# Endpoint discovery from peer exports (D47/D51), one helper for netif
-# and routed-fabric: the first non-empty `peer.hosts` value that a
+# Endpoint discovery from peer exports (D47/D51) for routed-fabric's
+# `endpointSources`: the first non-empty `peer.hosts` value that a
 # machine exports under one of the ordered `endpointSources` (a service
 # and an instance). A host is a plain string or a public clan var.
 {

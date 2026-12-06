@@ -84,6 +84,10 @@ in {
       generator = base.b1.clan.core.vars.generators ? floating-ip-web-ip-credentials;
       shared = base.b1.clan.core.vars.generators.floating-ip-web-ip-credentials.share;
       robot = map (entry: builtins.head (lib.splitString ":" entry)) (unit (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1).serviceConfig.LoadCredential;
+      # a deploy that moves the entry's anchor restarts the decider (it
+      # holds the new anchor); one that changes nothing does not
+      anchorRestarts = toString (unit base.b1).restartTriggers != toString (unit (with' {instances.edge.roles.border.settings.entries.web.slot = 9;}).b1).restartTriggers;
+      sameStays = toString (unit base.b1).restartTriggers == toString (unit (with' {instances.edge.roles.border.machines.b2.settings.gateway6 = null;}).b1).restartTriggers;
     };
     expected = {
       b1 = "always";
@@ -92,6 +96,8 @@ in {
       generator = true;
       shared = true;
       robot = ["password" "user"];
+      anchorRestarts = true;
+      sameStays = true;
     };
   };
 

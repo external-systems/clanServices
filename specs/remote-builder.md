@@ -150,12 +150,20 @@ Trust:
 - A trust domain is a machine: instances on one server share one store
   and one daemon.
 - `untrusted` (default): a client cannot add a path the server does
-  not trust, so it cannot change what another client receives. Cost:
-  an input the client built itself is refused; such a client sets
-  `nix.settings.max-jobs = 0`.
-- `trusted`: every key of the instance is root on the server's store.
-  A server of a trusted instance serves no other instance (eval
-  assertion).
+  not trust, so it cannot change what another client receives.
+- Cost (contract L5): an untrusted instance refuses every input a
+  client built itself (a `writeText`, the files of a VM suite, a docs
+  build, a build made while the server was down). Nix does not fall
+  back to a local build: the offload fails ("lacks a signature by a
+  trusted key").
+- Who picks `untrusted`: CI and machines that never build locally,
+  with `nix.settings.max-jobs = 0`, so every build runs on the server.
+- Who picks `trusted`: machines of one trust domain that build locally
+  and offload (one owner's PCs). Every key of the instance is root on
+  the server's store. A server of a trusted instance serves no other
+  instance (eval assertion).
+- The default stays `untrusted`: a new instance protects the server's
+  store until its owner names the trust domain.
 - A client's signing key is never put into the server's trusted keys:
   signing is trust.
 - An untrusted instance stays untrusted: the machine's
@@ -189,7 +197,7 @@ VM suite `remote-builder` (`services/remote-builder/tests/vm/default.nix`):
 
 | Ids | Clause | What |
 | --- | --- | --- |
-| B01, B02 | DP-B2 | Builds through two instances; three sshd with three host keys; the machine sshd holds no instance key |
+| B01, B02 | DP-B2 | Builds through two instances (one client of both names the instance per build; the second build is signed by instance `two`); three sshd with three host keys; the machine sshd holds no instance key |
 | B03, B04 | DP-B2 | An instance key opens nothing on the machine sshd or on another instance; control: its own instance |
 | B05, B06 | DP-B2 | No command, no forwarding; control: a build |
 | B07, B08, B09 | DP-B4 | No password or keyboard login; a legacy key exchange, cipher and host key are refused; controls: the same client with its key and modern algorithms; every key line restricted, the unit sandboxed |
@@ -214,14 +222,19 @@ In `home`'s own PR, after this service merges:
 2. `clan vars generate` for the server (new `<instance>-signing-key`;
    the host key is reused as the instance's own) and nothing new for
    the clients.
-3. Decide the trust mode. `untrusted` (default): set
-   `nix.settings.max-jobs = 0` on the PCs, or accept that a locally
-   built input blocks an offload. `trusted`: name it, and keep the
-   server for that one instance.
-4. The CI key is off: set `ciKey.enabled` on the server (best: an
-   instance of its own for CI), or drop the CI use and delete
-   `vars/shared/<instance>-ci`. Then hand the key to CI (`README.md`,
-   "CI").
+3. Decide the trust mode (§5). home's PCs are one trust domain and
+   build locally too, so home's instance is `trusted`: every PC is root
+   on the builder's store, and the builder serves no other instance.
+   Check after the deploy, as root on a PC:
+   `nix store info --store ssh-ng://<instance>-<server>` says
+   `Trusted: 1`. An `untrusted` instance would need
+   `nix.settings.max-jobs = 0` on every PC: a locally built input
+   blocks the offload, and Nix does not fall back (L5).
+4. The CI key is off, and stays off on the trusted instance: a CI key
+   there would be root on the store the PCs use. CI gets an
+   `untrusted` instance of its own, on a machine of its own, with
+   `ciKey.enabled` and `--max-jobs 0` (`README.md`, "CI"); or drop the
+   CI use and delete `vars/shared/<instance>-ci`.
 5. Deploy the server first, then the clients. The server's machine
    sshd gets its default host keys back: who pinned the old clan key
    for `ssh <server>` (deploy `known_hosts`, the owner's own) must

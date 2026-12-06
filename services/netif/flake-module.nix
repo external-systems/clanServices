@@ -55,20 +55,8 @@ in rec {
       imports = [./tests/vm/transaction.nix];
       inherit clan;
     };
-    netif-match = {
-      imports = [./tests/vm/match.nix];
-      inherit clan;
-    };
-    netif-containers = {
-      imports = [./tests/vm/containers.nix];
-      inherit clan;
-    };
-    netif-vmhost = {
-      imports = [./tests/vm/vmhost.nix];
-      inherit clan;
-    };
-    netif-registry = {
-      imports = [./tests/vm/registry.nix];
+    netif-owners = {
+      imports = [./tests/vm/owners.nix];
       inherit clan;
     };
   };

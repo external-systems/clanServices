@@ -163,9 +163,16 @@ Cilium session allows 4096.
 A planned restart or reboot moves traffic away first. `fabric-drain`
 stops before FRR does: it sets BGP graceful-shutdown, waits three
 seconds and puts BFD admin down, so peers move to another path before
-the sessions go. A deploy only reloads FRR and drains nothing. By hand:
-`fabric-drain on`, `fabric-drain off`, `fabric-drain status`. FRR has no
-start limit, so it always comes back.
+the sessions go. A deploy only reloads FRR and drains nothing, also when
+it changes the drain unit itself (`restartIfChanged = false`: the new
+unit takes effect at the next FRR start). By hand: `fabric-drain on`,
+`fabric-drain off`, `fabric-drain status`; a hand drain lives in the
+running configuration only, so the next reload or restart of FRR lifts
+it. For maintenance that must survive deploys, set
+`settings.drained = true`: `frr.conf` then carries
+`bgp graceful-shutdown` and the BFD profiles' `shutdown`, every reload
+keeps them, and the facts show `drained`. FRR has no start limit, so it
+always comes back.
 
 Sessions use BGP graceful restart: a restart of bgpd alone, or of the
 Cilium agent, keeps the routes (60 s on the fabric, 120 s for Cilium), and
@@ -181,8 +188,14 @@ tags what it learns `no-export`,
 so it never passes routes on. Plain `bfd` accompanies each profile, site defaults stay implicit,
 and `use-underlays-nexthop-weight` is explicit, so an unchanged reload has
 an empty dry-run diff and preserves peer uptimes and the immediate RIB.
-`maximum-paths` is rendered once per address family, from
-`settings.maximumPaths`. Each distinct host set is one prefix-list that
+No `maximum-paths` line is rendered and there is no option: FRR's eBGP
+default is its compile-time limit (64). Every path already passed the
+same contract filter, so fewer paths would only cut an ECMP spread
+short, and FRR omits a default from its running config, so a rendered
+default would make every reload's diff non-empty.
+Every member hashes ECMP per flow: `fib_multipath_hash_policy = 1` for
+IPv4 and IPv6, so the flows between two addresses spread over both
+spines and each flow keeps one path. Each distinct host set is one prefix-list that
 every session carrying it shares, so `frr.conf` grows with members plus
 adjacencies, not with their product.
 
@@ -232,7 +245,7 @@ pre-start check waits up to 80 seconds for the table, then the unit
 retries. A check that failed at once would hit the unit's start limit
 and leave FRR down for good. A member that boots without its guard runs
 no routing daemon and holds no BGP route; FRR starts by itself within
-seconds of the table loading (suite `routed-fabric-fail-closed`). On a
+seconds of the table loading (suite `hostile-fabric`). On a
 running machine zebra keeps the kernel's routes while FRR waits; the
 peers withdraw theirs.
 
@@ -280,7 +293,11 @@ family. A full per-host underlay-family reachability check is planned.
 Every adjacency port is allocated from the fixed range and never pinned;
 there is no base port.
 
-The two ends of a link take the smaller underlay MTU of the two. No option adds a prefix to one
+The two ends of a link take the smaller underlay MTU of the two. A
+member's underlay MTU is its netif export's `pathMtu`, else its `mtu`,
+else `settings.underlayMtu` (1360 to 9000; for a member whose endpoint is
+a literal or comes from another service, on a cloud network of 1450),
+else 1500. No option adds a prefix to one
 adjacency (DP-F9).
 
 A member consumes the others' loopbacks by pool (D77): its spines send
@@ -326,7 +343,7 @@ endpoints.
 | --- | --- | --- |
 | `leaf`/`spine` graph, handshakes, RIB/FIB, MTU, spine HA failure and restore | proven | `routed-fabric` (`ROUTED_FABRIC_OK`) |
 | The guard: an outsider on the underlay and a rogue member | proven | `hostile-fabric` (`HOSTILE_FABRIC_OK`) |
-| A member without its guard runs no routing daemon | proven | `routed-fabric-fail-closed` |
+| A member without its guard runs no routing daemon | proven | `hostile-fabric` |
 | Native data plane and ClusterMesh on the fabric, both distros | proven | `<distro>-data-plane`, `<distro>-clustermesh*` |
 | A member join changes only its spines | built | nix-unit |
 | Per-host underlay-family reachability check | planned | none |

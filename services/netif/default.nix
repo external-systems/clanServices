@@ -9,7 +9,6 @@
   baseline = import ../../lib/sysctl-baseline.nix;
   cidrLib = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   modeScope = import ../../lib/mode-scope.nix {inherit lib;};
-  endpointSources = import ../../lib/endpoint-sources.nix {inherit lib clanLib;};
   # Is a bare address inside one of the static CIDRs of its family?
   insideStatic = address: statics:
     lib.any (static:
@@ -939,35 +938,6 @@ in {
             preferred over link addresses.
           '';
         };
-        endpointSources = mkOption {
-          type = types.listOf (
-            types.submodule {
-              options = {
-                service = mkOption {
-                  type = types.str;
-                  description = "The exporting service's manifest name.";
-                };
-                instance = mkOption {
-                  type = types.str;
-                  description = "The exporting service instance name.";
-                };
-              };
-            }
-          );
-          default = [];
-          example = [
-            {
-              service = "netif";
-              instance = "uplink-a";
-            }
-          ];
-          description = ''
-            Ordered export sources whose 'peer.hosts' values provide
-            this machine's endpoint (first match wins). Use netif peer
-            exports for automatic fabric endpoint selection with
-            explicit per-machine overrides.
-          '';
-        };
         modes = modeScope.option;
         targetHost = mkOption {
           type = types.bool;
@@ -975,8 +945,8 @@ in {
           description = ''
             Export this machine as its own clan deploy target
             (clan.core.networking.targetHost). The address resolves from
-            the explicit 'endpoint', then 'endpointSources', then the
-            first endpoint-enabled link's static address. At most one
+            the explicit 'endpoint', then the first endpoint-enabled
+            link's static address. At most one
             netif instance per machine should set this.
           '';
         };
@@ -1045,22 +1015,12 @@ in {
       instanceName,
       settings,
       machine,
-      exports,
       mkExports,
       ...
     }: let
       resolved = resolveLinks settings settings.links;
 
-      machineEndpoint =
-        if settings.endpoint != null
-        then settings.endpoint
-        else
-          endpointSources.endpointFromSources {
-            who = "netif";
-            inherit exports;
-            sources = settings.endpointSources;
-            machineName = machine.name;
-          };
+      machineEndpoint = settings.endpoint;
 
       # Endpoint-enabled links contribute their static addresses for
       # fabric endpoint discovery (routed-fabric dials these).
@@ -1078,9 +1038,9 @@ in {
         lib.optional (machineEndpoint != null) {plain = machineEndpoint;} ++ linkHosts
       );
 
-      # Deploy-target resolution: explicit endpoint, then
-      # endpointSources, then the first (alphabetical) endpoint-enabled
-      # link's static address (IPv4 preferred).
+      # Deploy-target resolution: explicit endpoint, then the first
+      # (alphabetical) endpoint-enabled link's static address (IPv4
+      # preferred).
       # The link the deploy address comes from, when netif knows it.
       deployLink =
         if machineEndpoint != null
@@ -1354,7 +1314,7 @@ in {
             }
             {
               assertion = !settings.targetHost || targetHostValue != null;
-              message = "netif/${instanceName}: machine '${machine.name}' sets 'targetHost = true' but no deploy address resolves; set 'endpoint', matching 'endpointSources', or an endpoint-enabled link with static addresses";
+              message = "netif/${instanceName}: machine '${machine.name}' sets 'targetHost = true' but no deploy address resolves; set 'endpoint' or an endpoint-enabled link with static addresses";
             }
           ]
           ++ linkAssertions instanceName machine.name settings.links resolved

@@ -12,7 +12,7 @@ words: `planned`, `built`, `proven`.
 | --- | --- | --- |
 | The forward table | A machine forwards only between declared link pairs. Default deny, both families | DP-H1, DP-K9 |
 | The source filter | On a link that carries outside senders, a packet whose source is an inside address is dropped before Cilium or netfilter sees it | DP-S1 |
-| The verifier | A missing guard table closes the machine and is put back. A missing source filter is attached again | DP-H3, DP-S5 |
+| The verifier | A missing guard table closes the machine and is put back. A missing source filter is attached again; one that cannot be attached keeps the machine closed | DP-H3, DP-S5 |
 
 - Every service adds to ONE module. It turns the module on, registers
   its guard tables, names its link groups and the pairs it forwards
@@ -36,10 +36,13 @@ words: `planned`, `built`, `proven`.
 | `sourceFilter.links` | `[]` | Exact link names the filter is attached to |
 | `sourceFilter.deny` | `[]` | CIDRs no sender on those links may claim |
 | `sourceFilter.allow.<link>` | `{}` | CIDRs that are at home on that one link and pass there |
-| `lockdown.tcpPorts` | the sshd ports | What stays open while the machine is locked down |
+
+What stays open in a lockdown is no option: every port sshd listens on
+(`services.openssh.ports` and the ports of its `listenAddresses`), the
+deploy path.
 
 Evaluation errors: a pair that names an undefined group; links to
-filter with an empty deny set; an empty `lockdown.tcpPorts`.
+filter with an empty deny set.
 
 ## 3. The forward table
 
@@ -83,6 +86,13 @@ fabric, but not the WAN to the fabric.
   build of the program replaces the old one link by link. `check` says
   whether it is first on every configured link that exists. `hits`
   prints the counters.
+- `apply` holds a lock (`/run/clan-source-filter/lock`, at most 30 s of
+  waiting): the oneshot and the verifier both run it after a deploy.
+  It first finishes what a crashed `apply` left in bpffs: a loaded
+  `next` program goes; an `old` program goes after the one in place is
+  attached on every link (or, when none is in place, the old one is put
+  back). A crash never blocks a later replacement, and no link is left
+  without a filter on the way.
 - A kube node filters every Cilium device that is no fabric link of any
   member: underlay and uplink links, a CLAT link, an edge tunnel. Its
   deny set: the transport's `insideRanges` (the fabric's address pools,
@@ -94,9 +104,12 @@ fabric, but not the WAN to the fabric.
 ## 5. The verifier and the lockdown
 
 - `clan-guard-verifier.service`: a loop, three rounds a second (the
-  filter check every third round). `Restart=always`,
-  `RestartSec=2`, no start limit. No unit is bound to
+  filter check in the first round and every third one after).
+  `Restart=always`, `RestartSec=2`, no start limit. No unit is bound to
   `nftables.service`, and sshd is never stopped.
+- Cost: one `nft list tables` a round (the tables are matched in the
+  shell); one filter check (a Python start and one `bpftool` run per
+  link) every third round.
 - A guard table is missing (nftables stopped, the ruleset flushed, one
   table deleted): the loop looks again 0.2 s later (a restart of
   nftables.service leaves no table for a moment), then loads
@@ -111,16 +124,29 @@ fabric, but not the WAN to the fabric.
   closed too.
 - The source filter is missing on a link: the loop attaches it at once
   and locks down only when that fails. (A lockdown at every new link
-  would drop BFD on the other links.)
+  would drop BFD on the other links.) The loop keeps the result of the
+  last filter check: a filter that cannot be attached keeps the lockdown
+  until a later check passes. Only then, and with every guard table
+  there, is the lockdown lifted.
+- Limit: the lockdown closes what passes netfilter: the machine's own
+  sockets and host-routed traffic. On a Cilium node, eBPF serves pods,
+  NodePorts and LoadBalancer addresses before netfilter (D69;
+  `upstream-facts.md`, Cilium 1.20.3: `cil_from_netdev` at tcx):
+  the lockdown does not close them. There the source filter itself is
+  the guard. A filter that cannot be attached leaves the node's pods,
+  NodePorts and LoadBalancer addresses open to forged inside sources
+  while the node is locked down. The lockdown still closes the host,
+  and the journal says `guard missing (source filter)`.
 - Measured (`guards`): the closed port answers 0 to 2 polls of 60 after
   a stop, a flush or a deleted table; SSH answers all the time; the
-  filter is back 0.8 s after a detach.
+  filter is back 0.8 s after a detach; a filter that cannot be attached
+  keeps the lockdown in all 40 samples of 10 s, loaded once.
 
 ## 6. Suites
 
 | Suite | Proves |
 | --- | --- |
-| `guards` | The module alone on one forwarding machine: declared pairs only (G01 to G04), no forged inside source on an outside link, both families (G10 to G13), a link's own sources on that link only (G15, G16), a detached filter back within seconds (G14), stop, flush and delete with the port closed, SSH open and sshd never restarted (G20 to G24) |
+| `guards` | The module alone on one forwarding machine: declared pairs only, every peer listening (G01 to G04), no forged inside source on an outside link, both families (G10 to G13), a link's own sources on that link only (G15, G16), a detached filter back within seconds (G14), a filter that cannot be attached keeps the lockdown, sampled for 10 s, and the lockdown lifts once it attaches (G17), two `apply` runs at once (G18), stop, flush and delete with the port closed, SSH open and sshd never restarted (G20 to G24) |
 
-The services: `<distro>-hostile`, `hostile-fabric`, `hostile-router`,
+The services: `<distro>-hostile`, `hostile-fabric`, `router` (hostile phases),
 `nat-gateway-hostile` (`specs/testing.md` §3).

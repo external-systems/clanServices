@@ -34,7 +34,7 @@ Each port is declared with `match.mac` and a short logical name (`wan`,
 `lan1`, …). IfState finds the NIC by its permanent MAC and renames it, so
 a kernel or driver change cannot swap ports. If a declared port is
 missing, `ifstate.service` fails and the journal names it. The other links
-still get their addresses, DHCP and DNS (tests `netif-match`,
+still get their addresses, DHCP and DNS (tests `netif`,
 `netif-transaction`).
 
 `mac` on the WAN link changes the address the port shows on the wire, for

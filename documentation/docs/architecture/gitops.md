@@ -10,8 +10,8 @@ the [Day-2 GitOps guide](../guides/day-2-gitops.md).
 
 The whole day-1 in-cluster surface is ONE kubenix-rendered manifest set per
 cluster — Cilium, pools, ClusterMesh config, clan CoreDNS (cluster-local),
-the admission and network policies. A systemd oneshot on the `clusterInit` machine applies it at
-every server start and again on every deploy that changes the bundle: wait
+the admission and network policies. A systemd oneshot on the `clusterInit` machine, the one
+writer, applies it at every start of that server and again on every deploy that changes the bundle: wait
 for apiserver health, apply the non-CR documents with
 `kubectl apply --server-side --force-conflicts --field-manager=clan-bootstrap`,
 wait until the Cilium CRDs are `Established`, then apply the custom
@@ -34,8 +34,17 @@ Properties of the mechanism:
   hand-made object, or one another manager owns alone, stays.
 - **Fails visibly.** Retries grow from 10 s to 2 min, at most 12 starts an
   hour; then the unit stays `failed` (`systemctl --failed`).
-- **Off-ramp.** `bootstrap.apply = false` removes the unit once your GitOps
-  owns the set. From then on nothing is applied or pruned from the host.
+- **One writer.** Only the `clusterInit` server holds the bundle. No other
+  server can write an older generation over a newer one.
+- **Guards kept from the cluster's copy.** The bundle carries
+  `kube-system/clan-guards`: every admission policy and binding and the
+  guard policies' API objects, as applied. A timer on every server
+  creates a guard that is absent from that copy, proves each policy by a
+  refused dry-run and reports every Service today's rules would not
+  admit. The writer being down stops no guard.
+- **Off-ramp.** `bootstrap.apply = false` removes both units once your
+  GitOps owns the set. From then on nothing is applied, pruned or
+  restored from the host.
 
 ## Day-2 adoption: the handoff
 

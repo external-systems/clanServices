@@ -62,8 +62,8 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G8 | proven | Dual-stack is the router's base: kea DHCPv4, CoreRAD from the delegated prefix, NAT44, IPv6 inbound dropped by default. | `router` `ROUTER_OK` |
 | G9 | planned (frozen) | IPv6-mostly (DHCP option 108, NAT64 on the router). Built: only the `pref64` advertisement. | `router` `ROUTER_RA_OK` (PREF64 only) |
 | G10 | built (part) | A ULA address that netif declares on a zone link is advertised beside the public prefix. A generated /48 as a clan var is planned. | `router` `ROUTER_RA_OK` |
-| G11 | proven | A zone is a netif zone label and one link. Per zone: `internet`, `allowTo`. Default deny between zones; replies pass. The router does not separate two hosts of one zone. An mDNS reflector is planned. Amended by G25, G29. | `router` (G11 phase); `hostile-router` R10 to R14 |
-| G12 | planned | Three classes of service: private (tailnet), public web (a tunnel from inside the cluster), direct (an open port). Built: no inbound port by default, `wanPorts`, IPv6 pinholes (G20). Not built: an IPv4 port forward, SIIT for inbound IPv4. | `hostile-router` R01 to R07 (no inbound) |
+| G11 | proven | A zone is a netif zone label and one link. Per zone: `internet`, `allowTo`. Default deny between zones; replies pass. The router does not separate two hosts of one zone. An mDNS reflector is planned. Amended by G25, G29. | `router` (G11 phase; R10 to R14) |
+| G12 | planned | Three classes of service: private (tailnet), public web (a tunnel from inside the cluster), direct (an open port). Built: no inbound port by default, `wanPorts`, IPv6 pinholes (G20). Not built: an IPv4 port forward, SIIT for inbound IPv4. | `router` R01 to R07 (no inbound) |
 | G13 | planned | The VPN control server is Headscale, a systemd service on a cloud machine with a public IPv4. Its clanService is out of scope here. | none |
 | G14 | proven (part) | CoreDNS on the router: one resolver address per zone, answered in that zone only; forwards over TLS; static records; a hosts-file blocklist. Planned: the HaGeZi package and `blocklist.tier`. The `dns64` plugin is revoked. | `router` (G14 phases) |
 | G15 | proven | CoreRAD sends router advertisements: every /64 on the link, RDNSS, DNSSL, PREF64. It does not react to a prefix change (G22 does). | `router` `ROUTER_RA_OK` |
@@ -80,9 +80,9 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G26 | proven | Each translator namespace has a default-deny table `inet guard`, loaded by the Jool unit before an instance exists. Forwarding is off there. `pool6` (gateway) and the CLAT address (client) are `unreachable` routes there. The health check reads the guard; a gateway that cannot load it withdraws its beacon. | `nat-gateway` `NAT_GATEWAY_GUARD_RESTARTS_OK`; `nat-gateway-hostile` N06, N07, N10, N11, C06, N17 |
 | G27 | proven | Policy before translation. `inet nat64` refuses, while the packet is IPv6: a destination outside `pool6`, an undeclared source, a protocol or ICMPv6 type without an IPv4 twin, a private embedded IPv4. It checks what comes back out. Eval asserts `newFlowsBurst + newFlows x 300 <= 64 436` for every limit. Jool's timeouts are pinned. | `nat-gateway-hostile` N05, N08, N09, N12 to N16; `nat-gateway-kube`; nix-unit `test_limitBound` |
 | G28 | proven | A CLAT host forwards IPv6 for its CLAT only (table `inet clat`), and between links a service declares in `clan.networkFacts.forwardLinks` or `clanServices.gateway.clat.forwardLinks` (O7). | `nat-gateway-hostile` C01 to C04, C07, C08; `k3s-clat` |
-| G29 | proven | The router's two firewalls render from one value (`offered`, per link). ICMP is accepted by type; echo over 20/s (burst 40) is dropped ahead of connection tracking. A router needs a zone. The service /64 alone runs the hook. `ifstate.service` is after `nftables.service`. | `hostile-router` R17, R19, R20; nix-unit `test_bothFirewallsAgree`, `test_wanPortsBothFirewalls`, `test_noZones` |
-| G30 | proven | The prefix hook takes a delegation only when it is global unicast, a /32 to a /64, overlaps none of the router's own prefixes; at most 8. The hook runs in a sandbox. | `hostile-router` R18; nix-unit `test_hookSandboxed` |
-| G31 | built | PD file contract (netif N16): prefixes = the delegation; an empty file = lost, retire at once; no file = no answer since boot. No file in the first 120 s of uptime keeps the stored prefix; a timer runs the hook at 125 s. | `hostile-router` R23, R24; `router` (hook phase); nix-unit `test_hookRecheckTimer`. No run is recorded in the specs |
+| G29 | proven | The router's two firewalls render from one value (`offered`, per link). ICMP is accepted by type; echo over 20/s (burst 40) is dropped ahead of connection tracking. A router needs a zone. The service /64 alone runs the hook. `ifstate.service` is after `nftables.service`. | `router` R17, R19, R20; nix-unit `test_bothFirewallsAgree`, `test_wanPortsBothFirewalls`, `test_noZones` |
+| G30 | proven | The prefix hook takes a delegation only when it is global unicast, a /32 to a /64, overlaps none of the router's own prefixes; at most 8. The hook runs in a sandbox. | `router` R18; nix-unit `test_hookSandboxed` |
+| G31 | built | PD file contract (netif N16): prefixes = the delegation; an empty file = lost, retire at once; no file = no answer since boot. No file in the first 120 s of uptime keeps the stored prefix; a timer runs the hook at 125 s. | `router` R23, R24; `router` (hook phase); nix-unit `test_hookRecheckTimer`. No run is recorded in the specs |
 | G32 | built | `zones.<z>.fabric = true` is the one option towards the fabric (§5.3). The router translates nothing towards the fabric: the zone's static networks are its fabric origin (D77). A zone host is `world` for Cilium (H21). | `router-kube` `ROUTER_KUBE_H21_OK`, `ROUTER_KUBE_DENY_OK`; nix-unit `test_fabricOrigin`, `test_fabricZoneFact`. No run is recorded in the specs. Gap X-5 |
 | G33 | built | The beacon is `<pool6>::192.0.0.170`. A DNAT in `inet nat64` turns a query to it into one for CoreDNS on `[fd64::1]:5364`. An answer proves the route to that `pool6`. The role option `address` is gone. | `nat-gateway-kube` `NAT_GATEWAY_KUBE_BEACON_OK`; `nat-gateway-hostile` N02; nix-unit `test_beaconInPool6`. No run is recorded in the specs |
 | G34 | proven | Only declared clients create translator state (DP-G1, DP-G3). The allowlist is also inside the translator namespace, in chain `clients` at prerouting -300, ahead of Jool: the gateway host's own packets, a pod's and a hostNetwork pod's never pass the host's forward chain. ICMPv6 errors pass (they open nothing). Both namespaces are born with their guard and forwarding off: `nat64-jool-born` and `clat-born` run before `ifstate.service`, IfState adopts the namespace. | `nat-gateway-hostile` N18, N19; `nat-gateway` (negative proof, both layers); nix-unit `test_namespaceAllowlist`, `test_bornGuarded` |
@@ -91,8 +91,8 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G37 | proven | A CLAT has two modes (DP-G5): the instance's gateways (the follower) and a provider's NAT64 prefix (`provider.pool6`: static, no beacon, no follower, no gateway needed). The mapped mode is dropped (owner, 2026-12-05). The IPv6-only suites run on the service's CLAT and translator. | `netif-v6only`; nix-unit `test_providerMode` |
 | G38 | proven | Path MTU discovery through both translators. (a) The gateway's host address on its translator link is `192.0.0.3`: its own "fragmentation needed" must not seem to come from the client's `192.0.0.1`. (b) The CLAT host accepts an ICMPv6 error from a /96 source that embeds a private IPv4 address (a router on the IPv4 path); it opens nothing, the host takes it only as `related`. Found in part 2 by `netif-v6only` on the service's code. | `netif-v6only` (the IPv4 hop behind NAT64 is 1400) |
 | G39 | proven | A router cannot lock out its own deploy path (DP-G7, Q5). A zone's `ssh` opens `services.openssh.ports`. The link that holds a declared deploy address must offer every sshd port: eval error. A deploy address that is no static address of the machine (a name, a DHCP address) needs `deployZone`: a zone, the WAN zone, or `"unzoned"`. clan's default host name is no declared address. | `router` `ROUTER_DEPLOY_PATH_OK`; nix-unit `test_deployPath` (9 cases) |
-| G40 | proven | A forged router advertisement on the WAN moves no zone address (DP-G8). A WAN with a DHCPv6 address takes no prefix from an advertisement (`accept_ra_pinfo = 0`, `autoconf = 0`). On every WAN that listens to advertisements the zones' static IPv6 prefixes are looked up in table 250 ahead of `main`. | `hostile-router` R25 |
-| G41 | proven | A zone host sends only with a source that is routed back to its zone link (DP-S2): `fib saddr . iif oif missing` drops in prerouting raw, ahead of connection tracking. Exempt: the unspecified address. On a router that is a kube node the shared source filter allows a fabric zone's own networks on that zone's link. | `hostile-router` R26, R13, R14 |
+| G40 | proven | A forged router advertisement on the WAN moves no zone address (DP-G8). A WAN with a DHCPv6 address takes no prefix from an advertisement (`accept_ra_pinfo = 0`, `autoconf = 0`). On every WAN that listens to advertisements the zones' static IPv6 prefixes are looked up in table 250 ahead of `main`. | `router` R25 |
+| G41 | proven | A zone host sends only with a source that is routed back to its zone link (DP-S2): `fib saddr . iif oif missing` drops in prerouting raw, ahead of connection tracking. Exempt: the unspecified address. On a router that is a kube node the shared source filter allows a fabric zone's own networks on that zone's link. | `router` R26, R13, R14 |
 | G42 | proven (k3s) | On a router that is a kube node the links of the zones with `fabric = true` are Cilium devices (DP-K23): Cilium serves a LoadBalancer address only on its devices. The router export names `fabricZones` and `offLimits` (the networks of the other zones, DP-K7). | `router-kube` `ROUTER_KUBE_GUEST_LB_OK` |
 
 ### 2.1 Other id families that code or suites cite
@@ -477,13 +477,13 @@ Testable invariants:
 | I13 | Nothing unsolicited arrives as IPv4 from `clat0` on a host socket | C02, C03 |
 | I14 | The CLAT's `pool6` is always a gateway of the inventory. Only the follower changes it | C04; `NAT_GATEWAY_FOREIGN_PREFIX_OK` |
 | I15 | The follower's move rule (§4.2) | `checks.clat-follow` |
-| I16 | From the WAN the router accepts: established, listed ICMP types, DHCP client replies, `wanPorts` | `hostile-router` R01 to R06, R17, R19 |
+| I16 | From the WAN the router accepts: established, listed ICMP types, DHCP client replies, `wanPorts` | `router` R01 to R06, R17, R19 |
 | I17 | WAN to LAN: established and `expose` pinholes only | R07, R08 |
 | I18 | Zone to zone: default deny. Zone to fabric: only with `fabric = true` | R10 to R14; `router-kube` |
 | I19 | On a router link a packet passes both firewalls, rendered from one value | R17; nix-unit `test_bothFirewallsAgree` |
 | I20 | The delegated set holds only usable prefixes, at most 8 | R18 |
 | I21 | A restart or failed run of the hook in the boot window never retires the stored prefix | R23 |
-| I22 | Links are configured after the firewall tables are loaded | `hostile-router` P5 phase |
+| I22 | Links are configured after the firewall tables are loaded | `router` (hostile probe P5 phase) |
 | I23 | A router has one zone or more | nix-unit `test_noZones` |
 | I28 | The CLAT namespace kernel never answers, forwards or delivers a packet | C06, N17 |
 | I29 | A CLAT host forwards IPv6 for its CLAT and for forward links only (O7) | C08; `k3s-clat` |
@@ -501,8 +501,7 @@ Testable invariants:
 | `nat-gateway-hostile` | G26, G27, G28 against an attacker (§8.3). Every verdict group has a positive control | `NAT_GATEWAY_HOSTILE_OK` |
 | `nat-gateway-kube` | A gateway that is a k3s node: D71 puts its uplink in `devices`; two masquerades on one public IPv4; the allowlist on a Cilium node; no NodePort on the public IPv4; the beacon inside `pool6` | `NAT_GATEWAY_KUBE_OK` |
 | `k3s-clat`, `rke2-clat` | G5 on the services: netif, `nat-gateway`, D71's rendered `devices`, a plain resolver; the guards log nothing that is CLAT traffic | `K3S_CLAT_OK`, `RKE2_CLAT_OK` |
-| `router` | G8, G10, G11, G14, G15, G20, G22: links, RAs, NAT44, default deny, per-zone resolver, the service /64, every hook phase | `ROUTER_OK` |
-| `hostile-router` | A hostile ISP, a LAN intruder, a host of another zone (§8.3) | `HOSTILE_ROUTER_OK` |
+| `router` | G8, G10, G11, G14, G15, G20, G22: links, RAs, NAT44, default deny, per-zone resolver, the service /64, every hook phase. Then, on the same boot, its hostile phases: a hostile ISP, a LAN intruder, a host of another zone (§8.3). Every verdict has a positive control | `ROUTER_OK` |
 | `router-kube` | G25, G32: a router that is a k3s node. Both firewalls loaded; the cluster up through them; NAT44 for a LAN client, a node and pods; default deny; H21 for a fabric zone; no NodePort on the WAN | `ROUTER_KUBE_OK` |
 
 ### 8.2 Suites that run on fixtures, not on the services
@@ -513,7 +512,7 @@ Fixtures (`lib/gateway/tests/vm/`) prove a mechanism, not service code.
 |---|---|---|---|
 | `gateway-wan` | `wan.nix` | netif N43 (MAC override), N44 (VLAN 0) | `GATEWAY_WAN_OK` |
 | `netif-v6only` | `v6only-host.nix`: the service CLAT in `provider` mode (G37). The provider is the service's translator (`nat64-gateway.nix`) with a DNS64 beside it | netif N45 on a provider network, on the service's code | `NETIF_V6ONLY_OK` |
-| `k3s-v6only`, `rke2-v6only` | `v6only-join.nix` | D67: the `join` contract on IPv6-only NICs behind a provider's NAT64 and DNS64 | `<DISTRO>_V6ONLY_OK` |
+| `k3s-v6only`, `rke2-v6only` | `v6only-join.nix` | D67: the join cluster (a server and an agent, the former `<distro>-join`) on IPv6-only NICs declared by netif: its netif phases (N14, N17, N6) and two machine classes (DP-K19) | `<DISTRO>_V6ONLY_OK` |
 
 ### 8.3 Hostile verdicts
 
@@ -527,12 +526,14 @@ Fixtures (`lib/gateway/tests/vm/`) prove a mechanism, not service code.
 | N16, N17 | | A full pool4 (UDP): each new flow crosses once, the beacon stays; after every attack the guards let nothing untranslated leave |
 | C01 to C04, C06, C07 | | Forged gateway sources, a rogue RA with PREF64, no CLAT instance |
 | C08 | | A second link behind a CLAT host is not reachable through it |
-| R01 to R08 | `hostile-router` | The WAN finds no port, no resolver, no LAN host; no forged home-zone source passes |
-| R10 to R14 | | A zone host reaches only what `allowTo` names; forged sources do not leave or cross |
-| R15 | | A rogue RA on a LAN link changes nothing on the router (capture control) |
+| R01 to R08 | `router` (hostile phases) | The WAN finds no port, no resolver, no LAN host; no forged home-zone source passes. Each refusal moves a drop counter of the router; controls: the declared WAN port and the service pinhole are found by the same scan, the same ping and capture work on an allowed path |
+| R10 to R14 | | A zone host reaches only what its link offers (DNS on its zone's address, the deploy port) and what `allowTo` names. R13: a forged source never leaves to the ISP, judged on the zone source check and the egress check counters (IPv4 leaves masqueraded, so a capture at the ISP alone is blind); control: the host's own sources reach the ISP on the same path. R14: the source check drops a forged other-zone source ahead of the zone rules; control: its own source passes the check and the zone rule drops it |
+| R15 | | A rogue RA on a LAN link changes nothing on the router: its routes (every table, RA-learned ones included) and addresses stay equal. Controls: the view holds the router's RA-learned WAN default; the rogue RA is captured on the router's link and a listening neighbour's view shows the rogue prefix. A rogue DHCP server has no receiver on the router: its zone links are static and run no DHCP client |
 | R17, R18 | | A declared WAN port connects, its neighbour does not; rogue delegations are refused |
 | R19, R20 | | No timestamp or redirect; an echo flood is answered at the rate only |
 | R23, R24 | | A silent DHCPv6 server at boot; a reply without a prefix |
+| R25 | | A forged on-link prefix on the WAN moves no zone route and gives the router no address (DP-G8) |
+| R26 | | A zone host that speaks with another zone's source towards the router itself is dropped at the source check (DP-S2) |
 
 ### 8.4 Static checks
 

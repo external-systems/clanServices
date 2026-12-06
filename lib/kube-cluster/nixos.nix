@@ -207,6 +207,149 @@
     };
   };
 
+  # The distro's registries.yaml (mirrors, auth, TLS). The file holds
+  # passwords, so it is written on the machine (mode 0600) from a store
+  # template without them and the password files, before the distro
+  # starts; the distro reads it only at start, so a changed template
+  # restarts it.
+  mkRegistries = {
+    pkgs,
+    namePrefix,
+    file,
+    runtimeUnit,
+    registries,
+    # host -> the password file on the machine
+    passwords,
+  }: let
+    unitName = "${namePrefix}-registries";
+    template = pkgs.writeText "${namePrefix}-registries.json" (builtins.toJSON {
+      mirrors = lib.mapAttrs (_: m:
+        {endpoint = m.endpoints;}
+        // lib.optionalAttrs (m.rewrite != {}) {inherit (m) rewrite;})
+      registries.mirrors;
+      configs =
+        lib.mapAttrs (
+          _: c:
+            lib.optionalAttrs (c.auth.username != null) {auth.username = c.auth.username;}
+            // lib.optionalAttrs (c.tls.caFile != null || c.tls.insecureSkipVerify) {
+              tls =
+                lib.optionalAttrs (c.tls.caFile != null) {ca_file = c.tls.caFile;}
+                // lib.optionalAttrs c.tls.insecureSkipVerify {insecure_skip_verify = true;};
+            }
+        )
+        registries.configs;
+    });
+  in {
+    systemd.services.${unitName} = {
+      description = "The distro's registries.yaml, with passwords from files";
+      wantedBy = [
+        "multi-user.target"
+        runtimeUnit
+      ];
+      before = [runtimeUnit];
+      restartTriggers = [template];
+      path = [pkgs.jq pkgs.coreutils];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        UMask = "0077";
+      };
+      script = ''
+        set -eu
+        out=${file}.new
+        cp ${template} "$out"
+        ${lib.concatStrings (lib.mapAttrsToList (host: path: ''
+            jq --arg host ${lib.escapeShellArg host} --rawfile password ${lib.escapeShellArg path} \
+              '.configs[$host].auth.password = ($password | rtrimstr("\n"))' "$out" > "$out.tmp"
+            mv -f "$out.tmp" "$out"
+          '')
+          passwords)}
+        chmod 0600 "$out"
+        mv -f "$out" ${file}
+      '';
+    };
+    systemd.services.${lib.removeSuffix ".service" runtimeUnit}.restartTriggers = [template];
+  };
+
+  # DP-F19, DP-K13: the datapath check on every node. Cilium falls back
+  # to legacy host routing silently when a requirement is missing, and a
+  # node then runs, slower and with every pod packet in netfilter. The
+  # check reads what the agent RUNS from its API socket on the host
+  # (`/v1/healthz`, the same data as `cilium-dbg status`; no API
+  # credential, no exec) and fails visibly when it differs from the
+  # profile: host routing BPF, socket LB on, the datapath mode, the
+  # bandwidth manager. A timer runs it a minute after boot and every
+  # five minutes. It never hangs: the agent gets `wait` seconds
+  # (`firstWait` counted from boot while the node starts), each request
+  # at most 5 s; then the unit fails with "DATAPATH CHECK FAILED" and
+  # what the agent reported. It is no unit of multi-user.target, so a
+  # slow first start of Cilium delays nothing.
+  mkDatapathCheck = {
+    pkgs,
+    namePrefix,
+    runtimeUnit,
+    # { hostRouting; socketLB; datapathMode; bandwidthManager; congestionControl; }
+    expect,
+    socket ? "/var/run/cilium/cilium.sock",
+    firstWait ? 1200,
+    wait ? 120,
+  }: let
+    unitName = "${namePrefix}-datapath-check";
+    script = pkgs.writeShellApplication {
+      name = unitName;
+      runtimeInputs = [pkgs.curl pkgs.jq pkgs.coreutils];
+      text = ''
+        uptime=$(cut -d. -f1 /proc/uptime)
+        budget=${toString wait}
+        if [ $((${toString firstWait} - uptime)) -gt "$budget" ]; then
+          budget=$((${toString firstWait} - uptime))
+        fi
+        deadline=$((SECONDS + budget))
+        status=""
+        while :; do
+          if status=$(curl -sf --max-time 5 --unix-socket ${socket} http://localhost/v1/healthz); then
+            break
+          fi
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "DATAPATH CHECK FAILED: the Cilium agent did not answer on ${socket} within ''${budget}s" >&2
+            exit 1
+          fi
+          sleep 5
+        done
+        got=$(jq -c \
+          '{hostRouting: (.routing["intra-host-routing-mode"] // "unknown"),
+            socketLB: (.["kube-proxy-replacement"].features.socketLB.enabled // false),
+            datapathMode: (.["datapath-mode"] // "unknown"),
+            bandwidthManager: (.["bandwidth-manager"].enabled // false),
+            congestionControl: (if (.["bandwidth-manager"].enabled // false) then (.["bandwidth-manager"].congestionControl // "unknown") else "none" end)}' \
+          <<<"$status")
+        want=${lib.escapeShellArg (builtins.toJSON expect)}
+        if [ "$(jq -S -c . <<<"$got")" != "$(jq -S -c . <<<"$want")" ]; then
+          echo "DATAPATH CHECK FAILED: the Cilium agent runs $got, the profile is $want (DP-F19)" >&2
+          exit 1
+        fi
+        echo "datapath ok: $got"
+      '';
+    };
+  in {
+    systemd.services.${unitName} = {
+      description = "Cilium runs the profile's datapath: BPF host routing, socket LB (DP-F19)";
+      after = [runtimeUnit];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe script;
+        TimeoutStartSec = firstWait + 60;
+      };
+    };
+    systemd.timers.${unitName} = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnUnitActiveSec = "5min";
+      };
+    };
+  };
+
   # The state beacon (SPEC.md D78, specs/kube.md): every
   # member answers one word on <node address>:<port> and closes:
   #   data    <dataDir>/server/db/etcd exists (a failed join leaves it
@@ -293,7 +436,11 @@
   #   - a drop-in present: this server is a joiner, start (probe P4: the
   #     first starts fail until HAProxy has a backend; the decider runs
   #     again at each start and never removes the drop-in);
-  #   - etcd data present: start;
+  #   - etcd data present AND the started mark (written after a good
+  #     start of this server): start. An etcd directory without the mark
+  #     is a failed join or a crash before the first good start: it proves
+  #     no cluster, so the members are asked as if it were absent (a
+  #     failed join made clusterInit must not found a second cluster);
   #   - the found marker (created by the operator who knows no cluster is
   #     alive): start once, the marker is removed;
   #   - any member answers `data` or `joined`: refuse, naming the members
@@ -313,6 +460,8 @@
     foundMark,
     # created by the operator to rejoin the live cluster
     rejoinMark,
+    # written after every good start of the server while it has etcd data
+    startedMark,
     # the drop-in that makes this server a joiner
     rejoinDropin,
     # the distro reads `cluster-init` (k3s): the drop-in turns it off
@@ -340,6 +489,7 @@
       # a live cluster
       environment = {
         INIT_GUARD_ETCD_DIR = etcdDir;
+        INIT_GUARD_STARTED = startedMark;
         INIT_GUARD_PEERS = lib.concatStringsSep " " peers;
         INIT_GUARD_BEACON_PORT = toString beaconPort;
         INIT_GUARD_FOUND = foundMark;
@@ -363,8 +513,11 @@
           if [ -e "$INIT_GUARD_REJOIN_DROPIN" ]; then
             exit 0
           fi
-          if [ -d "$INIT_GUARD_ETCD_DIR" ]; then
+          if [ -d "$INIT_GUARD_ETCD_DIR" ] && [ -e "$INIT_GUARD_STARTED" ]; then
             exit 0
+          fi
+          if [ -d "$INIT_GUARD_ETCD_DIR" ]; then
+            echo "${unitName}: $INIT_GUARD_ETCD_DIR exists, but this server never started with it ($INIT_GUARD_STARTED is missing): a failed join or a crash before the first start. Asking the members." >&2
           fi
           if [ -e "$INIT_GUARD_FOUND" ]; then
             echo "${unitName}: $INIT_GUARD_FOUND exists: founding a new cluster without the members' answers" >&2
@@ -399,6 +552,16 @@
         '';
       };
     };
+    # after a good start (the distro units are Type=notify): this
+    # server's etcd data is a cluster's. `-`: a failed write never fails
+    # the server.
+    systemd.services."${lib.removeSuffix ".service" beforeUnit}".serviceConfig.ExecStartPost = [
+      "-${pkgs.writeShellScript "${unitName}-started" ''
+        if [ -d ${lib.escapeShellArg etcdDir} ]; then
+          ${bin}/touch ${lib.escapeShellArg startedMark}
+        fi
+      ''}"
+    ];
   };
 
   # The token stamp (T4, SPEC.md D78, specs/kube.md): after a

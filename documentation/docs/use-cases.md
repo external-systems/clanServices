@@ -11,7 +11,7 @@ table with evidence and open questions is `specs/use-cases.md`.
 | 3 | **Personal devices.** Fabric clients (`client` or `admin`), switched by mode, on unknown networks | access levels, a fabric leaf in one mode, Wi-Fi | a leaf behind NAT, roaming |
 | 4 | **Steam Deck.** Gamescope by default, a developer mode with a fabric client | modes, NetworkManager, Wi-Fi | Jovian itself cannot run in a VM |
 | 5 | **Developer machines.** Gaming, developer and single-node Kubernetes modes | modes, a cluster in one mode | none |
-| 6 | **Machines beside the cluster.** Prometheus, Grafana, Headscale as plain services that scrape pods and nodes | `admin` access | a typed scrape allowance and its suite |
+| 6 | **Machines beside the cluster.** Prometheus, Grafana, Headscale as plain services: they scrape node ports, pods push to them | scrape allowances, host services, `monitoring`, `admin` access | none |
 
 The machine classes under these cases are in
 [netif: use cases](netif/use-cases.md).

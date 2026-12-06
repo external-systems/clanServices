@@ -366,6 +366,14 @@ in rec {
   # node, or hold its routes stale is a race (upstream-facts.md, FRR). A deploy reloads FRR
   # and restarts nothing (nixpkgs `reloadIfChanged`).
   #
+  # ECMP width: no `maximum-paths` line. FRR's default for eBGP is its
+  # compile-time limit (nixpkgs `numMultipath`, 64), the widest spread:
+  # every path already passed the same contract-filtered import, so a
+  # smaller number only cuts an ECMP spread short (a shared-bgp VIP
+  # announced by many nodes, D8) and protects nothing. FRR leaves a
+  # default out of its running config, so a rendered `maximum-paths 64`
+  # makes every reload's diff non-empty (routed-fabric suite, 2026-12-06).
+  #
   # `stalepath-time` is one value with the Cilium session's restart
   # time (`gracefulRestartSeconds`, SPEC.md D80): FRR drops a
   # restarting peer's routes at the smaller of the peer's advertised
@@ -378,8 +386,14 @@ in rec {
     adjacencies,
     networks ? [],
     extraConfig ? "",
-    maximumPaths ? 8,
+    drained ? false,
   }: let
+    # DP-F22 persistent drain (routed-fabric `settings.drained`): the
+    # same two steps as `fabric-drain on`, in the file, so a reload
+    # keeps them. BFD admin down is not a failure at the peer (RFC 5880
+    # AdminDown); graceful-shutdown makes every FRR peer prefer the
+    # other paths with no rule of its own.
+    bfdShutdown = lib.optionalString drained "shutdown";
     familyNetworks = byFamily networks;
     neighbors = map (adjacency: mkNeighbor {inherit adjacency localAsn;}) adjacencies;
     lists = lib.attrValues (
@@ -392,11 +406,13 @@ in rec {
     allow-reserved-ranges
     bfd
      profile site
+      ${bfdShutdown}
      !
      profile wan
       detect-multiplier 5
       receive-interval 1000
       transmit-interval 1000
+      ${bfdShutdown}
      !
     !
     ip prefix-list rf_source4 seq 5 permit any
@@ -419,6 +435,7 @@ in rec {
      bgp graceful-restart restart-time 60
      bgp graceful-restart stalepath-time ${toString gracefulRestartSeconds}
      bgp graceful-restart select-defer-time 0
+     ${lib.optionalString drained "bgp graceful-shutdown"}
      no bgp default ipv4-unicast
      bgp ebgp-requires-policy
      bgp bestpath as-path multipath-relax
@@ -426,11 +443,9 @@ in rec {
      use-underlays-nexthop-weight
      address-family ipv4 unicast
       ${lib.concatMapStringsSep "\n " (network: "network ${network}") familyNetworks.v4}
-      maximum-paths ${toString maximumPaths}
      exit-address-family
      address-family ipv6 unicast
       ${lib.concatMapStringsSep "\n " (network: "network ${network}") familyNetworks.v6}
-      maximum-paths ${toString maximumPaths}
      exit-address-family
     ${lib.concatMapStringsSep "\n" (neighbor: neighbor.text) neighbors}
     ${extraConfig}

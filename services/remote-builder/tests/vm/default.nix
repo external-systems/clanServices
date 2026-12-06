@@ -6,8 +6,10 @@
 #   loose     server of the instance `open`, which is `trusted`: the
 #             control of the forged-path attack
 #   alpha     client of `one` and `open`: the attacker
-#   beta      client of `one`: the victim
-#   gamma     client of `two`
+#   beta      client of `one` (the victim) and of `two`
+#
+# A client of two instances may take either for a build: every build of
+# the suite names its instance (`offload(..., via=...)`).
 _: {
   name = "remote-builder";
 
@@ -19,7 +21,6 @@ _: {
         alpha = {};
         beta = {};
         builder = {};
-        gamma = {};
         loose = {};
       };
       instances = {
@@ -36,7 +37,7 @@ _: {
           module.name = "remote-builder";
           module.input = "self";
           roles.server.machines.builder.settings.port = 2222;
-          roles.client.machines.gamma = {};
+          roles.client.machines.beta = {};
         };
         open = {
           module.name = "remote-builder";
@@ -50,14 +51,17 @@ _: {
 
   nodes = let
     common = {
-      virtualisation = {
-        cores = 2;
-        memorySize = 2048;
-      };
+      virtualisation.cores = 2;
       nix.settings.experimental-features = ["nix-command"];
+    };
+    # a client builds one-line derivations and evaluates a few files
+    client = {
+      imports = [common];
+      virtualisation.memorySize = 1024;
     };
     server = {lib, ...}: {
       imports = [common];
+      virtualisation.memorySize = 2048;
       # the machine's own sshd, with its own host keys
       services.openssh.enable = true;
       # as on a real fleet: Nix for root and wheel only; the instance
@@ -72,9 +76,8 @@ _: {
   in {
     builder = server;
     loose = server;
-    alpha = common;
-    beta = common;
-    gamma = common;
+    alpha = client;
+    beta = client;
   };
 
   testScript = ''
@@ -86,9 +89,12 @@ _: {
     def drv(name, script):
         return 'derivation { name = "' + name + '"; system = "x86_64-linux"; builder = "/bin/sh"; args = ["-c" "' + script + '"]; }'
 
-    def offload(machine, path):
-        """Build on the instance's servers only: (rc, said, content)."""
-        rc, out = machine.execute(f"timeout 300 nix-build --no-out-link --max-jobs 0 {path} 2>&1")
+    def offload(machine, path, via):
+        """Build on the server of the instance `via` (its alias) only:
+        (rc, said, content). The client's own line for it in
+        /etc/nix/machines, as the builders of this one build."""
+        builders = f"$(grep -F '@{via} x86_64-linux' /etc/nix/machines)"
+        rc, out = machine.execute(f"timeout 300 nix-build --no-out-link --max-jobs 0 --builders \"{builders}\" {path} 2>&1")
         content = ""
         if rc == 0:
             content = machine.execute("cat " + out.strip().splitlines()[-1])[1].strip()
@@ -106,14 +112,14 @@ _: {
 
     start_all()
     with subtest("the servers run the machine sshd and one sshd per instance"):
-        for machine in (builder, loose, alpha, beta, gamma):
+        for machine in (builder, loose, alpha, beta):
             machine.wait_for_unit("multi-user.target")
         for unit in ("sshd.service", "remote-builder-one-sshd.service", "remote-builder-two-sshd.service"):
             builder.wait_for_unit(unit)
         loose.wait_for_unit("remote-builder-open-sshd.service")
         for name in KEY:
-            KEY[name] = alpha.succeed(f"grep -h -A6 '^Host {name}-' /etc/ssh/ssh_config | awk '/IdentityFile/ {{print $2; exit}}' || true").strip() or gamma.succeed(f"grep -h -A6 '^Host {name}-' /etc/ssh/ssh_config | awk '/IdentityFile/ {{print $2; exit}}'").strip()
-        one_port, two_port = port_of(alpha, "one-builder"), port_of(gamma, "two-builder")
+            KEY[name] = alpha.succeed(f"grep -h -A6 '^Host {name}-' /etc/ssh/ssh_config | awk '/IdentityFile/ {{print $2; exit}}' || true").strip() or beta.succeed(f"grep -h -A6 '^Host {name}-' /etc/ssh/ssh_config | awk '/IdentityFile/ {{print $2; exit}}'").strip()
+        one_port, two_port = port_of(alpha, "one-builder"), port_of(beta, "two-builder")
         assert two_port == "2222" and one_port != two_port, f"ports: one {one_port}, two {two_port}"
         print_versions(builder, ["kernel"])
         observe("the builder's nix and sshd", builder, "nix --version; sshd -V")
@@ -123,11 +129,12 @@ _: {
         info = alpha.succeed("nix store info --store ssh-ng://one-builder 2>&1")
         fact("B01 a client reaches its instance, as an untrusted user", "Trusted: 0" in info, info.strip().replace("\n", " | "))
         put(alpha, "/tmp/b01.nix", drv("b01-one", "echo built-one > $out"))
-        put(gamma, "/tmp/b01.nix", drv("b01-two", "echo built-two > $out"))
-        rc, said, content = offload(alpha, "/tmp/b01.nix")
+        put(beta, "/tmp/b01.nix", drv("b01-two", "echo built-two > $out"))
+        rc, said, content = offload(alpha, "/tmp/b01.nix", via="one-builder")
         fact("B01 a build through the instance one", rc == 0 and content == "built-one", f"rc={rc} {content!r} {said}")
-        rc, said, content = offload(gamma, "/tmp/b01.nix")
-        fact("B01 a build through the instance two", rc == 0 and content == "built-two", f"rc={rc} {content!r} {said}")
+        rc, said, content = offload(beta, "/tmp/b01.nix", via="two-builder")
+        signed = beta.execute("nix path-info --sigs $(nix-instantiate --eval -E '(import /tmp/b01.nix).outPath' | tr -d '\"')")[1].strip()
+        fact("B01 a build through the instance two, signed by it", rc == 0 and content == "built-two" and "two-builder-1:" in signed, f"rc={rc} {content!r} {said}; {signed}")
 
         keys = {"machine": keyscan(alpha, "builder", 22), "one": keyscan(alpha, "builder", one_port), "two": keyscan(alpha, "builder", two_port)}
         machine_keys = builder.succeed("sshd -T 2>/dev/null | grep -i '^hostkey '")
@@ -153,7 +160,7 @@ _: {
         refused = alpha.execute("cat /tmp/forward.err")[1].strip()
         verdict("B06 the instance sshd forwards no port", "SSH-" not in banner and "prohibited" in refused, f"through the forward: {banner!r}; ssh said {refused[-120:]!r}")
         put(alpha, "/tmp/b05.nix", drv("b05", "echo still-builds > $out"))
-        rc, said, content = offload(alpha, "/tmp/b05.nix")
+        rc, said, content = offload(alpha, "/tmp/b05.nix", via="one-builder")
         control("B05/B06 the same connection serves a build", rc == 0 and content == "still-builds", f"rc={rc} {said}")
         print("REMOTE_BUILDER_OWN_SSHD_OK")
 
@@ -202,7 +209,7 @@ _: {
         path, out = forged("u")
         rc, said = alpha.execute(f"nix copy --no-check-sigs --store 'local?root=/tmp/evil-u' --to ssh-ng://one-builder {out} 2>&1")
         held = builder.execute(f"cat {out}")[1].strip()
-        rc_beta, said_beta, received = offload(beta, path)
+        rc_beta, said_beta, received = offload(beta, path, via="one-builder")
         verdict("B10 a forged output path is refused; the other client receives the honest build", rc != 0 and held != "EVIL" and rc_beta == 0 and received == "GOOD", f"copy rc={rc} {said.strip()[-160:]!r}; the builder holds {held!r}; beta received {received!r} ({said_beta[-120:]})")
 
         # the attack is real: a trusted instance takes the forged path
@@ -219,11 +226,11 @@ _: {
         shown = builder.succeed("systemctl show nix-daemon.service -p Slice --value; systemctl show remote-builder.slice -p CPUWeight -p MemoryMax").split()
         fact("B20 every build runs in the slice, which has a CPU weight and a memory limit", shown[0] == "remote-builder.slice" and "CPUWeight=20" in shown and "MemoryMax=314572800" in shown, f"{shown}")
         put(alpha, "/tmp/hog.nix", drv("hog", "x=aaaaaaaaaaaaaaaa; while :; do x=$x$x; done"))
-        rc, said, _ = offload(alpha, "/tmp/hog.nix")
+        rc, said, _ = offload(alpha, "/tmp/hog.nix", via="one-builder")
         state = builder.succeed("systemctl is-active nix-daemon.socket remote-builder-one-sshd.service remote-builder-two-sshd.service sshd.service | tr '\\n' ' '").strip()
         verdict("B21 a build that eats memory is killed alone: the daemon and every sshd stay up", rc != 0 and state == "active active active active", f"hog rc={rc} {said[-200:]!r}; units: {state}")
         put(alpha, "/tmp/after.nix", drv("after-hog", "echo alive > $out"))
-        rc, said, content = offload(alpha, "/tmp/after.nix")
+        rc, said, content = offload(alpha, "/tmp/after.nix", via="one-builder")
         control("B21 the next build works", rc == 0 and content == "alive", f"rc={rc} {said}")
         lines = [line for line in alpha.succeed("cat /etc/nix/machines").splitlines() if "one-builder" in line]
         native = [line for line in lines if "x86_64-linux" in line]

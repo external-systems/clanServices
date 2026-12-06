@@ -137,6 +137,68 @@
         )
         for m in machines:
             m.wait_until_succeeds("cilium status", timeout=300)
+
+    # --- DP-K10: the writer is lost ---------------------------------------
+    # One writer: only the clusterInit server holds the bundle and its
+    # apply unit. Every server runs the guards keeper, which restores an
+    # absent guard from the copy the writer stored in the cluster. With
+    # the writer gone, a guard deleted by a cluster admin comes back from
+    # another server.
+    with subtest("the writer is lost: another server's keeper restores deleted guards from the stored copy (DP-K10)"):
+        keeper = "${distro}-${distro}-guards"
+        apply_unit = "${distro}-${distro}-bootstrap-apply"
+        bundle_file = "/etc/clan-bootstrap/${distro}/bundle.yaml"
+        holders = {
+            m.name: (
+                m.execute(f"test -e {bundle_file}")[0] == 0,
+                m.execute(f"systemctl cat {apply_unit}.service >/dev/null 2>&1")[0] == 0,
+                m.execute(f"systemctl cat {keeper}.service >/dev/null 2>&1")[0] == 0,
+            )
+            for m in machines
+        }
+        fact(
+            "K88 only the init server holds the bundle and its apply unit; every server runs the guards keeper",
+            holders == {"alpha": (True, True, True), "beta": (False, False, True), "gamma": (False, False, True)},
+            f"(bundle, apply unit, keeper): {holders}",
+        )
+        alpha.wait_until_succeeds(f"systemctl show -p Result --value {apply_unit} | grep '^success$' >/dev/null", timeout=600)
+        for m in machines:
+            ok = False
+            try:
+                m.wait_until_succeeds(f"systemctl start {keeper}.service", timeout=120)
+                ok = True
+            except Exception:
+                pass
+            fact(f"K89 the guards keeper of {m.name} passes", ok, m.execute(f"journalctl -u {keeper} --no-pager -o cat | tail -n 10")[1][-500:])
+
+        # the writer crashes and stays down
+        alpha.crash()
+        beta.wait_until_succeeds(
+            "test \"$(kubectl get node alpha -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" != 'True'",
+            timeout=300,
+        )
+        guards = [("ciliumclusterwidenetworkpolicy", "clan-outside-to-pods"), ("validatingadmissionpolicybinding", "clan-service-sources")]
+        for kind, name in guards:
+            beta.succeed(f"kubectl delete {kind} {name}")
+        absent = [name for kind, name in guards if beta.execute(f"kubectl get {kind} {name}")[0] != 0]
+        control("K87 the delete acts: both guards are gone from the cluster", len(absent) == 2, f"absent: {absent}")
+        code = beta.execute(f"systemctl start {keeper}.service")[0]
+        present = [name for kind, name in guards if beta.execute(f"kubectl get {kind} {name}")[0] == 0]
+        said = beta.succeed(f"journalctl -u {keeper} --no-pager -o cat | grep 'restored from the guard copy' || true")
+        verdict(
+            "K87 with the writer down a deleted guard does not stay deleted: beta's keeper restores both from the stored copy",
+            len(present) == 2 and all(name in said for _, name in guards),
+            f"rc={code}, present: {present}, journal: {said.strip()[-300:]}",
+        )
+        for m in [beta, gamma]:
+            ok = False
+            try:
+                m.wait_until_succeeds(f"systemctl start {keeper}.service", timeout=120)
+                ok = True
+            except Exception:
+                pass
+            fact(f"K89 with the writer down the guards keeper of {m.name} passes", ok, m.execute(f"journalctl -u {keeper} --no-pager -o cat | tail -n 10")[1][-500:])
+        hostile_finish()
   '';
   deciderPhases = ''
     # --- The state beacon and the init decider (D78) -------------------
@@ -395,7 +457,11 @@ in {
       ];
       virtualisation = {
         cores = 2;
-        memorySize = 3584;
+        # RKE2 needs 4 GiB (AGENTS.md)
+        memorySize =
+          if k3s
+          then 3584
+          else 4096;
         diskSize = 8192;
       };
 

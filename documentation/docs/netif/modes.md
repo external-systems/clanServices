@@ -130,4 +130,4 @@ links and firewall openings exist only in the modes you name.
 - A mode name the machine does not have fails the build.
 
 The test `netif-modes` boots one machine into each mode in turn.
-`netif-desktop` does it with KDE, `netif-wifi` with Wi-Fi.
+`netif-desktop` does it with KDE; `netif-modes` also runs Wi-Fi in both modes.

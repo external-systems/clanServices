@@ -62,10 +62,13 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
    AS path). `maximum-paths`; `fib_multipath_hash_policy = 1`. The VRF
    instance announces the anchor of every entry the border holds.
 4. Steering: `iif <uplink> to <entry> lookup <edge table>` (pref 900);
-   replies to masqueraded tunnel traffic: `iif <uplink> to <tunnel
-   range> lookup <edge table>`. `l3mdev` at pref 1 (Cilium already moves
-   `local` to pref 100; without it the self session goes over `lo` and
-   the fabric guard rejects it).
+   replies to the border's own pods (masqueraded at the uplink): `iif
+   <uplink> to <self link backend end> lookup <edge table>`, the one
+   address and only on a border with a self link. The uplink opens no
+   connection to a tunnel address: `iifname <uplink> daddr <tunnel
+   range> ct state new drop` in the forward hook (DP-F26). `l3mdev` at
+   pref 1 (Cilium already moves `local` to pref 100; without it the
+   self session goes over `lo` and the fabric guard rejects it).
 5. The edge table: `default via <uplink gateway> dev <uplink> onlink`;
    `unreachable <entry>` at a high metric (an unused entry address is
    refused at once instead of looping, run E9).
@@ -73,8 +76,9 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
    an entry, `eo-*` from an entry, `ei-*` to an entry); strict
    elsewhere (run E5).
 7. The border masquerades its own pods' internet traffic (it leaves
-   through the self link and the VRF): `oifname <uplink> saddr <tunnel
-   range> masquerade`.
+   through the self link and the VRF): `oifname <uplink> saddr <self
+   link backend end> masquerade`. No other backend can use the border
+   as a NAT exit.
 8. MSS clamp on the edge tunnels (D77); WireGuard edge tunnel ends need
    an IPv6 link-local address (FRR resets v6 sessions without one,
    run E6).
@@ -301,19 +305,20 @@ holds both roles.
 
 | Item | How the service does it |
 |---|---|
-| Entries | Declared on the border role: `entries.<name> = { addresses; kind; public6; mss4; mss6; }`. An entry on several borders is declared on the role. `routed` and `translated` belong to one border (eval error otherwise) |
+| Entries | Declared on the border role: `entries.<name> = { addresses; kind; public6; mss4; mss6; allow; slot; }`. An entry on several borders is declared on the role. `routed` and `translated` belong to one border (eval error otherwise). `mss4` and `mss6` stay within the border's smallest edge tunnel (MTU − 40, MTU − 60; eval error otherwise) |
+| Allowlist (`allow`, DP-F27) | `allow = [{ protocol; ports; }]`; null (the default) lets everything through. The border's `edge` table jumps from the guard chain to one chain per listed entry: ICMP errors (unreachable, too big, time exceeded, parameter problem) pass, then the listed protocols and protocol/port pairs, every other packet is dropped. Stateless: no connection tracking. A translated entry is matched on `public6`, before the rewrite. An empty list and ports on a protocol without ports are eval errors |
 | The cluster side | The cluster declares the same blocks as an LB-IPAM pool with `public = true`. Cilium announces its addresses to the local FRR. The fabric carries no route to a public pool and its guard does not count it as fabric space (found by the first boot: the guard dropped entry traffic on the uplink) |
 | Edge tunnels | `eo-<hash>` on the border (in the VRF), `ei-<hash>` on the backend; the hash is of instance, border and backend. WireGuard: one key pair per machine and instance, one preshared key per tunnel (clan vars). The border accepts the backend's tunnel address and entry sources; the backend accepts any source |
-| Addresses, ports, tables, MTU | Fixed ranges, derived from the names by a hash (none is an option): a /31 and a /126 per tunnel from 10.250.0.0/16 and fd00:250::/64, an anchor per entry from 10.251.0.0/24 and fd00:251::/64, a UDP port from 52000 to 55999, a reply table from 4301 to 4900 above the VRF table 4300. Each value takes its hashed slot, or the next free one when that slot is taken (on either end of the tunnel, for a port); the values are placed in the order of their hashed slot, then name, so the result depends only on the set of names. Adding a machine or an entry moves nothing, except a value whose slot the new one takes first (rare: one value moves). A collision is never an eval error; only a full range is. A tunnel's MTU is the smaller of its two ends' underlay MTU minus 80: a fabric member's loopback MTU (`node_transport`), else 1420 |
+| Addresses, ports, tables, MTU | Fixed ranges, derived from the names by a hash (none is an option): a /31 and a /126 per tunnel from 10.250.0.0/16 and fd00:250::/64, an anchor per entry from 10.251.0.0/16 (10.251.0.1 to 10.251.254.255) and fd00:251::/64, a UDP port from 52000 to 55999, a reply table among 2^20 ids from 2^28 (far above the VRF table 4300, the self link's 5000 and every reserved table). Each value takes its hashed slot, or the next free one when that slot is taken (on either end of the tunnel, for a port); the values are placed in the order of their hashed slot, then name, so the result depends only on the set of names. Stability: a value keeps its slot while no other value of its probed run changes. Adding a name moves the values of the run it lands in that come after it, one slot each; removing a name lets the values behind it slide back. The large pools keep runs short (20 entries in 65,024 anchor slots: a collision in about 0.3 % of sets). An entry's `slot` pins its anchors and reply table for good. A collision is never an eval error; only a full range is. A tunnel's MTU is the smaller of its two ends' underlay MTU minus 80: a fabric member's loopback MTU (`node_transport`), else 1420 |
 | The uplink is no Cilium device (§4 item 1) | The border's uplink has a name no other member uses for a default-route link (netif `match.mac`); the kube services keep it out of `devices` and refuse a clash at evaluation. No per-node Cilium config |
 | VRF, self link (§4 item 2) | IfState: `edge` (`vrf_table`), `eo-self` ↔ `ei-self` (veth), `eo-hold` (a dummy that holds the anchors) |
-| BGP (§4 items 3, 14) | A VRF instance on the border (its own private AS number, derived or set), sessions to every backend in both families with BFD and `maximum-prefix` (the number of entry addresses). The backend's fabric instance (a backend is a `routed-fabric` member: its ASN is the fabric's, an eval error otherwise) announces only entry addresses with the AS path of its own Cilium session; at most 16 paths per entry address |
-| Who holds an entry | The holder has the entry's anchor on `eo-hold`; `redistribute connected` announces it. `routed` and `translated`: IfState, for good. `floating`: `edge-entry hold <name>` and `edge-entry release <name>` (the `floating-ip` service calls them); IfState leaves those addresses alone (ownership registry) |
-| Steering (§4 item 4) | IfState rules `iif <uplink> to <entry> lookup <VRF table>` at 900 and `iif <uplink> to <tunnel pool>` at 50. The `l3mdev` rule at pref 1 is a oneshot unit (`edge-l3mdev`): IfState's rule schema has no `l3mdev` key |
+| BGP (§4 items 3, 14) | A VRF instance on the border (its own private AS number, derived or set; equal to a backend's fabric ASN or a cluster's Cilium ASN is an eval error), sessions to every backend in both families with BFD and `maximum-prefix` (the number of entry addresses). Its router id is the border's own: a slot hashed from its name in 10.251.255.0/24, so a backend that comes or goes never resets the sessions. A border needs at least one backend (eval error). The backend's fabric instance (a backend is a `routed-fabric` member: its ASN is the fabric's, an eval error otherwise) announces only entry addresses with the AS path of its own Cilium session; at most 16 paths per entry address |
+| Who holds an entry | The holder has the entry's anchor on `eo-hold`; `redistribute connected` announces it. `routed` and `translated`: IfState, for good. `floating`: `edge-entry hold <name>` and `edge-entry release <name>` (the `floating-ip` service calls them, `hold` every tick while it holds); IfState leaves those addresses alone (ownership registry). `hold` is idempotent and removes every anchor-pool address on `eo-hold` that is no current entry's (a deploy moved or removed it). The export names each entry's anchors |
+| Steering (§4 item 4) | IfState rules `iif <uplink> to <entry> lookup <VRF table>` at 900 and, on a border with a self link, `iif <uplink> to <self link backend end>/32` and `/128` at 50. Chain `uplink-new` (forward hook): `iifname <uplink> daddr <tunnel pool> ct state new drop`, both families (DP-F26). The `l3mdev` rule at pref 1 is a oneshot unit (`edge-l3mdev`): IfState's rule schema has no `l3mdev` key |
 | Edge table (§4 item 5) | IfState: the default through the uplink's gateway (`gateway4`, `gateway6`), `unreachable <entry>` at a high metric |
 | Reverse path (§4 item 6) | Exemptions in the NixOS firewall's `rpfilter-allow`: the uplink to an entry, `eo-*` from an entry, `ei-*` to an entry |
-| The border's own pods (§4 item 7, §5 item 3) | `from <pod CIDR> lookup <self table>` with `default via <eo-self address> dev ei-self`; masquerade of the tunnel pools at the uplink (table `inet edge`, chain `own-pods`) |
-| Border guard (§4 item 11, DP-S6) | Table `inet edge`, chain `guard` at prerouting −310. The inside sets: the fabric's ranges (its export), the clusters' pod and Service CIDRs, the tunnel and anchor pools, the entries themselves. The table is a guard table of the shared verifier |
+| The border's own pods (§4 item 7, §5 item 3) | `from <pod CIDR> lookup <self table>` with `default via <eo-self address> dev ei-self`; masquerade of the self link's backend end at the uplink (table `inet edge`, chain `own-pods`, only with a self link) |
+| Border guard (§4 item 11, DP-S6) | Table `inet edge`, chain `guard` at prerouting −310. The inside sets: the fabric's ranges (its export), the clusters' pod and Service CIDRs, every fabric origin of the clan (`fabric_origin`, D77), the tunnel and anchor pools, the entries themselves. Not covered: the pod CIDRs of a ClusterMesh peer cluster with no member in the edge instance (the backend's source filter still drops them). The table is a guard table of the shared verifier |
 | No tracking (§4 item 12, DP-F27) | Chain `untracked` at `raw`: `notrack` for the uplink to an entry and `eo-*` from an entry. Not for a `translated` entry (its prefix rewrite needs tracking). The shared forward table lets the uplink and the edge tunnels forward to each other without state |
 | MSS clamp (§4 item 13, DP-F28) | Chain `clamp`: the SYN to an entry and the SYN-ACK from it, `mss4` (1240) and `mss6` (1220) per entry |
 | Reply tables (§5 items 1, 2) | FRR static routes per entry table: `default via <anchor>` and the `blackhole` floor at distance 250. IfState rules `from <entry> lookup <table>` at 950 |

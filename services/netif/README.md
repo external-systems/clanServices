@@ -59,7 +59,7 @@ or tunnel addresses.
 ## Exports
 
 - `peer` (standard): `peer.hosts` carries the machine endpoint first
-  (explicit `endpoint`, else ordered `endpointSources` peer exports),
+  (explicit `endpoint`),
   then each `endpoint = true` link's static addresses (IPv4 then IPv6).
   routed-fabric consumes these for WireGuard endpoint discovery.
 - `netif` (custom, versioned `schemaVersion = 1`): only what a consumer

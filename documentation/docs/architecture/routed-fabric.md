@@ -10,7 +10,7 @@ cluster reads when it names the instance in `network.fabric`. Its topology roles
 
 > **Status.** Proven: the `leaf`/`spine` graph, transport and spine HA
 > (`routed-fabric`), the guard against an outsider and a rogue member
-> (`hostile-fabric`) and fail closed (`routed-fabric-fail-closed`). IfState
+> and fail closed (`hostile-fabric`). IfState
 > exclusively renders the static host configuration and applies changes
 > live; FRR/Zebra retains dynamic route ownership (D61).
 
@@ -109,7 +109,7 @@ session per address family, `next-hop-self` on spine readvertisement, and
 **no iBGP and no route reflectors** (D51) — the spine topology plus eBGP
 replaces them. Policy is mandatory: `bgp ebgp-requires-policy`, explicit
 address-family activation, prefix-lists/route-maps, and maximum-prefix
-limits. `maximum-paths` and `bgp bestpath as-path multipath-relax` preserve
+limits. FRR's default ECMP width (64) and `bgp bestpath as-path multipath-relax` preserve
 shared-VIP and dual-spine ECMP. Zebra installs accepted routes into the
 kernel FIB.
 
@@ -175,10 +175,11 @@ Two consequences:
 
 Transport correctness is per adjacency (D51): every pair of endpoints must
 have at least one actually reachable side — private endpoints are fine when
-they are reachable. NAT/outbound-only leaves omit an endpoint and dial
-reachable spines with a 25-second keepalive. MTU derives from the underlay
-link export; Cilium uses the WireGuard MTU directly (D58; no tunnel
-mode since D72).
+they are reachable. Every link keeps a 25-second keepalive;
+NAT/outbound-only leaves omit an endpoint and dial reachable spines. MTU
+derives from the underlay link export, else from the member's
+`underlayMtu`, else 1500; Cilium uses the WireGuard MTU directly (D58; no
+tunnel mode since D72).
 Per-adjacency reachability is evaluated before peering is advertised.
 
 ## Active-active spines

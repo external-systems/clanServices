@@ -7,6 +7,14 @@
 #   rogue     leaf on both spines: a real member (valid keys, valid BGP
 #             sessions) whose root user turns hostile
 #
+# Fail closed (DP-F12, DP-H3; round 1205 folded `routed-fabric-fail-closed`
+# in): FRR does not run while the victim's guard table is missing, the
+# victim then holds no BGP route and no session, a fabric address is
+# unreachable with a LAN default route present, FRR keeps waiting with no
+# start limit, and a victim that boots without its guard (a gated unit
+# deletes it after nftables loaded it, once) is closed, gets the guard back
+# from the verifier and starts FRR by itself.
+#
 # Every attack ends in one `verdict(id, safe, detail)`. The suite runs
 # all of them, prints a `HOSTILE SAFE|GAP <id>` line each, and fails at
 # the end when any is a gap. A new attack is a new verdict; never
@@ -115,19 +123,48 @@ in {
 
   nodes =
     lib.mapAttrs
-    (_name: address: {pkgs, ...}: {
+    (name: address: {
+      lib,
+      pkgs,
+      ...
+    }: {
       imports = [
         (import ../../../../tests/ifstate-vm.nix {
           ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
           addresses = ["${address}/24"];
         })
       ];
-      environment.systemPackages = [
-        pkgs.tcpdump
-        pkgs.nmap
-        pkgs.netcat-openbsd
-        pkgs.iperf3
-      ];
+      environment = {
+        systemPackages = [
+          pkgs.tcpdump
+          pkgs.nmap
+          pkgs.netcat-openbsd
+          pkgs.iperf3
+        ];
+        # DP-F4: the reload loop applies its own variants of frr.conf
+        etc."frr-reload.py" = {
+          source = "${pkgs.frr}/libexec/frr/frr-reload.py";
+          mode = "0755";
+        };
+      };
+      # DP-H3, DP-F12: at the boot after the suite sets the flag, the
+      # guard is gone before FRR and the verifier start, as after a
+      # failed load. Once: the unit removes its flag.
+      systemd.services.drop-guard = lib.mkIf (name == "victim") {
+        description = "Delete the fabric guard table once at boot (hostile-fabric)";
+        wantedBy = ["multi-user.target"];
+        after = ["nftables.service"];
+        before = ["frr.service" "clan-guard-verifier.service"];
+        unitConfig.ConditionPathExists = "/var/lib/drop-guard/at-next-boot";
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = [
+            "${pkgs.coreutils}/bin/rm /var/lib/drop-guard/at-next-boot"
+            "${pkgs.nftables}/bin/nft delete table inet routed-fabric-fleet"
+          ];
+        };
+      };
       virtualisation = {
         cores = 1;
         memorySize = 1536;
@@ -160,7 +197,9 @@ in {
     };
 
   testScript = ''
+    import base64
     import json
+    import re
 
 
     fabric = [hub, hub2, victim, rogue]
@@ -186,6 +225,7 @@ in {
     hub_on_victim_link6 = "${(adj "hub" "victim").ipv6}"
     hub_hub2 = "${(adj "hub" "hub2").interface}"
     hub2_hub = "${(adj "hub2" "hub").interface}"
+    hub2_on_hub_link4 = "${(adj "hub2" "hub").ipv4}"
     # D77: the preshared-key generator of every link, by member
     psk_generators = ${builtins.toJSON (lib.genAttrs ["hub" "hub2" "victim" "rogue"] (name: lib.sort builtins.lessThan (map (a: a.pskGenerator) (builtins.attrValues (fleet name).adjacencies))))}
     contract = ${builtins.toJSON (lib.genAttrs ["hub" "hub2" "victim" "rogue"] (name: lib.mapAttrs (_: a: {inherit (a) sources destinations allowedIPs;}) (fleet name).adjacencies))}
@@ -273,6 +313,29 @@ in {
         """A hostile root adds prefixes to its own WireGuard ACL."""
         peer, allowed = machine.succeed(f"wg show {link} allowed-ips").strip().split("\t")
         machine.succeed(f"wg set {link} peer {peer} allowed-ips {allowed.replace(' ', ',')},{extra}")
+
+
+    def link_acl(machine, link):
+        """The one peer of a link and its WireGuard ACL, comma-separated."""
+        peer, allowed = machine.succeed(f"wg show {link} allowed-ips").strip().split("\t")
+        return peer, allowed.replace(" ", ",")
+
+
+    def first_group(pattern, text):
+        """Group 1 of the first match of `pattern` in `text`; the match must exist."""
+        found = re.search(pattern, text)
+        assert found, f"no match for {pattern!r}"
+        return found.group(1)
+
+
+    def frr_variant(machine, name, conf):
+        """Write a variant of frr.conf to /tmp/<name> on the machine."""
+        encoded = base64.b64encode(conf.encode()).decode()
+        machine.succeed(f"echo {encoded} | base64 -d > /tmp/{name}")
+
+
+    def frr_apply(machine, path):
+        machine.succeed(f"/etc/frr-reload.py --reload --stdout --bindir /run/current-system/sw/bin --confdir /etc/frr --rundir /var/run/frr {path} >/dev/null 2>&1")
 
 
     def bgp_routes(machine, family, neighbor):
@@ -459,6 +522,60 @@ in {
             rogue.wait_until_succeeds(f"ping -c 2 -W 2 {stable['victim']['ipv4']}", timeout=60)
             rogue.wait_until_succeeds(f"ping -6 -c 2 -W 2 {stable['victim']['ipv6']}", timeout=60)
 
+        with subtest("rogue: hijacks announced in a loop while the contract changes and FRR reloads are never installed (DP-F4)"):
+            conf = hub.succeed("cat /etc/frr/frr.conf")
+            rin4 = first_group(rf"neighbor {re.escape(rogue_on_hub_link4)} route-map (\S+) in", conf)
+            rin6 = first_group(rf"neighbor {re.escape(rogue_on_hub_link6)} route-map (\S+) in", conf)
+            hijack4 = ["0.0.0.0/0", "10.66.0.0/16"]
+            hijack6 = ["::/0", "fd66::/48"]
+            # the contract changes: the rogue's other list takes a new block
+            # and its host list is renumbered (what a join does to it)
+            changed = []
+            for line in conf.splitlines():
+                if line.startswith((f"ip prefix-list {rin4}_r ", f"ipv6 prefix-list {rin6}_r ")):
+                    continue
+                if line.startswith((f"ip prefix-list {rin4}_h seq ", f"ipv6 prefix-list {rin6}_h seq ")):
+                    words = line.split()
+                    words[4] = str(int(words[4]) * 7)
+                    line = " ".join(words)
+                changed.append(line)
+            changed += [f"ip prefix-list {rin4}_r seq 5 permit 198.51.100.0/24", f"ipv6 prefix-list {rin6}_r seq 5 permit 2001:db8:51::/48"]
+            frr_variant(hub, "f31.changed", "\n".join(changed) + "\n")
+            # the control: the rogue's second route-map entry loses its match line
+            loose = [line for line in conf.splitlines() if line.strip() not in (f"match ip address prefix-list {rin4}_r", f"match ipv6 address prefix-list {rin6}_r")]
+            frr_variant(hub, "f31.loose", "\n".join(loose) + "\n")
+            # every route the hub installs, also for an instant
+            hub.succeed("systemd-run --unit=f31-monitor -p StandardOutput=file:/tmp/f31.monitor $(command -v ip) monitor route")
+            announce = ["conf t", f"router bgp {asn['rogue']}", "no bgp network import-check", "address-family ipv4 unicast"]
+            announce += [f"network {prefix}" for prefix in hijack4] + ["exit-address-family", "address-family ipv6 unicast"]
+            announce += [f"network {prefix}" for prefix in hijack6] + ["exit-address-family"]
+            rogue.succeed("vtysh " + " ".join(f"-c '{c}'" for c in announce))
+            applied = 0
+            for _ in range(6):
+                for path in ["/tmp/f31.changed", "/etc/frr/frr.conf"]:
+                    rogue.succeed(f"vtysh -c 'clear bgp {hub_on_rogue_link4} soft out' -c 'clear bgp {hub_on_rogue_link6} soft out'")
+                    frr_apply(hub, path)
+                    running = hub.succeed("vtysh -c 'show running-config'")
+                    applied += (f"ip prefix-list {rin4}_r seq 5 permit 198.51.100.0/24" in running) == (path == "/tmp/f31.changed")
+            hub.succeed("sleep 10")
+            sent = json.loads(rogue.succeed(f"vtysh -c 'show bgp ipv4 unicast neighbors {hub_on_rogue_link4} advertised-routes json'")).get("advertisedRoutes", {})
+            hub.succeed("systemctl stop f31-monitor")
+            monitor = hub.succeed("cat /tmp/f31.monitor").splitlines()
+            installs = [line for line in monitor if "proto bgp" in line and not line.startswith("Deleted") and line.split()[0] in ["default", "10.66.0.0/16", "fd66::/48"]]
+            control("F31 the rogue announces the hijacks and every reload changed the hub's running contract", all(prefix in sent for prefix in hijack4) and applied == 12, f"advertised: {sorted(sent)}; reloads that applied their file: {applied} of 12")
+            verdict("F31 no hijack is installed while the contract changes and FRR reloads twelve times", not installs, f"{len(installs)} installs: {installs[:4]}")
+            # control: a route-map entry with no match line permits everything
+            frr_apply(hub, "/tmp/f31.loose")
+            rogue.succeed(f"vtysh -c 'clear bgp {hub_on_rogue_link4} soft out'")
+            loosened = seconds_until(hub, "ip route show 10.66.0.0/16 | grep via", limit=60)
+            control("F31 with the rogue's route-map entry stripped of its match line the hub installs the hijack", loosened is not None, f"after {loosened} s")
+            frr_apply(hub, "/etc/frr/frr.conf")
+            hub.wait_until_fails("ip route show 10.66.0.0/16 | grep via >/dev/null", timeout=60)
+            withdraw = ["conf t", f"router bgp {asn['rogue']}", "address-family ipv4 unicast"]
+            withdraw += [f"no network {prefix}" for prefix in hijack4] + ["exit-address-family", "address-family ipv6 unicast"]
+            withdraw += [f"no network {prefix}" for prefix in hijack6] + ["exit-address-family"]
+            rogue.succeed("vtysh " + " ".join(f"-c '{c}'" for c in withdraw))
+
         with subtest("rogue: the spine is not its router to the underlay"):
             # a hostile root widens its own WireGuard ACL first
             peer, allowed = rogue.succeed(f"wg show {rogue_hub} allowed-ips").strip().split("\t")
@@ -534,6 +651,72 @@ in {
             control("F19 without the spine's guard table the rogue's packets reach the victim's underlay address", len(leaked_c) == 3, f"{len(leaked_c)} of 3")
             rogue.succeed(f"ip route del {underlay['victim']}/32")
             verdict("F19 the spine is not a leaf's router to another member's underlay address", not leaked and after >= before + 3, f"{len(leaked)} leaked, hub dropped {after - before}")
+
+        with subtest("a leaf gives no transit, also when its root turns hostile (DP-F2)"):
+            hub4, hub2_4 = stable["hub"]["ipv4"], stable["hub2"]["ipv4"]
+            ping_hub2 = f"ping -c 3 -W 1 -I {hub4} {hub2_4}"
+            # the hub is made to send hub2's loopback through the victim
+            hub.succeed(f"ip route add {hub2_4}/32 via {victim_on_hub_link4} dev {hub_victim} src {hub4} metric 1")
+            capture(victim, "cap-f30a", victim_hub, "in", f"icmp and dst host {hub2_4}")
+            code, _ = hub.execute(ping_hub2)
+            arrived = [l for l in captured(victim, "cap-f30a") if "echo request" in l]
+            verdict("F30a the spine's link contract sends a leaf nothing addressed beyond it", code != 0 and not arrived, f"ping rc={code}; {len(arrived)} echo requests reached the victim")
+            # a spine that sends it anyway: the leaf's guard drops it
+            peer, allowed = link_acl(hub, hub_victim)
+            hub.succeed(f"wg set {hub_victim} peer {peer} allowed-ips {allowed},{hub2_4}/32")
+            capture(victim, "cap-f30", victim_hub2, "out", f"icmp and dst host {hub2_4}")
+            before = guard_drops(victim, "hub: destination outside its contract")
+            code, _ = hub.execute(ping_hub2)
+            relayed = [l for l in captured(victim, "cap-f30") if "echo request" in l]
+            after = guard_drops(victim, "hub: destination outside its contract")
+            verdict("F30 a leaf relays nothing between its fabric links", code != 0 and not relayed and after >= before + 3, f"ping rc={code}; {len(relayed)} relayed toward hub2; victim dropped {after - before}")
+            # control: without the leaf's guards and with forwarding on, the same packets leave toward hub2
+            forwarding = victim.succeed("sysctl -n net.ipv4.conf.all.forwarding").strip()
+            capture(victim, "cap-f30c", victim_hub2, "out", f"icmp and dst host {hub2_4}")
+            guard_off(victim)
+            victim.succeed("sysctl -w net.ipv4.conf.all.forwarding=1")
+            hub.execute(ping_hub2)
+            victim.succeed(f"sysctl -w net.ipv4.conf.all.forwarding={forwarding}")
+            guard_on(victim)
+            relayed = [l for l in captured(victim, "cap-f30c") if "echo request" in l]
+            control("F30 without the leaf's guards and with forwarding on, the leaf relays the packets toward hub2", len(relayed) >= 3, f"{len(relayed)} relayed")
+            hub.succeed(f"wg set {hub_victim} peer {peer} allowed-ips {allowed}")
+            hub.succeed(f"ip route del {hub2_4}/32 via {victim_on_hub_link4} dev {hub_victim} metric 1")
+            # the rogue's hostile root relays: forwarding on, its guards off,
+            # a route to hub2 over its own link. The next spine refuses it.
+            hub.succeed(f"ip route add {hub2_4}/32 via {rogue_on_hub_link4} dev {hub_rogue} src {hub4} metric 1")
+            peer, allowed = link_acl(hub, hub_rogue)
+            hub.succeed(f"wg set {hub_rogue} peer {peer} allowed-ips {allowed},{hub2_4}/32")
+            forwarding = rogue.succeed("sysctl -n net.ipv4.conf.all.forwarding").strip()
+            guard_off(rogue)
+            rogue.succeed("sysctl -w net.ipv4.conf.all.forwarding=1")
+            rogue.succeed(f"ip route add {hub2_4}/32 via {hub2_on_rogue_link4} dev {rogue_hub2} metric 1")
+            rx_errors = f"cat /sys/class/net/{hub2_rogue}/statistics/rx_errors"
+            capture(rogue, "cap-f30r", rogue_hub2, "out", f"icmp and dst host {hub2_4}")
+            capture(hub2, "cap-f30h", hub2_rogue, "in", f"icmp and dst host {hub2_4}")
+            before = int(hub2.succeed(rx_errors).strip())
+            code, _ = hub.execute(ping_hub2)
+            sent = [l for l in captured(rogue, "cap-f30r") if "echo request" in l]
+            arrived = [l for l in captured(hub2, "cap-f30h") if "echo request" in l]
+            after = int(hub2.succeed(rx_errors).strip())
+            control("F30b the hostile leaf relays the packets out to hub2", len(sent) >= 3, f"{len(sent)} relayed")
+            verdict("F30b the next spine refuses what a hostile leaf relays: nothing arrives, WireGuard counts it", code != 0 and not arrived and after >= before + 3, f"ping rc={code}; {len(arrived)} arrived at hub2; hub2 rx errors +{after - before}")
+            # control: with the link's source contract widened on hub2 it arrives
+            peer2, allowed2 = link_acl(hub2, hub2_rogue)
+            guard_off(hub2)
+            hub2.succeed(f"wg set {hub2_rogue} peer {peer2} allowed-ips {allowed2},{hub4}/32")
+            capture(hub2, "cap-f30hc", hub2_rogue, "in", f"icmp and dst host {hub2_4}")
+            hub.execute(ping_hub2)
+            arrived = [l for l in captured(hub2, "cap-f30hc") if "echo request" in l]
+            hub2.succeed(f"wg set {hub2_rogue} peer {peer2} allowed-ips {allowed2}")
+            guard_on(hub2)
+            control("F30b with hub2's source contract widened and its guard off, the relayed packets arrive", len(arrived) >= 3, f"{len(arrived)} arrived")
+            rogue.succeed(f"ip route del {hub2_4}/32 via {hub2_on_rogue_link4} dev {rogue_hub2} metric 1")
+            rogue.succeed(f"sysctl -w net.ipv4.conf.all.forwarding={forwarding}")
+            guard_on(rogue)
+            hub.succeed(f"wg set {hub_rogue} peer {peer} allowed-ips {allowed}")
+            hub.succeed(f"ip route del {hub2_4}/32 via {rogue_on_hub_link4} dev {hub_rogue} metric 1")
+            hub.wait_until_succeeds(f"ping -c 2 -W 2 {hub2_4}", timeout=60)
 
         with subtest("outsider: ARP for a fabric address on the underlay"):
             # D75 (H16): arp_ignore = 1, arp_announce = 2 on every member
@@ -755,6 +938,34 @@ in {
             print(f"FINDING I14 frr 15 s after a restart without the guard table: {state}, {daemons} routing daemons; kernel BGP routes before {routes_before}, after {routes_after} (zebra -r keeps them)")
             hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=120)
             verdict("F26 FRR does not run while the guard table is missing", state != "active" and daemons == "0", f"frr is {state}, {daemons} daemons")
+            # what a member that boots without its guard holds: zebra keeps
+            # the kernel's routes when it stops (-r); a boot never learned any
+            victim.succeed("for f in -4 -6; do ip $f -o route show proto bgp | awk '{print $1}' | while read -r dst; do ip $f route del \"$dst\" proto bgp || true; done; done")
+            victim.succeed("sleep 3")
+            routes = victim.succeed("ip route show proto bgp | wc -l; ip -6 route show proto bgp | wc -l").split()
+            links = victim.succeed("wg show interfaces").split()
+            sessions = established(hub)
+            verdict("F26c without its guard the member holds no BGP route and the spine no session with it", len(links) == 2 and routes == ["0", "0"] and sessions == 4, f"WireGuard links up {len(links)}; kernel BGP routes v4/v6 {routes}; hub sessions {sessions} of 6")
+            # the unreachable aggregates alone (the guard's egress chain is
+            # gone too) keep a fabric address off a LAN default route
+            victim.succeed(f"ip route add default via {outsider_ip}")
+            victim.succeed(f"ip -6 route add default via {link_local_outsider} dev eth1")
+            capture(outsider, "cap-f21c", "eth1", "in", f"dst host {stable['rogue']['ipv4']} or dst host {stable['rogue']['ipv6']}")
+            route = victim.succeed(f"ip route get {stable['rogue']['ipv4']} 2>&1 || true").strip()
+            code4, out4 = victim.execute(f"ping -c 3 -W 1 {stable['rogue']['ipv4']} 2>&1")
+            code6, out6 = victim.execute(f"ping -6 -c 3 -W 1 {stable['rogue']['ipv6']} 2>&1")
+            leaked = captured(outsider, "cap-f21c")
+            victim.succeed(f"ip route del default via {outsider_ip}")
+            victim.succeed(f"ip -6 route del default via {link_local_outsider} dev eth1")
+            refused = lambda out: "unreachable" in out.lower() or "no route" in out.lower()
+            verdict("F21c with FRR down and its guard table gone, a member with a LAN default route answers a fabric address with 'No route to host'", not leaked and code4 != 0 and code6 != 0 and refused(route) and refused(out4) and refused(out6), f"{len(leaked)} leaked; route: {' '.join(route.split())}; ping: {out4.strip().splitlines()[-1:]} {out6.strip().splitlines()[-1:]}")
+            # FRR keeps waiting: past its 80 s pre-start wait the unit
+            # retries, and there is no start limit to end that
+            victim.succeed("sleep 100")
+            state = victim.execute("systemctl is-active frr")[1].strip()
+            result = victim.succeed("systemctl show -p Result --value frr").strip()
+            limit = victim.succeed("systemctl show -p StartLimitIntervalUSec --value frr").strip()
+            fact("F26d FRR keeps waiting for its guard: no start limit ends it", result != "start-limit-hit" and limit == "0" and state in ("activating", "failed", "inactive"), f"frr is {state}, Result={result}, StartLimitIntervalUSec={limit}")
             # the verifier puts the guard back: FRR starts by itself,
             # nobody reloads nftables by hand or resets a start limit
             victim.succeed("systemctl start clan-guard-verifier.service")
@@ -766,6 +977,20 @@ in {
             )
             victim.wait_until_succeeds(f"ping -c 2 -W 2 {stable['rogue']['ipv4']}", timeout=60)
             verdict("F26b with the guard back FRR starts by itself and the fabric recovers", recovered is not None, f"active {recovered} s after the guard loaded")
+
+        with subtest("fail closed at boot: a member that boots without its guard is closed, gets it back and starts FRR by itself (DP-H3)"):
+            victim.succeed("mkdir -p /var/lib/drop-guard && touch /var/lib/drop-guard/at-next-boot")
+            victim.shutdown()
+            victim.start()
+            victim.wait_for_unit("drop-guard.service", timeout=180)
+            dropped = victim.succeed("systemctl show -p Result --value drop-guard.service").strip()
+            back = seconds_until(victim, "nft list table inet routed-fabric-fleet >/dev/null 2>&1", limit=60)
+            locked = seconds_until(victim, "journalctl -b -u clan-guard-verifier --no-pager | grep 'lockdown loaded' >/dev/null", limit=30)
+            victim.wait_until_succeeds("! nft list table inet clan-lockdown 2>/dev/null", timeout=30)
+            victim.wait_for_unit("frr.service", timeout=180)
+            hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^6$' >/dev/null", timeout=240)
+            victim.wait_until_succeeds(f"ping -c 2 -W 2 {stable['rogue']['ipv4']}", timeout=60)
+            fact("F29b a member that boots without its guard locks down, gets the guard back from the verifier and starts FRR by itself", dropped == "success" and back is not None and locked is not None, f"the guard was deleted at boot: {dropped}; back {back} s after the test looked; lockdown seen after {locked} s")
 
         with subtest("DP-H3: a spine whose guard tables are deleted lets nothing in and puts them back"):
             hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^6$' >/dev/null", timeout=180)
@@ -866,13 +1091,58 @@ in {
             victim.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^4$' >/dev/null", timeout=180)
             verdict("P3d one link's keys change and the member stays on the fabric by its other link, whose sessions do not restart", all(reach.values()) and not others, f"reachable: {reach}; other sessions restarted: {others}")
 
+        with subtest("a flooding neighbour is torn down at its limit alone, and honest traffic keeps flowing (DP-F5)"):
+            hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^6$' >/dev/null", timeout=180)
+            running = hub.succeed("vtysh -c 'show running-config'")
+            limit = int(first_group(rf"neighbor {re.escape(hub2_on_hub_link4)} maximum-prefix (\d+)", running))
+            taken = {stable[name]["ipv4"] for name in stable}
+            flood = [f"198.18.100.{i}/32" for i in range(1, 255) if f"198.18.100.{i}" not in taken][: limit + 16]
+            assert len(flood) == limit + 16, f"the session limit {limit} needs a larger flood range"
+
+            def originate(prefixes, undo=False):
+                commands = ["conf t", f"router bgp {asn['hub2']}", "no bgp network import-check", "address-family ipv4 unicast"]
+                verb = "no network" if undo else "network"
+                commands += [f"{verb} {prefix}" for prefix in prefixes] + ["exit-address-family"]
+                hub2.succeed("vtysh " + " ".join(f"-c '{c}'" for c in commands))
+
+            def flood_routes():
+                return int(hub.succeed("ip -o route show proto bgp | grep -c '^198\\.18\\.100\\.' || true").strip())
+
+            # control: the flood's prefixes pass the hub's import contract
+            originate(flood[:8])
+            taken_in = seconds_until(hub, "test $(ip -o route show proto bgp | grep -c '^198\\.18\\.100\\.') -eq 8", limit=60)
+            control("F32 a few of the flood's prefixes are accepted and installed by the hub: the flood is inside the contract", taken_in is not None, f"8 installed after {taken_in} s")
+            # every receiver of the flood: the hub and the two leaves
+            receivers = [(hub, hub2_on_hub_link4), (victim, hub2_on_victim_link4), (rogue, hub2_on_rogue_link4)]
+            times = {machine.name: uptimes(machine) for machine, _ in receivers}
+            victim.succeed(f"ping -i 0.1 -c 150 -W 1 {stable['rogue']['ipv4']} > /tmp/f32.ping 2>&1 &")
+            originate(flood[8:])
+            down = seconds_until(hub, f"vtysh -c 'show bgp neighbors {hub2_on_hub_link4}' | grep 'Reached received prefix count' >/dev/null", limit=60)
+            hub.succeed("sleep 5")
+            left = flood_routes()
+            exceeded = hub.succeed("journalctl -b -u frr --no-pager | grep -c MAXPFXEXCEED || true").strip()
+            moved = {machine.name: restarted(times[machine.name], uptimes(machine)) for machine, _ in receivers}
+            alone = all(set(moved[machine.name]) <= {flooder} for machine, flooder in receivers) and moved["hub"] == [hub2_on_hub_link4]
+            victim.succeed("sleep 12")
+            summary = victim.succeed("grep 'packets transmitted' /tmp/f32.ping").strip()
+            received = int(summary.split(" received")[0].split()[-1])
+            verdict("F32 a neighbour that sends more than its session's limit is torn down, and its flood leaves no route", down is not None and left == 0, f"torn down after {down} s (limit {limit}, {len(flood)} sent, {exceeded} MAXPFXEXCEED lines); flood routes left on hub {left}")
+            verdict("F32b each receiver tears down the flooding session only", alone, f"restarted per receiver: {moved}")
+            fact("F32c honest traffic between two leaves keeps flowing during the flood", received >= 149, summary)
+            originate(flood, undo=True)
+            for machine, flooder in receivers:
+                machine.succeed(f"vtysh -c 'clear bgp {flooder}'")
+            for machine, sessions in [(hub, 6), (victim, 4), (rogue, 4)]:
+                machine.wait_until_succeeds(f"vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^{sessions}$' >/dev/null", timeout=180)
+            hub.wait_until_succeeds(f"ping -c 2 -W 2 {stable['hub2']['ipv4']}", timeout=60)
+
         with subtest("stability: a spine dies during a TCP stream"):
             rogue.succeed("systemd-run --unit=iperf-s02 $(command -v iperf3) -s -1")
             rogue.wait_until_succeeds("ss -tln | grep ':5201 ' >/dev/null", timeout=20)
             victim.succeed(f"systemd-run --unit=iperf-s02c --property=StandardOutput=file:/tmp/s02.json $(command -v iperf3) -c {stable['rogue']['ipv4']} -t 20 -P 4 -J")
-            # ECMP hashes on the two addresses only, so every flow between two
-            # members takes one spine: the spine that dies must be the one
-            # this stream uses, or the verdict proves nothing
+            # ECMP hashes per flow (L4): the four streams may take both
+            # spines, and the spine that dies must carry at least one of
+            # them, or the verdict proves nothing
             path = victim.succeed(f"ip route get {stable['rogue']['ipv4']} from {stable['victim']['ipv4']}")
             dying = hub if victim_hub in path else hub2
             capture(dying, "cap-s02", "any", "in", "tcp port 5201")

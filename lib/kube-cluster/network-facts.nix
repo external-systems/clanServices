@@ -68,6 +68,7 @@
           options = {
             topology = str "Leaf or spine topology role.";
             access = str "Member, client, or admin route-consumption access.";
+            drained = bool "Whether settings keep this member drained (DP-F22: graceful-shutdown and BFD admin down in frr.conf).";
             forwarding = bool "Whether this node enables fabric or external packet forwarding.";
             asn = nullableInt "Deterministic private node ASN.";
             ipv4 = nullableStr "Stable fabric IPv4 address.";

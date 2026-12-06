@@ -9,13 +9,13 @@ IfState 2.5.1 is the exclusive static networking renderer.
 
 | Service | Kind | Status |
 | --- | --- | --- |
-| [rke2](rke2.md) | cluster distro | proven: bootstrap and the native data plane (`rke2-single`, `-join`, `-ha`, `-data-plane`, `-hostile`, the ClusterMesh suites) |
+| [rke2](rke2.md) | cluster distro | proven: bootstrap and the native data plane (`rke2-single`, `-v6only`, `-ha`, `-data-plane`, `-hostile`, the ClusterMesh suites) |
 | [k3s](k3s.md) | cluster distro | proven: the same suites as `k3s-*` |
 | [kubernetes](kubernetes.md) | cluster distro (upstream kubeadm) | planned (D23): specified, not built |
 | [netif](netif.md) | host links and static routes | proven: live apply, DHCP and RA, the transaction and its rollback (`netif`, `netif-dhcp`, `netif-guard`, `netif-transaction`, `netif-hostile`) |
 | [modes](../netif/modes.md) | network modes per machine | proven (`netif-modes`) |
-| [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard (`routed-fabric`, `hostile-fabric`, `routed-fabric-fail-closed`) |
-| [router](../gateway/router.md) | home and on-prem router | proven (`router`, `hostile-router`, `router-kube`) |
+| [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard (`routed-fabric`, `hostile-fabric`) |
+| [router](../gateway/router.md) | home and on-prem router | proven (`router`, `router-kube`) |
 | [nat-gateway](../gateway/nat-gateway.md) | NAT64 gateway and CLAT for IPv6-only machines | proven (`nat-gateway`, `nat-gateway-hostile`, `nat-gateway-kube`) |
 | [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |
 | [floating-ip](floating-ip.md) | moves a provider's floating address to a healthy edge border | built (part 2, slice 9); suite `floating-ip`, `checks.floating-ip-contract` |

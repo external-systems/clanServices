@@ -180,6 +180,12 @@ in {
             if entry == null
             then []
             else entry.addresses;
+          # Only logged: a deploy that moves the entry's anchor changes
+          # this file, so the decider restarts and holds the new one.
+          anchors =
+            if entry == null
+            then []
+            else entry.anchors;
           provider =
             if settings.provider.command != null
             then settings.provider.command

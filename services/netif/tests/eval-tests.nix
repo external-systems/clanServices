@@ -88,18 +88,12 @@
         };
       };
 
-      # Second netif instance on kamrui-h1: endpoint discovery from the
-      # home-net peer export (netif -> netif, routed-fabric pattern).
+      # Second netif instance on kamrui-h1: no endpoint and no
+      # endpoint-enabled link, so it exports no peer hosts.
       mgmt = {
         module.name = "netif";
         module.input = "self";
         roles.default.machines.kamrui-h1.settings = {
-          endpointSources = [
-            {
-              service = "netif";
-              instance = "home-net";
-            }
-          ];
           defaultRoute.ipv6 = false;
           links.mgmt0 = {
             interface = "enp6s0";
@@ -1790,20 +1784,12 @@ in {
         };
       };
     };
-    # netif -> netif endpoint discovery via ordered endpointSources.
-    test_endpointSources = {
+    # No endpoint and no endpoint-enabled link: no peer hosts.
+    test_mgmtPeerHostsEmpty = {
       expr = (memberExport "kamrui-h1" "mgmt").peer.hosts;
-      expected = [{plain = "192.168.10.10";}];
+      expected = [];
     };
-    test_mgmtPeerHosts = {
-      expr = (memberExport "kamrui-h1" "mgmt").peer.hosts;
-      expected = [
-        {
-          plain = "192.168.10.10";
-        }
-      ];
-    };
-    test_explicitEndpointPrecedesSources = {
+    test_explicitEndpointExported = {
       expr = explicitEndpointExport.peer.hosts;
       expected = [{plain = "mgmt.test";}];
     };

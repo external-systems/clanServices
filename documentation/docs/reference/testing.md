@@ -32,8 +32,7 @@ design is frozen for the 0.1.x release.
   clan-core's `clanTest` and hands it to `vmTests.tests`. k3s and RKE2
   suites that test one contract share a body in
   `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join`, `ha`,
-  `data-plane`, `hostile`, `clustermesh`, `selective`, `edge`,
-  `host-services`); the files under `services/{k3s,rke2}/tests/vm/` are thin
+  `data-plane`, `hostile`, `clustermesh`, `selective`, `edge`); the files under `services/{k3s,rke2}/tests/vm/` are thin
   wrappers that pass `distro`, and every distro difference is an explicit
   branch in the shared body.
 - **Running suites,** on the remote builder (euc-hel-0):
@@ -194,14 +193,16 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 
 - **Every suite is native** (D72): every cluster suite runs on
   `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
-  `join` a spine and a leaf on a netif underlay (the former `join-netif`
-  folded in, D78), `ha` and `decider` two spines and a leaf (`ha`: the
-  dead manager is a spine; `decider`: the state beacon, the init decider
+  `v6only` the join cluster (a spine and a leaf) on an IPv6-only netif
+  underlay with two machine classes (the former `join` and `join-netif`
+  folded in), `ha` and `decider` two spines and a leaf (`ha`: the
+  dead manager is a spine, then the writer is lost and another server
+  restores deleted guards; `decider`: the state beacon, the init decider
   and a real rejoin). `data-plane` also runs on a netif underlay (the
   former `data-plane-netif`). `rke2-cis` is the join cluster with
   `profile = "cis"`.
 - **FRR failure** (`k3s-frr-failure`, `K3S_FRR_FAILURE_OK`): on the
-  `k3s-join` cluster, the spine's bgpd gets SIGKILL; watchfrr restarts
+  join cluster, the spine's bgpd gets SIGKILL; watchfrr restarts
   it, every BGP session (fabric and Cilium) comes back, the leaf's
   routes to the spine's pod /24 and /64 return, and pod pings recover
   in both families (`FRR_BGPD_CRASH_OK`). Then a configuration with a

@@ -63,9 +63,11 @@ def main():
                             stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
-        def run(provider, *args, creds_dir=creds, endpoint=None):
+        def run(provider, *args, creds_dir=creds, endpoint=None, deadline=None):
             env = dict(os.environ, CREDENTIALS_DIRECTORY=creds_dir,
                        FLOATING_IP_ENDPOINT=endpoint or (f"http://127.0.0.1:{port}/v1" if provider == "hcloud" else f"http://127.0.0.1:{port}"))
+            if deadline is not None:
+                env["FLOATING_IP_DEADLINE"] = str(deadline)
             proc = subprocess.run([sys.executable, "-I", os.path.join(HERE, "providers.py"), provider, *args],
                                   capture_output=True, text=True, env=env, timeout=90)
             return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
@@ -101,6 +103,16 @@ def main():
         ctrl(port, down=False)
         rc, _, err = run("hcloud", "move", "203.0.113.10", "101", endpoint="http://127.0.0.1:1/v1")
         result("hcloud API unreachable: try later (75)", rc == 75, err)
+        # the decider kills a provider after its timeout: the action wait
+        # ends before that, as "try later" (the move may still finish)
+        ctrl(port, action_polls=1000)
+        started = time.monotonic()
+        rc, _, err = run("hcloud", "move", "203.0.113.10", "101", deadline=4)
+        took = time.monotonic() - started
+        result("hcloud action still running at FLOATING_IP_DEADLINE: try later (75) in time", rc == 75 and took < 6, f"{err} ({took:.1f} s)")
+        ctrl(port, action_polls=2)
+        rc, _, err = run("hcloud", "move", "203.0.113.10", "102")
+        result("hcloud move back after the deadline case", rc == 0, err)
         rc, _, err = run("hcloud", "frobnicate")
         result("hcloud usage error (2)", rc == 2, err)
         # hrobot

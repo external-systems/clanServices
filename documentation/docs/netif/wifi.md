@@ -50,7 +50,7 @@ When a cable and Wi-Fi are both up, the cable wins, in IPv4 and IPv6:
 Wi-Fi stays connected as a fallback, so unplugging needs no
 reconfiguration.
 
-The test `netif-wifi` proves this page on simulated radios, in both kinds
+The test `netif-modes` proves this page on simulated radios, in both kinds
 of mode: joining, roaming between two access points, wired over Wi-Fi,
 fallback, and shared known networks.
 

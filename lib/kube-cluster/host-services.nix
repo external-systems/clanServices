@@ -3,7 +3,8 @@
 #
 #   scrapers   machines that read this cluster: their fabric addresses
 #              and the host ports of the nodes they read (never a pod)
-#   endpoints  what machines offer to this cluster's pods (TCP): name, port,
+#   endpoints  what machines offer to this cluster's pods: name, port,
+#              protocol (tcp or udp),
 #              the machine's fabric addresses, and whether the machine
 #              is a node of the cluster
 {lib}: let
@@ -49,6 +50,7 @@ in {
             inherit name;
             inherit (entry) machine;
             inherit (endpoint) port;
+            protocol = endpoint.protocol or "tcp";
             address = addressOf entry.machine;
             onNode = lib.elem entry.machine members;
           }) (lib.filterAttrs (_: endpoint: lib.elem clusterName endpoint.fromClusters) entry.host_service.endpoints)
@@ -62,7 +64,7 @@ in {
       ++ map (endpoint: "'${endpoint.machine}' offers '${endpoint.name}' to ${clusterName} and holds no routed-fabric role") (builtins.filter (endpoint: endpoint.address == null) endpoints);
     # messages: two endpoints of one machine on one port, or two of one name
     duplicates = let
-      keys = map (endpoint: "${endpoint.machine}:tcp/${toString endpoint.port}") endpoints;
+      keys = map (endpoint: "${endpoint.machine}:${endpoint.protocol}/${toString endpoint.port}") endpoints;
       names = map (endpoint: endpoint.name) endpoints;
       twice = values: lib.unique (builtins.filter (value: lib.count (other: other == value) values > 1) values);
     in

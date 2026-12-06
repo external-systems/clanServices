@@ -667,6 +667,13 @@ in {
         # the members, then the pod CIDRs: no outside sender may claim them
         deny = ["10.42.0.1/32" "fd10:42::1/128" "10.42.0.2/32" "fd10:42::2/128" "10.42.0.3/32" "fd10:42::3/128" "10.1.0.0/16" "fd10:1::/56"];
         links = [];
+        # DP-K1, DP-F21: the Service CIDRs, judged ahead of Cilium on
+        # the fabric links; no `admin` leaf here, so nobody passes
+        guard = {
+          links = ["fk-alpha-1" "fk-alpha-2"];
+          destinations = ["10.2.0.0/16" "fd10:2::/112"];
+          sources = [];
+        };
       };
       verifier = true;
     };
@@ -814,13 +821,14 @@ in {
       init = (stamp alphaTransport).requiredBy;
       joining = (stamp betaTransport).requiredBy;
       agent = stamp gammaTransport;
+      # the token stamp writer and the init decider's started mark
       written = builtins.length alphaTransport.systemd.services."rke2-server".serviceConfig.ExecStartPost;
     };
     expected = {
       init = ["rke2-server.service"];
       joining = ["rke2-server.service"];
       agent = null;
-      written = 1;
+      written = 2;
     };
   };
 
@@ -885,6 +893,24 @@ in {
   # The bootstrap bundle replaces the distro manifests dir and the
   # HelmChartConfig machinery (D40): bundle at the clan-owned etc path,
   # SSA oneshot on the clusterInit node, no distro manifests wiring.
+  # KUBE GUARDS (item 3, DP-K10, DP-K11): the guards keeper runs on
+  # every server, the writer included, and proves each admission policy
+  # by a refused dry-run (rke2: the HelmChart refusal too).
+  test_guardsKeeperWiring = let
+    keeper = node: node.systemd.services.rke2-rke2-guards or null;
+  in {
+    expr = {
+      onServers = map (node: keeper node != null) [alphaTransport betaTransport gammaTransport];
+      inherit ((keeper betaTransport)) after;
+      refusals = map (r: r.policy) (keeper betaTransport).serviceConfig.ExecStart.passthru.refusals;
+    };
+    expected = {
+      onServers = [true true false];
+      after = ["rke2-server.service"];
+      refusals = ["clan-service-sources" "clan-service-sources" "clan-cilium-annotations" "clan-host-ports-pods" "clan-no-helm-charts"];
+    };
+  };
+
   test_bootstrapBundleWiring = {
     expr = {
       bundleEtc = alphaTransport.environment.etc ? "clan-bootstrap/rke2/bundle.yaml";
@@ -903,10 +929,10 @@ in {
       noManifests = alphaTransport.services.rke2.manifests == {};
       agentNoBundle = !(gammaTransport.environment.etc ? "clan-bootstrap/rke2/bundle.yaml");
       agentNoUnit = !(gammaTransport.systemd.services ? rke2-rke2-bootstrap-apply);
-      # DP-K10: every server applies the bundle on its own deploy, and
-      # keeps and proves the guards on a timer; every node holds the
-      # guard policies as files
-      everyServerApplies = betaTransport.systemd.services ? rke2-rke2-bootstrap-apply && betaTransport.environment.etc ? "clan-bootstrap/rke2/bundle.yaml";
+      # D40 (item 3): the clusterInit server is the one writer; every
+      # server keeps and proves the guards on a timer from the
+      # cluster's copy; every node holds the guard policies as files
+      onlyInitWrites = !(betaTransport.systemd.services ? rke2-rke2-bootstrap-apply) && !(betaTransport.environment.etc ? "clan-bootstrap/rke2/bundle.yaml");
       guardsTimer = map (node: node.systemd.timers ? rke2-rke2-guards) [alphaTransport betaTransport gammaTransport];
       policyFiles = map (node: {
         unit = node.systemd.services ? rke2-rke2-static-policies;
@@ -920,7 +946,7 @@ in {
       noManifests = true;
       agentNoBundle = true;
       agentNoUnit = true;
-      everyServerApplies = true;
+      onlyInitWrites = true;
       # servers alpha and beta; gamma is an agent
       guardsTimer = [true true false];
       policyFiles =
@@ -1011,6 +1037,27 @@ in {
         "rke2-traefik"
         "rke2-traefik-crd"
       ];
+    };
+  };
+
+  # DP-K16 (probe 2026-12-05): rke2 runs no cloud controller. The
+  # server says `disable-cloud-controller` (agents read it from the
+  # server), and every node passes both node addresses itself, since
+  # without the controller the kubelet would pick one of its own.
+  test_noCloudController = let
+    agent = gammaTransport.clan.kubeClusters.rke2.renderedDistroConfig;
+  in {
+    expr = {
+      server = alphaRenderedConfig.disable-cloud-controller or false;
+      serverNodeIp = builtins.filter (lib.hasPrefix "node-ip=") alphaRenderedConfig.kubelet-arg;
+      agentNodeIp = builtins.filter (lib.hasPrefix "node-ip=") agent.kubelet-arg;
+      noCloudFlag = !(lib.any (lib.hasPrefix "cloud-provider") (alphaRenderedConfig.kubelet-arg ++ agent.kubelet-arg));
+    };
+    expected = {
+      server = true;
+      serverNodeIp = ["node-ip=10.42.0.1,fd10:42::1"];
+      agentNodeIp = ["node-ip=10.42.0.3,fd10:42::3"];
+      noCloudFlag = true;
     };
   };
 
@@ -1162,7 +1209,7 @@ in {
       instances.rke2.roles.server.settings.profile = "cis";
     });
   in {
-    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "/network.fabric/profile/apiServer uniformly";
+    expr = failedAssertion evaled.config.nixosConfigurations.alpha.config "/network.nativeRoutingCIDRv4/v6/profile/apiServer uniformly";
     expected = true;
   };
 
@@ -1342,6 +1389,9 @@ in {
         serviceCIDRv4 = "10.2.0.0/16";
         serviceCIDRv6 = "fd10:2::/112";
         fabric = "mesh";
+        # D49: the native-routing CIDRs, equal on one fabric
+        nativeRoutingCIDRv4 = "10.0.0.0/8";
+        nativeRoutingCIDRv6 = "fd10::/16";
       };
       memberNames = [
         "alpha"
@@ -1493,11 +1543,9 @@ in {
   test_bgpAsnCollisionSilentByDefault = {
     expr = {
       collision = failedAssertion alphaFake "accidental iBGP";
-      hostPin = failedAssertion alphaFake "bgp.hostASN must match";
     };
     expected = {
       collision = false;
-      hostPin = false;
     };
   };
 
@@ -1565,17 +1613,14 @@ in {
   # private fabric pool (D9, D10).
   test_kubeClusterExportBgpFabric = {
     expr = {
-      inherit
-        (kubeClusterExport.bgp)
-        ciliumAsn
-        advertiseClusterIPs
-        ;
+      inherit (kubeClusterExport.bgp) ciliumAsn;
+      noClusterIpFact = !(kubeClusterExport.bgp ? advertiseClusterIPs);
       inherit (kubeClusterExport) fabric;
       fabricPoolAbsent = !(kubeClusterExport.pools ? rke2-fabric);
     };
     expected = {
       ciliumAsn = 4200812391;
-      advertiseClusterIPs = false;
+      noClusterIpFact = true;
       fabric = {
         ipv4Block = "172.16.1.0/24";
         ipv6Block = "fd11:1::/64";
@@ -2134,7 +2179,7 @@ in {
       auditFlag = refused {apiServer.args.audit-log-maxage = "1";};
     };
     expected = {
-      kubelet = ["max-pods=200"];
+      kubelet = ["node-ip=10.0.0.1,fd00::1" "max-pods=200"];
       configOverrides = true;
       distroDefaults = true;
       readOnlyPort = true;

@@ -279,12 +279,17 @@
   _SUITE_ABORTS = [
       # systemd: a unit's main process aborted or dumped core
       (r"code=dumped|status=6/ABRT|status=11/SEGV", "journalctl -b --no-pager -o cat -t systemd"),
-      # FRR: an assertion of bgpd, zebra, bfdd or staticd
-      (r"assertion .* failed", "journalctl -b --no-pager -o cat -u frr.service"),
-      # the distro logs a config key it does not know and goes on
-      (r"Unknown flag", "journalctl -b --no-pager -o cat -u k3s.service -u rke2-server.service -u rke2-agent.service"),
-      # a Cilium agent or operator that panicked (this and the last container)
-      (r"^panic: |level=fatal", "cat /var/log/pods/kube-system_cilium-*/*/*.log"),
+      # FRR: an assertion of bgpd, zebra, bfdd or staticd, or a daemon
+      # that crashed on a signal (watchfrr restarts it: no systemd line)
+      (r"assertion .* failed|Received signal [0-9]+ at [0-9]+", "journalctl -b --no-pager -o cat -u frr.service"),
+      (r"\((bgpd|zebra|bfdd|staticd|mgmtd|watchfrr)\) of user .* dumped core", "journalctl -b --no-pager -o cat -t systemd-coredump"),
+      # the distro logs a config key it does not know and goes on, or
+      # panics (a Go panic exits 2: systemd says INVALIDARGUMENT, not ABRT)
+      (r"Unknown flag|^panic: |^fatal error: ", "journalctl -b --no-pager -o cat -u k3s.service -u rke2-server.service -u rke2-agent.service"),
+      # a Cilium agent or operator that panicked (this and the last
+      # container); container log lines carry the CRI prefix
+      # `<time> stderr F `
+      (r"(^| std(out|err) [FP] )panic: |level=fatal", "cat /var/log/pods/kube-system_cilium-*/*/*.log"),
   ]
   _SUITE_EXPECTED_ABORTS = []
 

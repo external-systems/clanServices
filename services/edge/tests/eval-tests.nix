@@ -22,6 +22,34 @@
   # A backend is a routed-fabric member: a fake transport exports the
   # node_transport facts edge reads (its ASN, its loopback MTU).
   fakeTransport = import ../../../tests/fake-transport.nix;
+  # A machine that originates networks into the fabric (D77: a router's
+  # fabric zones), for DP-S6.
+  fakeOrigin = {
+    _class = "clan.service";
+    manifest = {
+      name = "fake-origin";
+      description = "Eval fixture: a fabric_origin provider";
+      categories = ["System"];
+      readme = "Eval fixture only.";
+      exports = {
+        inputs = [];
+        out = ["fabric_origin"];
+      };
+    };
+    roles.node = {
+      description = "Fake fabric origin.";
+      interface = {lib, ...}: {
+        options.prefixes = lib.mkOption {type = lib.types.listOf lib.types.str;};
+      };
+      perInstance = {
+        settings,
+        mkExports,
+        ...
+      }: {
+        exports = mkExports {fabric_origin.prefixes = settings.prefixes;};
+      };
+    };
+  };
 
   baseInventory.instances.fabric = {
     module.name = "fake-transport";
@@ -70,11 +98,26 @@
       modules = {
         edge = module;
         fake-transport = fakeTransport;
+        fake-origin = fakeOrigin;
       };
     };
   configsOf = inventory: lib.mapAttrs (_: machine: machine.config) (mkEvaled inventory).config.nixosConfigurations;
   base = configsOf baseInventory;
   with' = patch: configsOf (lib.recursiveUpdate baseInventory patch);
+  # the same inventory with another set of backends
+  withBackends = machines:
+    configsOf (baseInventory
+      // {
+        instances =
+          baseInventory.instances
+          // {
+            edge =
+              baseInventory.instances.edge
+              // {
+                roles = baseInventory.instances.edge.roles // {backend.machines = machines;};
+              };
+          };
+      });
   failedAssertion = config: needle: lib.any (item: !item.assertion && lib.hasInfix needle item.message) config.assertions;
   has = needle: text: lib.hasInfix needle text;
   links = config: config.networking.ifstate.settings.interfaces;
@@ -156,6 +199,8 @@ in {
         inherit ((exported "n3").edge) border uplink;
         links = builtins.length (exported "n3").edge.ciliumLinks;
         entries = builtins.attrNames (exported "n3").edge.entries;
+        # one anchor per family of the entry (floating-ip restarts on a move)
+        anchors = map (address: lib.hasPrefix "10.251." address || lib.hasPrefix "fd00:251:" address) (exported "n3").edge.entries.web.anchors;
       };
     };
     expected = {
@@ -171,6 +216,7 @@ in {
         uplink = null;
         links = 2;
         entries = ["fixed" "home" "web"];
+        anchors = [true true];
       };
     };
   };
@@ -204,7 +250,7 @@ in {
         }
       ];
       replies = ["198.51.100.32/28" "fd11:1::100/120" "198.51.100.10/32" "2001:db8:5::100/120"];
-      inside = ["10.250.0.0/16" "fd00:250::/64" "10.251.0.0/24" "fd00:251::/64"];
+      inside = ["10.250.0.0/16" "fd00:250::/64" "10.251.0.0/16" "fd00:251::/64"];
       b2Steers = ["198.51.100.10/32" "2001:db8:5::100/120"];
     };
   };
@@ -213,7 +259,7 @@ in {
   # traffic (a translated entry stays tracked), the MSS clamp.
   test_borderTable = {
     expr = {
-      guard4 = has ''iifname "uplink" ip daddr { 198.51.100.32/28, 198.51.100.10/32 } ip saddr { 10.250.0.0/16, 10.251.0.0/24, 198.51.100.32/28, 198.51.100.10/32 } counter drop comment "border guard"'' (table base.b1);
+      guard4 = has ''iifname "uplink" ip daddr { 198.51.100.32/28, 198.51.100.10/32 } ip saddr { 10.250.0.0/16, 10.251.0.0/16, 198.51.100.32/28, 198.51.100.10/32 } counter drop comment "border guard"'' (table base.b1);
       guardPublic6 = has "2001:db8:9::100/120" (table base.b1);
       notrack4 = has ''iifname "uplink" ip daddr { 198.51.100.32/28, 198.51.100.10/32 } counter notrack'' (table base.b1);
       translatedTracked = !(has ''ip6 daddr { fd11:1::100/120'' (lib.head (lib.splitString "chain clamp" (lib.last (lib.splitString "chain untracked" (table base.b1))))));
@@ -221,6 +267,13 @@ in {
       rewrite = has "ip6 daddr 2001:db8:9::100/120 counter dnat ip6 prefix to ip6 daddr map { 2001:db8:9::100/120 : fd11:1::100/120 }" (table base.b1);
       guarded = lib.elem "inet edge" base.b1.clanServices.guards.rendered.tables;
       backendHasNone = base.n3.networking.nftables.tables ? edge && base.n3.networking.nftables.tables.edge.enable or true;
+      # DP-F26: the uplink opens no connection to a tunnel address
+      uplinkNew = has ''iifname "uplink" ip daddr 10.250.0.0/16 ct state new counter drop'' (table base.b1) && has ''iifname "uplink" ip6 daddr fd00:250::/64 ct state new counter drop'' (table base.b2);
+      # the masquerade names the self link's backend end only, and only
+      # on a border that has one
+      masquerade = builtins.length (lib.splitString "counter masquerade" (table base.b1)) - 1;
+      masqueradesPool = has "saddr 10.250.0.0/16 counter masquerade" (table base.b1);
+      b2Masquerades = has "counter masquerade" (table base.b2);
     };
     expected = {
       guard4 = true;
@@ -231,6 +284,125 @@ in {
       rewrite = true;
       guarded = true;
       backendHasNone = false;
+      uplinkNew = true;
+      masquerade = 2;
+      masqueradesPool = false;
+      b2Masquerades = false;
+    };
+  };
+
+  # DP-F26: the pref-50 steering of replies to the border's own pods
+  # names the self link's backend end alone; a border without a self
+  # link has none.
+  test_selfSteering = let
+    steer = config: map (rule: rule.to) (builtins.filter (rule: rule.priority == 50) (rules config));
+    hostOf = address: builtins.head (lib.splitString "/" address);
+    selfEnd = map hostOf (links base.b1)."ei-self".addresses;
+  in {
+    expr = {
+      b1 = map hostOf (steer base.b1);
+      lengths = map (to: lib.last (lib.splitString "/" to)) (steer base.b1);
+      b2 = steer base.b2;
+    };
+    expected = {
+      b1 = selfEnd;
+      lengths = ["32" "128"];
+      b2 = [];
+    };
+  };
+
+  # DP-F27, item 16: an entry's allowlist, stateless, on the border.
+  test_allow = let
+    config =
+      (with' {
+        instances.edge.roles.border.machines.b1.settings.entries.fixed.allow = [
+          {
+            protocol = "tcp";
+            ports = [80 443];
+          }
+          {protocol = "icmp";}
+        ];
+      }).b1;
+    content = table config;
+  in {
+    expr = {
+      jump = has ''iifname "uplink" ip daddr { 198.51.100.32/28 } jump allow-'' content;
+      ports = has "meta l4proto . th dport { tcp . 80, tcp . 443 } return" content;
+      whole = has "meta l4proto { icmp } return" content;
+      errors = has "icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } return" content;
+      drop = has ''counter drop comment "entry fixed: not allowed"'' content;
+      # an entry without a list is not filtered
+      webOpen = !(has "entry web: not allowed" content);
+      baseOpen = !(has "jump allow-" (table base.b1));
+      clean = failedAssertion config "edge/";
+    };
+    expected = {
+      jump = true;
+      ports = true;
+      whole = true;
+      errors = true;
+      drop = true;
+      webOpen = true;
+      baseOpen = true;
+      clean = false;
+    };
+  };
+
+  # DP-S6: a fabric origin (D77) is an inside source at the border.
+  test_fabricOrigins = let
+    config =
+      (with' {
+        instances.origin = {
+          module.name = "fake-origin";
+          module.input = "self";
+          roles.node.machines.n3.settings.prefixes = ["192.168.77.0/24" "fd77::/64"];
+        };
+      }).b1;
+  in {
+    expr = {
+      v4 = has "192.168.77.0/24" (lib.head (lib.splitString "chain untracked" (table config)));
+      v6 = has "fd77::/64" (lib.head (lib.splitString "chain untracked" (table config)));
+      base = has "192.168.77.0/24" (table base.b1);
+    };
+    expected = {
+      v4 = true;
+      v6 = true;
+      base = false;
+    };
+  };
+
+  # The router id is the border's own: a backend that comes or goes
+  # never changes it (a new router id resets every edge session).
+  test_routerId = let
+    idOf = config: builtins.head (builtins.filter (line: lib.hasPrefix " bgp router-id " line) (lib.splitString "\n" config.services.frr.config));
+    # b1 (the first backend by name) leaves: b2's sessions keep its id
+    fewer = withBackends {n3.settings.endpoint = "192.0.2.3";};
+  in {
+    expr = {
+      inPool = lib.hasPrefix " bgp router-id 10.251.255." (idOf base.b1);
+      stable = idOf base.b2 == idOf fewer.b2;
+      distinct = idOf base.b1 != idOf base.b2;
+    };
+    expected = {
+      inPool = true;
+      stable = true;
+      distinct = true;
+    };
+  };
+
+  # An entry's `slot` pins its anchors and reply table.
+  test_pin = let
+    config = (with' {instances.edge.roles.border.machines.b1.settings.entries.fixed.slot = 300;}).b1;
+  in {
+    expr = {
+      anchor = lib.elem "10.251.1.45/32" (map (address: address.address or address) (links config)."eo-hold".addresses);
+      table = has "table ${toString (268435456 + 300)}\n" (with' {instances.edge.roles.border.machines.b1.settings.entries.fixed.slot = 300;}).n3.services.frr.config;
+      clean = failedAssertion config "edge/";
+    };
+    expected = {
+      anchor = true;
+      table = true;
+      clean = false;
     };
   };
 
@@ -323,6 +495,13 @@ in {
           hashKey = same;
           reserved = [home (at 1)];
         }).a;
+      # a pinned key takes its slot first: the others probe around it
+      pinned = slots.allocate {
+        keys = ["a" "b"];
+        size = 10;
+        hashKey = same;
+        pinned.b = home;
+      };
       full =
         (builtins.tryEval (builtins.deepSeq (slots.allocate {
             keys = ["a" "b"];
@@ -352,29 +531,33 @@ in {
         "z:n1" = at 1;
       };
       reserved = at 2;
+      pinned = {
+        a = at 1;
+        b = home;
+      };
       full = false;
     };
   };
 
   # Entry names whose hashes collide (found by search) get distinct
-  # values, and no assertion fails: e11 and e35 share a reply table slot
-  # (299), e27 and e34 an anchor slot (236).
+  # values, and no assertion fails: e1089 and e1412 share a reply table
+  # slot (215520), e572 and e981 an anchor slot (12571).
   test_collisionsResolve = let
     withEntries = names:
       with' {
         instances.edge.roles.border.machines.b1.settings.entries = lib.listToAttrs (lib.imap0 (i: name: lib.nameValuePair name {addresses = ["198.51.100.${toString (64 + i)}/32"];}) names);
       };
-    tableConfig = (withEntries ["e11" "e35"]).b1;
-    anchorConfig = (withEntries ["e27" "e34"]).b1;
+    tableConfig = (withEntries ["e1089" "e1412"]).b1;
+    anchorConfig = (withEntries ["e572" "e981"]).b1;
     holds = config: map (address: address.address or address) (links config)."eo-hold".addresses;
   in {
     expr = {
       tableClean = failedAssertion tableConfig "edge/";
       anchorClean = failedAssertion anchorConfig "edge/";
-      # home slot 299: e11 (first by name) takes it, e35 the next
-      tables = map (n: has "table ${toString n}\n" tableConfig.services.frr.config) [4600 4601];
-      # home slot 236 is anchor .237: e27 takes it, e34 the next
-      anchors = map (address: lib.elem address (holds anchorConfig)) ["10.251.0.237/32" "10.251.0.238/32"];
+      # home slot 215520: e1089 (first by name) takes it, e1412 the next
+      tables = map (n: has "table ${toString (268435456 + n)}\n" tableConfig.services.frr.config) [215520 215521];
+      # home slot 12571 is anchor 10.251.49.28: e572 takes it, e981 the next
+      anchors = map (address: lib.elem address (holds anchorConfig)) ["10.251.49.28/32" "10.251.49.29/32"];
     };
     expected = {
       tableClean = false;
@@ -393,9 +576,38 @@ in {
       inside = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.fixed.addresses = ["10.250.7.0/24"];}).b1 "lies inside";
       noGateway = failedAssertion (with' {instances.edge.roles.border.settings.gateway6 = null;}).b1 "uplink gateway";
       differs = failedAssertion (with' {instances.edge.roles.border.machines.b2.settings.entries.web.mss4 = 1400;}).b1 "declared differently";
+      noBackends = failedAssertion (withBackends {}).b2 "no machine holds the role 'backend'";
+      asnClash = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.asn = 4200000003;}).b1 "would become iBGP";
+      # n3's tunnels have MTU 1380: mss4 at most 1340
+      mssTooBig = failedAssertion (with' {instances.edge.roles.border.settings.entries.web.mss4 = 1400;}).b1 "exceeds the border's smallest edge tunnel";
+      pinTwice =
+        failedAssertion
+        (with' {
+          instances.edge.roles.border.machines.b1.settings.entries = {
+            fixed.slot = 7;
+            home.slot = 7;
+          };
+        }).b1 "pin the same 'slot'";
+      emptyAllow = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.fixed.allow = [];}).b1 "'allow' is an empty list";
+      portsOnIcmp =
+        failedAssertion
+        (with' {
+          instances.edge.roles.border.machines.b1.settings.entries.fixed.allow = [
+            {
+              protocol = "icmp";
+              ports = [1];
+            }
+          ];
+        }).b1 "protocol without ports";
       clean = failedAssertion base.b1 "edge/";
     };
     expected = {
+      noBackends = true;
+      asnClash = true;
+      mssTooBig = true;
+      pinTwice = true;
+      emptyAllow = true;
+      portsOnIcmp = true;
       noAsn = true;
       routedTwice = true;
       translated = true;

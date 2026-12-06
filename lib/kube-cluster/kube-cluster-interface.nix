@@ -68,6 +68,16 @@ in {
         default = null;
         description = "Resolved IPv6 service CIDR.";
       };
+      nativeRoutingCIDRv4 = lib.mkOption {
+        type = t.str;
+        default = "10.0.0.0/8";
+        description = "Cilium's IPv4 native-routing CIDR (D49). One value per mesh group (fleet-asserted).";
+      };
+      nativeRoutingCIDRv6 = lib.mkOption {
+        type = t.str;
+        default = "fd10::/16";
+        description = "Cilium's IPv6 native-routing CIDR (D49). One value per mesh group (fleet-asserted).";
+      };
     };
 
     # D54: null = full peering among the clusters of one fabric; an
@@ -173,11 +183,6 @@ in {
         type = t.nullOr t.ints.positive;
         default = null;
         description = "The Cilium-side ASN (deterministic private 32-bit per cluster, or pinned).";
-      };
-      advertiseClusterIPs = lib.mkOption {
-        type = t.bool;
-        default = false;
-        description = "D13 opt-in fact: ClusterIPs are advertised (pod-pool advertisements are always on — native routing, D49).";
       };
     };
 

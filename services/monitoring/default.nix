@@ -4,7 +4,8 @@
 #
 # Roles:
 #   server  Prometheus (remote-write receiver on), Alertmanager, Grafana.
-#           Every listener binds the machine's fabric loopback. It
+#           Every listener binds the machine's fabric loopback (both
+#           families; Grafana IPv4 only). One server per machine. It
 #           exports what it needs: the host ports it reads on the
 #           clusters' nodes, and the endpoint `remote-write` for the
 #           clusters' pods. It writes no policy in a cluster.
@@ -33,6 +34,9 @@
     if lib.hasInfix ":" address
     then "[${address}]:${toString port}"
     else "${address}:${toString port}";
+  # A second listener on the fabric loopback's IPv6 address: the
+  # Prometheus tools take `--web.listen-address` more than once.
+  listenV6 = own: port: lib.optional ((own.ipv6 or null) != null) "--web.listen-address=${url own.ipv6 port}";
 in {
   _class = "clan.service";
   manifest = {
@@ -41,7 +45,11 @@ in {
     categories = ["Monitoring"];
     readme = builtins.readFile ./README.md;
     exports = {
-      inputs = ["node_transport"];
+      inputs = [
+        "node_transport"
+        # the nodes of the watched clusters (their `hostPorts`)
+        "kube_cluster"
+      ];
       out = ["host_service"];
     };
   };
@@ -105,6 +113,14 @@ in {
     }: let
       own = transportOf exports machine.name;
       targets = builtins.attrNames (roles.target.machines or {});
+      # the members of the watched clusters (their kube_cluster export)
+      clusterNodes = lib.unique (
+        lib.concatMap (value: builtins.attrNames (value.kube_cluster.members or {})) (
+          builtins.filter (value: (value.kube_cluster or null) != null && lib.elem (value.kube_cluster.name or null) settings.clusters) (
+            builtins.attrValues (clanLib.selectExports (_: true) exports)
+          )
+        )
+      );
     in {
       exports = mkExports {
         host_service = {
@@ -123,7 +139,19 @@ in {
         pkgs,
         ...
       }: let
-        known = builtins.filter (name: transportOf exports name != null) targets;
+        withFabric = builtins.filter (name: transportOf exports name != null);
+        # the node exporter: every target, and every node of a watched
+        # cluster when its port is among `hostPorts`
+        exporterHosts = withFabric (lib.unique (targets ++ lib.optionals (lib.elem exporterPort settings.hostPorts) clusterNodes));
+        jobOf = job: port: hosts: {
+          job_name = job;
+          static_configs =
+            map (name: {
+              targets = [(url (transportOf exports name).ipv4 port)];
+              labels.instance = name;
+            })
+            hosts;
+        };
         secrets = "monitoring-${instanceName}-grafana";
       in {
         config = lib.mkMerge [
@@ -163,27 +191,22 @@ in {
               listenAddress = own.ipv4;
               inherit (settings) port;
               retentionTime = settings.retention;
-              extraFlags = ["--web.enable-remote-write-receiver"];
+              extraFlags = ["--web.enable-remote-write-receiver"] ++ listenV6 own settings.port;
               globalConfig.scrape_interval = settings.scrapeInterval;
               inherit (settings) ruleFiles;
               alertmanagers = lib.optional settings.alertmanager.enable {
                 static_configs = [{targets = [(url own.ipv4 9093)];}];
               };
-              scrapeConfigs = [
-                {
-                  job_name = "node";
-                  static_configs =
-                    map (name: {
-                      targets = [(url (transportOf exports name).ipv4 exporterPort)];
-                      labels.instance = name;
-                    })
-                    known;
-                }
-              ];
+              # the other host ports (Cilium's 9962 by default) on every
+              # node of the watched clusters
+              scrapeConfigs =
+                [(jobOf "node" exporterPort exporterHosts)]
+                ++ map (port: jobOf "host-${toString port}" port (withFabric clusterNodes)) (builtins.filter (port: port != exporterPort) settings.hostPorts);
               alertmanager = lib.mkIf settings.alertmanager.enable {
                 enable = true;
                 listenAddress = own.ipv4;
                 port = 9093;
+                extraFlags = listenV6 own 9093;
                 # a receiver that sends nowhere: the owner adds the real ones
                 configuration = lib.mkDefault {
                   route.receiver = "none";
@@ -256,6 +279,7 @@ in {
           enable = true;
           listenAddress = own.ipv4;
           port = exporterPort;
+          extraFlags = listenV6 own exporterPort;
         };
         systemd.services.prometheus-node-exporter.after = lib.mkIf (own != null) ["ifstate.service"];
 
@@ -265,11 +289,30 @@ in {
         networking.firewall.extraInputRules = lib.mkIf (own != null && links != []) (
           lib.concatMapStrings (server: ''
             iifname ${quoted} ip saddr ${server.ipv4} tcp dport ${toString exporterPort} accept
-            iifname ${quoted} ip6 saddr ${server.ipv6} tcp dport ${toString exporterPort} accept
+            ${lib.optionalString ((server.ipv6 or null) != null) "iifname ${quoted} ip6 saddr ${server.ipv6} tcp dport ${toString exporterPort} accept"}
           '')
           servers
         );
       };
+    };
+  };
+
+  # The NixOS Prometheus, Alertmanager and Grafana are one per machine:
+  # two instances with a server on one machine would merge into one.
+  perMachine = {
+    instances,
+    machine,
+    ...
+  }: {
+    nixosModule = _: let
+      serving = builtins.filter (instanceName: (instances.${instanceName}.roles.server.machines or {}) ? ${machine.name}) (builtins.attrNames instances);
+    in {
+      assertions = [
+        {
+          assertion = builtins.length serving <= 1;
+          message = "monitoring: machine '${machine.name}' is the server of more than one monitoring instance (${lib.concatStringsSep ", " serving}); Prometheus, Alertmanager and Grafana are one per machine";
+        }
+      ];
     };
   };
 }

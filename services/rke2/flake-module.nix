@@ -36,20 +36,14 @@ in rec {
       imports = [./tests/vm/single.nix];
       inherit clan;
     };
-    # The nodes' underlay is a netif link (the join-netif suite was
-    # folded in, D78).
-    rke2-join = {
-      imports = [./tests/vm/join.nix];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
-        };
-    };
-    # Hostile actors against the cluster: an outsider on the node LAN,
-    # a fabric leaf outside the cluster, a pod, a local user
-    # (specs/kube.md). Every verdict has a positive control.
+    # The join cluster (a server and an agent) runs as rke2-v6only on an
+    # IPv6-only netif underlay (lib/gateway/flake-module.nix).
+    # Hostile actors against the cluster: an outsider on the node LAN
+    # and on a Cilium device LAN, fabric leaves outside the cluster
+    # (client, member, admin), a pod, a local user, a cluster admin;
+    # and the host services: a member that scrapes, pods that push to a
+    # member and to a node (specs/kube.md, specs/host-services.md).
+    # Every verdict has a positive control.
     # A Cilium patch upgrade under load, one node at a time, through the
     # proposed cilium.version (round 6).
     rke2-cilium-upgrade = {
@@ -58,12 +52,6 @@ in rec {
     };
     rke2-hostile = {
       imports = [./tests/vm/hostile.nix];
-      inherit clan;
-    };
-    # Host services and the cluster: a member that scrapes, pods that
-    # push to a member and to a node (specs/host-services.md).
-    rke2-host-services = {
-      imports = [./tests/vm/host-services.nix];
       inherit clan;
     };
     # Edge ECMP on the service code: a floating entry on two borders,

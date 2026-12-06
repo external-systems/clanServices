@@ -31,7 +31,12 @@ in {
         options = {
           port = mkOption {
             type = types.port;
-            description = "The TCP port the service listens on (a systemd service, or a container with the host's network).";
+            description = "The port the service listens on (a systemd service, or a container with the host's network).";
+          };
+          protocol = mkOption {
+            type = types.enum ["tcp" "udp"];
+            default = "tcp";
+            description = "The port's protocol: the firewall rows (node and fabric) and the cluster's egress guard open and close this protocol only.";
           };
           fromClusters = mkOption {
             type = types.listOf types.str;

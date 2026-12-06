@@ -59,6 +59,34 @@ in {
           fd10:<2id>::/112.
         '';
       };
+      # D49: Cilium's native-routing CIDRs. A pod keeps its own address
+      # toward them and is masqueraded toward everything else. The pod
+      # and Service CIDRs must lie inside them (eval-asserted).
+      nativeRoutingCIDRv4 = lib.mkOption {
+        type = ip.types.ipv4Cidr;
+        default = "10.0.0.0/8";
+        example = "100.64.0.0/10";
+        description = ''
+          Cilium's IPv4 native-routing CIDR (`ipv4-native-routing-cidr`).
+          The pod and Service CIDRs must lie inside it: the derived ones
+          (10.<2id-1>/16, 10.<2id>/16) do inside the default. Change it
+          when an underlay or a provider network uses 10.0.0.0/8 (pods
+          would reach it unmasqueraded and lose the replies); then set
+          `podCIDRv4` and `serviceCIDRv4` inside the new range. Every
+          cluster of one mesh group uses the same value (fleet-asserted).
+        '';
+      };
+      nativeRoutingCIDRv6 = lib.mkOption {
+        type = ip.types.ipv6Cidr;
+        default = "fd10::/16";
+        description = ''
+          Cilium's IPv6 native-routing CIDR (`ipv6-native-routing-cidr`).
+          The pod and Service CIDRs must lie inside it (the derived
+          fd10:<2id-1>::/56 and fd10:<2id>::/112 do inside the default).
+          Every cluster of one mesh group uses the same value
+          (fleet-asserted).
+        '';
+      };
     };
 
     cilium = {
@@ -159,16 +187,6 @@ in {
     # always rendered), and the pod-pool advertisements native routing
     # requires (D49).
     bgp = {
-      advertiseClusterIPs = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-        description = ''
-          D13 opt-in: advertise Service ClusterIPs to BGP peers. Default
-          off. Pod-pool advertisements are NOT optional: native routing
-          requires FRR-distributed remote pod routes (D49), so the
-          CiliumPodIPPool advertisement is always rendered.
-        '';
-      };
       ciliumASN = lib.mkOption {
         type = lib.types.nullOr (lib.types.ints.between 1 4294967295);
         default = null;
@@ -279,10 +297,12 @@ in {
         type = lib.types.bool;
         default = true;
         description = ''
-          Apply the kubenix bootstrap bundle on the clusterInit node via a
-          systemd oneshot (kubectl apply --server-side
-          --field-manager=clan-bootstrap, D40). false removes the unit —
-          the day-2 off-ramp once GitOps has adopted the bundle.
+          Apply the kubenix bootstrap bundle on the clusterInit server, the
+          bundle's one writer, via a systemd oneshot (kubectl apply
+          --server-side --field-manager=clan-bootstrap, D40), and keep and
+          prove the guards on every server from the copy that apply
+          stores in the cluster (DP-K10). false removes both units: the
+          day-2 off-ramp once GitOps has adopted the bundle.
         '';
       };
     };
@@ -306,8 +326,9 @@ in {
       };
     };
 
-    # Who reaches a Service front (a LoadBalancer address or a NodePort)
-    # from outside the cluster (SPEC.md D78, specs/kube.md).
+    # Who reaches a Service front from outside the cluster (SPEC.md D78,
+    # specs/kube.md). A NodePort is always refused; the admission policies
+    # always render (DP-K12).
     nodePorts = {
       allowedSources = lib.mkOption {
         type = lib.types.listOf ip.types.cidr;
@@ -317,28 +338,17 @@ in {
           "2001:db8::/48"
         ];
         description = ''
-          Prefixes outside the cluster that may reach a Service front,
-          beside the members, the pods and the fabric's origins (the
-          networks of a router's zones with `fabric = true` on the
-          cluster's fabric, derived, SPEC.md D79). A Service names them in
-          `loadBalancerSourceRanges`; the admission policy
-          `clan-service-sources` refuses any range outside the members,
-          the pods and this list. A LoadBalancer Service without ranges
-          gets the members and the pods. Its backends also need the label
+          Prefixes outside the cluster that a LoadBalancer Service may name
+          in `loadBalancerSourceRanges`, beside what the cluster allows
+          already: the members' node addresses, the pod CIDRs, the
+          fabric's `client` and `admin` leaves, its origins (the networks
+          of a router's zones with `fabric = true` on the cluster's
+          fabric, derived, SPEC.md D79) and the ClusterMesh peers. The
+          admission policy `clan-service-sources` refuses any other range,
+          in every namespace, `kube-system` included; a Service in a
+          public pool may name any range. A LoadBalancer Service without
+          ranges gets the pod CIDRs only. Its backends also need the label
           `clan.lol/outside=allow` (`outsideIngress.policy`).
-        '';
-      };
-      admission = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = ''
-          Render the admission policies `clan-service-sources`: refuse a
-          Service that would answer every source (type NodePort,
-          `externalIPs`, a range outside the allowed set) and give a
-          LoadBalancer Service without ranges the members and the pods.
-          A namespace labelled `clan.lol/service-sources=any` and
-          `kube-system` are not judged. Turn it off only when day-2
-          admission gives the same guarantee.
         '';
       };
     };
@@ -403,17 +413,88 @@ in {
       };
     };
 
+    # The distro's registries.yaml: mirrors and pull-through caches. No
+    # secret enters the Nix store: a password comes from a clan vars
+    # prompt or from a file on the machine, read when the file is
+    # written (before the distro starts).
+    registries = let
+      runtimePath = lib.types.addCheck (lib.types.strMatching "/.+") (path: !(lib.hasPrefix "/nix/store" path));
+    in {
+      mirrors = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              endpoints = lib.mkOption {
+                type = lib.types.listOf (lib.types.strMatching "https?://.+");
+                example = ["https://mirror.example.org"];
+                description = "Where to pull this registry's images from, in order. The registry itself is the last fallback.";
+              };
+              rewrite = lib.mkOption {
+                type = lib.types.attrsOf lib.types.str;
+                default = {};
+                example = {"^library/(.*)" = "dockerhub/library/$1";};
+                description = "Repository rewrites for the mirror (regular expression to replacement).";
+              };
+            };
+          }
+        );
+        default = {};
+        example = {
+          "docker.io".endpoints = ["https://mirror.example.org"];
+        };
+        description = ''
+          Registry mirrors (`registries.yaml` `mirrors`), by registry host
+          name (`docker.io`, `ghcr.io`, `*` for every registry). Day-2
+          images then pull through a cache instead of each node pulling
+          from the internet.
+        '';
+      };
+      configs = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              auth = {
+                username = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  default = null;
+                  description = "The user name for this registry or mirror.";
+                };
+                passwordFile = lib.mkOption {
+                  type = lib.types.nullOr runtimePath;
+                  default = null;
+                  example = "/run/secrets/registry-password";
+                  description = "A file on the machine that holds the password (never a store path). Read when registries.yaml is written.";
+                };
+                passwordPrompt = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "Take the password from a shared clan vars prompt of the instance (`kube-registries-<instance>`, file `<host>-password`), asked once by `clan vars generate`.";
+                };
+              };
+              tls = {
+                caFile = lib.mkOption {
+                  type = lib.types.nullOr runtimePath;
+                  default = null;
+                  description = "A CA certificate file on the machine that signs the registry's certificate.";
+                };
+                insecureSkipVerify = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "Do not verify the registry's certificate.";
+                };
+              };
+            };
+          }
+        );
+        default = {};
+        description = ''
+          Per-host registry settings (`registries.yaml` `configs`): auth
+          and TLS, keyed by the registry or mirror host (`host[:port]`).
+        '';
+      };
+    };
+
     packages = {
-      rke2 = lib.mkOption {
-        type = lib.types.nullOr lib.types.anything;
-        default = null;
-        description = "The RKE2 distribution package. null lets the rke2 service pick nixpkgs.rke2.";
-      };
-      k3s = lib.mkOption {
-        type = lib.types.nullOr lib.types.anything;
-        default = null;
-        description = "The k3s distribution package. null lets the k3s service pick nixpkgs.k3s.";
-      };
       images = lib.mkOption {
         type = lib.types.listOf lib.types.anything;
         default = [];

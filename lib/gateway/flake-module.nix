@@ -18,9 +18,14 @@
       kube_cluster = ../kube-cluster/kube-cluster-interface.nix;
     };
   };
+  # the join cluster on an IPv6-only netif underlay (the former
+  # <distro>-join folded in)
   v6only = distro: {
     imports = [(import ./tests/vm/v6only-join.nix {inherit lib inputs distro;})];
-    clan = kube distro;
+    clan = {
+      modules = (kube distro).modules // {inherit (self.clan.modules) netif;};
+      exportInterfaces = (kube distro).exportInterfaces // {netif = ../../services/netif/netif-interface.nix;};
+    };
   };
   # specs/gateway.md G5: the CLAT link is a Cilium device; the services
   # render everything (G1)
