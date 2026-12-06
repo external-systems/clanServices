@@ -1592,8 +1592,8 @@ in {
             control("K50 a plain pod is admitted in a fresh namespace, with a warning about restricted", code == 0 and "restricted" in out, out.strip()[:240])
             code, out = alpha.execute(f"{KUBECTL} -n trusted run privileged --image=busybox:1.36.1 {pod_overrides({'privileged': True})} 2>&1")
             control("K50 a privileged pod is admitted in a namespace labelled enforce=privileged", code == 0, out.strip()[:240])
-            running = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -c -v -E 'Running|Completed' || true").strip()
-            fact("K53 every pod of kube-system runs (the namespace is exempt)", running == "0", f"{running} pod(s) not running")
+            stopped = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -v -E 'Running|Completed' || true").strip().splitlines()
+            fact("K53 every pod of kube-system runs (the namespace is exempt)", stopped == [], f"{len(stopped)} pod(s) not running: {stopped}")
             # the audit log (D78): metadata only, no health probes, rotated
             audit_log = "/var/lib/rancher/${distro}/server/logs/audit.log"
             alpha.wait_until_succeeds(f"grep -F '\"verb\":\"create\"' {audit_log} | grep -F '\"namespaces\"' >/dev/null", timeout=60)
@@ -1644,7 +1644,7 @@ in {
             verdict("K35 an HTTP rule: /ok answers 200 and /deny 403 from Envoy, both families, same node and across nodes", all(code == ("200" if key.endswith("/ok") else "403") for key, code in after.items()), json.dumps(after))
 
             def lookup(client, name):
-                code, out = alpha.execute(f"timeout 15 {kexec('default', client)} nslookup {name} 2>&1")
+                code, out = alpha.execute(f"timeout 15 env {kexec('default', client)} nslookup {name} 2>&1")
                 return code == 0 and "Name:" in out and "Address" in out.split("Name:", 1)[1]
 
             names = ("l7web.default.svc.cluster.local", "kubernetes.default.svc.cluster.local")
@@ -1691,7 +1691,7 @@ in {
             )
 
             def reaches(node, family, port):
-                code, _ = alpha.execute(f"timeout 20 {kexec('trusted', 'forger')} nc -z -w 3 {fabric[node][family]} {port}")
+                code, _ = alpha.execute(f"timeout 20 env {kexec('trusted', 'forger')} nc -z -w 3 {fabric[node][family]} {port}")
                 return code == 0
 
             # the kubelet answers the servers only, the operator's metrics a

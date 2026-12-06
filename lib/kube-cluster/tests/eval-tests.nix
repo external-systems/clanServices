@@ -999,6 +999,23 @@ in {
     };
   };
 
+  # D96: the Relay names the agents by this cluster's name (the chart's
+  # `default` fails every agent's certificate); the rest stays the chart's
+  test_hubbleRelayClusterName = {
+    expr = let
+      lines = lib.splitString "\n" (findObj "ConfigMap" "hubble-relay-config").data."config.yaml";
+    in {
+      name = lib.filter (lib.hasPrefix "cluster-name:") lines;
+      peer = lib.any (lib.hasPrefix "peer-service:") lines;
+      ca = lib.any (lib.hasPrefix "tls-hubble-server-ca-files:") lines;
+    };
+    expected = {
+      name = ["cluster-name: test"];
+      peer = true;
+      ca = true;
+    };
+  };
+
   # --- bundle tests -----------------------------------------------------
 
   # Two independent evals of the same inputs produce identical bytes.

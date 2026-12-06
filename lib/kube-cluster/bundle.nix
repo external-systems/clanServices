@@ -125,6 +125,16 @@ in rec {
   # exposed for the eval tests (ConfigMap data stringification)
   inherit normalizeDoc;
 
+  # The Relay's config.yaml with this cluster's name on its
+  # `cluster-name:` line; every other line stays the chart's.
+  relayConfig = name: base:
+    lib.concatStringsSep "\n" (
+      map (line:
+        if lib.hasPrefix "cluster-name:" line
+        then "cluster-name: ${name}"
+        else line) (lib.splitString "\n" base)
+    );
+
   # Translate the merged Cilium profile (mkCiliumValues output, with the
   # admin's cilium.helmValues already folded in) into typed-tree patches.
   # Every value is mkForce'd so it wins over the imported base document.
@@ -313,6 +323,17 @@ in rec {
     off = key: (cmData.${key} or "false") == "false";
     on = key: (cmData.${key} or "false") == "true";
 
+    relayCm = lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "hubble-relay-config") null objects;
+    relayClusterName =
+      if relayCm == null
+      then null
+      else let
+        lines = lib.filter (lib.hasPrefix "cluster-name:") (lib.splitString "\n" relayCm.data."config.yaml");
+      in
+        if lines == []
+        then null
+        else lib.trim (lib.removePrefix "cluster-name:" (lib.head lines));
+
     hubbleRelay =
       lib.findFirst (
         o: o.kind == "Deployment" && o.metadata.name == "hubble-relay"
@@ -405,6 +426,11 @@ in rec {
           && on "hubble-redact-enabled"
           && hubbleRelay != null;
         msg = "Hubble stays on with TLS on :4244, redaction and Relay (D96)";
+      }
+      {
+        # D96: the Relay checks the agents' certificates by cluster name
+        ok = relayClusterName == cmData."cluster-name";
+        msg = "hubble-relay-config cluster-name (${toString relayClusterName}) must equal cilium-config's (${cmData."cluster-name"}) (D96)";
       }
       {
         ok = cmData."max-connected-clusters" == toString profile.clustermesh.maxConnectedClusters;
@@ -1515,6 +1541,15 @@ in rec {
           [baseResources]
           ++ [
             (profilePatches {inherit profile k8sServiceHost k8sServicePort;})
+            # D96: the chart writes the cluster name into the Relay's own
+            # config too. The Relay checks each agent's certificate for
+            # `*.<cluster>.hubble-grpc.cilium.io`: with the chart's
+            # `default` it refuses every agent and restarts forever.
+            {
+              "core"."v1".ConfigMap."hubble-relay-config".data."config.yaml" = lib.mkForce (
+                relayConfig profile.cluster.name (lib.findFirst (d: d.obj.kind == "ConfigMap" && d.obj.metadata.name == "hubble-relay-config") (throw "kube-cluster/${instanceName}: the base manifest has no hubble-relay-config") baseDocs).obj.data."config.yaml"
+              );
+            }
             (meshLib.apiserverDeploymentPatch {inherit mesh;})
             (meshLib.apiserverServicePatch {inherit mesh;})
             (meshLib.peerSecrets {
