@@ -877,8 +877,12 @@ in {
             router.succeed("sysctl -w net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.eth1.accept_redirects=0")
             router.succeed("ip route replace 192.168.1.2/32 via 192.168.1.1 dev eth1 table 175")
             router.succeed("ip rule add ipproto icmp to 192.168.1.2/32 table 175 priority 175")
+            # the test VLAN is a hub and tcpdump listens promiscuously: beta
+            # sees the router's frames to alpha too. A packet alpha
+            # forwards carries alpha's MAC as its source.
+            alpha_mac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
             capture_start(alpha, ["eth1"], echo, "k9in")
-            capture_start(beta, ["eth1"], echo, "k9out")
+            capture_start(beta, ["eth1"], f"ether src {alpha_mac} and {echo}", "k9out")
             router.execute("ping -c 5 -i 0.3 -W 1 192.168.1.2")
             reached_alpha = capture_lines(alpha, ["eth1"], "k9in")
             forwarded = capture_lines(beta, ["eth1"], "k9out")

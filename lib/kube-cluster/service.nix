@@ -1315,6 +1315,14 @@
             ];
           };
 
+          # Cilium's bandwidth manager owns the root qdisc (fq) of every
+          # `devices` link; an IfState reapply leaves it (N6). A name
+          # ending in `+` is Cilium's prefix form.
+          clanServices.networking.owners.cilium.qdiscs = map (device:
+            if lib.hasSuffix "+" device
+            then "^${lib.escapeRegex (lib.removeSuffix "+" device)}"
+            else "^${lib.escapeRegex device}$") (lib.filter (device: device != "") (lib.splitString " " (ciliumProfile.devices or "")));
+
           # The shared guards (lib/guards). The forward table: pods and
           # the fabric, and pods out by an outside link; every other
           # pair is refused (DP-K9), so a node never routes between two
@@ -1441,7 +1449,14 @@
                         ports = [endpoint.port];
                         inherit (endpoint) protocol;
                         from = ["pods"];
-                      }) (builtins.filter (endpoint: endpoint.machine == machine.name) hostServices.endpoints);
+                        # the fabric address only: the Cilium policy
+                        # judges the namespace on a node address, and an
+                        # underlay address is no Cilium device (K20)
+                        to = {
+                          v4 = nonNull [endpoint.address.ipv4];
+                          v6 = nonNull [endpoint.address.ipv6];
+                        };
+                      }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints);
                   };
                   sources =
                     {

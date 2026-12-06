@@ -78,8 +78,8 @@ This is the mechanism column of DP-K20 for pods.
 ```text
 export { name = "remote-write"; port = 9090; protocol = "tcp"; fromClusters = [ "k3s" ]; }
 
-on the host        nixos-fw: ip  saddr <pod CIDRs v4 of k3s> tcp dport 9090 accept
-                             ip6 saddr <pod CIDRs v6 of k3s> tcp dport 9090 accept
+on the host        nixos-fw: ip  saddr <pod CIDRs v4 of k3s> [ip daddr <own loopback v4>] tcp dport 9090 accept
+                             ip6 saddr <pod CIDRs v6 of k3s> [ip6 daddr <own loopback v6>] tcp dport 9090 accept
 in the cluster     clan-host-service-remote-write
                      pods whose NAMESPACE lacks clan.lol/to-remote-write=allow
                        egressDeny  to host, remote-node   port 9090   (service on a node)
@@ -93,6 +93,11 @@ in the cluster     clan-host-service-remote-write
   not pass (S5): anyone who may create a pod could set it.
 - A namespace label takes about 20 s to take effect (S5).
 - The egress deny is a file on every node too (S7).
+- On a node the row names the node's fabric loopback as destination.
+  Cilium judges a pod's destination by identity, and an underlay
+  address that is no Cilium device is `world`, not `host`: without the
+  destination a pod of any namespace reached the service there (full
+  run of 2026-12-05, K20).
 - Limit: the row trusts the pod CIDR. A node that is taken over can
   send as any pod. This is the cluster's trust boundary (contract L2).
 
@@ -219,7 +224,7 @@ host_service = {
 
 | Consumer | Renders |
 |---|---|
-| kube (every node) | Matrix rows: `hostPorts` (TCP) from the scraper's loopbacks; endpoint ports, in the endpoint's protocol, from the pod CIDRs when the machine is a node |
+| kube (every node) | Matrix rows: `hostPorts` (TCP) from the scraper's loopbacks; endpoint ports, in the endpoint's protocol, from the pod CIDRs to the node's fabric loopback when the machine is a node |
 | kube (files on every node) | §4's egress deny per endpoint, in the endpoint's protocol |
 | kube (bundle) | The ip-masq-agent ranges (§5); the two admission policies with the exported ports and addresses (§7.1) |
 | routed-fabric | Pod-block routes, allowed-ips and contracts for every member that pods push to |

@@ -1837,6 +1837,10 @@ in {
             # unit says so; the writer's next apply stores it again.
             alpha.succeed(f"{KUBECTL} -n kube-system delete configmap clan-guards")
             alpha.succeed(f"{KUBECTL} delete validatingadmissionpolicybinding clan-service-sources")
+            # a deleted binding acts after up to a few seconds (2.3 s on
+            # rke2): the unit runs once the gap is real
+            acting = seconds_until(alpha, f"{np} --name=k69-gap --dry-run=server -o name", limit=60, interval=1)
+            control("K69 without the copy and the binding a NodePort Service is admitted: the delete acts", acting is not None, f"admitted after {acting} s")
             since = alpha.succeed("date +%s").strip()
             code = alpha.execute(f"systemctl start {guards}")[0]
             said = alpha.succeed(f"journalctl -u {guards} --since @{since} --no-pager -o cat")

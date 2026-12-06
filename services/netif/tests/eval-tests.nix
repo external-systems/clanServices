@@ -648,6 +648,7 @@
       }
       baseInventory);
   floatingKam = kamOf (withKamrui {clanServices.networking.owners.failover.addresses = ["192.0.2.96/28"];} baseInventory);
+  qdiscKam = kamOf (withKamrui {clanServices.networking.owners.shaper.qdiscs = ["^rf0$" "^eth9$"];} baseInventory);
   dockerKam = kamOf (withKamrui {virtualisation.docker.enable = true;} baseInventory);
   podmanKam = kamOf (withKamrui {virtualisation.podman.enable = true;} baseInventory);
   dockerV6Kam = kamOf (withKamrui {
@@ -1308,6 +1309,31 @@ in {
       };
       expected = {
         owned = ["192.0.2.96/28"];
+        none = false;
+      };
+    };
+    # A qdisc claim (N6): the claimed links get IfState's built-in
+    # default with tc kept; without a claim the built-in one applies.
+    test_ownerQdiscs = {
+      expr = {
+        owned = qdiscKam.networking.ifstate.settings.parameters.defaults;
+        none = kam.networking.ifstate.settings.parameters ? defaults;
+      };
+      expected = {
+        owned = [
+          {
+            match = [{ifname = "^rf0$";} {ifname = "^eth9$";}];
+            clear_addresses = true;
+            clear_altnames = true;
+            clear_fdb = true;
+            clear_neighbours = true;
+            clear_tc = false;
+            link = {
+              state = "down";
+              master = null;
+            };
+          }
+        ];
         none = false;
       };
     };

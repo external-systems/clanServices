@@ -684,6 +684,13 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 
 ### IfState 2.5.1
 
+- The built-in default `clear_tc: true` applies to declared interfaces
+  too: a reapply sets the root qdisc of a declared link without a `tc`
+  block back to the kernel's. With Cilium's bandwidth manager on, a
+  fabric link's `fq` became `noqueue` (`nat-gateway-kube`, full run of
+  2026-12-05). The first matching `parameters.defaults` entry wins, so a
+  default with `clear_tc: false` for those links keeps it (netif N6).
+
 - Routes with `type = "unreachable"` apply in the main table and in
   `namespaces.<ns>.routing.routes`; the metric key is `preference`; a
   reapply is a no-op (`nat-gateway`, `NAT_GATEWAY_IFSTATE_OK`;

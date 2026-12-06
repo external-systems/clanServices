@@ -3703,6 +3703,20 @@ in {
           rows = rows false;
         }))
         .success;
+      # a host service of the node: its fabric address only (K20)
+      to = render {
+        rows = [
+          {
+            name = "host-service-app";
+            ports = [9191];
+            from = ["pods"];
+            to = {
+              v4 = ["10.0.0.1"];
+              v6 = [];
+            };
+          }
+        ];
+      };
     };
     expected = {
       server = lib.concatStringsSep "\n" [
@@ -3723,6 +3737,10 @@ in {
         "${guard}ip6 saddr { fd00::1 } tcp dport { 10250 } accept"
         "${guard}ip saddr { 10.0.0.1, 10.0.0.2 } tcp dport { 4240 } accept"
         "${guard}ip6 saddr { fd00::1, fd00::2 } tcp dport { 4240 } accept"
+        ""
+      ];
+      to = lib.concatStringsSep "\n" [
+        "${guard}ip saddr { 10.1.0.0/16 } ip daddr { 10.0.0.1 } tcp dport { 9191 } accept"
         ""
       ];
       noFabricLinks = false;

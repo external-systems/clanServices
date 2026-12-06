@@ -539,7 +539,9 @@ in {
                     words[4] = str(int(words[4]) * 7)
                     line = " ".join(words)
                 changed.append(line)
-            changed += [f"ip prefix-list {rin4}_r seq 5 permit 198.51.100.0/24", f"ipv6 prefix-list {rin6}_r seq 5 permit 2001:db8:51::/48"]
+            # before `end`: frr-reload ignores what follows it
+            at = changed.index("end") if "end" in changed else len(changed)
+            changed[at:at] = [f"ip prefix-list {rin4}_r seq 5 permit 198.51.100.0/24", f"ipv6 prefix-list {rin6}_r seq 5 permit 2001:db8:51::/48"]
             frr_variant(hub, "f31.changed", "\n".join(changed) + "\n")
             # the control: the rogue's second route-map entry loses its match line
             loose = [line for line in conf.splitlines() if line.strip() not in (f"match ip address prefix-list {rin4}_r", f"match ipv6 address prefix-list {rin6}_r")]
