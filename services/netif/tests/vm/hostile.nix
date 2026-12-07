@@ -381,8 +381,10 @@ in {
             verdict(f"H01 no TCP port open on an untrusted link ({label})", not found, f"open: {found}")
 
     with subtest("no LLMNR on the netif machine (N55)"):
-        stub = victim.succeed("systemctl is-active systemd-resolved; ss -Htuln | grep -c '127.0.0.53:53 ' || true").split()
-        control("H25 systemd-resolved runs and answers on its stub", stub[0] == "active" and stub[-1] != "0", f"{stub}")
+        # ss names the stub `127.0.0.53%lo:53`
+        active = victim.succeed("systemctl is-active systemd-resolved || true").strip()
+        stub = victim.succeed("ss -Htuln | grep -E '127[.]0[.]0[.]53(%lo)?:53 ' || true").strip()
+        control("H25 systemd-resolved runs and listens on its stub", active == "active" and stub != "", f"{active}: {stub}")
         llmnr = victim.succeed("ss -Htuln | grep ':5355 ' || true").strip()
         verdict("H25 no socket on UDP or TCP 5355 (LLMNR), any address", llmnr == "", llmnr)
 
