@@ -145,6 +145,9 @@ fails at eval.
 - the bandwidth manager with BBR;
 - multi-pool pod IPAM, always; dual-stack; BPF masquerade;
 - Maglev and PMTU discovery;
+- connection tracking with a jiffies clock and per-CPU table pools, the
+  tables sized from 1 % of the node's memory (D100; set at cluster
+  creation);
 - no XDP acceleration (D99): the WireGuard links take no driver XDP, and
   XDP would answer a ClusterIP before the destination guard judges the
   sender;
@@ -190,7 +193,7 @@ keeps both limits.
 Every node runs a datapath check (a timer, every five minutes). It reads
 what the Cilium agent runs from its API socket and fails with
 `DATAPATH CHECK FAILED` when host routing fell back to legacy, socket LB
-is off, or the datapath mode or bandwidth manager differ from the
+is off, or the datapath mode, bandwidth manager or CT clock differ from the
 profile. Netkit needs Linux 6.7 or newer (an evaluation error
 otherwise); the pinned NixOS kernel is 6.18.
 
