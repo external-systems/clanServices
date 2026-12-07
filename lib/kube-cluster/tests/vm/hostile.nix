@@ -308,6 +308,7 @@ in {
         ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
       };
       app = appModule;
+      host-tuning = ../../../../services/host-tuning/default.nix;
     };
     exportInterfaces = {
       node_transport = ../../../node-transport-interface.nix;
@@ -327,6 +328,30 @@ in {
       };
 
       instances = {
+        # DP-H4: host tuning beside the data plane: the suite's verdicts
+        # hold with it on (services/host-tuning)
+        tuning = {
+          module.name = "host-tuning";
+          module.input = "self";
+          roles.default.settings.preempt = "full";
+          roles.default.machines = {
+            # eth2 is a Cilium device; eth1 is none
+            alpha.settings.links = {
+              eth2.rps = true;
+              eth1 = {
+                rps = true;
+                udpGroForwarding = true;
+              };
+            };
+            beta.settings.links = {
+              eth2.rps = true;
+              eth1 = {
+                rps = true;
+                udpGroForwarding = true;
+              };
+            };
+          };
+        };
         underlay = {
           module.name = "internet";
           roles.default.machines = lib.mapAttrs (_: host: {settings = {inherit host;};}) nodeAddress;

@@ -56,6 +56,7 @@ _: {
             {floating-ip = "services/floating-ip.md";}
             {monitoring = "services/monitoring.md";}
             {remote-builder = "services/remote-builder.md";}
+            {host-tuning = "services/host-tuning.md";}
           ];
         }
         {

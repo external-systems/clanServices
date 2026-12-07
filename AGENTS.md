@@ -26,6 +26,9 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `lib/kube-cluster/host-services.nix`, §12).
   `remote-builder` has an own sshd per instance and is untrusted by
   default (`specs/remote-builder.md`).
+  `host-tuning` (`specs/host-tuning.md`, D101, DP-H4): sysctls,
+  preemption, IRQs, governor and per-link RPS, GRO, rings and CAKE per
+  machine; it refuses a qdisc or UDP GRO forwarding on a Cilium device.
   netif's network step is one transaction, `services/netif/apply.py`
   (`ifstate.service`, N51); `checks.netif-guard-logic` runs its
   decision-table test (beside `checks.clat-follow`).
@@ -126,7 +129,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `broken`) and proof. It states the target and is ahead of the code.
   A change to a safety behaviour starts here. `specs/review-2026-11-29.md`
   holds the VM facts it was written from.
-- `specs/{kube,routed-fabric,netif,gateway,remote-builder}.md` — the
+- `specs/{kube,routed-fabric,netif,gateway,remote-builder,host-tuning}.md` — the
   current design of one area: model, options, one decisions table
   (N.. in netif, G.. in gateway), invariants, suites, known gaps. No
   history. `specs/gateway.md` §11 and the first table of `specs/kube.md`
@@ -134,7 +137,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   Standing rules: a router judges its own links only and the NixOS
   firewall stays on (G25): never set `networking.firewall.enable = false`
   in a service.
-- `specs/decisions.md` — one row per repo-wide decision (D1–D100, H, K,
+- `specs/decisions.md` — one row per repo-wide decision (D1–D101, H, K,
   R): the current rule and its status. Read the row before changing a
   decision.
 - `specs/testing.md` — the testing contract: seams, rules, hostile
@@ -227,7 +230,7 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1–D100) before implementing a
+7. Read `specs/decisions.md` (D1–D101) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.1 is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +

@@ -316,6 +316,7 @@ in {
     directory = ./.;
     test.useContainers = false;
 
+    modules.host-tuning = ../../../../services/host-tuning/default.nix;
     modules.routed-fabric = lib.modules.importApply ../../../../services/routed-fabric/default.nix {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
@@ -334,6 +335,22 @@ in {
       };
 
       instances = {
+        # DP-H4: host tuning beside the data plane: the suite's verdicts
+        # hold with it on (services/host-tuning)
+        tuning = {
+          module.name = "host-tuning";
+          module.input = "self";
+          roles.default.settings.preempt = "full";
+          roles.default.machines = {
+            # eth1 is a Cilium device on the members
+            alpha.settings.links.eth1.rps = true;
+            beta.settings.links.eth1.rps = true;
+            router.settings.links.eth1 = {
+              rps = true;
+              udpGroForwarding = true;
+            };
+          };
+        };
         underlay = {
           module.name = "internet";
           roles.default.machines = {

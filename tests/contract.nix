@@ -64,6 +64,9 @@
     "lib/kube-cluster/tests/vm/ha.nix" = {
       "DP-K10" = ["K87" "K88" "K89"];
     };
+    "services/host-tuning/tests/vm/default.nix" = {
+      "DP-H4" = ["HT01" "HT02" "HT03" "HT04" "HT05" "HT06" "HT07" "HT08" "HT09" "HT10" "HT11" "HT12" "HT13" "HT20"];
+    };
     "services/remote-builder/tests/vm/default.nix" = {
       "DP-B2" = ["B01" "B02" "B03" "B04" "B05" "B06"];
       "DP-B1" = ["B10" "B11"];
