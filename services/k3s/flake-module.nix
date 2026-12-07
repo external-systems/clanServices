@@ -70,6 +70,21 @@ in rec {
             };
         };
     };
+    # Probe XDP (2026-12-07): throwaway, never merged.
+    probe-xdp = {
+      imports = [./tests/vm/probe-xdp.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif edge;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              edge = ../edge/edge-interface.nix;
+            };
+        };
+    };
     k3s-ha = {
       imports = [./tests/vm/ha.nix];
       inherit clan;
