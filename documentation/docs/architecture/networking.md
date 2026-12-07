@@ -145,6 +145,9 @@ fails at eval.
 - the bandwidth manager with BBR;
 - multi-pool pod IPAM, always; dual-stack; BPF masquerade;
 - Maglev and PMTU discovery;
+- no XDP acceleration (D99): the WireGuard links take no driver XDP, and
+  XDP would answer a ClusterIP before the destination guard judges the
+  sender;
 - LB-IPAM only: there is no Node IPAM, every LoadBalancer address comes
   from a pool;
 - no VXLAN or Geneve.

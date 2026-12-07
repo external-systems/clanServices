@@ -604,7 +604,7 @@ in {
   # bandwidth manager with BBR. A helm value that turns legacy routing
   # on, socket LB off, or TPROXY on beside netkit throws.
   # D95: every one of them is the pkgs profile's; a helm value that
-  # names one throws.
+  # names one throws. D99: no XDP acceleration.
   test_ciliumDatapathProfile = let
     throws = helmValues: let
       b = mkTestBundle (evalSettings {cilium.helmValues = helmValues;});
@@ -620,7 +620,9 @@ in {
         enable-bpf-tproxy
         enable-bandwidth-manager
         enable-bbr
+        bpf-lb-acceleration
         ;
+      xdp = throws {loadBalancer.acceleration = "best-effort";};
       legacyRouting = throws {bpf.hostLegacyRouting = true;};
       noSocketLB = throws {socketLB.enabled = false;};
       tproxyNetkit = throws {bpf.tproxy = true;};
@@ -640,6 +642,8 @@ in {
       enable-bpf-tproxy = "false";
       enable-bandwidth-manager = "true";
       enable-bbr = "true";
+      bpf-lb-acceleration = "disabled";
+      xdp = true;
       legacyRouting = true;
       noSocketLB = true;
       tproxyNetkit = true;

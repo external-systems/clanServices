@@ -134,6 +134,11 @@ a line says otherwise.
   BPF, socket LB is off, or the datapath mode or bandwidth manager
   differ from the profile. It waits for the agent at most 20 minutes
   after boot, then 2 minutes a round. `built`.
+- No XDP acceleration (`bpf-lb-acceleration: disabled`, D99): WireGuard
+  links are always in `devices` and take no driver XDP (`native` makes
+  every agent fatal), and XDP would translate a ClusterIP ahead of the
+  destination guard (DP-F21). Checked on the rendered ConfigMap at eval.
+  `built`.
 - Pod devices are netkit (`datapath-mode: netkit`, Linux 6.7 or newer,
   eval-asserted). BPF TPROXY is off (Cilium: incompatible with netkit);
   the L7 proxy uses iptables TPROXY rules on the nft backend (D55). The
