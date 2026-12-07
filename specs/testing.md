@@ -125,7 +125,7 @@ for every suite:
 | --- | --- | --- |
 | `hostile-fabric` | An outsider on the underlay, a leaf, a `client` leaf, a flooding neighbour | `specs/routed-fabric.md` §5 |
 | `k3s-hostile`, `rke2-hostile` | An outsider on the node LAN and on a Cilium device LAN (forged sources), `member` and `client` leaves, a scraper, a pod, a privileged pod that forges Cilium's proxy mark, a local user; the `admin` leaf is the control | `specs/kube.md` §11, `specs/host-services.md` |
-| `netif-hostile` | Hostile neighbours: rogue RA, rogue DHCP, redirects, spoofed sources | `specs/netif.md` N46 to N50 |
+| `netif-hostile` | Hostile neighbours: rogue RA, rogue DHCP, redirects, spoofed sources; no LLMNR (H25) | `specs/netif.md` N46 to N50, N55 |
 | `router` (hostile phases) | The ISP side, a LAN host | `specs/gateway.md` §8.3 |
 | `nat-gateway-hostile` | A client of the translator | `specs/gateway.md` G26 to G28 |
 
@@ -158,7 +158,7 @@ and the suite end (one small machine; every dishonest shape must fail).
 | --- | --- |
 | `guards` | The shared guards alone on one forwarding machine (`specs/guards.md` §6; DP-H1, DP-H3, DP-S1, DP-S5) |
 | `floating-ip` | The decider with the mock provider: lock, health, hysteresis, outages (DP-K22) |
-| `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24); tiers A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and API metrics with a certificate that lists nothing, no Alertmanager gossip, no LLMNR (D97, N55) |
+| `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24); tiers A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and API metrics with a certificate that lists nothing, no Alertmanager gossip (D97) |
 | `remote-builder` | Trust modes, own sshd per instance, hardening, the slice (DP-B1 to DP-B4) |
 | `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite |
 

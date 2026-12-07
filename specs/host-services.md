@@ -356,7 +356,7 @@ What each path deploys in the cluster:
   non-resource URL `/metrics` get. It lists no pod, Secret or node
   (`monitoring` M22). The kubelet caches a denial about 30 s.
 - Alertmanager runs without its cluster port (9094).
-- Proof: `monitoring` M20 to M24.
+- Proof: `monitoring` M20 to M23.
 
 ## 10. Rejected
 
@@ -403,7 +403,7 @@ What each path deploys in the cluster:
 | A member's side (§3, §4) | routed-fabric: the pod routes of the clusters a member's export names (its WireGuard allowed-ips and contracts follow), and the member's own firewall row per endpoint, for those clusters' pod CIDRs, on the fabric links | H10, H13 |
 | Admission (§7.1) | `clan-host-ports-services` (no nodePort and no LoadBalancer port on a port a host service owns on the nodes) and `clan-host-ports-pods` (no `hostPort` there, in every namespace) | H20, H21 |
 | Docker and Podman (§7.2, §7.3) | `lib/guards`: a container network may start connections, no forward pair leads into one; Docker publishes on loopback by default; a declared container that publishes wider is an eval error. `lib/ownership.nix`: on a machine of a cluster or a fabric the runtimes' own next pools count in the range check; the unit `clan-container-networks` (a timer) fails when a network made by hand sits on a protected range | nix-unit `test_containers`; not booted on a fabric machine |
-| The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy; tiers A and B (§9.5) | `monitoring` M01 to M14, M20 to M24 |
+| The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy; tiers A and B (§9.5) | `monitoring` M01 to M14, M20 to M23 |
 
 Left open:
 

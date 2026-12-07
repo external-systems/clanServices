@@ -387,8 +387,6 @@ in {
             verdict("M22 the certificate lists no pod, no Secret and no node", all(code == "403" for code in refused.values()), json.dumps(refused))
             gossip = mon.succeed("ss -Htuln | grep -c ':9094 ' || true").strip()
             fact("M23 Alertmanager opens no cluster port", gossip == "0", f"{gossip} listener(s) on 9094")
-            llmnr = {machine.name: machine.succeed("ss -Htuln | grep -c ':5355 ' || true").strip() for machine in (alpha, beta, mon, other)}
-            fact("M24 no machine answers LLMNR (N55)", all(count == "0" for count in llmnr.values()), json.dumps(llmnr))
             print("MONITORING_TIERS_OK")
 
         with subtest("pods push to the server, through an outage of the server"):

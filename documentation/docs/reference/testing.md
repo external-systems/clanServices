@@ -268,7 +268,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   9962, 9965, 2381, 10250 and 6443 on a node; another fabric member
   reaches none. M22: the metrics certificate reads `/metrics` (TLS
   verified) and lists no pod, Secret or node. M23: Alertmanager opens no
-  9094. M24: no machine answers LLMNR (N55).
+  9094.
 - **VIPs seen from the fabric:** a second spine outside the cluster (the
   data-plane router) sees shared-bgp ECMP over both nodes' links,
   node-bgp from its owner only, and the withdrawal when a node dies.
@@ -334,7 +334,7 @@ outsider on the node LAN, a fabric leaf outside the cluster, a pod and
 a local user (`k3s-hostile`, `rke2-hostile`, `<DISTRO>_HOSTILE_OK`: no
 gap, every verdict group with a working positive control; D74); a netif machine against a hostile LAN neighbour
 (`netif-hostile`, `NETIF_HOSTILE_OK`: no open port, no redirect or
-source route on any link, no answer to a spoofed source, every verdict
+source route on any link, no answer to a spoofed source, no LLMNR (N55), every verdict
 group with a working positive control; the RA verdicts that netif step
 2 closes are `info` lines; `specs/netif.md` N47);
 k3s/RKE2 single/join/HA and native data planes; and the native,

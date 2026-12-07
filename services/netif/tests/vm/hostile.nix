@@ -380,6 +380,12 @@ in {
             found = scan(target)
             verdict(f"H01 no TCP port open on an untrusted link ({label})", not found, f"open: {found}")
 
+    with subtest("no LLMNR on the netif machine (N55)"):
+        stub = victim.succeed("systemctl is-active systemd-resolved; ss -Htuln | grep -c '127.0.0.53:53 ' || true").split()
+        control("H25 systemd-resolved runs and answers on its stub", stub[0] == "active" and stub[-1] != "0", f"{stub}")
+        llmnr = victim.succeed("ss -Htuln | grep ':5355 ' || true").strip()
+        verdict("H25 no socket on UDP or TCP 5355 (LLMNR), any address", llmnr == "", llmnr)
+
     with subtest("a rogue router advertisement beside a static IPv6 gateway"):
         capture("h02", "eth1", "icmp6 and ip6[40] == 134", 15, "in", "-v")
         attacker.succeed("systemctl restart radvd")
