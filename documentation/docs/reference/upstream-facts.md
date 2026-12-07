@@ -201,6 +201,52 @@ that names an older version was verified on that version.
   manager sees nothing without it. The bootstrap prune (D40) passes it
   (`k3s-single`, 2026-11-26).
 
+## Probe XDP of 2026-12-07
+
+Throwaway suite `probe-xdp` (k3s-edge topology), branch
+`probes-2026-12-07-xdp`. Evidence: `specs/evidence/2026-12-07/probe-xdp.md`,
+runs 1 and 2. Cilium 1.20.5 (source read at `v1.20.5`), k3s 1.37.1,
+Linux 6.18.59, netkit, KPR in SNAT mode, Maglev. Decision D99.
+
+### Cilium 1.20.5: XDP acceleration
+
+- `loadBalancer.acceleration` (`bpf-lb-acceleration`) attaches
+  `cil_xdp_entry` to every link in `devices`. Cilium skips only its own
+  `cilium_wg0`. `native` must attach everywhere: a link that refuses
+  makes the agent fatal (`Failed to compile XDP program … operation not
+  supported` on an `ei-*` WireGuard link; CrashLoopBackOff on every node,
+  X9). An agent reports Ready before its loader fails (X5).
+- `best-effort` skips the links that refuse; `testing-only` is generic
+  XDP. In the probe `best-effort` attached to beta's virtio uplink only;
+  alpha's `ei-self` veth stayed bare, though a veth takes driver XDP
+  (X3, X6; reason not traced).
+- In XDP an `externalTrafficPolicy: Local` Service is handed to tc
+  untouched (`lb_punt_etp_local()`, `bpf/lib/lb.h`); only the
+  source-range check and the wildcard drop run first. Edge ECMP was
+  unchanged in every mode (X5 to X8).
+- For eTP=Cluster (a ClusterIP with `bpf-lb-external-clusterip`) XDP
+  translates the destination to the pod's address and passes a local
+  backend up (XDP_PASS). The tcx destination guard then sees a pod
+  address, not a Service address: an outsider was served through a
+  Cilium-device uplink (X6: 7 of 20, X10: 10 of 20; XDP off: 0 of 20).
+  The source deny sets and the pod guard still held (a forged pod
+  source and an unlabelled pod: refused).
+- A remote backend's packet is redirected to the route's link, here a
+  WireGuard fabric link: `xdp_redirect_err … err=-95` and the request is
+  lost (X6: 42 errors in one round).
+
+### Linux 6.18: XDP by link kind
+
+- Driver-mode XDP: virtio_net and veth attach; WireGuard and dummy
+  refuse ("Underlying driver does not support XDP in native mode").
+  Every kind takes generic XDP (X3).
+- An XDP program of our own on a border's uplink (no Cilium device)
+  dropped forged inside sources ahead of the nftables border guard (it
+  counted 0) and left the VRF's ECMP and the client's address as they
+  were (X4). XDP cannot forward into a WireGuard link (no XDP transmit).
+- Cilium's driver table lists `igb` and `virtio_net` with native XDP;
+  `r8169` is not listed (doc check).
+
 ## Probe round of 2026-12-06 (probe 1206)
 
 Throwaway suites `probe-1206` (k3s), `probe-1206-rke2` and

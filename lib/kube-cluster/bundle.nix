@@ -378,6 +378,13 @@ in rec {
         msg = "enable-bpf-tproxy must be false with datapath-mode ${cmData."datapath-mode"}: BPF TPROXY is incompatible with netkit";
       }
       {
+        # D99: XDP would translate a ClusterIP at the driver, ahead of the
+        # source filter's destination guard (DP-F21), and redirect into
+        # WireGuard links, which have no driver XDP
+        ok = (cmData."bpf-lb-acceleration" or "disabled") == "disabled";
+        msg = "bpf-lb-acceleration must stay disabled: XDP runs ahead of the destination guard and cannot forward into WireGuard (D99)";
+      }
+      {
         ok = on "bpf-lb-source-range-all-types";
         msg = "bpf-lb-source-range-all-types=true: a Service's source ranges guard its NodePort too (D78)";
       }
