@@ -168,7 +168,7 @@ in {
   # guards keeper (DP-K10, every server) + the ClusterMesh secrets-apply
   # oneshot (D60) + the image digest-alias oneshot (offline digest-pinned
   # references, D26/D40 airgap).
-  inherit (bootstrap) mkBootstrapApply mkGuardsKeeper mkClustermeshSecretsApply mkImageDigestAliases;
+  inherit (bootstrap) mkBootstrapApply mkGuardsKeeper mkClustermeshSecretsApply mkHubbleSecretsApply mkImageDigestAliases;
 
   # Vars generators (bare generator attrsets — the distro service merges
   # them into clan.core.vars.generators, gated by role as documented in

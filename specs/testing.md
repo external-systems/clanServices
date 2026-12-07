@@ -124,8 +124,8 @@ for every suite:
 | Suite | Attacker | States the safety behaviour of |
 | --- | --- | --- |
 | `hostile-fabric` | An outsider on the underlay, a leaf, a `client` leaf, a flooding neighbour | `specs/routed-fabric.md` §5 |
-| `k3s-hostile`, `rke2-hostile` | An outsider on the node LAN and on a Cilium device LAN (forged sources), `member` and `client` leaves, a scraper, a pod, a local user; the `admin` leaf is the control | `specs/kube.md` §11, `specs/host-services.md` |
-| `netif-hostile` | Hostile neighbours: rogue RA, rogue DHCP, redirects, spoofed sources | `specs/netif.md` N46 to N50 |
+| `k3s-hostile`, `rke2-hostile` | An outsider on the node LAN and on a Cilium device LAN (forged sources), `member` and `client` leaves, a scraper, a pod, a privileged pod that forges Cilium's proxy mark, a local user; the `admin` leaf is the control | `specs/kube.md` §11, `specs/host-services.md` |
+| `netif-hostile` | Hostile neighbours: rogue RA, rogue DHCP, redirects, spoofed sources; no LLMNR (H25) | `specs/netif.md` N46 to N50, N55 |
 | `router` (hostile phases) | The ISP side, a LAN host | `specs/gateway.md` §8.3 |
 | `nat-gateway-hostile` | A client of the translator | `specs/gateway.md` G26 to G28 |
 
@@ -138,12 +138,12 @@ Source of this list: the `clanTests` registrations. A suite name is a
 
 | Suite | Proves |
 | --- | --- |
-| `<distro>-single` | One server (a lone spine): bootstrap, the bundle applied and pruned, CoreDNS, an outside host refused; no cloud controller, flag or taint; the datapath check (BPF host routing, netkit, BBR); no Cilium encryption; the guards keeper green |
+| `<distro>-single` | One server (a lone spine): bootstrap, the bundle applied and pruned, CoreDNS, an outside host refused; no cloud controller, flag or taint; the datapath check (BPF host routing, netkit, BBR); no Cilium encryption; Hubble Relay over the clan-vars TLS and the UI on its ClusterIP (D96); the guards keeper green |
 | `<distro>-ha` | Three servers, each through its own HAProxy: etcd quorum, the unclean loss of one server and its return, CoreDNS spread (D70); one bundle writer, every server restores guards from the copy, also with the writer down (D85) |
 | `<distro>-decider` | The same three servers: the init decider founds, refuses and rejoins (D78) |
-| `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, `admin` reaches all and `member` nothing, Service fronts by source, `hostPort` and status subresources, the guard copy, the source filter on a Cilium device, tokens with the CA pin, Pod Security, host services and scrape allowances (D74, D76, D78, D85, D86, D88; `specs/host-services.md` §12) |
+| `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, `admin` reaches all and `member` nothing, Service fronts by source, `hostPort` and status subresources, the guard copy, the source filter on a Cilium device, tokens with the CA pin, Pod Security, host services and scrape allowances, L7 rules through the node firewall and a forged proxy mark (D74, D76, D78, D85, D86, D88, DP-K27; `specs/host-services.md` §12) |
 | `<distro>-data-plane` | Native pod routes, multi-pool, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, iptables-nft and no kube-proxy rules, the `::1` session; no encapsulation inside a fabric link, a same-node flow stays on the node, no outside-to-outside forwarding |
-| `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes |
+| `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes, each Relay lists every node of the mesh (D96) |
 | `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves: KVStoreMesh and global Services follow the edges; pods reach peered pods by address; for A and C a capture on the far node sees no ICMP or UDP packet (a peer's packets are the control) |
 | `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
 | `<distro>-edge` | Edge ECMP: entries over every node with a ready backend, the client address kept, replies by the holder, the border guard, the uplink opens nothing to a tunnel address, no state on the border, the MSS clamp, BFD loss (`specs/edge-ecmp.md` §10) |
@@ -158,7 +158,7 @@ and the suite end (one small machine; every dishonest shape must fail).
 | --- | --- |
 | `guards` | The shared guards alone on one forwarding machine (`specs/guards.md` §6; DP-H1, DP-H3, DP-S1, DP-S5) |
 | `floating-ip` | The decider with the mock provider: lock, health, hysteresis, outages (DP-K22) |
-| `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24) |
+| `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24); tiers A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and API metrics with a certificate that lists nothing, no Alertmanager gossip (D97) |
 | `remote-builder` | Trust modes, own sshd per instance, hardening, the slice (DP-B1 to DP-B4) |
 | `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite |
 

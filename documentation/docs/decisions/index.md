@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D84 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D98 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -43,7 +43,7 @@ Rules:
 | D59, D56 | A fabric has two roles: `leaf` and `spine`. The graph is derived: every spine pair is linked, every leaf links to its spines, leaves never link to leaves. `access` (what a machine may reach) is a separate switch. |
 | D47, D51 | Each link between two machines is its own WireGuard interface with one peer. Routing is eBGP with BFD in FRR. There is no iBGP and no route reflector. |
 | D64 | Fabric addresses, ASNs, ports and transfer prefixes are allocated by clan vars, not derived from names. |
-| D1, D42, T14 | Cilium does networking only. Its Gateway and Ingress controllers stay off. LoadBalancer addresses come from LB-IPAM pools only (T14 replaces D41's Node IPAM): private by default, public by a pool label, public Services always `externalTrafficPolicy: Local`. servicelb stays off. |
+| D1, D42, T14 | Cilium does networking, L7 policy and Hubble. North-south L7 (Gateway, Ingress) stays off: Envoy Gateway owns it, day 2. LoadBalancer addresses come from LB-IPAM pools only (T14 replaces D41's Node IPAM): private by default, public by a pool label, public Services always `externalTrafficPolicy: Local`. servicelb stays off. |
 | D58 | The cluster services read one neutral export, `node_transport`, and never ask which service made it. |
 
 ### Safety
@@ -65,7 +65,11 @@ Rules:
 | Id | In plain words |
 | --- | --- |
 | D80 | `cilium.version` picks one of the Cilium releases pkgs ships; the default is the newest. Set it on the cluster. An upgrade stages the new images on every node before the new manifest rolls out. |
-| D81 | Cilium serves Prometheus metrics on node ports 9962 to 9964. The node firewall keeps them closed until a row names the scraper. |
+| D81 | Cilium serves Prometheus metrics on node ports 9962 to 9965 (agent, operator, Envoy, Hubble). The node firewall keeps them closed until a row names the scraper. |
+| D95 | pkgs sets every static Cilium value. clanServices sets only per-cluster facts; `cilium.helmValues` may name only those keys. |
+| D96 | Hubble, Relay and UI are always on, mesh-wide, with TLS from clan vars (one CA per mesh group). The UI stays a ClusterIP Service. |
+| D97 | Monitoring has one server. Nix-deployed parts are scraped (tier A: exporters, Cilium, Hubble, etcd; tier B: kubelet and API with a metrics-only certificate). GitOps-deployed parts push. |
+| D98 | The ClusterMesh runs on fabric IPv4; the underlay may be IPv6-only. |
 
 ## What is not decided here
 

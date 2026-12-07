@@ -45,6 +45,8 @@
       "DP-K20" = ["H01" "H02" "H03" "H04" "H05"];
       "DP-K24" = ["H10" "H12" "H13" "H14" "H20" "H21"];
       "DP-K25" = ["H11"];
+      "DP-K27" = ["K35" "K36"];
+      "D96" = ["K29"];
     };
     "lib/kube-cluster/tests/vm/data-plane.nix" = {
       "DP-K17" = ["K70"];
@@ -57,6 +59,7 @@
       "DP-F19" = ["K93" "K94"];
       "DP-F15" = ["K95"];
       "DP-K10" = ["K96"];
+      "D96" = ["K37"];
     };
     "lib/kube-cluster/tests/vm/ha.nix" = {
       "DP-K10" = ["K87" "K88" "K89"];
@@ -73,6 +76,7 @@
     "services/monitoring/tests/vm/default.nix" = {
       "DP-K20" = ["M01" "M13"];
       "DP-K24" = ["M02" "M03" "M10" "M11" "M12" "M14"];
+      "D97" = ["M20" "M21" "M22" "M23"];
     };
     "lib/kube-cluster/tests/vm/edge.nix" = {
       "DP-F23" = ["E01" "E02" "E03"];
@@ -107,6 +111,7 @@
       "DP-N7" = ["H09" "H10" "H11" "H12" "H13" "H18" "H24"];
       "N47" = ["H05" "H06" "H07" "H08" "H20"];
       "N53" = ["H19"];
+      "N55" = ["H25"];
     };
     "services/routed-fabric/tests/vm/hostile.nix" = {
       "D63" = ["F01" "F02" "F03" "F04" "F23" "F24"];

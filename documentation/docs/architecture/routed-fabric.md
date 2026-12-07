@@ -241,8 +241,8 @@ MTU, and one `directRoutingDevice`. A cluster reads the export of the
 instance it names in `network.fabric` (D84). The per-adjacency facts are
 in `clan.networkFacts.fabric.<instance>`; there is no `routed_fabric`
 export.
-`cilium.helmValues` cannot set tunnel mode or contradict the derived
-devices, `directRoutingDevice`, MTU, or exposure. See
+`cilium.helmValues` may name only the per-cluster keys (D95) and cannot
+contradict the derived devices, `directRoutingDevice`, MTU, or exposure. See
 [Networking](networking.md) for the transport seam and
 [Multi-cluster](multi-cluster.md) for what the mesh requires.
 

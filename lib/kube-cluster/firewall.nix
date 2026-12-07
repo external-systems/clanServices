@@ -3,7 +3,7 @@
 # ports in the input hook. One matrix of rows, rendered by source.
 #
 # A row names its ports and the classes of sources it opens them to
-# (`members`, `servers`, `pods`), never addresses: the caller resolves
+# (`members`, `servers`, `pods`, `meshPods`), never addresses: the caller resolves
 # the classes. Every rule also requires a fabric link or a local pod
 # link (`lxc*`, `cilium*`): routed-fabric never trusts a fabric link
 # (D75), and a pod is a source like any other.
@@ -11,7 +11,8 @@
 # Not in the matrix:
 #   - the HAProxy fronts: they bind loopback (§3.6), so no host and no
 #     pod reaches them;
-#   - etcd's metrics port 2381: it listens on loopback only;
+#   - etcd's metrics port 2381: it listens on loopback and the node's
+#     fabric addresses (D97), opened only by a scraper's row;
 #   - BGP and BFD: routed-fabric's (D73);
 #   - Service fronts (NodePorts, LoadBalancer addresses): Cilium serves
 #     them in eBPF before netfilter (§3.5).
@@ -60,6 +61,14 @@ in {
           name = "kubelet";
           ports = [10250];
           from = ["servers"] ++ lib.optional kubeletFromPods "pods";
+          on = true;
+        }
+        {
+          # D96: Hubble's peer service; every Relay of the mesh group
+          # dials it from its pod
+          name = "hubble";
+          ports = [4244];
+          from = ["meshPods"];
           on = true;
         }
         {

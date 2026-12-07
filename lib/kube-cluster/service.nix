@@ -91,6 +91,10 @@
   # packages). Pure: committed source files.
   ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
   ciliumLib = inputs.org-pkgs.lib.cilium;
+  # The static Cilium profile (D95): the values the committed manifests
+  # are rendered from. The datapath check and the kernel assertions read
+  # it; bundle.nix validateBundle reads the rendered ConfigMap.
+  ciliumStatic = import (inputs.org-pkgs + "/pkgs/cilium/values.nix");
 
   # Artifact-flake CoreDNS pin (D46): the uniform clan-rendered
   # cluster.local DNS image. Pure: committed source file.
@@ -415,7 +419,12 @@
     memberExportFacts = lib.listToAttrs (
       map (m: {
         name = m.machineName;
-        value = {inherit (memberAddr m.machineName) ipv4;};
+        value = {
+          inherit (memberAddr m.machineName) ipv4;
+          # the monitoring server reads etcd and the API server on
+          # servers only (D97)
+          server = m.role == "server";
+        };
       })
       roleMembers
     );
@@ -436,6 +445,7 @@
       kube_cluster = {
         schemaVersion = 1;
         name = instanceName;
+        apiPort = kubeapiPort;
         ciliumId = resolvedCiliumId;
         network = {
           inherit
@@ -563,6 +573,9 @@
         serverMembers;
 
       isInit = initMember != null && machine.name == initMember.machineName;
+      # DP-K27: the one packet the node firewall lets pass for Cilium's L7
+      # proxy (probe 1206 P9, P10)
+      ciliumProxyRule = "meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept";
       joinUrl = "https://${kubeapiAddr}:${toString (
         if distro.supervisor
         then haproxySupervisorPort
@@ -672,6 +685,8 @@
         # DP-K24: no Service and no pod takes a port a host service owns
         # on a node
         hostPorts = lib.unique (map (endpoint: endpoint.port) (builtins.filter (endpoint: endpoint.onNode) hostServices.endpoints));
+        # D97: a scraper reads the kubelet and API metrics (tier B)
+        metricsReader = lib.any (scraper: scraper.kubeMetrics) hostServices.scrapers;
         # DP-K22: the Leases of the floating-ip instances whose
         # candidates are members of this cluster
         nodeLeases = lib.unique (
@@ -924,6 +939,16 @@
           service-cidr = resolvedCidrs.serviceCidr;
           disable-kube-proxy = true;
           node-label = computedNodeLabels;
+          # D97 (tier A): etcd's metrics on loopback and the node's fabric
+          # addresses, never the wildcard. The node firewall opens 2381
+          # to a scraper's row only.
+          etcd-arg = [
+            "listen-metrics-urls=${lib.concatStringsSep "," (
+              ["http://127.0.0.1:2381"]
+              ++ lib.optional (nodeIPv4 != null) "http://${nodeIPv4}:2381"
+              ++ lib.optional (nodeIPv6 != null) "http://[${nodeIPv6}]:2381"
+            )}"
+          ];
         }
         // nodeTaintConfig
         // lib.optionalAttrs (isInit && distro.clusterInitKey) {
@@ -1113,11 +1138,11 @@
             ]
             ++ [
               {
-                assertion = ciliumProfile.bpf.datapathMode == "veth" || lib.versionAtLeast config.boot.kernelPackages.kernel.version "6.7";
-                message = "${name}/${instanceName}: Cilium's datapath mode '${ciliumProfile.bpf.datapathMode}' needs Linux 6.7 or newer; this machine runs ${config.boot.kernelPackages.kernel.version}. Use a newer boot.kernelPackages or set cilium.helmValues.bpf.datapathMode = \"veth\"";
+                assertion = ciliumStatic.bpf.datapathMode == "veth" || lib.versionAtLeast config.boot.kernelPackages.kernel.version "6.7";
+                message = "${name}/${instanceName}: Cilium's datapath mode '${ciliumStatic.bpf.datapathMode}' needs Linux 6.7 or newer; this machine runs ${config.boot.kernelPackages.kernel.version}. Use a newer boot.kernelPackages";
               }
               {
-                assertion = !ciliumProfile.bandwidthManager.bbr || lib.versionAtLeast config.boot.kernelPackages.kernel.version "5.18";
+                assertion = !ciliumStatic.bandwidthManager.bbr || lib.versionAtLeast config.boot.kernelPackages.kernel.version "5.18";
                 message = "${name}/${instanceName}: BBR for pods needs Linux 5.18 or newer; this machine runs ${config.boot.kernelPackages.kernel.version}";
               }
             ]
@@ -1239,6 +1264,16 @@
                 inherit pkgs instanceName;
                 group = meshGroup;
                 sans = meshSans;
+              })
+              # D96: the Hubble CA of the mesh group and the cluster's
+              # Hubble leaves, read by the Hubble secrets unit
+              (kube.vars.mkHubbleCaGenerator {
+                inherit pkgs;
+                group = meshGroup;
+              })
+              (kube.vars.mkHubbleCertGenerator {
+                inherit pkgs instanceName;
+                group = meshGroup;
               })
             ]
             ++ lib.optionals isServer [
@@ -1410,9 +1445,17 @@
             };
             firewall = {
               checkReversePath = "loose";
+              # DP-K27: a packet Cilium's L7 proxy rules redirected
+              # (TPROXY: mark 0x200 under 0xf00, a transparent socket)
+              # routes to `lo` by table 2004: the fib check finds no
+              # output link for its source. Exempt exactly that packet:
+              # a mark alone a pod cannot forge (Cilium overwrites it),
+              # and the transparent socket only Envoy and the DNS proxy
+              # hold. No link limit: a remote client's redirect arrives
+              # on a fabric link.
               extraReversePathFilterRules = lib.concatStringsSep "\n" (
                 map (iface: ''iifname "${iface}" accept'') transportInterfaces
-                ++ ["meta mark and 0x0f00 == 0x0200 accept"]
+                ++ [ciliumProxyRule]
               );
               # D76 (specs/kube.md): neither the fabric links
               # (routed-fabric has no option to trust one, D75) nor
@@ -1430,7 +1473,13 @@
                   v6 = nonNull (map (a: a.ipv6) all);
                 };
               in
-                kube.render.renderFirewallMatrix {
+                # DP-K27: the same redirected packet reaches the proxy's
+                # socket through the input hook with the pod's
+                # destination port; without this rule the drop policy
+                # stops every connection an L7 rule selects.
+                ciliumProxyRule
+                + "\n"
+                + kube.render.renderFirewallMatrix {
                   guardInterfaces = transportInterfaces;
                   rows = kube.render.firewallMatrix {
                     inherit isServer kubeapiPort supervisorPort beaconPort;
@@ -1439,11 +1488,13 @@
                     # DP-K20: a scraper reads the declared node ports;
                     # DP-K24: pods reach a host service of THIS node
                     hostServiceRows =
+                      # D97: tier B adds the kubelet on every node and
+                      # the API server on a server
                       map (scraper: {
                         name = "scrape-${scraper.machine}";
-                        ports = scraper.hostPorts;
+                        ports = lib.unique (scraper.hostPorts ++ lib.optionals scraper.kubeMetrics ([10250] ++ lib.optional isServer kubeapiPort));
                         from = ["scraper-${scraper.machine}"];
-                      }) (builtins.filter (scraper: scraper.hostPorts != [] && scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
+                      }) (builtins.filter (scraper: scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
                       ++ map (endpoint: {
                         name = "host-service-${endpoint.name}";
                         ports = [endpoint.port];
@@ -1465,6 +1516,13 @@
                       pods = {
                         v4 = nonNull [resolvedCidrs.podCIDRv4];
                         v6 = nonNull [resolvedCidrs.podCIDRv6];
+                      };
+                      # D96: Hubble Relay dials every node of the mesh
+                      # group from its pod, which keeps its own address
+                      # toward the native ranges
+                      meshPods = {
+                        v4 = lib.unique (nonNull ([resolvedCidrs.podCIDRv4] ++ map (peer: peer.network.podCIDRv4 or null) (builtins.attrValues peerClusters)));
+                        v6 = lib.unique (nonNull ([resolvedCidrs.podCIDRv6] ++ map (peer: peer.network.podCIDRv6 or null) (builtins.attrValues peerClusters)));
                       };
                     }
                     // lib.listToAttrs (map (scraper: {
@@ -1633,12 +1691,12 @@
             expect = {
               hostRouting = "BPF";
               socketLB = true;
-              inherit (ciliumProfile.bpf) datapathMode;
-              bandwidthManager = ciliumProfile.bandwidthManager.enabled;
+              inherit (ciliumStatic.bpf) datapathMode;
+              bandwidthManager = ciliumStatic.bandwidthManager.enabled;
               congestionControl =
-                if !ciliumProfile.bandwidthManager.enabled
+                if !ciliumStatic.bandwidthManager.enabled
                 then "none"
-                else if ciliumProfile.bandwidthManager.bbr
+                else if ciliumStatic.bandwidthManager.bbr
                 then "bbr"
                 else "cubic";
             };
@@ -1685,6 +1743,18 @@
             inherit (distro) serverUnit;
             bootstrapUnit = "${name}-${instanceName}-bootstrap-apply.service";
             files = config.clan.core.vars.generators."kube-clustermesh-${instanceName}".files;
+          }
+        ))
+
+        # The Hubble TLS secrets from clan vars (D96) on the clusterInit
+        # node, before the bundle creates the agents and Relay.
+        (lib.mkIf (modeActive && isInit) (
+          kube.mkHubbleSecretsApply {
+            inherit pkgs instanceName kubeconfigPath;
+            namePrefix = name;
+            inherit (distro) serverUnit;
+            bootstrapUnit = "${name}-${instanceName}-bootstrap-apply.service";
+            files = config.clan.core.vars.generators."kube-hubble-${instanceName}".files;
           }
         ))
 

@@ -373,7 +373,8 @@ in {
         with subtest("an outside host reaches no cluster port"):
             outside.wait_until_succeeds("ping -c1 -W2 192.168.77.1", timeout=120)
             for addr in ["192.168.77.1", "192.168.1.1"]:
-                for port in [6443, 10250, 2379, 2380, ${
+                # 4244 and 9965: Hubble's peer service and metrics (D96)
+                for port in [6443, 10250, 2379, 2380, 4244, 9965, ${
       if k3s
       then "7443"
       else "7443, 8443, 9345"
@@ -424,6 +425,22 @@ in {
             bandwidth = [line.strip() for line in status.splitlines() if line.strip().startswith("BandwidthManager:")]
             fact("K94 the agent runs netkit", "netkit" in status.lower(), "no netkit in cilium-dbg status")
             fact("K94b the agent runs the bandwidth manager with BBR", len(bandwidth) == 1 and "BBR" in bandwidth[0], f"{bandwidth}")
+
+        # D96: Hubble, Relay and UI always on, with the clan-vars TLS
+        with subtest("Hubble: Relay reads every node over TLS, the UI answers (D96)"):
+            alpha.wait_until_succeeds("kubectl -n kube-system rollout status deploy/hubble-relay --timeout=30s", timeout=600)
+            relay = alpha.succeed("kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'").strip()
+            listed = ""
+            for _ in range(60):
+                code, listed = alpha.execute(f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:80 2>&1")
+                if code == 0 and "Connected" in listed:
+                    break
+                alpha.execute("sleep 5")
+            issuer = alpha.succeed("kubectl -n kube-system get secret hubble-server-certs -o jsonpath='{.data.ca\\.crt}' | base64 -d | openssl x509 -noout -subject").strip()
+            ui = alpha.succeed("kubectl -n kube-system get svc hubble-ui -o jsonpath='{.spec.clusterIP}'").strip()
+            code_ui = alpha.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -m 5 http://{ui}/ || true").strip()
+            ui_type = alpha.succeed("kubectl -n kube-system get svc hubble-ui -o jsonpath='{.spec.type}'").strip()
+            fact("K37 Relay lists the node over TLS from the group's Hubble CA; the UI answers on its ClusterIP only", "Connected" in listed and "CN=hubble-" in issuer.replace(" ", "") and code_ui == "200" and ui_type == "ClusterIP", f"{listed.strip()[-300:]} | {issuer} | UI {code_ui} {ui_type}")
 
         # DP-F15: a packet is encrypted once, by the fabric link: Cilium's
         # own encryption is off.

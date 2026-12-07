@@ -603,14 +603,13 @@ in {
   # chart's misleading `false`), netkit with BPF TPROXY off, the
   # bandwidth manager with BBR. A helm value that turns legacy routing
   # on, socket LB off, or TPROXY on beside netkit throws.
+  # D95: every one of them is the pkgs profile's; a helm value that
+  # names one throws.
   test_ciliumDatapathProfile = let
-    throws = helmValues:
-      !(builtins.tryEval (builtins.deepSeq (mkCilium {
-          settings = evalSettings {cilium.helmValues = helmValues;};
-          inherit transportFacts instanceName;
-          k8sServiceHost = "kubeapi-test.example.org";
-        })
-        true)).success;
+    throws = helmValues: let
+      b = mkTestBundle (evalSettings {cilium.helmValues = helmValues;});
+    in
+      !(builtins.tryEval (builtins.deepSeq b.json true)).success;
   in {
     expr = {
       inherit
@@ -644,9 +643,9 @@ in {
       legacyRouting = true;
       noSocketLB = true;
       tproxyNetkit = true;
-      tproxyVeth = false;
-      vethAlone = false;
-      noBandwidthManager = false;
+      tproxyVeth = true;
+      vethAlone = true;
+      noBandwidthManager = true;
     };
   };
 
@@ -942,51 +941,78 @@ in {
       fieldsMatchPatches = true;
     };
   };
-  test_ciliumValues_nativeAndMtu = {
+  # D95: clanServices sets the per-cluster facts only
+  test_ciliumValues_perClusterOnly = {
     expr = {
-      inherit
-        (ciliumValues)
-        routingMode
-        autoDirectNodeRoutes
-        kubeProxyReplacement
-        MTU
-        devices
-        ;
-      ciliumIptables = ciliumValues.extraConfig."install-iptables-rules";
+      keys = builtins.attrNames ciliumValues;
+      inherit (ciliumValues) MTU devices;
       inherit (ciliumValues.cluster) name id;
     };
     expected = {
-      routingMode = "native";
-      autoDirectNodeRoutes = false;
-      kubeProxyReplacement = true;
+      keys = ["MTU" "cluster" "clustermesh" "devices" "ipv4NativeRoutingCIDR" "ipv6NativeRoutingCIDR" "k8sServiceHost" "k8sServicePort" "nodePort" "operator"];
       MTU = 1404;
       devices = "wg-fleet-1 wg-fleet-2";
-      ciliumIptables = true;
       name = "test";
       id = 1;
     };
   };
 
-  test_ciliumValues_nodeIpamOnByDefault = {
+  # D95, D1, D55, D96: the static profile as rendered (the pkgs
+  # profile, read back from the bundle's ConfigMap)
+  test_ciliumConfigStaticProfile = {
     expr = {
-      inherit (ciliumValues) defaultLBServiceIPAM;
-      inherit (ciliumValues.nodeIPAM) enabled;
+      inherit
+        (ciliumConfig)
+        routing-mode
+        auto-direct-node-routes
+        kube-proxy-replacement
+        install-iptables-rules
+        bpf-lb-source-range-all-types
+        enable-l7-proxy
+        external-envoy-proxy
+        enable-hubble
+        hubble-listen-address
+        hubble-redact-enabled
+        tofqdns-proxy-port
+        ;
+      gatewayApi = ciliumConfig.enable-gateway-api or "false";
+      ingress = ciliumConfig.enable-ingress-controller or "false";
+      envoyConfig = ciliumConfig.enable-envoy-config or "false";
+      fakeKey = ciliumConfig ? clustermesh-enable;
     };
     expected = {
-      # DP-K21: LB-IPAM pools only
-      defaultLBServiceIPAM = "lbipam";
-      enabled = false;
+      routing-mode = "native";
+      auto-direct-node-routes = "false";
+      kube-proxy-replacement = "true";
+      install-iptables-rules = "true";
+      bpf-lb-source-range-all-types = "true";
+      enable-l7-proxy = "true";
+      external-envoy-proxy = "true";
+      enable-hubble = "true";
+      hubble-listen-address = ":4244";
+      hubble-redact-enabled = "true";
+      tofqdns-proxy-port = "10094";
+      gatewayApi = "false";
+      ingress = "false";
+      envoyConfig = "false";
+      fakeKey = false;
     };
   };
 
-  test_ciliumValues_gatewayAndIngressPermanentlyOff = {
-    expr = {
-      inherit (ciliumValues.gatewayAPI) enabled;
-      ingress = ciliumValues.ingressController.enabled;
+  # D96: the Relay names the agents by this cluster's name (the chart's
+  # `default` fails every agent's certificate); the rest stays the chart's
+  test_hubbleRelayClusterName = {
+    expr = let
+      lines = lib.splitString "\n" (findObj "ConfigMap" "hubble-relay-config").data."config.yaml";
+    in {
+      name = lib.filter (lib.hasPrefix "cluster-name:") lines;
+      peer = lib.any (lib.hasPrefix "peer-service:") lines;
+      ca = lib.any (lib.hasPrefix "tls-hubble-server-ca-files:") lines;
     };
     expected = {
-      enabled = false;
-      ingress = false;
+      name = ["cluster-name: test"];
+      peer = true;
+      ca = true;
     };
   };
 
@@ -1011,10 +1037,10 @@ in {
     expected = true;
   };
 
-  # ipam.mode=kubernetes is an allowed explicit override (D41).
-  test_bundleIpamKubernetesAllowed = {
+  # D95: ipam.mode is the pkgs profile's; an override throws.
+  test_bundleIpamOverrideRefused = {
     expr = ipamKubernetesOk;
-    expected = true;
+    expected = false;
   };
 
   # helmValues keys with no layer-2 translation throw instead of being
@@ -1024,14 +1050,17 @@ in {
     expected = true;
   };
 
-  # DP-K21: Node IPAM is off in the rendered cilium-config ConfigMap.
+  # DP-K21: Node IPAM is off in the rendered cilium-config ConfigMap
+  # (the chart writes the key only when it is on).
   test_bundleNodeIpamInConfigMap = {
     expr = {
-      inherit (ciliumConfig) enable-node-ipam default-lb-service-ipam;
+      nodeIpam = ciliumConfig.enable-node-ipam or "false";
+      inherit (ciliumConfig) default-lb-service-ipam enable-bgp-control-plane;
     };
     expected = {
-      enable-node-ipam = "false";
+      nodeIpam = "false";
       default-lb-service-ipam = "lbipam";
+      enable-bgp-control-plane = "true";
     };
   };
 
@@ -1275,7 +1304,9 @@ in {
       allDigestPinned = lib.all (i: lib.hasInfix "@sha256:" i) images;
     };
     expected = {
-      count = 5;
+      # agent, Envoy, operator, clustermesh-apiserver, Hubble Relay, UI
+      # and UI backend, and the clan CoreDNS
+      count = 8;
       allDigestPinned = true;
     };
   };
@@ -2769,7 +2800,6 @@ in {
         ranges = apiserverService.spec.loadBalancerSourceRanges;
       };
       usersEmptySingleton = remoteUsers == "users:\n";
-      clustermeshEnable = ciliumConfig."clustermesh-enable";
       maxConn = ciliumConfig."max-connected-clusters";
     };
     expected = {
@@ -2804,7 +2834,6 @@ in {
         ];
       };
       usersEmptySingleton = true;
-      clustermeshEnable = "true";
       maxConn = "255";
     };
   };
@@ -3004,16 +3033,11 @@ in {
     };
   };
 
-  # Admin cilium.helmValues cannot contradict the transport-derived profile
+  # Admin cilium.helmValues cannot contradict the transport-derived
+  # profile. (A static key such as `routingMode` is no per-cluster key:
+  # the bundle refuses it, test_ciliumDatapathProfile.)
   test_ciliumHelmValuesContradictions = {
     expr = {
-      # D72: tunnel mode is gone; an override to it throws.
-      routingMode = ciliumThrows {
-        routingMode = "tunnel";
-      };
-      tunnelProtocol = ciliumThrows {
-        tunnelProtocol = "vxlan";
-      };
       nativeCidr4 = ciliumThrows {
         ipv4NativeRoutingCIDR = "10.1.0.0/16";
       };
@@ -3029,11 +3053,8 @@ in {
       devices = ciliumThrows {
         devices = "eth0";
       };
-      disableMesh = ciliumThrows {
-        clusterMesh.enable = false;
-      };
       maxConnDrift = ciliumThrows {
-        clusterMesh.maxConnectedClusters = 511;
+        clustermesh.maxConnectedClusters = 511;
       };
       # Compatible overrides stay fine (devices superset).
       devicesSupersetOk =
@@ -3054,14 +3075,11 @@ in {
         )).success;
     };
     expected = {
-      routingMode = true;
-      tunnelProtocol = true;
       nativeCidr4 = true;
       nativeCidr6 = true;
       mtu = true;
       directDevice = true;
       devices = true;
-      disableMesh = true;
       maxConnDrift = true;
       devicesSupersetOk = true;
     };
@@ -3618,11 +3636,14 @@ in {
   };
 
   test_yamlPlainScalarOverLines = {
-    expr = (import ../yaml.nix {inherit lib;}).fromYAML "data:\n  a: \"1\"\n  groups:\n    one\n    two\n  # a comment\n  b: x\nkind: ConfigMap\n";
+    # Hubble's metrics list holds `httpV2:exemplars=true;...`: a colon
+    # before a non-blank stays in the scalar
+    expr = (import ../yaml.nix {inherit lib;}).fromYAML "data:\n  a: \"1\"\n  groups:\n    one\n    two\n  # a comment\n  metrics:\n    dns\n    httpV2:exemplars=true;labelsContext=source_namespace\n  b: x\nkind: ConfigMap\n";
     expected = {
       data = {
         a = "1";
         groups = "one two";
+        metrics = "dns httpV2:exemplars=true;labelsContext=source_namespace";
         b = "x";
       };
       kind = "ConfigMap";
@@ -3682,6 +3703,11 @@ in {
               v4 = ["10.1.0.0/16"];
               v6 = ["fd10:1::/56"];
             };
+            # D96: this cluster's and a mesh peer's pods
+            meshPods = {
+              v4 = ["10.1.0.0/16" "10.3.0.0/16"];
+              v6 = ["fd10:1::/56" "fd10:3::/56"];
+            };
           };
         }
         // args);
@@ -3726,6 +3752,8 @@ in {
         "${guard}ip6 saddr { fd00::1, fd00::2 } tcp dport { 9345 } accept"
         "${guard}ip saddr { 10.0.0.1 } tcp dport { 10250 } accept"
         "${guard}ip6 saddr { fd00::1 } tcp dport { 10250 } accept"
+        "${guard}ip saddr { 10.1.0.0/16, 10.3.0.0/16 } tcp dport { 4244 } accept"
+        "${guard}ip6 saddr { fd10:1::/56, fd10:3::/56 } tcp dport { 4244 } accept"
         "${guard}ip saddr { 10.0.0.1, 10.0.0.2 } tcp dport { 4240 } accept"
         "${guard}ip6 saddr { fd00::1, fd00::2 } tcp dport { 4240 } accept"
         "${guard}ip saddr { 10.0.0.1 } tcp dport { 2379, 2380 } accept"
@@ -3735,6 +3763,8 @@ in {
       agent = lib.concatStringsSep "\n" [
         "${guard}ip saddr { 10.0.0.1 } tcp dport { 10250 } accept"
         "${guard}ip6 saddr { fd00::1 } tcp dport { 10250 } accept"
+        "${guard}ip saddr { 10.1.0.0/16, 10.3.0.0/16 } tcp dport { 4244 } accept"
+        "${guard}ip6 saddr { fd10:1::/56, fd10:3::/56 } tcp dport { 4244 } accept"
         "${guard}ip saddr { 10.0.0.1, 10.0.0.2 } tcp dport { 4240 } accept"
         "${guard}ip6 saddr { fd00::1, fd00::2 } tcp dport { 4240 } accept"
         ""

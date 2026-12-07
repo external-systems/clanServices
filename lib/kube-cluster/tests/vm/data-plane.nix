@@ -853,7 +853,9 @@ in {
             alpha.succeed(f"curl -sf --max-time 5 http://[{vip6}]/get | grep '\"url\"' >/dev/null")
 
         with subtest("a Service that names no pool gets no address: there is no Node IPAM (DP-K21)"):
-            config = alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data.enable-node-ipam} {.data.default-lb-service-ipam}'").split()
+            # the chart writes enable-node-ipam only when it is on
+            data = json.loads(alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data}'"))
+            config = [data.get("enable-node-ipam", "false"), data.get("default-lb-service-ipam")]
             assert config == ["false", "lbipam"], config
             # the pool Services above have their addresses by now; these
             # two name no pool and stay without one

@@ -545,6 +545,80 @@
     };
   };
 
+  # The Hubble TLS secrets (D96), from clan vars on the clusterInit node:
+  #   hubble-server-certs        every agent's server certificate (SAN
+  #                              `*.<cluster>.hubble-grpc.cilium.io`) and
+  #                              the group CA its clients must chain to
+  #   hubble-relay-client-certs  Relay's client certificate and the group
+  #                              CA it verifies every agent of the group by
+  # The unit runs BEFORE the bundle apply, so the agents and Relay start
+  # with their certificates mounted. A later change needs no rollout: the
+  # kubelet updates the mounted Secret and Hubble reloads its files.
+  # Key material never enters the bundle or the Nix store.
+  mkHubbleSecretsApply = {
+    pkgs,
+    instanceName,
+    namePrefix,
+    bootstrapUnit,
+    serverUnit,
+    kubeconfigPath,
+    # the kube-hubble-<instance> generator's files attrset
+    files,
+  }: let
+    unitName = "${namePrefix}-${instanceName}-hubble-secrets";
+    kubectl = "${pkgs.kubectl}/bin/kubectl";
+    jq = "${pkgs.jq}/bin/jq";
+    # K8: jq reads the files itself, so no key reaches a command line
+    secret = name: cert: ''
+      test -s ${files."ca.crt".path}
+      test -s ${files."${cert}.crt".path}
+      test -s ${files."${cert}.key".path}
+      ${jq} -n \
+        --arg name "${name}" \
+        --rawfile ca ${files."ca.crt".path} \
+        --rawfile crt ${files."${cert}.crt".path} \
+        --rawfile key ${files."${cert}.key".path} \
+        '{apiVersion:"v1",kind:"Secret",metadata:{name:$name,namespace:"kube-system"},type:"kubernetes.io/tls",data:{"ca.crt":($ca|@base64),"tls.crt":($crt|@base64),"tls.key":($key|@base64)}}'
+    '';
+  in {
+    clan.core.vars.generators."kube-hubble-${instanceName}".files = lib.genAttrs ["server.key" "relay.key"] (_: {
+      restartUnits = ["${unitName}.service"];
+    });
+
+    systemd.services."${unitName}" = {
+      description = "Apply the ${instanceName} Hubble TLS secrets (clan vars material, idempotent)";
+      wantedBy = ["multi-user.target"];
+      after = [serverUnit];
+      before = [bootstrapUnit];
+      requires = [serverUnit];
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        Restart = "on-failure";
+        RestartSec = 10;
+        ExecStart = pkgs.writeShellScript unitName ''
+          set -euo pipefail
+          export KUBECONFIG="${kubeconfigPath}"
+          i=0
+          while [ "$i" -lt 120 ]; do
+            if ${kubectl} get --raw=/readyz >/dev/null 2>&1; then
+              break
+            fi
+            i=$((i + 1))
+            ${pkgs.coreutils}/bin/sleep 5
+          done
+          ${kubectl} get --raw=/readyz >/dev/null
+          {
+            ${secret "hubble-server-certs" "server"}
+            ${secret "hubble-relay-client-certs" "relay"}
+          } | ${jq} -s '{apiVersion:"v1",kind:"List",items:.}' \
+            | ${kubectl} apply --server-side --field-manager=clan-hubble -f -
+        '';
+      };
+    };
+  };
+
   # The ClusterMesh apiserver TLS secrets (D60): this oneshot supplies the
   # clan vars material on the clusterInit node (the shared mesh group CA +
   # the per-cluster leaf set; SANs carry the cluster's published endpoints).

@@ -68,7 +68,8 @@ their NAT mapping open. Two NAT sites both work through the spines.
 Private endpoints are acceptable when actually reachable — every adjacency
 needs at least one reachable side, checked before peering is advertised.
 MTU derives from the underlay link export, else from the member's
-`underlayMtu`, else 1500; Cilium uses the WireGuard MTU directly (D58).
+`underlayMtu`, else 1500. The pod MTU is 16 bytes under the smallest
+WireGuard link MTU (D58, DP-F16).
 
 ## FRR and Zebra
 
@@ -113,21 +114,75 @@ The transport is routed-fabric's **`node_transport` export
 bare underlay endpoint, datapath interfaces keyed by Linux interface name
 with MTU, and one `directRoutingDevice`. A cluster names its fabric
 instance in `network.fabric` and reads only that instance's export (D72,
-D84). There is no route-exchange or mode field: routing is always native. The Cilium MTU is the minimum interface MTU.
-`cilium.helmValues` may not set tunnel mode or contradict the derived
-devices, `directRoutingDevice` or MTU.
+D84). There is no route-exchange or mode field: routing is always native.
+Cilium's MTU (the pod MTU) is 16 bytes under the minimum interface MTU.
+`cilium.helmValues` may not contradict the derived devices,
+`directRoutingDevice` or MTU.
 
 ## Native-routed Cilium
 
-The canonical Cilium 1.20+ profile uses kube-proxy replacement with
-socket LB, `routing-mode: native`, BPF host routing (set explicitly;
-`enable-host-legacy-routing: false`), netkit pod devices, the bandwidth
-manager with BBR, multi-pool pod IPAM, dual-stack, BPF masquerade,
-Maglev and PMTU. There is no Node IPAM: every LoadBalancer address comes
-from an LB-IPAM pool. BPF TPROXY is off (it does not work with netkit).
-VXLAN/Geneve and Cilium Gateway/Ingress features are off. Multi-pool
-remains mandatory unless the operator explicitly selects
-`ipam.mode: kubernetes`.
+Cilium is networking, L7 policy and Hubble (D1).
+
+**One profile (D95).** The pkgs profile (`pkgs/cilium/values.nix` in
+org-pkgs) holds every static Cilium value. clanServices adds only
+per-cluster facts:
+
+- cluster name and id, the API endpoint;
+- `devices`, the direct routing device, NodePort addresses, MTU;
+- the native-routing CIDRs;
+- operator replicas and `clustermesh.maxConnectedClusters`.
+
+`cilium.helmValues` may name only those keys. Any other key is an eval
+error. The bundle check (`validateBundle`) reads every promise back
+from the rendered `cilium-config`, so a pkgs change that breaks one
+fails at eval.
+
+**What the profile runs:**
+
+- kube-proxy replacement with socket LB, `routing-mode: native`;
+- BPF host routing (set explicitly; `enable-host-legacy-routing: false`);
+- netkit pod devices; BPF TPROXY off (netkit refuses it);
+- the bandwidth manager with BBR;
+- multi-pool pod IPAM, always; dual-stack; BPF masquerade;
+- Maglev and PMTU discovery;
+- LB-IPAM only: there is no Node IPAM, every LoadBalancer address comes
+  from a pool;
+- no VXLAN or Geneve.
+
+**L7 policy, east-west only (D1).** The L7 proxy stays on: HTTP and DNS
+policy rules go through Envoy, which runs as its own DaemonSet.
+
+- Envoy rolls one node at a time, drains for 15 s and has a memory
+  limit.
+- The DNS proxy listens on a fixed port, 10094.
+- North-south L7 is never Cilium's: Gateway API, the ingress
+  controller, CiliumEnvoyConfig and L7 Service load balancing are off.
+  Envoy Gateway does that on day 2.
+- With netkit the L7 redirect is netfilter TPROXY. The node firewall
+  needs one exemption for it (DP-K27, see Firewall posture).
+
+**Hubble (D96).** Hubble, Relay and UI are always on, mesh-wide.
+
+- TLS from clan vars: one Hubble CA per mesh group
+  (`kube-hubble-ca-<group>`). Per cluster a server certificate (SAN
+  `*.<cluster>.hubble-grpc.cilium.io`) and Relay's client certificate
+  (`kube-hubble-<cluster>`).
+- The clusterInit server applies them as Secrets
+  `hubble-server-certs` and `hubble-relay-client-certs` before the
+  bundle.
+- Each cluster's Relay reads every node of its mesh group: every node
+  opens TCP 4244 to the pod ranges of the group's clusters.
+- The UI has no auth. It stays a ClusterIP Service; expose it on day 2
+  through Envoy Gateway with auth.
+- Flows drop the URL query, user info, `Authorization` and `Cookie`.
+- Metrics on 9965 carry workload labels only, no IP labels.
+
+**Bandwidth limits** are day-2 pod annotations
+(`kubernetes.io/egress-bandwidth`, `kubernetes.io/ingress-bandwidth`).
+A namespace-wide limit is a MutatingAdmissionPolicy that sets them.
+One trap: an ingress L7 rule on a pod removes that pod's egress limit
+for the traffic Envoy answers (probe 1206). An egress HTTP or DNS rule
+keeps both limits.
 
 Every node runs a datapath check (a timer, every five minutes). It reads
 what the Cilium agent runs from its API socket and fails with
@@ -195,8 +250,10 @@ two clusters.
 
 The default private `<instance>-fabric` pool is shared-bgp and carries the
 pinned clustermesh-apiserver internal IPv4 VIP — **host offset `0x79` is
-ONLY that apiserver VIP** (D60); control-plane exposure is IPv4-only on
-the pinned Cilium 1.20.3 profile. Kube-api mirror-Service VIP allocation
+ONLY that apiserver VIP** (D60); control-plane exposure is IPv4-only:
+clustermesh-apiserver's etcd listens on IPv4 only. The mesh runs on
+fabric IPv4, which every member has; the underlay may be IPv6-only
+(D98). Kube-api mirror-Service VIP allocation
 (D30) is separate and planned; it cannot share the ClusterMesh VIP. The
 pool never carries a member-facing DNS VIP: member DNS is day-2 entirely
 (D22 amended).
@@ -223,11 +280,33 @@ as external-dns.
 ## Firewall posture
 
 The host firewall is **nftables** (D55): kube-proxy is replaced by Cilium
-(kube-proxy off). Cilium 1.20.3 requires `install-iptables-rules=true` for
-KPR/BPF masquerade; its required datapath rules use the `iptables-nft`
-backend. Legacy iptables and kube-proxy rules remain forbidden. The API
-listens on transport only. Public ports open only where a Service exposes
-them. WireGuard is restricted to configured underlays; BGP/BFD is
+(kube-proxy off). The pkgs profile sets `install-iptables-rules=true`:
+kube-proxy replacement, BPF masquerade and the L7 proxy's TPROXY rules
+need it. Cilium writes them with `iptables-nft`, so they are native
+nftables tables in the kernel. Legacy iptables and kube-proxy rules
+remain forbidden.
+
+The L7 proxy needs one exemption in the node firewall (DP-K27). A
+redirected connection carries Cilium's proxy mark, routes through table
+2004 to `lo`, and enters the input hook with the pod's destination
+port. NixOS's rpfilter and the input chain's drop policy would drop it.
+So both `nixos-fw` rpfilter and input accept exactly:
+
+```text
+meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept
+```
+
+- On every link: a remote client's redirect arrives on a fabric link.
+- A pod cannot forge the mark the host sees: Cilium overwrites it, and
+  `NET_ADMIN` needs a `privileged` namespace. The hostile suites prove
+  it (K35, K36).
+
+Hubble's peer port 4244 opens to the pod ranges of the mesh group only
+(row `hubble`). The metrics ports (9962 to 9965, etcd's 2381) open to
+a monitoring server's row only.
+
+The API listens on transport only. Public ports open only where a
+Service exposes them. WireGuard is restricted to configured underlays; BGP/BFD is
 restricted to the node-local Cilium session on the loopback and to the
 peer of each fabric link, on that link. The fabric is
 no trust zone: each fabric link carries only its link contract, enforced

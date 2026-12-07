@@ -422,6 +422,21 @@ in {
             alpha.wait_until_succeeds("curl -s --cacert /tmp/clustermesh-ca.crt --cert /tmp/clustermesh-client.crt --key /tmp/clustermesh-client.key --max-time 5 https://172.16.2.79:2379/health -o /dev/null -w '%{http_code}' | grep -x 200 >/dev/null", timeout=120)
             alpha.succeed("kubectl scale deployment/clustermesh-apiserver -n kube-system --replicas=2")
             gamma.wait_until_succeeds("ip -j route show 172.16.1.79 | jq -e '.[0].nexthops | length == 2'", timeout=300)
+        # D96: one Hubble CA per mesh group: each cluster's Relay reads
+        # the nodes of both clusters (the peer service announces them
+        # through ClusterMesh; 4244 is open to the group's pod ranges)
+        with subtest("Hubble: each cluster's Relay lists every node of the mesh"):
+            for m in (alpha, gamma):
+                m.wait_until_succeeds("kubectl -n kube-system rollout status deploy/hubble-relay --timeout=30s", timeout=600)
+                relay = m.succeed("kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'").strip()
+                # the table names each node `<cluster>/<node>` with its status
+                nodes = " ".join(f"${clusterA}/{n}" for n in ("alpha", "beta")) + " " + " ".join(f"${clusterB}/{n}" for n in ("gamma", "delta"))
+                m.wait_until_succeeds(
+                    f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:80 > /tmp/hubble-nodes"
+                    f" && for n in {nodes}; do grep -E \"^$n +Connected\" /tmp/hubble-nodes >/dev/null || exit 1; done",
+                    timeout=300,
+                )
+        print("${marker}_CLUSTERMESH_HUBBLE_OK")
         print("${marker}_CLUSTERMESH_NATIVE_OK")
         print("${marker}_CLUSTERMESH_OK")
     except Exception:

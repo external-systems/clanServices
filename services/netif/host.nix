@@ -725,6 +725,10 @@ in {
           )
         );
       };
+      # N55: no LLMNR. systemd-resolved would answer name queries on
+      # UDP and TCP 5355 on every address of every link; no link is
+      # trusted (N19), and names come from DNS only.
+      services.resolved.settings.Resolve.LLMNR = "false";
     }
     # What follows runs beside IfState; a NetworkManager mode has its own
     # renderer (networkmanager.nix).

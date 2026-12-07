@@ -1443,6 +1443,11 @@ in {
         strict = true;
       };
     };
+    # N55: systemd-resolved answers no LLMNR (5355) on any link
+    test_noLlmnr = {
+      expr = kam.services.resolved.settings.Resolve.LLMNR;
+      expected = "false";
+    };
     test_guardRetryTimer = {
       expr = {
         timer = kam.systemd.timers.netif-guard-retry.timerConfig;

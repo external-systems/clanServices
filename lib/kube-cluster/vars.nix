@@ -407,6 +407,110 @@ in {
     };
   };
 
+  # Hubble mTLS material (D96): ONE CA per mesh group, like ClusterMesh,
+  # so a Relay of one cluster verifies the agents of every cluster of the
+  # group and they verify it (mesh-wide Hubble; probe 1206 part B). The CA
+  # key stays deploy = false.
+  mkHubbleCaGenerator = {
+    pkgs,
+    group,
+  }: {
+    "kube-hubble-ca-${group}" = {
+      share = true;
+      files = {
+        "ca.crt" = {
+          secret = false;
+          deploy = false;
+        };
+        "ca.key" = {
+          secret = true;
+          deploy = false;
+        };
+      };
+      runtimeInputs = [pkgs.openssl];
+      script = ''
+        openssl ecparam -name prime256v1 -genkey -noout -out "$out/ca.key"
+        openssl req -x509 -new -nodes -sha256 -days 3650 \
+          -set_serial "0x$(openssl rand -hex 16)" \
+          -subj "/CN=hubble-${group}-ca" \
+          -key "$out/ca.key" \
+          -out "$out/ca.crt" \
+          -addext "basicConstraints=critical,CA:true" \
+          -addext "keyUsage=critical,keyCertSign,cRLSign"
+      '';
+    };
+  };
+
+  # The per-cluster Hubble leaves: `server` (every agent of the cluster:
+  # SAN `*.<cluster>.hubble-grpc.cilium.io`, the name a Relay dials) and
+  # `relay` (the Relay's client certificate). 3650 days on purpose, like
+  # the mesh leaves: every node holds them. A regenerated set re-runs the
+  # clusterInit node's Hubble secrets unit on deploy.
+  mkHubbleCertGenerator = {
+    pkgs,
+    instanceName,
+    group,
+  }: let
+    leaves = [
+      {
+        name = "server";
+        cn = "*.${instanceName}.hubble-grpc.cilium.io";
+        ext = "subjectAltName=DNS:*.${instanceName}.hubble-grpc.cilium.io\\nextendedKeyUsage=serverAuth,clientAuth";
+      }
+      {
+        name = "relay";
+        cn = "*.hubble-relay.cilium.io";
+        ext = "subjectAltName=DNS:*.hubble-relay.cilium.io\\nextendedKeyUsage=clientAuth";
+      }
+    ];
+  in {
+    "kube-hubble-${instanceName}" = {
+      share = true;
+      dependencies = ["kube-hubble-ca-${group}"];
+      files =
+        {
+          "ca.crt".secret = false;
+        }
+        // lib.listToAttrs (lib.concatMap (l: [
+            {
+              name = "${l.name}.crt";
+              value.secret = false;
+            }
+            {
+              name = "${l.name}.key";
+              value.secret = true;
+            }
+          ])
+          leaves);
+      runtimeInputs = with pkgs; [
+        openssl
+        coreutils
+      ];
+      script = ''
+        set -euo pipefail
+        WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        cp "$in/kube-hubble-ca-${group}/ca.crt" "$out/ca.crt"
+        ${lib.concatMapStringsSep "\n" (l: ''
+            openssl ecparam -name prime256v1 -genkey -noout -out "$out/${l.name}.key"
+            openssl req -new \
+              -key "$out/${l.name}.key" \
+              -subj "/CN=${l.cn}" \
+              -out "$WORK_DIR/${l.name}.csr"
+            printf 'basicConstraints=CA:false\nkeyUsage=digitalSignature,keyEncipherment\n${l.ext}\n' > "$WORK_DIR/${l.name}.ext"
+            openssl x509 -req -sha256 -days 3650 \
+              -in "$WORK_DIR/${l.name}.csr" \
+              -CA "$in/kube-hubble-ca-${group}/ca.crt" \
+              -CAkey "$in/kube-hubble-ca-${group}/ca.key" \
+              -set_serial "0x$(openssl rand -hex 16)" \
+              -extfile "$WORK_DIR/${l.name}.ext" \
+              -out "$out/${l.name}.crt"
+          '')
+          leaves}
+      '';
+    };
+  };
+
   # Admin kubeconfig: an operator client cert (CN admin, O system:masters
   # -> cluster-admin) signed by the vars client CA, with `server` as the
   # API endpoint (the distro service passes the per-node haproxy endpoint:
