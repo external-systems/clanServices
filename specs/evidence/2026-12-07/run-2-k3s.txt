@@ -1,0 +1,89 @@
+FINDING X9 native +20 s: agents: rc=0
+cilium-gqrrg   0/1   Running   1 (1s ago)   25s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   Running   1 (7s ago)   24s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +40 s: agents: rc=0
+cilium-gqrrg   0/1   Error     1 (21s ago)   45s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   Running   2 (15s ago)   44s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +60 s: agents: rc=0
+cilium-gqrrg   1/1   Running            2 (24s ago)   66s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   CrashLoopBackOff   2 (15s ago)   65s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +80 s: agents: rc=0
+cilium-gqrrg   0/1   Error     2 (44s ago)   86s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   1/1   Running   3 (35s ago)   85s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +100 s: agents: rc=0
+cilium-gqrrg   1/1   Running            3 (34s ago)   106s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   CrashLoopBackOff   3 (20s ago)   105s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +120 s: agents: rc=0
+cilium-gqrrg   0/1   CrashLoopBackOff   3 (17s ago)   2m6s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   CrashLoopBackOff   3 (40s ago)   2m5s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +140 s: agents: rc=0
+cilium-gqrrg   0/1   CrashLoopBackOff   3 (37s ago)   2m26s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   Error              4 (60s ago)   2m25s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +160 s: agents: rc=0
+cilium-gqrrg   1/1   Running            4 (57s ago)   2m46s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   CrashLoopBackOff   4 (23s ago)   2m45s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 native +180 s: agents: rc=0
+cilium-gqrrg   0/1   CrashLoopBackOff   4 (9s ago)    3m6s   192.168.77.2   beta    <none>   <none>
+cilium-r72l4   0/1   CrashLoopBackOff   4 (43s ago)   3m5s   192.168.77.1   alpha   <none>   <none>
+FINDING X9 alpha: cilium-dbg status: rc=1
+FINDING X9 beta: cilium-dbg status: rc=1
+FINDING X9 alpha: Cilium's own XDP header: rc=1
+FINDING X9 alpha: the agent's XDP lines (crictl): rc=0
+container 196e79a084fcd371e8ec0abffe512d0bbe5b6e8c0f1224299f9de29bea0c8d73
+time=2026-12-07T14:35:10.359726828Z level=info msg="  --enable-xdp-prefilter='false'"
+time=2026-12-07T14:35:10.699095099Z level=info msg="Determined final XDP mode" module=agent.datapath.datapath-xdp-config accelarationMode=native mode=xdpdrv
+time=2026-12-07T14:35:18.791673624Z level=info msg="No existing link found for program" module=agent.datapath.loader link=/sys/fs/bpf/cilium/devices/ei-6ca7e4de6d/links/cil_xdp_entry progName=cil_xdp_entry
+time=2026-12-07T14:35:20.792528481Z level=fatal msg="Failed to compile XDP program" module=agent.datapath.loader error="attaching XDP program to interface ei-6ca7e4de6d: attaching XDP program: attaching program cil_xdp_entry using bpf_link: failed to attach link: create link: operation not supported"
+FINDING X9 alpha: links with XDP: rc=1
+FINDING X9 beta: Cilium's own XDP header: rc=1
+FINDING X9 beta: the agent's XDP lines (crictl): rc=0
+container 1352f47a50be633efbaeccd89e4484a677ee0222a0dbd31b344c71dd6303e752
+time=2026-12-07T14:35:38.010045231Z level=info msg="  --enable-xdp-prefilter='false'"
+time=2026-12-07T14:35:38.367846572Z level=info msg="Determined final XDP mode" module=agent.datapath.datapath-xdp-config accelarationMode=native mode=xdpdrv
+time=2026-12-07T14:35:46.220180317Z level=info msg="Updated link for program" module=agent.datapath.loader link=/sys/fs/bpf/cilium/devices/eth1/links/cil_xdp_entry progName=cil_xdp_entry
+time=2026-12-07T14:35:52.629548546Z level=info msg="No existing link found for program" module=agent.datapath.loader link=/sys/fs/bpf/cilium/devices/ei-8851673993/links/cil_xdp_entry progName=cil_xdp_entry
+time=2026-12-07T14:35:54.629739073Z level=fatal msg="Failed to compile XDP program" module=agent.datapath.loader error="attaching XDP program to interface ei-8851673993: attaching XDP program: attaching program cil_xdp_entry using bpf_link: failed to attach link: create link: operation not supported"
+FINDING X9 beta: links with XDP: rc=0
+3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 xdp qdisc fq state UP mode DEFAULT group default qlen 1000
+    prog/xdp id 1528 name cil_xdp_entry tag c74290b3a451e529 jited load_time 361590230136 created_by_uid 0 btf_id 1266
+FINDING X9 (agents in native) edge v4: {'alpha': 17, 'beta': 13}; origin '{\n  "origin": "198.51.100.7"\n}'
+FINDING X9 (agents in native) edge v6: {'beta': 16, 'alpha': 14}; origin '{\n  "origin": "2001:db8:7::7"\n}'
+PROBE_X9_OK
+FINDING X10 best-effort: both agents ready after 8.8 s
+FINDING X10 alpha: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::287d:ebff:fe5e:a959, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::7ca3:46ff:fe9f:3c15 (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::287d:ebff:fe5e:a959, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::7ca3:46ff:fe9f:3c15 (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Best-Effort
+FINDING X10 beta: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::8c83:afff:fe4e:a689 (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::8c83:afff:fe4e:a689 (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Best-Effort
+FINDING X10 alpha: Cilium's own XDP header: rc=1
+FINDING X10 alpha: the agent's XDP lines (crictl): rc=0
+container ff6b0a65bb5b028d1b6607b20b54beee80a5569bd10c4f6c5a4dfad818f4b050
+time=2026-12-07T14:36:14.570976295Z level=info msg="  --enable-xdp-prefilter='false'"
+time=2026-12-07T14:36:14.911079297Z level=info msg="Determined final XDP mode" module=agent.datapath.datapath-xdp-config accelarationMode=best-effort mode=xdpdrv
+FINDING X10 alpha: links with XDP: rc=1
+FINDING X10 beta: Cilium's own XDP header: rc=1
+FINDING X10 beta: the agent's XDP lines (crictl): rc=0
+container b39aee1424ea4192cdb86ec1238fa26c3d38afc4c70c4c8a3138db4ab25a37e7
+time=2026-12-07T14:36:14.979971013Z level=info msg="  --enable-xdp-prefilter='false'"
+time=2026-12-07T14:36:15.298531612Z level=info msg="Determined final XDP mode" module=agent.datapath.datapath-xdp-config accelarationMode=best-effort mode=xdpdrv
+FINDING X10 beta: links with XDP: rc=0
+3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 xdp qdisc fq state UP mode DEFAULT group default qlen 1000
+    prog/xdp id 1528 name cil_xdp_entry tag c74290b3a451e529 jited load_time 361590230136 created_by_uid 0 btf_id 1266
+FINDING X10 best-effort: an unlabelled pod's ClusterIP from the outside through beta's uplink: ['000', '000', '000', '000', '000', '000', '000', '000', '000', '000']
+FINDING X10 best-effort: the labelled web ClusterIP from the outside: {'FAILED': 10, 'beta': 10}
+FINDING X10 disabled: agents ready after 8.9 s
+FINDING X10 disabled: an unlabelled pod's ClusterIP from the outside through beta's uplink: ['000', '000', '000', '000', '000', '000', '000', '000', '000', '000']
+FINDING X10 disabled: the labelled web ClusterIP from the outside: {'FAILED': 20}
+PROBE_X10_OK
+PARTIAL run: VM_PHASES='come up|DP-F23|X1:|X2:|X9:|X10:'

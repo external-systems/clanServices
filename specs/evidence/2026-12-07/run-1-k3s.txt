@@ -1,0 +1,502 @@
+VERSION alpha kernel: 6.18.59
+VERSION alpha k3s: k3s version v1.37.1+k3s1 (356c0254)
+VERSION alpha cilium: not found
+VERSION alpha frr: FRRouting 10.7.1 (alpha) on Linux(6.18.59).
+VERSION alpha nftables: nftables v1.1.7 (Commodore Bullmoose #8)
+FINDING alpha: the VRF's sessions: rc=0
+
+IPv4 Unicast Summary:
+BGP router identifier 10.251.255.121, local AS number 4287810453 VRF edge vrf-id 4
+BGP table version 2
+RIB entries 1, using 160 bytes of memory
+Peers 2, using 60 KiB of memory
+
+Neighbor             V         AS   MsgRcvd   MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc
+beta(10.250.44.231)  4 4264070370        41        40        2    0    0 00:01:44            1        0 FRRouting/10.7.1
+alpha(10.250.186.57) 4 4274047877        12        11        2    0    0 00:00:26            1        0 FRRouting/10.7.1
+
+Total number of neighbors 2
+
+IPv6 Unicast Summary:
+BGP router identifier 10.251.255.121, local AS number 4287810453 VRF edge vrf-id 4
+BGP table version 2
+RIB entries 1, using 160 bytes of memory
+Peers 2, using 60 KiB of memory
+
+Neighbor                  V         AS   MsgRcvd   MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc
+alpha(fd00:250::22e1:15e) 4 4274047877        14        13        2    0    0 00:00:30            1        0 FRRouting/10.7.1
+beta(fd00:250::329e:2b6)  4 4264070370        41        40        2    0    0 00:01:44            1        0 FRRouting/10.7.1
+
+Total number of neighbors 2
+FINDING alpha: rules: rc=0
+1:       from all lookup [l3mdev-table]
+9:       from all fwmark 0x200/0xf00 lookup 2004
+50:      from all to 10.250.186.57 iif up0 lookup 4300
+100:     from all lookup local
+900:     from all to 203.0.113.16/28 iif up0 lookup 4300
+940:     from all to 192.168.77.0/24 lookup main
+940:     from all to 198.19.0.0/16 lookup main
+940:     from all to 10.1.0.0/16 lookup main
+940:     from all to 10.2.0.0/16 lookup main
+940:     from all to 10.250.0.0/16 lookup main
+940:     from all to 10.251.0.0/16 lookup main
+950:     from 203.0.113.16/28 lookup 268440154
+951:     from 10.1.0.0/16 lookup 5000
+1000:    from all lookup [l3mdev-table]
+32766:   from all lookup main
+32767:   from all lookup default
+1:       from all lookup [l3mdev-table]
+9:       from all fwmark 0x200/0xf00 lookup 2004
+50:      from all to fd00:250::22e1:15e iif up0 lookup 4300
+100:     from all lookup local
+900:     from all to 2001:db8:5::100/120 iif up0 lookup 4300
+940:     from all to fd28:d2:eec1::/48 lookup main
+940:     from all to fd77::/64 lookup main
+940:     from all to fd10:1::/56 lookup main
+940:     from all to fd10:2::/112 lookup main
+940:     from all to fd00:250::/64 lookup main
+940:     from all to fd00:251::/64 lookup main
+950:     from 2001:db8:5::100/120 lookup 268440154
+951:     from fd10:1::/56 lookup 5000
+1000:    from all lookup [l3mdev-table]
+32766:   from all lookup main
+FINDING alpha: the VRF's routes: rc=0
+default via 192.168.1.4 dev up0 onlink
+10.250.44.230/31 dev eo-8851673993 proto kernel scope link src 10.250.44.230
+10.250.186.56/31 dev eo-self proto kernel scope link src 10.250.186.56
+unreachable 203.0.113.16/28 metric 4294967000
+203.0.113.17 nhid 96 proto bgp metric 20
+ nexthop via 10.250.44.231 dev eo-8851673993 weight 1
+ nexthop via 10.250.186.57 dev eo-self weight 1
+2001:db8:5::117 nhid 98 proto bgp metric 20 pref medium
+ nexthop via fe80::2 dev eo-8851673993 weight 1
+ nexthop via fe80::a860:f2ff:fea3:68d1 dev eo-self weight 1
+unreachable 2001:db8:5::100/120 dev lo metric 4294967000 pref medium
+anycast fd00:250::22e1:15c dev eo-self proto kernel metric 0 pref medium
+fd00:250::22e1:15c/126 dev eo-self proto kernel metric 256 pref medium
+anycast fd00:250::329e:2b4 dev eo-8851673993 proto kernel metric 0 pref medium
+fd00:250::329e:2b4/126 dev eo-8851673993 proto kernel metric 256 pref medium
+fd00:251::9c5:8cb1 dev eo-hold proto kernel metric 256 pref medium
+anycast fe80:: dev eo-8851673993 proto kernel metric 0 pref medium
+anycast fe80:: dev eo-hold proto kernel metric 0 pref medium
+anycast fe80:: dev eo-self proto kernel metric 0 pref medium
+fe80::/64 dev eo-8851673993 proto kernel metric 256 pref medium
+fe80::/64 dev eo-hold proto kernel metric 256 pref medium
+fe80::/64 dev eo-self proto kernel metric 256 pref medium
+multicast ff00::/8 dev eo-8851673993 proto kernel metric 256 pref medium
+multicast ff00::/8 dev eo-hold proto kernel metric 256 pref medium
+multicast ff00::/8 dev eo-self proto kernel metric 256 pref medium
+default via 2001:db8:1::4 dev up0 metric 1024 onlink pref medium
+FINDING beta: the entry table: rc=0
+default nhid 73 via 10.250.44.230 dev ei-8851673993 proto 196 metric 20
+default nhid 75 via fe80::1 dev ei-8851673993 proto 196 metric 20 pref medium
+9:       from all fwmark 0x200/0xf00 lookup 2004
+100:     from all lookup local
+940:     from all to 192.168.77.0/24 lookup main
+940:     from all to 198.19.0.0/16 lookup main
+940:     from all to 10.1.0.0/16 lookup main
+940:     from all to 10.2.0.0/16 lookup main
+940:     from all to 10.250.0.0/16 lookup main
+940:     from all to 10.251.0.0/16 lookup main
+950:     from 203.0.113.16/28 lookup 268440154
+32766:   from all lookup main
+32767:   from all lookup default
+EDGE_UP_OK
+FINDING alpha: links (name driver arphrd): rc=0
+cilium_host veth 1
+cilium_net veth 1
+edge vrf 1
+ei-6ca7e4de6d wireguard 65534
+ei-self veth 1
+eo-8851673993 wireguard 65534
+eo-hold dummy 1
+eo-self veth 1
+eth0 virtio_net 1
+lo  772
+lxc215478c7aa9b netkit 1
+lxc6b3646cc03fe netkit 1
+lxce818f73bea0e netkit 1
+lxc_health netkit 1
+rf66cac445797bf wireguard 65534
+rflod30ca7a7a3 dummy 1
+up0 virtio_net 1
+FINDING beta: links (name driver arphrd): rc=0
+cilium_host veth 1
+cilium_net veth 1
+ei-8851673993 wireguard 65534
+ei-9516659aa7 wireguard 65534
+eth0 virtio_net 1
+eth1 virtio_net 1
+lo  772
+lxc472909e59090 netkit 1
+lxc5c4487ec322d netkit 1
+lxc6ba577562677 netkit 1
+lxce1c7506a5dc1 netkit 1
+lxc_health netkit 1
+rf66cac445797bf wireguard 65534
+rflod30ca7a7a3 dummy 1
+FINDING gamma: links (name driver arphrd): rc=0
+edge vrf 1
+eo-6ca7e4de6d wireguard 65534
+eo-9516659aa7 wireguard 65534
+eo-hold dummy 1
+eth0 virtio_net 1
+lo  772
+up0 virtio_net 1
+FINDING cilium-config: devices and the load-balancer keys: rc=0
+bpf-lb-acceleration=disabled
+bpf-lb-algorithm=maglev
+bpf-lb-algorithm-annotation=false
+bpf-lb-external-clusterip=true
+bpf-lb-map-max=65536
+bpf-lb-mode-annotation=false
+bpf-lb-sock=true
+bpf-lb-source-range-all-types=true
+datapath-mode=netkit
+devices=rf66cac445797bf rflod30ca7a7a3 ei-6ca7e4de6d ei-8851673993 ei-9516659aa7 ei-self eth1
+direct-routing-device=rflod30ca7a7a3
+direct-routing-skip-unreachable=false
+enable-auto-protect-node-port-range=true
+enable-dynamic-source-lookup-nodeport=false
+enable-health-check-nodeport=true
+kube-proxy-replacement=true
+kube-proxy-replacement-healthz-bind-address=
+node-port-bind-protection=true
+nodeport-addresses=192.168.77.1/32,fd77::1/128,192.168.77.2/32,fd77::2/128
+routing-mode=native
+FINDING X1 alpha: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Disabled
+FINDING X1 beta: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Disabled
+FINDING X1 alpha: links with XDP: rc=1
+
+FINDING X1 beta: links with XDP: rc=1
+
+FINDING X1 beta: offloads of eth1: rc=0
+rx-checksumming: on [fixed]
+tcp-segmentation-offload: off
+generic-receive-offload: on
+large-receive-offload: off [fixed]
+rx-gro-hw: off
+rx-gro-list: off
+rx-udp-gro-forwarding: off
+Current hardware settings:
+RX:              n/a
+TX:              n/a
+Other:           n/a
+Combined:        1
+FINDING X1 alpha: kernel: rc=0
+6.18.59
+FINDING X2 ClusterIP 10.2.6.35 from the outside through beta's uplink: {'FAILED': 20}
+FINDING X2 ClusterIP from the forged inside source 10.1.1.161: rc=28 ''
+FINDING X2 ClusterIP from the forged inside source 10.250.9.9: rc=28 ''
+FINDING X3 up0 (none) xdpdrv: rc=0 '' attached: 'up0(3) driver id 175'
+FINDING X3 up0 (none) xdpgeneric: rc=0 '' attached: 'up0(3) generic id 182'
+FINDING X3 eo-6ca7e4de6d (wireguard) xdpdrv: rc=161 'libbpf: Kernel error message: Underlying driver does not support XDP in native mode\nError: interface xdpdrv attach failed: Operation not supported' attached: 'tc:'
+FINDING X3 eo-6ca7e4de6d (wireguard) xdpgeneric: rc=0 '' attached: 'eo-6ca7e4de6d(5) generic id 196'
+FINDING X3 eo-9516659aa7 (wireguard) xdpdrv: rc=161 'libbpf: Kernel error message: Underlying driver does not support XDP in native mode\nError: interface xdpdrv attach failed: Operation not supported' attached: 'tc:'
+FINDING X3 eo-9516659aa7 (wireguard) xdpgeneric: rc=0 '' attached: 'eo-9516659aa7(6) generic id 210'
+FINDING X3 eo-hold (dummy) xdpdrv: rc=161 'libbpf: Kernel error message: Underlying driver does not support XDP in native mode\nError: interface xdpdrv attach failed: Operation not supported' attached: 'tc:'
+FINDING X3 eo-hold (dummy) xdpgeneric: rc=0 '' attached: 'eo-hold(7) generic id 224'
+FINDING X3 vx0 (veth) xdpdrv: rc=0 '' attached: 'vx0(9) driver id 231'
+FINDING X3 vx0 (veth) xdpgeneric: rc=0 '' attached: 'vx0(9) generic id 238'
+FINDING X3 (after the attach and detach) gamma: offloads of up0: rc=0
+rx-checksumming: on [fixed]
+tcp-segmentation-offload: off
+generic-receive-offload: on
+large-receive-offload: off [fixed]
+rx-gro-hw: off
+rx-gro-list: off
+rx-udp-gro-forwarding: off
+Current hardware settings:
+RX:              n/a
+TX:              n/a
+Other:           n/a
+Combined:        1
+FINDING X3 gamma's edge sessions after the attaches: up after 0.0 s
+FINDING X4 before alpha: offloads of up0: rc=0
+rx-checksumming: on [fixed]
+tcp-segmentation-offload: off
+generic-receive-offload: on
+large-receive-offload: off [fixed]
+rx-gro-hw: off
+rx-gro-list: off
+rx-udp-gro-forwarding: off
+Current hardware settings:
+RX:              n/a
+TX:              n/a
+Other:           n/a
+Combined:        1
+FINDING X4 with the guard alpha: offloads of up0: rc=0
+rx-checksumming: on [fixed]
+tcp-segmentation-offload: off
+generic-receive-offload: on
+large-receive-offload: off [fixed]
+rx-gro-hw: off
+rx-gro-list: off
+rx-udp-gro-forwarding: off
+Current hardware settings:
+RX:              n/a
+TX:              n/a
+Other:           n/a
+Combined:        1
+FINDING X4 alpha's two paths back after the attach: 0.0 s
+FINDING X4 forged inside sources: XDP counters (dropped, passed, other) [0, 0, 2] -> [6, 0, 231]; nft border guard 0 -> 0
+FINDING X4 with the XDP guard edge v4: {'alpha': 15, 'beta': 15}; origin '{\n  "origin": "198.51.100.7"\n}'
+FINDING X4 with the XDP guard edge v6: {'beta': 15, 'alpha': 15}; origin '{\n  "origin": "2001:db8:7::7"\n}'
+FINDING X4 XDP counters after the real clients: [6, 372, 396]
+FINDING X5 native: both agents ready after 8.7 s (None: never in 240 s)
+FINDING X5 alpha: agent pod: rc=0
+NAME           READY   STATUS    RESTARTS   AGE   IP             NODE    NOMINATED NODE   READINESS GATES
+cilium-wt9hr   1/1     Running   0          14s   192.168.77.1   alpha   <none>           <none>
+FINDING X5 alpha: agent XDP log lines: rc=1
+
+FINDING X5 beta: agent pod: rc=0
+NAME           READY   STATUS    RESTARTS   AGE   IP             NODE   NOMINATED NODE   READINESS GATES
+cilium-8k8m8   1/1     Running   0          14s   192.168.77.2   beta   <none>           <none>
+FINDING X5 beta: agent XDP log lines: rc=1
+
+FINDING X5 alpha: links with XDP: rc=1
+
+FINDING X5 beta: links with XDP: rc=1
+
+FINDING X5 (agents restarting) edge v4: {'alpha': 16, 'beta': 14}; origin '{\n  "origin": "198.51.100.7"\n}'
+FINDING X5 (agents restarting) edge v6: {'beta': 16, 'alpha': 14}; origin '{\n  "origin": "2001:db8:7::7"\n}'
+FINDING X6 best-effort: both agents ready after 10.5 s
+FINDING X6 alpha: agent pod: rc=0
+NAME           READY   STATUS    RESTARTS   AGE   IP             NODE    NOMINATED NODE   READINESS GATES
+cilium-hpdj7   1/1     Running   0          14s   192.168.77.1   alpha   <none>           <none>
+FINDING X6 alpha: agent XDP log lines: rc=1
+
+FINDING X6 beta: agent pod: rc=0
+NAME           READY   STATUS    RESTARTS   AGE   IP             NODE   NOMINATED NODE   READINESS GATES
+cilium-fw278   1/1     Running   0          14s   192.168.77.2   beta   <none>           <none>
+FINDING X6 beta: agent XDP log lines: rc=1
+
+FINDING X6 alpha: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Best-Effort
+FINDING X6 beta: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Best-Effort
+FINDING X6 alpha: links with XDP: rc=1
+
+FINDING X6 beta: links with XDP: rc=0
+    altname enx525400123456
+3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 xdp qdisc fq state UP mode DEFAULT group default qlen 1000
+    link/ether 52:54:00:12:01:02 brd ff:ff:ff:ff:ff:ff promiscuity 0 allmulti 0 minmtu 68 maxmtu 65535 addrgenmode eui64 numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 65536 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536 parentbus virtio parentdev virtio3
+    prog/xdp id 1329 name cil_xdp_entry tag c74290b3a451e529 jited load_time 217037903570 created_by_uid 0 btf_id 1123
+xdp:
+eth1(3) driver id 1329
+
+tc:
+FINDING X6 beta: offloads of eth1: rc=0
+rx-checksumming: on [fixed]
+tcp-segmentation-offload: off
+generic-receive-offload: on
+large-receive-offload: off [fixed]
+rx-gro-hw: off
+rx-gro-list: off
+rx-udp-gro-forwarding: off
+Current hardware settings:
+RX:              n/a
+TX:              n/a
+Other:           n/a
+Combined:        1
+FINDING X6 before the edge requests beta: XDP programs and their run counts: rc=0
+{"id":1326,"name":"tail_nodeport_nat_egress_ipv6","run_cnt":null}
+{"id":1327,"name":"tail_nodeport_nat_egress_ipv4","run_cnt":null}
+{"id":1328,"name":"tail_nodeport_nat_ingress_ipv4","run_cnt":null}
+{"id":1329,"name":"cil_xdp_entry","run_cnt":2407}
+{"id":1330,"name":"tail_nodeport_rev_dnat_ingress_ipv6","run_cnt":null}
+{"id":1331,"name":"tail_drop_notify","run_cnt":null}
+{"id":1332,"name":"tail_nodeport_nat_ingress_ipv6","run_cnt":null}
+{"id":1333,"name":"tail_lb_ipv6","run_cnt":null}
+{"id":1334,"name":"tail_lb_ipv4","run_cnt":null}
+FINDING X6 before the edge requests alpha: XDP programs and their run counts: rc=0
+
+FINDING X6 edge v4: {'alpha': 10, 'beta': 20}; origin '{\n  "origin": "198.51.100.7"\n}'
+FINDING X6 edge v6: {'beta': 20, 'alpha': 10}; origin '{\n  "origin": "2001:db8:7::7"\n}'
+FINDING X6 after the edge requests beta: XDP programs and their run counts: rc=0
+{"id":1461,"name":"tail_lb_ipv6","run_cnt":null}
+{"id":1462,"name":"tail_nodeport_rev_dnat_ingress_ipv6","run_cnt":null}
+{"id":1463,"name":"cil_xdp_entry","run_cnt":215}
+{"id":1464,"name":"tail_lb_ipv4","run_cnt":null}
+{"id":1465,"name":"tail_drop_notify","run_cnt":null}
+{"id":1466,"name":"tail_nodeport_nat_egress_ipv4","run_cnt":null}
+{"id":1467,"name":"tail_nodeport_nat_ingress_ipv6","run_cnt":null}
+{"id":1468,"name":"tail_nodeport_nat_ingress_ipv4","run_cnt":null}
+{"id":1469,"name":"tail_nodeport_nat_egress_ipv6","run_cnt":null}
+FINDING X6 after the edge requests alpha: XDP programs and their run counts: rc=0
+{"id":1596,"name":"tail_lb_ipv6","run_cnt":null}
+{"id":1597,"name":"tail_nodeport_rev_dnat_ingress_ipv6","run_cnt":null}
+{"id":1598,"name":"tail_drop_notify","run_cnt":null}
+{"id":1599,"name":"tail_lb_ipv4","run_cnt":null}
+{"id":1600,"name":"tail_nodeport_nat_egress_ipv6","run_cnt":null}
+{"id":1601,"name":"tail_nodeport_nat_ingress_ipv4","run_cnt":null}
+{"id":1602,"name":"tail_nodeport_nat_egress_ipv4","run_cnt":null}
+{"id":1603,"name":"tail_nodeport_nat_ingress_ipv6","run_cnt":null}
+FINDING X6 ClusterIP 10.2.6.35 from the outside through beta's uplink: {'beta': 7, 'FAILED': 13}
+FINDING X6 ClusterIP from the forged inside source 10.1.1.161: rc=28 ''
+FINDING X6 ClusterIP from the forged inside source 10.250.9.9: rc=0 '{\n  "hostname": "web-62jrq"\n}'
+FINDING X6 beta: XDP redirect errors and exceptions during the ClusterIP round: rc=0
+42
+          <idle>-0       [000] ..s1.   277.146324: xdp_redirect_err: prog_id=1463 action=REDIRECT ifindex=3 to_ifindex=6 err=-95 map_id=2147483647 map_index=0
+           clang-8044    [000] ..s..   278.236400: xdp_redirect_err: prog_id=1463 action=REDIRECT ifindex=3 to_ifindex=6 err=-95 map_id=2147483647 map_index=0
+           clang-8044    [000] ..s..   279.258272: xdp_redirect_err: prog_id=1463 action=REDIRECT ifindex=3 to_ifindex=6 err=-95 map_id=2147483647 map_index=0
+    cilium-agent-7289    [000] .ls..   280.282257: xdp_redirect_err: prog_id=1463 action=REDIRECT ifindex=3 to_ifindex=6 err=-95 map_id=2147483647 map_index=0
+FINDING X6 after the ClusterIP round beta: XDP programs and their run counts: rc=0
+{"id":1461,"name":"tail_lb_ipv6","run_cnt":null}
+{"id":1462,"name":"tail_nodeport_rev_dnat_ingress_ipv6","run_cnt":null}
+{"id":1463,"name":"cil_xdp_entry","run_cnt":1811}
+{"id":1464,"name":"tail_lb_ipv4","run_cnt":null}
+{"id":1465,"name":"tail_drop_notify","run_cnt":null}
+{"id":1466,"name":"tail_nodeport_nat_egress_ipv4","run_cnt":null}
+{"id":1467,"name":"tail_nodeport_nat_ingress_ipv6","run_cnt":null}
+{"id":1468,"name":"tail_nodeport_nat_ingress_ipv4","run_cnt":null}
+{"id":1469,"name":"tail_nodeport_nat_egress_ipv6","run_cnt":null}
+FINDING X6 beta: Cilium's drop and forward counters: rc=0
+REASON                                            DIRECTION   PACKETS   BYTES     LINE   FILE
+FIB lookup failed                                 EGRESS      2         264       1066   bpf_lxc.c
+Interface                                         INGRESS     15139     6294222   1248   bpf_host.c
+Interface                                         INGRESS     28        1680      1268   bpf_host.c
+Interface                                         INGRESS     6227      4107683   1154   bpf_host.c
+LB: sock cgroup: Reverse entry delete succeeded   EGRESS      12        0         1310   bpf_sock.c
+Policy denied by denylist                         INGRESS     1         126       2417   bpf_lxc.c
+Stale or unroutable IP                            INGRESS     6         660       510    bpf_host.c
+Success                                           EGRESS      11751     2157982   470    nodeport_egress.h
+Success                                           EGRESS      14        2225      152    local_delivery.h
+Success                                           EGRESS      27        1134      1655   bpf_host.c
+Success                                           EGRESS      295       40260     285    nodeport_egress.h
+Success                                           EGRESS      300       44903     793    bpf_lxc.c
+Success                                           EGRESS      311       36572     610    nodeport_egress.h
+Success                                           EGRESS      4592      700223    153    nodeport_egress.h
+Success                                           EGRESS      650       55700     1918   bpf_host.c
+Success                                           EGRESS      653       76295     1385   bpf_lxc.c
+Success                                           EGRESS      757       75316     1355   bpf_lxc.c
+Success                                           EGRESS      8         771       815    bpf_lxc.c
+Success                                           INGRESS     1383      193657    2323   bpf_lxc.c
+Success                                           INGRESS     1822      238516    152    local_delivery.h
+Success                                           INGRESS     452       46958     1992   bpf_lxc.c
+FINDING X7 testing-only: both agents ready after 8.8 s
+FINDING X7 alpha: agent pod: rc=0
+NAME           READY   STATUS    RESTARTS   AGE   IP             NODE    NOMINATED NODE   READINESS GATES
+cilium-ftg4x   1/1     Running   0          14s   192.168.77.1   alpha   <none>           <none>
+FINDING X7 alpha: agent XDP log lines: rc=1
+
+FINDING X7 beta: agent pod: rc=0
+NAME           READY   STATUS    RESTARTS   AGE   IP             NODE   NOMINATED NODE   READINESS GATES
+cilium-b9pvh   1/1     Running   0          14s   192.168.77.2   beta   <none>           <none>
+FINDING X7 beta: agent XDP log lines: rc=1
+
+FINDING X7 alpha: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Generic
+FINDING X7 beta: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Generic
+FINDING X7 alpha: links with XDP: rc=1
+
+FINDING X7 beta: links with XDP: rc=1
+
+FINDING X7 edge v4: {'beta': 17, 'alpha': 13}; origin '{\n  "origin": "198.51.100.7"\n}'
+FINDING X7 edge v6: {'beta': 18, 'alpha': 12}; origin '{\n  "origin": "2001:db8:7::7"\n}'
+FINDING X7 after the edge requests beta: XDP programs and their run counts: rc=0
+{"id":2056,"name":"tail_lb_ipv6","run_cnt":null}
+{"id":2057,"name":"tail_drop_notify","run_cnt":null}
+{"id":2058,"name":"tail_nodeport_nat_ingress_ipv4","run_cnt":null}
+{"id":2059,"name":"tail_lb_ipv4","run_cnt":null}
+{"id":2060,"name":"cil_xdp_entry","run_cnt":183}
+{"id":2061,"name":"tail_nodeport_rev_dnat_ingress_ipv6","run_cnt":null}
+{"id":2062,"name":"tail_nodeport_nat_egress_ipv4","run_cnt":null}
+{"id":2063,"name":"tail_nodeport_nat_ingress_ipv6","run_cnt":null}
+{"id":2064,"name":"tail_nodeport_nat_egress_ipv6","run_cnt":null}
+FINDING X7 ClusterIP 10.2.6.35 from the outside through beta's uplink: {'FAILED': 13, 'beta': 7}
+FINDING X7 ClusterIP from the forged inside source 10.1.1.161: rc=28 ''
+FINDING X7 ClusterIP from the forged inside source 10.250.9.9: rc=28 ''
+FINDING X8 disabled: both agents ready after 8.3 s
+FINDING X8 alpha: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              ei-6ca7e4de6d    10.250.252.155 fd00:250::de3:7232 fe80::2, ei-self    10.250.186.57 fd00:250::22e1:15e fe80::a860:f2ff:fea3:68d1, rf66cac445797bf    198.19.4.46 fd28:d2:eec1:1:d7dc:61e2:894d:5bee fe80::ef77:510b:29e9:c99a, rflod30ca7a7a3    192.168.77.1 fd77::1 fe80::2425:2dff:fe3f:f4de (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Disabled
+FINDING X8 beta: cilium-dbg status: rc=0
+KubeProxyReplacement:   True   [eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)]
+Attach Mode:            TCX
+Device Mode:            netkit
+KubeProxyReplacement Details:
+  Devices:              eth1    192.168.1.2 2001:db8:1::2 fe80::5054:ff:fe12:102, ei-8851673993    10.250.44.231 fd00:250::329e:2b6 fe80::2, ei-9516659aa7    10.250.204.179 fd00:250::1be9:77fa fe80::2, rf66cac445797bf    198.19.4.47 fd28:d2:eec1:1:d7dc:61e2:894d:5bef fe80::ebcb:46f1:91d4:45b2, rflod30ca7a7a3    192.168.77.2 fd77::2 fe80::94e6:4eff:fe55:e347 (Direct Routing)
+  Mode:                 SNAT
+  XDP Acceleration:     Disabled
+FINDING X8 alpha: links with XDP: rc=1
+
+FINDING X8 beta: links with XDP: rc=1
+
+FINDING X8 beta: offloads of eth1: rc=0
+rx-checksumming: on [fixed]
+tcp-segmentation-offload: off
+generic-receive-offload: on
+large-receive-offload: off [fixed]
+rx-gro-hw: off
+rx-gro-list: off
+rx-udp-gro-forwarding: off
+Current hardware settings:
+RX:              n/a
+TX:              n/a
+Other:           n/a
+Combined:        1
+FINDING X8 edge v4: {'beta': 16, 'alpha': 14}; origin '{\n  "origin": "198.51.100.7"\n}'
+FINDING X8 edge v6: {'alpha': 16, 'beta': 14}; origin '{\n  "origin": "2001:db8:7::7"\n}'
+FINDING X8 ClusterIP 10.2.6.35 from the outside through beta's uplink: {'FAILED': 20}
+FINDING X8 ClusterIP from the forged inside source 10.1.1.161: rc=28 ''
+FINDING X8 ClusterIP from the forged inside source 10.250.9.9: rc=28 ''
+FINDING base fact: ("E01 v4: both backends serve the entry, the border's own pod too", True, "{'alpha': 26, 'beta': 14}")
+FINDING base fact: ("E02 v4: the backend sees the client's address", True, "origin '198.51.100.7', client 198.51.100.7")
+FINDING base fact: ('E03 v4: twelve requests on one connection stay on one backend', True, "{'web-62jrq'}")
+FINDING base fact: ("E01 v6: both backends serve the entry, the border's own pod too", True, "{'alpha': 22, 'beta': 18}")
+FINDING base fact: ("E02 v6: the backend sees the client's address", True, "origin '2001:db8:7::7', client 2001:db8:7::7")
+FINDING base fact: ('E03 v6: twelve requests on one connection stay on one backend', True, "{'web-62jrq'}")
+PROBE_X1_OK
+PROBE_X2_OK
+PROBE_X3_OK
+PROBE_X4_OK
+PROBE_X5_OK
+PROBE_X6_OK
+PROBE_X7_OK
+PROBE_X8_OK
+PROBE_XDP_OK
