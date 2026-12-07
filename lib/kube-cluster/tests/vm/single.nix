@@ -440,7 +440,7 @@ in {
             ui = alpha.succeed("kubectl -n kube-system get svc hubble-ui -o jsonpath='{.spec.clusterIP}'").strip()
             code_ui = alpha.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -m 5 http://{ui}/ || true").strip()
             ui_type = alpha.succeed("kubectl -n kube-system get svc hubble-ui -o jsonpath='{.spec.type}'").strip()
-            fact("K37 Relay lists the node over TLS from the group's Hubble CA; the UI answers on its ClusterIP only", "Connected" in listed and "CN = hubble-" in issuer and code_ui == "200" and ui_type == "ClusterIP", f"{listed.strip()[-300:]} | {issuer} | UI {code_ui} {ui_type}")
+            fact("K37 Relay lists the node over TLS from the group's Hubble CA; the UI answers on its ClusterIP only", "Connected" in listed and "CN=hubble-" in issuer.replace(" ", "") and code_ui == "200" and ui_type == "ClusterIP", f"{listed.strip()[-300:]} | {issuer} | UI {code_ui} {ui_type}")
 
         # DP-F15: a packet is encrypted once, by the fabric link: Cilium's
         # own encryption is off.

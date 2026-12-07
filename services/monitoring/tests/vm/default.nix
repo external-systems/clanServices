@@ -373,7 +373,9 @@ in {
             from_other = {port: other.execute(f"curl -s -k -m 4 -o /dev/null https://{ALPHA}:{port}/ || curl -s -m 4 -o /dev/null http://{ALPHA}:{port}/")[0] == 0 for port in ports}
             verdict("M21 another fabric member reaches none of them", not any(from_other.values()), json.dumps(from_other))
             # the certificate reads metrics and nothing else
-            cert = mon.succeed("find /run/secrets /run/secrets-for-users -name client.crt -path '*monitoring-monitoring-kube-k3s*' 2>/dev/null | sed -n 1p").strip()
+            # the generator is shared (one certificate per cluster)
+            cert = mon.succeed("find /run/secrets -name client.crt -path '*monitoring-monitoring-kube-k3s*' | sed -n 1p").strip()
+            assert cert, "no client certificate of the kube-k3s generator on the server"
             key = cert.removesuffix("client.crt") + "client.key"
             ca = cert.removesuffix("client.crt") + "server-ca.crt"
 
