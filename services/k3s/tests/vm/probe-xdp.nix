@@ -25,6 +25,10 @@
     inherit lib inputs nodes;
     distro = "k3s";
   };
+  fixtures = import ../../../../lib/kube-cluster/tests/vm/data-plane-fixtures.nix {
+    inherit lib inputs;
+    distro = "k3s";
+  };
   # the base script up to its third phase
   head = builtins.head (lib.splitString "    with subtest(\"DP-F24: replies leave by the holder" base.testScript);
   objects = pkgs:
@@ -266,6 +270,49 @@ in
                 spread("X8")
                 cluster_ip("X8")
                 print("PROBE_X8_OK")
+
+            # Run 2: what native really does, and what best-effort picks
+            with subtest("X9: native, watched for three minutes"):
+                def node_view(label):
+                    for machine in (alpha, beta):
+                        observe(f"{label} {machine.name}: Cilium's own XDP header", machine,
+                            "grep -rhs -E 'XDP (devices|mode)' /var/run/cilium/state 2>/dev/null | sort | uniq -c")
+                        observe(f"{label} {machine.name}: the agent's XDP lines (crictl)", machine,
+                            "id=$(k3s crictl ps -a --name cilium-agent -q | head -1); echo container $id; k3s crictl logs $id 2>&1 | grep -iE 'xdp|fatal' | cut -c1-500 | tail -20")
+                        observe(f"{label} {machine.name}: links with XDP", machine, "ip -d link show | grep -E 'prog/xdp' -B3 | grep -E '^[0-9]+:|prog/xdp'")
+
+                acceleration("native")
+                for step in range(9):
+                    time.sleep(20)
+                    observe(f"X9 native +{(step + 1) * 20} s: agents", alpha, f"{KUBECTL} -n kube-system get pods -l k8s-app=cilium -o wide --no-headers")
+                status("X9")
+                node_view("X9")
+                spread("X9 (agents in native)")
+                print("PROBE_X9_OK")
+
+            with subtest("X10: best-effort, the devices it picks, the destination guard and the pod guard"):
+                acceleration("best-effort")
+                ready = agents_ready(420)
+                print(f"FINDING X10 best-effort: both agents ready after {ready} s")
+                status("X10")
+                node_view("X10")
+                alpha.succeed(
+                    f"{KUBECTL} run plain --image=${fixtures.httpbinImageRef} --restart=Never --overrides='{{\"spec\":{{\"nodeName\":\"beta\"}}}}'"
+                    f" && {KUBECTL} wait --for=condition=Ready pod/plain --timeout=300s"
+                    f" && {KUBECTL} expose pod plain --name cip-plain --port 80 --target-port 8080"
+                )
+                PLAIN = alpha.succeed(f"{KUBECTL} get svc cip-plain -o jsonpath='{{.spec.clusterIP}}'").strip()
+                for mode in ("best-effort", "disabled"):
+                    if mode == "disabled":
+                        acceleration("disabled")
+                        print(f"FINDING X10 disabled: agents ready after {agents_ready(420)} s")
+                    provider.succeed(f"ip route replace {PLAIN}/32 via {UNDERLAY['beta']} dev eth1 && ip route replace {CIP}/32 via {UNDERLAY['beta']} dev eth1")
+                    plain = [provider.execute(f"curl -s -m 3 -o /dev/null -w '%{{http_code}}' --interface {C4} http://{PLAIN}/hostname")[1].strip() for _ in range(10)]
+                    web = by_node(requests(f"http://{CIP}", 20, C4))
+                    provider.succeed(f"ip route del {PLAIN}/32 via {UNDERLAY['beta']} dev eth1 && ip route del {CIP}/32 via {UNDERLAY['beta']} dev eth1")
+                    print(f"FINDING X10 {mode}: an unlabelled pod's ClusterIP from the outside through beta's uplink: {plain}")
+                    print(f"FINDING X10 {mode}: the labelled web ClusterIP from the outside: {web}")
+                print("PROBE_X10_OK")
 
         # a probe judges nothing: the base phases' facts are printed, then dropped
         for item in _SUITE_FACTS:
