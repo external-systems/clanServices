@@ -7,7 +7,7 @@ The index. Start here, then read the one file your change touches.
 | What the services promise about packets, guards and network changes | `specs/data-plane-contract.md` (the contract: clause ids `DP-…`, status today, proof) |
 | The facts behind the contract (review and VM probes of 2026-11-29) | `specs/review-2026-11-29.md`; the reports, raw lines and prototype patches: `specs/evidence/` |
 | The build plan of the contract: slices, the owner's decisions P1 to P10, the gate | `specs/part2-plan.md` |
-| The current design of one area: model, options, decisions, suites | `specs/kube.md`, `specs/routed-fabric.md`, `specs/netif.md`, `specs/gateway.md`, `specs/remote-builder.md` |
+| The current design of one area: model, options, decisions, suites | `specs/kube.md`, `specs/routed-fabric.md`, `specs/netif.md`, `specs/gateway.md`, `specs/remote-builder.md`, `specs/host-tuning.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
 | A repo-wide decision by id (D1 to D81, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, and what each suite proves | `specs/testing.md` |

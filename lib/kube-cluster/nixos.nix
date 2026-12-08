@@ -278,7 +278,7 @@
   # (`/v1/healthz`, the same data as `cilium-dbg status`; no API
   # credential, no exec) and fails visibly when it differs from the
   # profile: host routing BPF, socket LB on, the datapath mode, the
-  # bandwidth manager. A timer runs it a minute after boot and every
+  # bandwidth manager, the CT clock source (D100). A timer runs it a minute after boot and every
   # five minutes. It never hangs: the agent gets `wait` seconds
   # (`firstWait` counted from boot while the node starts), each request
   # at most 5 s; then the unit fails with "DATAPATH CHECK FAILED" and
@@ -288,7 +288,7 @@
     pkgs,
     namePrefix,
     runtimeUnit,
-    # { hostRouting; socketLB; datapathMode; bandwidthManager; congestionControl; }
+    # { hostRouting; socketLB; datapathMode; bandwidthManager; congestionControl; clockSource; }
     expect,
     socket ? "/var/run/cilium/cilium.sock",
     firstWait ? 1200,
@@ -321,7 +321,8 @@
             socketLB: (.["kube-proxy-replacement"].features.socketLB.enabled // false),
             datapathMode: (.["datapath-mode"] // "unknown"),
             bandwidthManager: (.["bandwidth-manager"].enabled // false),
-            congestionControl: (if (.["bandwidth-manager"].enabled // false) then (.["bandwidth-manager"].congestionControl // "unknown") else "none" end)}' \
+            congestionControl: (if (.["bandwidth-manager"].enabled // false) then (.["bandwidth-manager"].congestionControl // "unknown") else "none" end),
+            clockSource: (.["clock-source"].mode // "unknown")}' \
           <<<"$status")
         want=${lib.escapeShellArg (builtins.toJSON expect)}
         if [ "$(jq -S -c . <<<"$got")" != "$(jq -S -c . <<<"$want")" ]; then

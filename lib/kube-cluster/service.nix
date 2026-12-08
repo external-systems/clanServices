@@ -1699,6 +1699,12 @@
                 else if ciliumStatic.bandwidthManager.bbr
                 then "bbr"
                 else "cubic";
+              # D100: jiffies when the profile probes for them (Linux has
+              # the BPF helper since 5.5)
+              clockSource =
+                if ciliumStatic.bpfClockProbe or false
+                then "jiffies"
+                else "ktime";
             };
           }
         ))

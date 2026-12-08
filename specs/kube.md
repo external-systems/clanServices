@@ -131,9 +131,14 @@ a line says otherwise.
   `<distro>-<instance>-datapath-check` (a timer: a minute after boot,
   then every five minutes): it reads the agent's status from its API
   socket and fails with `DATAPATH CHECK FAILED` when host routing is not
-  BPF, socket LB is off, or the datapath mode or bandwidth manager
+  BPF, socket LB is off, or the datapath mode, bandwidth manager or CT clock
   differ from the profile. It waits for the agent at most 20 minutes
   after boot, then 2 minutes a round. `built`.
+- The CT clock is jiffies (`enable-bpf-clock-probe`) and the CT and NAT
+  maps have per-CPU pools (`bpf-distributed-lru`) sized from 1 % of the
+  node's memory (D100). The datapath check compares the clock source.
+  Chosen at cluster creation only. `proven` by `<distro>-single` K94c,
+  K94d.
 - No XDP acceleration (`bpf-lb-acceleration: disabled`, D99): WireGuard
   links are always in `devices` and take no driver XDP (`native` makes
   every agent fatal), and XDP would translate a ClusterIP ahead of the

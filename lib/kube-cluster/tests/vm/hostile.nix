@@ -308,6 +308,7 @@ in {
         ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
       };
       app = appModule;
+      host-tuning = ../../../../services/host-tuning/default.nix;
     };
     exportInterfaces = {
       node_transport = ../../../node-transport-interface.nix;
@@ -327,6 +328,30 @@ in {
       };
 
       instances = {
+        # DP-H4: host tuning beside the data plane: the suite's verdicts
+        # hold with it on (services/host-tuning)
+        tuning = {
+          module.name = "host-tuning";
+          module.input = "self";
+          roles.default.settings.preempt = "full";
+          roles.default.machines = {
+            # eth2 is a Cilium device; eth1 is none
+            alpha.settings.links = {
+              eth2.rps = true;
+              eth1 = {
+                rps = true;
+                udpGroForwarding = true;
+              };
+            };
+            beta.settings.links = {
+              eth2.rps = true;
+              eth1 = {
+                rps = true;
+                udpGroForwarding = true;
+              };
+            };
+          };
+        };
         underlay = {
           module.name = "internet";
           roles.default.machines = lib.mapAttrs (_: host: {settings = {inherit host;};}) nodeAddress;
@@ -776,6 +801,19 @@ in {
             beta.wait_for_unit("${agentUnit}.service", timeout=900)
             alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta --timeout=120s", timeout=900)
             alpha.wait_until_succeeds(f"{KUBECTL} wait -n kube-system --for=condition=Ready pod -l k8s-app=cilium --timeout=120s", timeout=600)
+            tuned = {alpha: ["eth2", "eth1"], beta: ["eth2", "eth1"]}
+            wrong = {}
+            for machine, names in tuned.items():
+                if machine.execute("systemctl is-active host-tuning-tuning-preempt.service")[0] != 0:
+                    wrong[f"{machine.name}/preempt"] = "not active"
+                for name in names:
+                    unit = f"host-tuning-tuning-link-{name}.service"
+                    # a oneshot that ran to the end and exited 0
+                    code, state = machine.execute(f"systemctl show -P Result {unit}; systemctl show -P ExecMainStatus {unit}; systemctl show -P ExecMainExitTimestampMonotonic {unit}")
+                    result, exit_status, ended = (state.split() + ["", "", ""])[:3]
+                    if (result, exit_status) != ("success", "0") or ended == "0":
+                        wrong[f"{machine.name}/{name}"] = f"result {result}, status {exit_status}, ended {ended}"
+            fact("HT30 every tuning unit ran on both nodes", wrong == {}, f"did not run: {wrong}" if wrong else "all ran")
             for leaf in (mallory, mon, admin):
                 leaf.wait_for_unit("frr.service", timeout=180)
                 leaf.wait_until_succeeds(f"ping -c 2 -W 2 {fabric['beta']['ipv4']}", timeout=300)

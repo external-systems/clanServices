@@ -137,6 +137,7 @@ in {
   clan = {
     directory = ./.;
     test.useContainers = false;
+    modules.host-tuning = ../../../../services/host-tuning/default.nix;
     modules.routed-fabric = lib.modules.importApply ../../../../services/routed-fabric/default.nix {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
@@ -157,6 +158,27 @@ in {
       };
 
       instances = {
+        # DP-H4: host tuning beside the data plane: the suite's verdicts
+        # hold with it on (services/host-tuning)
+        tuning = {
+          module.name = "host-tuning";
+          module.input = "self";
+          roles.default.settings.preempt = "full";
+          roles.default.machines = {
+            # the border's uplink is no Cilium device: CAKE and UDP GRO
+            # forwarding there; beta's uplink is one: RPS only
+            alpha.settings.links.up0 = {
+              rps = true;
+              udpGroForwarding = true;
+              shape.bandwidth = "1gbit";
+            };
+            beta.settings.links.eth1.rps = true;
+            gamma.settings.links.up0 = {
+              rps = true;
+              udpGroForwarding = true;
+            };
+          };
+        };
         underlay = {
           module.name = "internet";
           roles.default.machines = {
@@ -462,6 +484,19 @@ in {
             observe("beta: the entry table", beta, f"ip route show table {BETA_TABLE}; ip -6 route show table {BETA_TABLE}; ip rule")
             assert got is not None, "alpha's VRF never held two paths to the entry address"
             print("EDGE_UP_OK")
+            tuned = {alpha: ["up0"], beta: ["eth1"], gamma: ["up0"]}
+            wrong = {}
+            for machine, names in tuned.items():
+                if machine.execute("systemctl is-active host-tuning-tuning-preempt.service")[0] != 0:
+                    wrong[f"{machine.name}/preempt"] = "not active"
+                for name in names:
+                    unit = f"host-tuning-tuning-link-{name}.service"
+                    # a oneshot that ran to the end and exited 0
+                    code, state = machine.execute(f"systemctl show -P Result {unit}; systemctl show -P ExecMainStatus {unit}; systemctl show -P ExecMainExitTimestampMonotonic {unit}")
+                    result, status, ended = (state.split() + ["", "", ""])[:3]
+                    if (result, status) != ("success", "0") or ended == "0":
+                        wrong[f"{machine.name}/{name}"] = f"result {result}, status {status}, ended {ended}"
+            fact("HT30 every tuning unit ran on the borders and the backend", wrong == {}, f"did not run: {wrong}" if wrong else "all ran")
 
         with subtest("DP-F23: an entry address spreads over every backend, the client's address is kept, a flow stays on one backend"):
             provider.wait_until_succeeds(f"curl -s -m 3 --interface {C4} {URL4}/hostname", timeout=120)

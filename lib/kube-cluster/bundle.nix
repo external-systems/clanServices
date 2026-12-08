@@ -378,6 +378,12 @@ in rec {
         msg = "enable-bpf-tproxy must be false with datapath-mode ${cmData."datapath-mode"}: BPF TPROXY is incompatible with netkit";
       }
       {
+        # D100: the CT clock from jiffies and per-CPU CT and NAT pools,
+        # chosen at cluster creation (a later switch recreates the maps)
+        ok = on "enable-bpf-clock-probe" && on "bpf-distributed-lru" && (cmData ? "bpf-map-dynamic-size-ratio");
+        msg = "enable-bpf-clock-probe and bpf-distributed-lru must stay on, with dynamic map sizing (D100)";
+      }
+      {
         # D99: XDP would translate a ClusterIP at the driver, ahead of the
         # source filter's destination guard (DP-F21), and redirect into
         # WireGuard links, which have no driver XDP

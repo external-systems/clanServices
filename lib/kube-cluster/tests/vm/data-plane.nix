@@ -316,6 +316,7 @@ in {
     directory = ./.;
     test.useContainers = false;
 
+    modules.host-tuning = ../../../../services/host-tuning/default.nix;
     modules.routed-fabric = lib.modules.importApply ../../../../services/routed-fabric/default.nix {
       ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
     };
@@ -334,6 +335,22 @@ in {
       };
 
       instances = {
+        # DP-H4: host tuning beside the data plane: the suite's verdicts
+        # hold with it on (services/host-tuning)
+        tuning = {
+          module.name = "host-tuning";
+          module.input = "self";
+          roles.default.settings.preempt = "full";
+          roles.default.machines = {
+            # eth1 is a Cilium device on the members
+            alpha.settings.links.eth1.rps = true;
+            beta.settings.links.eth1.rps = true;
+            router.settings.links.eth1 = {
+              rps = true;
+              udpGroForwarding = true;
+            };
+          };
+        };
         underlay = {
           module.name = "internet";
           roles.default.machines = {
@@ -655,6 +672,21 @@ in {
                 m.fail("journalctl -u frr --no-pager | grep -E 'Unknown command|processing failure'")
 
             router.wait_for_unit("frr.service", timeout=240)
+
+        with subtest("DP-H4: host tuning ran beside the data plane"):
+            tuned = {alpha: ["eth1"], beta: ["eth1"], router: ["eth1"]}
+            wrong = {}
+            for machine, names in tuned.items():
+                if machine.execute("systemctl is-active host-tuning-tuning-preempt.service")[0] != 0:
+                    wrong[f"{machine.name}/preempt"] = "not active"
+                for name in names:
+                    unit = f"host-tuning-tuning-link-{name}.service"
+                    # a oneshot that ran to the end and exited 0
+                    code, state = machine.execute(f"systemctl show -P Result {unit}; systemctl show -P ExecMainStatus {unit}; systemctl show -P ExecMainExitTimestampMonotonic {unit}")
+                    result, status, ended = (state.split() + ["", "", ""])[:3]
+                    if (result, status) != ("success", "0") or ended == "0":
+                        wrong[f"{machine.name}/{name}"] = f"result {result}, status {status}, ended {ended}"
+            fact("HT30 every tuning unit ran on the members and the router", wrong == {}, f"did not run: {wrong}" if wrong else "all ran")
 
         with subtest("dual-stack addresses and fabric transport"):
             # Stable dual-stack node addresses and point-to-point transport.

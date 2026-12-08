@@ -425,6 +425,13 @@ in {
             bandwidth = [line.strip() for line in status.splitlines() if line.strip().startswith("BandwidthManager:")]
             fact("K94 the agent runs netkit", "netkit" in status.lower(), "no netkit in cilium-dbg status")
             fact("K94b the agent runs the bandwidth manager with BBR", len(bandwidth) == 1 and "BBR" in bandwidth[0], f"{bandwidth}")
+            # D100: the CT clock is jiffies, the CT map has per-CPU pools
+            # (BPF_F_NO_COMMON_LRU, flag 0x2)
+            clock = [line.strip() for line in status.splitlines() if line.strip().startswith("Clock Source for BPF:")]
+            fact("K94c the agent's CT clock is jiffies", len(clock) == 1 and "jiffies" in clock[0], f"{clock}")
+            ct_map = json.loads(alpha.succeed("kubectl -n kube-system exec ds/cilium -c cilium-agent -- bpftool -j map show name cilium_ct4_glob"))
+            ct_map = ct_map[0] if isinstance(ct_map, list) else ct_map
+            fact("K94d the CT map has per-CPU LRU pools", ct_map.get("type") == "lru_hash" and int(ct_map.get("flags", 0)) & 0x2 == 0x2, f"{ct_map.get('type')} flags={ct_map.get('flags')} max_entries={ct_map.get('max_entries')}")
 
         # D96: Hubble, Relay and UI always on, with the clan-vars TLS
         with subtest("Hubble: Relay reads every node over TLS, the UI answers (D96)"):
