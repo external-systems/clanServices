@@ -644,6 +644,7 @@ marker that suite prints.
 <li>k3s and rke2: single, join, HA, native data planes</li>
 <li>ClusterMesh: full, selective, external, NodePort</li>
 <li>router and NAT gateway, IPv6-only machines</li>
+<li>host tuning: BBR, CAKE, RPS, kept off Cilium devices</li>
 <li>hostile suites: an attacker beside every area</li>
 </ul>
 </div>
