@@ -88,6 +88,10 @@ _: {
         out = json.loads(machine.succeed(f"iperf3 -J -c {target} -t {seconds}", timeout=120))
         return round(out["end"]["sum_received"]["bits_per_second"] / 1e6, 1), out["end"].get("sender_tcp_congestion", "?")
 
+    def ran(unit):
+        """A shell test: the oneshot ran to the end and exited 0."""
+        return f"systemctl show -P Result {unit} | grep '^success$' >/dev/null && test \"$(systemctl show -P ExecMainStatus {unit})\" = 0 && test \"$(systemctl show -P ExecMainExitTimestampMonotonic {unit})\" != 0"
+
     def cake(machine, link="eth1"):
         return machine.succeed(f"tc qdisc show dev {link} root").strip()
 
@@ -97,7 +101,7 @@ _: {
             for machine in (tuned, peer):
                 machine.wait_for_unit("multi-user.target", timeout=600)
                 machine.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=300)
-            tuned.wait_for_unit(UNIT, timeout=120)
+            tuned.wait_until_succeeds(ran(UNIT), timeout=120)
             tuned.wait_for_unit("host-tuning-tuning-preempt.service", timeout=120)
             tuned.wait_for_unit("host-tuning-tuning-governor.service", timeout=120)
             peer.wait_for_unit("iperf3.service", timeout=120)
@@ -169,7 +173,7 @@ _: {
 
         with subtest("a link that appears later is tuned"):
             tuned.succeed("ip link add hot0 type dummy && ip link set hot0 up")
-            tuned.wait_for_unit("host-tuning-tuning-link-hot0.service", timeout=60)
+            tuned.wait_until_succeeds(ran("host-tuning-tuning-link-hot0.service"), timeout=60)
             rps = tuned.succeed("cat /sys/class/net/hot0/queues/rx-0/rps_cpus").strip()
             fact("HT13 the hot-plugged link steers over both CPUs", int(rps.replace(",", ""), 16) == 3, rps)
             print("HOST_TUNING_HOTPLUG_OK")

@@ -677,11 +677,16 @@ in {
             tuned = {alpha: ["eth1"], beta: ["eth1"], router: ["eth1"]}
             wrong = {}
             for machine, names in tuned.items():
-                for unit in ["host-tuning-tuning-preempt"] + [f"host-tuning-tuning-link-{name}" for name in names]:
-                    state = machine.execute(f"systemctl is-active {unit}.service")[1].strip()
-                    if state != "active":
-                        wrong[f"{machine.name}/{unit}"] = state
-            fact("HT30 every tuning unit ran on the members and the router", wrong == {}, f"not active: {wrong}" if wrong else "all active")
+                if machine.execute("systemctl is-active host-tuning-tuning-preempt.service")[0] != 0:
+                    wrong[f"{machine.name}/preempt"] = "not active"
+                for name in names:
+                    unit = f"host-tuning-tuning-link-{name}.service"
+                    # a oneshot that ran to the end and exited 0
+                    code, state = machine.execute(f"systemctl show -P Result {unit}; systemctl show -P ExecMainStatus {unit}; systemctl show -P ExecMainExitTimestampMonotonic {unit}")
+                    result, status, ended = (state.split() + ["", "", ""])[:3]
+                    if (result, status) != ("success", "0") or ended == "0":
+                        wrong[f"{machine.name}/{name}"] = f"result {result}, status {status}, ended {ended}"
+            fact("HT30 every tuning unit ran on the members and the router", wrong == {}, f"did not run: {wrong}" if wrong else "all ran")
 
         with subtest("dual-stack addresses and fabric transport"):
             # Stable dual-stack node addresses and point-to-point transport.

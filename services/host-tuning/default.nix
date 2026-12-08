@@ -260,14 +260,19 @@ in {
           device = "sys-subsystem-net-devices-${utils.escapeSystemdPath name}.device";
         in {
           description = "host-tuning ${instanceName}: link ${name}";
-          bindsTo = [device];
-          after = [device];
-          # the device pulls it in when it appears, at boot or later; a
-          # link that does not exist yet holds up no boot target
-          wantedBy = [device];
+          # A link present at boot runs from multi-user.target (systemd
+          # starts a device's wants only for a device that appears after
+          # it starts); a link that appears later runs from its device.
+          # No BindsTo: a link that is absent at boot is skipped by the
+          # condition and holds up no boot job. No RemainAfterExit: a
+          # link that comes back runs the unit again.
+          # after netif's apply at boot (a plain ordering: none without
+          # netif)
+          after = [device "ifstate.service"];
+          wantedBy = [device "multi-user.target"];
+          unitConfig.ConditionPathExists = "/sys/class/net/${name}";
           serviceConfig = {
             Type = "oneshot";
-            RemainAfterExit = true;
             ExecStart = lib.getExe (linkScript name link);
           };
         };

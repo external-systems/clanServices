@@ -105,13 +105,14 @@ in {
     };
   };
 
-  # preempt at boot and at once; the governor; one unit per link, bound
-  # to its device (hot-plug)
+  # preempt at boot and at once; the governor; one unit per link, run at
+  # boot when the link is there and by its device when it appears
   test_nodeUnits = {
     expr = {
       preempt = lib.filter (lib.hasPrefix "preempt=") node.boot.kernelParams;
       units = lib.filter (lib.hasPrefix "host-tuning-") (lib.attrNames node.systemd.services);
-      boundTo = node.systemd.services.host-tuning-tuning-link-up0.bindsTo;
+      inherit (node.systemd.services.host-tuning-tuning-link-up0) after;
+      condition = node.systemd.services.host-tuning-tuning-link-up0.unitConfig.ConditionPathExists;
       wantedBy = node.systemd.services.host-tuning-tuning-link-up0.wantedBy;
     };
     expected = {
@@ -122,8 +123,9 @@ in {
         "host-tuning-tuning-link-up0"
         "host-tuning-tuning-preempt"
       ];
-      boundTo = ["sys-subsystem-net-devices-up0.device"];
-      wantedBy = ["sys-subsystem-net-devices-up0.device"];
+      after = ["sys-subsystem-net-devices-up0.device" "ifstate.service"];
+      condition = "/sys/class/net/up0";
+      wantedBy = ["sys-subsystem-net-devices-up0.device" "multi-user.target"];
     };
   };
 
