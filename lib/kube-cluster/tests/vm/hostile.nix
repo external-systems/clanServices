@@ -810,9 +810,9 @@ in {
                     unit = f"host-tuning-tuning-link-{name}.service"
                     # a oneshot that ran to the end and exited 0
                     code, state = machine.execute(f"systemctl show -P Result {unit}; systemctl show -P ExecMainStatus {unit}; systemctl show -P ExecMainExitTimestampMonotonic {unit}")
-                    result, status, ended = (state.split() + ["", "", ""])[:3]
-                    if (result, status) != ("success", "0") or ended == "0":
-                        wrong[f"{machine.name}/{name}"] = f"result {result}, status {status}, ended {ended}"
+                    result, exit_status, ended = (state.split() + ["", "", ""])[:3]
+                    if (result, exit_status) != ("success", "0") or ended == "0":
+                        wrong[f"{machine.name}/{name}"] = f"result {result}, status {exit_status}, ended {ended}"
             fact("HT30 every tuning unit ran on both nodes", wrong == {}, f"did not run: {wrong}" if wrong else "all ran")
             for leaf in (mallory, mon, admin):
                 leaf.wait_for_unit("frr.service", timeout=180)
