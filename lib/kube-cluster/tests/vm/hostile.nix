@@ -801,6 +801,14 @@ in {
             beta.wait_for_unit("${agentUnit}.service", timeout=900)
             alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta --timeout=120s", timeout=900)
             alpha.wait_until_succeeds(f"{KUBECTL} wait -n kube-system --for=condition=Ready pod -l k8s-app=cilium --timeout=120s", timeout=600)
+            tuned = {alpha: ["eth2", "eth1"], beta: ["eth2", "eth1"]}
+            wrong = {}
+            for machine, names in tuned.items():
+                for unit in ["host-tuning-tuning-preempt"] + [f"host-tuning-tuning-link-{name}" for name in names]:
+                    state = machine.execute(f"systemctl is-active {unit}.service")[1].strip()
+                    if state != "active":
+                        wrong[f"{machine.name}/{unit}"] = state
+            fact("HT30 every tuning unit ran on both nodes", wrong == {}, f"not active: {wrong}" if wrong else "all active")
             for leaf in (mallory, mon, admin):
                 leaf.wait_for_unit("frr.service", timeout=180)
                 leaf.wait_until_succeeds(f"ping -c 2 -W 2 {fabric['beta']['ipv4']}", timeout=300)

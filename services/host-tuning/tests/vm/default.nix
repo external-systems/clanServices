@@ -96,7 +96,7 @@ _: {
             start_all()
             for machine in (tuned, peer):
                 machine.wait_for_unit("multi-user.target", timeout=600)
-                machine.wait_for_unit("ifstate.service", timeout=300)
+                machine.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=300)
             tuned.wait_for_unit(UNIT, timeout=120)
             tuned.wait_for_unit("host-tuning-tuning-preempt.service", timeout=120)
             tuned.wait_for_unit("host-tuning-tuning-governor.service", timeout=120)
@@ -152,7 +152,7 @@ _: {
 
         with subtest("an IfState reapply leaves the claimed CAKE and the link settings (N6)"):
             tuned.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
-            tuned.wait_for_unit("ifstate.service", timeout=120)
+            tuned.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
             after = cake(tuned)
             verdict("HT20 an IfState reapply does not take the shaped link's CAKE", "cake" in after and "40Mbit" in after, after)
             rps = tuned.succeed("cat /sys/class/net/eth1/queues/rx-0/rps_cpus").strip()
@@ -163,7 +163,7 @@ _: {
             peer.succeed("tc qdisc replace dev eth1 root cake bandwidth 40mbit")
             before = cake(peer)
             peer.succeed("systemctl reset-failed ifstate.service; systemctl restart ifstate.service")
-            peer.wait_for_unit("ifstate.service", timeout=120)
+            peer.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
             control("HT20 the same reapply clears an unclaimed CAKE on the peer's declared link", "cake" in before and "cake" not in cake(peer), f"before: {before}; after: {cake(peer)}")
             print("HOST_TUNING_REAPPLY_OK")
 

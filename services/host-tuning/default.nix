@@ -188,7 +188,7 @@ in {
               + lib.optionalString link.rps ''
                 # every possible CPU, in the kernel's comma-separated
                 # 32-bit groups
-                cpus=$(getconf _NPROCESSORS_CONF)
+                cpus=$(nproc --all)
                 mask=""
                 rest=$cpus
                 while [ "$rest" -gt 0 ]; do
@@ -262,7 +262,9 @@ in {
           description = "host-tuning ${instanceName}: link ${name}";
           bindsTo = [device];
           after = [device];
-          wantedBy = [device "multi-user.target"];
+          # the device pulls it in when it appears, at boot or later; a
+          # link that does not exist yet holds up no boot target
+          wantedBy = [device];
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;

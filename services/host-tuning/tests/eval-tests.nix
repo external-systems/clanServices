@@ -123,7 +123,7 @@ in {
         "host-tuning-tuning-preempt"
       ];
       boundTo = ["sys-subsystem-net-devices-up0.device"];
-      wantedBy = ["sys-subsystem-net-devices-up0.device" "multi-user.target"];
+      wantedBy = ["sys-subsystem-net-devices-up0.device"];
     };
   };
 

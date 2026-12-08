@@ -484,6 +484,14 @@ in {
             observe("beta: the entry table", beta, f"ip route show table {BETA_TABLE}; ip -6 route show table {BETA_TABLE}; ip rule")
             assert got is not None, "alpha's VRF never held two paths to the entry address"
             print("EDGE_UP_OK")
+            tuned = {alpha: ["up0"], beta: ["eth1"], gamma: ["up0"]}
+            wrong = {}
+            for machine, names in tuned.items():
+                for unit in ["host-tuning-tuning-preempt"] + [f"host-tuning-tuning-link-{name}" for name in names]:
+                    state = machine.execute(f"systemctl is-active {unit}.service")[1].strip()
+                    if state != "active":
+                        wrong[f"{machine.name}/{unit}"] = state
+            fact("HT30 every tuning unit ran on the borders and the backend", wrong == {}, f"not active: {wrong}" if wrong else "all active")
 
         with subtest("DP-F23: an entry address spreads over every backend, the client's address is kept, a flow stays on one backend"):
             provider.wait_until_succeeds(f"curl -s -m 3 --interface {C4} {URL4}/hostname", timeout=120)

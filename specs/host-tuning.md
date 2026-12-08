@@ -44,8 +44,9 @@ and `<distro>-edge` (each runs an instance), where §5 names a proof.
 | `links.<name>.shape` | `null` | `tc qdisc replace dev <link> root cake bandwidth <rate> [nat]` |
 
 A link's settings are a oneshot unit (`host-tuning-<instance>-link-<name>`)
-bound to the link's device unit: it runs when the link appears, also
-after hot-plug, and fails visibly when a step fails.
+bound to and wanted by the link's device unit only: it runs when the
+link appears, at boot or after hot-plug, a link that never appears holds
+up no boot target, and it fails visibly when a step fails.
 
 ## 3. Refusals (evaluation errors, DP-H4)
 
@@ -82,7 +83,7 @@ CAKE. A machine without netif has no registry and needs no claim.
 | Suite | What it proves |
 | --- | --- |
 | `host-tuning` | HT01 to HT13: every sysctl, `preempt=none` at boot and at once, the governor unit on a VM without frequency scaling, RPS, UDP GRO forwarding, the ring unit, CAKE at its rate (an upload held near 40 Mbit, faster without it), BBR on the host's TCP, a hot-plugged link tuned. HT20: an IfState reapply leaves the claimed CAKE; its control clears an unclaimed one on a declared link |
-| `<distro>-data-plane`, `<distro>-hostile`, `<distro>-edge` | Every verdict of those suites with `preempt=full`, the default sysctls, RPS on Cilium devices, and (edge) CAKE and UDP GRO forwarding on a border's uplink |
+| `<distro>-data-plane`, `<distro>-hostile`, `<distro>-edge` | HT30: every tuning unit of the suite ran and stayed active. Every verdict of those suites with `preempt=full`, the default sysctls, RPS on Cilium devices, and (edge) CAKE and UDP GRO forwarding on a border's uplink |
 | nix-unit `host-tuning` | The rendered values, the units, the claim, every refusal of §3 |
 
 ## 6. Upstream facts

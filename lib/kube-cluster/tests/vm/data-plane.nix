@@ -673,6 +673,16 @@ in {
 
             router.wait_for_unit("frr.service", timeout=240)
 
+        with subtest("DP-H4: host tuning ran beside the data plane"):
+            tuned = {alpha: ["eth1"], beta: ["eth1"], router: ["eth1"]}
+            wrong = {}
+            for machine, names in tuned.items():
+                for unit in ["host-tuning-tuning-preempt"] + [f"host-tuning-tuning-link-{name}" for name in names]:
+                    state = machine.execute(f"systemctl is-active {unit}.service")[1].strip()
+                    if state != "active":
+                        wrong[f"{machine.name}/{unit}"] = state
+            fact("HT30 every tuning unit ran on the members and the router", wrong == {}, f"not active: {wrong}" if wrong else "all active")
+
         with subtest("dual-stack addresses and fabric transport"):
             # Stable dual-stack node addresses and point-to-point transport.
             for m, ipv4, ipv6 in [(alpha, "192.168.77.1", "fd77::1"), (beta, "192.168.77.2", "fd77::2")]:
