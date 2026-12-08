@@ -114,8 +114,17 @@ Your home box is both. The service is built for it.
   none of the router's own networks, at most eight; it logs and skips
   the rest (G30). It runs in a sandbox: it can change firewall tables
   and restart CoreRAD, nothing else.
+- **A zone may keep a public prefix of its own.** A zone link with a
+  static public IPv6 prefix (one your provider routes to the router)
+  reaches the internet with it, beside the delegated /64 of the other
+  zones (G44).
 - **Pods on the router leave with the WAN address.** The cluster
   service adds the WAN port to Cilium's device list by itself.
+- **Pods on the router stay out of the zones' delegated /64.** A zone
+  without `fabric = true` is closed to pods. Its static networks are
+  closed by the cluster's policy; its delegated /64 changes with the
+  ISP, so the prefix hook keeps a live list and drops a packet from
+  the router node's own pods to it on the zone port (G44).
 - **Port names must differ between the router's zones and other nodes'
   uplinks.** Cilium gets one list of port names for the whole cluster.
   If a zone port of the router has the same name as another node's
@@ -264,7 +273,7 @@ CoreDNS answers for the house and forwards to Cloudflare over TLS.
 | Private IPv6 prefix (ULA) | what netif declares | A second, stable prefix beside the public one: give each zone link a ULA address in netif. Service addresses and firewall rules survive a change of the ISP's prefix. A generated /48 is planned |
 | IPv6-mostly | off, **frozen** | Devices that can cope drop IPv4 by themselves (DHCP option 108). Not built; `pref64` only advertises a NAT64 prefix |
 | Service prefix | off | `servicePrefix`: one /64 of the ISP's block (`subnet`) for public Kubernetes Service addresses, rewritten to a stable private /64 (`stable`); `expose` opens pinholes. Set `subnet` and `stable` together. A LAN host that calls a public Service address is answered through the router (hairpin). See [Exposing services](exposure.md) |
-| Metrics | localhost only | CoreDNS on `[::1]:9153`, corerad on `[::1]:9430`. On the fabric address: planned (G18) |
+| Metrics | localhost only | CoreDNS on `[::1]:9153`, corerad on `[::1]:9430`. On a machine that is a `monitoring` target both move to the fabric loopback and the monitoring server scrapes them (G18) |
 
 IPv6-mostly brings no speed. It saves IPv4 leases, which matters on
 large sites, not at home.

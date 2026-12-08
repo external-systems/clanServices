@@ -20,7 +20,7 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   ECMP: a border forwards it to every node with a ready backend. Kinds:
   `routed`, `floating`, `translated`.
 - **Floating address** — a public address a provider can move between
-  machines. A mover does that.
+  machines. The `floating-ip` service moves it.
 - **IPv6-mostly** — avoid public IPv4 in a cloud wherever possible.
 - **Sender truth** — a packet's source address proves which class of
   machine sent it.
@@ -57,20 +57,28 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
 - **Base manifest** — a chart rendered with the canonical fleet-uniform
   profile and committed as source in the artifact flake (D26, layer 1).
 - **Managed base** — the labelled clan-rendered objects installed by the
-  bootstrap bundle; tenant resources are GitOps-owned.
-- **Control domain** — planned (D43, D30, D38): one GitOps hub that
-  manages spoke clusters. Not built; every cluster is `standalone`.
+  bootstrap bundle; Nix-owned for the cluster's whole life (D43); tenant
+  resources are GitOps-owned.
+- **Bundle writer** — the `clusterInit` server: the one server that
+  applies the bundle, at its start, on a deploy and on a 5-minute repair
+  timer, while it holds the writer Lease (D40, D85).
+- **Guard copy** — the ConfigMap `kube-system/clan-guards`: the guard
+  objects and Cilium's safety keys as the writer applied them. Every
+  server restores guards and judges Cilium drift from it.
+- **Control domain** — a GitOps hub that manages spoke clusters. Out of
+  scope (D43); every cluster is standalone.
 - **Read-only credential** — a per-cluster client certificate (CN
   `readonly-<instance>`, O `cluster-readers`) and kubeconfig for read
   access without Secrets, meant for AI agents (D38; planned).
 - **Trust domain** — one routed-fabric instance's membership; also bounds
-  control domains and ClusterMesh reachability policy.
+  ClusterMesh reachability policy.
 - **Mirror Service** — selectorless ClusterMesh-global Service and
   EndpointSlice exposing a cluster's kube-apiserver.
 - **Bootstrap plane** — clan vars custody for cluster CAs, tokens,
-  kubeconfigs, ClusterMesh material, HAProxy checks, and gitops identities.
-- **IfState** — the exclusive static network renderer (D61), pinned to
-  2.5.1. It reconciles links, addresses, WireGuard, static/policy routes,
+  kubeconfigs, ClusterMesh material, Hubble certificates and HAProxy
+  checks.
+- **IfState** — the exclusive static network renderer (D61), 2.5.x (the
+  exact pin is in the upstream-facts versions table). It reconciles links, addresses, WireGuard, static/policy routes,
   rules, and sysctls live without reboot; no systemd-networkd, netdevs, or
   scripted network units. FRR/Zebra and Cilium retain dynamic ownership.
 - **netif contract** — `specs/netif.md` (decisions N1–N45; its own
@@ -142,22 +150,22 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   complementary to exports. The schema is version 1 (the reset of H9).
 - **Underlay, fabric and ClusterMesh graphs** — three separate graphs:
   netif links, routed-fabric adjacencies, ClusterMesh peering edges.
-  Similar shapes, independent edges (D54). Control-domain edges are a
-  fourth graph (D43).
+  Similar shapes, independent edges (D54).
 - **nix-topology wrapper** — a consumer-owned integration that turns
   network facts into diagrams; never a clanServices dependency (D57).
 - **Alternative overlays** — official mycelium/yggdrasil/wireguard meshes;
   overlays, never underlays; the standard `peer` export set is the seam.
-- **Pool scope** — per-machine with one owner, or cluster-global.
-- **Delivery mode** — node-bgp, floating or shared-bgp.
+- **Pool scope** — cluster-wide, declared in `pools` (D8).
+- **Delivery mode** — `node-bgp` (one owner machine announces) or
+  `shared-bgp` (every node with a ready backend announces). A floating
+  address is an `edge` entry, not a delivery mode.
 - **Node IPAM** — a Cilium feature that gives a Service its nodes' own
   addresses. Not used: every LoadBalancer address comes from an LB-IPAM
   pool (DP-K21).
 - **LB IPAM pool** — CiliumLoadBalancerIPPool serving Cilium-handled
   LoadBalancer classes.
-- **Node-fate-bound** — provider/static routing to one node; no BGP.
-- **Node BGP** — only the owner advertises exact VIPs from its per-machine
-  pool; used only where BGP delivery exists; no cross-node ECMP.
+- **Node BGP** — only the pool's `owner` machine advertises its exact
+  VIPs; no cross-node ECMP.
 - **Shared BGP VIP** — every healthy eligible node advertises; ETP-Local
   withdraws unhealthy paths; routers ECMP.
 - **Floating delivery** — a runtime controller moves one address; without

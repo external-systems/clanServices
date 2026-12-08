@@ -10,6 +10,13 @@
   t = lib.types;
 in {
   options = {
+    # DP-E2: every export has one schema version, and the fleet check
+    # refuses an export without one (R27)
+    schemaVersion = lib.mkOption {
+      type = t.int;
+      default = 1;
+      description = "Schema version of this export (DP-E2).";
+    };
     prefixes = lib.mkOption {
       type = t.listOf t.str;
       default = [];

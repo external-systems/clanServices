@@ -18,25 +18,26 @@
   verdicts = {
     "lib/guards/tests/vm/default.nix" = {
       "DP-H1" = ["G01" "G02" "G03" "G04"];
-      "DP-S1" = ["G10" "G11" "G12" "G13" "G15" "G16"];
-      "DP-S5" = ["G14" "G17" "G18"];
-      "DP-H3" = ["G20" "G21" "G22" "G23" "G24"];
+      "DP-S1" = ["G07" "G10" "G11" "G12" "G13" "G15" "G16"];
+      "DP-S5" = ["G14" "G17" "G18" "G19" "G26" "G29"];
+      "DP-H3" = ["G20" "G21" "G22" "G23" "G24" "G25" "G27"];
     };
     "lib/kube-cluster/tests/vm/hostile.nix" = {
       "DP-H4" = ["HT30"];
       "DP-K6" = ["K01" "K02" "K03" "K04" "K08" "K09" "K10" "K13" "K20" "K21" "K22" "K23" "K24" "K27" "K41" "K42"];
       "DP-K1" = ["K05" "K06" "K11" "K80" "K81" "K82"];
-      "DP-K5" = ["K07" "K12" "K40"];
+      "DP-K5" = ["K07" "K40"];
+      "DP-F21" = ["AL01" "AL02" "AL03" "K113"];
       "DP-K3" = ["K17" "K18" "K55" "K61"];
       "DP-K2" = ["K60"];
       "DP-K4" = ["K58" "K62"];
       "DP-S4" = ["K57" "K63"];
       "DP-K21" = ["K64"];
-      "DP-K10" = ["K65" "K66" "K67" "K71"];
+      "DP-K10" = ["K65" "K66" "K67" "K71" "K112"];
       "DP-K13" = ["K59" "K68"];
       "DP-K11" = ["K69"];
       "DP-K15" = ["K72"];
-      "DP-S1" = ["K73" "K74"];
+      "DP-S1" = ["K73" "K74" "K105"];
       "DP-S5" = ["K75"];
       "DP-F4" = ["K14" "K15" "K16" "K43"];
       "DP-K14" = ["K28"];
@@ -47,14 +48,23 @@
       "DP-K24" = ["H10" "H12" "H13" "H14" "H20" "H21"];
       "DP-K25" = ["H11"];
       "DP-K27" = ["K35" "K36"];
-      "D96" = ["K29"];
+      "D96" = ["K29" "K107"];
+      "DP-K29" = ["K106"];
+      "DP-K30" = ["K108" "K109" "K110"];
     };
     "lib/kube-cluster/tests/vm/data-plane.nix" = {
+      "DP-K28" = ["K100" "K101" "K102" "K103"];
+      "DP-F5" = ["K104"];
       "DP-H4" = ["HT30"];
       "DP-K17" = ["K70"];
       "DP-F15" = ["K97"];
-      "DP-F19" = ["K98"];
+      "DP-F19" = ["K93"];
       "DP-K9" = ["K99"];
+    };
+    "lib/kube-cluster/tests/vm/selective.nix" = {
+      "DP-K8" = ["CM01" "CM02" "CM03" "CM04"];
+      "D12" = ["CM05"];
+      "D96" = ["CM06"];
     };
     "lib/kube-cluster/tests/vm/single.nix" = {
       "DP-K16" = ["K90" "K91" "K92"];
@@ -64,6 +74,7 @@
       "D96" = ["K37"];
     };
     "lib/kube-cluster/tests/vm/ha.nix" = {
+      "DP-K30" = ["K111"];
       "DP-K10" = ["K87" "K88" "K89"];
     };
     "services/host-tuning/tests/vm/default.nix" = {
@@ -77,29 +88,31 @@
     };
     "services/floating-ip/tests/vm/default.nix" = {
       "DP-K22" = ["F01" "F02" "F03" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
+      "DP-F24" = ["F33"];
     };
     "services/monitoring/tests/vm/default.nix" = {
       "DP-K20" = ["M01" "M13"];
-      "DP-K24" = ["M02" "M03" "M10" "M11" "M12" "M14"];
-      "D97" = ["M20" "M21" "M22" "M23"];
+      "DP-K24" = ["M02" "M03" "M10" "M11" "M12" "M14" "M15" "M16"];
+      "D97" = ["M20" "M21" "M22" "M23" "M24" "M25"];
     };
     "lib/kube-cluster/tests/vm/edge.nix" = {
       "DP-H4" = ["HT30"];
       "DP-F23" = ["E01" "E02" "E03"];
-      "DP-F24" = ["E10" "E11" "E12" "E13"];
+      "DP-F24" = ["E10" "E11" "E12" "E13" "E14"];
       "DP-F25" = ["E20"];
       "DP-S6" = ["E30" "E31"];
       "DP-F26" = ["E32" "E70" "E71" "E72" "E73"];
       "DP-F27" = ["E40"];
       "DP-F28" = ["E50" "E51"];
-      "DP-F29" = ["E60" "E61"];
+      "DP-F29" = ["E60" "E61" "E62"];
+      "DP-K29" = ["E80" "E81"];
     };
     "services/nat-gateway/tests/vm/default.nix" = {
       "G4" = ["N01" "N02" "N03"];
       "G27" = ["N04" "N05" "N07" "N08" "N09" "N13" "N14" "N15" "C01" "C02"];
       "G26" = ["N06" "N10" "N11" "N12" "N17" "C06"];
       "DP-G1" = ["N18" "N19"];
-      "DP-G2" = ["N16" "N20"];
+      "DP-G2" = ["N16" "N20" "N21"];
       "G23" = ["C04"];
       "G28" = ["C08"];
     };
@@ -120,7 +133,7 @@
       "N55" = ["H25"];
     };
     "services/routed-fabric/tests/vm/hostile.nix" = {
-      "D63" = ["F01" "F02" "F03" "F04" "F23" "F24"];
+      "D63" = ["F01" "F02" "F03" "F04" "F23" "F24" "F34"];
       "DP-F1" = ["F05" "F06" "F07" "F08" "F09" "F11" "F17" "F18" "F19" "F25" "C01" "C02" "C03" "C04"];
       "D77" = ["F10" "P3" "Z1" "Z2" "Z3"];
       "DP-F4" = ["F12" "F13" "F14" "F15" "F16" "F22" "F31"];

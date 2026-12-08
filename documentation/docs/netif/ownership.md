@@ -2,7 +2,7 @@
 
 IfState makes the whole network stack match its configuration. That is
 what makes it reliable. It also means it removes things it does not know.
-IfState 2.5.1 does this to anything undeclared:
+IfState 2.5.x does this to anything undeclared:
 
 | Undeclared object | What IfState does |
 |---|---|

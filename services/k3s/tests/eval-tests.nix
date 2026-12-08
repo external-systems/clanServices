@@ -589,6 +589,16 @@
   d71TenUnderlay = mkEvaled (lib.recursiveUpdate d71Inventory {
     instances.links.roles.default.machines.alpha.settings.links.wan.static.ipv4 = ["10.20.0.5/24"];
   });
+  # R25: the check reads network.nativeRoutingCIDRv4: with the range
+  # moved to 100.64.0.0/10, the 10.x underlay is fine and a 100.64.x one
+  # is refused
+  d71MovedRange = underlay:
+    mkEvaled (lib.recursiveUpdate d71Inventory {
+      instances.links.roles.default.machines.alpha.settings.links.wan.static.ipv4 = [underlay];
+      # one value per mesh group (fleet check)
+      instances.k3s-a.roles.server.settings.network.nativeRoutingCIDRv4 = "100.64.0.0/10";
+      instances.k3s-b.roles.server.settings.network.nativeRoutingCIDRv4 = "100.64.0.0/10";
+    });
   d71Vpn = mkEvaled (lib.recursiveUpdate d71Inventory {
     instances.k3s-a.roles.server.settings.cilium.helmValues.devices = "fk-alpha-1 fk-alpha-2 fk-beta-1 fk-beta-2 clat0 eno1 wlp2s0 tailscale0";
   });
@@ -1202,26 +1212,49 @@ in {
     };
   };
 
-  # bootstrap.apply = false removes the oneshot and the guards keeper
-  # (day-2 off-ramp).
-  test_bootstrapApplyOffRamp = {
+  # R23 (owner 2026-12-08): Cilium and the guards are always Nix-owned.
+  # The clusterInit server alone holds the bundle, its apply unit and the
+  # repair timer (drift repair, the writer Lease); every server keeps the
+  # guards; no `bootstrap` option exists. R8: every server writes the
+  # started mark, so another server can be made clusterInit.
+  test_writerAndRepair = {
     expr = let
-      off = mkEvaled (
-        lib.recursiveUpdate pairInventory {
-          instances.k3s.roles.server.settings.bootstrap.apply = false;
-        }
-      );
-      alphaOff = off.config.nixosConfigurations.alpha.config;
+      alpha = pairEvaled.config.nixosConfigurations.alpha.config;
+      beta = pairEvaled.config.nixosConfigurations.beta.config;
+      startedOn = node: lib.any (step: lib.hasInfix "-started" (toString step)) (node.systemd.services.k3s.serviceConfig.ExecStartPost or []);
     in {
-      noUnit = !(alphaOff.systemd.services ? k3s-k3s-bootstrap-apply);
-      noEtc = !(alphaOff.environment.etc ? "clan-bootstrap/k3s/bundle.yaml");
-      # the guards keeper goes with it, on every server
-      noKeeper = !(alphaOff.systemd.services ? k3s-k3s-guards) && !(off.config.nixosConfigurations.beta.config.systemd.timers ? k3s-k3s-guards);
+      writerApply = alpha.systemd.services ? k3s-k3s-bootstrap-apply;
+      writerRepair = (alpha.systemd.timers ? k3s-k3s-bootstrap-repair) && (alpha.systemd.services ? k3s-k3s-bootstrap-repair);
+      releasesLease = alpha.systemd.services.k3s-k3s-bootstrap-apply.serviceConfig ? ExecStop;
+      otherNoWriter = !(beta.systemd.services ? k3s-k3s-bootstrap-apply) && !(beta.systemd.timers ? k3s-k3s-bootstrap-repair);
+      keeperEverywhere = (alpha.systemd.timers ? k3s-k3s-guards) && (beta.systemd.timers ? k3s-k3s-guards);
+      startedMarkEverywhere = startedOn alpha && startedOn beta;
+      noOption =
+        (builtins.tryEval (builtins.deepSeq
+            (mkEvaled (
+              lib.recursiveUpdate pairInventory {
+                instances.k3s.roles.server.settings.bootstrap.apply = false;
+              }
+            ))
+        .config
+        .nixosConfigurations
+        .alpha
+        .config
+        .system
+        .build
+        .toplevel
+        .drvPath
+            true))
+      .success;
     };
     expected = {
-      noUnit = true;
-      noEtc = true;
-      noKeeper = true;
+      writerApply = true;
+      writerRepair = true;
+      releasesLease = true;
+      otherNoWriter = true;
+      keeperEverywhere = true;
+      startedMarkEverywhere = true;
+      noOption = false;
     };
   };
 
@@ -1656,7 +1689,7 @@ in {
       ];
       fabricBlocks = [
         {cidr = "172.16.1.0/24";}
-        {cidr = "fd11:1::/64";}
+        {cidr = "fd11:1::/120";}
       ];
       noClusterIpAdvert = true;
     };
@@ -1765,7 +1798,7 @@ in {
       noClusterIpFact = true;
       fabric = {
         ipv4Block = "172.16.1.0/24";
-        ipv6Block = "fd11:1::/64";
+        ipv6Block = "fd11:1::/120";
       };
       fabricPoolAbsent = false;
     };
@@ -2089,6 +2122,16 @@ in {
   test_underlayInNativeRoutingRange = {
     expr = failedAssertion d71TenUnderlay.config.nixosConfigurations.alpha.config "10.20.0.5/24 of 'alpha'";
     expected = true;
+  };
+  test_underlayFollowsNativeRange = {
+    expr = {
+      tenAllowed = failedAssertion (d71MovedRange "10.20.0.5/24").config.nixosConfigurations.alpha.config "10.20.0.5/24 of 'alpha'";
+      insideRefused = failedAssertion (d71MovedRange "100.64.9.5/24").config.nixosConfigurations.alpha.config "100.64.9.5/24 of 'alpha'";
+    };
+    expected = {
+      tenAllowed = false;
+      insideRefused = true;
+    };
   };
   test_d71VpnLinkRefused = {
     expr = failedAssertion d71Vpn.config.nixosConfigurations.alpha.config "'tailscale0' is a VPN link";

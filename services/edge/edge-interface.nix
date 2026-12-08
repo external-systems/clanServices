@@ -21,6 +21,16 @@ in {
       default = null;
       description = "A border's uplink: the link the provider delivers the entries on. Never a Cilium device.";
     };
+    gateway4 = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "A border's IPv4 gateway on the uplink.";
+    };
+    gateway6 = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "A border's IPv6 gateway on the uplink.";
+    };
     ciliumLinks = mkOption {
       type = types.listOf types.str;
       default = [];

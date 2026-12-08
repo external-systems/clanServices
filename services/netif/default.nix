@@ -930,12 +930,14 @@ in {
         endpoint = mkOption {
           type = types.nullOr types.str;
           default = null;
-          example = "edge.example.net";
+          example = "203.0.113.10";
           description = ''
             Explicit externally reachable address of this machine,
             exported first in 'peer.hosts' and as the 'netif' export's
-            endpoint. Use when a DNS name or stable public address is
-            preferred over link addresses.
+            endpoint. Use when a stable public address (or, for a
+            consumer that resolves names, a DNS name) is preferred over
+            link addresses. routed-fabric takes a literal address only:
+            a name here is an evaluation error there (D63).
           '';
         };
         modes = modeScope.option;

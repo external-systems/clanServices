@@ -78,10 +78,13 @@ change it.
 
 ## Rate limits
 
-Defaults per source /64: `default` 50 new flows/s (burst 200) and
-20 000 packets/s (burst 40 000); `trusted` 200 (4 000) and 200 000
-(400 000). The `trusted` new-flow rate keeps one source from filling
-the gateway's one `pool4` address within Jool's 5 minute UDP timeout. Override them for the whole instance
+Defaults per source /64: `default` 50 new flows/s (burst 200), 4 096
+open flows and 20 000 packets/s (burst 40 000); `trusted` 200 (4 000),
+8 192 and 200 000 (400 000). The cap on open flows, of every protocol,
+and the new-flow rate keep one source from filling the gateway's one
+`pool4` address (specs/gateway.md G43); idle TCP flows are forgotten
+after 30 minutes. Override them for the whole instance
 (`roles.gateway.settings.limits`), for one gateway (its machine
 settings), or for one client (`roles.client.machines.<m>.settings.limits`,
-any of `newFlows`, `newFlowsBurst`, `packets`, `packetsBurst`).
+any of `newFlows`, `newFlowsBurst`, `packets`, `packetsBurst`,
+`connections`).

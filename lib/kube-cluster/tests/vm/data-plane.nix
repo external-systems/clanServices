@@ -85,7 +85,6 @@
   routerLink = name: fabric.adjacencyName (fabric.adjacencyKey "mesh" name "router");
   fabricLoopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
   betaTransfer = nodes.beta.clan.networkFacts.fabric.mesh.adjacencies.alpha.ipv4;
-  fabricPort = nodes.alpha.clan.networkFacts.fabric.mesh.adjacencies.beta.port;
   # the LB port of the kube API (7442 + cilium.id; the id is pinned to 1)
   apiLbPort = "7443";
 
@@ -269,12 +268,69 @@
     };
   };
 
+  # DP-K28 (R3): one backend pinned to each node behind one private
+  # LoadBalancer of the fabric pool, so a test can take the backend of
+  # one node away while the node lives
+  k28Deployment = node:
+    lib.recursiveUpdate httpbinPinned {
+      metadata.name = "k28-${node}";
+      spec = {
+        selector.matchLabels = {
+          app = "k28";
+          "k28-node" = node;
+        };
+        template = {
+          metadata.labels = {
+            app = "k28";
+            "k28-node" = node;
+            "clan.lol/outside" = "allow";
+          };
+          spec.nodeSelector."kubernetes.io/hostname" = node;
+        };
+      };
+    };
+  k28Service = kube.render.mkLBService {
+    name = "k28";
+    inherit manifestLabels;
+    labels."clan.lol/pool" = "${distro}-fabric";
+    annotations."lbipam.cilium.io/ips" = "172.16.1.81,fd11:1:0:0:0:0:0:81";
+    loadBalancerClass = "io.cilium/bgp-control-plane";
+    ports = [
+      {
+        port = 80;
+        targetPort = 8080;
+      }
+    ];
+    selector.app = "k28";
+    extraSpec = dualStack // {loadBalancerSourceRanges = routerSources;};
+  };
+  # DP-F5, R1, R38 (K104): four Services for a pool of two addresses per
+  # family (a /30 and a /126 less their first and last address)
+  tinyService = index:
+    kube.render.mkLBService {
+      name = "tiny-${toString index}";
+      inherit manifestLabels;
+      labels = {
+        "clan.lol/pool" = "tiny";
+        k104 = "yes";
+      };
+      loadBalancerClass = "io.cilium/bgp-control-plane";
+      ports = [
+        {
+          port = 80;
+          targetPort = 8080;
+        }
+      ];
+      selector.app = "httpbin";
+      extraSpec = dualStack // {loadBalancerSourceRanges = routerSources;};
+    };
+
   # Cluster-level settings, identical on every role (cross-role parity is
   # eval-asserted).
   clusterSettings = {
     network.fabric = "mesh";
     # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports and the fabric
-    # pool blocks (172.16.1.0/24 + fd11:1::/64) stable.
+    # pool blocks (172.16.1.0/24 + fd11:1::/120) stable.
     cilium.id = 1;
     # The fabric links (to each other and to the router) and the
     # underlay: Cilium serves VIPs on every link they arrive by.
@@ -286,10 +342,19 @@
       nodepool = {
         blocks = [
           "192.0.2.128/28"
-          "fd20:db8:2::/112"
+          "fd20:db8:2::100/120"
         ];
         delivery = "node-bgp";
         owner = "beta";
+      };
+      # DP-F5, R1, R38 (K104): two addresses per family once the first
+      # and the last of each block are left out
+      tiny = {
+        blocks = [
+          "192.0.2.160/30"
+          "fd20:db8:4::/126"
+        ];
+        delivery = "shared-bgp";
       };
     };
   };
@@ -297,17 +362,21 @@
   probesJson = builtins.toJSON {
     apiVersion = "v1";
     kind = "List";
-    items = [
-      httpbinDaemonSet
-      poolService
-      fabricService
-      nodeService
-      httpbinPinned
-      classlessService
-      clientDaemonSet
-      clusterIPService
-      classlessAllService
-    ];
+    items =
+      [
+        httpbinDaemonSet
+        poolService
+        fabricService
+        nodeService
+        httpbinPinned
+        classlessService
+        clientDaemonSet
+        clusterIPService
+        classlessAllService
+      ]
+      ++ map k28Deployment ["alpha" "beta"]
+      ++ [k28Service]
+      ++ map tinyService [1 2 3 4];
   };
 in {
   name = suiteName;
@@ -638,7 +707,6 @@ in {
             "kubectl -n kube-system exec ds/cilium -- cilium-dbg service list >&2 || true",
             "nft list chain inet nixos-fw input >&2 || true",
             "wg show >&2 || true",
-            "pkill -INT tcpdump >&2 || true; sleep 1; tcpdump -nn -r /tmp/fabric.pcap >&2 || true; cat /tmp/tcpdump.log >&2 || true",
             "ip route get ${betaTransfer} >&2; ping -c2 -W2 ${betaTransfer} >&2 || true",
             "ip -br addr >&2; ip rule >&2; ss -ulnp >&2",
             "iptables-save >&2 || true; ip6tables-save >&2 || true",
@@ -695,7 +763,6 @@ in {
                 m.succeed(f"ip -br addr | grep '{ipv6}/128' >/dev/null")
             for m in [alpha, beta]:
                 m.succeed("command -v tcpdump")
-                m.execute("rm -f /tmp/fabric.pcap; tcpdump -i any -nn -c 40 -w /tmp/fabric.pcap 'icmp or tcp port 179 or udp port ${toString fabricPort}' >/tmp/tcpdump.log 2>&1 &")
             alpha.succeed("ip route get ${betaTransfer} | grep 'dev rf' >/dev/null")
             alpha.wait_until_succeeds("ping -c2 -W2 ${betaTransfer}", timeout=120)
             alpha.wait_until_succeeds("ping -c2 -W2 192.168.77.2", timeout=120)
@@ -823,29 +890,38 @@ in {
             # the httpbin pods and the client pods that ask them
             pod_set = {ip for name in ["alpha", "beta"] for ip in ips[name] + pod_ips(shell[name])}
             capture_start(alpha, alpha_links, "", "f15")
+            # the underlay (eth1, a Cilium device in this suite) during the
+            # same flows: a pod packet in clear there is a leak beside the
+            # encrypted fabric link
+            capture_start(alpha, ["eth1"], " or ".join(f"host {ip}" for ip in sorted(pod_set)), "f15u")
             for source, target in [("beta", "alpha"), ("alpha", "beta")]:
                 for ip in ips[target]:
                     alpha.succeed(from_pod(shell[source], url(ip, 8080, "/bytes/20000")) + " | wc -c | grep -x 20000 >/dev/null")
             lines = capture_lines(alpha, alpha_links, "f15")
+            underlay = capture_lines(alpha, ["eth1"], "f15u")
             pod_pairs = [line for line in lines if endpoints(line) and endpoints(line) <= pod_set]
+            # one control per family: a flow of one family that took
+            # another path (or none) must fail its own control
+            pod_pairs4 = [line for line in pod_pairs if not any(":" in address for address in endpoints(line))]
+            pod_pairs6 = [line for line in pod_pairs if all(":" in address for address in endpoints(line))]
             encapsulated = [line for line in lines if ENCAPSULATED.search(line)]
-            control("K97 the capture inside alpha's fabric links sees the pod flows with the pod addresses as outer addresses", len(pod_pairs) >= 8, f"{len(pod_pairs)} of {len(lines)} lines: {lines[:5]}")
+            control("K97 the capture inside alpha's fabric links sees the IPv4 pod flows with the pod addresses as outer addresses", len(pod_pairs4) >= 4, f"{len(pod_pairs4)} of {len(lines)} lines: {lines[:5]}")
+            control("K97 the capture inside alpha's fabric links sees the IPv6 pod flows with the pod addresses as outer addresses", len(pod_pairs6) >= 4, f"{len(pod_pairs6)} of {len(lines)} lines: {lines[:5]}")
             verdict("K97 no packet inside a fabric link is encapsulated", encapsulated == [], f"{encapsulated[:5]}")
+            verdict("K97u no packet with a pod address crosses the underlay (eth1) during the same flows", underlay == [], f"{underlay[:5]}")
 
-        with subtest("a flow between two pods of one node never leaves it (DP-F19)"):
-            # BPF host routing hands the packet from pod to pod on the
-            # node: no fabric link and no underlay link sees it.
-            target = " or ".join(f"host {ip}" for ip in ips["alpha"])
-            capture_start(alpha, alpha_links + ["eth1"], target, "f19same")
-            for ip in ips["alpha"]:
-                alpha.succeed(from_pod(shell["alpha"], url(ip, 8080, "/bytes/200000")) + " | wc -c | grep -x 200000 >/dev/null")
-            same_node = capture_lines(alpha, alpha_links + ["eth1"], "f19same")
-            capture_start(alpha, alpha_links + ["eth1"], target, "f19cross")
-            for ip in ips["alpha"]:
-                alpha.succeed(from_pod(shell["beta"], url(ip, 8080, "/bytes/200000")) + " | wc -c | grep -x 200000 >/dev/null")
-            cross_node = capture_lines(alpha, alpha_links + ["eth1"], "f19cross")
-            control("K98 the same capture sees the flow from the pod on beta to the pod on alpha", len(cross_node) >= 4, f"{len(cross_node)} lines")
-            verdict("K98 a flow between two pods on alpha shows 0 packets on any fabric or underlay link", same_node == [], f"{same_node[:5]}")
+        # DP-F19: the fast path is in use on EVERY node. The datapath
+        # check (a oneshot on a timer) compares what the agent reports
+        # with the profile: BPF host routing, socket LB, netkit, BBR, the
+        # CT clock. A same-node pod flow stays on the node with any host
+        # routing, so a capture cannot tell the modes apart; the agent's
+        # own report can (D4 of the review of 2026-12-08).
+        with subtest("the datapath check passes on every node: BPF host routing (DP-F19)"):
+            check_unit = "${distro}-${distro}-datapath-check"
+            for node in [alpha, beta]:
+                code, _ = node.execute(f"systemctl start {check_unit}.service", timeout=1500)
+                report = node.succeed(f"journalctl -u {check_unit} --no-pager -o cat | grep -E 'datapath ok|DATAPATH CHECK FAILED' | tail -n 1 || true").strip()
+                fact(f"K93 the datapath check unit on {node.name} succeeds and reports BPF host routing", code == 0 and '"hostRouting":"BPF"' in report, f"rc={code} {report}")
 
         with subtest("ClusterIP Service from pods: both families, backends on both nodes, DNS"):
             cluster_ips = alpha.succeed("kubectl get service httpbin-cluster -o jsonpath='{.spec.clusterIPs[*]}'").split()
@@ -884,14 +960,40 @@ in {
                 )
             alpha.succeed(f"curl -sf --max-time 5 http://[{vip6}]/get | grep '\"url\"' >/dev/null")
 
+        with subtest("more LoadBalancer Services than a pool holds: the pool's addresses only, no fabric session drops (DP-F5, R1, R38)"):
+            def dropped():
+                peers = json.loads(router.succeed("vtysh -c 'show bgp neighbors json'"))
+                return sum(int(peer.get("connectionsDropped", 0)) for peer in peers.values() if isinstance(peer, dict))
+
+            before = dropped()
+            alpha.wait_until_succeeds(
+                "test \"$(kubectl get service -l k104=yes -o json | jq '[.items[] | select(.status.loadBalancer.ingress != null)] | length')\" -eq 2",
+                timeout=240,
+            )
+            time.sleep(20)  # a third would be given now if the pool had it
+            items = json.loads(alpha.succeed("kubectl get service -l k104=yes -o json"))["items"]
+            given = sorted(ip["ip"] for item in items for ip in (item["status"].get("loadBalancer", {}).get("ingress") or []))
+            pending = [item["metadata"]["name"] for item in items if not item["status"].get("loadBalancer", {}).get("ingress")]
+            verdict("K104 a pool gives out its own addresses only: two of four Services addressed, two pending", len(pending) == 2 and len(given) == 4, f"given {given}; pending {pending}")
+            fact("K104 no first or last address of a block is given out (R38)", not set(given) & {"192.0.2.160", "192.0.2.163", "fd20:db8:4::", "fd20:db8:4::3"}, f"{given}")
+            v4 = [ip for ip in given if ":" not in ip]
+            routed = [ip for ip in v4 if router.execute(f"ip -j route show {ip} | jq -e 'length == 1' >/dev/null")[0] == 0]
+            control("K104 the given addresses are routed on the spine", len(routed) == len(v4) == 2, f"{routed}")
+            verdict("K104 no BGP session of the spine dropped", dropped() == before, f"dropped {before} -> {dropped()}")
+
         with subtest("a Service that names no pool gets no address: there is no Node IPAM (DP-K21)"):
             # the chart writes enable-node-ipam only when it is on
             data = json.loads(alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data}'"))
             config = [data.get("enable-node-ipam", "false"), data.get("default-lb-service-ipam")]
             assert config == ["false", "lbipam"], config
-            # the pool Services above have their addresses by now; these
-            # two name no pool and stay without one
-            alpha.succeed("sleep 20")
+            # LB-IPAM has handled the Services of the same apply: every one
+            # that names a pool has its address. Then judge once: the two
+            # that name no pool stay without one.
+            alpha.wait_until_succeeds(
+                "kubectl get service -o json | jq -e '[.items[] | select(.spec.type == \"LoadBalancer\" and (.metadata.name | startswith(\"httpbin-nodeipam\") | not))"
+                " | (.status.loadBalancer.ingress // []) | length > 0] | length > 0 and all' >/dev/null",
+                timeout=240,
+            )
             for name in ["httpbin-nodeipam", "httpbin-nodeipam-all"]:
                 assert lb_ingress(name) == [], f"{name} got an address without naming a pool: {lb_ingress(name)}"
             # no node address answers for them: a node's own address is no
@@ -901,36 +1003,64 @@ in {
                 alpha.fail(HOST_HTTP + url(ip, 83))
             print("DATA_PLANE_NO_NODE_IPAM_OK")
 
-        with subtest("a node forwards nothing from an outside link to an outside link (DP-K9)"):
-            # The router sends its ICMP for beta's underlay address to
-            # alpha (a policy rule: only ICMP, so its WireGuard to beta
-            # keeps the direct path). alpha would have to send it back out
-            # of eth1, the link it came in by: no declared pair allows it.
-            echo = "icmp[icmptype] == icmp-echo and src host 192.168.1.3 and dst host 192.168.1.2"
-            # a redirect from alpha must not move the router to the direct path
-            router.succeed("sysctl -w net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.eth1.accept_redirects=0")
-            router.succeed("ip route replace 192.168.1.2/32 via 192.168.1.1 dev eth1 table 175")
-            router.succeed("ip rule add ipproto icmp to 192.168.1.2/32 table 175 priority 175")
-            # the test VLAN is a hub and tcpdump listens promiscuously: beta
+        with subtest("a node forwards nothing from an outside link to an outside link, both families (DP-K9)"):
+            # The router sends its echo requests for beta's underlay address
+            # to alpha (a policy rule: only ICMP, so its WireGuard to beta
+            # keeps the direct path). alpha would have to send them back out
+            # of eth1, the link they came in by: no declared pair allows it.
+            # The test VLAN is a hub and tcpdump listens promiscuously: beta
             # sees the router's frames to alpha too. A packet alpha
             # forwards carries alpha's MAC as its source.
             alpha_mac = alpha.succeed("cat /sys/class/net/eth1/address").strip()
-            capture_start(alpha, ["eth1"], echo, "k9in")
-            capture_start(beta, ["eth1"], f"ether src {alpha_mac} and {echo}", "k9out")
-            router.execute("ping -c 5 -i 0.3 -W 1 192.168.1.2")
-            reached_alpha = capture_lines(alpha, ["eth1"], "k9in")
-            forwarded = capture_lines(beta, ["eth1"], "k9out")
-            router.succeed("ip rule del ipproto icmp to 192.168.1.2/32 table 175 priority 175")
-            router.succeed("ip route del 192.168.1.2/32 table 175")
-            control("K99 the router's packets for beta reach alpha's outside link", len(reached_alpha) >= 3, f"{len(reached_alpha)} lines")
-            verdict("K99 alpha forwards none of them out of an outside link", forwarded == [], f"{forwarded[:3]}")
-            # the same packets on the direct path arrive: beta's capture works
-            capture_start(beta, ["eth1"], echo, "k9direct")
-            # five sent, three needed: the last may still sit in the
-            # capture's buffer when it stops
-            router.execute("ping -c 5 -i 0.3 -W 1 192.168.1.2")
-            direct = capture_lines(beta, ["eth1"], "k9direct")
-            control("K99 the same packets on the direct path arrive at beta", len(direct) >= 3, f"{len(direct)} lines")
+            families = {
+                "IPv4": {
+                    "echo": "icmp[icmptype] == icmp-echo and src host 192.168.1.3 and dst host 192.168.1.2",
+                    "ping": "ping -c 5 -i 0.3 -W 1 192.168.1.2",
+                    "via": "ip route replace 192.168.1.2/32 via 192.168.1.1 dev eth1 table 175 && ip rule add ipproto icmp to 192.168.1.2/32 table 175 priority 175",
+                    "unvia": "ip rule del ipproto icmp to 192.168.1.2/32 table 175 priority 175; ip route del 192.168.1.2/32 table 175",
+                },
+                "IPv6": {
+                    # ip6[40]: the ICMPv6 type right after the fixed header
+                    "echo": "icmp6 and ip6[40] == 128 and src host 2001:db8:1::3 and dst host 2001:db8:1::2",
+                    "ping": "ping -6 -c 5 -i 0.3 -W 1 2001:db8:1::2",
+                    "via": "ip -6 route replace 2001:db8:1::2/128 via 2001:db8:1::1 dev eth1 table 175 && ip -6 rule add ipproto ipv6-icmp to 2001:db8:1::2/128 table 175 priority 175",
+                    "unvia": "ip -6 rule del ipproto ipv6-icmp to 2001:db8:1::2/128 table 175 priority 175; ip -6 route del 2001:db8:1::2/128 table 175",
+                },
+            }
+            # a redirect from alpha must not move the router to the direct path
+            router.succeed("sysctl -w net.ipv4.conf.all.accept_redirects=0 net.ipv4.conf.eth1.accept_redirects=0 net.ipv6.conf.all.accept_redirects=0 net.ipv6.conf.eth1.accept_redirects=0")
+
+            def through_alpha(family, name):
+                """The router's echo requests for beta sent to alpha: (lines
+                alpha's capture saw arrive, lines beta saw alpha forward)."""
+                f = families[family]
+                capture_start(alpha, ["eth1"], f["echo"], f"{name}in")
+                capture_start(beta, ["eth1"], f"ether src {alpha_mac} and {f['echo']}", f"{name}out")
+                router.succeed(f["via"])
+                router.execute(f["ping"])
+                router.succeed(f["unvia"])
+                return capture_lines(alpha, ["eth1"], f"{name}in"), capture_lines(beta, ["eth1"], f"{name}out")
+
+            for family in families:
+                reached_alpha, forwarded = through_alpha(family, f"k9{family}")
+                control(f"K99 the router's {family} packets for beta reach alpha's outside link", len(reached_alpha) >= 3, f"{len(reached_alpha)} lines")
+                verdict(f"K99 alpha forwards none of the {family} packets out of an outside link", forwarded == [], f"{forwarded[:3]}")
+                # the same packets on the direct path arrive: beta's capture
+                # works (five sent, three needed: the last may still sit in
+                # the capture's buffer when it stops)
+                capture_start(beta, ["eth1"], families[family]["echo"], f"k9{family}direct")
+                router.execute(families[family]["ping"])
+                direct = capture_lines(beta, ["eth1"], f"k9{family}direct")
+                control(f"K99 the same {family} packets on the direct path arrive at beta", len(direct) >= 3, f"{len(direct)} lines")
+                # the guard off: without the shared forward table alpha
+                # forwards them, so the table is the wall (the verifier
+                # would put the table back within a second: it stops first)
+                alpha.succeed("systemctl stop clan-guard-verifier.service")
+                alpha.succeed("nft delete table inet clan-forward")
+                _, forwarded_off = through_alpha(family, f"k9{family}off")
+                alpha.succeed("systemctl reload nftables && nft list table inet clan-forward >/dev/null")
+                alpha.succeed("systemctl start clan-guard-verifier.service")
+                control(f"K99 without the forward table alpha forwards the {family} packets out of eth1", len(forwarded_off) >= 3, f"{len(forwarded_off)} lines")
 
         with subtest("DP-K17: a cloud's metadata address answers the host, not a pod"):
             # A fake metadata server on the LAN (the foreign router), as a
@@ -1003,6 +1133,80 @@ in {
                 "curl -sf --max-time 5 http://[fd11:1::80]/get | grep '\"url\"' >/dev/null",
                 timeout=120,
             )
+
+        with subtest("a private LoadBalancer address follows its ready backends (DP-K28)"):
+            k28_4, k28_6 = "172.16.1.81", "fd11:1::81"
+            link_alpha, link_beta = "${routerLink "alpha"}", "${routerLink "beta"}"
+
+            def paths(vip):
+                fam = "-6" if ":" in vip else ""
+                routes = json.loads(router.succeed(f"ip -j {fam} route show {vip}") or "[]")
+                if not routes:
+                    return []
+                return sorted(hop["dev"] for hop in routes[0].get("nexthops", [routes[0]]))
+
+            def paths_until(want, limit=60):
+                began = time.time()
+                while time.time() - began < limit:
+                    if paths(k28_4) == want and paths(k28_6) == want:
+                        return round(time.time() - began, 1)
+                    time.sleep(0.5)
+                return None
+
+            alpha.wait_until_succeeds("kubectl get service k28 -o jsonpath='{.status.loadBalancer.ingress}' | grep 172.16.1.81 >/dev/null", timeout=240)
+            alpha.wait_until_succeeds("kubectl rollout status deployment/k28-alpha deployment/k28-beta --timeout=10s", timeout=240)
+            both = sorted([link_alpha, link_beta])
+            took = paths_until(both, limit=300)
+            control("K100 a backend on each node: the router has one path per node for the address (both families)", took is not None, f"IPv4 {paths(k28_4)}, IPv6 {paths(k28_6)}")
+
+            # K101: 32 flows from a fabric member, each on one node
+            router.succeed(
+                "nft -f - <<'EOF'\n"
+                "table inet k101 {\n"
+                "  set a { type inet_service; flags dynamic; }\n"
+                "  set b { type inet_service; flags dynamic; }\n"
+                "  chain out {\n"
+                "    type filter hook output priority 0; policy accept;\n"
+                f"    ip daddr {k28_4} tcp dport 80 oifname \"{link_alpha}\" add @a {{ tcp sport }}\n"
+                f"    ip daddr {k28_4} tcp dport 80 oifname \"{link_beta}\" add @b {{ tcp sport }}\n"
+                "  }\n"
+                "}\n"
+                "EOF"
+            )
+            answered = sum(1 for port in range(41000, 41032) if router.execute(f"curl -sf -m 5 -o /dev/null --local-port {port} {url(k28_4)}")[0] == 0)
+
+            def ports_of(name):
+                data = json.loads(router.succeed(f"nft -j list set inet k101 {name}"))
+                elems = next(item["set"] for item in data["nftables"] if "set" in item).get("elem", [])
+                return {e if isinstance(e, int) else e.get("elem", {}).get("val") for e in elems}
+
+            on_a, on_b = ports_of("a"), ports_of("b")
+            router.succeed("nft delete table inet k101")
+            verdict("K101 32 flows from a fabric member split over both nodes, none on two", bool(on_a) and bool(on_b) and not (on_a & on_b) and len(on_a | on_b) == 32, f"alpha {len(on_a)}, beta {len(on_b)}, on both {len(on_a & on_b)}")
+            control("K101 every flow was answered", answered == 32, f"{answered} of 32")
+
+            # K102: the backend sees the member's own address
+            got = router.execute(f"curl -sf -m 5 {url(k28_4)}")
+            src4 = router.succeed(f"ip -j route get {k28_4} | jq -r '.[0].prefsrc'").strip()
+            got6 = router.execute(f"curl -sf -m 5 {url(k28_6)}")
+            src6 = router.succeed(f"ip -j -6 route get {k28_6} | jq -r '.[0].prefsrc'").strip()
+            control("K102 the address serves the member (both families)", got[0] == 0 and got6[0] == 0)
+            origin4 = json.loads(got[1])["origin"] if got[0] == 0 else ""
+            origin6 = json.loads(got6[1])["origin"] if got6[0] == 0 else ""
+            verdict("K102 the backend sees the member's own address, not a node's (both families)", origin4 == src4 and origin6 == src6, f"IPv4 {origin4} (member {src4}), IPv6 {origin6} (member {src6})")
+
+            # K103 / K100: beta's backend goes, beta stays
+            alpha.succeed("kubectl scale deployment k28-beta --replicas=0")
+            gone = paths_until([link_alpha], limit=60)
+            verdict("K103 beta's last backend gone: its path leaves the router within 10 s while beta lives (both families)", gone is not None and gone <= 10, f"after {gone} s; IPv4 {paths(k28_4)}, IPv6 {paths(k28_6)}")
+            verdict("K100 one backend: one path, the node with the backend (both families)", paths(k28_4) == [link_alpha] and paths(k28_6) == [link_alpha])
+            beta_pod = pod_on("beta", "app=httpbin")
+            beta_pod4, _ = pod_ips(beta_pod)
+            still = router.succeed(f"ip -j route get {beta_pod4} | jq -r '.[0].dev'").strip()
+            control("K103 beta is Ready and still announces its pod block", alpha.execute("kubectl get node beta | grep -w Ready")[0] == 0 and still == link_beta, f"beta's pod {beta_pod4} via {still}")
+            alpha.succeed("kubectl scale deployment k28-beta --replicas=1")
+            back = paths_until(both, limit=180)
+            control("K103 the backend back on beta: two paths again", back is not None, f"after {back} s")
 
         with subtest("node-bgp owner-only delivery"):
             # node-bgp: exactly beta advertises the owner-pinned VIPs.
@@ -1089,6 +1293,7 @@ in {
             # the Cilium operator of the node that goes down gives up its
             # lease: an exit it means
             expect_daemon_abort(r"Leader election lost, shutting down")
+            scan_before_stop(beta)
             beta.shutdown()
             # beta's sessions drop (BFD); the router withdraws its link and
             # converges to alpha only — the VIP stays reachable.

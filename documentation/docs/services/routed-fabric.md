@@ -354,7 +354,7 @@ endpoints.
 | `leaf`/`spine` graph, handshakes, RIB/FIB, MTU, spine HA failure and restore | proven | `routed-fabric` (`ROUTED_FABRIC_OK`) |
 | The guard: an outsider on the underlay and a rogue member | proven | `hostile-fabric` (`HOSTILE_FABRIC_OK`) |
 | A member without its guard runs no routing daemon | proven | `hostile-fabric` |
-| Native data plane and ClusterMesh on the fabric, both distros | proven | `<distro>-data-plane`, `<distro>-clustermesh*` |
+| Native data plane and ClusterMesh on the fabric, both distros | proven | `<distro>-data-plane`, `<distro>-clustermesh-selective` |
 | A member join changes only its spines | built | nix-unit |
 | Per-host underlay-family reachability check | planned | none |
 

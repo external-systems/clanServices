@@ -217,7 +217,7 @@ in {
         type = lib.types.nullOr ip.types.ipv6Cidr;
         default = null;
         description = ''
-          Fabric pool IPv6 block. null derives fd11:<ciliumId>::/64.
+          Fabric pool IPv6 block. null derives fd11:<ciliumId>::/120 (256 addresses, like the IPv4 /24; the fabric carries at most 1024 LoadBalancer routes per cluster and family, DP-F5).
         '';
       };
     };
@@ -293,40 +293,6 @@ in {
       };
     };
 
-    bootstrap = {
-      apply = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = ''
-          Apply the kubenix bootstrap bundle on the clusterInit server, the
-          bundle's one writer, via a systemd oneshot (kubectl apply
-          --server-side --field-manager=clan-bootstrap, D40), and keep and
-          prove the guards on every server from the copy that apply
-          stores in the cluster (DP-K10). false removes both units: the
-          day-2 off-ramp once GitOps has adopted the bundle.
-        '';
-      };
-    };
-
-    # Who reaches a pod from outside the cluster (SPEC.md D78,
-    # specs/kube.md).
-    outsideIngress = {
-      policy = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = ''
-          Render the CiliumClusterwideNetworkPolicy `clan-outside-to-pods`:
-          no pod takes a new connection from outside the cluster (Cilium's
-          `world`: no member, no pod of this cluster, no ClusterMesh peer)
-          unless the pod, or its namespace, carries the label
-          `clan.lol/outside=allow`. It holds on every link, also where a
-          Cilium device hands a packet to a local pod before netfilter
-          sees it. Turn it off only when day-2 network policy owns the
-          same guarantee.
-        '';
-      };
-    };
-
     # Who reaches a Service front from outside the cluster (SPEC.md D78,
     # specs/kube.md). A NodePort is always refused; the admission policies
     # always render (DP-K12).
@@ -349,7 +315,8 @@ in {
           in every namespace, `kube-system` included; a Service in a
           public pool may name any range. A LoadBalancer Service without
           ranges gets the pod CIDRs only. Its backends also need the label
-          `clan.lol/outside=allow` (`outsideIngress.policy`).
+          `clan.lol/outside=allow` (the pod guard `clan-outside-to-pods`,
+          which always renders).
         '';
       };
     };

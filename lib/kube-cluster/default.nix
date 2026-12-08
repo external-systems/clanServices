@@ -147,6 +147,7 @@ in {
       mkGuardPolicies
       guardPolicyObject
       guardCopy
+      ciliumDrift
       mutatedFields
       mkLBService
       normalizeDoc

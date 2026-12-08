@@ -1,7 +1,7 @@
 # netif
 
 `netif` is the clanService for host network configuration. You declare a
-machine's links in the inventory. netif renders them with IfState 2.5.1,
+machine's links in the inventory. netif renders them with IfState 2.5.x,
 or with NetworkManager in a NetworkManager mode, and applies changes live.
 
 - The concepts are in [Host networking](../netif/index.md).

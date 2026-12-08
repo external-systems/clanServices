@@ -5,11 +5,11 @@ the reserved `kubernetes`) are thin distro layers over the private shared
 library; host-network services own the inventory-facing data plane. The
 generic `node_transport` export feeds both distros, fabric topology is
 `leaf`/`spine`, and ClusterMesh has explicit placement/exposure profiles.
-IfState 2.5.1 is the exclusive static networking renderer.
+IfState 2.5.x is the exclusive static networking renderer.
 
 | Service | Kind | Status |
 | --- | --- | --- |
-| [rke2](rke2.md) | cluster distro | proven: bootstrap and the native data plane (`rke2-single`, `-v6only`, `-ha`, `-data-plane`, `-hostile`, the ClusterMesh suites) |
+| [rke2](rke2.md) | cluster distro | proven: bootstrap and the native data plane (`rke2-single`, `-v6only`, `-ha`, `-data-plane`, `-hostile`, `-clustermesh-selective`) |
 | [k3s](k3s.md) | cluster distro | proven: the same suites as `k3s-*` |
 | [kubernetes](kubernetes.md) | cluster distro (upstream kubeadm) | planned (D23): specified, not built |
 | [netif](netif.md) | host links and static routes | proven: live apply, DHCP and RA, the transaction and its rollback (`netif`, `netif-dhcp`, `netif-guard`, `netif-transaction`, `netif-hostile`) |

@@ -27,9 +27,8 @@ The contract:
   loopbacks, per-adjacency WireGuard links, transfer prefixes, MTU,
   public endpoints, AllowedIPs, ASNs, FRR prefix policy, and
   NAT/source-return intent; and k8s cluster identity, node membership,
-  distros, CIDRs, pools, Node-IPAM facts, and API/mirror
-  endpoints — as independent underlay, fabric, ClusterMesh, and
-  control-domain graph facts. Member-facing private DNS is never rendered
+  distros, CIDRs, pools, and API endpoints — as independent underlay,
+  fabric and ClusterMesh graph facts. Member-facing private DNS is never rendered
   (day-2), so no private DNS facts exist.
 - **Non-secret.** No private keys, certificates, tokens, kubeconfigs, or
   other secrets ever appear.

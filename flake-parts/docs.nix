@@ -61,6 +61,7 @@ _: {
         }
         {
           Guides = [
+            {"Your first fleet" = "guides/first-fleet.md";}
             {"Day-2 GitOps" = "guides/day-2-gitops.md";}
             {"Airgap operation" = "guides/airgap.md";}
             {Upgrades = "guides/upgrades.md";}
@@ -71,6 +72,7 @@ _: {
           Reference = [
             {Glossary = "reference/glossary.md";}
             {Testing = "reference/testing.md";}
+            {Troubleshooting = "reference/troubleshooting.md";}
             {"Upstream references" = "reference/upstream.md";}
             {"Verified upstream facts" = "reference/upstream-facts.md";}
           ];

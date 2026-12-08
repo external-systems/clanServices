@@ -192,14 +192,24 @@ class Hrobot:
             raise ProviderError(LATER, f"{method} {path}: {status} {payload}")
         return status, payload, code
 
+    @staticmethod
+    def path(address):
+        """Robot's path of a failover address, in its canonical spelling
+        (the decider may name an IPv6 address in full form)."""
+        try:
+            address = str(ipaddress.ip_address(address))
+        except ValueError:
+            pass
+        return f"/failover/{urllib.parse.quote(address, safe=':')}"
+
     def holder(self, address):
-        status, payload, _ = self.call("GET", f"/failover/{urllib.parse.quote(address, safe=':')}")
+        status, payload, _ = self.call("GET", self.path(address))
         if status != 200:
             raise ProviderError(FAILED, f"failover {address}: {status} {payload}")
         return payload["failover"].get("active_server_ip")
 
     def move(self, address, target):
-        status, payload, code = self.call("POST", f"/failover/{urllib.parse.quote(address, safe=':')}", {"active_server_ip": target})
+        status, payload, code = self.call("POST", self.path(address), {"active_server_ip": target})
         if status == 200 or code == "FAILOVER_ALREADY_ROUTED":
             return
         raise ProviderError(FAILED, f"switch {address} -> {target}: {status} {payload}")

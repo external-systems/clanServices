@@ -11,7 +11,11 @@ state.json:
 
 A move runs `route_hook` (the provider's routing), so a VM suite sees
 the address move. Control: POST /_control {"down": true|false, "slow": s,
-"action_polls": n}. GET /_log lists every move with its caller.
+"action_polls": n, "move_delay": s}. With `move_delay` a Cloud assign
+switches that many seconds after the request, and its action runs until
+then (a provider whose switch takes time). GET /_log lists every move
+with its caller, the time it was asked for and the time it switched,
+and how many switches are pending.
 """
 
 import base64
@@ -29,7 +33,8 @@ LOCK = threading.Lock()
 STATE = {}
 ACTIONS = {}
 LOG = []
-CTRL = {"down": False, "slow": 0, "action_polls": 2}
+CTRL = {"down": False, "slow": 0, "action_polls": 2, "move_delay": 0}
+PENDING = {"n": 0}
 COUNTER = {"action": 1000}
 
 
@@ -112,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             CTRL.update(json.loads(self.body() or b"{}"))
             return self.reply(200, CTRL)
         if path == "/_log":
-            return self.reply(200, {"moves": LOG, "ctrl": CTRL})
+            return self.reply(200, {"moves": LOG, "ctrl": CTRL, "pending": PENDING["n"]})
         if path.startswith("/v1/"):
             return self.hcloud(method, path[3:], query)
         if path.startswith("/failover"):
@@ -154,7 +159,6 @@ class Handler(BaseHTTPRequestHandler):
                         return self.hc_error(404, "not_found", "server not found")
                     if fip["server"] is not None and int(fip["server"]) == int(sid):
                         return self.hc_error(422, "floating_ip_assigned", "Floating IP is already assigned")
-                    fip["server"] = int(sid)
                 elif parts[3] == "unassign":
                     fip["server"] = None
                     sid = None
@@ -162,11 +166,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.hc_error(404, "not_found", "no such action")
                 COUNTER["action"] += 1
                 aid = COUNTER["action"]
-                ACTIONS[aid] = {"polls": CTRL["action_polls"], "command": f"{parts[3]}_floating_ip",
+                delay = CTRL["move_delay"] if parts[3] == "assign" else 0
+                ACTIONS[aid] = {"polls": CTRL["action_polls"] if not delay else 10 ** 9, "command": f"{parts[3]}_floating_ip",
                                 "resources": [{"id": int(parts[1]), "type": "floating_ip"}] + ([{"id": int(sid), "type": "server"}] if sid else [])}
-                LOG.append({"t": round(time.time(), 2), "api": "hcloud", "ip": fip["ip"], "server": sid,
-                            "caller": self.headers.get("User-Agent", "?")})
-                route(fip["ip"], sid)
+                entry = {"api": "hcloud", "ip": fip["ip"], "server": sid, "asked": round(time.time(), 2),
+                         "caller": self.headers.get("User-Agent", "?")}
+                if delay:
+                    PENDING["n"] += 1
+                    threading.Timer(delay, self.switch, (fip, sid, entry, aid)).start()
+                else:
+                    self.switch(fip, sid, entry, None, locked=True)
                 return self.reply(201, {"action": self.action_json(aid, advance=False)})
             if len(parts) == 3 and parts[1] == "actions" and parts[0] == "floating_ips" and method == "GET":
                 return self.get_action(parts[2])
@@ -190,6 +199,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self.hc_error(404, "not_found", "server not found")
                 return self.reply(200, {"server": server_json(parts[1], srv)})
         return self.hc_error(404, "not_found", f"no mock for {method} {path}")
+
+    @staticmethod
+    def switch(fip, sid, entry, aid, locked=False):
+        """The provider's switch: the address points at `sid` and routes there."""
+        def apply():
+            fip["server"] = None if sid is None else int(sid)
+            LOG.append(dict(entry, t=round(time.time(), 2)))
+            route(fip["ip"], sid)
+            if aid is not None:
+                ACTIONS[aid]["polls"] = 0
+                PENDING["n"] -= 1
+        if locked:
+            apply()
+        else:
+            with LOCK:
+                apply()
 
     def action_json(self, aid, advance=True):
         act = ACTIONS[aid]

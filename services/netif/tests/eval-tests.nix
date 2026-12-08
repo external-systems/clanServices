@@ -1686,7 +1686,7 @@ in {
       };
       expected = {
         enabled = true;
-        version = "2.5.1";
+        version = "2.5.4";
         networkd = false;
         useNetworkd = false;
         interfaces = {};
@@ -2425,6 +2425,20 @@ in {
         ];
         targets = [];
         dhcp = [];
+      };
+    };
+    # R29: one digest per judged link, so a boot judges only the paths of
+    # links that changed since the last good network.
+    test_manifestLinkDigests = let
+      links = staticGuardEdge.clanServices.netif.guard.manifest.links;
+    in {
+      expr = {
+        names = builtins.attrNames links;
+        sha256 = lib.all (digest: builtins.match "[0-9a-f]{64}" digest != null) (builtins.attrValues links);
+      };
+      expected = {
+        names = ["enp9s0"];
+        sha256 = true;
       };
     };
     # A DHCPv4 default is required: the guard waits for it and asks its

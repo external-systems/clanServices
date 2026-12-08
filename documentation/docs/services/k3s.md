@@ -30,25 +30,26 @@ semantics are distro-specific here.
 ## What is shared
 
 Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
-ClusterMesh, the bootstrap bundle and its GitOps handoff, the
-control-domain substrate, secrets planes, assertions — all from the shared
-library. Transport facts arrive **only** through the generic
+ClusterMesh, the bootstrap bundle and its one writer (Cilium and the
+guards stay Nix-owned, D43), secrets planes, assertions — all from the
+shared library. Transport facts arrive **only** through the generic
 `node_transport` export (schemaVersion 1); the service never branches on
 fabric service names (D58). See [Architecture](../architecture/overview.md).
 
 The entire day-1 in-cluster surface is delivered as one kubenix-rendered
-bootstrap bundle, applied at boot and on each deploy that changes it via server-side apply on the `clusterInit`
+bootstrap bundle, applied at boot, on each deploy that changes it and every 5 minutes (drift repair) via server-side apply on the `clusterInit`
 machine (D40) — nothing is written to the k3s manifests dir.
 
 ## Status
 
 Proven by the suites `k3s-single`, `-v6only`, `-ha`, `-decider`,
-`-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
-`-clustermesh-selective`): bootstrap, `leaf`/`spine` transport, the
-generic `node_transport` profile, full and selective ClusterMesh,
-placement and the internal VIP. Built: read-only `clan.networkFacts`
-(schemaVersion 1). Planned: the control domain (D43), mirror Services
-(D30) and the read-only credential (D38). Every suite runs on
+`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade`, `-clat` and
+`-clustermesh-selective`, with `k3s-modes` and the FRR failure phases in `k3s-v6only`: bootstrap, `leaf`/`spine`
+transport, the generic `node_transport` profile, full and selective
+ClusterMesh, placement and the internal VIP. `vm-test --list` prints
+every suite. Built: read-only `clan.networkFacts` (schemaVersion 1).
+Planned: mirror Services (D30) and the read-only credential (D38). The
+control domain is out of scope (D43). Every suite runs on
 `routed-fabric` with native routing (D72). The canonical dual-shape remains kamrui-h1: a single-node k3s
 cluster holding the routed-fabric `spine` topology role with
 `access = "admin"` (D56, D59).

@@ -1,3 +1,31 @@
+# <distro>-clustermesh-selective: the ClusterMesh contract (D54, D60, D83,
+# DP-K8) on three clusters of one routed-fabric instance, over the NATIVE
+# transport (D72). The former <distro>-clustermesh was folded in (review
+# 2026-12-08, owner's answer 7): its phases run on the A-B edge, where
+# cluster B has two nodes.
+#
+#   - <distro>-a: alpha (server). Selective peers: [b].
+#   - <distro>-b: beta (server) and epsilon (agent), placement `all`
+#     (two clustermesh-apiserver replicas, one per node). Selective
+#     peers: [a c]. The full-peering default cannot sit beside selective
+#     peers in one mesh group (the fleet check refuses it as asymmetric),
+#     so it is not booted here; nix-unit covers it.
+#   - <distro>-c: gamma (server). Selective peers: [b].
+#   - delta: the fabric spine, no cluster; alpha, beta, gamma and epsilon
+#     are leaves. delta sees B's VIP with one next hop per node that holds
+#     a ready apiserver (ETP Local).
+#
+# Proves: selective peering follows the edges and is not transitive
+# (KVStoreMesh, global Services, pod routes, pod packets by capture); the
+# apiserver placement (2 replicas, one per
+# node); the internal VIP at offset 79, IPv4, ETP Local, reachable over
+# mTLS from every node; ETP Local withdraws a node's next hop when its
+# last backend goes and restores it; the KVStoreMesh check sees a peer
+# that is gone (the control of "ready"); each Relay lists the nodes of
+# its cluster and its peers (D96).
+#
+# Shared by the thin services/{k3s,rke2}/tests/vm/clustermesh-selective.nix
+# wrappers; every distro difference is a `k3s` branch.
 {
   lib,
   inputs,
@@ -11,47 +39,25 @@
     if k3s
     then "k3s.service"
     else "rke2-server.service";
-  marker = "${lib.toUpper distro}_CLUSTERMESH_SELECTIVE_OK";
-  underlayIp = name: "192.168.1.${
-    toString
-    {
-      alpha = 1;
-      beta = 2;
-      gamma = 3;
-      delta = 4;
-    }
-        .${
-      name
-    }
-  }";
-  stableIp = name: "192.168.77.${
-    toString
-    {
-      alpha = 1;
-      beta = 2;
-      gamma = 3;
-      delta = 4;
-    }
-        .${
-      name
-    }
-  }";
-  stableIp6 = name: "fd77::${
-    toString
-    {
-      alpha = 1;
-      beta = 2;
-      gamma = 3;
-      delta = 4;
-    }
-        .${
-      name
-    }
-  }";
-  clusterSettings = id: peers: {
+  agentUnit =
+    if k3s
+    then "k3s.service"
+    else "rke2-agent.service";
+  upper = lib.toUpper distro;
+  marker = "${upper}_CLUSTERMESH_SELECTIVE_OK";
+  hostOf = {
+    alpha = 1;
+    beta = 2;
+    gamma = 3;
+    delta = 4;
+    epsilon = 5;
+  };
+  underlayIp = name: "192.168.1.${toString hostOf.${name}}";
+  stableIp = name: "192.168.77.${toString hostOf.${name}}";
+  stableIp6 = name: "fd77::${toString hostOf.${name}}";
+  clusterSettings = id: {
     network.fabric = "mesh";
     cilium.id = id;
-    mesh.peers = peers;
   };
   busyboxImage = pkgs:
     pkgs.dockerTools.pullImage {
@@ -100,12 +106,7 @@ in {
     };
     inventory = {
       meta.domain = "test.clan";
-      machines = {
-        alpha = {};
-        beta = {};
-        gamma = {};
-        delta = {};
-      };
+      machines = lib.mapAttrs (_: _: {}) hostOf;
       instances = {
         mesh = {
           module.name = "routed-fabric";
@@ -124,7 +125,7 @@ in {
               ipv6 = stableIp6 "delta";
               endpoint = underlayIp "delta";
             };
-            leaf.machines = lib.genAttrs ["alpha" "beta" "gamma"] (name: {
+            leaf.machines = lib.genAttrs ["alpha" "beta" "gamma" "epsilon"] (name: {
               settings = {
                 ipv4 = stableIp name;
                 ipv6 = stableIp6 name;
@@ -137,7 +138,7 @@ in {
           module.name = distro;
           module.input = "self";
           roles.server = {
-            settings = clusterSettings 1 [clusterB];
+            settings = clusterSettings 1 // {mesh.peers = [clusterB];};
             machines.alpha.settings.clusterInit = true;
           };
         };
@@ -145,18 +146,34 @@ in {
           module.name = distro;
           module.input = "self";
           roles.server = {
-            settings = clusterSettings 2 [
-              clusterA
-              clusterC
-            ];
+            settings =
+              clusterSettings 2
+              // {
+                mesh = {
+                  placement = "all";
+                  peers = [clusterA clusterC];
+                };
+              };
             machines.beta.settings.clusterInit = true;
+          };
+          # SPEC.md §6.12: two servers are refused; the second node is an agent
+          roles.agent = {
+            settings =
+              clusterSettings 2
+              // {
+                mesh = {
+                  placement = "all";
+                  peers = [clusterA clusterC];
+                };
+              };
+            machines.epsilon = {};
           };
         };
         ${clusterC} = {
           module.name = distro;
           module.input = "self";
           roles.server = {
-            settings = clusterSettings 3 [clusterB];
+            settings = clusterSettings 3 // {mesh.peers = [clusterB];};
             machines.gamma.settings.clusterInit = true;
           };
         };
@@ -164,22 +181,20 @@ in {
     };
   };
 
-  nodes = {
-    alpha = commonNode "alpha";
-    beta = commonNode "beta";
-    gamma = commonNode "gamma";
-    delta = commonNode "delta";
-  };
+  nodes = lib.mapAttrs (name: _: commonNode name) hostOf;
 
   testScript = ''
     ${import ./mesh-checks.nix}
+
+    MTLS = "curl -s --cacert /tmp/clustermesh-ca.crt --cert /tmp/clustermesh-client.crt --key /tmp/clustermesh-client.key --max-time 5"
 
     def fail_dump(m):
         for cmd in [
             "ip -br addr >&2",
             "ip route >&2; ip -6 route >&2",
-            "journalctl -u ${runtimeUnit} --no-pager -l | tail -n 60 >&2 || true",
+            "journalctl -u ${runtimeUnit} -u ${agentUnit} --no-pager -l | tail -n 60 >&2 || true",
             "kubectl get nodes,pods -A -o wide >&2 || true",
+            "kubectl get service -n kube-system clustermesh-apiserver -o yaml >&2 || true",
             "kubectl describe pod -n kube-system -l k8s-app=clustermesh-apiserver --request-timeout=10s >&2 || true",
             "timeout 20 cilium status >&2 || true",
             "timeout 20 cilium clustermesh status >&2 || true",
@@ -198,16 +213,23 @@ in {
 
     try:
         start_all()
+        # the servers, one per cluster; epsilon is B's agent, delta the spine
+        machines = [alpha, beta, gamma]
+        cluster_nodes = {"${clusterA}": [alpha], "${clusterB}": [beta, epsilon], "${clusterC}": [gamma]}
+        server_of = {"${clusterA}": alpha, "${clusterB}": beta, "${clusterC}": gamma}
+        vip_of = {"${clusterA}": "172.16.1.79", "${clusterB}": "172.16.2.79", "${clusterC}": "172.16.3.79"}
+        # A and C name B; B names both
+        peers_of = {"${clusterA}": ["${clusterB}"], "${clusterB}": ["${clusterA}", "${clusterC}"], "${clusterC}": ["${clusterB}"]}
+
         with subtest("underlay and runtime up"):
-            machines = [alpha, beta, gamma]
-            for m in machines + [delta]:
+            for m in machines + [delta, epsilon]:
                 m.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
-            for m in machines:
+            for m in machines + [epsilon]:
                 m.wait_for_unit("haproxy.service", timeout=240)
-                m.wait_for_unit("${runtimeUnit}", timeout=600)
+                m.wait_for_unit("${agentUnit}" if m.name == "epsilon" else "${runtimeUnit}", timeout=600)
 
         with subtest("three clusters bootstrap"):
-            for m, cluster in [(alpha, "${clusterA}"), (beta, "${clusterB}"), (gamma, "${clusterC}")]:
+            for cluster, m in server_of.items():
                 m.wait_until_succeeds(
                     f"systemctl show -p Result --value ${distro}-{cluster}-bootstrap-apply | grep '^success$' >/dev/null",
                     timeout=900,
@@ -216,26 +238,59 @@ in {
                     f"systemctl show -p Result --value ${distro}-{cluster}-clustermesh-secrets | grep '^success$' >/dev/null",
                     timeout=300,
                 )
+            beta.wait_until_succeeds("kubectl wait --for=condition=Ready node/beta node/epsilon --timeout=120s", timeout=300)
+
+        # The agent has no kubeconfig of its own: the test gives it its
+        # cluster's admin kubeconfig (it dials the local HAProxy), so
+        # kubectl and the cilium CLI run on every cluster node.
+        with subtest("the agent gets its cluster's admin kubeconfig"):
+            import base64
+            cfg = base64.b64encode(beta.succeed("cat /etc/rancher/${distro}/admin-kubeconfig").encode()).decode()
+            epsilon.succeed(f"mkdir -p /etc/rancher/${distro} && echo {cfg} | base64 -d > /etc/rancher/${distro}/${distro}.yaml")
+            epsilon.succeed("kubectl get --raw /readyz | grep ok >/dev/null")
+
+        with subtest("Cilium healthy with BGP config, advertisements and peers"):
+            # one config, one peer config and two advertisements per node;
+            # every node's session to its local FRR is up
+            for cluster, m in server_of.items():
+                count = len(cluster_nodes[cluster])
                 m.wait_until_succeeds("cilium status", timeout=240)
                 m.wait_until_succeeds(
                     "kubectl wait --for=condition=Ready pod -n kube-system -l k8s-app=clustermesh-apiserver --timeout=180s",
                     timeout=300,
                 )
-                m.wait_until_succeeds("test $(kubectl get ciliumbgpclusterconfig --no-headers | wc -l) -eq 1", timeout=180)
-                m.wait_until_succeeds("test $(kubectl get ciliumbgppeerconfig --no-headers | wc -l) -eq 1", timeout=180)
-                m.wait_until_succeeds("test $(kubectl get ciliumbgpadvertisement --no-headers | wc -l) -eq 2", timeout=180)
-                m.wait_until_succeeds("test $(cilium bgp peers | grep -c established) -eq 1", timeout=240)
+                m.wait_until_succeeds(f"test $(kubectl get ciliumbgpclusterconfig --no-headers | wc -l) -eq {count}", timeout=180)
+                m.wait_until_succeeds(f"test $(kubectl get ciliumbgppeerconfig --no-headers | wc -l) -eq {count}", timeout=180)
+                m.wait_until_succeeds(f"test $(kubectl get ciliumbgpadvertisement --no-headers | wc -l) -eq {2 * count}", timeout=180)
+                m.wait_until_succeeds(f"test $(cilium bgp peers | grep -c established) -eq {count}", timeout=240)
 
-        with subtest("exposed apiserver serves mTLS health"):
-            # Prove the exposed apiserver path independently of peering state.
-            for m in machines:
-                m.succeed("kubectl -n kube-system get secret clustermesh-apiserver-admin-cert -o jsonpath='{.data.ca\\.crt}' | base64 -d > /tmp/clustermesh-ca.crt")
-                m.succeed("kubectl -n kube-system get secret clustermesh-apiserver-admin-cert -o jsonpath='{.data.tls\\.crt}' | base64 -d > /tmp/clustermesh-client.crt")
-                m.succeed("kubectl -n kube-system get secret clustermesh-apiserver-admin-cert -o jsonpath='{.data.tls\\.key}' | base64 -d > /tmp/clustermesh-client.key")
-            alpha.wait_until_succeeds("curl -s --cacert /tmp/clustermesh-ca.crt --cert /tmp/clustermesh-client.crt --key /tmp/clustermesh-client.key --max-time 5 https://172.16.2.79:2379/health -o /dev/null -w '%{http_code}' | grep -x 200 >/dev/null", timeout=240)
-            beta.wait_until_succeeds("curl -s --cacert /tmp/clustermesh-ca.crt --cert /tmp/clustermesh-client.crt --key /tmp/clustermesh-client.key --max-time 5 https://172.16.1.79:2379/health -o /dev/null -w '%{http_code}' | grep -x 200 >/dev/null", timeout=240)
-            beta.wait_until_succeeds("curl -s --cacert /tmp/clustermesh-ca.crt --cert /tmp/clustermesh-client.crt --key /tmp/clustermesh-client.key --max-time 5 https://172.16.3.79:2379/health -o /dev/null -w '%{http_code}' | grep -x 200 >/dev/null", timeout=240)
-            gamma.wait_until_succeeds("curl -s --cacert /tmp/clustermesh-ca.crt --cert /tmp/clustermesh-client.crt --key /tmp/clustermesh-client.key --max-time 5 https://172.16.2.79:2379/health -o /dev/null -w '%{http_code}' | grep -x 200 >/dev/null", timeout=240)
+        with subtest("apiserver placement: B (placement all) runs 2 replicas, one per node; A and C one"):
+            replicas = beta.succeed("kubectl get deployment -n kube-system clustermesh-apiserver -o jsonpath='{.spec.replicas}'").strip()
+            assert replicas == "2", f"${clusterB} apiserver replicas: {replicas!r}"
+            placed = sorted(beta.succeed("kubectl get pod -n kube-system -l k8s-app=clustermesh-apiserver -o jsonpath='{.items[*].spec.nodeName}'").split())
+            assert placed == ["beta", "epsilon"], f"${clusterB} apiserver pods on {placed}, expected one per node"
+            for m in [alpha, gamma]:
+                one = m.succeed("kubectl get deployment -n kube-system clustermesh-apiserver -o jsonpath='{.spec.replicas}'").strip()
+                assert one == "1", f"{m.name}: apiserver replicas {one!r} (placement voters, one server)"
+
+        with subtest("internal-load-balancer VIPs at offset 79, IPv4, ETP Local"):
+            for cluster, m in server_of.items():
+                m.wait_until_succeeds(
+                    f"kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{{.status.loadBalancer.ingress[*].ip}}' | grep -x '{vip_of[cluster]}' >/dev/null",
+                    timeout=240,
+                )
+                m.succeed("kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.ipFamilies[0]}' | grep -x 'IPv4' >/dev/null")
+                m.succeed("kubectl -n kube-system get service clustermesh-apiserver -o jsonpath='{.spec.externalTrafficPolicy}' | grep -x 'Local' >/dev/null")
+
+        with subtest("every node reaches its own and its peers' VIPs over mTLS"):
+            # peers dial the VIPs directly (no DNS, D60); etcd health needs mTLS
+            for cluster, nodes in cluster_nodes.items():
+                for m in nodes:
+                    m.succeed("kubectl -n kube-system get secret clustermesh-apiserver-admin-cert -o jsonpath='{.data.ca\\.crt}' | base64 -d > /tmp/clustermesh-ca.crt")
+                    m.succeed("kubectl -n kube-system get secret clustermesh-apiserver-admin-cert -o jsonpath='{.data.tls\\.crt}' | base64 -d > /tmp/clustermesh-client.crt")
+                    m.succeed("kubectl -n kube-system get secret clustermesh-apiserver-admin-cert -o jsonpath='{.data.tls\\.key}' | base64 -d > /tmp/clustermesh-client.key")
+                    for target in [cluster] + peers_of[cluster]:
+                        m.wait_until_succeeds(f"{MTLS} https://{vip_of[target]}:2379/health -o /dev/null -w '%{{http_code}}' | grep -x 200 >/dev/null", timeout=240)
 
         # Symmetric selective edges A<->B and B<->C only; peering is not transitive.
         with subtest("selective peering is not transitive"):
@@ -246,10 +301,15 @@ in {
             gamma.wait_until_succeeds("cilium clustermesh status | grep '${clusterB}' >/dev/null", timeout=300)
             gamma.fail("cilium clustermesh status | grep '${clusterA}' >/dev/null")
 
-        with subtest("DP-K8: KVStoreMesh connects to exactly the selected peers"):
-            assert_kvstoremesh(alpha, ["${clusterB}"], hold=60)
-            assert_kvstoremesh(beta, ["${clusterA}", "${clusterC}"], hold=60)
-            assert_kvstoremesh(gamma, ["${clusterB}"], hold=60)
+        with subtest("DP-K8: KVStoreMesh connects every replica to exactly the selected peers and stays connected"):
+            for cluster, m in server_of.items():
+                try:
+                    assert_kvstoremesh(m, peers_of[cluster], hold=60)
+                    ready = True
+                except AssertionError as error:
+                    print(f"KVSTOREMESH {m.name}: {error}")
+                    ready = False
+                fact(f"CM01 {cluster}: KVStoreMesh in every replica reports exactly {peers_of[cluster]} ready, held 60 s", ready)
 
         with subtest("datapath bounds remote clusters"):
             # Native peering also bounds remote pod-route policy. Cilium
@@ -266,39 +326,37 @@ in {
             beta.wait_until_succeeds("ip -6 route show fd10:1::/64 | grep . >/dev/null", timeout=240)
             beta.wait_until_succeeds("ip -6 route show fd10:5::/64 | grep . >/dev/null", timeout=240)
 
-        # Global Services synchronize only across the selected edges.
+        # Global Services synchronize only across the selected edges. The
+        # pods stay on the servers: the captures below run there.
         with subtest("global Services sync only on selected edges"):
             for m, cluster in [(alpha, "CLUSTER_A"), (beta, "CLUSTER_B"), (gamma, "CLUSTER_C")]:
                 m.succeed(f"kubectl create deployment global-web --image=busybox:1.36.1 -- /bin/sh -c 'echo {cluster} > /tmp/index.html; httpd -f -p 80 -h /tmp'")
+                m.succeed(f"kubectl patch deployment global-web -p '{{\"spec\":{{\"template\":{{\"spec\":{{\"nodeName\":\"{m.name}\"}}}}}}}}'")
                 m.succeed("kubectl expose deployment global-web --port=80")
                 m.succeed("kubectl annotate service global-web service.cilium.io/global=true")
                 m.wait_until_succeeds("kubectl rollout status deployment/global-web --timeout=180s", timeout=240)
-                m.succeed("kubectl run probe --image=busybox:1.36.1 --restart=Never --command -- sleep 3600")
+                m.succeed(f"kubectl run probe --image=busybox:1.36.1 --restart=Never --overrides='{{\"spec\":{{\"nodeName\":\"{m.name}\"}}}}' --command -- sleep 3600")
                 m.wait_until_succeeds("kubectl get pod probe -o jsonpath='{.status.phase}' | grep Running >/dev/null", timeout=120)
 
-            alpha.wait_until_succeeds("curl -sf --unix-socket /var/run/cilium/cilium.sock http://localhost/v1/service | jq -e --arg ip \"$(kubectl get service global-web -o jsonpath='{.spec.clusterIP}')\" '[.[] | select(.spec[\"frontend-address\"].ip == $ip) | .spec[\"backend-addresses\"] | length] == [2]' >/dev/null", timeout=600)
-            seen_a = set()
-            for _ in range(20):
-                seen_a.add(alpha.succeed("kubectl exec probe -- wget -qO- --timeout=5 http://global-web.default.svc.cluster.local").strip())
-                if seen_a == {"CLUSTER_A", "CLUSTER_B"}:
-                    break
-            assert seen_a == {"CLUSTER_A", "CLUSTER_B"}, f"A selective peers: {seen_a!r}"
+            def backends(m, count):
+                m.wait_until_succeeds(
+                    "curl -sf --unix-socket /var/run/cilium/cilium.sock http://localhost/v1/service | jq -e --arg ip \"$(kubectl get service global-web -o jsonpath='{.spec.clusterIP}')\" "
+                    f"'[.[] | select(.spec[\"frontend-address\"].ip == $ip) | .spec[\"backend-addresses\"] | length] == [{count}]' >/dev/null",
+                    timeout=600,
+                )
 
-            beta.wait_until_succeeds("curl -sf --unix-socket /var/run/cilium/cilium.sock http://localhost/v1/service | jq -e --arg ip \"$(kubectl get service global-web -o jsonpath='{.spec.clusterIP}')\" '[.[] | select(.spec[\"frontend-address\"].ip == $ip) | .spec[\"backend-addresses\"] | length] == [3]' >/dev/null", timeout=600)
-            seen_b = set()
-            for _ in range(30):
-                seen_b.add(beta.succeed("kubectl exec probe -- wget -qO- --timeout=5 http://global-web.default.svc.cluster.local").strip())
-                if seen_b == {"CLUSTER_A", "CLUSTER_B", "CLUSTER_C"}:
-                    break
-            assert seen_b == {"CLUSTER_A", "CLUSTER_B", "CLUSTER_C"}, f"B selective peers: {seen_b!r}"
-
-            gamma.wait_until_succeeds("curl -sf --unix-socket /var/run/cilium/cilium.sock http://localhost/v1/service | jq -e --arg ip \"$(kubectl get service global-web -o jsonpath='{.spec.clusterIP}')\" '[.[] | select(.spec[\"frontend-address\"].ip == $ip) | .spec[\"backend-addresses\"] | length] == [2]' >/dev/null", timeout=600)
-            seen_c = set()
-            for _ in range(20):
-                seen_c.add(gamma.succeed("kubectl exec probe -- wget -qO- --timeout=5 http://global-web.default.svc.cluster.local").strip())
-                if seen_c == {"CLUSTER_B", "CLUSTER_C"}:
-                    break
-            assert seen_c == {"CLUSTER_B", "CLUSTER_C"}, f"C selective peers: {seen_c!r}"
+            for m, wanted, tries in [
+                (alpha, {"CLUSTER_A", "CLUSTER_B"}, 20),
+                (beta, {"CLUSTER_A", "CLUSTER_B", "CLUSTER_C"}, 30),
+                (gamma, {"CLUSTER_B", "CLUSTER_C"}, 20),
+            ]:
+                backends(m, len(wanted))
+                seen = set()
+                for _ in range(tries):
+                    seen.add(m.succeed("kubectl exec probe -- wget -qO- --timeout=5 http://global-web.default.svc.cluster.local").strip())
+                    if seen == wanted:
+                        break
+                assert seen == wanted, f"{m.name} selective peers: {seen!r}"
 
         # Pod to pod, by address, without a Service: a peering pair
         # reaches, a pair that is not peered sends nothing that arrives.
@@ -331,17 +389,78 @@ in {
                 sender.wait_until_succeeds("! pgrep -f 'kubectl exec [p]robe'", timeout=30)
                 return status == 0
 
-            # the control: a peer's packets arrive (the capture works)
-            assert arrives(beta, gamma), "control: B's probe never reached C's pod"
-            assert arrives(beta, alpha), "control: B's probe never reached A's pod"
+            # the controls: a peer's packets arrive (the capture works)
+            control("CM03 B's pod reaches C's pod: the capture on gamma sees it", arrives(beta, gamma))
+            control("CM04 B's pod reaches A's pod: the capture on alpha sees it", arrives(beta, alpha))
             # A and C are not peered: nothing of theirs arrives
-            assert not arrives(alpha, gamma), "A's pod reached C's pod: selective peering leaks"
-            assert not arrives(gamma, alpha), "C's pod reached A's pod: selective peering leaks"
+            verdict("CM03 A's pod sends nothing that reaches C's pod (not peered)", not arrives(alpha, gamma))
+            verdict("CM04 C's pod sends nothing that reaches A's pod (not peered)", not arrives(gamma, alpha))
             alpha.fail(f"kubectl exec probe -- wget -qO- --timeout=5 http://{web['gamma']}/")
             gamma.fail(f"kubectl exec probe -- wget -qO- --timeout=5 http://{web['alpha']}/")
+
+        with subtest("DP-K8: the KVStoreMesh check sees a peer that is gone, and its return"):
+            # without B's clustermesh-apiserver the same check must fail, or
+            # "ready" above proved nothing
+            beta.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=0")
+            import time as _control_time
+            begin = _control_time.time()
+            while kvstoremesh_ready(alpha, ["${clusterB}"]) and _control_time.time() - begin < 180:
+                _control_time.sleep(5)
+            gone = round(_control_time.time() - begin, 1)
+            verdict("CM02 alpha's KVStoreMesh does not report ${clusterB} ready once its apiserver is gone", not kvstoremesh_ready(alpha, ["${clusterB}"]), f"{gone} s")
+            beta.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=2")
+            beta.wait_until_succeeds("kubectl -n kube-system rollout status deployment/clustermesh-apiserver --timeout=60s", timeout=300)
+            try:
+                assert_kvstoremesh(alpha, ["${clusterB}"], hold=60)
+                back = True
+            except AssertionError as error:
+                print(f"KVSTOREMESH alpha: {error}")
+                back = False
+            control("CM02 the same check reports ${clusterB} ready again after its return, held 60 s", back)
+            assert_kvstoremesh(beta, peers_of["${clusterB}"], hold=30)
+            assert_kvstoremesh(gamma, ["${clusterB}"], hold=30)
+
+        with subtest("ETP Local withdraws a node's next hop for B's VIP when its last backend goes, and restores it"):
+            # delta, the spine, holds one next hop per B node with a ready
+            # apiserver; scaled to one, a node keeps none and leaves
+            def next_hops():
+                return int(delta.succeed("ip -j route show 172.16.2.79 | jq '(.[0].nexthops // [{gateway: .[0].gateway}]) | length'").strip())
+
+            delta.wait_until_succeeds("ip -j route show 172.16.2.79 | jq -e '.[0].nexthops | length == 2' >/dev/null", timeout=240)
+            beta.succeed("kubectl scale deployment/clustermesh-apiserver -n kube-system --replicas=1")
+            withdrawn = seconds_until(delta, "ip -j route show 172.16.2.79 | jq -e '(.[0].nexthops // [{gateway: .[0].gateway}]) | length == 1'", limit=300)
+            # the VIP still serves from the node that keeps its backend
+            alpha.wait_until_succeeds(f"{MTLS} https://172.16.2.79:2379/health -o /dev/null -w '%{{http_code}}' | grep -x 200 >/dev/null", timeout=120)
+            fact("CM05 the spine drops the next hop of the B node that lost its last apiserver backend; the VIP still serves", withdrawn is not None, f"{withdrawn} s, now {next_hops()} next hop(s)")
+            beta.succeed("kubectl scale deployment/clustermesh-apiserver -n kube-system --replicas=2")
+            restored = seconds_until(delta, "ip -j route show 172.16.2.79 | jq -e '.[0].nexthops | length == 2'", limit=300)
+            fact("CM05 both B nodes are next hops again once both backends are back", restored is not None, f"{restored} s")
+            assert_kvstoremesh(alpha, ["${clusterB}"], hold=30)
+
+        # D96: one Hubble CA per mesh group: each cluster's Relay reads the
+        # nodes of its cluster and of its peers (the peer service announces
+        # them through ClusterMesh; 4244 is open to the group's pod ranges)
+        with subtest("Hubble: each cluster's Relay lists every node of its cluster and its peers"):
+            for cluster, m in server_of.items():
+                m.wait_until_succeeds("kubectl -n kube-system rollout status deploy/hubble-relay --timeout=30s", timeout=600)
+                relay = m.succeed("kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'").strip()
+                # the table names each node `<cluster>/<node>` with its status
+                names = " ".join(f"{c}/{n.name}" for c in [cluster] + peers_of[cluster] for n in cluster_nodes[c])
+                listed = seconds_until(
+                    m,
+                    f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:80 > /tmp/hubble-nodes"
+                    f" && for n in {names}; do grep -E \"^$n +Connected\" /tmp/hubble-nodes >/dev/null || exit 1; done",
+                    limit=300,
+                )
+                fact(f"CM06 {cluster}'s Relay lists {names} as Connected", listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
+
+        hostile_finish()
+        print("${upper}_CLUSTERMESH_HUBBLE_OK")
+        print("${upper}_CLUSTERMESH_NATIVE_OK")
+        print("${upper}_CLUSTERMESH_OK")
         print("${marker}")
     except Exception:
-        for m in [alpha, beta, gamma] + [delta]:
+        for m in [alpha, beta, gamma, delta, epsilon]:
             try:
                 fail_dump(m)
             except Exception:

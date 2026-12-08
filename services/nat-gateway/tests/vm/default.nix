@@ -14,7 +14,7 @@
 #
 # netif renders every machine's links. `client` is a `default`-tier
 # client, `trusted` a `trusted`-tier one, `capped` a client with a packet
-# limit of its own, `outsider` is no client. gw2 has low `default`
+# limit and a cap on open flows of its own, `outsider` is no client. gw2 has low `default`
 # limits so the suite can cross them.
 #
 # Five suites share this file (the topology and the helpers):
@@ -62,6 +62,8 @@
     packets = 500;
     packetsBurst = 1000;
   };
+  # `capped`'s own cap on open flows (G43), low enough to reach in a test
+  cappedConnections = 64;
   # the defaults of lib/gateway (specs/gateway.md §3.5)
   down = 30;
   up = 120;
@@ -209,6 +211,27 @@
                 pass
             sock.close()
         print(done)
+    # `hold HOST PORT N SECONDS RESULT`: open N connections at once,
+    # write how many were answered within 3 s, hold those SECONDS
+    if mode == "hold":
+        count, seconds, result = int(sys.argv[4]), float(sys.argv[5]), sys.argv[6]
+        socks = []
+        for _ in range(count):
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            sock.setblocking(False)
+            sock.connect_ex((host, port))
+            socks.append(sock)
+        time.sleep(3)
+        held = []
+        for sock in socks:
+            try:
+                sock.send(b"x")
+                held.append(sock)
+            except OSError:
+                sock.close()
+        with open(result, "w") as file:
+            file.write(f"{len(held)}\n")
+        time.sleep(seconds)
     # `flood HOST PORT RATE SECONDS`: datagrams at RATE a second, paced in
     # batches every 10 ms (a burst at full speed overruns the sender's
     # own queue); prints how many were sent
@@ -378,6 +401,7 @@ in {
                 limits = {
                   packets = 500;
                   packetsBurst = 1000;
+                  connections = cappedConnections;
                 };
               };
               trusted.settings = {
@@ -549,7 +573,7 @@ in {
         flags = "-j -a" if handles else "-j"
         nft = "nft" if netns is None else f"ip netns exec {netns} nft"
         listed = json.loads(machine.succeed(f"{nft} {flags} list ruleset" if table is None else f"{nft} {flags} list table inet {table}"))["nftables"]
-        dynamic = lambda item: "set" in item and item["set"]["name"].startswith(("flows_", "packets_"))
+        dynamic = lambda item: "set" in item and item["set"]["name"].startswith(("flows_", "packets_", "conns_"))
         kept = [item for item in listed if not dynamic(item) and "metainfo" not in item]
 
         def normal(value):
@@ -981,7 +1005,8 @@ in {
             machine = G2.machine
             first = pool4_state(machine)
             print(f"FINDING gw2's pool4 as its health check reads it: {first}")
-            assert all(first[proto]["ports"] == 64436 for proto in ["tcp", "udp", "icmp"]), first
+            # R30: read from Jool's counters, not from its BIB tables
+            assert first["ports"] == {"tcp": 64436, "udp": 64436, "icmp": 64436} and first["held"] >= len(G2.targets), first
             machine.succeed("journalctl -b -u nat64-health -o cat --no-pager | grep -F 'pool4 below 50 %' >/dev/null")
             # ten UDP ports left; the trusted client opens twenty flows
             machine.succeed("ip netns exec nat64 jool pool4 remove 192.0.0.2 1100-65535 --udp && ip netns exec nat64 jool pool4 add 192.0.0.2 1100-1109 --udp")
@@ -993,7 +1018,10 @@ in {
             machine.wait_until_succeeds("journalctl -b -u nat64-health -o cat --no-pager | grep -F 'pool4 95 % or more' >/dev/null", timeout=30)
             full = pool4_state(machine)
             print(f"FINDING gw2's pool4 with ten UDP ports and twenty flows: {full}")
-            assert full["udp"] == {"ports": 10, "used": 10, "percent": 100.0}, full
+            # the held ports against the smallest protocol (10 UDP ports):
+            # an upper bound for each protocol, never under the truth
+            udp_held = len(machine.succeed("ip netns exec nat64 jool -i default bib display --udp --numeric --csv --no-headers").strip().splitlines())
+            assert full["ports"]["udp"] == 10 and udp_held == 10 and full["held"] >= udp_held and full["percent"] >= 100.0, (full, udp_held)
             # never a reason to withdraw: that would fill the other gateway
             machine.succeed("systemctl is-active nat64-beacon.service")
             client.succeed(names_prefix(G2))
@@ -1412,7 +1440,7 @@ in {
             verdict("N06 the client's own table refuses the foreign packet: it never enters the CLAT namespace", counted_on(client, "passed") == 0 and counted(client, "clat-foreign-source", table="clat") == before + 1, f"let through: {counted_on(client, 'passed')}, clat-foreign-source +{counted(client, 'clat-foreign-source', table='clat') - before}")
             # the layers below, each alone: the client's table lets everything
             # into the CLAT (an emptied chain would end at `clat-forward`)
-            client.succeed("nft flush chain inet clat to_clat; nft add rule inet clat to_clat accept")
+            client.succeed("nft flush chain inet clat to_clat; nft add rule inet clat to_clat accept && (clan-guard-digest record 2>/dev/null || true)")
             try:
                 was = guard(client, "clat")["guard-leftover"]
                 outsider.execute("ping -c1 -W2 -t 64 ${clatAddr}")
@@ -1496,7 +1524,7 @@ in {
             # unreachable route alone ends an untranslatable packet. The
             # health check sees the missing guard and has it loaded again.
             count_on(gw1, "ip6 daddr ${pool1} meta l4proto 253")
-            gw1.succeed("nft flush chain inet nat64 to_translator")
+            gw1.succeed("nft flush chain inet nat64 to_translator && (clan-guard-digest record 2>/dev/null || true)")
             removed = time.time()
             gw1.succeed("ip netns exec nat64 nft delete table inet guard")
             try:
@@ -1609,6 +1637,31 @@ in {
                 client.execute("systemctl stop talk-full.service")
             gw1.succeed("nft delete table inet hostile; nft delete table inet errors")
             client.wait_until_succeeds(f"ping -c1 -W2 {G1.server}", timeout=30)
+
+        with subtest("hostile: a client that holds flows open stops at its cap; another client still translates TCP (DP-G2, G43)"):
+            # `capped` may hold ${toString cappedConnections} flows open at once (its own
+            # limit). It opens 100 to the echo port and holds them: with
+            # Jool's TCP timeout alone each would hold a pool4 port for
+            # 30 min, and a full TCP pool takes every client's IPv4 TCP.
+            before = counted(gw1, "nat64-conns-client-capped")
+            capped.succeed(f"rm -f /tmp/held; systemd-run --unit=hold python3 /etc/suite/shapes.py hold {G1.server} 9002 100 120 /tmp/held")
+            try:
+                capped.wait_until_succeeds("test -s /tmp/held", timeout=30)
+                held = int(capped.succeed("cat /tmp/held").strip())
+                refused = counted(gw1, "nat64-conns-client-capped") - before
+                # one more flow of the same client while it holds its cap
+                more = capped.execute(http(G1.server, limit=3))[0]
+                rc, out = trusted.execute(http(G1.server, limit=5))
+                control("N21 another client translates TCP through the same gateway while the first holds its cap", rc == 0 and out.strip() == G1.v4, f"rc={rc}, the page says {out.strip()}")
+                verdict(
+                    "N21 a client that holds flows open stops at its cap: the flows over it are refused by its count of open flows",
+                    ${toString (cappedConnections - 8)} <= held <= ${toString cappedConnections} and refused >= 100 - held and (held < ${toString cappedConnections} or more != 0),
+                    f"{held} of 100 flows open; nat64-conns-client-capped +{refused}; one more flow while held: rc={more}",
+                )
+            finally:
+                capped.execute("systemctl stop hold.service")
+            # the cap counts open flows: once they closed the client translates again
+            capped.wait_until_succeeds(http(G1.server), timeout=30)
 
         with subtest("hostile: only declared clients create translator state; the gateway itself does not (DP-G1)"):
             # The gateway's own packets never pass its forward chain: only

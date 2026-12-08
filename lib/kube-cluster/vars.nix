@@ -462,6 +462,20 @@ in {
         cn = "*.hubble-relay.cilium.io";
         ext = "subjectAltName=DNS:*.hubble-relay.cilium.io\\nextendedKeyUsage=clientAuth";
       }
+      # R5: Relay serves the mesh's flows with mutual TLS (pkgs profile):
+      # its server certificate (the UI dials `ui.hubble-relay.cilium.io`)
+      # and the UI's client certificate, both from the group CA that
+      # Relay asks its clients for
+      {
+        name = "relay-server";
+        cn = "*.hubble-relay.cilium.io";
+        ext = "subjectAltName=DNS:*.hubble-relay.cilium.io\\nextendedKeyUsage=serverAuth";
+      }
+      {
+        name = "ui";
+        cn = "*.hubble-ui.cilium.io";
+        ext = "subjectAltName=DNS:*.hubble-ui.cilium.io\\nextendedKeyUsage=clientAuth";
+      }
     ];
   in {
     "kube-hubble-${instanceName}" = {
@@ -511,8 +525,9 @@ in {
     };
   };
 
-  # Admin kubeconfig: an operator client cert (CN admin, O system:masters
-  # -> cluster-admin) signed by the vars client CA, with `server` as the
+  # Admin kubeconfig: an operator client cert (CN clan-admin-<random>,
+  # bound to cluster-admin by the bundle's ClusterRoleBinding, B12)
+  # signed by the vars client CA, with `server` as the
   # API endpoint (the distro service passes the per-node haproxy endpoint:
   # https://<kubeapi FQDN>:<kubeapi LB port>). Fully derived from the
   # kube-pki vars — no prompts.
@@ -528,6 +543,12 @@ in {
         secret = true;
         deploy = true;
       };
+      # B12: the certificate's user name, new at every generation. The
+      # bundle binds `cluster-admin` to this user only, so a regenerated
+      # kubeconfig (and a deploy of the clusterInit server) revokes the
+      # old one. No `system:masters`: that group skips RBAC and cannot be
+      # revoked.
+      files.user.secret = false;
       runtimeInputs = with pkgs; [
         openssl
         coreutils
@@ -539,16 +560,21 @@ in {
         WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
         trap 'rm -rf "$WORK_DIR"' EXIT
         openssl genrsa -out "$WORK_DIR/admin.key" 2048
+        user="clan-admin-$(openssl rand -hex 8)"
+        printf '%s' "$user" > "$out/user"
         openssl req -new \
           -key "$WORK_DIR/admin.key" \
-          -subj "/O=system:masters/CN=admin" \
+          -subj "/CN=$user" \
           -out "$WORK_DIR/admin.csr"
         printf "keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n" \
           > "$WORK_DIR/admin-ext.cnf"
-        # K10 (SPEC.md §6.10): a system:masters identity lives 365 days.
-        # Renew: `clan vars generate --regenerate --generator
+        # K10 (SPEC.md §6.10): the admin identity lives 365 days; every
+        # server's guards unit reports it 30 days ahead. Renew (or
+        # revoke): `clan vars generate --regenerate --generator
         # kube-admin-kubeconfig-${instanceName}` on a branch, then
-        # deploy the servers (same CA: the cluster is untouched).
+        # deploy the servers (same CA: the cluster is untouched; the
+        # binding moves to the new user, the old certificate loses its
+        # rights).
         # A random serial: -CAcreateserial would write next to the
         # read-only $in CA, and a fixed one repeats across renewals.
         openssl x509 -req -sha256 -days 365 \

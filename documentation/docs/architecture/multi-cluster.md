@@ -34,9 +34,8 @@ routed-fabric instance in `settings.network.fabric`. The clusters that
 name one instance are one mesh group: one trust domain. There is no
 separate group option, so full peering and the fabric's route bounds
 always agree. Clusters on different fabric instances never mesh: that is
-the trust-domain boundary. Planned control domains (D43) also stay
-inside one fabric. Mesh is not a control domain: standalone clusters
-can be full mesh members with no hub.
+the trust-domain boundary. Standalone clusters are full mesh members
+with no hub.
 
 A cluster reads only the `node_transport` export of its fabric instance
 (schemaVersion 1): stable dual-stack node addresses, the bare underlay
@@ -113,15 +112,12 @@ endpoint set is advertised. CA and cert material never appear in exports,
 Helm values, or the Nix store. CA rotation is a separate two-phase bundle
 design — blind regeneration is unsupported.
 
-## The control domain (planned)
+## No control domain
 
-!!! warning "Status: planned (D30, D38, D43)"
-    Decided, not built, and not part of the data plane contract.
-
-One GitOps hub would manage several spoke clusters: an API mirror Service
-per spoke (D30), a `gitops-hub` identity per spoke (D43) and a read-only
-credential that cannot read Secrets (D38). Today every cluster is
-`standalone`. The decisions are in `specs/decisions.md`.
+A hub and spoke control domain is out of scope (D43): every cluster is
+standalone, and Cilium and the guards stay Nix-owned on each. API mirror
+Services (D30) and a read-only credential that cannot read Secrets (D38)
+are planned. The decisions are in `specs/decisions.md`.
 
 ## Global Services
 

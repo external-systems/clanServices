@@ -7,6 +7,7 @@
   hashCiliumId,
 }: let
   cidr = import ./cidr.nix {inherit lib;};
+  fabricLib = import ./fabric.nix {inherit lib;};
   bgpLib = import ./bgp.nix {inherit lib;};
   podMask = import ./pod-mask.nix;
 
@@ -131,9 +132,7 @@ in {
         "mesh"
         "domain"
         "coredns"
-        "bootstrap"
         "firewall"
-        "outsideIngress"
         "nodePorts"
         "podSecurity"
         "audit"
@@ -271,7 +270,7 @@ in {
         assertion = roleDrift == [];
         message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
           lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/bootstrap/firewall/outsideIngress/nodePorts/podSecurity/audit/network.fabric/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/nodePorts/podSecurity/audit/network.fabric/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
       }
     ];
 
@@ -345,7 +344,36 @@ in {
     # host offset 79 (D60): at least 128 addresses (prefix /25 or
     # shorter). The VIP is IPv4 only, so the IPv6 block has no size rule.
     fabricV4Ok = prefixLen (builtins.elemAt fabricPool.blocks 0) <= 25;
+
+    # DP-F5, R1: the fabric counts at most `serviceRouteBudget` routes
+    # per cluster and family. The pools whose addresses BGP carries
+    # (shared-bgp, node-bgp) may hold no more, so no number of
+    # LoadBalancer Services can push a fabric session past its limit.
+    # Public pools reach the fabric never (edge), but the node's own
+    # Cilium session carries them too: the same bound.
+    budget = fabricLib.serviceRouteBudget;
+    bgpPools = lib.filter (p: p.delivery == "shared-bgp" || p.delivery == "node-bgp") declaredPools;
+    isPublic = p: effectivePools.${p.name}.public or false;
+    addressesOf = v6: pools: lib.foldl' builtins.add 0 (map (fabricLib.blockSize budget) (builtins.filter (block: lib.hasInfix ":" block == v6) (lib.concatMap (p: p.blocks) pools)));
+    overBudget = lib.concatMap (
+      kind: let
+        pools = builtins.filter (p: isPublic p == (kind == "public")) bgpPools;
+      in
+        lib.concatMap (v6: let
+          n = addressesOf v6 pools;
+        in
+          lib.optional (n > budget) "${kind} IPv${
+            if v6
+            then "6"
+            else "4"
+          } pools hold more than ${toString budget} addresses (${lib.concatMapStringsSep ", " (p: p.name) pools})")
+        [false true]
+    ) ["fabric" "public"];
   in [
+    {
+      assertion = overBudget == [];
+      message = "kube-cluster/${instanceName}: ${lib.concatStringsSep "; " overBudget}; the fabric carries at most ${toString budget} LoadBalancer routes per cluster and family (DP-F5): every address of these pools can become one route on every fabric session, and past the limit FRR tears the sessions down. Use smaller blocks (an IPv6 /118 holds ${toString budget})";
+    }
     {
       assertion = overlapping == [];
       message = "kube-cluster/${instanceName}: overlapping pool blocks: ${

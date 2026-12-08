@@ -187,9 +187,34 @@ in {
         return int(gate.succeed(f"grep -c ' {tag}$' /run/sink.log || true").strip() or 0)
 
 
-    def hits():
+    def hits(kind=None):
+        """The filter's drop counters: the deny entries (kind None), or
+        the per-link counters of one kind ("own", "admit")."""
         out = gate.succeed("clan-source-filter hits")
-        return sum(int(line.split()[1]) for line in out.splitlines() if line.strip())
+        lines = [line.split() for line in out.splitlines() if line.strip()]
+        if kind is None:
+            return sum(int(words[1]) for words in lines if len(words) == 2 or words[2] == "guarded")
+        return sum(int(words[1]) for words in lines if len(words) == 3 and words[2] == kind)
+
+
+    def send_on_link(machine, source, target, tag, mac):
+        """UDP datagrams from `source` (on the sender's loopback for the
+        send only) to `target`, put on the sender's eth1 for `mac`: a
+        source that is the receiver's own address leaves no route of the
+        sender's own to it."""
+        v6 = ":" in source
+        family, mask, ip = ("AF_INET6", "128", "ip -6") if v6 else ("AF_INET", "32", "ip -4")
+        machine.succeed(
+            f"ip addr replace {source}/{mask} dev lo nodad 2>/dev/null || ip addr replace {source}/{mask} dev lo; "
+            f"{ip} route replace {target}/{mask} dev eth1; {ip} neigh replace {target} lladdr {mac} dev eth1 nud permanent"
+        )
+        try:
+            machine.succeed(
+                "python3 -c 'import socket,sys; s = socket.socket(socket." + family + ", socket.SOCK_DGRAM); "
+                f"s.bind((\"{source}\", 0)); [s.sendto(b\"{tag}\", (\"{target}\", 5555)) for _ in range(5)]'"
+            )
+        finally:
+            machine.succeed(f"ip addr del {source}/{mask} dev lo; {ip} route del {target}/{mask} dev eth1; {ip} neigh del {target} dev eth1 || true")
 
 
     with state_dump_on_failure([gate], extra=["bpftool net show", "clan-source-filter hits", "journalctl -b -u clan-guard-verifier -u clan-source-filter --no-pager | tail -n 40"]):
@@ -231,6 +256,28 @@ in {
             send(inside, "10.77.0.5", address(gate, 4, "eth1"), "real4")
             fact("G13 the inside link is not filtered: its own address arrives", arrived("real4") == 5, f"{arrived('real4')} of 5")
 
+        with subtest("DP-S1: an outside sender cannot claim one of gate's own addresses"):
+            # Cilium names such a source `host`, which a pod guard admits
+            # (review 2026-12-08 R2). The filter asks the FIB: gate's own
+            # addresses are in no deny set.
+            mac = gate.succeed("cat /sys/class/net/eth2/address").strip()
+            other4, other6 = address(gate, 4, "eth3"), address(gate, 6, "eth3")
+            own_before = hits("own")
+            send_on_link(outside, "10.78.0.7", other4, "ownctl4", mac)
+            send_on_link(outside, "fd78::7", other6, "ownctl6", mac)
+            control("G07 a foreign source sent the same way arrives (IPv4)", arrived("ownctl4") == 5, f"{arrived('ownctl4')} of 5")
+            control("G07 a foreign source sent the same way arrives (IPv6)", arrived("ownctl6") == 5, f"{arrived('ownctl6')} of 5")
+            # gate's own address on the link it arrives by, and one of
+            # another of its links
+            send_on_link(outside, gate4, other4, "own4", mac)
+            send_on_link(outside, gate6, other6, "own6", mac)
+            send_on_link(outside, address(gate, 4, "eth1"), other4, "ownin4", mac)
+            verdict("G07 gate's own address on eth2 as source does not arrive (IPv4)", arrived("own4") == 0, f"{arrived('own4')} of 5")
+            verdict("G07 gate's own address on eth2 as source does not arrive (IPv6)", arrived("own6") == 0, f"{arrived('own6')} of 5")
+            verdict("G07b gate's own address of another link as source does not arrive on eth2 (IPv4)", arrived("ownin4") == 0, f"{arrived('ownin4')} of 5")
+            counted = hits("own") - own_before
+            fact("G07 the filter counted them on eth2 (`hits`: '<link> <count> own')", counted == 15, f"{counted} of 15")
+
         with subtest("DP-S2: a link's own sources pass on that link only"):
             other4, other6 = address(gate, 4, "eth3"), address(gate, 6, "eth3")
             send(other, "10.77.0.5", other4, "home4")
@@ -245,14 +292,21 @@ in {
             send(outside, "10.77.0.6", gate4, "elsewhere4")
             verdict("G15 eth3's own range is refused on eth2 (IPv4)", arrived("elsewhere4") == 0, f"{arrived('elsewhere4')} of 5")
 
-        with subtest("DP-S5: a detached filter is back within seconds"):
+        with subtest("DP-S5: the filter is a pinned link; a detached filter is back within 2 s"):
             config = gate.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
+            pin = "/sys/fs/bpf/clan-source-filter"
+            observe("the filter's link", gate, f"bpftool link show pinned {pin}/links/eth2")
+            # a plain detach names no link: the kernel refuses it
+            gate.execute("bpftool net detach tcx_ingress dev eth2")
+            fact("G29 a plain detach (bpftool net detach) leaves the filter first", gate.execute(f"clan-source-filter check {config}")[0] == 0)
             # control: with the verifier stopped, a detached filter lets the forged source in
             gate.succeed("systemctl stop clan-guard-verifier.service")
-            gate.succeed("bpftool net detach tcx_ingress dev eth2")
+            gate.succeed(f"rm {pin}/links/eth2")
             gate.fail(f"clan-source-filter check {config}")
             send(outside, "10.77.0.5", gate4, "detached4")
             control("G14 without the filter the forged source arrives", arrived("detached4") == 5, f"{arrived('detached4')} of 5")
+            control("G19 without the filter the forged source arrives", arrived("detached4") == 5, f"{arrived('detached4')} of 5")
+            control("G26 without the filter the forged source arrives", arrived("detached4") == 5, f"{arrived('detached4')} of 5")
             gate.succeed("systemctl start clan-guard-verifier.service")
             back = seconds_until(gate, f"clan-source-filter check {config}", limit=10)
             fact("G14 the verifier attached the filter again", back is not None, f"after {back} s")
@@ -260,13 +314,33 @@ in {
             verdict("G14 a forged inside source does not arrive once the verifier runs", arrived("again4") == 0, f"{arrived('again4')} of 5")
             gate.succeed("journalctl -b -u clan-guard-verifier --no-pager | grep 'source filter attached again' >/dev/null")
             gate.fail("nft list table inet clan-lockdown")
+            # the steady state (review 2026-12-08 D6): the verifier runs
+            # all along; the link's pin is removed (the filter is
+            # detached), or the link is forced off its device and its pin
+            # stays (seen by the full check, every tenth round)
+            def steady(tag, breaker, bound):
+                """Break the attachment while the verifier runs: (seconds
+                until the filter is first again, forged packets that
+                arrived afterwards)."""
+                gate.succeed("sleep 3")
+                gate.succeed(f"clan-source-filter check {config}")
+                gate.succeed(breaker)
+                back = seconds_until(gate, f"clan-source-filter check {config}", limit=10, interval=0.1)
+                send(outside, "10.77.0.5", gate4, f"steady{tag}")
+                return back, arrived(f"steady{tag}")
+
+            back, forged = steady("G19", f"rm {pin}/links/eth2", 2)
+            verdict("G19 the pin removed while the verifier runs: the filter is first again within 2 s", back is not None and back <= 2, f"after {back} s")
+            verdict("G19 the pin removed: a forged inside source does not arrive afterwards", forged == 0, f"{forged} of 5")
+            back, forged = steady("G26", f"bpftool link detach pinned {pin}/links/eth2", 5)
+            verdict("G26 the link forced off (bpftool link detach) while the verifier runs: the filter is first again within 5 s", back is not None and back <= 5, f"after {back} s")
+            verdict("G26 the link forced off: a forged inside source does not arrive afterwards", forged == 0, f"{forged} of 5")
 
         with subtest("DP-S5: a filter that cannot be attached keeps gate locked (10 s sampled), then recovers"):
-            pin = "/sys/fs/bpf/clan-source-filter"
             since = gate.succeed("date +%s").strip()
             # apply cannot work: the pin dir moves aside and a dangling link takes its name
             gate.succeed(f"mv {pin} {pin}-aside && ln -s /nonexistent {pin}")
-            gate.succeed("bpftool net detach tcx_ingress dev eth2")
+            gate.succeed(f"bpftool link detach pinned {pin}-aside/links/eth2")
             gate.fail(f"clan-source-filter apply {config}")
             locked_after = seconds_until(gate, "nft list table inet clan-lockdown", limit=10)
             fact("G17 a filter that cannot be attached locks gate", locked_after is not None, f"after {locked_after} s")
@@ -291,7 +365,8 @@ in {
 
         with subtest("DP-S5: two applies at once both succeed and attach the filter once"):
             gate.succeed("systemctl stop clan-guard-verifier.service")
-            gate.succeed("bpftool net detach tcx_ingress dev eth2")
+            gate.succeed("clan-source-filter detach eth2")
+            gate.fail(f"clan-source-filter check {config}")
             codes = gate.succeed(
                 f"clan-source-filter apply {config} >/tmp/apply1.log 2>&1 & one=$!; "
                 f"clan-source-filter apply {config} >/tmp/apply2.log 2>&1 & two=$!; "
@@ -339,6 +414,26 @@ in {
                 fact(f"G21 {what}: SSH answers all the time", ssh_closed == 0, f"refused {ssh_closed} times")
                 gate.wait_until_succeeds("nft list table inet nixos-fw >/dev/null && nft list table inet clan-forward >/dev/null && ! nft list table inet clan-lockdown 2>/dev/null", timeout=30)
                 fact(f"G22 {what}: the guards are back and the lockdown is lifted", True)
+            # R7: a guard table emptied or changed in place is a guard that
+            # is gone. The digest check runs every tenth round (3 s).
+            since = gate.succeed("date +%s").strip()
+            gate.succeed("nft flush table inet clan-forward")
+            refilled = seconds_until(gate, "nft list chain inet clan-forward forward | grep 'pair inside-outside' >/dev/null && ! nft list table inet clan-lockdown", limit=30)
+            journal = gate.succeed(f"journalctl -u clan-guard-verifier --since @{since} --no-pager")
+            verdict("G25 the forward table flushed in place: gate locks down and the table is refilled", refilled is not None and "inet clan-forward changed): lockdown loaded" in journal, f"refilled and lifted after {refilled} s; " + " | ".join(journal.strip().splitlines()[-3:]))
+            fact("G25 the lockdown is lifted once the table holds again", "lockdown lifted" in journal)
+            # a rule added in place that opens the closed port
+            opened, ssh_closed = window("nft add rule inet nixos-fw input-allow tcp dport 9000 accept")
+            gate.wait_until_succeeds("! nft list chain inet nixos-fw input-allow | grep 'dport 9000' >/dev/null && ! nft list table inet clan-lockdown", timeout=30)
+            control("G27 the added rule opened the closed port", opened >= 1, f"open {opened} times")
+            verdict("G27 a rule added in place: the closed port opens for under five seconds and the rule goes", opened <= 20, f"open {opened} times")
+            fact("G21 a rule added in place: SSH answers all the time", ssh_closed == 0, f"refused {ssh_closed} times")
+            # control: a table left alone is not reloaded (12 s: four
+            # digest checks)
+            since = gate.succeed("date +%s").strip()
+            gate.succeed("sleep 12")
+            quiet = gate.succeed(f"journalctl -u clan-guard-verifier -u nftables --since @{since} --no-pager | grep -E 'lockdown loaded|Reload' || true").strip()
+            control("G25 a guard table left alone is not reloaded and gate is not locked down", quiet == "" and gate.execute("nft list table inet clan-lockdown")[0] != 0, quiet or "quiet")
             fact("G23 sshd was never restarted", gate.succeed("systemctl show -p MainPID --value sshd.service").strip() == sshd)
             gate.succeed("journalctl -b -u clan-guard-verifier --no-pager | grep 'lockdown loaded' >/dev/null")
             # the forwarding of the declared pair works again

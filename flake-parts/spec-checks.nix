@@ -13,6 +13,7 @@
     checks.version-gate = let
       # the package set the services run: nixpkgs with the org overlays
       orgPkgs = pkgs.appendOverlays [inputs.org-pkgs.overlays.default];
+      minor = lib.replaceStrings ["."] ["_"] inputs.org-pkgs.lib.versions.defaultMinor;
       pins = {
         "Linux" = orgPkgs.linuxPackages.kernel.version;
         "IfState" = orgPkgs.ifstate.version;
@@ -21,8 +22,9 @@
         "nftables" = orgPkgs.nftables.version;
         "Jool" = orgPkgs.linuxPackages.jool.version;
         "Cilium" = inputs.org-pkgs.lib.cilium.default;
-        "k3s" = orgPkgs.k3s.version;
-        "rke2" = orgPkgs.rke2.version;
+        # the minor the services run by default (R10)
+        "k3s" = orgPkgs."k3s_${minor}".version;
+        "rke2" = orgPkgs."rke2_${minor}".version;
         "CoreDNS" = orgPkgs.coredns.version;
         "CoreRAD" = orgPkgs.corerad.version;
         "kea" = orgPkgs.kea.version;

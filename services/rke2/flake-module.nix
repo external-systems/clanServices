@@ -76,16 +76,8 @@ in rec {
     };
     # The state beacon and the init decider (D78): the same three
     # servers as rke2-ha; a wiped init server refuses, then rejoins.
-    # The hardening profile (D78): the join cluster with profile = "cis".
-    rke2-cis = {
-      imports = [./tests/vm/cis.nix];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
-        };
-    };
+    # The hardening profile (D78) runs in rke2-v6only: the join cluster
+    # with profile = "cis" (lib/gateway/flake-module.nix).
     rke2-decider = {
       imports = [./tests/vm/decider.nix];
       inherit clan;
@@ -101,10 +93,9 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
-    rke2-clustermesh = {
-      imports = [./tests/vm/clustermesh.nix];
-      inherit clan;
-    };
+    # ClusterMesh on three clusters: selective peers,
+    # placement, ETP Local, Hubble (the former rke2-clustermesh
+    # folded in).
     rke2-clustermesh-selective = {
       imports = [./tests/vm/clustermesh-selective.nix];
       inherit clan;

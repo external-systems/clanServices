@@ -14,7 +14,7 @@ edition, with the numbered decisions `N1`–`N53`, is
 | Piece | Role |
 |---|---|
 | `netif` | The only network contract in the inventory, for every machine and mode. |
-| IfState 2.5.1 | Renders the network on routers, servers, and developer and kubernetes modes. |
+| IfState 2.5.x | Renders the network on routers, servers, and developer and kubernetes modes. |
 | NetworkManager | Renders plain wired links in desktop and gaming modes. Never runs beside IfState. |
 | iwd | Owns Wi-Fi in every mode. |
 | Ownership registry | Keeps IfState and NetworkManager away from what other software owns: Tailscale, iwd, Cilium, containers. |

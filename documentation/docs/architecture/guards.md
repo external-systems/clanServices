@@ -27,7 +27,16 @@ a pod, a cluster member or a fabric machine.
 - A tiny program sits first on every link that carries outside senders.
   It drops a packet whose source is an inside address, before Cilium
   or the firewall sees it.
+- It also drops a packet whose source is one of the node's own
+  addresses. Cilium would take such a packet for the node itself, and a
+  pod that admits its node would admit it. The filter asks the kernel's
+  routing table, so an address that DHCP gave a minute ago is covered
+  too. `clan-source-filter hits` shows these drops per link, as
+  `<link> <count> own`.
 - It works the same on an Ethernet link and on a WireGuard link.
+- It is attached by a pinned link (`/sys/fs/bpf/clan-source-filter/links/<link>`).
+  A plain `bpftool net detach` cannot take it off. A test takes it off
+  with `clan-source-filter detach <link>`.
 - A link may have its own allow list: a router's zone sends from its
   own range on its own link, and nowhere else.
 - A link may also take only some destinations (its admit list). An
@@ -42,9 +51,14 @@ a pod, a cluster member or a fabric machine.
 ## The verifier
 
 A firewall table can go missing: someone stops nftables, flushes the
-rules or deletes a table. Without it the ports behind it would be open.
+rules or deletes a table. It can also be emptied or changed in place:
+`nft flush table`, a deleted or an added rule. Without it the ports
+behind it would be open.
 
 - A loop checks three times a second that every guard table is there.
+  Every three seconds it also compares each table's rules with what the
+  firewall loaded last (a digest that nftables records after every
+  load). A table that differs counts as missing.
 - If one is missing, it loads a lockdown table at once: only SSH,
   loopback and ICMPv6 pass. Then it reloads the firewall and lifts the
   lockdown when everything is back. This takes about a second, and the
@@ -53,8 +67,9 @@ rules or deletes a table. Without it the ports behind it would be open.
 - SSH is never closed and sshd is never restarted, so a deploy can
   always get in. The SSH ports are sshd's own; there is no option for
   them.
-- If the source filter is detached, the loop attaches it again within a
-  second.
+- If the source filter is detached, the loop attaches it again within
+  two seconds. It does this in the background, so the tables are still
+  checked meanwhile.
 - If the filter cannot be attached, the machine stays locked until it
   can. Then the loop lifts the lockdown.
 
@@ -70,11 +85,18 @@ rules or deletes a table. Without it the ports behind it would be open.
 ## What is proven
 
 The suite `guards` runs the three guards on one machine with no service
-around them: declared pairs only, no forged inside address, the filter
-back after a detach, a lockdown that holds while the filter cannot be
-attached, two filter runs at once, and a port that stays closed while
-nftables is stopped, flushed or missing a table. The hostile suites of each service
+around them: declared pairs only, no forged inside address and none of
+the machine's own addresses from outside, the filter back within two
+seconds after a detach, a lockdown that holds while the filter cannot be
+attached, two filter runs at once, a port that stays closed while
+nftables is stopped, flushed or missing a table, and a table flushed or
+changed in place that is put back. The hostile suites of each service
 prove the same on a real cluster, fabric, router and gateway.
+
+Docker and Podman containers may reach out by themselves. Tailscale
+routing, libvirt, Incus and NixOS containers get a link group and a
+warning at build time until you add a pair for them, for example
+`{ from = "libvirt"; to = "anywhere"; }`.
 
 Contract clauses: DP-H1, DP-H3, DP-S1, DP-S5, DP-K9
 ([data plane contract](data-plane-contract.md)). The agent-facing spec

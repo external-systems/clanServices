@@ -416,8 +416,9 @@ in {
                 if "relayed: no state" in line and "# handle " in line:
                     rules.append((chain, line.split("# handle ")[1].strip()))
             assert rules, "spine-a has no relay rule"
-            for chain, handle in rules:
-                spine_a.succeed(f"nft delete rule inet routed-fabric-fleet {chain} handle {handle}")
+            # a change on purpose: recorded at once, or the verifier puts
+            # the table back (R7)
+            spine_a.succeed(" && ".join(f"nft delete rule inet routed-fabric-fleet {chain} handle {handle}" for chain, handle in rules) + " && clan-guard-digest record")
             before = tracked()
             relay_flood(22000)
             without = tracked() - before

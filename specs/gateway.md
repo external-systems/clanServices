@@ -69,7 +69,7 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G15 | proven | CoreRAD sends router advertisements: every /64 on the link, RDNSS, DNSSL, PREF64. It does not react to a prefix change (G22 does). | `router` `ROUTER_RA_OK` |
 | G16 | planned (later: an office site with two carriers; owner, 2026-11-30) | Two WANs on one router: failover changes one nft rule, no route. Locked criteria: move only when every target fails for several rounds, move back after minutes, zero moves at 30 % loss. The deleted fixture suite `gateway-dual-wan` (git keeps it) did not meet them. | none |
 | G17 | planned (later: an office site with two carriers; owner, 2026-11-30) | Several routers on one site (VRRP, kea HA; WAN modes `dhcp` and `bgp`). Design only, after G16. | none |
-| G18 | planned | Metrics: expose on the fabric address, never host. Built: CoreDNS on `[::1]:9153`, CoreRAD on `[::1]:9430`, stable rule comments, `health.json`. | none |
+| G18 | built | Metrics: exposed on the fabric address, never a zone or the WAN. CoreDNS (9153) and CoreRAD (9430) serve on `clanServices.gateway.router.metricsAddress`: `::1` by default, the fabric loopback when the machine is a `monitoring` target, whose server then scrapes them (review 2026-12-08, R33). The NAT64 health state (`health.json`) reaches Prometheus through the monitoring target's clan state probe (`clan_nat64_*`, `specs/host-services.md` §9.7). Stable rule comments. | nix-unit `test_hookStaticAndPods` (the hook's settings); no suite boots a monitored router |
 | G19 | planned | Flow records and capture are a later slice. | none |
 | G20 | proven (`translated`) | A public service prefix: one /64 of the delegation (`servicePrefix.subnet`) is rewritten to a stable /64 (`servicePrefix.stable`), host part kept. `expose` lists the pinholes; the WAN reaches nothing else there. A LAN host that calls a public service address is answered through the router (hairpin). Planned: `literal` mode. | `router` (G20 phase, `ROUTER_HOOK_OK`) |
 | G21 | deleted (owner, 2026-11-30) | Owned address space is announced by a `routed-fabric` border only. Neither service renders a BGP session. Design only. | none |
@@ -78,7 +78,7 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G24 | proven | The health beacon: a CoreDNS that serves `ipv4only.arpa` only, started and stopped by the gateway's health check, reachable by declared clients only. An answer is proof only for that gateway's own /96. Address: superseded by G33. | `nat-gateway` `NAT_GATEWAY_FOREIGN_PREFIX_OK`; `nat-gateway-withdraw` |
 | G25 | proven | Ownership by link. The router's table judges a packet only when it enters or leaves by a router link (WAN or zone link). The NixOS firewall stays on (eval assertion); on a router link a packet passes both. Crossing to unzoned links is named: `zones.<z>.fabric`, `zones.<z>.hostPorts`, `wanPorts`. A zone link is never a Cilium device (eval refusal in k3s, rke2). | `router-kube` `ROUTER_KUBE_OK`; nix-unit `test_ownLinksOnly`, `test_node` |
 | G26 | proven | Each translator namespace has a default-deny table `inet guard`, loaded by the Jool unit before an instance exists. Forwarding is off there. `pool6` (gateway) and the CLAT address (client) are `unreachable` routes there. The health check reads the guard; a gateway that cannot load it withdraws its beacon. | `nat-gateway` `NAT_GATEWAY_GUARD_RESTARTS_OK`; `nat-gateway-hostile` N06, N07, N10, N11, C06, N17 |
-| G27 | proven | Policy before translation. `inet nat64` refuses, while the packet is IPv6: a destination outside `pool6`, an undeclared source, a protocol or ICMPv6 type without an IPv4 twin, a private embedded IPv4. It checks what comes back out. Eval asserts `newFlowsBurst + newFlows x 300 <= 64 436` for every limit. Jool's timeouts are pinned. | `nat-gateway-hostile` N05, N08, N09, N12 to N16; `nat-gateway-kube`; nix-unit `test_limitBound` |
+| G27 | proven | Policy before translation. `inet nat64` refuses, while the packet is IPv6: a destination outside `pool6`, an undeclared source, a protocol or ICMPv6 type without an IPv4 twin, a private embedded IPv4. It checks what comes back out. The bound on one source is G43. Jool's timeouts are pinned. | `nat-gateway-hostile` N05, N08, N09, N12 to N16; `nat-gateway-kube`; nix-unit `test_limitBound` |
 | G28 | proven | A CLAT host forwards IPv6 for its CLAT only (table `inet clat`), and between links a service declares in `clan.networkFacts.forwardLinks` or `clanServices.gateway.clat.forwardLinks` (O7). | `nat-gateway-hostile` C01 to C04, C07, C08; `k3s-clat` |
 | G29 | proven | The router's two firewalls render from one value (`offered`, per link). ICMP is accepted by type; echo over 20/s (burst 40) is dropped ahead of connection tracking. A router needs a zone. The service /64 alone runs the hook. `ifstate.service` is after `nftables.service`. | `router` R17, R19, R20; nix-unit `test_bothFirewallsAgree`, `test_wanPortsBothFirewalls`, `test_noZones` |
 | G30 | proven | The prefix hook takes a delegation only when it is global unicast, a /32 to a /64, overlaps none of the router's own prefixes; at most 8. The hook runs in a sandbox. | `router` R18; nix-unit `test_hookSandboxed` |
@@ -93,6 +93,8 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G39 | proven | A router cannot lock out its own deploy path (DP-G7, Q5). A zone's `ssh` opens `services.openssh.ports`. The link that holds a declared deploy address must offer every sshd port: eval error. A deploy address that is no static address of the machine (a name, a DHCP address) needs `deployZone`: a zone, the WAN zone, or `"unzoned"`. clan's default host name is no declared address. | `router` `ROUTER_DEPLOY_PATH_OK`; nix-unit `test_deployPath` (9 cases) |
 | G40 | proven | A forged router advertisement on the WAN moves no zone address (DP-G8). A WAN with a DHCPv6 address takes no prefix from an advertisement (`accept_ra_pinfo = 0`, `autoconf = 0`). On every WAN that listens to advertisements the zones' static IPv6 prefixes are looked up in table 250 ahead of `main`. | `router` R25 |
 | G41 | proven | A zone host sends only with a source that is routed back to its zone link (DP-S2): `fib saddr . iif oif missing` drops in prerouting raw, ahead of connection tracking. Exempt: the unspecified address. On a router that is a kube node the shared source filter allows a fabric zone's own networks on that zone's link. | `router` R26, R13, R14 |
+| G43 | built | One source /64 cannot fill pool4 with any protocol (DP-G2, I7; owner, 2026-12-08). Rate limits bound new flows, not held ones: an idle TCP flow kept a port for Jool's 2 h. Now: a cap on the open flows of each source /64 and limit, every protocol together (`connections`, `ct count` in `inet nat64`, counters `nat64-conns-*`); Jool's `tcp-est-timeout` 30 min, `tcp-trans-timeout` 4 min; conntrack keeps a translated flow at least as long as Jool keeps its mapping, on both legs (ct timeout objects `jool6-*`, `jool4-*`: TCP established 34 min, UDP 5 min; ICMP 60 s by sysctl), so the count never misses a held port and a flow Jool dropped leaves the table. Eval bound: `connections + newFlowsBurst + newFlows x 240 <= 64 336` (a closed TCP flow leaves the count at once, Jool holds its port 240 s). `nf_conntrack_max` 524 288 (eval floor: 2 legs x 3 protocols x 64 436 = 386 616), hash 131 072. | `nat-gateway-hostile` N21; nix-unit `test_limitBound`, `test_trustedBound`, `test_connectionCap`, `test_conntrackFloor`, `test_joolGlobals` |
+| G44 | built | The prefix hook knows the zones' other prefixes (review 2026-12-08, E4, E5). (a) A zone's static global IPv6 prefix (inside `2000::/3`) is the router's own: its hosts reach the WAN with it beside the delegation. Both egress checks allow the set `static` (the zone source check already proved the source is at home on its link). Before, the first zone with a delegated /64 cut every static global zone off the WAN. (b) DP-K7 on a router that is a kube node: the delegated /64 of each zone without `fabric = true` (current and retired prefix) is the set `off_limits` in `netdev router_src`; chain `pods`, a netdev egress hook on those zone links, drops a packet from the node's own IPv6 pod CIDRs (kube network facts) to it (`pods off limits`), whatever path brought it to the link. Static zone networks stay in the eval-time `offLimits` export. | (a) `router` `ROUTER_STATIC_GLOBAL_OK`; (a, b) `checks.router-prefix`; nix-unit `test_hookStaticAndPods`. (b) has no suite: whether a local pod's packet reaches a zone link past netfilter, and whether the netdev egress hook sees a packet Cilium redirected, needs a probe in `router-kube` with a delegation |
 | G42 | proven (k3s) | On a router that is a kube node the links of the zones with `fabric = true` are Cilium devices (DP-K23): Cilium serves a LoadBalancer address only on its devices. The router export names `fabricZones` and `offLimits` (the networks of the other zones, DP-K7). | `router-kube` `ROUTER_KUBE_GUEST_LB_OK` |
 
 ### 2.1 Other id families that code or suites cite
@@ -121,11 +123,12 @@ I-ids are the invariants of §7. Verdict ids `N..`, `C..`, `R..` are in §8.3.
 | Inside link | `jool1`: `192.0.0.2/30`, `fd64::2/64` |
 | Jool instance | `default`, NAT64, netfilter mode, `--pool6 <pool6>` |
 | pool4 | `192.0.0.2 1100-65535` for TCP and UDP: 64 436 ports each. ICMP: `1100-65435` for the clients and, by mark 100, `65436-65535` for the health check (G35) |
-| Jool globals, set at every start | `udp-timeout 5 min`, `icmp-timeout 1 min`, `address-dependent-filtering`, `drop-externally-initiated-tcp` |
+| Jool globals, set at every start | `udp-timeout 5 min`, `icmp-timeout 1 min`, `tcp-est-timeout 30 min`, `tcp-trans-timeout 4 min` (G43), `address-dependent-filtering`, `drop-externally-initiated-tcp` |
 | Host route | `<pool6> via fd64::2` |
 | Namespace routes | defaults via the host; `<pool6>` `unreachable` |
 | Namespace sysctls | forwarding 0 (both families); `ip_local_port_range = 1024 1099` |
 | Host | forwarding 1 (both families), `filterForward = true`, masquerade `jool0` to the uplinks |
+| Host conntrack (G43) | `nf_conntrack` loaded at boot, hash 131 072, `nf_conntrack_max` 524 288 (eval floor); ICMP and ICMPv6 entries 60 s; translated TCP and UDP flows get the ct timeout objects of `inet nat64` on both legs |
 
 Unit `nat64-jool` (oneshot, `Restart=on-failure`, 5 s; `After` and
 `PartOf` `ifstate.service`, never `Wants` or `Requires`), in order:
@@ -161,11 +164,13 @@ does not hold exactly the one range; the Jool globals.
 | | L4 other than TCP, UDP, ICMPv6 (admin-prohibited) | `nat64-protocol` |
 | | ICMPv6 type without an IPv4 twin | `nat64-icmp-type` |
 | | embedded IPv4 in `private6` (admin-prohibited) | `nat64-private` |
-| | the meters (§3.4) | `nat64-flows-*`, `nat64-packets-*` |
+| | the meters and the cap on open flows (§3.4) | `nat64-flows-*`, `nat64-conns-*`, `nat64-packets-*` |
+| | a passed new TCP or UDP flow gets Jool's lifetime (G43) | |
 | `from_translator` (from `jool0`) | back to declared clients only | `nat64-return-undeclared` |
 | | IPv6 source must be `pool6`; IPv4 source must be `192.0.0.2` | `nat64-return-source`, `nat64-pool4-source` |
 | | IPv4 out through an uplink only | `nat64-not-uplink` |
 | | second layer, reads 0 | `nat64-private-post` |
+| | a new IPv4 TCP or UDP flow gets Jool's lifetime (G43) | |
 | `input` | a beacon query from a source outside the /64 of every declared source (G36) | `beacon-undeclared` |
 | | IPv4 from `jool0` (the translator is no way into the gateway) | `nat64-host` |
 | | other IPv6 from `jool0` (answers to health pings and ND pass) | `nat64-host6` |
@@ -185,20 +190,27 @@ does not hold exactly the one range; the Jool globals.
 
 ### 3.4 Rate limits
 
-| Tier | New flows per source /64 | Packets per source /64 |
-|---|---|---|
-| `default` | 50/s, burst 200 | 20 000/s, burst 40 000 |
-| `trusted` | 200/s, burst 4 000 | 200 000/s, burst 400 000 |
+| Tier | New flows per source /64 | Open flows per source /64 | Packets per source /64 |
+|---|---|---|---|
+| `default` | 50/s, burst 200 | 4 096 | 20 000/s, burst 40 000 |
+| `trusted` | 200/s, burst 4 000 | 8 192 | 200 000/s, burst 400 000 |
 
 - A member of a kube cluster defaults to `trusted` (read from the
   `kube_cluster` exports). The tier is a source address, not a
   credential.
 - A meter holds one entry per source /64. A full meter refuses a new
   source (`nat64-*-full`). Replies are not limited.
+- Open flows (G43): `ct count` per source /64, every protocol together.
+  A flow counts while conntrack holds it and is not closed (TCP
+  `TIME_WAIT` and `CLOSE` leave the count).
 - A client with a limit of its own gets its own meters, ahead of the
   tiers. Its sources may overlap no other tier or client (eval).
-- Bound (I7, eval): `newFlowsBurst + newFlows x 300 s <= 64 336` (the clients' ICMP ids, the smallest range), so one
-  source /64 cannot fill pool4 alone.
+- Bound (I7, eval, G43): `connections + newFlowsBurst + newFlows x 240 s
+  <= 64 336` (the clients' ICMP ids, the smallest range): the open
+  flows, plus the TCP flows that closed but whose port Jool holds for its
+  transitory 240 s. So one source /64 cannot fill pool4 alone, with any
+  protocol. Several sources together can: that is the size of one pool4
+  address, not a limit.
 
 ### 3.5 Health, beacon, failover
 
@@ -214,9 +226,14 @@ does not hold exactly the one range; the Jool globals.
 - A restart of the check alone resumes an `up` state younger than 60 s;
   a reboot starts cold. A missing guard is logged once and the Jool unit
   restarted, at most once a minute.
-- Every 10 rounds it reads pool4 use per protocol into
-  `/run/nat64-gateway/health.json` and logs a change of band (50, 80,
-  95 %). A full pool4 never withdraws the beacon.
+- Every 10 rounds it reads pool4's ranges and Jool's counters
+  (`JSTAT_BIB_ENTRIES`, `JSTAT_SESSIONS`; never a dump of the BIB
+  tables, which is slowest near a full pool) into
+  `/run/nat64-gateway/health.json`: `ports` per protocol, `held`,
+  `sessions`, `percent`. The counter is for every protocol together, so
+  `percent` is `held` against the smallest protocol's ports: an upper
+  bound for each protocol. It logs a change of band (50, 80, 95 %) and a
+  read that fails. A full pool4 never withdraws the beacon.
 - `nat64-beacon` (CoreDNS, `DynamicUser`, no capability) is `BindsTo`
   the health check. It serves `ipv4only.arpa` only, on `[fd64::1]:5364`.
 - Eval refuses: fewer than 3 targets, a private target, a `pool6` that
@@ -313,8 +330,8 @@ Every export carries `schemaVersion = 1`. The router's exports are in §5.3.
 | Table | Owner | Content |
 |---|---|---|
 | `inet router` | `nftables.service` | NAT44 to the WAN; chain `wan` (raw): a WAN source inside the router's own networks, loopback or multicast is dropped (`WAN spoofed source`); `input` and `forward` with `policy drop`, for router links only |
-| `inet router_svc` | the prefix hook | the service rewrite (G20), the hairpin, the set `delegated`, a WAN source inside the delegation dropped |
-| `netdev router_src` | the prefix hook | on LAN ingress: IPv6 to the WAN from a source outside `delegated` is rejected (`policy-fail`) |
+| `inet router_svc` | the prefix hook | the service rewrite (G20), the hairpin, the sets `delegated` and `static` (G44), a WAN source inside the delegation dropped; forwarded IPv6 to the WAN from a source outside both sets is rejected |
+| `netdev router_src` | the prefix hook | on LAN ingress: IPv6 to the WAN from a source outside `delegated` and `static` is rejected (`policy-fail`); on a kube node, egress on the zone links without `fabric`: a pod source to `off_limits` is dropped (`pods off limits`, G44) |
 | NixOS firewall | `nftables.service` | per router link exactly the `offered` ports; reverse path filter off by default |
 
 `inet router` `input`, in order: not a router link: accept; echo over
@@ -366,10 +383,10 @@ joins Cilium's `devices` and a zone link never does (D71).
   name, plus one (a collision fails eval). Leases persist.
 - CoreDNS: only when a zone has an address. One `bind` per zone
   address; `hosts` records, a hosts-file blocklist, `forward` (TLS with
-  `tlsServerName`), `cache 30`, metrics on `[::1]:9153`.
+  `tlsServerName`), `cache 30`, metrics on `metricsAddress` port 9153 (`[::1]`, or the fabric loopback on a monitoring target, G18).
 - CoreRAD: only with a zone that takes a delegated /64. Its config is
   the hook's runtime file `/run/router/corerad.toml`. Lifetimes:
-  preferred 45 min, valid 90 min. Metrics on `[::1]:9430`.
+  preferred 45 min, valid 90 min. Metrics on `metricsAddress` port 9430 (G18).
 
 ### 5.5 The prefix hook (`router-prefix.py`, unit `router-prefix`)
 
@@ -379,6 +396,10 @@ joins Cilium's `devices` and a zone link never does (D71).
 - Input (G30): a word is kept only when it is inside `2000::/3`, a /32
   to a /64 and overlaps none of the router's own static IPv6 prefixes.
   At most 8. Each refusal is one journal line.
+- Its settings also hold the zones' static global prefixes, whether
+  each advertised zone is a fabric zone, and the node's own IPv6 pod
+  CIDRs (G44). The tables are rendered by one pure function (`render`),
+  which `checks.router-prefix` runs on a sample.
 - File contract (G31): prefixes = the delegation; empty = lost; absent
   = no answer since boot (kept for 120 s of uptime, then believed).
 - On a change it: writes CoreRAD's config with the old prefix
@@ -405,7 +426,7 @@ joins Cilium's `devices` and a zone link never does (D71).
 | gateway | `health.quorum` | 2 | Targets that must answer in a round |
 | gateway | `health.down` | 30 | Withdrawn when this many of the last 2 x `down` rounds are bad |
 | gateway | `health.up` | 120 | Back when the last `up` rounds hold at most 5 % bad |
-| gateway | `limits.{default,trusted}.{newFlows,newFlowsBurst,packets,packetsBurst}` | §3.4 | Per tier. Set for the instance (`roles.gateway.settings`) or per gateway |
+| gateway | `limits.{default,trusted}.{newFlows,newFlowsBurst,packets,packetsBurst,connections}` | §3.4 | Per tier. Set for the instance (`roles.gateway.settings`) or per gateway |
 | client | `clat.address` | required | The CLAT's own IPv6 address, from the machine's /64 |
 | client | `clat.mtu` | `null` | `null`: the smallest uplink MTU less 20 |
 | client | `uplinkZone` | `"wan"` | Its static IPv6 addresses join the allowlist |
@@ -413,7 +434,7 @@ joins Cilium's `devices` and a zone link never does (D71).
 | client | `sources` | `[]` | More IPv6 sources for the allowlist (a SLAAC address) |
 | client | `provider.pool6` | null | A provider's NAT64 prefix. The CLAT runs on it and follows no gateway; the instance needs no gateway then (G37) |
 | client | `tier` | `null` | `null`: `trusted` for a kube member, else `default` |
-| client | `limits.{newFlows,newFlowsBurst,packets,packetsBurst}` | `null` | This client's own number on every gateway |
+| client | `limits.{newFlows,newFlowsBurst,packets,packetsBurst,connections}` | `null` | This client's own number on every gateway |
 
 Machine options (not role settings): `clanServices.gateway.clat.forwardLinks`
 (`[]`), `clanServices.gateway.clat.followAfter` (60),
@@ -468,7 +489,7 @@ Testable invariants:
 | I4 | Only translated packets leave the namespace (plus ND, Jool's ICMP errors) | N17 |
 | I5 | The translator is no way into the gateway itself | `nat-gateway` (`nat64-host`), N02 |
 | I6 | Translated IPv4 leaves through an uplink only, masqueraded | N14 |
-| I7 | One source /64 cannot exhaust pool4 (eval bound) | nix-unit `test_limitBound`, `test_trustedBound` |
+| I7 | One source /64 cannot exhaust pool4 with any protocol: a cap on its open flows and an eval bound (G43) | N21; nix-unit `test_limitBound`, `test_trustedBound`, `test_connectionCap` |
 | I8 | A full pool4 never withdraws the beacon and never loops a packet | N16 (UDP), N20 (ICMP: the check has its own ids, G35) |
 | I9 | A gateway is advertised only while its rounds are good and the guard is loaded | N11; `nat-gateway-withdraw` |
 | I10 | A restart of `nftables`, an IfState apply or a restart of `nat64-jool` leaves no moment without I1 to I5. Both namespaces are born with their guard (G34) | `NAT_GATEWAY_GUARD_RESTARTS_OK`; nix-unit `test_bornGuarded` |
@@ -524,6 +545,7 @@ Fixtures (`lib/gateway/tests/vm/`) prove a mechanism, not service code.
 | N10, N11 | | No Jool instance, or no guard: nothing is forwarded; a gateway without its guard withdraws |
 | N12 to N15 | | ND and MLD towards `pool6`, forged ICMPv6 errors, the IPv4 side, fragments |
 | N16, N17 | | A full pool4 (UDP): each new flow crosses once, the beacon stays; after every attack the guards let nothing untranslated leave |
+| N21 | | A client that holds flows open stops at its cap (`capped`: 64; 100 held TCP flows); control: another client translates TCP through the same gateway meanwhile (G43) |
 | C01 to C04, C06, C07 | | Forged gateway sources, a rogue RA with PREF64, no CLAT instance |
 | C08 | | A second link behind a CLAT host is not reachable through it |
 | R01 to R08 | `router` (hostile phases) | The WAN finds no port, no resolver, no LAN host; no forged home-zone source passes. Each refusal moves a drop counter of the router; controls: the declared WAN port and the service pinhole are found by the same scan, the same ping and capture work on an allowed path |

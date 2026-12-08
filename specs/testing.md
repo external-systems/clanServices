@@ -18,21 +18,25 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 51 suites are registered (§4). `vm-test --list` prints them. Suites
-  that share a shape share one boot (D93).
+- 48 suites are registered (§4; `vm-test --list` prints them, and
+  this is the one place that counts them). Suites that share a shape
+  share one boot (D93).
 - Test vars are generated during evaluation. There is no update-vars
   step and nothing to commit.
 - k3s and rke2 suites that test one contract share a body in
   `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join` (run by
-  `<distro>-v6only`), `ha`, `data-plane`, `hostile`, `clustermesh`,
-  `selective`, `edge`). The files in `services/{k3s,rke2}/tests/vm/`
-  are thin wrappers. A distro difference is an explicit `distro` branch.
+  `<distro>-v6only`, with the FRR failure phases of `frr-failure.nix`
+  on k3s), `ha`, `data-plane`, `hostile`, `selective` (run by
+  `<distro>-clustermesh-selective`), `edge`). The files in
+  `services/{k3s,rke2}/tests/vm/` are thin wrappers. A distro
+  difference is an explicit `distro` branch.
 - Shared fixtures are in `tests/`: `ifstate-vm.nix`, `ifstate-noop.nix`,
   `headscale-vm.nix`, `wifi-ap.nix`.
 - `tests/suite-lib.nix` is at the top of EVERY suite (`clan-tests.nix`
   puts it there; a suite never imports it): `observe`,
   `print_versions`, `seconds_until`, `holds_for`, `drops`,
-  `state_dump_on_failure`, `soft_checks`, and the verdict kernel (§3).
+  `state_dump_on_failure`, `soft_checks`, `scan_before_stop`, and the
+  verdict kernel (§3).
 - The HTTP test workload is go-httpbin, carried in the airgap set.
 
 ## 2. Rules for every suite
@@ -62,18 +66,32 @@ Mechanics:
   (DP-T7). It fails the suite when a daemon aborted on a machine that
   is up: a unit that dumped core or died of SIGABRT or SIGSEGV, an FRR
   assertion or an FRR daemon that crashed on a signal (watchfrr's
-  restart hides it from systemd), a distro `Unknown flag` line or Go
-  panic, a Cilium panic (container log lines carry the CRI prefix). A suite that
-  aborts a daemon on purpose calls `expect_daemon_abort(<pattern>)`.
-  It also fails when verdicts were collected and never judged.
+  restart hides it from systemd) or dumped core (`systemd-coredump`),
+  a distro `Unknown flag` line or Go panic, a Cilium panic or fatal
+  line (`level=fatal`; container log lines carry the CRI prefix). A
+  suite that aborts a daemon on purpose calls
+  `expect_daemon_abort(<pattern>)`. It also fails when verdicts were
+  collected and never judged.
+- The suite end reads only machines that are up, and only their
+  current boot. A suite calls `scan_before_stop(machine)` right before
+  every `shutdown()` or `crash()`; the suite end judges what it found.
 - A `soft_checks` block in which no check ran fails.
 - A run under `VM_PHASES` is PARTIAL, never a pass (DP-T3): the runner
   reads the `PHASE SKIPPED (` lines. A skipped subtest's body does not
   run at all, also when it holds a `try:` or a `finally:`. The body
-  starts on the line after its `with`.
+  starts on the line after its `with`. The kernel does not fail on what
+  a skipped phase holds (zero verdicts, an owed id that did not run, a
+  verdict whose control is in a skipped phase); a gap, a failed fact or
+  a dead control still fails.
+- Judge after polling, never after a fixed sleep: wait for the positive
+  side (the update received, the other Services addressed), then judge
+  the negative once.
 - Pipe into `grep PAT >/dev/null`. `vm-test --check` rejects
   `| grep -q`.
-- Every boot suite asserts both address families.
+- A verdict covers both address families where its clause promises
+  both; a verdict of one family names it in its key. Single-family
+  verdicts today: E10, E30, E32, E40, E60, E70 to E73 (edge), K80 to
+  K82, K75, K05, K06, K70, K23 (hostile and data-plane).
 - Suites are hermetic: no network, pinned artifacts.
 - A `proven` status in a spec names the suite, never a log file.
 
@@ -97,7 +115,8 @@ for every suite:
   An id may end in a lower-case variant (`K05o`). A control covers the
   verdicts that share an id with it, variants ignored.
 - `hostile_finish` fails on: zero verdicts, a gap, a failed fact, a
-  control that did not work, a verdict with no control.
+  control that did not work, a verdict with no control (a partial run:
+  see §2).
 - `tests/contract.nix` maps every id of every suite file to one clause
   (`DP-…`) or one decision row (D, N, G). `checks.contract` reads the
   suite files against it, without a boot: an id no clause names fails;
@@ -105,9 +124,13 @@ for every suite:
   `pendingControls`; an id there that has a control fails too. The
   suite passes the same list to `hostile_finish`.
 - A positive proof is a `fact`, never a `verdict` without a control.
-- A proof cell of the contract that cites a verdict id must cite one
-  that `tests/contract.nix` maps to that clause; a `proven` clause
-  needs a mapped verdict or a named check (`checks.contract`).
+- A proof cell of the contract that cites a verdict id (`K05`, `HT30`)
+  must cite one that `tests/contract.nix` maps to that clause; a cited
+  `*_OK` marker must be printed by a suite file; a `proven` clause
+  needs a mapped verdict or a named check, and a proof cell of a clause
+  with a `proven` part that names a suite cites an id or a marker, not
+  a phrase. A Today cell never waits for a run: a status is a word, the
+  run is the evidence (`checks.contract`).
 - A control proves its verdict only on the same source, destination
   and port (a review rule: the check cannot see paths).
 
@@ -134,22 +157,19 @@ for every suite:
 Source of this list: the `clanTests` registrations. A suite name is a
 `proven` reference only for what its row says.
 
-### 4.1 Kube (`services/k3s`, `services/rke2`): 21
+### 4.1 Kube (`services/k3s`, `services/rke2`)
 
 | Suite | Proves |
 | --- | --- |
 | `<distro>-single` | One server (a lone spine): bootstrap, the bundle applied and pruned, CoreDNS, an outside host refused; no cloud controller, flag or taint; the datapath check (BPF host routing, netkit, BBR); no Cilium encryption; Hubble Relay over the clan-vars TLS and the UI on its ClusterIP (D96); the guards keeper green |
 | `<distro>-ha` | Three servers, each through its own HAProxy: etcd quorum, the unclean loss of one server and its return, CoreDNS spread (D70); one bundle writer, every server restores guards from the copy, also with the writer down (D85) |
 | `<distro>-decider` | The same three servers: the init decider founds, refuses and rejoins (D78) |
-| `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, `admin` reaches all and `member` nothing, Service fronts by source, `hostPort` and status subresources, the guard copy, the source filter on a Cilium device, tokens with the CA pin, Pod Security, host services and scrape allowances, L7 rules through the node firewall and a forged proxy mark (D74, D76, D78, D85, D86, D88, DP-K27; `specs/host-services.md` §12) |
-| `<distro>-data-plane` | Native pod routes, multi-pool, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, iptables-nft and no kube-proxy rules, the `::1` session; no encapsulation inside a fabric link, a same-node flow stays on the node, no outside-to-outside forwarding |
-| `<distro>-clustermesh` | Full peering, the internal VIP at offset 79, cross-cluster pod routes, each Relay lists every node of the mesh (D96) |
-| `<distro>-clustermesh-selective` | A peers B, B peers C, A and C isolated on leaves: KVStoreMesh and global Services follow the edges; pods reach peered pods by address; for A and C a capture on the far node sees no ICMP or UDP packet (a peer's packets are the control) |
+| `<distro>-hostile` | The kube guard, the firewall matrix, pods refuse the outside, each fabric leaf's routes by access level (DP-F21), `admin` reaches all and `member` nothing, Service fronts by source, `hostPort` and status subresources, the guard copy, the source filter on a Cilium device, tokens with the CA pin, Pod Security, host services and scrape allowances, L7 rules through the node firewall and a forged proxy mark (D74, D76, D78, D85, D86, D88, DP-K27; `specs/host-services.md` §12) |
+| `<distro>-data-plane` | Native pod routes, multi-pool, ETP Local, `node-bgp` owner only, `shared-bgp` ECMP and withdrawal, iptables-nft and no kube-proxy rules, the `::1` session; no encapsulation inside a fabric link and no pod address on the underlay, the datapath check on every node, no outside-to-outside forwarding (both families, with the forward table off as the control) |
+| `<distro>-clustermesh-selective` | Three clusters (the former `<distro>-clustermesh-selective` folded in): A and C name B, B names both and has two nodes. The full-peering default is no longer booted (it cannot sit beside selective peers in one mesh group); nix-unit covers it. KVStoreMesh and global Services follow the edges; pods reach peered pods by address; for A and C a capture on the far node sees no ICMP or UDP packet (a peer's packets are the control); the apiserver placement (two replicas on B), the internal VIP at offset 79 over mTLS from every node, ETP Local withdraws and restores a node's next hop, a peer that is gone is seen not ready, each Relay lists the nodes of its cluster and its peers (D96) |
 | `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
 | `<distro>-edge` | Edge ECMP: entries over every node with a ready backend, the client address kept, replies by the holder, the border guard, the uplink opens nothing to a tunnel address, no state on the border, the MSS clamp, BFD loss (`specs/edge-ecmp.md` §10) |
-| `k3s-frr-failure` | A killed bgpd recovers; a rejected FRR config is refused at reload; a deploy reloads; a full restart (D72) |
 | `k3s-modes` | A cluster that exists in one netif mode only (N4) |
-| `rke2-cis` | `profile = "cis"` on one cluster: Pod Security, DNS, the audit log |
 
 Beside the areas: `suite-kernel`, the self-test of the verdict kernel
 and the suite end (one small machine; every dishonest shape must fail).
@@ -160,16 +180,17 @@ and the suite end (one small machine; every dishonest shape must fail).
 | `floating-ip` | The decider with the mock provider: lock, health, hysteresis, outages (DP-K22) |
 | `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24); tiers A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and API metrics with a certificate that lists nothing, no Alertmanager gossip (D97) |
 | `remote-builder` | Trust modes, own sshd per instance, hardening, the slice (DP-B1 to DP-B4) |
-| `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite |
+| `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite, also an abort read before a machine stopped; a partial run forgives only what a skipped phase holds |
+| `host-tuning` | Sysctls, preemption, per-link settings and CAKE on booted machines; a reapply keeps a claimed CAKE and clears an unclaimed one (DP-H4) |
 
-### 4.2 Fabric (`services/routed-fabric`): 2
+### 4.2 Fabric (`services/routed-fabric`)
 
 | Suite | Proves |
 | --- | --- |
 | `routed-fabric` | Two spines, three leaves on netif underlays: allocations, handshakes, BFD, RIB equals FIB, next-hop-self, no leaf transit, MTU, spine failure and restore, no-op reload; the hop bound (TTL matrix), per-flow ECMP, relay without conntrack, a path-checked drain, a deploy does not drain |
 | `hostile-fabric` | Link contracts and the guard (D73); no leaf transit, the reload loop, a route flood; fail closed: no guard table means FRR does not run, no BGP route, unreachable with a LAN default route, no start limit, a boot without the guard (D75) |
 
-### 4.3 netif and modes (`services/netif`, `services/modes`): 9
+### 4.3 netif and modes (`services/netif`, `services/modes`)
 
 Authority: `specs/netif.md`.
 
@@ -185,7 +206,7 @@ Authority: `specs/netif.md`.
 | `netif-modes` | NetworkManager mode and IfState mode on one machine; iwd owns Wi-Fi in both modes |
 | `netif-desktop` | A desktop specialisation |
 
-### 4.4 Gateway (`services/nat-gateway`, `services/router`, `lib/gateway`): 14
+### 4.4 Gateway (`services/nat-gateway`, `services/router`, `lib/gateway`)
 
 Authority: `specs/gateway.md` §5.
 
@@ -197,7 +218,7 @@ Authority: `specs/gateway.md` §5.
 | `router` | The router service: zones, WAN, prefix delegation; then hostile actors against it on the same boot |
 | `gateway-wan` | The WAN link: MAC override, VLAN 0 |
 | `netif-v6only` | A host with IPv6 only behind a provider's NAT64 |
-| `k3s-v6only`, `rke2-v6only` | A server and an agent on netif underlay links, IPv6 only: join through the local HAProxy, secrets by role, the link MTU, two machine classes (D67) |
+| `k3s-v6only`, `rke2-v6only` | A server and an agent on netif underlay links, IPv6 only: join through the local HAProxy, secrets by role, the link MTU, two machine classes (D67). rke2 runs `profile = "cis"` with its phases (Pod Security, DNS, the audit log; the former `rke2-v6only` (CIS profile)). k3s ends with the FRR failure phases: a killed bgpd recovers, a rejected FRR config is refused at reload, a deploy reloads, a full restart, the spine dies (D72; the former `k3s-v6only` (its FRR phases)) |
 | `k3s-clat`, `rke2-clat` | Pod IPv4 egress by CLAT; NodePorts on node addresses only (D69, D71) |
 | `nat-gateway-kube` | A gateway that is a kube node |
 | `router-kube` | A router that is a kube node; a fabric zone's host is `world` (H21, D79) |
@@ -211,7 +232,7 @@ All in `checks`, all without a VM.
 | `checks.treefmt` | Formatting and lint |
 | `checks.nix-unit` | The nix-unit tests |
 | `checks.coverage` | Every service has a nix-unit suite that runs tests; no test leaf is mistyped (DP-T4) |
-| `checks.contract` | Every clause has a proof and a status; a `proven` clause names a suite that exists and has a mapped verdict or a check; a verdict id cited in a proof cell is mapped to that clause; every verdict id has a clause; every verdict has a control or is listed as owing one (DP-T1). Runs its own self-test: eleven wrong trees must fail |
+| `checks.contract` | Every clause has a proof and a status; a `proven` clause names a suite that exists and has a mapped verdict or a check; a verdict id cited in a proof cell is mapped to that clause; every verdict id has a clause; every verdict has a control or is listed as owing one (DP-T1). A cited `*_OK` marker exists; a `proven` proof cell that names a suite cites an id or a marker; no Today cell waits for a run. Runs its own self-test: fifteen wrong trees must fail |
 | `checks.version-gate` | The versions table of `upstream-facts.md` equals the pins (DP-T6) |
 | `checks.lock-sync` | `flake.lock` and `devenv.lock` pin one nixpkgs |
 | `checks.spec-headings` | Section numbers of `SPEC.md` and `specs/*.md` ascend |

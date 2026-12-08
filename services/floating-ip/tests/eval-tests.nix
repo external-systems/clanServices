@@ -81,9 +81,10 @@ in {
       b1 = (unit base.b1).serviceConfig.Restart;
       notOnBackend = base.n3.systemd.services ? floating-ip-web-ip;
       credentials = map (entry: builtins.head (lib.splitString ":" entry)) (unit base.b1).serviceConfig.LoadCredential;
+      identity = lib.elem "kube-key:/var/lib/rancher/rke2/agent/client-kubelet.key" (unit base.b1).serviceConfig.LoadCredential;
       generator = base.b1.clan.core.vars.generators ? floating-ip-web-ip-credentials;
       shared = base.b1.clan.core.vars.generators.floating-ip-web-ip-credentials.share;
-      robot = map (entry: builtins.head (lib.splitString ":" entry)) (unit (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1).serviceConfig.LoadCredential;
+      robot = builtins.filter (name: !(lib.hasPrefix "kube" name)) (map (entry: builtins.head (lib.splitString ":" entry)) (unit (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1).serviceConfig.LoadCredential);
       # a deploy that moves the entry's anchor restarts the decider (it
       # holds the new anchor); one that changes nothing does not
       anchorRestarts = toString (unit base.b1).restartTriggers != toString (unit (with' {instances.edge.roles.border.settings.entries.web.slot = 9;}).b1).restartTriggers;
@@ -92,12 +93,91 @@ in {
     expected = {
       b1 = "always";
       notOnBackend = false;
-      credentials = ["token"];
+      # the node's identity (rke2 here) and the provider's token
+      credentials = ["kube-ca" "kube-cert" "kube-key" "kubeconfig" "token"];
+      identity = true;
       generator = true;
       shared = true;
       robot = ["password" "user"];
       anchorRestarts = true;
       sameStays = true;
+    };
+  };
+
+  # R34: the decider is a dynamic user with CAP_NET_ADMIN (the anchor)
+  # and CAP_NET_RAW (the gateway probe) only, sandboxed; the node's
+  # identity and the token are its unit credentials. A new kubelet
+  # certificate restarts it.
+  test_sandbox = let
+    config = (unit base.b1).serviceConfig;
+  in {
+    expr = {
+      dynamic = config.DynamicUser;
+      user = config ? User;
+      caps = config.CapabilityBoundingSet;
+      ambient = config.AmbientCapabilities;
+      vtysh = config.SupplementaryGroups;
+      inherit (config) NoNewPrivileges ProtectSystem ProtectHome PrivateTmp RestrictAddressFamilies SystemCallFilter;
+      watch = base.b1.systemd.paths.floating-ip-web-ip-identity.pathConfig.PathChanged;
+      ownKubeconfig = (with' {instances.web-ip.roles.candidate.settings.kubeconfig = "/etc/decider.kubeconfig";}).b1.systemd.paths ? floating-ip-web-ip-identity;
+    };
+    expected = {
+      dynamic = true;
+      user = false;
+      caps = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
+      ambient = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
+      vtysh = ["frrvty"];
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK"];
+      SystemCallFilter = ["@system-service"];
+      watch = ["/var/lib/rancher/rke2/agent/client-kubelet.crt" "/var/lib/rancher/rke2/agent/client-kubelet.key" "/var/lib/rancher/rke2/agent/server-ca.crt"];
+      ownKubeconfig = false;
+    };
+  };
+
+  # R15d, R16, R17: what the decider is told: the uplink and its
+  # gateway (health), the addresses (derived from the entry when not
+  # set), the provider record with this candidate's share of the budget.
+  test_config = let
+    # the config file's text, without building it
+    read = config: builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.head (unit config).restartTriggers).text);
+    plain = read base.b1;
+    robot = read (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1;
+    derived = read (with' {instances.web-ip.roles.candidate.settings.addresses = null;}).b1;
+  in {
+    expr = {
+      inherit (plain) uplink gateways stage;
+      provider = removeAttrs plain.provider ["command"];
+      robot = removeAttrs robot.provider ["command"];
+      inherit (derived) addresses;
+      kube = plain.kube_credentials;
+    };
+    expected = {
+      uplink = "uplink";
+      # the entry is IPv4 only
+      gateways = ["203.0.113.1"];
+      stage = ["edge-entry" "stage" "web"];
+      # two candidates share the instance's budget
+      provider = {
+        timeout = 30;
+        reads_per_hour = 600;
+        moves_per_hour = 60;
+      };
+      robot = {
+        timeout = 150;
+        reads_per_hour = 30;
+        moves_per_hour = 10;
+      };
+      addresses = ["198.51.100.10"];
+      kube = {
+        kubeconfig = "kubeconfig";
+        client-certificate = "kube-cert";
+        client-key = "kube-key";
+        certificate-authority = "kube-ca";
+      };
     };
   };
 
@@ -116,12 +196,40 @@ in {
       notBorder = failedAssertion (with' {instances.web-ip.roles.candidate.machines.n3.settings.target = "103";}).n3 "no border of an edge instance";
       notFloating = failedAssertion (with' {instances.web-ip.roles.candidate.settings.entry = "fixed";}).b1 "is no 'floating' entry";
       deadline = failedAssertion (with' {instances.web-ip.roles.candidate.settings.lease.renewDeadline = 20;}).b1 "renewDeadline";
+      # R16: a floating address outside the entry
+      outside = failedAssertion (with' {instances.web-ip.roles.candidate.settings.addresses = ["198.51.100.11"];}).b1 "lies outside the entry";
+      # R17: Robot needs a move timeout well over its 110 s switch
+      robotTimeout =
+        failedAssertion
+        (with' {
+          instances.web-ip.roles.candidate.settings.provider = {
+            kind = "hrobot";
+            timeout = 110;
+          };
+        }).b1 "Hetzner Robot switch";
+      robotDefault = failedAssertion (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1 "floating-ip/";
+      # R17: the holder's own reads exceed its share of the budget
+      verifyBudget =
+        failedAssertion
+        (with' {
+          instances.web-ip.roles.candidate.settings = {
+            provider = {
+              kind = "hrobot";
+              readsPerHour = 20;
+            };
+            verifyEvery = 60;
+          };
+        }).b1 "exceed a candidate's share";
       clean = failedAssertion base.b1 "floating-ip/";
     };
     expected = {
       notBorder = true;
       notFloating = true;
       deadline = true;
+      outside = true;
+      robotTimeout = true;
+      robotDefault = false;
+      verifyBudget = true;
       clean = false;
     };
   };

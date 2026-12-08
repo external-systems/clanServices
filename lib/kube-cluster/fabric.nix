@@ -21,6 +21,32 @@
   # 1404, with no ICMP error back). Never under the IPv6 minimum.
   podMtu = linkMtu: lib.max 1280 (linkMtu - 16);
 
+  # DP-F5, R1: the LoadBalancer routes the fabric carries for one
+  # cluster, per family. The kube service refuses fabric-delivered pools
+  # that hold more addresses (assertions.nix), so LB-IPAM can never give
+  # out more addresses than the fabric counted; the node's own Cilium
+  # session is limited from the same number (frr.nix routeLimit).
+  serviceRouteBudget = 1024;
+
+  # The addresses of a block, capped at `cap` (an IPv6 /64 would
+  # overflow an integer).
+  blockSize = cap: prefix: let
+    pow = n:
+      if n == 0
+      then 1
+      else 2 * pow (n - 1);
+    hostBits =
+      (
+        if lib.hasInfix ":" prefix
+        then 128
+        else 32
+      )
+      - lib.toInt (lib.last (lib.splitString "/" prefix));
+  in
+    if hostBits >= 30
+    then cap + 1
+    else lib.min (cap + 1) (pow hostBits);
+
   # DP-F5: the LoadBalancer routes a fabric session carries in one
   # family, counted per cluster: the addresses of each cluster's
   # fabric-delivered pools (`blocks`, one list per cluster) in its larger

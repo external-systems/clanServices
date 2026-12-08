@@ -19,7 +19,7 @@ never something clan renders.
   install/join for rke2, k3s, and (reserved) kubeadm `kubernetes`; cluster
   PKI with documented rotation runbooks; per-node HAProxy kubeapi HA with the
   join URL pointed at it; and one kubenix-rendered bootstrap bundle applied
-  at boot and on each deploy that changes it, via server-side apply on
+  at boot, on each deploy that changes it and every 5 minutes, via server-side apply on
   the first server. Every namespace enforces Pod Security `baseline`;
   the RKE2 CIS profile is opt-in. A read-only kubeconfig for AI agents
   is planned (D38).
@@ -36,14 +36,16 @@ never something clan renders.
 
 ## Day 2 is yours
 
-Clan never installs a GitOps controller. Every cluster is standalone
-today. Hub/spoke control domains (kubeconfigs, RBAC and API mirror
-Services that let a GitOps tool on a hub manage spokes) are planned
-(D43). After bootstrap, your GitOps adopts the
-identical published Cilium manifest set, so the first reconcile is a no-op
-by construction, and owns everything else: Envoy Gateway, cert-manager,
-external-dns, Sealed Secrets, storage, CCMs. The recipes are in the
-[Day-2 GitOps guide](guides/day-2-gitops.md).
+Clan never installs a GitOps controller. Every cluster is standalone.
+Cilium, its BGP and LB-IPAM objects and the guards stay Nix-owned for the
+cluster's whole life: the first server applies them and repairs drift
+every 5 minutes (D43). Your GitOps owns everything else: Envoy Gateway,
+cert-manager, external-dns, Sealed Secrets, storage, CSI drivers. The
+recipes are in the [Day-2 GitOps guide](guides/day-2-gitops.md).
+
+New here? [Your first fleet](guides/first-fleet.md) walks through one
+inventory end to end, and [Troubleshooting](reference/troubleshooting.md)
+is keyed by the messages the services print.
 
 ## What you also get
 
@@ -57,7 +59,7 @@ external-dns, Sealed Secrets, storage, CCMs. The recipes are in the
 ## For engineers
 
 The engineering version — thin distro services over a shared library, the
-bootstrap bundle and its GitOps handoff, the transport profiles and the
+bootstrap bundle and its one writer, the transport profiles and the
 FRR/native fabric, and the artifact flake — is in
 [Architecture → Overview](architecture/overview.md). The decisions a
 human must know are on the [Decisions](decisions/index.md) page. The

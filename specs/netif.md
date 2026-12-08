@@ -206,7 +206,7 @@ The manifest names only netif's own declarations (I5). A default route, gateway 
 |---|---|---|
 | `deploy` | the link that holds the address of `clan.core.networking.targetHost`. When the target is a name or a leased address, every link that owns a default route. | Proven on its own, always (DP-N1). It cannot be `exempt`: eval error (DP-N10). |
 | `required` | `guardRole = "required"` | Proven on its own, always. |
-| `watched` | the default | Judged before and after (DP-N2): a path that answered just before the change must answer after it. A path that was already down is not judged, and the log says so. At first boot every path is judged. |
+| `watched` | the default | Judged before and after (DP-N2): a path that answered just before the change must answer after it. A path that was already down is not judged, and the log says so. At a boot nothing is active, so the reference is the last good proof (R29): each committed run keeps what it proved per mode (`/var/lib/netif/guard/<mode>/proof.json`); at a boot a path the last good network had too, on a link whose configuration did not change (the manifest's per-link digest), is not judged, and a path that is new or on a changed link is judged unless it was down at the last commit. An unchanged bundle at a boot is `unchanged` (DP-N3). At the first boot of a mode (no proof yet) every path is judged. |
 | `exempt` | `guardRole = "exempt"` (a roaming link) | Not in the manifest. Nothing of it is tested. |
 
 A declared target has the role of its `interface`; without one it is watched. A target with `required = true` is judged in every run, like a required link.

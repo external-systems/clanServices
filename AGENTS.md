@@ -107,12 +107,12 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `config-clean.nix` (`test_configClean` of each service),
   `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
   Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (51 in all; `vm-test --list` counts them)
+  `flake-module.nix` (`vm-test --list` lists them; `specs/testing.md` counts them)
   under the top-level `clanTests.<suite>`. They land in
   `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
   that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`
-  (`single`, `join` (run by `<distro>-v6only`), `ha`, `data-plane`,
-  `hostile` (with the host-service phases), `clustermesh`,
+  (`single`, `join` (run by `<distro>-v6only`; rke2 under CIS, k3s with `frr-failure.nix` last), `ha`, `data-plane`,
+  `hostile` (with the host-service phases),
   `selective`, `edge`); `services/{k3s,rke2}/tests/vm/` hold thin
   wrappers, and the body branches on `distro` explicitly.
 - `devenv.yaml`/`devenv.nix` — the org dev shell (`fmt`, `check`,
@@ -231,7 +231,7 @@ frozen (planned for the 0.1.x release).
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
 7. Read `specs/decisions.md` (D1–D101) before implementing a
-   Planned/Reserved row. Standing decisions: IfState 2.5.1 is the only
+   Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +
    per-pair WireGuard + native routing is the only data plane (D72:
@@ -278,7 +278,7 @@ frozen (planned for the 0.1.x release).
 ## Verified upstream facts
 
 Upstream behaviour the specs depend on, each verified by a probe or a
-suite (IfState, Cilium, FRR, dhcpcd, Jool, the GitOps handoff):
+suite (IfState, Cilium, FRR, dhcpcd, Jool, server-side apply):
 `documentation/docs/reference/upstream-facts.md`. Read the section of a
 component before changing code that touches it; add a fact there when a
 suite or probe proves one.

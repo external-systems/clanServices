@@ -6,7 +6,7 @@
 # pkgs ("attribute 'bash' missing").
 inputs:
   org-pkgs:
-    url: github:external-systems/pkgs/e1da08da502c8723f05476666a5feef5a64469d1
+    url: github:external-systems/pkgs/148f907fdf0214261229ccc6f204a2360a338d79
   nixpkgs:
     follows: org-pkgs/nixpkgs
   # The org shell's git hooks, required in every repo (checks.git-hooks).

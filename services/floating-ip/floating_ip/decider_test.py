@@ -18,11 +18,14 @@ CFG = {
     "instance": "web", "node": "me", "target": "102",
     "addresses": ["203.0.113.10", "2001:db8:f00::1"],
     "entry": "web", "entry_prefixes": ["203.0.113.10/32"], "anchors": [],
-    "provider": ["fake"], "hold": ["hold"], "release": ["release"],
+    "uplink": "up0", "gateways": ["203.0.113.1"],
+    "provider": {"command": ["fake"], "timeout": 30, "reads_per_hour": 100000, "moves_per_hour": 100000},
+    "hold": ["hold"], "stage": ["stage"], "release": ["release"],
     "lease": {"namespace": "kube-system", "name": "floating-ip-web", "duration": 15, "renew_deadline": 10, "tick": 2},
-    "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/dev/null",
+    "verify_every": 300, "kube_credentials": {},
     "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
 }
+STATES = {"hold": "held", "stage": "staged", "release": "released"}
 
 
 def result(name, ok, detail=""):
@@ -47,8 +50,17 @@ class World:
         self.move_rc = {}
         self.provider_up = True
         self.calls = []
+        self.timed = []
         self.anchor_up = True
+        self.anchor_state = None
+        # the anchor's state each time `move` was called
+        self.anchor_at_move = []
         self.lines = []
+        # a health check that takes this long, and what happens meanwhile
+        self.health_takes = 0
+        self.during_health = None
+        # when this candidate first wrote itself as the holder
+        self.taken_at = None
 
     # --- the System interface ---
     def clock(self):
@@ -58,6 +70,9 @@ class World:
         self.lines.append(msg)
 
     def healthy(self):
+        self.now += self.health_takes
+        if self.during_health:
+            self.during_health()
         return (True, "ok") if self.ok else (False, "no path")
 
     def read_lease(self):
@@ -73,11 +88,14 @@ class World:
             data["placedOn"] = placed
         data["holderIdentity"] = holder
         data["renewTime"] = "1970-01-01T00:00:00.000000Z"
+        if holder == "me" and self.taken_at is None:
+            self.taken_at = self.now
         self.bump(data)
         return True, ""
 
     def provider(self, *args):
         self.calls.append(args)
+        self.timed.append((self.now, args))
         if not self.provider_up:
             return 75, "", "down"
         if args[0] == "holder":
@@ -86,6 +104,7 @@ class World:
                 return answer, "", "error"
             return 0, answer, ""
         if args[0] == "move":
+            self.anchor_at_move.append(self.anchor_state)
             rc = self.move_rc.get(args[1], 0)
             if rc == 0:
                 self.points[args[1]] = json.dumps({"target": args[2]})
@@ -94,7 +113,10 @@ class World:
 
     def anchor(self, action):
         self.calls.append(("anchor", action))
-        return (0, "") if self.anchor_up else (1, "no link")
+        if not self.anchor_up:
+            return 1, "no link"
+        self.anchor_state = STATES[action]
+        return 0, ""
 
     # --- helpers ---
     def bump(self, data):
@@ -114,6 +136,9 @@ class World:
 
     def count(self, *call):
         return sum(1 for c in self.calls if c[: len(call)] == call)
+
+    def reads_between(self, start, end):
+        return sum(1 for when, call in self.timed if call[0] == "holder" and start <= when < end)
 
 
 def make(cfg=None):
@@ -135,7 +160,7 @@ def case_parse():
 def case_take_and_move():
     world, d = make({"addresses": ["203.0.113.10"]})
     world.run(d, 6)
-    ok = world.lock["data"]["holderIdentity"] == "me" and json.loads(world.points["203.0.113.10"])["target"] == "102" and d.anchor.held is True
+    ok = world.lock["data"]["holderIdentity"] == "me" and json.loads(world.points["203.0.113.10"])["target"] == "102" and d.anchor.state == "held"
     result("take-and-move", ok, f"holder {world.lock['data'].get('holderIdentity')} points {world.points}")
 
 
@@ -163,8 +188,8 @@ def case_partial_move():
     world.move_rc["2001:db8:f00::1"] = 1
     world.run(d, 20)
     released = world.count("anchor", "release")
-    ok = released == 0 and d.anchor.held is True and json.loads(world.points["203.0.113.10"])["target"] == "102"
-    result("failed-move-keeps-entry-while-another-points-here", ok, f"releases {released} held {d.anchor.held}")
+    ok = released == 0 and d.anchor.state == "held" and json.loads(world.points["203.0.113.10"])["target"] == "102"
+    result("failed-move-keeps-entry-while-another-points-here", ok, f"releases {released} state {d.anchor.state}")
 
 
 def case_partial_move_control():
@@ -247,9 +272,208 @@ def case_unhealthy_holder_control():
 
 def case_deadline():
     """The provider is told its deadline below the decider's timeout."""
-    system = decider.System(dict(CFG, provider=[sys.executable, "-c", "import os; print(os.environ['FLOATING_IP_DEADLINE'])"]))
+    command = [sys.executable, "-c", "import os; print(os.environ['FLOATING_IP_DEADLINE'])"]
+    system = decider.System(dict(CFG, provider=dict(CFG["provider"], command=command)))
     code, out, _ = system.provider()
-    result("provider-deadline-below-timeout", code == 0 and out == str(CFG["provider_timeout"] - decider.DEADLINE_MARGIN), f"rc {code} out {out!r}")
+    result("provider-deadline-below-timeout", code == 0 and out == str(CFG["provider"]["timeout"] - decider.DEADLINE_MARGIN), f"rc {code} out {out!r}")
+
+
+def case_staged_move():
+    """R15a, DP-F24: the anchor is staged (a longer AS path) while the
+    move runs and held plainly once the provider confirmed it."""
+    world, d = make({"addresses": ["203.0.113.10"]})
+    world.run(d, 6)
+    ok = world.anchor_at_move == ["staged"] and world.anchor_state == "held" and world.count("move") == 1
+    result("anchor-staged-during-move-held-after", ok, f"at the move {world.anchor_at_move}, now {world.anchor_state}")
+
+
+def case_staged_move_control():
+    """Control: the probe sees a plain anchor where one is due: an address
+    that already points here keeps the anchor held through the other's move."""
+    world, d = make()
+    world.points["203.0.113.10"] = json.dumps({"target": "102"})
+    world.run(d, 6)
+    result("control-held-anchor-stays-held-for-another-address", world.anchor_at_move == ["held"], f"at the move {world.anchor_at_move}")
+
+
+def case_staged_failed_move():
+    """A failed move takes the staged anchor away again."""
+    world, d = make({"addresses": ["203.0.113.10"]})
+    world.move_rc["203.0.113.10"] = 1
+    world.run(d, 6)
+    result("failed-move-releases-staged-anchor", world.anchor_at_move[:1] == ["staged"] and world.anchor_state == "released", f"at the move {world.anchor_at_move}, now {world.anchor_state}")
+
+
+def slow_health_takeover(health_takes):
+    """A holder that renews last during this candidate's slow health check,
+    then dies; the candidate's next checks are fast. Returns (seconds
+    from the last renewal to the takeover, the duration)."""
+    world, d = make({"addresses": ["203.0.113.10"]})
+    world.other_renews()
+    last = {"at": world.now}
+
+    def renew():
+        world.other_renews()
+        last["at"] = world.now
+
+    world.health_takes = health_takes
+    world.during_health = renew
+    world.run(d, 5)
+    world.health_takes = 0
+    world.during_health = None
+    world.run(d, 20)
+    took = None if world.taken_at is None else world.taken_at - last["at"]
+    return took, CFG["lease"]["duration"]
+
+
+def case_slow_health():
+    """R15b, DP-K22: the Lease's age is taken at the read. A health check
+    of 6 s during which the holder renewed must not shorten the takeover
+    margin: no takeover before `duration` after the last renewal."""
+    took, duration = slow_health_takeover(6)
+    result("slow-health-keeps-takeover-margin", took is not None and took > duration, f"takeover {took} s after the last renewal (duration {duration})")
+
+
+def case_slow_health_control():
+    """Control: the dead holder is still taken over, soon after `duration`."""
+    took, duration = slow_health_takeover(6)
+    result("control-dead-holder-taken-after-slow-health", took is not None and took <= duration + 6, f"takeover {took} s after the last renewal")
+
+
+def late_move(lands_after):
+    """This candidate takes a free Lease and moves the address; an older
+    move lands `lands_after` seconds after the acquire. Returns (where the
+    address points 100 s after the acquire, the moves)."""
+    world, d = make({"addresses": ["203.0.113.10"]})
+    world.run(d, 6)
+    acquired = world.now
+    landed = {"done": False}
+
+    def land():
+        if not landed["done"] and world.now - acquired >= lands_after:
+            landed["done"] = True
+            world.points["203.0.113.10"] = json.dumps({"target": "101"})
+
+    world.run(d, 50, between=land)
+    return json.loads(world.points["203.0.113.10"])["target"], world.count("move")
+
+
+def case_recheck():
+    """R15c: an older holder's move that lands after ours is seen one
+    provider timeout (plus a margin) after our move, not after verifyEvery."""
+    where, moves = late_move(20)
+    result("late-move-seen-at-the-recheck", where == "102" and moves == 2, f"points at {where}; moves {moves}")
+
+
+def case_recheck_control():
+    """Control: a move that lands after the one recheck is not seen
+    within 100 s: the recheck is what found the first one, once."""
+    where, moves = late_move(70)
+    result("control-move-after-the-recheck-waits-for-verify", where == "101" and moves == 1, f"points at {where}; moves {moves}")
+
+
+class Probes(decider.System):
+    """The real health judgement over fake probes."""
+
+    def __init__(self, drained=False, gateway=("REACHABLE",), paths=2):
+        super().__init__(CFG)
+        self.fake = {"drained": drained, "gateway": list(gateway), "paths": paths}
+
+    def node_ready(self):
+        return True, "True"
+
+    def drained(self):
+        return self.fake["drained"]
+
+    def gateway_state(self, gateway):
+        return self.fake["gateway"]
+
+    def entry_paths(self):
+        return self.fake["paths"]
+
+
+def case_health():
+    """R15d, DP-K22: a drained member and a dead uplink gateway are unhealthy."""
+    drained = Probes(drained=True).healthy()
+    failed = Probes(gateway=["FAILED"]).healthy()
+    absent = Probes(gateway=[]).healthy()
+    incomplete = Probes(gateway=["INCOMPLETE"]).healthy()
+    ok = not drained[0] and not failed[0] and not absent[0] and not incomplete[0]
+    result("drained-or-dead-gateway-is-unhealthy", ok, f"drained {drained}; failed {failed}; absent {absent}; incomplete {incomplete}")
+
+
+def case_health_control():
+    """Control: the same border, undrained, with an answering gateway, is
+    healthy (also with a stale neighbour entry); without a path it is not."""
+    good = Probes().healthy()
+    stale = Probes(gateway=["STALE"]).healthy()
+    nopath = Probes(paths=0).healthy()
+    result("control-serving-border-is-healthy", good[0] and stale[0] and not nopath[0], f"{good}; stale {stale}; no path {nopath}")
+
+
+def fenced_reads(hours):
+    """A holder that loses the cluster: its provider reads per hour."""
+    world, d = make({"addresses": ["203.0.113.10"]})
+    world.run(d, 6)
+    world.lock_up = False
+    start = world.now
+    world.run(d, int(hours * 3600 / 2))
+    return [world.reads_between(start + hour * 3600, start + (hour + 1) * 3600) for hour in range(hours)], world.count("anchor", "release")
+
+
+def case_fenced_backoff():
+    """R17: a fenced holder backs off: from the second hour at most four
+    reads an hour per address (two candidates stay far under Robot's 100)."""
+    per_hour, released = fenced_reads(3)
+    result("fenced-holder-backs-off", per_hour[1] <= 4 and per_hour[2] <= 4 and released == 0, f"reads per hour {per_hour}; releases {released}")
+
+
+def case_fenced_backoff_control():
+    """Control: it still asks: several reads in its first hour."""
+    per_hour, _ = fenced_reads(1)
+    result("control-fenced-holder-still-asks", per_hour[0] >= 4, f"reads in the first hour {per_hour}")
+
+
+def budget_reads(reads_per_hour):
+    world, d = make({"addresses": ["203.0.113.10"], "verify_every": 30,
+                     "provider": dict(CFG["provider"], reads_per_hour=reads_per_hour)})
+    world.run(d, 6)
+    start = world.now
+    world.run(d, 1800)
+    return world.reads_between(start, start + 3600)
+
+
+def case_budget():
+    """R17: the decider's own rate limit: a holder that verifies every
+    30 s makes at most its budget of reads in an hour."""
+    reads = budget_reads(10)
+    result("reads-stay-within-the-budget", reads <= 10, f"{reads} reads in an hour, budget 10")
+
+
+def case_budget_control():
+    """Control: with a large budget the same holder reads far more."""
+    reads = budget_reads(100000)
+    result("control-large-budget-reads-more", reads >= 100, f"{reads} reads in an hour")
+
+
+def failing_moves(timeout):
+    world, d = make({"addresses": ["203.0.113.10"], "provider": dict(CFG["provider"], timeout=timeout)})
+    world.move_rc["203.0.113.10"] = 75
+    world.run(d, 1800)
+    return world.count("move")
+
+
+def case_backoff_cap():
+    """R17: a failing move retries no sooner than the provider's timeout
+    (Robot: a POST may block for the whole switch)."""
+    moves = failing_moves(150)
+    result("failing-moves-back-off-to-the-timeout", moves <= 3600 // 150 + 8, f"{moves} moves in an hour (the back-off ramps up first)")
+
+
+def case_backoff_cap_control():
+    """Control: with a 30 s timeout the same failure retries more often."""
+    moves = failing_moves(30)
+    result("control-short-timeout-retries-more", moves >= 3600 // 30 - 10, f"{moves} moves in an hour")
 
 
 def main():
@@ -267,6 +491,21 @@ def main():
         case_unhealthy_holder,
         case_unhealthy_holder_control,
         case_deadline,
+        case_staged_move,
+        case_staged_move_control,
+        case_staged_failed_move,
+        case_slow_health,
+        case_slow_health_control,
+        case_recheck,
+        case_recheck_control,
+        case_health,
+        case_health_control,
+        case_fenced_backoff,
+        case_fenced_backoff_control,
+        case_budget,
+        case_budget_control,
+        case_backoff_cap,
+        case_backoff_cap_control,
     ):
         case()
     print(f"decider: {len(FAILED)} failed")

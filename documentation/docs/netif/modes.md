@@ -109,8 +109,12 @@ nixos-rebuild boot --flake .#kamrui-h1 --target-host <host>
 ## The guard per mode
 
 The lockout guard keeps its last good network per mode
-(`/var/lib/netif/guard/<mode>/`). The first boot of a mode has nothing to
-roll back to. It never rolls back to the network of another mode.
+(`/var/lib/netif/guard/<mode>/`), and what that network proved. The first
+boot of a mode has nothing to roll back to, and judges every path. A
+later boot of the mode judges only the paths of links that changed since
+its last good network: a cable pulled while the machine was off does not
+fail or roll back the boot. It never rolls back to the network of another
+mode.
 
 ## Which services follow modes
 

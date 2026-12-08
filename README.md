@@ -24,6 +24,15 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
   machines: Jool NAT64 gateways and a CLAT on every client (`specs/gateway.md`)
 - [router](services/router/README.md): the edge of a LAN with one WAN: zones,
   NAT44, DHCPv4, router advertisements, a resolver per zone (`specs/gateway.md`)
+- [modes](services/modes/README.md): network modes per machine (`specs/netif.md` N24)
+- [edge](services/edge/README.md): public entry addresses spread by edge
+  ECMP over borders to the backends of a cluster (`specs/edge-ecmp.md`)
+- [floating-ip](services/floating-ip/README.md): moves a provider's
+  floating address to a healthy edge border (`specs/floating-ip.md`)
+- [monitoring](services/monitoring/README.md): a metrics server and its
+  targets, fabric-wide (`specs/host-services.md`)
+- [host-tuning](services/host-tuning/README.md): sysctls, IRQs, governor
+  and per-link tuning per machine (`specs/host-tuning.md`, D101)
 - [kube-cluster](lib/kube-cluster/README.md): private distro-neutral implementation shared by k3s and RKE2
 
 [SPEC.md](SPEC.md) is the index of the specification. The promises the
@@ -35,7 +44,7 @@ human record; edit both together.
 
 The data plane is FRR, one WireGuard link per adjacency and native
 multi-pool Cilium on `routed-fabric` (D72). Static host networking is
-rendered by IfState 2.5.1 through `netif` and reconciles without a reboot.
+rendered by IfState 2.5.x through `netif` and reconciles without a reboot.
 
 Breaking renames and renderer changes ship without migration shims — there are no external
 consumers or deployments. Round 13's scope remains: everything else in-cluster is a documented
@@ -62,7 +71,8 @@ not need to declare it. Its overlays are re-exported unchanged as
 artifact repository, or to share one with your own flake, declare it and set
 `clanServices.inputs.org-pkgs.follows = "org-pkgs";`.
 
-Instantiate a service in the clan inventory:
+Instantiate a service in the clan inventory (a whole fleet, worked
+through: [Your first fleet](documentation/docs/guides/first-fleet.md)):
 
 ```nix
 clan.inventory.instances.<instance-name> = {
@@ -90,7 +100,7 @@ fmt                      # treefmt: alejandra + org linters
 check                    # nix flake check: static gates, eval tests, docs
 docs-build               # static docs to ./result-docs; open index.html from disk
 devenv up                # live docs on :8981 and slides on :8982
-vm-test --list           # the 24 VM suites
+vm-test --list           # every VM suite (specs/testing.md counts them)
 vm-test --check <suite>  # evaluates and fits the caps; boots nothing
 vm-test <suite> --remote --quiet  # one suite on the remote builder; prints the summary
 vm-test --summary <suite>  # the last run's summary (subtests, failures)

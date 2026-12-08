@@ -11,8 +11,9 @@
 # the API server's metrics with the server's metrics-only certificate.
 #
 # In the cluster: a Prometheus in agent mode (namespace `monitoring`,
-# labelled `clan.lol/to-remote-write=allow`) that pushes to the server,
-# and a pod in a namespace without the label.
+# labelled `clan.lol/to-remote-write=allow`) that pushes to the server's
+# push front, and a pod in a namespace without the label. The agent
+# claims another cluster's label: the front must overwrite it (R13).
 {
   lib,
   inputs,
@@ -43,6 +44,8 @@
       ipv6 = "fd00:77::5";
     };
   };
+  # the push front (specs/host-services.md §9.6)
+  pushPort = 9201;
   endpointSources = [
     {
       service = "clan-core/internet";
@@ -105,7 +108,8 @@
         data."prometheus.yml" = builtins.toJSON {
           global = {
             scrape_interval = "5s";
-            external_labels.cluster = "k3s";
+            # a forged label: the push front sets the pod's own cluster
+            external_labels.cluster = "other";
           };
           scrape_configs = [
             {
@@ -113,7 +117,7 @@
               static_configs = [{targets = ["127.0.0.1:9090"];}];
             }
           ];
-          remote_write = [{url = "http://${fabricAddress.mon.ipv4}:9090/api/v1/write";}];
+          remote_write = [{url = "http://${fabricAddress.mon.ipv4}:${toString pushPort}/api/v1/write";}];
         };
       }
       {
@@ -287,6 +291,7 @@ in {
     MON = "${fabricAddress.mon.ipv4}"
     ALPHA = "${fabricAddress.alpha.ipv4}"
     API = f"http://{MON}:9090/api/v1"
+    PUSH = ${toString pushPort}
 
     def query(expression):
         out = mon.succeed(f"curl -s -G --data-urlencode 'query={expression}' {API}/query")
@@ -296,6 +301,15 @@ in {
         if prefix:
             return machine.execute(f"{prefix} wget -q -T 4 -O /dev/null 'http://{address}:{port}{path}'")[0] == 0
         return machine.execute(f"curl -s -m 4 -o /dev/null http://{address}:{port}{path}")[0] == 0
+
+    def status(machine, address, port, prefix="", path="/"):
+        """The HTTP status a GET gets, or None when nothing answers."""
+        if prefix:
+            _, out = machine.execute(f"{prefix} wget -S -T 4 -O /dev/null 'http://{address}:{port}{path}' 2>&1")
+            found = [line.split()[1] for line in out.splitlines() if line.strip().startswith("HTTP/")]
+            return found[-1] if found else None
+        code = machine.succeed(f"curl -s -m 4 -o /dev/null -w '%{{http_code}}' 'http://{address}:{port}{path}' || true").strip()
+        return None if code in ("", "000") else code
 
     def in_pod(namespace, name):
         return f"{KUBECTL} -n {namespace} exec {name} --"
@@ -318,7 +332,9 @@ in {
             for unit in ("prometheus.service", "alertmanager.service", "grafana.service", "prometheus-node-exporter.service", "prometheus-frr-exporter.service", "prometheus-wireguard-exporter.service", "prometheus-systemd-exporter.service"):
                 mon.wait_for_unit(unit, timeout=300)
             print_versions(alpha, ["kernel", "k3s", "cilium", "frr"])
-            observe("mon: its listeners", mon, "ss -tlnp | grep -E ':(9090|9093|3000|9100) '")
+            for unit in ("nginx.service", "monitoring-push-k3s.service"):
+                mon.wait_for_unit(unit, timeout=300)
+            observe("mon: its listeners", mon, f"ss -tlnp | grep -E ':(9090|9093|3000|9100|{PUSH}|9301) '")
             alpha.succeed(f"{KUBECTL} apply -f /etc/monitoring/workload.json")
             alpha.wait_until_succeeds(f"{KUBECTL} -n monitoring rollout status deploy/agent --timeout=60s && {KUBECTL} -n monitoring wait --for=condition=Ready pod/inside --timeout=60s && {KUBECTL} wait --for=condition=Ready pod/stranger --timeout=60s", timeout=600)
             # a namespace label takes about 20 s to take effect
@@ -394,6 +410,11 @@ in {
             observe("the agent", alpha, f"{KUBECTL} -n monitoring logs deploy/agent --tail=8")
             pushed = query('up{cluster="k3s"}')
             fact("M02 a series pushed from the cluster arrives, with the cluster's label", got is not None, f"after {got} s: {pushed}")
+            # R13: the agent claims cluster="other"; the front's writer
+            # sets the pod's own cluster
+            forged = query('up{cluster="other"}')
+            control("M16 the agent's series arrive under the pod's own cluster", got is not None and any(sample["metric"].get("job") == "agent" for sample in pushed), f"{pushed}")
+            verdict("M16 a pushed series cannot claim another cluster: the label the agent set is overwritten", forged == [], f"series with cluster=other: {forged}")
             mon.succeed("systemctl stop prometheus.service")
             stopped = time.time()
             time.sleep(40)
@@ -405,10 +426,22 @@ in {
             fact("M03 samples from the 40 s the server was down arrive afterwards", replayed is not None, f"{round(started - stopped)} s down; the samples of the gap were there {replayed} s after the start")
             print("MONITORING_PUSH_OK")
 
-        with subtest("nothing else is reachable"):
-            control("M10/M11/M12 the labelled namespace reaches the remote-write port", reaches(alpha, MON, 9090, in_pod("monitoring", "inside"), "/-/ready"))
-            verdict("M10 a pod of a namespace without the label does not reach the server", not reaches(alpha, MON, 9090, in_pod("default", "stranger"), "/-/ready"))
-            verdict("M11 another fabric member does not reach the server", not reaches(other, MON, 9090, path="/-/ready"))
+        with subtest("nothing else is reachable; the push port takes writes only"):
+            inside = in_pod("monitoring", "inside")
+            # the front answers a GET with 403: it is reached, and refuses
+            front = status(alpha, MON, PUSH, inside, "/api/v1/write")
+            control("M10/M11/M12 the labelled namespace reaches the push port", front is not None, f"GET /api/v1/write: {front}")
+            verdict("M10 a pod of a namespace without the label does not reach the server", status(alpha, MON, PUSH, in_pod("default", "stranger"), "/api/v1/write") is None and not reaches(alpha, MON, 9090, in_pod("default", "stranger"), "/-/ready"))
+            verdict("M11 another fabric member does not reach the push port or Prometheus", status(other, MON, PUSH, path="/api/v1/write") is None and not reaches(other, MON, 9090, path="/-/ready"))
+            # R13: what a labelled pod can do is push. It reads nothing:
+            # the query API is not on the push port, and Prometheus's port
+            # is closed to it.
+            read = {
+                f"{port} {path}": status(alpha, MON, port, inside, path)
+                for port, path in ((PUSH, "/api/v1/query?query=up"), (PUSH, "/api/v1/series?match%5B%5D=up"), (PUSH, "/federate?match%5B%5D=up"), (PUSH, "/"), (9090, "/api/v1/query?query=up"))
+            }
+            control("M15 the labelled pod's push lands (its agent's series are on the server)", len(query('up{cluster="k3s",job="agent"}')) >= 1)
+            verdict("M15 a labelled pod reads nothing: every read path on the push port is refused, Prometheus's port does not answer", all(code == "403" for key, code in read.items() if key.startswith(f"{PUSH} ")) and read["9090 /api/v1/query?query=up"] is None, json.dumps(read))
             closed = {
                 f"{who} -> {port}": reaches(machine, MON, port, prefix)
                 for port in (3000, 9093)
@@ -417,6 +450,24 @@ in {
             verdict("M12 Grafana and Alertmanager answer no pod, no member and no node", not any(closed.values()), f"{closed}")
             fact("M14 Grafana and Alertmanager answer on the server itself", reaches(mon, MON, 3000, path="/api/health") and reaches(mon, MON, 9093, path="/-/ready"))
             print("MONITORING_CLOSED_OK")
+
+        with subtest("the alert rules, the clan state probe and both families (R33)"):
+            rules = json.loads(mon.succeed(f"curl -s {API}/rules"))["data"]["groups"]
+            names = sorted(rule["name"] for group in rules for rule in group["rules"])
+            probe = {name: len(query(name)) for name in ("clan_guard_lockdown", "clan_cilium_drift_reports", "clan_probe_timestamp_seconds")}
+            got = wait_for(lambda: all(len(query(name)) >= 3 for name in probe), limit=120, interval=5)
+            probe = {name: len(query(name)) for name in probe}
+            fact("M24 the minimal alert rules are loaded and every target's clan state probe arrives", {"TargetDown", "BgpSessionDown", "GuardLockdown", "SourceFilterMissing", "CiliumDrift", "Nat64Withdrawn"} <= set(names) and got is not None, f"rules {names}; probe series after {got} s: {probe}")
+            locked = query("clan_guard_lockdown == 1")
+            fact("M24 no target is in a guard lockdown and no alert fires for it", locked == [], f"{locked}")
+            # both families: Grafana and the WireGuard exporter answer on
+            # the fabric loopback's IPv6 address
+            six = {
+                "grafana": mon.execute("curl -s -m 4 -o /dev/null 'http://[${fabricAddress.mon.ipv6}]:3000/api/health'")[0] == 0,
+                "wireguard": mon.execute("curl -s -m 4 --interface ${fabricAddress.mon.ipv6} -o /dev/null 'http://[${fabricAddress.alpha.ipv6}]:9586/metrics'")[0] == 0,
+            }
+            fact("M25 Grafana and the WireGuard exporter answer on IPv6 too", all(six.values()), json.dumps(six))
+            print("MONITORING_ALERTS_OK")
 
         hostile_finish()
     print("MONITORING_OK")

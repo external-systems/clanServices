@@ -22,6 +22,14 @@
 // An edge tunnel carries outside sources to entry addresses only; Cilium
 // would hand a packet to a pod's own address straight to the pod.
 //
+// No outside sender may claim one of this host's own addresses either
+// (DP-S1): Cilium names such a source `host`, which a pod guard admits.
+// On every link that is not inside, a source the kernel's FIB calls
+// local (or broadcast, multicast, anycast) is dropped and counted per
+// link. Dynamic: an address that DHCP gave a minute ago is covered, with
+// no list built at eval. The unspecified address passes (DHCP discover,
+// DAD).
+//
 // The address is read relative to the NETWORK header, so one program
 // fits a link with an Ethernet header and a link without one (WireGuard).
 // Each deny and each guarded destination entry counts its hits (DP-H2).
@@ -137,6 +145,14 @@ struct {
 	__type(value, __u64);
 	__uint(max_entries, 1024);
 } admitting SEC(".maps");
+/* per link, by index: packets dropped for a source that is one of this
+ * host's own addresses */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, __u32);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} ownsrc SEC(".maps");
 /* links whose senders are inside (no source deny), by index */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -144,6 +160,33 @@ struct {
 	__type(value, __u64);
 	__uint(max_entries, 1024);
 } inside SEC(".maps");
+
+/* The source as a destination. A full lookup (the rules, the local
+ * table first) says NOT_FWDED for a local, broadcast, multicast or
+ * anycast address, and also when no route exists at all. The main table
+ * alone tells the two apart: a host's own address is in the local table
+ * only, so there a route covers it (its subnet, a default route) or
+ * nothing does. A source with no route at all passes, as before. A link
+ * with forwarding off answers FWD_DISABLED: no judgement there (every
+ * kube node and gateway forwards). */
+static __always_inline int own_source(struct __sk_buff *skb, struct bpf_fib_lookup *fib)
+{
+	if (bpf_fib_lookup(skb, fib, sizeof(*fib), 0) != BPF_FIB_LKUP_RET_NOT_FWDED)
+		return 0;
+	return bpf_fib_lookup(skb, fib, sizeof(*fib), BPF_FIB_LOOKUP_DIRECT) != BPF_FIB_LKUP_RET_NOT_FWDED;
+}
+
+static __always_inline int count_own(__u32 ifindex)
+{
+	__u64 one = 1;
+	__u64 *count = bpf_map_lookup_elem(&ownsrc, &ifindex);
+
+	if (count)
+		__sync_fetch_and_add(count, 1);
+	else
+		bpf_map_update_elem(&ownsrc, &ifindex, &one, BPF_NOEXIST);
+	return TCX_DROP;
+}
 
 SEC("tcx/ingress")
 int clan_src_filter(struct __sk_buff *skb)
@@ -175,6 +218,18 @@ int clan_src_filter(struct __sk_buff *skb)
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
+		if (key.addr) {
+			struct bpf_fib_lookup fib;
+
+			/* every byte set: the verifier refuses a helper that
+			 * reads unset stack (a union's tail) */
+			__builtin_memset(&fib, 0, sizeof(fib));
+			fib.family = 2;
+			fib.ifindex = ifindex;
+			fib.ipv4_dst = key.addr;
+			if (own_source(skb, &fib))
+				return count_own(ifindex);
+		}
 		own.addr = key.addr;
 		if (bpf_map_lookup_elem(&allow4, &own))
 			return TCX_NEXT;
@@ -203,6 +258,16 @@ int clan_src_filter(struct __sk_buff *skb)
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
+		{
+			struct bpf_fib_lookup fib;
+
+			__builtin_memset(&fib, 0, sizeof(fib));
+			fib.family = 10;
+			fib.ifindex = ifindex;
+			__builtin_memcpy(fib.ipv6_dst, key.addr, 16);
+			if ((fib.ipv6_dst[0] | fib.ipv6_dst[1] | fib.ipv6_dst[2] | fib.ipv6_dst[3]) && own_source(skb, &fib))
+				return count_own(ifindex);
+		}
 		__builtin_memcpy(own.addr, key.addr, 16);
 		if (bpf_map_lookup_elem(&allow6, &own))
 			return TCX_NEXT;

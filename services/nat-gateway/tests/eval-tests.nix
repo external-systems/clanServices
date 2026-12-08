@@ -218,6 +218,7 @@ in {
               newFlowsBurst = 200;
               packets = 20000;
               packetsBurst = 40000;
+              connections = 4096;
             };
           }
         ];
@@ -372,18 +373,20 @@ in {
         outside = true;
       };
     };
-    # G4: one source cannot fill one pool4 address within Jool's UDP
-    # timeout (300 s) with the trusted defaults
+    # G43: one source cannot fill the smallest range of pool4 with the
+    # trusted defaults: its open flows, and the closed TCP flows Jool
+    # still holds (240 s)
     test_trustedBound = let
-      inherit (gw1.clanServices.gateway.nat64.limits.trusted) newFlows newFlowsBurst;
+      inherit (gw1.clanServices.gateway.nat64.limits.trusted) newFlows newFlowsBurst connections;
     in {
       expr = {
-        inherit newFlows newFlowsBurst;
-        fits = newFlowsBurst + newFlows * 300 <= 64435;
+        inherit newFlows newFlowsBurst connections;
+        fits = connections + newFlowsBurst + newFlows * 240 <= 64336;
       };
       expected = {
         newFlows = 200;
         newFlowsBurst = 4000;
+        connections = 8192;
         fits = true;
       };
     };
@@ -692,8 +695,84 @@ in {
     };
     # The Jool globals the limits rest on are set at every start
     test_joolGlobals = {
-      expr = map (global: lib.hasInfix "jool -i default global update ${global}" gw1.systemd.services.nat64-jool.script) ["udp-timeout 0:05:00" "icmp-timeout 0:01:00" "address-dependent-filtering true" "drop-externally-initiated-tcp true"];
-      expected = [true true true true];
+      expr = map (global: lib.hasInfix "jool -i default global update ${global}" gw1.systemd.services.nat64-jool.script) ["udp-timeout 0:05:00" "icmp-timeout 0:01:00" "tcp-est-timeout 0:30:00" "tcp-trans-timeout 0:04:00" "address-dependent-filtering true" "drop-externally-initiated-tcp true"];
+      expected = [true true true true true true];
+    };
+    # G43: a cap on the open flows of each source /64, every protocol,
+    # for each tier and each client with its own limit; a full meter
+    # refuses a new source. Conntrack keeps a translated flow as long as
+    # Jool keeps its mapping (both legs), and the table holds a full pool.
+    test_connectionCap = let
+      config = machine (with' {
+        instances.nat64.roles.client.machines.node.settings.limits.connections = 64;
+      }) "gw1";
+      forward = chain (table config) "to_translator";
+      back = chain (table config) "from_translator";
+    in {
+      expr = {
+        trusted = lib.hasInfix ''ip6 saddr @trusted ct state new add @conns_trusted { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 8192 } counter drop comment "nat64-conns-trusted"'' forward;
+        default = lib.hasInfix ''ct count over 4096 } counter drop comment "nat64-conns-default"'' forward;
+        client = lib.hasInfix ''add @conns_c1 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 64 } counter drop comment "nat64-conns-client-node"'' forward;
+        full = map (name: lib.hasInfix ''!= @conns_${name} counter drop comment'' forward) ["trusted" "default" "c1"];
+        # every protocol: the cap names none
+        anyProtocol = !(lib.hasInfix "meta l4proto tcp ct state new add @conns" forward);
+        timeouts = map (needle: lib.hasInfix needle (table config)) [
+          "ct timeout jool6-tcp {"
+          "policy = { established: 2040 }"
+          "policy = { unreplied: 300, replied: 300 }"
+          ''ct state new meta l4proto tcp ct timeout set "jool6-tcp"''
+        ];
+        ipv4Leg = lib.hasInfix ''meta nfproto ipv4 ct state new meta l4proto udp ct timeout set "jool4-udp"'' back;
+        conntrackMax = config.boot.kernel.sysctl."net.netfilter.nf_conntrack_max";
+        icmp = config.boot.kernel.sysctl."net.netfilter.nf_conntrack_icmpv6_timeout";
+        loaded = lib.elem "nf_conntrack" config.boot.kernelModules;
+        buckets = lib.hasInfix "options nf_conntrack hashsize=131072" config.boot.extraModprobeConfig;
+        clean = clean config;
+      };
+      expected = {
+        trusted = true;
+        default = true;
+        client = true;
+        full = [true true true];
+        anyProtocol = true;
+        timeouts = [true true true true];
+        ipv4Leg = true;
+        conntrackMax = 524288;
+        icmp = 60;
+        loaded = true;
+        buckets = true;
+        clean = true;
+      };
+    };
+    # G43: a table too small for a full pool4 is refused
+    test_conntrackFloor = let
+      small = machine (clanLib.clan {
+        self = {};
+        directory = ./.;
+        inherit exportInterfaces;
+        inventory = baseInventory;
+        machines =
+          machineConfigs
+          // {
+            gw1 = {
+              nixpkgs.hostPlatform = "x86_64-linux";
+              boot.kernel.sysctl."net.netfilter.nf_conntrack_max" = 262144;
+            };
+          };
+        modules = {
+          nat-gateway = module;
+          netif = netifModule;
+        };
+      }) "gw1";
+    in {
+      expr = {
+        small = failedAssertion small "nf_conntrack_max";
+        defaults = failedAssertion gw1 "nf_conntrack_max";
+      };
+      expected = {
+        small = true;
+        defaults = false;
+      };
     };
     # one list renders both sets: an IPv4 range as the low 32 bits of a
     # /96 address (RFC 6052)
@@ -701,8 +780,9 @@ in {
       expr = map ranges.embedded ["127.0.0.0/8" "224.0.0.0/3" "0.0.0.0/8" "192.168.0.0/16" "100.64.0.0/10"];
       expected = ["::7f00:0/104" "::e000:0/99" "::0:0/104" "::c0a8:0/112" "::6440:0/106"];
     };
-    # I7: newFlowsBurst + newFlows x 300 s fits pool4 (64 436 ports per
-    # protocol) for every rendered limit; an override over it fails
+    # I7, G43: connections + newFlowsBurst + newFlows x 240 s fits the
+    # smallest range of pool4 (64 336) for every rendered limit; an
+    # override over it fails, by rate or by open flows
     test_limitBound = {
       expr = {
         defaults = clean gw1;
@@ -710,13 +790,17 @@ in {
           instances.nat64.roles.gateway.machines.gw1.settings.limits.trusted.newFlows = 300;
         }) "gw1") "tier trusted";
         client = failedAssertion (machine (with' {
-          instances.nat64.roles.client.machines.node.settings.limits.newFlows = 250;
+          instances.nat64.roles.client.machines.node.settings.limits.newFlows = 260;
         }) "gw1") "client node";
+        connections = failedAssertion (machine (with' {
+          instances.nat64.roles.gateway.settings.limits.default.connections = 60000;
+        }) "gw1") "tier default";
       };
       expected = {
         defaults = true;
         tier = true;
         client = true;
+        connections = true;
       };
     };
     # O7: a plain client forwards IPv6 for its CLAT only; the links a

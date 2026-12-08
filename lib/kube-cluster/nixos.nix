@@ -553,13 +553,25 @@
         '';
       };
     };
-    # after a good start (the distro units are Type=notify): this
-    # server's etcd data is a cluster's. `-`: a failed write never fails
-    # the server.
-    systemd.services."${lib.removeSuffix ".service" beforeUnit}".serviceConfig.ExecStartPost = [
-      "-${pkgs.writeShellScript "${unitName}-started" ''
+  };
+
+  # The started mark (D78, R8 of review 2026-12-08), on EVERY server:
+  # after a good start (the distro units are Type=notify) this server's
+  # etcd data is a cluster's. Every server writes it, so a server made
+  # `clusterInit` later (the "writer lost" runbook) has its mark and its
+  # init guard starts it. `-`: a failed write never fails the server.
+  mkStartedMark = {
+    pkgs,
+    namePrefix,
+    # the distro's server unit, e.g. "k3s.service"
+    serverUnit,
+    etcdDir,
+    startedMark,
+  }: {
+    systemd.services."${lib.removeSuffix ".service" serverUnit}".serviceConfig.ExecStartPost = [
+      "-${pkgs.writeShellScript "${namePrefix}-started" ''
         if [ -d ${lib.escapeShellArg etcdDir} ]; then
-          ${bin}/touch ${lib.escapeShellArg startedMark}
+          ${pkgs.coreutils}/bin/touch ${lib.escapeShellArg startedMark}
         fi
       ''}"
     ];

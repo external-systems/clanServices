@@ -7,16 +7,23 @@ config.json:
    "addresses": ["203.0.113.10"],
    "entry": "web", "entry_prefixes": ["203.0.113.10/32"],
    "anchors": ["10.251.3.7", "fd00:251::3:7"],
-   "provider": ["/nix/store/...-floating-ip-hcloud/bin/floating-ip-hcloud"],
-   "hold": ["edge-entry", "hold", "web"], "release": ["edge-entry", "release", "web"],
+   "uplink": "up0", "gateways": ["203.0.113.1"],
+   "provider": {"command": ["/nix/store/...-floating-ip-hcloud/bin/floating-ip-hcloud"],
+                "timeout": 30, "reads_per_hour": 600, "moves_per_hour": 60},
+   "hold": ["edge-entry", "hold", "web"], "stage": ["edge-entry", "stage", "web"],
+   "release": ["edge-entry", "release", "web"],
    "lease": {"namespace": "kube-system", "name": "floating-ip-web",  # a ConfigMap
              "duration": 15, "renew_deadline": 10, "tick": 2},
-   "provider_timeout": 30, "verify_every": 300, "kubeconfig": "/path",
+   "verify_every": 300,
+   "kube_credentials": {"kubeconfig": "kubeconfig", "client-certificate": "kube-cert",
+                        "client-key": "kube-key", "certificate-authority": "kube-ca"},
    "release_after": 10, "healthy_for": 4, "takeover_grace": 60}
 
 Every key is written by the service: none has a default here. `anchors`
 is only logged: it is in the file so that a deploy that moves the
-entry's anchor restarts the decider.
+entry's anchor restarts the decider. `kube_credentials` names the files
+of $CREDENTIALS_DIRECTORY kubectl reads (each a flag of that name).
+The provider's budget is this candidate's share of the instance's.
 
 Rules:
 - Only the Lease holder calls `move`, and only within renew_deadline of
@@ -30,11 +37,19 @@ Rules:
   A Lease is expired when THIS candidate has seen no change of it
   (resource version, holder, renew time) for `duration` seconds; the
   holder's own timestamps are never compared with our clock.
+- Health: the node is Ready, FRR is not drained (`bgp graceful-shutdown`
+  in its running config), the provider's gateway on the uplink has a
+  neighbour entry, and the entry has a path in the border's edge table.
 - The provider is the truth: read `holder` at takeover, then every
   verify_every seconds; `move` only when it differs from our target.
+  One extra read at provider timeout + RECHECK_MARGIN after acquiring
+  and after each move: an older holder's move that was still running
+  may land after ours.
 - Fail static: a provider or API error (also an answer that is no
   `{"target": ...}` object) never moves the address; retries back off
-  up to 30 s.
+  up to the provider's timeout (at least 30 s).
+- Rate limit: provider reads and moves each have an hourly budget (a
+  sliding hour); a call over it is not made, and the address stays.
 - Debounce: a holder releases only after it has been unhealthy for
   `release_after` seconds; a candidate takes the Lease only after being
   healthy for `healthy_for` seconds.
@@ -45,12 +60,17 @@ Rules:
   `takeover_grace` seconds more (an API outage moves nothing).
 - The entry's anchor follows the provider (specs/edge-ecmp.md section 5):
   this border holds the entry (`hold`) while the provider points at it,
-  and releases it once the Lease says the provider points elsewhere. A
-  held anchor is put back every tick (`hold` is idempotent and also
-  removes stale anchors). A failed move releases the entry only when no
-  address of the instance points here. A border that cannot read the
-  Lease asks the provider itself, at most every FENCED_CHECK_EVERY
-  seconds, and stays put when nobody answers.
+  and releases it once the Lease says the provider points elsewhere.
+  Before its own move it STAGES the anchor (`stage`: announced with a
+  longer AS path, so while the old holder still announces it every reply
+  goes there, where the provider still routes the entry) and holds it
+  plainly once the provider confirmed. The anchor's state is put back
+  every tick (`hold` and `stage` are idempotent and remove stale
+  anchors). A failed move releases the entry only when no address of
+  the instance points here. A border that cannot read the Lease asks the
+  provider itself, first after FENCED_CHECK_EVERY seconds, then twice as
+  long each time up to FENCED_CHECK_MAX, and stays put when nobody
+  answers.
 """
 
 import datetime
@@ -63,12 +83,23 @@ import time
 
 # The edge service's VRF: its name is fixed (services/edge).
 VRF = "edge"
-# A fenced border asks the provider at most this often (seconds).
+# A fenced border asks the provider first after this many seconds, then
+# twice as long each time, up to FENCED_CHECK_MAX (two fenced candidates
+# of a Robot account stay far below its 100 reads an hour).
 FENCED_CHECK_EVERY = 60
-# The longest wait between two provider retries (seconds).
+FENCED_CHECK_MAX = 900
+# The longest wait between two provider retries is the provider's
+# timeout, and at least this (seconds).
 MAX_BACKOFF = 30
 # Seconds the provider keeps back from its timeout for its own exit.
 DEADLINE_MARGIN = 3
+# The extra read after acquiring and after a move comes this long after
+# the provider's timeout (seconds).
+RECHECK_MARGIN = 10
+# The window of the provider's budget (seconds).
+HOUR = 3600
+# Neighbour states of a gateway that answers (or answered lately).
+GATEWAY_GOOD = {"REACHABLE", "STALE", "DELAY", "PROBE", "PERMANENT", "NOARP"}
 
 
 def run(cmd, stdin=None, timeout=8, env=None):
@@ -107,13 +138,31 @@ def since(start, now):
     return float("inf") if start is None else now - start
 
 
+class Budget:
+    """An hourly budget of provider calls of one kind, over a sliding
+    hour of this machine's monotonic clock."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.calls = []
+
+    def take(self, now):
+        self.calls = [when for when in self.calls if now - when < HOUR]
+        if len(self.calls) >= self.limit:
+            return False
+        self.calls.append(now)
+        return True
+
+
 class System:
     """The decider's outside world: the clock, the cluster, FRR, the
-    provider and the anchor. The unit test replaces it."""
+    uplink, the provider and the anchor. The unit test replaces it."""
 
     def __init__(self, cfg):
         self.cfg = cfg
         self.prefixes = [ipaddress.ip_network(prefix, strict=False) for prefix in cfg["entry_prefixes"]]
+        base = os.environ.get("CREDENTIALS_DIRECTORY", "")
+        self.kube_flags = [f"--{flag}={os.path.join(base, name)}" for flag, name in sorted(cfg["kube_credentials"].items())]
 
     def clock(self):
         return time.monotonic()
@@ -122,8 +171,7 @@ class System:
         print(f"{self.cfg['node']} {msg}", flush=True)
 
     def kubectl(self, *args, stdin=None):
-        env = dict(os.environ, KUBECONFIG=self.cfg["kubeconfig"])
-        return run(["kubectl", "--request-timeout=5s", *args], stdin=stdin, env=env)
+        return run(["kubectl", "--request-timeout=5s", *self.kube_flags, *args], stdin=stdin)
 
     def entry_paths(self):
         """How many routes FRR holds for the entry in the border's edge
@@ -151,10 +199,43 @@ class System:
                     found += 1
         return found
 
-    def healthy(self):
+    def node_ready(self):
         code, out, _ = self.kubectl("get", "node", self.cfg["node"], "-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
-        if code != 0 or out.strip() != "True":
-            return False, f"node not Ready ({out.strip() or code})"
+        return code == 0 and out.strip() == "True", out.strip() or f"rc {code}"
+
+    def drained(self):
+        """The member is drained (`fabric-drain on`, `drained = true`, or
+        the graceful shutdown of a stopping FRR): its BGP runs with
+        `bgp graceful-shutdown`. Planned maintenance moves the address
+        first."""
+        code, out, _ = run(["vtysh", "-c", "show running-config"])
+        return code == 0 and any(line.strip() == "bgp graceful-shutdown" for line in out.splitlines())
+
+    def gateway_state(self, gateway):
+        """The neighbour state of the provider's gateway on the uplink,
+        after one probe: a border whose uplink or gateway is dead keeps
+        its paths and its Ready node, and delivers no reply."""
+        family = "-6" if ":" in gateway else "-4"
+        run(["ping", family, "-c", "1", "-W", "1", "-I", self.cfg["uplink"], gateway], timeout=3)
+        code, out, _ = run(["ip", "-j", family, "neigh", "show", "to", gateway, "dev", self.cfg["uplink"]])
+        if code != 0:
+            return []
+        try:
+            found = json.loads(out or "[]")
+        except ValueError:
+            return []
+        return [state for entry in found if isinstance(entry, dict) for state in entry.get("state", [])]
+
+    def healthy(self):
+        ready, why = self.node_ready()
+        if not ready:
+            return False, f"node not Ready ({why})"
+        if self.drained():
+            return False, "drained (bgp graceful-shutdown)"
+        for gateway in self.cfg["gateways"]:
+            states = self.gateway_state(gateway)
+            if not GATEWAY_GOOD.intersection(states):
+                return False, f"the gateway {gateway} on {self.cfg['uplink']} does not answer ({','.join(states) or 'no neighbour'})"
         if self.entry_paths() == 0:
             return False, "no backend announces the entry to this border"
         return True, "ok"
@@ -195,9 +276,9 @@ class System:
     def provider(self, *args):
         # The provider's own deadline is below the time it is killed at:
         # a built-in provider stops waiting on its own (hcloud's action)
-        timeout = self.cfg["provider_timeout"]
+        timeout = self.cfg["provider"]["timeout"]
         env = dict(os.environ, FLOATING_IP_DEADLINE=str(max(1, timeout - DEADLINE_MARGIN)))
-        code, out, err = run(self.cfg["provider"] + list(args), timeout=timeout, env=env)
+        code, out, err = run(self.cfg["provider"]["command"] + list(args), timeout=timeout, env=env)
         return code, out.strip(), err.strip()[:200]
 
     def anchor(self, action):
@@ -206,35 +287,48 @@ class System:
 
 
 class Anchor:
-    """Whether this border announces the entry. `held` is the intent: a
-    held anchor is put back every tick (something else may have taken it
-    off: a recreated link, a deploy that moved it)."""
+    """How this border announces the entry: `held` (plainly), `staged`
+    (with a longer AS path, before the provider confirmed a move here),
+    `released`, or None (not known yet). The state is put back every
+    tick (something else may have changed it: a recreated link, a deploy
+    that moved the anchor)."""
 
     def __init__(self, system):
         self.sys = system
-        self.held = None
+        self.state = None
         self.done_this_tick = False
 
-    def hold(self, why):
-        code, err = self.sys.anchor("hold")
+    def _apply(self, action, state, why):
+        code, err = self.sys.anchor(action)
         self.done_this_tick = True
         if code == 0:
-            if self.held is not True:
-                self.sys.log(f"hold the entry ({why})")
-            self.held = True
+            if self.state != state:
+                self.sys.log(f"{action} the entry ({why})")
+            self.state = state
         else:
-            self.sys.log(f"hold the entry ({why}) failed: rc {code} {err}")
+            self.sys.log(f"{action} the entry ({why}) failed: rc {code} {err}")
+
+    def hold(self, why):
+        self._apply("hold", "held", why)
+
+    def stage(self, why):
+        self._apply("stage", "staged", why)
 
     def release(self, why):
-        if self.held is not False:
+        if self.state != "released":
             code, err = self.sys.anchor("release")
+            self.done_this_tick = True
             self.sys.log(f"release the entry ({why}): rc {code} {err}")
             if code == 0:
-                self.held = False
+                self.state = "released"
 
     def reassert(self):
-        if self.held is True and not self.done_this_tick:
+        if self.done_this_tick:
+            return
+        if self.state == "held":
             self.hold("re-assert")
+        elif self.state == "staged":
+            self.stage("re-assert")
 
 
 class Decider:
@@ -248,16 +342,23 @@ class Decider:
         self.healthy_for = cfg["healthy_for"]
         self.takeover_grace = cfg["takeover_grace"]
         self.verify_every = cfg["verify_every"]
+        provider = cfg["provider"]
+        self.provider_timeout = provider["timeout"]
+        self.max_backoff = max(MAX_BACKOFF, self.provider_timeout)
+        self.reads = Budget(provider["reads_per_hour"])
+        self.moves = Budget(provider["moves_per_hour"])
         self.me = cfg["node"]
         self.target = cfg["target"]
         self.anchor = Anchor(system)
         self.last_read_fail = None
         self.last_fenced_check = None
+        self.fenced_every = FENCED_CHECK_EVERY
         self.holding = False
         self.last_renew = None
         self.verified = {}
         self.backoff = 0
         self.next_try = None
+        self.recheck_at = None
         self.bad_since = None
         self.good_since = None
         # the addresses of the instance known to point here (holder only)
@@ -270,9 +371,23 @@ class Decider:
         self.sys.log(msg)
 
     def fail(self, msg):
-        self.backoff = min(MAX_BACKOFF, max(2, self.backoff * 2))
+        self.backoff = min(self.max_backoff, max(2, self.backoff * 2))
         self.next_try = self.sys.clock() + self.backoff
         self.log(f"{msg} (retry in {self.backoff} s; the address stays)")
+
+    def provider(self, *args):
+        """One provider call within its budget: (rc, out, err); over the
+        budget the call is not made (rc None)."""
+        budget = self.moves if args[0] == "move" else self.reads
+        if not budget.take(self.sys.clock()):
+            return None, "", f"over this candidate's budget of {budget.limit} {args[0]} calls an hour"
+        return self.sys.provider(*args)
+
+    def recheck_later(self):
+        """One more read of the provider after its timeout: a move that
+        was still running (an older holder's, or our own that timed out)
+        may land after this one."""
+        self.recheck_at = self.sys.clock() + self.provider_timeout + RECHECK_MARGIN
 
     def tick(self):
         self.anchor.done_this_tick = False
@@ -288,16 +403,20 @@ class Decider:
         if self.holding and since(self.last_renew, t) > self.renew_deadline:
             self.holding = False
             self.log(f"self-fence: cannot renew for {self.renew_deadline} s ({error})")
-        if self.holding or self.anchor.held is False or since(self.last_fenced_check, t) < FENCED_CHECK_EVERY:
+        if self.holding or self.anchor.state == "released" or since(self.last_fenced_check, t) < self.fenced_every:
             return
+        if self.last_fenced_check is not None:
+            self.fenced_every = min(FENCED_CHECK_MAX, self.fenced_every * 2)
         self.last_fenced_check = t
         for addr in self.cfg["addresses"]:
-            code, out, err = self.sys.provider("holder", addr)
+            code, out, err = self.provider("holder", addr)
             good, current = parse_target(out) if code == 0 else (False, f"rc {code} {err}")
             if not good:
                 self.log(f"fenced: provider holder {addr}: {current}; the entry stays")
                 return
             if current == self.target:
+                if self.anchor.state != "held":
+                    self.anchor.hold("fenced: the provider points here")
                 return
         self.anchor.release("the provider points elsewhere")
 
@@ -318,6 +437,11 @@ class Decider:
         except (RuntimeError, ValueError) as error:
             self.fenced(t, error)
             return
+        # The Lease's age is judged at the read, not at the tick's start:
+        # a slow health check must not age it (DP-K22, the takeover margin)
+        read_at = self.sys.clock()
+        self.last_fenced_check = None
+        self.fenced_every = FENCED_CHECK_EVERY
         spec = lease.get("data") or {}
         meta = lease.get("metadata") or {}
         holder = spec.get("holderIdentity") or None
@@ -326,8 +450,8 @@ class Decider:
         mark = (meta.get("resourceVersion"), holder, renew)
         if mark != self.seen:
             self.seen = mark
-            self.observed_at = t
-        age = t - self.observed_at
+            self.observed_at = read_at
+        age = read_at - self.observed_at
         expired = renew is None or age > self.duration
         placed = spec.get("placedOn")
         if holder == self.me:
@@ -368,6 +492,8 @@ class Decider:
                 self.last_renew = t
                 self.verified = {}
                 self.here = set()
+                # the old holder's move may still be running
+                self.recheck_later()
                 self.log(f"acquired lease (previous holder {prev}, expired {expired}, placed on {placed or '-'})")
             else:
                 self.log(f"acquire lost the race: {err}")
@@ -377,6 +503,7 @@ class Decider:
                 self.log(f"not the holder any more (holder {holder})")
             self.holding = False
             self.here = set()
+            self.recheck_at = None
             if placed and placed != self.me:
                 self.anchor.release(f"the provider points at {placed}")
             return
@@ -387,10 +514,14 @@ class Decider:
         now = self.sys.clock()
         if not self.holding or since(self.last_renew, now) > self.renew_deadline or (self.next_try is not None and now < self.next_try):
             return
+        if self.recheck_at is not None and now >= self.recheck_at:
+            self.recheck_at = None
+            self.verified = {}
+            self.log("read the provider once more: a move that was still running may have landed")
         for addr in self.cfg["addresses"]:
             if since(self.verified.get(addr), self.sys.clock()) < self.verify_every:
                 continue
-            code, out, err = self.sys.provider("holder", addr)
+            code, out, err = self.provider("holder", addr)
             good, current = parse_target(out) if code == 0 else (False, f"rc {code} {err}")
             if not good:
                 self.fail(f"provider holder {addr}: {current}")
@@ -404,13 +535,17 @@ class Decider:
             self.here.discard(addr)
             if since(self.last_renew, self.sys.clock()) > self.renew_deadline:
                 return
-            # ready before the first packet arrives
-            self.anchor.hold("about to move the address here")
-            code, _, err = self.sys.provider("move", addr, self.target)
+            if not self.here:
+                # ready before the first packet arrives, without drawing
+                # replies away from the old holder (DP-F24)
+                self.anchor.stage("about to move the address here")
+            code, _, err = self.provider("move", addr, self.target)
+            self.recheck_later()
             if code == 0:
                 self.verified[addr] = self.sys.clock()
                 self.backoff = 0
                 self.here.add(addr)
+                self.anchor.hold("the provider confirmed the move")
                 self.log(f"moved {addr}: {current} -> {self.target}")
                 continue
             self.fail(f"provider move {addr}: rc {code} {err}")
