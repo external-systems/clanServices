@@ -25,6 +25,31 @@ the decision D101. Its eval tests and VM suite live in
 | `links.<name>.rings` | `null` | `max`: NIC rings to the driver's maximum |
 | `links.<name>.shape` | `null` | CAKE egress shaping: `bandwidth`, `nat` |
 
+## How it is applied
+
+The service is a NixOS module on each machine of the instance. Nothing
+changes until the machine is deployed (`clan machines update <machine>`).
+
+| Setting | Becomes |
+|---|---|
+| the `tcp.*` sysctls, `defaultQdisc`, `netdevMaxBacklog` | `boot.kernel.sysctl`, applied at boot and on every switch |
+| `tcp.congestionControl = "bbr"` | also `boot.kernelModules = [ "tcp_bbr" ]` |
+| `preempt` | `preempt=<mode>` on the kernel command line, and the unit `host-tuning-<instance>-preempt`, which sets the mode at once (no reboot) |
+| `irqbalance` | `services.irqbalance.enable` |
+| `cpuGovernor` | the unit `host-tuning-<instance>-governor`; a machine without frequency scaling logs it and succeeds |
+| `links.<name>.*` | one oneshot unit per link, `host-tuning-<instance>-link-<name>` (`ethtool`, `tc`, sysfs) |
+
+A link unit runs:
+
+- at boot, when the link is there;
+- when the link appears later (hot-plug, a link IfState creates) and
+  each time it comes back;
+- never for a link that is absent: it is skipped and holds up no boot.
+
+A step that fails fails the unit (`systemctl --failed` shows it). A link
+with `shape` is claimed in netif's ownership registry, so an IfState
+reapply keeps its CAKE.
+
 ## What it refuses (evaluation errors)
 
 - CAKE or UDP GRO forwarding on a Cilium device: Cilium's bandwidth
@@ -62,4 +87,7 @@ conflict that evaluation reports.
   an upload near its rate; an IfState reapply keeps a claimed CAKE and
   clears an unclaimed one; a hot-plugged link is tuned.
 - `<distro>-data-plane`, `<distro>-hostile`, `<distro>-edge` run with a
-  tuning instance on every node: their verdicts hold with it.
+  tuning instance on every node: their verdicts hold with it, and HT30
+  checks that every tuning unit there ran and exited 0.
+- nix-unit `host-tuning`: the rendered values, the units and every
+  refusal.
