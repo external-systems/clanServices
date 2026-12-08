@@ -147,7 +147,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 - `specs/evidence/<date>/` — probe reports, raw result lines and
   prototype patches. Facts only, never the contract. `specs/part2-plan.md`
   is the build plan of the contract (slices, decisions P1 to P10, the
-  gate); `specs/review-2026-12-01.md` holds the last review.
+  gate); `specs/review-2026-12-08.md` holds the last review (its findings R1 to R38 wait for one PR).
 - There is no history folder. Old text lives in git (commit `07b4427`
   holds the old `SPEC.md` and the round-61 design files).
 - The specs are living: bootstrap + data plane only. Ingress,
