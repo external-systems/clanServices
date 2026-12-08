@@ -24,11 +24,14 @@
 //
 // No outside sender may claim one of this host's own addresses either
 // (DP-S1): Cilium names such a source `host`, which a pod guard admits.
-// On every link that is not inside, a source the kernel's FIB calls
-// local (or broadcast, multicast, anycast) is dropped and counted per
-// link. Dynamic: an address that DHCP gave a minute ago is covered, with
-// no list built at eval. The unspecified address passes (DHCP discover,
-// DAD).
+// On every link that is not inside, a source in the maps own4/own6 is
+// dropped and counted per link. The loader fills them from procfs (the
+// local table's host entries, /proc/net/if_inet6) at every apply and
+// every full check, so an address DHCP gave a moment ago is covered
+// within seconds, with no list built at eval. The unspecified address is
+// never in them (DHCP discover, DAD pass). A FIB lookup was tried first:
+// it cannot tell an own address from a source with no route on a netif
+// host (no subnet routes, DP-N7), VM run 2026-12-08.
 //
 // The address is read relative to the NETWORK header, so one program
 // fits a link with an Ethernet header and a link without one (WireGuard).
@@ -68,6 +71,9 @@ struct {
 
 /* per link: the key starts with the link's index (always matched in
  * full), then the address */
+struct addr6 {
+	__u8 addr[16];
+};
 struct linkkey4 {
 	__u32 prefixlen;
 	__u32 ifindex;
@@ -145,6 +151,21 @@ struct {
 	__type(value, __u64);
 	__uint(max_entries, 1024);
 } admitting SEC(".maps");
+/* this host's own addresses (exact), kept by the loader from procfs at
+ * every apply and every full check (3 s): a packet from outside with one
+ * as its source is forged (Cilium would name it `host`, R2) */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, __u32);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} own4 SEC(".maps");
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, struct addr6);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} own6 SEC(".maps");
 /* per link, by index: packets dropped for a source that is one of this
  * host's own addresses */
 struct {
@@ -160,21 +181,6 @@ struct {
 	__type(value, __u64);
 	__uint(max_entries, 1024);
 } inside SEC(".maps");
-
-/* The source as a destination. A full lookup (the rules, the local
- * table first) says NOT_FWDED for a local, broadcast, multicast or
- * anycast address, and also when no route exists at all. The main table
- * alone tells the two apart: a host's own address is in the local table
- * only, so there a route covers it (its subnet, a default route) or
- * nothing does. A source with no route at all passes, as before. A link
- * with forwarding off answers FWD_DISABLED: no judgement there (every
- * kube node and gateway forwards). */
-static __always_inline int own_source(struct __sk_buff *skb, struct bpf_fib_lookup *fib)
-{
-	if (bpf_fib_lookup(skb, fib, sizeof(*fib), 0) != BPF_FIB_LKUP_RET_NOT_FWDED)
-		return 0;
-	return bpf_fib_lookup(skb, fib, sizeof(*fib), BPF_FIB_LOOKUP_DIRECT) != BPF_FIB_LKUP_RET_NOT_FWDED;
-}
 
 static __always_inline int count_own(__u32 ifindex)
 {
@@ -218,18 +224,8 @@ int clan_src_filter(struct __sk_buff *skb)
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
-		if (key.addr) {
-			struct bpf_fib_lookup fib;
-
-			/* every byte set: the verifier refuses a helper that
-			 * reads unset stack (a union's tail) */
-			__builtin_memset(&fib, 0, sizeof(fib));
-			fib.family = 2;
-			fib.ifindex = ifindex;
-			fib.ipv4_dst = key.addr;
-			if (own_source(skb, &fib))
-				return count_own(ifindex);
-		}
+		if (key.addr && bpf_map_lookup_elem(&own4, &key.addr))
+			return count_own(ifindex);
 		own.addr = key.addr;
 		if (bpf_map_lookup_elem(&allow4, &own))
 			return TCX_NEXT;
@@ -259,13 +255,10 @@ int clan_src_filter(struct __sk_buff *skb)
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
 		{
-			struct bpf_fib_lookup fib;
+			struct addr6 source;
 
-			__builtin_memset(&fib, 0, sizeof(fib));
-			fib.family = 10;
-			fib.ifindex = ifindex;
-			__builtin_memcpy(fib.ipv6_dst, key.addr, 16);
-			if ((fib.ipv6_dst[0] | fib.ipv6_dst[1] | fib.ipv6_dst[2] | fib.ipv6_dst[3]) && own_source(skb, &fib))
+			__builtin_memcpy(source.addr, key.addr, 16);
+			if (bpf_map_lookup_elem(&own6, &source))
 				return count_own(ifindex);
 		}
 		__builtin_memcpy(own.addr, key.addr, 16);

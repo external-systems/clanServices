@@ -103,19 +103,18 @@ fabric, but not the WAN to the fabric.
   hit in the deny set is dropped and counted per entry.
 - The host's own addresses (R2, DP-S1): Cilium names a packet whose
   source is one of the node's own addresses `host`, and a pod guard
-  admits `host`. So a source the kernel's FIB calls local (or broadcast,
-  multicast, anycast) is dropped and counted per link (`hits`:
-  `<link> <count> own`). A full lookup (`bpf_fib_lookup`, flags 0: the
-  rules, the local table first) says NOT_FWDED for such an address and
-  also when no route exists at all; a second lookup in the main table
-  alone (BPF_FIB_LOOKUP_DIRECT) tells them apart, as a local address is
-  in the local table only. A source with no route at all passes, as
-  before. Dynamic: an address DHCP gave is covered, with no address list
-  at eval. The unspecified address passes (a DHCP discover, DAD). A link
-  with forwarding off answers FWD_DISABLED and is not judged (kube nodes
-  and gateways forward). Not caught: an own address that no main route
-  covers (a `/32` on a dummy with no default route); the fabric's own
-  addresses are in the deny set anyway.
+  admits `host`. So on every link that is not inside a source that is
+  one of this host's addresses is dropped and counted per link (`hits`:
+  `<link> <count> own`). The program looks the source up in the maps
+  `own4` and `own6`; the loader fills them from procfs (the local
+  table's host entries in `/proc/net/fib_trie`, `/proc/net/if_inet6`) at
+  every apply and every full check (3 s), so an address DHCP gave is
+  covered within seconds, with no list at eval. The unspecified address
+  is never in them (a DHCP discover, DAD pass). Rejected: a FIB lookup
+  of the source. It cannot tell an own address from a source with no
+  route on a netif host, whose addresses have no subnet route (DP-N7),
+  and the helper does not judge on a link with forwarding off (VM run
+  2026-12-08).
 - The admit list exists because Cilium hands a packet for a local pod's
   own address straight to the pod, ahead of netfilter: an edge tunnel
   (`ei-*`, and the self link's backend end) admits the entry addresses,

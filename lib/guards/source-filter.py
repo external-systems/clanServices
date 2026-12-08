@@ -66,6 +66,20 @@ PIN = "/sys/fs/bpf/clan-source-filter"
 PROG = f"{PIN}/prog/clan_src_filter"
 MAPS = f"{PIN}/maps"
 LINKS = f"{PIN}/links"
+
+
+def pinned(link):
+    """The pin of a link's tcx link. bpffs refuses a name with a dot
+    (EPERM), and a link name may hold one (a VLAN, `eth0.10`): a dot is
+    written as `%2e`, a percent sign as `%25`."""
+    return f"{LINKS}/{link.replace('%', '%25').replace('.', '%2e')}"
+
+
+def unpinned(name):
+    """The link name of a pin's file name."""
+    return name.replace("%2e", ".").replace("%25", "%")
+
+
 STATE = "/run/clan-source-filter"
 NAME = "clan_src_filter"
 # an apply that waits longer for the lock fails: the verifier then keeps
@@ -201,7 +215,7 @@ def link_info(link):
     """(program id, ifindex) of a link's pinned tcx link, or None. A link
     whose device went, or that was forced off (BPF_LINK_DETACH), has
     ifindex 0 (bpf_link_info: type, id, prog_id, then tcx at 16)."""
-    raw = obj_info(f"{LINKS}/{link}", 24)
+    raw = obj_info(pinned(link), 24)
     if raw is None:
         return None
     return int.from_bytes(raw[8:12], sys.byteorder), int.from_bytes(raw[16:20], sys.byteorder)
@@ -228,7 +242,7 @@ def detach_prog(path, link):
 def drop_link(link):
     """Detach a link's pinned tcx link at once (the release of a pin is
     deferred) and remove the pin."""
-    pin = f"{LINKS}/{link}"
+    pin = pinned(link)
     try:
         fd = obj_get(pin)
     except OSError:
@@ -254,19 +268,19 @@ def create_link(link):
     finally:
         os.close(prog)
     try:
-        fresh = f"{LINKS}/.{link}.new"
+        fresh = f"{LINKS}/new%{os.path.basename(pinned(link))}"
         if os.path.lexists(fresh):
             os.unlink(fresh)
         name = ctypes.create_string_buffer(fresh.encode())
         bpf(BPF_OBJ_PIN, ObjGet(pathname=ctypes.addressof(name), bpf_fd=fd))
-        os.replace(fresh, f"{LINKS}/{link}")
+        os.replace(fresh, pinned(link))
     finally:
         os.close(fd)
 
 
 def update_link(link, path):
     """Swap the program of a link's pinned tcx link in one step."""
-    fd = obj_get(f"{LINKS}/{link}")
+    fd = obj_get(pinned(link))
     try:
         prog = obj_get(path)
         try:
@@ -290,13 +304,13 @@ def detach_link_id(ident):
 def pinned_links():
     if not os.path.isdir(LINKS):
         return []
-    return [name for name in os.listdir(LINKS) if not name.startswith(".")]
+    return [unpinned(name) for name in os.listdir(LINKS) if not name.startswith("new%")]
 
 
 def detach(path, link):
     """Detach exactly this filter from a link: its pinned tcx link, or a
     program attachment of `path` made by hand."""
-    if os.path.lexists(f"{LINKS}/{link}"):
+    if os.path.lexists(pinned(link)):
         drop_link(link)
     else:
         detach_prog(path, link)
@@ -311,7 +325,7 @@ def link_key_of(link, network):
     return (32 + network.prefixlen).to_bytes(4, sys.byteorder) + socket.if_nametoindex(link).to_bytes(4, sys.byteorder) + network.network_address.packed
 
 
-MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "inside", "ownsrc")
+MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "inside", "ownsrc", "own4", "own6")
 
 
 def map_args():
@@ -350,6 +364,36 @@ def sync_map(path, wanted):
     for key in sorted(have - wanted):
         bpftool("map", "delete", "pinned", path, "key", "hex", *[f"{b:02x}" for b in key])
     return len(wanted - have), len(have - wanted)
+
+
+def own_addresses():
+    """This host's own addresses, from procfs (no program start): the
+    local table's host entries (IPv4) and every IPv6 address of every
+    link."""
+    own4, own6 = set(), set()
+    try:
+        with open("/proc/net/fib_trie") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        lines = []
+    for index, line in enumerate(lines[:-1]):
+        words = line.split()
+        if len(words) == 2 and words[0] == "|--" and "host LOCAL" in lines[index + 1]:
+            own4.add(ipaddress.ip_address(words[1]).packed)
+    try:
+        with open("/proc/net/if_inet6") as handle:
+            for line in handle:
+                own6.add(bytes.fromhex(line.split()[0]))
+    except OSError:
+        pass
+    return own4, own6
+
+
+def sync_own():
+    """Keep own4/own6 equal to this host's addresses (R2)."""
+    own4, own6 = own_addresses()
+    sync_map(f"{MAPS}/own4", own4)
+    sync_map(f"{MAPS}/own6", own6)
 
 
 def read_state():
@@ -427,6 +471,7 @@ def apply(config):
         os.rename(f"{PIN}/next", f"{PIN}/prog")
         replaced = True
 
+    sync_own()
     networks = [ipaddress.ip_network(cidr, strict=False) for cidr in config["deny"]]
     added4, removed4 = sync_map(f"{MAPS}/deny4", {key_of(n) for n in networks if n.version == 4})
     added6, removed6 = sync_map(f"{MAPS}/deny6", {key_of(n) for n in networks if n.version == 6})
@@ -534,6 +579,12 @@ def check(config):
     if missing:
         print(f"clan-source-filter: not first on {', '.join(missing)}")
         return 1
+    # the host's addresses move (DHCP, a new link): the own-address maps
+    # follow at every full check; a failure here is no failed filter
+    try:
+        sync_own()
+    except (OSError, ValueError) as error:
+        print(f"clan-source-filter: own addresses not synced: {error}")
     return 0
 
 

@@ -695,7 +695,7 @@ in {
     };
     # The Jool globals the limits rest on are set at every start
     test_joolGlobals = {
-      expr = map (global: lib.hasInfix "jool -i default global update ${global}" gw1.systemd.services.nat64-jool.script) ["udp-timeout 0:05:00" "icmp-timeout 0:01:00" "tcp-est-timeout 0:30:00" "tcp-trans-timeout 0:04:00" "address-dependent-filtering true" "drop-externally-initiated-tcp true"];
+      expr = map (global: lib.hasInfix "jool -i default global update ${global}" gw1.systemd.services.nat64-jool.script) ["udp-timeout 0:05:00" "icmp-timeout 0:01:00" "tcp-est-timeout 2:00:00" "tcp-trans-timeout 0:04:00" "address-dependent-filtering true" "drop-externally-initiated-tcp true"];
       expected = [true true true true true true];
     };
     # G43: a cap on the open flows of each source /64, every protocol,
@@ -718,7 +718,7 @@ in {
         anyProtocol = !(lib.hasInfix "meta l4proto tcp ct state new add @conns" forward);
         timeouts = map (needle: lib.hasInfix needle (table config)) [
           "ct timeout jool6-tcp {"
-          "policy = { established: 2040 }"
+          "policy = { established: 7440 }"
           "policy = { unreplied: 300, replied: 300 }"
           ''ct state new meta l4proto tcp ct timeout set "jool6-tcp"''
         ];

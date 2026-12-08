@@ -929,7 +929,8 @@ in {
             servers_ra = advertisement(node)
             print(f"FINDING the advertisement on the servers zone: {servers_ra}")
             assert (servers_ra["rdnss"], servers_ra["pref64"]) == (["fd00:10:2::1"], ["64:ff9b::/96"]), servers_ra
-            assert set(servers_ra["prefixes"]) == {f"{FIRST}:2::/64", "fd00:10:2::/64"}, servers_ra
+            # the zone's static global prefix (G44) is advertised beside the delegated /64
+            assert set(servers_ra["prefixes"]) == {f"{FIRST}:2::/64", "fd00:10:2::/64", "2001:db8:f077::/64"}, servers_ra
             # the metrics name each prefix
             metrics = router.succeed("curl -sS http://[::1]:9430/metrics")
             for interface, prefix in [("eth2", f"{FIRST}:1::/64"), ("eth2", "fd00:10:1::/64"), ("eth3", f"{FIRST}:2::/64"), ("eth3", "fd00:10:2::/64")]:

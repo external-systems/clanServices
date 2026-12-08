@@ -83,7 +83,7 @@ open flows and 20 000 packets/s (burst 40 000); `trusted` 200 (4 000),
 8 192 and 200 000 (400 000). The cap on open flows, of every protocol,
 and the new-flow rate keep one source from filling the gateway's one
 `pool4` address (specs/gateway.md G43); idle TCP flows are forgotten
-after 30 minutes. Override them for the whole instance
+after 2 hours (Jool's minimum). Override them for the whole instance
 (`roles.gateway.settings.limits`), for one gateway (its machine
 settings), or for one client (`roles.client.machines.<m>.settings.limits`,
 any of `newFlows`, `newFlowsBurst`, `packets`, `packetsBurst`,

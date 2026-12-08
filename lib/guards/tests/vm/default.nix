@@ -269,14 +269,18 @@ in {
             control("G07 a foreign source sent the same way arrives (IPv6)", arrived("ownctl6") == 5, f"{arrived('ownctl6')} of 5")
             # gate's own address on the link it arrives by, and one of
             # another of its links
-            send_on_link(outside, gate4, other4, "own4", mac)
-            send_on_link(outside, gate6, other6, "own6", mac)
-            send_on_link(outside, address(gate, 4, "eth1"), other4, "ownin4", mac)
+            step = {}
+            mark = hits("own")
+            for source, dest, tag in [(gate4, other4, "own4"), (gate6, other6, "own6"), (address(gate, 4, "eth1"), other4, "ownin4")]:
+                send_on_link(outside, source, dest, tag, mac)
+                now = hits("own")
+                step[tag] = now - mark
+                mark = now
             verdict("G07 gate's own address on eth2 as source does not arrive (IPv4)", arrived("own4") == 0, f"{arrived('own4')} of 5")
             verdict("G07 gate's own address on eth2 as source does not arrive (IPv6)", arrived("own6") == 0, f"{arrived('own6')} of 5")
             verdict("G07b gate's own address of another link as source does not arrive on eth2 (IPv4)", arrived("ownin4") == 0, f"{arrived('ownin4')} of 5")
             counted = hits("own") - own_before
-            fact("G07 the filter counted them on eth2 (`hits`: '<link> <count> own')", counted == 15, f"{counted} of 15")
+            fact("G07 the filter counted them on eth2 (`hits`: '<link> <count> own')", counted == 15, f"{counted} of 15, per send {step}")
 
         with subtest("DP-S2: a link's own sources pass on that link only"):
             other4, other6 = address(gate, 4, "eth3"), address(gate, 6, "eth3")

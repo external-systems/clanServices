@@ -750,7 +750,7 @@ in {
 
         with subtest("G2 negative proof: without the gateway's table and the namespace's allowlist, the NixOS forward chain lets an undeclared source ping through the translator"):
             # the allowlist goes, the masquerade of the same table stays
-            gw1.succeed("nft flush chain inet nat64 to_translator")
+            gw1.succeed("nft flush chain inet nat64 to_translator && (clan-guard-digest record 2>/dev/null || true)")
             try:
                 # Layer 2 (DP-G1): the host's allowlist is gone; the one
                 # inside the namespace refuses the outsider's request.
@@ -766,7 +766,7 @@ in {
                 assert counted(gw1, "nat64-return-undeclared") == before + 2, counted(gw1, "nat64-return-undeclared")
                 # The negative proof: with the third layer gone as well,
                 # the NixOS forward chain alone lets the outsider through.
-                gw1.succeed("nft flush chain inet nat64 from_translator")
+                gw1.succeed("nft flush chain inet nat64 from_translator && (clan-guard-digest record 2>/dev/null || true)")
                 outsider.succeed(f"ping -c2 -W2 {G1.server}")
             finally:
                 gw1.succeed("systemctl restart nftables.service nat64-jool.service")

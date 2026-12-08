@@ -67,7 +67,9 @@
   timeouts = {
     udp = 300;
     icmp = 60;
-    tcpEstablished = 1800;
+    # Jool refuses less than 2 h (its minimum, RFC 6146; VM run
+    # 2026-12-08): the per-/64 cap on open flows bounds a client instead
+    tcpEstablished = 7200;
     tcpTransitory = 240;
   };
   # G43: conntrack keeps a translated flow at least as long as Jool keeps
@@ -796,7 +798,7 @@ in {
           # a mapping answers only the address its client spoke to
           ip netns exec ${netns} jool -i default global update udp-timeout ${clock timeouts.udp}
           ip netns exec ${netns} jool -i default global update icmp-timeout ${clock timeouts.icmp}
-          # G43: an idle TCP flow holds its port 30 min, not Jool's 2 h
+          # G43: Jool's minimum (2 h); the per-/64 cap bounds a client
           ip netns exec ${netns} jool -i default global update tcp-est-timeout ${clock timeouts.tcpEstablished}
           ip netns exec ${netns} jool -i default global update tcp-trans-timeout ${clock timeouts.tcpTransitory}
           ip netns exec ${netns} jool -i default global update address-dependent-filtering true

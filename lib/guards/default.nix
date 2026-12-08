@@ -154,13 +154,15 @@
   # place (`nft flush table`, a deleted rule or chain, a changed policy)
   # is a guard that is gone. Its digest: the table, its chains and rules
   # and its static sets, with handles, counters, quota and `last` use
-  # left out, and the elements of a dynamic set (a meter) too.
+  # left out, and the elements of a dynamic set (a meter) too, with their
+  # number (nftables 1.1.7 writes `count` for a set that holds elements:
+  # traffic would read as an edit, VM run 2026-12-08).
   digestFilter = pkgs.writeText "clan-guard-digest.jq" ''
     [.nftables[]
      | select(has("table") or has("chain") or has("rule") or has("set") or has("map") or has("flowtable"))
      | walk(if type == "object" then del(.handle, .packets, .bytes, .used, .used_unit) else . end)
      | if (has("set") or has("map")) and (((.set // .map).flags // []) | (if type == "string" then [.] else . end) | any(. == "dynamic" or . == "timeout"))
-       then del(.set.elem, .map.elem) else . end]
+       then del(.set.elem, .map.elem, .set.count, .map.count) else . end]
   '';
   referenceFile = "/run/clan-guards/reference";
   digestTool = pkgs.writeShellApplication {
