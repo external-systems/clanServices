@@ -19,7 +19,7 @@ Status words: `planned`, `built`, `proven` (`specs/decisions.md` §1).
   sysctl loses without an error; a plain value elsewhere is a conflict
   that evaluation reports.
 
-Status of the whole file: `built`; the PR's full run proves it with the VM suite `host-tuning`, and
+Status of the whole file: `proven` by the VM suite `host-tuning`, and
 beside the kube data plane by `<distro>-data-plane`, `<distro>-hostile`
 and `<distro>-edge` (each runs an instance), where §5 names a proof.
 
