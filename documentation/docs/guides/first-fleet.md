@@ -288,7 +288,7 @@ spec:
 A private Service names `internal` and lists the sources it answers.
 They must lie inside the cluster's allowed sources: the members, the
 pods, the fabric's `client` and `admin` leaves, a router's fabric zones,
-the mesh peers and `nodePorts.allowedSources`. Here: the laptop.
+the mesh peers and `serviceSources.allowed`. Here: the laptop.
 
 ```yaml
 apiVersion: v1

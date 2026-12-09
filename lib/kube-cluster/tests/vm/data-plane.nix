@@ -119,7 +119,7 @@
   # (which node) served it.
   # D78: the foreign router is outside the cluster. It reaches the
   # BGP-delivered VIPs because each such Service names it in its source
-  # ranges (inside nodePorts.allowedSources) AND the backends are
+  # ranges (inside serviceSources.allowed) AND the backends are
   # labelled clan.lol/outside=allow: the exposure recipe of the READMEs.
   routerFabric = {
     ipv4 = "192.168.77.3";
@@ -336,7 +336,7 @@
     # underlay: Cilium serves VIPs on every link they arrive by.
     cilium.helmValues.devices = "${fabricLoopback} ${fabricLink} ${routerLink "alpha"} ${routerLink "beta"} eth1";
     # D78: the foreign router may be named in a Service's source ranges
-    nodePorts.allowedSources = routerSources;
+    serviceSources.allowed = routerSources;
     pools = {
       inherit (fixtures.pools) dataplane;
       nodepool = {

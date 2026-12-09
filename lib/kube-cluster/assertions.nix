@@ -133,7 +133,7 @@ in {
         "domain"
         "coredns"
         "firewall"
-        "nodePorts"
+        "serviceSources"
         "podSecurity"
         "audit"
       ]
@@ -270,7 +270,7 @@ in {
         assertion = roleDrift == [];
         message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
           lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/nodePorts/podSecurity/audit/network.fabric/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/serviceSources/podSecurity/audit/network.fabric/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
       }
     ];
 

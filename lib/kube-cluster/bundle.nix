@@ -1551,7 +1551,7 @@ in rec {
     # D78: who may reach a Service front, { defaults; allowed; }: the
     # defaults are the pod CIDRs; the allowed set adds the members, the
     # fabric's leaves and origins, the mesh peers and
-    # nodePorts.allowedSources. The admission policies render always.
+    # serviceSources.allowed. The admission policies render always.
     serviceSources,
     # DP-K21: the pools as admission sees them, label value ->
     # { blocks; public; }

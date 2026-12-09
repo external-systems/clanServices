@@ -68,7 +68,7 @@ error.
 | `mesh.replicas` | `null` (min of 3 and eligible) | Replicas behind the internal VIP |
 | `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal on one fabric |
 | `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
-| `nodePorts.allowedSources` | `[]` | More sources a Service may name (D78) |
+| `serviceSources.allowed` | `[]` | More sources a Service may name (D78) |
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
@@ -635,7 +635,7 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
   - allowed set: the defaults, the members' node addresses, the
     `client` and `admin` leaves of the cluster's fabric (DP-F21; a
     `member` leaf never), the `fabric_origin` prefixes, the mesh peers'
-    ranges, `nodePorts.allowedSources`;
+    ranges, `serviceSources.allowed`;
   - `clan-cilium-annotations` (validating, pods and namespaces): no
     Cilium annotation but the pod pool choice (`ipam.cilium.io/*-pool`).
     Two of them switch source verification off (DP-S4);

@@ -105,7 +105,7 @@
   };
   # D78: a Service may name mallory in its ranges (K11o, K17); the
   # default ranges stay the members and the pods
-  nodePorts.allowedSources = [
+  serviceSources.allowed = [
     "${fabricAddress.mallory.ipv4}/32"
     "${fabricAddress.mallory.ipv6}/128"
     # DP-K29 (K106): the control names the outsider in a fabric Service
@@ -140,7 +140,7 @@
     network.fabric = "mesh";
     cilium.id = 1;
     cilium.helmValues.devices = ciliumDevices;
-    inherit pools nodePorts;
+    inherit pools serviceSources;
   };
   serverUnit =
     if k3s
@@ -567,7 +567,7 @@ in {
     alpha_on_mon_link4 = "${(adj "alpha" "mon").ipv4}"
     outsider_ip = "${outsider}"
     outsider_device = ${builtins.toJSON outsiderDevice}
-    mallory_sources = ${builtins.toJSON nodePorts.allowedSources}
+    mallory_sources = ${builtins.toJSON serviceSources.allowed}
     # the Cilium devices the suite declares: every adjacency of the spine by its real name
     declared_devices = "${ciliumDevices}".split()
     spine_links = [${lib.concatMapStringsSep ", " (remote: ''"${(adj "alpha" remote).interface}"'') leaves}]
@@ -1216,7 +1216,7 @@ in {
             assert wait_label("alpha", alpha_pod4, "clan.lol/outside=allow", present=False) is not None, "hostile-alpha kept its label in Cilium"
 
             # K11o (both opt-ins together): a Service whose ranges hold
-            # mallory (nodePorts.allowedSources), ETP Local. Its NodePort on
+            # mallory (serviceSources.allowed), ETP Local. Its NodePort on
             # beta, the backend's node, keeps the client source. The
             # control runs first, so the front is programmed when the
             # verdict judges it.

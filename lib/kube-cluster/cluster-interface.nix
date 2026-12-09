@@ -296,8 +296,8 @@ in {
     # Who reaches a Service front from outside the cluster (SPEC.md D78,
     # specs/kube.md). A NodePort is always refused; the admission policies
     # always render (DP-K12).
-    nodePorts = {
-      allowedSources = lib.mkOption {
+    serviceSources = {
+      allowed = lib.mkOption {
         type = lib.types.listOf ip.types.cidr;
         default = [];
         example = [

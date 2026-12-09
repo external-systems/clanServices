@@ -30,9 +30,13 @@
 #     already proved such a source belongs to its link.
 #   - DP-K7 on a router that is a kube node (G44): the delegated /64 of
 #     every zone without `fabric = true` is off limits to the node's own
-#     pods. The set `off_limits` holds them, current and retired; a
-#     netdev egress chain on those zone links drops a packet from a pod
-#     CIDR to them, whatever path it took to the link.
+#     pods: one IPv6 policy rule per pod CIDR and /64, current and
+#     retired, `from <pods> to <64> prohibit` at priority RULE_PRIORITY.
+#     Cilium's BPF host routing asks the FIB with the packet's source
+#     (rules apply; a prohibit result is a drop), and so does the
+#     kernel's forwarding. A netdev egress chain was tried first: Cilium's
+#     redirect skips the netfilter egress hook (router-kube, VM run
+#     2026-12-08). IfState leaves the priority alone (ownership registry).
 #   - systemd drops a path event that fires while the hook runs, so the
 #     hook reads the file again before it exits and repeats until it has
 #     handled what is there.
@@ -66,6 +70,7 @@ WAN = CONFIG["wan"]
 DOMAIN = CONFIG["domain"]
 PREF64 = CONFIG["pref64"]
 TABLES = ["inet router_svc", "netdev router_src"]
+RULE_PRIORITY = 80
 RETIRED_FOR = 7200
 # What a delegation may be (specs/gateway.md G30, design I20): global
 # unicast, a /32 to a /64, none of the router's own static prefixes, at
@@ -184,15 +189,6 @@ def render(current, prefixes, retired):
     # G44: a zone's static global prefix is allowed beside the delegation
     static_set = nft_set("static", STATIC)
     exempt = ", ".join(["::", "fe80::/10"] + ([STABLE] if STABLE else []))
-    # DP-K7 (G44): the delegated /64 of each zone without `fabric = true`,
-    # from the current prefix and the retired ones that are still valid
-    closed = sorted({found for prefix in ([current] if current else []) + sorted(retired) for number in CLOSED.values() if (found := subnet(prefix, number))})
-    pods = [
-        "  chain pods {",
-        f"    type filter hook egress devices = {{ {', '.join(json.dumps(link) for link in sorted(CLOSED))} }} priority filter;",
-        f'    meta protocol ip6 ip6 saddr {{ {", ".join(PODS)} }} ip6 daddr @off_limits counter drop comment "pods off limits"',
-        "  }",
-    ] if PODS and CLOSED else []
     bodies = {
         "inet router_svc": "\n".join([
             delegated_set,
@@ -220,15 +216,46 @@ def render(current, prefixes, retired):
         "netdev router_src": "\n".join([
             delegated_set,
             static_set,
-            nft_set("off_limits", closed),
             "  chain lan {",
             f"    type filter hook ingress devices = {LANS} priority filter;",
             f'    meta protocol ip6 ip6 saddr != @delegated ip6 saddr != @static ip6 saddr != {{ {exempt} }} fib daddr oifname {WAN} counter reject with icmpv6 policy-fail comment "egress source"',
             "  }",
-            *pods,
         ]),
     }
     return public, bodies
+
+
+def closed_subnets(current, retired):
+    """DP-K7 (G44): the delegated /64 of each zone without `fabric =
+    true`, from the current prefix and the retired ones still valid."""
+    return sorted({found for prefix in ([current] if current else []) + sorted(retired) for number in CLOSED.values() if (found := subnet(prefix, number))})
+
+
+def sync_rules(closed):
+    """The node's pods never reach a closed zone's delegated /64: one
+    prohibit rule per pod CIDR and /64 at RULE_PRIORITY, nothing else
+    there. Returns (added, removed)."""
+    wanted = {(str(ipaddress.IPv6Network(pods, strict=False)), str(ipaddress.IPv6Network(target, strict=False))) for pods in PODS for target in closed}
+    shown = subprocess.run(["ip", "-6", "-j", "rule", "show", "pref", str(RULE_PRIORITY)], capture_output=True, text=True, timeout=30, check=True)
+
+    def prefix(rule, key):
+        # `ip -j` prints "all" for no selector, and no length for a full one
+        address = rule.get(key)
+        if address in (None, "all"):
+            return "::/0"
+        return str(ipaddress.IPv6Network(f"{address}/{rule.get(key + 'len', 128)}", strict=False))
+
+    have = {(prefix(rule, "src"), prefix(rule, "dst"), rule.get("action")) for rule in json.loads(shown.stdout or "[]")}
+    added, removed = [], []
+    for source, target, action in sorted(have):
+        if action != "prohibit" or (source, target) not in wanted:
+            subprocess.run(["ip", "-6", "rule", "del", "pref", str(RULE_PRIORITY), "from", source, "to", target], check=True, timeout=30)
+            removed.append(target)
+    present = {(source, target) for source, target, action in have if action == "prohibit"}
+    for source, target in sorted(wanted - present):
+        subprocess.run(["ip", "-6", "rule", "add", "pref", str(RULE_PRIORITY), "from", source, "to", target, "prohibit"], check=True, timeout=30)
+        added.append(target)
+    return added, removed
 
 
 def handle(text):
@@ -269,6 +296,9 @@ def handle(text):
             failed.append(name)
             print(f"router-prefix: table {name} did not load: {done.stderr.decode().strip()}", flush=True)
 
+    # DP-K7 (G44): the rules follow the closed zones' /64s
+    rules = sync_rules(closed_subnets(current, state["retired"])) if PODS and CLOSED else ([], [])
+
     if failed:
         # corerad waits for the run that loads every table, as before
         sys.exit(f"router-prefix: tables {failed} did not load; systemd runs the hook again")
@@ -280,7 +310,7 @@ def handle(text):
         # its restart from inside this unit never returns
         subprocess.run(["systemctl", "--no-block", "try-restart", "corerad.service"], check=True, timeout=30)
         write(APPLIED, digest)
-    print(f"router-prefix: current {current}, retired {sorted(state['retired'])}, service {public}, corerad {'restarted' if restarted else 'unchanged'}, delegated {prefixes}, table {'replaced' if replaced else 'unchanged'}{' ' + ', '.join(replaced) if replaced else ''}", flush=True)
+    print(f"router-prefix: current {current}, retired {sorted(state['retired'])}, service {public}, corerad {'restarted' if restarted else 'unchanged'}, delegated {prefixes}, table {'replaced' if replaced else 'unchanged'}{' ' + ', '.join(replaced) if replaced else ''}, pods off limits +{rules[0]} -{rules[1]}", flush=True)
 
 
 if __name__ == "__main__":

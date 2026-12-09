@@ -71,29 +71,45 @@ check("the ingress egress check allows the static set", "ip6 saddr != @delegated
 
 # G44, DP-K7 (E5): the delegated /64 of the zone without `fabric`, of the
 # current and the retired prefix; never the fabric zone's
-check(
-    "off_limits holds the non-fabric zone's /64 of every live prefix",
-    "set off_limits { type ipv6_addr; flags interval; auto-merge; elements = { 2001:db8:100:1::/64, 2001:db8:200:1::/64 } }" in src,
-    src,
-)
-check("off_limits never holds the fabric zone's /64", "2001:db8:100:2::/64" not in src and "2001:db8:200:2::/64" not in src, src)
-pods = rule(src, "pods off limits")
-check("the pods chain drops a pod source to off_limits", "ip6 saddr { fd00:42::/104 } ip6 daddr @off_limits counter drop" in pods, pods)
-check("the pods chain hooks egress on the non-fabric zone link only", 'type filter hook egress devices = { "eth2" } priority filter;' in src, src)
+closed = hook.closed_subnets(current, retired)
+check("the closed /64s: the non-fabric zone's of every live prefix", closed == ["2001:db8:100:1::/64", "2001:db8:200:1::/64"], closed)
+check("no delegation: nothing closed", hook.closed_subnets(None, {}) == [])
+check("no netdev egress chain and no off_limits set (Cilium's redirect skips it)", "hook egress" not in src and "off_limits" not in src, src)
+check("no delegation: the static set still holds the static prefix", "elements = { 2001:db8:77::/64 }" in hook.render(None, [], {})[1]["inet router_svc"])
 
-# no delegation: the sets are empty, the checks stay
-_, empty = hook.render(None, [], {})
-check("no delegation: off_limits is empty", "set off_limits { type ipv6_addr; flags interval; auto-merge;  }" in empty["netdev router_src"], empty["netdev router_src"])
-check("no delegation: the static set still holds the static prefix", "elements = { 2001:db8:77::/64 }" in empty["inet router_svc"])
 
-# a router that is no kube node renders no pods chain
-plain = load({**CONFIG, "pods": []})
-_, alone = plain.render(current, [current], {})
-check("no pod CIDR: no pods chain", "pods off limits" not in alone["netdev router_src"] and "hook egress" not in alone["netdev router_src"], alone["netdev router_src"])
-# every advertised zone a fabric zone: nothing off limits, no chain
-fabric = load({**CONFIG, "zones": {"eth3": {"subnet": 2, "dns": None, "fabric": True}}})
-_, open_ = fabric.render(current, [current], {})
-check("only fabric zones: no pods chain", "hook egress" not in open_["netdev router_src"], open_["netdev router_src"])
+class FakeIp:
+    """`ip -6 rule` at the hook's priority: what is there, what ran."""
+
+    def __init__(self, rules):
+        self.rules, self.ran = rules, []
+
+    def __call__(self, argv, **_):
+        class Done:
+            returncode, stdout, stderr = 0, "", ""
+
+        if argv[:4] == ["ip", "-6", "-j", "rule"]:
+            Done.stdout = json.dumps(self.rules)
+        else:
+            self.ran.append(" ".join(argv[3:]))
+        return Done()
+
+
+# DP-K7 (G44): one prohibit rule per pod CIDR and closed /64; a stale or
+# foreign rule at the priority goes; a rule that is right stays
+fake = FakeIp([
+    {"priority": 80, "src": "fd00:42::", "srclen": 104, "dst": "2001:db8:100:1::", "dstlen": 64, "action": "prohibit"},
+    {"priority": 80, "src": "fd00:42::", "srclen": 104, "dst": "2001:db8:300:1::", "dstlen": 64, "action": "prohibit"},
+    {"priority": 80, "src": "all", "dst": "2001:db8:100:1::", "dstlen": 64, "table": "main"},
+])
+hook.subprocess.run = fake
+added, removed = hook.sync_rules(closed)
+check("sync_rules adds the missing rule", fake.ran.count("add pref 80 from fd00:42::/104 to 2001:db8:200:1::/64 prohibit") == 1 and added == ["2001:db8:200:1::/64"], fake.ran)
+check("sync_rules removes a retired /64 and a foreign rule at its priority", "del pref 80 from fd00:42::/104 to 2001:db8:300:1::/64" in fake.ran and "del pref 80 from ::/0 to 2001:db8:100:1::/64" in fake.ran and len(removed) == 2, fake.ran)
+check("sync_rules keeps a rule that is right", not any("2001:db8:100:1::/64" in line and "fd00:42::/104" in line for line in fake.ran), fake.ran)
+fake = FakeIp([])
+hook.subprocess.run = fake
+check("nothing closed: no rule", hook.sync_rules([]) == ([], []) and fake.ran == [], fake.ran)
 
 # G30: a delegation that overlaps a static prefix is refused
 check("a delegation over a zone's static prefix is refused", hook.delegated("2001:db8:77::/56 2001:db8:100::/56") == ["2001:db8:100::/56"])

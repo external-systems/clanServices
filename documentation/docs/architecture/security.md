@@ -55,7 +55,7 @@ Service fronts answer by source (D78). Cilium enforces a Service's
 (`bpf-lb-source-range-all-types`). Admission policies refuse a Service
 that would answer every source (type NodePort, `externalIPs`, a range
 outside the members, the pods, a router's fabric zones on the cluster's
-fabric and `nodePorts.allowedSources`; a NodePort is always refused)
+fabric and `serviceSources.allowed`; a NodePort is always refused)
 and give a LoadBalancer Service without ranges the pod CIDRs. They
 refuse a `hostPort` in every namespace (a pod on the host's network
 excepted: its ports are host sockets behind the firewall), and a status

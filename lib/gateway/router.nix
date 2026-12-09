@@ -165,6 +165,9 @@
   # G44, DP-K7: on a router that is a kube node, the node's own IPv6 pod
   # CIDRs (the kube services' network facts). The hook keeps them off
   # the delegated /64 of every zone without `fabric = true`.
+  # DP-K7 (G44): the priority of the hook's prohibit rules; IfState
+  # leaves it alone (the ownership registry below)
+  prefixRulePriority = 80;
   podCIDRs = lib.unique (lib.filter (cidr: cidr != null) (lib.mapAttrsToList (_: cluster: cluster.podCIDRv6) (config.clan.networkFacts.clusters or {})));
 
   # G18: where CoreDNS and CoreRAD serve their metrics
@@ -695,6 +698,11 @@ in {
       };
     };
 
+    # DP-K7 (G44): the hook's rules are its own; a reapply keeps them
+    clanServices.networking.owners.router-prefix = lib.mkIf (hookWanted && podCIDRs != []) {
+      rulePriorities = [prefixRulePriority];
+    };
+
     systemd = {
       tmpfiles.rules = [
         "d /run/router 0755 root root -"
@@ -737,6 +745,8 @@ in {
             ExecStop = [
               "-${lib.getExe pkgs.nftables} delete table inet router_svc"
               "-${lib.getExe pkgs.nftables} delete table netdev router_src"
+              # DP-K7: the hook's prohibit rules (G44)
+              "-${pkgs.bash}/bin/sh -c 'while ${pkgs.iproute2}/bin/ip -6 rule del pref ${toString prefixRulePriority} 2>/dev/null; do :; done'"
             ];
           };
         };
@@ -761,6 +771,7 @@ in {
           ];
           path = [
             pkgs.nftables
+            pkgs.iproute2
             config.systemd.package
           ];
           # every change of the file must get its run

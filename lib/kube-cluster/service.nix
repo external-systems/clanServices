@@ -745,7 +745,7 @@
           ];
         in {
           inherit defaults;
-          allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
+          allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.serviceSources.allowed);
         };
         # DP-K21: a requested address lies in the pool the Service names
         admissionPools = lib.mapAttrs' (poolName: pool:

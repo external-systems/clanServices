@@ -118,9 +118,9 @@ LoadBalancer only, so the admission policies `clan-service-sources`:
 - refuse a range outside the members, the pods, the networks of a
   router's `fabric = true` zones on the cluster's fabric (derived from
   the router's fabric origin, nothing to copy) and
-  `nodePorts.allowedSources`.
+  `serviceSources.allowed`.
 
-To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
+To let a source in, list it in `serviceSources.allowed` (cluster-wide,
 the outer limit) and in the Service. A NodePort is always refused, so the
 option governs LoadBalancer fronts.
 
@@ -136,7 +136,7 @@ metadata:
   name: web
 spec:
   type: LoadBalancer
-  loadBalancerSourceRanges: ["192.0.2.0/24"]  # inside nodePorts.allowedSources
+  loadBalancerSourceRanges: ["192.0.2.0/24"]  # inside serviceSources.allowed
   selector: {app: web}                        # pods labelled clan.lol/outside=allow
   ports: [{port: 80, targetPort: 8080}]
 ```
@@ -152,7 +152,7 @@ The switches, in one place:
 | Need | Switch | Where |
 |---|---|---|
 | traffic from outside to a pod | `clan.lol/outside=allow` | pod or namespace label |
-| a source outside the cluster on a Service front | `nodePorts.allowedSources` + the Service's `loadBalancerSourceRanges` | option + Service |
+| a source outside the cluster on a Service front | `serviceSources.allowed` + the Service's `loadBalancerSourceRanges` | option + Service |
 | an address for a LoadBalancer Service | the label `clan.lol/pool: <pool>` and class `io.cilium/bgp-control-plane` | Service |
 | a Service open to any source | a pool with `public = true`, named by the Service | option + Service |
 
@@ -299,7 +299,7 @@ from Cilium LB-IPAM pools.
 
 Most cluster-wide settings live in `lib/kube-cluster` (`cluster-interface.nix`
 and `node-interface.nix`): `cilium`, `pools`, `fabric`, `mesh`,
-`nodePorts.allowedSources` (the extra source ranges a LoadBalancer
+`serviceSources.allowed` (the extra source ranges a LoadBalancer
 Service may name; a NodePort is always refused), `coredns.rewrites`, and
 the `packages.*` airgap escape hatches. `kubelet.args` and `apiServer.args` take distro flags as `flag = "value"`.
 Only the flags of `lib/kube-cluster/flags.nix` are accepted (sizing,

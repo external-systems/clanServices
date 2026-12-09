@@ -436,6 +436,9 @@ in {
       inherit (hook eval) static pods;
       fabric = lib.mapAttrs (_: zone: zone.fabric) (hook eval).zones;
       plain = {inherit (hook base) static pods;};
+      # DP-K7: IfState leaves the hook's prohibit rules alone
+      owned = eval.clanServices.networking.owners.router-prefix.rulePriorities;
+      plainOwned = base.clanServices.networking.owners ? router-prefix;
       clean = lib.all (item: item.assertion || !(lib.hasPrefix "router" item.message)) eval.assertions;
     };
     expected = {
@@ -449,6 +452,8 @@ in {
         static = [];
         pods = [];
       };
+      owned = [80];
+      plainOwned = false;
       clean = true;
     };
   };

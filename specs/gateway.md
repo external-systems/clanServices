@@ -94,7 +94,7 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G40 | proven | A forged router advertisement on the WAN moves no zone address (DP-G8). A WAN with a DHCPv6 address takes no prefix from an advertisement (`accept_ra_pinfo = 0`, `autoconf = 0`). On every WAN that listens to advertisements the zones' static IPv6 prefixes are looked up in table 250 ahead of `main`. | `router` R25 |
 | G41 | proven | A zone host sends only with a source that is routed back to its zone link (DP-S2): `fib saddr . iif oif missing` drops in prerouting raw, ahead of connection tracking. Exempt: the unspecified address. On a router that is a kube node the shared source filter allows a fabric zone's own networks on that zone's link. | `router` R26, R13, R14 |
 | G43 | built | One source /64 cannot fill pool4 with any protocol (DP-G2, I7; owner, 2026-12-08). Rate limits bound new flows, not held ones: an idle TCP flow kept a port for Jool's 2 h. Now: a cap on the open flows of each source /64 and limit, every protocol together (`connections`, `ct count` in `inet nat64`, counters `nat64-conns-*`); Jool's `tcp-est-timeout` 2 h, its minimum (Jool refuses the owner's 30 min: "The 'tcp-est' timeout (1800000) is too small. (min: 7200000)", VM run 2026-12-08; the cap on open flows is the bound), `tcp-trans-timeout` 4 min; conntrack keeps a translated flow at least as long as Jool keeps its mapping, on both legs (ct timeout objects `jool6-*`, `jool4-*`: TCP established 2 h 4 min, UDP 5 min; ICMP 60 s by sysctl), so the count never misses a held port and a flow Jool dropped leaves the table. Eval bound: `connections + newFlowsBurst + newFlows x 240 <= 64 336` (a closed TCP flow leaves the count at once, Jool holds its port 240 s). `nf_conntrack_max` 524 288 (eval floor: 2 legs x 3 protocols x 64 436 = 386 616), hash 131 072. | `nat-gateway-hostile` N21; nix-unit `test_limitBound`, `test_trustedBound`, `test_connectionCap`, `test_conntrackFloor`, `test_joolGlobals` |
-| G44 | built | The prefix hook knows the zones' other prefixes (review 2026-12-08, E4, E5). (a) A zone's static global IPv6 prefix (inside `2000::/3`) is the router's own: its hosts reach the WAN with it beside the delegation. Both egress checks allow the set `static` (the zone source check already proved the source is at home on its link). Before, the first zone with a delegated /64 cut every static global zone off the WAN. (b) DP-K7 on a router that is a kube node: the delegated /64 of each zone without `fabric = true` (current and retired prefix) is the set `off_limits` in `netdev router_src`; chain `pods`, a netdev egress hook on those zone links, drops a packet from the node's own IPv6 pod CIDRs (kube network facts) to it (`pods off limits`), whatever path brought it to the link. Static zone networks stay in the eval-time `offLimits` export. | (a) `router` `ROUTER_STATIC_GLOBAL_OK`; (a, b) `checks.router-prefix`; nix-unit `test_hookStaticAndPods`. (b) has no suite: whether a local pod's packet reaches a zone link past netfilter, and whether the netdev egress hook sees a packet Cilium redirected, needs a probe in `router-kube` with a delegation |
+| G44 | built | The prefix hook knows the zones' other prefixes (review 2026-12-08, E4, E5). (a) A zone's static global IPv6 prefix (inside `2000::/3`) is the router's own: its hosts reach the WAN with it beside the delegation. Both egress checks allow the set `static` (the zone source check already proved the source is at home on its link). Before, the first zone with a delegated /64 cut every static global zone off the WAN. (b) DP-K7 on a router that is a kube node: for the delegated /64 of each zone without `fabric = true` (current and retired prefix) and each of the node's own IPv6 pod CIDRs (kube network facts) the hook keeps one policy rule `from <pods> to <64> prohibit` at priority 80, and no other rule there; the ownership registry gives the priority to the hook, so an IfState apply keeps them. Cilium's BPF host routing asks the FIB with the packet's source (a `prohibit` result is a drop, `DROP_NO_FIB`), and the kernel's forwarding honours the rule too. Rejected: a netdev egress chain on the zone links. Cilium's redirect skips the netfilter egress hook: the pod's packets reached the zone host and the chain counted 0 (`router-kube`, VM run 2026-12-08). Static zone networks stay in the eval-time `offLimits` export. | (a) `router` `ROUTER_STATIC_GLOBAL_OK`; (b) `router-kube` `ROUTER_KUBE_OFF_LIMITS_OK` (an ISP line: DHCPv4, DHCPv6, a delegated /60; control: without the rule the pod's packets arrive); (a, b) `checks.router-prefix`; nix-unit `test_hookStaticAndPods` |
 | G42 | proven (k3s) | On a router that is a kube node the links of the zones with `fabric = true` are Cilium devices (DP-K23): Cilium serves a LoadBalancer address only on its devices. The router export names `fabricZones` and `offLimits` (the networks of the other zones, DP-K7). | `router-kube` `ROUTER_KUBE_GUEST_LB_OK` |
 
 ### 2.1 Other id families that code or suites cite
@@ -331,7 +331,8 @@ Every export carries `schemaVersion = 1`. The router's exports are in §5.3.
 |---|---|---|
 | `inet router` | `nftables.service` | NAT44 to the WAN; chain `wan` (raw): a WAN source inside the router's own networks, loopback or multicast is dropped (`WAN spoofed source`); `input` and `forward` with `policy drop`, for router links only |
 | `inet router_svc` | the prefix hook | the service rewrite (G20), the hairpin, the sets `delegated` and `static` (G44), a WAN source inside the delegation dropped; forwarded IPv6 to the WAN from a source outside both sets is rejected |
-| `netdev router_src` | the prefix hook | on LAN ingress: IPv6 to the WAN from a source outside `delegated` and `static` is rejected (`policy-fail`); on a kube node, egress on the zone links without `fabric`: a pod source to `off_limits` is dropped (`pods off limits`, G44) |
+| `netdev router_src` | the prefix hook | on LAN ingress: IPv6 to the WAN from a source outside `delegated` and `static` is rejected (`policy-fail`) |
+| IPv6 rules at priority 80 | the prefix hook | on a kube node: `from <pod CIDR> to <a closed zone's delegated /64> prohibit` (G44, DP-K7) |
 | NixOS firewall | `nftables.service` | per router link exactly the `offered` ports; reverse path filter off by default |
 
 `inet router` `input`, in order: not a router link: accept; echo over
@@ -405,14 +406,16 @@ joins Cilium's `devices` and a zone link never does (D71).
 - On a change it: writes CoreRAD's config with the old prefix
   `deprecated` (preferred 1 s, valid 2 h) and restarts CoreRAD
   (`--no-block`); loads its two tables, one transaction each, each with
-  a generation; keeps state in `/var/lib/router/prefix.json`.
+  a generation; keeps the prohibit rules of G44 (b) equal to the closed
+  /64s; keeps state in `/var/lib/router/prefix.json`.
 - It reads the file again before it exits (systemd drops a path event
   that fires while it runs). A subnet id that does not fit the
   delegation gets nothing.
 - Sandbox: `ProtectSystem=strict`, `CAP_NET_ADMIN` only, `AF_UNIX` and
   `AF_NETLINK` only, `IPAddressDeny=any`, writes `/run/router` and
   `/var/lib/router`.
-- `router-prefix-tables` deletes both tables when the hook is removed.
+- `router-prefix-tables` deletes both tables and the rules at priority
+  80 when the hook is removed.
 
 ## 6. Options
 

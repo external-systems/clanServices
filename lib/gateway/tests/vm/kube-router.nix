@@ -11,6 +11,8 @@
 #
 #   alpha: k3s server, routed-fabric spine, and the `router` service:
 #          NAT44 and default deny for the zones, DHCPv4 and a resolver.
+#          Its WAN is an ISP line: DHCPv4, DHCPv6, a delegated /60 and
+#          the ISP's router advertisement (`internet` runs Kea and radvd).
 #
 # The <distro>-data-plane topology on netif: routed-fabric, FRR, per-pair
 # WireGuard, Cilium native routing (SPEC.md D72). The cluster's `devices`
@@ -34,6 +36,10 @@
 #     positive control) and not an unlabelled pod, on either node. The
 #     zone's networks are the router's fabric origin (SPEC.md D77), so
 #     the host keeps its address on the other node too (round 73);
+#   - DP-K7 (G44): the hook keeps a prohibit rule from the node's pod
+#     CIDR to the delegated /64 of zone servers (no `fabric`); a pod on
+#     the router node reaches no host there; control: without the rule
+#     the packets arrive; the hook and an IfState apply keep the rule;
 #   - a NodePort does not answer on the WAN address (D69);
 #   - a restart of nftables and an IfState apply leave all of it working.
 {inputs}: {
@@ -71,8 +77,22 @@
     };
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
 
+  # The ISP's line: DHCPv4 (a reservation keeps the WAN address),
+  # DHCPv6 for the WAN address, a delegated /60 and a router
+  # advertisement for the default route (DP-K7, G44: a router that is a
+  # node gets its WAN and its prefix from the ISP).
   wan4 = "198.51.100.1";
-  wan6 = "2001:db8:2::1";
+  # the driver gives node N on vlan V the MAC 52:54:00:12:0V:0N; the
+  # nodes sort as alpha, beta, client, internet, router
+  alphaWanMac = "52:54:00:12:02:01";
+  alphaWanLinkLocal = "fe80::5054:ff:fe12:201";
+  delegation = {
+    prefix = "2001:db8:1000::";
+    poolLength = 56;
+    length = 60;
+  };
+  # the subnet id of the delegated prefix on zone servers (no `fabric`)
+  serversSubnet = 2;
   internet4 = "198.51.100.80";
   internet6 = "2001:db8:2::80";
   clientAddr4 = "192.168.10.10";
@@ -146,18 +166,31 @@ in
                 };
                 ra = false;
               };
+              # the ISP's line: everything by DHCP, the IPv6 default
+              # from the ISP's advertisement (N48)
               wan = {
                 interface = "eth2";
                 zone = "wan";
-                static = {
-                  ipv4 = ["${wan4}/24"];
-                  ipv6 = ["${wan6}/64"];
+                ra = true;
+                # the provider's path MTU (N17)
+                pathMtu = 1500;
+                dhcp = {
+                  ipv4 = true;
+                  ipv6 = true;
+                  prefixDelegation = {
+                    enable = true;
+                    hint = delegation.length;
+                    # zone servers takes a delegated /64: it has no
+                    # `fabric = true`, so it is off limits to the pods
+                    assign = [
+                      {
+                        instance = "links";
+                        link = "servers";
+                        subnet = serversSubnet;
+                      }
+                    ];
+                  };
                 };
-                gateway = {
-                  ipv4 = internet4;
-                  ipv6 = internet6;
-                };
-                ra = false;
               };
               home = {
                 interface = "eth3";
@@ -234,24 +267,106 @@ in
       # the body's foreign FRR host: here a machine in zone servers
       router = {pkgs, ...}: {
         imports = [body.nodes.router];
-        environment.systemPackages = [pkgs.netcat];
+        environment.systemPackages = [pkgs.netcat pkgs.tcpdump];
       };
       internet = {pkgs, ...}: {
         imports = [host];
         virtualisation.vlans = [2];
         networking.ifstate.settings = {
           interfaces.eth1 = phys ["${internet4}/24" "${internet6}/64"];
-          # the zones' IPv6 is routed, as an ISP routes a delegation
-          routing.routes = [
-            {
-              to = "2001:db8:1::/64";
-              via = wan6;
-            }
-            {
-              to = "2001:db8:3::/64";
-              via = wan6;
-            }
-          ];
+          # the zones' static IPv6 and the delegation are routed to the
+          # router (kea installs no route for what it delegates)
+          routing.routes =
+            map (to: {
+              inherit to;
+              via = alphaWanLinkLocal;
+              dev = "eth1";
+            }) [
+              "2001:db8:1::/64"
+              "2001:db8:3::/64"
+              "${delegation.prefix}/${toString delegation.poolLength}"
+            ];
+        };
+        boot.kernel.sysctl."net.ipv6.conf.all.forwarding" = 1;
+        services = {
+          kea = {
+            dhcp4 = {
+              enable = true;
+              settings = {
+                interfaces-config = {
+                  interfaces = ["eth1"];
+                  service-sockets-max-retries = 30;
+                  service-sockets-retry-wait-time = 1000;
+                };
+                lease-database = {
+                  type = "memfile";
+                  persist = false;
+                };
+                subnet4 = [
+                  {
+                    id = 1;
+                    subnet = "198.51.100.0/24";
+                    interface = "eth1";
+                    pools = [{pool = "198.51.100.100 - 198.51.100.150";}];
+                    reservations = [
+                      {
+                        hw-address = alphaWanMac;
+                        ip-address = wan4;
+                      }
+                    ];
+                    option-data = [
+                      {
+                        name = "routers";
+                        data = internet4;
+                      }
+                    ];
+                  }
+                ];
+              };
+            };
+            dhcp6 = {
+              enable = true;
+              settings = {
+                interfaces-config = {
+                  interfaces = ["eth1"];
+                  service-sockets-max-retries = 30;
+                  service-sockets-retry-wait-time = 1000;
+                };
+                lease-database = {
+                  type = "memfile";
+                  persist = false;
+                };
+                preferred-lifetime = 600;
+                valid-lifetime = 1200;
+                subnet6 = [
+                  {
+                    id = 1;
+                    subnet = "2001:db8:2::/64";
+                    interface = "eth1";
+                    pools = [{pool = "2001:db8:2::100-2001:db8:2::1ff";}];
+                    pd-pools = [
+                      {
+                        inherit (delegation) prefix;
+                        prefix-len = delegation.poolLength;
+                        delegated-len = delegation.length;
+                      }
+                    ];
+                  }
+                ];
+              };
+            };
+          };
+          radvd = {
+            enable = true;
+            config = ''
+              interface eth1 {
+                AdvSendAdvert on;
+                AdvManagedFlag on;
+                AdvOtherConfigFlag on;
+                prefix 2001:db8:2::/64 { AdvAutonomous off; };
+              };
+            '';
+          };
         };
         systemd.services.echo = {
           wantedBy = ["multi-user.target"];
@@ -287,7 +402,10 @@ in
       K = "KUBECONFIG=${kubeconfig}"
       NODES = {"alpha": alpha, "beta": beta}
       WAN4 = "${wan4}"
-      WAN6 = "${wan6}"
+      # the WAN's IPv6 address comes from the ISP's DHCPv6 server
+      WAN6 = ""
+      DELEGATION = "${delegation.prefix}/${toString delegation.length}"
+      SERVERS_SUBNET = ${toString serversSubnet}
       INTERNET4 = "${internet4}"
       INTERNET6 = "${internet6}"
       CLIENT4 = "${clientAddr4}"
@@ -438,6 +556,13 @@ in
                   print_versions(machine, ["kernel", "ifstate", "${distro}", "frr", "nftables"])
               for unit in ["nftables.service", "coredns.service", "kea-dhcp4-server.service"]:
                   alpha.wait_for_unit(unit, timeout=120)
+              # the ISP's line: the reserved IPv4 address, an IPv6 address
+              # by DHCPv6, the default routes, a delegated prefix
+              alpha.wait_until_succeeds(f"ip -4 -o addr show dev eth2 | grep -F ' {WAN4}/' >/dev/null", timeout=180)
+              alpha.wait_until_succeeds("ip -6 -o addr show dev eth2 scope global | grep . >/dev/null", timeout=180)
+              alpha.wait_until_succeeds("ip -4 route show default | grep -F 'dev eth2' >/dev/null && ip -6 route show default | grep -F 'dev eth2' >/dev/null", timeout=180)
+              WAN6 = json.loads(alpha.succeed("ip -6 -j addr show dev eth2 scope global"))[0]["addr_info"][0]["local"]
+              print(f"FINDING the WAN by DHCP: {WAN4}, {WAN6}; delegated: " + alpha.succeed("cat /run/netif/pd/eth2 2>/dev/null || true").strip())
               tables = sorted(alpha.succeed("nft list tables").strip().split("\n"))
               print(f"FINDING nftables tables on a router that is a node: {tables}")
               for table in ["table inet router", "table inet nixos-fw"]:
@@ -488,6 +613,64 @@ in
           with subtest("default deny holds with a cluster on the router: zones, the WAN, pods"):
               refusals("first")
               print("ROUTER_KUBE_DENY_OK")
+
+          with subtest("DP-K7 (G44): the delegated /64 of a zone without fabric is off limits to the node's pods"):
+              # The ISP delegates a /60; netif writes it to the prefix file
+              # and assigns zone servers its /64; the prefix hook adds a
+              # rule `from <the node's pod CIDR> to <that /64> prohibit`.
+              # Cilium's BPF host routing asks the FIB with the packet's
+              # source, so the rule holds on its path and on the kernel's.
+              # The /64 is not in Cilium's egress deny: that one holds the
+              # networks known at eval time.
+              alpha.wait_until_succeeds("grep -F ${delegation.prefix} /run/netif/pd/eth2 >/dev/null", timeout=180)
+              block = ipaddress.IPv6Network(alpha.succeed("cat /run/netif/pd/eth2").split()[0], strict=False)
+              assert block.subnet_of(ipaddress.IPv6Network(DELEGATION.split("/")[0] + "/${toString delegation.poolLength}")), block
+              servers64 = list(block.subnets(new_prefix=64))[SERVERS_SUBNET]
+              print(f"FINDING the delegation {block}; zone servers takes {servers64}")
+              rule_present = f"ip -6 rule show pref 80 | grep -F 'to {servers64} prohibit' >/dev/null"
+              alpha.wait_until_succeeds(rule_present, timeout=120)
+              alpha.wait_until_succeeds(f"ip -6 -o addr show dev eth1 | grep -F '{servers64.network_address + 1}/64' >/dev/null", timeout=120)
+              rules = alpha.succeed("ip -6 rule show pref 80")
+              print(f"FINDING the hook's rules on the router:\n{rules.rstrip()}")
+              # a host of zone servers that holds an address in the /64
+              target = str(servers64.network_address + 0x99)
+              zone_link = router.succeed("ip -o -4 addr show | awk '$4 ~ /^192.168.1\\./ {print $2}'").strip()
+              router.succeed(f"ip -6 addr add {target}/64 dev {zone_link} nodad")
+
+              def pod6(node):
+                  return next(ip for ip in ips[node] if ":" in ip)
+
+              def arrivals(node, tag):
+                  """Echo requests from the pod on `node` that reach the zone host."""
+                  router.succeed(f"rm -f /tmp/{tag}; systemd-run --unit={tag} $(command -v tcpdump) -pUnli {zone_link} -w /tmp/{tag} 'icmp6 and ip6[40] == 128 and src host {pod6(node)}'")
+                  router.succeed("sleep 2")
+                  status, out = pod_exec(node, f"ping -6 -c 3 -W 1 {target}")
+                  router.succeed(f"sleep 2; systemctl stop {tag}")
+                  count = int(router.succeed(f"tcpdump -nr /tmp/{tag} 2>/dev/null | wc -l").strip())
+                  print(f"FINDING {tag}: the pod on {node} pinged {target}: rc={status}; {count} echo requests reached the zone host")
+                  return count
+
+              with soft_checks("DP-K7 router node") as check:
+                  arrived = arrivals("alpha", "k7-alpha")
+                  check(arrived == 0, "the pod on the router node reaches no host in the delegated /64 of zone servers", f"{arrived} packets")
+                  # beta is itself a host of zone servers: its pods share
+                  # the zone's link, which no router judges. Recorded only.
+                  arrivals("beta", "k7-beta")
+                  # the attack is real: without the rule the same packets
+                  # reach the host; the hook's next run puts it back
+                  alpha.succeed("while ip -6 rule del pref 80 2>/dev/null; do :; done")
+                  arrived = arrivals("alpha", "k7-open")
+                  check(arrived >= 1, "control: without the rule the pod's packets reach the zone host", f"{arrived} packets")
+                  alpha.succeed("systemctl start router-prefix.service")
+                  alpha.wait_until_succeeds(rule_present, timeout=60)
+                  arrived = arrivals("alpha", "k7-again")
+                  check(arrived == 0, "the hook adds the rule again and the pod is refused again", f"{arrived} packets")
+                  # a reapply of the network keeps the hook's rule (IfState
+                  # leaves its priority alone)
+                  assert_ifstate_noop(alpha)
+                  check(alpha.execute(rule_present)[0] == 0, "an IfState apply keeps the hook's rule", alpha.succeed("ip -6 rule show pref 80"))
+              router.succeed(f"ip -6 addr del {target}/64 dev {zone_link}")
+              print("ROUTER_KUBE_OFF_LIMITS_OK")
 
           with subtest("H21: a host of the fabric zone is world for Cilium: labelled pods only"):
               with soft_checks("H21") as check:

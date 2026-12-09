@@ -181,7 +181,7 @@ Messages at create time, from the admission policies:
 | --- | --- |
 | `type NodePort answers every source: use type LoadBalancer ...` | Use type LoadBalancer with ranges |
 | `a LoadBalancer Service must set loadBalancerSourceRanges` | List the sources (without, the default is the pod CIDRs) |
-| `every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources ...` | Add the range to `nodePorts.allowedSources`, or use a pool with `public = true` |
+| `every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources ...` | Add the range to `serviceSources.allowed`, or use a pool with `public = true` |
 | `... is the ClusterMesh API server's address: only kube-system/clustermesh-apiserver may request it` | Request another address |
 | `a hostPort answers every source on every node address, ahead of the firewall ...` | Use a LoadBalancer Service |
 
