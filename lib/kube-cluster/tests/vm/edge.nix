@@ -769,6 +769,8 @@ in {
             served = by_node(requests(URL4, 40, C4))
             leaked = drops(provider, "inet spoof", "spoofed entry") - before
             if served.get("beta", 0) < 4:
+                observe("E12: beta's way to alpha's fabric address", beta, "ip route get 192.168.77.1; ip -6 route get fd77::1; ip rule; clan-source-filter hits | grep -vE ' 0( |$)'; nft list ruleset | grep -E 'drop|reject' | grep -E 'counter packets [1-9]'; curl -sk -m 3 -o /dev/null -w '%{http_code}' https://192.168.77.1:6443/readyz; echo")
+                observe("E12: alpha's way back to beta", alpha, "ip route get 192.168.77.2; ip rule; clan-source-filter hits | grep -vE ' 0( |$)'; nft list ruleset | grep -E 'drop|reject' | grep -E 'counter packets [1-9]'")
                 observe("E12: gamma's paths for the entry", gamma, f"vtysh -c 'show bgp vrf edge ipv4 unicast {ENTRY4}'")
                 observe("E12: beta's edge sessions and what beta sends", beta, "vtysh -c 'show bgp summary'; vtysh -c 'show bgp ipv4 unicast " + ENTRY4 + "'; vtysh -c 'show bgp ipv4 unicast neighbors ::1 routes'")
                 observe("E12: what beta's Cilium advertises, and the web pods", alpha, f"{KUBECTL} get pods -l app=web -o wide; {KUBECTL} -n kube-system exec $({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg bgp routes advertised ipv4 unicast 2>&1 | head -n 20")
