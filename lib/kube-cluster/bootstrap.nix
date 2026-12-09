@@ -582,7 +582,22 @@ in {
             if ${kubectl} get configmap -n ${guardCopy.namespace} ${guardCopy.name} -o json > "$work/copy.json" 2> "$work/copy-errors"; then
               if ${jq} -e --arg key '${guardCopy.key}' '.data[$key] | fromjson | select(.kind == "List")' "$work/copy.json" > "$work/guards.json" 2>/dev/null; then
                 ${kubectl} get -f "$work/guards.json" --ignore-not-found -o json > "$work/before.json" 2>/dev/null || true
-                ${kubectl} apply --server-side --force-conflicts --field-manager=clan-bootstrap -f "$work/guards.json" > /dev/null 2> "$work/errors" || true
+                : > "$work/errors"
+                # a server-side apply never drops what another manager
+                # set (a set list keeps its items: Warn beside Deny), so
+                # a guard whose spec another manager touched is first
+                # replaced whole by the copy
+                ${jq} -c --slurpfile before "$work/before.json" '
+                  def items($l): ($l[0] // {}) | if .kind == "List" then .items else [.] end | map(select(.metadata != null));
+                  [items($before)[]
+                    | select(any(.metadata.managedFields[]?; .manager != "clan-bootstrap" and ((.fieldsV1 // {}) | has("f:spec") or has("f:specs"))))
+                    | .kind + "/" + .metadata.name] as $foreign
+                  | .items[] | select((.kind + "/" + .metadata.name) | IN($foreign[]))
+                ' "$work/guards.json" > "$work/foreign" 2>/dev/null || true
+                while read -r object; do
+                  printf '%s' "$object" | ${kubectl} replace --field-manager=clan-bootstrap -f - > /dev/null 2>> "$work/errors" || true
+                done < "$work/foreign"
+                ${kubectl} apply --server-side --force-conflicts --field-manager=clan-bootstrap -f "$work/guards.json" > /dev/null 2>> "$work/errors" || true
                 ${kubectl} get -f "$work/guards.json" --ignore-not-found -o json > "$work/after.json" 2>/dev/null || true
                 # an object whose resourceVersion moved, or that was
                 # absent, was changed by this apply: absent or edited

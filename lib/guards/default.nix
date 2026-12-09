@@ -139,7 +139,7 @@
     # a link with an admit list is an outside link: the filter is on it
     links = lib.unique (cfg.sourceFilter.links ++ builtins.attrNames cfg.sourceFilter.admit);
     deny = lib.unique cfg.sourceFilter.deny;
-    allow = lib.mapAttrs (_: lib.unique) (lib.filterAttrs (link: _: lib.elem link cfg.sourceFilter.links) cfg.sourceFilter.allow);
+    allow = lib.mapAttrs (_: lib.unique) (lib.filterAttrs (link: _: lib.elem link filterSets.links) cfg.sourceFilter.allow);
     admit = lib.mapAttrs (_: lib.unique) cfg.sourceFilter.admit;
     guard = {
       links = lib.unique cfg.sourceFilter.guard.links;
@@ -438,6 +438,9 @@ in {
         Per link: sources that are at home on that link and pass there,
         though `deny` names them (a router's fabric zone sends from its
         own origin on its zone link, DP-S2). Looked up before `deny`.
+        An exact host entry (/32, /128) also passes before the rule on
+        the host's own addresses (an edge border's self link carries
+        the address of its other end); a wider range does not.
       '';
     };
 

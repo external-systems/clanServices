@@ -448,7 +448,7 @@ in {
                 names = " ".join(f"{c}/{n.name}" for c in [cluster] + peers_of[cluster] for n in cluster_nodes[c])
                 listed = seconds_until(
                     m,
-                    f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:80 > /tmp/hubble-nodes"
+                    f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:443 --tls --tls-server-name ui.hubble-relay.cilium.io --tls-ca-cert-files /var/lib/cilium/tls/hubble/client-ca.crt --tls-client-cert-file /var/lib/cilium/tls/hubble/server.crt --tls-client-key-file /var/lib/cilium/tls/hubble/server.key > /tmp/hubble-nodes"
                     f" && for n in {names}; do grep -E \"^$n +Connected\" /tmp/hubble-nodes >/dev/null || exit 1; done",
                     limit=300,
                 )

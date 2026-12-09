@@ -433,13 +433,15 @@ in {
             ct_map = ct_map[0] if isinstance(ct_map, list) else ct_map
             fact("K94d the CT map has per-CPU LRU pools", ct_map.get("type") == "lru_hash" and int(ct_map.get("flags", 0)) & 0x2 == 0x2, f"{ct_map.get('type')} flags={ct_map.get('flags')} max_entries={ct_map.get('max_entries')}")
 
-        # D96: Hubble, Relay and UI always on, with the clan-vars TLS
+        # D96: Hubble, Relay and UI always on, with the clan-vars TLS; Relay
+        # serves mutual TLS on 443 (R5): the CLI shows a certificate of the
+        # group's Hubble CA (the agent's own, which also allows client auth)
         with subtest("Hubble: Relay reads every node over TLS, the UI answers (D96)"):
             alpha.wait_until_succeeds("kubectl -n kube-system rollout status deploy/hubble-relay --timeout=30s", timeout=600)
             relay = alpha.succeed("kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'").strip()
             listed = ""
             for _ in range(60):
-                code, listed = alpha.execute(f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:80 2>&1")
+                code, listed = alpha.execute(f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:443 --tls --tls-server-name ui.hubble-relay.cilium.io --tls-ca-cert-files /var/lib/cilium/tls/hubble/client-ca.crt --tls-client-cert-file /var/lib/cilium/tls/hubble/server.crt --tls-client-key-file /var/lib/cilium/tls/hubble/server.key 2>&1")
                 if code == 0 and "Connected" in listed:
                     break
                 alpha.execute("sleep 5")

@@ -98,16 +98,24 @@ fabric, but not the WAN to the fabric.
 - Lookup order: the destination guard; then, on a link with an admit
   list, the destination: one outside the list is dropped and counted on
   the link (`hits` prints `<link> <count> admit`); an inside link stops
-  here; then the host's own addresses; then the link's own allow set
-  (by link index), then the deny set. A hit in the allow set passes. A
-  hit in the deny set is dropped and counted per entry.
+  here; then an exact host entry (/32, /128) of the link's own allow
+  set; then the host's own addresses; then the rest of the allow set
+  (by link index); then the deny set. A hit in the allow set passes. A
+  hit in the deny set is dropped and counted per entry. A host entry
+  comes first because an edge border's self link (a veth pair inside
+  one host) carries the host's own address of its other end: edge
+  allows exactly those two addresses there (VM run 2026-12-08). A
+  wider range never beats the own-address rule: a router's zone holds
+  the router's own address.
 - The host's own addresses (R2, DP-S1): Cilium names a packet whose
   source is one of the node's own addresses `host`, and a pod guard
   admits `host`. So on every link that is not inside a source that is
   one of this host's addresses is dropped and counted per link (`hits`:
   `<link> <count> own`). The program looks the source up in the maps
   `own4` and `own6`; the loader fills them from procfs (the local
-  table's host entries in `/proc/net/fib_trie`, `/proc/net/if_inet6`) at
+  table's host entries in `/proc/net/fib_trie`, `/proc/net/if_inet6`
+  without the link-local ones: they are link scope, and edge tunnels use
+  `fe80::1` and `fe80::2` on every pair) at
   every apply and every full check (3 s), so an address DHCP gave is
   covered within seconds, with no list at eval. The unspecified address
   is never in them (a DHCP discover, DAD pass). Rejected: a FIB lookup

@@ -325,6 +325,12 @@ def link_key_of(link, network):
     return (32 + network.prefixlen).to_bytes(4, sys.byteorder) + socket.if_nametoindex(link).to_bytes(4, sys.byteorder) + network.network_address.packed
 
 
+def host_entry(key):
+    """1 when an allow key (prefix length, index, address) names one
+    host: its prefix covers the index and the whole address."""
+    return int(int.from_bytes(key[:4], sys.byteorder) == 32 + 8 * (len(key) - 8))
+
+
 MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "inside", "ownsrc", "own4", "own6")
 
 
@@ -357,10 +363,14 @@ def map_keys(path):
     return keys
 
 
-def sync_map(path, wanted):
+def sync_map(path, wanted, value=None):
+    """Make the map's keys equal `wanted`. A counter map's new key
+    starts at 0; with `value`, every wanted key is written with
+    `value(key)` (8 bytes, host order), so an entry a former loader
+    wrote takes the value of now."""
     have = map_keys(path)
-    for key in sorted(wanted - have):
-        bpftool("map", "update", "pinned", path, "key", "hex", *[f"{b:02x}" for b in key], "value", "hex", *["00"] * 8)
+    for key in sorted(wanted if value else wanted - have):
+        bpftool("map", "update", "pinned", path, "key", "hex", *[f"{b:02x}" for b in key], "value", "hex", *[f"{b:02x}" for b in (value(key) if value else 0).to_bytes(8, sys.byteorder)])
     for key in sorted(have - wanted):
         bpftool("map", "delete", "pinned", path, "key", "hex", *[f"{b:02x}" for b in key])
     return len(wanted - have), len(have - wanted)
@@ -369,7 +379,8 @@ def sync_map(path, wanted):
 def own_addresses():
     """This host's own addresses, from procfs (no program start): the
     local table's host entries (IPv4) and every IPv6 address of every
-    link."""
+    link but the link-local ones: those are link scope, and the same
+    one is at home on many links (an edge tunnel's fe80::1 and ::2)."""
     own4, own6 = set(), set()
     try:
         with open("/proc/net/fib_trie") as handle:
@@ -383,7 +394,9 @@ def own_addresses():
     try:
         with open("/proc/net/if_inet6") as handle:
             for line in handle:
-                own6.add(bytes.fromhex(line.split()[0]))
+                words = line.split()
+                if len(words) >= 4 and words[3] != "20":
+                    own6.add(bytes.fromhex(words[0]))
     except OSError:
         pass
     return own4, own6
@@ -478,8 +491,10 @@ def apply(config):
     # the allow sets follow the links' indexes of now: a link that was
     # made again has a new index, and its old entries go
     own = [(link, ipaddress.ip_network(cidr, strict=False)) for link, cidrs in config.get("allow", {}).items() if present(link) for cidr in cidrs]
-    sync_map(f"{MAPS}/allow4", {link_key_of(link, n) for link, n in own if n.version == 4})
-    sync_map(f"{MAPS}/allow6", {link_key_of(link, n) for link, n in own if n.version == 6})
+    # an exact host entry (value 1) passes ahead of the own-address rule
+    # (the far end of an edge border's self link); a range never does
+    sync_map(f"{MAPS}/allow4", {link_key_of(link, n) for link, n in own if n.version == 4}, host_entry)
+    sync_map(f"{MAPS}/allow6", {link_key_of(link, n) for link, n in own if n.version == 6}, host_entry)
     # the destination guard, and the inside links by their index of now
     guard = config.get("guard", {})
     guarded = [ipaddress.ip_network(cidr, strict=False) for cidr in guard.get("destinations", [])]

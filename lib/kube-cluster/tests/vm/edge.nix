@@ -467,7 +467,7 @@ in {
         machine.succeed("systemctl reload-or-restart nftables.service")
         machine.wait_until_succeeds("nft list chain inet edge guard | grep 'border guard' >/dev/null", timeout=30)
 
-    with state_dump_on_failure([alpha, beta, gamma, provider]):
+    with state_dump_on_failure([alpha, beta, gamma, provider], extra=("vtysh -c 'show bgp vrf all summary' || true", "clan-source-filter hits || true")):
         with subtest("the provider, the cluster and the edge sessions come up"):
             provider.start()
             provider.wait_for_unit("multi-user.target")

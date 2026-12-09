@@ -211,7 +211,7 @@
         control("K87 the delete acts: both guards are gone from the cluster", len(absent) == 2, f"absent: {absent}")
         code = beta.execute(f"systemctl start {keeper}.service")[0]
         present = [name for kind, name in guards if beta.execute(f"kubectl get {kind} {name}")[0] == 0]
-        said = beta.succeed(f"journalctl -u {keeper} --no-pager -o cat | grep 'restored from the guard copy' || true")
+        said = beta.succeed(f"journalctl -u {keeper} --no-pager -o cat | grep 'GUARD RESTORED from the guard copy' || true")
         verdict(
             "K87 with the writer down a deleted guard does not stay deleted: beta's keeper restores both from the stored copy",
             len(present) == 2 and all(name in said for _, name in guards),

@@ -1263,6 +1263,9 @@
             # the outside or not. IPv6 link-local and multicast stay open
             # for the link. The kube guards put the filter on these links.
             {sourceFilter.admit = lib.listToAttrs (map (p: lib.nameValuePair p.ei (entryRanges ++ ["${p.backend4}/32" "${p.backend6}/128" "fe80::/10" "ff00::/8"])) backendPairs);}
+            # the self link joins two ends inside this host: its border
+            # end's addresses are own addresses that are at home there
+            (lib.mkIf (selfPair != null) {sourceFilter.allow.${selfPair.ei} = ["${selfPair.border4}/32" "${selfPair.border6}/128"];})
             (lib.mkIf isBorder {
               enable = true;
               tables = ["inet edge"];

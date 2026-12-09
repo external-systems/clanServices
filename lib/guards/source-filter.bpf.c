@@ -25,7 +25,12 @@
 // No outside sender may claim one of this host's own addresses either
 // (DP-S1): Cilium names such a source `host`, which a pod guard admits.
 // On every link that is not inside, a source in the maps own4/own6 is
-// dropped and counted per link. The loader fills them from procfs (the
+// dropped and counted per link. One exception: an exact host entry of
+// the link's allow set (value 1) passes first, since the self link of
+// an edge border (a veth pair inside one host) carries the host's own
+// address of its other end; a wider allow range never beats this rule
+// (a router's zone holds the router's own address). The loader fills
+// them from procfs (the
 // local table's host entries, /proc/net/if_inet6) at every apply and
 // every full check, so an address DHCP gave a moment ago is covered
 // within seconds, with no list built at eval. The unspecified address is
@@ -197,7 +202,7 @@ static __always_inline int count_own(__u32 ifindex)
 SEC("tcx/ingress")
 int clan_src_filter(struct __sk_buff *skb)
 {
-	__u64 *hits;
+	__u64 *hits, *at_home;
 	__u32 ifindex = skb->ifindex;
 
 	if (skb->protocol == bpf_htons(ETH_P_IP)) {
@@ -224,10 +229,13 @@ int clan_src_filter(struct __sk_buff *skb)
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
+		own.addr = key.addr;
+		at_home = bpf_map_lookup_elem(&allow4, &own);
+		if (at_home && *at_home)
+			return TCX_NEXT;
 		if (key.addr && bpf_map_lookup_elem(&own4, &key.addr))
 			return count_own(ifindex);
-		own.addr = key.addr;
-		if (bpf_map_lookup_elem(&allow4, &own))
+		if (at_home)
 			return TCX_NEXT;
 		hits = bpf_map_lookup_elem(&deny4, &key);
 	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
@@ -254,6 +262,10 @@ int clan_src_filter(struct __sk_buff *skb)
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
+		__builtin_memcpy(own.addr, key.addr, 16);
+		at_home = bpf_map_lookup_elem(&allow6, &own);
+		if (at_home && *at_home)
+			return TCX_NEXT;
 		{
 			struct addr6 source;
 
@@ -261,8 +273,7 @@ int clan_src_filter(struct __sk_buff *skb)
 			if (bpf_map_lookup_elem(&own6, &source))
 				return count_own(ifindex);
 		}
-		__builtin_memcpy(own.addr, key.addr, 16);
-		if (bpf_map_lookup_elem(&allow6, &own))
+		if (at_home)
 			return TCX_NEXT;
 		hits = bpf_map_lookup_elem(&deny6, &key);
 	} else {

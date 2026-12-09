@@ -87,8 +87,8 @@
                   check(code == 0, f"the pod on beta reaches the pod on alpha at {ip}", out.strip()[-120:])
               code, out = alpha.execute(f"{KUBECTL} -n cis-check exec probe-beta -- nslookup kubernetes.default.svc.cluster.local 2>&1")
               check(code == 0, "cluster DNS answers a pod of a fresh namespace", out.strip()[-160:])
-              waiting = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -c -v -E 'Running|Completed' || true").strip()
-              check(waiting == "0", "every pod of kube-system runs", waiting)
+              waiting = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -v -E 'Running|Completed' || true").strip()
+              check(waiting == "", "every pod of kube-system runs", waiting[:600])
               audit_log = "/var/lib/rancher/rke2/server/logs/audit.log"
               code, _ = alpha.execute(f"grep -F 'cis-check' {audit_log} | grep -F '\"level\":\"Metadata\"' >/dev/null")
               check(code == 0, "the audit log holds the namespace's events at the Metadata level")
