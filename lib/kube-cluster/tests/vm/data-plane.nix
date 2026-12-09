@@ -987,10 +987,11 @@ in {
             config = [data.get("enable-node-ipam", "false"), data.get("default-lb-service-ipam")]
             assert config == ["false", "lbipam"], config
             # LB-IPAM has handled the Services of the same apply: every one
-            # that names a pool has its address. Then judge once: the two
-            # that name no pool stay without one.
+            # that names a pool has its address (but the `tiny` pool's: it
+            # holds fewer addresses than Services, K104 judges those). Then
+            # judge once: the two that name no pool stay without one.
             alpha.wait_until_succeeds(
-                "kubectl get service -o json | jq -e '[.items[] | select(.spec.type == \"LoadBalancer\" and (.metadata.name | startswith(\"httpbin-nodeipam\") | not))"
+                "kubectl get service -o json | jq -e '[.items[] | select(.spec.type == \"LoadBalancer\" and (.metadata.name | startswith(\"httpbin-nodeipam\") or startswith(\"tiny-\") | not))"
                 " | (.status.loadBalancer.ingress // []) | length > 0] | length > 0 and all' >/dev/null",
                 timeout=240,
             )

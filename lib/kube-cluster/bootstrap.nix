@@ -581,7 +581,8 @@ in {
             # created, edited ones put back; each one changed is logged
             if ${kubectl} get configmap -n ${guardCopy.namespace} ${guardCopy.name} -o json > "$work/copy.json" 2> "$work/copy-errors"; then
               if ${jq} -e --arg key '${guardCopy.key}' '.data[$key] | fromjson | select(.kind == "List")' "$work/copy.json" > "$work/guards.json" 2>/dev/null; then
-                ${kubectl} get -f "$work/guards.json" --ignore-not-found -o json > "$work/before.json" 2>/dev/null || true
+                # with the managed fields: who set what (below)
+                ${kubectl} get -f "$work/guards.json" --ignore-not-found --show-managed-fields -o json > "$work/before.json" 2>/dev/null || true
                 : > "$work/errors"
                 # a server-side apply never drops what another manager
                 # set (a set list keeps its items: Warn beside Deny), so
@@ -599,14 +600,16 @@ in {
                 done < "$work/foreign"
                 ${kubectl} apply --server-side --force-conflicts --field-manager=clan-bootstrap -f "$work/guards.json" > /dev/null 2>> "$work/errors" || true
                 ${kubectl} get -f "$work/guards.json" --ignore-not-found -o json > "$work/after.json" 2>/dev/null || true
-                # an object whose resourceVersion moved, or that was
-                # absent, was changed by this apply: absent or edited
+                # an object whose generation moved, or that was absent,
+                # was changed by this apply: absent or edited (a status
+                # write, such as the API server's type check of a policy,
+                # moves the resourceVersion, never the generation)
                 ${jq} -r -n --slurpfile before "$work/before.json" --slurpfile after "$work/after.json" '
                   def items($l): ($l[0] // {}) | if .kind == "List" then .items else [.] end | map(select(.metadata != null));
-                  (items($before) | map({key: (.kind + "/" + .metadata.name), value: .metadata.resourceVersion}) | from_entries) as $was
+                  (items($before) | map({key: (.kind + "/" + .metadata.name), value: .metadata.generation}) | from_entries) as $was
                   | items($after)[]
                   | (.kind + "/" + .metadata.name) as $id
-                  | if $was[$id] == null then "\($id) (absent)" elif $was[$id] != .metadata.resourceVersion then "\($id) (edited)" else empty end
+                  | if $was | has($id) | not then "\($id) (absent)" elif $was[$id] != .metadata.generation then "\($id) (edited)" else empty end
                 ' > "$work/restored" 2>/dev/null || true
                 if [ -s "$work/restored" ]; then
                   ${sed} 's/^/${guardsName}: GUARD RESTORED from the guard copy: /' "$work/restored"

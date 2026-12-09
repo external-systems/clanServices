@@ -982,6 +982,13 @@
       inherit (ownSettings) drained;
       inherit adjacencies;
       networks = localRoutes.hosts ++ ownFabricOrigin ++ serviceAggregates machine.name;
+      # DP-K29: the public pools of this member's clusters ride BGP to
+      # the edge sessions and never enter the kernel's main table
+      noFib = lib.unique (
+        lib.concatMap (
+          facts: lib.concatMap (pool: pool.blocks) (builtins.filter (pool: pool.public or false) (builtins.attrValues facts.pools))
+        ) (builtins.filter (facts: facts.members ? ${machine.name}) clusterList)
+      );
       extraConfig =
         lib.concatMapStringsSep "\n" (
           facts:

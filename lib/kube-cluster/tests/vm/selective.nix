@@ -267,8 +267,13 @@ in {
         with subtest("apiserver placement: B (placement all) runs 2 replicas, one per node; A and C one"):
             replicas = beta.succeed("kubectl get deployment -n kube-system clustermesh-apiserver -o jsonpath='{.spec.replicas}'").strip()
             assert replicas == "2", f"${clusterB} apiserver replicas: {replicas!r}"
-            placed = sorted(beta.succeed("kubectl get pod -n kube-system -l k8s-app=clustermesh-apiserver -o jsonpath='{.items[*].spec.nodeName}'").split())
-            assert placed == ["beta", "epsilon"], f"${clusterB} apiserver pods on {placed}, expected one per node"
+            # a pod of an earlier rollout may still be going: judge the
+            # placement once the rollout is done
+            beta.wait_until_succeeds("kubectl rollout status -n kube-system deployment/clustermesh-apiserver --timeout=120s", timeout=300)
+            where = "kubectl get pod -n kube-system -l k8s-app=clustermesh-apiserver -o json | jq -r '[.items[] | select(.metadata.deletionTimestamp == null) | .spec.nodeName] | sort | join(\" \")'"
+            settled = seconds_until(beta, f"test \"$({where})\" = 'beta epsilon'", limit=120)
+            placed = beta.succeed(where).split()
+            assert settled is not None, f"${clusterB} apiserver pods on {placed}, expected one per node"
             for m in [alpha, gamma]:
                 one = m.succeed("kubectl get deployment -n kube-system clustermesh-apiserver -o jsonpath='{.spec.replicas}'").strip()
                 assert one == "1", f"{m.name}: apiserver replicas {one!r} (placement voters, one server)"
@@ -452,6 +457,10 @@ in {
                     f" && for n in {names}; do grep -E \"^$n +Connected\" /tmp/hubble-nodes >/dev/null || exit 1; done",
                     limit=300,
                 )
+                if listed is None:
+                    print(f"FINDING CM06 {cluster}: Relay's log:\n" + m.execute("kubectl -n kube-system logs deploy/hubble-relay --tail=40 2>&1")[1])
+                    for node in [alpha, beta, gamma, delta, epsilon]:
+                        print(f"FINDING CM06 {node.name}: filter hits and drops:\n" + node.execute("clan-source-filter hits 2>&1 | grep -vE ' 0( |$)'; nft list ruleset 2>/dev/null | grep -E 'drop|reject' | grep -E 'counter packets [1-9]'")[1])
                 fact(f"CM06 {cluster}'s Relay lists {names} as Connected", listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
 
         hostile_finish()

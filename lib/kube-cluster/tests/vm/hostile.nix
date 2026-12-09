@@ -620,7 +620,16 @@ in {
 
     def endpoint_identity(node_name, ipv4):
         """(identity labels, state) of the Cilium endpoint with this IPv4 address."""
-        for endpoint in json.loads(cilium_dbg(node_name, "endpoint list -o json")):
+        # a long `kubectl exec` stream can arrive cut off under load: ask again
+        endpoints = []
+        for attempt in range(3):
+            try:
+                endpoints = json.loads(cilium_dbg(node_name, "endpoint list -o json"))
+                break
+            except json.JSONDecodeError:
+                if attempt == 2:
+                    raise
+        for endpoint in endpoints:
             status = endpoint.get("status") or {}
             addressing = (status.get("networking") or {}).get("addressing") or []
             if any(a.get("ipv4") == ipv4 for a in addressing):

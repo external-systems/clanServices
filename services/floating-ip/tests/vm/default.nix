@@ -471,6 +471,11 @@ in {
             took = placed_on("beta", 120)
             control("F20/F30 with the provider back the address moves to the healthy candidate", took is not None and moves() == before + ["beta"], f"after {took} s; moves {moves()}; lease {lease()}; held by {holds()}")
             fact("F31 one border holds the entry after the move", holds() == ["beta"], f"{holds()}")
+            # alpha is healthy again at once: beta, an agent, reaches the
+            # one API server over alpha's fabric routes, which its peers
+            # keep only for the stale-path time (60 s); a longer outage
+            # would cut beta's Lease renewals, not judge the decider
+            alpha.succeed("systemctl start frr.service")
             total, failed, _ = loop_result("move")
             mock(move_delay=0)
             switch = mock_log()["moves"][-1]
@@ -484,7 +489,6 @@ in {
                 settled != [] and all(result == "ok" for result in settled),
                 f"{failed} of {total} failed, the last {round(fails[-1] - switch['t'], 1) if fails else '-'} s after the switch; {len(settled)} requests later, {settled.count('fail')} failed",
             )
-            alpha.succeed("systemctl start frr.service")
             alpha.wait_until_succeeds("vtysh -c 'show bgp vrf edge summary json' | jq -e '[.ipv4Unicast.peers[]] | all(.state == \"Established\")'", timeout=180)
             time.sleep(25)
             fact("F32 the old holder, healthy again, takes nothing back", moves() == before + ["beta"] and lease() == ("beta", "beta") and holds() == ["beta"], f"moves {moves()}; lease {lease()}; held by {holds()}")

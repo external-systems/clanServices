@@ -391,7 +391,27 @@ in rec {
     networks ? [],
     extraConfig ? "",
     drained ? false,
+    # DP-K29: prefixes BGP carries but the kernel never gets (a public
+    # pool: the edge sessions carry it, no fabric member routes it)
+    noFib ? [],
   }: let
+    noFibNetworks = byFamily noFib;
+    noFibLines = family: list: let
+      ip =
+        if family == 4
+        then "ip"
+        else "ipv6";
+      max =
+        if family == 4
+        then "32"
+        else "128";
+    in
+      lib.optionalString (list != []) ''
+        ${lib.concatImapStringsSep "\n" (index: prefix: "${ip} prefix-list rf_nofib${toString family} seq ${toString (5 * index)} permit ${prefix} le ${max}") list}
+        route-map rf_source${toString family} deny 5
+         match ${ip} address prefix-list rf_nofib${toString family}
+        exit
+      '';
     # DP-F22 persistent drain (routed-fabric `settings.drained`):
     # graceful-shutdown only, in the file, so a reload keeps it; every FRR
     # peer prefers the other paths with no rule of its own. BFD stays up:
@@ -416,6 +436,8 @@ in rec {
       transmit-interval 1000
      !
     !
+    ${noFibLines 4 noFibNetworks.v4}
+    ${noFibLines 6 noFibNetworks.v6}
     ip prefix-list rf_source4 seq 5 permit any
     ipv6 prefix-list rf_source6 seq 5 permit any
     route-map rf_source4 permit 10

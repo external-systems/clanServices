@@ -88,6 +88,12 @@
               code, out = alpha.execute(f"{KUBECTL} -n cis-check exec probe-beta -- nslookup kubernetes.default.svc.cluster.local 2>&1")
               check(code == 0, "cluster DNS answers a pod of a fresh namespace", out.strip()[-160:])
               waiting = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -v -E 'Running|Completed' || true").strip()
+              if waiting:
+                  first = waiting.split()[0]
+                  print("FINDING kube-system: the first pod that does not run: " + alpha.execute(f"{KUBECTL} -n kube-system get pod {first} -o jsonpath='{{.status.phase}} {{.status.reason}}: {{.status.message}}' 2>&1")[1])
+                  print("FINDING kube-system: node conditions:\n" + alpha.execute(f"{KUBECTL} get nodes -o jsonpath='{{range .items[*]}}{{.metadata.name}}:{{range .status.conditions[*]}} {{.type}}={{.status}}{{end}}{{\"\\n\"}}{{end}}' 2>&1")[1])
+                  print("FINDING kube-system: last events:\n" + alpha.execute(f"{KUBECTL} -n kube-system get events --sort-by=.lastTimestamp 2>&1 | tail -n 25")[1])
+                  print("FINDING memory: " + " | ".join(f"{m.name}: " + m.succeed("free -m | sed -n 2p") for m in [alpha, beta]))
               check(waiting == "", "every pod of kube-system runs", waiting[:600])
               audit_log = "/var/lib/rancher/rke2/server/logs/audit.log"
               code, _ = alpha.execute(f"grep -F 'cis-check' {audit_log} | grep -F '\"level\":\"Metadata\"' >/dev/null")
