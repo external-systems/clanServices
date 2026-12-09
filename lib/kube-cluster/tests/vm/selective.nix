@@ -411,6 +411,10 @@ in {
             repair_timer = beta.succeed("systemctl list-unit-files '*-bootstrap-repair.timer' --no-legend | awk '{print $1}'").split()
             assert repair_timer, "beta has no bootstrap-repair timer"
             beta.succeed(f"systemctl stop {' '.join(repair_timer)}")
+            # a repair already running would still apply the bundle after
+            # the scale-down: wait until it is done
+            repair_units = " ".join(t.removesuffix(".timer") + ".service" for t in repair_timer)
+            beta.wait_until_succeeds(f"! systemctl is-active -q {repair_units}", timeout=300)
             beta.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=0")
             import time as _control_time
             begin = _control_time.time()
@@ -454,17 +458,15 @@ in {
         # D96: one Hubble CA per mesh group: each cluster's Relay reads the
         # nodes of its cluster and of its peers (the peer service announces
         # them through ClusterMesh; 4244 is open to the group's pod ranges).
-        # The peer nodes are recorded, not judged: in this topology Relay
-        # was never told of them although the agent knew them (VM runs
-        # 2026-12-08/09; specs/decisions.md D96). A Relay restarted once
-        # the mesh is up is asked again: the agent's node manager replays
-        # every node it holds to a new subscriber.
+        # Relay starts before the mesh is up and is never told of a peer's
+        # nodes (VM runs 2026-12-08/09); the servers' hubble-peers unit
+        # restarts it when it lacks a node the agent holds (D96).
         hubble_list = (
             "timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:443 --tls --tls-server-name ui.hubble-relay.cilium.io"
             " --tls-ca-cert-files /var/lib/cilium/tls/hubble/client-ca.crt --tls-client-cert-file /var/lib/cilium/tls/hubble/server.crt --tls-client-key-file /var/lib/cilium/tls/hubble/server.key > /tmp/hubble-nodes"
             " && for n in {names}; do grep -E \"^$n +Connected\" /tmp/hubble-nodes >/dev/null || exit 1; done"
         )
-        with subtest("Hubble: each cluster's Relay lists every node of its cluster; its peers' nodes are recorded"):
+        with subtest("Hubble: each cluster's Relay lists every node of its cluster and its peers"):
             for cluster, m in server_of.items():
                 m.wait_until_succeeds("kubectl -n kube-system rollout status deploy/hubble-relay --timeout=30s", timeout=600)
                 relay = m.succeed("kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'").strip()
@@ -473,13 +475,12 @@ in {
                 peer_names = " ".join(f"{c}/{n.name}" for c in peers_of[cluster] for n in cluster_nodes[c])
                 listed = seconds_until(m, hubble_list.format(relay=relay, names=own_names), limit=300)
                 fact(f"CM06 {cluster}'s Relay lists {own_names} as Connected", listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
-                peers_listed = seconds_until(m, hubble_list.format(relay=relay, names=peer_names), limit=60)
-                print(f"FINDING CM06 {cluster}: Relay lists the peers' nodes {peer_names}: {peers_listed is not None}\n" + m.execute("cat /tmp/hubble-nodes")[1].strip())
+                # one reconcile tick (5 min) and a Relay restart at most
+                peers_listed = seconds_until(m, hubble_list.format(relay=relay, names=peer_names), limit=480)
+                print(f"FINDING CM06 {cluster}: the hubble-peers units said: " + " | ".join(line for node in cluster_nodes[cluster] for line in node.execute("journalctl -u '*-hubble-peers' --no-pager -o cat | grep -F 'HUBBLE RELAY RESTARTED' || true")[1].splitlines()))
                 if peers_listed is None:
                     print(f"FINDING CM06 {cluster}: the agent's ClusterMesh and nodes:\n" + m.execute("kubectl -n kube-system exec ds/cilium -c cilium-agent -- sh -c 'cilium-dbg status --verbose | sed -n \"/^ClusterMesh/,/^[A-Z]/p\"; cilium-dbg node list' 2>&1")[1])
-                    m.succeed("kubectl -n kube-system rollout restart deploy/hubble-relay && kubectl -n kube-system rollout status deploy/hubble-relay --timeout=180s")
-                    again = seconds_until(m, hubble_list.format(relay=relay, names=peer_names), limit=120)
-                    print(f"FINDING CM06 {cluster}: after a Relay restart with the mesh up, Relay lists the peers' nodes: {again is not None}\n" + m.execute("cat /tmp/hubble-nodes")[1].strip())
+                fact(f"CM06 {cluster}'s Relay lists its peers' nodes {peer_names} as Connected", peers_listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
 
         hostile_finish()
         print("${upper}_CLUSTERMESH_HUBBLE_OK")

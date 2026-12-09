@@ -889,6 +889,77 @@ in {
     };
   };
 
+  # D96: Relay knows the mesh's nodes. Relay learns nodes from the
+  # agent's peer service, which Cilium's node manager tells of a new node
+  # only when the node's ipcache update wins; a node replayed to a new
+  # subscriber always counts. Relay starts before the mesh is up, so it
+  # was never told of a peer's nodes (`<distro>-clustermesh-selective`
+  # CM06, VM runs 2026-12-08/09; a restart fixed it every time). Each
+  # server compares, every 5 minutes, the nodes its agent holds with the
+  # nodes Relay lists; the server that holds the kube-controller-manager
+  # Lease restarts Relay when nodes are missing (once its pod is older
+  # than 2 minutes: time to connect).
+  mkHubblePeers = {
+    pkgs,
+    instanceName,
+    namePrefix,
+    serverUnit,
+    kubeconfigPath,
+    nodeName,
+  }: let
+    unitName = "${namePrefix}-${instanceName}-hubble-peers";
+    kubectl = "${pkgs.kubectl}/bin/kubectl";
+    jq = "${pkgs.jq}/bin/jq";
+  in {
+    systemd.timers."${unitName}" = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitInactiveSec = "5min";
+        AccuracySec = "20s";
+      };
+    };
+    systemd.services."${unitName}" = {
+      description = "Restart Hubble Relay when it lacks a node the agent knows (${instanceName}, D96)";
+      after = [serverUnit];
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = "5min";
+        ExecStart = pkgs.writeShellScript unitName ''
+          set -uo pipefail
+          export KUBECONFIG="${kubeconfigPath}"
+          k="${kubectl} --request-timeout=20s"
+          work=$(${pkgs.coreutils}/bin/mktemp -d)
+          trap '${pkgs.coreutils}/bin/rm -rf "$work"' EXIT
+          $k get --raw=/readyz >/dev/null 2>&1 || { echo "${unitName}: the local API server does not answer; nothing done"; exit 0; }
+          holder=$($k get lease -n kube-system kube-controller-manager -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+          case "$holder" in
+            ${nodeName}_* | ${nodeName}) ;;
+            *) exit 0 ;;
+          esac
+          agent=$($k -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=${nodeName} -o name 2>/dev/null | ${pkgs.coreutils}/bin/head -n1)
+          relay=$($k -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
+          [ -n "$agent" ] && [ -n "$relay" ] || { echo "${unitName}: no agent or no Relay yet; nothing done"; exit 0; }
+          ${pkgs.coreutils}/bin/timeout 60 $k -n kube-system exec "$agent" -c cilium-agent -- cilium-dbg node list -o json > "$work/nodes.json" 2>/dev/null || { echo "${unitName}: the agent did not list its nodes; nothing done"; exit 0; }
+          ${jq} -r '.[] | "\(.cluster)/\(.name)"' "$work/nodes.json" | ${pkgs.coreutils}/bin/sort -u > "$work/known"
+          ${pkgs.coreutils}/bin/timeout 60 $k -n kube-system exec "$agent" -c cilium-agent -- hubble list nodes --server "$relay:443" --tls --tls-server-name ui.hubble-relay.cilium.io \
+            --tls-ca-cert-files /var/lib/cilium/tls/hubble/client-ca.crt --tls-client-cert-file /var/lib/cilium/tls/hubble/server.crt --tls-client-key-file /var/lib/cilium/tls/hubble/server.key \
+            > "$work/listed.txt" 2>/dev/null || { echo "${unitName}: Relay did not answer; nothing done"; exit 0; }
+          ${pkgs.gawk}/bin/awk 'NR > 1 && $2 == "Connected" {print $1}' "$work/listed.txt" | ${pkgs.coreutils}/bin/sort -u > "$work/listed"
+          missing=$(${pkgs.coreutils}/bin/comm -23 "$work/known" "$work/listed" | ${pkgs.coreutils}/bin/tr '\n' ' ')
+          [ -n "$missing" ] || exit 0
+          started=$($k -n kube-system get pod -l k8s-app=hubble-relay -o jsonpath='{.items[0].status.startTime}' 2>/dev/null || true)
+          if [ -n "$started" ] && [ $(( $(${pkgs.coreutils}/bin/date +%s) - $(${pkgs.coreutils}/bin/date -d "$started" +%s) )) -lt 120 ]; then
+            echo "${unitName}: Relay lacks $missing but started less than 2 minutes ago; asked again next time"
+            exit 0
+          fi
+          echo "${unitName}: HUBBLE RELAY RESTARTED: it lacked $missing"
+          $k -n kube-system rollout restart deployment/hubble-relay
+        '';
+      };
+    };
+  };
+
   # The ClusterMesh apiserver TLS secrets (D60): this oneshot supplies the
   # clan vars material on the clusterInit node (the shared mesh group CA +
   # the per-cluster leaf set; SANs carry the cluster's published endpoints).

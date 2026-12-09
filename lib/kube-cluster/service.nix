@@ -1796,6 +1796,17 @@
           }
         ))
 
+        # D96: Relay is told of every node of the mesh (CM06): on every
+        # server of a cluster with peers; one acts per tick
+        (lib.mkIf (modeActive && isServer && (meshResolved.peerConfigs or []) != []) (
+          kube.mkHubblePeers {
+            inherit pkgs instanceName kubeconfigPath;
+            namePrefix = name;
+            inherit (distro) serverUnit;
+            nodeName = machine.name;
+          }
+        ))
+
         # The ClusterMesh apiserver TLS secrets from clan vars (D60) on
         # the clusterInit node — after the bundle created the apiserver
         # objects. Key material never enters the bundle/Nix store.
