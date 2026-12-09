@@ -662,7 +662,9 @@ in {
                 # ranges stay on the main table) and the VRF's own rule
                 alpha.succeed(f"ip route replace {address}/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to {address}/32 lookup 4300")
                 code = alpha.execute(f"curl -sk -m 3 -o /dev/null --interface {TUNNEL} {scheme}://{address}:{port}/")[0]
-                alpha.succeed(f"ip rule del pref 40 to {address}/32 lookup 4300; ip route del {address}/32 table 4300")
+                # every copy: a rule left here would send the border's own
+                # traffic to beta into the tunnel for the rest of the suite
+                alpha.succeed(f"while ip rule del pref 40 to {address}/32 lookup 4300 2>/dev/null; do :; done; ip route del {address}/32 table 4300 2>/dev/null; true")
                 # 7: refused or unreachable, 28: no answer in time
                 return code not in (7, 28), code
 
@@ -684,7 +686,10 @@ in {
                 verdict("E70 the border reaches no unlabelled pod through the tunnel", not answered, f"curl exit {code}")
                 kubelet = [through_tunnel(BETA_ON_TUNNEL, 10250, "https"), through_tunnel("192.168.77.2", 10250, "https")]
                 verdict("E71 the border reaches no node port, on the tunnel address or the fabric address", not any(answered for answered, _ in kubelet), f"{kubelet}")
-                verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to 192.168.77.2/32 lookup 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; ip rule del pref 40 to 192.168.77.2/32 lookup 4300; ip route del 192.168.77.2/32 table 4300; exit $code")[0] != 0)
+                verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to 192.168.77.2/32 lookup 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; while ip rule del pref 40 to 192.168.77.2/32 lookup 4300 2>/dev/null; do :; done; ip route del 192.168.77.2/32 table 4300 2>/dev/null; exit $code")[0] != 0)
+                # the probes leave no rule behind
+                alpha.succeed("while ip rule del pref 40 2>/dev/null; do :; done")
+                assert alpha.succeed("ip rule show pref 40").strip() == "", alpha.succeed("ip rule show pref 40")
                 control("E71/E72/E73 the tunnel itself carries the border's own packets: the backend's tunnel address answers a ping", alpha.execute(f"ping -c 2 -W 2 -I {TUNNEL} {BETA_ON_TUNNEL}")[0] == 0)
                 alpha.succeed("sleep 1")
                 beta.succeed("systemctl stop probe")
