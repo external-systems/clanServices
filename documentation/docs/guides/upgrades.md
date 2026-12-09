@@ -94,6 +94,31 @@ See [Troubleshooting](../reference/troubleshooting.md) for each message.
 Disruptive changes — pools, CIDRs, cluster ids, CA roots, mesh membership —
 are reviewed operational changes, not incidental edits.
 
+## Planned reboots
+
+A reboot or shutdown through systemd (`reboot`, `poweroff`, a deploy that
+reboots) moves the work away first and leaves nothing behind (DP-F22):
+
+1. **The node cordons itself** as soon as logind announces the shutdown. A
+   server uses the admin kubeconfig; an agent uses its kubelet's own
+   credential, which may change its own Node object. No new pod lands on a
+   node that is going away.
+2. **The pods leave.** The kubelet's graceful node shutdown stops every pod
+   (60 s, critical pods last); a server also drains itself.
+3. **The boot uncordons the node** once it is Ready, only if it cordoned
+   itself: a cordon you set by hand stays.
+4. **Nothing is left behind.** A pod a shutting-down node refused or
+   stopped stays as a Failed object; every 5 minutes one server deletes
+   those its controller has already replaced
+   (`<distro>-<instance>-shutdown-leftovers`, log line
+   `SHUTDOWN LEFTOVERS DELETED`). A bare pod's record stays.
+
+Proof: `<distro>-v6only`, phase "the agent's reboot leaves the cluster as it
+was" (`REBOOT_CLEAN_OK`). Before the agent's own cordon, one reboot left
+about 78 refused `cilium-operator` pods: the operator tolerates
+`not-ready` nodes (it must, to bootstrap), so it kept landing on the node
+that was going away.
+
 ## Cluster ids
 
 `cilium.id` is nullable and defaults to a stable hash of the instance

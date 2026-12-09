@@ -87,19 +87,14 @@
                   check(code == 0, f"the pod on beta reaches the pod on alpha at {ip}", out.strip()[-120:])
               code, out = alpha.execute(f"{KUBECTL} -n cis-check exec probe-beta -- nslookup kubernetes.default.svc.cluster.local 2>&1")
               check(code == 0, "cluster DNS answers a pod of a fresh namespace", out.strip()[-160:])
-              # A pod a node refused while it shut down for the planned
-              # reboot above stays as a Failed object (NodeShutdown): the
-              # operator tolerates every taint, so it lands there again
-              # until the node leaves Ready. Not a pod that should run.
+              # every pod runs: the planned reboot above left none behind
+              # (DP-F22: the agent cordons itself, a server deletes what a
+              # shutdown left)
               pods = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get pods -o json"))["items"]
-              # NodeShutdown: refused while the node shut down; Terminated:
-              # stopped by the kubelet's graceful node shutdown
-              refused = [pod["metadata"]["name"] for pod in pods if pod["status"].get("phase") == "Failed" and pod["status"].get("reason") in ("NodeShutdown", "Terminated")]
-              print(f"FINDING kube-system: {len(refused)} pods refused by a node shutting down (the planned reboot): {refused[:5]}")
               waiting = "\n".join(
                   " ".join([pod["metadata"]["name"], str(pod["status"].get("phase")), str(pod["status"].get("reason", "-"))])
                   for pod in pods
-                  if pod["metadata"]["name"] not in refused and pod["status"].get("phase") not in ("Running", "Succeeded")
+                  if pod["status"].get("phase") not in ("Running", "Succeeded")
               )
               code, _ = alpha.execute(f"{KUBECTL} -n kube-system wait --for=condition=Available deployment/cilium-operator --timeout=60s")
               check(code == 0, "the Cilium operator is available")
@@ -357,6 +352,29 @@
             netif_changes_nothing(beta)
             pods_reach_each_other(60)
             print("NETIF_REBOOT_OK")
+
+        with subtest("the agent's reboot leaves the cluster as it was: cordoned while it went, uncordoned after, no Failed pods (DP-F22)"):
+            # beta cordoned itself with its kubelet's credential before it
+            # went down, and its boot uncordons it
+            alpha.wait_until_succeeds(f"test -z \"$({KUBECTL} get node beta -o jsonpath='{{.spec.unschedulable}}')\"", timeout=300)
+            failed = json.loads(alpha.succeed(f"{KUBECTL} get pods -A --field-selector=status.phase=Failed -o json"))["items"]
+            refused = [pod["metadata"]["name"] for pod in failed if pod["status"].get("reason") == "NodeShutdown"]
+            stopped = [pod["metadata"]["name"] for pod in failed if pod["status"].get("reason") == "Terminated"]
+            print(f"FINDING the reboot left {len(refused)} refused and {len(stopped)} stopped pods: {refused[:5]} {stopped[:5]}")
+            # the cordon comes within a second of the shutdown's start: a
+            # pod placed in that second may still be refused; without it
+            # the operator was refused about 78 times
+            assert len(refused) <= 2, f"the shutting-down agent kept taking pods: {len(refused)} refused"
+            # a server deletes what the shutdown left (every 5 minutes; here at once)
+            leftovers = alpha.succeed("systemctl list-unit-files '*-shutdown-leftovers.service' --no-legend | awk '{print $1}'").split()
+            assert leftovers, "the server has no shutdown-leftovers unit"
+            alpha.succeed(f"systemctl start {' '.join(leftovers)}")
+            print("FINDING " + alpha.succeed(f"journalctl -u {leftovers[0]} --no-pager -o cat | tail -n 2"))
+            left = json.loads(alpha.succeed(f"{KUBECTL} get pods -A --field-selector=status.phase=Failed -o json"))["items"]
+            owned = [pod["metadata"]["name"] for pod in left if pod["status"].get("reason") in ("NodeShutdown", "Terminated") and any(ref.get("controller") for ref in pod["metadata"].get("ownerReferences", []))]
+            assert owned == [], f"Failed pods the shutdown left are still there: {owned}"
+            alpha.succeed(f"{KUBECTL} -n kube-system wait --for=condition=Available deployment/cilium-operator --timeout=120s")
+            print("REBOOT_CLEAN_OK")
   '';
   serverUnit =
     if k3s

@@ -207,8 +207,14 @@ in {
                   type = lib.types.str;
                   description = "A stable address of the service /64.";
                 };
-                protocol = lib.mkOption {type = lib.types.enum ["tcp" "udp"];};
-                ports = lib.mkOption {type = lib.types.listOf lib.types.port;};
+                protocol = lib.mkOption {
+                  type = lib.types.enum ["tcp" "udp"];
+                  description = "The transport the pinhole opens.";
+                };
+                ports = lib.mkOption {
+                  type = lib.types.listOf lib.types.port;
+                  description = "The ports of `address` the WAN may reach.";
+                };
               };
             });
             default = [];

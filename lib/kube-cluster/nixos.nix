@@ -17,14 +17,24 @@
   # or shutdown moves the pods away first.
   #   every node   the kubelet's own graceful node shutdown, from a
   #                drop-in of its configuration directory: pods get their
-  #                termination grace, the node refuses new pods. It needs
-  #                no API credential, so it works on an agent.
-  #   a server     has the admin kubeconfig: a delay inhibitor waits for
-  #                logind's PrepareForShutdown, then cordons and drains
-  #                the node (60 s at most, so a blocking
-  #                PodDisruptionBudget cannot hold a shutdown for ever).
-  #                The cordon leaves a marker; the next boot uncordons
-  #                only then, so a cordon by hand stays.
+  #                termination grace, the node refuses new pods. And a
+  #                delay inhibitor that waits for logind's
+  #                PrepareForShutdown, then cordons the node. The cordon
+  #                leaves a marker; the next boot uncordons only then, so
+  #                a cordon by hand stays.
+  #   a server     cordons with the admin kubeconfig and drains the node
+  #                too (60 s at most, so a blocking PodDisruptionBudget
+  #                cannot hold a shutdown for ever).
+  #   an agent     cordons with the kubelet's own credential (the Node
+  #                authorizer lets a node patch its own Node object;
+  #                NodeRestriction refuses taint changes, not
+  #                `unschedulable`); the kubelet's graceful shutdown
+  #                stops its pods. Without the cordon a shutting-down
+  #                agent stayed schedulable for the pods that tolerate
+  #                `not-ready` (Cilium's operator, which must, for the
+  #                bootstrap): the kubelet refused each one and about 78
+  #                Failed pods stayed behind per reboot (rke2-v6only,
+  #                VM runs 2026-12-09).
   # A restart of FRR alone moves traffic by `fabric-drain` and touches
   # none of this.
   mkDrain = {
@@ -43,8 +53,13 @@
       shutdownGracePeriod = "60s";
       shutdownGracePeriodCriticalPods = "10s";
     });
+    # an agent has no admin kubeconfig: its kubelet's identity cordons
+    nodeKubeconfig =
+      if isServer
+      then kubeconfigPath
+      else "${dataDir}/agent/kubelet.kubeconfig";
     head = ''
-      export KUBECONFIG=${kubeconfigPath}
+      export KUBECONFIG=${nodeKubeconfig}
       mkdir -p ${state}
       kubectl() { command kubectl --request-timeout=10s "$@"; }
       node=${lib.escapeShellArg nodeName}
@@ -63,11 +78,19 @@
         else
           echo "cordon failed" >&2
         fi
-        if timeout 75 kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout=60s; then
-          echo drained
-        else
-          echo "the drain is not complete after 60 s (a PodDisruptionBudget?): the shutdown goes on" >&2
-        fi
+        ${
+          if isServer
+          then ''
+            if timeout 75 kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout=60s; then
+              echo drained
+            else
+              echo "the drain is not complete after 60 s (a PodDisruptionBudget?): the shutdown goes on" >&2
+            fi
+          ''
+          else ''
+            echo "an agent: the kubelet's graceful shutdown stops the pods"
+          ''
+        }
       '';
     };
     watch = pkgs.writeShellApplication {
@@ -119,7 +142,7 @@
     # the kubelet's inhibitor and the server's drain both need more
     # than logind's 5 s
     services.logind.settings.Login.InhibitDelayMaxSec = lib.mkDefault 150;
-    systemd.services = lib.mkIf isServer {
+    systemd.services = {
       "${namePrefix}-drain" = {
         description = "Uncordon the node after a planned reboot that cordoned it";
         wantedBy = ["multi-user.target"];

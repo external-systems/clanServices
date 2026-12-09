@@ -889,6 +889,65 @@ in {
     };
   };
 
+  # DP-F22: a node shutdown leaves no clutter. The kubelet's graceful
+  # shutdown refuses new pods (reason `NodeShutdown`) and stops running
+  # ones (`Terminated`); each stays a Failed pod, and Kubernetes' pod
+  # garbage collector removes them only above 12500. Every server runs
+  # this every 5 minutes; the kube-controller-manager Lease holder
+  # deletes such pods when a controller owns them (it made a new one
+  # already); a bare pod's record stays, it may be all that is left of it.
+  mkShutdownLeftovers = {
+    pkgs,
+    instanceName,
+    namePrefix,
+    serverUnit,
+    kubeconfigPath,
+    nodeName,
+  }: let
+    unitName = "${namePrefix}-${instanceName}-shutdown-leftovers";
+    kubectl = "${pkgs.kubectl}/bin/kubectl";
+    jq = "${pkgs.jq}/bin/jq";
+  in {
+    systemd.timers."${unitName}" = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "3min";
+        OnUnitInactiveSec = "5min";
+        AccuracySec = "20s";
+      };
+    };
+    systemd.services."${unitName}" = {
+      description = "Delete the Failed pods a node shutdown left (${instanceName}, DP-F22)";
+      after = [serverUnit];
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = "5min";
+        ExecStart = pkgs.writeShellScript unitName ''
+          set -uo pipefail
+          export KUBECONFIG="${kubeconfigPath}"
+          k="${kubectl} --request-timeout=20s"
+          $k get --raw=/readyz >/dev/null 2>&1 || { echo "${unitName}: the local API server does not answer; nothing done"; exit 0; }
+          holder=$($k get lease -n kube-system kube-controller-manager -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+          case "$holder" in
+            ${nodeName}_* | ${nodeName}) ;;
+            *) exit 0 ;;
+          esac
+          pods=$($k get pods -A --field-selector=status.phase=Failed -o json 2>/dev/null \
+            | ${jq} -r '.items[]
+                | select(.status.reason == "NodeShutdown" or .status.reason == "Terminated")
+                | select(any(.metadata.ownerReferences[]?; .controller == true))
+                | "\(.metadata.namespace) \(.metadata.name)"') || { echo "${unitName}: could not list the pods; nothing done"; exit 0; }
+          [ -n "$pods" ] || exit 0
+          count=0
+          while read -r namespace name; do
+            $k delete pod -n "$namespace" "$name" --wait=false >/dev/null 2>&1 && count=$((count + 1))
+          done <<< "$pods"
+          echo "${unitName}: SHUTDOWN LEFTOVERS DELETED: $count Failed pods a node shutdown left"
+        '';
+      };
+    };
+  };
+
   # D96: Relay knows the mesh's nodes. Relay learns nodes from the
   # agent's peer service, which Cilium's node manager tells of a new node
   # only when the node's ipcache update wins; a node replayed to a new
