@@ -1259,8 +1259,9 @@ in {
   };
 
   # DP-K18, probe Z: the node is named like the machine; every node
-  # carries the kubelet's graceful shutdown; a server drains itself
-  # before a planned shutdown (an agent has no admin credential).
+  # carries the kubelet's graceful shutdown and cordons itself before a
+  # planned shutdown (an agent with its kubelet's credential); a server
+  # also drains.
   test_drainAndNodeName = {
     expr = {
       nodeName = map (node: node.clan.kubeClusters.k3s.renderedDistroConfig.node-name) [alphaTransport gammaTransport];
@@ -1271,8 +1272,8 @@ in {
     expected = {
       nodeName = ["alpha" "gamma"];
       shutdown = [true true];
-      # alpha is a server, gamma an agent
-      drain = [true false];
+      # alpha is a server, gamma an agent: both cordon themselves
+      drain = [true true];
       inhibit = 150;
     };
   };

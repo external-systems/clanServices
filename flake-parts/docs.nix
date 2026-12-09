@@ -1,6 +1,6 @@
 # Docs site and deck (org-pkgs flakeModules.docs): only what differs from
 # the org defaults.
-_: {
+{self, ...}: {
   perSystem.docs = {
     repo = "clanServices";
     settings = {
@@ -75,6 +75,12 @@ _: {
             {Troubleshooting = "reference/troubleshooting.md";}
             {"Upstream references" = "reference/upstream.md";}
             {"Verified upstream facts" = "reference/upstream-facts.md";}
+            # generated: `nix run .#options-docs` (flake-parts/options-docs.nix)
+            {
+              Options =
+                [{"All services" = "reference/options/index.md";}]
+                ++ map (name: {${name} = "reference/options/${name}.md";}) (builtins.attrNames self.clan.modules);
+            }
           ];
         }
       ];

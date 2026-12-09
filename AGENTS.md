@@ -93,6 +93,11 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
     `SPEC.md` and `specs/*.md` ascend), `checks.jool-available` and
     `checks.version-gate` (the versions table of `upstream-facts.md`
     equals the pins: after a bump, read the component's facts again);
+  - `options-docs.nix`: the option reference of every clan service
+    (`documentation/docs/reference/options/`, a table per role, from the
+    option declarations): `nix run .#options-docs` writes it,
+    `checks.options-docs` fails when it is stale. An option without a
+    description fails the build.
   - `frr-checks.nix`: `checks.frr-conf`, the self-test of the
     build-time `vtysh --dryrun` check (`lib/frr-check.nix`) that every
     `routed-fabric` machine runs on its rendered `frr.conf`.

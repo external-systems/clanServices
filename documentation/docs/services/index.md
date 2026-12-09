@@ -23,6 +23,10 @@ IfState 2.5.x is the exclusive static networking renderer.
 | [host-tuning](host-tuning.md) | fleet utility (host networking tuning) | sysctls, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath (DP-H4); VM suite `host-tuning` |
 | [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | an own sshd per instance, untrusted by default; VM suite `remote-builder`; outside the cluster contracts (D65) |
 
+Every setting of every role, as a table per service: [Options](../reference/options/index.md).
+The tables are generated from the option declarations (`nix run .#options-docs`)
+and `checks.options-docs` keeps them current.
+
 Native routing on `routed-fabric` is the only data plane (D72). There
 is no `wireguard-mesh` service and no Cilium tunnel mode.
 
