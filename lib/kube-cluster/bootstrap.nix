@@ -941,11 +941,14 @@ in {
           relay=$($k -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
           [ -n "$agent" ] && [ -n "$relay" ] || { echo "${unitName}: no agent or no Relay yet; nothing done"; exit 0; }
           ${pkgs.coreutils}/bin/timeout 60 $k -n kube-system exec "$agent" -c cilium-agent -- cilium-dbg node list -o json > "$work/nodes.json" 2>/dev/null || { echo "${unitName}: the agent did not list its nodes; nothing done"; exit 0; }
-          ${jq} -r '.[] | "\(.cluster)/\(.name)"' "$work/nodes.json" | ${pkgs.coreutils}/bin/sort -u > "$work/known"
+          # `name` is `<cluster>/<node>` already (Cilium's full name)
+          ${jq} -r '.[] | if (.name | contains("/")) then .name else "\(.cluster // "default")/\(.name)" end' "$work/nodes.json" | ${pkgs.coreutils}/bin/sort -u > "$work/known"
           ${pkgs.coreutils}/bin/timeout 60 $k -n kube-system exec "$agent" -c cilium-agent -- hubble list nodes --server "$relay:443" --tls --tls-server-name ui.hubble-relay.cilium.io \
             --tls-ca-cert-files /var/lib/cilium/tls/hubble/client-ca.crt --tls-client-cert-file /var/lib/cilium/tls/hubble/server.crt --tls-client-key-file /var/lib/cilium/tls/hubble/server.key \
             > "$work/listed.txt" 2>/dev/null || { echo "${unitName}: Relay did not answer; nothing done"; exit 0; }
-          ${pkgs.gawk}/bin/awk 'NR > 1 && $2 == "Connected" {print $1}' "$work/listed.txt" | ${pkgs.coreutils}/bin/sort -u > "$work/listed"
+          # every node Relay was told of, whatever its state: a node that
+          # is down is Relay's to show, not a reason to restart it
+          ${pkgs.gawk}/bin/awk 'NR > 1 {print $1}' "$work/listed.txt" | ${pkgs.coreutils}/bin/sort -u > "$work/listed"
           missing=$(${pkgs.coreutils}/bin/comm -23 "$work/known" "$work/listed" | ${pkgs.coreutils}/bin/tr '\n' ' ')
           [ -n "$missing" ] || exit 0
           started=$($k -n kube-system get pod -l k8s-app=hubble-relay -o jsonpath='{.items[0].status.startTime}' 2>/dev/null || true)

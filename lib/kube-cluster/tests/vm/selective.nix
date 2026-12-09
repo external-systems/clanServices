@@ -477,10 +477,18 @@ in {
                 fact(f"CM06 {cluster}'s Relay lists {own_names} as Connected", listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
                 # one reconcile tick (5 min) and a Relay restart at most
                 peers_listed = seconds_until(m, hubble_list.format(relay=relay, names=peer_names), limit=480)
-                print(f"FINDING CM06 {cluster}: the hubble-peers units said: " + " | ".join(line for node in cluster_nodes[cluster] for line in node.execute("journalctl -u '*-hubble-peers' --no-pager -o cat | grep -F 'HUBBLE RELAY RESTARTED' || true")[1].splitlines()))
+                print(f"FINDING CM06 {cluster}: the hubble-peers units said: " + " | ".join(line for node in cluster_nodes[cluster] for line in node.execute("journalctl -u '*-hubble-peers.service' --no-pager -o cat | grep -F 'HUBBLE RELAY RESTARTED' || true")[1].splitlines()))
                 if peers_listed is None:
                     print(f"FINDING CM06 {cluster}: the agent's ClusterMesh and nodes:\n" + m.execute("kubectl -n kube-system exec ds/cilium -c cilium-agent -- sh -c 'cilium-dbg status --verbose | sed -n \"/^ClusterMesh/,/^[A-Z]/p\"; cilium-dbg node list' 2>&1")[1])
                 fact(f"CM06 {cluster}'s Relay lists its peers' nodes {peer_names} as Connected", peers_listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
+                # a Relay that knows every node is left alone: one more run
+                # on every server restarts nothing
+                count = "journalctl -u '*-hubble-peers.service' --no-pager -o cat | grep -c 'HUBBLE RELAY RESTARTED' || true"
+                before = {node.name: node.succeed(count).strip() for node in cluster_nodes[cluster]}
+                for node in cluster_nodes[cluster]:
+                    node.execute("systemctl start $(systemctl list-unit-files '*-hubble-peers.service' --no-legend | awk '{print $1}') 2>/dev/null")
+                after = {node.name: node.succeed(count).strip() for node in cluster_nodes[cluster]}
+                fact(f"CM06 {cluster}: with every node listed the hubble-peers unit restarts nothing", before == after, f"restarts before {before}, after {after}")
 
         hostile_finish()
         print("${upper}_CLUSTERMESH_HUBBLE_OK")
