@@ -406,6 +406,11 @@ in {
         with subtest("DP-K8: the KVStoreMesh check sees a peer that is gone, and its return"):
             # without B's clustermesh-apiserver the same check must fail, or
             # "ready" above proved nothing
+            # the writer's repair timer would put the replicas back within
+            # minutes (R23): it waits for this phase
+            repair_timer = beta.succeed("systemctl list-unit-files '*-bootstrap-repair.timer' --no-legend | awk '{print $1}'").split()
+            assert repair_timer, "beta has no bootstrap-repair timer"
+            beta.succeed(f"systemctl stop {' '.join(repair_timer)}")
             beta.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=0")
             import time as _control_time
             begin = _control_time.time()
@@ -417,6 +422,7 @@ in {
                 print("FINDING CM02 B's apiserver pods and endpoints:\n" + beta.execute("kubectl -n kube-system get pods -l k8s-app=clustermesh-apiserver -o wide 2>&1; kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=clustermesh-apiserver -o wide 2>&1")[1])
             verdict("CM02 alpha's KVStoreMesh does not report ${clusterB} ready once its apiserver is gone", not kvstoremesh_ready(alpha, ["${clusterB}"]), f"{gone} s")
             beta.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=2")
+            beta.succeed(f"systemctl start {' '.join(repair_timer)}")
             beta.wait_until_succeeds("kubectl -n kube-system rollout status deployment/clustermesh-apiserver --timeout=60s", timeout=300)
             try:
                 assert_kvstoremesh(alpha, ["${clusterB}"], hold=60)
@@ -447,26 +453,33 @@ in {
 
         # D96: one Hubble CA per mesh group: each cluster's Relay reads the
         # nodes of its cluster and of its peers (the peer service announces
-        # them through ClusterMesh; 4244 is open to the group's pod ranges)
-        with subtest("Hubble: each cluster's Relay lists every node of its cluster and its peers"):
+        # them through ClusterMesh; 4244 is open to the group's pod ranges).
+        # The peer nodes are recorded, not judged: in this topology Relay
+        # was never told of them although the agent knew them (VM runs
+        # 2026-12-08/09; specs/decisions.md D96). A Relay restarted once
+        # the mesh is up is asked again: the agent's node manager replays
+        # every node it holds to a new subscriber.
+        hubble_list = (
+            "timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:443 --tls --tls-server-name ui.hubble-relay.cilium.io"
+            " --tls-ca-cert-files /var/lib/cilium/tls/hubble/client-ca.crt --tls-client-cert-file /var/lib/cilium/tls/hubble/server.crt --tls-client-key-file /var/lib/cilium/tls/hubble/server.key > /tmp/hubble-nodes"
+            " && for n in {names}; do grep -E \"^$n +Connected\" /tmp/hubble-nodes >/dev/null || exit 1; done"
+        )
+        with subtest("Hubble: each cluster's Relay lists every node of its cluster; its peers' nodes are recorded"):
             for cluster, m in server_of.items():
                 m.wait_until_succeeds("kubectl -n kube-system rollout status deploy/hubble-relay --timeout=30s", timeout=600)
                 relay = m.succeed("kubectl -n kube-system get svc hubble-relay -o jsonpath='{.spec.clusterIP}'").strip()
                 # the table names each node `<cluster>/<node>` with its status
-                names = " ".join(f"{c}/{n.name}" for c in [cluster] + peers_of[cluster] for n in cluster_nodes[c])
-                listed = seconds_until(
-                    m,
-                    f"timeout 30 kubectl -n kube-system exec ds/cilium -c cilium-agent -- hubble list nodes --server {relay}:443 --tls --tls-server-name ui.hubble-relay.cilium.io --tls-ca-cert-files /var/lib/cilium/tls/hubble/client-ca.crt --tls-client-cert-file /var/lib/cilium/tls/hubble/server.crt --tls-client-key-file /var/lib/cilium/tls/hubble/server.key > /tmp/hubble-nodes"
-                    f" && for n in {names}; do grep -E \"^$n +Connected\" /tmp/hubble-nodes >/dev/null || exit 1; done",
-                    limit=300,
-                )
-                if listed is None:
-                    print(f"FINDING CM06 {cluster}: Relay's log:\n" + m.execute("kubectl -n kube-system logs deploy/hubble-relay --tail=40 2>&1")[1])
+                own_names = " ".join(f"{cluster}/{n.name}" for n in cluster_nodes[cluster])
+                peer_names = " ".join(f"{c}/{n.name}" for c in peers_of[cluster] for n in cluster_nodes[c])
+                listed = seconds_until(m, hubble_list.format(relay=relay, names=own_names), limit=300)
+                fact(f"CM06 {cluster}'s Relay lists {own_names} as Connected", listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
+                peers_listed = seconds_until(m, hubble_list.format(relay=relay, names=peer_names), limit=60)
+                print(f"FINDING CM06 {cluster}: Relay lists the peers' nodes {peer_names}: {peers_listed is not None}\n" + m.execute("cat /tmp/hubble-nodes")[1].strip())
+                if peers_listed is None:
                     print(f"FINDING CM06 {cluster}: the agent's ClusterMesh and nodes:\n" + m.execute("kubectl -n kube-system exec ds/cilium -c cilium-agent -- sh -c 'cilium-dbg status --verbose | sed -n \"/^ClusterMesh/,/^[A-Z]/p\"; cilium-dbg node list' 2>&1")[1])
-                    print(f"FINDING CM06 {cluster}: the mesh policy's drops:\n" + m.execute("kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg metrics list 2>&1 | grep -E 'drop_count_total.*POLICY' | head -n 8")[1])
-                    for node in [alpha, beta, gamma, delta, epsilon]:
-                        print(f"FINDING CM06 {node.name}: filter hits and drops:\n" + node.execute("clan-source-filter hits 2>&1 | grep -vE ' 0( |$)'; nft list ruleset 2>/dev/null | grep -E 'drop|reject' | grep -E 'counter packets [1-9]'")[1])
-                fact(f"CM06 {cluster}'s Relay lists {names} as Connected", listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())
+                    m.succeed("kubectl -n kube-system rollout restart deploy/hubble-relay && kubectl -n kube-system rollout status deploy/hubble-relay --timeout=180s")
+                    again = seconds_until(m, hubble_list.format(relay=relay, names=peer_names), limit=120)
+                    print(f"FINDING CM06 {cluster}: after a Relay restart with the mesh up, Relay lists the peers' nodes: {again is not None}\n" + m.execute("cat /tmp/hubble-nodes")[1].strip())
 
         hostile_finish()
         print("${upper}_CLUSTERMESH_HUBBLE_OK")

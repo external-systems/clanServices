@@ -1947,19 +1947,20 @@ in {
 
             in_alpha_pod = pod_netns(alpha, "hostile-alpha")
             own = [device_lan["alpha"], underlay["alpha"]]
-            # The outsider holds the forged sources on its loopback, and
-            # alpha's device LAN address is one: as the next hop it would
-            # then be local and nothing would leave. A spare LAN address
-            # pinned to alpha's MAC is the next hop instead.
+            # The forged SYNs are raw frames to alpha's MAC (nping): the
+            # outsider cannot hold alpha's own addresses and still send
+            # to it (one of them is its next hop)
             out_link = outsider.succeed(f"ip -o route get {device_lan['alpha']} | grep -o 'dev [^ ]*' | cut -d' ' -f2").strip()
             alpha_mac = alpha.succeed("cat /sys/class/net/eth2/address").strip()
-            hop = device_lan["alpha"].rsplit(".", 1)[0] + ".250"
-            outsider.succeed(f"ip neigh replace {hop} lladdr {alpha_mac} dev {out_link} nud permanent && ip route replace {alpha_pod4}/32 via {hop} dev {out_link} onlink")
+
+            def forged_syn(source):
+                outsider.succeed(f"nping --send-eth -e {out_link} --dest-mac {alpha_mac} --tcp --flags syn -p 8080 --source-ip {source} -c 3 --delay 200ms {alpha_pod4} >/dev/null 2>&1")
+
             before = own_hits(alpha)
             capture(alpha, "cap-own-pod", "eth0", "in", "tcp dst port 8080", prefix=in_alpha_pod)
             capture(alpha, "cap-own-link", "eth2", "in", "tcp dst port 8080")
             for source in own:
-                syn_from(source, alpha_pod4)
+                forged_syn(source)
             at_pod, on_link = captured(alpha, "cap-own-pod"), captured(alpha, "cap-own-link")
             rose = own_hits(alpha) - before
             for source in own:
@@ -1970,15 +1971,11 @@ in {
             alpha.succeed("systemctl stop clan-guard-verifier.service")
             alpha.succeed("clan-source-filter detach eth2")
             capture(alpha, "cap-own-open", "eth0", "in", "tcp dst port 8080", prefix=in_alpha_pod)
-            syn_from(device_lan["alpha"], alpha_pod4)
+            forged_syn(device_lan["alpha"])
             opened = from_source(captured(alpha, "cap-own-open"), device_lan["alpha"])
             alpha.succeed("systemctl start clan-guard-verifier.service")
             alpha.wait_until_succeeds(f"clan-source-filter check {alpha_config}", timeout=30)
             control("K105 with the filter detached the forged own source reaches the pod: the filter is the wall", opened >= 1, f"{opened} at the pod")
-            # alpha's addresses leave the outsider again
-            for source in own:
-                outsider.succeed(f"ip addr del {source}/32 dev lo")
-            outsider.succeed(f"ip route del {alpha_pod4}/32; ip neigh del {hop} dev {out_link}")
 
         with subtest("outsider: a private LoadBalancer address answers no outsider, on eth1 and on eth2 (DP-K29)"):
             vip4 = next(ip for ip in web_lb if ":" not in ip)

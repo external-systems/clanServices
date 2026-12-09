@@ -92,7 +92,9 @@
               # operator tolerates every taint, so it lands there again
               # until the node leaves Ready. Not a pod that should run.
               pods = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get pods -o json"))["items"]
-              refused = [pod["metadata"]["name"] for pod in pods if pod["status"].get("phase") == "Failed" and pod["status"].get("reason") == "NodeShutdown"]
+              # NodeShutdown: refused while the node shut down; Terminated:
+              # stopped by the kubelet's graceful node shutdown
+              refused = [pod["metadata"]["name"] for pod in pods if pod["status"].get("phase") == "Failed" and pod["status"].get("reason") in ("NodeShutdown", "Terminated")]
               print(f"FINDING kube-system: {len(refused)} pods refused by a node shutting down (the planned reboot): {refused[:5]}")
               waiting = "\n".join(
                   " ".join([pod["metadata"]["name"], str(pod["status"].get("phase")), str(pod["status"].get("reason", "-"))])
