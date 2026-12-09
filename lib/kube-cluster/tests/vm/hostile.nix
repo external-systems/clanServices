@@ -1946,8 +1946,15 @@ in {
                 return sum(int(line.split()[1]) for line in out.splitlines() if line.endswith(" own"))
 
             in_alpha_pod = pod_netns(alpha, "hostile-alpha")
-            outsider.succeed(f"ip route replace {alpha_pod4}/32 via {device_lan['alpha']}")
             own = [device_lan["alpha"], underlay["alpha"]]
+            # The outsider holds the forged sources on its loopback, and
+            # alpha's device LAN address is one: as the next hop it would
+            # then be local and nothing would leave. A spare LAN address
+            # pinned to alpha's MAC is the next hop instead.
+            out_link = outsider.succeed(f"ip -o route get {device_lan['alpha']} | grep -o 'dev [^ ]*' | cut -d' ' -f2").strip()
+            alpha_mac = alpha.succeed("cat /sys/class/net/eth2/address").strip()
+            hop = device_lan["alpha"].rsplit(".", 1)[0] + ".250"
+            outsider.succeed(f"ip neigh replace {hop} lladdr {alpha_mac} dev {out_link} nud permanent && ip route replace {alpha_pod4}/32 via {hop} dev {out_link} onlink")
             before = own_hits(alpha)
             capture(alpha, "cap-own-pod", "eth0", "in", "tcp dst port 8080", prefix=in_alpha_pod)
             capture(alpha, "cap-own-link", "eth2", "in", "tcp dst port 8080")
@@ -1968,6 +1975,10 @@ in {
             alpha.succeed("systemctl start clan-guard-verifier.service")
             alpha.wait_until_succeeds(f"clan-source-filter check {alpha_config}", timeout=30)
             control("K105 with the filter detached the forged own source reaches the pod: the filter is the wall", opened >= 1, f"{opened} at the pod")
+            # alpha's addresses leave the outsider again
+            for source in own:
+                outsider.succeed(f"ip addr del {source}/32 dev lo")
+            outsider.succeed(f"ip route del {alpha_pod4}/32; ip neigh del {hop} dev {out_link}")
 
         with subtest("outsider: a private LoadBalancer address answers no outsider, on eth1 and on eth2 (DP-K29)"):
             vip4 = next(ip for ip in web_lb if ":" not in ip)

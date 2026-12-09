@@ -768,6 +768,9 @@ in {
             before = drops(provider, "inet spoof", "spoofed entry")
             served = by_node(requests(URL4, 40, C4))
             leaked = drops(provider, "inet spoof", "spoofed entry") - before
+            if served.get("beta", 0) < 4:
+                observe("E12: gamma's paths for the entry", gamma, f"vtysh -c 'show bgp vrf edge ipv4 unicast {ENTRY4}'")
+                observe("E12: beta's edge sessions and what beta sends", beta, "vtysh -c 'show bgp summary'; vtysh -c 'show bgp ipv4 unicast " + ENTRY4 + "'")
             fact("E12 behind the new holder both backends serve and every reply leaves by it", served.get("alpha", 0) >= 4 and served.get("beta", 0) >= 4 and "FAILED" not in served and leaked == 0, f"{served}; the provider dropped {leaked}")
             status = alpha.succeed("edge-entry status web").strip() + "; " + gamma.succeed("edge-entry status web").strip()
             fact("E13 one border holds the entry", status == "web released; web held", status)

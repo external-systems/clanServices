@@ -87,7 +87,20 @@
                   check(code == 0, f"the pod on beta reaches the pod on alpha at {ip}", out.strip()[-120:])
               code, out = alpha.execute(f"{KUBECTL} -n cis-check exec probe-beta -- nslookup kubernetes.default.svc.cluster.local 2>&1")
               check(code == 0, "cluster DNS answers a pod of a fresh namespace", out.strip()[-160:])
-              waiting = alpha.succeed(f"{KUBECTL} -n kube-system get pods --no-headers | grep -v -E 'Running|Completed' || true").strip()
+              # A pod a node refused while it shut down for the planned
+              # reboot above stays as a Failed object (NodeShutdown): the
+              # operator tolerates every taint, so it lands there again
+              # until the node leaves Ready. Not a pod that should run.
+              pods = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get pods -o json"))["items"]
+              refused = [pod["metadata"]["name"] for pod in pods if pod["status"].get("phase") == "Failed" and pod["status"].get("reason") == "NodeShutdown"]
+              print(f"FINDING kube-system: {len(refused)} pods refused by a node shutting down (the planned reboot): {refused[:5]}")
+              waiting = "\n".join(
+                  " ".join([pod["metadata"]["name"], str(pod["status"].get("phase")), str(pod["status"].get("reason", "-"))])
+                  for pod in pods
+                  if pod["metadata"]["name"] not in refused and pod["status"].get("phase") not in ("Running", "Succeeded")
+              )
+              code, _ = alpha.execute(f"{KUBECTL} -n kube-system wait --for=condition=Available deployment/cilium-operator --timeout=60s")
+              check(code == 0, "the Cilium operator is available")
               if waiting:
                   first = waiting.split()[0]
                   print("FINDING kube-system: the first pod that does not run: " + alpha.execute(f"{KUBECTL} -n kube-system get pod {first} -o jsonpath='{{.status.phase}} {{.status.reason}}: {{.status.message}}' 2>&1")[1])

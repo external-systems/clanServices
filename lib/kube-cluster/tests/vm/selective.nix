@@ -412,6 +412,9 @@ in {
             while kvstoremesh_ready(alpha, ["${clusterB}"]) and _control_time.time() - begin < 180:
                 _control_time.sleep(5)
             gone = round(_control_time.time() - begin, 1)
+            if kvstoremesh_ready(alpha, ["${clusterB}"]):
+                print("FINDING CM02 alpha's KVStoreMesh still says ready:\n" + "\n".join(f"{pod}: {text[-600:]}" for pod, text in kvstoremesh_status(alpha).items()))
+                print("FINDING CM02 B's apiserver pods and endpoints:\n" + beta.execute("kubectl -n kube-system get pods -l k8s-app=clustermesh-apiserver -o wide 2>&1; kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=clustermesh-apiserver -o wide 2>&1")[1])
             verdict("CM02 alpha's KVStoreMesh does not report ${clusterB} ready once its apiserver is gone", not kvstoremesh_ready(alpha, ["${clusterB}"]), f"{gone} s")
             beta.succeed("kubectl -n kube-system scale deployment/clustermesh-apiserver --replicas=2")
             beta.wait_until_succeeds("kubectl -n kube-system rollout status deployment/clustermesh-apiserver --timeout=60s", timeout=300)
@@ -459,6 +462,8 @@ in {
                 )
                 if listed is None:
                     print(f"FINDING CM06 {cluster}: Relay's log:\n" + m.execute("kubectl -n kube-system logs deploy/hubble-relay --tail=40 2>&1")[1])
+                    print(f"FINDING CM06 {cluster}: the agent's ClusterMesh and nodes:\n" + m.execute("kubectl -n kube-system exec ds/cilium -c cilium-agent -- sh -c 'cilium-dbg status --verbose | sed -n \"/^ClusterMesh/,/^[A-Z]/p\"; cilium-dbg node list' 2>&1")[1])
+                    print(f"FINDING CM06 {cluster}: the mesh policy's drops:\n" + m.execute("kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg metrics list 2>&1 | grep -E 'drop_count_total.*POLICY' | head -n 8")[1])
                     for node in [alpha, beta, gamma, delta, epsilon]:
                         print(f"FINDING CM06 {node.name}: filter hits and drops:\n" + node.execute("clan-source-filter hits 2>&1 | grep -vE ' 0( |$)'; nft list ruleset 2>/dev/null | grep -E 'drop|reject' | grep -E 'counter packets [1-9]'")[1])
                 fact(f"CM06 {cluster}'s Relay lists {names} as Connected", listed is not None, m.execute("cat /tmp/hubble-nodes")[1].strip())

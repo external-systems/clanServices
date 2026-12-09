@@ -1208,6 +1208,7 @@ in {
             alpha.succeed("kubectl scale deployment k28-beta --replicas=1")
             back = paths_until(both, limit=180)
             control("K103 the backend back on beta: two paths again", back is not None, f"after {back} s")
+            hostile_finish()
 
         with subtest("node-bgp owner-only delivery"):
             # node-bgp: exactly beta advertises the owner-pinned VIPs.
