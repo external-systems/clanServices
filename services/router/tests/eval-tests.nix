@@ -419,6 +419,44 @@ in {
       startLimit = 0;
     };
   };
+  # G44 (review 2026-12-08, E4, E5): the hook gets the zones' static
+  # global IPv6 prefixes (a ULA is no such prefix), whether each
+  # advertised zone is a fabric zone, and the node's own IPv6 pod CIDRs
+  test_hookStaticAndPods = let
+    eval =
+      (mkEvaledWith {clan._networkFacts.clusters.home.podCIDRv6 = "fd00:42::/104";} (lib.recursiveUpdate baseInventory {
+        instances = {
+          lan.roles.default.machines.router.settings.links.servers.static.ipv6 = ["fd00:10:2::1/64" "2001:db8:77::1/64"];
+          edge.roles.router.machines.router.settings.zones.home.fabric = true;
+        };
+      })).config.nixosConfigurations.router.config;
+    hook = config: builtins.fromJSON config.clanServices.gateway.router.files.hook.text;
+  in {
+    expr = {
+      inherit (hook eval) static pods;
+      fabric = lib.mapAttrs (_: zone: zone.fabric) (hook eval).zones;
+      plain = {inherit (hook base) static pods;};
+      # DP-K7: IfState leaves the hook's prohibit rules alone
+      owned = eval.clanServices.networking.owners.router-prefix.rulePriorities;
+      plainOwned = base.clanServices.networking.owners ? router-prefix;
+      clean = lib.all (item: item.assertion || !(lib.hasPrefix "router" item.message)) eval.assertions;
+    };
+    expected = {
+      static = ["2001:db8:77::/64"];
+      pods = ["fd00:42::/104"];
+      fabric = {
+        enp2s0 = true;
+        enp3s0 = false;
+      };
+      plain = {
+        static = [];
+        pods = [];
+      };
+      owned = [80];
+      plainOwned = false;
+      clean = true;
+    };
+  };
   # G31 (specs/routed-fabric.md f point 2): no boot marker and no `systemd-run`; a
   # static timer runs the hook once after the boot window
   test_hookRecheckTimer = {

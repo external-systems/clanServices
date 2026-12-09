@@ -138,8 +138,16 @@ Status: `proven` by `routed-fabric`.
   `mtu` (nix-unit `test_netifPathMtuPreferred`). A member with no netif
   export (a literal endpoint, or `clan-core/internet`) states its
   underlay MTU in `underlayMtu`; else 1500 is assumed. A netif export
-  wins over `underlayMtu` (nix-unit `test_underlayMtuSetting`).
-- Link MTU: underlay MTU minus 80, floor 1280 (DP-F16, T22). A cluster's
+  wins over `underlayMtu`; both set and different is an eval error
+  (R28, A10: the ignored value would be silent; set netif's `pathMtu`
+  instead; nix-unit `test_underlayMtuSetting`).
+- Link MTU: underlay MTU minus 80, floor 1280 (DP-F16, T22). One
+  budget of 80 for both underlay families (owner, 2026-12-08, R28): the
+  WireGuard overhead over IPv6 (40 + 8 + 32). An IPv4 underlay needs 60
+  and pays 20 bytes a packet, about 1.4 % of TCP throughput; one value
+  keeps both ends of every link and every pod MTU equal whatever family
+  an endpoint has, and a member that moves to the other family changes
+  no MTU. A cluster's
   pod MTU is 16 bytes under its smallest link: Cilium's BPF host routing
   drops a pod's packet within 10 bytes of the link MTU, with no ICMP
   error back. The netif MTU must be the real path MTU; a larger value is
@@ -185,11 +193,11 @@ Status: `proven` by `hostile-fabric`.
 | Rule | Effect |
 | --- | --- |
 | On a fabric link | Source not in `sources`, or destination not in `destinations`: dropped and counted |
-| On any other link | A fabric source, or a destination in `F`: dropped, unless the link is local (`lo`, the fabric dummy, `cilium*`, `lxc*`) or in `fabricInside` |
+| On any other link | A fabric source, or a destination in `F`: dropped, unless the link is local (`lo`, the fabric dummy; on a member with a Cilium neighbor also `cilium*`, `lxc*`) or in `fabricInside` |
 | Forwarding | Only a spine relays between fabric links. Pod links and inside links pass. The shared forward table says the same (`specs/guards.md`) |
 | Relay state | A spine tracks no connection it relays between fabric links (`notrack`, DP-F10; `routed-fabric` F43). A leaf has no such rule |
 | Leaving | A packet to any prefix of the consumed contract (the pools, pod CIDRs, LoadBalancer blocks, Service CIDRs, fabric origins) never leaves by a link outside the fabric, an inside link excepted (DP-F3) |
-| Local users | On a member with a Cilium neighbor, TCP 179 on `lo` from a non-root user is rejected |
+| Local users | On every member, BGP (TCP 179) and BFD (UDP 3784, 3785, 4784) out of a fabric link are rejected and counted unless the sender is root or `frr` (bgpd and bfdd run as `frr`): with graceful restart any local user's connect from this end's link address would restart the session (R6, D63, `hostile-fabric` F34). On a member with a Cilium neighbor, TCP 179 on `lo` from a non-root user is rejected too |
 
 - A spine enforces `access`: it refuses a destination it sends a leaf
   no route for.
@@ -199,7 +207,8 @@ Status: `proven` by `hostile-fabric`.
   spine's source contract (`hostile-fabric` F30a, F30, F30b).
 - Limits: a packet for a pod on a kube node enters Cilium before
   netfilter, so pods are guarded by `specs/kube.md` §11.3. A rooted
-  spine can forge member sources. A member can reset its own session.
+  spine can forge member sources. A member's root (or FRR) can reset
+  its own session; no other local user can.
 
 ### 5.3 Fail closed
 
@@ -227,7 +236,7 @@ Status: `proven` by `hostile-fabric`. Decisions D73, D75.
 
 ## 6. Routing
 
-Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
+Status: `proven` by `routed-fabric`, `k3s-v6only` (its FRR phases),
 `<distro>-data-plane`; build-time check `checks.frr-conf`.
 
 - Every member runs FRR 10.7+: bgpd, bfdd, Zebra. One integrated
@@ -276,22 +285,28 @@ Status: `proven` by `routed-fabric`, `k3s-frr-failure`,
   rest); an empty list denies. Never `bgp route-map delay-timer 0`.
 - `frr.service` has no start limit (DP-F18).
 - `fabric-drain.service` starts after FRR and is part of it, so a
-  restart, a stop and a shutdown stop it first; its stop is the drain:
-  BGP graceful-shutdown, 3 s, the BFD profiles admin down (DP-F22).
+  restart, a stop and a shutdown stop it first; its stop is the drain
+  (`fabric-drain stop`): BGP graceful-shutdown, 3 s, the BFD profiles
+  admin down (DP-F22). BFD admin down is only for the seconds before
+  FRR stops.
   FRR peers honour graceful-shutdown with no rule of their own.
 - A deploy never drains or undrains. A reload of FRR does not touch the
   unit, and the unit has `restartIfChanged = false`: a deploy that
   changes it (a new script, ASN or FRR path) does not stop it, so its
   stop does not run mid-switch. The new unit takes effect at the next
   FRR start.
-- By hand: `fabric-drain on`, `off`, `status`. A hand drain lives in
-  the running configuration only: the next reload or restart of FRR
-  puts back what `frr.conf` says.
+- By hand: `fabric-drain on` (graceful-shutdown only, BFD stays up),
+  `off`, `status`. A hand drain lives in the running configuration
+  only: the next reload or restart of FRR puts back what `frr.conf`
+  says.
 - `drained = true` is the persistent drain: `frr.conf` carries
-  `bgp graceful-shutdown` and `shutdown` in both BFD profiles, so every
-  reload, deploy and restart keeps the member drained. BFD admin down is
-  no failure at the peer. The facts carry `drained` (nix-unit
-  `test_drainedSetting`; `checks.frr-conf` parses the drained text).
+  `bgp graceful-shutdown`, so every reload, deploy and restart keeps
+  the member drained. BFD stays up (R28, A7): a drain may last days,
+  and the drained member's sessions are still the fallback (the only
+  path of a single-spine leaf); with BFD off a failure of another spine
+  would wait for the hold timer (9 s `site`, 30 s `wan`). The facts
+  carry `drained` (nix-unit `test_drainedSetting`; `checks.frr-conf`
+  parses the drained text).
 - Proof (`routed-fabric`): F44 (a restart of the spine that carries a
   flow loses none of it), F45 (a switch to a generation with a changed
   drain unit does not drain).
@@ -332,6 +347,22 @@ Status: `proven` by `routed-fabric` and `hostile-fabric`. Decision D13.
   node serves a ClusterIP that arrives on a fabric link (Cilium
   `bpf-lb-external-clusterip`). The kube guard still refuses the
   underlay. Status: `built` (DP-F21, nix-unit `test_routesByAccessLevel`).
+- The aggregates follow the node's Cilium agent (R19): the
+  `unreachable` route of the contract satisfies FRR's import check
+  whether or not Cilium runs, so a `network` line alone kept an `admin`
+  leaf sending ClusterIP traffic to a node with a dead agent. Each
+  fabric neighbor carries `advertise-map rf_svc4|6 exist-map
+  rf_cilium_up` (`match peer ::1`): FRR announces the aggregates only
+  while a route from the Cilium session is in the BGP table, checked
+  every 5 s (`bgp conditional-advertisement timer 5`,
+  `services/routed-fabric/service-condition.nix`). A restarting agent's
+  routes stay stale for the graceful restart time (D80, 300 s), and so
+  do the aggregates: its eBPF data path still serves ClusterIPs. They
+  go when the agent is away longer, or has announced nothing since the
+  node booted (a window of up to one scan after the fabric sessions
+  come up). Status: `built` (nix-unit
+  `test_serviceAggregatesFollowCilium`, `checks.frr-conf`); the VM
+  verdict is in `<distro>-hostile` (lead).
 - No member is served cluster DNS. Member DNS is day-2 (D22).
 
 ### 7.2 No border (D82)
@@ -465,5 +496,5 @@ Status: `built` (nix-unit). Eval refuses:
 ## 14. Suites
 
 Details: `specs/testing.md` §4. Fabric suites: `routed-fabric`,
-`hostile-fabric` (with fail closed), `k3s-frr-failure`. The kube suites
+`hostile-fabric` (with fail closed), `k3s-v6only` (its FRR phases). The kube suites
 all ride the fabric.

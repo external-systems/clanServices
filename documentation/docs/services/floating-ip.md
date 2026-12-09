@@ -18,7 +18,7 @@ inventory.instances.web-ip = {
   roles.candidate = {
     settings = {
       entry = "web";
-      addresses = ["203.0.113.10"];
+      # `addresses` defaults to the entry's: one declaration
       provider.kind = "hcloud";
     };
     machines.b1.settings.target = "<server id of b1>";
@@ -34,16 +34,24 @@ inventory.instances.web-ip = {
 | Rule | Meaning |
 |---|---|
 | Lock | Only the holder of the lock `floating-ip-<instance>` moves the address. Two holders cannot exist. The lock is a ConfigMap with a Lease's fields: a node's own identity may not write a Lease |
-| Health | The node is Ready and a backend announces the entry to this border |
+| Health | The node is Ready, it is not drained, the provider's gateway on the uplink answers, and a backend announces the entry to this border. A drain moves the address before the maintenance |
 | Debounce | A holder gives up after `releaseAfter` (10 s) of bad health; a candidate takes over after `healthyFor` (4 s) of good health |
 | Fail static | The provider or the cluster does not answer: the address stays |
 | The provider is the truth | The holder reads where the address points and moves it only when that differs |
-| The entry follows | The border holds the entry (`edge-entry hold`, again every tick) while the provider points at it, and releases it when the lock says it points elsewhere. A failed move of one address keeps the entry while another address points here |
+| The entry follows | The border holds the entry (`edge-entry hold`, again every tick) while the provider points at it, and releases it when the lock says it points elsewhere. Before its own move it stages the entry (`edge-entry stage`: a longer AS path), so the old holder keeps the replies until the provider confirms. A failed move of one address keeps the entry while another address points here |
+| Recheck | One more read of the provider a timeout after each move: an older move that lands late is undone within a minute |
+| Rate limit | Every provider call counts against the instance's hourly budget, split over the candidates; a fenced border asks less and less often (up to every 15 minutes) |
 | Clocks | Every interval is measured on the machine's monotonic clock. A lock is expired when the candidate has seen no change of it for `lease.duration`: clock skew between machines moves nothing |
 
 The decider needs no secret for the cluster: the node's own kubelet
 identity may read and update exactly its instance's lock. The cluster's
 bundle holds the lock and that right.
+
+The decider runs as a dynamic user with two capabilities
+(`CAP_NET_ADMIN` for the anchor, `CAP_NET_RAW` for the gateway probe)
+in a systemd sandbox. The kubelet's files and the provider's
+credentials are its unit credentials, readable by it alone. A new
+kubelet certificate restarts it.
 
 ## Providers
 
@@ -56,8 +64,16 @@ Credentials are a clan var of the instance, asked for once
 (hcloud: `token`; hrobot: `user`, `password`). They reach the provider
 as files (`$CREDENTIALS_DIRECTORY`), never as arguments.
 
-Hetzner Robot takes 90 to 110 seconds to switch: set
-`provider.timeout` above 110 there.
+Each kind has a record: `provider.timeout` (hcloud 30 s, hrobot 150 s;
+Robot takes 90 to 110 seconds to switch, below 130 is an eval error),
+`provider.readsPerHour` and `provider.movesPerHour` (the instance's
+budget; hcloud 1200 and 120, hrobot 60 and 20). A Hetzner Cloud token
+is project-wide: keep the floating IP and its candidates in a project
+of their own.
+
+`addresses` must lie in the entry (eval error), and the fleet check
+`edge-entry-public-pool` keeps the entry and the cluster's public pool
+equal.
 
 ## Not provable in VMs
 

@@ -58,6 +58,7 @@
     # the fabric routes around the dead node, and etcd holds 2/3 quorum.
     with subtest("unclean loss of beta: survivors mark it DOWN and keep serving"):
         # crash(), not shutdown(): no unit on beta gets to say goodbye.
+        scan_before_stop(beta)
         beta.crash()
 
         # The survivors' haproxy healthchecks mark beta's backends DOWN.
@@ -138,6 +139,31 @@
         for m in machines:
             m.wait_until_succeeds("cilium status", timeout=300)
 
+    # --- DP-K30: the writer Lease (R23) ---------------------------------
+    # The Lease is held for another server (a server made writer while
+    # alpha still holds it): alpha's repair applies nothing. Once the
+    # Lease has expired, alpha takes it and applies.
+    with subtest("the writer Lease: one writer at a time (DP-K30)"):
+        repair = "${distro}-${distro}-bootstrap-repair"
+        lease = "clan-writer-${distro}"
+        K = "kubectl -n kube-system"
+        alpha.succeed(f"systemctl stop {repair}.timer")
+        alpha.wait_until_succeeds(f"{K} get lease {lease} -o jsonpath='{{.spec.holderIdentity}}' | grep '^alpha$'", timeout=120)
+        alpha.succeed(f"{K} patch cm cilium-config --type merge -p '{{\"data\":{{\"enable-policy\":\"never\"}}}}'")
+        now = alpha.succeed("date -u +%Y-%m-%dT%H:%M:%S.000000Z").strip()
+        alpha.succeed(f"{K} patch lease {lease} --type merge -p '{{\"spec\":{{\"holderIdentity\":\"beta\",\"renewTime\":\"{now}\"}}}}'")
+        since = alpha.succeed("date +%s").strip()
+        code, _ = alpha.execute(f"systemctl start {repair}.service")
+        journal = alpha.succeed(f"journalctl -u {repair}.service --since @{since} --no-pager -o cat")
+        kept = alpha.succeed(f"{K} get cm cilium-config -o jsonpath='{{.data.enable-policy}}'").strip()
+        verdict("K111 with the Lease held by another server the writer applies nothing and says WRITER CONFLICT", code != 0 and "WRITER CONFLICT" in journal and kept == "never", f"rc={code}; enable-policy {kept}; {journal[-300:]}")
+        alpha.succeed(f"{K} patch lease {lease} --type merge -p '{{\"spec\":{{\"renewTime\":\"2020-01-01T00:00:00.000000Z\"}}}}'")
+        alpha.succeed(f"systemctl start {repair}.service")
+        holder = alpha.succeed(f"{K} get lease {lease} -o jsonpath='{{.spec.holderIdentity}}'").strip()
+        fixed = alpha.succeed(f"{K} get cm cilium-config -o jsonpath='{{.data.enable-policy}}'").strip()
+        control("K111 once the Lease has expired the writer takes it and applies", holder == "alpha" and fixed != "never", f"holder {holder}; enable-policy {fixed}")
+        alpha.succeed(f"systemctl start {repair}.timer")
+
     # --- DP-K10: the writer is lost ---------------------------------------
     # One writer: only the clusterInit server holds the bundle and its
     # apply unit. Every server runs the guards keeper, which restores an
@@ -172,6 +198,7 @@
             fact(f"K89 the guards keeper of {m.name} passes", ok, m.execute(f"journalctl -u {keeper} --no-pager -o cat | tail -n 10")[1][-500:])
 
         # the writer crashes and stays down
+        scan_before_stop(alpha)
         alpha.crash()
         beta.wait_until_succeeds(
             "test \"$(kubectl get node alpha -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" != 'True'",
@@ -184,7 +211,7 @@
         control("K87 the delete acts: both guards are gone from the cluster", len(absent) == 2, f"absent: {absent}")
         code = beta.execute(f"systemctl start {keeper}.service")[0]
         present = [name for kind, name in guards if beta.execute(f"kubectl get {kind} {name}")[0] == 0]
-        said = beta.succeed(f"journalctl -u {keeper} --no-pager -o cat | grep 'restored from the guard copy' || true")
+        said = beta.succeed(f"journalctl -u {keeper} --no-pager -o cat | grep 'GUARD RESTORED from the guard copy' || true")
         verdict(
             "K87 with the writer down a deleted guard does not stay deleted: beta's keeper restores both from the stored copy",
             len(present) == 2 and all(name in said for _, name in guards),
@@ -298,6 +325,7 @@
         alpha.succeed("kubectl create configmap ${distro}-before-wipe --from-literal=probe=first")
         alpha.succeed("systemctl stop ${serverUnit}.service")
         alpha.succeed("rm -rf /var/lib/rancher/${distro}/server/db && sync")
+        scan_before_stop(alpha)
         alpha.crash()
         alpha.start()
         alpha.wait_until_succeeds(f"journalctl -b -u {guard} --no-pager | grep -F 'these members remember a cluster' >/dev/null", timeout=600)
@@ -306,6 +334,7 @@
             check(alpha.execute("test -d /var/lib/rancher/${distro}/server/db/etcd")[0] != 0, "no second etcd was made")
             nodes = beta.succeed("kubectl get nodes --no-headers | wc -l").strip()
             check(nodes == "3", "the live cluster still has its three nodes", nodes)
+        print("DECIDER_WIPED_INIT_REFUSES_OK")
         # the operator's rejoin: delete the node object on a live server, then
         # the marker on the wiped one
         beta.succeed("kubectl delete node alpha")

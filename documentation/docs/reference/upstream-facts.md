@@ -13,19 +13,19 @@ that names an older version was verified on that version.
 
 | Component | Version |
 | --- | --- |
-| Linux | 6.18.59 |
-| IfState | 2.5.1 |
-| dhcpcd | 10.5.2 |
+| Linux | 6.18.66 |
+| IfState | 2.5.4 |
+| dhcpcd | 10.5.3 |
 | FRR | 10.7.1 |
 | nftables | 1.1.7 |
 | Jool | 4.1.15 |
 | Cilium | 1.20.5 |
-| k3s | 1.37.1+k3s1 |
-| rke2 | 1.37.1+rke2r1 |
-| CoreDNS | 1.14.7 |
+| k3s | 1.36.7+k3s1 |
+| rke2 | 1.36.7+rke2r1 |
+| CoreDNS | 1.15.0 |
 | CoreRAD | 1.4.0 |
 | kea | 3.2.1 |
-| HAProxy | 3.4.7 |
+| HAProxy | 3.4.9 |
 | iwd | 3.12 |
 | NetworkManager | 1.58.1 |
 
@@ -83,7 +83,7 @@ that names an older version was verified on that version.
   logs "Reloaded FRRouting" and `switch-to-configuration` exits 0. FRR
   keeps the running config, bgpd and every session. A broken FRR config
   deploys green; only the journal shows it. nixpkgs has no build-time
-  check (`k3s-frr-failure`, `FRR_BAD_RELOAD_OK`); this repo adds one
+  check (`k3s-v6only` (its FRR failure phases), `FRR_BAD_RELOAD_OK`); this repo adds one
   (`lib/frr-check.nix`).
 - FRR 10.7.1: `vtysh --config_dir DIR --dryrun --inputfile FILE` runs
   in the Nix sandbox and exits non-zero on a line it rejects (2 for an
@@ -105,7 +105,7 @@ that names an older version was verified on that version.
   report, not filed: `specs/upstream-reports/frr-bgpd-delayopen-abort.md`.
 - FRR 10.7.1 graceful restart: with `bgp graceful-restart` on both
   ends, a peer keeps the routes of a bgpd that was killed
-  (`k3s-frr-failure`); with `neighbor … bfd
+  (`k3s-v6only` (its FRR failure phases)); with `neighbor … bfd
   check-control-plane-failure` a peer whose machine died is dropped
   when BFD fails, not after the restart time (`FRR_DEAD_NODE_OK`).
 - FRR 10.7.1 graceful restart is reliable for bgpd alone. `systemctl
@@ -114,18 +114,19 @@ that names an older version was verified on that version.
   one run the leaf dropped the node's routes at once (0.0 s), as for a
   dead node; in the next it kept them stale for over 60 s. Every
   session and route comes back after the restart either way
-  (`k3s-frr-failure`, `FRR_FULL_RESTART_OK`). A
+  (`k3s-v6only` (its FRR failure phases), `FRR_FULL_RESTART_OK`). A
   switch to a generation with a changed valid `frr.conf` reloads FRR
   (nixpkgs `reloadIfChanged`): the bgpd PID and every session stay
   (`FRR_DEPLOY_RELOADS_OK`).
 - FRR 10.7.1: watchfrr restarts a bgpd killed by SIGKILL; every
-  session comes back without action (`k3s-frr-failure`,
+  session comes back without action (`k3s-v6only` (its FRR failure phases),
   `FRR_BGPD_CRASH_OK`).
-- GitOps handoff (D40): Flux prune garbage-collects only the
-  Kustomization's own `.status.inventory`; bootstrap with
-  `kubectl apply --server-side` avoids CSA→SSA field-ownership friction;
-  `cilium install` (CLI) auto-detects hidden values and skews cert
-  generation — rejected as the bootstrap mechanism.
+- The bundle (D40, D43): `kubectl apply --server-side` with one field
+  manager avoids CSA→SSA field-ownership friction, and an apply of an
+  unchanged object writes nothing (the writer's repair timer relies on
+  it); `cilium install` (CLI) auto-detects hidden values and skews cert
+  generation — rejected as the bootstrap mechanism. (The former GitOps
+  handoff is gone: D43.)
 - dhcpcd 10.3.2: a DHCPv6 address socket is closed before it leaves the
   event loop (`ipv6_freeaddr`), so after a carrier change DHCPv4 or
   DHCPv6 does not recover (`eloop_event_add: No such file or directory`;
@@ -184,7 +185,7 @@ that names an older version was verified on that version.
   to loopback and the node's fabric addresses too (`etcd-arg
   listen-metrics-urls`, D97; probe 1206 P7). A k3s or RKE2 agent writes
   no kubeconfig of its own (`/etc/rancher/<distro>/<distro>.yaml` exists on
-  servers only). Suites `<distro>-ha` and `<distro>-clustermesh`,
+  servers only). Suites `<distro>-ha` and `<distro>-clustermesh-selective`,
   round G11.
 - `nix fmt` is org-pkgs treefmt (alejandra and the org linters; see rule 2).
 - rke2 v1.37.1: CA files written into the TLS directory of a running
@@ -1227,3 +1228,31 @@ fabric and the IfState base existed. Each one is still relied on.
   to imminent node shutdown") until the pod garbage collector takes it.
   `cilium status` reports the old operator pod as an error until then
   (suite `k3s-modes`, the full run of part 2).
+
+## Read in the sources for review 2026-12-08 (no suite yet)
+
+Facts the G43 design (`specs/gateway.md`) rests on, read in the pinned
+sources. `nat-gateway-hostile` N21 and `nat-gateway` (the pool4 phase)
+are the suites that will prove them.
+
+- Jool 4.1.15 (`src/common/constants.h`): `tcp-est-timeout` defaults to
+  2 h, `tcp-trans-timeout` to 4 min, `udp-timeout` to 5 min,
+  `icmp-timeout` to 1 min. When an established session times out Jool
+  probes it and moves it to the transitory timer
+  (`src/mod/common/db/bib/db.c`, `handle_probe`): an idle TCP mapping
+  lives established + transitory.
+- Jool 4.1.15: `JSTAT_BIB_ENTRIES` and `JSTAT_SESSIONS` are counters of
+  the whole instance, every protocol together, kept up to date on every
+  insert and removal (`db.c`). `jool stats display --all --csv
+  --no-headers` prints them as `NAME,value`.
+- nftables 1.1.7 (`src/rule.c`): a `ct timeout` object has a policy for
+  TCP and UDP only. ICMP and ICMPv6 entries keep the sysctls
+  `nf_conntrack_icmp_timeout` and `nf_conntrack_icmpv6_timeout`.
+- nftables 1.1.7 accepts `ct state new add @set { ip6 saddr &
+  ffff:ffff:ffff:ffff:: ct count over N } counter drop` on a set with
+  `flags dynamic` and no timeout, and `ct timeout set "<name>"` in a
+  forward chain (checked with `nft -c` in a user namespace).
+- The `net.netfilter.nf_conntrack_*` sysctl keys exist only once
+  `nf_conntrack` is loaded; `systemd-sysctl.service` runs after
+  `systemd-modules-load.service`, so a module in `boot.kernelModules`
+  gets its keys set at boot.

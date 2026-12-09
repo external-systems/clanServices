@@ -28,6 +28,7 @@
 }: {
   clanLib,
   lib,
+  directory,
   ...
 }: let
   kube = import ./. {inherit lib;};
@@ -168,10 +169,13 @@
           # interface must be JSON-serialisable (clan services)
           type = lib.types.nullOr (lib.types.addCheck lib.types.anything lib.isDerivation);
           default = null;
-          defaultText = lib.literalExpression "pkgs.${name}";
+          defaultText = lib.literalExpression "pkgs.${name}_<org-pkgs lib.versions.defaultMinor>";
           description = ''
             The ${distro.displayName} package: the runtime and the source
-            of its airgap images. null takes nixpkgs' `${name}`. Set it
+            of its airgap images. null takes the newest Kubernetes minor
+            every pinned component supports (org-pkgs
+            `lib.versions.defaultMinor`, 1.36 with Cilium 1.20). A minor
+            outside `lib.versions.supportedMinors` is refused (D34). Set it
             on the instance, so every member runs one version.
           '';
         };
@@ -656,12 +660,11 @@
       };
       guardPolicies = kube.render.mkGuardPolicies {
         inherit manifestLabels offLimits adminSources;
-        outsidePolicy = settings.outsideIngress.policy;
         hostEndpoints = builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints;
       };
 
       # The kubenix bootstrap bundle (D26 layer 2, D40). Evaluated only
-      # on the clusterInit node (the writer) when bootstrap.apply is on.
+      # on the clusterInit node (the writer).
       bundle = kube.render.mkBundle {
         inherit
           pkgs
@@ -682,6 +685,21 @@
         bgp = dp.bgpBundle;
         mesh = meshResolved;
         inherit guardPolicies;
+        inherit (ciliumLib) staticPolicyPath;
+        # B12: the admin kubeconfig's user, read from the shared public
+        # var; before the var exists no binding renders (the distro's
+        # own kubeconfig still works on every server)
+        adminUser = let
+          user = lib.trim (clanLib.getPublicValue {
+            generator = "kube-admin-kubeconfig-${instanceName}";
+            file = "user";
+            flake = directory;
+            default = "";
+          });
+        in
+          if user == ""
+          then null
+          else user;
         # DP-K24: no Service and no pod takes a port a host service owns
         # on a node
         hostPorts = lib.unique (map (endpoint: endpoint.port) (builtins.filter (endpoint: endpoint.onNode) hostServices.endpoints));
@@ -727,7 +745,7 @@
           ];
         in {
           inherit defaults;
-          allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.nodePorts.allowedSources);
+          allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.serviceSources.allowed);
         };
         # DP-K21: a requested address lies in the pool the Service names
         admissionPools = lib.mapAttrs' (poolName: pool:
@@ -751,10 +769,15 @@
         inherit (ciliumLib) ipMasqConfigMap;
       };
 
+      # R10 (owner, 2026-12-08): the default is the newest Kubernetes
+      # minor that every pinned component supports (org-pkgs
+      # lib.versions.defaultMinor: Cilium 1.20 lists 1.33 to 1.36)
+      k8sVersions = inputs.org-pkgs.lib.versions;
       effectivePackage =
         if settings.packages.${name} != null
         then settings.packages.${name}
-        else pkgs.${name};
+        else pkgs."${name}_${lib.replaceStrings ["."] ["_"] k8sVersions.defaultMinor}";
+      packageMinor = lib.versions.majorMinor effectivePackage.version;
 
       artifactPackages = inputs.org-pkgs.packages.${pkgs.stdenv.hostPlatform.system};
 
@@ -1051,7 +1074,7 @@
 
       # Internal eval seam for tests (rendered distro config.yaml and
       # the bundle's object JSON; bundleJson only on the clusterInit
-      # node with bootstrap.apply on).
+      # node).
       options.clan.kubeClusters = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.submodule {
@@ -1110,7 +1133,7 @@
             };
             kubeClusters.${instanceName} = {
               renderedDistroConfig = cleanConfig;
-              bundleJson = lib.mkIf (isInit && settings.bootstrap.apply) bundle.json;
+              bundleJson = lib.mkIf isInit bundle.json;
             };
           };
 
@@ -1125,6 +1148,21 @@
                 then "an etcd voter of a cluster with other machines"
                 else null;
             }
+            # R10 (owner, 2026-12-08): a Kubernetes minor a pinned
+            # component does not list (Cilium's support matrix) is
+            # refused; pin a listed one
+            ++ [
+              {
+                assertion = lib.elem packageMinor k8sVersions.supportedMinors;
+                message = "${name}/${instanceName}: Kubernetes ${packageMinor} (${effectivePackage.name}) is not in the support matrix of every pinned component (supported: ${lib.concatStringsSep ", " k8sVersions.supportedMinors}; ${
+                  lib.concatStringsSep "; " (lib.mapAttrsToList (component: minors: "${component}: ${lib.concatStringsSep ", " minors}") k8sVersions.componentSupport)
+                }). Set packages.${name} to a supported minor, e.g. pkgs.${name}_${lib.replaceStrings ["."] ["_"] k8sVersions.defaultMinor} (D34)";
+              }
+            ]
+            # DP-E1, R27: the fleet checks hold for every consumer, also
+            # one that never imported `fleetChecksModule`: each kube
+            # machine evaluates them as its own assertions
+            ++ builtins.attrValues (kube.mkFleetChecks clanLib exports)
             # netkit pod devices need kernel 6.7, BBR for pods 5.18
             ++ [
               {
@@ -1169,7 +1207,10 @@
               }
               ++ kube.devices.underlayViolations {
                 inherit clanLib exports members;
-                nativeRoutingCidr = "10.0.0.0/8";
+                nativeRoutingCidrs = [
+                  settings.network.nativeRoutingCIDRv4
+                  settings.network.nativeRoutingCIDRv6
+                ];
               }
             )
             ++ (kube.assertions.mkClusterAssertions {
@@ -1592,6 +1633,18 @@
           }
         ))
 
+        # The started mark (D78, R8): every server, so any server can be
+        # made the clusterInit server later.
+        (lib.mkIf (modeActive && isServer) (
+          kube.nixos.mkStartedMark {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            inherit (distro) serverUnit;
+            etcdDir = "${dataDir}/server/db/etcd";
+            startedMark = "${dataDir}/server/started-${instanceName}";
+          }
+        ))
+
         # The init decider (D78): the clusterInit server founds a cluster
         # only when every other member says it remembers none; a wiped
         # init server rejoins through a drop-in.
@@ -1713,11 +1766,13 @@
         # server ONLY: the one writer (D40; owner 2026-12-05). It applies
         # and prunes the bundle and stores the guard copy with it. No
         # other server holds the bundle, so none on an older generation
-        # can write it. bootstrap.apply = false is the day-2 off-ramp.
-        (lib.mkIf (modeActive && isInit && settings.bootstrap.apply) (
+        # can write it. Cilium, its BGP and LB-IPAM objects and the
+        # guards are always Nix-owned (D43, R23): there is no off-ramp.
+        (lib.mkIf (modeActive && isInit) (
           kube.mkBootstrapApply {
             inherit config pkgs instanceName kubeconfigPath;
             namePrefix = name;
+            nodeName = machine.name;
             inherit (distro) serverUnit;
             bundle = bundle.path;
           }
@@ -1728,7 +1783,7 @@
         # from this server's generation), proves every policy by
         # behaviour and re-judges the Services. The writer being down
         # stops no guard.
-        (lib.mkIf (modeActive && isServer && settings.bootstrap.apply) (
+        (lib.mkIf (modeActive && isServer) (
           kube.mkGuardsKeeper {
             inherit pkgs instanceName kubeconfigPath;
             namePrefix = name;
@@ -1736,6 +1791,19 @@
             inherit (kube.render) guardCopy mutatedFields;
             refuseHelmCharts = distro.refuseHelmCharts or false;
             guardFiles = map (policy: "${ciliumLib.staticPolicyPath}/${policy.name}.yaml") guardPolicies;
+            adminKubeconfig = config.clan.core.vars.generators."kube-admin-kubeconfig-${instanceName}".files."kubeconfig.yaml".path;
+            nodeName = machine.name;
+          }
+        ))
+
+        # D96: Relay is told of every node of the mesh (CM06): on every
+        # server of a cluster with peers; one acts per tick
+        (lib.mkIf (modeActive && isServer && (meshResolved.peerConfigs or []) != []) (
+          kube.mkHubblePeers {
+            inherit pkgs instanceName kubeconfigPath;
+            namePrefix = name;
+            inherit (distro) serverUnit;
+            nodeName = machine.name;
           }
         ))
 

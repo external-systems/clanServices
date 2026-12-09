@@ -61,16 +61,14 @@ error.
 | `cilium.helmValues` | `{}` | Overrides, validated after the merge (§4) |
 | `pools.<name>.{blocks,public,delivery,owner}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
 | `bgp.ciliumASN` | `null` (hashed from the instance name) | Pin to escape a fleet ASN collision. The node side is always the fabric's node ASN (D64, D84) |
-| `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/64`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
+| `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/120`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
 | `mesh.peers` | `null` (full peering) | Selective peers, symmetric |
 | `mesh.placement` | `voters` | `voters`, `workers`, `all`, `labels` |
 | `mesh.placementLabels` | `{}` | For `labels` |
 | `mesh.replicas` | `null` (min of 3 and eligible) | Replicas behind the internal VIP |
 | `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal on one fabric |
 | `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
-| `bootstrap.apply` | `true` | The bundle writer and the guards keeper (§10) |
-| `outsideIngress.policy` | `true` | Policy `clan-outside-to-pods` (D78) |
-| `nodePorts.allowedSources` | `[]` | More sources a Service may name (D78) |
+| `serviceSources.allowed` | `[]` | More sources a Service may name (D78) |
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
@@ -176,7 +174,7 @@ a line says otherwise.
   info, `Authorization` and `Cookie`; metrics (9965) carry workload
   labels, no address. The UI has no auth and stays a ClusterIP
   Service: exposing it is day 2, through Envoy Gateway with auth.
-  `built`: `<distro>-single` K37, `<distro>-clustermesh`.
+  `built`: `<distro>-single` K37, `<distro>-clustermesh-selective`.
 - `devices`, `directRoutingDevice` and MTU come from `node_transport`
   and netif facts (D58, D71). The direct routing device is the fabric
   loopback, equal on every node. Cilium MTU is the smallest interface MTU.
@@ -253,7 +251,7 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
 
 ## 6. ClusterMesh
 
-Status: `proven` by `<distro>-clustermesh` and
+Status: `proven` by `<distro>-clustermesh-selective` and
 `-clustermesh-selective`.
 
 - The clusters on one fabric instance form one mesh group (D54, D84).
@@ -345,7 +343,7 @@ and `<distro>-hostile`.
   later, different set is staged in `<tls>-staged`, never copied into
   the live directory (K10).
 - The airgap image set is the default. `packages.images` replaces it.
-- Read-only kubeconfig and `gitops-hub` identities: `planned` (§14).
+- Read-only kubeconfig: `planned` (§14). No `gitops-hub` identities: GitOps never owns the bundle (D43).
 
 ## 9. Lifecycle
 
@@ -409,9 +407,15 @@ Status: `proven` by `<distro>-hostile` (K50 to K53).
 
 ## 10. The bootstrap bundle
 
-Status: `proven` by `<distro>-single`, `<distro>-ha`. The one writer
-and the guard copy: `built` (nix-unit `test_guardCopy`,
-`test_guardsKeeperWiring`, `test_bootstrapBundleWiring`).
+Status: `proven` by `<distro>-single`, `<distro>-ha`; the one writer
+and the guard copy are `proven` by `<distro>-ha` K87 to K89. The repair
+timer, the writer Lease, the drift report and the repair of an edited
+guard (R20, R23, DP-K30): `built` (nix-unit `test_guardCopy`,
+`test_writerAndRepair`).
+
+Owner (2026-12-08, R23, D43): Cilium, its BGP and LB-IPAM objects and the
+guards are always Nix-owned, applied by the `clusterInit` server; GitOps
+never owns them. There is no option to hand them away.
 
 - One kubenix-rendered manifest set per cluster (D26, D40): Cilium, the
   clan CoreDNS, pools, BGP resources, ClusterMesh configuration, the
@@ -420,11 +424,22 @@ and the guard copy: `built` (nix-unit `test_guardCopy`,
 - **One writer** (D40): only the `clusterInit` server holds the bundle
   and its oneshot, `<distro>-<instance>-bootstrap-apply`. It applies
   with `kubectl apply --server-side --force-conflicts
-  --field-manager=clan-bootstrap` at every start of that server and on
-  every deploy that changes the bundle, after its images are imported
-  and tagged. No other server holds a bundle, so a server on an older
-  generation can never write an old object over a new one, nor bring
-  back one the writer pruned.
+  --field-manager=clan-bootstrap` at every start of that server, on
+  every deploy that changes the bundle (after its images are imported
+  and tagged), and on a repair timer, `<distro>-<instance>-bootstrap-repair`,
+  every 5 minutes: a hand edit of an object the bundle sets is put back
+  within one tick, and an unchanged apply changes nothing (no agent
+  restarts). One lock serialises the deploy unit and the timer. No other
+  server holds a bundle, so a server on an older generation can never
+  write an old object over a new one, nor bring back one the writer
+  pruned.
+- **The writer Lease** (R23): `kube-system/clan-writer-<instance>`,
+  duration three repair intervals. The writer applies only while the
+  Lease is free, expired or its own, and renews it at each apply; held
+  by another server, the unit says `WRITER CONFLICT` and applies
+  nothing. The apply unit's stop releases it (the units leave the
+  server, or it shuts down). So a move of `clusterInit` has one writer
+  at a time.
 - Order: non-CR documents (the guard copy among them), wait for the
   CRDs, then the CRs.
 - It prunes an object only when it carries `clan.lol/cluster=<instance>`,
@@ -435,17 +450,30 @@ and the guard copy: `built` (nix-unit `test_guardCopy`,
   `guards.json`, a `List` of the guard objects exactly as the writer
   applies them: every admission policy and binding, and the guard
   policies' API objects (`clan-outside-to-pods`, `clan-pods-off-limits`,
-  `clan-host-service-*`). No Cilium object, pool or other bundle object.
+  `clan-host-service-*`). Key `cilium.json` (R23): the bundle id, the
+  safety keys of `cilium-config` the bundle sets (`kube.render.ciliumDrift`)
+  and the spec of every BGP, LB-IPAM and pod pool object.
   It is part of the bundle, so the writer's apply stores it and its
   prune keeps it. An eval assertion keeps it under 512 KiB (a ConfigMap
   holds 1 MiB); the test bundle's copy, with the helm policy, is 14 KB.
 - **The guards keeper** (`<distro>-<instance>-guards`, a timer on every
   server, the writer included, every 5 minutes):
-  - restore (DP-K10): every guard object of the copy that is absent is
-    created again (one `kubectl create` of the list). Never an update,
-    never from this server's own generation. A copy that is gone fails
-    the unit ("GUARD COPY MISSING", limit L2): the writer stores it
-    again at its next apply;
+  - restore (DP-K10, R20): the copy's guard objects are applied again
+    with server-side apply as `clan-bootstrap` (force): an absent guard
+    is created and an edited one put back, each logged as `GUARD
+    RESTORED`; the writer's prune owns what was restored. Never from
+    this server's own generation: the copy is the writer's. A copy that
+    is gone fails the unit ("GUARD COPY MISSING", limit L2): the writer
+    stores it again at its next apply;
+  - drift (DP-K30, R23): the copy's `cilium.json` against the live
+    objects, cluster against cluster (a server deployed earlier or later
+    gives the same answer). Judged only when every live object carries
+    the copy's bundle id (`clan.lol/config-hash`); mixed ids mean an
+    apply in progress and are skipped. A difference counts when two runs
+    in a row see it: `CILIUM DRIFT`, the unit fails. Only the writer
+    repairs; a report locks nothing down and fails no deploy (the unit
+    is timer-only). The admin certificate is reported 30 days before it
+    expires (B12);
   - verify (DP-K11): dry-run creates that each policy must refuse, by
     name: a NodePort Service in `default` and in `kube-system`, a pod
     with a Cilium annotation in `default` (it passes Pod Security
@@ -462,22 +490,25 @@ and the guard copy: `built` (nix-unit `test_guardCopy`,
     comes back changed: a mutation would otherwise hide a LoadBalancer
     without ranges or with `Cluster` from the validating rules. Reports
     go to `/run/clan-kube/<instance>/services-refused` and the log; the
-    Service is never changed.
+    Service is never changed. Only the server that holds the
+    `kube-controller-manager` Lease re-judges (one per tick, B13).
 - **Writer down**: no new bundle is applied (correct: only a deploy of
   the writer changes the bundle); every other server still restores and
   proves the guards from the copy.
 - **Writer lost**: move `clusterInit` to another server that is a Ready
-  etcd member and deploy every server. That server restarts with its
+  etcd member and deploy every server; when the old writer still runs,
+  deploy it first (its units stop and release the writer Lease; else
+  the new writer waits for the Lease to expire, 15 minutes). Every
+  server writes the started mark after a good start (R8), so the new
+  `clusterInit` server's init guard starts it. That server restarts with its
   etcd data and stays a member: `cluster-init` and a missing `server:`
   are ignored once data exists (upstream facts, `<distro>-probe-rejoin`
   P4d). A server without etcd data refuses to found (§9.1). Never move it
   to a server whose join failed: a failed join leaves `server/db/etcd`
   behind, and a server with that directory and no `server:` founds a new
   cluster (`k3s-probe-rejoin` run 2).
-- A non-guard bundle object that is deleted comes back at the writer's
-  next apply (its restart or a deploy), not on the timer.
-- `bootstrap.apply = false` removes both units: the GitOps off-ramp. The
-  handoff no-op is `built`, not proven.
+- A non-guard bundle object that is deleted or edited comes back at the
+  writer's next apply: its restart, a deploy or the repair timer.
 - CoreDNS (D46): one clan-rendered CoreDNS for `cluster.local`, pinned
   to the derived cluster DNS address. Its Corefile imports nothing:
   `coredns.rewrites` folds into it. In a cluster of
@@ -604,7 +635,7 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
   - allowed set: the defaults, the members' node addresses, the
     `client` and `admin` leaves of the cluster's fabric (DP-F21; a
     `member` leaf never), the `fabric_origin` prefixes, the mesh peers'
-    ranges, `nodePorts.allowedSources`;
+    ranges, `serviceSources.allowed`;
   - `clan-cilium-annotations` (validating, pods and namespaces): no
     Cilium annotation but the pod pool choice (`ipam.cilium.io/*-pool`).
     Two of them switch source verification off (DP-S4);
@@ -680,21 +711,20 @@ Status: `built`. Every schema is version 1 (H9).
 
 Never clan-rendered: Gateway API, Ingress, any proxy, cert-manager, a
 GitOps controller, external-dns, Sealed Secrets, storage, KubeVirt,
-Multus, provider CCMs, a floating-address controller, member-facing DNS
+Multus, provider CCMs, member-facing DNS
 (D22). The contract gives the substrate: pools, BGP, firewall, guards.
 
 ## 14. Planned, not built
 
 | Item | Decision | What exists today |
 | --- | --- | --- |
-| Control domain (`standalone`, `hub`, `spoke`) | D43 | Nothing (the placeholder export field went with D84) |
+| Control domain (`standalone`, `hub`, `spoke`) | D43 | Out of scope: GitOps never owns the bundle (D43) |
 | API mirror Services | D30 | Nothing |
 | Read-only credential | D38 | Nothing |
-| `gitops-hub` identities, hub secret sync | D43 | Nothing |
+| `gitops-hub` identities, hub secret sync | D43 | Out of scope (D43) |
 | No cloud controller: assertions and the metadata-reach proof | contract §6.1 (DP-K16 to DP-K19) | The behaviour, unasserted. In part 2 |
-| RKE2 CIS by default | D25 | `profile = "cis"` opt-in, `rke2-cis` |
+| RKE2 CIS by default | D25 | `profile = "cis"` opt-in, `rke2-v6only` (CIS profile) |
 | Upstream `kubernetes` distro | D23 | Nothing |
-| GitOps handoff proof | D40 | No suite |
 | PKI rotation proof | none | No suite |
 | ClusterMesh between rke2 clusters under CIS | D79 | Rendered, never booted |
 
@@ -703,7 +733,7 @@ Multus, provider CCMs, a floating-address controller, member-facing DNS
 1. Dual-stack inside, always: nodes, pods, Services. [proven: every boot suite]
 2. Cilium is the only CNI: one profile, native routing, multi-pool, networking only. [proven: `<distro>-data-plane`]
 3. Every LoadBalancer address comes from an LB-IPAM pool; a Service that names no pool gets none; only `node-bgp` and `shared-bgp` pools are announced. [proven: `<distro>-data-plane`]
-4. ETP Local on every clan-rendered external-facing Service. [proven: `<distro>-clustermesh`]
+4. ETP Local on every clan-rendered external-facing Service. [proven: `<distro>-clustermesh-selective`]
 5. Topology labels are never empty. [built]
 6. One cluster per node; no Node IPAM; servicelb never. [built]
 7. `cluster.local` is never served to clients. [built]

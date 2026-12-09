@@ -187,6 +187,83 @@ class DecisionTable(unittest.TestCase):
         row("R5", "first boot: all up -> committed; any path down -> unverified, nothing recorded as good")
 
 
+def with_links(m, **changed):
+    """A manifest with per-link digests (R29); `changed` names links whose
+    configuration differs."""
+    m = dict(m)
+    m["links"] = {dev: changed.get(dev, f"digest-{dev}") for dev in m["roles"] if m["roles"][dev] != "exempt"}
+    return m
+
+
+def boot(after_down, new=None, proof_down=(), changed=None):
+    """The verdict of a boot (R29): the last good network L ran and its
+    committed run proved everything but `proof_down`; nothing is active."""
+    old = with_links(manifest())
+    new = new or with_links(manifest(), **(changed or {}))
+    proof = apply.proof_of(old, apply.snapshot(old, old["targets"], answers(*proof_down)), {})
+    before = apply.boot_before(old, new, proof)
+    judged, skipped = apply.obligations(new, new["targets"], before)
+    failed = apply.unmet(judged, answers(*after_down))
+    good = B if new == old else L
+    # at a boot the last good network counts as the one that ran
+    return apply.decide(True, apply.failures_of(failed), B, good, good), skipped
+
+
+class Boot(unittest.TestCase):
+    """R29: a boot keeps the last good proof; it judges only what changed."""
+
+    def test_b1_unchanged_boot_second_link_unplugged(self):
+        # A8: before, every boot judged every path: a watched link with no
+        # cable failed ifstate.service at every boot
+        verdict, skipped = boot(["eth2"])
+        self.assertEqual(verdict, "commit")
+        self.assertIn("unchanged since the last good network, not judged at boot: no answer from 192.168.2.1 on eth2", skipped)
+        row("B1", "a boot of the same network, a watched link unplugged while off -> committed (not judged)")
+
+    def test_b2_unchanged_boot_deploy_link_down(self):
+        verdict, skipped = boot(["eth1"])
+        self.assertEqual(verdict, "unchanged")
+        self.assertEqual([line for line in skipped if "eth1" in line], [])
+        row("B2", "a boot of the same network, the deploy link down -> judged, unchanged-unproven (exit 0, the retry timer proves it)")
+
+    def test_b3_new_generation_unchanged_link_down(self):
+        # a boot deploy that changes eth1 only: eth2's path is not judged
+        verdict, _ = boot(["eth2"], changed={"eth1": "digest-eth1-new"})
+        self.assertEqual(verdict, "commit")
+        row("B3", "a boot into a new generation that did not change the unplugged link -> committed, no rollback")
+
+    def test_b4_new_generation_changed_link_broken(self):
+        verdict, skipped = boot(["eth2"], changed={"eth2": "digest-eth2-new"})
+        self.assertEqual(verdict, "rollback")
+        self.assertEqual([line for line in skipped if "eth2" in line], [])
+        row("B4", "a boot into a generation that changed a watched link that answered at the last commit, and it is broken -> rollback")
+
+    def test_b5_changed_link_down_at_the_last_commit(self):
+        verdict, skipped = boot(["eth2"], changed={"eth2": "digest-eth2-new"}, proof_down=["eth2"])
+        self.assertEqual(verdict, "commit")
+        self.assertIn("down before the change, not judged: no answer from 192.168.2.1 on eth2", skipped)
+        row("B5", "a changed link whose path was down at the last commit -> not judged (DP-N2 at a boot)")
+
+    def test_b6_new_path_is_judged(self):
+        new = with_links(manifest(second_gateway="192.168.2.77"), eth2="digest-eth2-new")
+        verdict, _ = boot(["192.168.2.77"], new=new)
+        self.assertEqual(verdict, "rollback")
+        row("B6", "a boot into a generation with a new path that does not answer -> rollback")
+
+    def test_b7_proof_kept(self):
+        old = with_links(manifest())
+        proof = apply.proof_of(old, apply.snapshot(old, old["targets"], answers("eth2")), {})
+        gateway2 = apply.key({"kind": "neigh", "dev": "eth2", "address": "192.168.2.1"})
+        gateway1 = apply.key({"kind": "neigh", "dev": "eth1", "address": "192.168.1.1"})
+        self.assertIs(proof[gateway2], False)
+        self.assertIs(proof[gateway1], True)
+        # a boot that leaves a path out keeps what the proof said of it
+        before = apply.boot_before(old, old, proof)
+        self.assertEqual(apply.proof_of(old, before, proof)[gateway2], False)
+        self.assertNotIn(gateway2, apply.proof_of(old, before, {}))
+        row("B7", "the proof: judged paths answered, paths down before did not, unjudged paths keep the last proof")
+
+
 class Roles(unittest.TestCase):
     def test_exempt_link_is_not_judged(self):
         judged, skipped = apply.obligations(manifest(), manifest()["targets"], None)

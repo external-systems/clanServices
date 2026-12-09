@@ -46,6 +46,8 @@
   vip4 = "203.0.113.17";
   vip6 = "2001:db8:5::117";
   unused4 = "203.0.113.20";
+  # an address of the public pool no Service holds (DP-K29)
+  spare4 = "203.0.113.18";
   client4 = "198.51.100.7";
   client6 = "2001:db8:7::7";
   far4 = "198.51.100.77";
@@ -116,8 +118,13 @@
     ];
   };
   linksOf = name: prefix: builtins.filter (lib.hasPrefix prefix) (builtins.attrNames nodes.${name}.networking.ifstate.settings.interfaces);
+  # the border's links that carry traffic: its tunnels and the self link
+  # (eo-hold and eo-stage only hold anchors)
+  carriers = name: builtins.filter (link: !(lib.elem link ["eo-hold" "eo-stage"])) (linksOf name "eo-");
   # alpha's edge tunnel to beta, and beta's address on it
-  alphaTunnel = lib.findFirst (name: !(lib.elem name ["eo-self" "eo-hold"])) null (linksOf "alpha" "eo-");
+  alphaTunnel = lib.findFirst (name: name != "eo-self") null (carriers "alpha");
+  # the entry's IPv4 anchor (a floating entry: `edge-entry` puts it on)
+  anchor4 = lib.head (lib.splitString "/" (lib.head nodes.alpha.clanServices.networking.owners.edge.addresses));
   betaTunnel = "ei-${lib.removePrefix "eo-" alphaTunnel}";
   betaOnTunnel = lib.head (lib.splitString "/" (lib.head nodes.beta.networking.ifstate.settings.interfaces.${betaTunnel}.addresses));
   alphaOnTunnel = lib.head (lib.splitString "/" (lib.head nodes.alpha.networking.ifstate.settings.interfaces.${alphaTunnel}.addresses));
@@ -361,7 +368,8 @@ in {
     UNDERLAY = ${builtins.toJSON underlay}
     UNDERLAY6 = ${builtins.toJSON underlay6}
     MAC = ${builtins.toJSON mac}
-    ALPHA_OUT = ${builtins.toJSON (linksOf "alpha" "eo-")}
+    ALPHA_OUT = ${builtins.toJSON (carriers "alpha")}
+    ANCHOR4 = "${anchor4}"
     BETA_TABLE = ${toString replyRule.table}
     TUNNEL, BETA_ON_TUNNEL = "${alphaTunnel}", "${betaOnTunnel}"
     BETA_TUNNEL, ALPHA_ON_TUNNEL, ALPHA_SELF = "${betaTunnel}", "${alphaOnTunnel}", "${alphaSelf}"
@@ -378,9 +386,20 @@ in {
             peers.update({name: peer for name, peer in out.get(family, {}).get("peers", {}).items() if name.startswith(("10.250.", "fd00:250:"))})
         return sum(1 for peer in peers.values() if peer.get("state") == "Established"), len(peers)
 
-    def paths(machine, address):
-        """How many backends the border spreads an entry address over."""
-        return int(machine.succeed(f"ip {'-6' if ':' in address else '-4'} -j route show vrf edge {address} | jq '[.[0].nexthops // [.[0] | select(.dev != null)] | .[]] | length'").strip() or 0)
+    def anchor_paths(machine):
+        """How many next hops a backend's route to the entry's anchor has."""
+        return int(machine.succeed(f"ip -4 -j route show {ANCHOR4} | jq '[.[0].nexthops // [.[0] | select(.gateway != null or .dev != null)] | .[]] | length'").strip() or 0)
+
+    def offered(manifest):
+        """Offer one object to admission (a server-side dry run)."""
+        alpha.succeed(f"cat > /tmp/offer.json <<'EOF'\n{json.dumps(manifest)}\nEOF")
+        return alpha.execute(f"{KUBECTL} apply --dry-run=server -f /tmp/offer.json 2>&1")
+
+    def lb(name, pool, address, ranges):
+        return {"apiVersion": "v1", "kind": "Service",
+                "metadata": {"name": name, "namespace": "default", "labels": {"clan.lol/pool": pool}, "annotations": {"lbipam.cilium.io/ips": address}},
+                "spec": {"type": "LoadBalancer", "selector": {"app": "web"}, "ports": [{"port": 81, "targetPort": 8080}],
+                         "externalTrafficPolicy": "Local", "loadBalancerSourceRanges": ranges}}
 
     def provider_holder(name):
         """The provider routes the entry to `name` and takes an entry
@@ -442,13 +461,13 @@ in {
     def border_chain_off(machine, chain):
         """For a control: one chain of the border's table is emptied. The
         table stays, so the guard verifier does not lock the machine."""
-        machine.succeed(f"nft flush chain inet edge {chain}")
+        machine.succeed(f"nft flush chain inet edge {chain} && (clan-guard-digest record 2>/dev/null || true)")
 
     def border_table_back(machine):
         machine.succeed("systemctl reload-or-restart nftables.service")
         machine.wait_until_succeeds("nft list chain inet edge guard | grep 'border guard' >/dev/null", timeout=30)
 
-    with state_dump_on_failure([alpha, beta, gamma, provider]):
+    with state_dump_on_failure([alpha, beta, gamma, provider], extra=("vtysh -c 'show bgp vrf all summary' || true", "clan-source-filter hits || true")):
         with subtest("the provider, the cluster and the edge sessions come up"):
             provider.start()
             provider.wait_for_unit("multi-user.target")
@@ -510,6 +529,18 @@ in {
                 names = {json.loads(part + "}")["hostname"] for part in same.replace("\n", "").split("}") if part.strip()}
                 fact(f"E03 {label}: twelve requests on one connection stay on one backend", len(names) == 1, f"{names}")
             print("EDGE_SPREAD_OK")
+
+        with subtest("DP-K29: a public pool is no fabric space"):
+            held = {machine.name: machine.succeed(f"ip -4 route show table main root {ENTRY4}; ip -6 route show table main root {ENTRY6}").strip() for machine in (alpha, beta)}
+            verdict("E80 no fabric member's main table holds a route inside the public pool", all(routes == "" for routes in held.values()), f"{held}")
+            vrf = alpha.succeed(f"ip -4 route show vrf edge root {ENTRY4}; ip -6 route show vrf edge root {ENTRY6}").strip()
+            control("E80 the holder's VRF holds the public pool's routes", vrf != "", vrf)
+            public = "${spare4}"
+            code, out = offered(lb("steal-public", "${distro}-fabric", public, ["192.168.77.2/32"]))
+            verdict("E81 a Service of the fabric pool that asks for a public address is refused", code != 0 and "must lie in the pool" in out, out.strip()[:200])
+            code, out = offered(lb("public-ok", "public", public, ["0.0.0.0/0"]))
+            control("E81 a Service of the public pool that asks for that address is admitted", code == 0, out.strip()[:200])
+            print("EDGE_POOLS_OK")
 
         with subtest("DP-F24: replies leave by the holder, never by a backend's own uplink"):
             before = drops(provider, "inet spoof", "spoofed entry")
@@ -623,7 +654,7 @@ in {
             alpha.succeed(f"wg set {TUNNEL} peer {peer} allowed-ips 0.0.0.0/0,::/0")
             # and drops its own fabric guard, which keeps fabric addresses
             # off a link outside the fabric: what stops it must be beta
-            alpha.succeed("nft flush chain inet routed-fabric-mesh egress")
+            alpha.succeed("nft flush chain inet routed-fabric-mesh egress && (clan-guard-digest record 2>/dev/null || true)")
 
             def through_tunnel(address, port, scheme="http"):
                 """A request of the border itself, sent into the tunnel: (answered, curl's exit code)."""
@@ -631,7 +662,9 @@ in {
                 # ranges stay on the main table) and the VRF's own rule
                 alpha.succeed(f"ip route replace {address}/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to {address}/32 lookup 4300")
                 code = alpha.execute(f"curl -sk -m 3 -o /dev/null --interface {TUNNEL} {scheme}://{address}:{port}/")[0]
-                alpha.succeed(f"ip rule del pref 40 to {address}/32 lookup 4300; ip route del {address}/32 table 4300")
+                # every copy: a rule left here would send the border's own
+                # traffic to beta into the tunnel for the rest of the suite
+                alpha.succeed(f"while ip rule del pref 40 to {address}/32 lookup 4300 2>/dev/null; do :; done; ip route del {address}/32 table 4300 2>/dev/null; true")
                 # 7: refused or unreachable, 28: no answer in time
                 return code not in (7, 28), code
 
@@ -653,7 +686,10 @@ in {
                 verdict("E70 the border reaches no unlabelled pod through the tunnel", not answered, f"curl exit {code}")
                 kubelet = [through_tunnel(BETA_ON_TUNNEL, 10250, "https"), through_tunnel("192.168.77.2", 10250, "https")]
                 verdict("E71 the border reaches no node port, on the tunnel address or the fabric address", not any(answered for answered, _ in kubelet), f"{kubelet}")
-                verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to 192.168.77.2/32 lookup 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; ip rule del pref 40 to 192.168.77.2/32 lookup 4300; ip route del 192.168.77.2/32 table 4300; exit $code")[0] != 0)
+                verdict("E72 the border reaches no fabric address through the tunnel", alpha.execute(f"ip route replace 192.168.77.2/32 via {BETA_ON_TUNNEL} dev {TUNNEL} src {ALPHA_ON_TUNNEL} table 4300; ip rule add pref 40 to 192.168.77.2/32 lookup 4300; ping -c 2 -W 2 -I {TUNNEL} 192.168.77.2; code=$?; while ip rule del pref 40 to 192.168.77.2/32 lookup 4300 2>/dev/null; do :; done; ip route del 192.168.77.2/32 table 4300 2>/dev/null; exit $code")[0] != 0)
+                # the probes leave no rule behind
+                alpha.succeed("while ip rule del pref 40 2>/dev/null; do :; done")
+                assert alpha.succeed("ip rule show pref 40").strip() == "", alpha.succeed("ip rule show pref 40")
                 control("E71/E72/E73 the tunnel itself carries the border's own packets: the backend's tunnel address answers a ping", alpha.execute(f"ping -c 2 -W 2 -I {TUNNEL} {BETA_ON_TUNNEL}")[0] == 0)
                 alpha.succeed("sleep 1")
                 beta.succeed("systemctl stop probe")
@@ -701,29 +737,77 @@ in {
             observe("without the clamp (the gap it closes; IPv4 behind Cilium gets no 'fragmentation needed')", provider, f"nsenter --net=/run/netns/far true; ip netns exec far curl -s -m 5 -o /dev/null -w '%{{size_download}}\\n' --interface {FAR4} {URL4}/bytes/100000")
             print("EDGE_SMALL_HOP_OK")
 
-        with subtest("DP-F24: the entry moves to another border with few failed requests"):
+        with subtest("DP-F24: a staged entry draws no replies; the entry moves to another border with few failed requests"):
+            def reply_round():
+                """30 requests: (the provider's drops of replies from the
+                wrong border, the requests that failed)."""
+                before = drops(provider, "inet spoof", "spoofed entry")
+                served = by_node(requests(URL4, 30, C4))
+                return drops(provider, "inet spoof", "spoofed entry") - before, served.get("FAILED", 0)
+
+            # the new holder stages the entry while the provider still
+            # routes it to alpha: beta learns it, with the longer path
+            gamma.succeed("edge-entry stage web")
+            beta.wait_until_succeeds(f"vtysh -c 'show ip bgp {ANCHOR4}/32 json' | jq -e '(.paths | length) >= 2'", timeout=60)
+            leaked, failed = reply_round()
+            nexthops = anchor_paths(beta)
+            verdict("E14 a border that stages the entry draws no reply while the holder holds it", leaked == 0 and failed == 0 and nexthops == 1, f"the provider dropped {leaked} replies, {failed} requests failed; beta's route to the anchor has {nexthops} next hop(s)")
+            # the attack is real: held plainly on both, the backends spread
+            # the replies over both borders and the provider drops some
+            gamma.succeed("edge-entry hold web")
+            beta.wait_until_succeeds(f"test $(ip -4 -j route show {ANCHOR4} | jq '.[0].nexthops | length') -eq 2", timeout=60)
+            leaked, failed = reply_round()
+            control("E14 held plainly on both borders, the backends send replies to both and the provider drops those of the wrong one", leaked > 0, f"the provider dropped {leaked} replies, {failed} requests failed")
+            gamma.succeed("edge-entry stage web")
+            beta.wait_until_succeeds(f"test $(ip -4 -j route show {ANCHOR4} | jq '[.[0].nexthops // [.[0]] | .[]] | length') -eq 1", timeout=60)
+            provider.wait_until_succeeds(f"test $(for i in $(seq 10); do curl -s -m 2 -o /dev/null -w '%{{http_code}}\\n' --interface {C4} {URL4}/hostname; done | grep -c 200) -eq 10", timeout=60)
+            # the move, as the decider makes it: staged, the provider
+            # switches, held, the old holder releases
             loop_start("move", URL4, C4, 30)
             time.sleep(8)
-            gamma.succeed("edge-entry hold web")
             provider_holder("gamma")
+            gamma.succeed("edge-entry hold web")
             alpha.succeed("edge-entry release web")
             total, failed, longest = loop_result("move")
             fact("E11 a moving entry loses at most a few requests", total >= 60 and failed <= 15 and longest <= 5.0, f"{failed} of {total} failed, the longest gap {longest} s")
             before = drops(provider, "inet spoof", "spoofed entry")
             served = by_node(requests(URL4, 40, C4))
             leaked = drops(provider, "inet spoof", "spoofed entry") - before
+            if served.get("beta", 0) < 4:
+                observe("E12: beta's way to alpha's fabric address", beta, "ip route get 192.168.77.1; ip -6 route get fd77::1; ip rule; clan-source-filter hits | grep -vE ' 0( |$)'; nft list ruleset | grep -E 'drop|reject' | grep -E 'counter packets [1-9]'; curl -sk -m 3 -o /dev/null -w '%{http_code}' https://192.168.77.1:6443/readyz; echo")
+                observe("E12: alpha's way back to beta", alpha, "ip route get 192.168.77.2; ip rule; clan-source-filter hits | grep -vE ' 0( |$)'; nft list ruleset | grep -E 'drop|reject' | grep -E 'counter packets [1-9]'")
+                observe("E12: gamma's paths for the entry", gamma, f"vtysh -c 'show bgp vrf edge ipv4 unicast {ENTRY4}'")
+                observe("E12: beta's edge sessions and what beta sends", beta, "vtysh -c 'show bgp summary'; vtysh -c 'show bgp ipv4 unicast " + ENTRY4 + "'; vtysh -c 'show bgp ipv4 unicast neighbors ::1 routes'")
+                observe("E12: what beta's Cilium advertises, and the web pods", alpha, f"{KUBECTL} get pods -l app=web -o wide; {KUBECTL} -n kube-system exec $({KUBECTL} -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=beta -o name) -c cilium-agent -- cilium-dbg bgp routes advertised ipv4 unicast 2>&1 | head -n 20")
             fact("E12 behind the new holder both backends serve and every reply leaves by it", served.get("alpha", 0) >= 4 and served.get("beta", 0) >= 4 and "FAILED" not in served and leaked == 0, f"{served}; the provider dropped {leaked}")
             status = alpha.succeed("edge-entry status web").strip() + "; " + gamma.succeed("edge-entry status web").strip()
             fact("E13 one border holds the entry", status == "web released; web held", status)
             print("EDGE_MOVE_OK")
 
         with subtest("DP-F29: a backend that dies gets no new connections within the BFD bound"):
+            # the holder's path count for the entry, every 0.1 s
+            gamma.succeed(
+                "systemd-run --unit=paths --setenv=PATH=/run/current-system/sw/bin sh -c 'end=$(( $(date +%s) + 30 )); while [ $(date +%s) -lt $end ]; do "
+                f"echo \"$(date +%s.%N) $(ip -4 -j route show vrf edge {V4} | jq \"[.[0].nexthops // [.[0] | select(.dev != null)] | .[]] | length\")\"; sleep 0.1; done > /tmp/paths.log'"
+            )
             loop_start("cut", URL4, C4, 30)
             time.sleep(8)
+            # each machine's own clock, just before the cut
+            cut_gamma = float(gamma.succeed("date +%s.%N"))
+            cut_provider = float(provider.succeed("date +%s.%N"))
             beta.crash()
             total, failed, longest = loop_result("cut")
-            left = paths(gamma, V4)
-            fact("E60 after a hard cut of a backend new connections fail for at most three seconds", total >= 60 and longest <= 3.0, f"{failed} of {total} failed, the longest gap {longest} s; paths left on the holder: {left}")
+            gamma.wait_until_fails("systemctl is-active paths.service", timeout=60)
+            counts = [(float(when), int(count or 0)) for when, count in ((line.split() + ["0"])[:2] for line in gamma.succeed("cat /tmp/paths.log").splitlines() if line.strip())]
+            before = [count for when, count in counts if when < cut_gamma]
+            one = next((when - cut_gamma for when, count in counts if when >= cut_gamma and count == 1), None)
+            verdict("E60 the holder's path count for the entry drops to one within three seconds of the cut", one is not None and one <= 3.0, f"one path after {None if one is None else round(one, 1)} s")
+            control("E60 before the cut the holder spread the entry over two paths", before[-5:] != [] and all(count == 2 for count in before[-5:]), f"the last counts before the cut: {before[-5:]}")
+            rows = [line.split() for line in provider.succeed("cat /tmp/cut.log").splitlines() if line.strip()]
+            fails = [float(when) for when, result in rows if result == "fail" and float(when) >= cut_provider]
+            window = round(fails[-1] - cut_provider, 1) if fails else 0.0
+            after = [result for when, result in rows if float(when) > cut_provider + 4.0]
+            fact("E62 after a hard cut of a backend the last failed request ends within four seconds (three and one request's timeout), every later one is served", total >= 60 and window <= 4.0 and after != [] and all(result == "ok" for result in after), f"{failed} of {total} failed, the last {window} s after the cut (the longest run {longest} s); {len(after)} requests later")
             served = requests(URL4, 20, C4)
             fact("E61 the other backend serves every connection afterwards", "FAILED" not in served and len(served) == 1, f"{served}")
             print("EDGE_BACKEND_CUT_OK")

@@ -40,12 +40,17 @@
       default = defaults.packetsBurst;
       description = "Packets one source /64 may send at once.";
     };
+    connections = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = defaults.connections;
+      description = "Flows one source /64 may hold open at once, every protocol together (specs/gateway.md G43).";
+    };
   };
 
   # A client's own numbers: each one that is set replaces its tier's
   # (specs/gateway.md §6.1).
   overrideOptions = lib:
-    lib.genAttrs ["newFlows" "newFlowsBurst" "packets" "packetsBurst"] (name:
+    lib.genAttrs ["newFlows" "newFlowsBurst" "packets" "packetsBurst" "connections"] (name:
       lib.mkOption {
         type = lib.types.nullOr lib.types.ints.positive;
         default = null;
@@ -53,21 +58,24 @@
       });
 
   # specs/gateway.md §3.4: the defaults chosen in round G7;
-  # `trusted.newFlows` lowered in round G11 (§3.4): with one pool4
-  # address, burst + rate x 300 s (Jool's UDP timeout) stays under the
-  # 64 435 ports of a protocol, so one source cannot fill the pool.
+  # `trusted.newFlows` lowered in round G11; `connections` added in
+  # review 2026-12-08 (G43): with one pool4 address, open flows + burst +
+  # rate x 240 s (Jool's TCP transitory timeout) stays under the 64 336
+  # ports of pool4's smallest range, so one source cannot fill the pool.
   defaultLimits = {
     default = {
       newFlows = 50;
       newFlowsBurst = 200;
       packets = 20000;
       packetsBurst = 40000;
+      connections = 4096;
     };
     trusted = {
       newFlows = 200;
       newFlowsBurst = 4000;
       packets = 200000;
       packetsBurst = 400000;
+      connections = 8192;
     };
   };
 in {

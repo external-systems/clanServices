@@ -10,9 +10,14 @@ Fails when:
   - the map names an id the file no longer has;
   - a verdict id has no control and is not listed as owing one, or is
     listed and has one;
-  - a proof cell cites a verdict id (`K05`, `E01 to E03`) that no suite
-    file maps to that clause, or a `proven` clause has no mapped verdict
-    and names no check, nix-unit test or `*_OK` marker.
+  - a proof cell cites a verdict id (`K05`, `HT30`, `E01 to E03`) that no
+    suite file maps to that clause, or a `proven` clause has no mapped
+    verdict and names no check, nix-unit test or `*_OK` marker;
+  - a proof cell cites a `*_OK` marker that no suite file prints;
+  - a clause with a `proven` part names a suite in its proof cell and
+    cites no verdict id and no marker (a phrase is no citation);
+  - a Today cell says a part waits for a run (a status is a word; the run
+    is the evidence, and a row that waits is stale after the run).
 """
 
 import argparse
@@ -23,9 +28,15 @@ import sys
 
 STATUS = ["proven", "built", "planned", "broken", "fix-held", "withdrawn"]
 ID = re.compile(r"^([A-Z]+)([0-9]+)([a-z0-9]*)$")
-# a verdict id cited in a proof cell: one capital, two digits, an optional
-# variant; not part of a clause id (DP-K22), a file name or a decision row
-CITED = re.compile(r"(?<![-/.\w])([A-Z][0-9]{2})[a-z]?(?![\w.-])")
+# a verdict id cited in a proof cell: one to three capitals, two or three
+# digits, an optional variant ("K05", "HT30", "K11f"); not part of a clause
+# id (DP-K22) or a file name. A full stop that ends a sentence is no
+# file name: "F30." cites F30.
+CITED = re.compile(r"(?<![-/.\w])([A-Z]{1,3}[0-9]{2,3})[a-z]?(?![\w-]|\.\w)")
+# a suite marker cited in a proof cell
+MARKER = re.compile(r"(?<![\w])([A-Z][A-Z0-9_]*_OK)(?!\w)")
+# a Today cell that leaves its status to a later run
+WAITS = re.compile(r"\bwaits? for (the |a )?(full |next )?(VM )?(run|boot)", re.I)
 CALL = re.compile(r"\b(verdict|control|fact)\(\s*f?\"([^\"]*)\"")
 SPEC_OF = {"D": "specs/decisions.md", "N": "specs/netif.md", "G": "specs/gateway.md"}
 
@@ -167,9 +178,28 @@ def main():
     for name, targets in verdict_map.items():
         for target, ids in targets.items():
             ids_of.setdefault(target, set()).update(ids)
+    printed = "\n".join(
+        (root / name).read_text()
+        for pattern in ("services/*/tests/vm/*.nix", "lib/*/tests/vm/*.nix", "tests/*.nix")
+        for name in [str(path.relative_to(root)) for path in root.glob(pattern)]
+        if pathlib.Path(name).name not in ("suite-lib.nix", "contract.nix")
+    )
     for clause, (status, proof) in sorted(clauses.items()):
+        if WAITS.search(status):
+            problems.append(f"{clause}: its Today cell waits for a run ({WAITS.search(status).group(0)!r}): give the status the run gave")
         if "`withdrawn`" in status:
             continue
+        markers = set(MARKER.findall(proof))
+        unprinted = sorted(one for one in markers if one not in printed)
+        if unprinted:
+            problems.append(f"{clause}: its proof cites marker(s) that no suite file prints: {unprinted}")
+        suites_named = [
+            name
+            for name in re.findall(r"`([^`]+)`", proof)
+            if name in suites or ("<distro>" in name and all(name.replace("<distro>", d) in suites for d in ("k3s", "rke2")))
+        ]
+        if "`proven`" in status and suites_named and not CITED.search(proof) and not markers:
+            problems.append(f"{clause}: its proof names suite(s) {suites_named} and cites no verdict id and no *_OK marker")
         cited = set(CITED.findall(proof))
         wrong = sorted(one for one in cited if one not in ids_of.get(clause, set()))
         if wrong:

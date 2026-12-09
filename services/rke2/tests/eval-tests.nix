@@ -1222,7 +1222,7 @@ in {
   };
 
   # D78: `profile` is null or "cis" (the one hardening mode a suite runs,
-  # rke2-cis); "cis" maps to the module's cisHardening.
+  # rke2-v6only); "cis" maps to the module's cisHardening.
   test_profileEnum = let
     withProfile = profile:
       (mkEvaled (lib.recursiveUpdate transportInventory {
@@ -1240,11 +1240,10 @@ in {
     };
   };
 
-  # D79: under the CIS profile the ClusterMesh API server takes its
-  # peers (the profile's kube-system policy admits kube-system only):
-  # one CiliumNetworkPolicy, the Service's own ranges and the node
-  # entities, on the etcd port; without the profile there is none
-  test_cisMeshPolicy = let
+  # D79, B8: the ClusterMesh API server's policy renders always (with or
+  # without the CIS profile): its peers' ranges on etcd only, the local
+  # cluster on every port, the peers' pods by cluster on etcd.
+  test_meshPolicy = let
     policyOf = profile: let
       config =
         (mkEvaled (lib.recursiveUpdate transportInventory {
@@ -1255,34 +1254,36 @@ in {
     in
       lib.findFirst (o: o.kind == "CiliumNetworkPolicy" && o.metadata.name == "clan-clustermesh-apiserver") null objs;
     cis = policyOf "cis";
+    plain = policyOf null;
     service = findObj "Service" "clustermesh-apiserver";
+    etcd = [
+      {
+        ports = [
+          {
+            port = "2379";
+            protocol = "TCP";
+          }
+        ];
+      }
+    ];
   in {
     expr = {
       namespace = cis.metadata.namespace;
       selector = cis.spec.endpointSelector.matchLabels;
       ranges = (builtins.head cis.spec.ingress).fromCIDR == service.spec.loadBalancerSourceRanges;
-      entities = (builtins.elemAt cis.spec.ingress 1).fromEntities;
-      ports = lib.unique (map (rule: rule.toPorts) cis.spec.ingress);
-      without = policyOf null;
+      rangesOnEtcd = (builtins.head cis.spec.ingress).toPorts == etcd;
+      cluster = (builtins.elemAt cis.spec.ingress 1).fromEntities;
+      clusterEveryPort = !((builtins.elemAt cis.spec.ingress 1) ? toPorts);
+      always = plain != null && plain.spec == cis.spec;
     };
     expected = {
       namespace = "kube-system";
       selector."k8s-app" = "clustermesh-apiserver";
       ranges = true;
-      entities = ["host" "remote-node"];
-      ports = [
-        [
-          {
-            ports = [
-              {
-                port = "2379";
-                protocol = "TCP";
-              }
-            ];
-          }
-        ]
-      ];
-      without = null;
+      rangesOnEtcd = true;
+      cluster = ["cluster"];
+      clusterEveryPort = true;
+      always = true;
     };
   };
 
@@ -1517,7 +1518,7 @@ in {
       };
       fabricBlocks = [
         {cidr = "172.16.1.0/24";}
-        {cidr = "fd11:1::/64";}
+        {cidr = "fd11:1::/120";}
       ];
       advPools = [
         {
@@ -1632,7 +1633,7 @@ in {
       noClusterIpFact = true;
       fabric = {
         ipv4Block = "172.16.1.0/24";
-        ipv6Block = "fd11:1::/64";
+        ipv6Block = "fd11:1::/120";
       };
       fabricPoolAbsent = false;
     };

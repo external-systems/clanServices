@@ -36,7 +36,10 @@
 # hostile_finish fails on: zero verdicts, a gap, a failed fact, a control
 # that did not work, a verdict with no control (unless its id is in
 # `pending`, the controls still owed by `tests/contract.nix`), and a
-# pending id that has a control (remove it from the list).
+# pending id that has a control (remove it from the list). A partial run
+# (VM_PHASES) does not fail on what a skipped phase would have given:
+# zero verdicts, an owed id that did not run, a verdict whose control
+# lives in a skipped phase.
 #
 # The suite end (DP-T7, added to every suite by clan-tests.nix):
 #
@@ -45,9 +48,15 @@
 #                                     "hostile" judged nothing, and when a
 #                                     daemon aborted on a machine that is up
 #                                     (a core dump, an FRR assertion, a
-#                                     distro "Unknown flag", a Cilium panic).
+#                                     distro "Unknown flag", a Cilium panic
+#                                     or fatal line).
 #   expect_daemon_abort(pattern)      a suite that aborts a daemon on purpose
 #                                     names the journal lines it expects.
+#   scan_before_stop(machine)         call it right before `shutdown()` or
+#                                     `crash()`: the suite end cannot read a
+#                                     machine that is down, nor a boot that
+#                                     is gone, so this reads it now and the
+#                                     suite end judges what it found.
 #
 # A suite asserts facts with `assert`, `succeed`, `fail` and the
 # `wait_until_*` calls. `observe` is context for the reader of a log.
@@ -269,8 +278,10 @@
       _SUITE_STATE["judged"] += len(verdicts)
       if _SUITE_STATE["partial"]:
           # a partial run (VM_PHASES) skipped phases: what did not run is
-          # no finding, and the runner records the run as PARTIAL
-          problems = [p for p in problems if not p.startswith(("zero verdicts", "id(s) listed as owing a control have no verdict"))]
+          # no finding (no verdict, an owed id that did not run, a control
+          # that lives in a skipped phase), and the runner records the run
+          # as PARTIAL. Gaps, failed facts and dead controls still fail.
+          problems = [p for p in problems if not p.startswith(("zero verdicts", "id(s) listed as owing a control have no verdict")) and "without a positive control" not in p]
       assert not problems, "hostile_finish: " + "; ".join(problems)
       print(f"HOSTILE FINISH OK: {len(verdicts)} verdict(s) safe, {len(controls)} control(s) worked, {len(facts)} fact(s) hold, {len(owed)} control(s) owed")
 
@@ -286,12 +297,16 @@
       # the distro logs a config key it does not know and goes on, or
       # panics (a Go panic exits 2: systemd says INVALIDARGUMENT, not ABRT)
       (r"Unknown flag|^panic: |^fatal error: ", "journalctl -b --no-pager -o cat -u k3s.service -u rke2-server.service -u rke2-agent.service"),
-      # a Cilium agent or operator that panicked (this and the last
-      # container); container log lines carry the CRI prefix
-      # `<time> stderr F `
+      # a Cilium agent or operator that panicked or logged a fatal line
+      # (this and the last container); container log lines carry the CRI
+      # prefix `<time> stderr F `. Cilium 1.20 logs through slog in lower
+      # case: `level=fatal msg="Failed to compile XDP program"` (probe XDP,
+      # 2026-12-07)
       (r"(^| std(out|err) [FP] )panic: |level=fatal", "cat /var/log/pods/kube-system_cilium-*/*/*.log"),
   ]
   _SUITE_EXPECTED_ABORTS = []
+  # what scan_before_stop read on a machine before the suite stopped it
+  _SUITE_STOPPED = {}
 
 
   def expect_daemon_abort(pattern):
@@ -312,6 +327,17 @@
       return found
 
 
+  def scan_before_stop(machine):
+      """Read `machine` for daemon aborts right before the suite shuts it
+      down or crashes it (DP-T7): the suite end reads only machines that
+      are up, and only their current boot. What it finds is judged at the
+      suite end, beside the expected lines named by then."""
+      lines = daemon_aborts(machine)
+      print(f"SCAN BEFORE STOP {machine.name}: {len(lines)} daemon abort line(s)")
+      if lines:
+          _SUITE_STOPPED.setdefault(machine.name, []).extend(lines)
+
+
   def suite_end(suite, all_machines):
       """The last statement of every suite, added by clan-tests.nix."""
       assert not (_SUITE_VERDICTS or _SUITE_CONTROLS or _SUITE_FACTS), (
@@ -321,6 +347,11 @@
       if "hostile" in suite and not _SUITE_STATE["partial"]:
           assert _SUITE_STATE["judged"] > 0, f"{suite}: a hostile suite judged no verdict"
       aborted = {}
+      for name, lines in _SUITE_STOPPED.items():
+          # an expectation named after the scan still applies
+          lines = [line for line in lines if not any(expected.search(line) for expected in _SUITE_EXPECTED_ABORTS)]
+          if lines:
+              aborted[f"{name} (before it was stopped)"] = lines
       for machine in all_machines:
           if not (machine.booted and machine.connected):
               print(f"SUITE END {machine.name}: not up, not read")

@@ -2,7 +2,7 @@
 
 The data plane is inventory-owned host networking (`netif`), an encrypted
 routed fabric (`routed-fabric`: per-adjacency WireGuard, FRR/Zebra routing),
-and Cilium with native routing only (D72). IfState 2.5.1
+and Cilium with native routing only (D72). IfState 2.5.x
 owns every static link, address, route, rule, and sysctl and reconciles them
 live; systemd-networkd, netdevs, and scripted networking are gone. The
 fabric uses **`leaf`/`spine`** roles and a generic neutral `node_transport`
@@ -207,7 +207,10 @@ Dual-stack native-routing CIDRs (`network.nativeRoutingCIDRv4/v6`,
 default `10.0.0.0/8` and `fd10::/16`) cover every pod and Service CIDR
 in the ClusterMesh trust domain: an evaluation error otherwise, and a
 fleet check keeps them equal on one fabric. Change them when an
-underlay uses 10/8, and set the pod and Service CIDRs inside. Cilium device configuration covers all fabric interfaces.
+underlay uses 10/8, and set the pod and Service CIDRs inside. The
+underlay check reads them in both families: a member's netif link
+address inside a native-routing CIDR is an evaluation error, since pods
+would reach that network unmasqueraded (R25). Cilium device configuration covers all fabric interfaces.
 A ClusterMesh group shares one `maxConnectedClusters` (D54 revised):
 members need non-overlapping pod CIDRs and working cross-cluster pod
 routes before readiness.
@@ -225,23 +228,37 @@ routes before readiness.
   and `shared-bgp` pools. `io.cilium/lb-ipam` is not a Cilium-handled
   class.
 - **No pool holds a node's own address** (a build error), and a requested
-  address must lie in the pool the Service names (admission).
+  address must lie in the pool the Service names (admission). Only
+  `kube-system/clustermesh-apiserver` may request the internal mesh VIP
+  (B8).
+- **A pool never gives out a CIDR's first or last address** (R38): no
+  network address and no IPv6 subnet-router anycast address.
+- **At most 1024 addresses per family** in a cluster's private pools
+  together (the fabric pool included), and again in its public pools
+  together (R1, DP-F5): the fabric counts at most 1024 LoadBalancer
+  routes per cluster and family, so no tenant can push a fabric session
+  past its limit. More is an evaluation error.
+  The default fabric blocks are `172.16.<id>.0/24` and
+  `fd11:<id>::/120`.
 - **`externalTrafficPolicy` is `Local`** on every LoadBalancer: admission
   sets it. A front never hides the sender.
 
 Public exposure uses **explicit pools** marked `public = true`: only a
 Service in such a pool may take a source range outside the cluster's
-allowed sources. There is no implicit Internet publication of fabric
-VIPs. servicelb/klipper stays disabled. Cilium LB IPAM allocates
-addresses; BGP or a floating controller delivers them.
+allowed sources. A public pool is no fabric space: the fabric carries
+no route to it, and `edge` brings its addresses in (DP-K29). There is no
+implicit Internet publication of fabric VIPs. servicelb/klipper stays
+disabled. Cilium LB IPAM allocates addresses; BGP delivers them.
 
-## Three delivery modes
+## Two delivery modes
 
 | Delivery | Delivery behavior |
 | --- | --- |
-| `node-bgp` | Only the owner advertises exact VIPs; no cross-node ECMP |
-| `shared-bgp` | Every healthy eligible node advertises; routers ECMP |
-| `floating` | A runtime controller moves the address; blackhole window without it |
+| `node-bgp` | Only the `owner` machine advertises exact VIPs; no cross-node ECMP |
+| `shared-bgp` | Every node with a ready backend advertises; routers ECMP |
+
+A floating address is no delivery mode: it is an `edge` entry, moved
+between borders by the `floating-ip` service (D8, DP-K22).
 
 Use `node-bgp` for node-owned public IPv4 extras and carve-outs of the
 node's routed IPv6 subnet, where BGP delivery exists. Per-node

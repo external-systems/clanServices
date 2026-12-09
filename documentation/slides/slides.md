@@ -76,7 +76,7 @@ in NixOS VM tests. Right arrow for the next topic, down arrow for detail.
 <g class="fragment fade-in" data-fragment-index="3">
 <image href="icons/flux-cd.svg" x="380" y="430" width="34" height="34"/>
 <image href="icons/cncf-argo.svg" x="420" y="430" width="34" height="34"/>
-<text x="470" y="456" font-size="22" fill="#e3c08d" text-anchor="start">day two: your GitOps repo adopts the same manifests</text>
+<text x="470" y="456" font-size="22" fill="#e3c08d" text-anchor="start">day two: your GitOps repo owns the rest</text>
 </g>
 </svg>
 </div>
@@ -86,7 +86,8 @@ Everything starts from the clan inventory: machines, tags and service
 instances. The clanServices in this repo turn it into host links, an
 encrypted transport, a Kubernetes distro and a Cilium bundle. Out come
 clusters plus machines that only need routes, like admin laptops and border
-routers. After day one, a GitOps repo of your choice takes over.
+routers. After day one, a GitOps repo of your choice owns the day-2
+products; Cilium and the guards stay with Nix.
 
 ---
 
@@ -407,18 +408,18 @@ test kills bgpd and feeds FRR a bad config to prove it recovers.
 ## Where a Service IP lives
 
 <div class="kinds">
-<div class="kind"><img src="icons/lucide-server.svg" alt=""><code>node-fate-bound</code><span>a provider or static route to one node, no BGP</span><span class="who">per machine</span></div>
-<div class="kind"><img src="icons/lucide-route.svg" alt=""><code>node-bgp</code><span>exactly one owner advertises the /32 and /128</span><span class="who">per machine</span></div>
-<div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every healthy node advertises; fabric ECMP</span><span class="who">cluster-wide</span></div>
-<div class="kind"><img src="icons/lucide-refresh-cw.svg" alt=""><code>floating</code><span>a runtime controller moves one address</span><span class="who">cluster-wide</span></div>
+<div class="kind"><img src="icons/lucide-route.svg" alt=""><code>node-bgp</code><span>exactly one owner advertises the /32 and /128</span><span class="who">one owner machine</span></div>
+<div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every node with a backend advertises; fabric ECMP</span><span class="who">cluster-wide</span></div>
+<div class="kind"><img src="icons/lucide-globe.svg" alt=""><code>public = true</code><span>reached from outside through an <code>edge</code> entry, never fabric space</span><span class="who">either mode</span></div>
 </div>
 
 <div class="takeaway">Cilium LB IPAM <strong>allocates</strong>; the pool's delivery mode decides <strong>how traffic arrives</strong>. A Service that names no pool gets no address (no Node IPAM).</div>
 
 Note:
-Allocation and delivery are separate. Each pool has a scope and one of
-five delivery modes. Eval rejects combinations that cannot work, such as
-node-bgp where there is no BGP or a node-bgp pool with two owners.
+Allocation and delivery are separate. Each pool has one of two delivery
+modes. A floating address is an edge entry moved by floating-ip, not a
+pool. Eval rejects what cannot work: a pool that holds a node address,
+a node-bgp pool without an owner, more than 1024 addresses per family.
 
 ---
 
@@ -455,62 +456,16 @@ node-bgp where there is no BGP or a node-bgp pool with two owners.
 
 <p>Full peering by default; <strong>selective peers</strong> are symmetric and bound the routes.</p>
 
-<p class="hint">↓ hub and spoke</p>
-
 Note:
 A mesh group is everything on one fabric instance. You can list
 peers explicitly instead. Peering is symmetric and not transitive: A and C
 both peer with B but cannot see each other, and VM tests prove that.
 
---
-
-<!-- .slide: data-transition="fade" -->
-
-<p class="kicker">Planned · D43</p>
-
-## Hub and spoke, without a controller lock-in
-
-<div class="diagram">
-<svg class="sketch" viewBox="0 0 1200 400" style="max-height:400px" xmlns="http://www.w3.org/2000/svg">
-<rect x="430" y="30" width="340" height="120" rx="16" stroke="#d97757" stroke-width="3" fill="#d97757"/>
-<image href="icons/flux-cd.svg" x="455" y="50" width="40" height="40"/>
-<image href="icons/cncf-argo.svg" x="455" y="96" width="40" height="40"/>
-<text x="625" y="85" font-size="26" text-anchor="middle">hub cluster</text>
-<text x="625" y="118" font-size="18" fill="#b0aea5" text-anchor="middle">your GitOps controller</text>
-<rect x="80" y="260" width="250" height="100" rx="16" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<text x="205" y="305" font-size="24" text-anchor="middle">spoke</text>
-<text x="205" y="335" font-size="17" fill="#b0aea5" text-anchor="middle">no controller</text>
-<rect x="475" y="260" width="250" height="100" rx="16" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<text x="600" y="305" font-size="24" text-anchor="middle">spoke</text>
-<text x="600" y="335" font-size="17" fill="#b0aea5" text-anchor="middle">no controller</text>
-<rect x="870" y="260" width="250" height="100" rx="16" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<text x="995" y="305" font-size="24" text-anchor="middle">spoke</text>
-<text x="995" y="335" font-size="17" fill="#b0aea5" text-anchor="middle">no controller</text>
-<line x1="520" y1="155" x2="230" y2="255" stroke="#faf9f5" stroke-width="2" data-arrow/>
-<line x1="600" y1="155" x2="600" y2="255" stroke="#faf9f5" stroke-width="2" data-arrow/>
-<line x1="680" y1="155" x2="970" y2="255" stroke="#faf9f5" stroke-width="2" data-arrow/>
-<g class="fragment fade-in">
-<image href="icons/lucide-key-round.svg" x="120" y="160" width="30" height="30"/>
-<text x="160" y="182" font-size="19" text-anchor="start">kubeconfig Secret per spoke</text>
-<image href="icons/lucide-eye.svg" x="880" y="160" width="30" height="30"/>
-<text x="920" y="182" font-size="19" text-anchor="start">mirror Services</text>
-</g>
-</svg>
-</div>
-
-<p style="font-size:0.8em">planned, not built: every cluster is standalone today · any GitOps tool · nothing installed by clan</p>
-
-Note:
-This is decided and not built yet. Every cluster is standalone today.
-The plan: clan renders the substrate, which is mirror Services,
-gitops-hub identities and a kubeconfig Secret per spoke. Flux or Argo on
-the hub consumes them. The spokes run no controller at all.
-
 ---
 
 <p class="kicker">Day one to day two</p>
 
-## One bundle, then GitOps
+## One bundle, always Nix-owned
 
 <div class="diagram">
 <svg class="sketch" viewBox="0 0 1200 300" style="max-height:300px" xmlns="http://www.w3.org/2000/svg">
@@ -522,26 +477,28 @@ the hub consumes them. The spokes run no controller at all.
 <rect x="330" y="70" width="260" height="140" rx="14" stroke="#d97757" stroke-width="2" fill="#d97757"/>
 <image href="icons/kubernetes.svg" x="435" y="86" width="50" height="50"/>
 <text x="460" y="168" font-size="22" text-anchor="middle">server-side apply</text>
-<text x="460" y="194" font-size="17" fill="#b0aea5" text-anchor="middle">once, on clusterInit</text>
+<text x="460" y="194" font-size="17" fill="#b0aea5" text-anchor="middle">one writer: clusterInit</text>
 <line x1="595" y1="140" x2="635" y2="140" stroke="#faf9f5" stroke-width="2" data-arrow/>
 <rect x="640" y="70" width="260" height="140" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
 <image href="icons/github-light.svg" x="720" y="86" width="44" height="44"/>
 <image href="icons/flux-cd.svg" x="776" y="86" width="44" height="44"/>
-<text x="770" y="168" font-size="22" text-anchor="middle">GitOps repo</text>
-<text x="770" y="194" font-size="17" fill="#b0aea5" text-anchor="middle">adopts the same set</text>
+<text x="770" y="168" font-size="22" text-anchor="middle">repair timer</text>
+<text x="770" y="194" font-size="17" fill="#b0aea5" text-anchor="middle">every 5 minutes</text>
 <line x1="905" y1="140" x2="945" y2="140" stroke="#faf9f5" stroke-width="2" data-arrow/>
 <rect x="950" y="70" width="230" height="140" rx="14" stroke="#8fa876" stroke-width="2" fill="#8fa876"/>
 <image href="icons/lucide-refresh-cw.svg" x="1040" y="86" width="50" height="50"/>
-<text x="1065" y="168" font-size="22" text-anchor="middle">first reconcile</text>
-<text x="1065" y="194" font-size="17" fill="#b0aea5" text-anchor="middle">is a no-op</text>
+<text x="1065" y="168" font-size="22" text-anchor="middle">GitOps repo</text>
+<text x="1065" y="194" font-size="17" fill="#b0aea5" text-anchor="middle">day-2 products only</text>
 <text x="600" y="270" font-size="22" fill="#e3c08d" text-anchor="middle">nothing host-resident · no distro manifests dir · clan never installs a GitOps controller</text>
 </svg>
 </div>
 
 Note:
 The whole day-one in-cluster surface is one kubenix-rendered manifest set
-per cluster, applied at boot and on each changing deploy with server-side apply. The GitOps repo then
-adopts exactly the same manifests, so its first reconcile changes nothing.
+per cluster, applied by the clusterInit server at boot, on each changing
+deploy and every 5 minutes with server-side apply. Cilium and the guards
+stay Nix-owned: every server reports drift, the writer puts it back. The
+GitOps repo owns ingress, certificates, storage and the rest.
 
 ---
 
@@ -640,9 +597,10 @@ marker that suite prints.
 <p class="kicker">Proven by VM suites</p>
 <ul class="ticks">
 <li>netif: one transaction, rollback, DHCP, SLAAC</li>
-<li>routed-fabric: spine HA, transit tunnels, fail closed</li>
+<li>routed-fabric: spine HA, the link guard, fail closed</li>
 <li>k3s and rke2: single, join, HA, native data planes</li>
-<li>ClusterMesh: full, selective, external, NodePort</li>
+<li>ClusterMesh: full and selective, on the private VIP</li>
+<li>edge ECMP, floating addresses, monitoring</li>
 <li>router and NAT gateway, IPv6-only machines</li>
 <li>host tuning: BBR, CAKE, RPS, kept off Cilium devices</li>
 <li>hostile suites: an attacker beside every area</li>
@@ -651,7 +609,6 @@ marker that suite prints.
 <div>
 <p class="kicker">Planned</p>
 <ul class="ticks todo">
-<li>hub and spoke control domains (D43)</li>
 <li>read-only kubeconfigs (D38)</li>
 <li>upstream kubeadm distro (D23)</li>
 <li>remote-builder redesign</li>
@@ -662,8 +619,8 @@ marker that suite prints.
 </div>
 
 Note:
-The left column has VM suites behind it: 57 in all, each with a final
-marker. The right column is decided and not built.
+The left column has VM suites behind it (`vm-test --list` prints them),
+each with a final marker. The right column is decided and not built.
 
 ---
 
@@ -680,7 +637,7 @@ marker. The right column is decided and not built.
 <li>freeze the design, then add regression protection</li>
 <li>underlay facts and a materializer</li>
 <li>synthetic clans: NAT pairs, 100 leaves</li>
-<li>egress through one border, floating addresses</li>
+<li>egress through one border</li>
 </ul>
 </div>
 <div>

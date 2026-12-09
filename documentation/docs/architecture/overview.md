@@ -14,7 +14,7 @@ the Cilium chart. Clan never installs a GitOps controller.
 
 **Machines and transport.** Machines are NixOS clan machines. `netif` owns
 inventory-declared links and static routes, multi-instance and multi-link.
-All static networking renders through IfState 2.5.1 and reconciles live;
+All static networking renders through IfState 2.5.x and reconciles live;
 there is no systemd-networkd, netdev, or scripted network renderer.
 `routed-fabric` provides the native overlay: dual-stack, encrypted flat L3
 with `leaf`/`spine` topology, one WireGuard interface per adjacency, and
@@ -51,16 +51,15 @@ the two HA spines. See [Routed fabric](routed-fabric.md).
 kubenix-rendered manifest set per cluster — Cilium, pools, ClusterMesh
 config, clan CoreDNS (cluster-local), the admission and network policies — applied by a oneshot (at boot and on each deploy that changes it) on
 the `clusterInit` machine via
-`kubectl apply --server-side --field-manager=clan-bootstrap`. Nothing is
-written to the distro's watched manifests dir. Day 2, your GitOps adopts the
-identical published set; the first reconcile is a no-op by construction. See
-[GitOps](gitops.md).
+`kubectl apply --server-side --field-manager=clan-bootstrap`, and again
+every 5 minutes to repair drift. Nothing is written to the distro's
+watched manifests dir. Cilium and the guards stay Nix-owned: no GitOps
+tool takes them over (D43). See [GitOps](gitops.md).
 
-**Control domain (D43, planned).** Every cluster is `standalone` today.
-`hub`/`spoke` control domains are decided and not built: API mirror
-Services, the `gitops-hub` client-cert identities, in-spoke RBAC, and
-hub-side `gitops-spoke-<spoke>` kubeconfig Secrets. Clan installs no
-GitOps controller — Flux, Argo, or anything else is your day-2 choice. See [Multi-cluster](multi-cluster.md).
+**No control domain (D43).** Every cluster is standalone. A hub and
+spoke control domain is out of scope. Clan installs no GitOps controller:
+Flux, Argo, or anything else is your day-2 choice. See
+[Multi-cluster](multi-cluster.md).
 
 **HAProxy kubeapi HA.** Every machine runs clan-rendered HAProxy on
 loopback (`127.0.0.1` and `::1`, D76), load-balancing that
@@ -81,8 +80,8 @@ by default.
 
 **Secrets planes (D35).** Clan vars own bootstrap secrets only — cluster
 CAs, join tokens, admin kubeconfigs, ClusterMesh material and
-HAProxy health-check material (read-only kubeconfigs and `gitops-hub`
-identities are planned, D38, D43). Sealed-Secrets
+HAProxy health-check material and the Hubble certificates (read-only
+kubeconfigs are planned, D38). Sealed-Secrets
 sealing keys and all in-cluster application credentials are day-2
 GitOps-owned. See [Secrets](../guides/secrets.md).
 

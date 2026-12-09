@@ -6,13 +6,20 @@ filter (lib/guards/source-filter.bpf.c, DP-S1, DP-S5).
                                              attach it FIRST on every
                                              configured link that exists
     clan-source-filter check <config.json>   exit 0 when the program is
-                                             attached on every configured
+                                             attached first, by its pinned
+                                             link, on every configured
                                              link that exists
+    clan-source-filter detach <link>         detach exactly this filter
+                                             from a link (a test's
+                                             control; the verifier puts
+                                             it back)
     clan-source-filter hits                  the hit counter of each entry
                                              (a guarded destination ends
                                              with `guarded`, a link that
                                              admits only some destinations
-                                             with `admit`)
+                                             with `admit`, a link's drops
+                                             of this host's own addresses
+                                             as source with `own`)
 
 The config: {"object": path, "links": [names], "deny": [cidrs],
 "allow": {link: [cidrs]}, "guard": {"links": [names], "destinations":
@@ -29,10 +36,14 @@ State lives in bpffs under /sys/fs/bpf/clan-source-filter: the pinned
 program (`prog/clan_src_filter`) and its maps (`maps/deny4`,
 `maps/deny6`, `maps/allow4`, `maps/allow6`, `maps/gdst4`, `maps/gdst6`,
 `maps/gsrc4`, `maps/gsrc6`, `maps/admit4`, `maps/admit6`,
-`maps/admitting`, `maps/inside`). A new program object
-replaces the old one link by link (attach the new one first, then
-detach the old one), and keeps the maps. A link that left the config is
-detached. An entry that stays keeps its counter.
+`maps/admitting`, `maps/inside`, `maps/ownsrc`) and one tcx `bpf_link` per link
+(`links/<link>`). The attachment is a pinned link, not a program
+attachment: a plain detach (`bpftool net detach`, BPF_PROG_DETACH) is
+refused for it, and "attached" is a stat of the pin plus the link's own
+info. A new program object replaces the old one in every link at once
+(BPF_LINK_UPDATE: no moment without a filter), and keeps the maps. A
+link that left the config is detached. An entry that stays keeps its
+counter.
 
 `apply` holds a lock (`/run/clan-source-filter/lock`): the oneshot and
 the verifier both run it after a deploy. It first finishes what a
@@ -54,6 +65,21 @@ import time
 PIN = "/sys/fs/bpf/clan-source-filter"
 PROG = f"{PIN}/prog/clan_src_filter"
 MAPS = f"{PIN}/maps"
+LINKS = f"{PIN}/links"
+
+
+def pinned(link):
+    """The pin of a link's tcx link. bpffs refuses a name with a dot
+    (EPERM), and a link name may hold one (a VLAN, `eth0.10`): a dot is
+    written as `%2e`, a percent sign as `%25`."""
+    return f"{LINKS}/{link.replace('%', '%25').replace('.', '%2e')}"
+
+
+def unpinned(name):
+    """The link name of a pin's file name."""
+    return name.replace("%2e", ".").replace("%25", "%")
+
+
 STATE = "/run/clan-source-filter"
 NAME = "clan_src_filter"
 # an apply that waits longer for the lock fails: the verifier then keeps
@@ -61,9 +87,17 @@ NAME = "clan_src_filter"
 LOCK_WAIT = 30
 
 SYS_BPF = {"x86_64": 321, "aarch64": 280}
+BPF_OBJ_PIN = 6
 BPF_OBJ_GET = 7
 BPF_PROG_DETACH = 9
+BPF_OBJ_GET_INFO_BY_FD = 15
+BPF_LINK_CREATE = 28
+BPF_LINK_UPDATE = 29
+BPF_LINK_GET_FD_BY_ID = 30
+BPF_LINK_DETACH = 34
 BPF_TCX_INGRESS = 46
+# tcx: with no relative program, BEFORE puts the new link first
+BPF_F_BEFORE = 1 << 3
 
 
 def bpftool(*args, check=True):
@@ -73,32 +107,26 @@ def bpftool(*args, check=True):
     return done
 
 
-def prog_id(path):
-    done = bpftool("-j", "prog", "show", "pinned", path, check=False)
+def tcx_ingress():
+    """(program id, link id or 0) of the tcx ingress programs of every
+    link, first one first: ONE bpftool run for all links."""
+    done = bpftool("-j", "net", "show", check=False)
     if done.returncode != 0:
-        return None
-    return json.loads(done.stdout).get("id")
-
-
-def attached(link):
-    """The ids of the tcx ingress programs on a link, first one first."""
-    done = bpftool("-j", "net", "show", "dev", link, check=False)
-    if done.returncode != 0:
-        return []
-    found = []
+        return {}
+    found = {}
 
     def walk(node):
         if isinstance(node, dict):
             kind = str(node.get("kind", ""))
-            if kind.startswith("tcx/ingress") and node.get("devname", link) == link:
-                found.append(node.get("prog_id", node.get("id")))
+            if kind.startswith("tcx/ingress") and "devname" in node:
+                found.setdefault(node["devname"], []).append((node.get("prog_id", node.get("id")), node.get("link_id", 0)))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
             for value in node:
                 walk(value)
 
-    walk(json.loads(done.stdout))
+    walk(json.loads(done.stdout or "[]"))
     return found
 
 
@@ -130,19 +158,162 @@ class ProgDetach(ctypes.Structure):
     ]
 
 
-def detach(path, link):
-    """Detach exactly the pinned program from a link. `bpftool net
-    detach` names no program, and Cilium's are on the same hook."""
+class InfoByFd(ctypes.Structure):
+    _fields_ = [("bpf_fd", ctypes.c_uint32), ("info_len", ctypes.c_uint32), ("info", ctypes.c_uint64)]
+
+
+class LinkCreate(ctypes.Structure):
+    # the tcx member of the link_create union: relative_fd, then the
+    # expected revision at offset 24
+    _fields_ = [
+        ("prog_fd", ctypes.c_uint32),
+        ("target_ifindex", ctypes.c_uint32),
+        ("attach_type", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("relative_fd", ctypes.c_uint32),
+        ("pad", ctypes.c_uint32),
+        ("expected_revision", ctypes.c_uint64),
+    ]
+
+
+class LinkUpdate(ctypes.Structure):
+    _fields_ = [("link_fd", ctypes.c_uint32), ("new_prog_fd", ctypes.c_uint32), ("flags", ctypes.c_uint32), ("old_prog_fd", ctypes.c_uint32)]
+
+
+class LinkDetach(ctypes.Structure):
+    _fields_ = [("link_fd", ctypes.c_uint32)]
+
+
+def obj_get(path):
     name = ctypes.create_string_buffer(path.encode())
-    fd = bpf(BPF_OBJ_GET, ObjGet(pathname=ctypes.addressof(name)))
+    return bpf(BPF_OBJ_GET, ObjGet(pathname=ctypes.addressof(name)))
+
+
+def obj_info(path, size):
+    """The first `size` bytes of the info of a pinned object, or None."""
+    try:
+        fd = obj_get(path)
+    except OSError:
+        return None
+    try:
+        buffer = ctypes.create_string_buffer(size)
+        bpf(BPF_OBJ_GET_INFO_BY_FD, InfoByFd(bpf_fd=fd, info_len=size, info=ctypes.addressof(buffer)))
+        return buffer.raw
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def prog_id(path):
+    """The id of a pinned program (bpf_prog_info: type, id), or None."""
+    raw = obj_info(path, 8)
+    return int.from_bytes(raw[4:8], sys.byteorder) if raw else None
+
+
+def link_info(link):
+    """(program id, ifindex) of a link's pinned tcx link, or None. A link
+    whose device went, or that was forced off (BPF_LINK_DETACH), has
+    ifindex 0 (bpf_link_info: type, id, prog_id, then tcx at 16)."""
+    raw = obj_info(pinned(link), 24)
+    if raw is None:
+        return None
+    return int.from_bytes(raw[8:12], sys.byteorder), int.from_bytes(raw[16:20], sys.byteorder)
+
+
+def index_of(link):
+    try:
+        return socket.if_nametoindex(link)
+    except OSError:
+        return None
+
+
+def detach_prog(path, link):
+    """Detach exactly the pinned program, attached by the program API,
+    from a link. `bpftool net detach` names no program, and Cilium's are
+    on the same hook."""
+    fd = obj_get(path)
     try:
         bpf(BPF_PROG_DETACH, ProgDetach(target_ifindex=socket.if_nametoindex(link), attach_bpf_fd=fd, attach_type=BPF_TCX_INGRESS))
     finally:
         os.close(fd)
 
 
-def attach(path, link):
-    bpftool("net", "attach", "tcx_ingress", "pinned", path, "dev", link, "prepend")
+def drop_link(link):
+    """Detach a link's pinned tcx link at once (the release of a pin is
+    deferred) and remove the pin."""
+    pin = pinned(link)
+    try:
+        fd = obj_get(pin)
+    except OSError:
+        fd = None
+    if fd is not None:
+        try:
+            bpf(BPF_LINK_DETACH, LinkDetach(link_fd=fd))
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    if os.path.lexists(pin):
+        os.unlink(pin)
+
+
+def create_link(link):
+    """Attach the program FIRST on a link's tcx ingress by a new link,
+    and pin it in place of the link's old pin."""
+    os.makedirs(LINKS, exist_ok=True)
+    prog = obj_get(PROG)
+    try:
+        fd = bpf(BPF_LINK_CREATE, LinkCreate(prog_fd=prog, target_ifindex=socket.if_nametoindex(link), attach_type=BPF_TCX_INGRESS, flags=BPF_F_BEFORE))
+    finally:
+        os.close(prog)
+    try:
+        fresh = f"{LINKS}/new%{os.path.basename(pinned(link))}"
+        if os.path.lexists(fresh):
+            os.unlink(fresh)
+        name = ctypes.create_string_buffer(fresh.encode())
+        bpf(BPF_OBJ_PIN, ObjGet(pathname=ctypes.addressof(name), bpf_fd=fd))
+        os.replace(fresh, pinned(link))
+    finally:
+        os.close(fd)
+
+
+def update_link(link, path):
+    """Swap the program of a link's pinned tcx link in one step."""
+    fd = obj_get(pinned(link))
+    try:
+        prog = obj_get(path)
+        try:
+            bpf(BPF_LINK_UPDATE, LinkUpdate(link_fd=fd, new_prog_fd=prog))
+        finally:
+            os.close(prog)
+    finally:
+        os.close(fd)
+
+
+def detach_link_id(ident):
+    """Detach a tcx link that has no pin of ours (a pin removed while a
+    process still holds the link), by its id."""
+    fd = bpf(BPF_LINK_GET_FD_BY_ID, LinkDetach(link_fd=ident))
+    try:
+        bpf(BPF_LINK_DETACH, LinkDetach(link_fd=fd))
+    finally:
+        os.close(fd)
+
+
+def pinned_links():
+    if not os.path.isdir(LINKS):
+        return []
+    return [unpinned(name) for name in os.listdir(LINKS) if not name.startswith("new%")]
+
+
+def detach(path, link):
+    """Detach exactly this filter from a link: its pinned tcx link, or a
+    program attachment of `path` made by hand."""
+    if os.path.lexists(pinned(link)):
+        drop_link(link)
+    else:
+        detach_prog(path, link)
 
 
 def key_of(network):
@@ -154,7 +325,13 @@ def link_key_of(link, network):
     return (32 + network.prefixlen).to_bytes(4, sys.byteorder) + socket.if_nametoindex(link).to_bytes(4, sys.byteorder) + network.network_address.packed
 
 
-MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "inside")
+def host_entry(key):
+    """1 when an allow key (prefix length, index, address) names one
+    host: its prefix covers the index and the whole address."""
+    return int(int.from_bytes(key[:4], sys.byteorder) == 32 + 8 * (len(key) - 8))
+
+
+MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "inside", "ownsrc", "own4", "own6")
 
 
 def map_args():
@@ -186,13 +363,50 @@ def map_keys(path):
     return keys
 
 
-def sync_map(path, wanted):
+def sync_map(path, wanted, value=None):
+    """Make the map's keys equal `wanted`. A counter map's new key
+    starts at 0; with `value`, every wanted key is written with
+    `value(key)` (8 bytes, host order), so an entry a former loader
+    wrote takes the value of now."""
     have = map_keys(path)
-    for key in sorted(wanted - have):
-        bpftool("map", "update", "pinned", path, "key", "hex", *[f"{b:02x}" for b in key], "value", "hex", *["00"] * 8)
+    for key in sorted(wanted if value else wanted - have):
+        bpftool("map", "update", "pinned", path, "key", "hex", *[f"{b:02x}" for b in key], "value", "hex", *[f"{b:02x}" for b in (value(key) if value else 0).to_bytes(8, sys.byteorder)])
     for key in sorted(have - wanted):
         bpftool("map", "delete", "pinned", path, "key", "hex", *[f"{b:02x}" for b in key])
     return len(wanted - have), len(have - wanted)
+
+
+def own_addresses():
+    """This host's own addresses, from procfs (no program start): the
+    local table's host entries (IPv4) and every IPv6 address of every
+    link but the link-local ones: those are link scope, and the same
+    one is at home on many links (an edge tunnel's fe80::1 and ::2)."""
+    own4, own6 = set(), set()
+    try:
+        with open("/proc/net/fib_trie") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        lines = []
+    for index, line in enumerate(lines[:-1]):
+        words = line.split()
+        if len(words) == 2 and words[0] == "|--" and "host LOCAL" in lines[index + 1]:
+            own4.add(ipaddress.ip_address(words[1]).packed)
+    try:
+        with open("/proc/net/if_inet6") as handle:
+            for line in handle:
+                words = line.split()
+                if len(words) >= 4 and words[3] != "20":
+                    own6.add(bytes.fromhex(words[0]))
+    except OSError:
+        pass
+    return own4, own6
+
+
+def sync_own():
+    """Keep own4/own6 equal to this host's addresses (R2)."""
+    own4, own6 = own_addresses()
+    sync_map(f"{MAPS}/own4", own4)
+    sync_map(f"{MAPS}/own6", own6)
 
 
 def read_state():
@@ -200,7 +414,7 @@ def read_state():
         with open(f"{STATE}/state.json") as handle:
             return json.load(handle)
     except (OSError, ValueError):
-        return {"object": None, "links": []}
+        return {"object": None}
 
 
 def drop_pins(directory):
@@ -213,31 +427,28 @@ def drop_pins(directory):
     os.rmdir(directory)
 
 
-def recover(config, state):
+def recover(state):
     """Finish what a crashed apply left behind. Returns the state to go on
     with: an unknown object, so that the replacement runs again."""
-    # loaded beside the running program, never attached: the links move
+    # loaded beside the running program, never in a link: the links move
     # only after the rename
     drop_pins(f"{PIN}/next")
     if not os.path.isdir(f"{PIN}/old"):
         return state
     if prog_id(PROG) is None:
         # a crash between the two renames: the old program is still the
-        # attached one; put it back
+        # one in the links; put it back
         drop_pins(f"{PIN}/prog")
         os.rename(f"{PIN}/old", f"{PIN}/prog")
     else:
-        # a crash after the renames: attach the program in place first,
-        # then the old one goes, so no link is ever without a filter
+        # a crash after the renames: every link takes the program in
+        # place (one step each), then the old one goes
         ours = prog_id(PROG)
-        old = prog_id(f"{PIN}/old/{NAME}")
-        for link in set(all_links(config)) | set(state["links"]):
-            if not present(link):
-                continue
-            if link in all_links(config) and ours not in attached(link):
-                attach(PROG, link)
-            if old is not None and old in attached(link):
-                detach(f"{PIN}/old/{NAME}", link)
+        for link in pinned_links():
+            info = link_info(link)
+            # a link forced off its device (ifindex 0) takes no program
+            if info is not None and info[0] != ours and info[1]:
+                update_link(link, PROG)
         drop_pins(f"{PIN}/old")
     return {**state, "object": None}
 
@@ -260,27 +471,30 @@ def locked(work):
 
 def apply(config):
     os.makedirs(PIN, exist_ok=True)
-    state = recover(config, read_state())
-    replaced = None
+    state = recover(read_state())
+    replaced = False
     if prog_id(PROG) is None:
         # maps that outlived the program are kept with their counters
         bpftool("prog", "loadall", config["object"], f"{PIN}/prog", *map_args())
     elif state["object"] != config["object"]:
         # a new build of the program: load it beside the old one, on the
-        # same maps; the links below move to it one by one
+        # same maps; every link takes it below in one step
         bpftool("prog", "loadall", config["object"], f"{PIN}/next", *map_args())
         os.rename(f"{PIN}/prog", f"{PIN}/old")
         os.rename(f"{PIN}/next", f"{PIN}/prog")
-        replaced = f"{PIN}/old/{NAME}"
+        replaced = True
 
+    sync_own()
     networks = [ipaddress.ip_network(cidr, strict=False) for cidr in config["deny"]]
     added4, removed4 = sync_map(f"{MAPS}/deny4", {key_of(n) for n in networks if n.version == 4})
     added6, removed6 = sync_map(f"{MAPS}/deny6", {key_of(n) for n in networks if n.version == 6})
     # the allow sets follow the links' indexes of now: a link that was
     # made again has a new index, and its old entries go
     own = [(link, ipaddress.ip_network(cidr, strict=False)) for link, cidrs in config.get("allow", {}).items() if present(link) for cidr in cidrs]
-    sync_map(f"{MAPS}/allow4", {link_key_of(link, n) for link, n in own if n.version == 4})
-    sync_map(f"{MAPS}/allow6", {link_key_of(link, n) for link, n in own if n.version == 6})
+    # an exact host entry (value 1) passes ahead of the own-address rule
+    # (the far end of an edge border's self link); a range never does
+    sync_map(f"{MAPS}/allow4", {link_key_of(link, n) for link, n in own if n.version == 4}, host_entry)
+    sync_map(f"{MAPS}/allow6", {link_key_of(link, n) for link, n in own if n.version == 6}, host_entry)
     # the destination guard, and the inside links by their index of now
     guard = config.get("guard", {})
     guarded = [ipaddress.ip_network(cidr, strict=False) for cidr in guard.get("destinations", [])]
@@ -298,49 +512,94 @@ def apply(config):
     sync_map(f"{MAPS}/inside", {socket.if_nametoindex(link).to_bytes(4, sys.byteorder) for link in guard.get("links", []) if link not in config["links"] and present(link)})
 
     ours = prog_id(PROG)
-    old = prog_id(replaced) if replaced else None
     report = []
+    if replaced:
+        for link in pinned_links():
+            info = link_info(link)
+            # a link forced off its device (ifindex 0) takes no program
+            if info is not None and info[0] != ours and info[1]:
+                update_link(link, PROG)
+        drop_pins(f"{PIN}/old")
+    programs = tcx_ingress()
     for link in all_links(config):
-        if not present(link):
+        index = index_of(link)
+        if index is None:
             report.append(f"{link}: absent")
             continue
-        now = attached(link)
-        if ours not in now:
-            attach(PROG, link)
-            report.append(f"{link}: attached")
-        elif now[0] != ours:
-            # something got ahead of the filter: put it first again
-            detach(PROG, link)
-            attach(PROG, link)
+        info = link_info(link)
+        now = programs.get(link, [])
+        if info is not None and info[1] == index:
+            if info[0] != ours:
+                update_link(link, PROG)
+            if [prog for prog, _ in now[:1]] == [ours]:
+                report.append(f"{link}: first")
+                continue
+            # something got ahead of the filter: put it first again (a
+            # program is in one tcx position per link, so the old link
+            # goes first)
+            drop_link(link)
             report.append(f"{link}: moved to the front")
         else:
-            report.append(f"{link}: first")
-        if old is not None and old in attached(link):
-            detach(replaced, link)
-    for link in state["links"]:
-        if link not in all_links(config) and present(link) and ours in attached(link):
-            detach(PROG, link)
+            # no pin, or its link lost the device (a link made again, or
+            # one forced off). The program may still be on the link: by
+            # hand, or by a link whose pin went while something held it.
+            # A new link would then fail.
+            for prog, ident in now:
+                if prog == ours and ident:
+                    try:
+                        detach_link_id(ident)
+                    except OSError:
+                        # its last reference is gone: the kernel frees it
+                        # (deferred) in a moment
+                        pass
+                elif prog == ours:
+                    detach_prog(PROG, link)
+            deadline = time.monotonic() + 2
+            while any(prog == ours for prog, _ in now) and time.monotonic() < deadline:
+                time.sleep(0.05)
+                now = tcx_ingress().get(link, [])
+            report.append(f"{link}: attached")
+        create_link(link)
+    for link in pinned_links():
+        if link not in all_links(config):
+            drop_link(link)
             report.append(f"{link}: detached (left the config)")
-    if replaced:
-        for link in state["links"]:
-            if present(link) and old in attached(link):
-                detach(replaced, link)
-        drop_pins(f"{PIN}/old")
     with open(f"{STATE}/state.json.tmp", "w") as handle:
-        json.dump({"object": config["object"], "links": all_links(config)}, handle)
+        json.dump({"object": config["object"]}, handle)
     os.replace(f"{STATE}/state.json.tmp", f"{STATE}/state.json")
     print(f"clan-source-filter: deny sets +{added4 + added6} -{removed4 + removed6} ({len(networks)} entries); {len(guarded)} guarded destinations; " + "; ".join(report))
 
 
 def check(config):
+    """The filter is first on every configured link that exists, by its
+    own pinned link: a stat of each pin, its link's info and ONE bpftool
+    run for the order (DP-S5)."""
     ours = prog_id(PROG)
     if ours is None:
         print("clan-source-filter: the program is not loaded")
         return 1
-    missing = [link for link in all_links(config) if present(link) and (attached(link) or [None])[0] != ours]
+    programs = None
+    missing = []
+    for link in all_links(config):
+        index = index_of(link)
+        if index is None:
+            continue
+        if link_info(link) != (ours, index):
+            missing.append(link)
+            continue
+        if programs is None:
+            programs = tcx_ingress()
+        if [prog for prog, _ in programs.get(link, [])[:1]] != [ours]:
+            missing.append(link)
     if missing:
         print(f"clan-source-filter: not first on {', '.join(missing)}")
         return 1
+    # the host's addresses move (DHCP, a new link): the own-address maps
+    # follow at every full check; a failure here is no failed filter
+    try:
+        sync_own()
+    except (OSError, ValueError) as error:
+        print(f"clan-source-filter: own addresses not synced: {error}")
     return 0
 
 
@@ -354,25 +613,29 @@ def hits():
             address = ipaddress.ip_address(raw[4:4 + size])
             suffix = " guarded" if family.startswith("gdst") else ""
             print(f"{address}/{int.from_bytes(raw[:4], sys.byteorder)} {count}{suffix}")
-    done = bpftool("-j", "map", "dump", "pinned", f"{MAPS}/admitting")
-    for entry in json.loads(done.stdout or "[]"):
-        index = int.from_bytes(bytes(int(byte, 16) for byte in entry["key"]), sys.byteorder)
-        value = entry["value"]
-        count = int.from_bytes(bytes(int(byte, 16) for byte in value), sys.byteorder) if isinstance(value, list) else int(value)
-        try:
-            name = socket.if_indextoname(index)
-        except OSError:
-            name = f"ifindex {index}"
-        print(f"{name} {count} admit")
+    for table, suffix in (("admitting", "admit"), ("ownsrc", "own")):
+        done = bpftool("-j", "map", "dump", "pinned", f"{MAPS}/{table}")
+        for entry in json.loads(done.stdout or "[]"):
+            index = int.from_bytes(bytes(int(byte, 16) for byte in entry["key"]), sys.byteorder)
+            value = entry["value"]
+            count = int.from_bytes(bytes(int(byte, 16) for byte in value), sys.byteorder) if isinstance(value, list) else int(value)
+            try:
+                name = socket.if_indextoname(index)
+            except OSError:
+                name = f"ifindex {index}"
+            print(f"{name} {count} {suffix}")
 
 
 def main():
     if len(sys.argv) == 2 and sys.argv[1] == "hits":
         hits()
         return 0
-    if len(sys.argv) != 3 or sys.argv[1] not in ("apply", "check"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("apply", "check", "detach"):
         print(__doc__, file=sys.stderr)
         return 2
+    if sys.argv[1] == "detach":
+        locked(lambda: detach(PROG, sys.argv[2]))
+        return 0
     with open(sys.argv[2]) as handle:
         config = json.load(handle)
     if sys.argv[1] == "check":

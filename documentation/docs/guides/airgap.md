@@ -21,8 +21,10 @@ limited to the two contracts (D44):
 
 Consumers read committed files and published per-system outputs, so
 clanServices evaluation never fetches and never uses import-from-derivation.
-A clean-public-fetch proof and the publish-freshness gate (published manifest
-≡ fresh render, D40) are part of the artifact checks.
+The artifact flake checks that each committed Cilium manifest equals a
+fresh render and that the Cilium airgap set holds its images. The pinned
+versions are in the versions table of
+[Verified upstream facts](../reference/upstream-facts.md).
 
 Day-2 software — Envoy Gateway, cert-manager, Flux, external-dns, Sealed
 Secrets, CCMs — is **not** in the artifact flake. Pin and carry it in your

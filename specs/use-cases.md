@@ -14,8 +14,9 @@ that can be enforced:
 - WireGuard links between machines: one flat layer-3 network per clan
   (one fabric per clan).
 - Cilium native routing. No overlay inside the fabric.
-- Kubernetes Services announced by BGP. Public addresses owned by a
-  node are announced into the fabric for public Services.
+- Kubernetes Services announced by BGP. Public addresses reach a
+  cluster through `edge` borders; a public pool is no fabric space
+  (DP-K29).
 - IfState renders static networking. NetworkManager only in modes that
   need a desktop's ad hoc networking.
 - NixOS specialisations (modes) change what a machine is, by reboot.
@@ -39,7 +40,7 @@ It is not a raw throughput number.
 | Mode | A NixOS specialisation of a machine. Changed by reboot only. |
 | Zone | A segment behind a router (trusted, IoT, guest). Default deny between zones. |
 | Entry address | A public address that reaches a cluster by edge ECMP (`specs/edge-ecmp.md`). `routed`: the provider routes it to one border, which is its only way in. `floating`: a mover moves it between borders. `translated`: the home ISP prefix rewritten to a ULA pool. |
-| Floating address | A public address a provider can move between machines by an API call. A mover does that. |
+| Floating address | A public address a provider can move between machines by an API call. The `floating-ip` service does that. |
 | IPv6-mostly | The owner's meaning: avoid public IPv4 in a cloud wherever possible. Machines have a public IPv6 subnet; IPv4 only where nothing else works. |
 | Sender truth | A packet's source address proves which class of machine sent it. |
 | Efficient | See §1. |
@@ -148,6 +149,20 @@ owner decided its questions O1 to O5 on 2026-12-02 and the plan's P1 to
 P10 on 2026-12-03 (`specs/part2-plan.md` §4): the MSS clamp, host and
 container backends in a later round, no DelayOpen, one PR, host
 services, an `edge` service, `monitoring` and `floating-ip` built here.
+
+### 5.5 Review 2026-12-08
+
+The owner's answers to `specs/review-2026-12-08.md` §5, as they touch
+the use cases:
+
+- Cilium, its BGP and LB-IPAM objects and the guards are always
+  Nix-owned, applied by the `clusterInit` server; GitOps owns the
+  day-2 products only (R23, D43). This serves every cluster use case:
+  the values come from the inventory.
+- The default Kubernetes minor is 1.36 until a Cilium release lists
+  1.37; an unlisted minor is refused at evaluation (R10).
+- A cluster's fabric and public pools hold at most 1024 addresses per
+  family (R1, DP-F5): no tenant can tear down a fabric session.
 
 ## 6. Not in this repo's part 2
 

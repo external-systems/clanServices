@@ -28,14 +28,16 @@ The upstream facts behind the spec. Re-check these when versions move.
   [v1.20.3 certificate helper](https://github.com/cilium/cilium/blob/v1.20.3/install/kubernetes/cilium/templates/clustermesh-apiserver/_helpers.tpl)
   always includes `127.0.0.1` and `::1` for local etcd clients. The
   ClusterMesh data plane stays dual-stack (D10/D60).
-- **Cilium LB features:** LB IPAM allocates; Node IPAM, provider routing,
-  floating controllers, or BGP delivers. BGP announces only unset or
-  `io.cilium/bgp-control-plane` classes. Node IPAM's ETP-Local dummy-
-  Endpoints caveat affects only Cilium Gateway/Ingress, which are disabled.
-  Fabric-wide reachability of Node-IPAM Service addresses (via node-local
-  FRR) and `defaultLBServiceIPAM=nodeipam` are **project decisions**
-  (D41), not upstream defaults — upstream Node IPAM only fills a Service's
-  ingress status; delivery is a separate step.
+- **Cilium LB features:** LB IPAM allocates; BGP delivers. BGP announces
+  only unset or `io.cilium/bgp-control-plane` classes. The ETP-Local
+  dummy-Endpoints caveat affects only Cilium Gateway/Ingress, which are
+  disabled. This project runs LB IPAM only (`defaultLBServiceIPAM =
+  "lbipam"`, `nodeIPAM.enabled = false`, checked on the rendered
+  ConfigMap; T14 superseded D41). `allowFirstLastIPs: "No"` keeps a
+  pool's first and last address out of use (R38).
+- **Cilium and Kubernetes:** Cilium 1.20 lists Kubernetes 1.33 to 1.36
+  ([compatibility](https://docs.cilium.io/en/v1.20/network/kubernetes/compatibility/));
+  the services refuse a minor it does not list (R10).
 - **Cilium lifecycle:** the chart ships no `crds/` directory; the operator
   manages CRDs. Helm is the canonical install path. The `cilium` CLI's
   environment auto-detection is not the bootstrap mechanism.
@@ -67,15 +69,14 @@ The upstream facts behind the spec. Re-check these when versions move.
   choice — wg-quick adds them, the clan renderer does not), which is why
   an external-transit 0.0.0.0/0 + ::/0 may sit in the crypto ACL while the
   RIB/FIB carries no default route.
-- **GitOps handoff:** Flux prune touches only its own inventory; SSA
-  bootstrap avoids client-side/server-side ownership friction. Argo uses
-  resource tracking. HelmRelease adoption without Helm release storage is
-  impossible.
+- **Server-side apply:** `--force-conflicts` takes a field back from
+  another field manager, which is how the bundle writer repairs a hand
+  edit; an apply that changes nothing writes nothing.
 - **Kubenix:** chart inflation at update time; typed-tree patching in
   clanServices without IFD.
 - **Kubernetes:** aggregated `view` excludes Secrets; external CCM uses the
   uninitialized-taint flow; kubelet may lag apiserver by three minors.
 - **RKE2:** `profile: cis`, PSA restricted, and host prerequisites.
-- **hcloud-ip-floater:** reference for floating-IP movers; upstream is
-  effectively unmaintained, so fork rather than depend.
+- **hcloud-ip-floater:** the reference the `floating-ip` service
+  replaced; upstream is effectively unmaintained.
 - **go-httpbin:** the standard airgapped HTTP VM workload.

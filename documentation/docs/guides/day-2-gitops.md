@@ -5,61 +5,22 @@ by your GitOps repos, never clan-rendered (D39). This page collects the
 recipes. Each assumes the bootstrap bundle has run (D40) and your GitOps
 controller of choice is installed by you.
 
-## Take over the Cilium bundle
+## What stays Nix-owned
 
-Copy the bootstrap bundle
-(`/etc/clan-bootstrap/<instance>/bundle.yaml` on the `clusterInit`
-machine) into your GitOps repo: it is the identical rendered manifest
-set. A publish command is planned. Adopt it; the first reconcile is a no-op by
-construction (identical bytes, one Nix source). Upgrades afterwards flow
-pkgs bump → rebuild → republish → GitOps applies.
+Cilium, its BGP and LB-IPAM objects, the clan CoreDNS and the guards are
+always Nix-owned (D43). The `clusterInit` server applies them and repairs
+them every 5 minutes; there is no handoff and no option that hands them
+away. So in your GitOps repo:
 
-### With Flux
-
-Point a Kustomization with prune on at the published set:
-
-```yaml
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: cilium-bootstrap
-  namespace: flux-system
-spec:
-  interval: 10m
-  path: ./clusters/prod/bootstrap
-  prune: true
-  sourceRef:
-    kind: GitRepository
-    name: fleet
-```
-
-Flux prune garbage-collects only the Kustomization's own
-`.status.inventory`, so adopting the pre-applied objects is safe.
-
-### The off-ramp
-
-Once your GitOps owns the set, stop the bootstrap oneshot from re-applying
-on every boot and deploy: set `bootstrap.apply = false` on the cluster
-instance. The bundle file stays at `/etc/clan-bootstrap/<instance>/bundle.yaml`
-for reference; the systemd unit is removed, so the host neither applies nor
-prunes anything after the handoff. Until then the unit prunes only objects
-labelled `clan.lol/cluster=<instance>` that it applied itself.
-
-### With Argo CD
-
-Adopt by resource tracking: apply the published set through an Application
-whose source is the same directory; Argo labels/annotates the existing
-objects with its tracking metadata and takes ownership without recreating
-them.
-
-### HelmRelease variant
-
-HelmRelease adoption of the bootstrap bundle is impossible — there is no
-helm release storage to adopt. If you want HelmRelease ownership of Cilium,
-bootstrap with plain `helm install` from the pinned chart yourself (the
-Flux-maintainer-recommended pattern), then manage upgrades with a
-HelmRelease. Do not use the `cilium` CLI: its environment-autodetected
-values and cert-generation mode skew make parity fragile (D40).
+- Do not copy, adopt or patch an object labelled
+  `clan.lol/cluster=<instance>` (the bundle's label). The writer puts it
+  back within one repair tick, and every server's guards unit reports a
+  Cilium difference as `CILIUM DRIFT`.
+- Change Cilium, a pool, a mesh peer or a guard in the inventory, then
+  deploy (the `clusterInit` server last). See
+  [GitOps](../architecture/gitops.md) and [Upgrades](upgrades.md).
+- Your own network policies are yours: the guards are the only
+  clan-rendered ones (D1).
 
 ## Envoy Gateway
 
@@ -71,14 +32,14 @@ GitOps repo with the pinned chart of your choice, then:
   machines with `externalTrafficPolicy: Local` (the EG default). ETP Local
   is safe with LB IPAM: real backends produce real EndpointSlices, and the
   Cilium dummy-Endpoints caveat only affects Cilium's own Gateway/Ingress,
-  which stay disabled (D1/D41).
-- Draw addresses through pools: pin `io.cilium/bgp-control-plane` for every
-  explicit pool draw so it bypasses the classless Node-IPAM default. The
-  class selects LB-IPAM allocation; only `node-bgp` and `shared-bgp` pools
-  are selected for BGP announcement. Add pool-label selectors or explicit
-  `lbipam.cilium.io/ips` projections, on the EnvoyProxy `envoyService`
-  labels/annotations — never annotate the controller-managed Service
-  directly.
+  which stay disabled (D1). The backend pods need the label
+  `clan.lol/outside=allow` to take traffic from outside the cluster.
+- Draw addresses through pools: put the label `clan.lol/pool: <pool>`
+  and the class `io.cilium/bgp-control-plane` on the EnvoyProxy
+  `envoyService` (labels and `loadBalancerClass`), never on the
+  controller-managed Service directly. A Service that names no pool gets
+  no address (DP-K21). A requested address (`lbipam.cilium.io/ips`) must
+  lie in the named pool.
 - Keep **one proxy implementation per IP:port**. SNI demuxes TCP/443
   (terminate, passthrough, mTLS) on one address, but QUIC terminate and QUIC
   passthrough never share an address — raw UDP has no demux key. Give a
@@ -139,15 +100,12 @@ cloud API with a credential you give them. They do not need the CCM.
   delete it, and nodes get no instance-type label. `region` and `zone`
   set the topology labels.
 
-## Floating-IP movers
+## Floating addresses
 
-Floating pools (D8) need a runtime controller that moves the address to one
-machine at a time. The reference implementation is the
-hcloud-ip-floater pattern — but the upstream project is effectively
-unmaintained (last non-dependabot commit 2023), so treat it as a **fork
-reference only**: fork it, pin it, own it. Clan asserts pool shape and
-candidate coverage; failover timing is the controller's contract, including
-its blackhole window.
+A floating address is not a pool and not day-2: it is an `edge` entry
+moved between borders by the `floating-ip` clan service (D8, DP-K22).
+See [floating-ip](../services/floating-ip.md) and
+[edge](../services/edge.md).
 
 ## Ingress is yours to pick
 

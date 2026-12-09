@@ -137,6 +137,7 @@ in {
         vrf = (links base.b1).edge.link;
         self = (links base.b1) ? "eo-self" && (links base.b1) ? "ei-self";
         selfInVrf = (links base.b1)."eo-self".link.master;
+        stage = (links base.b1)."eo-stage".link;
         tunnelsOut = builtins.length (builtins.filter (lib.hasPrefix "eo-") (builtins.attrNames (links base.b1)));
       };
       b2 = {
@@ -158,8 +159,13 @@ in {
         };
         self = true;
         selfInVrf = "edge";
-        # eo-hold, eo-self and the tunnel to n3
-        tunnelsOut = 3;
+        stage = {
+          kind = "dummy";
+          state = "up";
+          master = "edge";
+        };
+        # eo-hold, eo-stage, eo-self and the tunnel to n3
+        tunnelsOut = 4;
       };
       b2 = {
         self = false;
@@ -191,7 +197,7 @@ in {
   test_export = {
     expr = {
       b1 = {
-        inherit ((exported "b1").edge) border uplink;
+        inherit ((exported "b1").edge) border uplink gateway4 gateway6;
         ciliumLinks = builtins.length (exported "b1").edge.ciliumLinks;
         self = lib.elem "ei-self" (exported "b1").edge.ciliumLinks;
       };
@@ -207,6 +213,8 @@ in {
       b1 = {
         border = true;
         uplink = "uplink";
+        gateway4 = "203.0.113.1";
+        gateway6 = "2001:db8:1::1";
         self = true;
         # the self link, and the tunnel to the other border
         ciliumLinks = 2;
@@ -445,10 +453,17 @@ in {
   test_frr = let
     b1 = base.b1.services.frr.config;
     n3 = base.n3.services.frr.config;
+    count = needle: needle2: config: builtins.length (builtins.filter (line: lib.hasInfix needle line && lib.hasInfix needle2 line) (lib.splitString "\n" config));
   in {
     expr = {
-      vrf = has " vrf edge\n" b1 && has "redistribute connected route-map EDGE-OUT4" b1;
-      bfd = lib.length (lib.splitString " bfd\n" b1) > 4;
+      vrf = has " vrf edge\n" b1 && has "redistribute connected route-map EDGE-ANCHOR4" b1 && has "redistribute connected route-map EDGE-ANCHOR6" b1;
+      # R30: one session and one BFD session per edge tunnel, on its IPv4
+      # addresses, active in both families (n3: a tunnel to b1 and b2)
+      v6Sessions = count "neighbor fd00:250:" "" b1 + count "neighbor fd00:250:" "" n3;
+      bfd = count "neighbor 10.250." " bfd" n3;
+      activate = count "neighbor 10.250." " activate" n3;
+      # DP-F24: an anchor on the stage link goes out with a longer AS path
+      staged = has "match interface eo-stage\n set as-path prepend " b1;
       # 16 addresses of `fixed` and one of `web`
       limit4 = has "maximum-prefix 17 restart 1" b1;
       limit6 = has "maximum-prefix 512 restart 1" b1;
@@ -458,7 +473,10 @@ in {
     };
     expected = {
       vrf = true;
-      bfd = true;
+      v6Sessions = 0;
+      bfd = 2;
+      activate = 4;
+      staged = true;
       limit4 = true;
       limit6 = true;
       local = true;
@@ -597,6 +615,61 @@ in {
       anchorClean = false;
       tables = [true true];
       anchors = [true true];
+    };
+  };
+
+  # R16 (the fleet check `edge-entry-public-pool`): an entry and the
+  # public pool of its backends' cluster agree, both ways.
+  test_fleetPublicPool = let
+    fleet = import ../../../lib/kube-cluster/fleet-checks.nix {inherit lib;};
+    check = exports: (fleet.mkFleetChecks clanLib exports).edge-entry-public-pool;
+    edgeOf = entries: {
+      schemaVersion = 1;
+      border = true;
+      ciliumLinks = ["ei-self"];
+      entries.web.addresses = entries;
+    };
+    clusterOf = pools: {
+      schemaVersion = 1;
+      name = "c1";
+      pools =
+        lib.mapAttrs (_: blocks: {
+          inherit blocks;
+          public = true;
+        })
+        pools;
+    };
+    tree = entries: pools: {
+      "edge:e1:border:b1".edge = edgeOf entries;
+      "k3s:c1:server:b1".kube_cluster = clusterOf pools;
+    };
+    agree = check (tree ["203.0.113.16/28" "2001:db8:5::100/120"] {public = ["203.0.113.16/28" "2001:db8:5::100/120"];});
+    noPool = check (tree ["203.0.113.16/28"] {});
+    noEntry = check (tree ["203.0.113.16/28"] {
+      public = ["203.0.113.16/28"];
+      other = ["198.51.100.0/28"];
+    });
+    # an entry in a cluster where no backend of the instance is a member
+    elsewhere = check {
+      "edge:e1:border:b1".edge = edgeOf ["203.0.113.16/28"];
+      "k3s:c1:server:n9".kube_cluster = clusterOf {public = ["203.0.113.16/28"];};
+    };
+  in {
+    expr = {
+      agree = agree.assertion;
+      noPool = noPool.assertion;
+      noPoolNamed = has "edge/e1 entry 203.0.113.16/28 lies in no public pool" noPool.message;
+      noEntry = noEntry.assertion;
+      noEntryNamed = has "k3s/c1 public pool block 198.51.100.0/28 lies in no entry" noEntry.message;
+      elsewhere = elsewhere.assertion;
+    };
+    expected = {
+      agree = true;
+      noPool = false;
+      noPoolNamed = true;
+      noEntry = false;
+      noEntryNamed = true;
+      elsewhere = false;
     };
   };
 

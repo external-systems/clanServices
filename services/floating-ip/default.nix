@@ -14,6 +14,32 @@
 # when it holds the entry (`edge-entry hold`, `release`).
 {clanLib, ...}: {lib, ...}: let
   inherit (lib) mkOption types;
+  cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
+  isV6 = lib.hasInfix ":";
+  addressOf = prefix: builtins.head (lib.splitString "/" prefix);
+  # What a built-in provider needs, and the share of the provider's own
+  # limit an instance spends (specs/floating-ip.md §7): Hetzner Cloud
+  # 3600 requests an hour per project; Robot 100 reads and 50 switches
+  # an hour per account, and a switch of 90 to 110 s (limit L11).
+  providerDefaults = {
+    hcloud = {
+      timeout = 30;
+      readsPerHour = 1200;
+      movesPerHour = 120;
+    };
+    hrobot = {
+      timeout = 150;
+      readsPerHour = 60;
+      movesPerHour = 20;
+    };
+    command = {
+      timeout = 30;
+      readsPerHour = 600;
+      movesPerHour = 60;
+    };
+  };
+  # Robot's switch takes up to 110 s: a move must be allowed well over it
+  robotTimeout = 130;
 in {
   _class = "clan.service";
   manifest = {
@@ -36,8 +62,9 @@ in {
           description = "The `floating` entry of the machine's edge instance that this address is.";
         };
         addresses = mkOption {
-          type = types.listOf types.str;
-          description = "What the provider is asked about and moves: the floating addresses, as the provider names them (an IPv4 address, an address of the IPv6 /64).";
+          type = types.nullOr (types.listOf types.str);
+          default = null;
+          description = "What the provider is asked about and moves: the floating addresses, as the provider names them (an IPv4 address, an address of the IPv6 /64). Null: the first address of each of the entry's prefixes (one per IPv6 /64), as Hetzner Cloud and Robot name a floating IP or failover subnet. Each address lies in the entry (eval error otherwise).";
         };
         target = mkOption {
           type = types.str;
@@ -67,9 +94,19 @@ in {
             description = "Credential files handed to the provider (systemd `LoadCredential`), by name. Null: a clan var of the instance, asked for once (hcloud: `token`; hrobot: `user`, `password`).";
           };
           timeout = mkOption {
-            type = types.ints.between 5 600;
-            default = 30;
-            description = "Seconds one provider call may take; then the decider kills it and the address stays. Hetzner Robot needs more than 110 (limit L11).";
+            type = types.nullOr (types.ints.between 5 600);
+            default = null;
+            description = "Seconds one provider call may take; then the decider kills it and the address stays. A failing move is retried no sooner. Null: 30, and 150 for `hrobot`, whose switch takes up to 110 s (limit L11; below ${toString robotTimeout} is an eval error).";
+          };
+          readsPerHour = mkOption {
+            type = types.nullOr types.ints.positive;
+            default = null;
+            description = "The instance's own budget of provider reads an hour, all candidates together (each candidate gets its share); a read over it is not made and the address stays. Null: 1200 for `hcloud` (of 3600 a project), 60 for `hrobot` (of 100 an account), 600 for a `command`.";
+          };
+          movesPerHour = mkOption {
+            type = types.nullOr types.ints.positive;
+            default = null;
+            description = "The instance's own budget of provider moves an hour, all candidates together. Null: 120 for `hcloud`, 20 for `hrobot` (of 50 an account), 60 for a `command`.";
           };
         };
         lease = {
@@ -112,7 +149,7 @@ in {
         kubeconfig = mkOption {
           type = types.nullOr types.str;
           default = null;
-          description = "The node's kubelet kubeconfig. Null: the k3s or rke2 one of this machine.";
+          description = "A kubeconfig with the node's identity that embeds its certificates and key. Null: the k3s or rke2 kubelet kubeconfig of this machine and the files it names. The decider gets them as systemd credentials (it runs as a dynamic user).";
         };
       };
     };
@@ -139,6 +176,42 @@ in {
         if ownEdge == []
         then null
         else (builtins.head ownEdge).entries.${settings.entry} or null;
+      kind =
+        if settings.provider.command != null
+        then "command"
+        else settings.provider.kind;
+      pick = name:
+        if settings.provider.${name} != null
+        then settings.provider.${name}
+        else providerDefaults.${kind}.${name};
+      timeout = pick "timeout";
+      # this candidate's share of the instance's budget
+      share = name: lib.max 1 ((pick name) / builtins.length candidates);
+      # the entry's prefixes, as the provider names them: one address
+      # each, one per IPv6 /64
+      prefixes =
+        if entry == null
+        then []
+        else entry.addresses;
+      v4Prefixes = builtins.filter (prefix: !(isV6 prefix)) prefixes;
+      v6Prefixes = builtins.filter isV6 prefixes;
+      net64 = prefix: "${addressOf prefix}/64";
+      onePer64 = lib.foldl' (kept: prefix:
+        if lib.any (other: cidr.overlap (net64 other) prefix) kept
+        then kept
+        else kept ++ [prefix]) []
+      v6Prefixes;
+      addresses =
+        if settings.addresses != null
+        then settings.addresses
+        else map (prefix: cidr.v4ToString (cidr.parse prefix).start) v4Prefixes ++ map (prefix: cidr.v6ToString (cidr.parse prefix).start) onePer64;
+      inEntry = address:
+        if isV6 address
+        then lib.any (prefix: cidr.overlap "${address}/64" prefix) v6Prefixes
+        else lib.any (prefix: cidr.contains prefix "${address}/32") v4Prefixes;
+      outside = builtins.filter (address: !(inEntry address)) addresses;
+      # the holder's own reads: one per address every `verifyEvery`
+      verifyReads = builtins.length addresses * ((3600 + settings.verifyEvery - 1) / settings.verifyEvery);
       tokenGenerator = "floating-ip-${instanceName}-credentials";
       credentialNames =
         if settings.provider.kind == "hcloud"
@@ -166,16 +239,43 @@ in {
           exec ${lib.getExe providers} ${settings.provider.kind} "$@"
         '';
         decider = program "floating-ip-decider" ./floating_ip/decider.py;
-        kubeconfig =
+        unitName = "floating-ip-${instanceName}";
+        # The node's identity, as credentials of the unit: the kubelet's
+        # files are root's own, the decider is a dynamic user.
+        agentDir =
+          if config.services.k3s.enable or false
+          then "/var/lib/rancher/k3s/agent"
+          else "/var/lib/rancher/rke2/agent";
+        kubeFiles =
           if settings.kubeconfig != null
-          then settings.kubeconfig
-          else if config.services.k3s.enable or false
-          then "/var/lib/rancher/k3s/agent/kubelet.kubeconfig"
-          else "/var/lib/rancher/rke2/agent/kubelet.kubeconfig";
+          then {inherit (settings) kubeconfig;}
+          else {
+            kubeconfig = "${agentDir}/kubelet.kubeconfig";
+            kube-cert = "${agentDir}/client-kubelet.crt";
+            kube-key = "${agentDir}/client-kubelet.key";
+            kube-ca = "${agentDir}/server-ca.crt";
+          };
+        # kubectl's flag for each file (a flag overrides the path the
+        # kubeconfig names)
+        kubeFlags =
+          {kubeconfig = "kubeconfig";}
+          // lib.optionalAttrs (settings.kubeconfig == null) {
+            client-certificate = "kube-cert";
+            client-key = "kube-key";
+            certificate-authority = "kube-ca";
+          };
+        gateways =
+          lib.optional (v4Prefixes != [] && ownEdge != [] && (builtins.head ownEdge).gateway4 != null) (builtins.head ownEdge).gateway4
+          ++ lib.optional (v6Prefixes != [] && ownEdge != [] && (builtins.head ownEdge).gateway6 != null) (builtins.head ownEdge).gateway6;
         configFile = pkgs.writeText "floating-ip-${instanceName}.json" (builtins.toJSON {
           instance = instanceName;
           node = machine.name;
-          inherit (settings) target addresses entry;
+          inherit addresses gateways;
+          inherit (settings) target entry;
+          uplink =
+            if ownEdge == []
+            then null
+            else (builtins.head ownEdge).uplink;
           entry_prefixes =
             if entry == null
             then []
@@ -186,11 +286,17 @@ in {
             if entry == null
             then []
             else entry.anchors;
-          provider =
-            if settings.provider.command != null
-            then settings.provider.command
-            else [(lib.getExe builtIn)];
+          provider = {
+            command =
+              if settings.provider.command != null
+              then settings.provider.command
+              else [(lib.getExe builtIn)];
+            inherit timeout;
+            reads_per_hour = share "readsPerHour";
+            moves_per_hour = share "movesPerHour";
+          };
           hold = ["edge-entry" "hold" settings.entry];
+          stage = ["edge-entry" "stage" settings.entry];
           release = ["edge-entry" "release" settings.entry];
           lease = {
             namespace = "kube-system";
@@ -198,12 +304,11 @@ in {
             inherit (settings.lease) duration tick;
             renew_deadline = settings.lease.renewDeadline;
           };
-          provider_timeout = settings.provider.timeout;
           verify_every = settings.verifyEvery;
           release_after = settings.releaseAfter;
           healthy_for = settings.healthyFor;
           takeover_grace = settings.takeoverGrace;
-          inherit kubeconfig;
+          kube_credentials = kubeFlags;
         });
         credentialFiles =
           if settings.provider.credentials != null
@@ -233,8 +338,21 @@ in {
             message = "floating-ip/${instanceName}: 'lease.renewDeadline' must be below 'lease.duration': a holder must stop acting before another may take over";
           }
           {
-            assertion = settings.addresses != [];
+            assertion = addresses != [];
             message = "floating-ip/${instanceName}: 'addresses' is empty";
+          }
+          {
+            # R16: the floating address is the entry the border steers
+            assertion = entry == null || outside == [];
+            message = "floating-ip/${instanceName}: ${lib.concatStringsSep ", " outside} lies outside the entry '${settings.entry}' (${lib.concatStringsSep ", " prefixes}): the provider would move an address no border steers. An IPv4 address lies in an entry prefix, an IPv6 address's /64 overlaps one";
+          }
+          {
+            assertion = kind != "hrobot" || timeout >= robotTimeout;
+            message = "floating-ip/${instanceName}: 'provider.timeout' is ${toString timeout} s; a Hetzner Robot switch takes up to 110 s (limit L11): set at least ${toString robotTimeout}";
+          }
+          {
+            assertion = verifyReads <= share "readsPerHour";
+            message = "floating-ip/${instanceName}: the holder's own reads (${toString verifyReads} an hour: ${toString (builtins.length addresses)} address(es) every ${toString settings.verifyEvery} s) exceed a candidate's share of 'provider.readsPerHour' (${toString (share "readsPerHour")}): raise 'verifyEvery'";
           }
         ];
 
@@ -254,21 +372,74 @@ in {
 
         environment.systemPackages = [builtIn];
 
-        systemd.services."floating-ip-${instanceName}" = {
+        # R34: the decider and its provider run as a dynamic user that
+        # holds the node's identity and the provider's credentials as
+        # unit credentials (readable by it alone), with CAP_NET_ADMIN for
+        # the anchor (`edge-entry`) and CAP_NET_RAW for the probe of the
+        # uplink's gateway, and nothing else.
+        systemd.services.${unitName} = {
           description = "floating-ip ${instanceName}: the decider (DP-K22)";
           wantedBy = ["multi-user.target"];
           after = ["network-online.target" "frr.service"];
           wants = ["network-online.target"];
-          path = [pkgs.kubectl pkgs.iproute2 "/run/current-system/sw"];
-          environment = lib.optionalAttrs (settings.provider.endpoint != null) {FLOATING_IP_ENDPOINT = settings.provider.endpoint;};
+          path = [pkgs.kubectl pkgs.iproute2 pkgs.iputils "/run/current-system/sw"];
+          environment =
+            {HOME = "/run/${unitName}";}
+            // lib.optionalAttrs (settings.provider.endpoint != null) {FLOATING_IP_ENDPOINT = settings.provider.endpoint;};
           restartTriggers = [configFile];
           serviceConfig = {
             ExecStart = "${lib.getExe decider} ${configFile}";
-            LoadCredential = lib.mapAttrsToList (name: path: "${name}:${path}") (lib.optionalAttrs (settings.provider.command == null || settings.provider.credentials != null) credentialFiles);
+            LoadCredential =
+              lib.mapAttrsToList (name: path: "${name}:${path}") kubeFiles
+              ++ lib.mapAttrsToList (name: path: "${name}:${path}") (lib.optionalAttrs (settings.provider.command == null || settings.provider.credentials != null) credentialFiles);
             Restart = "always";
             RestartSec = 5;
+            DynamicUser = true;
+            # vtysh: FRR's health and drain
+            SupplementaryGroups = ["frrvty"];
+            RuntimeDirectory = unitName;
+            AmbientCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
+            CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectKernelLogs = true;
+            ProtectControlGroups = true;
+            ProtectClock = true;
+            ProtectHostname = true;
+            ProtectProc = "invisible";
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            RemoveIPC = true;
+            UMask = "0077";
+            RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK"];
+            SystemCallArchitectures = "native";
+            SystemCallFilter = ["@system-service"];
+            SystemCallErrorNumber = "EPERM";
           };
           unitConfig.StartLimitIntervalSec = 0;
+        };
+        # The kubelet's certificate is copied at the decider's start: a
+        # new one (k3s and rke2 renew it when they start) restarts it.
+        systemd.paths."${unitName}-identity" = lib.mkIf (settings.kubeconfig == null) {
+          description = "floating-ip ${instanceName}: the node's identity changed";
+          wantedBy = ["multi-user.target"];
+          pathConfig = {
+            PathChanged = [kubeFiles.kube-cert kubeFiles.kube-key kubeFiles.kube-ca];
+            Unit = "${unitName}-identity.service";
+          };
+        };
+        systemd.services."${unitName}-identity" = lib.mkIf (settings.kubeconfig == null) {
+          description = "floating-ip ${instanceName}: restart the decider with the node's new identity";
+          serviceConfig.Type = "oneshot";
+          script = "${pkgs.systemd}/bin/systemctl try-restart ${unitName}.service";
         };
       };
     };

@@ -13,6 +13,7 @@
 {
   lib,
   inputs,
+  nodes,
   ...
 }: let
   distro = "k3s";
@@ -126,9 +127,12 @@
       type = "ipv4";
       server = null;
     };
-    # the provider's routing: the whole entry follows the address
-    route_hook = "ip route replace ${entry4} via {via} dev eth1";
+    # the provider's routing: the whole entry follows the address, and
+    # an entry source is taken from the holder's MAC only
+    route_hook = "/etc/mock/route-hook {via}";
   };
+  # beta's reply table of the entry
+  replyTable = (lib.findFirst (rule: (rule.priority or 0) == 950 && (rule.from or null) == entry4) null nodes.beta.networking.ifstate.settings.routing.rules).table;
 in {
   name = "floating-ip";
 
@@ -292,9 +296,35 @@ in {
         memorySize = 1024;
       };
       networking.firewall.enable = false;
+      networking.nftables.enable = true;
       boot.kernel.sysctl."net.ipv4.conf.all.forwarding" = 1;
       environment.systemPackages = [pkgs.curl pkgs.jq pkgs.python3];
       environment.etc."mock/state.json".text = mockState;
+      # route-hook <via>: route the entry to the holder and drop an entry
+      # source from any other MAC (the provider's anti-spoofing)
+      environment.etc."mock/route-hook".source = lib.getExe (pkgs.writeShellApplication {
+        name = "route-hook";
+        runtimeInputs = [pkgs.iproute2 pkgs.nftables];
+        text = ''
+          via=$1
+          case "$via" in
+            ${underlay.alpha}) mac=${mac.alpha} ;;
+            ${underlay.beta}) mac=${mac.beta} ;;
+            *) echo "route-hook: no server at $via" >&2; exit 1 ;;
+          esac
+          ip route replace ${entry4} via "$via" dev eth1
+          nft -f - <<EOF
+          table inet spoof
+          delete table inet spoof
+          table inet spoof {
+            chain pre {
+              type filter hook prerouting priority -10; policy accept;
+              iifname "eth1" ip saddr ${entry4} ether saddr != $mac counter drop comment "spoofed entry"
+            }
+          }
+          EOF
+        '';
+      });
       systemd.services.mock-provider = {
         description = "The mock of the provider's API";
         wantedBy = ["multi-user.target"];
@@ -315,11 +345,15 @@ in {
     NODE = {server: name for name, server in TARGET.items()}
     UNIT = "floating-ip-web-ip.service"
     MOCK = "http://127.0.0.1:${toString mockPort}"
+    REPLY_TABLE = ${toString replyTable}
     nodes = {"alpha": alpha, "beta": beta}
+
+    def mock_log():
+        return json.loads(provider.succeed(f"curl -s {MOCK}/_log"))
 
     def moves():
         """Every move the provider did: [node, ...] in order."""
-        return [NODE[str(move["server"])] for move in json.loads(provider.succeed(f"curl -s {MOCK}/_log"))["moves"]]
+        return [NODE[str(move["server"])] for move in mock_log()["moves"]]
 
     def mock(**settings):
         provider.succeed(f"curl -s -X POST -d '{json.dumps(settings)}' {MOCK}/_control >/dev/null")
@@ -428,11 +462,33 @@ in {
             got = seconds_until(alpha, f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o jsonpath='{{.data.holderIdentity}}' | grep -x beta", limit=90)
             time.sleep(15)
             verdict("F30 with the provider down nothing moves, whoever holds the Lease", moves() == before and "beta" not in holds(), f"lease to beta after {got} s; moves {moves()}; held by {holds()}; lease {lease()}")
-            mock(down=False)
+            # the provider back, with a switch that takes 20 s: the
+            # requests are counted through the move
+            mock(down=False, move_delay=20)
+            loop_start("move", 90)
+            provider.wait_until_succeeds(f"curl -s {MOCK}/_log | jq -e '.pending > 0' >/dev/null", timeout=90)
+            observe("while the provider switches: beta's reply table of the entry, and who announces it", beta, f"ip route show table {REPLY_TABLE}; edge-entry status web")
             took = placed_on("beta", 120)
             control("F20/F30 with the provider back the address moves to the healthy candidate", took is not None and moves() == before + ["beta"], f"after {took} s; moves {moves()}; lease {lease()}; held by {holds()}")
             fact("F31 one border holds the entry after the move", holds() == ["beta"], f"{holds()}")
+            # alpha is healthy again at once: beta, an agent, reaches the
+            # one API server over alpha's fabric routes, which its peers
+            # keep only for the stale-path time (60 s); a longer outage
+            # would cut beta's Lease renewals, not judge the decider
             alpha.succeed("systemctl start frr.service")
+            total, failed, _ = loop_result("move")
+            mock(move_delay=0)
+            switch = mock_log()["moves"][-1]
+            rows = [line.split() for line in provider.succeed("cat /tmp/move.log").splitlines() if line.strip()]
+            pending = [result for when, result in rows if switch["asked"] <= float(when) < switch["t"]]
+            fails = [float(when) for when, result in rows if result == "fail"]
+            settled = [result for when, result in rows if float(when) > switch["t"] + 5.0]
+            print(f"F33 while the provider switched ({round(switch['t'] - switch['asked'], 1)} s): {pending.count('fail')} of {len(pending)} requests failed")
+            fact(
+                "F33 within five seconds of the provider's switch every request is served again",
+                settled != [] and all(result == "ok" for result in settled),
+                f"{failed} of {total} failed, the last {round(fails[-1] - switch['t'], 1) if fails else '-'} s after the switch; {len(settled)} requests later, {settled.count('fail')} failed",
+            )
             alpha.wait_until_succeeds("vtysh -c 'show bgp vrf edge summary json' | jq -e '[.ipv4Unicast.peers[]] | all(.state == \"Established\")'", timeout=180)
             time.sleep(25)
             fact("F32 the old holder, healthy again, takes nothing back", moves() == before + ["beta"] and lease() == ("beta", "beta") and holds() == ["beta"], f"moves {moves()}; lease {lease()}; held by {holds()}")

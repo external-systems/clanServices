@@ -2,9 +2,12 @@
 
 ## Version policy: last three minors (D34)
 
-The artifact flake packages the **last three Kubernetes minors per distro**,
-latest patch each. Pins are release tags only; there are no locked-HEAD
-constructors. Kubernetes minor parity across distros is enforced per minor.
+The artifact flake (org-pkgs) packages the **last three Kubernetes minors
+per distro**. Pins are release tags only; there are no locked-HEAD
+constructors. Kubernetes minor parity across distros is enforced per
+minor. Today's pins and their exact patches are in the versions table of
+[Verified upstream facts](../reference/upstream-facts.md); a pin can
+trail the newest upstream patch until pkgs bumps it.
 
 ## Upgrade cadence
 
@@ -16,11 +19,12 @@ waiting on packaging.
 
 ## Support window
 
-Planned: an evaluation **warning** (not a failure) when a pinned Kubernetes
-minor is ahead of the support matrix of the pinned Cilium. Today you
-check that your component versions line up before upgrading the
-fleet. Day-2 components (Envoy Gateway and friends) carry their own
-matrices in your GitOps repos.
+The default Kubernetes minor is **1.36**: the newest minor the pinned
+Cilium (1.20, which lists 1.33 to 1.36) supports. A minor the pinned
+Cilium does not list is refused at evaluation (R10); a default moves to
+a newer minor only when a Cilium release lists it. Day-2 components
+(Envoy Gateway and friends) carry their own matrices in your GitOps
+repos.
 
 ## What upgrades are safe
 
@@ -29,13 +33,11 @@ matrices in your GitOps repos.
   image updates publish independently; clanServices needs only a deliberate
   `nix flake update org-pkgs` lock refresh (then `sync-locks` in the same
   commit), not parallel packaging edits (D62, D66).
-- **Cilium upgrades after handoff.** pkgs bump → rebuild → republish →
-  GitOps applies (D40). Before the handoff the clusterInit server's
-  bootstrap unit re-applies the bundle on every deploy that changes it
-  and prunes its own objects that left it; post adoption
-  (`bootstrap.apply = false`) your GitOps owns the bundle's lifecycle (a
-  publish-freshness CI gate is planned).
-- **Cilium patch upgrades before handoff (D80).** pkgs ships
+- **Cilium is always upgraded from Nix (D43).** pkgs bump, `nix flake
+  update org-pkgs`, deploy. The clusterInit server's bootstrap unit
+  applies the bundle on every deploy that changes it and prunes its own
+  objects that left it. No GitOps tool takes Cilium over.
+- **Cilium patch upgrades (D80).** pkgs ships
   several Cilium releases side by side. Set `cilium.version` on the
   instance (one of `lib.cilium.versions`; the default is the newest), then
   deploy **every machine except the clusterInit server first**, and the
@@ -60,15 +62,21 @@ matrices in your GitOps repos.
 ## The bundle writer
 
 - **Writer down** (the clusterInit server is off or broken): no bundle
-  change reaches the cluster until it is back. The guards hold: every
-  other server restores a deleted guard from the copy in
-  `kube-system/clan-guards` and proves the guards every 5 minutes.
+  change reaches the cluster and no drift is repaired until it is back.
+  The guards hold: every other server restores a deleted or edited
+  guard from the copy in `kube-system/clan-guards`, proves the guards and
+  reports Cilium drift every 5 minutes.
 - **Writer lost for good**: move `clusterInit = true` to another server
   and deploy every server, that one last.
+    - If the old writer still runs, deploy it first: its units stop and
+      release the writer Lease. Otherwise the new writer says
+      `WRITER CONFLICT` and waits until the Lease expires (15 minutes).
     - Pick a server that is a Ready etcd member now
       (`kubectl get nodes` shows it Ready with the `etcd` role). It keeps
       its etcd data and stays a member: `cluster-init` and a missing
-      `server:` are ignored once data exists.
+      `server:` are ignored once data exists. Every server writes the
+      started mark after a good start (R8), so its init guard lets it
+      start.
     - Never pick a server whose join failed. A failed join leaves
       `server/db/etcd` behind; with that directory and no `server:` the
       distro founds a second cluster.
@@ -77,8 +85,11 @@ matrices in your GitOps repos.
       remembers the cluster.
 - **Guard copy deleted** (a cluster admin removed
   `kube-system/clan-guards`): every server's guards unit fails with
-  `GUARD COPY MISSING` until the writer applies again. Restart the
-  writer's `<distro>-<instance>-bootstrap-apply` unit to store it now.
+  `GUARD COPY MISSING` until the writer applies again (its next repair
+  tick, within 5 minutes). Restart the writer's
+  `<distro>-<instance>-bootstrap-apply` unit to store it now.
+
+See [Troubleshooting](../reference/troubleshooting.md) for each message.
 
 Disruptive changes — pools, CIDRs, cluster ids, CA roots, mesh membership —
 are reviewed operational changes, not incidental edits.

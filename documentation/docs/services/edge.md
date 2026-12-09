@@ -30,7 +30,7 @@ An entry is a set of prefixes the provider routes to a border.
 | Kind | Meaning |
 |---|---|
 | `routed` | Routed to one border for good |
-| `floating` | Routed to the current holder. `edge-entry hold <name>` on the new holder, `edge-entry release <name>` on the old one |
+| `floating` | Routed to the current holder. `edge-entry stage <name>` on the new holder before the provider moves the entry (announced with a longer AS path: the old holder keeps the replies), `edge-entry hold <name>` once it did, `edge-entry release <name>` on the old one |
 | `translated` | A public IPv6 prefix (`public6`) rewritten to a private one of the same length (a home ISP prefix) |
 
 ```nix
@@ -57,9 +57,13 @@ Two optional settings per entry:
   removing other entries never moves them.
 
 The cluster declares the same blocks as an LB-IPAM pool with
-`public = true`. A Service names the pool (`clan.lol/pool`), sets
-`externalTrafficPolicy: Local`, and its pods carry
-`clan.lol/outside=allow`.
+`public = true`; the fleet check `edge-entry-public-pool` refuses an
+entry outside every public pool of its backends' cluster and a public
+pool block outside every entry. A Service names the pool
+(`clan.lol/pool`), sets `externalTrafficPolicy: Local`, and its pods
+carry `clan.lol/outside=allow`. A public pool is no fabric space: no
+fabric member routes it, and a Service of another pool cannot ask for
+one of its addresses (DP-K29).
 
 ## Rules
 
@@ -69,7 +73,8 @@ The cluster declares the same blocks as an LB-IPAM pool with
 - One edge instance per machine.
 - An instance with a border has at least one backend.
 - A border's AS number differs from every backend's and every cluster's
-  Cilium AS number.
+  Cilium AS number. One BGP session and one BFD session per edge
+  tunnel, on its IPv4 addresses, carry both families.
 - An entry's `mss4` and `mss6` fit the border's smallest edge tunnel.
 - An entry address lies outside every fabric, pod, Service, fabric
   origin, tunnel and anchor range.

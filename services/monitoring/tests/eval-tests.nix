@@ -63,6 +63,11 @@
         exports = mkExports {
           kube_cluster = {
             name = instanceName;
+            # the push front knows the cluster by its pods' addresses
+            network = {
+              podCIDRv4 = "10.42.0.0/16";
+              podCIDRv6 = "fd00:42::/56";
+            };
             # alpha is the server
             members = lib.genAttrs (builtins.attrNames roles.default.machines) (name: {server = name == "alpha";});
           };
@@ -195,7 +200,7 @@ in {
       prometheus = true;
       # one Alertmanager: no cluster port
       alertmanager = ["--web.listen-address=[fd00:77::3]:9093" "--cluster.listen-address="];
-      exporter = ["--web.listen-address=[fd00:77::1]:9100"];
+      exporter = ["--web.listen-address=[fd00:77::1]:9100" "--collector.textfile.directory=/run/clan-metrics"];
     };
   };
 
@@ -249,8 +254,9 @@ in {
         hostPorts = [2381 9962 9963 9964 9965];
         kubeMetrics = true;
       };
+      # R13: the push front, never Prometheus's port
       endpoint = {
-        port = 9090;
+        port = 9201;
         protocol = "tcp";
         fromClusters = ["k3s"];
       };
@@ -265,6 +271,78 @@ in {
       iifname { "rf0" } ip saddr 192.168.77.3 tcp dport { 9342, 9100, 9558, 9586 } accept
       iifname { "rf0" } ip6 saddr fd00:77::3 tcp dport { 9342, 9100, 9558, 9586 } accept
     '';
+  };
+
+  # R13 (specs/host-services.md §9.6): the push front. nginx knows the
+  # cluster by the pod's address and passes `POST /api/v1/write` only, on
+  # its own port; the cluster's vmagent sets the cluster label, caps the
+  # series and writes to Prometheus.
+  test_pushFront = let
+    nginx = base.mon.services.nginx;
+    host = nginx.virtualHosts.monitoring-push;
+    agent = base.mon.systemd.services.monitoring-push-k3s.serviceConfig.ExecStart;
+    has = needle: lib.hasInfix needle agent;
+  in {
+    expr = {
+      listen = map (entry: "${entry.addr}:${toString entry.port}") host.listen;
+      geo = map (needle: lib.hasInfix needle nginx.appendHttpConfig) ["10.42.0.0/16 127.0.0.1:9301;" "fd00:42::/56 127.0.0.1:9301;" ''default "";''];
+      write = map (needle: lib.hasInfix needle host.locations."= /api/v1/write".extraConfig) ["return 403;" "limit_except POST" "client_max_body_size 16m;" "proxy_pass http://$monitoring_push;"];
+      everythingElse = host.locations."/".return;
+      agent = map has ["-httpListenAddr=127.0.0.1:9301" "-remoteWrite.url=http://192.168.77.3:9090/api/v1/write" "-remoteWrite.maxHourlySeries=100000" "-remoteWrite.maxDailySeries=100000" "-remoteWrite.relabelConfig="];
+    };
+    expected = {
+      listen = ["192.168.77.3:9201" "[fd00:77::3]:9201"];
+      geo = [true true true];
+      write = [true true true true];
+      everythingElse = "403";
+      agent = [true true true true true];
+    };
+  };
+
+  # R33 (§9.7): the minimal alert rules and the one webhook receiver
+  test_alerts = let
+    am = config: config.services.prometheus.alertmanager.configuration;
+    hooked = (with' {instances.monitoring.roles.server.machines.mon.settings.alertmanager.webhook.urlFile = "/run/secrets/hook";}).mon;
+  in {
+    expr = {
+      rules = lib.length base.mon.services.prometheus.ruleFiles;
+      off = (with' {instances.monitoring.roles.server.machines.mon.settings.defaultRules = false;}).mon.services.prometheus.ruleFiles;
+      receiver = (am base.mon).receivers;
+      webhook = (builtins.head (am hooked).receivers).webhook_configs;
+      both =
+        failedAssertion
+        (with' {
+          instances.monitoring.roles.server.machines.mon.settings.alertmanager.webhook = {
+            url = "http://a";
+            urlFile = "/b";
+          };
+        }).mon "not both";
+    };
+    expected = {
+      rules = 1;
+      off = [];
+      receiver = [{name = "owner";}];
+      webhook = [{url_file = "/run/secrets/hook";}];
+      both = true;
+    };
+  };
+
+  # R33 (E9): the WireGuard exporter and Grafana bind one address; their
+  # IPv6 listener is a socket proxy on the fabric loopback. The probe's
+  # file is read by the node exporter.
+  test_bothFamilies = {
+    expr = {
+      wireguard = base.alpha.systemd.sockets.monitoring-wireguard-v6.listenStreams;
+      grafana = base.mon.systemd.sockets.monitoring-grafana-v6.listenStreams;
+      textfile = lib.elem "--collector.textfile.directory=/run/clan-metrics" base.alpha.services.prometheus.exporters.node.extraFlags;
+      probe = base.alpha.systemd.timers.monitoring-clan-probe.timerConfig.OnUnitActiveSec;
+    };
+    expected = {
+      wireguard = ["[fd00:77::1]:9586"];
+      grafana = ["[fd00:77::3]:3000"];
+      textfile = true;
+      probe = "30s";
+    };
   };
 
   # D97: the target's exporters bind the fabric loopback; FRR's skips

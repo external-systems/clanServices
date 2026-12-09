@@ -50,6 +50,7 @@
       newFlowsBurst = 4000;
       packets = 200000;
       packetsBurst = 400000;
+      connections = 8192;
     });
     # nothing follows this gateway's beacon: a provider's prefix is
     # static (the CLAT's `provider` mode)

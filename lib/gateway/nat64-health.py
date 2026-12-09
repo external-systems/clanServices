@@ -13,17 +13,20 @@
 #     recovery comes back after `up` rounds; one lucky ping never does.
 # The state is written to a file (state, since, the last round): a
 # restart of this unit alone (a deploy) resumes a state younger than
-# `resume` seconds, and a later exporter reads it (G18, planned). A
+# `resume` seconds, and the monitoring probe reads it (G18). A
 # reboot starts from cold. While up, every round checks that the beacon
 # runs; a beacon that does not stay up is started again at most every
 # BEACON_RETRY seconds and logged once a minute (round G11).
 #
-# pool4 (specs/gateway.md §3.4): every POOL_EVERY rounds the check
-# reads how many of pool4's ports Jool holds per protocol (its BIB
-# entries) and its session count, writes them to the state file and logs
-# a change of band (50, 80, 95 % of a protocol's ports). A full pool4
-# never withdraws the beacon: that would move every client to the
-# other gateway and fill that one.
+# pool4 (specs/gateway.md §3.4, §3.5): every POOL_EVERY rounds the check
+# reads pool4's ranges and Jool's counters: its BIB entries (the ports it
+# holds, all protocols together) and its sessions. Never the BIB tables
+# themselves: near a full pool that dump is slowest exactly when the
+# band matters (review 2026-12-08, E12). The use it logs is the held
+# ports against the smallest protocol's ports: an upper bound for each
+# protocol, so a band is logged early, never late (50, 80, 95 %). A
+# read that fails is logged. A full pool4 never withdraws the beacon:
+# that would move every client to the other gateway and fill that one.
 import collections
 import ipaddress
 import json
@@ -99,29 +102,41 @@ def lines(command):
 
 
 def pool4():
-    """Per protocol: pool4's ports and the ones Jool holds (BIB entries);
-    and the sessions. None when Jool does not answer."""
-    usage = {}
+    """pool4's ports per protocol, the ports Jool holds (its BIB entries,
+    every protocol) and its sessions, from Jool's counters. None when
+    Jool does not answer."""
+    ports = {}
     for proto in ["tcp", "udp", "icmp"]:
         ranges = lines([*JOOL, "pool4", "display", f"--{proto}", "--csv", "--no-headers"])
-        held = lines([*JOOL, "bib", "display", f"--{proto}", "--numeric", "--csv", "--no-headers"])
-        if ranges is None or held is None:
+        if ranges is None:
             return None
-        ports = 0
+        ports[proto] = 0
         # Jool 4.1: Mark,Protocol,Address,Min port,Max port,Iterations,Iterations fixed
         for entry in ranges:
             fields = entry.split(",")
             try:
-                ports += int(fields[4]) - int(fields[3]) + 1
+                ports[proto] += int(fields[4]) - int(fields[3]) + 1
             except (ValueError, IndexError):
                 continue
-        usage[proto] = {"ports": ports, "used": len(held), "percent": round(100 * len(held) / ports, 1) if ports else None}
-    stats = lines([*JOOL, "stats", "display", "--all", "--csv", "--no-headers"]) or []
+    stats = lines([*JOOL, "stats", "display", "--all", "--csv", "--no-headers"])
+    if stats is None:
+        return None
+    counters = {}
     for entry in stats:
         name, _, value = entry.partition(",")
-        if name == "JSTAT_SESSIONS":
-            usage["sessions"] = int(value) if value.strip().isdigit() else None
-    return usage
+        if value.strip().isdigit():
+            counters[name] = int(value)
+    if "JSTAT_BIB_ENTRIES" not in counters:
+        return None
+    held = counters["JSTAT_BIB_ENTRIES"]
+    smallest = min(ports.values())
+    return {
+        "ports": ports,
+        "held": held,
+        "sessions": counters.get("JSTAT_SESSIONS"),
+        # held against the smallest protocol: no protocol uses more
+        "percent": round(100 * held / smallest, 1) if smallest else None,
+    }
 
 
 def guard():
@@ -139,8 +154,8 @@ def guard():
 
 
 def band(usage):
-    """The highest band a protocol's use of pool4 has reached, 0 for none."""
-    worst = max((entry["percent"] or 0 for key, entry in usage.items() if key != "sessions"), default=0)
+    """The highest band the use of pool4 may have reached, 0 for none."""
+    worst = usage["percent"] or 0
     return max((limit for limit in BANDS if worst >= limit), default=0)
 
 
@@ -168,7 +183,8 @@ def save(state, since, alive, good, bad, usage, beacon_starts, guarded):
         "targets": [str(target) for target in TARGETS],
         "good_of_last_up": good,
         "bad_of_last_2down": bad,
-        # pool4 and sessions (G4), read every POOL_EVERY rounds
+        # pool4's ports, the ports held and the sessions (G4), from
+        # Jool's counters every POOL_EVERY rounds
         "pool4": usage,
         # the namespace's guard: loaded, and what it dropped
         "guard": guarded is not None,
@@ -196,7 +212,7 @@ def resumed():
 def main():
     state, since = resumed()
     rounds = collections.deque(maxlen=max(2 * DOWN, UP))  # True: a good round
-    usage, shown, count = None, None, 0
+    usage, shown, count, unread = None, None, 0, False
     restarts, tried, told = 0, 0.0, 0.0
     guarded, asked = {}, None
     if state == "up":
@@ -209,13 +225,19 @@ def main():
         started = time.monotonic()
         if count % POOL_EVERY == 0:
             read = pool4()
-            if read is not None:
+            if read is None:
+                # E12: a read that fails is said once, not hidden
+                if not unread:
+                    print("nat64-health: pool4 and Jool's counters could not be read; the last use stays in the state file")
+                unread = True
+            else:
+                unread = False
                 usage = read
                 now = band(usage)
                 if now != shown:
-                    summary = ", ".join(f"{proto} {entry['used']}/{entry['ports']}" for proto, entry in usage.items() if proto != "sessions")
-                    level = f"{now} % or more of a protocol's ports held" if now else f"below {BANDS[0]} % of every protocol's ports"
-                    print(f"nat64-health: pool4 {level} ({summary}; {usage.get('sessions')} sessions); the beacon stays")
+                    ports = ", ".join(f"{proto} {number}" for proto, number in usage["ports"].items())
+                    level = f"{now} % or more of a protocol's ports may be held" if now else f"below {BANDS[0]} % of every protocol's ports"
+                    print(f"nat64-health: pool4 {level} ({usage['held']} ports held of {ports}; {usage['sessions']} sessions); the beacon stays")
                     shown = now
             was, guarded = guarded, guard()
             if guarded is None:

@@ -57,6 +57,9 @@
 
   intruderLinkLocal = "fe80::5054:ff:fe12:202";
 
+  # G44: the servers zone's static global IPv6 prefix (a /64)
+  staticPrefix = "2001:db8:f077";
+
   # The hostile phases' tools, on every machine that attacks or listens.
   tools = pkgs: [
     pkgs.nmap
@@ -201,7 +204,11 @@ in {
                 zone = "servers";
                 static = {
                   ipv4 = ["192.168.20.1/24"];
-                  ipv6 = ["fd00:10:2::1/64"];
+                  # G44: beside the delegated /64, a static global prefix
+                  # the provider routes to the router. Its first bits
+                  # differ from the ISP's, so a host still picks the
+                  # delegated address by default (RFC 6724 rule 8).
+                  ipv6 = ["fd00:10:2::1/64" "${staticPrefix}::1/64"];
                 };
                 ra = false;
               };
@@ -220,7 +227,10 @@ in {
             node.settings.links.uplink = {
               interface = "eth1";
               ra = true;
-              static.ipv4 = ["192.168.20.10/24"];
+              static = {
+                ipv4 = ["192.168.20.10/24"];
+                ipv6 = ["${staticPrefix}::10/64"];
+              };
               gateway.ipv4 = "192.168.20.1";
             };
           };
@@ -426,14 +436,22 @@ in {
             "192.0.2.1/24"
             "2001:db8::1/64"
           ];
-          # kea installs no route for what it delegates
+          # kea installs no route for what it delegates; the servers
+          # zone's static global prefix is routed to the router (G44)
           routes =
             map (delegation: {
               to = "${delegation.prefix}/48";
               via = routerWanLinkLocal;
               dev = "eth1";
             })
-            (lib.attrValues delegations);
+            (lib.attrValues delegations)
+            ++ [
+              {
+                to = "${staticPrefix}::/64";
+                via = routerWanLinkLocal;
+                dev = "eth1";
+              }
+            ];
           withBase = true;
         })
       ];
@@ -531,6 +549,7 @@ in {
     # the blocks the ISP delegates from, in the order of the phases
     FIRST, RENUMBER, WIDE, SINGLE = BLOCKS = ["2001:db8:1000", "2001:db8:2000", "2001:db8:3000", "2001:db8:4000"]
     ISP = "2001:db8::1"
+    STATIC_NODE = "${staticPrefix}::10"
     STABLE = "fd00:10:5::80"
     HOOK_TABLES = ["inet router_svc", "netdev router_src"]
     ROUTER_WAN_LL = "${routerWanLinkLocal}"
@@ -910,7 +929,8 @@ in {
             servers_ra = advertisement(node)
             print(f"FINDING the advertisement on the servers zone: {servers_ra}")
             assert (servers_ra["rdnss"], servers_ra["pref64"]) == (["fd00:10:2::1"], ["64:ff9b::/96"]), servers_ra
-            assert set(servers_ra["prefixes"]) == {f"{FIRST}:2::/64", "fd00:10:2::/64"}, servers_ra
+            # the zone's static global prefix (G44) is advertised beside the delegated /64
+            assert set(servers_ra["prefixes"]) == {f"{FIRST}:2::/64", "fd00:10:2::/64", "2001:db8:f077::/64"}, servers_ra
             # the metrics name each prefix
             metrics = router.succeed("curl -sS http://[::1]:9430/metrics")
             for interface, prefix in [("eth2", f"{FIRST}:1::/64"), ("eth2", "fd00:10:1::/64"), ("eth3", f"{FIRST}:2::/64"), ("eth3", "fd00:10:2::/64")]:
@@ -1203,6 +1223,26 @@ in {
             egress_refused("a retired prefix as the source, the table is back", client, retired_source, WIDE)
             service_checks("the table is back", RENUMBER, full=False)
             ula_leaks = isp_saw("ula")
+
+        with subtest("G44: a zone's static global prefix reaches the WAN while the zones take delegated /64s"):
+            # The hook runs (home and servers take delegated /64s). The
+            # servers zone also holds a static global prefix: its hosts
+            # reach the internet with it, past both egress checks.
+            assert delegated_set() == [f"{RENUMBER}::/60"], delegated_set()
+            before = (counter(router, "netdev router_src", "egress source"), counter(router, "router_svc", "egress source, forward"))
+            status, out, took = timed(node, f"curl -sS --max-time 5 --interface {STATIC_NODE} 'http://[{ISP}]/'")
+            after = (counter(router, "netdev router_src", "egress source"), counter(router, "router_svc", "egress source, forward"))
+            print(f"FINDING the servers zone's static global prefix as the source: curl rc={status} after {took}s: {out}; egress checks {before} -> {after}")
+            assert status == 0 and out == STATIC_NODE and after == before, (status, out, before, after)
+            # and in the other direction: the ISP reaches nothing there
+            # but through the forward chain's rules (default deny)
+            refused("wan to servers, the node's static global address", isp, f"http://[{STATIC_NODE}]/", "forward")
+            # the same host's delegated address still passes, and a
+            # retired one is still refused (the checks did not open up)
+            answer = source(node)
+            assert answer is not None and answer.startswith(f"{RENUMBER}:2:"), answer
+            egress_refused("a retired prefix as the source, beside a static global prefix", node, address(node, f"{WIDE}:2:"), WIDE)
+            print("ROUTER_STATIC_GLOBAL_OK")
 
         with subtest("G22: the hook: the file is a set, a missing file, an event while it runs, a run that fails half way"):
             first, renumber, wide = f"{FIRST}::/60", f"{RENUMBER}::/60", f"{WIDE}::/56"

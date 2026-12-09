@@ -155,6 +155,27 @@
       link = builtins.head zone.interfaces;
     }) (lib.filter (lib.hasInfix ":") zone.prefixes)) (builtins.attrValues lanZones);
 
+  # G44: the zones' static global IPv6 prefixes. They are the router's
+  # own (the WAN spoof drop above), and their hosts reach the WAN with
+  # them: the hook's egress checks allow them beside the delegation.
+  staticGlobal = lib.filter (prefix: let
+    inside = builtins.tryEval (c.contains "2000::/3" prefix);
+  in
+    inside.success && inside.value) (lib.concatMap (zone: lib.filter (lib.hasInfix ":") zone.prefixes) (builtins.attrValues lanZones));
+  # G44, DP-K7: on a router that is a kube node, the node's own IPv6 pod
+  # CIDRs (the kube services' network facts). The hook keeps them off
+  # the delegated /64 of every zone without `fabric = true`.
+  # DP-K7 (G44): the priority of the hook's prohibit rules; IfState
+  # leaves it alone (the ownership registry below)
+  prefixRulePriority = 80;
+  podCIDRs = lib.unique (lib.filter (cidr: cidr != null) (lib.mapAttrsToList (_: cluster: cluster.podCIDRv6) (config.clan.networkFacts.clusters or {})));
+
+  # G18: where CoreDNS and CoreRAD serve their metrics
+  metricsAt = port:
+    if lib.hasInfix ":" cfg.metricsAddress
+    then "[${cfg.metricsAddress}]:${toString port}"
+    else "${cfg.metricsAddress}:${toString port}";
+
   # G13: a zone's DHCPv4 subnet id comes from its name, so a new zone
   # renumbers no other zone's leases
   subnetId = name: lib.fromHexString (builtins.substring 0 7 (builtins.hashString "sha256" name)) + 1;
@@ -165,7 +186,7 @@
       map (link: {
         name = link;
         value = {
-          inherit (zone) subnet;
+          inherit (zone) subnet fabric;
           dns = zone.dns.ipv6;
         };
       })
@@ -178,6 +199,13 @@
     inherit (cfg) domain pref64;
     # a delegation never overlaps what the router holds statically (G30)
     own = ownPrefixes "ipv6";
+    # G44: the zones' static global prefixes reach the WAN beside the
+    # delegation
+    static = staticGlobal;
+    # G44, DP-K7: the node's own pods, when the router is a kube node
+    pods = podCIDRs;
+    # G18: CoreRAD's metrics listener
+    metrics = metricsAt 9430;
   });
   hook = pkgs.writers.writePython3 "router-prefix" {flakeIgnore = ["E501"];} (builtins.readFile ./router-prefix.py);
 
@@ -241,7 +269,7 @@
     ++ map (line: "    ${line}") cfg.dns.forwardOptions
     ++ lib.optional (cfg.dns.forwardOptions != []) "  }"
     ++ [
-      "  prometheus [::1]:9153"
+      "  prometheus ${metricsAt 9153}"
       "  cache 30"
       "  errors"
       "}"
@@ -309,6 +337,18 @@ in {
       internal = true;
       default = offered;
       description = "The ports the router itself offers per link: the one value its table and the NixOS firewall render from (G29).";
+    };
+    metricsAddress = mkOption {
+      type = types.str;
+      default = "::1";
+      description = "The address CoreDNS (port 9153) and CoreRAD (port 9430) serve their metrics on (G18). The monitoring service's target role sets the fabric loopback; never a zone or the WAN address.";
+    };
+    files = mkOption {
+      type = types.attrsOf types.package;
+      internal = true;
+      readOnly = true;
+      default = {hook = hookConfig;};
+      description = "The rendered files of the router (the prefix hook's settings), for the eval tests.";
     };
     deployLinks = mkOption {
       type = types.listOf types.str;
@@ -658,6 +698,11 @@ in {
       };
     };
 
+    # DP-K7 (G44): the hook's rules are its own; a reapply keeps them
+    clanServices.networking.owners.router-prefix = lib.mkIf (hookWanted && podCIDRs != []) {
+      rulePriorities = [prefixRulePriority];
+    };
+
     systemd = {
       tmpfiles.rules = [
         "d /run/router 0755 root root -"
@@ -700,6 +745,8 @@ in {
             ExecStop = [
               "-${lib.getExe pkgs.nftables} delete table inet router_svc"
               "-${lib.getExe pkgs.nftables} delete table netdev router_src"
+              # DP-K7: the hook's prohibit rules (G44)
+              "-${pkgs.bash}/bin/sh -c 'while ${pkgs.iproute2}/bin/ip -6 rule del pref ${toString prefixRulePriority} 2>/dev/null; do :; done'"
             ];
           };
         };
@@ -724,6 +771,7 @@ in {
           ];
           path = [
             pkgs.nftables
+            pkgs.iproute2
             config.systemd.package
           ];
           # every change of the file must get its run

@@ -24,6 +24,19 @@
 #     systemd runs it again (`Restart=on-failure`).
 #   - The WAN never brings a source inside a delegated prefix
 #     (`router_svc`, chain `wan`).
+#   - A zone's static global IPv6 prefix is the router's own too: its
+#     hosts reach the WAN with it, beside the delegated ones (G44). The
+#     zone source check (`inet router`, `fib saddr . iif oif missing`)
+#     already proved such a source belongs to its link.
+#   - DP-K7 on a router that is a kube node (G44): the delegated /64 of
+#     every zone without `fabric = true` is off limits to the node's own
+#     pods: one IPv6 policy rule per pod CIDR and /64, current and
+#     retired, `from <pods> to <64> prohibit` at priority RULE_PRIORITY.
+#     Cilium's BPF host routing asks the FIB with the packet's source
+#     (rules apply; a prohibit result is a drop), and so does the
+#     kernel's forwarding. A netdev egress chain was tried first: Cilium's
+#     redirect skips the netfilter egress hook (router-kube, VM run
+#     2026-12-08). IfState leaves the priority alone (ownership registry).
 #   - systemd drops a path event that fires while the hook runs, so the
 #     hook reads the file again before it exits and repeats until it has
 #     handled what is there.
@@ -42,6 +55,14 @@ STATE = "/var/lib/router/prefix.json"
 CONF = "/run/router/corerad.toml"
 APPLIED = "/run/router/corerad.applied"
 ZONES = {link: (zone["subnet"], zone["dns"]) for link, zone in CONFIG["zones"].items()}
+# the advertised zones without `fabric = true` (DP-K7, G44)
+CLOSED = {link: zone["subnet"] for link, zone in CONFIG["zones"].items() if not zone.get("fabric", False)}
+# the zones' static global IPv6 prefixes (G44)
+STATIC = CONFIG.get("static", [])
+# the node's own pod CIDRs (IPv6) when the router is a kube node
+PODS = CONFIG.get("pods", [])
+# G18: CoreRAD's metrics listener ([::1] unless monitoring moves it)
+METRICS = CONFIG.get("metrics", "[::1]:9430")
 SERVICE_SUBNET = CONFIG["service"]["subnet"]
 STABLE = CONFIG["service"]["stable"]
 LANS = CONFIG["lans"]
@@ -49,6 +70,7 @@ WAN = CONFIG["wan"]
 DOMAIN = CONFIG["domain"]
 PREF64 = CONFIG["pref64"]
 TABLES = ["inet router_svc", "netdev router_src"]
+RULE_PRIORITY = 80
 RETIRED_FOR = 7200
 # What a delegation may be (specs/gateway.md G30, design I20): global
 # unicast, a /32 to a /64, none of the router's own static prefixes, at
@@ -131,7 +153,7 @@ def delegated(text):
 
 
 def corerad(state):
-    out = ["[debug]", 'address = "[::1]:9430"', "prometheus = true", ""]
+    out = ["[debug]", f'address = "{METRICS}"', "prometheus = true", ""]
     for name, (number, dns) in ZONES.items():
         out += [
             "[[interfaces]]", f'name = "{name}"', "advertise = true",
@@ -152,6 +174,88 @@ def corerad(state):
             out += ["  [[interfaces.pref64]]", f'  prefix = "{PREF64}"']
         out += [""]
     return "\n".join(out)
+
+
+def nft_set(name, elements):
+    listed = f"elements = {{ {', '.join(elements)} }}" if elements else ""
+    return f"  set {name} {{ type ipv6_addr; flags interval; auto-merge; {listed} }}"
+
+
+def render(current, prefixes, retired):
+    """The service /64 and the hook's two tables, from the delegation."""
+    public = subnet(current, SERVICE_SUBNET) if current and SERVICE_SUBNET is not None else None
+    rule = f"dnat ip6 prefix to ip6 daddr map {{ {public} : {STABLE} }}" if public else ""
+    delegated_set = nft_set("delegated", prefixes)
+    # G44: a zone's static global prefix is allowed beside the delegation
+    static_set = nft_set("static", STATIC)
+    exempt = ", ".join(["::", "fe80::/10"] + ([STABLE] if STABLE else []))
+    bodies = {
+        "inet router_svc": "\n".join([
+            delegated_set,
+            static_set,
+            "  chain prerouting {",
+            "    type nat hook prerouting priority dstnat;",
+            f"    {rule}",
+            "  }",
+            "  chain wan {",
+            "    type filter hook prerouting priority raw;",
+            f'    iifname {WAN} ip6 saddr @delegated counter drop comment "WAN spoofed source"',
+            "  }",
+            "  chain egress {",
+            "    type filter hook forward priority filter - 10;",
+            f'    iifname {LANS} oifname {WAN} meta nfproto ipv6 ct direction original ip6 saddr != @delegated ip6 saddr != @static counter reject with icmpv6 policy-fail comment "egress source, forward"',
+            "  }",
+            # §3.5: a LAN host that calls a public service address gets
+            # the reply through the router, also from its own zone or
+            # from the backend itself; WAN clients keep their address
+            "  chain hairpin {",
+            "    type nat hook postrouting priority srcnat;",
+            f'    iifname {LANS} meta nfproto ipv6 ct status dnat counter masquerade comment "service hairpin"',
+            "  }",
+        ]),
+        "netdev router_src": "\n".join([
+            delegated_set,
+            static_set,
+            "  chain lan {",
+            f"    type filter hook ingress devices = {LANS} priority filter;",
+            f'    meta protocol ip6 ip6 saddr != @delegated ip6 saddr != @static ip6 saddr != {{ {exempt} }} fib daddr oifname {WAN} counter reject with icmpv6 policy-fail comment "egress source"',
+            "  }",
+        ]),
+    }
+    return public, bodies
+
+
+def closed_subnets(current, retired):
+    """DP-K7 (G44): the delegated /64 of each zone without `fabric =
+    true`, from the current prefix and the retired ones still valid."""
+    return sorted({found for prefix in ([current] if current else []) + sorted(retired) for number in CLOSED.values() if (found := subnet(prefix, number))})
+
+
+def sync_rules(closed):
+    """The node's pods never reach a closed zone's delegated /64: one
+    prohibit rule per pod CIDR and /64 at RULE_PRIORITY, nothing else
+    there. Returns (added, removed)."""
+    wanted = {(str(ipaddress.IPv6Network(pods, strict=False)), str(ipaddress.IPv6Network(target, strict=False))) for pods in PODS for target in closed}
+    shown = subprocess.run(["ip", "-6", "-j", "rule", "show", "pref", str(RULE_PRIORITY)], capture_output=True, text=True, timeout=30, check=True)
+
+    def prefix(rule, key):
+        # `ip -j` prints "all" for no selector, and no length for a full one
+        address = rule.get(key)
+        if address in (None, "all"):
+            return "::/0"
+        return str(ipaddress.IPv6Network(f"{address}/{rule.get(key + 'len', 128)}", strict=False))
+
+    have = {(prefix(rule, "src"), prefix(rule, "dst"), rule.get("action")) for rule in json.loads(shown.stdout or "[]")}
+    added, removed = [], []
+    for source, target, action in sorted(have):
+        if action != "prohibit" or (source, target) not in wanted:
+            subprocess.run(["ip", "-6", "rule", "del", "pref", str(RULE_PRIORITY), "from", source, "to", target], check=True, timeout=30)
+            removed.append(target)
+    present = {(source, target) for source, target, action in have if action == "prohibit"}
+    for source, target in sorted(wanted - present):
+        subprocess.run(["ip", "-6", "rule", "add", "pref", str(RULE_PRIORITY), "from", source, "to", target, "prohibit"], check=True, timeout=30)
+        added.append(target)
+    return added, removed
 
 
 def handle(text):
@@ -176,42 +280,7 @@ def handle(text):
     if read(CONF) != conf:
         write(CONF, conf)
 
-    public = subnet(current, SERVICE_SUBNET) if current and SERVICE_SUBNET is not None else None
-    rule = f"dnat ip6 prefix to ip6 daddr map {{ {public} : {STABLE} }}" if public else ""
-    elements = f"elements = {{ {', '.join(prefixes)} }}" if prefixes else ""
-    delegated_set = f"  set delegated {{ type ipv6_addr; flags interval; auto-merge; {elements} }}"
-    exempt = ", ".join(["::", "fe80::/10"] + ([STABLE] if STABLE else []))
-    bodies = {
-        "inet router_svc": "\n".join([
-            delegated_set,
-            "  chain prerouting {",
-            "    type nat hook prerouting priority dstnat;",
-            f"    {rule}",
-            "  }",
-            "  chain wan {",
-            "    type filter hook prerouting priority raw;",
-            f'    iifname {WAN} ip6 saddr @delegated counter drop comment "WAN spoofed source"',
-            "  }",
-            "  chain egress {",
-            "    type filter hook forward priority filter - 10;",
-            f'    iifname {LANS} oifname {WAN} meta nfproto ipv6 ct direction original ip6 saddr != @delegated counter reject with icmpv6 policy-fail comment "egress source, forward"',
-            "  }",
-            # §3.5: a LAN host that calls a public service address gets
-            # the reply through the router, also from its own zone or
-            # from the backend itself; WAN clients keep their address
-            "  chain hairpin {",
-            "    type nat hook postrouting priority srcnat;",
-            f'    iifname {LANS} meta nfproto ipv6 ct status dnat counter masquerade comment "service hairpin"',
-            "  }",
-        ]),
-        "netdev router_src": "\n".join([
-            delegated_set,
-            "  chain lan {",
-            f"    type filter hook ingress devices = {LANS} priority filter;",
-            f'    meta protocol ip6 ip6 saddr != @delegated ip6 saddr != {{ {exempt} }} fib daddr oifname {WAN} counter reject with icmpv6 policy-fail comment "egress source"',
-            "  }",
-        ]),
-    }
+    public, bodies = render(current, prefixes, state["retired"])
     replaced, failed = [], []
     for name in TABLES:
         generation = hashlib.sha256(bodies[name].encode()).hexdigest()[:16]
@@ -227,6 +296,9 @@ def handle(text):
             failed.append(name)
             print(f"router-prefix: table {name} did not load: {done.stderr.decode().strip()}", flush=True)
 
+    # DP-K7 (G44): the rules follow the closed zones' /64s
+    rules = sync_rules(closed_subnets(current, state["retired"])) if PODS and CLOSED else ([], [])
+
     if failed:
         # corerad waits for the run that loads every table, as before
         sys.exit(f"router-prefix: tables {failed} did not load; systemd runs the hook again")
@@ -238,12 +310,13 @@ def handle(text):
         # its restart from inside this unit never returns
         subprocess.run(["systemctl", "--no-block", "try-restart", "corerad.service"], check=True, timeout=30)
         write(APPLIED, digest)
-    print(f"router-prefix: current {current}, retired {sorted(state['retired'])}, service {public}, corerad {'restarted' if restarted else 'unchanged'}, delegated {prefixes}, table {'replaced' if replaced else 'unchanged'}{' ' + ', '.join(replaced) if replaced else ''}", flush=True)
+    print(f"router-prefix: current {current}, retired {sorted(state['retired'])}, service {public}, corerad {'restarted' if restarted else 'unchanged'}, delegated {prefixes}, table {'replaced' if replaced else 'unchanged'}{' ' + ', '.join(replaced) if replaced else ''}, pods off limits +{rules[0]} -{rules[1]}", flush=True)
 
 
-for _ in range(100):
-    seen = read(PD)
-    handle(seen)
-    if read(PD) == seen:
-        sys.exit(0)
-sys.exit("router-prefix: the prefix file keeps changing")
+if __name__ == "__main__":
+    for _ in range(100):
+        seen = read(PD)
+        handle(seen)
+        if read(PD) == seen:
+            sys.exit(0)
+    sys.exit("router-prefix: the prefix file keeps changing")

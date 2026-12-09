@@ -384,14 +384,15 @@ in {
         # ------------------------------------------------------------------
         with subtest("outsider: a full TCP scan of every member's underlay address, both families"):
             # control: the same scan finds a port the hub opens on purpose
-            hub.succeed("nft insert rule inet nixos-fw input-allow iifname eth1 tcp dport { 4444, 4445 } accept")
+            # a change on purpose: recorded, or the verifier puts the table back (R7)
+            hub.succeed("nft insert rule inet nixos-fw input-allow iifname eth1 tcp dport { 4444, 4445 } accept && clan-guard-digest record")
             hub.succeed("systemd-run --unit=listen-4444 $(command -v nc) -4 -lk 4444")
             hub.succeed("systemd-run --unit=listen-4445 $(command -v nc) -6 -lk 4445")
             hub.wait_until_succeeds("ss -tln | grep ':4444 ' >/dev/null && ss -tln | grep ':4445 ' >/dev/null", timeout=20)
             seen4, seen6 = open_ports(underlay["hub"]), open_ports(f"{link_local['hub']}%eth1", "-6")
             control("F01/F02 the scan finds the ports the hub opened on its underlay", "4444" in seen4 and "4445" in seen6, f"IPv4 {seen4}, IPv6 {seen6}")
             hub.succeed("systemctl stop listen-4444 listen-4445")
-            hub.succeed("nft delete rule inet nixos-fw input-allow handle $(nft -a list chain inet nixos-fw input-allow | awk '/4445/ {print $NF}')")
+            hub.succeed("nft delete rule inet nixos-fw input-allow handle $(nft -a list chain inet nixos-fw input-allow | awk '/4445/ {print $NF}') && clan-guard-digest record")
             for name, address in underlay.items():
                 found = open_ports(address)
                 verdict(f"F01 no TCP port open on the underlay ({name}, IPv4)", not found, f"open: {found}")
@@ -829,6 +830,28 @@ in {
             fw = hub.succeed("nft list chain inet nixos-fw input-allow")
             verdict("F24 forged BFD packets change no session", forged_seen >= 15 and bfd_up(hub) == bfd and established(hub) == sessions and "4784" not in fw, f"{forged_seen} forged packets arrived on hub; bfd before={len(bfd)} after={len(bfd_up(hub))}; 4784 open: {'4784' in fw}")
             verdict("F23b the spine's sessions did not reset", not restarted(times, uptimes(hub)), f"restarted: {restarted(times, uptimes(hub))}")
+            # R6 (probe A1, 2026-12-08): a local user who is neither root
+            # nor FRR sends no BGP and no BFD on a fabric link. Before,
+            # `nobody` reset both of the rogue's sessions with this connect.
+            refused_before = guard_drops(rogue, "BGP and BFD on a fabric link are for FRR")
+            code_user4, _ = rogue.execute(f"runuser -u nobody -- nc -z -w 2 -s {rogue_on_hub_link4} {hub_on_rogue_link4} 179")
+            code_user6, _ = rogue.execute(f"runuser -u nobody -- nc -z -w 2 -s {rogue_on_hub_link6} {hub_on_rogue_link6} 179")
+            # 100 bytes: no BFD packet of the real sessions has that length
+            capture(hub, "cap-f34", hub_rogue, "in", f"udp and src host {rogue_on_hub_link4} and udp[4:2] = 108")
+            for port in [3784, 4784]:
+                rogue.execute(f"runuser -u nobody -- sh -c 'head -c 100 /dev/zero | nc -u -w 1 -s {rogue_on_hub_link4} {hub_on_rogue_link4} {port}'")
+            user_bfd = len(captured(hub, "cap-f34"))
+            refused = guard_drops(rogue, "BGP and BFD on a fabric link are for FRR") - refused_before
+            hub.succeed("sleep 3")
+            moved_by_user = restarted(times, uptimes(hub))
+            verdict("F34 a local user who is not root or FRR cannot connect to the peer's BGP on a fabric link, and no session restarts", code_user4 != 0 and code_user6 != 0 and not moved_by_user, f"rc IPv4={code_user4}, IPv6={code_user6}; restarted: {moved_by_user}")
+            verdict("F34 a local user who is not root or FRR sends no BFD packet on a fabric link", user_bfd == 0, f"{user_bfd} arrived on the spine")
+            fact("F34 the member counted what it refused", refused >= 4, f"{refused} refused")
+            # control: root's same datagram leaves and arrives
+            capture(hub, "cap-f34r", hub_rogue, "in", f"udp and src host {rogue_on_hub_link4} and udp[4:2] = 108")
+            rogue.execute(f"sh -c 'head -c 100 /dev/zero | nc -u -w 1 -s {rogue_on_hub_link4} {hub_on_rogue_link4} 3784'")
+            root_bfd = len(captured(hub, "cap-f34r"))
+            control("F34 root's same datagram to the BFD port arrives on the spine", root_bfd >= 1, f"{root_bfd} arrived")
             # a control, last: the one legal path is the peer's own address
             # on its own link. With graceful restart FRR reads a second
             # TCP connection from an established peer as "the peer
@@ -839,6 +862,7 @@ in {
             moved = restarted(times, after_legal)
             print(f"FINDING I9 a TCP connect to 179 from the peer's own address on its own link: rc={code_legal}; sessions that restarted: {moved} (the rogue's own IPv4 session is {rogue_on_hub_link4})")
             control("F23 the same connect from the peer's own address on its own link succeeds", code_legal == 0, f"rc={code_legal}")
+            control("F34 as root the same connect succeeds and restarts the rogue's own session (F23d)", code_legal == 0 and rogue_on_hub_link4 in moved, f"rc={code_legal}; restarted: {moved}")
             verdict("F23d a member can disturb no BGP session but its own", set(moved) <= {rogue_on_hub_link4}, f"restarted: {moved}")
             hub.wait_until_succeeds("vtysh -c 'show bgp neighbors' | grep -c 'BGP state = Established' | grep '^6$' >/dev/null", timeout=120)
             kinds = json.loads(hub.succeed("vtysh -c 'show bfd peers json'"))
@@ -880,7 +904,7 @@ in {
 
         with subtest("stability: the two directions of a flow through different spines"):
             for machine in [victim, rogue]:
-                machine.succeed("nft insert rule inet nixos-fw input-allow tcp dport 5201 accept")
+                machine.succeed("nft insert rule inet nixos-fw input-allow tcp dport 5201 accept && clan-guard-digest record")
             victim.succeed(
                 f"ip route add {stable['rogue']['ipv4']}/32 metric 5 src {stable['victim']['ipv4']} "
                 f"nexthop via {hub_on_victim_link4} dev {victim_hub} weight 255 nexthop via {hub2_on_victim_link4} dev {victim_hub2} weight 1"
@@ -1149,7 +1173,7 @@ in {
         with subtest("stability: a spine dies during a TCP stream"):
             rogue.succeed("systemd-run --unit=iperf-s02 $(command -v iperf3) -s -1")
             rogue.wait_until_succeeds("ss -tln | grep ':5201 ' >/dev/null", timeout=20)
-            victim.succeed(f"systemd-run --unit=iperf-s02c --property=StandardOutput=file:/tmp/s02.json $(command -v iperf3) -c {stable['rogue']['ipv4']} -t 20 -P 4 -J")
+            victim.succeed(f"systemd-run --unit=iperf-s02c --property=StandardOutput=file:/tmp/s02.json $(command -v iperf3) -c {stable['rogue']['ipv4']} -t 20 -P 4 -i 0.5 -J")
             # ECMP hashes per flow (L4): the four streams may take both
             # spines, and the spine that dies must carry at least one of
             # them, or the verdict proves nothing
@@ -1159,13 +1183,23 @@ in {
             victim.succeed("sleep 5")
             on_hub = len(captured(dying, "cap-s02"))
             control("S02 the spine that dies carries the stream", on_hub > 0, f"the stream leaves the victim through {dying.name}; {on_hub} of its packets were seen there before it dies")
+            dead_link = victim_hub if dying is hub else victim_hub2
             dying.crash()
+            # the bound (owner, 2026-12-08, R22): BFD 3 x 300 ms plus
+            # convergence, 2 s. The path moves off the dead spine's link...
+            moved_after = seconds_until(victim, f"ip route get {stable['rogue']['ipv4']} from {stable['victim']['ipv4']} | grep -v {dead_link} | grep dev >/dev/null", limit=30, interval=0.1)
             victim.wait_until_fails("systemctl is-active iperf-s02c >/dev/null", timeout=90)
             result = json.loads(victim.succeed("cat /tmp/s02.json"))
-            stalled = [round(i["sum"]["start"]) for i in result.get("intervals", []) if i["sum"]["bytes"] == 0]
-            tail = [i["sum"]["bytes"] for i in result.get("intervals", [])[-3:]]
-            print(f"FINDING S02 seconds with no bytes after the spine died: {stalled}; last intervals: {tail}; error: {result.get('error')}")
-            verdict("S02 a TCP stream survives the loss of one spine", on_hub > 0 and "error" not in result and all(tail) and len(stalled) <= 5, f"{on_hub} packets of the stream crossed {dying.name} before it died; stalled seconds {stalled}")
+            # ...and no stream stalls longer: per stream, half seconds with
+            # no bytes (the sum hides a stream on the dead spine)
+            intervals = result.get("intervals", [])
+            width = 0.5
+            streams = len(intervals[0]["streams"]) if intervals else 0
+            stalls = [round(width * sum(1 for i in intervals if i["streams"][n]["bytes"] == 0), 1) for n in range(streams)]
+            tail = [i["sum"]["bytes"] for i in intervals[-3:]]
+            print(f"FINDING S02 path off {dead_link} after {moved_after} s; seconds with no bytes per stream: {stalls}; last intervals: {tail}; error: {result.get('error')}")
+            verdict("S02 the loss of one spine moves the path within 2 s", moved_after is not None and moved_after <= 2, f"the victim's path left {dead_link} after {moved_after} s")
+            verdict("S02 a TCP stream survives the loss of one spine and no stream stalls longer than 2 s", on_hub > 0 and "error" not in result and all(tail) and streams > 0 and max(stalls) <= 2, f"{on_hub} packets of the stream crossed {dying.name} before it died; stalled seconds per stream {stalls}")
 
         hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."services/routed-fabric/tests/vm/hostile.nix" or [])})
         print("HOSTILE_FABRIC_OK")

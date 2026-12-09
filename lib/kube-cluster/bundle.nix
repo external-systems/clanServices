@@ -234,6 +234,7 @@ in rec {
     mesh,
     objects,
     baseObjects,
+    staticPolicyPath,
   }: let
     cm = lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null objects;
     cmData =
@@ -257,6 +258,9 @@ in rec {
       if agent == null
       then throw "kube-cluster/${instanceName}: bundle lost the cilium DaemonSet"
       else lib.findFirst (c: c.name == "cilium-agent") null agent.spec.template.spec.containers;
+    # F7: the static policy directory, as the agent mounts it
+    staticVolume = lib.findFirst (v: v.name == "static-cnp") null (agent.spec.template.spec.volumes or []);
+    staticMount = lib.findFirst (m: m.name == "static-cnp") null (agentContainer.volumeMounts or []);
     # The API-talking init containers (build-config resolves the ConfigMap
     # via the API; clean-cilium-state runs the agent's cleanup client).
     agentInitEnvs = map (c: map (e: e.name) c.env) (
@@ -340,6 +344,22 @@ in rec {
       )
       null
       objects;
+
+    # R11: the requests the pkgs profile sets (a container without a
+    # CPU request gets the smallest weight and misses its keepalives)
+    requestsOf = object: container: let
+      c =
+        if object == null
+        then null
+        else lib.findFirst (x: x.name == container) null object.spec.template.spec.containers;
+    in
+      c != null && (c.resources.requests.cpu or null) != null && (c.resources.requests.memory or null) != null;
+    # R5: Relay serves mutual TLS on 443
+    relayConfigText =
+      if relayCm == null
+      then ""
+      else relayCm.data."config.yaml";
+    relayService = lib.findFirst (o: o.kind == "Service" && o.metadata.name == "hubble-relay") null objects;
 
     # The static profile is the pkgs profile's (D95): these checks read
     # it back from the rendered ConfigMap, so a pkgs change that breaks a
@@ -437,8 +457,44 @@ in rec {
           && off "hubble-disable-tls"
           && (cmData."hubble-listen-address" or "") == ":4244"
           && on "hubble-redact-enabled"
+          && lib.all (header: lib.elem header (builtins.filter builtins.isString (builtins.split "[, \n]+" (cmData."hubble-redact-http-headers-deny" or "")))) ["Authorization" "Cookie"]
           && hubbleRelay != null;
-        msg = "Hubble stays on with TLS on :4244, redaction and Relay (D96)";
+        msg = "Hubble stays on with TLS on :4244, redaction (the Authorization and Cookie headers denied) and Relay (D96)";
+      }
+      {
+        # F7: the guard policies on every node's disk (DP-K10) hold only
+        # while the agent loads that directory and does not start without
+        # it: a read-only host path of type Directory, never
+        # DirectoryOrCreate (that would start pods with no guard file)
+        ok =
+          (cmData."static-cnp-path" or null)
+          == staticPolicyPath
+          && staticVolume != null
+          && (staticVolume.hostPath.path or null) == staticPolicyPath
+          && (staticVolume.hostPath.type or null) == "Directory"
+          && staticMount != null
+          && (staticMount.readOnly or false);
+        msg = "the agent loads the guard policy files from ${staticPolicyPath} (static-cnp-path), a read-only host path of type Directory (F7, DP-K10)";
+      }
+      {
+        # R11: requests, and the agent is node-critical
+        ok =
+          requestsOf agent "cilium-agent"
+          && requestsOf operator "cilium-operator"
+          && requestsOf hubbleRelay "hubble-relay"
+          && (agent.spec.template.spec.priorityClassName or null) == "system-node-critical";
+        msg = "the Cilium agent, operator and Relay carry CPU and memory requests, and the agent runs as system-node-critical (R11)";
+      }
+      {
+        # R5: Relay serves the mesh's flows only to clients with a
+        # certificate of the Hubble CA (mutual TLS), on 443
+        ok =
+          lib.hasInfix "tls-relay-server-cert-file:" relayConfigText
+          && lib.hasInfix "tls-relay-client-ca-files:" relayConfigText
+          && !(lib.hasInfix "disable-server-tls: true" relayConfigText)
+          && relayService != null
+          && map (port: port.port) relayService.spec.ports == [443];
+        msg = "Hubble Relay serves mutual TLS on 443 (R5): no plaintext flows for a pod";
       }
       {
         # D96: the Relay checks the agents' certificates by cluster name
@@ -623,7 +679,6 @@ in rec {
   #     set it).
   mkGuardPolicies = {
     manifestLabels,
-    outsidePolicy ? true,
     offLimits ? [],
     # [{ name; port; protocol; onNode; address = { ipv4; ipv6; }; }]
     hostEndpoints ? [],
@@ -635,7 +690,7 @@ in rec {
       egress = false;
     };
   in
-    lib.optional outsidePolicy ({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels adminSources;})
+    [({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels adminSources;})]
     ++ map (endpoint: let
       ports = [
         {
@@ -718,6 +773,7 @@ in rec {
       labels = manifestLabels;
     };
     spec = let
+      peerClusters = map (peer: peer.name) (mesh.peerConfigs or []);
       etcd = [
         {
           ports = [
@@ -729,21 +785,25 @@ in rec {
         }
       ];
     in {
-      description = "ClusterMesh peers reach the clustermesh-apiserver under rke2's CIS profile (SPEC.md D79)";
+      description = "Who reaches clustermesh-apiserver (B8, D79): its peers on etcd (2379) only; the local cluster on every port (probes, metrics)";
       endpointSelector.matchLabels."k8s-app" = "clustermesh-apiserver";
-      ingress = [
-        {
-          fromCIDR = mesh.sourceRanges;
+      ingress =
+        [
+          {
+            # a peer's KVStoreMesh before the mesh knows it (`world`)
+            fromCIDR = mesh.sourceRanges;
+            toPorts = etcd;
+          }
+          {
+            # the kubelet's probes, the local agents, a scraper on a node
+            fromEntities = ["cluster"];
+          }
+        ]
+        ++ lib.optional (peerClusters != []) {
+          # a peer's pods once the mesh knows their identity
+          fromEndpoints = map (peer: {matchLabels."io.cilium.k8s.policy.cluster" = peer;}) peerClusters;
           toPorts = etcd;
-        }
-        {
-          fromEntities = [
-            "host"
-            "remote-node"
-          ];
-          toPorts = etcd;
-        }
-      ];
+        };
     };
   };
 
@@ -810,12 +870,55 @@ in rec {
     name = "clan-guards";
     namespace = "kube-system";
     key = "guards.json";
+    # R23, DP-K30: Cilium's Nix-owned objects as the writer applied them
+    ciliumKey = "cilium.json";
     maxBytes = 512 * 1024;
     kinds = [
       "ValidatingAdmissionPolicy"
       "ValidatingAdmissionPolicyBinding"
       "MutatingAdmissionPolicy"
       "MutatingAdmissionPolicyBinding"
+    ];
+  };
+  # R23, DP-K30: what the drift report compares. The keys of
+  # `cilium-config` a hand edit could turn against the data plane or the
+  # guards (only those the bundle sets are copied), and every object of
+  # these kinds (cluster-scoped Cilium resources).
+  ciliumDrift = {
+    configKeys = [
+      "bpf-lb-acceleration"
+      "bpf-lb-external-clusterip"
+      "bpf-lb-sock"
+      "bpf-lb-source-range-all-types"
+      "default-lb-service-ipam"
+      "devices"
+      "enable-bgp-control-plane"
+      "enable-bpf-masquerade"
+      "enable-host-legacy-routing"
+      "enable-ipsec"
+      "enable-ipv4-masquerade"
+      "enable-ipv6-masquerade"
+      "enable-l7-proxy"
+      "enable-lb-ipam"
+      "enable-node-ipam"
+      "enable-policy"
+      "enable-wireguard"
+      "hubble-disable-tls"
+      "ipam"
+      "ipv4-native-routing-cidr"
+      "ipv6-native-routing-cidr"
+      "kube-proxy-replacement"
+      "mtu"
+      "routing-mode"
+      "static-cnp-path"
+    ];
+    kinds = [
+      "CiliumBGPAdvertisement"
+      "CiliumBGPClusterConfig"
+      "CiliumBGPNodeConfigOverride"
+      "CiliumBGPPeerConfig"
+      "CiliumLoadBalancerIPPool"
+      "CiliumPodIPPool"
     ];
   };
   mutatedFields = [
@@ -848,6 +951,9 @@ in rec {
     # would take every packet from the host socket, silently; the port
     # is refused in both protocols.
     hostPorts ? [],
+    # B8: the ClusterMesh API server's internal VIP; only its own Service
+    # may request it, so no Service squats it while that one is recreated
+    meshVip ? null,
   }: let
     portList = "[${lib.concatMapStringsSep ", " toString hostPorts}]";
     celOf = values: "[${lib.concatMapStringsSep ", " (value: "'${value}'") values}]";
@@ -965,36 +1071,40 @@ in rec {
               name = "foreign";
               expression = foreign serviceAnnotations;
             }
-          ] [
-            {
-              expression = "object.spec.type != 'NodePort'";
-              message = "type NodePort answers every source: use type LoadBalancer (its ports then answer loadBalancerSourceRanges only)";
-            }
-            {
-              expression = "!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0";
-              message = "externalIPs answer every source and are not allowed";
-            }
-            {
-              expression = "!(${isLb}) || size(variables.ranges) > 0";
-              message = "a LoadBalancer Service must set loadBalancerSourceRanges";
-            }
-            {
-              expression = "!(${isLb}) || variables.pool in ${celOf publicPools} || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))";
-              message = "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's ranges and origins, the declared sources); only a Service in a public pool may take another range";
-            }
-            {
-              expression = "!(${isLb}) || (has(object.spec.externalTrafficPolicy) && object.spec.externalTrafficPolicy == 'Local')";
-              message = "a LoadBalancer Service must set externalTrafficPolicy: Local: a front never hides the sender";
-            }
-            {
-              expression = "size(variables.requested) == 0 || (variables.pool in variables.pools && variables.requested.all(ip, isIP(ip) && variables.pools[variables.pool].exists(block, cidr(block).containsIP(ip))))";
-              message = "a requested address must lie in the pool the Service names with the label clan.lol/pool";
-            }
-            {
-              expression = "size(variables.foreign) == 0";
-              messageExpression = "'Cilium annotations not on the allowlist: ' + variables.foreign.join(', ')";
-            }
-          ])
+          ] ([
+              {
+                expression = "object.spec.type != 'NodePort'";
+                message = "type NodePort answers every source: use type LoadBalancer (its ports then answer loadBalancerSourceRanges only)";
+              }
+              {
+                expression = "!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0";
+                message = "externalIPs answer every source and are not allowed";
+              }
+              {
+                expression = "!(${isLb}) || size(variables.ranges) > 0";
+                message = "a LoadBalancer Service must set loadBalancerSourceRanges";
+              }
+              {
+                expression = "!(${isLb}) || variables.pool in ${celOf publicPools} || variables.ranges.all(r, isCIDR(r) && variables.allowed.exists(a, cidr(a).containsCIDR(r)))";
+                message = "every loadBalancerSourceRanges entry must lie inside the cluster's allowed sources (the members, the pods, the fabric's ranges and origins, the declared sources); only a Service in a public pool may take another range";
+              }
+              {
+                expression = "!(${isLb}) || (has(object.spec.externalTrafficPolicy) && object.spec.externalTrafficPolicy == 'Local')";
+                message = "a LoadBalancer Service must set externalTrafficPolicy: Local: a front never hides the sender";
+              }
+              {
+                expression = "size(variables.requested) == 0 || (variables.pool in variables.pools && variables.requested.all(ip, isIP(ip) && variables.pools[variables.pool].exists(block, cidr(block).containsIP(ip))))";
+                message = "a requested address must lie in the pool the Service names with the label clan.lol/pool";
+              }
+              {
+                expression = "size(variables.foreign) == 0";
+                messageExpression = "'Cilium annotations not on the allowlist: ' + variables.foreign.join(', ')";
+              }
+            ]
+            ++ lib.optional (meshVip != null) {
+              expression = "!('${meshVip}' in variables.requested) || (object.metadata.namespace == 'kube-system' && object.metadata.name == 'clustermesh-apiserver')";
+              message = "${meshVip} is the ClusterMesh API server's address: only kube-system/clustermesh-apiserver may request it";
+            }))
         (validating annotationsName (rules ["pods" "namespaces"]) [
             {
               name = "foreign";
@@ -1065,8 +1175,10 @@ in rec {
           }
         ] [] [
           {
-            # an object being deleted may lose its finalizer (run W W1)
-            expression = "request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp)";
+            # an object being deleted may lose its finalizer (run W W1),
+            # and nothing else: the controller runs the uninstall job
+            # from the spec, so a spec change is refused (B7)
+            expression = "request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp) && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec)";
             message = "this cluster runs no chart through the distro's helm controller: render the objects with clan, or apply them with your GitOps tool";
           }
         ])
@@ -1084,6 +1196,10 @@ in rec {
     spec = {
       blocks = map (cidr: {inherit cidr;}) blocks;
       serviceSelector.matchLabels = serviceSelector;
+      # R38: the network address of a CIDR (an IPv6 block's subnet-router
+      # anycast address) and its last address are never given out.
+      # Cilium ignores it for a /32, /31, /128 or /127 (one address).
+      allowFirstLastIPs = "No";
     };
     metadata.labels = manifestLabels;
   };
@@ -1435,7 +1551,7 @@ in rec {
     # D78: who may reach a Service front, { defaults; allowed; }: the
     # defaults are the pod CIDRs; the allowed set adds the members, the
     # fabric's leaves and origins, the mesh peers and
-    # nodePorts.allowedSources. The admission policies render always.
+    # serviceSources.allowed. The admission policies render always.
     serviceSources,
     # DP-K21: the pools as admission sees them, label value ->
     # { blocks; public; }
@@ -1459,6 +1575,12 @@ in rec {
     # are nodes of this cluster, [{ name; nodes; }]. Each is rendered
     # with the right of exactly those nodes to hold it.
     nodeLeases ? [],
+    # B12: the admin kubeconfig's user (the shared vars file `user`);
+    # null renders no binding (tests)
+    adminUser ? null,
+    # F7: the node directory the agents load the guard policy files from
+    # (org-pkgs lib.cilium.staticPolicyPath)
+    staticPolicyPath ? "/var/lib/clan-cnp",
   }: let
     unsupported = unsupportedHelmValues settings.cilium.helmValues;
 
@@ -1660,6 +1782,26 @@ in rec {
             };
           })
           nodeLeases
+          # B12: the admin kubeconfig's user is cluster-admin, by this
+          # binding alone (no `system:masters`): a regenerated kubeconfig
+          # moves the binding, so the old certificate is revoked
+          ++ lib.optional (adminUser != null) {
+            "rbac.authorization.k8s.io"."v1".ClusterRoleBinding."clan-cluster-admin" = {
+              metadata.labels = manifestLabels;
+              roleRef = {
+                apiGroup = "rbac.authorization.k8s.io";
+                kind = "ClusterRole";
+                name = "cluster-admin";
+              };
+              subjects = [
+                {
+                  apiGroup = "rbac.authorization.k8s.io";
+                  kind = "User";
+                  name = adminUser;
+                }
+              ];
+            };
+          }
           # D97 (tier B): the monitoring host's client certificate
           # (`CN=clan-monitoring`, from the cluster's client CA) reads
           # metrics only: the kubelet's `/metrics*` (nodes/metrics) and the
@@ -1699,12 +1841,16 @@ in rec {
           ++ lib.optional (guardPolicies != []) {
             ciliumClusterwideNetworkPolicies = lib.listToAttrs (map (policy: lib.nameValuePair policy.name {inherit (policy) metadata spec;}) guardPolicies);
           }
-          # D79: under rke2's CIS profile the default NetworkPolicy of
-          # kube-system admits that namespace only; the ClusterMesh API
-          # server must still take its peers
-          ++ lib.optional ((settings.profile or null) == "cis") {
-            ciliumNetworkPolicies.${meshPolicyName} = mkMeshPolicyResource {inherit manifestLabels mesh;};
-          }
+          # D79, B8: who reaches the ClusterMesh API server. Its pods
+          # carry `clan.lol/outside=allow` (a peer dials before the mesh
+          # knows it); this policy keeps every port but etcd (2379) to the
+          # local cluster. Under rke2's CIS profile it also lets the peers
+          # past kube-system's default NetworkPolicy.
+          ++ [
+            {
+              ciliumNetworkPolicies.${meshPolicyName} = mkMeshPolicyResource {inherit manifestLabels mesh;};
+            }
+          ]
           # D78: the admission policies (every Service front carries
           # source ranges; no hostPort; no foreign Cilium annotation)
           ++ [
@@ -1712,6 +1858,7 @@ in rec {
               inherit manifestLabels refuseHelmCharts hostPorts;
               sources = serviceSources;
               pools = admissionPools;
+              meshVip = mesh.vip4 or null;
             })
           ]
           # D9: the BGP v2 resource set (the enable-bgp-control-plane
@@ -1778,6 +1925,7 @@ in rec {
         mesh
         objects
         baseObjects
+        staticPolicyPath
         ;
     };
 
@@ -1822,6 +1970,19 @@ in rec {
       kind = "List";
       items = guardObjects;
     };
+    # R23, DP-K30: Cilium's Nix-owned objects, for the drift report
+    ciliumConfig = lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") {data = {};} withHash.objects;
+    ciliumJson = builtins.toJSON {
+      configHash = builtins.substring 0 32 withHash.configHash;
+      config.data = lib.filterAttrs (key: _: lib.elem key ciliumDrift.configKeys) ciliumConfig.data;
+      objects =
+        map (o: {
+          inherit (o) kind spec;
+          inherit (o.metadata) name;
+          resource = "${lib.toLower o.kind}s.cilium.io";
+        })
+        (builtins.filter (o: lib.elem o.kind ciliumDrift.kinds) withHash.objects);
+    };
     guardsConfigMap = {
       apiVersion = "v1";
       kind = "ConfigMap";
@@ -1833,7 +1994,10 @@ in rec {
             "clan.lol/config-hash" = builtins.substring 0 32 withHash.configHash;
           };
       };
-      data.${guardCopy.key} = guardsJson;
+      data = {
+        ${guardCopy.key} = guardsJson;
+        ${guardCopy.ciliumKey} = ciliumJson;
+      };
     };
     final = withHash.objects ++ [guardsConfigMap];
 
@@ -1846,8 +2010,9 @@ in rec {
     }";
     assert builtins.deepSeq _validated _validated;
     assert lib.stringLength guardsJson
+    + lib.stringLength ciliumJson
     < guardCopy.maxBytes
-    || throw "kube-cluster/${instanceName}: the guard copy is ${toString (lib.stringLength guardsJson)} bytes; a ConfigMap holds at most 1 MiB"; {
+    || throw "kube-cluster/${instanceName}: the guard copy is ${toString (lib.stringLength guardsJson + lib.stringLength ciliumJson)} bytes; a ConfigMap holds at most 1 MiB"; {
       inherit (withHash) configHash;
       objects = final;
       json = builtins.toJSON final;
@@ -1855,7 +2020,8 @@ in rec {
       # the guard copy as stored (eval tests; its size)
       guards = {
         objects = guardObjects;
-        bytes = lib.stringLength guardsJson;
+        bytes = lib.stringLength guardsJson + lib.stringLength ciliumJson;
+        cilium = builtins.fromJSON ciliumJson;
       };
     };
 }

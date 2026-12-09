@@ -117,10 +117,10 @@ relayed traffic from a machine that was not a client.
   its own targets, nothing else.
 - **A rate limit per client /64**, in two tiers:
 
-  | Tier | New connections | Packets |
-  |---|---|---|
-  | `default` | 50 a second, burst 200 | 20 000 a second, burst 40 000 |
-  | `trusted` | 200 a second, burst 4 000 | 200 000 a second, burst 400 000 |
+  | Tier | New connections | Open connections | Packets |
+  |---|---|---|---|
+  | `default` | 50 a second, burst 200 | 4 096 | 20 000 a second, burst 40 000 |
+  | `trusted` | 200 a second, burst 4 000 | 8 192 | 200 000 a second, burst 400 000 |
 
   Members of a Kubernetes cluster are `trusted` without a setting. A
   node's pods share its tier. The limit is on a source /64, which is
@@ -130,16 +130,28 @@ relayed traffic from a machine that was not a client.
     new meter entry for every address, fill the meter, and lock out
     every other client of its tier. Clients that share a /64 share
     its limit.
-  - **Why 200 new connections a second:** each gateway has one public
-    IPv4, so about 64 000 ports per protocol. A UDP mapping lives 5
-    minutes. 4 000 at once plus 200 a second for 5 minutes is 64 000:
-    one client cannot fill the pool alone. Evaluation refuses a limit
-    that breaks this bound, and the gateway pins Jool's 5 minutes.
+  - **Why a cap on open connections:** each gateway has one public
+    IPv4, so about 64 000 ports per protocol. A rate alone does not
+    stop a client that keeps its connections open: each one holds a
+    port as long as it lives. So each client /64 may hold only so many
+    connections open at once, of every protocol together. A TCP
+    connection that is idle for 30 minutes is forgotten (Jool's
+    timeout, pinned by the gateway; Jool's own default is 2 hours).
+  - **The bound:** open connections, plus the connections that closed
+    but whose port Jool keeps for 4 minutes: `trusted` 8 192 + 4 000 +
+    200 a second for 4 minutes is 60 192, under the pool. One client
+    cannot fill the pool alone. Evaluation refuses a limit that breaks
+    this bound.
+  - **The connection table:** the gateway's kernel tracks every
+    translated connection twice. Its table is sized for a full pool
+    (524 288 entries), and a connection lives there as long as Jool
+    keeps it.
 - **A full port pool is visible, not acted on.** The health check
-  reads how many ports Jool holds per protocol every 10 s. It writes
-  the numbers to its state file and logs when a protocol passes 50, 80
-  or 95 %. It does not withdraw the beacon for it: every client would
-  move to the other gateway and fill that one.
+  reads Jool's counters every 10 s: the ports it holds, every protocol
+  together. It writes them to its state file and logs when they pass
+  50, 80 or 95 % of one protocol's ports (an upper bound for each
+  protocol). It does not withdraw the beacon for it: every client
+  would move to the other gateway and fill that one.
 - A client source inside another client's prefix is refused when the
   two have different limits (a client with its own limit, or the
   other tier).
@@ -152,6 +164,7 @@ relayed traffic from a machine that was not a client.
   roles.gateway.machines.gw2.settings.limits.trusted.packets = 100000;
   # one client, on every gateway (the other numbers stay its tier's)
   roles.client.machines.node1.settings.limits.packets = 5000;
+  roles.client.machines.node1.settings.limits.connections = 1024;
   ```
 
 ## Three layers inside the translator
@@ -281,7 +294,7 @@ into a prefix of the node, is dropped (owner, 2026-12-05): its suite
 
 - Metrics on the fabric address (G18). The counters have stable names
   and the health check writes its state to a file
-  (`/run/nat64-gateway/health.json`), ready for an exporter.
+  (`/run/nat64-gateway/health.json`), read by the `monitoring` target's probe (`clan_nat64_*` series).
 
 ## Known gaps
 

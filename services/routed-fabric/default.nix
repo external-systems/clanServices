@@ -8,6 +8,7 @@
   modeScope = import ../../lib/mode-scope.nix {inherit lib;};
   fabric = import ../../lib/kube-cluster/fabric.nix {inherit lib;};
   frr = import ../../lib/kube-cluster/frr.nix {inherit lib;};
+  serviceCondition = import ./service-condition.nix {inherit lib;};
   ip = import ../../lib/ip.nix {inherit lib;};
   wireguard = import ../../lib/wireguard.nix;
   endpointSources = import ../../lib/endpoint-sources.nix {inherit lib clanLib;};
@@ -123,7 +124,7 @@
       drained = lib.mkOption {
         type = lib.types.bool;
         default = false;
-        description = "Keep this member drained (DP-F22): frr.conf carries BGP graceful-shutdown and the BFD profiles admin down, so every FRR reload, deploy and restart keeps traffic away until this is false again. For maintenance that must survive deploys; `fabric-drain on|off` stays for a drain of the running configuration only.";
+        description = "Keep this member drained (DP-F22): frr.conf carries BGP graceful-shutdown, so every FRR reload, deploy and restart keeps traffic away until this is false again. BFD stays up: the drained member's sessions are still the fallback, and keep fast failure detection. For maintenance that must survive deploys; `fabric-drain on|off` stays for a drain of the running configuration only.";
       };
       adjacencies = lib.mkOption {
         type = lib.types.attrsOf adjacencyOptions;
@@ -981,15 +982,30 @@
       inherit (ownSettings) drained;
       inherit adjacencies;
       networks = localRoutes.hosts ++ ownFabricOrigin ++ serviceAggregates machine.name;
-      extraConfig = lib.concatMapStringsSep "\n" (
-        facts:
-          frr.mkCilium {
-            localAsn = ownAsn;
-            sourceAddresses = ownAddress;
-            cluster = facts;
-            routes = ciliumRoutes machine.name facts;
-          }
-      ) (builtins.filter (facts: facts.members ? ${machine.name}) clusterList);
+      # DP-K29: the public pools of this member's clusters ride BGP to
+      # the edge sessions and never enter the kernel's main table
+      noFib = lib.unique (
+        lib.concatMap (
+          facts: lib.concatMap (pool: pool.blocks) (builtins.filter (pool: pool.public or false) (builtins.attrValues facts.pools))
+        ) (builtins.filter (facts: facts.members ? ${machine.name}) clusterList)
+      );
+      extraConfig =
+        lib.concatMapStringsSep "\n" (
+          facts:
+            frr.mkCilium {
+              localAsn = ownAsn;
+              sourceAddresses = ownAddress;
+              cluster = facts;
+              routes = ciliumRoutes machine.name facts;
+            }
+        ) (builtins.filter (facts: facts.members ? ${machine.name}) clusterList)
+        # R19: the Service aggregates follow the Cilium session
+        + "\n"
+        + serviceCondition.render {
+          localAsn = ownAsn;
+          peers = map (adjacency: adjacency.remote) adjacencies;
+          services = serviceAggregates machine.name;
+        };
     };
     ownSpines =
       if ownRole == "leaf"
@@ -1323,20 +1339,32 @@
           ${lib.optionalString (elements != []) "elements = { ${lib.concatStringsSep ", " elements} }"}
         }
       '';
-      localLinks = ["lo" loopbackName "cilium*" "lxc*"];
-      podLinks = ["cilium*" "lxc*"];
+      # Cilium's links exist on a member with a Cilium neighbor only: on
+      # any other member `lxc*` would make LXC's default bridge local to
+      # the fabric (review 2026-12-08 A12)
+      podLinks = lib.optionals ciliumNeighbor ["cilium*" "lxc*"];
+      localLinks = ["lo" loopbackName] ++ podLinks;
+      podOrInside = podLinks ++ declaredInside;
       declaredInside = config.clan.networkFacts.fabricInside;
       guard = adjacencies != [];
       # D75 (probe P6): FRR's session with the local Cilium agent is on
       # the loopback, and its client is cilium-agent (root). Another
-      # local user must not open BGP there.
+      # local user must not open BGP there. On a fabric link (R6, probe
+      # A1 of 2026-12-08): with graceful restart a second connection to
+      # the peer's 179 from this end's address restarts that session,
+      # and BFD packets from this end are the peer's liveness. Only root
+      # and FRR (bgpd and bfdd drop to the `frr` user, keeping
+      # capabilities) may send them; another local user is refused.
       ciliumNeighbor = lib.any (facts: facts.members ? ${machine.name}) clusterList;
       # DP-F22 (T17, T18): the drain. `on`: BGP graceful-shutdown (every
       # FRR peer lowers the preference of our routes with no rule of its
-      # own), three seconds for the peers to move, then the BFD profiles
-      # admin down, so a peer does not take FRR's stop for a failure.
-      # `off` undoes both; a restart or reload of FRR puts back what
-      # frr.conf says (`settings.drained`).
+      # own); BFD stays up, so a drain that lasts days keeps fast failure
+      # detection on the fallback paths (R28, A7). `stop` (the stop path
+      # of fabric-drain.service, right before FRR stops): the same, three
+      # seconds for the peers to move, then the BFD profiles admin down,
+      # so a peer does not take FRR's stop for a failure. `off` undoes
+      # both; a restart or reload of FRR puts back what frr.conf says
+      # (`settings.drained`: graceful-shutdown only).
       fabricDrain = pkgs.writeShellApplication {
         name = "fabric-drain";
         runtimeInputs = [pkgs.frr pkgs.coreutils pkgs.gnugrep pkgs.util-linux];
@@ -1345,6 +1373,10 @@
           bfd() { vtysh -c 'configure terminal' -c 'bfd' -c 'profile site' -c "$1" -c 'exit' -c 'profile wan' -c "$1"; }
           case "''${1:-status}" in
             on)
+              vtysh -c 'configure terminal' -c "router bgp $asn" -c 'bgp graceful-shutdown'
+              logger -t fabric-drain drained
+              ;;
+            stop)
               vtysh -c 'configure terminal' -c "router bgp $asn" -c 'bgp graceful-shutdown'
               sleep 3
               bfd 'shutdown'
@@ -1363,7 +1395,7 @@
               fi
               ;;
             *)
-              echo "usage: fabric-drain on|off|status" >&2
+              echo "usage: fabric-drain on|off|stop|status" >&2
               exit 2
               ;;
           esac
@@ -1410,11 +1442,11 @@
         }
         chain from_fabric {
           ${lib.optionalString (ownRole == "spine") "oifname ${quoted interfaceNames} accept"}
-          oifname ${quoted (podLinks ++ declaredInside)} accept
+          ${lib.optionalString (podOrInside != []) "oifname ${quoted podOrInside} accept"}
           counter drop comment "from the fabric to a link outside it"
         }
         chain into_fabric {
-          iifname ${quoted (podLinks ++ declaredInside)} accept
+          ${lib.optionalString (podOrInside != []) "iifname ${quoted podOrInside} accept"}
           counter drop comment "from outside into a fabric link"
         }
         chain egress {
@@ -1423,12 +1455,14 @@
           ip daddr @contract4 counter drop comment "fabric destination on a link outside the fabric"
           ip6 daddr @contract6 counter drop comment "fabric destination on a link outside the fabric"
         }
-        ${lib.optionalString ciliumNeighbor ''
-          chain local_out {
-            type filter hook output priority filter; policy accept;
-            oifname "lo" tcp dport 179 meta skuid != 0 counter reject comment "BGP on the loopback is for root"
-          }
+        chain local_out {
+          type filter hook output priority filter; policy accept;
+          ${lib.optionalString ciliumNeighbor ''
+          oifname "lo" tcp dport 179 meta skuid != 0 counter reject comment "BGP on the loopback is for root"
         ''}
+          oifname ${quoted interfaceNames} tcp dport 179 meta skuid != { root, frr } counter reject comment "BGP and BFD on a fabric link are for FRR"
+          oifname ${quoted interfaceNames} udp dport { 3784, 3785, 4784 } meta skuid != { root, frr } counter reject comment "BGP and BFD on a fabric link are for FRR"
+        }
       '';
     in {
       imports = [
@@ -1452,6 +1486,20 @@
               else null;
           }
           ++ [
+            {
+              # R28 (A10): one MTU, one place. A netif export wins over
+              # `underlayMtu`; a different value here would be ignored
+              # without a word.
+              assertion = let
+                exported = mtuFromSources {
+                  inherit exports;
+                  sources = ownSettings.endpointSources;
+                  machineName = machine.name;
+                };
+              in
+                exported == null || ownSettings.underlayMtu == null || exported == ownSettings.underlayMtu;
+              message = "routed-fabric/${instanceName}: '${machine.name}' sets underlayMtu = ${toString ownSettings.underlayMtu}, and its netif export (endpointSources) gives ${toString (underlayMtuOf machine.name)}: the netif value is used. Set the path MTU on the netif link (`pathMtu`) instead, or drop underlayMtu.";
+            }
             {
               assertion = ownRole == "spine" || ownSpines != [];
               message = "routed-fabric/${instanceName}: leaf '${machine.name}' must attach to at least one spine-role machine";
@@ -1961,6 +2009,12 @@
             '';
           };
           nftables.enable = true;
+          # The build-time ruleset check runs in a sandbox with no `frr`
+          # user: it checks the rule with `nobody` (nixpkgs' documented
+          # use of preCheckRuleset). The machine resolves `frr` at load.
+          nftables.preCheckRuleset = lib.mkIf guard ''
+            sed -i 's/meta skuid != { root, frr }/meta skuid != { root, nobody }/g' ruleset.conf
+          '';
           nftables.tables."routed-fabric-${instanceName}" = lib.mkIf guard {
             family = "inet";
             content = guardTable;
@@ -2040,7 +2094,7 @@
           # DP-F22: a planned restart or reboot moves traffic away first.
           # The unit starts after FRR and is part of it, so it stops
           # BEFORE FRR on a restart, a stop and a shutdown, and its stop
-          # is the drain (`fabric-drain on`). A reload of FRR (a deploy)
+          # is the drain (`fabric-drain stop`). A reload of FRR (a deploy)
           # does not touch it. FRR comes back as frr.conf says: serving,
           # or drained with `settings.drained`. FRR wants it: a stop of
           # FRR stops it, and the next start of FRR must start it again,
@@ -2061,7 +2115,7 @@
               Type = "oneshot";
               RemainAfterExit = true;
               ExecStart = "${pkgs.coreutils}/bin/true";
-              ExecStop = "${lib.getExe fabricDrain} on";
+              ExecStop = "${lib.getExe fabricDrain} stop";
               TimeoutStopSec = 30;
             };
           };

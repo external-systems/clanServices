@@ -5,7 +5,7 @@
 #   beta     agent, fabric leaf
 #   gamma    agent, fabric leaf
 #   outside  a fabric leaf with `access = "client"`, no cluster member
-#            (Cilium sees it as `world`); named in nodePorts.allowedSources
+#            (Cilium sees it as `world`); named in serviceSources.allowed
 #
 # The suite follows org-pkgs, it names no release. The cluster starts on
 # the release just below the org-pkgs default (`from`), the step an owner
@@ -110,7 +110,7 @@
     };
   };
   # D78: a Service may name `outside` in its ranges
-  nodePorts.allowedSources = [
+  serviceSources.allowed = [
     "${fabricAddress.outside.ipv4}/32"
     "${fabricAddress.outside.ipv6}/128"
   ];
@@ -136,7 +136,7 @@
       id = 1;
       version = oldVersion;
     };
-    inherit nodePorts;
+    inherit serviceSources;
   };
 in {
   name = suiteName;

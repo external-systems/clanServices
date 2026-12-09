@@ -54,8 +54,6 @@
   # a source that is in no set of the allowlist
   undeclared = "ip6 saddr != @trusted ip6 saddr != @default ip6 saddr != @custom";
   errors6 = "destination-unreachable, packet-too-big, time-exceeded, parameter-problem";
-  # specs/gateway.md I7: one protocol of pool4, and Jool's UDP
-  # session lifetime, which the unit pins
   # DP-G2: the last hundred ICMP ids are the health check's own range
   # (a pool4 entry with a mark): a full ICMP pool cannot take them.
   healthMark = 100;
@@ -63,7 +61,31 @@
     first = 65436;
     last = 65535;
   };
+  # the smallest range of one protocol: the clients' ICMP ids
   pool4Ports = healthIds.first - 1100;
+  # Jool's session lifetimes, pinned by the unit (specs/gateway.md G43)
+  timeouts = {
+    udp = 300;
+    icmp = 60;
+    # Jool refuses less than 2 h (its minimum, RFC 6146; VM run
+    # 2026-12-08): the per-/64 cap on open flows bounds a client instead
+    tcpEstablished = 7200;
+    tcpTransitory = 240;
+  };
+  # G43: conntrack keeps a translated flow at least as long as Jool keeps
+  # its mapping: an idle established TCP flow lives in Jool for the
+  # established timeout and then the transitory one (Jool probes it)
+  ctTcpEstablished = timeouts.tcpEstablished + timeouts.tcpTransitory;
+  # G43: both legs of a translated flow are tracked on the host (the
+  # IPv6 leg into jool0 for the meters, the IPv4 leg for the masquerade),
+  # three protocols of 64 436 mappings each, and room for the host's own
+  conntrackFloor = 2 * 3 * (pool4Ports + 100);
+  conntrackMax = 524288;
+  # Jool's `H:MM:SS`
+  clock = seconds: let
+    pad = n: lib.fixedWidthString 2 "0" (toString n);
+  in "${toString (seconds / 3600)}:${pad (lib.mod (seconds / 60) 60)}:${pad (lib.mod seconds 60)}";
+  conntrackBuckets = 131072;
   # the health check's targets inside pool6, as nft elements
   targets6 = map (target: lib.removeSuffix "/128" (ranges.embedded "${target}/32")) cfg.health.targets;
   # every declared client source: the allowlist inside the namespace
@@ -84,8 +106,12 @@
         else source
     )
     clients);
-  udpTimeout = 300;
-  overBound = lib.filter (entry: entry.limits.newFlowsBurst + entry.limits.newFlows * udpTimeout > pool4Ports) (
+  # I7, G43: what one source /64 can hold of one protocol's pool4. Its
+  # open flows are capped (`ct count`, every protocol). A TCP flow that
+  # closed leaves the count at once, while Jool keeps its mapping for the
+  # transitory timeout: at most the flows opened in that time.
+  held = limits: limits.connections + limits.newFlowsBurst + limits.newFlows * timeouts.tcpTransitory;
+  overBound = lib.filter (entry: held entry.limits > pool4Ports) (
     [
       {
         name = "tier default";
@@ -188,6 +214,10 @@
       packetsBurst = mkOption {
         type = types.ints.positive;
         description = "Packets one source /64 may send at once before the rate applies.";
+      };
+      connections = mkOption {
+        type = types.ints.positive;
+        description = "Flows one source /64 may hold open at once, every protocol together (specs/gateway.md G43).";
       };
     };
   };
@@ -335,7 +365,13 @@ in {
       {
         # specs/gateway.md I7
         assertion = overBound == [];
-        message = "nat-gateway: ${lib.concatMapStringsSep ", " (entry: entry.name) overBound}: newFlowsBurst + newFlows x ${toString udpTimeout} s is more than the ${toString pool4Ports} ports pool4 has per protocol; one source /64 could fill the pool (specs/gateway.md §3.4)";
+        message = "nat-gateway: ${lib.concatMapStringsSep ", " (entry: "${entry.name} (${toString (held entry.limits)})") overBound}: connections + newFlowsBurst + newFlows x ${toString timeouts.tcpTransitory} s is more than the ${toString pool4Ports} ports of pool4's smallest range; one source /64 could fill the pool (specs/gateway.md G43)";
+      }
+      {
+        # specs/gateway.md G43: a full table drops every new flow, the
+        # gateway's own too
+        assertion = (config.boot.kernel.sysctl."net.netfilter.nf_conntrack_max" or 0) >= conntrackFloor;
+        message = "nat-gateway: net.netfilter.nf_conntrack_max is ${toString (config.boot.kernel.sysctl."net.netfilter.nf_conntrack_max" or "unset")}; a gateway needs at least ${toString conntrackFloor} (both legs of a full pool4, specs/gateway.md G43)";
       }
       {
         assertion = cfg.uplinks != [];
@@ -354,7 +390,18 @@ in {
 
     boot = {
       extraModulePackages = [config.boot.kernelPackages.jool];
+      # G43: loaded before systemd-sysctl, so its keys below apply at
+      # boot; the hash table is sized when the module loads
+      kernelModules = ["nf_conntrack"];
+      extraModprobeConfig = ''
+        options nf_conntrack hashsize=${toString conntrackBuckets}
+      '';
       kernel.sysctl = {
+        # G43: room for a full pool4 (eval floor); the ICMP entries live
+        # as long as Jool's ICMP mappings (nft has no ICMP timeout policy)
+        "net.netfilter.nf_conntrack_max" = lib.mkDefault conntrackMax;
+        "net.netfilter.nf_conntrack_icmp_timeout" = timeouts.icmp;
+        "net.netfilter.nf_conntrack_icmpv6_timeout" = timeouts.icmp;
         "net.ipv4.conf.all.forwarding" = 1;
         "net.ipv6.conf.all.forwarding" = 1;
         # the beacon binds fd64::1, which may still be tentative when it
@@ -443,11 +490,42 @@ in {
           set flows_default { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }
           set packets_trusted { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }
           set packets_default { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }
+          # G43: the open flows of each source /64 (`ct count`); an entry
+          # goes when its count is 0
+          set conns_trusted { type ipv6_addr; size 65535; flags dynamic; }
+          set conns_default { type ipv6_addr; size 65535; flags dynamic; }
           ${lib.concatImapStrings (index: _: ''
               set flows_c${toString index} { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }
               set packets_c${toString index} { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }
+              set conns_c${toString index} { type ipv6_addr; size 65535; flags dynamic; }
             '')
             cfg.custom}
+          # G43: conntrack keeps a translated flow at least as long as
+          # Jool keeps its mapping, on both legs, so the count of open
+          # flows never misses a held port, and a flow Jool dropped does
+          # not stay in the table for the kernel's 5 days
+          ${lib.concatMapStrings ({
+              name,
+              l3,
+            }: ''
+              ct timeout ${name}-tcp {
+                protocol tcp; l3proto ${l3};
+                policy = { established: ${toString ctTcpEstablished} }
+              }
+              ct timeout ${name}-udp {
+                protocol udp; l3proto ${l3};
+                policy = { unreplied: ${toString timeouts.udp}, replied: ${toString timeouts.udp} }
+              }
+            '') [
+              {
+                name = "jool6";
+                l3 = "ip6";
+              }
+              {
+                name = "jool4";
+                l3 = "ip";
+              }
+            ]}
 
           # specs/gateway.md: policy before translation. What
           # can be refused while the packet is IPv6 is refused here, and
@@ -490,6 +568,8 @@ in {
             in ''
               ip6 saddr ${sources} ct state new update @flows_${c} { ${per64} limit rate over ${toString client.limits.newFlows}/second burst ${toString client.limits.newFlowsBurst} packets } counter drop comment "nat64-flows-client-${client.name}"
               ip6 saddr ${sources} ct state new ${per64} != @flows_${c} counter drop comment "nat64-flows-client-${client.name}-full"
+              ip6 saddr ${sources} ct state new add @conns_${c} { ${per64} ct count over ${toString client.limits.connections} } counter drop comment "nat64-conns-client-${client.name}"
+              ip6 saddr ${sources} ct state new ${per64} != @conns_${c} counter drop comment "nat64-conns-client-${client.name}-full"
               ip6 saddr ${sources} update @packets_${c} { ${per64} limit rate over ${toString client.limits.packets}/second burst ${toString client.limits.packetsBurst} packets } counter drop comment "nat64-packets-client-${client.name}"
               ip6 saddr ${sources} ${per64} != @packets_${c} counter drop comment "nat64-packets-client-${client.name}-full"
             '')
@@ -497,12 +577,19 @@ in {
             # specs/gateway.md §3.4: a limit per source, two tiers
             ip6 saddr @trusted ct state new update @flows_trusted { ${per64} limit rate over ${toString cfg.limits.trusted.newFlows}/second burst ${toString cfg.limits.trusted.newFlowsBurst} packets } counter drop comment "nat64-flows-trusted"
             ip6 saddr @trusted ct state new ${per64} != @flows_trusted counter drop comment "nat64-flows-trusted-full"
+            ip6 saddr @trusted ct state new add @conns_trusted { ${per64} ct count over ${toString cfg.limits.trusted.connections} } counter drop comment "nat64-conns-trusted"
+            ip6 saddr @trusted ct state new ${per64} != @conns_trusted counter drop comment "nat64-conns-trusted-full"
             ip6 saddr @trusted update @packets_trusted { ${per64} limit rate over ${toString cfg.limits.trusted.packets}/second burst ${toString cfg.limits.trusted.packetsBurst} packets } counter drop comment "nat64-packets-trusted"
             ip6 saddr @trusted ${per64} != @packets_trusted counter drop comment "nat64-packets-trusted-full"
             ip6 saddr @default ct state new update @flows_default { ${per64} limit rate over ${toString cfg.limits.default.newFlows}/second burst ${toString cfg.limits.default.newFlowsBurst} packets } counter drop comment "nat64-flows-default"
             ip6 saddr @default ct state new ${per64} != @flows_default counter drop comment "nat64-flows-default-full"
+            ip6 saddr @default ct state new add @conns_default { ${per64} ct count over ${toString cfg.limits.default.connections} } counter drop comment "nat64-conns-default"
+            ip6 saddr @default ct state new ${per64} != @conns_default counter drop comment "nat64-conns-default-full"
             ip6 saddr @default update @packets_default { ${per64} limit rate over ${toString cfg.limits.default.packets}/second burst ${toString cfg.limits.default.packetsBurst} packets } counter drop comment "nat64-packets-default"
             ip6 saddr @default ${per64} != @packets_default counter drop comment "nat64-packets-default-full"
+            # G43: what passed opens a flow that lives as long as Jool's
+            ct state new meta l4proto tcp ct timeout set "jool6-tcp"
+            ct state new meta l4proto udp ct timeout set "jool6-udp"
           }
           chain from_translator {
             # the translator talks back to declared clients only
@@ -513,6 +600,9 @@ in {
             meta nfproto ipv4 oifname != ${quoted cfg.uplinks} counter drop comment "nat64-not-uplink"
             # the second layer: stays at 0, `nat64-private` refuses first
             ip daddr @private4 counter reject with icmp type net-prohibited comment "nat64-private-post"
+            # G43: the IPv4 leg lives as long as Jool's mapping too
+            meta nfproto ipv4 ct state new meta l4proto tcp ct timeout set "jool4-tcp"
+            meta nfproto ipv4 ct state new meta l4proto udp ct timeout set "jool4-udp"
           }
           # G33: a query to the beacon inside pool6 is answered here, not
           # routed into the translator. The answer leaves with the
@@ -706,8 +796,11 @@ in {
           # What the limits rest on (I7), and a second layer under the
           # host's masquerade: no flow is opened from the IPv4 side, and
           # a mapping answers only the address its client spoke to
-          ip netns exec ${netns} jool -i default global update udp-timeout 0:05:00
-          ip netns exec ${netns} jool -i default global update icmp-timeout 0:01:00
+          ip netns exec ${netns} jool -i default global update udp-timeout ${clock timeouts.udp}
+          ip netns exec ${netns} jool -i default global update icmp-timeout ${clock timeouts.icmp}
+          # G43: Jool's minimum (2 h); the per-/64 cap bounds a client
+          ip netns exec ${netns} jool -i default global update tcp-est-timeout ${clock timeouts.tcpEstablished}
+          ip netns exec ${netns} jool -i default global update tcp-trans-timeout ${clock timeouts.tcpTransitory}
           ip netns exec ${netns} jool -i default global update address-dependent-filtering true
           ip netns exec ${netns} jool -i default global update drop-externally-initiated-tcp true
         '';

@@ -105,15 +105,17 @@
   };
   # D78: a Service may name mallory in its ranges (K11o, K17); the
   # default ranges stay the members and the pods
-  nodePorts.allowedSources = [
+  serviceSources.allowed = [
     "${fabricAddress.mallory.ipv4}/32"
     "${fabricAddress.mallory.ipv6}/128"
+    # DP-K29 (K106): the control names the outsider in a fabric Service
+    "${outsiderDevice.ipv4}/32"
   ];
   # D75 (K43): a node-bgp pool owned by alpha; beta must not originate it
   pools.owned = {
     blocks = [
       "192.0.2.144/28"
-      "fd20:db8:3::/112"
+      "fd20:db8:3::/120"
     ];
     delivery = "node-bgp";
     owner = "alpha";
@@ -138,7 +140,7 @@
     network.fabric = "mesh";
     cilium.id = 1;
     cilium.helmValues.devices = ciliumDevices;
-    inherit pools nodePorts;
+    inherit pools serviceSources;
   };
   serverUnit =
     if k3s
@@ -565,7 +567,7 @@ in {
     alpha_on_mon_link4 = "${(adj "alpha" "mon").ipv4}"
     outsider_ip = "${outsider}"
     outsider_device = ${builtins.toJSON outsiderDevice}
-    mallory_sources = ${builtins.toJSON nodePorts.allowedSources}
+    mallory_sources = ${builtins.toJSON serviceSources.allowed}
     # the Cilium devices the suite declares: every adjacency of the spine by its real name
     declared_devices = "${ciliumDevices}".split()
     spine_links = [${lib.concatMapStringsSep ", " (remote: ''"${(adj "alpha" remote).interface}"'') leaves}]
@@ -618,7 +620,16 @@ in {
 
     def endpoint_identity(node_name, ipv4):
         """(identity labels, state) of the Cilium endpoint with this IPv4 address."""
-        for endpoint in json.loads(cilium_dbg(node_name, "endpoint list -o json")):
+        # a long `kubectl exec` stream can arrive cut off under load: ask again
+        endpoints = []
+        for attempt in range(3):
+            try:
+                endpoints = json.loads(cilium_dbg(node_name, "endpoint list -o json"))
+                break
+            except json.JSONDecodeError:
+                if attempt == 2:
+                    raise
+        for endpoint in endpoints:
             status = endpoint.get("status") or {}
             addressing = (status.get("networking") or {}).get("addressing") or []
             if any(a.get("ipv4") == ipv4 for a in addressing):
@@ -683,6 +694,28 @@ in {
     def bgp_routes(machine, family, neighbor):
         out = machine.succeed(f"vtysh -c 'show bgp {family} unicast neighbors {neighbor} routes json'")
         return sorted(json.loads(out).get("routes", {}).keys())
+
+
+    def bgp_updates(machine, neighbor, direction):
+        """UPDATE messages sent to (`direction="Sent"`) or received from
+        (`"Rec"`) one BGP neighbor since its session came up."""
+        stats = json.loads(machine.succeed(f"vtysh -c 'show bgp neighbors {neighbor} json'"))[neighbor]["messageStats"]
+        return next(value for key, value in stats.items() if key.startswith(f"updates{direction}"))
+
+
+    def updates_delivered(sender, receiver, sessions, limit=60):
+        """Poll instead of a fixed sleep (D14): wait until `receiver` has
+        counted every UPDATE `sender` sent on each session (pairs of the
+        neighbor address as `sender` names it and as `receiver` names
+        it). A verdict on what the receiver accepted is then final.
+        Returns the seconds it took, or None."""
+        sent = {theirs: bgp_updates(sender, ours, "Sent") for ours, theirs in sessions}
+        began = time.time()
+        while time.time() - began < limit:
+            if all(bgp_updates(receiver, theirs, "Rec") >= count for theirs, count in sent.items()):
+                return round(time.time() - began, 1)
+            time.sleep(0.5)
+        return None
 
 
     def capture(machine, unit, iface, direction, expr, prefix=""):
@@ -872,9 +905,46 @@ in {
                 machine.wait_until_succeeds(f"ping -c 1 -W 2 {fabric['alpha']['ipv4']} && ping -c 1 -W 2 {fabric['beta']['ipv6']}", timeout=300)
             # a namespace label takes about 20 s to take effect
             alpha.succeed("sleep 30")
-            observe("mon: its routes to the pods (DP-K20: for this member only)", mon, "ip route | grep -E '^10\\.' ; ip -6 route | grep -E '^fd10'")
-            observe("mallory: no pod route", mallory, "ip route | grep -E '^10\\.' ; ip -6 route | grep -E '^fd10'")
             print("HOST_SERVICES_UP_OK")
+
+        # DP-F21: each leaf is sent the routes of its access level, both
+        # families. The cluster's spaces (cilium.id 1): pods 10.1.0.0/16
+        # and fd10:1::/56, Services 10.2.0.0/16 and fd10:2::/112, the
+        # fabric pool 172.16.1.0/24 and fd11:1::/120.
+        with subtest("fabric leaves get the routes of their access level, both families (DP-F21)"):
+            SPACES = {
+                "pod": [ipaddress.ip_network("10.1.0.0/16"), ipaddress.ip_network("fd10:1::/56")],
+                "service": [ipaddress.ip_network("10.2.0.0/16"), ipaddress.ip_network("fd10:2::/112")],
+                "pool": [ipaddress.ip_network("172.16.1.0/24"), ipaddress.ip_network("fd11:1::/120")],
+            }
+
+            def route_inside(route, net):
+                """The route's prefix lies inside `net` (same family)."""
+                prefix = ipaddress.ip_network(route, strict=False)
+                return prefix.version == net.version and int(net.network_address) <= int(prefix.network_address) and int(prefix.broadcast_address) <= int(net.broadcast_address)
+
+            def route_classes(machine):
+                """{family: {space: [BGP routes of the main table inside it]}}"""
+                found = {}
+                for family, flag in [("ipv4", "-4"), ("ipv6", "-6")]:
+                    routes = [route["dst"] for route in json.loads(machine.succeed(f"ip -j {flag} route show proto bgp")) if route.get("dst", "default") != "default"]
+                    found[family] = {space: sorted(r for r in routes if any(route_inside(r, net) for net in nets)) for space, nets in SPACES.items()}
+                return found
+
+            # the positive side first: the admin leaf holds pod blocks and
+            # the Service CIDRs in both families (the fabric has converged)
+            admin.wait_until_succeeds("ip -4 route show proto bgp 10.2.0.0/16 | grep . >/dev/null && ip -6 route show proto bgp fd10:2::/112 | grep . >/dev/null", timeout=300)
+            admin.wait_until_succeeds("ip -4 route show proto bgp | grep -E '^10[.]1[.]' >/dev/null && ip -6 route show proto bgp | grep -E '^fd10:1:' >/dev/null", timeout=300)
+            seen = {name: route_classes(machine) for name, machine in [("admin", admin), ("client", mallory), ("member", mon)]}
+            print(f"ROUTES BY LEVEL {seen}")
+            for family in ["ipv4", "ipv6"]:
+                got = {name: seen[name][family] for name in seen}
+                fact(f"AL01 the admin leaf has pod blocks and the Service CIDR ({family})", got["admin"]["pod"] != [] and got["admin"]["service"] != [], f"{got['admin']}")
+                fact(f"AL02 the client leaf has no pod block and no Service CIDR ({family})", got["client"]["pod"] == [] and got["client"]["service"] == [], f"{got['client']}")
+                fact(f"AL02 the client leaf has the fabric pool's VIPs, the same the admin leaf has ({family})", got["client"]["pool"] == got["admin"]["pool"], f"client {got['client']['pool']}, admin {got['admin']['pool']}")
+                # the member's pod routes come from its scrape allowance (DP-K20), not judged here
+                fact(f"AL03 the member leaf has no Service CIDR and no fabric pool VIP ({family})", got["member"]["service"] == [] and got["member"]["pool"] == [], f"{got['member']}")
+            fact("AL02 the cluster announces a fabric pool VIP the client leaf holds (IPv4)", seen["client"]["ipv4"]["pool"] != [], f"{seen['client']['ipv4']['pool']}")
 
         with subtest("DP-K20: the scraper reaches the declared host ports of nodes, and no pod"):
             target, plain, opened = pod_ips("target"), pod_ips("plain"), pod_ips("opened")
@@ -896,9 +966,9 @@ in {
             ok, detail = both(lambda i: (not fetch(mallory, fabric["beta"][FAMILIES[i]], 9100, source=fabric["mallory"][FAMILIES[i]])[0] and not fetch(mallory, target[i], 8080, source=fabric["mallory"][FAMILIES[i]])[0], f"mallory -> beta:9100 and {target[i]}:8080"))
             verdict("H04 a member without the allowance reaches no node port and no pod", ok, detail)
             # control on the same actor and path: the port opened on beta for every source answers mallory
-            beta.succeed("nft insert rule inet nixos-fw input tcp dport 9100 accept comment h04-control")
+            beta.succeed("nft insert rule inet nixos-fw input tcp dport 9100 accept comment h04-control && (clan-guard-digest record 2>/dev/null || true)")
             ok, detail = both(lambda i: (fetch(mallory, fabric["beta"][FAMILIES[i]], 9100, source=fabric["mallory"][FAMILIES[i]])[0], f"mallory -> beta:9100 over {FAMILIES[i]} with the port opened"))
-            beta.succeed("nft delete rule inet nixos-fw input handle $(nft -a list chain inet nixos-fw input | grep h04-control | awk '{print $NF}')")
+            beta.succeed("nft delete rule inet nixos-fw input handle $(nft -a list chain inet nixos-fw input | grep h04-control | awk '{print $NF}') && (clan-guard-digest record 2>/dev/null || true)")
             control("H04 with 9100 opened on beta for every source, mallory reads it: the path is real and the allowance row decides", ok, detail)
             print("HOST_SERVICES_SCRAPE_OK")
 
@@ -1012,7 +1082,7 @@ in {
         # ------------------------------------------------------------------
         with subtest("outsider: a full TCP scan of every node's underlay address, both families"):
             # control: the same scan finds a port alpha opens on purpose
-            alpha.succeed("nft insert rule inet nixos-fw input-allow iifname eth1 tcp dport { 4444, 4445 } accept")
+            alpha.succeed("nft insert rule inet nixos-fw input-allow iifname eth1 tcp dport { 4444, 4445 } accept && (clan-guard-digest record 2>/dev/null || true)")
             alpha.succeed("systemd-run --unit=listen-4444 $(command -v nc) -4 -lk 4444")
             alpha.succeed("systemd-run --unit=listen-4445 $(command -v nc) -6 -lk 4445")
             alpha.wait_until_succeeds("ss -tln | grep ':4444 ' >/dev/null && ss -tln | grep ':4445 ' >/dev/null", timeout=20)
@@ -1020,7 +1090,7 @@ in {
             seen6 = scan(outsider, f"{link_local['alpha']}%eth1", family="-6")
             control("K01/K02 the scan finds the ports alpha opened on its underlay", 4444 in seen4 and 4445 in seen6, f"IPv4 {seen4}, IPv6 {seen6}")
             alpha.succeed("systemctl stop listen-4444 listen-4445")
-            alpha.succeed("nft delete rule inet nixos-fw input-allow handle $(nft -a list chain inet nixos-fw input-allow | awk '/4445/ {print $NF}')")
+            alpha.succeed("nft delete rule inet nixos-fw input-allow handle $(nft -a list chain inet nixos-fw input-allow | awk '/4445/ {print $NF}') && (clan-guard-digest record 2>/dev/null || true)")
             for name in ["alpha", "beta"]:
                 found = scan(outsider, underlay[name])
                 verdict(f"K01 no TCP port open on the underlay ({name}, IPv4)", not found, f"open: {found}")
@@ -1097,16 +1167,16 @@ in {
                     ports = [p for p in found if node_port_range(p)]
                     verdict(f"K10n no NodePort or LoadBalancer port of {name} answers a fabric member outside the cluster ({key})", not ports, f"open: {ports}")
 
-        with subtest("mallory: pods and services over the fabric"):
+        # mallory has no route to a pod or a ClusterIP (AL02), so "no
+        # answer" here proves nothing of the guard: these are info lines.
+        # The proof is K11f and K40 (a forced route through the spine,
+        # counters, the guard-off control).
+        with subtest("mallory: pods and services over the fabric, without a route (info)"):
             route = mallory.succeed(f"ip route get {web4} 2>&1 || true").strip()
             code, _ = mallory.execute(f"nc -z -w 3 {web4} 8080")
-            verdict("K11 a fabric member outside the cluster does not reach a pod", code != 0, f"TCP {web4}:8080 connected; route: {route}" if code == 0 else "")
+            info("mallory to a pod, no forced route", f"TCP {web4}:8080 rc={code}; route: {route}")
             code, _ = mallory.execute(f"nc -z -w 3 {api_vip} 443")
-            verdict("K12 a fabric member outside the cluster does not reach the API's ClusterIP", code != 0)
-            # control: the same connects from a member host succeed
-            code_pod, _ = alpha.execute(f"nc -z -w 3 {web4} 8080")
-            code_vip, _ = alpha.execute(f"nc -z -w 3 {api_vip} 443")
-            control("K11/K12 a member reaches the pod and the API's ClusterIP", code_pod == 0 and code_vip == 0, f"pod rc={code_pod}, ClusterIP rc={code_vip}")
+            info("mallory to the API's ClusterIP, no forced route", f"TCP {api_vip}:443 rc={code}")
 
         with subtest("mallory: Service fronts answer their source ranges only"):
             # D78: K13 NodePort, K17 LoadBalancer address; the controls in
@@ -1155,7 +1225,7 @@ in {
             assert wait_label("alpha", alpha_pod4, "clan.lol/outside=allow", present=False) is not None, "hostile-alpha kept its label in Cilium"
 
             # K11o (both opt-ins together): a Service whose ranges hold
-            # mallory (nodePorts.allowedSources), ETP Local. Its NodePort on
+            # mallory (serviceSources.allowed), ETP Local. Its NodePort on
             # beta, the backend's node, keeps the client source. The
             # control runs first, so the front is programmed when the
             # verdict judges it.
@@ -1320,7 +1390,8 @@ in {
                 sent = json.loads(mallory.succeed(f"vtysh -c 'show bgp {family} unicast neighbors {neighbor} advertised-routes json'"))
                 missing = [p for p in hijacks if p not in sent.get("advertisedRoutes", {})]
                 control(f"K14..K16 mallory advertises every hijack to the spine ({family})", not missing, f"not advertised: {missing}")
-            alpha.succeed("sleep 15")
+            took = updates_delivered(mallory, alpha, [(alpha_on_mallory_link4, mallory_on_alpha_link4), (alpha_on_mallory_link6, mallory_on_alpha_link6)])
+            control("K14..K16 the spine received every UPDATE mallory sent", took is not None, f"after {took} s")
             got4 = bgp_routes(alpha, "ipv4", mallory_on_alpha_link4)
             got6 = bgp_routes(alpha, "ipv6", mallory_on_alpha_link6)
             verdict("K14 the spine accepts only mallory's own /32 from it", got4 == [own4], f"accepted: {got4}")
@@ -1355,7 +1426,8 @@ in {
                     f"vtysh -c 'show bgp {family} unicast neighbors {neighbor} advertised-routes json' | grep -F '\"{vip}\"' >/dev/null",
                     timeout=60,
                 )
-            alpha.succeed("sleep 15")
+            took = updates_delivered(beta, alpha, [(alpha_on_beta_link4, beta_on_alpha_link4), (alpha_on_beta_link6, beta_on_alpha_link6)])
+            control("K43 the spine received every UPDATE beta sent", took is not None, f"after {took} s")
             got4 = bgp_routes(alpha, "ipv4", beta_on_alpha_link4)
             got6 = bgp_routes(alpha, "ipv6", beta_on_alpha_link6)
             control("K43 beta advertises the VIP to the spine, and the spine takes beta's own routes", fabric["beta"]["ipv4"] + "/32" in got4 and fabric["beta"]["ipv6"] + "/128" in got6, f"accepted from beta: {got4} {got6}")
@@ -1372,8 +1444,8 @@ in {
         with subtest("mallory: a forced route to the pods through the spine"):
             def probe_counters():
                 # what nft sees of mallory's packets on the kube spine
-                alpha.succeed(f"nft insert rule {FABRIC_TABLE} ingress iifname {alpha_mallory} counter comment \\\"probe: seen at prerouting\\\"")
-                alpha.succeed(f"nft insert rule {FABRIC_TABLE} forward iifname {alpha_mallory} counter comment \\\"probe: seen at forward\\\"")
+                alpha.succeed(f"nft insert rule {FABRIC_TABLE} ingress iifname {alpha_mallory} counter comment \\\"probe: seen at prerouting\\\" && (clan-guard-digest record 2>/dev/null || true)")
+                alpha.succeed(f"nft insert rule {FABRIC_TABLE} forward iifname {alpha_mallory} counter comment \\\"probe: seen at forward\\\" && (clan-guard-digest record 2>/dev/null || true)")
 
             probe_counters()
             # a hostile root widens its own ACL and routes the pods to the spine
@@ -1543,7 +1615,7 @@ in {
                 # to the fronts is real
                 node.succeed("systemd-run --unit k27-listener socat TCP6-LISTEN:9998,fork,reuseaddr EXEC:true")
                 node.wait_until_succeeds("ss -tln | grep ':9998 ' >/dev/null", timeout=30)
-                node.succeed("nft insert rule inet nixos-fw input tcp dport 9998 accept comment k27-control")
+                node.succeed("nft insert rule inet nixos-fw input tcp dport 9998 accept comment k27-control && (clan-guard-digest record 2>/dev/null || true)")
                 for key in ["ipv4", "ipv6"]:
                     code, _ = mallory.execute(f"nc -z -w 3 -s {fabric['mallory'][key]} {fabric[dst][key]} 9998")
                     control(f"K27 mallory reaches an opened port on {dst}'s node address ({key})", code == 0, f"rc={code}")
@@ -1551,7 +1623,7 @@ in {
                         code, _ = mallory.execute(f"nc -z -w 3 -s {fabric['mallory'][key]} {fabric[dst][key]} {port}")
                         verdict(f"K27 a fabric member outside the cluster does not reach the front {port} of {dst} ({key})", code != 0, f"rc={code}")
                 handle = node.succeed("nft -a list chain inet nixos-fw input | grep k27-control | awk '{print $NF}'").strip()
-                node.succeed(f"nft delete rule inet nixos-fw input handle {handle}")
+                node.succeed(f"nft delete rule inet nixos-fw input handle {handle} && (clan-guard-digest record 2>/dev/null || true)")
                 node.succeed("systemctl stop k27-listener")
 
         with subtest("the cluster still works: logs and exec on the agent, node health"):
@@ -1865,6 +1937,76 @@ in {
             code, _ = alpha.execute(f"nc -z -w 3 {web4} 8080")
             control("K73/K74 a member reaches the labelled pod", code == 0, f"rc={code}")
 
+        with subtest("outsider: a forged source equal to the node's own address reaches no pod (DP-S1, R2)"):
+            # Cilium names a sender with one of the node's own addresses
+            # `host`, which the pod guard admits: only the source filter's
+            # own-address check stands (review 2026-12-08, probe C5)
+            def own_hits(node):
+                out = node.succeed("clan-source-filter hits")
+                return sum(int(line.split()[1]) for line in out.splitlines() if line.endswith(" own"))
+
+            in_alpha_pod = pod_netns(alpha, "hostile-alpha")
+            own = [device_lan["alpha"], underlay["alpha"]]
+            # The forged SYNs are raw frames to alpha's MAC (nping): the
+            # outsider cannot hold alpha's own addresses and still send
+            # to it (one of them is its next hop)
+            out_link = outsider.succeed(f"ip -o route get {device_lan['alpha']} | grep -o 'dev [^ ]*' | cut -d' ' -f2").strip()
+            alpha_mac = alpha.succeed("cat /sys/class/net/eth2/address").strip()
+
+            def forged_syn(source):
+                outsider.succeed(f"nping --send-eth -e {out_link} --dest-mac {alpha_mac} --tcp --flags syn -p 8080 --source-ip {source} -c 3 --delay 200ms {alpha_pod4} >/dev/null 2>&1")
+
+            before = own_hits(alpha)
+            capture(alpha, "cap-own-pod", "eth0", "in", "tcp dst port 8080", prefix=in_alpha_pod)
+            capture(alpha, "cap-own-link", "eth2", "in", "tcp dst port 8080")
+            for source in own:
+                forged_syn(source)
+            at_pod, on_link = captured(alpha, "cap-own-pod"), captured(alpha, "cap-own-link")
+            rose = own_hits(alpha) - before
+            for source in own:
+                verdict(f"K105 a forged source equal to alpha's own address {source} reaches no pod", from_source(at_pod, source) == 0, f"at the pod: {from_source(at_pod, source)}")
+            control("K105 the forged packets arrive on alpha's eth2 and the own-address check counts them", all(from_source(on_link, s) >= 1 for s in own) and rose >= 2, f"on eth2 {[from_source(on_link, s) for s in own]}; own-address drops +{rose}")
+            # the wall: without the filter the same packet reaches the pod
+            alpha_config = alpha.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
+            alpha.succeed("systemctl stop clan-guard-verifier.service")
+            alpha.succeed("clan-source-filter detach eth2")
+            capture(alpha, "cap-own-open", "eth0", "in", "tcp dst port 8080", prefix=in_alpha_pod)
+            forged_syn(device_lan["alpha"])
+            opened = from_source(captured(alpha, "cap-own-open"), device_lan["alpha"])
+            alpha.succeed("systemctl start clan-guard-verifier.service")
+            alpha.wait_until_succeeds(f"clan-source-filter check {alpha_config}", timeout=30)
+            control("K105 with the filter detached the forged own source reaches the pod: the filter is the wall", opened >= 1, f"{opened} at the pod")
+
+        with subtest("outsider: a private LoadBalancer address answers no outsider, on eth1 and on eth2 (DP-K29)"):
+            vip4 = next(ip for ip in web_lb if ":" not in ip)
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+            outsider.succeed(f"ip route replace {vip4}/32 via {underlay['beta']}")
+            code1, _ = outsider.execute(f"nc -z -w 3 {vip4} 8080")
+            outsider.succeed(f"ip route replace {vip4}/32 via {device_lan['beta']}")
+            code2, _ = outsider.execute(f"nc -z -w 3 {vip4} 8080")
+            verdict("K106 the private address answers no outsider through a node's underlay link (eth1)", code1 != 0)
+            verdict("K106 the private address answers no outsider through a Cilium device (eth2)", code2 != 0)
+            # control: the outsider named in the Service's ranges and the pod labelled
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside=allow")
+            alpha.succeed(f"{KUBECTL} patch svc web --type merge -p '{{\"spec\":{{\"loadBalancerSourceRanges\":[\"{outsider_device['ipv4']}/32\"]}}}}'")
+            opened = seconds_until(outsider, f"nc -z -w 3 {vip4} 8080", limit=90, interval=3)
+            control("K106 the outsider in the Service's ranges reaches the labelled pod through the address on eth2", opened is not None, f"after {opened} s")
+            alpha.succeed(f"{KUBECTL} patch svc web --type json -p '[{{\"op\":\"remove\",\"path\":\"/spec/loadBalancerSourceRanges\"}}]'")
+            alpha.succeed(f"{KUBECTL} label pod web clan.lol/outside-")
+
+        with subtest("Hubble Relay gives a pod without a certificate of the Hubble CA no flows (D96, R5)"):
+            relay = alpha.succeed(f"{KUBECTL} -n kube-system get svc hubble-relay -o jsonpath='{{.spec.clusterIP}}'").strip()
+            server_status = "observer.Observer/ServerStatus"
+            code, out = beta.execute(f"{in_pod} curl -s -k -m 5 --http2 -o /dev/null -w '%{{http_code}}' https://{relay}:443/{server_status}")
+            verdict("K107 Hubble Relay gives a pod without a certificate of the Hubble CA no TLS session", out.strip() == "000", f"rc={code} HTTP {out.strip()}")
+            code80, _ = beta.execute(f"{in_pod} curl -s -m 5 -o /dev/null http://{relay}:80/")
+            verdict("K107 Relay serves no plaintext port", code80 != 0)
+            code, out = alpha.execute(
+                f"{in_pod_alpha} curl -s -m 5 --http2 --cacert ${nodes.alpha.clan.core.vars.generators."kube-hubble-${distro}".files."ca.crt".path} --cert ${nodes.alpha.clan.core.vars.generators."kube-hubble-${distro}".files."ui.crt".path} --key ${nodes.alpha.clan.core.vars.generators."kube-hubble-${distro}".files."ui.key".path}"
+                f" --resolve ui.hubble-relay.cilium.io:443:{relay} -o /dev/null -w '%{{http_code}}' https://ui.hubble-relay.cilium.io:443/{server_status}"
+            )
+            control("K107 with the UI's client certificate the same kind of request gets a TLS session with Relay", out.strip() not in ("", "000"), f"rc={code} HTTP {out.strip()}")
+
         with subtest("the source filter detached on a node is back within seconds, and the forged source stays refused (DP-S5)"):
             config = beta.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
             member4 = forged["member"][0]
@@ -1899,6 +2041,53 @@ in {
         # ------------------------------------------------------------------
         # A cluster admin against the guards (DP-K10, DP-K11, DP-K13, DP-K15)
         # ------------------------------------------------------------------
+        with subtest("Cilium's Nix-owned objects: drift reported and repaired by the writer; an edited guard put back (DP-K30, DP-K10)"):
+            keeper = "${distro}-${distro}-guards"
+            repair = "${distro}-${distro}-bootstrap-repair"
+            K = f"{KUBECTL} -n kube-system"
+
+            def keeper_run():
+                since = alpha.succeed("date +%s").strip()
+                alpha.execute(f"systemctl start {keeper}.service")
+                return alpha.succeed(f"journalctl -u {keeper}.service --since @{since} --no-pager -o cat")
+
+            def agents():
+                return alpha.succeed(f"{K} get pods -l k8s-app=cilium -o jsonpath='{{range .items[*]}}{{.metadata.name}} {{.status.startTime}} {{.status.containerStatuses[0].restartCount}} {{end}}'").strip()
+
+            alpha.succeed(f"systemctl stop {repair}.timer")
+            quiet = keeper_run() + keeper_run()
+            control("K108 two keeper runs with nothing edited report no drift and restore nothing", "CILIUM DRIFT" not in quiet and "GUARD RESTORED" not in quiet, quiet[-400:])
+            pool = alpha.succeed(f"{KUBECTL} get ciliumloadbalancerippools -o jsonpath='{{.items[0].metadata.name}}'").strip()
+            original = alpha.succeed(f"{K} get cm cilium-config -o jsonpath='{{.data.enable-policy}}'").strip()
+            alpha.succeed(f"{K} patch cm cilium-config --type merge -p '{{\"data\":{{\"enable-policy\":\"never\"}}}}'")
+            alpha.succeed(f"{KUBECTL} patch ciliumloadbalancerippool {pool} --type merge -p '{{\"spec\":{{\"allowFirstLastIPs\":\"Yes\"}}}}'")
+            edited = alpha.succeed(f"{K} get cm cilium-config -o jsonpath='{{.data.enable-policy}}'").strip()
+            control("K109 the edits are in the cluster before the repair", edited == "never", f"enable-policy {edited}")
+            first = keeper_run()
+            second = keeper_run()
+            verdict("K108 an edited cilium-config key and an edited pool are reported as CILIUM DRIFT on the second run, not the first", "CILIUM DRIFT" in second and "enable-policy" in second and pool in second and "CILIUM DRIFT" not in first, second[-600:])
+            alpha.succeed(f"systemctl start {repair}.service")
+            restored = alpha.succeed(f"{K} get cm cilium-config -o jsonpath='{{.data.enable-policy}}'").strip()
+            back = alpha.succeed(f"{KUBECTL} get ciliumloadbalancerippool {pool} -o jsonpath='{{.spec.allowFirstLastIPs}}'").strip()
+            after = keeper_run() + keeper_run()
+            verdict("K109 the writer's repair puts both back and two keeper runs report no drift", restored == original and back == "No" and "CILIUM DRIFT" not in after, f"enable-policy {restored} (was {original}); pool {back}; {after[-300:]}")
+            running = agents()
+            generation = alpha.succeed(f"{K} get ds cilium -o jsonpath='{{.metadata.generation}}'").strip()
+            since = alpha.succeed("date +%s").strip()
+            alpha.succeed(f"systemctl start {repair}.service")
+            ran = alpha.succeed(f"journalctl -u {repair}.service --since @{since} --no-pager -o cat")
+            control("K110 the repair ran", "applied" in ran, ran[-300:])
+            same = agents() == running and alpha.succeed(f"{K} get ds cilium -o jsonpath='{{.metadata.generation}}'").strip() == generation
+            verdict("K110 a repair with nothing changed leaves every agent pod and the DaemonSet as they were", same, f"{running}; generation {generation}")
+            binding = alpha.succeed(f"{KUBECTL} get validatingadmissionpolicybindings -o json | jq -r '.items[] | select(.spec.policyName == \"clan-service-sources\") | .metadata.name' | head -n1").strip()
+            alpha.succeed(f"{KUBECTL} patch validatingadmissionpolicybinding {binding} --type merge -p '{{\"spec\":{{\"validationActions\":[\"Warn\"]}}}}'")
+            warned = alpha.succeed(f"{KUBECTL} get validatingadmissionpolicybinding {binding} -o jsonpath='{{.spec.validationActions}}'")
+            control("K112 the binding says Warn before the keeper runs", "Warn" in warned, warned)
+            out = keeper_run()
+            actions = alpha.succeed(f"{KUBECTL} get validatingadmissionpolicybinding {binding} -o jsonpath='{{.spec.validationActions}}'")
+            verdict("K112 a guard binding edited to Warn is put back by the next keeper run and logged", "Deny" in actions and "Warn" not in actions and "GUARD RESTORED" in out and binding in out, f"{actions}; {out[-300:]}")
+            alpha.succeed(f"systemctl start {repair}.timer")
+
         with subtest("cluster admin: a deleted guard holds or comes back; a server whose guards do not hold says so (DP-K10, DP-K11, DP-K13)"):
             np = f"{KUBECTL} expose pod web --type=NodePort --port=8080"
             # The pod guard is also a file on every node: with the API
@@ -2029,6 +2218,39 @@ in {
                 dropped = wait_for(drop_finalizer, limit=60, interval=3)
                 gone = seconds_until(alpha, f"! {KUBECTL} get helmchart gap-chart", limit=300, interval=3)
                 fact("K72 the finalizer of a HelmChart being deleted can be removed, and the delete completes", dropped is not None and gone is not None, f"finalizer removed after {dropped} s; gone after {gone} s")
+
+        with subtest("a node whose Cilium agent is gone stops announcing the Service CIDRs (DP-F21, R19)"):
+            SERVICES = {"ipv4": "10.2.0.0/16", "ipv6": "fd10:2::/112"}
+            beta_id = "${fabricAddress.beta.ipv4}"
+
+            def from_beta():
+                found = []
+                for family, prefix in SERVICES.items():
+                    out = alpha.succeed(f"vtysh -c 'show bgp {family} unicast {prefix} json'").strip()
+                    if any(p.get("peer", {}).get("routerId") == beta_id for p in json.loads(out or "{}").get("paths", [])):
+                        found.append(family)
+                return found
+
+            def until(wanted, limit):
+                started = time.time()
+                while time.time() - started < limit:
+                    if from_beta() == wanted:
+                        return round(time.time() - started)
+                    time.sleep(5)
+                return None
+
+            ready = until(["ipv4", "ipv6"], 300)
+            scan_before_stop(beta)
+            beta.succeed("systemctl stop ${agentUnit}.service")
+            # the pods outlive the unit: the agent goes by hand
+            beta.succeed("pkill -x cilium-agent || true")
+            beta.wait_until_fails("pgrep -x cilium-agent >/dev/null", timeout=60)
+            # graceful restart keeps the agent's routes 300 s (D80), then one 5 s scan
+            gone = until([], 420)
+            verdict("K113 a node whose Cilium agent is gone stops announcing the Service CIDRs: the spine holds no path from it (both families)", ready is not None and gone is not None, f"present after {ready} s; gone {gone} s after the agent stopped")
+            beta.succeed("systemctl start ${agentUnit}.service")
+            back = until(["ipv4", "ipv6"], 600)
+            control("K113 once the agent runs again, the node announces the Service CIDRs again", back is not None, f"after {back} s")
 
         hostile_finish(pending=${builtins.toJSON ((import ../../../../tests/contract.nix).pendingControls."lib/kube-cluster/tests/vm/hostile.nix" or [])})
         print("${lib.toUpper distro}_HOSTILE_OK")

@@ -166,6 +166,76 @@ in {
     };
   };
 
+  # DP-H3 (R7): every load of the ruleset records the digests of the
+  # guard tables (a failed record never fails the load), and the
+  # verifier is still bound to nothing.
+  test_verifierDigests = let
+    unit = base.systemd.services.nftables.serviceConfig;
+    record = "-${lib.getExe base.clanServices.guards.rendered.digest} record";
+  in {
+    expr = {
+      startPost = lib.elem record unit.ExecStartPost;
+      # after the ruleset is loaded, never before
+      reloadLast = lib.last unit.ExecReload == record;
+      # the tables the digests cover (read at eval: no build in nix-unit)
+      inherit (base.clanServices.guards.rendered) tables;
+      runtime = base.systemd.services.clan-guard-verifier.serviceConfig.RuntimeDirectory;
+    };
+    expected = {
+      startPost = true;
+      reloadLast = true;
+      tables = ["inet kube-test" "inet clan-forward" "inet nixos-fw"];
+      runtime = "clan-guard-verifier";
+    };
+  };
+
+  # R31: a host role that forwards through links of its own gets a
+  # group, no pair, and a warning until a pair names the group.
+  test_hostRoleWarnings = let
+    roles = evalWith {} {
+      services.tailscale = {
+        enable = true;
+        useRoutingFeatures = "server";
+      };
+      virtualisation.libvirtd.enable = true;
+      containers.web = {
+        privateNetwork = true;
+        config = {};
+      };
+    };
+    named = evalWith {
+      forward.allow = [
+        {
+          from = "libvirt";
+          to = "anywhere";
+        }
+      ];
+    } {virtualisation.libvirtd.enable = true;};
+    ours = config: lib.filter (lib.hasPrefix "clanServices.guards") config.warnings;
+  in {
+    expr = {
+      groups = lib.filterAttrs (name: _: lib.elem name ["tailscale" "libvirt" "nixos-containers" "anywhere"]) roles.clanServices.guards.forward.groups;
+      pairs = roles.clanServices.guards.forward.allow;
+      warned = map (w: builtins.head (builtins.match ".*the group '([a-z-]+)'.*" w)) (ours roles);
+      quiet = ours named;
+      pairRule = lib.any (lib.hasInfix ''iifname { "virbr*" } counter accept comment "pair libvirt-anywhere"'') (rules named);
+      none = ours base;
+    };
+    expected = {
+      groups = {
+        tailscale = ["tailscale0"];
+        libvirt = ["virbr*"];
+        nixos-containers = ["ve-web"];
+        anywhere = ["*"];
+      };
+      pairs = [];
+      warned = ["tailscale" "libvirt" "nixos-containers"];
+      quiet = [];
+      pairRule = true;
+      none = [];
+    };
+  };
+
   # DP-H3: a lockdown keeps the deploy path open: every port sshd
   # listens on, also one named only in a listen address. It is no
   # option: the deploy path is sshd's.

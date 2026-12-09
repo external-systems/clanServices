@@ -96,6 +96,23 @@
         echo '| DP-Z5 | a promise | nobody | none | `proven` | `guards` |' >> t/specs/data-plane-contract.md
         expect "a proven clause with no mapped verdict and no check" "DP-Z5: \`proven\`, and no suite verdict is mapped to it"
 
+        # the stronger citations (review 2026-12-08, R26)
+        fresh
+        echo '| DP-Z6 | a promise | nobody | none | `built` | `guards` HT99. |' >> t/specs/data-plane-contract.md
+        expect "a multi-letter id at the end of a sentence that no file maps" "DP-Z6: its proof cites verdict id(s) that no suite file maps to it in tests/contract.nix: ['HT99']"
+
+        fresh
+        echo '| DP-Z7 | a promise | nobody | none | `built` | `guards` (`NO_SUCH_MARKER_OK`) |' >> t/specs/data-plane-contract.md
+        expect "a marker no suite file prints" "DP-Z7: its proof cites marker(s) that no suite file prints: ['NO_SUCH_MARKER_OK']"
+
+        fresh
+        echo '| DP-Z8 | a promise | nobody | none | `proven` | nix-unit; `guards`: stop and flush. |' >> t/specs/data-plane-contract.md
+        expect "a proven proof cell that names a suite by a phrase only" "DP-Z8: its proof names suite(s) ['guards'] and cites no verdict id and no *_OK marker"
+
+        fresh
+        echo '| DP-Z9 | a promise | nobody | none | `built`; its phase waits for the full VM run of this round | `guards` G14 |' >> t/specs/data-plane-contract.md
+        expect "a Today cell that waits for a run" "DP-Z9: its Today cell waits for a run"
+
         touch $out
       '';
   };

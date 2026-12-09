@@ -13,7 +13,7 @@ comes from the private library.
   is opt-in (`null` or `"cis"`, cluster-level); it maps to the nixpkgs
   `cisHardening`: protect-kernel-defaults, etcd user/group, CIS sysctls,
   the profile's default NetworkPolicies. Pod Security stays the clan
-  file (`baseline`). The suite `rke2-cis` runs it.
+  file (`baseline`). The suite `rke2-v6only` runs it.
 - **Distro-layer exception to the CNCF posture (D24).** rke2 is
   SUSE/Rancher-owned; k3s and the upstream `kubernetes` distro are the
   fully-CNCF paths.
@@ -39,25 +39,26 @@ comes from the private library.
 ## What is shared
 
 Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
-ClusterMesh, the bootstrap bundle and its GitOps handoff, the
-control-domain substrate, secrets planes, assertions — all from the shared
-library. Transport facts arrive **only** through the generic
+ClusterMesh, the bootstrap bundle and its one writer (Cilium and the
+guards stay Nix-owned, D43), secrets planes, assertions — all from the
+shared library. Transport facts arrive **only** through the generic
 `node_transport` export (schemaVersion 1); the service never branches on
 fabric service names (D58). See [Architecture](../architecture/overview.md).
 
 The entire day-1 in-cluster surface is delivered as one kubenix-rendered
-bootstrap bundle, applied at boot and on each deploy that changes it via server-side apply on the `clusterInit`
+bootstrap bundle, applied at boot, on each deploy that changes it and every 5 minutes (drift repair) via server-side apply on the `clusterInit`
 machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 ## Status
 
 Proven by the suites `rke2-single`, `-v6only`, `-ha`, `-decider`,
-`-data-plane`, `-hostile` and the ClusterMesh suites (`-clustermesh`,
-`-clustermesh-selective`): bootstrap, `leaf`/`spine` transport, the
-generic `node_transport` profile, full and selective ClusterMesh,
-placement and the internal VIP. Built: read-only `clan.networkFacts`
-(schemaVersion 1). Planned: the control domain (D43), mirror Services
-(D30) and the read-only credential (D38). Every suite runs on
+`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade`, `-clat` and
+`-clustermesh-selective`, with the CIS profile in `rke2-v6only`: bootstrap, `leaf`/`spine`
+transport, the generic `node_transport` profile, full and selective
+ClusterMesh, placement and the internal VIP. `vm-test --list` prints
+every suite. Built: read-only `clan.networkFacts` (schemaVersion 1).
+Planned: mirror Services (D30) and the read-only credential (D38). The
+control domain is out of scope (D43). Every suite runs on
 `routed-fabric` with native routing (D72). CIS hardening, the bootstrap bundle, and distro-specific bootstrap
 behavior remain unchanged.
 

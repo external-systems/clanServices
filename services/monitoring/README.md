@@ -16,8 +16,8 @@ inventory.instances.monitoring = {
 
 | Role | Runs | Listens on |
 |---|---|---|
-| `server` | Prometheus (remote-write receiver on), Alertmanager, Grafana | the machine's fabric loopback, both families: 9090, 9093; IPv4: 3000 (Grafana binds one address) |
-| `target` | the node (9100), FRR (9342), WireGuard (9586) and systemd (9558) exporters | the machine's fabric loopback; IPv4 for all, IPv6 for all but WireGuard |
+| `server` | Prometheus, Alertmanager, Grafana, the push front (nginx and one vmagent per cluster), the alert rules | the machine's fabric loopback, both families: 9090, 9093, 3000, the push port 9201 |
+| `target` | the node (9100), FRR (9342), WireGuard (9586) and systemd (9558) exporters; the clan state probe; on a router, CoreDNS (9153) and CoreRAD (9430) | the machine's fabric loopback, both families |
 
 - Exactly one server per instance. No HA: two servers are an eval
   error.
@@ -75,7 +75,7 @@ Everything is closed until a row names it.
 | The exporters of a target (9100, 9342, 9586, 9558), for the server | the target itself, on the fabric links |
 | Tier A ports (9962 to 9965; 2381 on servers) on the nodes of `clusters`, for the server | the kube services, from the server's `host_service` export |
 | Tier B ports (10250 on every node; the API port on servers), for the server | the kube services, when the export says `kubeMetrics` |
-| The remote-write port, for the pods of `clusters` | the fabric (on a member) or the kube services (on a node): the clusters' pod CIDRs |
+| The push port (9201), for the pods of `clusters`. Never Prometheus's port | the fabric (on a member) or the kube services (on a node): the clusters' pod CIDRs |
 | Which pods may push | a namespace label: `clan.lol/to-remote-write=allow`. Every other namespace is refused in the cluster |
 
 Grafana and Alertmanager have no row: reach them through an SSH tunnel
@@ -102,7 +102,6 @@ data:
   prometheus.yml: |
     global:
       scrape_interval: 30s
-      external_labels: {cluster: k3s}
     scrape_configs:
       - job_name: pods
         kubernetes_sd_configs: [{role: pod}]
@@ -111,7 +110,7 @@ data:
             action: keep
             regex: "true"
     remote_write:
-      - url: http://<the server's fabric address>:9090/api/v1/write
+      - url: http://<the server's fabric address>:9201/api/v1/write
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -131,7 +130,40 @@ spec:
       volumes: [{name: config, configMap: {name: agent}}]
 ```
 
-An outage of the server or the fabric loses nothing: the agent replays.
+An outage of the server or the fabric loses nothing: the agent replays,
+and the push front buffers an outage of Prometheus on disk.
+
+## The push front
+
+Pods never reach Prometheus. They write to the push port, 9201:
+
+- Only `POST /api/v1/write` passes. Every other path and method gets
+  403: a pod cannot query, list series or read `/federate`.
+- The front knows the cluster by the pod's own source address (the
+  clusters' pod CIDRs) and sets the `cluster` label itself. A label the
+  agent sets is overwritten: a cluster cannot write as another one.
+- Limits per cluster: `push.maxSeries` series per hour and per day
+  (100 000), `push.maxBodySize` per request (16m), `push.rate`
+  requests a second (50, burst 200). Over a limit the data is dropped
+  and counted, the server stays up.
+
+## Alerts
+
+`defaultRules` (on) loads a minimal rule set: a target down, a BGP
+session down, a guard lockdown, a source filter missing, Cilium drift
+(`CILIUM DRIFT` in a node's journal), a NAT64 gateway that withdrew
+its beacon, and a stale probe. Every target runs the clan state probe
+every 30 s; the node exporter serves what it saw (`clan_*` series).
+
+One receiver, a webhook:
+
+```nix
+roles.server.machines.mon.settings.alertmanager.webhook.urlFile =
+  "/run/secrets/vars/alert-webhook/url";   # a clan var; or `url` for a plain one
+```
+
+Without one the alerts show in Alertmanager and go nowhere. More rules:
+`ruleFiles`.
 
 ## Secrets
 

@@ -105,7 +105,12 @@ in rec {
               kind: wanted: let
                 found = (value.${kind} or {}).schemaVersion or null;
               in
-                lib.optional (builtins.isAttrs (value.${kind} or null) && found != null && found != wanted) "${scope}: ${kind} has schema version ${toString found}, this revision reads ${toString wanted}"
+                # R27: an export without a version is wrong too
+                lib.optional (builtins.isAttrs (value.${kind} or null) && found != wanted) "${scope}: ${kind} has schema version ${
+                  if found == null
+                  then "none"
+                  else toString found
+                }, this revision reads ${toString wanted}"
             )
             schemaVersions
           )
@@ -131,6 +136,51 @@ in rec {
       )
     );
     edgeOverlaps = lib.filter (p: p.fst.instance != p.snd.instance && cidr.overlap p.fst.address p.snd.address) (pairs edgeEntries);
+
+    # R16 (DP-K21, specs/edge-ecmp.md §10): an entry and the public pool
+    # of its backends' cluster are one address space, declared twice.
+    # Every entry prefix lies in a public pool block of a cluster with a
+    # backend of the instance (else no backend announces it); every
+    # public pool block lies in an entry of an edge instance with a
+    # backend in that cluster (else its Services get addresses nobody
+    # reaches).
+    edgeBackends = lib.foldl' (acc: item: acc // {${item.instance} = lib.unique ((acc.${item.instance} or []) ++ [item.machine]);}) {} (
+      lib.concatLists (
+        lib.mapAttrsToList (
+          scope: value: let
+            s = clanLib.parseScope scope;
+          in
+            lib.optional ((value.edge.ciliumLinks or []) != []) {
+              instance = s.instanceName;
+              machine = s.machineName;
+            }
+        ) (lib.filterAttrs (_: value: (value.edge or null) != null) (clanLib.selectExports (_: true) exports))
+      )
+    );
+    entriesOf = instance: lib.unique (map (entry: entry.address) (builtins.filter (entry: entry.instance == instance) edgeEntries));
+    publicBlocks = c: lib.concatLists (lib.mapAttrsToList (_: pool: lib.optionals (pool.public or false) (pool.blocks or [])) (c.cluster.pools or {}));
+    clustersOfEdge = instance: builtins.filter (c: lib.any (machine: lib.elem machine c.machines) (edgeBackends.${instance} or [])) clusters;
+    edgeInstances = lib.unique (map (entry: entry.instance) edgeEntries);
+    entryWithoutPool =
+      lib.concatMap (
+        instance: let
+          blocks = lib.concatMap publicBlocks (clustersOfEdge instance);
+        in
+          map (address: "edge/${instance} entry ${address} lies in no public pool of a cluster of its backends") (
+            builtins.filter (address: !(lib.any (block: cidr.contains block address) blocks)) (entriesOf instance)
+          )
+      )
+      edgeInstances;
+    poolWithoutEntry =
+      lib.concatMap (
+        c: let
+          entries = lib.concatMap entriesOf (builtins.filter (instance: lib.elem c (clustersOfEdge instance)) edgeInstances);
+        in
+          map (block: "${c.serviceName}/${c.instanceName} public pool block ${block} lies in no entry of an edge instance with a backend in the cluster") (
+            builtins.filter (block: !(lib.any (address: cidr.contains address block) entries)) (publicBlocks c)
+          )
+      )
+      clusters;
 
     # 1. Duplicate cluster names across instances/services (the cluster
     # name = instance name must be fleet-unique, §6.2).
@@ -235,7 +285,9 @@ in rec {
               n: !(lib.elem n (map (o: o.cluster.name) groupClusters)) && lib.elem n knownNames
             )
             peers';
-          asymmetric = lib.filter (o: !(peerEdge o {cluster.name = c.cluster.name;})) groupClusters;
+          # only a cluster this one names must name it back (A and C may
+          # each name B alone)
+          asymmetric = lib.filter (o: lib.elem o.cluster.name peers' && !(peerEdge o {cluster.name = c.cluster.name;})) groupClusters;
         in
           lib.optionals (explicit != null) (
             map (n: {
@@ -290,6 +342,11 @@ in rec {
       message = "clanServices fleet check: an entry address has two owners (DP-K21): ${
         lib.concatMapStringsSep "; " (p: "${p.fst.instance}/${p.fst.name} ${p.fst.address} and ${p.snd.instance}/${p.snd.name} ${p.snd.address}") edgeOverlaps
       }";
+    };
+
+    edge-entry-public-pool = {
+      assertion = entryWithoutPool ++ poolWithoutEntry == [];
+      message = "clanServices fleet check: an edge entry and a public pool disagree (R16; specs/edge-ecmp.md §10): ${lib.concatStringsSep "; " (entryWithoutPool ++ poolWithoutEntry)}. Declare each public block once as an entry and once as a public pool of the backends' cluster";
     };
 
     kube-cluster-unique-names = {

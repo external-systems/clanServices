@@ -240,27 +240,33 @@ A clan service `monitoring`. Built after §8 exists.
 
 | Role | Machines | Runs | Exports |
 |---|---|---|---|
-| `server` | one fabric member (recommended), or a node | Prometheus (remote-write receiver on), Alertmanager, Grafana | `host_service.scrape` (node ports), `endpoints.remote-write` |
-| `target` | every machine to watch (a tag), each a fabric member or a node | the node, FRR, WireGuard and systemd exporters | ports 9100, 9342, 9586, 9558, fixed; opened to the server only |
+| `server` | one fabric member (recommended), or a node | Prometheus (its remote-write receiver takes the push front's writes only), Alertmanager, Grafana, the push front (§9.6), the alert rules (§9.7) | `host_service.scrape` (node ports), `endpoints.remote-write` (the push front's port, 9201) |
+| `target` | every machine to watch (a tag), each a fabric member or a node | the node, FRR, WireGuard and systemd exporters; the clan state probe (§9.7); on a router, CoreDNS and CoreRAD metrics on the fabric loopback | ports 9100, 9342, 9586, 9558 (and 9153, 9430 on a router), fixed; opened to the server only |
 
 - **Fabric:** the server and every target hold a fabric role (rule 1).
   Scrapes and pushes travel over the fabric loopbacks only. A machine
   outside the fabric is not a target.
-- **Listeners:** Prometheus, Alertmanager and Grafana bind the server's
-  fabric loopback. `nixos-fw` stays closed for all three from members
-  and from the outside (M2). Each opening is a row:
-  - the remote-write port: the pod CIDRs of the named clusters (§4);
+- **Listeners:** Prometheus, Alertmanager, Grafana and the push front
+  bind the server's fabric loopback, both families (Grafana and the
+  WireGuard exporter bind one address; a socket proxy serves the IPv6
+  one). The server scrapes over IPv4. `nixos-fw` stays closed for all
+  of them from members and from the outside (M2). Each opening is a
+  row:
+  - the push front's port: the pod CIDRs of the named clusters (§4).
+    Never Prometheus's port: a pod reads nothing (§9.6);
   - Grafana for people: a row for named fabric clients, or the `edge`
     export to the outside (`edge-ecmp.md` §9.1). Never the underlay.
-- **Several clusters:** each cluster pushes with its own
-  `external_labels.cluster`. One endpoint, one firewall row per
-  cluster's pod CIDRs. The fleet's pod CIDRs do not overlap (§5
-  invariant), so a row names its cluster.
+- **Several clusters:** one endpoint, one firewall row per cluster's
+  pod CIDRs. The fleet's pod CIDRs do not overlap (§5 invariant), so a
+  source address names its cluster: the push front sets the `cluster`
+  label from it (§9.6). A label the agent sets is overwritten.
 - **Secrets:** Grafana's admin password and its secret key are clan
   vars. No cluster credential.
-- **Options (first cut):** retention, storage path, scrape interval,
-  extra static targets, alert rules and Alertmanager receivers as
-  files, Grafana dashboards as a directory, `targets` by tag.
+- **Options:** retention, scrape interval,
+  `push.{port,maxSeries,maxBodySize,rate}`, `defaultRules`, more rule
+  files, one webhook receiver (`alertmanager.webhook.url` or
+  `urlFile`). Not built: a storage path, extra static targets, Grafana
+  dashboards as a directory.
 - **What the cluster side is:** day-2, GitOps-owned (D39 to D45): the
   agent, its ServiceAccount and read-only role, and the namespace
   label `clan.lol/to-remote-write=allow`. The service ships a
@@ -358,6 +364,61 @@ What each path deploys in the cluster:
 - Alertmanager runs without its cluster port (9094).
 - Proof: `monitoring` M20 to M23.
 
+### 9.6 The push front (review 2026-12-08, R13)
+
+The remote-write endpoint was Prometheus's port: a pod of a labelled
+namespace could read every series of the fleet, write series with any
+label (a forged `cluster`, a forged `up`) and push without bound. The
+endpoint is now a write-only front on its own port.
+
+- nginx on `push.port` (9201), on the fabric loopback, both families.
+  It takes `POST /api/v1/write` only; every other path and method gets
+  403. It knows the cluster by the pod's source address: the
+  `kube_cluster` export's pod CIDRs (a pod keeps its address towards
+  the server, DP-K24). A source of no watched cluster gets 403. It caps
+  the body (`push.maxBodySize`, 16m) and the request rate per cluster
+  (`push.rate`, 50/s, burst 4 x).
+- One vmagent per cluster on loopback (`monitoring-push-<cluster>`,
+  127.0.0.1:9301 and up). Its relabel sets `cluster=<name>`: a pushed
+  `cluster` is overwritten. It caps the series per hour and per day
+  (`push.maxSeries`, 100 000; the rest is dropped and counted). It
+  buffers an outage of Prometheus on disk (1 GB) and writes to
+  Prometheus's remote-write receiver.
+- Prometheus's port (9090) has no row for pods. Grafana and the owner
+  read it.
+- Eval refuses a watched cluster that exports no pod CIDR.
+- Proof: `monitoring` M15 (a labelled pod gets 403 on every read path
+  of the push port and no answer on 9090; control: its push lands), M16
+  (an agent that sets `cluster="other"` lands as `k3s`; control: its
+  series arrive), M03 (an outage of Prometheus loses nothing); nix-unit
+  `test_pushFront`.
+
+### 9.7 Alerts and the clan state probe (review 2026-12-08, R33)
+
+- `defaultRules` (on): a minimal rule set. `TargetDown` (`up == 0`,
+  5 min), `BgpSessionDown` (`frr_bgp_peer_state == 0`, 2 min; 2 is a
+  drained member), `GuardLockdown`, `SourceFilterMissing` (1 min),
+  `CiliumDrift`, `Nat64Withdrawn` (5 min), `ClanProbeStale`.
+- One receiver: a webhook (`alertmanager.webhook.url`, or `urlFile`
+  for a URL that carries a secret). Neither: the alerts stay in
+  Alertmanager. The owner may replace the whole configuration.
+- The clan state probe (target, a timer every 30 s) writes
+  `/run/clan-metrics/clan.prom`, which the node exporter reads. It
+  observes and changes nothing: `clan_guard_lockdown` (the verifier's
+  lockdown table is loaded), `clan_source_filter_attached` (the
+  filter's own `check`), `clan_cilium_drift_reports` (`CILIUM DRIFT`
+  lines of the last 15 min in the journal; the kube guards unit writes
+  them, R23), the NAT64 health state (`clan_nat64_up`, `_guard`,
+  `_pool4_held`, `_pool4_percent`, `_sessions`, from
+  `/run/nat64-gateway/health.json`), `clan_probe_timestamp_seconds`.
+- On a router the target role moves CoreDNS (9153) and CoreRAD (9430)
+  metrics to the fabric loopback
+  (`clanServices.gateway.router.metricsAddress`); the server scrapes
+  the targets that export `router` (`specs/gateway.md` G18).
+- Proof: `monitoring` M24 (the rules are loaded, every target's probe
+  arrives), M25 (Grafana and the WireGuard exporter answer on IPv6);
+  nix-unit `test_alerts`, `test_bothFamilies`.
+
 ## 10. Rejected
 
 | Option | Why not |
@@ -394,7 +455,7 @@ What each path deploys in the cluster:
 
 | Piece | Where | Proof |
 |---|---|---|
-| The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,hostPorts,kubeMetrics}`, `endpoints.<name>.{port,fromClusters}` (TCP) | nix-unit |
+| The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,hostPorts,kubeMetrics}`, `endpoints.<name>.{port,protocol,fromClusters}` | nix-unit |
 | What one cluster reads from the fleet's exports | `lib/kube-cluster/host-services.nix` (`resolve`): scrapers, endpoints, the eval errors (a machine with no fabric role, two endpoints on one port, two of one name) | nix-unit |
 | Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from its fabric addresses only; a row per endpoint of THIS node for the pod CIDRs | `<distro>-hostile` H04, H05, H12 |
 | No scraper reaches a pod (§3) | Guard policy `clan-outside-to-pods` with no exception | H01 to H03; nix-unit `test_hostServiceGuards` |
@@ -403,7 +464,7 @@ What each path deploys in the cluster:
 | A member's side (§3, §4) | routed-fabric: the pod routes of the clusters a member's export names (its WireGuard allowed-ips and contracts follow), and the member's own firewall row per endpoint, for those clusters' pod CIDRs, on the fabric links | H10, H13 |
 | Admission (§7.1) | `clan-host-ports-services` (no nodePort and no LoadBalancer port on a port a host service owns on the nodes) and `clan-host-ports-pods` (no `hostPort` there, in every namespace) | H20, H21 |
 | Docker and Podman (§7.2, §7.3) | `lib/guards`: a container network may start connections, no forward pair leads into one; Docker publishes on loopback by default; a declared container that publishes wider is an eval error. `lib/ownership.nix`: on a machine of a cluster or a fabric the runtimes' own next pools count in the range check; the unit `clan-container-networks` (a timer) fails when a network made by hand sits on a protected range | nix-unit `test_containers`; not booted on a fabric machine |
-| The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy; tiers A and B (§9.5) | `monitoring` M01 to M14, M20 to M23 |
+| The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy; tiers A and B (§9.5); the push front (§9.6); alerts and the probe (§9.7) | `monitoring` M01 to M16, M20 to M25 |
 
 Left open:
 
@@ -412,5 +473,5 @@ Left open:
 | An LB-IPAM address that names a host service's entry address (§7.1 row 3) | with host backends of edge ECMP (`edge-ecmp.md` §9), not in part 2 |
 | A host endpoint on a port the cluster itself uses on that node (§7.1) | not an eval error yet |
 | Docker and Podman on a fabric machine in a suite; the runtime guard unit | built, not booted |
-| Two monitoring servers | not run |
+| Two monitoring servers | refused at eval: one server per instance and per machine (§9.5) |
 

@@ -1,0 +1,14 @@
+FINDING C5 ipcache on beta beta device (own host) 192.168.2.2: lookup failed: command `KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl -n kube-system exec cilium-qs884 -c cilium-agent -- cilium-dbg ip get 192.168.2.2` failed (exit code 1)
+FINDING C5 ipcache on beta beta underlay (own host) 192.168.1.2: lookup failed: command `KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl -n kube-system exec cilium-qs884 -c cilium-agent -- cilium-dbg ip get 192.168.1.2` failed (exit code 1)
+FINDING C5 ipcache on beta alpha device 192.168.2.1: lookup failed: command `KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl -n kube-system exec cilium-qs884 -c cilium-agent -- cilium-dbg ip get 192.168.2.1` failed (exit code 1)
+FINDING C5 ipcache on beta alpha underlay 192.168.1.1: lookup failed: command `KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl -n kube-system exec cilium-qs884 -c cilium-agent -- cilium-dbg ip get 192.168.1.1` failed (exit code 1)
+unlabelled web 10.1.0.46: on eth2 6, at the pod 6, filter hits +0
+unlabelled web 10.1.0.46: on eth2 6, at the pod 1, filter hits +0
+unlabelled web 10.1.0.46: on eth2 6, at the pod 0, filter hits +0
+unlabelled web 10.1.0.46: on eth2 6, at the pod 0, filter hits +0
+unlabelled web: at the pod 0
+FINDING A1 before: {'198.19.26.45': (0, 'Established'), '198.19.77.155': (1, 'Established'), '198.19.183.188': (0, 'Established'), '198.19.188.89': (0, 'Established'), '::1': (0, 'Established'), 'fd2a:e144:b69c:1:15db:f222:2ece:cb8f': (0, 'Established'), 'fd2a:e144:b69c:1:4953:f11c:cd86:114f': (0, 'Established'), 'fd2a:e144:b69c:1:8ede:469:efb3:164f': (0, 'Established'), 'fd2a:e144:b69c:1:c8dd:c3ba:ef36:ee92': (0, 'Established')}
+rc=0
+rc=0
+FINDING A1 after: {'198.19.26.45': (0, 'Established'), '198.19.77.155': (1, 'Established'), '198.19.183.188': (0, 'Established'), '198.19.188.89': (1, 'Established'), '::1': (0, 'Established'), 'fd2a:e144:b69c:1:15db:f222:2ece:cb8f': (1, 'Established'), 'fd2a:e144:b69c:1:4953:f11c:cd86:114f': (0, 'Established'), 'fd2a:e144:b69c:1:8ede:469:efb3:164f': (0, 'Established'), 'fd2a:e144:b69c:1:c8dd:c3ba:ef36:ee92': (0, 'Established')}
+FINDING A1 changed: {'198.19.188.89': ((0, 'Established'), (1, 'Established')), 'fd2a:e144:b69c:1:15db:f222:2ece:cb8f': ((0, 'Established'), (1, 'Established'))}

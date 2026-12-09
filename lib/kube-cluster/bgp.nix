@@ -66,7 +66,7 @@ in rec {
     v6 =
       if settings.fabric.ipv6Block != null
       then settings.fabric.ipv6Block
-      else "fd11:${toString ciliumId}::/64";
+      else "fd11:${toString ciliumId}::/120";
   };
 
   # Well-known internal VIP inside the fabric IPv4 block: the D10-locked

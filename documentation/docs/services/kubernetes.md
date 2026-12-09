@@ -27,9 +27,8 @@ not optional scope.
 
 - **No packaged add-ons.** Upstream Kubernetes ships none, as k3s and
   rke2 run none (D42, DP-K15): the base is the same on all three distros.
-- **Same control domain.** The planned control domain (`standalone`, `hub`,
-  `spoke`, D43) applies unchanged; clan renders the GitOps-neutral substrate and
-  never installs a GitOps controller.
+- **Same ownership.** Cilium and the guards stay Nix-owned (D43), and
+  clan never installs a GitOps controller.
 
 The private shared library is `lib/kube-cluster/` (D45) because it is
 meant to serve all three distros.

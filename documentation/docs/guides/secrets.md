@@ -12,9 +12,10 @@ else:
 - cluster CAs and join tokens
 - admin kubeconfigs
 - ClusterMesh CA and certificates
+- the Hubble CA (one per mesh group) and each cluster's Hubble
+  certificates
 - HAProxy health-check material
-- planned: per-cluster read-only kubeconfigs (D38) and `gitops-hub`
-  control-domain identities (D43)
+- planned: per-cluster read-only kubeconfigs (D38)
 
 Private material is referenced by deployed paths only — never in the Nix
 store. Public certificates are readable as public values.
@@ -44,19 +45,11 @@ ConfigMaps, pod specs/env, and logs remain visible, so treat it as sensitive
 anyway. On a hub, each spoke's read-only kubeconfig is also available
 in-cluster as Secret `kubeconfig-readonly` in `gitops-spoke-<spoke>`.
 
-### The `gitops-hub` identities (D43)
+### No control domain (D43)
 
-!!! warning "Status: planned (D43)"
-    Decided, not built. No `gitops-hub-client-<spoke>` generator exists.
-
-Hub↔spoke control-plane credentials are **bootstrap plane**: they are
-control-plane secrets, clan is the issuer (the hub identity cert is signed
-by the spoke's cluster CA through a dependent vars generator
-`gitops-hub-client-<spoke>`), and delivery happens at bootstrap via
-secret-sync into the hub's per-spoke namespace `gitops-spoke-<spoke>`.
-Rotation is `clan vars generate --regenerate` plus a secret-sync re-apply;
-spokes are unaffected because the CA is unchanged. Manual SA-token
-extraction is the documented emergency runbook only.
+The hub and spoke control domain and its `gitops-hub` identities are out
+of scope: nothing is in code (D43). Cilium and the guards stay Nix-owned
+on every cluster.
 
 ## Application plane — your GitOps repos
 
@@ -77,18 +70,29 @@ generators. The recipes are in the [Day-2 GitOps guide](day-2-gitops.md).
   server: the sync unit stages it in
   `/var/lib/rancher/rke2/server/tls-staged` and logs that it differs; rotate
   with `rke2 certificate rotate-ca --path=/var/lib/rancher/rke2/server/tls-staged`.
-- **Admin kubeconfig** — a `system:masters` certificate valid 365 days.
-  Renew before it expires: on a branch, the owner runs
+- **Admin kubeconfig** — a client certificate valid 365 days. Its user is
+  `clan-admin-<random>`, new at every generation, and it is **not** in
+  `system:masters`: the bundle's ClusterRoleBinding `clan-cluster-admin`
+  binds `cluster-admin` to that one user (B12). So it can be revoked.
+  Renew or revoke: on a branch, the owner runs
   `clan vars generate --regenerate --generator kube-admin-kubeconfig-<instance>`,
-  commits the vars, and deploys the servers. Same CA, so the cluster is
-  untouched. `openssl x509 -enddate` on the decoded
+  commits the vars, and deploys the servers (the `clusterInit` server
+  last: its apply moves the binding to the new user, and the old
+  certificate loses its rights). Same CA, so the cluster is untouched.
+  Every server's guards unit logs `ADMIN CERTIFICATE EXPIRES` 30 days
+  ahead; `openssl x509 -enddate` on the decoded
   `client-certificate-data` shows the date.
+- **Hubble** — one CA per mesh group (`kube-hubble-ca-<group>`) and per
+  cluster (`kube-hubble-<instance>`) the agents' server certificate,
+  Relay's client and server certificates and the UI's client
+  certificate. Relay serves mutual TLS on port 443 (R5): a `hubble` CLI
+  that talks to it needs a client certificate signed by the group's
+  Hubble CA. 3650 days, like the mesh leaves.
 - **HAProxy health check, ClusterMesh leaves, CAs** — long lives (3650 days,
   CAs 3700/7300) on purpose: each is on every node or peer and would expire
   everywhere on one day. A regenerated ClusterMesh leaf set re-runs the mesh
   secrets unit on deploy.
-- **Client-identity certs** (`gitops-hub`, read-only) — planned (D43,
-  D38).
+- **Read-only client identity** — planned (D38).
 - **ClusterMesh CA** — a separate two-phase CA-bundle design; blind
   regeneration is unsupported.
 - **Node/cluster removal** — inventory deletion does not garbage-collect:

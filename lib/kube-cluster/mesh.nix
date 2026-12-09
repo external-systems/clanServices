@@ -166,19 +166,23 @@ in rec {
     # peer's source ranges admit (k3s-clustermesh, 2026-12-04).
     peerVips = lib.unique (map (p: p.vip) peerConfigs);
     # D78, H22: who may dial the ClusterMesh API server's fronts: this
-    # cluster's members, the members of every cluster of the mesh group,
-    # and the pod CIDRs of all of them (a peer's KVStoreMesh dials from
+    # cluster's members, the members of every cluster it peers with, and
+    # the pod CIDRs of all of them (a peer's KVStoreMesh dials from
     # its pod, which keeps its own address toward a peer's node and its
     # VIP: nonMasqueradeCIDRs). IPv4 only, as the Service is.
+    # B8: the clusters this one peers with (selective peering: not the
+    # whole mesh group)
+    peered = map (peerConfig: peers.${peerConfig.name}) peerConfigs;
     sourceRanges = lib.unique (
       map (a: "${a}/32") (
         lib.concatMap (m: lib.optional (m.ipv4 != null) m.ipv4) members
         ++ lib.concatMap (
           peer: lib.concatMap (m: lib.optional ((m.ipv4 or null) != null) m.ipv4) (builtins.attrValues (peer.members or {}))
-        ) (builtins.attrValues peers)
+        )
+        peered
       )
       ++ lib.optional (podCIDRv4 != null) podCIDRv4
-      ++ lib.concatMap (peer: lib.optional ((peer.network.podCIDRv4 or null) != null) peer.network.podCIDRv4) (builtins.attrValues peers)
+      ++ lib.concatMap (peer: lib.optional ((peer.network.podCIDRv4 or null) != null) peer.network.podCIDRv4) peered
     );
   in
     builtins.deepSeq vipContained {

@@ -1,12 +1,16 @@
-# k3s-frr-failure (SPEC.md D72): FRR is on every node, and there is no
-# second data plane to fall back on. This suite is the answer D72 gives
-# for that cost: the join cluster (alpha a spine and the server, beta
-# a leaf and the agent; Cilium native routing over routed-fabric) runs
-# its join script unchanged, then two failures on the spine:
+# The FRR failure phases of k3s-v6only (D72; the former k3s-frr-failure,
+# folded in by the review of 2026-12-08). FRR is on every node, and
+# there is no second data plane to fall back on: these phases are the
+# answer D72 gives for that cost. They run LAST in the join body
+# (join.nix, `frrFailure = true`), after the netif, reboot and IPv6-only
+# phases, on the join cluster (alpha a spine and the server, beta a leaf
+# and the agent; Cilium native routing over routed-fabric):
 #
 #   - bgpd crashes (SIGKILL). watchfrr starts it again; every BGP
 #     session, the leaf's routes to the spine's pods and the pod network
 #     in both families come back without anyone acting.
+#   - the Cilium agent restarts on the spine: the leaf keeps the spine's
+#     pod routes (FRR is the graceful-restart helper).
 #   - a deploy carries a broken FRR config (a specialisation whose
 #     frr.conf has a line FRR rejects). The reload refuses it; FRR keeps
 #     the running config, bgpd and every session; pods still reach each
@@ -22,29 +26,21 @@
 #     at once (a race; graceful restart is promised for a bgpd restart
 #     only: routed-fabric R2, accepted, BFD must still find a dead node
 #     fast). Everything comes back by itself.
+#   - the spine dies (the last phase: alpha stays down). The suite end
+#     reads alpha's journal right before the crash (scan_before_stop).
 {
   lib,
-  inputs,
-  ...
+  kubeconfig,
 }: let
-  body = import ../../../../lib/kube-cluster/tests/vm/join.nix {
-    inherit lib inputs;
-    distro = "k3s";
-  };
-  kubeconfig = "/etc/rancher/k3s/k3s.yaml";
-  busyboxImage = pkgs:
-    pkgs.dockerTools.pullImage {
-      imageName = "busybox";
-      imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
-      hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
-      finalImageTag = "1.36.1";
-    };
   # Not an FRR command: `vtysh -C` and frr-reload refuse the file.
   badLine = "this-is-not-an-frr-command";
   # A valid line a deploy adds: an unused prefix-list.
   goodLine = "ip prefix-list rf_deploy_probe seq 5 permit 192.0.2.0/24";
-  marker = ''print("K3S_JOIN_OK")'';
+in {
+  # Python, at the indentation of the body's `try:` block (4 spaces).
   phases = ''
+    import ipaddress
+
     KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
     nodes = [alpha, beta]
     # every BGP session of the node, with Cilium's to the local FRR
@@ -65,23 +61,23 @@
             timeout=300,
         )
 
-    def pod_ips(name):
+    def probe_ips(name):
         ips = alpha.succeed(f"{KUBECTL} get pod probe-{name} -o jsonpath='{{.status.podIPs[*].ip}}'").split()
         v4 = [ip for ip in ips if ":" not in ip]
         v6 = [ip for ip in ips if ":" in ip]
         assert len(v4) == 1 and len(v6) == 1, f"probe-{name} is not dual-stack: {ips}"
         return v4[0], v6[0]
 
-    def pods_reach_each_other(timeout):
+    def probes_reach_each_other(timeout):
         for source, target in [("alpha", "beta"), ("beta", "alpha")]:
-            ipv4, ipv6 = pod_ips(target)
+            ipv4, ipv6 = probe_ips(target)
             alpha.wait_until_succeeds(f"{KUBECTL} exec probe-{source} -- ping -c 2 -W 2 {ipv4}", timeout=timeout)
             alpha.wait_until_succeeds(f"{KUBECTL} exec probe-{source} -- ping -6 -c 2 -W 2 {ipv6}", timeout=timeout)
 
     def leaf_has_spine_pod_routes(timeout):
         """beta's kernel has a BGP route to alpha's pod block (Cilium
         advertises a /24 and a /64 per node), both families."""
-        ipv4, ipv6 = pod_ips("alpha")
+        ipv4, ipv6 = probe_ips("alpha")
         net4 = ipaddress.ip_network(f"{ipv4}/24", strict=False)
         net6 = ipaddress.ip_network(f"{ipv6}/64", strict=False)
         beta.wait_until_succeeds(f"ip -4 route show proto bgp {net4} | grep . >/dev/null", timeout=timeout)
@@ -99,7 +95,7 @@
                     f"--overrides='{{\"spec\":{{\"nodeName\":\"{node.name}\"}}}}' -- sleep infinity"
                 )
             alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready pod/probe-alpha pod/probe-beta --timeout=120s", timeout=300)
-            pods_reach_each_other(120)
+            probes_reach_each_other(120)
             leaf_has_spine_pod_routes(120)
             # Cilium's local session (::1) must be up before the snapshot:
             # a session missing here is never checked again.
@@ -118,7 +114,7 @@
         with subtest("bgpd crashes on the spine: watchfrr restarts it, sessions, routes and pods come back"):
             old_pid = alpha.succeed(BGPD_PID).strip()
             dropped = int(beta.succeed(DROPPED).strip())
-            ipv4, _ = pod_ips("alpha")
+            ipv4, _ = probe_ips("alpha")
             spine_pods = ipaddress.ip_network(f"{ipv4}/24", strict=False)
             route_stays = f"ip -4 route show proto bgp {spine_pods} | grep . >/dev/null"
             alpha.succeed("pkill -KILL -x bgpd")
@@ -137,12 +133,12 @@
             for node in nodes:
                 all_established(node, sessions[node.name])
             leaf_has_spine_pod_routes(300)
-            pods_reach_each_other(300)
+            probes_reach_each_other(300)
             observe("alpha: frr after the crash", alpha, "journalctl -u frr --no-pager -l | grep -i -E 'bgpd|restart' | tail -n 20")
             print("FRR_BGPD_CRASH_OK")
 
         with subtest("the Cilium agent restarts on the spine: the leaf keeps the spine's pod routes for the 30 s watched, and the pods reach each other after"):
-            ipv4, _ = pod_ips("alpha")
+            ipv4, _ = probe_ips("alpha")
             spine_pods = ipaddress.ip_network(f"{ipv4}/24", strict=False)
             route_stays = f"ip -4 route show proto bgp {spine_pods} | grep . >/dev/null"
             beta.succeed(route_stays)
@@ -155,7 +151,7 @@
             for node in nodes:
                 all_established(node, sessions[node.name])
             beta.succeed(route_stays)
-            pods_reach_each_other(120)
+            probes_reach_each_other(120)
             print("FRR_CILIUM_RESTART_OK")
 
         with subtest("a broken FRR config is refused at reload (the switch still exits 0); the running FRR, its sessions and the pods stay"):
@@ -182,7 +178,7 @@
             assert "${badLine}" not in alpha.succeed("vtysh -c 'show running-config'"), "the broken line reached the running config"
             for node in nodes:
                 all_established(node, sessions[node.name])
-            pods_reach_each_other(60)
+            probes_reach_each_other(60)
 
             # back to the booted config: the reload has nothing to change
             alpha.succeed("/run/booted-system/bin/switch-to-configuration test")
@@ -192,7 +188,7 @@
             assert alpha.succeed(BGPD_PID).strip() == pid, "bgpd restarted on the switch back"
             for node in nodes:
                 all_established(node, sessions[node.name])
-            pods_reach_each_other(60)
+            probes_reach_each_other(60)
             print("FRR_BAD_RELOAD_OK")
 
         with subtest("a deploy with a valid FRR change reloads FRR: bgpd, the sessions and the pods stay"):
@@ -208,11 +204,11 @@
             assert int(beta.succeed(DROPPED).strip()) == dropped, "the leaf lost a session to a deploy"
             for node in nodes:
                 all_established(node, sessions[node.name])
-            pods_reach_each_other(60)
+            probes_reach_each_other(60)
             print("FRR_DEPLOY_RELOADS_OK")
 
         with subtest("FRR restarts as a whole on the spine: the session drops (the routes may go at once), and everything comes back"):
-            ipv4, _ = pod_ips("alpha")
+            ipv4, _ = probe_ips("alpha")
             spine_pods = ipaddress.ip_network(f"{ipv4}/24", strict=False)
             present = f"ip -4 route show proto bgp {spine_pods} | grep . >/dev/null"
             beta.succeed(present)
@@ -231,59 +227,43 @@
                 all_established(node, sessions[node.name])
             assert int(beta.succeed(DROPPED).strip()) > dropped, "the leaf kept its session through a full FRR restart"
             leaf_has_spine_pod_routes(300)
-            pods_reach_each_other(300)
+            probes_reach_each_other(300)
             print("FRR_FULL_RESTART_OK")
 
         with subtest("the spine itself dies: BFD ends the session and the leaf drops the spine's routes within 15 s; graceful restart does not hold a dead node's routes"):
-            ipv4, _ = pod_ips("alpha")
+            ipv4, _ = probe_ips("alpha")
             spine_pods = ipaddress.ip_network(f"{ipv4}/24", strict=False)
             beta.succeed(f"ip -4 route show proto bgp {spine_pods} | grep . >/dev/null")
+            scan_before_stop(alpha)
             alpha.crash()
             took = seconds_until(beta, f"! ip -4 route show proto bgp {spine_pods} | grep . >/dev/null", limit=90)
             print(f"FINDING the leaf dropped the dead spine's pod route after {took} s")
             assert took is not None and took < 15, took
             print("FRR_DEAD_NODE_OK")
+    print("K3S_FRR_FAILURE_OK")
   '';
-in
-  lib.recursiveUpdate body {
-    name = "k3s-frr-failure";
 
-    nodes = {
-      alpha = {pkgs, ...}: {
-        imports = [body.nodes.alpha];
-        environment = {
-          systemPackages = [pkgs.jq];
-          etc."frr-reload.py".source = "${pkgs.frr}/libexec/frr/frr-reload.py";
-        };
-        services.k3s.images = [(busyboxImage pkgs)];
-        # The build-time check (lib/frr-check.nix) would refuse this
-        # specialisation; the phase deploys a broken config on purpose.
-        specialisation = {
-          bad-frr.configuration = {
-            clanServices.frr.checkConfig = false;
-            services.frr.config = lib.mkAfter ''
-              ${badLine}
-            '';
-          };
-          good-frr.configuration.services.frr.config = lib.mkAfter ''
-            ${goodLine}
-          '';
-        };
-      };
-      beta = {pkgs, ...}: {
-        imports = [body.nodes.beta];
-        environment.systemPackages = [pkgs.jq];
-        services.k3s.images = [(busyboxImage pkgs)];
-      };
+  # what alpha (the spine) needs beside the join body's node
+  alpha = {pkgs, ...}: {
+    environment = {
+      systemPackages = [pkgs.jq];
+      etc."frr-reload.py".source = "${pkgs.frr}/libexec/frr/frr-reload.py";
     };
-
-    # The phases run right after the join suite prints its marker. Fail
-    # the evaluation when the marker is gone: a miss would drop the phases
-    # and leave the suite green.
-    testScript = assert lib.hasInfix marker body.testScript;
-      "import ipaddress\nimport json\n\n"
-      + builtins.replaceStrings [marker] [
-        (marker + "\n    " + lib.concatStringsSep "\n    " (lib.splitString "\n" phases) + ''print("K3S_FRR_FAILURE_OK")'')
-      ]
-      body.testScript;
-  }
+    # The build-time check (lib/frr-check.nix) would refuse this
+    # specialisation; the phase deploys a broken config on purpose.
+    specialisation = {
+      bad-frr.configuration = {
+        clanServices.frr.checkConfig = false;
+        services.frr.config = lib.mkAfter ''
+          ${badLine}
+        '';
+      };
+      good-frr.configuration.services.frr.config = lib.mkAfter ''
+        ${goodLine}
+      '';
+    };
+  };
+  beta = {pkgs, ...}: {
+    environment.systemPackages = [pkgs.jq];
+  };
+}

@@ -1,5 +1,5 @@
 # Shared ClusterMesh checks of the mesh suites (DP-K8): Python, put into
-# the test script of <distro>-clustermesh and -clustermesh-selective.
+# the test script of <distro>-clustermesh-selective.
 #
 # `cilium clustermesh status | grep <peer>` is not enough: the agents
 # can show the peer while KVStoreMesh, which caches the peers' state for

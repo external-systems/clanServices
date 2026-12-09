@@ -28,11 +28,14 @@ design is frozen for the 0.1.x release.
   `flakeModules.vmTests`). VM suites never enter `checks` or CI; `checks`
   stays a lightweight static gate.
 - **Where suites live.** Each service registers its suites in its
-  `flake-module.nix` (57 in all); `flake-parts/clan-tests.nix` wraps each in
+  `flake-module.nix` (the count is in `specs/testing.md` §1; `vm-test
+  --list` prints them); `flake-parts/clan-tests.nix` wraps each in
   clan-core's `clanTest` and hands it to `vmTests.tests`. k3s and RKE2
   suites that test one contract share a body in
   `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join`, `ha`,
-  `data-plane`, `hostile`, `clustermesh`, `selective`, `edge`); the files under `services/{k3s,rke2}/tests/vm/` are thin
+  `data-plane`, `hostile`, `selective`, `edge`; `join` takes the FRR
+  failure phases of `frr-failure.nix` on k3s); the files under
+  `services/{k3s,rke2}/tests/vm/` are thin
   wrappers that pass `distro`, and every distro difference is an explicit
   branch in the shared body.
 - **Running suites,** on the remote builder (euc-hel-0):
@@ -91,7 +94,10 @@ design is frozen for the 0.1.x release.
   `PARTIAL`, never as a pass, and `vm-test --all` exits non-zero with
   one. Run the whole suite once at the end. A skipped body does not run
   at all, also when it holds a `try:` or a `finally:`; write the body
-  on the lines after its `with`. The gateway suites' `phases` argument (`nat-gateway`,
+  on the lines after its `with`. The kernel does not fail a partial run
+  on what a skipped phase holds (no verdict, a verdict whose control is
+  in a skipped phase); a gap, a failed fact or a dead control still
+  fails. The gateway suites' `phases` argument (`nat-gateway`,
   `-failover`, `-hostile`) is a different thing: it picks the suite.
 - **Soft checks.** Checks that do not depend on each other collect their
   failures and fail once at the end, so one run shows every broken
@@ -110,9 +116,18 @@ design is frozen for the 0.1.x release.
   without a boot.
 - **The suite end.** Every suite ends with a check that no daemon
   aborted on a machine that is up (a core dump, an FRR assertion, a
-  distro `Unknown flag`, a Cilium panic). A suite that aborts a daemon
-  on purpose says so first: `expect_daemon_abort(r"<pattern>")`. Keep a
-  hard `assert` where a later step needs the state that a check proves.
+  distro `Unknown flag`, a Cilium panic or `level=fatal` line). A suite
+  that aborts a daemon on purpose says so first:
+  `expect_daemon_abort(r"<pattern>")`. The suite end cannot read a
+  machine that is down or a boot that is gone, so a suite calls
+  `scan_before_stop(machine)` right before every `shutdown()` or
+  `crash()`. Keep a hard `assert` where a later step needs the state
+  that a check proves.
+- **Poll, then judge.** No fixed sleep before a negative verdict: wait
+  for the positive side (the UPDATE received, the other Services
+  addressed), then judge once.
+- **Families.** A verdict covers both address families where its
+  clause promises both; a verdict of one family names it in its key.
 - **Pipes.** Test scripts read whole streams: `cmd | grep PAT >/dev/null`,
   never `grep -q`, whose early exit kills the writer with SIGPIPE under the
   driver's `pipefail`.
@@ -199,10 +214,11 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   dead manager is a spine, then the writer is lost and another server
   restores deleted guards; `decider`: the state beacon, the init decider
   and a real rejoin). `data-plane` also runs on a netif underlay (the
-  former `data-plane-netif`). `rke2-cis` is the join cluster with
-  `profile = "cis"`.
-- **FRR failure** (`k3s-frr-failure`, `K3S_FRR_FAILURE_OK`): on the
-  join cluster, the spine's bgpd gets SIGKILL; watchfrr restarts
+  former `data-plane-netif`). `rke2-v6only` runs `profile = "cis"`
+  and its CIS phases (`RKE2_CIS_OK`; the former `rke2-v6only` (CIS profile)).
+- **FRR failure** (the last phases of `k3s-v6only`,
+  `K3S_FRR_FAILURE_OK`; the former `k3s-v6only` (its FRR phases)): on the join
+  cluster, the spine's bgpd gets SIGKILL; watchfrr restarts
   it, every BGP session (fabric and Cilium) comes back, the leaf's
   routes to the spine's pod /24 and /64 return, and pod pings recover
   in both families (`FRR_BGPD_CRASH_OK`). Then a configuration with a
@@ -259,9 +275,9 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   reach.
 - **Hubble (D96):** `<distro>-single` K37: Relay lists the node over
   TLS from the group's Hubble CA; the UI answers on its ClusterIP and is
-  no other type. `<distro>-clustermesh`
+  no other type. `<distro>-clustermesh-selective` CM06
   (`<DISTRO>_CLUSTERMESH_HUBBLE_OK`): each cluster's Relay lists every
-  node of both clusters.
+  node of its cluster and its peers.
 - **Monitoring (D97):** `monitoring` M20: every tier A and tier B job
   is up on every host it reads, and cAdvisor, API server, etcd, FRR,
   WireGuard, systemd and Hubble series arrive. M21: the server reaches
@@ -285,7 +301,14 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   dual-stack route isolation on non-transit leaves, and pods by address:
   peered pairs reach each other's pods, while for the unpeered pair a capture
   on the far node sees no ICMP or UDP packet (a peer's packets are the
-  control). The mesh group is the fabric (D84). A dedicated spine carries
+  control; CM03, CM04). The same suite (the former
+  `<distro>-clustermesh-selective` folded in) boots B with two nodes (the full-peering
+  default is nix-unit only: it cannot sit beside selective peers in one
+  mesh group): KVStoreMesh ready for exactly the peers (CM01)
+  and not ready once a peer's apiserver is gone (CM02), placement `all`
+  (two replicas), the VIP over mTLS from every node, ETP Local
+  withdrawing and restoring a node's next hop (CM05). The mesh group is
+  the fabric (D84). A dedicated spine carries
   the union leaves consume; that is the eval-visible routed-only exception.
 - **ClusterMesh exposure and placement (D60, D83):** one exposure, the
   internal VIP: ONE pinned IPv4 VIP at host offset `0x79` of the
@@ -313,7 +336,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   exports and functional renders, and dynamic-state labeling (nix-unit).
   Planned: a consumer-owned nix-topology wrapper build producing SVGs
   without a nix-topology dependency in clanServices.
-- RKE2 CIS (`rke2-cis`) and the PKI sync (`rke2-single`).
+- RKE2 CIS (`rke2-v6only`) and the PKI sync (`rke2-single`).
 - Planned, no suite yet: PKI rotation, a fake CCM, the GitOps SSA no-op
   handoff, control-domain and read-only credential
   behaviour, MCS-API and the upstream `kubernetes` distro.

@@ -69,10 +69,15 @@ fabric link or a local pod link; no link is trusted.
 | 6443 (API) | servers | members, the cluster's pods |
 | 10250 (kubelet) | every node | servers; pods only with `firewall.kubeletFromPods = true` |
 | 4240 (Cilium health) | every node | members |
+| 4244 (Hubble peer) | every node | the pod ranges of every cluster of the mesh group (their Relays, D96) |
 | 2379, 2380 (etcd) | servers | servers |
+| 9962 to 9965 (Cilium agent, operator, Envoy, Hubble metrics) | every node | a `monitoring` server that scrapes the cluster (tier A) |
+| 2381 (etcd metrics) | servers | a `monitoring` server that scrapes the cluster |
 
 The HAProxy fronts listen on loopback only, so no other host and no pod
-reaches them. etcd's metrics port (2381) listens on loopback. A pod
+reaches them. etcd's metrics port (2381) listens on loopback and the
+node's fabric addresses; the metrics rows open only when a `monitoring`
+server names the cluster. A pod
 reaches the API on a server and nothing else of a node. A metrics scraper
 in a pod (metrics-server) needs `firewall.kubeletFromPods = true`.
 
@@ -113,9 +118,9 @@ LoadBalancer only, so the admission policies `clan-service-sources`:
 - refuse a range outside the members, the pods, the networks of a
   router's `fabric = true` zones on the cluster's fabric (derived from
   the router's fabric origin, nothing to copy) and
-  `nodePorts.allowedSources`.
+  `serviceSources.allowed`.
 
-To let a source in, list it in `nodePorts.allowedSources` (cluster-wide,
+To let a source in, list it in `serviceSources.allowed` (cluster-wide,
 the outer limit) and in the Service. A NodePort is always refused, so the
 option governs LoadBalancer fronts.
 
@@ -131,7 +136,7 @@ metadata:
   name: web
 spec:
   type: LoadBalancer
-  loadBalancerSourceRanges: ["192.0.2.0/24"]  # inside nodePorts.allowedSources
+  loadBalancerSourceRanges: ["192.0.2.0/24"]  # inside serviceSources.allowed
   selector: {app: web}                        # pods labelled clan.lol/outside=allow
   ports: [{port: 80, targetPort: 8080}]
 ```
@@ -147,21 +152,36 @@ The switches, in one place:
 | Need | Switch | Where |
 |---|---|---|
 | traffic from outside to a pod | `clan.lol/outside=allow` | pod or namespace label |
-| a source outside the cluster on a Service front | `nodePorts.allowedSources` + the Service's `loadBalancerSourceRanges` | option + Service |
+| a source outside the cluster on a Service front | `serviceSources.allowed` + the Service's `loadBalancerSourceRanges` | option + Service |
 | an address for a LoadBalancer Service | the label `clan.lol/pool: <pool>` and class `io.cilium/bgp-control-plane` | Service |
 | a Service open to any source | a pool with `public = true`, named by the Service | option + Service |
-| no clan pod guard (day-2 owns it) | `outsideIngress.policy = false` | option |
+
+No option turns a guard off or hands Cilium or the guards to GitOps
+(D43, DP-K12).
 
 The admission policies hold in every namespace, `kube-system` included.
 A LoadBalancer Service without ranges gets the pod CIDRs; a member that
 joins later changes nothing (members and pods are never judged by
 ranges). A chart that creates a NodePort Service needs type LoadBalancer.
 Every LoadBalancer is stored with `externalTrafficPolicy: Local`. A
-Service that names no pool gets no address: there is no Node IPAM.
+Service that names no pool gets no address: there is no Node IPAM. A
+pool never gives out the first or last address of a CIDR. The fabric
+carries at most 1024 LoadBalancer routes per cluster and family, so a
+cluster's private pools together (its fabric pool included) hold at
+most 1024 addresses per family, and its public pools together at most
+1024 too (eval error otherwise; the default fabric blocks are a /24 and
+a /120, DP-F5).
 
 The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster on the same fabric and
 their pod CIDRs. The mesh checks read `kvstoremesh-dbg status` in every
 `clustermesh-apiserver` replica and `cilium clustermesh status` (DP-K8).
+Only `kube-system/clustermesh-apiserver` may request the internal mesh
+VIP (admission), and the CiliumNetworkPolicy `clan-clustermesh-apiserver`
+lets the peers reach its pods on etcd (2379) only (B8).
+
+Hubble Relay serves mutual TLS on port 443 (R5). A `hubble` CLI that
+talks to it needs a client certificate signed by the mesh group's Hubble
+CA (`kube-hubble-ca-<group>`); the UI has its own client certificate.
 
 ## Exports
 
@@ -231,8 +251,13 @@ on loopback only (`127.0.0.1` and `::1`, D76):
 - `kube-haproxy-<instance>` (every node) — the `/readyz` healthcheck client
   cert + CA chain.
 - `kube-admin-kubeconfig-<instance>` (servers only) — an operator client cert
-  (CN=admin, O=system:masters, 365 days, random serial; renew with
-  `clan vars generate --regenerate` on a branch) signed by the vars client CA; server URL is the
+  (user `clan-admin-<random>`, 365 days, random serial) signed by the vars
+  client CA. It is not in `system:masters`: the bundle's ClusterRoleBinding
+  `clan-cluster-admin` binds `cluster-admin` to that user (B12), so a new
+  generation revokes the old one. Renew or revoke with `clan vars generate
+  --regenerate --generator kube-admin-kubeconfig-<instance>` on a branch,
+  then deploy the servers; the guards unit reports it 30 days before it
+  expires. server URL is the
   kubeapi FQDN on the LB port. Linked to
   `/etc/rancher/k3s/admin-kubeconfig` on servers. k3s's native kubeconfig remains
   at `/etc/rancher/k3s/k3s.yaml`.
@@ -247,7 +272,7 @@ The service disables Flannel, k3s's network-policy controller, kube-proxy,
 the helm controller and the embedded cloud controller. Cilium — plus the
 `CiliumPodIPPool`, LB pools, and the clan CoreDNS serving `cluster.local`
 (D46) — is
-delivered by the kubenix bootstrap bundle, applied at boot and on each deploy that changes it via server-side
+delivered by the kubenix bootstrap bundle, applied at boot, on each deploy that changes it and every 5 minutes (drift repair) via server-side
 apply by a systemd oneshot on the `clusterInit` node (D40); nothing is
 written to the k3s manifests dir. The bundle imports the artifact flake's
 committed Cilium manifest and merges per-cluster variation (cluster
@@ -273,8 +298,9 @@ from Cilium LB-IPAM pools.
 ## Options
 
 Most cluster-wide settings live in `lib/kube-cluster` (`cluster-interface.nix`
-and `node-interface.nix`): `cilium`, `pools`, `bootstrap.apply`,
-`coredns.rewrites`, and
+and `node-interface.nix`): `cilium`, `pools`, `fabric`, `mesh`,
+`serviceSources.allowed` (the extra source ranges a LoadBalancer
+Service may name; a NodePort is always refused), `coredns.rewrites`, and
 the `packages.*` airgap escape hatches. `kubelet.args` and `apiServer.args` take distro flags as `flag = "value"`.
 Only the flags of `lib/kube-cluster/flags.nix` are accepted (sizing,
 reservations, eviction, image and log limits, resource managers; OIDC
@@ -364,6 +390,10 @@ vm-test k3s-decider --remote --quiet
 vm-test k3s-data-plane --remote --quiet
 ```
 
+`vm-test --list` prints every suite; the k3s ones beyond these are
+`k3s-edge`, `k3s-cilium-upgrade`, `k3s-clat`, `k3s-modes` and
+`k3s-clustermesh-selective`.
+
 - `k3s-single` — one server: initial PKI seed, haproxy LB, admin kubeconfig
   through the LB, certificate lifetimes and random serials, a changed bundle
   re-applied and pruned without a server restart, Cilium health, ClusterIP round-trip, CoreDNS (default +
@@ -374,6 +404,7 @@ vm-test k3s-data-plane --remote --quiet
   InternalIPs, Cilium healthy on both; the agent holds no server token;
   netif renders the underlay, pods reach each other across the fabric
   adjacency, a netif reapply changes nothing, and the agent reboots.
+  Its last phases fail FRR on purpose (the FRR failure phases, D72).
 - `k3s-hostile` — hostile actors: an outsider on the node LAN, a fabric
   leaf outside the cluster (`access = "client"`), a `member` leaf, an
   outsider on a Cilium device LAN, a scraper, a pod and a local user;
@@ -392,12 +423,12 @@ vm-test k3s-data-plane --remote --quiet
   found marker), then a real wipe of the init server that refuses and
   rejoins with the first cluster's data.
 - `k3s-data-plane` — on a netif underlay, the data-plane contract over the bootstrap bundle: the
-  cluster comes up via the bootstrap-apply oneshot, a pool-backed Service
-  (`io.cilium/bgp-control-plane` + selector) draws from the declared
-  `CiliumLoadBalancerIPPool`, a classless Service gets node IPs from Node
-  IPAM with the ETP-Local candidate restriction (backend pinned to one node),
-  plus firewall positive/negative exposure. Hermetic: go-httpbin fixture,
-  preloaded distro + Cilium airgap images.
+  cluster comes up via the bootstrap-apply oneshot, a Service with
+  `clan.lol/pool` and `io.cilium/bgp-control-plane` draws from the declared
+  `CiliumLoadBalancerIPPool`, a Service that names no pool gets no
+  address, the ETP-Local announcement follows the backends, plus firewall
+  positive/negative exposure. Hermetic: go-httpbin fixture, preloaded
+  distro + Cilium airgap images.
 
 ## Modes
 

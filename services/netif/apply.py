@@ -127,7 +127,8 @@ def path_obligations(manifest, targets):
 def obligations(manifest, targets, before=None):
     """What the guard tests, and what it leaves out and why. `before`:
     for each path of the network that was active, whether it answered
-    just before the change (key(obligation) -> bool); None at first boot,
+    just before the change (key(obligation) -> bool), or "unchanged" for
+    a path a boot does not judge (`boot_before`); None at the first boot,
     when every path is judged. Every entry names a netif link or a
     declared target."""
     before = before or {}
@@ -144,9 +145,54 @@ def obligations(manifest, targets, before=None):
             judged.append(o)
         elif before.get(key(o)) is False:
             skipped.append(f"down before the change, not judged: {describe(o)}")
+        elif before.get(key(o)) == "unchanged":
+            skipped.append(f"unchanged since the last good network, not judged at boot: {describe(o)}")
         else:
             judged.append(o)
     return unique(judged), skipped
+
+
+def boot_before(good_manifest, manifest, proof):
+    """The reference at a boot (R29): /run is empty, so no network is
+    active, and what answered before the change cannot be asked. The
+    last good network is what ran, and `proof` is what its committed run
+    found. A path that the last good network had too, on a link whose
+    configuration did not change (or a target with no link), is not
+    judged: what it found may have gone while the machine was off, and
+    nothing here changed it. A path that is new, or on a changed link, is
+    judged, unless it was down at the last commit. The deploy link and
+    required links are judged anyway (`obligations`)."""
+    old_links = good_manifest.get("links", {})
+    new_links = manifest.get("links", {})
+    old_paths = {key(o) for o in path_obligations(good_manifest, good_manifest.get("targets", []))}
+    before = {}
+    for o in path_obligations(manifest, manifest.get("targets", [])):
+        k = key(o)
+        dev = o.get("dev")
+        same_link = dev is None or (dev in new_links and old_links.get(dev) == new_links[dev])
+        if k in old_paths and same_link:
+            before[k] = "unchanged"
+        elif proof.get(k) is False:
+            before[k] = False
+    return before
+
+
+def proof_of(manifest, before, stored):
+    """What a committed run proved, kept for the next boot (R29): a path
+    it judged answered; a path it left out as down before did not; a path
+    a boot left out as unchanged keeps what the last proof said."""
+    judged, _skipped = obligations(manifest, manifest.get("targets", []), before)
+    answered = {key(o) for o in judged}
+    proof = {}
+    for o in path_obligations(manifest, manifest.get("targets", [])):
+        k = key(o)
+        if k in answered:
+            proof[k] = True
+        elif (before or {}).get(k) is False:
+            proof[k] = False
+        elif k in stored:
+            proof[k] = stored[k]
+    return proof
 
 
 def snapshot(manifest, targets, test):
@@ -337,6 +383,23 @@ def content(path):
         return None
 
 
+def read_json(path):
+    """A JSON object from a file, or None when there is none."""
+    try:
+        with open(path) as file:
+            data = json.load(file)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_json(path, data):
+    tmp = f"{path}.new"
+    with open(tmp, "w") as file:
+        json.dump(data, file, sort_keys=True)
+    os.replace(tmp, path)
+
+
 def confs(bundle):
     if not bundle:
         return {}
@@ -520,12 +583,27 @@ def transaction(bundle, runtime, guard_on):
             activate(good, runtime, running=left if read_manifest(left) is not None else None)
 
     # DP-N2: what answers now, on the network that is active, is the
-    # reference for every watched path, also for the rollback's checks
+    # reference for every watched path, also for the rollback's checks.
+    # At a boot nothing is active: the last good proof is (R29).
     prior = readlink(ACTIVE)
     prior_manifest = read_manifest(prior) if prior else None
-    before = snapshot(prior_manifest, prior_manifest.get("targets", []), test) if prior_manifest else None
-    if before is not None:
+    proof_file = f"{state}/proof.json"
+    stored = read_json(proof_file)
+    if prior_manifest is not None:
+        before = snapshot(prior_manifest, prior_manifest.get("targets", []), test)
         log(f"before the change: {sum(before.values())} of {len(before)} paths of the active network answer")
+    elif good is not None and stored is not None:
+        before = boot_before(read_manifest(good), manifest, stored)
+        prior = good
+        log(f"at boot: the reference is the last good network {good} and its proof; {sum(1 for v in before.values() if v == 'unchanged')} unchanged path(s) are not judged")
+    else:
+        before = None
+        log("first boot: no last good proof, every path is judged")
+    stored = stored or {}
+
+    def remember(which, proven):
+        """Keep what a committed run proved for the next boot."""
+        write_json(proof_file, proof_of(which, before, stored) if proven else {})
 
     def check(which):
         judged, skipped = obligations(which, which.get("targets", []), before)
@@ -544,7 +622,7 @@ def transaction(bundle, runtime, guard_on):
         file.write(bundle + "\n")
     write_status("pending", bundle, good, [])
     try:
-        code = guarded(bundle, runtime, manifest, good, state, mode, check, prior)
+        code = guarded(bundle, runtime, manifest, good, state, mode, check, prior, remember)
     except Interrupted:
         log("interrupted (SIGTERM) during the transaction")
         if good is not None and good != bundle:
@@ -562,7 +640,7 @@ def transaction(bundle, runtime, guard_on):
     return code
 
 
-def guarded(bundle, runtime, manifest, good, state, mode, check, prior):
+def guarded(bundle, runtime, manifest, good, state, mode, check, prior, remember):
     next_step = "(specs/netif.md N25)"
 
     def record_good():
@@ -580,6 +658,7 @@ def guarded(bundle, runtime, manifest, good, state, mode, check, prior):
     step = decide(clean, fail, bundle, good, prior)
     if step == "commit":
         record_good()
+        remember(manifest, True)
         write_status("committed", bundle, bundle, [])
         log(f"committed. Every address, default route, gateway and target that {bundle} must prove answers")
         return 0
@@ -623,6 +702,8 @@ def guarded(bundle, runtime, manifest, good, state, mode, check, prior):
         log(f"With this generation: {'; '.join(fail)}. With the last good network too: {'; '.join(fail_good)}. 'guard.replaces' names the last good network, so this generation's network is applied and recorded WITHOUT PROOF")
         activate(bundle, runtime, running=good)
         record_good()
+        # nothing of it was proven: the next boot judges its changed links
+        remember(manifest, False)
         write_status("committed-unproven", bundle, bundle, fail, fail_good)
         log(f"committed-unproven. {bundle} replaces {good}. The override is used up: remove 'clanServices.netif.guard.replaces' {next_step}")
         return 0

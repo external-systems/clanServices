@@ -19,7 +19,9 @@
     };
   };
   # the join cluster on an IPv6-only netif underlay (the former
-  # <distro>-join folded in)
+  # <distro>-join folded in; rke2 under the CIS profile, the former
+  # rke2-cis; k3s with the FRR failure phases last, the former
+  # k3s-frr-failure)
   v6only = distro: {
     imports = [(import ./tests/vm/v6only-join.nix {inherit lib inputs distro;})];
     clan = {
@@ -56,6 +58,12 @@ in {
     checks.clat-follow = pkgs.runCommand "clat-follow-sim" {nativeBuildInputs = [pkgs.python3];} ''
       python3 ${./tests/clat-follow-sim.py} ${./clat-follow.py} | tee $out
       grep -x CLAT_FOLLOW_SIM_OK $out >/dev/null
+    '';
+    # specs/gateway.md G22, G44: the prefix hook's tables, rendered by the
+    # real script from a sample configuration
+    checks.router-prefix = pkgs.runCommand "router-prefix-check" {nativeBuildInputs = [pkgs.python3];} ''
+      python3 ${./tests/router-prefix-check.py} ${./router-prefix.py} | tee $out
+      grep -x ROUTER_PREFIX_CHECK_OK $out >/dev/null
     '';
   };
 

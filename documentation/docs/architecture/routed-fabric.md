@@ -118,7 +118,26 @@ Cilium has no BFD in 1.20, so its local session uses 3-second keepalive,
 without `localPort`. FRR enables reserved-range and martian-next-hop
 handling and rewrites the loopback next hop to the node's stable transport
 address before redistribution. There is no external BGP peer on either
-side: public addresses enter by the `edge` service (D82). Fabric and
+side: public addresses enter by the `edge` service (D82).
+
+Only root and FRR may send BGP or BFD on a fabric link. Any other local
+user is refused and counted: with graceful restart, a second connection
+to a peer's port 179 from the member's own link address restarts that
+session, and a probe showed that `nobody` could do it (R6). On a cluster
+node, BGP on the loopback is root's (Cilium's agent).
+
+A node announces its cluster's Service CIDRs to the fabric only while
+its Cilium agent's session has routes in FRR (conditional
+advertisement, checked every 5 s). A node with a dead agent stops
+attracting ClusterIP traffic from `admin` leaves (R19). The agent's
+routes, and so the Service CIDRs, are kept for the graceful restart time
+while the agent restarts: its eBPF data path still serves them.
+
+A drain (`settings.drained`, or `fabric-drain on`) sets BGP
+graceful-shutdown only. BFD stays up, so a drain that lasts days keeps
+fast failure detection on the drained member's sessions. BFD goes admin
+down only in the seconds before FRR stops (`fabric-drain stop`, the stop
+of `fabric-drain.service`). Fabric and
 cluster exports provide the facts to render both sides without
 duplicating addresses.
 
@@ -178,8 +197,11 @@ have at least one actually reachable side — private endpoints are fine when
 they are reachable. Every link keeps a 25-second keepalive;
 NAT/outbound-only leaves omit an endpoint and dial reachable spines. MTU
 derives from the underlay link export, else from the member's
-`underlayMtu`, else 1500; Cilium uses the WireGuard MTU directly (D58; no
-tunnel mode since D72).
+`underlayMtu`, else 1500; both set and different is a build error. The
+link MTU is the underlay MTU minus 80 for both underlay families (the
+WireGuard overhead over IPv6; an IPv4 underlay pays 20 bytes a packet,
+for one value on both ends of every link). Cilium uses the WireGuard MTU
+directly (D58; no tunnel mode since D72).
 Per-adjacency reachability is evaluated before peering is advertised.
 
 ## Active-active spines

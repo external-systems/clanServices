@@ -102,7 +102,7 @@
   # router ids, never an anchor.
   anchorPool4 = "10.251.0.0/16";
   anchorPool6 = "fd00:251::/64";
-  # anchors 10.251.0.1 to 10.251.254.255
+  # anchors 10.251.0.1 to 10.251.254.0 (`addressAt (1 + slot)`)
   anchorSlots = 254 * 256;
   routerIdBase = "10.251.255.0";
   # The route table of the VRF `edge` and the self link's (5000).
@@ -301,9 +301,10 @@
       then (borderSettings name).asn
       else 4210000000 + hashInt "${instanceName}:${name}:asn" 80000000;
     # The border's BGP router id: its own slot in the last /24 of the
-    # anchor pool. It depends on the border's name only, so a backend
-    # that comes or goes never changes it (a new router id resets every
-    # session of the instance).
+    # anchor pool, probed over the borders' names (`lib/slots.nix`). A
+    # backend that comes or goes never changes it (a new router id
+    # resets every session of the instance); a new border whose hash
+    # collides may move the ids of its probed run.
     routerIdSlots = slots.allocate {
       keys = borders;
       size = 254;
@@ -441,6 +442,9 @@
 
     vrf = "edge";
     holdLink = "eo-hold";
+    # a floating entry's anchor while its new holder waits for the
+    # provider (DP-F24): announced with a longer AS path
+    stageLink = "eo-stage";
     # how an address of the anchor pools starts, as `ip addr` prints it
     anchorPrefix4 = "10.251.";
     anchorPrefix6 = "fd00:251:";
@@ -479,14 +483,16 @@
     ];
     limit4 = lib.max 1 (lib.foldl' (sum: range: sum + hostsOf range) 0 (v4Of entryRanges));
     limit6 = lib.max 1 (lib.foldl' (sum: range: sum + hostsOf range) 0 (v6Of entryRanges));
+    # One BGP session (and one BFD session) per edge tunnel, on its IPv4
+    # addresses, carrying both families: an IPv6 route's next hop is the
+    # tunnel's IPv6 address and its link-local one, as with a session of
+    # its own, so no installed route changes (specs/edge-ecmp.md §10).
     borderFrr = let
+      ownAsn' = toString (borderAsnOf machine.name);
       neighbours = lib.concatMapStringsSep "\n" (p: ''
         neighbor ${p.backend4} remote-as ${toString p.backendAsn}
         neighbor ${p.backend4} timers 3 9
-        neighbor ${p.backend4} bfd
-        neighbor ${p.backend6} remote-as ${toString p.backendAsn}
-        neighbor ${p.backend6} timers 3 9
-        neighbor ${p.backend6} bfd'')
+        neighbor ${p.backend4} bfd'')
       borderPairs;
       activate = address: which: limit: ''
         neighbor ${address} activate
@@ -507,20 +513,39 @@
       route-map EDGE-OUT6 permit 10
        match ipv6 address prefix-list EDGE-ANC6
       exit
-      router bgp ${toString (borderAsnOf machine.name)} vrf ${vrf}
+      ! DP-F24: an anchor on the stage link is announced with a longer AS
+      ! path: while the old holder still announces it, no backend sends
+      ! a reply here (the provider still routes the entry there)
+      route-map EDGE-ANCHOR4 permit 5
+       match ip address prefix-list EDGE-ANC4
+       match interface ${stageLink}
+       set as-path prepend ${ownAsn'} ${ownAsn'} ${ownAsn'}
+      exit
+      route-map EDGE-ANCHOR4 permit 10
+       match ip address prefix-list EDGE-ANC4
+      exit
+      route-map EDGE-ANCHOR6 permit 5
+       match ipv6 address prefix-list EDGE-ANC6
+       match interface ${stageLink}
+       set as-path prepend ${ownAsn'} ${ownAsn'} ${ownAsn'}
+      exit
+      route-map EDGE-ANCHOR6 permit 10
+       match ipv6 address prefix-list EDGE-ANC6
+      exit
+      router bgp ${ownAsn'} vrf ${vrf}
        bgp router-id ${routerIdOf machine.name}
        no bgp default ipv4-unicast
        bgp bestpath as-path multipath-relax
        ${lib.replaceStrings ["\n"] ["\n "] neighbours}
        address-family ipv4 unicast
         maximum-paths ${toString maximumPaths}
-        redistribute connected route-map EDGE-OUT4
+        redistribute connected route-map EDGE-ANCHOR4
         ${lib.concatMapStringsSep "\n  " (p: activate p.backend4 "4" limit4) borderPairs}
        exit-address-family
        address-family ipv6 unicast
         maximum-paths ${toString maximumPaths}
-        redistribute connected route-map EDGE-OUT6
-        ${lib.concatMapStringsSep "\n  " (p: activate p.backend6 "6" limit6) borderPairs}
+        redistribute connected route-map EDGE-ANCHOR6
+        ${lib.concatMapStringsSep "\n  " (p: activate p.backend4 "6" limit6) borderPairs}
        exit-address-family
       exit
     '';
@@ -548,10 +573,7 @@
       neighbours = lib.concatMapStringsSep "\n" (p: ''
         neighbor ${p.border4} remote-as ${toString p.borderAsn}
         neighbor ${p.border4} timers 3 9
-        neighbor ${p.border4} bfd
-        neighbor ${p.border6} remote-as ${toString p.borderAsn}
-        neighbor ${p.border6} timers 3 9
-        neighbor ${p.border6} bfd'')
+        neighbor ${p.border4} bfd'')
       backendPairs;
     in ''
       ${lib.optionalString (!isBorder) lists}
@@ -576,7 +598,7 @@
         ${lib.concatMapStringsSep "\n  " (p: activate p.border4 "4") backendPairs}
        exit-address-family
        address-family ipv6 unicast
-        ${lib.concatMapStringsSep "\n  " (p: activate p.border6 "6") backendPairs}
+        ${lib.concatMapStringsSep "\n  " (p: activate p.border4 "6") backendPairs}
        exit-address-family
       exit
       ${lib.concatMapStringsSep "\n" (
@@ -701,6 +723,16 @@
           if isBorder
           then (borderSettings machine.name).uplink
           else null;
+        # the provider's gateways on the uplink: floating-ip judges a
+        # border unhealthy when its gateway's neighbour fails
+        gateway4 =
+          if isBorder
+          then (borderSettings machine.name).gateway4
+          else null;
+        gateway6 =
+          if isBorder
+          then (borderSettings machine.name).gateway6
+          else null;
         # the links Cilium serves entries on
         ciliumLinks = lib.optionals isBackend (map (p: p.ei) backendPairs);
         entries = lib.listToAttrs (map (entry: {
@@ -789,6 +821,13 @@
               state = "up";
               master = vrf;
             };
+          };
+          # a floating entry's anchor before the provider confirms a move
+          # here (`edge-entry stage`): announced with a longer AS path
+          ${stageLink}.link = {
+            kind = "dummy";
+            state = "up";
+            master = vrf;
           };
         }
         // lib.listToAttrs (map (p:
@@ -922,8 +961,11 @@
         name = "edge-entry";
         runtimeInputs = [pkgs.iproute2 pkgs.gnugrep pkgs.coreutils];
         text = ''
-          # hold | release | status <entry>: whether this border
-          # announces the entry's anchor (specs/edge-ecmp.md §5)
+          # hold | stage | release | status <entry>: whether this border
+          # announces the entry's anchor (specs/edge-ecmp.md §5). `stage`
+          # announces it with a longer AS path: while the provider still
+          # routes the entry to the old holder, every reply keeps going
+          # there (DP-F24); `hold` once the provider points here.
           action=''${1:-status}
           entry=''${2:-}
           case "$entry" in
@@ -944,52 +986,79 @@
               exit 2
               ;;
           esac
-          held() {
-            { [ -z "$anchor4" ] || ip -4 -o addr show dev ${holdLink} | grep -F " $anchor4/32" >/dev/null; } \
-              && { [ -z "$anchor6" ] || ip -6 -o addr show dev ${holdLink} | grep -F " $anchor6/128" >/dev/null; }
+          on() {
+            { [ -z "$anchor4" ] || ip -4 -o addr show dev "$1" | grep -F " $anchor4/32" >/dev/null; } \
+              && { [ -z "$anchor6" ] || ip -6 -o addr show dev "$1" | grep -F " $anchor6/128" >/dev/null; }
+          }
+          # put the anchors on one link, then take them off the other: the
+          # entry is announced all along
+          move() {
+            [ -z "$anchor4" ] || ip addr replace "$anchor4/32" dev "$1"
+            [ -z "$anchor6" ] || ip -6 addr replace "$anchor6/128" dev "$1" nodad
+            off "$2"
+          }
+          off() {
+            [ -z "$anchor4" ] || ip addr del "$anchor4/32" dev "$1" 2>/dev/null || true
+            [ -z "$anchor6" ] || ip -6 addr del "$anchor6/128" dev "$1" 2>/dev/null || true
           }
           # Every anchor this border may hold now. An address of the
-          # anchor pools on ${holdLink} that is none of them is stale (a
-          # deploy moved an entry's anchor, or removed the entry): its
-          # announcement would draw another entry's replies.
+          # anchor pools on ${holdLink} or ${stageLink} that is none of them
+          # is stale (a deploy moved an entry's anchor, or removed the
+          # entry): its announcement would draw another entry's replies.
           current=" ${lib.concatMapStringsSep " " (entry: lib.concatStringsSep " " (lib.optional (entry.v4 != []) "${entry.anchor4}/32" ++ lib.optional (entry.v6 != []) "${entry.anchor6}/128")) ownEntries} "
           reconcile() {
-            ip -o addr show dev ${holdLink} | while read -r _ _ _ address _; do
-              case "$address" in
-                ${anchorPrefix4}* | ${anchorPrefix6}*)
-                  case "$current" in
-                    *" $address "*) ;;
-                    *)
-                      echo "edge-entry: removing the stale anchor $address" >&2
-                      ip addr del "$address" dev ${holdLink} 2>/dev/null || true
-                      ;;
-                  esac
-                  ;;
-              esac
+            for link in ${holdLink} ${stageLink}; do
+              ip -o addr show dev "$link" | while read -r _ _ _ address _; do
+                case "$address" in
+                  ${anchorPrefix4}* | ${anchorPrefix6}*)
+                    case "$current" in
+                      *" $address "*) ;;
+                      *)
+                        echo "edge-entry: removing the stale anchor $address from $link" >&2
+                        ip addr del "$address" dev "$link" 2>/dev/null || true
+                        ;;
+                    esac
+                    ;;
+                esac
+              done
             done
+          }
+          floating() {
+            if [ "$kind" != floating ]; then
+              echo "edge-entry: '$entry' is $kind: this border holds it for good" >&2
+              exit 2
+            fi
           }
           case "$action" in
             status)
-              if held; then echo "$entry held"; else echo "$entry released"; fi
+              if on ${holdLink}; then
+                echo "$entry held"
+              elif on ${stageLink}; then
+                echo "$entry staged"
+              else
+                echo "$entry released"
+              fi
               ;;
             hold)
               # idempotent: the decider calls it every tick
-              [ -z "$anchor4" ] || ip addr replace "$anchor4/32" dev ${holdLink}
-              [ -z "$anchor6" ] || ip -6 addr replace "$anchor6/128" dev ${holdLink} nodad
+              move ${holdLink} ${stageLink}
               reconcile
               echo "$entry held"
               ;;
+            stage)
+              floating
+              move ${stageLink} ${holdLink}
+              reconcile
+              echo "$entry staged"
+              ;;
             release)
-              if [ "$kind" != floating ]; then
-                echo "edge-entry: '$entry' is $kind: this border holds it for good" >&2
-                exit 2
-              fi
-              [ -z "$anchor4" ] || ip addr del "$anchor4/32" dev ${holdLink} 2>/dev/null || true
-              [ -z "$anchor6" ] || ip -6 addr del "$anchor6/128" dev ${holdLink} 2>/dev/null || true
+              floating
+              off ${holdLink}
+              off ${stageLink}
               echo "$entry released"
               ;;
             *)
-              echo "usage: edge-entry status|hold|release <entry>" >&2
+              echo "usage: edge-entry status|hold|stage|release <entry>" >&2
               exit 2
               ;;
           esac
@@ -1001,15 +1070,14 @@
       ports = lib.unique (map (p: p.port) (tunnelsOut ++ tunnelsIn));
       sessionRules = lib.concatMapStrings (
         p: let
-          rule = link: remote4: local4: remote6: local6: ''
+          # one session per tunnel, on its IPv4 addresses (both families)
+          rule = link: remote4: local4: ''
             iifname "${link}" ip saddr ${remote4} ip daddr ${local4} tcp dport 179 accept
             iifname "${link}" ip saddr ${remote4} ip daddr ${local4} udp dport 3784 accept
-            iifname "${link}" ip6 saddr ${remote6} ip6 daddr ${local6} tcp dport 179 accept
-            iifname "${link}" ip6 saddr ${remote6} ip6 daddr ${local6} udp dport 3784 accept
           '';
         in
-          lib.optionalString (p.border == machine.name) (rule p.eo p.backend4 p.border4 p.backend6 p.border6 + rule vrf p.backend4 p.border4 p.backend6 p.border6)
-          + lib.optionalString (p.backend == machine.name) (rule p.ei p.border4 p.backend4 p.border6 p.backend6)
+          lib.optionalString (p.border == machine.name) (rule p.eo p.backend4 p.border4 + rule vrf p.backend4 p.border4)
+          + lib.optionalString (p.backend == machine.name) (rule p.ei p.border4 p.backend4)
       ) (lib.unique (borderPairs ++ backendPairs));
       allPairs = lib.concatMap (border: map (pair border) backends) borders;
       duplicates = values: lib.unique (builtins.filter (value: lib.count (other: other == value) values > 1) values);
@@ -1195,6 +1263,9 @@
             # the outside or not. IPv6 link-local and multicast stay open
             # for the link. The kube guards put the filter on these links.
             {sourceFilter.admit = lib.listToAttrs (map (p: lib.nameValuePair p.ei (entryRanges ++ ["${p.backend4}/32" "${p.backend6}/128" "fe80::/10" "ff00::/8"])) backendPairs);}
+            # the self link joins two ends inside this host: its border
+            # end's addresses are own addresses that are at home there
+            (lib.mkIf (selfPair != null) {sourceFilter.allow.${selfPair.ei} = ["${selfPair.border4}/32" "${selfPair.border6}/128"];})
             (lib.mkIf isBorder {
               enable = true;
               tables = ["inet edge"];

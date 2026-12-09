@@ -218,6 +218,7 @@ in {
         # up its lease, and an agent that starts before the API finds none
         expect_daemon_abort(r"Leader election lost, shutting down")
         expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
+        scan_before_stop(alpha)
         alpha.shutdown()
         if mode_init:
             os.environ["QEMU_KERNEL_PARAMS"] = f"init={mode_init}"

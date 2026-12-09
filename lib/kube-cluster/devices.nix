@@ -105,23 +105,32 @@
 in {
   inherit vpnPrefixes vpnZones;
 
-  # A member's static IPv4 underlay address inside Cilium's fixed
-  # native-routing range: a list of messages. Pods reach that network
-  # with their pod address (no masquerade), and a host there that is no
-  # cluster member cannot answer (specs/gateway.md §16.3).
+  # A member's static underlay address inside Cilium's native-routing
+  # range of its family (`network.nativeRoutingCIDRv4/v6`, R25): a list
+  # of messages. Pods reach that network with their pod address (no
+  # masquerade), and a host there that is no cluster member cannot
+  # answer (specs/gateway.md §16.3).
   underlayViolations = {
     clanLib,
     exports,
     members,
-    nativeRoutingCidr,
-  }:
+    # [ "<v4 cidr>" "<v6 cidr>" ]
+    nativeRoutingCidrs,
+  }: let
+    isV6 = lib.hasInfix ":";
+    inside = address:
+      builtins.filter (range: isV6 range == isV6 address && cidr.overlap range address) nativeRoutingCidrs;
+  in
     lib.concatMap (
       member:
         lib.concatMap (
           link:
-            map (address: "the address ${address} of '${member}' (link ${link.interface or "?"}) is inside ${nativeRoutingCidr}, the range Cilium never masquerades: pods would reach that network with their pod address. Use another private range for the underlay") (
-              builtins.filter (address: !(lib.hasInfix ":" address) && cidr.overlap nativeRoutingCidr address) (link.addresses or [])
-            )
+            lib.concatMap (address:
+              map (range: "the address ${address} of '${member}' (link ${link.interface or "?"}) is inside ${range}, the range Cilium never masquerades (network.nativeRoutingCIDRv${
+                if isV6 range
+                then "6"
+                else "4"
+              }): pods would reach that network with their pod address. Use another range for the underlay, or move the native range") (inside address)) (link.addresses or [])
         ) (lib.concatMap (value: builtins.attrValues (value.netif.links or {})) (exportsOf clanLib exports "netif" member))
     )
     members;

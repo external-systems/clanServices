@@ -66,6 +66,18 @@
     physical = physicalNames;
     # deploy | required | watched, per link (apply.py: the guard's rule)
     roles = lib.mapAttrs roleOf judged;
+    # R29: one digest of each link's configuration (its netif facts and
+    # its IfState interface). A boot judges only the paths of links whose
+    # digest differs from the last good network's (apply.py boot_before).
+    links =
+      lib.mapAttrs (
+        dev: l:
+          builtins.hashString "sha256" (builtins.toJSON {
+            link = l;
+            interface = config.networking.ifstate.settings.interfaces.${dev} or null;
+          })
+      )
+      judged;
     addresses = lib.concatLists (
       lib.mapAttrsToList (dev: l: map (address: {inherit dev address;}) (l.static4 ++ l.static6)) judged
     );

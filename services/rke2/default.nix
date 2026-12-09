@@ -28,7 +28,7 @@ in
             `services.rke2.cisHardening` option: the runtime runs with
             `--profile=cis`, etcd as its own user, the kernel parameters
             the kubelet then requires, and the profile's own default
-            NetworkPolicies. The suite `rke2-cis` proves it. Cluster-level:
+            NetworkPolicies. The suite `rke2-v6only` (CIS profile) proves it. Cluster-level:
             every member must agree.
           '';
         };

@@ -62,7 +62,8 @@ of decision N20 in the contract.
 ## Where the packages come from
 
 netif runs on two packages from our pkgs repo (`org-pkgs`, overlay
-`overlays.ifstate`): IfState 2.5.1 and dhcpcd 10.5.2.
+`overlays.ifstate`): IfState 2.5.x and dhcpcd. The exact versions are in
+the versions table of [Verified upstream facts](../reference/upstream-facts.md).
 
 - If nixpkgs ships one of them broken or too old, the fix goes into pkgs,
   with a version check that removes it once nixpkgs catches up.

@@ -1,5 +1,6 @@
 {lib}: let
   gracefulRestartSeconds = import ./graceful-restart.nix;
+  fabricLib = import ./fabric.nix {inherit lib;};
   # A route set: `hosts` exact host routes (/32, /128), `hostPools`
   # the pools whose host routes (/32, /128) are consumed by pool (SPEC.md
   # D77: a member that joins changes no other member's lists), `vips` host
@@ -40,8 +41,11 @@
   # comes back by itself after `limitRestartMinutes`. A fabric session's
   # limit comes from its contract (the adjacency's `prefixLimit`, counted
   # by routed-fabric). `routeLimit` is the limit of the node's own Cilium
-  # session: pod blocks and LoadBalancer addresses.
-  routeLimit = 4096;
+  # session, per family (R1): the cluster's fabric-delivered addresses
+  # and its public pools, each at most the fabric's budget (assertions),
+  # plus the node's pod blocks. Past it only this node's Cilium session
+  # goes down, never a fabric session.
+  routeLimit = 2 * fabricLib.serviceRouteBudget + 64;
   limitRestartMinutes = 5;
 
   hostLength = family:
@@ -387,13 +391,32 @@ in rec {
     networks ? [],
     extraConfig ? "",
     drained ? false,
+    # DP-K29: prefixes BGP carries but the kernel never gets (a public
+    # pool: the edge sessions carry it, no fabric member routes it)
+    noFib ? [],
   }: let
-    # DP-F22 persistent drain (routed-fabric `settings.drained`): the
-    # same two steps as `fabric-drain on`, in the file, so a reload
-    # keeps them. BFD admin down is not a failure at the peer (RFC 5880
-    # AdminDown); graceful-shutdown makes every FRR peer prefer the
-    # other paths with no rule of its own.
-    bfdShutdown = lib.optionalString drained "shutdown";
+    noFibNetworks = byFamily noFib;
+    noFibLines = family: list: let
+      ip =
+        if family == 4
+        then "ip"
+        else "ipv6";
+      max =
+        if family == 4
+        then "32"
+        else "128";
+    in
+      lib.optionalString (list != []) ''
+        ${lib.concatImapStringsSep "\n" (index: prefix: "${ip} prefix-list rf_nofib${toString family} seq ${toString (5 * index)} permit ${prefix} le ${max}") list}
+        route-map rf_source${toString family} deny 5
+         match ${ip} address prefix-list rf_nofib${toString family}
+        exit
+      '';
+    # DP-F22 persistent drain (routed-fabric `settings.drained`):
+    # graceful-shutdown only, in the file, so a reload keeps it; every FRR
+    # peer prefers the other paths with no rule of its own. BFD stays up:
+    # admin down is for the seconds before FRR stops (`fabric-drain stop`,
+    # R28).
     familyNetworks = byFamily networks;
     neighbors = map (adjacency: mkNeighbor {inherit adjacency localAsn;}) adjacencies;
     lists = lib.attrValues (
@@ -406,15 +429,15 @@ in rec {
     allow-reserved-ranges
     bfd
      profile site
-      ${bfdShutdown}
      !
      profile wan
       detect-multiplier 5
       receive-interval 1000
       transmit-interval 1000
-      ${bfdShutdown}
      !
     !
+    ${noFibLines 4 noFibNetworks.v4}
+    ${noFibLines 6 noFibNetworks.v6}
     ip prefix-list rf_source4 seq 5 permit any
     ipv6 prefix-list rf_source6 seq 5 permit any
     route-map rf_source4 permit 10

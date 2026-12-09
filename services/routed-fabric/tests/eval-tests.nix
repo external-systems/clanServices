@@ -1158,6 +1158,49 @@ in {
       };
     };
 
+    # R19 (DP-F21): a node announces its Service aggregates to every
+    # fabric peer only while a route from its Cilium session (::1) is in
+    # the BGP table; a member with no cluster renders no condition.
+    test_serviceAggregatesFollowCilium = let
+      lines = config: map lib.trim (lib.splitString "\n" config.services.frr.config);
+      has = config: line: lib.elem line (lines config);
+      # every fabric neighbor (not the Cilium session)
+      peers = config:
+        lib.unique (map (line: builtins.elemAt (lib.splitString " " line) 1) (
+          builtins.filter (line: lib.hasPrefix "neighbor " line && lib.hasInfix " remote-as " line && !(lib.hasPrefix "neighbor ::1 " line)) (lines config)
+        ));
+      conditioned = config:
+        map (
+          peer:
+            if lib.hasInfix ":" peer
+            then has config "neighbor ${peer} advertise-map rf_svc6 exist-map rf_cilium_up"
+            else has config "neighbor ${peer} advertise-map rf_svc4 exist-map rf_cilium_up"
+        ) (peers config);
+    in {
+      expr = {
+        node = lib.unique (conditioned node) ++ [(builtins.length (peers node) >= 2)];
+        lists = {
+          four = has node "ip prefix-list rf_svc4 seq 5 permit 10.2.0.0/16";
+          six = has node "ipv6 prefix-list rf_svc6 seq 5 permit fd10:2::/112";
+          exist = has node "match peer ::1";
+          timer = has node "bgp conditional-advertisement timer 5";
+        };
+        spine = lib.hasInfix "advertise-map" spine.services.frr.config;
+        leaf = lib.hasInfix "advertise-map" client.services.frr.config;
+      };
+      expected = {
+        node = [true true];
+        lists = {
+          four = true;
+          six = true;
+          exist = true;
+          timer = true;
+        };
+        spine = false;
+        leaf = false;
+      };
+    };
+
     # DP-F5: every fabric session has a hard prefix limit per family,
     # counted from its contract and rounded up to a power of two; past
     # it the session is torn down alone and returns after five minutes.
@@ -1238,8 +1281,9 @@ in {
       expected = {
         drained = {
           gshut = 1;
-          # profiles site and wan
-          bfdShutdown = 2;
+          # BFD stays up in a persistent drain (R28): admin down is for
+          # the stop path only (`fabric-drain stop`)
+          bfdShutdown = 0;
           fact = true;
         };
         serving = {
@@ -1358,16 +1402,25 @@ in {
     test_underlayMtuSetting = {
       expr = {
         set = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor underlayMtuEval.config.nixosConfigurations.client.config));
-        netifWins = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor
+        # R28 (A10): both set and different is an eval error; equal is fine
+        conflict =
+          failedAssertion
           (mkEvaled (
             lib.recursiveUpdate mtuInventory {
               instances.fleet.roles.leaf.machines.client.settings.underlayMtu = 1450;
+            }
+          )).config.nixosConfigurations.client.config "Set the path MTU on the netif link";
+        equal = map (interface: interface.link.mtu) (builtins.attrValues (interfacesFor
+          (mkEvaled (
+            lib.recursiveUpdate mtuInventory {
+              instances.fleet.roles.leaf.machines.client.settings.underlayMtu = 1400;
             }
           )).config.nixosConfigurations.client.config));
       };
       expected = {
         set = [1370 1370];
-        netifWins = [1320 1320];
+        conflict = true;
+        equal = [1320 1320];
       };
     };
     test_netifPathMtuPreferred = {
@@ -1384,7 +1437,7 @@ in {
         useNetworkd = mtuClient.networking.useNetworkd;
       };
       expected = {
-        version = "2.5.1";
+        version = "2.5.4";
         networkd = false;
         useNetworkd = false;
       };
@@ -1509,7 +1562,7 @@ in {
         secondClusterPods = lib.hasInfix "10.3.0.0/16 ge 24 le 24" node.services.frr.config;
         # DP-F5: the node's own Cilium session has a hard limit too
         routeLimitHard =
-          lib.hasInfix "neighbor ::1 maximum-prefix 4096 restart 5" node.services.frr.config
+          lib.hasInfix "neighbor ::1 maximum-prefix ${toString frr.routeLimit} restart 5" node.services.frr.config
           && !(lib.hasInfix "warning-only" node.services.frr.config);
       };
       expected = {
@@ -1671,6 +1724,16 @@ in {
           }) [spine client];
         waitsForGuard = builtins.length spine.systemd.services.frr.serviceConfig.ExecStartPre >= 1;
         transitAccept = lib.hasInfix "routed-fabric transit" spine.networking.firewall.extraForwardRules;
+        # R6: on every member only root and FRR send BGP and BFD on a
+        # fabric link; BGP on the loopback is root's on a Cilium member
+        fabricControlForFrr = map (config: {
+          bgp = lib.hasInfix ''tcp dport 179 meta skuid != { root, frr } counter reject comment "BGP and BFD on a fabric link are for FRR"'' (table config);
+          bfd = lib.hasInfix ''udp dport { 3784, 3785, 4784 } meta skuid != { root, frr } counter reject'' (table config);
+          loopback = lib.hasInfix ''oifname "lo" tcp dport 179 meta skuid != 0'' (table config);
+          checked = lib.hasInfix "skuid != { root, nobody }" config.networking.nftables.preCheckRuleset;
+        }) [spine client node];
+        # A12: Cilium's links are local on a Cilium member only
+        podLinks = map (config: lib.hasInfix ''"lxc*"'' (table config)) [spine client node];
       };
       expected = {
         everyMember = true;
@@ -1685,6 +1748,27 @@ in {
         };
         waitsForGuard = true;
         transitAccept = true;
+        fabricControlForFrr = [
+          {
+            bgp = true;
+            bfd = true;
+            loopback = false;
+            checked = true;
+          }
+          {
+            bgp = true;
+            bfd = true;
+            loopback = false;
+            checked = true;
+          }
+          {
+            bgp = true;
+            bfd = true;
+            loopback = true;
+            checked = true;
+          }
+        ];
+        podLinks = [false false true];
       };
     };
     # D73: one value per adjacency. What one end accepts as a source is
@@ -2319,7 +2403,7 @@ in {
         drain = {
           inherit (units.fabric-drain) after partOf wantedBy restartIfChanged;
           inherit (units.fabric-drain.serviceConfig) Type RemainAfterExit TimeoutStopSec;
-          stopDrains = lib.hasSuffix "/bin/fabric-drain on" units.fabric-drain.serviceConfig.ExecStop;
+          stopDrains = lib.hasSuffix "/bin/fabric-drain stop" units.fabric-drain.serviceConfig.ExecStop;
         };
         tool = lib.any (package: (package.name or "") == "fabric-drain") spine.environment.systemPackages;
         relink = let
@@ -2449,8 +2533,10 @@ in {
     in {
       expr = {
         node = lib.hasInfix rule (table node);
-        client = lib.hasInfix "chain local_out" (table client);
-        spine = lib.hasInfix "chain local_out" (table spine);
+        # the loopback rule is for a Cilium member only; the fabric-link
+        # rule (R6) is on every member (test_guardOnEveryMember)
+        client = lib.hasInfix rule (table client);
+        spine = lib.hasInfix rule (table spine);
       };
       expected = {
         node = true;

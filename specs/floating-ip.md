@@ -34,11 +34,11 @@ decides anything.
 | Item | Rule |
 | --- | --- |
 | Roles | `candidate`: a machine that may hold the address. |
-| Instance settings | `provider.package`, `provider.args` (never secrets), `provider.credentials` (clan var names), `addresses` (v4 /32, v6 /64), candidate order, hysteresis seconds. |
+| Instance settings | The provider (a built-in kind or a command, never a secret in it), its record (`timeout`, `readsPerHour`, `movesPerHour`: defaults per kind, §4 item 7), `provider.credentials` (clan var names), `addresses` (by default derived from the entry: one declaration, R16), hysteresis seconds. |
 | Per candidate | `target`: the provider's name or id for that server. It is account data: it comes from the private values repo through the fleet repo, never from this repo. |
 | Eval assertions | All candidates of an instance share one provider (hcloud addresses may move between locations; Robot's rule is not documented in its API). Candidates are members of the cluster that consumes the export and borders of the `edge` instance that holds the entry. A border's uplink is NOT a Cilium device (`specs/edge-ecmp.md` §4). No host address is needed on a candidate. |
 | Export | `floating_ip` (schema version 1): `lease` and `candidates`, all a cluster reads: the kube services render the Lease and give the candidate nodes the right to it. The address is an `edge` entry of kind `floating`, never a kube pool. |
-| Secrets | The provider token (a shared clan var, prompted once) and a small kubeconfig with rights to one Lease and node status only (clan owns bootstrap kubeconfigs, D35). Files only on candidates, given to the provider by systemd `LoadCredential`. Never in the store, never in `args`. |
+| Secrets | The provider token (a shared clan var, prompted once) and the node's own identity (its kubelet kubeconfig, certificate and key; clan owns bootstrap kubeconfigs, D35). Files only on candidates, given to the decider by systemd `LoadCredential`: it runs as a dynamic user, so they are readable by it alone (R34). Never in the store, never in `args`. A Hetzner Cloud token is project-wide: keep the floating IP and its candidates in a project of their own. |
 
 ## 4. The decider
 
@@ -52,15 +52,20 @@ decides anything.
    holder's written times are never compared with the local clock, so
    clock skew between machines moves nothing. A candidate that just
    started waits one `duration` before it takes a held Lease.
-3. **Health:** the node is Ready and the entry has at least one ECMP
-   path in the border's edge table (a backend somewhere announces it).
-   A move goes only to a border that can deliver.
+3. **Health:** the node is Ready, the member is not drained (FRR runs
+   with `bgp graceful-shutdown`: `fabric-drain on`, `drained = true`,
+   or the drain of a stopping FRR), the provider's gateway on the
+   uplink has a live neighbour entry after one probe (each family of
+   the entry), and the entry has at least one ECMP path in the border's
+   edge table (a backend somewhere announces it). A move goes only to a
+   border that can deliver; planned maintenance (drain, then reboot)
+   moves the address first (R15d).
 4. **Debounce (run Q6):** the holder releases only after its backend has
    been unhealthy for `release_after` (10 s); a candidate takes the Lease
    only after being healthy for `healthy_for` (4 s). A rollout or a
    flapping backend moves nothing (proven: 0 moves).
 4b. **The incumbent first (runs Q6, Q7):** the holder records where the
-   provider points in a Lease annotation (`floating-ip.clan.lol/placed-on`).
+   provider points in the lock's data key `placedOn`.
    A candidate that read the Lease all along takes an expired Lease at
    once (the holder died: failover = lease duration + one move). A
    candidate whose own API reads failed in the window waits
@@ -74,14 +79,41 @@ decides anything.
    object is a provider error: back off, never a crash.
 6. **Fail static:** the API or the cluster does not answer → the address
    stays where it is.
-7. **Limits:** a timeout on every provider call (the decider kills it),
-   its own rate limit under the provider's. The decider tells the
-   provider its deadline (`FLOATING_IP_DEADLINE`, 3 s below the
-   timeout), so a built-in provider stops waiting on its own first.
-8. **The anchor:** a held anchor is put back every tick (`edge-entry
-   hold` is idempotent and removes stale anchors). A failed `move` of
-   one address releases the entry only when no address of the instance
-   points here.
+7. **Limits (R17):** a provider record per kind: the timeout of one
+   call (the decider kills it; `hcloud` 30 s, `hrobot` 150 s, below
+   130 s an eval error: a Robot switch takes up to 110 s) and the
+   instance's own budget of reads and moves an hour (`hcloud` 1200 and
+   120 of the project's 3600; `hrobot` 60 and 20 of the account's 100
+   reads and 50 switches), split evenly over the candidates. A call
+   over the budget (a sliding hour) is not made: the address stays. A
+   failing move is retried with a back-off up to the timeout. A fenced
+   border asks the provider after 60 s, then twice as long each time up
+   to 15 minutes. The holder's own verify reads must fit its share
+   (eval error). The decider tells the provider its deadline
+   (`FLOATING_IP_DEADLINE`, 3 s below the timeout), so a built-in
+   provider stops waiting on its own first.
+8. **The anchor:** the anchor's state is put back every tick
+   (`edge-entry hold` and `stage` are idempotent and remove stale
+   anchors). A failed `move` of one address releases the entry only
+   when no address of the instance points here.
+8b. **The staged anchor (R15a, DP-F24):** before its own move the new
+   holder STAGES the anchor (`edge-entry stage`: on `eo-stage`,
+   announced with a three-fold AS-path prepend). While the old holder
+   still announces it plainly, no backend sends a reply to the new
+   holder, where the provider does not route the entry yet. Once the
+   provider confirmed the move (`move` exit 0) the new holder holds it
+   plainly; the old holder withdraws when `placedOn` names another node
+   (one tick later). When the old holder is dead the staged anchor is
+   the only one and carries the replies at once. An address of the
+   instance that already points here keeps the anchor plain.
+9. **The recheck (R15c):** one extra `holder` read at provider timeout
+   plus 10 s after acquiring and after each own move: an older holder's
+   move that was still running (the API serialises actions; hcloud
+   keeps a running action after exit 75) may land after ours. The new
+   holder then moves again within a minute, not after `verifyEvery`.
+10. **The Lease's age (R15b):** taken when the lock was read, not at the
+   tick's start: a slow health check must not shorten the takeover
+   margin (`duration − renewDeadline`).
 
 Recommended workload shape: the ingress proxy as a DaemonSet on every
 candidate, rolled with `maxSurge: 1, maxUnavailable: 0` (ETP Local has
@@ -156,22 +188,26 @@ move on real machines after part 2 (field check, `specs/part2-plan.md`
 
 Times: the decider's part of a failover is 14 to 18 s (crash, backend
 loss; run Q). The provider's switch comes on top: Hetzner Robot takes
-90 to 110 s (limit L11), so `move` gets a timeout above 110 s there.
+90 to 110 s (limit L11), so `move` gets a timeout of 150 s there (at
+least 130, an eval error below). Whether Robot's `POST /failover`
+returns at once or when the switch is done is a field check: the
+staged anchor (§4 item 8b) treats "returned" as "done".
 
 ## 9. As built (part 2, slice 9)
 
 | Item | How the service does it |
 |---|---|
-| Role and settings (§3) | Role `candidate`. `entry` (the `floating` entry of the machine's `edge` instance), `addresses` (as the provider names them), `target` per candidate, `provider.kind` (`hcloud`, `hrobot`) or `provider.command` (any program of the contract), `provider.endpoint`, `provider.credentials`, `provider.timeout`, `lease.*`, `releaseAfter`, `healthyFor`, `takeoverGrace`, `verifyEvery`. Inventory settings are JSON, so a provider is a kind or a command, not a package |
-| Eval assertions | A candidate is a border of an edge instance; the entry is `floating` there and names the candidate; the candidates agree on provider, entry, addresses and lease; `renewDeadline` is below `duration` |
+| Role and settings (§3) | Role `candidate`. `entry` (the `floating` entry of the machine's `edge` instance), `addresses` (as the provider names them; null derives the first address of each entry prefix, one per IPv6 /64), `target` per candidate, `provider.kind` (`hcloud`, `hrobot`) or `provider.command` (any program of the contract), `provider.endpoint`, `provider.credentials`, `provider.timeout`, `provider.readsPerHour`, `provider.movesPerHour` (null: per kind, §4 item 7), `lease.*`, `releaseAfter`, `healthyFor`, `takeoverGrace`, `verifyEvery`, `kubeconfig` (null: the kubelet's). Inventory settings are JSON, so a provider is a kind or a command, not a package |
+| Eval assertions | A candidate is a border of an edge instance; the entry is `floating` there and names the candidate; the candidates agree on provider, entry, addresses and lease; `renewDeadline` is below `duration`; every address lies in the entry (IPv4: inside a prefix; IPv6: its /64 overlaps one; R16); `hrobot` has a timeout of at least 130 s; the holder's verify reads fit a candidate's share of `readsPerHour` (R17) |
 | The lock | A ConfigMap `floating-ip-<instance>` in `kube-system` whose data holds a Lease's fields (`holderIdentity`, `renewTime`, `leaseDurationSeconds`, `leaseTransitions`, `placedOn`). Written with `replace`, which carries the resource version: of two writers one loses, as with a Lease. **Not a Lease:** the API server's NodeRestriction admission plugin refuses a node identity every Lease outside `kube-node-lease`, whatever RBAC says (found by the first boot of the suite) |
 | The cluster's side | The kube services read the `floating_ip` export and render, in the bundle, that ConfigMap (no data) and a Role and RoleBinding in `kube-system`: the candidate nodes may `get` and `update` exactly that object. Nobody may create one |
-| The decider's identity | The node's own kubelet identity (`system:node:<name>`). No kubeconfig is minted and no secret is added: §3's "small kubeconfig" is not needed |
-| Health (§4 item 3) | The node is Ready (the node reads its own object) and FRR holds at least one BGP route inside the entry in the border's edge table. FRR is asked, not the kernel: zebra leaves its routes in the kernel while it is stopped (found by the suite) |
-| The entry follows the provider | The border holds the entry (`edge-entry hold`) once the provider points at it, and just before its own `move`; while it holds it, it runs `hold` again every tick (idempotent; it also removes anchor-pool addresses on `eo-hold` that are no current entry's). It releases it when the lock's `placedOn` names another node, or when a `move` failed and no address of the instance points here. A border that cannot read the lock asks the provider itself, at most once a minute, and releases only when the provider answers and no address points here. Nobody answers: it stays (fail static). The entry's anchors are in the decider's config: a deploy that moves them restarts it |
-| Credentials | A shared clan var per instance with prompts (hcloud: `token`; hrobot: `user`, `password`), handed to the provider by `LoadCredential`. `provider.credentials` names other files |
+| The decider's identity | The node's own kubelet identity (`system:node:<name>`), as unit credentials. No kubeconfig is minted and no secret is added |
+| Health (§4 item 3) | The node is Ready (the node reads its own object); `show running-config` holds no `bgp graceful-shutdown`; for each family of the entry, after one `ping -I <uplink> <gateway>`, the gateway's neighbour state on the uplink is REACHABLE, STALE, DELAY, PROBE, PERMANENT or NOARP (the edge export names the uplink and gateways); FRR holds at least one BGP route inside the entry in the border's edge table. FRR is asked, not the kernel: zebra leaves its routes in the kernel while it is stopped (found by the suite) |
+| The entry follows the provider | The border holds the entry (`edge-entry hold`) once the provider points at it; just before its own `move` it stages it (`edge-entry stage`, §4 item 8b) and holds it once `move` returned 0; it runs `hold` or `stage` again every tick (idempotent; it also removes anchor-pool addresses on `eo-hold` that are no current entry's). It releases it when the lock's `placedOn` names another node, or when a `move` failed and no address of the instance points here. A border that cannot read the lock asks the provider itself (after 60 s, doubling up to 15 minutes), holds the entry when the provider points here and releases it only when the provider answers and no address points here. Nobody answers: it stays (fail static). The entry's anchors are in the decider's config: a deploy that moves them restarts it |
+| Credentials | A shared clan var per instance with prompts (hcloud: `token`; hrobot: `user`, `password`), handed to the decider by `LoadCredential`. `provider.credentials` names other files |
+| Sandbox (R34) | `DynamicUser`, `CapabilityBoundingSet` and `AmbientCapabilities` `CAP_NET_ADMIN` (the anchor) and `CAP_NET_RAW` (the gateway probe) only, `SupplementaryGroups=frrvty` (vtysh), `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, the kernel and cgroup protections, `RestrictAddressFamilies` (unix, inet, inet6, netlink), `SystemCallFilter=@system-service`. The node's identity is four credentials (the kubelet kubeconfig, certificate, key, CA; kubectl's flags point at them); a path unit restarts the decider when the kubelet's certificate changes. A `provider.command` runs inside the same sandbox |
 | Programs (§6) | `floating-ip-decider`, `floating-ip-hcloud` or `floating-ip-hrobot` (one source, `providers.py`). The mock API (`mock_api.py`) is test code: the suite runs it on the provider machine and points `hcloud` at it. There is no separate `floating-ip-fake` program |
-| The pool | The cluster declares the entry's blocks as a pool with `public = true` by hand, as for every edge entry. The kube services do not derive a pool from the export |
+| The pool | The cluster declares the entry's blocks as a pool with `public = true`, as for every edge entry. The fleet check `edge-entry-public-pool` refuses an entry outside every public pool of its backends' cluster and a public pool block outside every entry (R16, `specs/edge-ecmp.md` §10) |
 
 Proofs:
 
@@ -182,6 +218,7 @@ Proofs:
 | F10 | A rollout of the backends moves nothing |
 | F20, F21 | The cluster does not answer for 45 s: no move, the address is served; afterwards the incumbent keeps it |
 | F30, F31, F32 | Holder unhealthy and provider down: nothing moves; provider back: one move to the healthy candidate, one border holds the entry; the old holder takes nothing back |
+| F33 | The move of F30/F31 with the provider's switch delayed 20 s and its anti-spoofing on: the requests are counted before and after the switch; within 5 s of the switch every request is served again |
 | F40 | The holder dies: the other candidate serves the address after one move |
 
 `checks.floating-ip-contract`: every command and failure case of both
@@ -192,9 +229,22 @@ each with its control: the anchor is put back every tick; a failed move
 keeps the entry while another address points here; bad provider output
 backs off; a skewed live holder keeps the Lease and a silent one
 expires on the candidate's clock; an unhealthy holder never moves; the
-provider's deadline is below the timeout.
+provider's deadline is below the timeout; the anchor is staged during
+a move and held after it (R15a); a slow health check keeps the
+takeover margin (R15b); a late move of an older holder is seen at the
+recheck (R15c); a drained border and a dead gateway are unhealthy
+(R15d); a fenced holder backs off, the reads stay within the budget,
+a failing move backs off to the timeout (R17).
+
+The staged anchor itself (a longer AS path draws no replies while the
+holder announces the entry) is `<distro>-edge` E14.
 
 Open: the real API calls (§8); a partition in which the old holder
 keeps its edge tunnels and reaches neither the cluster nor the provider
-keeps announcing the entry until one of them answers.
+keeps announcing the entry until one of them answers. A drained holder:
+if the drain's `bgp graceful-shutdown` also reaches the border's edge
+instance (FRR applies the global command to every instance; not
+probed), the backends already prefer the new holder's staged anchor
+during the move, so its replies split as before R15a for the switch
+time.
 

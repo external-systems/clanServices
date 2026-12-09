@@ -22,6 +22,22 @@
 // An edge tunnel carries outside sources to entry addresses only; Cilium
 // would hand a packet to a pod's own address straight to the pod.
 //
+// No outside sender may claim one of this host's own addresses either
+// (DP-S1): Cilium names such a source `host`, which a pod guard admits.
+// On every link that is not inside, a source in the maps own4/own6 is
+// dropped and counted per link. One exception: an exact host entry of
+// the link's allow set (value 1) passes first, since the self link of
+// an edge border (a veth pair inside one host) carries the host's own
+// address of its other end; a wider allow range never beats this rule
+// (a router's zone holds the router's own address). The loader fills
+// them from procfs (the
+// local table's host entries, /proc/net/if_inet6) at every apply and
+// every full check, so an address DHCP gave a moment ago is covered
+// within seconds, with no list built at eval. The unspecified address is
+// never in them (DHCP discover, DAD pass). A FIB lookup was tried first:
+// it cannot tell an own address from a source with no route on a netif
+// host (no subnet routes, DP-N7), VM run 2026-12-08.
+//
 // The address is read relative to the NETWORK header, so one program
 // fits a link with an Ethernet header and a link without one (WireGuard).
 // Each deny and each guarded destination entry counts its hits (DP-H2).
@@ -60,6 +76,9 @@ struct {
 
 /* per link: the key starts with the link's index (always matched in
  * full), then the address */
+struct addr6 {
+	__u8 addr[16];
+};
 struct linkkey4 {
 	__u32 prefixlen;
 	__u32 ifindex;
@@ -137,6 +156,29 @@ struct {
 	__type(value, __u64);
 	__uint(max_entries, 1024);
 } admitting SEC(".maps");
+/* this host's own addresses (exact), kept by the loader from procfs at
+ * every apply and every full check (3 s): a packet from outside with one
+ * as its source is forged (Cilium would name it `host`, R2) */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, __u32);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} own4 SEC(".maps");
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, struct addr6);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} own6 SEC(".maps");
+/* per link, by index: packets dropped for a source that is one of this
+ * host's own addresses */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, __u32);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} ownsrc SEC(".maps");
 /* links whose senders are inside (no source deny), by index */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -145,10 +187,22 @@ struct {
 	__uint(max_entries, 1024);
 } inside SEC(".maps");
 
+static __always_inline int count_own(__u32 ifindex)
+{
+	__u64 one = 1;
+	__u64 *count = bpf_map_lookup_elem(&ownsrc, &ifindex);
+
+	if (count)
+		__sync_fetch_and_add(count, 1);
+	else
+		bpf_map_update_elem(&ownsrc, &ifindex, &one, BPF_NOEXIST);
+	return TCX_DROP;
+}
+
 SEC("tcx/ingress")
 int clan_src_filter(struct __sk_buff *skb)
 {
-	__u64 *hits;
+	__u64 *hits, *at_home;
 	__u32 ifindex = skb->ifindex;
 
 	if (skb->protocol == bpf_htons(ETH_P_IP)) {
@@ -176,7 +230,12 @@ int clan_src_filter(struct __sk_buff *skb)
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
 		own.addr = key.addr;
-		if (bpf_map_lookup_elem(&allow4, &own))
+		at_home = bpf_map_lookup_elem(&allow4, &own);
+		if (at_home && *at_home)
+			return TCX_NEXT;
+		if (key.addr && bpf_map_lookup_elem(&own4, &key.addr))
+			return count_own(ifindex);
+		if (at_home)
 			return TCX_NEXT;
 		hits = bpf_map_lookup_elem(&deny4, &key);
 	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
@@ -204,7 +263,17 @@ int clan_src_filter(struct __sk_buff *skb)
 		if (bpf_map_lookup_elem(&inside, &ifindex))
 			return TCX_NEXT;
 		__builtin_memcpy(own.addr, key.addr, 16);
-		if (bpf_map_lookup_elem(&allow6, &own))
+		at_home = bpf_map_lookup_elem(&allow6, &own);
+		if (at_home && *at_home)
+			return TCX_NEXT;
+		{
+			struct addr6 source;
+
+			__builtin_memcpy(source.addr, key.addr, 16);
+			if (bpf_map_lookup_elem(&own6, &source))
+				return count_own(ifindex);
+		}
+		if (at_home)
 			return TCX_NEXT;
 		hits = bpf_map_lookup_elem(&deny6, &key);
 	} else {

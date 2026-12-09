@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D98 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D101 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -28,7 +28,7 @@ Rules:
 | Id | In plain words |
 | --- | --- |
 | D39 | There are exactly two contracts: **bootstrap** (the cluster exists and is reachable) and **data plane** (packets flow correctly). Everything else in the cluster is day-2 GitOps. |
-| D40, D43 | Clan applies one bootstrap bundle with server-side apply. Your GitOps tool then adopts the same manifests. Clan installs no GitOps controller. |
+| D40, D43, D85 | Clan applies one bootstrap bundle with server-side apply, from one writer (the `clusterInit` server), and repairs drift every 5 minutes. Cilium, its BGP and LB-IPAM objects and the guards stay Nix-owned: no GitOps tool takes them over, and no option hands them away. Clan installs no GitOps controller. |
 | D35 | Clan vars hold bootstrap secrets only: CAs, join tokens, kubeconfigs, ClusterMesh material. Application secrets belong to GitOps. No secret enters the Nix store. |
 | D16, D53 | A machine is in at most one cluster and at most one fabric. Several fabrics are how you separate trust domains. |
 | D23 | A third distro, upstream kubeadm (`kubernetes`), is specified and not built. |
@@ -38,7 +38,7 @@ Rules:
 
 | Id | In plain words |
 | --- | --- |
-| D61 | IfState is the only renderer of static host networking. It applies changes live. No systemd-networkd, no scripted network units. |
+| D61 | IfState (2.5.x) is the only renderer of static host networking. It applies changes live. No systemd-networkd, no scripted network units. |
 | D72 | Native routing is the only data plane. Cilium tunnel mode and the `wireguard-mesh` service are removed. |
 | D59, D56 | A fabric has two roles: `leaf` and `spine`. The graph is derived: every spine pair is linked, every leaf links to its spines, leaves never link to leaves. `access` (what a machine may reach) is a separate switch. |
 | D47, D51 | Each link between two machines is its own WireGuard interface with one peer. Routing is eBGP with BFD in FRR. There is no iBGP and no route reflector. |
@@ -67,9 +67,17 @@ Rules:
 | D80 | `cilium.version` picks one of the Cilium releases pkgs ships; the default is the newest. Set it on the cluster. An upgrade stages the new images on every node before the new manifest rolls out. |
 | D81 | Cilium serves Prometheus metrics on node ports 9962 to 9965 (agent, operator, Envoy, Hubble). The node firewall keeps them closed until a row names the scraper. |
 | D95 | pkgs sets every static Cilium value. clanServices sets only per-cluster facts; `cilium.helmValues` may name only those keys. |
-| D96 | Hubble, Relay and UI are always on, mesh-wide, with TLS from clan vars (one CA per mesh group). The UI stays a ClusterIP Service. |
+| D96 | Hubble, Relay and UI are always on, mesh-wide, with TLS from clan vars (one CA per mesh group). Relay serves mutual TLS: a client needs a certificate of that CA. The UI stays a ClusterIP Service. |
 | D97 | Monitoring has one server. Nix-deployed parts are scraped (tier A: exporters, Cilium, Hubble, etcd; tier B: kubelet and API with a metrics-only certificate). GitOps-deployed parts push. |
 | D98 | The ClusterMesh runs on fabric IPv4; the underlay may be IPv6-only. |
+| D99 | No Cilium XDP acceleration: it would translate a Service address ahead of the source filter, and WireGuard links take no driver XDP. |
+| D100 | Cilium's CT clock and per-CPU CT and NAT pools are chosen at cluster creation. Change them only with a new cluster. |
+
+### Host tuning
+
+| Id | In plain words |
+| --- | --- |
+| D101 | `host-tuning` is a clan service of this repo: sysctls, preemption, IRQs, governor and per-link tuning from the inventory. It refuses at evaluation what would touch the Cilium datapath or another qdisc owner. |
 
 ## What is not decided here
 

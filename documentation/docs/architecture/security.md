@@ -8,8 +8,8 @@ otherwise, and warns and audits `restricted` (owner decision O4, D78);
 `Metadata` level on every server. RKE2's `profile = "cis"` is opt-in
 (default `null`): `--profile=cis`, etcd as its own user, the kernel
 parameters the kubelet then requires, the profile's default
-NetworkPolicies. The suite `rke2-cis` boots it with one server and one
-agent. Both distros encrypt Secrets at rest in etcd (rke2 by default, k3s
+NetworkPolicies. The suite `rke2-v6only` boots it with one server and
+one agent. Both distros encrypt Secrets at rest in etcd (rke2 by default, k3s
 with `secrets-encryption: true`).
 
 The firewall contract: the API listens on the transport
@@ -55,7 +55,7 @@ Service fronts answer by source (D78). Cilium enforces a Service's
 (`bpf-lb-source-range-all-types`). Admission policies refuse a Service
 that would answer every source (type NodePort, `externalIPs`, a range
 outside the members, the pods, a router's fabric zones on the cluster's
-fabric and `nodePorts.allowedSources`; a NodePort is always refused)
+fabric and `serviceSources.allowed`; a NodePort is always refused)
 and give a LoadBalancer Service without ranges the pod CIDRs. They
 refuse a `hostPort` in every namespace (a pod on the host's network
 excepted: its ports are host sockets behind the firewall), and a status
@@ -78,9 +78,9 @@ One rule of thumb: **if Kubernetes or GitOps can rotate or serve it, clan
 vars does not store it** — unless clan is the issuer.
 
 - **Bootstrap plane (clan vars)** — cluster CAs, join tokens, admin
-  kubeconfigs, ClusterMesh CA and certs, and HAProxy health-check
-  material. Planned: per-cluster read-only kubeconfigs (D38) and the
-  `gitops-hub` control-domain identities (D43).
+  kubeconfigs, ClusterMesh CA and certs, the Hubble CA and certs, and
+  HAProxy health-check material. Planned: per-cluster read-only
+  kubeconfigs (D38).
 - **Application plane (GitOps-owned)** — everything else, Sealed-Secrets
   sealing keys included. Sealed Secrets is wholly day-2, keys included;
   custody is the operator's GitOps repo, never clan vars. See the
@@ -119,10 +119,14 @@ before a server's first start only. A later, different set is staged in
 directory: rke2 refuses to start on a CA set newer than its datastore.
 k3s uses init-only seeding plus native replication.
 
-The admin kubeconfig (`system:masters`) is a 365-day vars-signed
-certificate: regenerate it via vars; clusters are untouched because the
-CA is unchanged. The planned `gitops-hub` identities (D43) and read-only
-credential (D38) follow the same rule. The
+The admin kubeconfig is a 365-day vars-signed certificate of the user
+`clan-admin-<random>`, bound to `cluster-admin` by the ClusterRoleBinding
+`clan-cluster-admin` and never in `system:masters` (B12), so a new
+generation revokes the old one: regenerate it via vars and deploy the
+servers; clusters are untouched because the CA is unchanged. The guards
+unit reports it 30 days before it expires. The planned read-only
+credential (D38) follows the same rule. Hubble Relay serves mutual TLS on
+443 (R5): a client needs a certificate of the cluster's Hubble CA. The
 HAProxy health-check certificate, the ClusterMesh leaves and the CAs keep
 long lives: each sits on every node and would expire everywhere on one day.
 Every certificate serial is random.
