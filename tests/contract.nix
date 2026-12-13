@@ -90,6 +90,9 @@
       "DP-K22" = ["F01" "F02" "F03" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
       "DP-F24" = ["F33"];
     };
+    "services/headscale/tests/vm/default.nix" = {
+      "D102" = ["HS01" "HS02" "HS03" "HS04" "HS05" "HS06" "HS07" "HS08"];
+    };
     "services/monitoring/tests/vm/default.nix" = {
       "DP-K20" = ["M01" "M13"];
       "DP-K24" = ["M02" "M03" "M10" "M11" "M12" "M14" "M15" "M16"];

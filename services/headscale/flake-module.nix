@@ -1,0 +1,24 @@
+{
+  inputs,
+  lib,
+  ...
+}: let
+  module = ./default.nix;
+in {
+  clan.modules.headscale = module;
+
+  perSystem = _: {
+    nix-unit.tests.headscale = import ./tests/eval-tests.nix {
+      inherit module lib;
+      clanLib = inputs.clan-core.lib;
+    };
+  };
+
+  # D102 on real machines (specs/headscale.md §8): Headscale serving its
+  # own TLS, the join, the tailnet, a subnet router behind the guards,
+  # MagicDNS.
+  clanTests.headscale = {
+    imports = [./tests/vm/default.nix];
+    clan.modules.headscale = module;
+  };
+}

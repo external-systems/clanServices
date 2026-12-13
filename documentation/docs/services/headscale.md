@@ -1,0 +1,51 @@
+# headscale
+
+Self-hosted Tailscale for a clan (D102): Headscale serving its own TLS
+(no proxy), Tailscale clients, and subnet routers that let an admin reach
+fabric-only services (Grafana, the kube API) from anywhere without SSH
+tunnels. Another clan joins with a client-only instance. The contract is
+`specs/headscale.md`; the code, eval tests and VM suite are in
+`services/headscale/`.
+
+```nix
+inventory.instances.tailnet = {
+  module = {
+    input = "clanServices";
+    name = "headscale";
+  };
+  roles = {
+    server.machines.s0.settings = {
+      serverUrl = "https://hs.infra.example.org";   # Let's Encrypt, TLS-ALPN-01 on 443
+      baseDomain = "tail.infra.example.org";        # MagicDNS
+      users = ["home"];                             # another clan's clients
+    };
+    client.machines.s0.settings = {
+      advertiseRoutes = ["fd00:100::/56"];          # the fabric's addresses
+      forwardTo = ["fabric"];                       # routed-fabric's guard group
+    };
+  };
+};
+```
+
+## How it fits
+
+- **TLS:** Headscale listens on 443 itself (both families) with a
+  certificate from its own ACME client (`TLS-ALPN-01`), or files. Its
+  DNS records must be DNS-only: a Cloudflare-proxied name, or a
+  Cloudflare Origin CA certificate, does not work for Tailscale clients.
+- **Joining:** one reusable pre-auth key per instance, made once on the
+  server and kept in 1Password; clients read it from a shared prompted
+  clan var (`headscale-<instance>-authkey`).
+- **Routes:** a subnet router advertises prefixes, the generated policy
+  approves them for the instance's own user, and the guards forward
+  from `tailscale0` only into the `forwardTo` groups.
+- **DNS:** MagicDNS names every node `<machine>.<baseDomain>`;
+  `extraRecords` name fabric-only services.
+
+## Proof
+
+VM suite `headscale` (`vm-test headscale --remote`): TLS served by
+Headscale itself, a wrong key stays out, the tailnet in both families,
+routes approved by the policy alone, forwarding only into the named
+group, MagicDNS. Let's Encrypt and real NAT traversal are the
+consumer's field checks.

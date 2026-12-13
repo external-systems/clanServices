@@ -54,7 +54,7 @@ It is not a raw throughput number.
 | UC3 | Personal devices that are fabric clients (`client` or `admin`), switchable by mode, on networks never seen before. | U1, U2, U12 | `routed-fabric`, `hostile-fabric` (access levels), `netif-modes` (a fabric leaf in one mode, Wi-Fi), `netif-hotplug` | A leaf behind NAT on an unknown network, and roaming. Reaching another cluster's pods and Services from that leaf in one test. |
 | UC4 | A Steam Deck: default mode gamescope (Jovian, NetworkManager); `developer` mode with the normal kernel and a fabric client. | U1 | `netif-modes` (Wi-Fi too), `netif-desktop` | Jovian and gamescope cannot run in a VM. |
 | UC5 | Developer machines with KDE: a gaming default mode, a `developer` mode (fabric client), a `kubernetes` mode (single-node cluster with ClusterMesh). | U2, U10, U12 | `netif-modes`, `k3s-modes`, `NETIF_MODES_SWITCH_REFUSED_OK` (a live switch into another mode is refused) | none (a "Kubernetes off" mode for servers is dropped: T9) |
-| UC6 | Clan machines outside Kubernetes that serve it: Prometheus, Grafana, Headscale as systemd services. They scrape node ports (a typed scrape allowance); pods push to them (an exported host service). No host scrapes a pod (owner 2026-12-05). An `admin` leaf reaches every pod and ClusterIP (T19). | U4, U6 | `monitoring`, `<distro>-hostile` (host-service phases) | none |
+| UC6 | Clan machines outside Kubernetes that serve it: Prometheus, Grafana, Headscale as systemd services. They scrape node ports (a typed scrape allowance); pods push to them (an exported host service). No host scrapes a pod (owner 2026-12-05). An `admin` leaf reaches every pod and ClusterIP (T19). | U4, U6 | `monitoring`, `<distro>-hostile` (host-service phases), `headscale` | none |
 
 ## 4. Decided by the owner (2026-11-30)
 
@@ -166,11 +166,12 @@ the use cases:
 
 ## 6. Not in this repo's part 2
 
-- A Headscale, NetBird or Pangolin service: later consumers of the
+- A NetBird or Pangolin service: later consumers of the
   `host_service` export and of `edge`. (`monitoring` is built in part 2:
   `specs/host-services.md` §9.)
-- The Tailscale client: the NixOS module is enough. netif already
-  registers it as an owner of its links.
+- The Tailscale client beyond the `headscale` service's `client` role
+  (D102, `specs/headscale.md`): netif registers it as an owner of its
+  links.
 - Cloud CSI drivers. Cloudflare tunnels, external-dns.
 - Edge ECMP to systemd services and containers: its own round
   (`specs/edge-ecmp.md` §9).
