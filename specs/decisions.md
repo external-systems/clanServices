@@ -25,7 +25,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D101 | Repo-wide decisions | §2 below |
+| D1 to D102 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -35,7 +35,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D101
+## 2. Decisions D1 to D102
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -140,6 +140,7 @@ Where each id family lives:
 | D99 | built | No Cilium XDP acceleration (owner, 2026-12-07): `loadBalancer.acceleration = "disabled"`, stated in the pkgs profile, checked on the rendered ConfigMap. `native` makes every agent fatal (WireGuard links in `devices` take no driver XDP); `best-effort` and `testing-only` translate a ClusterIP at the driver, ahead of the source filter's destination guard (DP-F21), and drop a remote backend's packet in the redirect into WireGuard; an `externalTrafficPolicy: Local` Service (every public one) is handed to tc anyway. XDP on a border's uplink, by a program of our own, stays open. | kube | `validateBundle` (D99 check); nix-unit `test_ciliumDatapathProfile`; probe `specs/evidence/2026-12-07/probe-xdp.md` |
 | D100 | proven | Cilium tuning-guide items chosen at cluster creation (owner, 2026-12-07): the CT clock from jiffies (`bpfClockProbe`), per-CPU CT and NAT pools (`bpf.distributedLRU.enabled`) with the maps sized from 1 % of the node's memory (`bpf.mapDynamicSizeRatio = 0.01`; about 330 MiB on 32 GiB, Cilium's minimum sizes on small nodes). Stated in the pkgs profile, checked on the rendered ConfigMap; the datapath check also compares the clock source. A switch on a running cluster recreates the CT maps and misreads their timestamps: change them only with a new cluster. | kube | `validateBundle` (D100 check); nix-unit `test_ciliumDatapathProfile`; `<distro>-single` K93, K94c, K94d |
 | D101 | proven | Host tuning is a clan service of this repo, `host-tuning` (owner, 2026-12-07): a consumer tunes its machines from the inventory with no `modules` input. One instance per machine; sysctls at plain priority (a `lib.mkDefault` elsewhere loses). It refuses at evaluation what would touch the Cilium datapath or another qdisc owner (DP-H4) and never writes a forwarding, reverse-path, redirect or ARP sysctl. | host-tuning | `specs/host-tuning.md`; `host-tuning` HT01 to HT20; HT30 in `<distro>-{data-plane,hostile,edge}`; nix-unit `host-tuning` |
+| D102 | proven | Headscale is a clan service, `headscale` (owner, 2026-12-13): Headscale serves its own TLS (Let's Encrypt TLS-ALPN-01 or files; no proxy; a Cloudflare Origin CA certificate is no option), one server per instance, one Headscale and one tailscaled per machine. Clients join with a reusable pre-auth key in a shared prompted clan var (filled from 1Password); another clan joins with a client-only instance (`loginServer`) and a key of its own user. A subnet router forwards from `tailscale0` only into the guard groups it names (`forwardTo`); the generated policy approves the instance's routes for the instance's user only. | host services | `specs/headscale.md` §8: suite `headscale` (`HEADSCALE_OK`), nix-unit |
 
 ## 3. Owner decisions H1 to H23
 

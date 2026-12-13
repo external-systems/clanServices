@@ -1,0 +1,221 @@
+# nix-unit for the headscale service (specs/headscale.md): what each role
+# renders, the generated policy, the guards pairs and the refusals.
+{
+  module,
+  clanLib,
+  lib,
+  ...
+}: let
+  machines =
+    lib.genAttrs ["hs" "laptop" "outside"] (_: {nixpkgs.hostPlatform = "x86_64-linux";})
+    // {
+      # routed-fabric defines the `fabric` group on a real member
+      router = {
+        nixpkgs.hostPlatform = "x86_64-linux";
+        clanServices.guards.forward.groups.fabric = ["fab0"];
+      };
+    };
+
+  server = {
+    serverUrl = "https://hs.infra.example.org";
+    baseDomain = "tail.infra.example.org";
+  };
+
+  instances = {
+    tailnet = {
+      module = {
+        name = "headscale";
+        input = "self";
+      };
+      roles = {
+        server.machines.hs.settings = server // {users = ["home"];};
+        client.machines = {
+          router.settings = {
+            advertiseRoutes = ["fd00:100::/56" "10.0.0.0/16"];
+            forwardTo = ["fabric"];
+          };
+          laptop.settings.acceptRoutes = true;
+        };
+      };
+    };
+    # client-only: another clan's server
+    away = {
+      module = {
+        name = "headscale";
+        input = "self";
+      };
+      roles.client.machines.outside.settings = {
+        loginServer = "https://hs.elsewhere.example.org";
+        authKeyFile = "/run/keys/ts";
+      };
+    };
+  };
+
+  fleetOf = inventoryInstances:
+    (clanLib.clan {
+      self = {};
+      directory = ./.;
+      inherit machines;
+      modules.headscale = module;
+      inventory.instances = inventoryInstances;
+    }).config.nixosConfigurations;
+  fleet = fleetOf instances;
+  cfg = name: fleet.${name}.config;
+  hsSettings = (cfg "hs").services.headscale.settings;
+  policy = builtins.fromJSON (cfg "hs").environment.etc."headscale/tailnet-policy.json".text;
+
+  failed = config: map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
+  # the fleet with one instance's settings patched
+  variant = patch: fleetOf (lib.recursiveUpdate instances patch);
+in {
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) (map cfg ["hs" "router" "laptop" "outside"]);
+
+  test_serverServesTlsItself = {
+    expr = {
+      inherit (hsSettings) listen_addr tls_letsencrypt_hostname tls_letsencrypt_challenge_type;
+      nginx = (cfg "hs").services.nginx.enable;
+      tcp = lib.elem 443 (cfg "hs").networking.firewall.allowedTCPPorts;
+      stun = lib.elem 3478 (cfg "hs").networking.firewall.allowedUDPPorts;
+    };
+    expected = {
+      listen_addr = "[::]:443";
+      tls_letsencrypt_hostname = "hs.infra.example.org";
+      tls_letsencrypt_challenge_type = "TLS-ALPN-01";
+      nginx = false;
+      tcp = true;
+      stun = true;
+    };
+  };
+
+  test_portBelow1024BindsWithCapability = {
+    expr = lib.elem "CAP_NET_BIND_SERVICE" (cfg "hs").systemd.services.headscale.serviceConfig.AmbientCapabilities;
+    expected = true;
+  };
+
+  test_dns = {
+    expr = {
+      inherit (hsSettings.dns) magic_dns base_domain override_local_dns;
+    };
+    expected = {
+      magic_dns = true;
+      base_domain = "tail.infra.example.org";
+      override_local_dns = true;
+    };
+  };
+
+  test_policyApprovesInstanceRoutesForInstanceUser = {
+    expr = policy.autoApprovers.routes;
+    expected = {
+      "fd00:100::/56" = ["tailnet@"];
+      "10.0.0.0/16" = ["tailnet@"];
+    };
+  };
+
+  test_usersIncludeInstanceAndExtra = {
+    expr = lib.hasInfix "for user in tailnet home" (cfg "hs").systemd.services.headscale-tailnet-users.script;
+    expected = true;
+  };
+
+  test_noPublicRelaysByDefault = {
+    expr = hsSettings.derp.urls;
+    expected = [];
+  };
+
+  test_routerFlagsAndRouting = {
+    expr = {
+      inherit ((cfg "router").services.tailscale) useRoutingFeatures extraUpFlags;
+      set = (cfg "router").services.tailscale.extraSetFlags;
+    };
+    expected = {
+      useRoutingFeatures = "server";
+      extraUpFlags = ["--login-server=https://hs.infra.example.org" "--hostname=router" "--advertise-routes=fd00:100::/56,10.0.0.0/16" "--accept-routes=false" "--accept-dns=true"];
+      set = ["--advertise-routes=fd00:100::/56,10.0.0.0/16" "--accept-routes=false" "--accept-dns=true"];
+    };
+  };
+
+  test_routerForwardsIntoNamedGroupsOnly = {
+    expr = (cfg "router").clanServices.guards.forward.allow;
+    expected = [
+      {
+        from = "tailscale";
+        to = "fabric";
+      }
+    ];
+  };
+
+  test_plainClientHasNoGuards = {
+    expr = {
+      guards = (cfg "laptop").clanServices.guards.enable;
+      routing = (cfg "laptop").services.tailscale.useRoutingFeatures;
+    };
+    expected = {
+      guards = false;
+      routing = "client";
+    };
+  };
+
+  test_clientKeyIsSharedPromptedVar = {
+    expr = let
+      g = (cfg "laptop").clan.core.vars.generators.headscale-tailnet-authkey;
+    in {
+      inherit (g) share;
+      inherit (g.prompts.authkey) type persist;
+    };
+    expected = {
+      share = true;
+      type = "hidden";
+      persist = true;
+    };
+  };
+
+  test_clientOnlyUsesLoginServerAndOwnKeyFile = {
+    expr = {
+      up = (cfg "outside").services.tailscale.extraUpFlags;
+      key = (cfg "outside").services.tailscale.authKeyFile;
+      generator = (cfg "outside").clan.core.vars.generators ? headscale-away-authkey;
+    };
+    expected = {
+      up = ["--login-server=https://hs.elsewhere.example.org" "--hostname=outside" "--advertise-routes=" "--accept-routes=false" "--accept-dns=true"];
+      key = "/run/keys/ts";
+      generator = false;
+    };
+  };
+
+  # no key file, no interactive login (specs/headscale.md §4)
+  test_autoconnectNeedsTheKeyFile = {
+    expr = (cfg "outside").systemd.services.tailscaled-autoconnect.unitConfig.ConditionPathExists;
+    expected = "/run/keys/ts";
+  };
+
+  test_refusesBaseDomainAboveServer = {
+    expr = lib.any (lib.hasInfix "must not be the server's host") (failed
+      (variant {
+        tailnet.roles.server.machines.hs.settings.baseDomain = "infra.example.org";
+      }).hs.config);
+    expected = true;
+  };
+
+  test_refusesForwardToWithoutRoutes = {
+    expr = lib.any (lib.hasInfix "forwardTo without advertiseRoutes") (failed
+      (variant {
+        tailnet.roles.client.machines.laptop.settings.forwardTo = ["fabric"];
+      }).laptop.config);
+    expected = true;
+  };
+
+  test_refusesClientWithoutServer = {
+    expr = lib.any (lib.hasInfix "no server in the instance and no loginServer") (failed
+      (variant {
+        away.roles.client.machines.outside.settings.loginServer = null;
+      }).outside.config);
+    expected = true;
+  };
+
+  test_refusesFilesWithoutCert = {
+    expr = lib.any (lib.hasInfix "needs tls.certFile") (failed
+      (variant {
+        tailnet.roles.server.machines.hs.settings.tls.mode = "files";
+      }).hs.config);
+    expected = true;
+  };
+}

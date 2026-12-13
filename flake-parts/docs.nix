@@ -55,6 +55,7 @@
             {edge = "services/edge.md";}
             {floating-ip = "services/floating-ip.md";}
             {monitoring = "services/monitoring.md";}
+            {headscale = "services/headscale.md";}
             {remote-builder = "services/remote-builder.md";}
             {host-tuning = "services/host-tuning.md";}
           ];

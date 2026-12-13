@@ -18,7 +18,7 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 48 suites are registered (§4; `vm-test --list` prints them, and
+- 49 suites are registered (§4; `vm-test --list` prints them, and
   this is the one place that counts them). Suites that share a shape
   share one boot (D93).
 - Test vars are generated during evaluation. There is no update-vars
@@ -178,6 +178,7 @@ and the suite end (one small machine; every dishonest shape must fail).
 | --- | --- |
 | `guards` | The shared guards alone on one forwarding machine (`specs/guards.md` §6; DP-H1, DP-H3, DP-S1, DP-S5) |
 | `floating-ip` | The decider with the mock provider: lock, health, hysteresis, outages (DP-K22) |
+| `headscale` | Headscale serves its own TLS; a wrong key stays out; the tailnet in both families; a subnet router's routes approved by the policy and forwarded only into the guard group it names; MagicDNS (D102) |
 | `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24); tiers A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and API metrics with a certificate that lists nothing, no Alertmanager gossip (D97) |
 | `remote-builder` | Trust modes, own sshd per instance, hardening, the slice (DP-B1 to DP-B4) |
 | `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite, also an abort read before a machine stopped; a partial run forgives only what a skipped phase holds |
