@@ -25,7 +25,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D103 | Repo-wide decisions | §2 below |
+| D1 to D104 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -35,7 +35,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D103
+## 2. Decisions D1 to D104
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -142,6 +142,7 @@ Where each id family lives:
 | D101 | proven | Host tuning is a clan service of this repo, `host-tuning` (owner, 2026-12-07): a consumer tunes its machines from the inventory with no `modules` input. One instance per machine; sysctls at plain priority (a `lib.mkDefault` elsewhere loses). It refuses at evaluation what would touch the Cilium datapath or another qdisc owner (DP-H4) and never writes a forwarding, reverse-path, redirect or ARP sysctl. | host-tuning | `specs/host-tuning.md`; `host-tuning` HT01 to HT20; HT30 in `<distro>-{data-plane,hostile,edge}`; nix-unit `host-tuning` |
 | D102 | proven | Headscale is a clan service, `headscale` (owner, 2026-12-13): Headscale serves its own TLS (Let's Encrypt TLS-ALPN-01 or files; no proxy; a Cloudflare Origin CA certificate is no option), one server per instance, one Headscale and one tailscaled per machine. Clients join with a reusable pre-auth key in a shared prompted clan var (filled from 1Password); another clan joins with a client-only instance (`loginServer`) and a key of its own user. A subnet router forwards from `tailscale0` only into the guard groups it names (`forwardTo`); the generated policy approves the instance's routes for the instance's user only. | host services | `specs/headscale.md` §8: suite `headscale` (`HEADSCALE_OK`), nix-unit |
 | D103 | proven | A `floating-ip` candidate on Hetzner Cloud names no server id (2026-12-15): `target` is null by default and the decider reads the server's own id from the metadata service (`instance-id`) when it starts; an explicit `target` wins; Robot and an own provider program still need it (eval error). Why: infra repos stop committing provider server ids as facts (external-systems/infrastructure's terranix design: facts hold only addresses and prefixes), and a rebuilt server gets a new id without a change in any repo. A decider that cannot read its id exits with the reason and moves nothing. | floating-ip | `specs/floating-ip.md` §3, §4 item 11; `checks.floating-ip-decider` (own-target cases), `checks.floating-ip-contract`; nix-unit `floating-ip` `test_config`, `test_assertions`; `floating-ip` F04 |
+| D104 | planned | An edge entry per provider, each with its own public pool (owner, 2026-12-15; external-systems/infrastructure D49, org-pkgs "Terranix design"). Three parts, built after a first field cycle with AWS workers in a Hetzner cluster: (1) `floating-ip` gets an `aws` provider that moves an entry between the borders' network interfaces through the EC2 API (an IPv6 prefix with `AssignIpv6Addresses`, an Elastic IP with `AssociateAddress`), with the borders' own IAM user key as a clan var; (2) an IPv6 entry may be a /80 (what AWS delegates to an interface), not only a /64; (3) a public pool's Services are advertised only by the nodes of the pool's region (`topology.region`) with the external traffic policy `Local`, unless a Service opts out and spreads to every backend. Why: AWS has no floating IPv6, speaks no BGP with instances for public traffic and has one target per VPC route, so one holder with ECMP inside the fabric is the model that carries over; traffic leaving AWS is billed, so each side's ingress stays on its own nodes by default. | edge, floating-ip, kube | none yet |
 
 ## 3. Owner decisions H1 to H23
 
