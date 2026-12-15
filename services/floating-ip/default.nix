@@ -40,6 +40,10 @@
   };
   # Robot's switch takes up to 110 s: a move must be allowed well over it
   robotTimeout = 130;
+  # Where a server reads its own name at the provider (D103;
+  # specs/floating-ip.md §7): Hetzner Cloud's metadata service answers a
+  # server with its id. Robot and an own program have no such answer.
+  targetUrls.hcloud = "http://169.254.169.254/hetzner/v1/metadata/instance-id";
 in {
   _class = "clan.service";
   manifest = {
@@ -67,8 +71,9 @@ in {
           description = "What the provider is asked about and moves: the floating addresses, as the provider names them (an IPv4 address, an address of the IPv6 /64). Null: the first address of each of the entry's prefixes (one per IPv6 /64), as Hetzner Cloud and Robot name a floating IP or failover subnet. Each address lies in the entry (eval error otherwise).";
         };
         target = mkOption {
-          type = types.str;
-          description = "The provider's name for THIS machine (Hetzner Cloud: the server id; Robot: the server's main IP). Account data: it comes from the fleet's private values, never from this repo.";
+          type = types.nullOr types.str;
+          default = null;
+          description = "The provider's name for THIS machine (Hetzner Cloud: the server id; Robot: the server's main IP). Null, with `hcloud` only: the decider reads the server's own id from Hetzner Cloud's metadata service when it starts, so no server id is written down (D103). Robot and a `provider.command` need it (eval error when null). Account data: it comes from the fleet's private values, never from this repo.";
         };
         provider = {
           kind = mkOption {
@@ -272,6 +277,11 @@ in {
           node = machine.name;
           inherit addresses gateways;
           inherit (settings) target entry;
+          # asked when `target` is null (hcloud only, asserted below)
+          target_url =
+            if settings.target == null
+            then targetUrls.${kind} or null
+            else null;
           uplink =
             if ownEdge == []
             then null
@@ -332,6 +342,10 @@ in {
           {
             assertion = differing == [];
             message = "floating-ip/${instanceName}: the candidates ${lib.concatStringsSep ", " differing} differ from '${machine.name}' in 'provider', 'entry', 'addresses' or 'lease'. Set them on the role: one instance has one provider and one address set";
+          }
+          {
+            assertion = settings.target != null || targetUrls ? ${kind};
+            message = "floating-ip/${instanceName}: 'target' is not set on '${machine.name}'. Only Hetzner Cloud tells a server its own id (its metadata service, provider kind 'hcloud'): set 'target' to the server's main IP for 'hrobot', or to the name a 'provider.command' expects";
           }
           {
             assertion = settings.lease.renewDeadline < settings.lease.duration;

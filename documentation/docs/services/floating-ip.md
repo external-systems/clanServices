@@ -21,13 +21,20 @@ inventory.instances.web-ip = {
       # `addresses` defaults to the entry's: one declaration
       provider.kind = "hcloud";
     };
-    machines.b1.settings.target = "<server id of b1>";
-    machines.b2.settings.target = "<server id of b2>";
+    machines.b1 = {};
+    machines.b2 = {};
   };
 };
 ```
 
-`target` is account data: take it from the fleet's private values.
+`target` is the provider's name for a machine. On Hetzner Cloud leave it
+unset: the decider reads the server's own id from the metadata service
+(`http://169.254.169.254/hetzner/v1/metadata/instance-id`) when it
+starts, so no server id is written down (D103). It tries 5 times; when
+no id comes it logs why and exits, systemd starts it again, and nothing
+moves. A `target` that is set wins. Hetzner Robot (the server's main IP)
+and an own `provider.command` need it (eval error when unset): it is
+account data, take it from the fleet's private values.
 
 ## What it does
 

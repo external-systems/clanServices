@@ -16,6 +16,10 @@ switches that many seconds after the request, and its action runs until
 then (a provider whose switch takes time). GET /_log lists every move
 with its caller, the time it was asked for and the time it switched,
 and how many switches are pending.
+
+GET /hetzner/v1/metadata/instance-id is Hetzner Cloud's metadata
+service: the id of the server that asks (the one whose `ip` is the
+caller's address), as plain text, without a token.
 """
 
 import base64
@@ -118,11 +122,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, CTRL)
         if path == "/_log":
             return self.reply(200, {"moves": LOG, "ctrl": CTRL, "pending": PENDING["n"]})
+        if path == "/hetzner/v1/metadata/instance-id" and method == "GET":
+            return self.metadata()
         if path.startswith("/v1/"):
             return self.hcloud(method, path[3:], query)
         if path.startswith("/failover"):
             return self.robot(method, path)
         return self.hc_error(404, "not_found", "no such path")
+
+    # --- Hetzner Cloud's metadata service ---------------------------------------
+    def metadata(self):
+        # the socket is dual-stack: an IPv4 caller is `::ffff:<address>`
+        caller = self.client_address[0].removeprefix("::ffff:")
+        sid = next((k for k, s in STATE["servers"].items() if s["ip"] == caller), None)
+        if sid is None:
+            return self.hc_error(404, "not_found", f"no server at {caller}")
+        body = f"{sid}\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return None
 
     # --- Hetzner Cloud ---------------------------------------------------------
     def hcloud(self, method, path, query):

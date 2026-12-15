@@ -50,7 +50,9 @@ def main():
     state = {
         "token": "tok-1", "robot_user": "ws-user", "robot_password": "ws-pass",
         "servers": {"101": {"name": "alpha", "ip": "198.51.100.1", "route_via": "x"},
-                    "102": {"name": "beta", "ip": "198.51.100.2", "route_via": "y"}},
+                    "102": {"name": "beta", "ip": "198.51.100.2", "route_via": "y"},
+                    # this test, as a server: the metadata service names its caller
+                    "103": {"name": "self", "ip": "127.0.0.1", "route_via": "z"}},
         "floating_ips": {"7": {"name": "web4", "ip": "203.0.113.10", "type": "ipv4", "server": None},
                          "8": {"name": "web6", "ip": "2001:db8:f00::/64", "type": "ipv6", "server": 101}},
         "route_hook": "",
@@ -115,6 +117,14 @@ def main():
         result("hcloud move back after the deadline case", rc == 0, err)
         rc, _, err = run("hcloud", "frobnicate")
         result("hcloud usage error (2)", rc == 2, err)
+        # the metadata service (D103): a server reads its own id, the
+        # `target` the provider then moves an address to
+        own = urllib.request.urlopen(f"http://127.0.0.1:{port}/hetzner/v1/metadata/instance-id", timeout=5).read().decode().strip()
+        rc, _, err = run("hcloud", "move", "203.0.113.10", own)
+        rc2, out, _ = run("hcloud", "holder", "203.0.113.10")
+        result("hcloud move to the id the metadata service names", own == "103" and rc == 0 and rc2 == 0 and json.loads(out) == {"target": "103"}, f"id {own!r} {err} {out}")
+        rc, _, err = run("hcloud", "move", "203.0.113.10", "102")
+        result("hcloud move back after the metadata case", rc == 0, err)
         # hrobot
         result("hrobot check", run("hrobot", "check")[0] == 0)
         rc, out, _ = run("hrobot", "holder", "203.0.113.10")

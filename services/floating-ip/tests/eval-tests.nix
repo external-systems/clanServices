@@ -147,9 +147,14 @@ in {
     plain = read base.b1;
     robot = read (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1;
     derived = read (with' {instances.web-ip.roles.candidate.settings.addresses = null;}).b1;
+    # D103: b1 names no target, b2 keeps its own
+    unnamed = with' {instances.web-ip.roles.candidate.machines.b1.settings.target = null;};
   in {
     expr = {
       inherit (plain) uplink gateways stage;
+      target = {inherit (plain) target target_url;};
+      ownTarget = {inherit (read unnamed.b1) target target_url;};
+      otherTarget = {inherit (read unnamed.b2) target target_url;};
       provider = removeAttrs plain.provider ["command"];
       robot = removeAttrs robot.provider ["command"];
       inherit (derived) addresses;
@@ -160,6 +165,20 @@ in {
       # the entry is IPv4 only
       gateways = ["203.0.113.1"];
       stage = ["edge-entry" "stage" "web"];
+      # a target that is set is used as it is
+      target = {
+        target = "101";
+        target_url = null;
+      };
+      # none: the decider asks Hetzner Cloud's metadata service
+      ownTarget = {
+        target = null;
+        target_url = "http://169.254.169.254/hetzner/v1/metadata/instance-id";
+      };
+      otherTarget = {
+        target = "102";
+        target_url = null;
+      };
       # two candidates share the instance's budget
       provider = {
         timeout = 30;
@@ -220,6 +239,24 @@ in {
             verifyEvery = 60;
           };
         }).b1 "exceed a candidate's share";
+      # D103: only Hetzner Cloud tells a server its own id
+      robotTarget =
+        failedAssertion
+        (with' {
+          instances.web-ip.roles.candidate = {
+            settings.provider.kind = "hrobot";
+            machines.b1.settings.target = null;
+          };
+        }).b1 "'target' is not set on 'b1'";
+      commandTarget =
+        failedAssertion
+        (with' {
+          instances.web-ip.roles.candidate = {
+            settings.provider.command = ["/run/current-system/sw/bin/my-provider"];
+            machines.b1.settings.target = null;
+          };
+        }).b1 "'target' is not set on 'b1'";
+      hcloudTarget = failedAssertion (with' {instances.web-ip.roles.candidate.machines.b1.settings.target = null;}).b1 "floating-ip/";
       clean = failedAssertion base.b1 "floating-ip/";
     };
     expected = {
@@ -230,6 +267,9 @@ in {
       robotTimeout = true;
       robotDefault = false;
       verifyBudget = true;
+      robotTarget = true;
+      commandTarget = true;
+      hcloudTarget = false;
       clean = false;
     };
   };

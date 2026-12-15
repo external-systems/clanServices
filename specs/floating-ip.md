@@ -35,7 +35,7 @@ decides anything.
 | --- | --- |
 | Roles | `candidate`: a machine that may hold the address. |
 | Instance settings | The provider (a built-in kind or a command, never a secret in it), its record (`timeout`, `readsPerHour`, `movesPerHour`: defaults per kind, §4 item 7), `provider.credentials` (clan var names), `addresses` (by default derived from the entry: one declaration, R16), hysteresis seconds. |
-| Per candidate | `target`: the provider's name or id for that server. It is account data: it comes from the private values repo through the fleet repo, never from this repo. |
+| Per candidate | `target`: the provider's name or id for that server. Hetzner Cloud: leave it unset (null); the decider reads the server's own id from the metadata service when it starts (§4 item 11, D103), so no server id is written down. An explicit `target` wins. Robot and an own provider program need it (eval error when null): it is account data and comes from the private values repo through the fleet repo, never from this repo. |
 | Eval assertions | All candidates of an instance share one provider (hcloud addresses may move between locations; Robot's rule is not documented in its API). Candidates are members of the cluster that consumes the export and borders of the `edge` instance that holds the entry. A border's uplink is NOT a Cilium device (`specs/edge-ecmp.md` §4). No host address is needed on a candidate. |
 | Export | `floating_ip` (schema version 1): `lease` and `candidates`, all a cluster reads: the kube services render the Lease and give the candidate nodes the right to it. The address is an `edge` entry of kind `floating`, never a kube pool. |
 | Secrets | The provider token (a shared clan var, prompted once) and the node's own identity (its kubelet kubeconfig, certificate and key; clan owns bootstrap kubeconfigs, D35). Files only on candidates, given to the decider by systemd `LoadCredential`: it runs as a dynamic user, so they are readable by it alone (R34). Never in the store, never in `args`. A Hetzner Cloud token is project-wide: keep the floating IP and its candidates in a project of their own. |
@@ -114,6 +114,15 @@ decides anything.
 10. **The Lease's age (R15b):** taken when the lock was read, not at the
    tick's start: a slow health check must not shorten the takeover
    margin (`duration − renewDeadline`).
+11. **Its own name (D103):** without a `target` the decider asks the
+   provider's metadata service for the server's own id, once at its
+   start (Hetzner Cloud:
+   `http://169.254.169.254/hetzner/v1/metadata/instance-id`, never
+   through a proxy): 5 tries of at most 2 s, 2 s apart. The answer must
+   be one name (64 characters at most). Nobody answers with one: the
+   decider logs why, names the way out (set `target`) and exits; systemd
+   starts it again after 5 s. A decider without a name takes no Lease
+   and moves nothing.
 
 Recommended workload shape: the ingress proxy as a DaemonSet on every
 candidate, rolled with `maxSurge: 1, maxUnavailable: 0` (ETP Local has
@@ -172,19 +181,21 @@ From the official documentation (`run-q.md`, Q4):
 | Busy / limit | `429`, `409 conflict` | `409 FAILOVER_LOCKED`, `403 RATE_LIMIT_EXCEEDED` |
 | Auth | bearer token | basic auth (web service user); 3 failures block the source IP 10 min |
 | Rate | 3600 per hour per project | 100 reads, 50 switches per hour |
-| The server's own id | metadata `instance-id`: no account data in the repo | its main IP (private values) |
+| The server's own id | metadata `instance-id` (`GET http://169.254.169.254/hetzner/v1/metadata/instance-id`, plain text, no token; §4 item 11): no account data in the repo | its main IP (private values) |
 | An IPv6 floating address | a /64 | a subnet |
 
 The mock (`mock_api.py`) follows these shapes; the official `hcloud` CLI
 1.70.0 lists, describes, assigns and unassigns against it. The provider
-contract test passes every case for both providers (22, plus 6 with
-the hcloud CLI).
+contract test passes every case for both providers (24, plus 6 with
+the hcloud CLI). The mock also is the metadata service: it answers a
+server (by the caller's address) with its id.
 
 ## 8. Not provable in VMs
 
-The real API calls. The owner runs `floating-ip-hcloud check` and one
-move on real machines after part 2 (field check, `specs/part2-plan.md`
-§9).
+The real API calls, and the real metadata service (its answer and
+that a candidate reaches it by its uplink). The owner runs
+`floating-ip-hcloud check` and one move on real machines after part 2
+(field check, `specs/part2-plan.md` §9).
 
 Times: the decider's part of a failover is 14 to 18 s (crash, backend
 loss; run Q). The provider's switch comes on top: Hetzner Robot takes
@@ -197,8 +208,8 @@ staged anchor (§4 item 8b) treats "returned" as "done".
 
 | Item | How the service does it |
 |---|---|
-| Role and settings (§3) | Role `candidate`. `entry` (the `floating` entry of the machine's `edge` instance), `addresses` (as the provider names them; null derives the first address of each entry prefix, one per IPv6 /64), `target` per candidate, `provider.kind` (`hcloud`, `hrobot`) or `provider.command` (any program of the contract), `provider.endpoint`, `provider.credentials`, `provider.timeout`, `provider.readsPerHour`, `provider.movesPerHour` (null: per kind, §4 item 7), `lease.*`, `releaseAfter`, `healthyFor`, `takeoverGrace`, `verifyEvery`, `kubeconfig` (null: the kubelet's). Inventory settings are JSON, so a provider is a kind or a command, not a package |
-| Eval assertions | A candidate is a border of an edge instance; the entry is `floating` there and names the candidate; the candidates agree on provider, entry, addresses and lease; `renewDeadline` is below `duration`; every address lies in the entry (IPv4: inside a prefix; IPv6: its /64 overlaps one; R16); `hrobot` has a timeout of at least 130 s; the holder's verify reads fit a candidate's share of `readsPerHour` (R17) |
+| Role and settings (§3) | Role `candidate`. `entry` (the `floating` entry of the machine's `edge` instance), `addresses` (as the provider names them; null derives the first address of each entry prefix, one per IPv6 /64), `target` per candidate (null: the decider reads it from Hetzner Cloud's metadata service, §4 item 11), `provider.kind` (`hcloud`, `hrobot`) or `provider.command` (any program of the contract), `provider.endpoint`, `provider.credentials`, `provider.timeout`, `provider.readsPerHour`, `provider.movesPerHour` (null: per kind, §4 item 7), `lease.*`, `releaseAfter`, `healthyFor`, `takeoverGrace`, `verifyEvery`, `kubeconfig` (null: the kubelet's). Inventory settings are JSON, so a provider is a kind or a command, not a package |
+| Eval assertions | A candidate is a border of an edge instance; the entry is `floating` there and names the candidate; the candidates agree on provider, entry, addresses and lease; `renewDeadline` is below `duration`; every address lies in the entry (IPv4: inside a prefix; IPv6: its /64 overlaps one; R16); `hrobot` has a timeout of at least 130 s; the holder's verify reads fit a candidate's share of `readsPerHour` (R17); a candidate without a `target` has the provider `hcloud` (D103) |
 | The lock | A ConfigMap `floating-ip-<instance>` in `kube-system` whose data holds a Lease's fields (`holderIdentity`, `renewTime`, `leaseDurationSeconds`, `leaseTransitions`, `placedOn`). Written with `replace`, which carries the resource version: of two writers one loses, as with a Lease. **Not a Lease:** the API server's NodeRestriction admission plugin refuses a node identity every Lease outside `kube-node-lease`, whatever RBAC says (found by the first boot of the suite) |
 | The cluster's side | The kube services read the `floating_ip` export and render, in the bundle, that ConfigMap (no data) and a Role and RoleBinding in `kube-system`: the candidate nodes may `get` and `update` exactly that object. Nobody may create one |
 | The decider's identity | The node's own kubelet identity (`system:node:<name>`), as unit credentials. No kubeconfig is minted and no secret is added |
@@ -215,6 +226,7 @@ Proofs:
 |---|---|
 | F01, F02 | The first healthy candidate takes the Lease, moves the address and holds the entry; a second healthy candidate takes nothing |
 | F03 | The node's identity reads its lock and no other ConfigMap of the namespace |
+| F04 | No candidate sets a `target`: each reads its own id from the metadata service (the mock, at the real address) and the decider moves the address to it (D103) |
 | F10 | A rollout of the backends moves nothing |
 | F20, F21 | The cluster does not answer for 45 s: no move, the address is served; afterwards the incumbent keeps it |
 | F30, F31, F32 | Holder unhealthy and provider down: nothing moves; provider back: one move to the healthy candidate, one border holds the entry; the old holder takes nothing back |
@@ -222,7 +234,8 @@ Proofs:
 | F40 | The holder dies: the other candidate serves the address after one move |
 
 `checks.floating-ip-contract`: every command and failure case of both
-providers against the mock (22 cases; the provider's deadline is one).
+providers against the mock (24 cases; the provider's deadline is one,
+a move to the id the metadata service names another).
 
 `checks.floating-ip-decider`: the decider's rules against a fake world,
 each with its control: the anchor is put back every tick; a failed move
@@ -234,7 +247,10 @@ a move and held after it (R15a); a slow health check keeps the
 takeover margin (R15b); a late move of an older holder is seen at the
 recheck (R15c); a drained border and a dead gateway are unhealthy
 (R15d); a fenced holder backs off, the reads stay within the budget,
-a failing move backs off to the timeout (R17).
+a failing move backs off to the timeout (R17); without a `target` the
+decider reads its id from the metadata service, tries again while that
+does not answer, and gives up with an error when no name comes; a
+`target` that is set wins and nobody is asked (D103).
 
 The staged anchor itself (a longer AS path draws no replies while the
 holder announces the entry) is `<distro>-edge` E14.

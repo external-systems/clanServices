@@ -87,7 +87,7 @@
       "DP-B4" = ["B07" "B08" "B09"];
     };
     "services/floating-ip/tests/vm/default.nix" = {
-      "DP-K22" = ["F01" "F02" "F03" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
+      "DP-K22" = ["F01" "F02" "F03" "F04" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
       "DP-F24" = ["F33"];
     };
     "services/headscale/tests/vm/default.nix" = {
