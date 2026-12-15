@@ -3,7 +3,7 @@
     floating-ip-decider <config.json>
 
 config.json:
-  {"instance": "web", "node": "beta", "target": "102",
+  {"instance": "web", "node": "beta", "target": "102", "target_url": null,
    "addresses": ["203.0.113.10"],
    "entry": "web", "entry_prefixes": ["203.0.113.10/32"],
    "anchors": ["10.251.3.7", "fd00:251::3:7"],
@@ -24,6 +24,10 @@ is only logged: it is in the file so that a deploy that moves the
 entry's anchor restarts the decider. `kube_credentials` names the files
 of $CREDENTIALS_DIRECTORY kubectl reads (each a flag of that name).
 The provider's budget is this candidate's share of the instance's.
+`target` may be null: the decider then asks `target_url` (the provider's
+metadata service, which answers a server with its own id) once at its
+start, TARGET_TRIES times. Nobody answers with a name: it logs why and
+exits (systemd starts it again), and moves nothing.
 
 Rules:
 - Only the Lease holder calls `move`, and only within renew_deadline of
@@ -74,12 +78,15 @@ Rules:
 """
 
 import datetime
+import http.client
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.request
 
 # The edge service's VRF: its name is fixed (services/edge).
 VRF = "edge"
@@ -100,6 +107,13 @@ RECHECK_MARGIN = 10
 HOUR = 3600
 # Neighbour states of a gateway that answers (or answered lately).
 GATEWAY_GOOD = {"REACHABLE", "STALE", "DELAY", "PROBE", "PERMANENT", "NOARP"}
+# `target_url` is asked this often at the start, each try at most
+# TARGET_TIMEOUT seconds, TARGET_WAIT seconds apart.
+TARGET_TRIES = 5
+TARGET_TIMEOUT = 2
+TARGET_WAIT = 2
+# A provider's name for a server: an id, a name or an address.
+TARGET_NAME = re.compile(r"[0-9A-Za-z._:-]{1,64}")
 
 
 def run(cmd, stdin=None, timeout=8, env=None):
@@ -131,6 +145,32 @@ def parse_target(out):
     if isinstance(target, bool) or not isinstance(target, (str, int)):
         return False, f"bad target: {out[:80]!r}"
     return True, str(target)
+
+
+def own_target(cfg, wait=time.sleep):
+    """The provider's name for this machine: `target` when it is set,
+    else the answer of `target_url` (a server asks the provider's
+    metadata service for its own id, so the id is in no config). Raises
+    RuntimeError when nobody answers with a name."""
+    if cfg["target"] is not None:
+        return cfg["target"]
+    url = cfg["target_url"]
+    # never through a proxy: the answer depends on who asks
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    why = "not asked"
+    for attempt in range(TARGET_TRIES):
+        if attempt:
+            wait(TARGET_WAIT)
+        try:
+            with opener.open(url, timeout=TARGET_TIMEOUT) as resp:
+                answer = resp.read(256).decode(errors="replace").strip()
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            why = str(error)
+            continue
+        if TARGET_NAME.fullmatch(answer):
+            return answer
+        why = f"bad answer {answer[:80]!r}"
+    raise RuntimeError(f"cannot read this machine's name at the provider from {url} ({TARGET_TRIES} tries, the last: {why}): set 'target'")
 
 
 def since(start, now):
@@ -560,6 +600,11 @@ def main():
     with open(sys.argv[1], encoding="utf-8") as handle:
         cfg = json.load(handle)
     system = System(cfg)
+    try:
+        cfg["target"] = own_target(cfg)
+    except RuntimeError as error:
+        system.log(f"{error}; nothing moves")
+        sys.exit(1)
     decider = Decider(cfg, system)
     system.log(
         f"start: target {cfg['target']} addresses {cfg['addresses']} anchors {cfg.get('anchors')} "

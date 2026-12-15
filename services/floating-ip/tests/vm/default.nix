@@ -4,9 +4,13 @@
 #
 #   provider  192.168.1.4: the provider's router, the client and the mock
 #             API. A `move` of the mock changes the route of the address,
-#             as the provider does.
-#   alpha     k3s server, spine, edge border and backend, candidate 101
-#   beta      k3s agent, leaf, edge border and backend, candidate 102
+#             as the provider does. It also is the metadata service
+#             (169.254.169.254, port 80): it tells a server its own id.
+#   alpha     k3s server, spine, edge border and backend, server 101
+#   beta      k3s agent, leaf, edge border and backend, server 102
+#
+# No candidate sets `target`: each decider reads its id from the
+# metadata service (D103).
 #
 # The entry `web` is `floating` on both borders. The Service `web` has
 # its one address and a backend on every node.
@@ -40,6 +44,7 @@
   vip4 = "203.0.113.17";
   client4 = "198.51.100.7";
   mockPort = 8090;
+  metadata4 = "169.254.169.254";
   endpointSources = [
     {
       service = "clan-core/internet";
@@ -259,7 +264,9 @@ in {
                 credentials.token = "/etc/floating-ip-test/token";
               };
             };
-            machines = lib.mapAttrs (_: id: {settings.target = id;}) target;
+            # no `target`: the metadata service names each server
+            machines.alpha = {};
+            machines.beta = {};
           };
         };
       };
@@ -330,6 +337,13 @@ in {
         wantedBy = ["multi-user.target"];
         path = [pkgs.iproute2];
         serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${../../floating_ip/mock_api.py} ${toString mockPort} /etc/mock/state.json";
+      };
+      # the provider's metadata service, at its real address and port (the
+      # same mock: it names the server a request comes from)
+      systemd.services.mock-metadata = {
+        description = "The mock of the provider's metadata service";
+        wantedBy = ["multi-user.target"];
+        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${../../floating_ip/mock_api.py} 80 /etc/mock/state.json";
       };
     };
   };
@@ -407,6 +421,9 @@ in {
             provider.wait_for_unit("mock-provider.service")
             provider.succeed(f"ip addr add {C4}/32 dev lo")
             provider.wait_until_succeeds(f"curl -s {MOCK}/_log", timeout=60)
+            # the metadata service: the candidates reach it by their gateway
+            provider.wait_for_unit("mock-metadata.service")
+            provider.succeed("ip addr add ${metadata4}/32 dev lo")
             start_all()
             alpha.wait_for_unit("k3s.service", timeout=900)
             # alpha first: beta's decider waits, so the order is known
@@ -423,6 +440,9 @@ in {
             observe("alpha: the edge table and the sessions", alpha, "ip route show vrf edge; vtysh -c 'show bgp vrf edge summary' | tail -n 6; ip rule")
             observe("the provider: its client address, its route and one request", provider, f"ip -4 addr show dev lo | grep inet; ip route show ${entry4}; curl -sv -m 4 --interface {C4} {URL}/hostname 2>&1 | tail -n 12 || true")
             observe("the Service", alpha, f"{KUBECTL} get svc web -o wide; {KUBECTL} get pods -l app=web -o wide; {KUBECTL} get ciliumloadbalancerippools")
+            ids = {name: node.succeed("curl -s -m 5 http://${metadata4}/hetzner/v1/metadata/instance-id").strip() for name, node in nodes.items()}
+            started = alpha.succeed(f"journalctl -u {UNIT} --no-pager | grep 'start: target' | tail -n 1").strip()
+            fact("F04 no candidate sets a target: each reads its own id from the metadata service, and the decider moves the address to it", ids == TARGET and f"start: target {TARGET['alpha']} " in started and mock_log()["moves"][-1]["server"] == int(TARGET["alpha"]), f"the metadata service answers {ids}; alpha's decider: {started}")
             fact("F01 the first healthy candidate takes the Lease, moves the address and holds the entry", took is not None and moves() == ["alpha"], f"after {took} s; moves {moves()}; lease {lease()}; entry held by {holds()}")
             beta.succeed(f"systemctl start {UNIT}")
             time.sleep(20)

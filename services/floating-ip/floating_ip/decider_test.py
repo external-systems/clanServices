@@ -6,8 +6,10 @@ Drives `Decider.tick()` against a fake world (clock, lock, provider,
 anchor). Prints one RESULT line per case; exits 1 when a case fails.
 """
 
+import http.server
 import json
 import sys
+import threading
 
 sys.path.insert(0, sys.argv[1])
 import decider  # noqa: E402
@@ -15,7 +17,7 @@ import decider  # noqa: E402
 FAILED = []
 
 CFG = {
-    "instance": "web", "node": "me", "target": "102",
+    "instance": "web", "node": "me", "target": "102", "target_url": None,
     "addresses": ["203.0.113.10", "2001:db8:f00::1"],
     "entry": "web", "entry_prefixes": ["203.0.113.10/32"], "anchors": [],
     "uplink": "up0", "gateways": ["203.0.113.1"],
@@ -476,6 +478,78 @@ def case_backoff_cap_control():
     result("control-short-timeout-retries-more", moves >= 3600 // 30 - 10, f"{moves} moves in an hour")
 
 
+class Metadata:
+    """A metadata service on the loopback: it answers each request with
+    the next of `answers` (a status and a text), the last one for ever."""
+
+    def __init__(self, answers):
+        outer = self
+        self.answers = list(answers)
+        self.asked = 0
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                status, text = outer.answers[min(outer.asked, len(outer.answers) - 1)]
+                outer.asked += 1
+                body = text.encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/hetzner/v1/metadata/instance-id"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def ask(self, target=None):
+        """(what `own_target` returns or its error, the waits between tries)."""
+        waits = []
+        try:
+            return decider.own_target(dict(CFG, target=target, target_url=self.url), wait=waits.append), waits
+        except RuntimeError as error:
+            return error, waits
+        finally:
+            self.stop()
+
+
+def case_own_target():
+    """D103: without a `target` the decider reads its own id from the
+    metadata service, tries again while that does not answer, and moves
+    the address to that id."""
+    service = Metadata([(503, "starting"), (503, "starting"), (200, "4711\n")])
+    got, waits = service.ask()
+    world, d = make({"addresses": ["203.0.113.10"], "target": got})
+    world.run(d, 6)
+    ok = got == "4711" and service.asked == 3 and waits == [decider.TARGET_WAIT] * 2 and world.points["203.0.113.10"] == json.dumps({"target": "4711"})
+    result("own-target-read-from-the-metadata-service", ok, f"got {got!r} after {service.asked} requests; points {world.points}")
+
+
+def case_own_target_control():
+    """Control: a `target` that is set wins and nobody is asked; a service
+    that never answers, or answers no name, is an error that names the
+    way out, after TARGET_TRIES tries."""
+    service = Metadata([(200, "4711")])
+    got, _ = service.ask(target="102")
+    result("control-a-set-target-wins", got == "102" and service.asked == 0, f"got {got!r}, {service.asked} requests")
+    for name, answers in (("down", [(503, "starting")]), ("no-name", [(200, "<html>not an id</html>")]), ("empty", [(200, "")])):
+        service = Metadata(answers)
+        got, waits = service.ask()
+        ok = isinstance(got, RuntimeError) and service.asked == decider.TARGET_TRIES and len(waits) == decider.TARGET_TRIES - 1 and "set 'target'" in str(got) and service.url in str(got)
+        result(f"control-metadata-{name}-is-an-error", ok, f"{got} ({service.asked} requests)")
+    # nobody listens at all
+    service = Metadata([(200, "4711")])
+    service.stop()
+    got, _ = service.ask()
+    result("control-metadata-unreachable-is-an-error", isinstance(got, RuntimeError), f"{got}")
+
+
 def main():
     for case in (
         case_parse,
@@ -506,6 +580,8 @@ def main():
         case_budget_control,
         case_backoff_cap,
         case_backoff_cap_control,
+        case_own_target,
+        case_own_target_control,
     ):
         case()
     print(f"decider: {len(FAILED)} failed")
