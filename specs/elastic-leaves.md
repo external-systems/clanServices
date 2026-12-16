@@ -6,7 +6,7 @@ Autoscaled nodes that join the fabric and a cluster with a token.
   part of it. No clause of `specs/data-plane-contract.md` changes until
   a VM proves the part it needs.
 - Date: 2026-12-15 (owner), with the owner's decisions of 2026-12-16
-  (D115 to D117). Decisions: `specs/decisions.md` D105 to D117.
+  (D115 to D120). Decisions: `specs/decisions.md` D105 to D120.
 - Order of work (D114): this file, then a probe suite, then the
   contract's clauses, then the code.
 - A sentence marked *(unverified)* is a claim nobody checked: not in a
@@ -197,6 +197,16 @@ do, and where it lives.
 
 ## 9. The autoscaler
 
+- Where the parts come from (D118): the cloud controller is a pinned
+  pkgs artifact that the kube services install with fixed flags.
+  Karpenter is day-2 GitOps. The user data of an elastic node is
+  rendered by the service: it holds the join protocol (§4, §5).
+- All of it is off unless a cluster names its provider (D119). An
+  on-prem cluster renders nothing of this file.
+- Proof (D120): a CI check on the rendered manifest, VM tests with a
+  fake provider, and scripted field checks on the terranix test stacks
+  of external-systems/infrastructure, which agents may run
+  (infrastructure D57).
 - Karpenter is the target on both providers. Cluster Autoscaler is the
   simpler fallback (D112).
 - An infra repo's tofu owns the envelope: network, firewall, image,

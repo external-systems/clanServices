@@ -18,9 +18,9 @@ The index. Start here, then read the one file your change touches.
 | `host-tuning`: sysctls, IRQs, governor, per-link tuning | `specs/host-tuning.md` |
 | `remote-builder` | `specs/remote-builder.md` |
 | `headscale`: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups | `specs/headscale.md` |
-| Elastic leaves: autoscaled nodes that join the fabric with a token (a proposal, unproven; D105 to D117) | `specs/elastic-leaves.md` |
+| Elastic leaves: autoscaled nodes that join the fabric with a token (a proposal, unproven; D105 to D120) | `specs/elastic-leaves.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
-| A repo-wide decision by id (D1 to D117, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| A repo-wide decision by id (D1 to D120, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, what each suite proves, how many there are | `specs/testing.md` (`vm-test --list` prints them) |
 | The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
 | Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |
@@ -35,7 +35,8 @@ Rules for these files:
 - One home per fact. The contract holds promises. An area file holds
   how its area is built. History lives in git, not in the tree.
 - Status words everywhere: `planned`, `built`, `proven`, `broken`
-  (`specs/data-plane-contract.md` §1).
+  (`specs/data-plane-contract.md` §1). Planned: `field-proven`, for a
+  promise only a real provider can prove (D120).
 - Change the spec first, then the code, then the suites that prove it.
 
 Where the sections of the old SPEC.md went (code comments still cite
@@ -76,6 +77,10 @@ Not the problem: which ingress, Gateway, proxy, certificate, storage,
 virtualization or GitOps software runs in the cluster. That is day-2,
 owned by GitOps repositories, never by NixOS host configuration.
 Applying manifests by `clan machines update` is the anti-goal.
+
+On-prem clusters are the baseline: k3s and RKE2 on any machine, with
+no cloud. What a cloud adds is off unless a cluster names its provider
+(planned, D119).
 
 ## 2. Architecture
 
@@ -199,6 +204,11 @@ they differ from the contract, the contract wins.
   Secrets, OpenEBS, KubeVirt, Multus, provider CSI drivers.
 - They are recipes in `documentation/`. Operators pin them in their
   GitOps repositories.
+- Planned exception (D118, nothing is built): for a cluster that names
+  a provider (D119), that provider's cloud controller is Nix-owned
+  like Cilium, with flags the service fixes (D115). Karpenter stays a
+  recipe here; the user data of an elastic node is rendered by the
+  service, because it holds the join protocol.
 - Exception, inside D1: the guard policies and admission policies of
   D78 (`clan-outside-to-pods`, `clan-service-sources` and their
   siblings) are part of the data plane. Every other network policy is
@@ -297,7 +307,9 @@ Never clan-rendered (day-2, §3.3):
 - cert-manager; Flux or Argo installation; external-dns; Sealed
   Secrets, sealing keys included.
 - OpenEBS and any storage provisioner; KubeVirt and CDI; Multus.
-- Provider CCM deployments (no `cloudController` option). A floating
+- Provider CCM deployments as a recipe (no `cloudController` option).
+  Planned (D118): the provider's cloud controller becomes clan-rendered
+  for a cluster that names a provider, never a day-2 recipe. A floating
   address is not day-2: `floating-ip` moves it.
 - Member-facing cluster DNS (D22).
 - Application-plane secrets in clan vars (D35).

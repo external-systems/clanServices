@@ -78,9 +78,16 @@ All three are ordinary GitOps-managed installs:
 
 A cluster needs no provider cloud controller manager (CCM), and there is
 no `cloudController` option. Cilium and FRR own routes and LoadBalancer
-Services. (Planned for autoscaled clusters, not built: the provider's
-CCM with only its node lifecycle controller, decision D115.) Do not start the kubelet with `cloud-provider=external`: with
+Services. Do not start the kubelet with `cloud-provider=external`: with
 no CCM, every node would stay tainted.
+
+Planned for autoscaled clusters, not built (decisions D115, D118,
+D119): a cluster that names its provider gets that provider's CCM from
+the kube service itself, with only its node lifecycle controller on.
+It is never a recipe for your GitOps repo: do not deploy a CCM
+yourself. Karpenter will be a recipe here; the user data of its nodes
+will come from the service. A cluster that names no provider, the
+default, runs nothing of this.
 
 What you usually want from a cloud is its volumes. Deploy the provider's
 CSI driver from your GitOps repo. The Hetzner, AWS, GCP and Azure drivers
