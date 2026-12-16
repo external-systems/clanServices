@@ -29,6 +29,7 @@ Status words:
 | Word | Meaning |
 | --- | --- |
 | `proven` | A VM suite verdict or a static check proves the promise today. |
+| `field-proven` | Planned word (D120): a field check on a real provider proves the promise. The clause names the check, its date and the clanServices commit, and points at external-systems/infrastructure `documentation/docs/field-checks.md`. No clause carries it yet, and `checks.contract` does not know it yet. |
 | `built` | In code. Checked by eval or nix-unit only. No VM proof. |
 | `planned` | Decided. Not in code. |
 | `broken` | A VM probe showed the promise FAILS today. The review file has the evidence. |
@@ -45,6 +46,11 @@ Rules for proofs (enforced by `checks.contract`, DP-T1):
 4. A proof on a fixture is not a proof of a service. The suite must run
    the service's code.
 5. `k3s` and `rke2` are proven separately where the mechanism differs.
+6. Planned (D120): a clause about what a provider does (its API, its
+   metadata service, its network) cannot be `proven` by a VM suite
+   alone. A VM suite proves our side against a fake provider; the
+   clause becomes `field-proven` by a scripted field check on a test
+   stack of external-systems/infrastructure.
 
 ## 2. Actors
 
@@ -193,6 +199,19 @@ Stated cost of no CCM: the Node object of a deleted VM stays until an
 operator removes it; no instance-type labels. D115 removes the first
 cost where a cloud controller runs.
 
+### 6.2 Cloud is additive (owner, 2026-12-16)
+
+On-prem clusters are the baseline. Everything a cloud adds (a cloud
+controller, a provider id, elastic nodes, the Karpenter piece) is off
+unless a cluster names its provider (D119; proposed values `none`,
+`hcloud`, `aws`, default `none`; the option does not exist yet). The
+cloud controller is our artifact with fixed flags, never a day-2
+recipe (D118). How a cloud promise is proven: D120.
+
+| Id | Clause | Owner | Mechanism | Status | Proof it needs |
+| --- | --- | --- | --- | --- | --- |
+| DP-K30 | A cluster that names no provider runs nothing of a cloud and renders nothing of it: no cloud controller, no provider id, no elastic-node or Karpenter piece. Both distros work this way on any machine, and a cloud feature never changes this path. | kube | One provider option per cluster, default none (D119). Every cloud piece is rendered only under it. | `planned`: no option exists. Today no cluster can run a cloud piece at all (DP-K16, §6.1), so the baseline holds by absence. | A check on the rendered configuration and bundle of a cluster with no provider: nothing cloud-related in it. The `<distro>` suites keep running with no provider, as the default matrix. With a fake provider: the provider id comes from the metadata service, no cloud taint, the node address stays the fabric address. On the real providers: field checks (`field-proven`). |
+
 ## 7. Routers and translators
 
 | Id | Promise | Owner | Mechanism | Today | Proof |
@@ -326,6 +345,9 @@ for elastic leaves; no clause changes until a VM proves the proposal.
 | Underlays | The provider's private network inside a site, public IPv6 between sites; a public IPv6 on every node, IPv4 only on edge nodes (D107, D108). |
 | Autoscaled nodes | Elastic leaves that join with the agent token; Karpenter is the target (D109 to D112). New stated limits: L13 to L15. |
 | Cloud controller | Decided 2026-12-16 (D115): a cluster may run its provider's cloud controller with only the node lifecycle controller on. DP-K16's clause stays; §6.1 changes when a cluster proves it (phase 3). |
+| Where cloud parts come from | The cloud controller is a pinned pkgs artifact that the kube services render, with fixed flags. Karpenter is day-2 GitOps; the user data of an elastic node is rendered by the service (D118). |
+| Cloud is additive | Off unless a cluster names its provider. On-prem k3s and RKE2 are the baseline and the default test matrix (D119, DP-K30). |
+| Proof of cloud promises | A CI check, VM tests with a fake provider, scripted field checks on the terranix test stacks; the status `field-proven` (D120). |
 | Elastic addresses | Derived at run time from the provider's private address, under a prefix per elastic node group that clan vars never allocate from (D116). |
 | API front health check | Anonymous `/readyz`, `/livez` and `/healthz` on the API server; no client certificate on any node (D117). |
 

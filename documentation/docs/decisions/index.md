@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D117 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D120 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -96,6 +96,9 @@ VM must prove first
 | D115 | A cluster may run its provider's cloud controller, with one job only: deleting the Node object of a server that is gone. It sets no address, route or load balancer. |
 | D116 | An elastic node's fabric addresses are derived from its provider private address, under a prefix of its own node group. No allocator, and no overlap with a static node. |
 | D117 | The API front on every node checks the API servers without a secret: the API server answers its health paths to anyone, and nothing else. |
+| D118 | The cloud controller is a pinned artifact that the kube services install with fixed flags, like Cilium. Karpenter is day-2 GitOps; the user data of an elastic node comes from the service. |
+| D119 | Cloud is additive and off by default. On-prem k3s and RKE2 are the baseline and always work. |
+| D120 | A cloud promise is proven in three layers: a CI check, VM tests with a fake provider, scripted field checks on real providers. New status: `field-proven`. |
 
 ## What is not decided here
 
