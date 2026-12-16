@@ -119,10 +119,27 @@ in {
             description = "Also offer Tailscale's public DERP relays (fetched from controlplane.tailscale.com).";
           };
         };
+        ci = {
+          enable = mkOption {
+            type = types.bool;
+            default = true;
+            description = "Offer a CI tag in the generated policy: nodes that join with a key tagged `ci.tag` (GitHub Actions runners) reach `ci.reach` and nothing else.";
+          };
+          tag = mkOption {
+            type = types.strMatching "tag:[a-z0-9-]+";
+            default = "tag:ci";
+            description = "The tag of CI nodes. Their pre-auth key carries it (`headscale preauthkeys create --tags`).";
+          };
+          reach = mkOption {
+            type = types.listOf (types.strMatching "tag:[a-z0-9-]+:([0-9]+|\\*)");
+            default = ["tag:cache:8080"];
+            description = "Policy destinations (`tag:<name>:<port>`) CI nodes may reach. Default: the attic service's port on nodes tagged `tag:cache`.";
+          };
+        };
         policy = mkOption {
           type = types.nullOr (types.attrsOf types.anything);
           default = null;
-          description = "The whole Headscale policy (HuJSON as attrs). null: every node reaches every node, and routes the instance's clients advertise are approved for nodes of the instance's user.";
+          description = "The whole Headscale policy (HuJSON as attrs). null: the generated one (specs/headscale.md §5): the instance's users and tagged clients reach every node, CI nodes reach `ci.reach` only, and routes the instance's clients advertise are approved for them.";
         };
       };
     };
@@ -141,22 +158,40 @@ in {
       }: let
         host = hostOf settings.serverUrl;
         users = lib.unique ([instanceName] ++ settings.users);
-        routes = lib.unique (lib.concatMap (m: m.settings.advertiseRoutes or []) (lib.attrValues (roles.client.machines or {})));
+        clients = lib.attrValues (roles.client.machines or {});
+        routes = lib.unique (lib.concatMap (m: m.settings.advertiseRoutes or []) clients);
+        # the tags of the instance's clients; the CI tag never gets the
+        # full reach
+        clientTags = lib.filter (t: t != settings.ci.tag) (lib.unique (lib.concatMap (m: m.settings.tags or []) clients));
+        # tag:<name>:<port> -> tag:<name>
+        reachTags = map (d: lib.concatStringsSep ":" (lib.take 2 (lib.splitString ":" d))) settings.ci.reach;
+        tags = lib.unique (clientTags ++ lib.optionals settings.ci.enable ([settings.ci.tag] ++ reachTags));
         policy =
           if settings.policy != null
           then settings.policy
           else
             {
-              acls = [
-                {
+              acls =
+                [
+                  {
+                    # every node but CI's: users by name, tagged clients
+                    # by tag (a tagged node belongs to no user)
+                    action = "accept";
+                    src = map (u: "${u}@") users ++ clientTags;
+                    dst = ["*:*"];
+                  }
+                ]
+                ++ lib.optional (settings.ci.enable && settings.ci.reach != []) {
                   action = "accept";
-                  src = ["*"];
-                  dst = ["*:*"];
-                }
-              ];
+                  src = [settings.ci.tag];
+                  dst = settings.ci.reach;
+                };
+            }
+            // lib.optionalAttrs (tags != []) {
+              tagOwners = lib.genAttrs tags (_: ["${instanceName}@"]);
             }
             // lib.optionalAttrs (routes != []) {
-              autoApprovers.routes = lib.genAttrs routes (_: ["${instanceName}@"]);
+              autoApprovers.routes = lib.genAttrs routes (_: ["${instanceName}@"] ++ clientTags);
             };
         policyFile = "/etc/headscale/${instanceName}-policy.json";
         headscale = "${pkgs.headscale}/bin/headscale";
@@ -269,7 +304,7 @@ in {
         authKeyFile = mkOption {
           type = types.nullOr types.str;
           default = null;
-          description = "File holding the pre-auth key. null: the instance's shared clan var headscale-<instance>-authkey (prompted once).";
+          description = "File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once).";
         };
         advertiseRoutes = mkOption {
           type = types.listOf types.str;
@@ -282,6 +317,12 @@ in {
           default = [];
           example = ["fabric"];
           description = "Guard groups (lib/guards) the routed traffic may enter: one forward pair tailscale -> group each. Nothing else is forwarded.";
+        };
+        tags = mkOption {
+          type = types.listOf (types.strMatching "tag:[a-z0-9-]+");
+          default = [];
+          example = ["tag:cache"];
+          description = "Tags the node carries. Headscale takes a node's tags from its pre-auth key only (it refuses `--advertise-tags` with a key): on the instance's server the key it makes carries them; elsewhere make the key with `--tags`. A tagged node belongs to no user; the generated policy lets the tags of the instance's clients reach every node.";
         };
         acceptRoutes = mkOption {
           type = types.bool;
@@ -306,6 +347,7 @@ in {
       nixosModule = {
         config,
         lib,
+        pkgs,
         ...
       }: let
         servers = lib.attrValues (roles.server.machines or {});
@@ -333,9 +375,16 @@ in {
           "--accept-routes=${bool settings.acceptRoutes}"
           "--accept-dns=${bool settings.acceptDns}"
         ];
+        # The instance's server joins its own tailnet with a key it makes
+        # itself: no var, no prompt, no key that waits for the server.
+        onServer = roles.server.machines ? ${machine.name};
+        selfKey = settings.authKeyFile == null && onServer;
+        selfKeyFile = "/run/headscale-${instanceName}/self-authkey";
         authKeyFile =
           if settings.authKeyFile != null
           then settings.authKeyFile
+          else if selfKey
+          then selfKeyFile
           else config.clan.core.vars.generators."headscale-${instanceName}-authkey".files.authkey.path;
       in {
         imports = [../../lib/guards];
@@ -351,7 +400,7 @@ in {
           }
         ];
 
-        clan.core.vars.generators."headscale-${instanceName}-authkey" = lib.mkIf (settings.authKeyFile == null) {
+        clan.core.vars.generators."headscale-${instanceName}-authkey" = lib.mkIf (settings.authKeyFile == null && !onServer) {
           share = true;
           prompts.authkey = {
             description = "Reusable pre-auth key of the ${instanceName} user (headscale preauthkeys create --reusable)";
@@ -377,7 +426,37 @@ in {
         # No key, no login: without the file, nixpkgs' autoconnect falls
         # back to an interactive login and leaves a pending registration
         # on the server.
-        systemd.services.tailscaled-autoconnect.unitConfig.ConditionPathExists = authKeyFile;
+        systemd.services = {
+          tailscaled-autoconnect = {
+            unitConfig.ConditionPathExists = authKeyFile;
+            after = lib.optional selfKey "headscale-${instanceName}-self-key.service";
+            wants = lib.optional selfKey "headscale-${instanceName}-self-key.service";
+          };
+          # A single-use key of the instance's user, valid one hour, with
+          # the node's tags (Headscale takes tags from the key only): made
+          # at every boot, used only while the node is not logged in.
+          "headscale-${instanceName}-self-key" = lib.mkIf selfKey {
+            description = "Headscale ${instanceName}: the server's own pre-auth key";
+            wantedBy = ["multi-user.target"];
+            after = ["headscale-${instanceName}-users.service"];
+            requires = ["headscale-${instanceName}-users.service"];
+            before = ["tailscaled-autoconnect.service"];
+            path = [pkgs.headscale pkgs.jq];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              RuntimeDirectory = "headscale-${instanceName}";
+              RuntimeDirectoryPreserve = true;
+              UMask = "0077";
+            };
+            script = ''
+              uid=$(headscale users list -o json | jq -r --arg u ${lib.escapeShellArg instanceName} '.[] | select(.name == $u) | .id')
+              headscale preauthkeys create --expiration 1h --user "$uid" ${lib.optionalString (settings.tags != []) "--tags ${lib.concatStringsSep "," settings.tags}"} -o json \
+                | jq -r .key > ${selfKeyFile}.tmp
+              mv ${selfKeyFile}.tmp ${selfKeyFile}
+            '';
+          };
+        };
 
         # A subnet router forwards from the Tailscale link into the named
         # groups only (specs/headscale.md §5); replies pass as established.

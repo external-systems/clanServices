@@ -35,6 +35,8 @@
             forwardTo = ["fabric"];
           };
           laptop.settings.acceptRoutes = true;
+          # the server joins its own tailnet, tagged
+          hs.settings.tags = ["tag:cache"];
         };
       };
     };
@@ -106,8 +108,69 @@ in {
   test_policyApprovesInstanceRoutesForInstanceUser = {
     expr = policy.autoApprovers.routes;
     expected = {
-      "fd00:100::/56" = ["tailnet@"];
-      "10.0.0.0/16" = ["tailnet@"];
+      "fd00:100::/56" = ["tailnet@" "tag:cache"];
+      "10.0.0.0/16" = ["tailnet@" "tag:cache"];
+    };
+  };
+
+  # CI nodes reach the cache port and nothing else; users and tagged
+  # clients reach every node (specs/headscale.md §5)
+  test_policyCiTagReachesCacheOnly = {
+    expr = {
+      inherit (policy) acls tagOwners;
+    };
+    expected = {
+      acls = [
+        {
+          action = "accept";
+          src = ["tailnet@" "home@" "tag:cache"];
+          dst = ["*:*"];
+        }
+        {
+          action = "accept";
+          src = ["tag:ci"];
+          dst = ["tag:cache:8080"];
+        }
+      ];
+      tagOwners = {
+        "tag:cache" = ["tailnet@"];
+        "tag:ci" = ["tailnet@"];
+      };
+    };
+  };
+
+  test_policyWithoutCi = {
+    expr = let
+      p =
+        builtins.fromJSON
+        (variant {
+          tailnet.roles.server.machines.hs.settings.ci.enable = false;
+        }).hs.config.environment.etc."headscale/tailnet-policy.json".text;
+    in {
+      acls = map (a: a.src) p.acls;
+      inherit (p) tagOwners;
+    };
+    expected = {
+      acls = [["tailnet@" "home@" "tag:cache"]];
+      tagOwners."tag:cache" = ["tailnet@"];
+    };
+  };
+
+  # the server's own client needs no var: a key it makes at boot
+  test_serverJoinsWithOwnKey = {
+    expr = {
+      key = (cfg "hs").services.tailscale.authKeyFile;
+      generator = (cfg "hs").clan.core.vars.generators ? headscale-tailnet-authkey;
+      tags = lib.hasInfix "--tags tag:cache" (cfg "hs").systemd.services.headscale-tailnet-self-key.script;
+      order = lib.elem "headscale-tailnet-self-key.service" (cfg "hs").systemd.services.tailscaled-autoconnect.after;
+      up = lib.any (lib.hasPrefix "--advertise-tags") (cfg "hs").services.tailscale.extraUpFlags;
+    };
+    expected = {
+      key = "/run/headscale-tailnet/self-authkey";
+      generator = false;
+      tags = true;
+      order = true;
+      up = false;
     };
   };
 

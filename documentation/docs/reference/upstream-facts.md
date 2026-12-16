@@ -28,8 +28,25 @@ that names an older version was verified on that version.
 | HAProxy | 3.4.9 |
 | iwd | 3.12 |
 | NetworkManager | 1.58.1 |
+| Headscale | 0.29.8 |
+| Tailscale | 1.104.7 |
+| attic | 0-unstable-2026-07-06 |
 
 ## Facts from the suites
+
+- Headscale 0.29.8 takes a node's tags from its pre-auth key only: a
+  join with a key (tagged or not) and `--advertise-tags` is refused
+  ("requested tags [...] are invalid or not permitted",
+  `hscontrol/state/state.go`; suite `attic`, 2026-12-16). A tagged node
+  belongs to no user, so `<user>@` in a policy rule does not match it
+  (AT03, AT04). An ephemeral node is deleted when it logs out (AT10).
+- attic (0-unstable-2026-07-06) takes a client keypair at cache creation
+  and on configure (`KeypairConfig::Keypair`, the Nix secret key format
+  of `nix-store --generate-binary-cache-key`), so a cache's signing key
+  can be a clan var (AT08). `atticadm make-token` needs only the token
+  secret in the environment and a config with `database`, `storage` and
+  `chunking` that it never opens. An anonymous pull of a private cache
+  answers 401 (AT07).
 
 - IfState 2.5.1 deletes every named network namespace it does not
   know, including the CNI's `cni-<uuid>` pod namespaces; the `cilium`

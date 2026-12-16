@@ -17,10 +17,11 @@ The index. Start here, then read the one file your change touches.
 | `monitoring` and the host services kube and the fabric render | `specs/host-services.md` |
 | `host-tuning`: sysctls, IRQs, governor, per-link tuning | `specs/host-tuning.md` |
 | `remote-builder` | `specs/remote-builder.md` |
-| `headscale`: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups | `specs/headscale.md` |
+| `headscale`: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups, the CI tag | `specs/headscale.md` |
+| `attic`: a Nix binary cache behind the tailnet for CI and the fleet | `specs/attic.md` |
 | Elastic leaves: autoscaled nodes that join the fabric with a token (a proposal, unproven; D105 to D120) | `specs/elastic-leaves.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
-| A repo-wide decision by id (D1 to D120, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| A repo-wide decision by id (D1 to D122, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, what each suite proves, how many there are | `specs/testing.md` (`vm-test --list` prints them) |
 | The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
 | Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |

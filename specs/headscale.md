@@ -1,7 +1,7 @@
 # headscale: the current contract
 
 The contract of the `headscale` service, as built in
-`services/headscale/default.nix`. Decision D102 (`specs/decisions.md`).
+`services/headscale/default.nix`. Decisions D102 and D121 (`specs/decisions.md`).
 Use case UC6 (`specs/use-cases.md`): Headscale is a systemd service on a
 machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
@@ -42,6 +42,9 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `derp.enable` | `true` | Headscale's own DERP relay and STUN |
 | `derp.stunPort` | `3478` | STUN port (UDP) |
 | `derp.tailscaleRelays` | `false` | Also offer Tailscale's public relays |
+| `ci.enable` | `true` | Offer the CI tag in the generated policy (§5, D121) |
+| `ci.tag` | `"tag:ci"` | The tag of CI nodes (their pre-auth key carries it) |
+| `ci.reach` | `["tag:cache:8080"]` | What CI nodes may reach: the attic port (`specs/attic.md`) |
 | `policy` | `null` (§5) | The whole policy (HuJSON as attrs); `null` takes the generated one |
 
 `client`:
@@ -49,7 +52,8 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `loginServer` | `null` (the instance's server's `serverUrl`) | URL to log in to; required in a client-only instance |
-| `authKeyFile` | `null` (the instance's shared clan var) | A file holding the pre-auth key |
+| `authKeyFile` | `null` (the instance's shared clan var; on the server, a key it makes itself) | A file holding the pre-auth key |
+| `tags` | `[]` | Tags the node carries (`tag:cache` on the attic server); they come from its pre-auth key (§4) |
 | `advertiseRoutes` | `[]` | Prefixes this machine routes into (a subnet router) |
 | `forwardTo` | `[]` | Guard groups the routed traffic may enter (§5) |
 | `acceptRoutes` | `false` | Use the subnet routes others advertise |
@@ -87,6 +91,20 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
   prints the whole command, auth key included, into the journal.
 - Another clan's clients use a key of another user (`users`), so the
   policy can tell them apart.
+- The instance's server is also its client with no var (D121): a
+  oneshot, `headscale-<instance>-self-key`, makes a single-use key of
+  the instance's user, valid one hour and carrying the node's `tags`,
+  before `tailscaled-autoconnect`.
+- Tags come from the pre-auth key only. Headscale 0.29 refuses
+  `--advertise-tags` on a key join ("requested tags are invalid or not
+  permitted"; found in the suite), so the service never passes it. A
+  tagged client off the server needs a key made with `--tags`. A key that waits
+  for the server to exist is never needed (AT01).
+- CI runners (GitHub Actions) join with a reusable, ephemeral key
+  tagged `ci.tag`, made by hand (`headscale preauthkeys create
+  --reusable --ephemeral --tags tag:ci --expiration 2160h --user <id>`)
+  and kept as the org secret `HEADSCALE_CI_AUTHKEY`. An ephemeral node
+  leaves the tailnet when it logs out or goes away (AT10).
 
 ## 5. Routes, policy and the guards
 
@@ -94,11 +112,19 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
   (`useRoutingFeatures = "server"`), and Tailscale masquerades what it
   forwards (its default `--snat-subnet-routes`), so replies come back to
   the router without a route on the far side.
-- The generated policy: every node of the tailnet may reach every other
-  (admins only join: the keys are the gate), and the routes the
-  instance's clients advertise are approved automatically when the
-  advertising node belongs to the instance's user. A node of another
-  user (another clan) may not approve routes.
+- The generated policy (D121):
+  - the instance's users (`<user>@`) and the tags of the instance's
+    clients reach every node (admins only join: the keys are the gate). The rule
+    names them and never `*`, so a CI node is not in it; a tagged node
+    belongs to no user;
+  - CI nodes (`ci.tag`) reach `ci.reach` and nothing else: the attic
+    port on `tag:cache` nodes (AT02 to AT04);
+  - every client tag, the CI tag and the tags in `ci.reach` are owned by
+    the instance's user (`tagOwners`);
+  - routes the instance's clients advertise are approved automatically
+    when the advertising node belongs to the instance's user or carries
+    a client tag. A node of another user (another clan) may not
+    approve routes.
 - The guards (`specs/guards.md`) drop forwarded traffic unless a pair
   names both groups. A subnet router puts `tailscale0` in the guards'
   `tailscale` group and adds one pair `tailscale` → each `forwardTo`
@@ -135,6 +161,9 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | HS07 | Without the guard pair the router forwards nothing (control: HS06) |
 | HS08 | MagicDNS answers an extra record |
 
+The CI tag and the server's own join (D121) are proven by the `attic`
+suite (`specs/attic.md` §7: AT01 to AT04, AT10).
+
 Not provable in VMs (field checks of the consumer): Let's Encrypt
 issuance (`TLS-ALPN-01` needs the internet), NAT traversal, DERP across
 real networks.
@@ -143,4 +172,5 @@ real networks.
 
 - Pre-auth keys are made by hand once per key lifetime (§4).
 - No OIDC: the keys are the only gate.
-- Exit nodes, ACL tags and Tailscale SSH are not offered.
+- Exit nodes and Tailscale SSH are not offered. Tags: the CI tag and
+  client tags only (D121).

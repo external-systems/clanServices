@@ -17,6 +17,9 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `lib/gateway/`), `edge` (edge ECMP, `specs/edge-ecmp.md` §10: roles
   `border` and `backend`; the kube services read its export for
   Cilium's `devices`; a public pool is no fabric space)).
+  `headscale` (`specs/headscale.md`: roles `server` and `client`, the
+  CI tag `tag:ci`, D121) and `attic` (`specs/attic.md`, D122: a Nix
+  binary cache on the tailnet only; roles `server` and `client`).
   `floating-ip` (`specs/floating-ip.md` §9: role `candidate`, the
   decider and providers in `floating_ip/*.py`; the kube bundle holds its
   Lease and the candidate nodes' right to it).
@@ -145,7 +148,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 - `specs/elastic-leaves.md` — the direction of 2026-12-15 (D105–D120):
   sites, one cluster per site, edge nodes, and the proposal for
   autoscaled leaves. A proposal: no clause, no code, nothing proven.
-- `specs/decisions.md` — one row per repo-wide decision (D1–D120, H, K,
+- `specs/decisions.md` — one row per repo-wide decision (D1–D122, H, K,
   R): the current rule and its status. Read the row before changing a
   decision.
 - `specs/testing.md` — the testing contract: seams, rules, hostile
@@ -238,7 +241,7 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1–D120) before implementing a
+7. Read `specs/decisions.md` (D1–D122) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +

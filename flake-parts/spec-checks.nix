@@ -31,6 +31,9 @@
         "HAProxy" = orgPkgs.haproxy.version;
         "iwd" = orgPkgs.iwd.version;
         "NetworkManager" = orgPkgs.networkmanager.version;
+        "Headscale" = orgPkgs.headscale.version;
+        "Tailscale" = orgPkgs.tailscale.version;
+        "attic" = orgPkgs.attic-server.version;
       };
     in
       pkgs.runCommand "version-gate" {
