@@ -1,0 +1,1200 @@
+PHASE SETUP: start
+FINDING SETUP: Cilium 1.20.5: the org profile plus these overrides: {"cluster": {"id": 21, "name": "probe"}, "clustermesh": {"useAPIServer": false}, "devices": "eth1", "encryption": {"enabled": true, "nodeEncryption": false, "type": "wireguard"}, "envoy": {"enabled": false}, "extraConfig": {"install-iptables-rules": "true"}, "hubble": {"enabled": false, "relay": {"enabled": false}, "ui": {"enabled": false}}, "ipam": {"operator": {"autoCreateCiliumPodIPPools": {"default": {"ipv4": {"cidrs": ["10.41.0.0/16"], "maskSize": 24}, "ipv6": {"cidrs": ["fd10:41::/56"], "maskSize": 64}}}}}, "k8sServiceHost": "10.0.0.2", "k8sServicePort": 6443, "l7Proxy": false, "nodePort": {"directRoutingDevice": "eth1"}, "operator": {"replicas": 1}}
+FINDING SETUP [n1] $ k3s --version | head -n1; uname -r; wg --version  (rc=0)
+    | k3s version v1.36.7+k3s1 (d20a2d79)
+    | 6.18.66
+    | wireguard-tools v1.0.20260223 - https://git.zx2c4.com/wireguard-tools/
+FINDING SETUP [n2] $ ip -br addr; ip route; ip -6 route  (rc=0)
+    | lo               UNKNOWN        127.0.0.1/8 ::1/128
+    | eth0             DOWN
+    | eth1             UP             10.0.0.3/32 fd00:10::3/128 fe80::5054:ff:fe12:203/64
+    | default via 10.0.0.1 dev eth1 onlink
+    | 10.0.0.1 dev eth1 scope link
+    | fd00:10::3 dev eth1 proto kernel metric 256 pref medium
+    | fe80::/64 dev eth1 proto kernel metric 256 pref medium
+    | default via fe80::1 dev eth1 metric 1024 pref medium
+FINDING SETUP [gw] $ ip -br addr; ip route; nft list table inet underlay  (rc=0)
+    | lo               UNKNOWN        127.0.0.1/8 ::1/128
+    | eth0             DOWN
+    | eth1             UP             10.0.0.1/32 fe80::1/64 fe80::5054:ff:fe12:101/64
+    | eth2             UP             10.0.0.1/32 fe80::1/64 fe80::5054:ff:fe12:201/64
+    | eth3             UP             10.0.0.1/32 fe80::1/64 fe80::5054:ff:fe12:301/64
+    | eth4             UP             10.0.0.1/32 fe80::1/64 fe80::5054:ff:fe12:401/64
+    | eth5             UP             198.51.100.1/24 fe80::5054:ff:fe12:501/64
+    | 10.0.0.2 dev eth1 scope link src 10.0.0.1
+    | 10.0.0.3 dev eth2 scope link src 10.0.0.1
+    | 10.0.0.4 dev eth3 scope link src 10.0.0.1
+    | 10.0.0.5 dev eth4 scope link src 10.0.0.1
+    | 198.51.100.0/24 dev eth5 proto kernel scope link src 198.51.100.1
+    | table inet underlay {
+    |      counter spoof_n1 {
+    |              packets 0 bytes 0
+    |      }
+    |
+    |      counter spoof_n2 {
+    |              packets 0 bytes 0
+    |      }
+    |
+    |      counter spoof_n3 {
+    |              packets 0 bytes 0
+    |      }
+    |
+    |      counter spoof_n4 {
+    |              packets 0 bytes 0
+    |      }
+    |
+    |      counter spoof_outside {
+    |              packets 0 bytes 0
+    |      }
+    |
+    |      counter v6_routed {
+    |              packets 0 bytes 0
+    |      }
+    |
+    |      counter unknown_dst {
+    |              packets 0 bytes 0
+    |      }
+    |
+    |      set known_dst {
+    |              type ipv4_addr
+    |              flags interval
+    |              elements = { 10.0.0.1-10.0.0.5, 198.51.100.0/24 }
+    |      }
+    |
+    |      set routed_src {
+    |              type ipv4_addr
+    |              flags interval
+    |      }
+    |
+    |      chain spoof {
+    |              limit rate 30/second burst 60 packets log prefix "GW-SPOOF: "
+    |              drop
+    |      }
+    |
+    |      chain v6 {
+    |              limit rate 30/second burst 60 packets log prefix "GW-V6: "
+    |              drop
+    |      }
+    |
+    |      chain nodst {
+    |              limit rate 30/second burst 60 packets log prefix "GW-NODST: "
+    |              drop
+    |      }
+    |
+    |      chain pre {
+    |              type filter hook prerouting priority raw; policy accept;
+    |              iifname "eth1" ip saddr != 10.0.0.2 ip saddr != @routed_src counter name "spoof_n1" goto spoof
+    |              iifname "eth2" ip saddr != 10.0.0.3 ip saddr != @routed_src counter name "spoof_n2" goto spoof
+    |              iifname "eth3" ip saddr != 10.0.0.4 ip saddr != @routed_src counter name "spoof_n3" goto spoof
+    |              iifname "eth4" ip saddr != 10.0.0.5 ip saddr != @routed_src counter name "spoof_n4" goto spoof
+    |              iifname "eth5" ip saddr != 198.51.100.10 counter name "spoof_outside" goto spoof
+    |              ip6 daddr != { fe80::/10, ff02::/16 } counter name "v6_routed" goto v6
+    |              ip daddr != @known_dst counter name "unknown_dst" goto nodst
+    |      }
+    | }
+FINDING SETUP [outside] $ ip -br addr; ip route  (rc=0)
+    | lo               UNKNOWN        127.0.0.1/8 ::1/128
+    | eth0             DOWN
+    | eth1             UP             198.51.100.10/24 fe80::5054:ff:fe12:506/64
+    | default via 198.51.100.1 dev eth1
+    | 198.51.100.0/24 dev eth1 proto kernel scope link src 198.51.100.10
+FINDING SETUP: nodes with a ULA node address and a dual-stack node-ip: True; all 3 agents ready: True after 46 s
+FINDING SETUP [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes -o wide --show-labels; kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get pods -A -o wide; kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get svc -A; kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get ciliumpodippools -o yaml | grep -A12 '^  spec:'  (rc=0)
+    | NAME   STATUS   ROLES           AGE   VERSION        INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                KERNEL-VERSION    CONTAINER-RUNTIME            LABELS
+    | n1     Ready    control-plane   58s   v1.36.7+k3s1   10.0.0.2      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36   beta.kubernetes.io/arch=amd64,beta.kubernetes.io/os=linux,kubernetes.io/arch=amd64,kubernetes.io/hostname=n1,kubernetes.io/os=linux,node-role.kubernetes.io/control-plane=true
+    | n2     Ready    <none>          41s   v1.36.7+k3s1   10.0.0.3      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36   beta.kubernetes.io/arch=amd64,beta.kubernetes.io/os=linux,kubernetes.io/arch=amd64,kubernetes.io/hostname=n2,kubernetes.io/os=linux
+    | n3     Ready    <none>          41s   v1.36.7+k3s1   10.0.0.4      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36   beta.kubernetes.io/arch=amd64,beta.kubernetes.io/os=linux,kubernetes.io/arch=amd64,kubernetes.io/hostname=n3,kubernetes.io/os=linux
+    | NAMESPACE     NAME                               READY   STATUS    RESTARTS   AGE   IP            NODE   NOMINATED NODE   READINESS GATES
+    | default       hostsh-m6f9r                       1/1     Running   0          14s   10.0.0.2      n1     <none>           <none>
+    | default       hostsh-nbdgj                       1/1     Running   0          14s   10.0.0.4      n3     <none>           <none>
+    | default       hostsh-zkqf4                       1/1     Running   0          14s   10.0.0.3      n2     <none>           <none>
+    | default       only3-7b49b865cf-bjbjr             1/1     Running   0          14s   10.41.1.125   n3     <none>           <none>
+    | default       sh-4nv4w                           1/1     Running   0          14s   10.41.0.25    n1     <none>           <none>
+    | default       sh-qq7pc                           1/1     Running   0          14s   10.41.1.121   n3     <none>           <none>
+    | default       sh-wtqq7                           1/1     Running   0          14s   10.41.2.33    n2     <none>           <none>
+    | default       web-mwlx7                          1/1     Running   0          14s   10.41.1.36    n3     <none>           <none>
+    | default       web-zms28                          1/1     Running   0          14s   10.41.0.163   n1     <none>           <none>
+    | default       web-znwzj                          1/1     Running   0          14s   10.41.2.144   n2     <none>           <none>
+    | kube-system   cilium-operator-7769dffd4b-wrvqt   1/1     Running   0          67s   10.0.0.2      n1     <none>           <none>
+    | kube-system   cilium-p6dpf                       1/1     Running   0          41s   10.0.0.3      n2     <none>           <none>
+    | kube-system   cilium-xrtdz                       1/1     Running   0          58s   10.0.0.2      n1     <none>           <none>
+    | kube-system   cilium-zmj75                       1/1     Running   0          41s   10.0.0.4      n3     <none>           <none>
+    | NAMESPACE     NAME           TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+    | default       kubernetes     ClusterIP   10.42.0.1       <none>        443/TCP        74s
+    | default       np-cluster     NodePort    10.42.185.212   <none>        80:30080/TCP   14s
+    | default       np-local       NodePort    10.42.89.13     <none>        80:30081/TCP   14s
+    | kube-system   cilium-agent   ClusterIP   None            <none>        9964/TCP       72s
+    |   spec:
+    |     allowFirstIP: false
+    |     allowLastIP: false
+    |     ipv4:
+    |       cidrs:
+    |       - 10.41.0.0/16
+    |       maskSize: 24
+    |     ipv6:
+    |       cidrs:
+    |       - fd10:41::/56
+    |       maskSize: 64
+    | kind: List
+    | metadata:
+FINDING SETUP [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n kube-system get cm cilium-config -o json | jq -r '.data | to_entries[] | select(.key | test("wireguard|encrypt|routing|ipam|kube-proxy|bpf-lb|devices|masq|enable-ipv|mtu|datapath|host-legacy|auto-direct|bgp|tunnel")) | "\(.key) = \(.value)"'  (rc=0)
+    | auto-direct-node-routes = false
+    | bgp-router-id-allocation-ip-pool =
+    | bgp-router-id-allocation-mode = default
+    | bgp-secrets-namespace = kube-system
+    | bpf-lb-acceleration = disabled
+    | bpf-lb-algorithm = maglev
+    | bpf-lb-algorithm-annotation = false
+    | bpf-lb-external-clusterip = true
+    | bpf-lb-map-max = 65536
+    | bpf-lb-mode-annotation = false
+    | bpf-lb-sock = true
+    | bpf-lb-source-range-all-types = true
+    | datapath-mode = netkit
+    | datapath-plugins-state-dir = /var/run/cilium/plugins
+    | default-lb-service-ipam = lbipam
+    | devices = eth1
+    | direct-routing-device = eth1
+    | direct-routing-skip-unreachable = false
+    | enable-bgp-control-plane = true
+    | enable-bgp-control-plane-status-report = true
+    | enable-bgp-legacy-origin-attribute = false
+    | enable-bpf-masquerade = true
+    | enable-datapath-plugins = false
+    | enable-host-legacy-routing = false
+    | enable-ip-masq-agent = true
+    | enable-ipv4 = true
+    | enable-ipv4-big-tcp = false
+    | enable-ipv4-masquerade = true
+    | enable-ipv6 = true
+    | enable-ipv6-big-tcp = false
+    | enable-ipv6-masquerade = true
+    | enable-lb-ipam = true
+    | enable-masquerade-to-route-source = false
+    | enable-pmtu-discovery = true
+    | enable-wireguard = true
+    | ipam = multi-pool
+    | ipam-cilium-node-update-rate = 15s
+    | ipv4-native-routing-cidr = 10.0.0.0/8
+    | ipv6-native-routing-cidr = fd10::/16
+    | kube-proxy-replacement = true
+    | kube-proxy-replacement-healthz-bind-address =
+    | packetization-layer-pmtud-mode = blackhole
+    | routing-mode = native
+    | tunnel-protocol = vxlan
+    | tunnel-source-port-range = 0-0
+    | wireguard-persistent-keepalive = 0s
+FINDING SETUP [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n kube-system get cm ip-masq-agent -o jsonpath='{.data.config}'  (rc=0)
+    | {"nonMasqueradeCIDRs":["10.0.0.0/8","fd10::/16"]}
+FINDING SETUP [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg version; k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg status --verbose | sed -n '1,60p'  (rc=0)
+    | Client: 1.20.5 15012141 2026-11-16T23:56:02Z go version go1.26.11 linux/amd64
+    | Daemon: 1.20.5 15012141 2026-11-16T23:56:02Z go version go1.26.11 linux/amd64
+    | KVStore:                Disabled
+    | Kubernetes:             Ok         1.36 (v1.36.7+k3s1) [linux/amd64]
+    | Kubernetes APIs:        ["cilium/v2::CiliumCIDRGroup", "cilium/v2::CiliumClusterwideNetworkPolicy", "cilium/v2::CiliumEndpoint", "cilium/v2::CiliumNetworkPolicy", "cilium/v2::CiliumNode", "core/v1::Pods", "networking.k8s.io/v1::NetworkPolicy"]
+    | KubeProxyReplacement:   True   [eth1    10.0.0.3 fd00:10::3 fe80::5054:ff:fe12:203 (Direct Routing)]
+    | Host firewall:          Disabled
+    | SRv6:                   Disabled
+    | CNI Chaining:           none
+    | CNI Config file:        successfully wrote CNI configuration file to /host/etc/cni/net.d/05-cilium.conflist
+    | Cilium:                 Ok   1.20.5 (v1.20.5-15012141)
+    | NodeMonitor:            Disabled
+    | Cilium health daemon:   Ok
+    | IPAM:                   IPv4: 1 IPAM pool(s) available, IPv6: 1 IPAM pool(s) available
+    | Allocated addresses:
+    |   10.41.2.127 (router)
+    |   10.41.2.144 (default/web-znwzj)
+    |   10.41.2.33 (default/sh-wtqq7)
+    |   10.41.2.43 (health)
+    |   fd10:41:0:2::2524 (default/web-znwzj)
+    |   fd10:41:0:2::29eb (router)
+    |   fd10:41:0:2::7be1 (default/sh-wtqq7)
+    |   fd10:41:0:2::febe (health)
+    | ClusterMesh:            0/0 remote clusters ready
+    | IPv4 BIG TCP:           Disabled
+    | IPv6 BIG TCP:           Disabled
+    | BandwidthManager:       EDT with BPF [BBR] [eth1]
+    | Routing:                Network: Native   Host: BPF
+    | Attach Mode:            TCX
+    | Device Mode:            netkit
+    | Masquerading:           BPF (ip-masq-agent)   [eth1]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+    | Clock Source for BPF:   jiffies               [1000 Hz]
+    | Controller Status:      23/23 healthy
+    |   Name                                  Last success   Last error   Count   Message
+    |   cilium-health-ep                      30s ago        never        0       no error
+    |   ct-map-pressure                       31s ago        never        0       no error
+    |   endpoint-2469-regeneration-recovery   never          never        0       no error
+    |   endpoint-25-regeneration-recovery     never          never        0       no error
+    |   endpoint-2743-regeneration-recovery   never          never        0       no error
+    |   endpoint-879-regeneration-recovery    never          never        0       no error
+    |   endpoint-gc                           31s ago        never        0       no error
+    |   endpoint-periodic-regeneration        31s ago        never        0       no error
+    |   ipcache-inject-labels                 2s ago         never        0       no error
+    |   k8s-heartbeat                         1s ago         never        0       no error
+    |   resolve-identity-2469                 15s ago        never        0       no error
+    |   resolve-identity-25                   31s ago        never        0       no error
+    |   resolve-identity-2743                 14s ago        never        0       no error
+    |   resolve-identity-879                  30s ago        never        0       no error
+    |   resolve-labels-default/sh-wtqq7       14s ago        never        0       no error
+    |   resolve-labels-default/web-znwzj      15s ago        never        0       no error
+    |   sync-policymap-2469                   4s ago         never        0       no error
+    |   sync-policymap-25                     9s ago         never        0       no error
+    |   sync-policymap-2743                   4s ago         never        0       no error
+    |   sync-policymap-879                    4s ago         never        0       no error
+    |   sync-to-k8s-ciliumendpoint (2469)     5s ago         never        0       no error
+    |   sync-to-k8s-ciliumendpoint (2743)     4s ago         never        0       no error
+    |   write-cni-file                        31s ago        never        0       no error
+    | Proxy Status:            OK, ip 10.41.2.127, 0 redirects active on ports 10000-20000, Envoy: embedded
+    | Global Identity Range:   min 688128, max 720895
+    | Hubble:                  Disabled   Metrics: Disabled
+    | KubeProxyReplacement Details:
+    |   Status:               True
+PHASE SETUP: end after 92 s
+PHASE P1: start
+FINDING P1 [n1] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |      Number of peers: 2
+FINDING P1 [n1] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, fd10:41:0:1::/64, 10.41.1.0/24, fd10:41:0:1::bca3/128, 10.41.1.93/32, fd10:41:0:1::7c5/128, 10.41.1.211/32, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128
+    |
+    | peer: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   endpoint: 10.0.0.3:51871
+    |   allowed ips: 10.0.0.3/32, fd00:10::3/128, 10.41.2.0/24, fd10:41:0:2::/64, 10.41.2.43/32, fd10:41:0:2::febe/128, 10.41.2.127/32, fd10:41:0:2::29eb/128, 10.41.2.144/32, fd10:41:0:2::2524/128, 10.41.2.33/32, fd10:41:0:2::7be1/128
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P1 [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |      Number of peers: 2
+FINDING P1 [n2] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: fd00:10::2/128, 10.0.0.2/32, fd10:41::10c1/128, fd10:41::943/128, 10.41.0.68/32, 10.41.0.0/24, fd10:41::/64, 10.41.0.202/32, 10.41.0.25/32, fd10:41::4908/128, 10.41.0.163/32, fd10:41::5578/128
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, fd10:41:0:1::bca3/128, 10.41.1.93/32, 10.41.1.211/32, fd10:41:0:1::/64, fd10:41:0:1::7c5/128, 10.41.1.0/24, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P1 [n3] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |      Number of peers: 2
+FINDING P1 [n3] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: 10.0.0.2/32, fd00:10::2/128, fd10:41::/64, fd10:41::943/128, fd10:41::10c1/128, 10.41.0.0/24, 10.41.0.202/32, 10.41.0.68/32, 10.41.0.25/32, fd10:41::4908/128, 10.41.0.163/32, fd10:41::5578/128
+    |
+    | peer: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   endpoint: 10.0.0.3:51871
+    |   allowed ips: 10.0.0.3/32, fd00:10::3/128, 10.41.2.43/32, 10.41.2.0/24, 10.41.2.127/32, fd10:41:0:2::febe/128, fd10:41:0:2::/64, fd10:41:0:2::29eb/128, 10.41.2.144/32, fd10:41:0:2::2524/128, 10.41.2.33/32, fd10:41:0:2::7be1/128
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P1 [n2] $ ip route; ip -6 route; ip rule; ip -6 rule; ip route show table 201 2>&1; ip -6 route show table 201 2>&1  (rc=2)
+    | default via 10.0.0.1 dev eth1 onlink
+    | 10.0.0.1 dev eth1 scope link
+    | 10.41.2.0/24 via 10.41.2.127 dev cilium_host proto kernel src 10.41.2.127
+    | 10.41.2.127 dev cilium_host proto kernel scope link
+    | fd00:10::3 dev eth1 proto kernel metric 256 pref medium
+    | fd10:41:0:2::29eb dev cilium_host proto kernel metric 256 pref medium
+    | fd10:41:0:2::/64 dev cilium_host proto kernel src fd10:41:0:2::29eb metric 1024 pref medium
+    | fe80::/64 dev eth1 proto kernel metric 256 pref medium
+    | fe80::/64 dev cilium_net proto kernel metric 256 pref medium
+    | fe80::/64 dev lxc_health proto kernel metric 256 pref medium
+    | fe80::/64 dev lxcd946d3cd7735 proto kernel metric 256 pref medium
+    | fe80::/64 dev lxc6d88e372e01d proto kernel metric 256 pref medium
+    | default via fe80::1 dev eth1 metric 1024 pref medium
+    | 0:   from all lookup local
+    | 32766:       from all lookup main
+    | 32767:       from all lookup default
+    | 0:   from all lookup local
+    | 32766:       from all lookup main
+    | Error: ipv4: FIB table does not exist.
+    | Dump terminated
+    | Error: ipv6: FIB table does not exist.
+    | Dump terminated
+FINDING P1 [gw] $ ip route; ip -6 route | grep -v fe80  (rc=1)
+    | 10.0.0.2 dev eth1 scope link src 10.0.0.1
+    | 10.0.0.3 dev eth2 scope link src 10.0.0.1
+    | 10.0.0.4 dev eth3 scope link src 10.0.0.1
+    | 10.0.0.5 dev eth4 scope link src 10.0.0.1
+    | 198.51.100.0/24 dev eth5 proto kernel scope link src 198.51.100.1
+FINDING P1 [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get ciliumnodes -o json | jq -c '.items[] | {name: .metadata.name, addresses: .spec.addresses, pools: .spec.ipam.pools.allocated, key: .metadata.annotations["network.cilium.io/wg-pub-key"]}'  (rc=0)
+    | {"name":"n1","addresses":[{"ip":"10.0.0.2","type":"InternalIP"},{"ip":"fd00:10::2","type":"InternalIP"},{"ip":"10.41.0.202","type":"CiliumInternalIP"},{"ip":"fd10:41::10c1","type":"CiliumInternalIP"}],"pools":[{"cidrs":["10.41.0.0/24","fd10:41::/64"],"pool":"default"}],"key":"yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4="}
+    | {"name":"n2","addresses":[{"ip":"10.0.0.3","type":"InternalIP"},{"ip":"fd00:10::3","type":"InternalIP"},{"ip":"10.41.2.127","type":"CiliumInternalIP"},{"ip":"fd10:41:0:2::29eb","type":"CiliumInternalIP"}],"pools":[{"cidrs":["10.41.2.0/24","fd10:41:0:2::/64"],"pool":"default"}],"key":"s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc="}
+    | {"name":"n3","addresses":[{"ip":"10.0.0.4","type":"InternalIP"},{"ip":"fd00:10::4","type":"InternalIP"},{"ip":"10.41.1.93","type":"CiliumInternalIP"},{"ip":"fd10:41:0:1::7c5","type":"CiliumInternalIP"}],"pools":[{"cidrs":["10.41.1.0/24","fd10:41:0:1::/64"],"pool":"default"}],"key":"VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE="}
+FINDING P1: pods: sh on n2 10.41.2.33 fd10:41:0:2::7be1 (API lists ['10.41.2.33', 'fd10:41:0:2::7be1']); web on n3 10.41.1.36 fd10:41:0:1::e5d
+FINDING P1: pod n2 -> pod n3 v4 ping -s 1000: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms
+FINDING P1: pod n2 -> pod n3 v4 http /ip: rc=0: { "origin": "10.41.2.33" }
+FINDING P1: pod n2 -> pod n3 v6 ping -s 1000: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms
+FINDING P1: pod n2 -> pod n3 v6 http /ip: rc=0: { "origin": "fd10:41:0:2::7be1" }
+FINDING P1: pods: sh on n3 10.41.1.121 fd10:41:0:1::34ec (API lists ['10.41.1.121', 'fd10:41:0:1::34ec']); web on n1 10.41.0.163 fd10:41::5578
+FINDING P1: pod n3 -> pod n1 v4 ping -s 1000: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms
+FINDING P1: pod n3 -> pod n1 v4 http /ip: rc=0: { "origin": "10.41.1.121" }
+FINDING P1: pod n3 -> pod n1 v6 ping -s 1000: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms
+FINDING P1: pod n3 -> pod n1 v6 http /ip: rc=0: { "origin": "fd10:41:0:1::34ec" }
+FINDING P1: pods: sh on n1 10.41.0.25 fd10:41::4908 (API lists ['10.41.0.25', 'fd10:41::4908']); web on n2 10.41.2.144 fd10:41:0:2::2524
+FINDING P1: pod n1 -> pod n2 v4 ping -s 1000: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms
+FINDING P1: pod n1 -> pod n2 v4 http /ip: rc=0: { "origin": "10.41.0.25" }
+FINDING P1: pod n1 -> pod n2 v6 ping -s 1000: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms
+FINDING P1: pod n1 -> pod n2 v6 http /ip: rc=0: { "origin": "fd10:41::4908" }
+FINDING P1: gw capture: 463 lines read, 241 packets received by gw
+FINDING P1 on the wire (received by gw; link, sender > receiver, kind, packets, lengths x count):
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) ICMP echo reply: 1 packets, lengths [(32, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) ICMP echo reply: 1 packets, lengths [(32, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) ICMP echo request: 1 packets, lengths [(32, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) ICMP echo request: 1 packets, lengths [(32, 1)]
+    | eth2 ?(fd00:10::3) > ?(fd10:41:0:1::bca3) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fe80::5054:ff:fe12:201) ICMP6: 1 packets, lengths [(24, 1)]
+    | eth2 ?(fe80::5054:ff:fe12:203) > ?(fe80::5054:ff:fe12:201) ICMP6: 2 packets, lengths [(32, 1), (24, 1)]
+    | eth3 ?(fd00:10::4) > ?(fd00:10::3) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth3 ?(fe80::5054:ff:fe12:304) > ?(fe80::5054:ff:fe12:301) ICMP6: 1 packets, lengths [(24, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) TCP/4240: 8 packets, lengths [(0, 6), (75, 1), (99, 1)]
+    | eth2 n2(10.0.0.3) > ?(10.41.1.211) TCP/4240: 1 packets, lengths [(0, 1)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fd10:41:0:1::bca3) TCP/4240: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) TCP/4240: 8 packets, lengths [(0, 6), (99, 1), (75, 1)]
+    | eth3 ?(fd00:10::4) > ?(fd00:10::3) TCP/4240: 5 packets, lengths [(0, 5)]  <-- NOT between known addresses
+    | eth3 ?(fd00:10::4) > ?(fd10:41:0:2::febe) TCP/4240: 1 packets, lengths [(0, 1)]  <-- NOT between known addresses
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) TCP/6443: 21 packets, lengths [(24, 4), (96, 3), (97, 3), (484, 2), (114, 2), (35, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) TCP/6443: 21 packets, lengths [(24, 4), (96, 3), (97, 3), (0, 2), (90, 2), (484, 2)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) TCP/6443: 25 packets, lengths [(0, 18), (28, 4), (524, 1), (40, 1), (484, 1)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) TCP/6443: 26 packets, lengths [(0, 18), (28, 4), (40, 2), (484, 2)]
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) WireGuard UDP/51871: 19 packets, lengths [(96, 5), (112, 5), (1072, 3), (1088, 3), (148, 1), (176, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) WireGuard UDP/51871: 15 packets, lengths [(1072, 3), (96, 3), (1088, 3), (112, 3), (92, 1), (320, 1)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) WireGuard UDP/51871: 15 packets, lengths [(1072, 3), (96, 3), (1088, 3), (112, 3), (92, 1), (320, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) WireGuard UDP/51871: 19 packets, lengths [(96, 5), (112, 5), (1072, 3), (1088, 3), (148, 1), (176, 1)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) WireGuard UDP/51871: 19 packets, lengths [(96, 5), (112, 5), (1072, 3), (1088, 3), (148, 1), (176, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) WireGuard UDP/51871: 16 packets, lengths [(1072, 3), (96, 3), (1088, 3), (112, 3), (92, 1), (320, 1)]
+FINDING P1: gw totals: WireGuard 103, clear between known addresses 117, with an unknown or IPv6 address 21
+FINDING P1: gw drop counters (delta): {'spoof_n1': 0, 'spoof_n2': 0, 'spoof_n3': 0, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 22, 'unknown_dst': 1}
+FINDING P1 gw drop log (23 lines; the log is rate-limited, the counters are not):
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd10:0041:0000:0001:0000:0000:0000:bca3) TCP/4240: 8
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd00:0010:0000:0000:0000:0000:0000:0003) TCP/4240: 6
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd10:0041:0000:0001:0000:0000:0000:bca3) ICMPv6: 3
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd00:0010:0000:0000:0000:0000:0000:0003) ICMPv6: 3
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd10:0041:0000:0002:0000:0000:0000:febe) TCP/4240: 2
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.1.211) TCP/4240: 1
+FINDING P1: pod to pod v4: echo size 1000: clear ICMP packets on the wire {}; WireGuard packets of length 1072 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3, 'n3(10.0.0.4)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n3(10.0.0.4)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3, 'n2(10.0.0.3)>n1(10.0.0.2)': 3}
+FINDING P1: pod to pod v6: echo size 1000: clear ICMP packets on the wire {}; WireGuard packets of length 1088 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3, 'n3(10.0.0.4)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n3(10.0.0.4)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3, 'n2(10.0.0.3)>n1(10.0.0.2)': 3}
+FINDING P1: every test worked: True (12/12); packets on gw that are not WireGuard: 138 (their kinds: {'ICMP6': 10, 'TCP/4240': 31, 'ICMP echo request': 2, 'ICMP echo reply': 2, 'TCP/6443': 93}); packets with a pod or IPv6 address: 21; spoof counters: {'spoof_n1': 0, 'spoof_n2': 0, 'spoof_n3': 0, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 22, 'unknown_dst': 1}
+FINDING P1: pod link MTU: 1450 (underlay 1450); pod link: 11: eth0@if12: <BROADCAST,MULTICAST,NOARP,UP,LOWER_UP> mtu 1450 qdisc noqueue state UP mode DEFAULT group default qlen 1000\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff link-netnsid 0\    altname cilium_cni:eth0
+FINDING P1 [n2] $ nsenter --net=/var/run/netns/cni-a342299a-8de0-28d4-781f-935ddf4d47ca sh -c 'ip route; ip -6 route'; ip -o link show cilium_wg0 | cut -c1-80; k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg status --verbose | grep -i -E 'mtu|Encryption|Routing'  (rc=0)
+    | default via 10.41.2.127 dev eth0 mtu 1355
+    | 10.41.2.127 dev eth0 scope link
+    | fd10:41:0:2::29eb dev eth0 metric 1024 pref medium
+    | fd10:41:0:2::7be1 dev eth0 proto kernel metric 256 pref medium
+    | fe80::/64 dev eth0 proto kernel metric 256 pref medium
+    | default via fd10:41:0:2::29eb dev eth0 metric 1024 mtu 1355 pref medium
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKN
+    | KubeProxyReplacement:   True   [eth1    10.0.0.3 fd00:10::3 fe80::5054:ff:fe12:203 (Direct Routing)]
+    | Routing:                Network: Native   Host: BPF
+    |   Devices:              eth1    10.0.0.3 fd00:10::3 fe80::5054:ff:fe12:203 (Direct Routing)
+    | Encryption:       Wireguard       [NodeEncryption: Disabled, cilium_wg0 (Pubkey: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=, Port: 51871, Peers: 2)]
+    |   │   ├── mtu
+    |   │   │   ├── job-endpoint-mtu-updater                            [OK] Endpoint MTU updated (55s, x1)
+    |   │   │   └── job-mtu-updater                                     [OK] MTU updated (1450) (55s, x1)
+    |   │       └── job-mtu-reconciler                                  [OK] OK (1355) (55s, x1)
+FINDING P1: do-not-fragment v4: the largest echo that passes pod to pod has 1327 data bytes, a packet of 1355 bytes (pod link MTU 1450)
+FINDING P1: do-not-fragment v4: one byte more: rc=1: PING 10.41.1.36 (10.41.1.36) 1328(1356) bytes of data. / ping: sendmsg: Message too long /
+FINDING P1: do-not-fragment v6: the largest echo that passes pod to pod has 1307 data bytes, a packet of 1355 bytes (pod link MTU 1450)
+FINDING P1: do-not-fragment v6: one byte more: rc=1: PING fd10:41:0:1::e5d (fd10:41:0:1::e5d) 1308 data bytes / ping: sendmsg: Message too long /
+PHASE P1: end after 35 s
+PHASE P2: start
+FINDING P2: round A: nodeEncryption off; a pod keeps its own address toward 10.0.0.0/8 (the nodes too)
+FINDING P2-A: TEST pod n2 -> node n3, ICMP size 600: rc=1: --- 10.0.0.4 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2031ms
+FINDING P2-A: TEST pod n2 -> node n1, ICMP size 620: rc=1: --- 10.0.0.2 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2050ms
+FINDING P2-A: TEST pod n2 -> kubelet of n3 tcp/10250: rc=28: 000
+FINDING P2-A: TEST pod n2 -> API on n1's node address tcp/6443: rc=28: 000
+FINDING P2-A: TEST pod n2 -> API by its ClusterIP 10.42.0.1:443: rc=28: 000
+FINDING P2-A: TEST node n2 -> pod on n3, ICMP size 640: rc=1: --- 10.41.1.36 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2037ms
+FINDING P2-A: TEST node n2 -> pod on n3, http /ip (the pod prints the source it saw): rc=28:
+FINDING P2-A: TEST node n2 -> pod on n1, ICMP size 660: rc=1: --- 10.41.0.163 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2079ms
+FINDING P2-A: TEST node n1 -> pod on n3, ICMP size 680: rc=1: --- 10.41.1.36 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2047ms
+FINDING P2-A: TEST node n1 -> pod on n3, http /ip: rc=28:
+FINDING P2-A: TEST hostNetwork pod on n2 -> pod on n3, http /ip (kubectl exec): rc=1: wget: download timed out command terminated with exit code 1
+FINDING P2-A: TEST node n2 -> node n3, ICMP size 700: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.067/1.198/1.389/0.138 ms
+FINDING P2-A: TEST node n2 -> node n1, ICMP size 720: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.208/1.272/1.398/0.088 ms
+FINDING P2-A: TEST kubectl exec into a pod on n3 (API on n1 -> kubelet n3:10250): rc=0: exec-ok
+FINDING P2-A: TEST kubectl logs of a pod on n3: rc=0: time=2026-12-16T00:02:40.120Z level=INFO msg="200 GET /ip 0.1ms" status=200 method=GET uri=/ip route=/ip size_bytes=36 duration_ms=0.075987 user_agent=curl/8.23.0 client_ip=fd10:41:0:2::7be1 request_size_bytes=0
+FINDING P2-A: TEST kubectl get nodes (kubelets report to the API): rc=0: n2 Ready <none> 2m11s v1.36.7+k3s1 n3 Ready <none> 2m11s v1.36.7+k3s1
+FINDING P2-A: gw capture: 1108 lines read, 590 packets received by gw
+FINDING P2-A on the wire (received by gw; link, sender > receiver, kind, packets, lengths x count):
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) ICMP echo reply: 4 packets, lengths [(728, 3), (32, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) ICMP echo reply: 1 packets, lengths [(32, 1)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) ICMP echo reply: 1 packets, lengths [(32, 1)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) ICMP echo reply: 1 packets, lengths [(32, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) ICMP echo reply: 3 packets, lengths [(708, 3)]
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) ICMP echo request: 1 packets, lengths [(32, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) ICMP echo request: 1 packets, lengths [(32, 1)]
+    | eth1 n1(10.0.0.2) > ?(10.41.1.211) ICMP echo request: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth1 n1(10.0.0.2) > ?(10.41.1.36) ICMP echo request: 3 packets, lengths [(688, 3)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) ICMP echo request: 4 packets, lengths [(728, 3), (32, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) ICMP echo request: 3 packets, lengths [(708, 3)]
+    | eth2 n2(10.0.0.3) > ?(10.41.0.163) ICMP echo request: 3 packets, lengths [(668, 3)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > ?(10.41.1.36) ICMP echo request: 3 packets, lengths [(648, 3)]  <-- NOT between known addresses
+    | eth2 ?(10.41.2.33) > n1(10.0.0.2) ICMP echo request: 3 packets, lengths [(628, 3)]  <-- NOT between known addresses
+    | eth2 ?(10.41.2.33) > n3(10.0.0.4) ICMP echo request: 3 packets, lengths [(608, 3)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) ICMP echo request: 1 packets, lengths [(32, 1)]
+    | eth1 ?(fd00:10::2) > ?(fd00:10::4) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth1 ?(fd00:10::2) > ?(fd10:41:0:1::bca3) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth1 ?(fe80::5054:ff:fe12:102) > ?(fe80::1) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth1 ?(fe80::5054:ff:fe12:102) > ?(fe80::5054:ff:fe12:101) ICMP6: 2 packets, lengths [(24, 1), (32, 1)]
+    | eth2 ?(fe80::5054:ff:fe12:203) > ?(fe80::1) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth2 ?(10.41.2.33) > n3(10.0.0.4) TCP/10250: 4 packets, lengths [(0, 4)]  <-- NOT between known addresses
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) TCP/4240: 7 packets, lengths [(0, 5), (99, 1), (75, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) TCP/4240: 11 packets, lengths [(0, 9), (99, 1), (75, 1)]
+    | eth1 n1(10.0.0.2) > ?(10.41.1.211) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth1 ?(fd00:10::2) > ?(fd00:10::4) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth1 ?(fd00:10::2) > ?(fd10:41:0:1::bca3) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) TCP/4240: 7 packets, lengths [(0, 5), (75, 1), (99, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) TCP/4240: 11 packets, lengths [(0, 11)]
+    | eth2 ?(fd00:10::3) > ?(fd00:10::4) TCP/4240: 3 packets, lengths [(0, 3)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) TCP/4240: 11 packets, lengths [(0, 9), (75, 1), (99, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) TCP/4240: 12 packets, lengths [(0, 12)]
+    | eth3 n3(10.0.0.4) > ?(10.41.2.43) TCP/4240: 3 packets, lengths [(0, 3)]  <-- NOT between known addresses
+    | eth3 ?(fd00:10::4) > ?(fd00:10::3) TCP/4240: 1 packets, lengths [(0, 1)]  <-- NOT between known addresses
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) TCP/6443: 90 packets, lengths [(0, 15), (24, 13), (484, 5), (97, 5), (90, 4), (39, 3)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) TCP/6443: 96 packets, lengths [(0, 17), (24, 13), (484, 7), (97, 5), (90, 4), (96, 4)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) TCP/6443: 115 packets, lengths [(0, 76), (28, 13), (40, 5), (39, 5), (484, 4), (523, 2)]
+    | eth2 ?(10.41.2.33) > n1(10.0.0.2) TCP/6443: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) TCP/6443: 123 packets, lengths [(0, 80), (28, 13), (40, 5), (484, 5), (39, 4), (524, 2)]
+    | eth1 n1(10.0.0.2) > ?(10.41.1.36) TCP/8080: 4 packets, lengths [(0, 4)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > ?(10.41.1.36) TCP/8080: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) WireGuard UDP/51871: 1 packets, lengths [(32, 1)]
+FINDING P2-A: gw totals: WireGuard 1, clear between known addresses 507, with an unknown or IPv6 address 82
+FINDING P2-A: gw drop counters (delta): {'spoof_n1': 0, 'spoof_n2': 18, 'spoof_n3': 0, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 28, 'unknown_dst': 36}
+FINDING P2-A gw drop log (82 lines; the log is rate-limited, the counters are not):
+    | GW-V6 in=eth1 ?(fd00:0010:0000:0000:0000:0000:0000:0002) > ?(fd10:0041:0000:0001:0000:0000:0000:bca3) TCP/4240: 9
+    | GW-V6 in=eth1 ?(fd00:0010:0000:0000:0000:0000:0000:0002) > ?(fd00:0010:0000:0000:0000:0000:0000:0004) TCP/4240: 9
+    | GW-NODST in=eth1 n1(10.0.0.2) > ?(10.41.1.211) TCP/4240: 9
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n1(10.0.0.2) TCP/6443: 8
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.1.36) TCP/8080: 8
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n3(10.0.0.4) TCP/10250: 4
+    | GW-NODST in=eth1 n1(10.0.0.2) > ?(10.41.1.36) TCP/8080: 4
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd00:0010:0000:0000:0000:0000:0000:0004) TCP/4240: 3
+    | GW-NODST in=eth3 n3(10.0.0.4) > ?(10.41.2.43) TCP/4240: 3
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n3(10.0.0.4) ICMP: 3
+    | GW-V6 in=eth1 ?(fd00:0010:0000:0000:0000:0000:0000:0002) > ?(fd10:0041:0000:0001:0000:0000:0000:bca3) ICMPv6: 3
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n1(10.0.0.2) ICMP: 3
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.1.36) ICMP: 3
+    | GW-V6 in=eth1 ?(fd00:0010:0000:0000:0000:0000:0000:0002) > ?(fd00:0010:0000:0000:0000:0000:0000:0004) ICMPv6: 3
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.0.163) ICMP: 3
+    | GW-NODST in=eth1 n1(10.0.0.2) > ?(10.41.1.36) ICMP: 3
+    | GW-NODST in=eth1 n1(10.0.0.2) > ?(10.41.1.211) ICMP: 3
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd00:0010:0000:0000:0000:0000:0000:0003) TCP/4240: 1
+FINDING P2-A: pod n2 -> node n3: echo size 600: clear ICMP packets on the wire {'?(10.41.2.33)>n3(10.0.0.4)': 3}; WireGuard packets of length 672 {}
+FINDING P2-A: pod n2 -> node n1: echo size 620: clear ICMP packets on the wire {'?(10.41.2.33)>n1(10.0.0.2)': 3}; WireGuard packets of length 688 {}
+FINDING P2-A: node n2 -> pod n3: echo size 640: clear ICMP packets on the wire {'n2(10.0.0.3)>?(10.41.1.36)': 3}; WireGuard packets of length 704 {}
+FINDING P2-A: node n2 -> pod n1: echo size 660: clear ICMP packets on the wire {'n2(10.0.0.3)>?(10.41.0.163)': 3}; WireGuard packets of length 720 {}
+FINDING P2-A: node n1 -> pod n3: echo size 680: clear ICMP packets on the wire {'n1(10.0.0.2)>?(10.41.1.36)': 3}; WireGuard packets of length 752 {}
+FINDING P2-A: node n2 -> node n3: echo size 700: clear ICMP packets on the wire {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3}; WireGuard packets of length 768 {}
+FINDING P2-A: node n2 -> node n1: echo size 720: clear ICMP packets on the wire {'n2(10.0.0.3)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3}; WireGuard packets of length 784 {}
+FINDING P2-A: clear API tcp/6443 packets on the wire: {'n3(10.0.0.4)>n1(10.0.0.2)': 123, 'n1(10.0.0.2)>n3(10.0.0.4)': 96, 'n2(10.0.0.3)>n1(10.0.0.2)': 115, 'n1(10.0.0.2)>n2(10.0.0.3)': 90, '?(10.41.2.33)>n1(10.0.0.2)': 8}
+FINDING P2-A: clear kubelet tcp/10250 packets on the wire: {'?(10.41.2.33)>n3(10.0.0.4)': 4}
+FINDING P2-A: clear cilium-health tcp/4240 packets on the wire: {'?(fd00:10::4)>?(fd00:10::3)': 1, '?(fd00:10::3)>?(fd00:10::4)': 3, 'n3(10.0.0.4)>?(10.41.2.43)': 3, '?(fd00:10::2)>?(fd10:41:0:1::bca3)': 9, 'n3(10.0.0.4)>n2(10.0.0.3)': 12, 'n2(10.0.0.3)>n3(10.0.0.4)': 11, 'n1(10.0.0.2)>n3(10.0.0.4)': 11, 'n3(10.0.0.4)>n1(10.0.0.2)': 11, '?(fd00:10::2)>?(fd00:10::4)': 9, 'n1(10.0.0.2)>?(10.41.1.211)': 9, 'n1(10.0.0.2)>n2(10.0.0.3)': 7, 'n2(10.0.0.3)>n1(10.0.0.2)': 7}
+FINDING P2-A [n1] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |      Number of peers: 2
+FINDING P2-A [n1] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   endpoint: 10.0.0.3:51871
+    |   allowed ips: 10.0.0.3/32, fd00:10::3/128, 10.41.2.0/24, fd10:41:0:2::/64, 10.41.2.43/32, fd10:41:0:2::febe/128, 10.41.2.127/32, fd10:41:0:2::29eb/128, 10.41.2.144/32, fd10:41:0:2::2524/128, 10.41.2.33/32, fd10:41:0:2::7be1/128
+    |   latest handshake: 1 minute, 27 seconds ago
+    |   transfer: 7.70 KiB received, 7.86 KiB sent
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, fd10:41:0:1::/64, 10.41.1.0/24, fd10:41:0:1::bca3/128, 10.41.1.93/32, fd10:41:0:1::7c5/128, 10.41.1.211/32, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128
+    |   latest handshake: 1 minute, 33 seconds ago
+    |   transfer: 7.85 KiB received, 7.70 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-A [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |      Number of peers: 2
+FINDING P2-A [n2] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: fd00:10::2/128, 10.0.0.2/32, fd10:41::10c1/128, fd10:41::943/128, 10.41.0.68/32, 10.41.0.0/24, fd10:41::/64, 10.41.0.202/32, 10.41.0.25/32, fd10:41::4908/128, 10.41.0.163/32, fd10:41::5578/128
+    |   latest handshake: 1 minute, 28 seconds ago
+    |   transfer: 7.86 KiB received, 7.70 KiB sent
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, fd10:41:0:1::bca3/128, 10.41.1.93/32, 10.41.1.211/32, fd10:41:0:1::/64, fd10:41:0:1::7c5/128, 10.41.1.0/24, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128
+    |   latest handshake: 1 minute, 38 seconds ago
+    |   transfer: 23.49 KiB received, 23.69 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-A [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg status | grep -E -i 'encryption|masquerading|routing'  (rc=0)
+    | KubeProxyReplacement:    True   [eth1    10.0.0.3 fd00:10::3 fe80::5054:ff:fe12:203 (Direct Routing)]
+    | Routing:                 Network: Native   Host: BPF
+    | Masquerading:            BPF (ip-masq-agent)   [eth1]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+    | Encryption:              Wireguard             [NodeEncryption: Disabled, cilium_wg0 (Pubkey: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=, Port: 51871, Peers: 2)]
+FINDING P2: round B: nodeEncryption off; a pod keeps its own address toward pods only, so it is masqueraded toward a node
+FINDING P2-B: agents restarted: all 3 ready after 13 s
+FINDING P2-B: WireGuard peer lists complete: True (+1 s)
+FINDING P2-B [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg bpf ipmasq list  (rc=0)
+    | IP PREFIX/ADDRESS
+    | 10.41.0.0/16
+    | 169.254.0.0/16
+    | fd10:41::/56
+    | fe80::/10
+FINDING P2-B: TEST pod n2 -> node n3, ICMP size 600: rc=1: --- 10.0.0.4 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2026ms
+FINDING P2-B: TEST pod n2 -> node n1, ICMP size 620: rc=1: --- 10.0.0.2 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2054ms
+FINDING P2-B: TEST pod n2 -> kubelet of n3 tcp/10250: rc=28: 000
+FINDING P2-B: TEST pod n2 -> API on n1's node address tcp/6443: rc=28: 000
+FINDING P2-B: TEST pod n2 -> API by its ClusterIP 10.42.0.1:443: rc=28: 000
+FINDING P2-B: TEST node n2 -> pod on n3, ICMP size 640: rc=1: --- 10.41.1.36 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2050ms
+FINDING P2-B: TEST node n2 -> pod on n3, http /ip (the pod prints the source it saw): rc=28:
+FINDING P2-B: TEST node n2 -> pod on n1, ICMP size 660: rc=1: --- 10.41.0.163 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2033ms
+FINDING P2-B: TEST node n1 -> pod on n3, ICMP size 680: rc=1: --- 10.41.1.36 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2037ms
+FINDING P2-B: TEST node n1 -> pod on n3, http /ip: rc=28:
+FINDING P2-B: TEST hostNetwork pod on n2 -> pod on n3, http /ip (kubectl exec): rc=1: wget: download timed out command terminated with exit code 1
+FINDING P2-B: TEST node n2 -> node n3, ICMP size 700: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.144/1.298/1.521/0.161 ms
+FINDING P2-B: TEST node n2 -> node n1, ICMP size 720: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.109/1.192/1.303/0.081 ms
+FINDING P2-B: TEST kubectl exec into a pod on n3 (API on n1 -> kubelet n3:10250): rc=0: exec-ok
+FINDING P2-B: TEST kubectl logs of a pod on n3: rc=0: time=2026-12-16T00:02:40.120Z level=INFO msg="200 GET /ip 0.1ms" status=200 method=GET uri=/ip route=/ip size_bytes=36 duration_ms=0.075987 user_agent=curl/8.23.0 client_ip=fd10:41:0:2::7be1 request_size_bytes=0
+FINDING P2-B: TEST kubectl get nodes (kubelets report to the API): rc=0: n2 Ready <none> 3m48s v1.36.7+k3s1 n3 Ready <none> 3m48s v1.36.7+k3s1
+FINDING P2-B: gw capture: 1116 lines read, 604 packets received by gw
+FINDING P2-B on the wire (received by gw; link, sender > receiver, kind, packets, lengths x count):
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) ICMP echo reply: 4 packets, lengths [(728, 3), (32, 1)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) ICMP echo reply: 1 packets, lengths [(32, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) ICMP echo reply: 4 packets, lengths [(708, 3), (32, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) ICMP echo request: 1 packets, lengths [(32, 1)]
+    | eth1 n1(10.0.0.2) > ?(10.41.1.36) ICMP echo request: 3 packets, lengths [(688, 3)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) ICMP echo request: 4 packets, lengths [(728, 3), (32, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) ICMP echo request: 4 packets, lengths [(708, 3), (32, 1)]
+    | eth2 n2(10.0.0.3) > ?(10.41.0.163) ICMP echo request: 3 packets, lengths [(668, 3)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > ?(10.41.0.68) ICMP echo request: 2 packets, lengths [(32, 2)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > ?(10.41.1.36) ICMP echo request: 3 packets, lengths [(648, 3)]  <-- NOT between known addresses
+    | eth2 ?(10.41.2.33) > n1(10.0.0.2) ICMP echo request: 3 packets, lengths [(628, 3)]  <-- NOT between known addresses
+    | eth2 ?(10.41.2.33) > n3(10.0.0.4) ICMP echo request: 3 packets, lengths [(608, 3)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > ?(10.41.2.43) ICMP echo request: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fd00:10::2) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fd00:10::4) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fd10:41::943) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth2 ?(fe80::5054:ff:fe12:203) > ?(fe80::1) ICMP6: 2 packets, lengths [(32, 2)]
+    | eth2 ?(fe80::5054:ff:fe12:203) > ?(fe80::5054:ff:fe12:201) ICMP6: 2 packets, lengths [(24, 1), (32, 1)]
+    | eth3 ?(fd00:10::4) > ?(fd00:10::3) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth3 ?(fd00:10::4) > ?(fd10:41:0:2::febe) ICMP6: 3 packets, lengths [(32, 3)]  <-- NOT between known addresses
+    | eth3 ?(fe80::5054:ff:fe12:304) > ?(fe80::1) ICMP6: 2 packets, lengths [(32, 2)]
+    | eth3 ?(fe80::5054:ff:fe12:304) > ?(fe80::5054:ff:fe12:301) ICMP6: 3 packets, lengths [(24, 2), (32, 1)]
+    | eth2 ?(10.41.2.33) > n3(10.0.0.4) TCP/10250: 4 packets, lengths [(0, 4)]  <-- NOT between known addresses
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) TCP/4240: 6 packets, lengths [(0, 5), (75, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) TCP/4240: 4 packets, lengths [(0, 3), (99, 1)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) TCP/4240: 7 packets, lengths [(0, 6), (99, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) TCP/4240: 4 packets, lengths [(0, 3), (99, 1)]
+    | eth2 n2(10.0.0.3) > ?(10.41.0.68) TCP/4240: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fd00:10::2) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fd00:10::4) TCP/4240: 1 packets, lengths [(0, 1)]  <-- NOT between known addresses
+    | eth2 ?(fd00:10::3) > ?(fd10:41::943) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) TCP/4240: 3 packets, lengths [(0, 2), (75, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) TCP/4240: 3 packets, lengths [(0, 2), (75, 1)]
+    | eth3 n3(10.0.0.4) > ?(10.41.2.43) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth3 ?(fd00:10::4) > ?(fd00:10::3) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth3 ?(fd00:10::4) > ?(fd10:41:0:2::febe) TCP/4240: 9 packets, lengths [(0, 9)]  <-- NOT between known addresses
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) TCP/6443: 95 packets, lengths [(0, 16), (24, 13), (98, 5), (115, 4), (97, 4), (485, 4)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) TCP/6443: 99 packets, lengths [(0, 15), (24, 13), (98, 5), (90, 5), (115, 4), (97, 4)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) TCP/6443: 117 packets, lengths [(0, 79), (28, 13), (40, 3), (525, 3), (35, 3), (484, 2)]
+    | eth2 ?(10.41.2.33) > n1(10.0.0.2) TCP/6443: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) TCP/6443: 126 packets, lengths [(0, 82), (28, 13), (40, 4), (43, 4), (484, 2), (525, 2)]
+    | eth1 n1(10.0.0.2) > ?(10.41.1.36) TCP/8080: 4 packets, lengths [(0, 4)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > ?(10.41.1.36) TCP/8080: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+FINDING P2-B: gw totals: WireGuard 0, clear between known addresses 491, with an unknown or IPv6 address 113
+FINDING P2-B: gw drop counters (delta): {'spoof_n1': 0, 'spoof_n2': 18, 'spoof_n3': 0, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 58, 'unknown_dst': 45}
+FINDING P2-B gw drop log (119 lines; the log is rate-limited, the counters are not):
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd00:0010:0000:0000:0000:0000:0000:0003) TCP/4240: 9
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd10:0041:0000:0000:0000:0000:0000:0943) TCP/4240: 9
+    | GW-NODST in=eth3 n3(10.0.0.4) > ?(10.41.2.43) TCP/4240: 9
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd10:0041:0000:0002:0000:0000:0000:febe) TCP/4240: 9
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd00:0010:0000:0000:0000:0000:0000:0002) TCP/4240: 9
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.0.68) TCP/4240: 8
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n1(10.0.0.2) TCP/6443: 8
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.1.36) TCP/8080: 8
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n3(10.0.0.4) TCP/10250: 4
+    | GW-NODST in=eth1 n1(10.0.0.2) > ?(10.41.1.36) TCP/8080: 4
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n3(10.0.0.4) ICMP: 3
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n1(10.0.0.2) ICMP: 3
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd00:0010:0000:0000:0000:0000:0000:0003) ICMPv6: 3
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd10:0041:0000:0000:0000:0000:0000:0943) ICMPv6: 3
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.1.36) ICMP: 3
+    | GW-NODST in=eth3 n3(10.0.0.4) > ?(10.41.2.43) ICMP: 3
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.0.163) ICMP: 3
+    | GW-NODST in=eth1 n1(10.0.0.2) > ?(10.41.1.36) ICMP: 3
+    | GW-V6 in=eth3 ?(fd00:0010:0000:0000:0000:0000:0000:0004) > ?(fd10:0041:0000:0002:0000:0000:0000:febe) ICMPv6: 3
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd00:0010:0000:0000:0000:0000:0000:0002) ICMPv6: 3
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd00:0010:0000:0000:0000:0000:0000:0004) ICMPv6: 3
+    | GW-V6 in=eth2 ?(fd00:0010:0000:0000:0000:0000:0000:0003) > ?(fd00:0010:0000:0000:0000:0000:0000:0004) TCP/4240: 3
+    | GW-V6 in=eth1 ?(fd00:0010:0000:0000:0000:0000:0000:0002) > ?(fd00:0010:0000:0000:0000:0000:0000:0004) ICMPv6: 3
+    | GW-NODST in=eth2 n2(10.0.0.3) > ?(10.41.0.68) ICMP: 2
+    | GW-V6 in=eth1 ?(fd00:0010:0000:0000:0000:0000:0000:0002) > ?(fd00:0010:0000:0000:0000:0000:0000:0004) TCP/4240: 1
+FINDING P2-B: pod n2 -> node n3: echo size 600: clear ICMP packets on the wire {'?(10.41.2.33)>n3(10.0.0.4)': 3}; WireGuard packets of length 672 {}
+FINDING P2-B: pod n2 -> node n1: echo size 620: clear ICMP packets on the wire {'?(10.41.2.33)>n1(10.0.0.2)': 3}; WireGuard packets of length 688 {}
+FINDING P2-B: node n2 -> pod n3: echo size 640: clear ICMP packets on the wire {'n2(10.0.0.3)>?(10.41.1.36)': 3}; WireGuard packets of length 704 {}
+FINDING P2-B: node n2 -> pod n1: echo size 660: clear ICMP packets on the wire {'n2(10.0.0.3)>?(10.41.0.163)': 3}; WireGuard packets of length 720 {}
+FINDING P2-B: node n1 -> pod n3: echo size 680: clear ICMP packets on the wire {'n1(10.0.0.2)>?(10.41.1.36)': 3}; WireGuard packets of length 752 {}
+FINDING P2-B: node n2 -> node n3: echo size 700: clear ICMP packets on the wire {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3}; WireGuard packets of length 768 {}
+FINDING P2-B: node n2 -> node n1: echo size 720: clear ICMP packets on the wire {'n2(10.0.0.3)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3}; WireGuard packets of length 784 {}
+FINDING P2-B: clear API tcp/6443 packets on the wire: {'n2(10.0.0.3)>n1(10.0.0.2)': 117, 'n1(10.0.0.2)>n2(10.0.0.3)': 95, 'n3(10.0.0.4)>n1(10.0.0.2)': 126, 'n1(10.0.0.2)>n3(10.0.0.4)': 99, '?(10.41.2.33)>n1(10.0.0.2)': 8}
+FINDING P2-B: clear kubelet tcp/10250 packets on the wire: {'?(10.41.2.33)>n3(10.0.0.4)': 4}
+FINDING P2-B: clear cilium-health tcp/4240 packets on the wire: {'n2(10.0.0.3)>?(10.41.0.68)': 8, '?(fd00:10::4)>?(fd00:10::3)': 9, '?(fd00:10::3)>?(fd10:41::943)': 9, 'n3(10.0.0.4)>?(10.41.2.43)': 9, 'n2(10.0.0.3)>n1(10.0.0.2)': 7, 'n1(10.0.0.2)>n2(10.0.0.3)': 6, '?(fd00:10::4)>?(fd10:41:0:2::febe)': 9, '?(fd00:10::3)>?(fd00:10::2)': 9, 'n2(10.0.0.3)>n3(10.0.0.4)': 4, 'n3(10.0.0.4)>n2(10.0.0.3)': 3, 'n1(10.0.0.2)>n3(10.0.0.4)': 4, 'n3(10.0.0.4)>n1(10.0.0.2)': 3, '?(fd00:10::3)>?(fd00:10::4)': 1}
+FINDING P2-B [n1] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |      Number of peers: 2
+FINDING P2-B [n1] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   endpoint: 10.0.0.3:51871
+    |   allowed ips: 10.0.0.3/32, fd00:10::3/128, 10.41.2.144/32, fd10:41:0:2::2524/128, 10.41.2.33/32, fd10:41:0:2::7be1/128, fd10:41:0:2::febe/128, fd10:41:0:2::29eb/128, 10.41.2.0/24, 10.41.2.43/32, 10.41.2.127/32, fd10:41:0:2::/64
+    |   latest handshake: 3 minutes, 5 seconds ago
+    |   transfer: 7.70 KiB received, 7.86 KiB sent
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.211/32, 10.41.1.93/32, 10.41.1.0/24, fd10:41:0:1::7c5/128, fd10:41:0:1::/64, fd10:41:0:1::bca3/128
+    |   latest handshake: 3 minutes, 11 seconds ago
+    |   transfer: 7.85 KiB received, 7.70 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-B [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |      Number of peers: 2
+FINDING P2-B [n2] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: 10.0.0.2/32, fd00:10::2/128, 10.41.0.163/32, fd10:41::5578/128, 10.41.0.25/32, fd10:41::4908/128, fd10:41::943/128, 10.41.0.202/32, fd10:41::10c1/128, 10.41.0.68/32, 10.41.0.0/24, fd10:41::/64
+    |   latest handshake: 3 minutes, 6 seconds ago
+    |   transfer: 7.86 KiB received, 7.70 KiB sent
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.211/32, fd10:41:0:1::bca3/128, fd10:41:0:1::7c5/128, fd10:41:0:1::/64, 10.41.1.93/32, 10.41.1.0/24
+    |   latest handshake: 3 minutes, 16 seconds ago
+    |   transfer: 23.49 KiB received, 23.69 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-B [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg status | grep -E -i 'encryption|masquerading|routing'  (rc=0)
+    | KubeProxyReplacement:    True   [eth1    10.0.0.3 fd00:10::3 fe80::5054:ff:fe12:203 (Direct Routing)]
+    | Routing:                 Network: Native   Host: BPF
+    | Masquerading:            BPF (ip-masq-agent)   [eth1]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+    | Encryption:              Wireguard             [NodeEncryption: Disabled, cilium_wg0 (Pubkey: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=, Port: 51871, Peers: 2)]
+FINDING P2: round C: encryption.nodeEncryption=true; masquerade as in round A
+FINDING P2-C: applied Cilium variant 'nodeenc' (overrides {"encryption": {"nodeEncryption": true}})
+    | configmap/cilium-config configured
+    | daemonset.apps/cilium configured
+    | deployment.apps/cilium-operator configured
+FINDING P2-C: agents restarted: all 3 ready after 13 s
+FINDING P2-C: WireGuard peer lists complete: True (+1 s)
+FINDING P2-C [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg bpf ipmasq list  (rc=0)
+    | IP PREFIX/ADDRESS
+    | 10.0.0.0/8
+    | 169.254.0.0/16
+    | fd10::/16
+    | fe80::/10
+FINDING P2-C: TEST pod n2 -> node n3, ICMP size 600: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms rtt min/avg/max/mdev = 2.719/3.211/3.979/0.550 ms
+FINDING P2-C: TEST pod n2 -> node n1, ICMP size 620: rc=1: --- 10.0.0.2 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2063ms
+FINDING P2-C: TEST pod n2 -> kubelet of n3 tcp/10250: rc=0: 401
+FINDING P2-C: TEST pod n2 -> API on n1's node address tcp/6443: rc=28: 000
+FINDING P2-C: TEST pod n2 -> API by its ClusterIP 10.42.0.1:443: rc=28: 000
+FINDING P2-C: TEST node n2 -> pod on n3, ICMP size 640: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2001ms rtt min/avg/max/mdev = 1.320/1.685/1.893/0.258 ms
+FINDING P2-C: TEST node n2 -> pod on n3, http /ip (the pod prints the source it saw): rc=0: "origin": "10.0.0.3" }
+FINDING P2-C: TEST node n2 -> pod on n1, ICMP size 660: rc=1: --- 10.41.0.163 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2085ms
+FINDING P2-C: TEST node n1 -> pod on n3, ICMP size 680: rc=1: --- 10.41.1.36 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2026ms
+FINDING P2-C: TEST node n1 -> pod on n3, http /ip: rc=28:
+FINDING P2-C: TEST hostNetwork pod on n2 -> pod on n3, http /ip (kubectl exec): rc=0: "origin": "10.0.0.3" }
+FINDING P2-C: TEST node n2 -> node n3, ICMP size 700: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.617/1.781/1.941/0.132 ms
+FINDING P2-C: TEST node n2 -> node n1, ICMP size 720: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.011/1.183/1.298/0.123 ms
+FINDING P2-C: TEST kubectl exec into a pod on n3 (API on n1 -> kubelet n3:10250): rc=0: exec-ok
+FINDING P2-C: TEST kubectl logs of a pod on n3: rc=0: time=2026-12-16T00:06:54.436Z level=INFO msg="200 GET /ip 0.1ms" status=200 method=GET uri=/ip route=/ip size_bytes=27 duration_ms=0.102248 user_agent=Wget client_ip=10.0.0.3 request_size_bytes=0
+FINDING P2-C: TEST kubectl get nodes (kubelets report to the API): rc=0: n2 Ready <none> 5m11s v1.36.7+k3s1 n3 Ready <none> 5m11s v1.36.7+k3s1
+FINDING P2-C: gw capture: 1151 lines read, 584 packets received by gw
+FINDING P2-C on the wire (received by gw; link, sender > receiver, kind, packets, lengths x count):
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) ICMP echo reply: 3 packets, lengths [(728, 3)]
+    | eth1 ?(10.41.0.163) > n2(10.0.0.3) ICMP echo reply: 3 packets, lengths [(668, 3)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) ICMP echo reply: 1 packets, lengths [(32, 1)]
+    | eth3 ?(10.41.1.36) > n1(10.0.0.2) ICMP echo reply: 3 packets, lengths [(688, 3)]  <-- NOT between known addresses
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) ICMP echo request: 3 packets, lengths [(728, 3)]
+    | eth2 ?(10.41.2.33) > n1(10.0.0.2) ICMP echo request: 3 packets, lengths [(628, 3)]  <-- NOT between known addresses
+    | eth2 ?(fe80::5054:ff:fe12:203) > ?(fe80::1) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth3 ?(fe80::5054:ff:fe12:304) > ?(fe80::1) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth3 ?(fe80::5054:ff:fe12:304) > ?(fe80::5054:ff:fe12:301) ICMP6: 2 packets, lengths [(24, 1), (32, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) TCP/4240: 1 packets, lengths [(0, 1)]
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) TCP/6443: 86 packets, lengths [(0, 15), (24, 10), (90, 4), (97, 4), (485, 3), (39, 3)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) TCP/6443: 94 packets, lengths [(0, 17), (24, 10), (115, 4), (98, 4), (97, 4), (205, 3)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) TCP/6443: 102 packets, lengths [(0, 66), (28, 10), (35, 4), (39, 3), (40, 3), (525, 2)]
+    | eth2 ?(10.41.2.33) > n1(10.0.0.2) TCP/6443: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) TCP/6443: 108 packets, lengths [(0, 70), (28, 10), (35, 3), (48, 2), (40, 2), (485, 2)]
+    | eth3 ?(10.41.1.36) > n1(10.0.0.2) TCP/8080: 8 packets, lengths [(0, 8)]  <-- NOT between known addresses
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) WireGuard UDP/51871: 2 packets, lengths [(92, 1), (32, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) WireGuard UDP/51871: 8 packets, lengths [(96, 4), (752, 3), (148, 1)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) WireGuard UDP/51871: 4 packets, lengths [(720, 3), (148, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) WireGuard UDP/51871: 75 packets, lengths [(96, 31), (112, 16), (160, 6), (192, 4), (672, 3), (704, 3)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) WireGuard UDP/51871: 2 packets, lengths [(92, 1), (32, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) WireGuard UDP/51871: 66 packets, lengths [(96, 25), (112, 19), (192, 4), (672, 3), (704, 3), (768, 3)]
+FINDING P2-C: gw totals: WireGuard 157, clear between known addresses 402, with an unknown or IPv6 address 25
+FINDING P2-C: gw drop counters (delta): {'spoof_n1': 3, 'spoof_n2': 11, 'spoof_n3': 11, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 0, 'unknown_dst': 0}
+FINDING P2-C gw drop log (25 lines; the log is rate-limited, the counters are not):
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n1(10.0.0.2) TCP/6443: 8
+    | GW-SPOOF in=eth3 ?(10.41.1.36) > n1(10.0.0.2) TCP/36600: 8
+    | GW-SPOOF in=eth2 ?(10.41.2.33) > n1(10.0.0.2) ICMP: 3
+    | GW-SPOOF in=eth1 ?(10.41.0.163) > n2(10.0.0.3) ICMP: 3
+    | GW-SPOOF in=eth3 ?(10.41.1.36) > n1(10.0.0.2) ICMP: 3
+FINDING P2-C: pod n2 -> node n3: echo size 600: clear ICMP packets on the wire {}; WireGuard packets of length 672 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3}
+FINDING P2-C: pod n2 -> node n1: echo size 620: clear ICMP packets on the wire {'?(10.41.2.33)>n1(10.0.0.2)': 3}; WireGuard packets of length 688 {}
+FINDING P2-C: node n2 -> pod n3: echo size 640: clear ICMP packets on the wire {}; WireGuard packets of length 704 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3}
+FINDING P2-C: node n2 -> pod n1: echo size 660: clear ICMP packets on the wire {'?(10.41.0.163)>n2(10.0.0.3)': 3}; WireGuard packets of length 720 {'n2(10.0.0.3)>n1(10.0.0.2)': 3}
+FINDING P2-C: node n1 -> pod n3: echo size 680: clear ICMP packets on the wire {'?(10.41.1.36)>n1(10.0.0.2)': 3}; WireGuard packets of length 752 {'n1(10.0.0.2)>n3(10.0.0.4)': 3}
+FINDING P2-C: node n2 -> node n3: echo size 700: clear ICMP packets on the wire {}; WireGuard packets of length 768 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3}
+FINDING P2-C: node n2 -> node n1: echo size 720: clear ICMP packets on the wire {'n2(10.0.0.3)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3}; WireGuard packets of length 784 {}
+FINDING P2-C: clear API tcp/6443 packets on the wire: {'n2(10.0.0.3)>n1(10.0.0.2)': 102, 'n1(10.0.0.2)>n2(10.0.0.3)': 86, 'n3(10.0.0.4)>n1(10.0.0.2)': 108, 'n1(10.0.0.2)>n3(10.0.0.4)': 94, '?(10.41.2.33)>n1(10.0.0.2)': 8}
+FINDING P2-C: clear kubelet tcp/10250 packets on the wire: {}
+FINDING P2-C: clear cilium-health tcp/4240 packets on the wire: {'n3(10.0.0.4)>n2(10.0.0.3)': 1}
+FINDING P2-C [n1] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |      Number of peers: 2
+FINDING P2-C [n1] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.0/24, fd10:41:0:1::bca3/128, 10.41.1.93/32, fd10:41:0:1::/64, fd10:41:0:1::7c5/128, 10.41.1.211/32
+    |   latest handshake: 29 seconds ago
+    |   transfer: 7.97 KiB received, 10.42 KiB sent
+    |
+    | peer: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   endpoint: 10.0.0.3:51871
+    |   allowed ips: fd00:10::3/128, 10.0.0.3/32, 10.41.2.33/32, fd10:41:0:2::7be1/128, 10.41.2.144/32, fd10:41:0:2::2524/128, fd10:41:0:2::febe/128, 10.41.2.127/32, fd10:41:0:2::/64, fd10:41:0:2::29eb/128, 10.41.2.43/32, 10.41.2.0/24
+    |   latest handshake: 33 seconds ago
+    |   transfer: 9.95 KiB received, 7.98 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-C [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |      Number of peers: 2
+FINDING P2-C [n2] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: 10.0.0.2/32, fd00:10::2/128, 10.41.0.25/32, fd10:41::4908/128, 10.41.0.163/32, fd10:41::5578/128, 10.41.0.202/32, fd10:41::/64, 10.41.0.0/24, fd10:41::10c1/128, 10.41.0.68/32, fd10:41::943/128
+    |   latest handshake: 33 seconds ago
+    |   transfer: 7.98 KiB received, 9.95 KiB sent
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.0/24, fd10:41:0:1::bca3/128, fd10:41:0:1::/64, fd10:41:0:1::7c5/128, 10.41.1.211/32, 10.41.1.93/32
+    |   latest handshake: 52 seconds ago
+    |   transfer: 39.05 KiB received, 39.06 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-C [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg status | grep -E -i 'encryption|masquerading|routing'  (rc=0)
+    | KubeProxyReplacement:    True   [eth1    10.0.0.3 fd00:10::3 fe80::5054:ff:fe12:203 (Direct Routing)]
+    | Routing:                 Network: Native   Host: BPF
+    | Masquerading:            BPF (ip-masq-agent)   [eth1]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+    | Encryption:              Wireguard       [NodeEncryption: Enabled, cilium_wg0 (Pubkey: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=, Port: 51871, Peers: 2)]
+FINDING P2: round E: nodeEncryption=true on EVERY node (no control-plane exception: node-encryption-opt-out-labels matches no node); masquerade as in round A
+FINDING P2-E: applied Cilium variant 'nodeenc-all' (overrides {"encryption": {"nodeEncryption": true}, "extraConfig": {"node-encryption-opt-out-labels": "probe.invalid/no-node-encryption=true"}})
+    | configmap/cilium-config configured
+    | daemonset.apps/cilium configured
+    | deployment.apps/cilium-operator configured
+FINDING P2-E: agents restarted: all 3 ready after 13 s
+FINDING P2-E: WireGuard peer lists complete: True (+0 s)
+FINDING P2-E [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n kube-system get cm cilium-config -o json | jq -r '.data | to_entries[] | select(.key | test("encrypt|opt-out")) | "\(.key) = \(.value)"'  (rc=0)
+    | encrypt-node = true
+    | node-encryption-opt-out-labels = probe.invalid/no-node-encryption=true
+FINDING P2-E: TEST pod n2 -> node n3, ICMP size 600: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.398/2.007/3.068/0.752 ms
+FINDING P2-E: TEST pod n2 -> node n1, ICMP size 620: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.573/1.986/2.269/0.298 ms
+FINDING P2-E: TEST pod n2 -> kubelet of n3 tcp/10250: rc=0: 401
+FINDING P2-E: TEST pod n2 -> API on n1's node address tcp/6443: rc=0: 401
+FINDING P2-E: TEST pod n2 -> API by its ClusterIP 10.42.0.1:443: rc=0: 401
+FINDING P2-E: TEST node n2 -> pod on n3, ICMP size 640: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms rtt min/avg/max/mdev = 1.561/2.087/2.633/0.437 ms
+FINDING P2-E: TEST node n2 -> pod on n3, http /ip (the pod prints the source it saw): rc=0: "origin": "10.0.0.3" }
+FINDING P2-E: TEST node n2 -> pod on n1, ICMP size 660: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2004ms rtt min/avg/max/mdev = 1.481/1.697/1.877/0.163 ms
+FINDING P2-E: TEST node n1 -> pod on n3, ICMP size 680: rc=1: --- 10.41.1.36 ping statistics --- 3 packets transmitted, 0 received, 100% packet loss, time 2036ms
+FINDING P2-E: TEST node n1 -> pod on n3, http /ip: rc=0: "origin": "10.0.0.2" }
+FINDING P2-E: TEST hostNetwork pod on n2 -> pod on n3, http /ip (kubectl exec): rc=0: "origin": "10.0.0.3" }
+FINDING P2-E: TEST node n2 -> node n3, ICMP size 700: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms rtt min/avg/max/mdev = 1.456/1.998/2.498/0.426 ms
+FINDING P2-E: TEST node n2 -> node n1, ICMP size 720: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2001ms rtt min/avg/max/mdev = 1.907/2.112/2.399/0.208 ms
+FINDING P2-E: TEST kubectl exec into a pod on n3 (API on n1 -> kubelet n3:10250): rc=0: exec-ok
+FINDING P2-E: TEST kubectl logs of a pod on n3: rc=0: time=2026-12-16T00:08:00.264Z level=INFO msg="200 GET /ip 0.1ms" status=200 method=GET uri=/ip route=/ip size_bytes=27 duration_ms=0.098057 user_agent=Wget client_ip=10.0.0.3 request_size_bytes=0
+FINDING P2-E: TEST kubectl get nodes (kubelets report to the API): rc=0: n2 Ready <none> 6m17s v1.36.7+k3s1 n3 Ready <none> 6m17s v1.36.7+k3s1
+FINDING P2-E: gw capture: 901 lines read, 452 packets received by gw
+FINDING P2-E on the wire (received by gw; link, sender > receiver, kind, packets, lengths x count):
+    | eth3 ?(10.41.1.36) > n1(10.0.0.2) ICMP echo reply: 3 packets, lengths [(688, 3)]  <-- NOT between known addresses
+    | eth1 ?(fe80::5054:ff:fe12:102) > ?(fe80::1) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth1 ?(fe80::5054:ff:fe12:102) > ?(fe80::5054:ff:fe12:101) ICMP6: 2 packets, lengths [(24, 1), (32, 1)]
+    | eth2 ?(fe80::5054:ff:fe12:203) > ?(fe80::5054:ff:fe12:201) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth3 ?(fe80::5054:ff:fe12:304) > ?(fe80::1) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth3 ?(fe80::5054:ff:fe12:304) > ?(fe80::5054:ff:fe12:301) ICMP6: 2 packets, lengths [(24, 1), (32, 1)]
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) TCP/6443: 4 packets, lengths [(90, 1), (485, 1), (135, 1), (115, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) TCP/6443: 1 packets, lengths [(135, 1)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) TCP/6443: 3 packets, lengths [(0, 2), (525, 1)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) TCP/6443: 28 packets, lengths [(0, 23), (28, 2), (524, 1), (126, 1), (142, 1)]
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) WireGuard UDP/51871: 99 packets, lengths [(96, 34), (112, 13), (240, 7), (192, 6), (128, 6), (208, 4)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) WireGuard UDP/51871: 57 packets, lengths [(96, 13), (192, 7), (112, 6), (208, 5), (128, 5), (240, 4)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) WireGuard UDP/51871: 115 packets, lengths [(96, 54), (112, 12), (128, 10), (160, 4), (192, 4), (144, 4)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) WireGuard UDP/51871: 48 packets, lengths [(96, 21), (112, 7), (672, 3), (192, 3), (80, 3), (704, 3)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) WireGuard UDP/51871: 41 packets, lengths [(96, 20), (128, 5), (112, 4), (160, 2), (576, 2), (32, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) WireGuard UDP/51871: 42 packets, lengths [(96, 18), (112, 5), (672, 3), (704, 3), (768, 3), (80, 2)]
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) ip-proto-17: 1 packets, lengths [(None, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) ip-proto-17: 1 packets, lengths [(None, 1)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) ip-proto-17: 1 packets, lengths [(None, 1)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) ip-proto-17: 1 packets, lengths [(None, 1)]
+FINDING P2-E: gw totals: WireGuard 402, clear between known addresses 47, with an unknown or IPv6 address 3
+FINDING P2-E: gw drop counters (delta): {'spoof_n1': 0, 'spoof_n2': 0, 'spoof_n3': 3, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 0, 'unknown_dst': 0}
+FINDING P2-E gw drop log (3 lines; the log is rate-limited, the counters are not):
+    | GW-SPOOF in=eth3 ?(10.41.1.36) > n1(10.0.0.2) ICMP: 3
+FINDING P2-E: pod n2 -> node n3: echo size 600: clear ICMP packets on the wire {}; WireGuard packets of length 672 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 1}
+FINDING P2-E: pod n2 -> node n1: echo size 620: clear ICMP packets on the wire {}; WireGuard packets of length 688 {'n2(10.0.0.3)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3}
+FINDING P2-E: node n2 -> pod n3: echo size 640: clear ICMP packets on the wire {}; WireGuard packets of length 704 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3}
+FINDING P2-E: node n2 -> pod n1: echo size 660: clear ICMP packets on the wire {}; WireGuard packets of length 720 {'n2(10.0.0.3)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3}
+FINDING P2-E: node n1 -> pod n3: echo size 680: clear ICMP packets on the wire {'?(10.41.1.36)>n1(10.0.0.2)': 3}; WireGuard packets of length 752 {'n1(10.0.0.2)>n3(10.0.0.4)': 3}
+FINDING P2-E: node n2 -> node n3: echo size 700: clear ICMP packets on the wire {}; WireGuard packets of length 768 {'n2(10.0.0.3)>n3(10.0.0.4)': 3, 'n3(10.0.0.4)>n2(10.0.0.3)': 3}
+FINDING P2-E: node n2 -> node n1: echo size 720: clear ICMP packets on the wire {}; WireGuard packets of length 784 {'n2(10.0.0.3)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 3}
+FINDING P2-E: clear API tcp/6443 packets on the wire: {'n2(10.0.0.3)>n1(10.0.0.2)': 3, 'n1(10.0.0.2)>n2(10.0.0.3)': 4, 'n1(10.0.0.2)>n3(10.0.0.4)': 1, 'n3(10.0.0.4)>n1(10.0.0.2)': 28}
+FINDING P2-E: clear kubelet tcp/10250 packets on the wire: {}
+FINDING P2-E: clear cilium-health tcp/4240 packets on the wire: {}
+FINDING P2-E [n1] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |      Number of peers: 2
+FINDING P2-E [n1] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.0/24, fd10:41:0:1::/64, fd10:41:0:1::7c5/128, fd10:41:0:1::bca3/128, 10.41.1.93/32, 10.41.1.211/32
+    |   latest handshake: 1 minute, 35 seconds ago
+    |   transfer: 16.63 KiB received, 25.01 KiB sent
+    |
+    | peer: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   endpoint: 10.0.0.3:51871
+    |   allowed ips: 10.0.0.3/32, fd00:10::3/128, 10.41.2.33/32, fd10:41:0:2::7be1/128, 10.41.2.144/32, fd10:41:0:2::2524/128, fd10:41:0:2::29eb/128, fd10:41:0:2::/64, 10.41.2.0/24, 10.41.2.43/32, fd10:41:0:2::febe/128, 10.41.2.127/32
+    |   latest handshake: 1 minute, 39 seconds ago
+    |   transfer: 35.30 KiB received, 35.82 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-E [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |      Number of peers: 2
+FINDING P2-E [n2] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: 10.0.0.2/32, fd00:10::2/128, 10.41.0.163/32, fd10:41::5578/128, 10.41.0.25/32, fd10:41::4908/128, fd10:41::/64, fd10:41::943/128, fd10:41::10c1/128, 10.41.0.68/32, 10.41.0.202/32, 10.41.0.0/24
+    |   latest handshake: 1 minute, 39 seconds ago
+    |   transfer: 35.82 KiB received, 35.30 KiB sent
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, fd10:41:0:1::7c5/128, 10.41.1.211/32, fd10:41:0:1::bca3/128, 10.41.1.93/32, 10.41.1.0/24, fd10:41:0:1::/64
+    |   latest handshake: 1 minute, 58 seconds ago
+    |   transfer: 54.93 KiB received, 53.37 KiB sent
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P2-E [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg status | grep -E -i 'encryption|masquerading|routing'  (rc=0)
+    | KubeProxyReplacement:    True   [eth1    10.0.0.3 fd00:10::3 fe80::5054:ff:fe12:203 (Direct Routing)]
+    | Routing:                 Network: Native   Host: BPF
+    | Masquerading:            BPF (ip-masq-agent)   [eth1]   10.0.0.0/8 fd10::/16 [IPv4: Enabled, IPv6: Enabled]
+    | Encryption:              Wireguard       [NodeEncryption: Enabled, cilium_wg0 (Pubkey: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=, Port: 51871, Peers: 2)]
+FINDING P2: the cluster stays in the state of round E for the phases that follow
+FINDING P2 [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes -o wide; kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n kube-system get pods -o wide  (rc=0)
+    | NAME   STATUS   ROLES           AGE     VERSION        INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                KERNEL-VERSION    CONTAINER-RUNTIME
+    | n1     Ready    control-plane   6m51s   v1.36.7+k3s1   10.0.0.2      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n2     Ready    <none>          6m34s   v1.36.7+k3s1   10.0.0.3      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n3     Ready    <none>          6m34s   v1.36.7+k3s1   10.0.0.4      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | NAME                               READY   STATUS    RESTARTS   AGE   IP         NODE   NOMINATED NODE   READINESS GATES
+    | cilium-69j6h                       1/1     Running   0          64s   10.0.0.4   n3     <none>           <none>
+    | cilium-8xqws                       1/1     Running   0          64s   10.0.0.2   n1     <none>           <none>
+    | cilium-khp2p                       1/1     Running   0          64s   10.0.0.3   n2     <none>           <none>
+    | cilium-operator-7769dffd4b-wrvqt   1/1     Running   0          7m    10.0.0.2   n1     <none>           <none>
+PHASE P2: end after 317 s
+PHASE P3: start
+FINDING P3 [n2] $ wg show cilium_wg0 endpoints; wg show cilium_wg0 allowed-ips  (rc=0)
+    | yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4= 10.0.0.2:51871
+    | VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE= 10.0.0.4:51871
+    | yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4= 10.0.0.2/32 fd00:10::2/128 10.41.0.163/32 fd10:41::5578/128 10.41.0.25/32 fd10:41::4908/128 fd10:41::/64 fd10:41::943/128 fd10:41::10c1/128 10.41.0.68/32 10.41.0.202/32 10.41.0.0/24
+    | VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE= 10.0.0.4/32 fd00:10::4/128 10.41.1.36/32 fd10:41:0:1::e5d/128 10.41.1.125/32 fd10:41:0:1::ba81/128 10.41.1.121/32 fd10:41:0:1::34ec/128 fd10:41:0:1::7c5/128 10.41.1.211/32 fd10:41:0:1::bca3/128 10.41.1.93/32 10.41.1.0/24 fd10:41:0:1::/64
+FINDING P3: n4 started with the join token only; its shell answers after 8 s
+FINDING P3: k3s agent active on n4: 8 s after the VM start, 0 s after its shell answered
+FINDING P3: CiliumNode n4 has pod blocks of both families: 8 s after the VM start, 0 s after its shell answered
+FINDING P3: node n4 Ready: 42 s after the VM start, 34 s after its shell answered
+FINDING P3: n2 lists n4 as a WireGuard peer (endpoint 10.0.0.5): 42 s after the VM start, 34 s after its shell answered
+FINDING P3: n1 lists n4 as a WireGuard peer: 42 s after the VM start, 34 s after its shell answered
+FINDING P3: n3 lists n4 as a WireGuard peer: 42 s after the VM start, 34 s after its shell answered
+FINDING P3: n4 lists 3 WireGuard peers: 42 s after the VM start, 34 s after its shell answered
+FINDING P3: pods web and sh run on n4: 71 s after the VM start, 63 s after its shell answered
+FINDING P3 [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes -o wide; kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get ciliumnode n4 -o json | jq -c '{addresses: .spec.addresses, pools: .spec.ipam.pools}'  (rc=0)
+    | NAME   STATUS   ROLES           AGE     VERSION        INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                KERNEL-VERSION    CONTAINER-RUNTIME
+    | n1     Ready    control-plane   8m4s    v1.36.7+k3s1   10.0.0.2      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n2     Ready    <none>          7m47s   v1.36.7+k3s1   10.0.0.3      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n3     Ready    <none>          7m47s   v1.36.7+k3s1   10.0.0.4      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n4     Ready    <none>          44s     v1.36.7+k3s1   10.0.0.5      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | {"addresses":[{"ip":"10.0.0.5","type":"InternalIP"},{"ip":"fd00:10::5","type":"InternalIP"},{"ip":"10.41.3.138","type":"CiliumInternalIP"},{"ip":"fd10:41:0:3::3838","type":"CiliumInternalIP"}],"pools":{"allocated":[{"cidrs":["10.41.3.0/24","fd10:41:0:3::/64"],"pool":"default"}],"requested":[{"needed":{"ipv4-addrs":16,"ipv6-addrs":16},"pool":"default"}]}}
+FINDING P3 [n2] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |      Number of peers: 3
+FINDING P3 [n2] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: 10.0.0.2/32, fd00:10::2/128, 10.41.0.163/32, fd10:41::5578/128, 10.41.0.25/32, fd10:41::4908/128, fd10:41::/64, fd10:41::943/128, fd10:41::10c1/128, 10.41.0.68/32, 10.41.0.202/32, 10.41.0.0/24
+    |   latest handshake: 52 seconds ago
+    |   transfer: 90.47 KiB received, 63.89 KiB sent
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, fd10:41:0:1::7c5/128, 10.41.1.211/32, fd10:41:0:1::bca3/128, 10.41.1.93/32, 10.41.1.0/24, fd10:41:0:1::/64
+    |   latest handshake: 1 minute, 10 seconds ago
+    |   transfer: 57.70 KiB received, 56.39 KiB sent
+    |
+    | peer: vKpI5oo+IaTlYR+gaN1aEgI2cu6f5NfXhFZGXSGWLD4=
+    |   endpoint: 10.0.0.5:51871
+    |   allowed ips: 10.0.0.5/32, fd00:10::5/128, 10.41.3.0/24, fd10:41:0:3::/64, 10.41.3.138/32, fd10:41:0:3::3838/128, 10.41.3.114/32, fd10:41:0:3::62f3/128, 10.41.3.4/32, fd10:41:0:3::3e1/128, 10.41.3.37/32, fd10:41:0:3::a65/128
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P3 [n4] $ k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg encrypt status  (rc=0)
+    | Encryption: Wireguard
+    | Interface: cilium_wg0
+    |      Public key: vKpI5oo+IaTlYR+gaN1aEgI2cu6f5NfXhFZGXSGWLD4=
+    |      Number of peers: 3
+FINDING P3 [n4] $ wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3  (rc=0)
+    | interface: cilium_wg0
+    |   public key: vKpI5oo+IaTlYR+gaN1aEgI2cu6f5NfXhFZGXSGWLD4=
+    |   private key: (hidden)
+    |   listening port: 51871
+    |   fwmark: 0xe00
+    |
+    | peer: VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=
+    |   endpoint: 10.0.0.4:51871
+    |   allowed ips: 10.0.0.4/32, fd00:10::4/128, 10.41.1.125/32, fd10:41:0:1::ba81/128, 10.41.1.121/32, fd10:41:0:1::34ec/128, 10.41.1.36/32, fd10:41:0:1::e5d/128, 10.41.1.211/32, fd10:41:0:1::bca3/128, 10.41.1.0/24, 10.41.1.93/32, fd10:41:0:1::/64, fd10:41:0:1::7c5/128
+    |   latest handshake: 9 seconds ago
+    |   transfer: 540 B received, 724 B sent
+    |
+    | peer: yk5S3Ct4F5DNVGPyTdN7OFL03o1CvGaJfd0fIWmazH4=
+    |   endpoint: 10.0.0.2:51871
+    |   allowed ips: 10.0.0.2/32, fd00:10::2/128, 10.41.0.25/32, fd10:41::4908/128, 10.41.0.163/32, fd10:41::5578/128, 10.41.0.202/32, 10.41.0.0/24, fd10:41::943/128, fd10:41::10c1/128, 10.41.0.68/32, fd10:41::/64
+    |   latest handshake: 29 seconds ago
+    |   transfer: 578.83 KiB received, 12.34 KiB sent
+    |
+    | peer: s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc=
+    |   endpoint: 10.0.0.3:51871
+    |   allowed ips: 10.0.0.3/32, fd00:10::3/128, 10.41.2.33/32, fd10:41:0:2::7be1/128, 10.41.2.144/32, fd10:41:0:2::2524/128, fd10:41:0:2::febe/128, 10.41.2.0/24, 10.41.2.43/32, 10.41.2.127/32, fd10:41:0:2::/64, fd10:41:0:2::29eb/128
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P3: pod n4 (10.41.3.37) -> pod n2 (10.41.2.144) ping: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2002ms
+FINDING P3: pod n4 -> pod n2 v4 http /ip: rc=0: { "origin": "10.41.3.37" }
+FINDING P3: pod n2 -> pod n4 (10.41.3.4) ping: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2004ms
+FINDING P3: pod n4 (fd10:41:0:3::a65) -> pod n2 (fd10:41:0:2::2524) ping: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms
+FINDING P3: pod n4 -> pod n2 v6 http /ip: rc=0: { "origin": "fd10:41:0:3::a65" }
+FINDING P3: pod n2 -> pod n4 (fd10:41:0:3::3e1) ping: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms
+FINDING P3: gw capture: 340 lines read, 169 packets received by gw
+FINDING P3 on the wire (received by gw; link, sender > receiver, kind, packets, lengths x count):
+    | eth4 ?(fd00:10::5) > ?(fe80::5054:ff:fe12:401) ICMP6: 1 packets, lengths [(24, 1)]
+    | eth4 ?(fe80::5054:ff:fe12:405) > ?(fe80::5054:ff:fe12:401) ICMP6: 1 packets, lengths [(32, 1)]
+    | eth1 n1(10.0.0.2) > n2(10.0.0.3) WireGuard UDP/51871: 20 packets, lengths [(112, 6), (96, 4), (176, 2), (576, 2), (304, 2), (208, 1)]
+    | eth1 n1(10.0.0.2) > n3(10.0.0.4) WireGuard UDP/51871: 16 packets, lengths [(112, 8), (96, 4), (224, 1), (128, 1), (176, 1), (576, 1)]
+    | eth1 n1(10.0.0.2) > n4(10.0.0.5) WireGuard UDP/51871: 9 packets, lengths [(96, 3), (112, 3), (128, 1), (176, 1), (576, 1)]
+    | eth2 n2(10.0.0.3) > n1(10.0.0.2) WireGuard UDP/51871: 24 packets, lengths [(96, 15), (112, 6), (624, 2), (272, 1)]
+    | eth2 n2(10.0.0.3) > n3(10.0.0.4) WireGuard UDP/51871: 7 packets, lengths [(96, 5), (160, 1), (112, 1)]
+    | eth2 n2(10.0.0.3) > n4(10.0.0.5) WireGuard UDP/51871: 21 packets, lengths [(1072, 6), (1088, 6), (96, 3), (112, 3), (92, 1), (320, 1)]
+    | eth3 n3(10.0.0.4) > n1(10.0.0.2) WireGuard UDP/51871: 16 packets, lengths [(112, 7), (96, 6), (192, 1), (128, 1), (576, 1)]
+    | eth3 n3(10.0.0.4) > n2(10.0.0.3) WireGuard UDP/51871: 8 packets, lengths [(96, 5), (32, 1), (192, 1), (112, 1)]
+    | eth3 n3(10.0.0.4) > n4(10.0.0.5) WireGuard UDP/51871: 5 packets, lengths [(96, 4), (160, 1)]
+    | eth4 n4(10.0.0.5) > n1(10.0.0.2) WireGuard UDP/51871: 10 packets, lengths [(96, 6), (112, 3), (624, 1)]
+    | eth4 n4(10.0.0.5) > n2(10.0.0.3) WireGuard UDP/51871: 25 packets, lengths [(1072, 6), (1088, 6), (96, 5), (112, 5), (148, 1), (176, 1)]
+    | eth4 n4(10.0.0.5) > n3(10.0.0.4) WireGuard UDP/51871: 6 packets, lengths [(96, 5), (192, 1)]
+FINDING P3: gw totals: WireGuard 167, clear between known addresses 2, with an unknown or IPv6 address 0
+FINDING P3: gw drop counters (delta): {'spoof_n1': 0, 'spoof_n2': 0, 'spoof_n3': 0, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 0, 'unknown_dst': 0}
+FINDING P3 gw drop log (0 lines; the log is rate-limited, the counters are not):
+FINDING P3: pod n4 <-> pod n2 v4: echo size 1000: clear ICMP packets on the wire {}; WireGuard packets of length 1072 {'n4(10.0.0.5)>n2(10.0.0.3)': 6, 'n2(10.0.0.3)>n4(10.0.0.5)': 6}
+FINDING P3: pod n4 <-> pod n2 v6: echo size 1000: clear ICMP packets on the wire {}; WireGuard packets of length 1088 {'n4(10.0.0.5)>n2(10.0.0.3)': 6, 'n2(10.0.0.3)>n4(10.0.0.5)': 6}
+PHASE P3: end after 89 s
+PHASE P4: start
+FINDING P4: target: pod web on n1 10.41.0.163 fd10:41::5578; n2's own pod 10.41.2.33 fd10:41:0:2::7be1; n3's pod 10.41.1.36 fd10:41:0:1::e5d; gw MAC 52:54:00:12:02:01
+    | {"name":"n1","pools":[{"cidrs":["10.41.0.0/24","fd10:41::/64"],"pool":"default"}]}
+    | {"name":"n2","pools":[{"cidrs":["10.41.2.0/24","fd10:41:0:2::/64"],"pool":"default"}]}
+    | {"name":"n3","pools":[{"cidrs":["10.41.1.0/24","fd10:41:0:1::/64"],"pool":"default"}]}
+    | {"name":"n4","pools":[{"cidrs":["10.41.3.0/24","fd10:41:0:3::/64"],"pool":"default"}]}
+FINDING P4 [n1] $ wg show cilium_wg0 allowed-ips  (rc=0)
+    | VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE= 10.0.0.4/32 fd00:10::4/128 10.41.1.121/32 fd10:41:0:1::34ec/128 10.41.1.36/32 fd10:41:0:1::e5d/128 10.41.1.125/32 fd10:41:0:1::ba81/128 10.41.1.0/24 fd10:41:0:1::/64 fd10:41:0:1::7c5/128 fd10:41:0:1::bca3/128 10.41.1.93/32 10.41.1.211/32
+    | s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc= 10.0.0.3/32 fd00:10::3/128 10.41.2.33/32 fd10:41:0:2::7be1/128 10.41.2.144/32 fd10:41:0:2::2524/128 fd10:41:0:2::29eb/128 fd10:41:0:2::/64 10.41.2.0/24 10.41.2.43/32 fd10:41:0:2::febe/128 10.41.2.127/32
+    | vKpI5oo+IaTlYR+gaN1aEgI2cu6f5NfXhFZGXSGWLD4= 10.0.0.5/32 fd00:10::5/128 fd10:41:0:3::/64 10.41.3.0/24 10.41.3.138/32 fd10:41:0:3::3838/128 10.41.3.114/32 fd10:41:0:3::62f3/128 10.41.3.4/32 fd10:41:0:3::3e1/128 10.41.3.37/32 fd10:41:0:3::a65/128
+FINDING P4 [n2] $ tc filter show dev cilium_wg0 egress 2>&1 | head -n 6; ip -d link show cilium_wg0 | head -n 4  (rc=0)
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none  promiscuity 0 allmulti 0 minmtu 0 maxmtu 2147483552
+    |     wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 524280 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536
+FINDING P4: CASE CONTROL v4: through cilium_wg0 with n2's own pod address: link cilium_wg0, source 10.41.2.33, destination 10.41.0.163: sender says 'sent 3 of 3 on cilium_wg0: 10.41.2.33 > 10.41.0.163 udp/9999'; the pod's socket received 3 of 3 ['RECEIVED from 10.41.2.33: probe from 10.41.2.33']; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 764, rx errors 0, rx frame errors 0; after: rx packets 814, rx errors 0, rx frame errors 0
+FINDING P4: CASE FORGED v4: through cilium_wg0 with the address of a pod on n3: link cilium_wg0, source 10.41.1.36, destination 10.41.0.163: sender says 'sent 3 of 3 on cilium_wg0: 10.41.1.36 > 10.41.0.163 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 823, rx errors 0, rx frame errors 0; after: rx packets 878, rx errors 3, rx frame errors 3
+FINDING P4: CASE FORGED v4: through cilium_wg0 with an unused address of n3's pod block: link cilium_wg0, source 10.41.1.250, destination 10.41.0.163: sender says 'sent 3 of 3 on cilium_wg0: 10.41.1.250 > 10.41.0.163 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 883, rx errors 3, rx frame errors 3; after: rx packets 910, rx errors 6, rx frame errors 6
+FINDING P4: CASE CONTROL v6: through cilium_wg0 with n2's own pod address: link cilium_wg0, source fd10:41:0:2::7be1, destination fd10:41::5578: sender says 'sent 3 of 3 on cilium_wg0: fd10:41:0:2::7be1 > fd10:41::5578 udp/9999'; the pod's socket received 3 of 3 ['RECEIVED from fd10:41:0:2::7be1: probe from fd10:41:0:2::7be1']; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 917, rx errors 6, rx frame errors 6; after: rx packets 967, rx errors 6, rx frame errors 6
+FINDING P4: CASE FORGED v6: through cilium_wg0 with the address of a pod on n3: link cilium_wg0, source fd10:41:0:1::e5d, destination fd10:41::5578: sender says 'sent 3 of 3 on cilium_wg0: fd10:41:0:1::e5d > fd10:41::5578 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1001, rx errors 6, rx frame errors 6; after: rx packets 1040, rx errors 9, rx frame errors 9
+FINDING P4: CASE FORGED v6: through cilium_wg0 with an unused address of n3's pod block: link cilium_wg0, source fd10:41:0:1::fffe, destination fd10:41::5578: sender says 'sent 3 of 3 on cilium_wg0: fd10:41:0:1::fffe > fd10:41::5578 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1047, rx errors 9, rx frame errors 9; after: rx packets 1064, rx errors 12, rx frame errors 12
+FINDING P4: CASE FORGED v4: through cilium_wg0 with n3's node address: link cilium_wg0, source 10.0.0.4, destination 10.41.0.163: sender says 'sent 3 of 3 on cilium_wg0: 10.0.0.4 > 10.41.0.163 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1073, rx errors 12, rx frame errors 12; after: rx packets 1104, rx errors 15, rx frame errors 15
+FINDING P4: CASE CONTROL v4: through cilium_wg0 with n2's node address: link cilium_wg0, source 10.0.0.3, destination 10.41.0.163: sender says 'sent 3 of 3 on cilium_wg0: 10.0.0.3 > 10.41.0.163 udp/9999'; the pod's socket received 3 of 3 ['RECEIVED from 10.0.0.3: probe from 10.0.0.3']; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1110, rx errors 15, rx frame errors 15; after: rx packets 1156, rx errors 15, rx frame errors 15
+FINDING P4: CASE UNDERLAY v4: on eth1 with the address of a pod on n3: link eth1, source 10.41.1.36, destination 10.41.0.163: sender says 'sent 3 of 3 on eth1: 10.41.1.36 > 10.41.0.163 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1168, rx errors 15, rx frame errors 15; after: rx packets 1202, rx errors 18, rx frame errors 18
+FINDING P4: CASE UNDERLAY v4: on eth1 with n2's own pod address: link eth1, source 10.41.2.33, destination 10.41.0.163: sender says 'sent 3 of 3 on eth1: 10.41.2.33 > 10.41.0.163 udp/9999'; the pod's socket received 3 of 3 ['RECEIVED from 10.41.2.33: probe from 10.41.2.33']; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1210, rx errors 18, rx frame errors 18; after: rx packets 1248, rx errors 18, rx frame errors 18
+FINDING P4: CASE UNDERLAY v6: on eth1 with the address of a pod on n3: link eth1, source fd10:41:0:1::e5d, destination fd10:41::5578: sender says 'sent 3 of 3 on eth1: fd10:41:0:1::e5d > fd10:41::5578 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1252, rx errors 18, rx frame errors 18; after: rx packets 1277, rx errors 21, rx frame errors 21
+FINDING P4: CASE UNDERLAY v4: on eth1 with n3's node address, to n1's node address: link eth1, source 10.0.0.4, destination 10.0.0.2: sender says 'sent 3 of 3 on eth1: 10.0.0.4 > 10.0.0.2 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {'spoof_n2': 3}
+FINDING P4:   n1 cilium_wg0 before: rx packets 1301, rx errors 21, rx frame errors 21; after: rx packets 1354, rx errors 21, rx frame errors 21
+FINDING P4 [n1] $ ip -s link show cilium_wg0; dmesg | grep -i wireguard | tail -n 5  (rc=0)
+    | 4: cilium_wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1355 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 0
+    |     link/none
+    |     RX:  bytes packets errors dropped  missed   mcast
+    |         209206    1354     21       0       0       0
+    |     TX:  bytes packets errors dropped carrier collsns
+    |         885292    1774      0       0       0       0
+    | [    4.708913] wireguard: WireGuard 1.0.0 loaded. See www.wireguard.com for information.
+    | [    4.715627] wireguard: Copyright (C) 2015-2019 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.
+PHASE P4: end after 101 s
+PHASE P4x: start
+FINDING P4x: kubectl auth can-i update ciliumnodes as the agent's service account: yes
+FINDING P4x: kubectl auth can-i patch ciliumnodes as the agent's service account: no
+FINDING P4x: ... and another node's object (ciliumnodes/n3): yes
+FINDING P4x [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get clusterrole cilium -o json | jq -c '.rules[] | select(.resources | index("ciliumnodes"))'  (rc=0)
+    | {"apiGroups":["cilium.io"],"resources":["ciliumloadbalancerippools","ciliumbgpnodeconfigs","ciliumbgpadvertisements","ciliumbgppeerconfigs","ciliumclusterwideenvoyconfigs","ciliumclusterwidenetworkpolicies","ciliumegressgatewaypolicies","ciliumendpoints","ciliumendpointslices","ciliumenvoyconfigs","ciliumidentities","ciliumlocalredirectpolicies","ciliumnetworkpolicies","ciliumnodes","ciliumnodeconfigs","ciliumcidrgroups","ciliuml2announcementpolicies","ciliumpodippools","ciliumdatapathplugins"],"verbs":["list","watch"]}
+    | {"apiGroups":["cilium.io"],"resources":["ciliumidentities","ciliumendpoints","ciliumnodes"],"verbs":["create"]}
+    | {"apiGroups":["cilium.io"],"resources":["ciliumnodes","ciliumnodes/status"],"verbs":["get","update"]}
+FINDING P4x [n1] $ wg show cilium_wg0 allowed-ips  (rc=0)
+    | VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE= 10.0.0.4/32 fd00:10::4/128 10.41.1.121/32 fd10:41:0:1::34ec/128 10.41.1.36/32 fd10:41:0:1::e5d/128 10.41.1.125/32 fd10:41:0:1::ba81/128 10.41.1.0/24 fd10:41:0:1::/64 fd10:41:0:1::7c5/128 fd10:41:0:1::bca3/128 10.41.1.93/32 10.41.1.211/32
+    | s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc= 10.0.0.3/32 fd00:10::3/128 10.41.2.33/32 fd10:41:0:2::7be1/128 10.41.2.144/32 fd10:41:0:2::2524/128 fd10:41:0:2::29eb/128 fd10:41:0:2::/64 10.41.2.0/24 10.41.2.43/32 fd10:41:0:2::febe/128 10.41.2.127/32
+    | vKpI5oo+IaTlYR+gaN1aEgI2cu6f5NfXhFZGXSGWLD4= 10.0.0.5/32 fd00:10::5/128 fd10:41:0:3::/64 10.41.3.0/24 10.41.3.138/32 fd10:41:0:3::3838/128 10.41.3.114/32 fd10:41:0:3::62f3/128 10.41.3.4/32 fd10:41:0:3::3e1/128 10.41.3.37/32 fd10:41:0:3::a65/128
+FINDING P4x: as the agent's account, update CiliumNode n2: add 10.41.1.36/32 (a pod of n3) to its allocated blocks: rc=0: ciliumnode.cilium.io/n2 replaced
+FINDING P4x: +3 s: n1's allowed-ips lines that hold 10.41.1.36/32: ['VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=\t10.0.0.4/32 fd00:10::4/128 10.41.1.121/32 fd10:41:0:1::34ec/128 10.41.1.36/32 fd10:41:0:1::e5d/128 10.41.1.125/32 fd10:41:0:1::ba81/128 10.41.1.0/24 fd10:41:0:1::/64 fd10:41:0:1::7c5/128 fd10:41:0:1::bca3/128 10.41.1.93/32 10.41.1.211/32']
+FINDING P4x: +10 s: n1's allowed-ips lines that hold 10.41.1.36/32: ['VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=\t10.0.0.4/32 fd00:10::4/128 10.41.1.121/32 fd10:41:0:1::34ec/128 10.41.1.36/32 fd10:41:0:1::e5d/128 10.41.1.125/32 fd10:41:0:1::ba81/128 10.41.1.0/24 fd10:41:0:1::/64 fd10:41:0:1::7c5/128 fd10:41:0:1::bca3/128 10.41.1.93/32 10.41.1.211/32']
+FINDING P4x: +20 s: n1's allowed-ips lines that hold 10.41.1.36/32: ['VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE=\t10.0.0.4/32 fd00:10::4/128 10.41.1.121/32 fd10:41:0:1::34ec/128 10.41.1.36/32 fd10:41:0:1::e5d/128 10.41.1.125/32 fd10:41:0:1::ba81/128 10.41.1.0/24 fd10:41:0:1::/64 fd10:41:0:1::7c5/128 fd10:41:0:1::bca3/128 10.41.1.93/32 10.41.1.211/32']
+FINDING P4x [n1] $ wg show cilium_wg0 allowed-ips; kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get ciliumnode n2 -o json | jq -c '.spec.ipam.pools'  (rc=0)
+    | VGCTNQU+kfer5mWstvHAjqEVtMQao+G0mM4bZKy7vWE= 10.0.0.4/32 fd00:10::4/128 10.41.1.121/32 fd10:41:0:1::34ec/128 10.41.1.36/32 fd10:41:0:1::e5d/128 10.41.1.125/32 fd10:41:0:1::ba81/128 10.41.1.0/24 fd10:41:0:1::/64 fd10:41:0:1::7c5/128 fd10:41:0:1::bca3/128 10.41.1.93/32 10.41.1.211/32
+    | s2RlXd1ULY2l5+BOSJBFPN13DBma2drazaVL/U1t5nc= 10.0.0.3/32 fd00:10::3/128 10.41.2.33/32 fd10:41:0:2::7be1/128 10.41.2.144/32 fd10:41:0:2::2524/128 fd10:41:0:2::29eb/128 fd10:41:0:2::/64 10.41.2.0/24 10.41.2.43/32 fd10:41:0:2::febe/128 10.41.2.127/32
+    | vKpI5oo+IaTlYR+gaN1aEgI2cu6f5NfXhFZGXSGWLD4= 10.0.0.5/32 fd00:10::5/128 fd10:41:0:3::/64 10.41.3.0/24 10.41.3.138/32 fd10:41:0:3::3838/128 10.41.3.114/32 fd10:41:0:3::62f3/128 10.41.3.4/32 fd10:41:0:3::3e1/128 10.41.3.37/32 fd10:41:0:3::a65/128
+    | {"allocated":[{"cidrs":["10.41.2.0/24","fd10:41:0:2::/64"],"pool":"default"}],"requested":[{"needed":{"ipv4-addrs":16,"ipv6-addrs":16},"pool":"default"}]}
+FINDING P4x: CASE FORGED v4 after the CiliumNode edit: through cilium_wg0 with the address of a pod on n3: link cilium_wg0, source 10.41.1.36, destination 10.41.0.163: sender says 'sent 3 of 3 on cilium_wg0: 10.41.1.36 > 10.41.0.163 udp/9999'; the pod's socket received 0 of 3 []; gw drop counters {}
+FINDING P4x:   n1 cilium_wg0 before: rx packets 1558, rx errors 21, rx frame errors 21; after: rx packets 1612, rx errors 24, rx frame errors 24
+FINDING P4x: after the edit, pod n1 -> the real pod on n3: rc=0: 3 packets transmitted, 3 received, 0% packet loss, time 2003ms
+PHASE P4x: end after 39 s
+FINDING END [n1] $ kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes -o wide; kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml -n kube-system get pods -o wide  (rc=0)
+    | NAME   STATUS   ROLES           AGE     VERSION        INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                KERNEL-VERSION    CONTAINER-RUNTIME
+    | n1     Ready    control-plane   10m     v1.36.7+k3s1   10.0.0.2      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n2     Ready    <none>          10m     v1.36.7+k3s1   10.0.0.3      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n3     Ready    <none>          10m     v1.36.7+k3s1   10.0.0.4      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | n4     Ready    <none>          3m21s   v1.36.7+k3s1   10.0.0.5      <none>        NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+    | NAME                               READY   STATUS    RESTARTS   AGE     IP         NODE   NOMINATED NODE   READINESS GATES
+    | cilium-69j6h                       1/1     Running   0          4m54s   10.0.0.4   n3     <none>           <none>
+    | cilium-8xqws                       1/1     Running   0          4m54s   10.0.0.2   n1     <none>           <none>
+    | cilium-khp2p                       1/1     Running   0          4m54s   10.0.0.3   n2     <none>           <none>
+    | cilium-operator-7769dffd4b-wrvqt   1/1     Running   0          10m     10.0.0.2   n1     <none>           <none>
+    | cilium-xxpjj                       1/1     Running   0          3m21s   10.0.0.5   n4     <none>           <none>
+FINDING END: gw drop counters, whole run: {'spoof_n1': 3, 'spoof_n2': 50, 'spoof_n3': 15, 'spoof_n4': 0, 'spoof_outside': 0, 'v6_routed': 145, 'unknown_dst': 102}
+PROBE_CILIUM_WG_OK
+[674.18s] test script finished in 674.17s

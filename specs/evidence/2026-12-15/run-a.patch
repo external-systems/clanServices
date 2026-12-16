@@ -1,0 +1,1590 @@
+diff --git a/flake-parts/probe-cilium-wg.nix b/flake-parts/probe-cilium-wg.nix
+new file mode 100644
+index 0000000..8c7bdb5
+--- /dev/null
++++ b/flake-parts/probe-cilium-wg.nix
+@@ -0,0 +1,17 @@
++# PROBE (throwaway, never merged): Cilium's own WireGuard encryption on a
++# source-checked, IPv4-only private network (specs/evidence/2026-12-15).
++# Plain NixOS tests, no clan service: the kube services assert a fabric.
++{
++  vmTests.tests = {
++    # P1 to P4: the wire, the node paths, a late joiner, sender truth
++    probe-cilium-wg = import ../tests/probe-cilium-wg.nix {part = "wire";};
++    # P5 and P6: north-south, XDP, DSR, BGP
++    probe-cilium-wg-lb = import ../tests/probe-cilium-wg.nix {part = "lb";};
++    # P1 alone on nodes that are IPv4-only for k3s too
++    probe-cilium-wg-v4nodes = import ../tests/probe-cilium-wg.nix {
++      part = "p1";
++      nodeV6 = false;
++      v6Route = false;
++    };
++  };
++}
+diff --git a/tests/probe-cilium-wg-forge.py b/tests/probe-cilium-wg-forge.py
+new file mode 100644
+index 0000000..247b689
+--- /dev/null
++++ b/tests/probe-cilium-wg-forge.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++"""PROBE helper: send UDP packets with a chosen source straight into a link.
++
++forge.py LINK SOURCE DESTINATION COUNT [NEXT-HOP-MAC]
++
++An AF_PACKET socket hands the finished IP packet to the link's transmit
++path: no route lookup, no source check of the local stack. With a MAC the
++link is Ethernet (the underlay); without, a layer-3 link (cilium_wg0).
++"""
++import ipaddress
++import socket
++import struct
++import sys
++
++
++def checksum(data: bytes) -> int:
++    if len(data) % 2:
++        data += b"\0"
++    total = sum(struct.unpack("!%dH" % (len(data) // 2), data))
++    while total >> 16:
++        total = (total & 0xFFFF) + (total >> 16)
++    return (~total) & 0xFFFF
++
++
++def build(source: str, destination: str, payload: bytes) -> tuple[int, bytes]:
++    src = ipaddress.ip_address(source)
++    dst = ipaddress.ip_address(destination)
++    length = 8 + len(payload)
++    ports = struct.pack("!HH", 40000, 9999)
++    if src.version == 4:
++        pseudo = src.packed + dst.packed + struct.pack("!BBH", 0, 17, length)
++        udp = ports + struct.pack("!HH", length, 0)
++        udp = ports + struct.pack("!HH", length, checksum(pseudo + udp + payload) or 0xFFFF)
++        header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + length, 0x1234, 0x4000, 64, 17, 0, src.packed, dst.packed)
++        header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
++        return 0x0800, header + udp + payload
++    pseudo = src.packed + dst.packed + struct.pack("!I", length) + b"\0\0\0\x11"
++    udp = ports + struct.pack("!HH", length, 0)
++    udp = ports + struct.pack("!HH", length, checksum(pseudo + udp + payload) or 0xFFFF)
++    header = struct.pack("!IHBB", 0x60000000, length, 17, 64) + src.packed + dst.packed
++    return 0x86DD, header + udp + payload
++
++
++def main() -> None:
++    link, source, destination, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
++    mac = bytes.fromhex(sys.argv[5].replace(":", "")) if len(sys.argv) > 5 else None
++    protocol, packet = build(source, destination, ("probe from %s" % source).encode())
++    sock = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(protocol))
++    address = (link, protocol, 0, 0, mac) if mac else (link, protocol)
++    sent = 0
++    for _ in range(count):
++        try:
++            sock.sendto(packet, address)
++            sent += 1
++        except OSError as error:
++            print("send failed: %s" % error)
++    print("sent %d of %d on %s: %s > %s udp/9999" % (sent, count, link, source, destination))
++
++
++main()
+diff --git a/tests/probe-cilium-wg-sink.py b/tests/probe-cilium-wg-sink.py
+new file mode 100644
+index 0000000..8b6259b
+--- /dev/null
++++ b/tests/probe-cilium-wg-sink.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++"""PROBE helper: receive UDP on port 9999 (both families) for SECONDS and
++print one line per datagram: its source and payload. Run inside a pod's
++network namespace: a line here is a packet a pod's socket received."""
++import socket
++import sys
++import time
++
++seconds = float(sys.argv[1])
++sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
++sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
++sock.bind(("::", 9999))
++sock.settimeout(0.5)
++print("listening", flush=True)
++end = time.time() + seconds
++while time.time() < end:
++    try:
++        data, peer = sock.recvfrom(2000)
++    except socket.timeout:
++        continue
++    print("RECEIVED from %s: %s" % (peer[0].replace("::ffff:", ""), data.decode(errors="replace")), flush=True)
++print("done", flush=True)
+diff --git a/tests/probe-cilium-wg.nix b/tests/probe-cilium-wg.nix
+new file mode 100644
+index 0000000..02d2786
+--- /dev/null
++++ b/tests/probe-cilium-wg.nix
+@@ -0,0 +1,651 @@
++# PROBE (throwaway, never merged): Cilium's own WireGuard encryption on a
++# source-checked, IPv4-only private network. Report and raw lines:
++# specs/evidence/2026-12-15/.
++#
++# A plain NixOS test: k3s with the org's pinned Cilium chart and images,
++# the org profile (org-pkgs pkgs/cilium/values.nix) plus the overrides in
++# `probeOverrides`. No clan service (the kube services assert a fabric).
++#
++# The underlay mimics a provider's private network: every node has a /32
++# on eth1 and reaches the others through `gw`. `gw` forwards IPv4 only
++# and drops (nftables, counted, logged) every packet whose source is not
++# the sending node's own address, and every packet to an address it has
++# no node for. tcpdump on `gw` is the judge of what is on the wire.
++{
++  part,
++  # true: every node also has a ULA /128 on eth1 and a dual-stack node-ip
++  # (k3s refuses dual-stack cluster CIDRs with an IPv4 node-ip, run 1).
++  # false: IPv4 node-ip, IPv4 cluster and Service CIDRs in k3s; Cilium
++  # alone gives the pods their IPv6 address.
++  nodeV6 ? true,
++  # true: every node has an IPv6 default route through gw's link-local
++  # address (gw forwards no IPv6). Runs 3: without any IPv6 route to the
++  # other nodes' pod blocks, pod IPv6 across nodes is dead.
++  v6Route ? true,
++}: {
++  lib,
++  inputs,
++  ...
++}: let
++  orgPkgs = inputs.org-pkgs;
++  ciliumVersions = import (orgPkgs + "/pkgs/cilium/versions.nix");
++  release = ciliumVersions.releases.${ciliumVersions.default};
++  profile = import (orgPkgs + "/pkgs/cilium/values.nix");
++  httpbinVersions = import (orgPkgs + "/pkgs/go-httpbin/versions.nix");
++  minor = orgPkgs.lib.versions.defaultMinor;
++  artifacts = orgPkgs.packages.x86_64-linux;
++
++  gwAddress = "10.0.0.1";
++  outsideAddress = "198.51.100.10";
++  # name -> { address; vlan; }: one point-to-point link to gw each
++  nodeFacts = {
++    n1 = {
++      address = "10.0.0.2";
++      address6 = "fd00:10::2";
++      vlan = 1;
++    };
++    n2 = {
++      address = "10.0.0.3";
++      address6 = "fd00:10::3";
++      vlan = 2;
++    };
++    n3 = {
++      address = "10.0.0.4";
++      address6 = "fd00:10::4";
++      vlan = 3;
++    };
++    n4 = {
++      address = "10.0.0.5";
++      address6 = "fd00:10::5";
++      vlan = 4;
++    };
++  };
++  underlayMtu = 1450;
++  podCidrV4 = "10.41.0.0/16";
++  podCidrV6 = "fd10:41::/56";
++  serviceCidrV4 = "10.42.0.0/16";
++  serviceCidrV6 = "fd10:42::/112";
++  lbPool = "203.0.113.0/28";
++  joinToken = "probe-join-token";
++
++  # What the probe sets on top of the org profile.
++  probeOverrides = {
++    cluster = {
++      name = "probe";
++      id = 21;
++    };
++    k8sServiceHost = nodeFacts.n1.address;
++    k8sServicePort = 6443;
++    devices = "eth1";
++    nodePort.directRoutingDevice = "eth1";
++    encryption = {
++      enabled = true;
++      type = "wireguard";
++      nodeEncryption = false;
++    };
++    ipam.operator.autoCreateCiliumPodIPPools.default = {
++      ipv4 = {
++        cidrs = [podCidrV4];
++        maskSize = 24;
++      };
++      ipv6 = {
++        cidrs = [podCidrV6];
++        maskSize = 64;
++      };
++    };
++    operator.replicas = 1;
++    # The profile's boolean, as a string: the chart writes extraConfig as
++    # it is, and kubectl refuses a boolean in a ConfigMap (the repo's
++    # bundle renderer turns it into a string; run 2).
++    extraConfig.install-iptables-rules = "true";
++    # Not part of the question, and they need certificates or images the
++    # probe does not carry.
++    hubble = {
++      enabled = false;
++      relay.enabled = false;
++      ui.enabled = false;
++    };
++    clustermesh.useAPIServer = false;
++    envoy.enabled = false;
++    l7Proxy = false;
++  };
++  # Node encryption on every node. By default Cilium leaves the nodes
++  # with the label node-role.kubernetes.io/control-plane out of it
++  # (`node-encryption-opt-out-labels`); a selector that matches no node
++  # takes that exception away. (An empty selector would match every node.)
++  nodeEncryptionAll = {
++    encryption.nodeEncryption = true;
++    extraConfig.node-encryption-opt-out-labels = "probe.invalid/no-node-encryption=true";
++  };
++  # The lb suite runs every variant with node encryption on every node:
++  # run 3 showed that without it a node cannot reach a pod of another
++  # node at all on this network, so no NodePort can forward.
++  variants = lib.mapAttrs (_: extra:
++    if part == "lb"
++    then lib.recursiveUpdate nodeEncryptionAll extra
++    else extra)
++  variantSet;
++  variantSet = {
++    base = {};
++    nodeenc = {encryption.nodeEncryption = true;};
++    nodeenc-all = nodeEncryptionAll;
++    xdp-native-snat = {loadBalancer.acceleration = "native";};
++    xdp-best-snat = {loadBalancer.acceleration = "best-effort";};
++    dsr = {
++      loadBalancer = {
++        mode = "dsr";
++        dsrDispatch = "opt";
++      };
++    };
++    xdp-native-dsr = {
++      loadBalancer = {
++        acceleration = "native";
++        mode = "dsr";
++        dsrDispatch = "opt";
++      };
++    };
++    xdp-best-dsr = {
++      loadBalancer = {
++        acceleration = "best-effort";
++        mode = "dsr";
++        dsrDispatch = "opt";
++      };
++    };
++  };
++  # The pinned chart rendered with the profile, the probe's overrides and
++  # one variant. The image digests are cut: the nodes import the pinned
++  # tarballs, which carry `repo:tag` only.
++  manifestOf = pkgs: name: extra:
++    pkgs.runCommand "probe-cilium-${name}.yaml" {
++      rendered = orgPkgs.lib.renderChart pkgs {
++        name = "cilium";
++        namespace = "kube-system";
++        chart = pkgs.fetchurl {
++          url = release.chartUrl;
++          hash = release.chartHash;
++        };
++        values = lib.recursiveUpdate (lib.recursiveUpdate profile probeOverrides) extra;
++        kubeVersion = orgPkgs.lib.versions.matrix.${minor}.kubernetes;
++      };
++    } ''
++      sed -E 's/@sha256:[0-9a-f]{64}//' "$rendered" > $out
++    '';
++
++  masqConfig = cidrs: {
++    apiVersion = "v1";
++    kind = "ConfigMap";
++    metadata = {
++      name = "ip-masq-agent";
++      namespace = "kube-system";
++    };
++    data.config = builtins.toJSON {nonMasqueradeCIDRs = cidrs;};
++  };
++
++  httpbinImageRef = "go-httpbin:v${httpbinVersions.version}";
++  busyboxRef = "busybox:1.36.1";
++  busyboxImage = pkgs:
++    pkgs.dockerTools.pullImage {
++      imageName = "busybox";
++      imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
++      hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
++      finalImageTag = "1.36.1";
++    };
++  web = name: extraSpec: {
++    metadata.labels.app = name;
++    spec =
++      {
++        containers = [
++          {
++            name = "httpbin";
++            image = httpbinImageRef;
++            ports = [{containerPort = 8080;}];
++          }
++        ];
++      }
++      // extraSpec;
++  };
++  shell = name: extraSpec: {
++    metadata.labels.app = name;
++    spec =
++      {
++        terminationGracePeriodSeconds = 1;
++        containers = [
++          {
++            inherit name;
++            image = busyboxRef;
++            command = ["sleep" "1000000"];
++          }
++        ];
++      }
++      // extraSpec;
++  };
++  daemonSet = name: template: {
++    apiVersion = "apps/v1";
++    kind = "DaemonSet";
++    metadata.name = name;
++    spec = {
++      selector.matchLabels.app = name;
++      inherit template;
++    };
++  };
++  service = name: spec: {
++    apiVersion = "v1";
++    kind = "Service";
++    metadata.name = name;
++    spec =
++      {
++        selector.app = "only3";
++        ports = [
++          {
++            port = 80;
++            targetPort = 8080;
++          }
++        ];
++      }
++      // spec;
++  };
++  list = items: {
++    apiVersion = "v1";
++    kind = "List";
++    inherit items;
++  };
++  workloads = list [
++    (daemonSet "web" (web "web" {}))
++    (daemonSet "sh" (shell "sh" {}))
++    (daemonSet "hostsh" (shell "hostsh" {hostNetwork = true;}))
++    {
++      apiVersion = "apps/v1";
++      kind = "Deployment";
++      metadata.name = "only3";
++      spec = {
++        replicas = 1;
++        selector.matchLabels.app = "only3";
++        template = web "only3" {nodeSelector."kubernetes.io/hostname" = "n3";};
++      };
++    }
++    (service "np-cluster" {
++      type = "NodePort";
++      externalTrafficPolicy = "Cluster";
++      ports = [
++        {
++          port = 80;
++          targetPort = 8080;
++          nodePort = 30080;
++        }
++      ];
++    })
++    (service "np-local" {
++      type = "NodePort";
++      externalTrafficPolicy = "Local";
++      ports = [
++        {
++          port = 80;
++          targetPort = 8080;
++          nodePort = 30081;
++        }
++      ];
++    })
++  ];
++  bgp = apiVersion:
++    list [
++      {
++        inherit apiVersion;
++        kind = "CiliumLoadBalancerIPPool";
++        metadata.name = "probe";
++        spec = {
++          blocks = [{cidr = lbPool;}];
++          allowFirstLastIPs = "No";
++        };
++      }
++      {
++        inherit apiVersion;
++        kind = "CiliumBGPClusterConfig";
++        metadata.name = "probe";
++        spec = {
++          nodeSelector.matchLabels."kubernetes.io/os" = "linux";
++          bgpInstances = [
++            {
++              name = "probe";
++              localASN = 64513;
++              peers = [
++                {
++                  name = "gw";
++                  peerASN = 64512;
++                  peerAddress = gwAddress;
++                  peerConfigRef.name = "probe";
++                }
++              ];
++            }
++          ];
++        };
++      }
++      {
++        inherit apiVersion;
++        kind = "CiliumBGPPeerConfig";
++        metadata.name = "probe";
++        spec.families = [
++          {
++            afi = "ipv4";
++            safi = "unicast";
++            advertisements.matchLabels.advertise = "probe";
++          }
++        ];
++      }
++      {
++        inherit apiVersion;
++        kind = "CiliumBGPAdvertisement";
++        metadata = {
++          name = "probe";
++          labels.advertise = "probe";
++        };
++        spec.advertisements = [
++          {
++            advertisementType = "Service";
++            service.addresses = ["LoadBalancerIP"];
++            selector.matchExpressions = [
++              {
++                key = "probe/never";
++                operator = "NotIn";
++                values = ["never"];
++              }
++            ];
++          }
++        ];
++      }
++      (service "lb-local" {
++        type = "LoadBalancer";
++        externalTrafficPolicy = "Local";
++      })
++      (service "lb-cluster" {
++        type = "LoadBalancer";
++        externalTrafficPolicy = "Cluster";
++      })
++    ];
++
++  underlayUnit = script: {
++    description = "The probe's underlay addresses and routes";
++    wantedBy = ["multi-user.target"];
++    after = ["network.target"];
++    serviceConfig = {
++      Type = "oneshot";
++      RemainAfterExit = true;
++    };
++    inherit script;
++  };
++  noTestAddresses = names:
++    lib.genAttrs names (_: {
++      ipv4.addresses = lib.mkForce [];
++      ipv6.addresses = lib.mkForce [];
++    });
++
++  kubeNode = name: {pkgs, ...}: let
++    facts = nodeFacts.${name};
++    server = name == "n1";
++    k3s = pkgs."k3s_${lib.replaceStrings ["."] ["_"] minor}";
++  in {
++    nixpkgs.overlays = [orgPkgs.overlays.kubernetes];
++    virtualisation = {
++      vlans = [facts.vlan];
++      cores = 2;
++      memorySize =
++        if server
++        then 3072
++        else 2560;
++      diskSize = 8192;
++    };
++    networking = {
++      useDHCP = false;
++      # A fixture: the gateway is the judge here, not the node firewall.
++      firewall.enable = false;
++      extraHosts = lib.mkForce "";
++      interfaces = noTestAddresses ["eth1"];
++    };
++    boot = {
++      kernelModules = ["br_netfilter" "overlay" "wireguard"];
++      kernel.sysctl = {
++        "net.ipv4.conf.all.rp_filter" = lib.mkForce 2;
++        "net.ipv4.ip_forward" = lib.mkForce true;
++        "net.ipv6.conf.all.forwarding" = lib.mkForce true;
++        "net.ipv4.conf.all.accept_redirects" = false;
++      };
++    };
++    fileSystems."/sys/fs/bpf" = {
++      device = "bpffs";
++      fsType = "bpf";
++    };
++    systemd = {
++      tmpfiles.rules = ["d ${profile.extraConfig.static-cnp-path} 0700 root root -"];
++      services = {
++        # A /32 and a gateway: the node reaches nothing on-link but gw.
++        underlay =
++          underlayUnit ''
++            ${pkgs.iproute2}/bin/ip link set eth0 down || true
++            ${pkgs.iproute2}/bin/ip addr flush dev eth1 scope global
++            ${pkgs.iproute2}/bin/ip link set eth1 mtu ${toString underlayMtu} up
++            ${pkgs.iproute2}/bin/ip addr add ${facts.address}/32 dev eth1
++            ${lib.optionalString nodeV6 "${pkgs.iproute2}/bin/ip -6 addr add ${facts.address6}/128 dev eth1 nodad"}
++            ${lib.optionalString v6Route "${pkgs.iproute2}/bin/ip -6 route replace default via fe80::1 dev eth1"}
++            ${pkgs.iproute2}/bin/ip route replace ${gwAddress} dev eth1 scope link
++            ${pkgs.iproute2}/bin/ip route replace default via ${gwAddress} dev eth1 onlink
++          ''
++          // {
++            before = ["k3s.service"];
++            requiredBy = ["k3s.service"];
++          };
++      };
++    };
++    services.k3s = {
++      enable = true;
++      package = k3s;
++      role =
++        if server
++        then "server"
++        else "agent";
++      tokenFile = pkgs.writeText "probe-join-token" joinToken;
++      serverAddr = lib.mkIf (!server) "https://${nodeFacts.n1.address}:6443";
++      images = [
++        k3s."airgap-images-amd64-tar-zst"
++        artifacts.image-cilium-agent
++        artifacts.image-cilium-operator
++        artifacts.image-go-httpbin
++        (busyboxImage pkgs)
++      ];
++      extraFlags =
++        (
++          if nodeV6
++          then [
++            "--node-ip=${facts.address},${facts.address6}"
++            # the repo's k3s service does the same: with its cloud
++            # controller off k3s hands the kubelet no dual-stack node-ip
++            "--kubelet-arg=node-ip=${facts.address},${facts.address6}"
++          ]
++          else ["--node-ip=${facts.address}"]
++        )
++        ++ lib.optionals server [
++          "--flannel-backend=none"
++          "--disable-network-policy"
++          "--disable-kube-proxy"
++          "--disable-helm-controller"
++          "--disable-cloud-controller"
++          "--disable=servicelb,coredns,traefik,local-storage,metrics-server"
++          "--cluster-cidr=${podCidrV4}${lib.optionalString nodeV6 ",${podCidrV6}"}"
++          "--service-cidr=${serviceCidrV4}${lib.optionalString nodeV6 ",${serviceCidrV6}"}"
++          "--tls-san=${facts.address}"
++          "--write-kubeconfig-mode=0644"
++        ];
++    };
++    environment = {
++      systemPackages = [
++        pkgs.kubectl
++        pkgs.cri-tools
++        pkgs.wireguard-tools
++        pkgs.tcpdump
++        pkgs.curl
++        pkgs.jq
++        pkgs.iputils
++        pkgs.python3
++        pkgs.bpftools
++        pkgs.ethtool
++        pkgs.conntrack-tools
++      ];
++      etc =
++        {
++          "probe/forge.py".source = ./probe-cilium-wg-forge.py;
++          "probe/sink.py".source = ./probe-cilium-wg-sink.py;
++        }
++        // lib.optionalAttrs server (
++          {
++            "probe/workloads.json".text = builtins.toJSON workloads;
++            "probe/bgp-v2.json".text = builtins.toJSON (bgp "cilium.io/v2");
++            "probe/bgp-v2alpha1.json".text = builtins.toJSON (bgp "cilium.io/v2alpha1");
++            # A: a pod keeps its own address toward every private range,
++            # the nodes' included (the shape of the repo's ConfigMap).
++            "probe/masq-a.json".text = builtins.toJSON (masqConfig ["10.0.0.0/8" "fd10::/16"]);
++            # B: a pod keeps its own address toward pods only.
++            "probe/masq-b.json".text = builtins.toJSON (masqConfig [podCidrV4 podCidrV6]);
++          }
++          // lib.mapAttrs' (variant: extra: lib.nameValuePair "probe/cilium-${variant}.yaml" {source = manifestOf pkgs variant extra;}) variants
++        );
++    };
++  };
++in {
++  name = "probe-cilium-wg${lib.optionalString (part != "wire") "-${part}"}${lib.optionalString (!nodeV6) "-v4nodes"}";
++  skipTypeCheck = true;
++  skipLint = true;
++
++  nodes =
++    lib.mapAttrs (name: _: kubeNode name) nodeFacts
++    // {
++      gw = {pkgs, ...}: {
++        virtualisation = {
++          vlans = [1 2 3 4 5];
++          cores = 2;
++          memorySize = 1024;
++        };
++        networking = {
++          useDHCP = false;
++          firewall.enable = false;
++          extraHosts = lib.mkForce "";
++          interfaces = noTestAddresses ["eth1" "eth2" "eth3" "eth4" "eth5"];
++          nftables = {
++            enable = true;
++            tables.underlay = {
++              family = "inet";
++              content = ''
++                ${lib.concatMapStrings (name: "counter spoof_${name} {}\n") (lib.attrNames nodeFacts)}
++                counter spoof_outside {}
++                counter v6_routed {}
++                counter unknown_dst {}
++                set known_dst {
++                  type ipv4_addr
++                  flags interval
++                  elements = { 10.0.0.1-10.0.0.5, 198.51.100.0/24 }
++                }
++                # P6 only: a range the "provider" routes to the nodes
++                set routed_src {
++                  type ipv4_addr
++                  flags interval
++                }
++                chain spoof {
++                  limit rate 30/second burst 60 packets log prefix "GW-SPOOF: "
++                  drop
++                }
++                chain v6 {
++                  limit rate 30/second burst 60 packets log prefix "GW-V6: "
++                  drop
++                }
++                chain nodst {
++                  limit rate 30/second burst 60 packets log prefix "GW-NODST: "
++                  drop
++                }
++                chain pre {
++                  type filter hook prerouting priority raw; policy accept;
++                  ${lib.concatStrings (lib.mapAttrsToList (name: facts: ''
++                    iifname "eth${toString facts.vlan}" ip saddr != ${facts.address} ip saddr != @routed_src counter name "spoof_${name}" goto spoof
++                  '')
++                  nodeFacts)}
++                  iifname "eth5" ip saddr != ${outsideAddress} counter name "spoof_outside" goto spoof
++                  meta nfproto ipv6 ip6 daddr != { fe80::/10, ff02::/16 } counter name "v6_routed" goto v6
++                  meta nfproto ipv4 ip daddr != @known_dst counter name "unknown_dst" goto nodst
++                }
++              '';
++            };
++          };
++        };
++        boot.kernel.sysctl = {
++          "net.ipv4.ip_forward" = true;
++          "net.ipv6.conf.all.forwarding" = false;
++          "net.ipv4.conf.all.send_redirects" = false;
++          "net.ipv4.conf.default.send_redirects" = false;
++          "net.ipv4.conf.all.rp_filter" = 0;
++          "net.ipv4.conf.default.rp_filter" = 0;
++        };
++        systemd.services.underlay = underlayUnit ''
++          ${pkgs.iproute2}/bin/ip link set eth0 down || true
++          ${lib.concatStrings (lib.mapAttrsToList (_: facts: let
++              link = "eth${toString facts.vlan}";
++            in ''
++              ${pkgs.iproute2}/bin/ip addr flush dev ${link} scope global
++              ${pkgs.iproute2}/bin/ip link set ${link} mtu ${toString underlayMtu} up
++              ${pkgs.iproute2}/bin/ip addr add ${gwAddress}/32 dev ${link}
++              ${lib.optionalString v6Route "${pkgs.iproute2}/bin/ip -6 addr add fe80::1/64 dev ${link} nodad"}
++              ${pkgs.iproute2}/bin/ip route replace ${facts.address}/32 dev ${link} src ${gwAddress}
++              ${pkgs.procps}/bin/sysctl -w net.ipv4.conf.${link}.send_redirects=0 net.ipv4.conf.${link}.rp_filter=0
++            '')
++            nodeFacts)}
++          ${pkgs.iproute2}/bin/ip addr flush dev eth5 scope global
++          ${pkgs.iproute2}/bin/ip link set eth5 up
++          ${pkgs.iproute2}/bin/ip addr add 198.51.100.1/24 dev eth5
++        '';
++        services.frr = lib.mkIf (part == "lb") {
++          bgpd.enable = true;
++          config = ''
++            router bgp 64512
++             bgp router-id ${gwAddress}
++             no bgp ebgp-requires-policy
++             neighbor NODES peer-group
++             neighbor NODES remote-as 64513
++             neighbor NODES disable-connected-check
++             ${lib.concatStrings (lib.mapAttrsToList (_: facts: "neighbor ${facts.address} peer-group NODES\n ") nodeFacts)}
++          '';
++        };
++        environment.systemPackages = [pkgs.tcpdump pkgs.jq];
++      };
++
++      outside = {pkgs, ...}: {
++        virtualisation = {
++          vlans = [5];
++          cores = 1;
++          memorySize = 512;
++        };
++        networking = {
++          useDHCP = false;
++          firewall.enable = false;
++          extraHosts = lib.mkForce "";
++          interfaces = noTestAddresses ["eth1"];
++        };
++        systemd.services.underlay = underlayUnit ''
++          ${pkgs.iproute2}/bin/ip link set eth0 down || true
++          ${pkgs.iproute2}/bin/ip addr flush dev eth1 scope global
++          ${pkgs.iproute2}/bin/ip link set eth1 up
++          ${pkgs.iproute2}/bin/ip addr add ${outsideAddress}/24 dev eth1
++          ${pkgs.iproute2}/bin/ip route replace default via 198.51.100.1 dev eth1
++        '';
++        environment.systemPackages = [pkgs.curl pkgs.tcpdump];
++      };
++    };
++
++  testScript =
++    ''
++      import json
++
++      CFG = json.loads(${builtins.toJSON (builtins.toJSON {
++        inherit part nodeV6 v6Route gwAddress outsideAddress podCidrV4 podCidrV6 lbPool underlayMtu;
++        nodes = lib.mapAttrs (_: facts: facts.address) nodeFacts;
++        overrides = probeOverrides;
++        inherit variants;
++        cilium = ciliumVersions.default;
++      })})
++    ''
++    + builtins.readFile ./probe-cilium-wg.py;
++}
+diff --git a/tests/probe-cilium-wg.py b/tests/probe-cilium-wg.py
+new file mode 100644
+index 0000000..ab4f055
+--- /dev/null
++++ b/tests/probe-cilium-wg.py
+@@ -0,0 +1,810 @@
++# PROBE test script (throwaway). CFG comes from probe-cilium-wg.nix.
++# Every phase prints FINDING lines and never stops the run: the report is
++# written from the lines, not from the exit status.
++import collections
++import re
++import shlex
++import time
++import traceback
++
++PART = CFG["part"]
++NODE_IP = CFG["nodes"]
++GW = CFG["gwAddress"]
++OUTSIDE = CFG["outsideAddress"]
++M = {"n1": n1, "n2": n2, "n3": n3, "n4": n4}
++NAME_OF = {address: name for name, address in NODE_IP.items()}
++NAME_OF[GW] = "gw"
++NAME_OF["198.51.100.1"] = "gw"
++NAME_OF[OUTSIDE] = "outside"
++K = "kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
++AGENT = "k3s crictl exec $(k3s crictl ps --name cilium-agent -q 2>/dev/null | head -n1) cilium-dbg"
++STATE = {"fallback_v6": False, "live": ["n1", "n2", "n3"]}
++
++
++def say(key, text):
++    print(f"FINDING {key}: {text}")
++
++
++def block(out, limit=400):
++    lines = out.rstrip().splitlines()
++    for line in lines[:limit]:
++        print("    | " + line)
++    if len(lines) > limit:
++        print(f"    | ... ({len(lines) - limit} more lines)")
++
++
++def run(machine, cmd, timeout=60):
++    rc, out = machine.execute(f"timeout {timeout} sh -c {shlex.quote(cmd)} 2>&1")
++    return rc, out.strip()
++
++
++def show(key, machine, cmd, timeout=60):
++    rc, out = run(machine, cmd, timeout)
++    print(f"FINDING {key} [{machine.name}] $ {cmd}  (rc={rc})")
++    block(out)
++    return rc, out
++
++
++def kube(args, timeout=60):
++    return run(n1, f"{K} {args}", timeout)
++
++
++def kjson(args):
++    rc, out = n1.execute(f"{K} {args} -o json 2>/dev/null")
++    if rc != 0 or not out.strip():
++        return {}
++    return json.loads(out)
++
++
++def bracket(address):
++    return f"[{address}]" if ":" in address else address
++
++
++def phase(name, body):
++    print(f"PHASE {name}: start")
++    started = time.time()
++    try:
++        body()
++    except Exception:
++        print(f"FINDING {name}: PHASE ABORTED by an error of the probe script")
++        block(traceback.format_exc())
++    print(f"PHASE {name}: end after {time.time() - started:.0f} s")
++
++
++# --- pods ------------------------------------------------------------------
++
++_NETNS = {}
++
++
++def netns(node, name):
++    key = (node, name)
++    if key not in _NETNS:
++        rc, out = run(
++            M[node],
++            f"id=$(k3s crictl pods --name {name} --state ready -q 2>/dev/null | head -n1); "
++            "k3s crictl inspectp $id 2>/dev/null | jq -r '.info.runtimeSpec.linux.namespaces[] | select(.type==\"network\") | .path'",
++        )
++        if rc != 0 or not out.startswith("/"):
++            raise Exception(f"no network namespace for pod {name} on {node}: {out}")
++        _NETNS[key] = out.splitlines()[-1]
++    return _NETNS[key]
++
++
++def in_pod(pod, cmd, timeout=30):
++    """Run a host tool inside the pod's network namespace (through the
++    node's test backdoor: it does not depend on the cluster's network)."""
++    return run(M[pod["node"]], f"nsenter --net={netns(pod['node'], pod['name'])} {cmd}", timeout)
++
++
++def pod(app, node):
++    for item in kjson(f"get pods -l app={app}").get("items", []):
++        if item["spec"].get("nodeName") != node or item["status"].get("phase") != "Running":
++            continue
++        addresses = [entry["ip"] for entry in item["status"].get("podIPs", [])]
++        found = {
++            "name": item["metadata"]["name"],
++            "node": node,
++            "v4": next((a for a in addresses if ":" not in a), None),
++            "v6": next((a for a in addresses if ":" in a), None),
++            "reported": addresses,
++        }
++        if not item["spec"].get("hostNetwork"):
++            rc, out = in_pod(found, "ip -o addr show dev eth0 scope global")
++            inside4 = re.search(r"inet (\S+)/", out)
++            inside6 = re.search(r"inet6 (\S+)/", out)
++            found["v4"] = found["v4"] or (inside4.group(1) if inside4 else None)
++            found["v6"] = found["v6"] or (inside6.group(1) if inside6 else None)
++        return found
++    raise Exception(f"no running pod of {app} on {node}")
++
++
++# --- the judge: gw ----------------------------------------------------------
++
++LINE = re.compile(r"^\S+\s+(\S+)\s+(In|Out|B|M|P)\s+(IP6?)\s+(\S+) > (\S+): (.*)$")
++
++
++def parse(out):
++    records = []
++    for line in out.splitlines():
++        match = LINE.match(line)
++        if not match or match.group(2) != "In":
++            continue
++        link, _, family, src, dst, rest = match.groups()
++        sport = dport = None
++        length = None
++        if rest.startswith("UDP"):
++            proto = "UDP"
++        elif rest.startswith("tcp"):
++            proto = "TCP"
++            size = re.match(r"tcp (\d+)", rest)
++            length = int(size.group(1)) if size else None
++        else:
++            proto = rest.split(",")[0].strip()[:40]
++        if proto in ("UDP", "TCP"):
++            src, sport = src.rsplit(".", 1)
++            dst, dport = dst.rsplit(".", 1)
++            sport, dport = int(sport), int(dport)
++        size = re.search(r"length (\d+)", rest)
++        if size:
++            length = int(size.group(1))
++        if proto == "UDP" and 51871 in (sport, dport):
++            label = "WireGuard UDP/51871"
++        elif proto in ("UDP", "TCP"):
++            low = min(sport, dport)
++            label = f"{proto}/{low if low < 32768 else 'high'}"
++        else:
++            label = proto
++        records.append({"link": link, "family": family, "src": src, "dst": dst, "label": label, "length": length, "sport": sport, "dport": dport})
++    return records
++
++
++def off_contract(record):
++    """A packet that is not IPv4 between addresses the network knows."""
++    if record["family"] == "IP6":
++        return not (record["dst"].startswith("fe80:") or record["dst"].startswith("ff02:"))
++    return record["src"] not in NAME_OF or record["dst"] not in NAME_OF
++
++
++def named(address):
++    return f"{NAME_OF[address]}({address})" if address in NAME_OF else f"?({address})"
++
++
++def counters():
++    out = gw.succeed("nft -j list counters table inet underlay")
++    return {entry["counter"]["name"]: entry["counter"]["packets"] for entry in json.loads(out)["nftables"] if "counter" in entry}
++
++
++def gw_log():
++    return gw.succeed("journalctl -k -o cat --no-pager | grep 'GW-' || true").splitlines()
++
++
++class Wire:
++    """Capture on gw (every link, what gw received) around a block, then
++    print what was on the wire, the drop counters and the drop log."""
++
++    def __init__(self, key):
++        self.key = key
++        self.unit = "cap-" + re.sub(r"[^a-z0-9]", "", key.lower())
++        self.records = []
++        self.delta = {}
++
++    def __enter__(self):
++        self.before = counters()
++        self.log_mark = len(gw_log())
++        gw.succeed(f"rm -f /tmp/{self.unit}.pcap; systemd-run --quiet --unit {self.unit} tcpdump -U -ni any -s 160 -w /tmp/{self.unit}.pcap 'ip or ip6'; sleep 2")
++        return self
++
++    def __exit__(self, kind, value, trace):
++        time.sleep(2)
++        gw.execute(f"systemctl stop {self.unit}; sleep 1")
++        _, out = gw.execute(f"tcpdump -nn -q -r /tmp/{self.unit}.pcap 2>/dev/null")
++        self.records = parse(out)
++        after = counters()
++        self.delta = {name: after[name] - self.before.get(name, 0) for name in after}
++        key = self.key
++        say(key, f"gw capture: {len(out.splitlines())} lines read, {len(self.records)} packets received by gw")
++        if out.strip() and not self.records:
++            block("\n".join(out.splitlines()[:5]))
++        flows = collections.defaultdict(list)
++        for record in self.records:
++            flows[(record["link"], record["src"], record["dst"], record["label"])].append(record["length"])
++        print(f"FINDING {key} on the wire (received by gw; link, sender > receiver, kind, packets, lengths x count):")
++        for (link, src, dst, label), lengths in sorted(flows.items(), key=lambda item: (item[0][3], item[0][0], item[0][1], item[0][2])):
++            top = collections.Counter(lengths).most_common(6)
++            mark = "  <-- NOT between known addresses" if off_contract({"family": "IP6" if ":" in src else "IP", "src": src, "dst": dst}) else ""
++            print(f"    | {link} {named(src)} > {named(dst)} {label}: {len(lengths)} packets, lengths {top}{mark}")
++        bad = [record for record in self.records if off_contract(record)]
++        clear = [record for record in self.records if not off_contract(record) and record["label"] != "WireGuard UDP/51871"]
++        say(key, f"gw totals: WireGuard {sum(1 for r in self.records if r['label'] == 'WireGuard UDP/51871')}, clear between known addresses {len(clear)}, with an unknown or IPv6 address {len(bad)}")
++        say(key, f"gw drop counters (delta): {self.delta}")
++        lines = gw_log()[self.log_mark :]
++        seen = collections.Counter()
++        for line in lines:
++            fields = dict(re.findall(r"(IN|SRC|DST|PROTO|DPT)=(\S+)", line))
++            seen[(line.split(":")[0], fields.get("IN"), fields.get("SRC"), fields.get("DST"), fields.get("PROTO"), fields.get("DPT"))] += 1
++        print(f"FINDING {key} gw drop log ({len(lines)} lines; the log is rate-limited, the counters are not):")
++        for (reason, link, src, dst, proto, dport), count in sorted(seen.items(), key=lambda item: -item[1])[:40]:
++            print(f"    | {reason} in={link} {named(src)} > {named(dst)} {proto}{'/' + dport if dport else ''}: {count}")
++        return False
++
++    def count(self, **want):
++        return sum(1 for record in self.records if all(record.get(name) == value for name, value in want.items()))
++
++
++def wg_length(size, v6=False):
++    """The UDP payload length of the WireGuard packet that carries one
++    ICMP echo with `size` data bytes: the inner packet, padded to 16, plus
++    32 bytes of WireGuard header and tag."""
++    inner = size + 8 + (40 if v6 else 20)
++    return (inner + 15) // 16 * 16 + 32
++
++
++def attribute(wire, key, what, size, v6=False):
++    clear = [r for r in wire.records if r["label"].startswith("ICMP") and r["length"] == size + 8]
++    sealed = [r for r in wire.records if r["label"] == "WireGuard UDP/51871" and r["length"] == wg_length(size, v6)]
++    describe = lambda records: dict(collections.Counter(f"{named(r['src'])}>{named(r['dst'])}" for r in records))
++    say(key, f"{what}: echo size {size}: clear ICMP packets on the wire {describe(clear)}; WireGuard packets of length {wg_length(size, v6)} {describe(sealed)}")
++    return len(clear), len(sealed)
++
++
++# --- Cilium -----------------------------------------------------------------
++
++
++def agents_ready(count):
++    status = kjson("-n kube-system get ds cilium").get("status", {})
++    return status.get("desiredNumberScheduled", 0) >= count and status.get("numberReady", 0) >= count
++
++
++def wait_agents(count, timeout=240):
++    started = time.time()
++    while time.time() - started < timeout:
++        if agents_ready(count):
++            return True, time.time() - started
++        time.sleep(3)
++    return False, time.time() - started
++
++
++def wait_peers(timeout=90):
++    """Every live node lists every other live node as a WireGuard peer."""
++    started = time.time()
++    want = len(STATE["live"]) - 1
++    while time.time() - started < timeout:
++        got = [run(M[name], "wg show cilium_wg0 peers | wc -l")[1] for name in STATE["live"]]
++        if all(value.strip() == str(want) for value in got):
++            return True, time.time() - started
++        time.sleep(3)
++    return False, time.time() - started
++
++
++def restart_agents(key, timeout=240):
++    count = len(STATE["live"])
++    run(n1, f"{K} -n kube-system delete pod -l k8s-app=cilium --wait=true --timeout=90s", 120)
++    ok, seconds = wait_agents(count, timeout)
++    say(key, f"agents restarted: {'all ' + str(count) + ' ready' if ok else 'NOT all ready'} after {seconds:.0f} s")
++    if ok:
++        time.sleep(10)
++        peers_ok, peer_seconds = wait_peers()
++        say(key, f"WireGuard peer lists complete: {peers_ok} (+{peer_seconds:.0f} s)")
++    return ok
++
++
++def apply_cilium(key, variant, timeout=240):
++    rc, out = kube(f"apply -f /etc/probe/cilium-{variant}.yaml 2>&1 | grep -v unchanged", 120)
++    say(key, f"applied Cilium variant '{variant}' (overrides {json.dumps(CFG['variants'][variant])})")
++    block(out)
++    return restart_agents(key, timeout)
++
++
++def agent_log(key, node, pattern, tail=12):
++    show(
++        key,
++        M[node],
++        f"for c in $(k3s crictl ps -a --name cilium-agent -q 2>/dev/null | head -n2); do echo container $c; k3s crictl logs $c 2>&1 | grep -E '{pattern}' | tail -n {tail}; done",
++    )
++
++
++def setup():
++    gw.start()
++    outside.start()
++    n1.start()
++    gw.wait_for_unit("underlay.service")
++    outside.wait_for_unit("underlay.service")
++    n1.wait_for_unit("underlay.service")
++    n1.wait_for_unit("k3s.service")
++    n1.wait_until_succeeds(f"{K} get --raw /readyz", timeout=300)
++    n1.wait_until_succeeds(f"{K} get namespace kube-system", timeout=120)
++    for attempt in range(1, 9):
++        rc, out = kube("apply -f /etc/probe/masq-a.json -f /etc/probe/cilium-base.yaml 2>&1 | grep -v -E ' (created|configured|unchanged)$'", 120)
++        if not out.strip():
++            break
++        say("SETUP", f"kubectl apply of Cilium, attempt {attempt}: not clean")
++        block(out, 30)
++        time.sleep(8)
++    n2.start()
++    n3.start()
++    n2.wait_for_unit("underlay.service")
++    n3.wait_for_unit("underlay.service")
++    say("SETUP", f"Cilium {CFG['cilium']}: the org profile plus these overrides: {json.dumps(CFG['overrides'])}")
++    show("SETUP", n1, "k3s --version | head -n1; uname -r; wg --version")
++    show("SETUP", n2, "ip -br addr; ip route; ip -6 route")
++    show("SETUP", gw, "ip -br addr; ip route; nft list table inet underlay")
++    show("SETUP", outside, "ip -br addr; ip route")
++    ok, seconds = wait_agents(3, 420)
++    say("SETUP", f"nodes with a ULA node address and a dual-stack node-ip: {CFG['nodeV6']}; all 3 agents ready: {ok} after {seconds:.0f} s")
++    if not ok:
++        show("SETUP", n1, f"{K} get nodes -o wide; {K} -n kube-system get pods -o wide")
++        for name in STATE["live"]:
++            agent_log("SETUP", name, "level=(fatal|error)|IPv6|ipv6")
++        STATE["fallback_v6"] = True
++        for name, address in NODE_IP.items():
++            if name in STATE["live"]:
++                M[name].execute(f"ip -6 addr add fd00:10::{address.split('.')[-1]}/128 dev eth1 nodad")
++        say("SETUP", "FALLBACK: gave every node a ULA /128 on eth1 (fd00:10::N), which gw never forwards; restarting the agents")
++        ok = restart_agents("SETUP", 420)
++    n1.wait_until_succeeds(f"{K} wait --for=condition=Ready node/n1 node/n2 node/n3 --timeout=10s", timeout=300)
++    n1.succeed(f"{K} apply -f /etc/probe/workloads.json >/dev/null")
++    n1.wait_until_succeeds(f"{K} wait --for=condition=Ready pod --all --timeout=10s", timeout=300)
++    wait_peers()
++    show("SETUP", n1, f"{K} get nodes -o wide --show-labels; {K} get pods -A -o wide; {K} get svc -A; {K} get ciliumpodippools -o yaml | grep -A12 '^  spec:'")
++    show("SETUP", n1, f"{K} -n kube-system get cm cilium-config -o json | jq -r '.data | to_entries[] | select(.key | test(\"wireguard|encrypt|routing|ipam|kube-proxy|bpf-lb|devices|masq|enable-ipv|mtu|datapath|host-legacy|auto-direct|bgp|tunnel\")) | \"\\(.key) = \\(.value)\"'")
++    show("SETUP", n1, f"{K} -n kube-system get cm ip-masq-agent -o jsonpath='{{.data.config}}'")
++    show("SETUP", n2, f"{AGENT} version; {AGENT} status --verbose | sed -n '1,60p'")
++
++
++def wire_state(key, names=None):
++    for name in names or STATE["live"]:
++        show(key, M[name], f"{AGENT} encrypt status")
++        show(key, M[name], "wg show cilium_wg0; ip -d link show cilium_wg0 | head -n3")
++
++
++# --- P1 -----------------------------------------------------------------------
++
++
++def drops_during(key, source, address):
++    """What Cilium says it dropped on the source node during one ping."""
++    machine = M[source["node"]]
++    run(machine, f"(timeout 7 {AGENT} monitor --type drop > /tmp/drops.txt 2>&1 &) ; sleep 2")
++    rc, out = in_pod(source, f"ping -c 2 -W 1 {address}")
++    time.sleep(6)
++    say(key, f"ping {address} from the pod on {source['node']} under 'cilium-dbg monitor --type drop': rc={rc}")
++    show(key, machine, "grep -v -E '^(Listening|Press)' /tmp/drops.txt | sort | uniq -c | sort -rn | head -n 12")
++    show(key, machine, f"ip route get {address} 2>&1; {AGENT} bpf metrics list 2>/dev/null | grep -i -E 'reason|drop|fib|route' | head -n 20")
++
++
++def largest(source, address, low=1100, high=1472):
++    """The largest ICMP data size that passes with do-not-fragment."""
++    if in_pod(source, f"ping -M do -c 1 -W 1 -s {low} {address}")[0] != 0:
++        return None
++    while low < high:
++        middle = (low + high + 1) // 2
++        if in_pod(source, f"ping -M do -c 1 -W 1 -s {middle} {address}")[0] == 0:
++            low = middle
++        else:
++            high = middle - 1
++    return low
++
++
++def p1(full=True, key="P1"):
++    wire_state(key)
++    show(key, n2, "ip route; ip -6 route; ip rule; ip -6 rule; ip route show table 201 2>&1; ip -6 route show table 201 2>&1")
++    show(key, gw, "ip route; ip -6 route | grep -v fe80")
++    show(key, n1, f"{K} get ciliumnodes -o json | jq -c '.items[] | {{name: .metadata.name, addresses: .spec.addresses, pools: .spec.ipam.pools.allocated, key: .metadata.annotations[\"network.cilium.io/wg-pub-key\"]}}'")
++    pairs = [("n2", "n3"), ("n3", "n1"), ("n1", "n2")] if full else [("n2", "n3")]
++    results = []
++    failed = []
++    with Wire(key) as wire:
++        for source_node, target_node in pairs:
++            source = pod("sh", source_node)
++            target = pod("web", target_node)
++            say(key, f"pods: sh on {source_node} {source['v4']} {source['v6']} (API lists {source['reported']}); web on {target_node} {target['v4']} {target['v6']}")
++            for family in ("v4", "v6"):
++                address = target[family]
++                rc, out = in_pod(source, f"ping -c 3 -W 2 -s 1000 {address}")
++                results.append(rc == 0)
++                say(key, f"pod {source_node} -> pod {target_node} {family} ping -s 1000: rc={rc}: {out.splitlines()[-2] if len(out.splitlines()) > 1 else out}")
++                if rc != 0:
++                    failed.append((source, address))
++                rc, out = in_pod(source, f"curl -s -m 5 http://{bracket(address)}:8080/ip")
++                results.append(rc == 0)
++                say(key, f"pod {source_node} -> pod {target_node} {family} http /ip: rc={rc}: {' '.join(out.split())}")
++    for family, v6 in (("v4", False), ("v6", True)):
++        attribute(wire, key, f"pod to pod {family}", 1000, v6)
++    non_wg = [r for r in wire.records if r["label"] != "WireGuard UDP/51871"]
++    strangers = [r for r in wire.records if off_contract(r)]
++    say(key, f"every test worked: {all(results)} ({sum(results)}/{len(results)}); packets on gw that are not WireGuard: {len(non_wg)} (their kinds: {dict(collections.Counter(r['label'] for r in non_wg))}); packets with a pod or IPv6 address: {len(strangers)}; spoof counters: {wire.delta}")
++    source = pod("sh", "n2")
++    target = pod("web", "n3")
++    for failure in failed[:1]:
++        drops_during(key, *failure)
++    rc, out = in_pod(source, "ip -o link show eth0")
++    mtu = int(re.search(r"mtu (\d+)", out).group(1))
++    say(key, f"pod link MTU: {mtu} (underlay {CFG['underlayMtu']}); pod link: {out}")
++    show(key, M["n2"], f"nsenter --net={netns('n2', source['name'])} sh -c 'ip route; ip -6 route'; ip -o link show cilium_wg0 | cut -c1-80; {AGENT} status --verbose | grep -i -E 'mtu|Encryption|Routing'")
++    for family, overhead in (("v4", 28), ("v6", 48)):
++        size = largest(source, target[family])
++        say(key, f"do-not-fragment {family}: the largest echo that passes pod to pod has {size} data bytes, a packet of {size + overhead if size else None} bytes (pod link MTU {mtu})")
++        if size:
++            rc, out = in_pod(source, f"ping -M do -c 1 -W 1 -s {size + 1} {target[family]}")
++            say(key, f"do-not-fragment {family}: one byte more: rc={rc}: {' / '.join(out.splitlines()[:3])}")
++
++
++# --- P2 -----------------------------------------------------------------------
++
++
++def p2_round(tag):
++    key = f"P2-{tag}"
++    source = pod("sh", "n2")
++    web3 = pod("web", "n3")
++    web1 = pod("web", "n1")
++    sh3 = pod("sh", "n3")
++    hostsh = pod("hostsh", "n2")
++    code = "-o /dev/null -w '%{http_code}'"
++
++    def test(what, result):
++        rc, out = result
++        lines = out.splitlines()
++        say(key, f"TEST {what}: rc={rc}: {' '.join((lines[-2] + ' ' + lines[-1]).split()) if len(lines) > 1 else out}")
++
++    with Wire(key) as wire:
++        test("pod n2 -> node n3, ICMP size 600", in_pod(source, f"ping -c 3 -W 2 -s 600 {NODE_IP['n3']}"))
++        test("pod n2 -> node n1, ICMP size 620", in_pod(source, f"ping -c 3 -W 2 -s 620 {NODE_IP['n1']}"))
++        test("pod n2 -> kubelet of n3 tcp/10250", in_pod(source, f"curl -sk -m 4 {code} https://{NODE_IP['n3']}:10250/healthz"))
++        test("pod n2 -> API on n1's node address tcp/6443", in_pod(source, f"curl -sk -m 4 {code} https://{NODE_IP['n1']}:6443/version"))
++        test("pod n2 -> API by its ClusterIP 10.42.0.1:443", in_pod(source, f"curl -sk -m 4 {code} https://10.42.0.1:443/version"))
++        test("node n2 -> pod on n3, ICMP size 640", run(n2, f"ping -c 3 -W 2 -s 640 {web3['v4']}"))
++        test("node n2 -> pod on n3, http /ip (the pod prints the source it saw)", run(n2, f"curl -s -m 4 http://{web3['v4']}:8080/ip"))
++        test("node n2 -> pod on n1, ICMP size 660", run(n2, f"ping -c 3 -W 2 -s 660 {web1['v4']}"))
++        test("node n1 -> pod on n3, ICMP size 680", run(n1, f"ping -c 3 -W 2 -s 680 {web3['v4']}"))
++        test("node n1 -> pod on n3, http /ip", run(n1, f"curl -s -m 4 http://{web3['v4']}:8080/ip"))
++        test("hostNetwork pod on n2 -> pod on n3, http /ip (kubectl exec)", kube(f"exec {hostsh['name']} -- wget -qO- -T 4 http://{web3['v4']}:8080/ip", 20))
++        test("node n2 -> node n3, ICMP size 700", run(n2, f"ping -c 3 -W 2 -s 700 {NODE_IP['n3']}"))
++        test("node n2 -> node n1, ICMP size 720", run(n2, f"ping -c 3 -W 2 -s 720 {NODE_IP['n1']}"))
++        test("kubectl exec into a pod on n3 (API on n1 -> kubelet n3:10250)", kube(f"exec {sh3['name']} -- echo exec-ok", 20))
++        test("kubectl logs of a pod on n3", kube(f"logs {web3['name']} --tail=1", 20))
++        test("kubectl get nodes (kubelets report to the API)", kube("get nodes --no-headers"))
++        time.sleep(12)
++    for what, size in (
++        ("pod n2 -> node n3", 600),
++        ("pod n2 -> node n1", 620),
++        ("node n2 -> pod n3", 640),
++        ("node n2 -> pod n1", 660),
++        ("node n1 -> pod n3", 680),
++        ("node n2 -> node n3", 700),
++        ("node n2 -> node n1", 720),
++    ):
++        attribute(wire, key, what, size)
++    for port, what in ((6443, "API tcp/6443"), (10250, "kubelet tcp/10250"), (4240, "cilium-health tcp/4240")):
++        flows = collections.Counter(f"{named(r['src'])}>{named(r['dst'])}" for r in wire.records if r["label"] == f"TCP/{port}")
++        say(key, f"clear {what} packets on the wire: {dict(flows)}")
++    wire_state(key, ["n1", "n2"])
++    show(key, n2, f"{AGENT} status | grep -E -i 'encryption|masquerading|routing'")
++
++
++def p2():
++    say("P2", "round A: nodeEncryption off; a pod keeps its own address toward 10.0.0.0/8 (the nodes too)")
++    p2_round("A")
++    say("P2", "round B: nodeEncryption off; a pod keeps its own address toward pods only, so it is masqueraded toward a node")
++    n1.succeed(f"{K} apply -f /etc/probe/masq-b.json >/dev/null")
++    restart_agents("P2-B")
++    show("P2-B", n2, f"{AGENT} bpf ipmasq list")
++    p2_round("B")
++    say("P2", "round C: encryption.nodeEncryption=true; masquerade as in round A")
++    n1.succeed(f"{K} apply -f /etc/probe/masq-a.json >/dev/null")
++    apply_cilium("P2-C", "nodeenc")
++    show("P2-C", n2, f"{AGENT} bpf ipmasq list")
++    p2_round("C")
++    say("P2", "round E: nodeEncryption=true on EVERY node (no control-plane exception: node-encryption-opt-out-labels matches no node); masquerade as in round A")
++    apply_cilium("P2-E", "nodeenc-all")
++    show("P2-E", n1, f"{K} -n kube-system get cm cilium-config -o json | jq -r '.data | to_entries[] | select(.key | test(\"encrypt|opt-out\")) | \"\\(.key) = \\(.value)\"'")
++    p2_round("E")
++    say("P2", "the cluster stays in the state of round E for the phases that follow")
++    show("P2", n1, f"{K} get nodes -o wide; {K} -n kube-system get pods -o wide")
++
++
++# --- P3 -----------------------------------------------------------------------
++
++
++def p3():
++    key = "P3"
++    show(key, n2, "wg show cilium_wg0 endpoints; wg show cilium_wg0 allowed-ips")
++    started = time.time()
++    n4.start()
++    n4.wait_for_unit("underlay.service")
++    booted = time.time()
++    say(key, f"n4 started with the join token only; its shell answers after {booted - started:.0f} s")
++    if STATE["fallback_v6"]:
++        n4.execute("ip -6 addr add fd00:10::5/128 dev eth1 nodad")
++    marks = {}
++    checks = {
++        "k3s agent active on n4": lambda: run(n4, "systemctl is-active k3s")[0] == 0,
++        "node n4 Ready": lambda: "True" in kube("get node n4 -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'")[1],
++        "CiliumNode n4 has pod blocks of both families": lambda: len(kube("get ciliumnode n4 -o jsonpath='{.spec.ipam.pools.allocated[*].cidrs[*]}'")[1].split()) >= 2,
++        "n2 lists n4 as a WireGuard peer (endpoint 10.0.0.5)": lambda: NODE_IP["n4"] in run(n2, "wg show cilium_wg0 endpoints")[1],
++        "n1 lists n4 as a WireGuard peer": lambda: NODE_IP["n4"] in run(n1, "wg show cilium_wg0 endpoints")[1],
++        "n3 lists n4 as a WireGuard peer": lambda: NODE_IP["n4"] in run(n3, "wg show cilium_wg0 endpoints")[1],
++        "n4 lists 3 WireGuard peers": lambda: run(n4, "wg show cilium_wg0 peers | wc -l")[1].strip() == "3",
++        "pods web and sh run on n4": lambda: kube("get pods -o wide --field-selector spec.nodeName=n4,status.phase=Running --no-headers | grep -c -E '^(web|sh)-'")[1].strip() == "2",
++    }
++    while time.time() - started < 420 and len(marks) < len(checks):
++        for name, check in checks.items():
++            if name not in marks and check():
++                marks[name] = time.time()
++                say(key, f"{name}: {marks[name] - started:.0f} s after the VM start, {marks[name] - booted:.0f} s after its shell answered")
++        time.sleep(2)
++    for name in checks:
++        if name not in marks:
++            say(key, f"{name}: NOT reached in 420 s")
++    STATE["live"] = ["n1", "n2", "n3", "n4"]
++    show(key, n1, f"{K} get nodes -o wide; {K} get ciliumnode n4 -o json | jq -c '{{addresses: .spec.addresses, pools: .spec.ipam.pools}}'")
++    if "node n4 Ready" not in marks:
++        show(key, n4, "systemctl status k3s --no-pager | head -n 20; journalctl -u k3s --no-pager | tail -n 30")
++        return
++    wire_state(key, ["n2", "n4"])
++    source = pod("sh", "n4")
++    target = pod("web", "n2")
++    back = pod("web", "n4")
++    reverse = pod("sh", "n2")
++    with Wire(key) as wire:
++        for family in ("v4", "v6"):
++            rc, out = in_pod(source, f"ping -c 3 -W 2 -s 1000 {target[family]}")
++            say(key, f"pod n4 ({source[family]}) -> pod n2 ({target[family]}) ping: rc={rc}: {out.splitlines()[-2] if len(out.splitlines()) > 1 else out}")
++            rc, out = in_pod(source, f"curl -s -m 5 http://{bracket(target[family])}:8080/ip")
++            say(key, f"pod n4 -> pod n2 {family} http /ip: rc={rc}: {' '.join(out.split())}")
++            rc, out = in_pod(reverse, f"ping -c 3 -W 2 -s 1000 {back[family]}")
++            say(key, f"pod n2 -> pod n4 ({back[family]}) ping: rc={rc}: {out.splitlines()[-2] if len(out.splitlines()) > 1 else out}")
++    attribute(wire, key, "pod n4 <-> pod n2 v4", 1000)
++    attribute(wire, key, "pod n4 <-> pod n2 v6", 1000, True)
++
++
++# --- P4 -----------------------------------------------------------------------
++
++
++def wg_errors(machine):
++    """cilium_wg0 receive counters: packets, errors, frame errors (what
++    WireGuard counts when a peer sends a source outside its allowed-ips)."""
++    _, out = run(machine, "ip -s -s link show cilium_wg0")
++    lines = out.splitlines()
++    try:
++        rx = lines[[i for i, line in enumerate(lines) if "RX:" in line][0] + 1].split()
++        errors = lines[[i for i, line in enumerate(lines) if "RX errors" in line][0] + 1].split()
++        return f"rx packets {rx[1]}, rx errors {rx[2]}, rx frame errors {errors[2]}"
++    except Exception:
++        return " ".join(out.split())
++
++
++def forge_case(key, what, link, source, destination, sink_pod, mac=None):
++    """n2 sends 3 UDP packets; a socket in the pod on n1 says what came."""
++    unit = "sink" + str(int(time.time() * 1000) % 100000000)
++    path = netns(sink_pod["node"], sink_pod["name"])
++    n1.succeed(f"systemd-run --quiet --unit {unit} -p StandardOutput=file:/tmp/{unit}.txt nsenter --net={path} $(readlink -f $(command -v python3)) /etc/probe/sink.py 6; sleep 1.5")
++    before = counters()
++    rx_before = wg_errors(n1)
++    rc, out = run(n2, f"python3 /etc/probe/forge.py {link} {source} {destination} 3 {mac or ''}")
++    time.sleep(6.5)
++    _, got = run(n1, f"cat /tmp/{unit}.txt")
++    received = [line for line in got.splitlines() if line.startswith("RECEIVED")]
++    after = counters()
++    delta = {name: after[name] - before[name] for name in after if after[name] != before[name]}
++    say(key, f"CASE {what}: link {link}, source {source}, destination {destination}: sender says '{out}'; the pod's socket received {len(received)} of 3 {received[:1]}; gw drop counters {delta}")
++    rx_after = wg_errors(n1)
++    say(key, f"  n1 cilium_wg0 before: {rx_before}; after: {rx_after}")
++    return len(received)
++
++
++def p4():
++    key = "P4"
++    target = pod("web", "n1")
++    own = pod("sh", "n2")
++    victim = pod("web", "n3")
++    _, neighbour = run(n2, f"ip neigh show {GW} dev eth1")
++    mac = re.search(r"lladdr (\S+)", neighbour).group(1)
++    blocks = kube("get ciliumnodes -o json | jq -c '.items[] | {name: .metadata.name, pools: .spec.ipam.pools.allocated}'")[1]
++    say(key, f"target: pod web on n1 {target['v4']} {target['v6']}; n2's own pod {own['v4']} {own['v6']}; n3's pod {victim['v4']} {victim['v6']}; gw MAC {mac}")
++    block(blocks)
++    show(key, n1, "wg show cilium_wg0 allowed-ips")
++    show(key, n2, "tc filter show dev cilium_wg0 egress 2>&1 | head -n 6; ip -d link show cilium_wg0 | head -n 4")
++    for family in ("v4", "v6"):
++        forge_case(key, f"CONTROL {family}: through cilium_wg0 with n2's own pod address", "cilium_wg0", own[family], target[family], target)
++        forge_case(key, f"FORGED {family}: through cilium_wg0 with the address of a pod on n3", "cilium_wg0", victim[family], target[family], target)
++        unused = re.sub(r"[0-9a-f]+$", "250", victim[family]) if family == "v4" else victim[family].rsplit(":", 1)[0] + ":fffe"
++        forge_case(key, f"FORGED {family}: through cilium_wg0 with an unused address of n3's pod block", "cilium_wg0", unused, target[family], target)
++    forge_case(key, "FORGED v4: through cilium_wg0 with n3's node address", "cilium_wg0", NODE_IP["n3"], target["v4"], target)
++    forge_case(key, "CONTROL v4: through cilium_wg0 with n2's node address", "cilium_wg0", NODE_IP["n2"], target["v4"], target)
++    forge_case(key, "UNDERLAY v4: on eth1 with the address of a pod on n3", "eth1", victim["v4"], target["v4"], target, mac)
++    forge_case(key, "UNDERLAY v4: on eth1 with n2's own pod address", "eth1", own["v4"], target["v4"], target, mac)
++    forge_case(key, "UNDERLAY v6: on eth1 with the address of a pod on n3", "eth1", victim["v6"], target["v6"], target, mac)
++    forge_case(key, "UNDERLAY v4: on eth1 with n3's node address, to n1's node address", "eth1", NODE_IP["n3"], NODE_IP["n1"], target, mac)
++    show(key, n1, "ip -s link show cilium_wg0; dmesg | grep -i wireguard | tail -n 5")
++
++
++def p4x():
++    """Last phase (it harms the cluster): can n2 widen what the others
++    accept from it, with the rights its own agent has?"""
++    key = "P4x"
++    target = pod("web", "n1")
++    victim = pod("web", "n3")
++    account = "system:serviceaccount:kube-system:cilium"
++    for verb in ("update", "patch"):
++        rc, out = kube(f"auth can-i {verb} ciliumnodes --as={account} 2>/dev/null")
++        say(key, f"kubectl auth can-i {verb} ciliumnodes as the agent's service account: {out}")
++    rc, out = kube(f"auth can-i update ciliumnodes/n3 --as={account} 2>/dev/null")
++    say(key, f"... and another node's object (ciliumnodes/n3): {out}")
++    show(key, n1, f"{K} get clusterrole cilium -o json | jq -c '.rules[] | select(.resources | index(\"ciliumnodes\"))'")
++    show(key, n1, "wg show cilium_wg0 allowed-ips")
++    current = kjson("get ciliumnode n2")
++    pools = current["spec"]["ipam"]["pools"]["allocated"]
++    for entry in pools:
++        entry["cidrs"] = entry["cidrs"] + [victim["v4"] + "/32"]
++    for field in ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"):
++        current["metadata"].pop(field, None)
++    n1.succeed(f"cat > /tmp/ciliumnode-n2.json <<'EOF'\n{json.dumps(current)}\nEOF")
++    rc, out = kube(f"replace --as={account} -f /tmp/ciliumnode-n2.json")
++    say(key, f"as the agent's account, update CiliumNode n2: add {victim['v4']}/32 (a pod of n3) to its allocated blocks: rc={rc}: {out}")
++    for wait in (3, 10, 20):
++        time.sleep(wait if wait == 3 else wait - 3)
++        rc, out = run(n1, "wg show cilium_wg0 allowed-ips")
++        claimed = [line for line in out.splitlines() if victim["v4"] + "/32" in line]
++        say(key, f"+{wait} s: n1's allowed-ips lines that hold {victim['v4']}/32: {claimed}")
++    show(key, n1, f"wg show cilium_wg0 allowed-ips; {K} get ciliumnode n2 -o json | jq -c '.spec.ipam.pools'")
++    forge_case(key, "FORGED v4 after the CiliumNode edit: through cilium_wg0 with the address of a pod on n3", "cilium_wg0", victim["v4"], target["v4"], target)
++    source = pod("sh", "n1")
++    rc, out = in_pod(source, f"ping -c 3 -W 2 {victim['v4']}")
++    say(key, f"after the edit, pod n1 -> the real pod on n3: rc={rc}: {out.splitlines()[-2] if len(out.splitlines()) > 1 else out}")
++
++
++# --- P5 -----------------------------------------------------------------------
++
++
++def lb_state(key):
++    for name in ("n2", "n3"):
++        show(key, M[name], f"{AGENT} status --verbose | grep -E -A14 'KubeProxyReplacement Details'")
++        show(key, M[name], "ip -d link show eth1 | grep -E 'eth1|xdp|prog'; bpftool net show dev eth1 2>&1 | head -n 12")
++    show(key, n1, f"{K} -n kube-system get pods -l k8s-app=cilium -o wide")
++
++
++def call(key, what, url, extra=""):
++    rc, out = run(outside, f"curl -s -m 5 {extra} {url}", 15)
++    say(key, f"CALL {what}: curl {url}: rc={rc}: {' '.join(out.split())[:200]}")
++    return rc == 0
++
++
++def p5_round(tag):
++    key = f"P5-{tag}"
++    lb_state(key)
++    backend = pod("only3", "n3")
++    say(key, f"backend: pod only3 on n3 {backend['v4']}; NodePort 30080 (externalTrafficPolicy Cluster), 30081 (Local)")
++    post = "-o /dev/null -w 'http=%{http_code}' -X POST --data-binary @/tmp/blob"
++    with Wire(key) as wire:
++        for attempt in (1, 2, 3):
++            call(key, f"outside -> n2:30080 (Cluster; backend on n3) /ip #{attempt}", f"http://{NODE_IP['n2']}:30080/ip")
++        call(key, "outside -> n2:30080 POST of 3000 bytes", f"http://{NODE_IP['n2']}:30080/post", post)
++        call(key, "outside -> n1:30080 (Cluster; backend on n3) /ip", f"http://{NODE_IP['n1']}:30080/ip")
++        call(key, "outside -> n3:30080 (Cluster; backend local) /ip", f"http://{NODE_IP['n3']}:30080/ip")
++        call(key, "outside -> n3:30081 (Local; backend local) /ip", f"http://{NODE_IP['n3']}:30081/ip")
++        call(key, "outside -> n3:30081 POST of 3000 bytes", f"http://{NODE_IP['n3']}:30081/post", post)
++        call(key, "outside -> n2:30081 (Local; no backend on n2) /ip", f"http://{NODE_IP['n2']}:30081/ip")
++    big = collections.Counter(f"{named(r['src'])}>{named(r['dst'])} {r['label']}" for r in wire.records if (r["length"] or 0) >= 1200)
++    say(key, f"packets of 1200 bytes or more (the POST bodies): {dict(big)}")
++    show(key, n2, f"{AGENT} bpf lb list 2>&1 | grep -E '30080|30081' | head -n 12")
++    show(key, n2, "cat /sys/kernel/tracing/events/xdp/enable 2>/dev/null; ip -s link show eth1 | head -n 8")
++
++
++def p5():
++    run(outside, "head -c 3000 /dev/zero | tr '\\0' 'x' > /tmp/blob")
++    say("P5", "round 1 (control): no XDP, SNAT")
++    p5_round("noxdp-snat")
++    say("P5", "round 2: loadBalancer.acceleration=native, SNAT")
++    ok = apply_cilium("P5-native", "xdp-native-snat", 180)
++    for name in ("n2", "n3"):
++        agent_log("P5-native", name, "XDP|xdp|acceler|level=fatal|level=error")
++    mode = "native"
++    if not ok:
++        show("P5-native", n1, f"{K} -n kube-system get pods -l k8s-app=cilium -o wide")
++        say("P5", "native did not come up: trying best-effort")
++        ok = apply_cilium("P5-best", "xdp-best-snat", 180)
++        for name in ("n2", "n3"):
++            agent_log("P5-best", name, "XDP|xdp|acceler|level=fatal|level=error")
++        mode = "best"
++    p5_round(f"xdp-{mode}-snat")
++    say("P5", f"round 3: acceleration={mode}, DSR (dispatch opt)")
++    apply_cilium(f"P5-xdp-{mode}-dsr", f"xdp-{mode}-dsr", 180)
++    for name in ("n2", "n3"):
++        agent_log(f"P5-xdp-{mode}-dsr", name, "XDP|xdp|DSR|dsr|level=fatal|level=error")
++    p5_round(f"xdp-{mode}-dsr")
++    say("P5", "round 4: no XDP, DSR (dispatch opt)")
++    apply_cilium("P5-noxdp-dsr", "dsr", 180)
++    agent_log("P5-noxdp-dsr", "n2", "DSR|dsr|level=fatal|level=error")
++    p5_round("noxdp-dsr")
++    say("P5", "back to the base: no XDP, SNAT")
++    apply_cilium("P5", "base", 180)
++
++
++# --- P6 -----------------------------------------------------------------------
++
++
++def p6():
++    key = "P6"
++    pool = CFG["lbPool"]
++    gw.succeed(f"nft add element inet underlay known_dst '{{ {pool} }}'")
++    rc, out = kube("apply -f /etc/probe/bgp-v2.json")
++    say(key, f"applied the pool, the BGP objects (cilium.io/v2) and two LoadBalancer Services: rc={rc}")
++    block(out)
++    if rc != 0:
++        rc, out = kube("apply -f /etc/probe/bgp-v2alpha1.json")
++        say(key, f"again with cilium.io/v2alpha1: rc={rc}")
++        block(out)
++    started = time.time()
++    established = 0
++    while time.time() - started < 120:
++        rc, out = run(gw, "vtysh -c 'show bgp ipv4 unicast summary json'")
++        try:
++            peers = json.loads(out)["peers"]
++            established = sum(1 for peer in peers.values() if peer.get("state") == "Established")
++        except Exception:
++            established = 0
++        if established >= 3 and "203.0.113" in run(gw, "ip route")[1]:
++            break
++        time.sleep(3)
++    say(key, f"gw (FRR, AS 64512): {established} sessions Established after {time.time() - started:.0f} s")
++    show(key, gw, "vtysh -c 'show bgp ipv4 unicast summary' -c 'show bgp ipv4 unicast'; ip route")
++    show(key, n1, f"{K} get svc lb-local lb-cluster -o wide; {K} get ciliumloadbalancerippools; {K} get ciliumbgpnodeconfigs 2>&1")
++    show(key, n3, f"{AGENT} bgp peers; {AGENT} bgp routes advertised ipv4 unicast")
++    show(key, n2, f"{AGENT} bgp peers; {AGENT} bgp routes advertised ipv4 unicast; {AGENT} encrypt status")
++    local = kube("get svc lb-local -o jsonpath='{.status.loadBalancer.ingress[0].ip}'")[1]
++    cluster = kube("get svc lb-cluster -o jsonpath='{.status.loadBalancer.ingress[0].ip}'")[1]
++    say(key, f"LB-IPAM addresses: lb-local (externalTrafficPolicy Local) {local}; lb-cluster (Cluster) {cluster}")
++    if not local or not cluster:
++        return
++
++    def round(tag):
++        with Wire(f"{key}-{tag}") as wire:
++            for attempt in (1, 2):
++                call(f"{key}-{tag}", f"outside -> lb-local {local} /ip #{attempt}", f"http://{local}/ip")
++            for attempt in (1, 2, 3, 4):
++                call(f"{key}-{tag}", f"outside -> lb-cluster {cluster} /ip #{attempt}", f"http://{cluster}/ip")
++            call(f"{key}-{tag}", "outside -> lb-cluster POST of 3000 bytes", f"http://{cluster}/post", "-o /dev/null -w 'http=%{http_code}' -X POST --data-binary @/tmp/blob")
++        big = collections.Counter(f"{named(r['src'])}>{named(r['dst'])} {r['label']}" for r in wire.records if (r["length"] or 0) >= 1200)
++        say(f"{key}-{tag}", f"packets of 1200 bytes or more (the POST body): {dict(big)}")
++
++    say(key, "round strict: gw accepts from a node only the node's own address")
++    round("strict")
++    gw.succeed(f"nft add element inet underlay routed_src '{{ {pool} }}'")
++    say(key, f"round routed: gw also accepts {pool} as a source from every node (a provider that knows the route)")
++    round("routed")
++    gw.succeed(f"ip route replace {cluster}/32 via {NODE_IP['n2']} dev eth2 onlink metric 1")
++    say(key, f"round via-n2: as before, and gw sends {cluster} (lb-cluster) to n2 only (a static route above the BGP ones), so every call needs the leg n2 -> n3")
++    show(key, gw, f"ip route get {cluster}")
++    round("via-n2")
++
++
++# --- the run ------------------------------------------------------------------
++
++phase("SETUP", setup)
++if not agents_ready(3):
++    raise Exception("the cluster did not come up: nothing to probe")
++if PART == "p1":
++    phase("P1", p1)
++
++    def add_route():
++        key = "P1-route"
++        for name in STATE["live"]:
++            mac = re.search(r"lladdr (\S+)", run(M[name], f"ip neigh show {GW} dev eth1")[1]).group(1)
++            M[name].succeed(f"ip -6 neigh replace fe80::1 lladdr {mac} dev eth1 nud permanent; ip -6 route replace default via fe80::1 dev eth1")
++        say(key, "gave every node an IPv6 default route on eth1: next hop fe80::1 with a permanent neighbour entry (gw's MAC); gw has no such address and forwards no IPv6")
++        show(key, n2, "ip -6 route; ip -6 neigh show dev eth1")
++
++    phase("P1-route", add_route)
++    phase("P1b", lambda: p1(key="P1b"))
++elif PART == "wire":
++    phase("P1", p1)
++    phase("P2", p2)
++    phase("P3", p3)
++    phase("P4", p4)
++    phase("P4x", p4x)
++else:
++    phase("P1", lambda: p1(full=False))
++    phase("P5", p5)
++    phase("P6", p6)
++show("END", n1, f"{K} get nodes -o wide; {K} -n kube-system get pods -o wide")
++say("END", f"gw drop counters, whole run: {counters()}")
++print("PROBE_CILIUM_WG_OK")
