@@ -90,6 +90,10 @@
       "DP-K22" = ["F01" "F02" "F03" "F04" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
       "DP-F24" = ["F33"];
     };
+    "services/attic/tests/vm/default.nix" = {
+      "D121" = ["AT01" "AT02" "AT03" "AT04" "AT10"];
+      "D122" = ["AT05" "AT06" "AT07" "AT08" "AT09"];
+    };
     "services/headscale/tests/vm/default.nix" = {
       "D102" = ["HS01" "HS02" "HS03" "HS04" "HS05" "HS06" "HS07" "HS08"];
     };

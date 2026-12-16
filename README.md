@@ -31,6 +31,10 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
   floating address to a healthy edge border (`specs/floating-ip.md`)
 - [monitoring](services/monitoring/README.md): a metrics server and its
   targets, fabric-wide (`specs/host-services.md`)
+- [headscale](services/headscale/README.md): self-hosted Tailscale, subnet
+  routers into guard groups and the CI tag (`specs/headscale.md`, D102, D121)
+- [attic](services/attic/README.md): a Nix binary cache on the tailnet only,
+  for CI and the fleet (`specs/attic.md`, D122)
 - [host-tuning](services/host-tuning/README.md): sysctls, IRQs, governor
   and per-link tuning per machine (`specs/host-tuning.md`, D101)
 - [kube-cluster](lib/kube-cluster/README.md): private distro-neutral implementation shared by k3s and RKE2

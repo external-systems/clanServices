@@ -13,15 +13,19 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `acceptDns` | boolean | `true` | Use MagicDNS (Tailscale manages the resolver). |
 | `acceptRoutes` | boolean | `false` | Use the subnet routes other nodes advertise. |
 | `advertiseRoutes` | list of string | `[ ]` | Prefixes this machine routes into: a subnet router. The generated policy approves them for nodes of the instance's user. |
-| `authKeyFile` | null or string | `null` | File holding the pre-auth key. null: the instance's shared clan var headscale-<instance>-authkey (prompted once). |
+| `authKeyFile` | null or string | `null` | File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once). |
 | `forwardTo` | list of string | `[ ]` | Guard groups (lib/guards) the routed traffic may enter: one forward pair tailscale -> group each. Nothing else is forwarded. |
 | `loginServer` | null or string | `null` | URL to log in to. null: the instance's server's serverUrl; required in a client-only instance. |
+| `tags` | `list of string matching the pattern tag:[a-z0-9-]+` | `[ ]` | Tags the node carries. Headscale takes a node's tags from its pre-auth key only (it refuses `--advertise-tags` with a key): on the instance's server the key it makes carries them; elsewhere make the key with `--tags`. A tagged node belongs to no user; the generated policy lets the tags of the instance's clients reach every node. |
 
 ## Role `server` { #role-server }
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `baseDomain` | string | **required** | MagicDNS domain: clients are <machine>.<baseDomain>. Must not be the server's host or a parent of it. |
+| `ci.enable` | boolean | `true` | Offer a CI tag in the generated policy: nodes that join with a key tagged `ci.tag` (GitHub Actions runners) reach `ci.reach` and nothing else. |
+| `ci.reach` | `list of string matching the pattern tag:[a-z0-9-]+:([0-9]+\|\*)` | `[ "tag:cache:8080" ]` | Policy destinations (`tag:<name>:<port>`) CI nodes may reach. Default: the attic service's port on nodes tagged `tag:cache`. |
+| `ci.tag` | `string matching the pattern tag:[a-z0-9-]+` | `"tag:ci"` | The tag of CI nodes. Their pre-auth key carries it (`headscale preauthkeys create --tags`). |
 | `derp.enable` | boolean | `true` | Run Headscale's own DERP relay and STUN. |
 | `derp.stunPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `3478` | STUN port (UDP). |
 | `derp.tailscaleRelays` | boolean | `false` | Also offer Tailscale's public DERP relays (fetched from controlplane.tailscale.com). |
@@ -30,7 +34,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `extraRecords.*.type` | one of "A", "AAAA" | **required** | Record type. |
 | `extraRecords.*.value` | string | **required** | The address. |
 | `nameservers` | list of string | `[ "1.1.1.1" "1.0.0.1" "2606:4700:4700::1111" "2606:4700:4700::1001" ]` | Resolvers handed to clients for everything outside MagicDNS. |
-| `policy` | null or (attribute set of anything) | `null` | The whole Headscale policy (HuJSON as attrs). null: every node reaches every node, and routes the instance's clients advertise are approved for nodes of the instance's user. |
+| `policy` | null or (attribute set of anything) | `null` | The whole Headscale policy (HuJSON as attrs). null: the generated one (specs/headscale.md §5): the instance's users and tagged clients reach every node, CI nodes reach `ci.reach` only, and routes the instance's clients advertise are approved for them. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | Port Headscale itself listens on (TLS, both families). |
 | `serverUrl` | `string matching the pattern https://[^/:]+(:[0-9]+)?` | **required** | The URL clients log in to. Its host is the Let's Encrypt hostname in `letsencrypt` mode. |
 | `tls.certFile` | null or string | `null` | files: the certificate chain (PEM). |

@@ -41,11 +41,19 @@ inventory.instances.tailnet = {
   from `tailscale0` only into the `forwardTo` groups.
 - **DNS:** MagicDNS names every node `<machine>.<baseDomain>`;
   `extraRecords` name fabric-only services.
+- **The server joins too:** a client role on the server's own machine
+  needs no var; the server makes a one-hour, single-use key at boot.
+- **Tags and CI (D121):** `tags` tags a node (through its pre-auth key) (`tag:cache` on the
+  [attic](attic.md) server). The generated policy has a CI tag on by
+  default: a GitHub runner that joins with an ephemeral key tagged
+  `tag:ci` reaches `ci.reach` (`tag:cache:8080`) and nothing else. Users
+  and tagged clients reach every node.
 
 ## Proof
 
 VM suite `headscale` (`vm-test headscale --remote`): TLS served by
 Headscale itself, a wrong key stays out, the tailnet in both families,
 routes approved by the policy alone, forwarding only into the named
-group, MagicDNS. Let's Encrypt and real NAT traversal are the
+group, MagicDNS. Suite `attic`: the server's own join, the CI tag reaches the
+cache port and nothing else, an ephemeral CI node leaves. Let's Encrypt and real NAT traversal are the
 consumer's field checks.
