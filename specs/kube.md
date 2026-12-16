@@ -244,7 +244,9 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
   front never hides the sender. One VIP is never advertised by two
   clusters.
 - The floating-address mover is its own service
-  (`specs/floating-ip.md`). There is no cloud controller (contract §6.1).
+  (`specs/floating-ip.md`). There is no cloud controller (contract §6.1;
+  planned, D115: a provider's one may run with only its node lifecycle
+  controller, which touches no address, route or Service).
 - Removed in part 2: Node IPAM, the per-machine pools of node addresses,
   `poolBlocks`, the deliveries `node-fate-bound` and `external-class`,
   the pool option `serviceSelector`.
@@ -305,6 +307,13 @@ Status: `proven` by `<distro>-v6only`, `<distro>-ha`, `<distro>-hostile`.
   `verifyhost`. The certificate is one per cluster, shared by every
   node (the shared generator `kube-haproxy-<instance>`, CN
   `haproxy-healthcheck`); it only reads `/readyz`.
+- Planned (D117, owner 2026-12-16; not built): the API server allows
+  anonymous requests on `/readyz`, `/livez` and `/healthz` only. A
+  front then checks `/readyz` with no client certificate and still
+  verifies the server's certificate and name. The shared certificate
+  goes away once a suite proves it on both distros, RKE2's CIS profile
+  included. Fallback: no credentials, `401` counts as alive. Why: an
+  elastic node has no clan vars (`specs/elastic-leaves.md` §4).
 - Ports: `7442 + cilium.id` for the API; `+1000` for the rke2
   supervisor front on a server; 9345 for the supervisor front on an
   rke2 agent.

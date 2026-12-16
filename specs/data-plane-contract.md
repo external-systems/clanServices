@@ -153,6 +153,16 @@ provider cloud controller manager (CCM). What the owner wants from a
 cloud is its CSI driver (volumes), which is day-2 and runs without a
 CCM. There is no `cloudController` option.
 
+Planned change (owner, 2026-12-16; D115): a cluster may run its
+provider's cloud controller with one controller on, the node lifecycle
+controller. It deletes the Node object of a server that is gone. The
+node, route and Service controllers stay off: Cilium and FRR still own
+routes and LoadBalancer Services, and node addresses stay the fabric
+loopbacks. The kubelet sets its own provider id and still never runs
+with `cloud-provider=external`, so DP-K16's clause stays; its proof K90
+(no cloud controller pod) changes when this is built. Unverified until
+phase 3. Until then this section describes every cluster.
+
 | Id | Clause | Owner | Mechanism | Status | Proof it needs |
 | --- | --- | --- | --- | --- | --- |
 | DP-K16 | No node waits for a cloud controller: the kubelet never runs with `cloud-provider=external`, and no node keeps a cloud startup taint. | kube | Both distros set `disable-cloud-controller` (rke2 too, D90) and pass the kubelet's `node-ip` themselves; no option sets a kubelet cloud flag. | `built`: no code sets a kubelet cloud flag and the flag allowlist refuses `cloud-provider` (nix-unit `test_noCloudController`, `test_distroRunsNoPackagedAddon`). The probe of 2026-12-05 found rke2's own cloud controller and `--cloud-provider=external`; a probe boot of `rke2-single` with the fix shows neither | `<distro>-single` K90 (no cloud-controller-manager pod), K91 (the kubelet runs without `--cloud-provider`; control: its `--node-ip` is read), K92 (no `node.cloudprovider.kubernetes.io/` taint; control: a probe taint is seen); nix-unit (`kubelet.args.cloud-provider` refused). |
@@ -180,7 +190,8 @@ machine per provider:
 - AWS: the metadata hop limit lets the driver's pods reach it.
 
 Stated cost of no CCM: the Node object of a deleted VM stays until an
-operator removes it; no instance-type labels.
+operator removes it; no instance-type labels. D115 removes the first
+cost where a cloud controller runs.
 
 ## 7. Routers and translators
 
@@ -304,7 +315,7 @@ are `specs/review-2026-12-01.md` (O1 to O5) and `specs/part2-plan.md`
 | remote-builder (P6) | Untrusted by default, the CI key off, an own sshd. No old behaviour is kept. |
 | The helm controller (P7) | Used in no cluster (DP-K15). |
 
-Direction of 2026-12-15 (owner; `specs/decisions.md` D105 to D114,
+Direction of 2026-12-15 (owner; `specs/decisions.md` D105 to D117,
 `specs/elastic-leaves.md`). Every promise above stays; mechanisms change
 for elastic leaves; no clause changes until a VM proves the proposal.
 
@@ -314,7 +325,9 @@ for elastic leaves; no clause changes until a VM proves the proposal.
 | Clusters | One per site, joined by the ClusterMesh; Services local by default (D106). |
 | Underlays | The provider's private network inside a site, public IPv6 between sites; a public IPv6 on every node, IPv4 only on edge nodes (D107, D108). |
 | Autoscaled nodes | Elastic leaves that join with the agent token; Karpenter is the target (D109 to D112). New stated limits: L13 to L15. |
-| Cloud controller | Open again for a Hetzner cluster with Karpenter (D112). §6.1 and DP-K16 stand until phase 3 decides. |
+| Cloud controller | Decided 2026-12-16 (D115): a cluster may run its provider's cloud controller with only the node lifecycle controller on. DP-K16's clause stays; §6.1 changes when a cluster proves it (phase 3). |
+| Elastic addresses | Derived at run time from the provider's private address, under a prefix per elastic node group that clan vars never allocate from (D116). |
+| API front health check | Anonymous `/readyz`, `/livez` and `/healthz` on the API server; no client certificate on any node (D117). |
 
 Accepted by the owner on 2026-11-30 (as are T1 to T13, `specs/use-cases.md` §5):
 
