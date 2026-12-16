@@ -5,8 +5,8 @@ Autoscaled nodes that join the fabric and a cluster with a token.
 - Status: **proposal, unproven.** Nothing here is built. No VM ran any
   part of it. No clause of `specs/data-plane-contract.md` changes until
   a VM proves the part it needs.
-- Date: 2026-12-15 (owner). Decisions: `specs/decisions.md` D105 to
-  D114.
+- Date: 2026-12-15 (owner), with the owner's decisions of 2026-12-16
+  (D115 to D117). Decisions: `specs/decisions.md` D105 to D117.
 - Order of work (D114): this file, then a probe suite, then the
   contract's clauses, then the code.
 - A sentence marked *(unverified)* is a claim nobody checked: not in a
@@ -68,8 +68,8 @@ Cilium.
 
 1. The image boots. It holds FRR, the fabric's leaf configuration for
    its node class and the distro's agent. It holds no secret.
-2. The node reads its user data: the join token and the addresses of
-   its site's spines.
+2. The node reads its user data: the join token, the addresses of its
+   site's spines and the cluster's CA certificate (public, D117).
 3. The node makes a WireGuard key pair. The private key never leaves
    it.
 4. The node presents its public key and the token to each spine of its
@@ -82,6 +82,15 @@ Cilium.
 7. The distro's agent joins the cluster through the local API front
    (`specs/kube.md` §7), with the same token.
 
+The API front needs no secret (D117). Today every node's front checks
+the servers with one shared client certificate, a clan var, and an
+elastic node has no clan vars. Planned: the API server allows anonymous
+requests on `/readyz`, `/livez` and `/healthz` only, so the front checks
+`/readyz` with no certificate and still verifies the server against the
+CA from user data. Fallback: no credentials, and `401` counts as alive
+(alive, not ready). *(Unverified: RKE2's CIS profile may refuse
+anonymous requests; the minimum Kubernetes version is to confirm.)*
+
 Not designed yet:
 
 - What a spine listens with for step 4, and who may reach it. It is a
@@ -91,31 +100,46 @@ Not designed yet:
   today (K1: a machine holds only the secrets its role reads).
 - Whether a preshared key per link (D77) is possible when no clan var
   exists for the pair. A link without one is a weaker link.
-- How the node gets the health-check certificate of the API front. It
-  is one certificate per cluster, a clan var today (`specs/kube.md` §7),
-  and an elastic node has no clan vars.
 - What the node may log about its user data.
 
 ## 5. Addresses and the AS number
 
 A static member's loopbacks, link addresses, ports and AS number are
-allocated by clan vars (D64). An elastic node has none. The proposal:
+allocated by clan vars (D64). An elastic node has none. The owner's
+rule (D116): they are allocated at run time, outside clan, and can
+never collide.
 
-- Derive all of them from the node's provider private address.
+- All of them are derived from the node's provider private IPv4
+  address. No allocator, no state.
 - That address is unique inside the site's network.
 - The provider vouches for it: on a source-checked network a node cannot
   send from another node's private address *(unverified for a routed
   range; see §10)*.
-- Each node class has one address range for loopbacks and one for link
-  addresses. The derived values lie inside them.
+- The private address is embedded in the fabric address, under a prefix
+  that belongs to one node class: `<prefix of the class>::<a.b.c.d>`.
+  A class has one prefix for loopbacks and one for link addresses.
+- Clan vars never allocate from a class's prefix. So a static and an
+  elastic address cannot be equal. D64 stays the rule for static
+  members.
+- A reused private address is safe. When the provider gives a dead
+  node's address to a new server, the spine replaces the old link for
+  that address, after the token check. The new node has a new key, so
+  the old key opens nothing.
+- Pod ranges are not derived: Cilium's operator gives them out per
+  node, as today.
+- AS number: a base plus the host part of the private address. To test
+  as the simpler form: one AS number for all elastic leaves of a class.
 
-This is an exception to D64 for elastic leaves only. D64 stays the rule
-for static members.
+Rejected:
 
-Open: the exact derivation; whether the 4-byte private AS space gives a
-collision-free AS number per node; what happens when a provider reuses
-a private address for a new server while the old link still exists (the
-new key must replace the old one, and only after the token check).
+| Way | Why not |
+| --- | --- |
+| An allocator on the spines | The spines must agree. A split can hand out one address twice. |
+| A hash of the node's WireGuard key | A collision is unlikely, not impossible. |
+
+Open: the exact bit layout per family (an IPv4 loopback cannot embed 32
+bits; a class's IPv4 range must mirror the private subnet's host part);
+whether the host part fits the 4-byte private AS space.
 
 ## 6. The link contract
 
@@ -144,15 +168,16 @@ L15), is not designed.
 - A spine removes a link that stays silent: no WireGuard handshake and
   no BGP session for a set time. Its routes are gone before that, by
   BFD.
-- A small controller deletes the Node object of a server that no longer
-  exists at the provider. Without a cloud controller nobody else does
-  (contract §6.1: "the Node object of a deleted VM stays until an
-  operator removes it").
+- The provider's cloud controller deletes the Node object of a server
+  that no longer exists at the provider (D115). Only its node lifecycle
+  controller runs; its node, route and Service controllers stay off. It
+  finds the server by the provider id the kubelet set at boot. This
+  replaces a small controller of our own *(unverified: phase 3)*.
 - An elastic node carries its infra stack's label at the provider, so a
   teardown check finds a node the autoscaler left behind (D112).
 
-Open: the silence time; whether the controller is Karpenter's own
-termination path or a part of this repo; what rights it holds.
+Open: the silence time; what the cloud controller's provider key may
+do, and where it lives.
 
 ## 8. Trust
 
@@ -177,8 +202,9 @@ termination path or a part of this repo; what rights it holds.
 - An infra repo's tofu owns the envelope: network, firewall, image,
   credentials. The autoscaler owns the nodes.
 - Hetzner: the community `karpenter-provider-hetzner` needs Hetzner's
-  cloud controller *(unverified: read, not run)*. That conflicts with
-  DP-K16 and the contract's §6.1, which stand until phase 3 decides.
+  cloud controller *(unverified: read, not run)*. A cluster runs it in
+  the narrow form of D115: the node lifecycle controller only. The same
+  form is planned on AWS.
 - AWS: nodes get an IAM role. Karpenter outside EKS, with static
   controller keys and an empty node role, is undocumented
   *(unverified)*.
@@ -190,7 +216,8 @@ Each needs a probe or a field check before the design is fixed.
 | # | Question | How to answer |
 | --- | --- | --- |
 | 1 | Does Hetzner accept a routed range (a loopback or pod range) as a packet source on a private network, or only the server's own private address? The fabric hides both inside WireGuard, so the proposal needs only the private address. | Field check, external-systems/infrastructure |
-| 2 | Does Hetzner's cloud controller overwrite the node address the kubelet was given (the fabric loopback)? | Field check on a test cluster |
+| 2 | Does each provider's cloud controller run with only the node lifecycle controller on (D115)? Does that controller act on a node whose kubelet is not in external mode and set its own provider id? Does anything overwrite the node address (the fabric loopback)? | Field check on a test cluster, per provider |
+| 7 | Does every pinned Kubernetes minor, and RKE2 under its CIS profile, allow anonymous requests on the health paths only (D117)? | Probe suite on both distros |
 | 3 | Do FRR dynamic neighbours (a listen range per node class) fit the fabric's hard route limits (DP-F5), BFD and the per-link session pinning (H20)? Or must a spine render one neighbour per joined node and reload? | Probe suite |
 | 4 | Does Karpenter run on AWS outside EKS with static controller keys and an empty node role? | Field check |
 | 5 | The spine's join listener: its guard, its rate limit, its hostile proof. | Probe suite, then a hostile suite |

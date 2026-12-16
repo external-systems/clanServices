@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D114 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D117 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -91,8 +91,11 @@ VM must prove first
 | D106 | A site is one provider plus one network zone or region. One cluster per site; the ClusterMesh joins them. A Service is local unless it asks to be global. |
 | D107, D108 | Inside a site the fabric runs over the provider's private network; between sites over public IPv6. Every node has a public IPv6, closed inbound. A few small edge nodes hold the public IPv4 and are the spines, borders and NAT64 gateways. Managers are private leaves. |
 | D109 to D111 | Static nodes are clan machines. Elastic nodes are anonymous leaves from one image, replaced and never updated. They join with the cluster's agent token, which is their trust anchor. |
-| D112 | Karpenter is the autoscaling target on Hetzner and AWS. Cluster Autoscaler is the fallback. Whether a Hetzner cluster then runs a cloud controller is open. |
+| D112 | Karpenter is the autoscaling target on Hetzner and AWS. Cluster Autoscaler is the fallback. |
 | D114 | Order: live cycles, then one cluster per site, then elastic leaves in VMs, then Karpenter. |
+| D115 | A cluster may run its provider's cloud controller, with one job only: deleting the Node object of a server that is gone. It sets no address, route or load balancer. |
+| D116 | An elastic node's fabric addresses are derived from its provider private address, under a prefix of its own node group. No allocator, and no overlap with a static node. |
+| D117 | The API front on every node checks the API servers without a secret: the API server answers its health paths to anyone, and nothing else. |
 
 ## What is not decided here
 
