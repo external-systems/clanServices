@@ -36,7 +36,8 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `tls.mode` | `"letsencrypt"` | `letsencrypt` (§3) or `files` |
 | `tls.certFile`, `tls.keyFile` | `null` | `files`: certificate and key paths |
 | `baseDomain` | (required) | MagicDNS domain; must not contain the server's host name |
-| `nameservers` | Cloudflare's four | Resolvers handed to clients |
+| `nameservers` | Cloudflare's four | Resolvers handed to clients (when `overrideLocalDns`) |
+| `overrideLocalDns` | `true` | `false`: split DNS, only `baseDomain` goes to MagicDNS (D123) |
 | `extraRecords` | `[]` | MagicDNS records `{ name, type (A, AAAA), value }`, e.g. Grafana's fabric address |
 | `users` | `[]` | Headscale users beside the instance's own (`<instance>`), e.g. `home` for another clan's clients |
 | `derp.enable` | `true` | Headscale's own DERP relay and STUN |

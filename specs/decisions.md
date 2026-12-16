@@ -26,7 +26,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D122 | Repo-wide decisions | §2 below |
+| D1 to D123 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -36,7 +36,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D122
+## 2. Decisions D1 to D123
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -162,6 +162,7 @@ Where each id family lives:
 | D120 | planned | How a cloud promise is proven (owner, 2026-12-16): three layers, each catching what the one before cannot. (a) A check in CI: the rendered cloud controller manifest holds exactly the allowed controllers and flags (as the Cilium manifest checks do in pkgs). (b) Hermetic VM tests with a fake provider: the kubelet takes its provider id from a fake metadata service; the node has no cloud taint; the node address stays the fabric address. For Hetzner, the real controller against a small fake of the Hetzner API, to prove that a server that is gone loses its Node object; to confirm: that the controller's API endpoint can be pointed at a fake. AWS's API is harder to fake. (c) Field checks on the terranix test stacks of external-systems/infrastructure (`clan-test`, `aws-test`): the only proof of what a provider really does. They are scripts there, not hand work, and run again after every Kubernetes or cloud controller bump. Agents may run them: they may deploy to the test stacks' machines (infrastructure D57). A new status word, `field-proven`: the row names the field check, its date and the clanServices commit, and points at infrastructure's `documentation/docs/field-checks.md`. A clause about what a provider does cannot be `proven` by a VM suite alone. `checks.contract` learns the word with the first clause that carries it. | this repo, infrastructure | none yet |
 | D121 | proven | Headscale tags and the CI tag (owner, 2026-12-16). The `headscale` server's generated policy offers `ci.tag` (`tag:ci`, on by default): a node that joins with a key carrying it (a GitHub Actions runner, ephemeral) reaches `ci.reach` (`tag:cache:8080`, the attic port) and nothing else. The full-reach rule names the instance's users and the clients' `tags`, never `*`: a tagged node belongs to no user. Every client tag, the CI tag and the tags in `ci.reach` are owned by the instance's user. Tags come from the pre-auth key only (Headscale 0.29 refuses `--advertise-tags` on a key join). The instance's server joins its own tailnet with a single-use one-hour key it makes at boot, carrying its `tags` (no var, no prompt). | host service | VM suite `attic` (`ATTIC_OK`: AT01 to AT04, AT10); nix-unit `headscale` |
 | D122 | proven | A Nix binary cache is a clan service, `attic` (owner, 2026-12-16): atticd on one server per instance, its port open on `tailscale0` only, reached by clients and CI over the tailnet (D121). Every key is a clan var: the token secret, one signing key per cache imported into attic (clients pin it at evaluation through `getPublicValue`), and the tokens (never deployed) the owner hands to CI and to the clients' shared prompted pull var. Caches `public` and `private`; garbage collection after `retention`. | host service | VM suite `attic` (`ATTIC_OK`: AT05 to AT09); nix-unit `attic` |
+| D123 | proven | Headscale's DNS may be split (owner, 2026-12-16): server `overrideLocalDns = false` sends only `baseDomain` to MagicDNS and leaves every other query with the machine's own resolver, so a PC on a LAN keeps its LAN's DNS. Default stays `true` (every query to `nameservers`). | host service | VM suite `headscale` (`HEADSCALE_OK`: HS09); nix-unit `headscale` |
 
 ## 3. Owner decisions H1 to H23
 

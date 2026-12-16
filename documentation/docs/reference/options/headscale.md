@@ -33,7 +33,8 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `extraRecords.*.name` | string | **required** | Fully qualified name. |
 | `extraRecords.*.type` | one of "A", "AAAA" | **required** | Record type. |
 | `extraRecords.*.value` | string | **required** | The address. |
-| `nameservers` | list of string | `[ "1.1.1.1" "1.0.0.1" "2606:4700:4700::1111" "2606:4700:4700::1001" ]` | Resolvers handed to clients for everything outside MagicDNS. |
+| `nameservers` | list of string | `[ "1.1.1.1" "1.0.0.1" "2606:4700:4700::1111" "2606:4700:4700::1001" ]` | Resolvers handed to clients for everything outside MagicDNS (used when `overrideLocalDns`). |
+| `overrideLocalDns` | boolean | `true` | true: clients send every query to `nameservers`. false: split DNS, only `baseDomain` goes to MagicDNS and the rest stays with the machine's own resolver (a LAN's DNS keeps working; D123). |
 | `policy` | null or (attribute set of anything) | `null` | The whole Headscale policy (HuJSON as attrs). null: the generated one (specs/headscale.md §5): the instance's users and tagged clients reach every node, CI nodes reach `ci.reach` only, and routes the instance's clients advertise are approved for them. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | Port Headscale itself listens on (TLS, both families). |
 | `serverUrl` | `string matching the pattern https://[^/:]+(:[0-9]+)?` | **required** | The URL clients log in to. Its host is the Let's Encrypt hostname in `letsencrypt` mode. |

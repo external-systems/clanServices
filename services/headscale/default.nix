@@ -68,7 +68,12 @@ in {
         nameservers = mkOption {
           type = types.listOf types.str;
           default = ["1.1.1.1" "1.0.0.1" "2606:4700:4700::1111" "2606:4700:4700::1001"];
-          description = "Resolvers handed to clients for everything outside MagicDNS.";
+          description = "Resolvers handed to clients for everything outside MagicDNS (used when `overrideLocalDns`).";
+        };
+        overrideLocalDns = mkOption {
+          type = types.bool;
+          default = true;
+          description = "true: clients send every query to `nameservers`. false: split DNS, only `baseDomain` goes to MagicDNS and the rest stays with the machine's own resolver (a LAN's DNS keeps working; D123).";
         };
         extraRecords = mkOption {
           type = types.listOf (types.submodule {
@@ -225,7 +230,7 @@ in {
               dns = {
                 magic_dns = true;
                 base_domain = settings.baseDomain;
-                override_local_dns = true;
+                override_local_dns = settings.overrideLocalDns;
                 nameservers.global = settings.nameservers;
                 extra_records = settings.extraRecords;
               };
