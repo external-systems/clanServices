@@ -251,6 +251,9 @@ A limit is a promise we do NOT make. Each is deliberate.
 | L10 | A UDP answer larger than the smallest hop to its client is lost for an IPv4 pod behind an entry. | Cilium does not hand an ICMP error for a LoadBalancer address to the backend (issue 34380); no clamp exists for UDP. |
 | L11 | A Hetzner Robot failover entry is down for about two minutes when its border dies. | The provider's switch takes 90 to 110 s. Whether `POST /failover` returns at once or after the switch is a field check: the new holder stages its anchor until `move` returns, and treats "returned" as "done" (DP-F24). |
 | L12 | On a Cilium node the lockdown (DP-H3) closes host sockets and host-routed traffic only. While the source filter cannot be attached (DP-S5) the node is locked down, yet its pods, NodePorts and LoadBalancer addresses are open to forged inside sources. | Cilium serves them in eBPF at tcx before netfilter (`upstream-facts.md`; D69): there the source filter itself is the guard. Owner's choice (2026-12-05): a stated limit, no link-down fallback. The verifier journal says `guard missing (source filter)`. |
+| L13 | Planned with elastic leaves (D110, D111; nothing is built): the cluster's agent token is the trust anchor of an elastic node. Whoever holds it and sits on the site's private network can join as a leaf, with a leaf's rights and no more (a member's "own addresses only", §2). | An elastic node has no clan vars, so the token in the provider's user data is all it can show. The provider's source check vouches for its private address; the link contract bounds what it may send. Pods are kept off the metadata service (DP-K17). |
+| L14 | A fabric link over a Hetzner private network has a smaller MTU: the underlay is 1450, so by DP-F16's rule the link is 1370 and the pod MTU at most 1354. (D107; 1450 is from Hetzner's documents, not field-checked.) | The provider's network is an overlay. DP-F16 still holds: the MTUs are derived, nothing fragments. |
+| L15 | Cilium's agent account may update every CiliumNode, not only its own node's. A node with root can try to change what the cluster believes about another node. | Upstream's ClusterRole names no resource (`specs/evidence/2026-12-15/run-a.md` P4x: the update was accepted and reverted within 20 s; one attempt, not a proof either way). The fabric does not read CiliumNode for its links or allowed addresses: the link contract (D73) and the source filter (DP-S1) judge packets. |
 
 ## 12. Test honesty
 
@@ -300,6 +303,18 @@ are `specs/review-2026-12-01.md` (O1 to O5) and `specs/part2-plan.md`
 | `floating-ip` (P4) | Needs a cluster: the lock is a Kubernetes Lease (DP-K22). |
 | remote-builder (P6) | Untrusted by default, the CI key off, an own sshd. No old behaviour is kept. |
 | The helm controller (P7) | Used in no cluster (DP-K15). |
+
+Direction of 2026-12-15 (owner; `specs/decisions.md` D105 to D114,
+`specs/elastic-leaves.md`). Every promise above stays; mechanisms change
+for elastic leaves; no clause changes until a VM proves the proposal.
+
+| Topic | Decision |
+| --- | --- |
+| Transport | The host WireGuard fabric only. Cilium encryption off, XDP off (D105). |
+| Clusters | One per site, joined by the ClusterMesh; Services local by default (D106). |
+| Underlays | The provider's private network inside a site, public IPv6 between sites; a public IPv6 on every node, IPv4 only on edge nodes (D107, D108). |
+| Autoscaled nodes | Elastic leaves that join with the agent token; Karpenter is the target (D109 to D112). New stated limits: L13 to L15. |
+| Cloud controller | Open again for a Hetzner cluster with Karpenter (D112). §6.1 and DP-K16 stand until phase 3 decides. |
 
 Accepted by the owner on 2026-11-30 (as are T1 to T13, `specs/use-cases.md` §5):
 

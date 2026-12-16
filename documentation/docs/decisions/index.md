@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D104 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D114 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -78,6 +78,21 @@ Rules:
 | Id | In plain words |
 | --- | --- |
 | D101 | `host-tuning` is a clan service of this repo: sysctls, preemption, IRQs, governor and per-link tuning from the inventory. It refuses at evaluation what would touch the Cilium datapath or another qdisc owner. |
+
+### The direction (planned, 2026-12-15)
+
+Decided by the owner, not built. The elastic part is a proposal that a
+VM must prove first
+([`specs/elastic-leaves.md`](https://github.com/external-systems/clanServices/blob/main/specs/elastic-leaves.md)).
+
+| Id | In plain words |
+| --- | --- |
+| D105 | The host WireGuard fabric stays the only transport. Cilium's encryption and XDP stay off. Cilium's own WireGuard was probed and rejected. |
+| D106 | A site is one provider plus one network zone or region. One cluster per site; the ClusterMesh joins them. A Service is local unless it asks to be global. |
+| D107, D108 | Inside a site the fabric runs over the provider's private network; between sites over public IPv6. Every node has a public IPv6, closed inbound. A few small edge nodes hold the public IPv4 and are the spines, borders and NAT64 gateways. Managers are private leaves. |
+| D109 to D111 | Static nodes are clan machines. Elastic nodes are anonymous leaves from one image, replaced and never updated. They join with the cluster's agent token, which is their trust anchor. |
+| D112 | Karpenter is the autoscaling target on Hetzner and AWS. Cluster Autoscaler is the fallback. Whether a Hetzner cluster then runs a cloud controller is open. |
+| D114 | Order: live cycles, then one cluster per site, then elastic leaves in VMs, then Karpenter. |
 
 ## What is not decided here
 

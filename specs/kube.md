@@ -301,8 +301,10 @@ Status: `proven` by `<distro>-v6only`, `<distro>-ha`, `<distro>-hostile`.
   resolves there through `/etc/hosts`. No other host and no pod reaches
   a front.
 - Backends are every server's node address, with `source` set to this
-  node's fabric address, health-checked with a per-node client
-  certificate and `verifyhost`.
+  node's fabric address, health-checked with a client certificate and
+  `verifyhost`. The certificate is one per cluster, shared by every
+  node (the shared generator `kube-haproxy-<instance>`, CN
+  `haproxy-healthcheck`); it only reads `/readyz`.
 - Ports: `7442 + cilium.id` for the API; `+1000` for the rke2
   supervisor front on a server; 9345 for the supervisor front on an
   rke2 agent.
