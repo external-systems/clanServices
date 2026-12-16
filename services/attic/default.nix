@@ -191,7 +191,8 @@ in {
               dependencies = [(serverGen instanceName)];
               # operator-only: handed to CI and to the clients' pull var
               files = lib.mapAttrs (_: _: {deploy = false;}) settings.tokens;
-              validation = settings.tokens;
+              # clan wants scalar values here: one JSON string per token.
+              validation = lib.mapAttrs (_: builtins.toJSON) settings.tokens;
               runtimeInputs = [pkgs.coreutils];
               script = ''
                 ATTIC_SERVER_TOKEN_RS256_SECRET_BASE64=$(cat "$in"/${serverGen instanceName}/rs256)

@@ -56,6 +56,13 @@ in {
     };
   };
 
+  # clan types validation values as scalars; `clan vars generate` reads
+  # them, flake checks do not. A token's settings change → new tokens.
+  test_tokensValidationIsScalar = {
+    expr = lib.all builtins.isString (lib.attrValues (gens "builder").attic-cache-tokens.validation);
+    expected = true;
+  };
+
   test_serverVars = {
     expr = let
       g = gens "builder";
