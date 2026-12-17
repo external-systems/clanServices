@@ -1223,6 +1223,15 @@
             firewall = {
               allowedUDPPorts = ports;
               extraInputRules = sessionRules;
+              # Rendered only when another service filters forwarding (a
+              # NAT64 gateway on a border): the NixOS forward chain has a
+              # policy of drop, so it accepts what the shared forward
+              # table let pass between the uplink and the edge tunnels.
+              # It is not the allowlist.
+              extraForwardRules = lib.optionalString isBorder ''
+                iifname "${settings.uplink}" oifname ${quoted eoNames} accept comment "edge: entry in"
+                iifname ${quoted eoNames} oifname "${settings.uplink}" accept comment "edge: entry out"
+              '';
               # Entry traffic is judged by the border guard, the
               # WireGuard ACL and the source filter, not by a
               # reverse-path lookup: its reply path is a policy table

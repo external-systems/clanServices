@@ -39,7 +39,7 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 |---|---|---|
 | `interface` | null | Kernel name of a NIC. Set exactly one of `interface`, `match.mac`, `match.path` on a physical link. |
 | `match.mac` | null | Find the NIC by its permanent MAC. It gets the link's name (15 characters at most). |
-| `match.path` | null | Find the NIC by its slot (udev `ID_PATH`), for cloud machines. It gets the link's name. |
+| `match.path` | null | Find the NIC by its slot (udev `ID_PATH`), for cloud machines. It gets the link's name at the next boot: reboot after the deploy that adds it ([Troubleshooting](../reference/troubleshooting.md#first-deploy-onto-a-running-machine)). |
 | `kind` | derived | `physical`, `vlan`, `bond` or `bridge`. Set `bridge` for a bridge with no members. |
 | `vlan.id`, `vlan.parent` | null | A VLAN on another link of the instance. Named `<parent>.<id>`. |
 | `bond.members`, `bond.mode` | `[]`, `802.3ad` | A bond over physical links. |
