@@ -37,4 +37,7 @@ jobs:
       # reset minor), minor to start a new series.
       major: 0
       minor: 0
+      # The check over three runners (org-ci `shards`, pkgs ci.md
+      # "Sharding"): the nix-unit suites are one check each.
+      shards: 3
     secrets: inherit

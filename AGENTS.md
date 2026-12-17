@@ -128,7 +128,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   and `devenv.lock` must pin the same nixpkgs (`checks.lock-sync`). After
   `nix flake update org-pkgs`, run `sync-locks` in the same commit.
 - `.github/` — the org `ci.yml` (calls pkgs `org-ci.yml`; required check
-  `ci / flake-check`) and the branch ruleset. Never add steps or jobs here;
+  `ci / flake-check`; `shards: 3` runs the check as three `flake-shard` jobs) and the branch ruleset. Never add steps or jobs here;
   CI changes are pkgs PRs.
 - `SPEC.md` (repo root) — the index. It says which file to read.
 - `specs/data-plane-contract.md` — THE contract: every promise about
