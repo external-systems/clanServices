@@ -43,6 +43,9 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `derp.enable` | `true` | Headscale's own DERP relay and STUN |
 | `derp.stunPort` | `3478` | STUN port (UDP) |
 | `derp.tailscaleRelays` | `false` | Also offer Tailscale's public relays |
+| `connLimit.enable` | `true` | Per-source limits in the iptables firewall (D124) |
+| `connLimit.tcpPerMinute`, `tcpBurst` | `30`, `60` | New TCP connections to `port` per source |
+| `connLimit.stunPerSecond`, `stunBurst` | `20`, `100` | STUN packets per source |
 | `ci.enable` | `true` | Offer the CI tag in the generated policy (§5, D121) |
 | `ci.tag` | `"tag:ci"` | The tag of CI nodes (their pre-auth key carries it) |
 | `ci.reach` | `["tag:cache:8080"]` | What CI nodes may reach: the attic port (`specs/attic.md`) |

@@ -26,6 +26,11 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `ci.enable` | boolean | `true` | Offer a CI tag in the generated policy: nodes that join with a key tagged `ci.tag` (GitHub Actions runners) reach `ci.reach` and nothing else. |
 | `ci.reach` | `list of string matching the pattern tag:[a-z0-9-]+:([0-9]+\|\*)` | `[ "tag:cache:8080" ]` | Policy destinations (`tag:<name>:<port>`) CI nodes may reach. Default: the attic service's port on nodes tagged `tag:cache`. |
 | `ci.tag` | `string matching the pattern tag:[a-z0-9-]+` | `"tag:ci"` | The tag of CI nodes. Their pre-auth key carries it (`headscale preauthkeys create --tags`). |
+| `connLimit.enable` | boolean | `true` | Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. iptables firewall only (a warning under nftables). |
+| `connLimit.stunBurst` | `positive integer, meaning >0` | `100` | STUN packets a source may send at once before the rate applies. |
+| `connLimit.stunPerSecond` | `positive integer, meaning >0` | `20` | STUN packets per second per source. |
+| `connLimit.tcpBurst` | `positive integer, meaning >0` | `60` | New TCP connections a source may open at once before the rate applies. |
+| `connLimit.tcpPerMinute` | `positive integer, meaning >0` | `30` | New TCP connections per minute per source (control, DERP and ACME all use `port`). Joined clients hold one long-lived connection. |
 | `derp.enable` | boolean | `true` | Run Headscale's own DERP relay and STUN. |
 | `derp.stunPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `3478` | STUN port (UDP). |
 | `derp.tailscaleRelays` | boolean | `false` | Also offer Tailscale's public DERP relays (fetched from controlplane.tailscale.com). |

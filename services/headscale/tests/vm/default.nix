@@ -185,6 +185,23 @@ in {
         lan_kept = "192.0.2.53" in client.succeed("resolvectl dns")
         verdict("HS09 tailscale0 is not the default DNS route and the LAN resolver stays", default_route.endswith("no") and lan_kept, f"{default_route} lan_kept={lan_kept}")
 
+    with subtest("per-source connection limit (D124)"):
+        rules = server.succeed("iptables -S nixos-fw | grep hashlimit").strip()
+        fact("HS10 the iptables firewall carries the per-source limits", "--dport 443" in rules and "--dport 3478" in rules, rules)
+        # 90 new connections at once over one family (curl would fall back
+        # to the other, a second source): the burst (60) passes, the rest
+        # is dropped (a dropped SYN times out)
+        out = client.succeed("for i in $(seq 1 90); do curl -6 -so /dev/null --max-time 1 -w '%{http_code}' https://server/health || printf drop; echo; done")
+        # curl prints 000 then `drop`; the bucket refills 30/min while
+        # dropped SYNs time out, so a few more than the burst pass
+        ok = out.split().count("200")
+        dropped = sum(1 for w in out.split() if w.endswith("drop"))
+        verdict("HS10 a source over the rate is dropped", dropped >= 15 and ok + dropped == 90, f"{ok} ok, {dropped} dropped")
+        code = router.succeed("curl -so /dev/null --max-time 5 -w '%{http_code}' https://server/health").strip()
+        control("HS10 another source still gets through", code == "200", code)
+        status = client.succeed("tailscale status --json | jq -r .BackendState").strip()
+        fact("HS10 the client's joined session is untouched", status == "Running", status)
+
     hostile_finish()
     print("HEADSCALE_OK")
   '';
