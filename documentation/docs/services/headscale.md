@@ -1,7 +1,7 @@
 # headscale
 
 Self-hosted Tailscale for a clan (D102): Headscale serving its own TLS
-(no proxy), Tailscale clients, and subnet routers that let an admin reach
+(or behind the machine's nginx, D128), Tailscale clients, and subnet routers that let an admin reach
 fabric-only services (Grafana, the kube API) from anywhere without SSH
 tunnels. Another clan joins with a client-only instance. The contract is
 `specs/headscale.md`; the code, eval tests and VM suite are in
@@ -33,6 +33,13 @@ inventory.instances.tailnet = {
   certificate from its own ACME client (`TLS-ALPN-01`), or files. Its
   DNS records must be DNS-only: a Cloudflare-proxied name, or a
   Cloudflare Origin CA certificate, does not work for Tailscale clients.
+- **Sharing 443 (D128):** `tls.mode = "nginx"` puts Headscale on
+  `127.0.0.1:8085` and lets the machine's nginx serve its host on 80
+  and 443 (ACME `HTTP-01`), so other sites on the same machine and
+  address get their own virtual hosts. The machine sets
+  `security.acme.acceptTerms` and `security.acme.defaults.email`. STUN
+  stays on 3478/udp. The per-source limit on 443 then covers every
+  site.
 - **Joining:** one reusable pre-auth key per instance, made once on the
   server and kept in 1Password; clients read it from a shared prompted
   clan var (`headscale-<instance>-authkey`).
@@ -46,7 +53,7 @@ inventory.instances.tailnet = {
 - **Limits (D124):** the firewall drops, per IPv4 address or IPv6 /64,
   new TCP connections to `port` over 30/min (burst 60) and STUN packets
   over 20/s (burst 100). Joined clients keep one connection open, so
-  only floods and scanners hit it. iptables firewall only.
+  only floods and scanners hit it. nftables or iptables.
 - **The server joins too:** a client role on the server's own machine
   needs no var; the server makes a one-hour, single-use key at boot.
 - **Tags and CI (D121):** `tags` tags a node (through its pre-auth key) (`tag:cache` on the
@@ -60,6 +67,8 @@ inventory.instances.tailnet = {
 VM suite `headscale` (`vm-test headscale --remote`): TLS served by
 Headscale itself, a wrong key stays out, the tailnet in both families,
 routes approved by the policy alone, forwarding only into the named
-group, MagicDNS, split DNS, the per-source limit. Suite `attic`: the server's own join, the CI tag reaches the
+group, MagicDNS, split DNS, the per-source limit. Suite
+`headscale-nginx`: the same behind nginx, with a second site on 443.
+Suite `attic`: the server's own join, the CI tag reaches the
 cache port and nothing else, an ephemeral CI node leaves. Let's Encrypt and real NAT traversal are the
 consumer's field checks.

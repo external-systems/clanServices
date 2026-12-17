@@ -2,7 +2,7 @@
 
 # headscale
 
-Self-hosted Tailscale: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups
+Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups
 
 Roles: `client`, `server`. The service's own page: [headscale](../../services/headscale.md).
 
@@ -30,7 +30,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `ci.enable` | boolean | `true` | Offer a CI tag in the generated policy: nodes that join with a key tagged `ci.tag` (GitHub Actions runners) reach `ci.reach` and nothing else. |
 | `ci.reach` | `list of string matching the pattern tag:[a-z0-9-]+:([0-9]+\|\*)` | `[ "tag:cache:8080" ]` | Policy destinations (`tag:<name>:<port>`) CI nodes may reach. Default: the attic service's port on nodes tagged `tag:cache`. |
 | `ci.tag` | `string matching the pattern tag:[a-z0-9-]+` | `"tag:ci"` | The tag of CI nodes. Their pre-auth key carries it (`headscale preauthkeys create --tags`). |
-| `connLimit.enable` | boolean | `true` | Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. Both firewalls: under nftables an own table whose input chain runs before the NixOS firewall's; under iptables rules at the top of nixos-fw. |
+| `connLimit.enable` | boolean | `true` | Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. Both firewalls: under nftables an own table whose input chain runs before the NixOS firewall's; under iptables rules at the top of nixos-fw. In `nginx` mode the TCP limit covers every site nginx serves on 443, not only Headscale (D128). |
 | `connLimit.stunBurst` | `positive integer, meaning >0` | `100` | STUN packets a source may send at once before the rate applies. |
 | `connLimit.stunPerSecond` | `positive integer, meaning >0` | `20` | STUN packets per second per source. |
 | `connLimit.tcpBurst` | `positive integer, meaning >0` | `60` | New TCP connections a source may open at once before the rate applies. |
@@ -46,11 +46,12 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `nameservers` | list of string | `[ "1.1.1.1" "1.0.0.1" "2606:4700:4700::1111" "2606:4700:4700::1001" ]` | Resolvers handed to clients for everything outside MagicDNS (used when `overrideLocalDns`). |
 | `overrideLocalDns` | boolean | `true` | true: clients send every query to `nameservers`. false: split DNS, only `baseDomain` goes to MagicDNS and the rest stays with the machine's own resolver (a LAN's DNS keeps working; D123). |
 | `policy` | null or (attribute set of anything) | `null` | The whole Headscale policy (HuJSON as attrs). null: the generated one (specs/headscale.md §5): the instance's users and tagged clients reach every node, CI nodes reach `ci.reach` only, and routes the instance's clients advertise are approved for them. |
-| `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | Port Headscale itself listens on (TLS, both families). |
+| `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | Port clients connect to (TLS, both families): Headscale itself, or nginx in `nginx` mode, where it must be 443. |
 | `restrictedTags` | attribute set of (submodule) | `{ }` | Tags for machines of other fleets (an infra clan's test machines): their nodes reach `reach` and nothing else, like the CI tag. The key carries the tag (`headscale preauthkeys create --tags`); an ephemeral key (`--ephemeral`) makes the node leave after `ephemeralTimeout` offline. |
 | `restrictedTags.<name>.reach` | `list of string matching the pattern tag:[a-z0-9-]+:([0-9]+\|\*)` | `[ ]` | Policy destinations (`tag:<name>:<port>`) the tag's nodes may reach. The instance's users reach them either way. |
 | `serverUrl` | `string matching the pattern https://[^/:]+(:[0-9]+)?` | **required** | The URL clients log in to. Its host is the Let's Encrypt hostname in `letsencrypt` mode. |
+| `tls.backendPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `8085` | nginx: the loopback port Headscale listens on (plain HTTP, nginx only). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC). |
 | `tls.certFile` | null or string | `null` | files: the certificate chain (PEM). |
 | `tls.keyFile` | null or string | `null` | files: the private key (PEM). |
-| `tls.mode` | one of "letsencrypt", "files" | `"letsencrypt"` | letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`. |
+| `tls.mode` | one of "letsencrypt", "files", "nginx" | `"letsencrypt"` | letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`. nginx: the machine's nginx serves `serverUrl`'s host on 80 and 443 with a certificate from NixOS's ACME client (HTTP-01; the consumer sets `security.acme.acceptTerms` and `defaults.email`) and proxies to Headscale on `127.0.0.1:backendPort`, so other sites share the ports (D128). |
 | `users` | `list of string matching the pattern [a-z][a-z0-9-]*` | `[ ]` | Headscale users beside the instance's own (named like the instance), e.g. `home` for another clan's clients. |

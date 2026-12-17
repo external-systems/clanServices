@@ -1,7 +1,7 @@
 # headscale: the current contract
 
 The contract of the `headscale` service, as built in
-`services/headscale/default.nix`. Decisions D102 and D121 (`specs/decisions.md`).
+`services/headscale/default.nix`. Decisions D102, D121 and D123 to D128 (`specs/decisions.md`).
 Use case UC6 (`specs/use-cases.md`): Headscale is a systemd service on a
 machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
@@ -32,8 +32,9 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `serverUrl` | (required) | The URL clients log in to, `https://<name>` |
-| `port` | `443` | Port Headscale itself listens on, both families |
-| `tls.mode` | `"letsencrypt"` | `letsencrypt` (§3) or `files` |
+| `port` | `443` | Port clients connect to, both families: Headscale itself, or nginx (`nginx` mode, must be 443) |
+| `tls.mode` | `"letsencrypt"` | `letsencrypt` (§3), `files` or `nginx` (§3, D128) |
+| `tls.backendPort` | `8085` | `nginx`: Headscale's loopback port (plain HTTP) |
 | `tls.certFile`, `tls.keyFile` | `null` | `files`: certificate and key paths |
 | `baseDomain` | (required) | MagicDNS domain; must not contain the server's host name |
 | `nameservers` | Cloudflare's four | Resolvers handed to clients (when `overrideLocalDns`) |
@@ -69,9 +70,9 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `operatorFollowsSession` | `null` (when the tray runs) | The session's user becomes the operator through a one-command sudo rule (D125) |
 | `groForwarding` | `null` (on a subnet router) | UDP GRO forwarding on the default-route link (D125) |
 
-## 3. TLS: Headscale serves it, no proxy
+## 3. TLS: Headscale serves it, or the machine's nginx
 
-- Headscale terminates TLS itself on `port`; no nginx, no Caddy.
+- By default Headscale terminates TLS itself on `port`; no nginx, no Caddy.
 - `letsencrypt`: Headscale's built-in ACME client, challenge
   `TLS-ALPN-01` on the same port, hostname from `serverUrl`. It needs the
   port reachable from the internet and nothing else: no DNS token on
@@ -82,6 +83,17 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
   that proxy. Its DNS records are DNS-only.
 - Below port 1024, nixpkgs' module grants `CAP_NET_BIND_SERVICE` and
   nothing more.
+- `nginx` (D128): Headscale's own TLS takes 443 on every address, so a
+  machine with other sites lets nginx terminate TLS instead. Headscale
+  listens on `127.0.0.1:tls.backendPort` (plain HTTP) and believes
+  `X-Forwarded-For` from loopback only (`trusted_proxies`). The service
+  declares nginx's virtual host for `serverUrl`'s host: a certificate
+  from NixOS's ACME client (`HTTP-01` on 80), HTTP redirected to HTTPS,
+  websocket upgrades (the control protocol upgrades a POST; `/derp` is
+  upgraded too), no buffering, an hour of quiet. Other modules add their
+  own virtual hosts to the same nginx. The consumer accepts Let's
+  Encrypt's terms and names an email (`security.acme`); both are
+  asserted. `port` must stay 443. STUN stays on Headscale's UDP port.
 
 ## 4. Joining
 
@@ -165,14 +177,17 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 
 ## 7. Firewall
 
-- The server opens `port` (TCP) and, with DERP, `stunPort` (UDP).
+- The server opens `port` (TCP), 80 in `nginx` mode, and, with DERP,
+  `stunPort` (UDP).
 - Per-source limits (`connLimit`, D124) drop a source's new TCP
   connections and STUN packets over the rate. nftables: an own table
   `inet headscale-<instance>`, one dynamic set per protocol and family
   (an IPv6 key is the source's /64), its input chain at priority
   `filter - 10`, before the NixOS firewall's chain (that chain's extra
   input rules come after its port accepts, too late to limit). iptables:
-  `hashlimit` rules inserted at the top of `nixos-fw`.
+  `hashlimit` rules inserted at the top of `nixos-fw`. In `nginx` mode
+  the TCP limit counts every connection to 443, whatever site it is for
+  (D128); port 80 is not limited (ACME's `HTTP-01` checks).
 - A client sets reverse-path filtering to loose (replies from the
   tailnet arrive by policy routing) and trusts `tailscale0` only with
   `trustInterface`.
@@ -205,11 +220,24 @@ Clauses D123 to D126:
 | HS12 | A restricted tag reaches nothing beyond its list; the instance's user reaches it (D126) |
 | HS13 | An ephemeral node offline past `ephemeralTimeout` is deleted (D126) |
 
+`headscale-nginx` (`services/headscale/tests/vm/nginx.nix`), clause D128.
+The node swaps the virtual host's ACME certificate for a self-signed
+one (no internet); the rest is the service's rendering:
+
+| Id | Proves |
+| --- | --- |
+| HN01 | nginx listens on 80 and 443, Headscale on `127.0.0.1:8085` only; HTTP redirects to HTTPS |
+| HN02 | The backend port is not reachable from another machine (control: loopback) |
+| HN03 | A client joins through nginx and reaches the server over the tailnet, both families |
+| HN04 | The embedded DERP relay answers through nginx |
+| HN05 | A second site on the same nginx answers on 443 |
+| HN06 | The per-source limit drops a source over the rate before nginx; another source and the joined session are not affected |
+
 The CI tag and the server's own join (D121) are proven by the `attic`
 suite (`specs/attic.md` §8: AT01 to AT04, AT10).
 
 Not provable in VMs (field checks of the consumer): Let's Encrypt
-issuance (`TLS-ALPN-01` needs the internet), NAT traversal, DERP across
+issuance (`TLS-ALPN-01` and nginx's `HTTP-01` need the internet), NAT traversal, DERP across
 real networks.
 
 ## 9. Gaps
