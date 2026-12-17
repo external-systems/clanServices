@@ -71,7 +71,10 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   verifier with its lockdown table. A service with a boundary turns it
   on, registers its guard tables and declares its link groups and pairs;
   it never writes a forward table or binds a unit to nftables.service
-  itself. Suite: `guards`.
+  itself. It is also the one writer of the forwarding sysctls
+  (`clanServices.guards.forwarding.ipv4`/`.ipv6`): a service never sets
+  `net.*.conf.all.forwarding` itself, because two services on one
+  machine would then not evaluate. Suite: `guards`.
 - `lib/kube-cluster/` — PRIVATE shared implementation for rke2+k3s
   (interfaces, renderers, vars, assertions, the cluster firewall
   rules in `firewall.nix`). Not a clan service. Renamed
