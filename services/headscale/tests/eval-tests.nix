@@ -105,6 +105,11 @@ in {
     };
   };
 
+  test_splitDns = {
+    expr = (variant {tailnet.roles.server.machines.hs.settings.overrideLocalDns = false;}).hs.config.services.headscale.settings.dns.override_local_dns;
+    expected = false;
+  };
+
   test_policyApprovesInstanceRoutesForInstanceUser = {
     expr = policy.autoApprovers.routes;
     expected = {

@@ -179,7 +179,7 @@ and the suite end (one small machine; every dishonest shape must fail).
 | `guards` | The shared guards alone on one forwarding machine (`specs/guards.md` §6; DP-H1, DP-H3, DP-S1, DP-S5) |
 | `floating-ip` | The decider with the mock provider: lock, health, hysteresis, outages (DP-K22) |
 | `attic` | The server joins its own tailnet tagged; a CI-tagged node reaches the cache port and nothing else; the port is closed off the tailnet; a pull token cannot push; the private cache needs a token; a client substitutes what CI pushed, signed with the var's key; an ephemeral CI node leaves (D121, D122) |
-| `headscale` | Headscale serves its own TLS; a wrong key stays out; the tailnet in both families; a subnet router's routes approved by the policy and forwarded only into the guard group it names; MagicDNS (D102) |
+| `headscale` | Headscale serves its own TLS; a wrong key stays out; the tailnet in both families; a subnet router's routes approved by the policy and forwarded only into the guard group it names; MagicDNS (D102); split DNS keeps the machine's own resolver (D123) |
 | `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24); tiers A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and API metrics with a certificate that lists nothing, no Alertmanager gossip (D97) |
 | `remote-builder` | Trust modes, own sshd per instance, hardening, the slice (DP-B1 to DP-B4) |
 | `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite, also an abort read before a machine stopped; a partial run forgives only what a skipped phase holds |

@@ -6,7 +6,8 @@
 #   router   client; advertises 192.168.2.0/24 (vlan 2, guard group
 #            `lan`) and 192.168.3.0/24 (vlan 3, group `other`), and
 #            forwards into `lan` only
-#   client   client; accepts routes
+#   client   client; accepts routes; systemd-resolved, split DNS
+#            (the instance sets overrideLocalDns = false, D123)
 #   lan      a web server behind the router, in the allowed group
 #   other    a web server behind the router, in a group with no pair
 _: let
@@ -40,6 +41,7 @@ in {
           server.machines.server.settings = {
             serverUrl = "https://server";
             baseDomain = "tail.test";
+            overrideLocalDns = false;
             tls = {
               mode = "files";
               certFile = "/etc/headscale-test/cert.pem";
@@ -104,7 +106,12 @@ in {
         other = ["eth3"];
       };
     };
-    client.imports = [trust];
+    client = {
+      imports = [trust];
+      # a LAN resolver the client keeps: split DNS must leave it alone
+      services.resolved.enable = true;
+      networking.nameservers = ["192.0.2.53"];
+    };
     lan = web 2;
     other = web 3;
   };
@@ -169,6 +176,14 @@ in {
     with subtest("MagicDNS"):
         answer = client.succeed("dig +short grafana.tail.test @100.100.100.100").strip()
         fact("HS08 MagicDNS answers an extra record", answer == "198.51.100.7", answer)
+
+    with subtest("split DNS: the tailnet's names only"):
+        client.wait_until_succeeds("resolvectl domain tailscale0 | grep -F 'tail.test'", timeout=60)
+        got = client.succeed("getent hosts router.tail.test").strip()
+        control("HS09 the system resolver answers a tailnet name through MagicDNS", got.startswith("100.") or got.startswith("fd7a:"), got)
+        default_route = client.succeed("resolvectl default-route tailscale0").strip()
+        lan_kept = "192.0.2.53" in client.succeed("resolvectl dns")
+        verdict("HS09 tailscale0 is not the default DNS route and the LAN resolver stays", default_route.endswith("no") and lan_kept, f"{default_route} lan_kept={lan_kept}")
 
     hostile_finish()
     print("HEADSCALE_OK")
