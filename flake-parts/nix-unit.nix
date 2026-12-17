@@ -1,6 +1,6 @@
 # nix-unit eval tests. Every service and lib registers its suite in
 # perSystem `nix-unit.tests.<name>`; they are exposed as
-# `tests.systems.<system>` and run by `checks.nix-unit`.
+# `tests.systems.<system>` and run by `checks.nix-unit-<suite>`, one per suite.
 {
   config,
   lib,
@@ -19,7 +19,11 @@
   config = {
     flake.tests.systems = lib.mapAttrs (_: systemConfig: systemConfig.nix-unit.tests) config.allSystems;
 
-    perSystem = {pkgs, ...}: let
+    perSystem = {
+      config,
+      pkgs,
+      ...
+    }: let
       # nix-unit re-evaluates the flake in a network-less sandbox: every
       # locked input is passed as an --override-input store path. The
       # paths are walked from flake.lock, so new inputs need no edit here.
@@ -41,9 +45,11 @@
           ++ overridesOf path child) (ownInputs node));
       overrides = overridesOf [] lock.root;
       overrideArg = o: "--override-input ${lib.escapeShellArg o.name} ${lib.escapeShellArg "${o.value}"}";
-    in {
-      checks.nix-unit =
-        pkgs.runCommand "nix-unit-check" {
+      system = pkgs.stdenv.hostPlatform.system;
+      # One derivation per suite: nix-unit evaluates on one thread, so
+      # separate derivations let Nix run the suites in parallel.
+      suiteCheck = suite:
+        pkgs.runCommand "nix-unit-${suite}" {
           nativeBuildInputs = [pkgs.nix-unit];
         } ''
           export HOME="$(realpath .)"
@@ -55,9 +61,11 @@
             --extra-experimental-features "flakes pipe-operators" \
             --accept-flake-config \
             ${lib.concatMapStringsSep " \\\n  " overrideArg overrides} \
-            --flake ${self}#tests.systems.${pkgs.stdenv.hostPlatform.system}
+            --flake ${lib.escapeShellArg "${self}#tests.systems.${system}.${suite}"}
           touch $out
         '';
+    in {
+      checks = lib.mapAttrs' (suite: _: lib.nameValuePair "nix-unit-${suite}" (suiteCheck suite)) config.nix-unit.tests;
     };
   };
 }

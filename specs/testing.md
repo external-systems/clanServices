@@ -9,7 +9,7 @@ What the tests must prove and how to run them. The human page is
 
 | Seam | What it checks | Where |
 | --- | --- | --- |
-| nix-unit | Pure renderers, assertions, exports, facts | `services/<svc>/tests/eval-tests.nix`, `lib/kube-cluster/tests/eval-tests.nix`; run by `checks.nix-unit` |
+| nix-unit | Pure renderers, assertions, exports, facts | `services/<svc>/tests/eval-tests.nix`, `lib/kube-cluster/tests/eval-tests.nix`; run by `checks.nix-unit-<suite>` (one per suite) |
 | Coverage | Every `clan.modules` entry has a nix-unit suite that runs tests: the test leaves are counted, a mistyped name fails (DP-T4) | `checks.coverage`, `tests/coverage-lib.nix` |
 | Contract | The contract, the suite files and `tests/contract.nix` agree (DP-T1) | `checks.contract` |
 | Static checks | See §5 | `checks.*` |
@@ -232,7 +232,7 @@ All in `checks`, all without a VM.
 | Check | Proves |
 | --- | --- |
 | `checks.treefmt` | Formatting and lint |
-| `checks.nix-unit` | The nix-unit tests |
+| `checks.nix-unit-<suite>` | The nix-unit tests, one derivation per suite (they run in parallel) |
 | `checks.coverage` | Every service has a nix-unit suite that runs tests; no test leaf is mistyped (DP-T4) |
 | `checks.contract` | Every clause has a proof and a status; a `proven` clause names a suite that exists and has a mapped verdict or a check; a verdict id cited in a proof cell is mapped to that clause; every verdict id has a clause; every verdict has a control or is listed as owing one (DP-T1). A cited `*_OK` marker exists; a `proven` proof cell that names a suite cites an id or a marker; no Today cell waits for a run. Runs its own self-test: fifteen wrong trees must fail |
 | `checks.version-gate` | The versions table of `upstream-facts.md` equals the pins (DP-T6) |
@@ -251,7 +251,7 @@ All in `checks`, all without a VM.
 One whole machine configuration per service evaluates clean (DP-T5):
 `test_configClean` in each service's `eval-tests.nix`
 (`tests/config-clean.nix`). No failed assertion, no dangerous warning.
-It runs inside `checks.nix-unit`, so CI has it. Every suite evaluates
+It runs inside `checks.nix-unit-<suite>`, so CI has it. Every suite evaluates
 before a merge by `vm-test --check`, a local gate stated in the PR
 (owner, P5): one suite needs 2 to 7 GiB, too much for CI.
 

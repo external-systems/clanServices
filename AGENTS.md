@@ -84,7 +84,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 - `flake-parts/` — root flake-parts modules, auto-imported (import-tree):
   - `clan-tests.nix`: the `clanTests` option and the org `vmTests` settings
     (limits, `parallel` budget, timeout, `flakeChecks`);
-  - `nix-unit.nix`: `nix-unit.tests`, `tests.systems` and `checks.nix-unit`;
+  - `nix-unit.nix`: `nix-unit.tests`, `tests.systems` and `checks.nix-unit-<suite>` (one derivation per suite, so Nix runs them in parallel);
   - `coverage.nix`: every `clan.modules` entry needs a nix-unit suite
     that runs tests (the leaves are counted);
   - `contract.nix`: `checks.contract` (the contract, the suite files and
