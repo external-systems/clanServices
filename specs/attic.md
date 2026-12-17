@@ -100,7 +100,9 @@ All clan vars; nothing secret enters the Nix store.
   new store path as it appears: what the machine builds, and on a
   remote builder what it builds for the others. The token goes into the
   attic client's config file in a runtime directory, never on a
-  command line. The unit restarts every 30 s while the server is away.
+  command line. It first waits up to 2 min for the server (a first join
+  or a boot: the tailnet name does not resolve yet), then restarts every
+  30 s while the server is away.
 - What dev machines build stays among dev machines. A trusted remote
   builder takes any path a client hands it, so the dev cache is as
   trusted as the least trusted dev machine: no CI token pulls it
