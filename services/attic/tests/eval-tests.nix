@@ -177,6 +177,7 @@ in {
       builderNoPrompt = !(b.clan.core.vars.generators ? attic-cache-push);
       builderScopes = lib.hasInfix "--pull private --pull public --pull dev --push dev" b.clan.core.vars.generators.attic-cache-self-token.script;
       noTokenOnArgv = !(lib.hasInfix "attic login" p.systemd.services.attic-cache-watch-store.script);
+      waitsForServer = lib.hasInfix "curl -s -o /dev/null --max-time 3 http://builder.tail.example.org:8080/" p.systemd.services.attic-cache-watch-store.script;
     };
     expected = {
       pcSubs = ["http://builder.tail.example.org:8080/private" "http://builder.tail.example.org:8080/public" "http://builder.tail.example.org:8080/dev" "https://cache.nixos.org/"];
@@ -189,6 +190,7 @@ in {
       builderNoPrompt = true;
       builderScopes = true;
       noTokenOnArgv = true;
+      waitsForServer = true;
     };
   };
 

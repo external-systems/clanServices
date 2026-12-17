@@ -439,7 +439,16 @@ in {
             Nice = 10;
             IOSchedulingClass = "idle";
           };
+          # Right after a first join (or at boot) the tailnet name does not
+          # resolve yet: wait for the server instead of failing, so a
+          # deploy does not see a failed unit. Still down after 2 min:
+          # fail and let Restart retry.
+          path = [pkgs.curl];
           script = ''
+            for _ in $(seq 60); do
+              curl -s -o /dev/null --max-time 3 ${lib.escapeShellArg server.url}/ && break
+              sleep 2
+            done
             mkdir -p ${pushDir}/attic
             printf 'default-server = "%s"\n[servers.%s]\nendpoint = "%s"\ntoken = "%s"\n' \
               ${lib.escapeShellArg instanceName} ${lib.escapeShellArg instanceName} ${lib.escapeShellArg server.url} "$(tr -d '\n' < ${pushTokenFile})" \
