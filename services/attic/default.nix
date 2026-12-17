@@ -18,6 +18,8 @@
   tokensGen = instanceName: "attic-${instanceName}-tokens";
   keyGen = instanceName: cache: "attic-${instanceName}-${cache}-key";
   pullGen = instanceName: "attic-${instanceName}-pull";
+  pushGen = instanceName: "attic-${instanceName}-push";
+  selfGen = instanceName: "attic-${instanceName}-self-token";
   # `atticadm make-token` reads the token secret from the environment;
   # the database and storage it never opens
   tokenConfig = pkgs:
@@ -84,7 +86,12 @@ in {
               upstreamKeyNames = mkOption {
                 type = types.listOf types.str;
                 default = ["cache.nixos.org-1"];
-                description = "Paths signed by these keys are not pushed: they come from upstream.";
+                description = "Paths signed by these keys are not pushed: they come from upstream. A cache's key is named `<instance>-<cache>-1`.";
+              };
+              everyClient = mkOption {
+                type = types.bool;
+                default = true;
+                description = "Clients that leave `caches` unset pull it. false: only clients that name it or push to it (a `dev` cache that CI never reads).";
               };
             };
           });
@@ -92,7 +99,16 @@ in {
             public.public = true;
             private.public = false;
           };
-          description = "The caches. `public`: builds of public repositories. `private`: builds of private ones.";
+          example = {
+            public.public = true;
+            private.public = false;
+            dev = {
+              public = false;
+              everyClient = false;
+              upstreamKeyNames = ["cache.nixos.org-1" "cache-public-1" "cache-private-1"];
+            };
+          };
+          description = "The caches. `public`: builds of public repositories. `private`: builds of private ones. A `dev` cache (D127): what dev machines build, pushed by their `attic watch-store`; no CI token reads it.";
         };
         tokens = mkOption {
           type = types.attrsOf (types.submodule {
@@ -269,7 +285,18 @@ in {
         tokenFile = mkOption {
           type = types.nullOr types.str;
           default = null;
-          description = "File holding a pull token for the private caches. null: the instance's shared clan var attic-<instance>-pull (prompted once; fill it from the server's attic-<instance>-tokens/pull-private). Unused when every chosen cache is public.";
+          description = "File holding a pull token for the private caches. null: the instance's shared clan var attic-<instance>-pull (prompted once; fill it from the server's attic-<instance>-tokens/pull-private). Unused when every chosen cache is public, or with `push`.";
+        };
+        push = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "dev";
+          description = "A cache this machine pushes every new store path to (`attic watch-store`, D127): what it builds, and on a remote builder what it builds for others. Its token also pulls (it replaces `tokenFile`). Never a cache CI reads: CI would trust whatever a dev machine put there.";
+        };
+        pushTokenFile = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "File holding a token that pushes to `push` and pulls every private cache the machine reads. null: on the server, a token it mints itself (clan var attic-<instance>-self-token); elsewhere the instance's shared clan var attic-<instance>-push (prompted once; fill it from a server token such as attic-<instance>-tokens/dev).";
         };
       };
     };
@@ -284,19 +311,38 @@ in {
       nixosModule = {
         config,
         lib,
+        pkgs,
         ...
       }: let
         serverName = lib.head (lib.attrNames (roles.server.machines or {}));
         server = (roles.server.machines.${serverName} or {settings = {};}).settings;
-        caches =
-          if settings.caches != null
-          then settings.caches
-          else lib.attrNames (server.caches or {});
+        caches = lib.unique (
+          (
+            if settings.caches != null
+            then settings.caches
+            else lib.attrNames (lib.filterAttrs (_: c: c.everyClient or true) (server.caches or {}))
+          )
+          ++ lib.optional pushing settings.push
+        );
         private = lib.filter (c: !(server.caches.${c}.public or false)) caches;
+        pushing = settings.push != null;
+        onServer = roles.server.machines ? ${machine.name};
+        # a pushing machine's token pulls too; on the server it mints its own
+        selfToken = pushing && settings.pushTokenFile == null && onServer;
+        pushTokenFile =
+          if settings.pushTokenFile != null
+          then settings.pushTokenFile
+          else if selfToken
+          then config.clan.core.vars.generators.${selfGen instanceName}.files.token.path
+          else config.clan.core.vars.generators.${pushGen instanceName}.files.token.path;
         tokenFile =
-          if settings.tokenFile != null
+          if pushing
+          then pushTokenFile
+          else if settings.tokenFile != null
           then settings.tokenFile
           else config.clan.core.vars.generators.${pullGen instanceName}.files.token.path;
+        attic = "${pkgs.attic-client}/bin/attic";
+        pushDir = "/run/attic-${instanceName}-push";
         keys = lib.filter (k: k != null) (map (c:
           clanLib.getPublicValue {
             flake = config.clan.core.settings.directory;
@@ -317,6 +363,10 @@ in {
             assertion = lib.all (c: server.caches or {} ? ${c}) caches;
             message = "attic/${instanceName}: client '${machine.name}' names a cache the server does not have";
           }
+          {
+            assertion = !pushing || !(server.caches.${settings.push}.everyClient or false);
+            message = "attic/${instanceName}: client '${machine.name}' pushes to '${settings.push}', a cache every client reads; push only to a cache with everyClient = false (D127)";
+          }
         ];
 
         nix.settings =
@@ -329,14 +379,73 @@ in {
           }
           // lib.optionalAttrs (private != []) {netrc-file = netrc;};
 
-        clan.core.vars.generators.${pullGen instanceName} = lib.mkIf (private != [] && settings.tokenFile == null) {
-          share = true;
-          prompts.token = {
-            description = "Pull token of the ${instanceName} caches (clan vars get <server> attic-${instanceName}-tokens/pull-private)";
-            type = "hidden";
-            persist = true;
+        clan.core.vars.generators = {
+          ${pullGen instanceName} = lib.mkIf (private != [] && settings.tokenFile == null && !pushing) {
+            share = true;
+            prompts.token = {
+              description = "Pull token of the ${instanceName} caches (clan vars get <server> attic-${instanceName}-tokens/pull-private)";
+              type = "hidden";
+              persist = true;
+            };
+            files.token = {};
           };
-          files.token = {};
+          ${pushGen instanceName} = lib.mkIf (pushing && settings.pushTokenFile == null && !onServer) {
+            share = true;
+            prompts.token = {
+              description = "Token of the ${instanceName} caches that pushes to ${settings.push} and pulls the private caches (clan vars get <server> attic-${instanceName}-tokens/<name>)";
+              type = "hidden";
+              persist = true;
+            };
+            files.token = {};
+          };
+          # the server's own client: a token from the server's secret,
+          # exactly the caches it reads and the one it pushes to
+          ${selfGen instanceName} = lib.mkIf selfToken {
+            dependencies = [(serverGen instanceName)];
+            files.token.restartUnits = ["attic-${instanceName}-netrc.service" "attic-${instanceName}-watch-store.service"];
+            validation = {
+              caches = lib.concatStringsSep "," caches;
+              inherit (settings) push;
+            };
+            runtimeInputs = [pkgs.coreutils];
+            script = ''
+              ATTIC_SERVER_TOKEN_RS256_SECRET_BASE64=$(cat "$in"/${serverGen instanceName}/rs256)
+              export ATTIC_SERVER_TOKEN_RS256_SECRET_BASE64
+              ${pkgs.attic-server}/bin/atticadm -f ${tokenConfig pkgs} make-token --sub ${lib.escapeShellArg "${instanceName}-${machine.name}"} --validity 10y \
+                ${lib.escapeShellArgs (lib.concatMap (c: ["--pull" c]) caches ++ ["--push" settings.push])} > "$out"/token
+            '';
+          };
+        };
+
+        # Every new store path goes to the push cache as it appears.
+        # attic skips paths signed by the cache's upstream keys and paths
+        # the cache already holds. The token goes into the client's
+        # config file, never on a command line.
+        systemd.services."attic-${instanceName}-watch-store" = lib.mkIf pushing {
+          description = "attic ${instanceName}: push new store paths to ${settings.push}";
+          wantedBy = ["multi-user.target"];
+          wants = ["network-online.target"];
+          after = ["network-online.target" "nix-daemon.service" "tailscaled.service"];
+          unitConfig = {
+            ConditionPathExists = pushTokenFile;
+            StartLimitIntervalSec = 0;
+          };
+          environment.XDG_CONFIG_HOME = pushDir;
+          serviceConfig = {
+            Restart = "always";
+            RestartSec = "30s";
+            RuntimeDirectory = "attic-${instanceName}-push";
+            UMask = "0077";
+            Nice = 10;
+            IOSchedulingClass = "idle";
+          };
+          script = ''
+            mkdir -p ${pushDir}/attic
+            printf 'default-server = "%s"\n[servers.%s]\nendpoint = "%s"\ntoken = "%s"\n' \
+              ${lib.escapeShellArg instanceName} ${lib.escapeShellArg instanceName} ${lib.escapeShellArg server.url} "$(tr -d '\n' < ${pushTokenFile})" \
+              > ${pushDir}/attic/config.toml
+            exec ${attic} watch-store ${lib.escapeShellArg "${instanceName}:${settings.push}"}
+          '';
         };
 
         # nix reads the netrc at every download: no daemon restart

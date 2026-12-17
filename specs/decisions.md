@@ -26,7 +26,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D126 | Repo-wide decisions | §2 below |
+| D1 to D127 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -36,7 +36,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D126
+## 2. Decisions D1 to D127
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -166,6 +166,7 @@ Where each id family lives:
 | D124 | proven | Headscale limits each source in the firewall (owner, 2026-12-17): `connLimit` (on by default) drops new TCP connections to `port` over 30/min (burst 60) and STUN packets over 20/s (burst 100) per IPv4 address or IPv6 /64, before Headscale sees them; joined clients hold one long-lived connection and are not affected. No reverse proxy: Headscale's own TLS stays (§3). Both firewalls (owner, 2026-12-17: every machine moves to nftables): under nftables an own `inet headscale-<instance>` table with dynamic sets, its input chain at priority `filter - 10` so it runs before the NixOS firewall (whose extra input rules come after its port accepts); under iptables `hashlimit` rules at the top of `nixos-fw`. | host service | VM suite `headscale` (`HEADSCALE_OK`: HS10, nftables); nix-unit `headscale` (both renderings); iptables live on euc-hel-0 |
 | D125 | proven | The headscale client is self-contained (owner, 2026-12-17): a fleet that joins needs no other repo. On a graphical desktop (`services.graphical-desktop.enable`, or `systray`) every session runs `tailscale systray`, and its unit first makes the session's user the operator through a sudo rule that allows exactly `tailscale set --operator=<self>` per normal user (tailscaled takes one operator; the last to log in holds it). UDP GRO forwarding on the default-route link for subnet routers (`groForwarding`), at boot and on link up; reverse-path filtering loose; `trustInterface` opt-in; the autoconnect retries. | host service | VM suite `headscale` (`HEADSCALE_OK`: HS11); nix-unit `headscale` |
 | D126 | proven | Machines of other fleets join with restricted tags (owner, 2026-12-17): server `restrictedTags.<tag>.reach` gives a tag (an infra clan's test machines, `tag:infra-test`) its own policy row like the CI tag, never the full reach even on an instance client, and makes the server's user its owner. Their keys are ephemeral (`--ephemeral`): Headscale deletes such a node after `ephemeralTimeout` (default 30m, more than 65s, asserted) offline. | host service | VM suite `headscale` (`HEADSCALE_OK`: HS12, HS13); nix-unit `headscale` |
+| D127 | proven | A dev cache that only dev machines read (owner, 2026-12-17): an attic cache with `everyClient = false`; the clients that set `push` run `attic watch-store`, pushing every new store path (on the remote builder, what it builds for the PCs). Its token also pulls; the server's own client mints one from the server's secret, the others share a prompted var. No CI token pulls it and CI never substitutes from it: a trusted remote builder takes any path a PC hands it, so the cache is only as trusted as the PCs (§6 of `specs/attic.md`). A push to a cache every client reads is refused at evaluation. | host service | VM suite `attic` (`ATTIC_OK`: AT11 to AT14); nix-unit `attic` |
 
 ## 3. Owner decisions H1 to H23
 

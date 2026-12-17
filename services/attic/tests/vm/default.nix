@@ -1,9 +1,11 @@
-# attic: the service on real machines (specs/attic.md §7; D121, D122).
+# attic: the service on real machines (specs/attic.md §8; D121, D122, D127).
 # Offline: a self-signed certificate stands in for Let's Encrypt.
 #
 #   server   Headscale (server), its own tailnet client tagged
 #            `tag:cache` with the key it makes itself, and atticd
 #   pc       a tailnet client of the instance's user and an attic client
+#            that pushes to the `dev` cache (watch-store, D127); the
+#            server pushes there too, with a token it mints itself
 #   ci       a bare machine that joins like a GitHub runner: an
 #            ephemeral key tagged `tag:ci`, the tokens the owner hands out
 _: let
@@ -16,7 +18,7 @@ _: let
       cp key.pem cert.pem $out
     '';
   keyFile = "/run/attic-test/authkey";
-  tokenFile = "/run/attic-test/pull";
+  devTokenFile = "/run/attic-test/dev";
   url = "http://server.tail.test:8080";
 in {
   name = "attic";
@@ -55,11 +57,39 @@ in {
           module.input = "self";
           roles = {
             server = {
-              machines.server.settings = {inherit url;};
+              machines.server.settings = {
+                inherit url;
+                caches = {
+                  public.public = true;
+                  private.public = false;
+                  dev = {
+                    public = false;
+                    everyClient = false;
+                    upstreamKeyNames = ["cache.nixos.org-1" "cache-public-1" "cache-private-1"];
+                  };
+                };
+                tokens = {
+                  ci-public = {
+                    pull = ["public"];
+                    push = ["public"];
+                  };
+                  pull-private.pull = ["public" "private"];
+                  dev = {
+                    pull = ["public" "private" "dev"];
+                    push = ["dev"];
+                  };
+                };
+              };
               # the suite reads the tokens the owner would hand out
               extraModules = [./deploy-tokens.nix];
             };
-            client.machines.pc.settings = {inherit tokenFile;};
+            client.machines = {
+              pc.settings = {
+                push = "dev";
+                pushTokenFile = devTokenFile;
+              };
+              server.settings.push = "dev";
+            };
           };
         };
       };
@@ -136,9 +166,10 @@ in {
     ci_key = json.loads(server.succeed(f"headscale preauthkeys create --reusable --ephemeral --tags tag:ci --expiration 1h --user {uid} -o json"))["key"]
     pull = server.succeed("cat /run/secrets/per-machine/server/attic-cache-tokens/pull-private").strip()
     push = server.succeed("cat /run/secrets/per-machine/server/attic-cache-tokens/ci-public").strip()
+    dev = server.succeed("cat /run/secrets/per-machine/server/attic-cache-tokens/dev").strip()
 
-    pc.succeed(f"mkdir -p /run/attic-test && printf %s '{user_key}' > ${keyFile} && printf %s '{pull}' > ${tokenFile}")
-    pc.succeed("systemctl restart tailscaled-autoconnect.service attic-cache-netrc.service")
+    pc.succeed(f"mkdir -p /run/attic-test && printf %s '{user_key}' > ${keyFile} && printf %s '{dev}' > ${devTokenFile}")
+    pc.succeed("systemctl restart tailscaled-autoconnect.service attic-cache-netrc.service attic-cache-watch-store.service")
     ci.succeed(f"tailscale up --login-server https://server --authkey '{ci_key}' --hostname ci --accept-dns=false")
     server.wait_until_succeeds("test \"$(headscale nodes list -o json | jq length)\" = 3", timeout=120)
     server_ip, pc_ip = tsip(server), tsip(pc)
@@ -183,6 +214,33 @@ in {
         fact("AT08 attic signs with the key from the clan var", sig == "cache-public-1", sig)
         pc.succeed(f"nix-store -r {path}")
         fact("AT09 the client substitutes the path from the cache and trusts its key", True, path)
+
+    def in_dev(machine, p):
+        h = p.split("/")[-1].split("-")[0]
+        code = machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 5 -H 'Authorization: Bearer {dev}' ${url}/dev/{h}.narinfo").strip()
+        return code == "200"
+
+    with subtest("dev machines push what they build to the dev cache (D127)"):
+        server.wait_for_unit("attic-cache-watch-store.service")
+        pc.wait_for_unit("attic-cache-watch-store.service")
+        spath = server.succeed("echo server-build-$RANDOM > /tmp/s && nix-store --add /tmp/s").strip()
+        server.wait_until_succeeds(f"curl -sf -H 'Authorization: Bearer {dev}' ${url}/dev/{spath.split('/')[-1].split('-')[0]}.narinfo", timeout=120)
+        sig = server.succeed(f"curl -sf -H 'Authorization: Bearer {dev}' ${url}/dev/{spath.split('/')[-1].split('-')[0]}.narinfo | grep '^Sig:' | cut -d' ' -f2 | cut -d: -f1").strip()
+        fact("AT11 the server's own build reaches the dev cache by itself, with the token it minted", sig == "cache-dev-1", sig)
+        ppath = pc.succeed("echo pc-build-$RANDOM > /tmp/p && nix-store --add /tmp/p").strip()
+        pc.wait_until_succeeds(f"curl -sf -H 'Authorization: Bearer {dev}' ${url}/dev/{ppath.split('/')[-1].split('-')[0]}.narinfo", timeout=120)
+        server.succeed(f"nix-store -r {ppath}")
+        fact("AT12 a PC's build reaches the dev cache and another dev machine substitutes it", True, ppath)
+
+    with subtest("CI never reads the dev cache; upstream paths are not re-pushed"):
+        code = ci.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 5 -H 'Authorization: Bearer {push}' ${url}/dev/nix-cache-info").strip()
+        verdict("AT13 a CI token cannot pull the dev cache", code in ("401", "403", "404"), code)
+        code = ci.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 5 -H 'Authorization: Bearer {dev}' ${url}/dev/nix-cache-info").strip()
+        control("AT13 the dev token reads it", code == "200", code)
+        # `path` came to the pc from the public cache (AT09), before ppath:
+        # the watcher has seen both
+        verdict("AT14 a path signed by the public cache is not pushed to dev", not in_dev(ci, path), path)
+        control("AT14 the pc's own build is there", in_dev(ci, ppath), ppath)
 
     with subtest("an ephemeral CI node leaves when it logs out"):
         ci.succeed("tailscale logout")

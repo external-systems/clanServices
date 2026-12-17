@@ -14,7 +14,7 @@ in {
     };
   };
 
-  # D121 and D122 on real machines (specs/attic.md §7): the server joins
+  # D121 and D122 on real machines (specs/attic.md §8): the server joins
   # its own tailnet tagged, a CI node pushes, a client pulls, and the
   # CI tag reaches the cache port and nothing else.
   clanTests.attic = {

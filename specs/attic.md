@@ -23,7 +23,7 @@ words: `planned`, `built`, `proven` (`specs/decisions.md` §1).
   pull).
 
 Status of the whole file: `proven` by the VM suite `attic` (`ATTIC_OK`)
-and nix-unit, where §7 names a proof; `built` elsewhere.
+and nix-unit, where §8 names a proof; `built` elsewhere.
 
 ## 2. Options
 
@@ -35,7 +35,7 @@ and nix-unit, where §7 names a proof; `built` elsewhere.
 | `port` | `8080` | atticd's port (the headscale CI tag reaches 8080 by default) |
 | `interface` | `"tailscale0"` | The only link the port opens on |
 | `retention` | `"30 days"` | An object nobody pushed or pulled for this long is collected |
-| `caches` | `public` (public), `private` | Per cache: `public`, `priority` (41), `upstreamKeyNames` (`cache.nixos.org-1`) |
+| `caches` | `public` (public), `private` | Per cache: `public`, `priority` (41), `upstreamKeyNames` (`cache.nixos.org-1`), `everyClient` (`true`; `false` for a `dev` cache, D127) |
 | `tokens` | `ci-public`, `ci-private`, `pull-private` | Per token: `pull`, `push` (cache patterns), `validity` (`1y`) |
 
 `client`:
@@ -44,6 +44,11 @@ and nix-unit, where §7 names a proof; `built` elsewhere.
 | --- | --- | --- |
 | `caches` | `null` (every cache of the server) | The caches to pull from |
 | `tokenFile` | `null` (the shared clan var) | A file holding the pull token for the private caches |
+| `push` | `null` | A cache this machine pushes every new store path to (`attic watch-store`, D127); never one with `everyClient` (asserted) |
+| `pushTokenFile` | `null` (on the server a token it mints; elsewhere the shared var `attic-<instance>-push`) | A token that pushes to `push` and pulls the private caches; it replaces `tokenFile` |
+
+A client with `caches = null` pulls every cache with `everyClient`,
+plus its `push` cache.
 
 ## 3. Network
 
@@ -64,6 +69,8 @@ All clan vars; nothing secret enters the Nix store.
 | `attic-<instance>-<cache>-key` | server | `key` (the signing key), `key.pub` (public) |
 | `attic-<instance>-tokens` | server, never deployed | One file per `tokens` entry, minted with `atticadm make-token` from `rs256` |
 | `attic-<instance>-pull` | clients, shared, prompted | `token`: the pull token for the private caches |
+| `attic-<instance>-push` | pushing clients off the server, shared, prompted | `token`: pushes to `push`, pulls the private caches (D127) |
+| `attic-<instance>-self-token` | the server's own pushing client | `token`: minted from `rs256`, exactly its caches and its `push` |
 
 - Signing keys are vars, not attic state: `attic-<instance>-caches`
   (a oneshot after atticd) creates each declared cache with its var's
@@ -86,15 +93,36 @@ All clan vars; nothing secret enters the Nix store.
 - Paths signed by `upstreamKeyNames` (cache.nixos.org) are never pushed:
   the cache holds only what the org built.
 
-## 6. Out of scope
+## 6. The dev cache (D127)
+
+- A cache with `everyClient = false` (`dev`): the clients that set
+  `push = "dev"` run `attic-<instance>-watch-store`, which pushes every
+  new store path as it appears: what the machine builds, and on a
+  remote builder what it builds for the others. The token goes into the
+  attic client's config file in a runtime directory, never on a
+  command line. The unit restarts every 30 s while the server is away.
+- What dev machines build stays among dev machines. A trusted remote
+  builder takes any path a client hands it, so the dev cache is as
+  trusted as the least trusted dev machine: no CI token pulls it
+  (AT13), and CI never substitutes from it. The flow is one way: dev
+  machines read what CI pushed, CI never reads what they pushed.
+- `upstreamKeyNames` of `dev` should name cache.nixos.org's key and the
+  instance's other caches (`<instance>-public-1`, `<instance>-private-1`):
+  a path a dev machine pulled from them is not pushed again (AT14).
+- The server's own client mints its token from the server's secret
+  (`attic-<instance>-self-token`), so it needs no prompt (AT11).
+
+## 7. Out of scope
 
 - Public (internet) exposure: never. CI reaches the cache only through
   the tailnet.
-- Pushing from the fleet: clients only pull. CI's merge-queue runs push.
+- Pushing into a cache CI reads: never from the fleet. CI's
+  merge-queue runs alone push `public` and `private`. A dev machine
+  pushes only to a cache that no CI token pulls (D127).
 - S3 storage: local disk on the server. A move to S3 is a new cache and
   a re-push.
 
-## 7. Suites
+## 8. Suites
 
 `attic` (`services/attic/tests/vm/default.nix`), clauses D121 and D122:
 
@@ -110,12 +138,18 @@ All clan vars; nothing secret enters the Nix store.
 | AT08 | attic signs with the key from the clan var |
 | AT09 | A client substitutes what CI pushed and trusts its key |
 | AT10 | An ephemeral CI node is gone after logout (D121) |
+| AT11 | The server's own build reaches the dev cache by itself, with the token it minted (D127) |
+| AT12 | A PC's build reaches the dev cache and another dev machine substitutes it (D127) |
+| AT13 | A CI token cannot pull the dev cache (control: the dev token reads it; D127) |
+| AT14 | A path signed by the public cache is not pushed to dev (control: the PC's own build is there; D127) |
 
 Not provable in VMs: GitHub Actions itself (the runner, the
 `cache-push` environment); that is external-systems/pkgs CI.
 
-## 8. Gaps
+## 9. Gaps
 
 - Tokens expire after `validity` (one year): regenerate and hand out
   again.
 - One server: the cache is down while it is.
+- watch-store pushes everything new, also short-lived build inputs;
+  `retention` collects what nobody pulls.

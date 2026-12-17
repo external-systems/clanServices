@@ -206,7 +206,7 @@ Clauses D123 to D126:
 | HS13 | An ephemeral node offline past `ephemeralTimeout` is deleted (D126) |
 
 The CI tag and the server's own join (D121) are proven by the `attic`
-suite (`specs/attic.md` §7: AT01 to AT04, AT10).
+suite (`specs/attic.md` §8: AT01 to AT04, AT10).
 
 Not provable in VMs (field checks of the consumer): Let's Encrypt
 issuance (`TLS-ALPN-01` needs the internet), NAT traversal, DERP across
