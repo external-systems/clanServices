@@ -105,6 +105,23 @@ in {
     };
   };
 
+  test_connLimit = {
+    expr = let
+      fw = (cfg "hs").networking.firewall.extraCommands;
+    in {
+      tcp4 = lib.hasInfix "iptables -I nixos-fw -p tcp --dport 443 -m conntrack --ctstate NEW -m hashlimit" fw;
+      tcp6 = lib.hasInfix "--hashlimit-srcmask 64 --hashlimit-above 30/min --hashlimit-burst 60 -j DROP" fw;
+      stun = lib.hasInfix "-p udp --dport 3478 -m hashlimit" fw;
+      off = !(lib.hasInfix "hashlimit" (variant {tailnet.roles.server.machines.hs.settings.connLimit.enable = false;}).hs.config.networking.firewall.extraCommands);
+    };
+    expected = {
+      tcp4 = true;
+      tcp6 = true;
+      stun = true;
+      off = true;
+    };
+  };
+
   test_splitDns = {
     expr = (variant {tailnet.roles.server.machines.hs.settings.overrideLocalDns = false;}).hs.config.services.headscale.settings.dns.override_local_dns;
     expected = false;

@@ -43,6 +43,10 @@ inventory.instances.tailnet = {
   `extraRecords` name fabric-only services. By default clients send
   every query to `nameservers`; `overrideLocalDns = false` is split DNS:
   only `baseDomain` goes to MagicDNS and a PC keeps its LAN's DNS (D123).
+- **Limits (D124):** the firewall drops, per IPv4 address or IPv6 /64,
+  new TCP connections to `port` over 30/min (burst 60) and STUN packets
+  over 20/s (burst 100). Joined clients keep one connection open, so
+  only floods and scanners hit it. iptables firewall only.
 - **The server joins too:** a client role on the server's own machine
   needs no var; the server makes a one-hour, single-use key at boot.
 - **Tags and CI (D121):** `tags` tags a node (through its pre-auth key) (`tag:cache` on the
@@ -56,6 +60,6 @@ inventory.instances.tailnet = {
 VM suite `headscale` (`vm-test headscale --remote`): TLS served by
 Headscale itself, a wrong key stays out, the tailnet in both families,
 routes approved by the policy alone, forwarding only into the named
-group, MagicDNS, split DNS. Suite `attic`: the server's own join, the CI tag reaches the
+group, MagicDNS, split DNS, the per-source limit. Suite `attic`: the server's own join, the CI tag reaches the
 cache port and nothing else, an ephemeral CI node leaves. Let's Encrypt and real NAT traversal are the
 consumer's field checks.

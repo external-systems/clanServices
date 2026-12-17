@@ -124,6 +124,33 @@ in {
             description = "Also offer Tailscale's public DERP relays (fetched from controlplane.tailscale.com).";
           };
         };
+        connLimit = {
+          enable = mkOption {
+            type = types.bool;
+            default = true;
+            description = "Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. iptables firewall only (a warning under nftables).";
+          };
+          tcpPerMinute = mkOption {
+            type = types.ints.positive;
+            default = 30;
+            description = "New TCP connections per minute per source (control, DERP and ACME all use `port`). Joined clients hold one long-lived connection.";
+          };
+          tcpBurst = mkOption {
+            type = types.ints.positive;
+            default = 60;
+            description = "New TCP connections a source may open at once before the rate applies.";
+          };
+          stunPerSecond = mkOption {
+            type = types.ints.positive;
+            default = 20;
+            description = "STUN packets per second per source.";
+          };
+          stunBurst = mkOption {
+            type = types.ints.positive;
+            default = 100;
+            description = "STUN packets a source may send at once before the rate applies.";
+          };
+        };
         ci = {
           enable = mkOption {
             type = types.bool;
@@ -157,6 +184,7 @@ in {
       ...
     }: {
       nixosModule = {
+        config,
         lib,
         pkgs,
         ...
@@ -199,6 +227,53 @@ in {
               autoApprovers.routes = lib.genAttrs routes (_: ["${instanceName}@"] ++ clientTags);
             };
         policyFile = "/etc/headscale/${instanceName}-policy.json";
+        lim = settings.connLimit;
+        # hashlimit names: per instance, at most 15 characters
+        iptRules =
+          [
+            {
+              cmd = "iptables";
+              proto = "tcp";
+              inherit (settings) port;
+              match = "-m conntrack --ctstate NEW ";
+              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}t4";
+              mask = 32;
+              rate = "${toString lim.tcpPerMinute}/min";
+              burst = lim.tcpBurst;
+            }
+            {
+              cmd = "ip6tables";
+              proto = "tcp";
+              inherit (settings) port;
+              match = "-m conntrack --ctstate NEW ";
+              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}t6";
+              mask = 64;
+              rate = "${toString lim.tcpPerMinute}/min";
+              burst = lim.tcpBurst;
+            }
+          ]
+          ++ lib.optionals settings.derp.enable [
+            {
+              cmd = "iptables";
+              proto = "udp";
+              port = settings.derp.stunPort;
+              match = "";
+              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}s4";
+              mask = 32;
+              rate = "${toString lim.stunPerSecond}/sec";
+              burst = lim.stunBurst;
+            }
+            {
+              cmd = "ip6tables";
+              proto = "udp";
+              port = settings.derp.stunPort;
+              match = "";
+              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}s6";
+              mask = 64;
+              rate = "${toString lim.stunPerSecond}/sec";
+              burst = lim.stunBurst;
+            }
+          ];
         headscale = "${pkgs.headscale}/bin/headscale";
       in {
         assertions = [
@@ -289,7 +364,14 @@ in {
         networking.firewall = {
           allowedTCPPorts = [settings.port];
           allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
+          # iptables firewall: rules at the top of nixos-fw, before the
+          # port accepts; the chain is rebuilt on every firewall start
+          extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) (lib.concatStrings (map (r: ''
+              ${r.cmd} -I nixos-fw -p ${r.proto} --dport ${toString r.port} ${r.match}-m hashlimit --hashlimit-name ${r.name} --hashlimit-mode srcip --hashlimit-srcmask ${toString r.mask} --hashlimit-above ${r.rate} --hashlimit-burst ${toString r.burst} -j DROP
+            '')
+            iptRules));
         };
+        warnings = lib.optional (lim.enable && config.networking.nftables.enable) "headscale/${instanceName}: connLimit applies to the iptables firewall only; this machine uses nftables, so there are no per-source limits";
       };
     };
   };
