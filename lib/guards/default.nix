@@ -488,6 +488,24 @@ in {
       };
     };
 
+    forwarding = {
+      ipv4 = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether the machine forwards IPv4. Every service that needs it
+          says so here: NixOS takes one definition of a sysctl key, so two
+          services on one machine (a NAT64 gateway that is an edge border)
+          cannot each write the key. It holds without `enable`.
+        '';
+      };
+      ipv6 = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Whether the machine forwards IPv6. As `forwarding.ipv4`.";
+      };
+    };
+
     rendered = mkOption {
       type = types.raw;
       internal = true;
@@ -496,127 +514,137 @@ in {
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    # Docker and Podman on a machine with guards (specs/host-services.md
-    # §7.2, §7.3). A container network may start a connection to any
-    # link; no pair leads INTO one, so a published port is closed to
-    # every other link, also one published by hand on every address.
-    # The machine's own sockets still reach its containers (output, not
-    # forward).
-    clanServices.guards.forward = lib.mkMerge [
-      (lib.mkIf (dockerOn || podmanOn) {
-        groups = {
-          containers = ["docker*" "br-*" "podman*"];
-          anywhere = ["*"];
-        };
-        allow = [
-          {
-            from = "containers";
-            to = "anywhere";
-          }
-        ];
-      })
-      (lib.mkIf (hostRoles != []) {
-        groups = lib.listToAttrs (map (role: lib.nameValuePair role.group role.links) hostRoles) // {anywhere = ["*"];};
-      })
-    ];
-    warnings = map (role: "clanServices.guards: ${role.what} is on, and no clanServices.guards.forward.allow pair names the group '${role.group}' (${lib.concatStringsSep ", " role.links}): the forward table drops what it forwards (default deny, DP-H1). To let it reach out, add { from = \"${role.group}\"; to = \"anywhere\"; }; replies pass on their own.") (lib.filter (role: !(named role.group)) hostRoles);
-    # A published port binds loopback unless the container says
-    # otherwise (Docker's own default is every address).
-    virtualisation.docker.daemon.settings.ip = lib.mkIf dockerOn (lib.mkDefault "127.0.0.1");
+  config = lib.mkMerge [
+    # The one writer of the forwarding sysctls. What may be forwarded is
+    # the forward table's and each service's own guard's question.
+    {
+      boot.kernel.sysctl = lib.mkMerge [
+        (lib.mkIf cfg.forwarding.ipv4 {"net.ipv4.conf.all.forwarding" = 1;})
+        (lib.mkIf cfg.forwarding.ipv6 {"net.ipv6.conf.all.forwarding" = 1;})
+      ];
+    }
+    (lib.mkIf cfg.enable {
+      # Docker and Podman on a machine with guards (specs/host-services.md
+      # §7.2, §7.3). A container network may start a connection to any
+      # link; no pair leads INTO one, so a published port is closed to
+      # every other link, also one published by hand on every address.
+      # The machine's own sockets still reach its containers (output, not
+      # forward).
+      clanServices.guards.forward = lib.mkMerge [
+        (lib.mkIf (dockerOn || podmanOn) {
+          groups = {
+            containers = ["docker*" "br-*" "podman*"];
+            anywhere = ["*"];
+          };
+          allow = [
+            {
+              from = "containers";
+              to = "anywhere";
+            }
+          ];
+        })
+        (lib.mkIf (hostRoles != []) {
+          groups = lib.listToAttrs (map (role: lib.nameValuePair role.group role.links) hostRoles) // {anywhere = ["*"];};
+        })
+      ];
+      warnings = map (role: "clanServices.guards: ${role.what} is on, and no clanServices.guards.forward.allow pair names the group '${role.group}' (${lib.concatStringsSep ", " role.links}): the forward table drops what it forwards (default deny, DP-H1). To let it reach out, add { from = \"${role.group}\"; to = \"anywhere\"; }; replies pass on their own.") (lib.filter (role: !(named role.group)) hostRoles);
+      # A published port binds loopback unless the container says
+      # otherwise (Docker's own default is every address).
+      virtualisation.docker.daemon.settings.ip = lib.mkIf dockerOn (lib.mkDefault "127.0.0.1");
 
-    clanServices.guards.rendered = {
-      tables = guardTables;
-      filter = filterSets;
-      inherit deployPorts;
-      digest = digestTool;
-    };
+      clanServices.guards.rendered = {
+        tables = guardTables;
+        filter = filterSets;
+        inherit deployPorts;
+        digest = digestTool;
+      };
 
-    assertions = [
-      {
-        # specs/host-services.md §7.2: a declared container publishes
-        # on loopback, or runs with the host's network and is then a
-        # host socket that every gate judges
-        assertion = publishedWide == [];
-        message = "clanServices.guards: these declared containers publish a port on an address that is not loopback: ${lib.concatStringsSep ", " publishedWide}. On a machine with guards a published port is closed to other links anyway. Publish on 127.0.0.1 or [::1], or give the container the host's network ('--network=host') and export it as a host service";
-      }
-      {
-        assertion = lib.all (pair: cfg.forward.groups ? ${pair.from} && cfg.forward.groups ? ${pair.to}) cfg.forward.allow;
-        message = "clanServices.guards: forward.allow names a group that forward.groups does not define: ${
-          lib.concatStringsSep ", " (lib.unique (lib.concatMap (pair: lib.filter (name: !(cfg.forward.groups ? ${name})) [pair.from pair.to]) cfg.forward.allow))
-        }";
-      }
-      {
-        assertion = lib.all (cidrs: cidrs != []) (builtins.attrValues cfg.sourceFilter.admit);
-        message = "clanServices.guards: a link in sourceFilter.admit has no destinations: it would take nothing";
-      }
-      {
-        assertion = cfg.sourceFilter.links == [] || cfg.sourceFilter.deny != [];
-        message = "clanServices.guards: sourceFilter.links is set and sourceFilter.deny is empty: the filter would drop nothing";
-      }
-    ];
-
-    networking.nftables.enable = lib.mkDefault true;
-    networking.nftables.tables.${forwardTable} = {
-      family = "inet";
-      content = ''
-        chain forward {
-          type filter hook forward priority filter - 10; policy drop;
-          ct state established,related counter accept comment "replies"
-          ${lib.concatStringsSep "\n    " pairRules}
-          counter drop comment "forward: no declared pair"
+      assertions = [
+        {
+          # specs/host-services.md §7.2: a declared container publishes
+          # on loopback, or runs with the host's network and is then a
+          # host socket that every gate judges
+          assertion = publishedWide == [];
+          message = "clanServices.guards: these declared containers publish a port on an address that is not loopback: ${lib.concatStringsSep ", " publishedWide}. On a machine with guards a published port is closed to other links anyway. Publish on 127.0.0.1 or [::1], or give the container the host's network ('--network=host') and export it as a host service";
         }
-      '';
-    };
+        {
+          assertion = lib.all (pair: cfg.forward.groups ? ${pair.from} && cfg.forward.groups ? ${pair.to}) cfg.forward.allow;
+          message = "clanServices.guards: forward.allow names a group that forward.groups does not define: ${
+            lib.concatStringsSep ", " (lib.unique (lib.concatMap (pair: lib.filter (name: !(cfg.forward.groups ? ${name})) [pair.from pair.to]) cfg.forward.allow))
+          }";
+        }
+        {
+          assertion = lib.all (cidrs: cidrs != []) (builtins.attrValues cfg.sourceFilter.admit);
+          message = "clanServices.guards: a link in sourceFilter.admit has no destinations: it would take nothing";
+        }
+        {
+          assertion = cfg.sourceFilter.links == [] || cfg.sourceFilter.deny != [];
+          message = "clanServices.guards: sourceFilter.links is set and sourceFilter.deny is empty: the filter would drop nothing";
+        }
+      ];
 
-    # `clan-guard-digest record`: a guard table changed on purpose (a
-    # test's control, a debug session) becomes the reference, or the
-    # verifier puts the table back within seconds (R7)
-    environment.systemPackages = [digestTool] ++ lib.optionals filterOn [filterTool pkgs.bpftools];
-
-    systemd.services = {
-      # No unit is bound to nftables.service (DP-H3): a stop, a flush or
-      # a deleted table is seen here within a second.
-      clan-guard-verifier = {
-        description = "Close the machine while a guard is missing, and put the guard back";
-        wantedBy = ["multi-user.target"];
-        after = ["nftables.service"];
-        # A changed table list or lockdown must reach the running loop.
-        restartTriggers = [verifier];
-        # the lockdown table, if loaded, stays over a restart: the new
-        # loop lifts it when the guards are there
-        serviceConfig = {
-          ExecStart = lib.getExe verifier;
-          Restart = "always";
-          RestartSec = 2;
-          # the background apply's end marker
-          RuntimeDirectory = "clan-guard-verifier";
-        };
-        unitConfig.StartLimitIntervalSec = 0;
+      networking.nftables.enable = lib.mkDefault true;
+      networking.nftables.tables.${forwardTable} = {
+        family = "inet";
+        content = ''
+          chain forward {
+            type filter hook forward priority filter - 10; policy drop;
+            ct state established,related counter accept comment "replies"
+            ${lib.concatStringsSep "\n    " pairRules}
+            counter drop comment "forward: no declared pair"
+          }
+        '';
       };
 
-      # R7: every load of the ruleset records the digests of the guard
-      # tables it loaded; the verifier compares the tables with them. A
-      # failed record never fails the load.
-      nftables = lib.mkIf config.networking.nftables.enable {
-        serviceConfig = {
-          ExecStartPost = ["-${lib.getExe digestTool} record"];
-          ExecReload = lib.mkAfter ["-${lib.getExe digestTool} record"];
-        };
-      };
+      # `clan-guard-digest record`: a guard table changed on purpose (a
+      # test's control, a debug session) becomes the reference, or the
+      # verifier puts the table back within seconds (R7)
+      environment.systemPackages = [digestTool] ++ lib.optionals filterOn [filterTool pkgs.bpftools];
 
-      clan-source-filter = lib.mkIf filterOn {
-        description = "Attach the source filter ahead of Cilium (DP-S1)";
-        wantedBy = ["multi-user.target"];
-        after = ["network-pre.target" "ifstate.service"];
-        path = [pkgs.bpftools];
-        restartTriggers = [filterConfig];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${lib.getExe filterTool} apply ${filterConfig}";
+      systemd.services = {
+        # No unit is bound to nftables.service (DP-H3): a stop, a flush or
+        # a deleted table is seen here within a second.
+        clan-guard-verifier = {
+          description = "Close the machine while a guard is missing, and put the guard back";
+          wantedBy = ["multi-user.target"];
+          after = ["nftables.service"];
+          # A changed table list or lockdown must reach the running loop.
+          restartTriggers = [verifier];
+          # the lockdown table, if loaded, stays over a restart: the new
+          # loop lifts it when the guards are there
+          serviceConfig = {
+            ExecStart = lib.getExe verifier;
+            Restart = "always";
+            RestartSec = 2;
+            # the background apply's end marker
+            RuntimeDirectory = "clan-guard-verifier";
+          };
+          unitConfig.StartLimitIntervalSec = 0;
+        };
+
+        # R7: every load of the ruleset records the digests of the guard
+        # tables it loaded; the verifier compares the tables with them. A
+        # failed record never fails the load.
+        nftables = lib.mkIf config.networking.nftables.enable {
+          serviceConfig = {
+            ExecStartPost = ["-${lib.getExe digestTool} record"];
+            ExecReload = lib.mkAfter ["-${lib.getExe digestTool} record"];
+          };
+        };
+
+        clan-source-filter = lib.mkIf filterOn {
+          description = "Attach the source filter ahead of Cilium (DP-S1)";
+          wantedBy = ["multi-user.target"];
+          after = ["network-pre.target" "ifstate.service"];
+          path = [pkgs.bpftools];
+          restartTriggers = [filterConfig];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${lib.getExe filterTool} apply ${filterConfig}";
+          };
         };
       };
-    };
-  };
+    })
+  ];
 }

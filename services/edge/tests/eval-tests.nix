@@ -1,5 +1,7 @@
 {
   module,
+  netif,
+  nat-gateway,
   exportInterfaces,
   clanLib,
   lib,
@@ -97,6 +99,7 @@
       machines = machineConfigs;
       modules = {
         edge = module;
+        inherit netif nat-gateway;
         fake-transport = fakeTransport;
         fake-origin = fakeOrigin;
       };
@@ -126,6 +129,44 @@
   table = config: config.networking.nftables.tables.edge.content;
   exported = name: builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "edge" && scope.machineName == name) (mkEvaled baseInventory).config.exports));
 in {
+  # A border that is also a NAT64 gateway (the edge nodes of a cloud
+  # site): both need forwarding, and one writer sets it
+  # (`clanServices.guards.forwarding`). Two writers of one sysctl key do
+  # not evaluate.
+  test_borderIsNatGateway = {
+    expr = let
+      sysctl =
+        (with' {
+          instances = {
+            underlay = {
+              module.name = "netif";
+              module.input = "self";
+              roles.default.machines.b1.settings.links.uplink = {
+                match.mac = "52:54:00:12:01:02";
+                zone = "wan";
+                static = {
+                  ipv4 = ["203.0.113.10/24"];
+                  ipv6 = ["2001:db8:1::10/64"];
+                };
+              };
+            };
+            nat64 = {
+              module.name = "nat-gateway";
+              module.input = "self";
+              roles.gateway.machines.b1.settings.pool6 = "2001:db8:1:0:64::/96";
+            };
+          };
+        }).b1.boot.kernel.sysctl;
+    in {
+      ipv4 = sysctl."net.ipv4.conf.all.forwarding";
+      ipv6 = sysctl."net.ipv6.conf.all.forwarding";
+    };
+    expected = {
+      ipv4 = 1;
+      ipv6 = 1;
+    };
+  };
+
   # One whole configuration per machine class evaluates clean (DP-T5).
   test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [base.b1 base.b2 base.n3];
 

@@ -402,8 +402,6 @@ in {
         "net.netfilter.nf_conntrack_max" = lib.mkDefault conntrackMax;
         "net.netfilter.nf_conntrack_icmp_timeout" = timeouts.icmp;
         "net.netfilter.nf_conntrack_icmpv6_timeout" = timeouts.icmp;
-        "net.ipv4.conf.all.forwarding" = 1;
-        "net.ipv6.conf.all.forwarding" = 1;
         # the beacon binds fd64::1, which may still be tentative when it
         # starts
         "net.ipv6.ip_nonlocal_bind" = 1;
@@ -422,6 +420,10 @@ in {
     # (DP-H3).
     clanServices.guards = {
       enable = true;
+      forwarding = {
+        ipv4 = true;
+        ipv6 = true;
+      };
       tables = ["inet ${table}"];
       forward = {
         groups = {

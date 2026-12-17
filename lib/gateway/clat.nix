@@ -159,7 +159,6 @@ in {
 
     boot = {
       extraModulePackages = [config.boot.kernelPackages.jool];
-      kernel.sysctl."net.ipv6.conf.all.forwarding" = 1;
     };
     # the CLAT forwards IPv6, so netif renders accept_ra 2
     clan._networkFacts = {
@@ -173,6 +172,7 @@ in {
     # verified (DP-H3).
     clanServices.guards = {
       enable = true;
+      forwarding.ipv6 = true;
       tables = ["inet ${table}"];
       forward = {
         groups = {

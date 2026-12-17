@@ -1250,8 +1250,6 @@
             # one flow stays on one backend (DP-F23)
             "net.ipv4.fib_multipath_hash_policy" = 1;
             "net.ipv6.fib_multipath_hash_policy" = 1;
-            "net.ipv4.conf.all.forwarding" = 1;
-            "net.ipv6.conf.all.forwarding" = 1;
           };
           clan._networkFacts.forwarding = lib.mkIf isBorder true;
 
@@ -1269,6 +1267,10 @@
             (lib.mkIf isBorder {
               enable = true;
               tables = ["inet edge"];
+              forwarding = {
+                ipv4 = true;
+                ipv6 = true;
+              };
               forward = {
                 groups = {
                   edge-uplink = [settings.uplink];

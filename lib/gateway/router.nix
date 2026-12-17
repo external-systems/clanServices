@@ -479,6 +479,10 @@ in {
     # router's table is verified (DP-H3).
     clanServices.guards = {
       enable = true;
+      forwarding = {
+        ipv4 = true;
+        ipv6 = true;
+      };
       tables = ["inet router"];
       forward = {
         groups =
@@ -529,8 +533,6 @@ in {
       cfg.zones.${name}.interfaces)
     fabricZones);
     boot.kernel.sysctl = {
-      "net.ipv4.conf.all.forwarding" = 1;
-      "net.ipv6.conf.all.forwarding" = 1;
       # CoreDNS binds each zone's address before DAD has finished
       "net.ipv6.ip_nonlocal_bind" = 1;
     };
