@@ -518,7 +518,7 @@ Each suite's final marker is `<SUITE>_OK`. Suites live under `legacyPackages.<sy
 | Check | Proves |
 |---|---|
 | `checks.netif-guard-logic` | The pure decision functions of `apply.py`: every row of §4.5 (rows 4u and 6 only here), the guard roles, the retry round, the obligations and their texts, an unknown manifest version. Marker `NETIF_GUARD_LOGIC_OK`. |
-| `checks.nix-unit` (`netif.*`, `modes.*`) | Rendering, the eval checks of §6.4, the exports, the manifest, mode scoping, the registry. |
+| `checks.nix-unit-netif`, `checks.nix-unit-modes` | Rendering, the eval checks of §6.4, the exports, the manifest, mode scoping, the registry. |
 | `checks.coverage` | `netif` and `modes` each have a nix-unit test. |
 
 ### 9.3 Test rules
