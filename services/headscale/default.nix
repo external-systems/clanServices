@@ -128,7 +128,7 @@ in {
           enable = mkOption {
             type = types.bool;
             default = true;
-            description = "Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. iptables firewall only (a warning under nftables).";
+            description = "Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. Both firewalls: under nftables an own table whose input chain runs before the NixOS firewall's; under iptables rules at the top of nixos-fw.";
           };
           tcpPerMinute = mkOption {
             type = types.ints.positive;
@@ -168,6 +168,23 @@ in {
             description = "Policy destinations (`tag:<name>:<port>`) CI nodes may reach. Default: the attic service's port on nodes tagged `tag:cache`.";
           };
         };
+        restrictedTags = mkOption {
+          type = types.attrsOf (types.submodule {
+            options.reach = mkOption {
+              type = types.listOf (types.strMatching "tag:[a-z0-9-]+:([0-9]+|\\*)");
+              default = [];
+              description = "Policy destinations (`tag:<name>:<port>`) the tag's nodes may reach. The instance's users reach them either way.";
+            };
+          });
+          default = {};
+          example = {"tag:infra-test".reach = ["tag:cache:8080"];};
+          description = "Tags for machines of other fleets (an infra clan's test machines): their nodes reach `reach` and nothing else, like the CI tag. The key carries the tag (`headscale preauthkeys create --tags`); an ephemeral key (`--ephemeral`) makes the node leave after `ephemeralTimeout` offline.";
+        };
+        ephemeralTimeout = mkOption {
+          type = types.strMatching "[0-9]+[smh]";
+          default = "30m";
+          description = "An ephemeral node (joined with an `--ephemeral` key) is deleted after this long offline. More than 65s.";
+        };
         policy = mkOption {
           type = types.nullOr (types.attrsOf types.anything);
           default = null;
@@ -193,12 +210,16 @@ in {
         users = lib.unique ([instanceName] ++ settings.users);
         clients = lib.attrValues (roles.client.machines or {});
         routes = lib.unique (lib.concatMap (m: m.settings.advertiseRoutes or []) clients);
-        # the tags of the instance's clients; the CI tag never gets the
-        # full reach
-        clientTags = lib.filter (t: t != settings.ci.tag) (lib.unique (lib.concatMap (m: m.settings.tags or []) clients));
+        # the tags of the instance's clients; a restricted tag (CI's
+        # among them) never gets the full reach
+        clientTags = lib.filter (t: t != settings.ci.tag && !(settings.restrictedTags ? ${t})) (lib.unique (lib.concatMap (m: m.settings.tags or []) clients));
         # tag:<name>:<port> -> tag:<name>
-        reachTags = map (d: lib.concatStringsSep ":" (lib.take 2 (lib.splitString ":" d))) settings.ci.reach;
-        tags = lib.unique (clientTags ++ lib.optionals settings.ci.enable ([settings.ci.tag] ++ reachTags));
+        reachTags = dsts: map (d: lib.concatStringsSep ":" (lib.take 2 (lib.splitString ":" d))) dsts;
+        # the CI tag and the restricted tags: each reaches its list only
+        restricted =
+          lib.optionalAttrs settings.ci.enable {${settings.ci.tag}.reach = settings.ci.reach;}
+          // settings.restrictedTags;
+        tags = lib.unique (clientTags ++ lib.concatLists (lib.mapAttrsToList (t: r: [t] ++ reachTags r.reach) restricted));
         policy =
           if settings.policy != null
           then settings.policy
@@ -214,11 +235,11 @@ in {
                     dst = ["*:*"];
                   }
                 ]
-                ++ lib.optional (settings.ci.enable && settings.ci.reach != []) {
+                ++ lib.mapAttrsToList (t: r: {
                   action = "accept";
-                  src = [settings.ci.tag];
-                  dst = settings.ci.reach;
-                };
+                  src = [t];
+                  dst = r.reach;
+                }) (lib.filterAttrs (_: r: r.reach != []) restricted);
             }
             // lib.optionalAttrs (tags != []) {
               tagOwners = lib.genAttrs tags (_: ["${instanceName}@"]);
@@ -228,55 +249,91 @@ in {
             };
         policyFile = "/etc/headscale/${instanceName}-policy.json";
         lim = settings.connLimit;
-        # hashlimit names: per instance, at most 15 characters
-        iptRules =
+        # One limit per protocol and family. A source is one IPv4 address
+        # or one IPv6 /64.
+        short = builtins.substring 0 6 (builtins.hashString "sha256" instanceName);
+        limits =
           [
             {
-              cmd = "iptables";
+              id = "t";
               proto = "tcp";
               inherit (settings) port;
-              match = "-m conntrack --ctstate NEW ";
-              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}t4";
-              mask = 32;
-              rate = "${toString lim.tcpPerMinute}/min";
-              burst = lim.tcpBurst;
-            }
-            {
-              cmd = "ip6tables";
-              proto = "tcp";
-              inherit (settings) port;
-              match = "-m conntrack --ctstate NEW ";
-              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}t6";
-              mask = 64;
-              rate = "${toString lim.tcpPerMinute}/min";
+              newOnly = true;
+              perUnit = lim.tcpPerMinute;
+              unit = "minute";
               burst = lim.tcpBurst;
             }
           ]
-          ++ lib.optionals settings.derp.enable [
-            {
-              cmd = "iptables";
-              proto = "udp";
-              port = settings.derp.stunPort;
-              match = "";
-              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}s4";
-              mask = 32;
-              rate = "${toString lim.stunPerSecond}/sec";
-              burst = lim.stunBurst;
+          ++ lib.optional settings.derp.enable {
+            id = "s";
+            proto = "udp";
+            port = settings.derp.stunPort;
+            newOnly = false;
+            perUnit = lim.stunPerSecond;
+            unit = "second";
+            burst = lim.stunBurst;
+          };
+        families = [
+          {
+            v = "4";
+            ipt = "iptables";
+            mask = 32;
+            nftType = "ipv4_addr";
+            nftKey = "ip saddr";
+          }
+          {
+            v = "6";
+            ipt = "ip6tables";
+            mask = 64;
+            nftType = "ipv6_addr";
+            nftKey = "ip6 saddr & ffff:ffff:ffff:ffff::";
+          }
+        ];
+        each = f: lib.concatStrings (lib.concatMap (l: map (fam: f l fam) families) limits);
+        # iptables: hashlimit names are per instance, at most 15 characters;
+        # inserted at the top of nixos-fw, before the port accepts (the
+        # chain is rebuilt on every firewall start)
+        iptCommands = each (l: fam: ''
+          ${fam.ipt} -I nixos-fw -p ${l.proto} --dport ${toString l.port} ${lib.optionalString l.newOnly "-m conntrack --ctstate NEW "}-m hashlimit --hashlimit-name hs${short}${l.id}${fam.v} --hashlimit-mode srcip --hashlimit-srcmask ${toString fam.mask} --hashlimit-above ${toString l.perUnit}/${builtins.substring 0 3 l.unit} --hashlimit-burst ${toString l.burst} -j DROP
+        '');
+        # nftables: the NixOS firewall's own extra rules come after its
+        # port accepts, so the limits live in an own table whose input
+        # chain runs first (a drop there is final). A source's entry
+        # lives while it sends, plus `timeout`.
+        nftTable = ''
+          ${each (l: fam: ''
+            set ${l.id}${fam.v} {
+              type ${fam.nftType}
+              size 65535
+              flags dynamic,timeout
+              timeout 5m
             }
-            {
-              cmd = "ip6tables";
-              proto = "udp";
-              port = settings.derp.stunPort;
-              match = "";
-              name = "hs${builtins.substring 0 6 (builtins.hashString "sha256" instanceName)}s6";
-              mask = 64;
-              rate = "${toString lim.stunPerSecond}/sec";
-              burst = lim.stunBurst;
-            }
-          ];
+          '')}
+          chain input {
+            type filter hook input priority filter - 10; policy accept;
+          ${each (l: fam: ''
+            ${l.proto} dport ${toString l.port} ${lib.optionalString l.newOnly "ct state new "}meta nfproto ipv${fam.v} update @${l.id}${fam.v} { ${fam.nftKey} limit rate over ${toString l.perUnit}/${l.unit} burst ${toString l.burst} packets } counter drop
+          '')}
+          }
+        '';
         headscale = "${pkgs.headscale}/bin/headscale";
+        ephemeralSeconds = let
+          m = builtins.match "([0-9]+)([smh])" settings.ephemeralTimeout;
+        in
+          lib.toInt (lib.head m)
+          * {
+            s = 1;
+            m = 60;
+            h = 3600;
+          }.${
+            lib.last m
+          };
       in {
         assertions = [
+          {
+            assertion = ephemeralSeconds > 65;
+            message = "headscale/${instanceName}: ephemeralTimeout '${settings.ephemeralTimeout}' must be more than 65s (Headscale refuses to start)";
+          }
           {
             assertion = settings.tls.mode != "files" || (settings.tls.certFile != null && settings.tls.keyFile != null);
             message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"files\" needs tls.certFile and tls.keyFile";
@@ -309,6 +366,7 @@ in {
                 nameservers.global = settings.nameservers;
                 extra_records = settings.extraRecords;
               };
+              node.ephemeral.inactivity_timeout = settings.ephemeralTimeout;
               derp = {
                 server = {
                   enabled = settings.derp.enable;
@@ -361,17 +419,17 @@ in {
         };
         systemd.services.headscale.restartTriggers = [(builtins.toJSON policy)];
 
-        networking.firewall = {
-          allowedTCPPorts = [settings.port];
-          allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
-          # iptables firewall: rules at the top of nixos-fw, before the
-          # port accepts; the chain is rebuilt on every firewall start
-          extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) (lib.concatStrings (map (r: ''
-              ${r.cmd} -I nixos-fw -p ${r.proto} --dport ${toString r.port} ${r.match}-m hashlimit --hashlimit-name ${r.name} --hashlimit-mode srcip --hashlimit-srcmask ${toString r.mask} --hashlimit-above ${r.rate} --hashlimit-burst ${toString r.burst} -j DROP
-            '')
-            iptRules));
+        networking = {
+          firewall = {
+            allowedTCPPorts = [settings.port];
+            allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
+            extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) iptCommands;
+          };
+          nftables.tables."headscale-${instanceName}" = lib.mkIf (lim.enable && config.networking.nftables.enable) {
+            family = "inet";
+            content = nftTable;
+          };
         };
-        warnings = lib.optional (lim.enable && config.networking.nftables.enable) "headscale/${instanceName}: connLimit applies to the iptables firewall only; this machine uses nftables, so there are no per-source limits";
       };
     };
   };
@@ -420,6 +478,26 @@ in {
           type = types.bool;
           default = true;
           description = "Use MagicDNS (Tailscale manages the resolver).";
+        };
+        trustInterface = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Open the firewall for everything arriving on tailscale0 (the policy still decides who reaches the node). false: only the ports a service opens on tailscale0.";
+        };
+        systray = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = "Run `tailscale systray` in every graphical session. null: when the machine has a graphical desktop (`services.graphical-desktop.enable`).";
+        };
+        operatorFollowsSession = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = "Whoever starts a graphical session becomes the Tailscale operator, so the tray connects and switches without sudo. tailscaled takes one operator: the last desktop user to log in holds it. Each normal user may run exactly `tailscale set --operator=<self>` through sudo without a password, nothing else. null: when the tray runs.";
+        };
+        groForwarding = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = "UDP GRO forwarding on the default-route link (Tailscale's throughput tuning for forwarding nodes), set at boot and again whenever a link comes up. null: on a subnet router (`advertiseRoutes`). Leave it off on a Cilium device (host-tuning refuses it there).";
         };
       };
     };
@@ -473,6 +551,25 @@ in {
           else if selfKey
           then selfKeyFile
           else config.clan.core.vars.generators."headscale-${instanceName}-authkey".files.authkey.path;
+        tailscale = lib.getExe' config.services.tailscale.package "tailscale";
+        systray =
+          if settings.systray != null
+          then settings.systray
+          else config.services.graphical-desktop.enable;
+        operator =
+          if settings.operatorFollowsSession != null
+          then settings.operatorFollowsSession
+          else systray;
+        gro =
+          if settings.groForwarding != null
+          then settings.groForwarding
+          else router;
+        humans = lib.attrNames (lib.filterAttrs (_: u: u.isNormalUser) config.users.users);
+        groScript = pkgs.writeShellScript "tailscale-gro-forwarding" ''
+          dev=$(${pkgs.iproute2}/bin/ip -o route get 192.0.2.1 2>/dev/null | ${pkgs.gawk}/bin/awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}')
+          [ -n "$dev" ] || exit 0
+          ${pkgs.ethtool}/bin/ethtool -K "$dev" rx-udp-gro-forwarding on rx-gro-list off || true
+        '';
       in {
         imports = [../../lib/guards];
 
@@ -515,7 +612,15 @@ in {
         # on the server.
         systemd.services = {
           tailscaled-autoconnect = {
-            unitConfig.ConditionPathExists = authKeyFile;
+            unitConfig = {
+              ConditionPathExists = authKeyFile;
+              # the server may be unreachable at boot: keep trying
+              StartLimitIntervalSec = 0;
+            };
+            serviceConfig = {
+              Restart = "on-failure";
+              RestartSec = "5s";
+            };
             after = lib.optional selfKey "headscale-${instanceName}-self-key.service";
             wants = lib.optional selfKey "headscale-${instanceName}-self-key.service";
           };
@@ -544,6 +649,68 @@ in {
             '';
           };
         };
+
+        systemd.services.tailscale-gro-forwarding = lib.mkIf gro {
+          description = "UDP GRO forwarding on the default-route link (Tailscale)";
+          wantedBy = ["multi-user.target"];
+          wants = ["network-online.target"];
+          after = ["network-online.target"];
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = groScript;
+          };
+        };
+        # again whenever a link comes up, from whichever manager runs
+        networking.networkmanager = lib.mkIf config.networking.networkmanager.enable {
+          unmanaged = ["tailscale0"];
+          dispatcherScripts = lib.optional gro {
+            type = "basic";
+            source = pkgs.writeShellScript "50-tailscale-gro" ''
+              [ "$2" = up ] || exit 0
+              exec ${groScript}
+            '';
+          };
+        };
+        services.networkd-dispatcher = lib.mkIf (gro && config.systemd.network.enable) {
+          enable = true;
+          rules."50-tailscale-gro" = {
+            onState = ["routable"];
+            script = "#!${pkgs.runtimeShell}\nexec ${groScript}\n";
+          };
+        };
+
+        networking.firewall = {
+          trustedInterfaces = lib.mkIf settings.trustInterface ["tailscale0"];
+          # replies from the tailnet come back on tailscale0 by policy
+          # routing; strict reverse-path filtering drops them
+          checkReversePath = lib.mkDefault "loose";
+        };
+
+        # The tray in every graphical session; with the operator rule the
+        # session's user takes the operator first ("-": a user without the
+        # rule still gets the tray).
+        systemd.user.services.tailscale-systray = lib.mkIf systray {
+          description = "Tailscale tray";
+          after = ["graphical-session.target"];
+          partOf = ["graphical-session.target"];
+          wantedBy = ["graphical-session.target"];
+          serviceConfig = {
+            Restart = "on-failure";
+            RestartSec = "5s";
+            ExecStartPre = lib.mkIf operator "-/run/wrappers/bin/sudo -n ${tailscale} set --operator=%u";
+            ExecStart = "${tailscale} systray";
+          };
+        };
+        security.sudo.extraRules = lib.mkIf operator (map (user: {
+            users = [user];
+            commands = [
+              {
+                command = "${tailscale} set --operator=${user}";
+                options = ["NOPASSWD"];
+              }
+            ];
+          })
+          humans);
 
         # A subnet router forwards from the Tailscale link into the named
         # groups only (specs/headscale.md §5); replies pass as established.

@@ -53,7 +53,7 @@
     };
   };
 
-  fleetOf = inventoryInstances:
+  fleetWith = machines: inventoryInstances:
     (clanLib.clan {
       self = {};
       directory = ./.;
@@ -61,6 +61,7 @@
       modules.headscale = module;
       inventory.instances = inventoryInstances;
     }).config.nixosConfigurations;
+  fleetOf = fleetWith machines;
   fleet = fleetOf instances;
   cfg = name: fleet.${name}.config;
   hsSettings = (cfg "hs").services.headscale.settings;
@@ -69,6 +70,8 @@
   failed = config: map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
   # the fleet with one instance's settings patched
   variant = patch: fleetOf (lib.recursiveUpdate instances patch);
+  # the fleet with machine configuration patched
+  machineVariant = patch: fleetWith (lib.recursiveUpdate machines patch) instances;
 in {
   test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) (map cfg ["hs" "router" "laptop" "outside"]);
 
@@ -120,6 +123,138 @@ in {
       stun = true;
       off = true;
     };
+  };
+
+  # nftables: an own table that runs before the NixOS firewall's input
+  test_connLimitNftables = {
+    expr = let
+      c = (machineVariant {hs.networking.nftables.enable = true;}).hs.config;
+      t = c.networking.nftables.tables.headscale-tailnet;
+    in {
+      inherit (t) family;
+      hook = lib.hasInfix "type filter hook input priority filter - 10; policy accept;" t.content;
+      tcp6 = lib.hasInfix "tcp dport 443 ct state new meta nfproto ipv6 update @t6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/minute burst 60 packets } counter drop" t.content;
+      stun4 = lib.hasInfix "udp dport 3478 meta nfproto ipv4 update @s4 { ip saddr limit rate over 20/second burst 100 packets } counter drop" t.content;
+      noIptables = !(lib.hasInfix "hashlimit" c.networking.firewall.extraCommands);
+      noWarning = c.warnings == [];
+    };
+    expected = {
+      family = "inet";
+      hook = true;
+      tcp6 = true;
+      stun4 = true;
+      noIptables = true;
+      noWarning = true;
+    };
+  };
+
+  test_ephemeralTimeout = {
+    expr = hsSettings.node.ephemeral.inactivity_timeout;
+    expected = "30m";
+  };
+
+  # another fleet's machines: their tag reaches its list only, even when a
+  # client of the instance carries it
+  test_policyRestrictedTag = {
+    expr = let
+      p =
+        builtins.fromJSON
+        (variant {
+          tailnet.roles = {
+            server.machines.hs.settings.restrictedTags."tag:infra-test".reach = ["tag:cache:8080"];
+            client.machines.laptop.settings.tags = ["tag:infra-test"];
+          };
+        }).hs.config.environment.etc."headscale/tailnet-policy.json".text;
+    in {
+      inherit (p) acls tagOwners;
+    };
+    expected = {
+      acls = [
+        {
+          action = "accept";
+          src = ["tailnet@" "home@" "tag:cache"];
+          dst = ["*:*"];
+        }
+        {
+          action = "accept";
+          src = ["tag:ci"];
+          dst = ["tag:cache:8080"];
+        }
+        {
+          action = "accept";
+          src = ["tag:infra-test"];
+          dst = ["tag:cache:8080"];
+        }
+      ];
+      tagOwners = {
+        "tag:cache" = ["tailnet@"];
+        "tag:ci" = ["tailnet@"];
+        "tag:infra-test" = ["tailnet@"];
+      };
+    };
+  };
+
+  # a headless client: no tray, no operator rule, no GRO unit
+  test_clientHeadlessDefaults = {
+    expr = {
+      tray = (cfg "laptop").systemd.user.services ? tailscale-systray;
+      sudo = lib.any (r: lib.any (x: lib.hasInfix "--operator=" x.command) r.commands) (cfg "laptop").security.sudo.extraRules;
+      gro = (cfg "laptop").systemd.services ? tailscale-gro-forwarding;
+      routerGro = (cfg "router").systemd.services ? tailscale-gro-forwarding;
+      trusted = lib.elem "tailscale0" (cfg "laptop").networking.firewall.trustedInterfaces;
+      rpf = (cfg "laptop").networking.firewall.checkReversePath;
+      retry = (cfg "laptop").systemd.services.tailscaled-autoconnect.serviceConfig.Restart;
+    };
+    expected = {
+      tray = false;
+      sudo = false;
+      gro = false;
+      routerGro = true;
+      trusted = false;
+      rpf = "loose";
+      retry = "on-failure";
+    };
+  };
+
+  # a desktop: the tray in every session, each normal user may make
+  # itself the operator and nothing else
+  test_clientDesktopTrayAndOperator = let
+    c =
+      (machineVariant {
+        laptop = {
+          services.graphical-desktop.enable = true;
+          users.users = {
+            alice.isNormalUser = true;
+            bob.isNormalUser = true;
+          };
+        };
+      }).laptop.config;
+    unit = c.systemd.user.services.tailscale-systray;
+    ts = lib.getExe' c.services.tailscale.package "tailscale";
+  in {
+    expr = {
+      wanted = unit.wantedBy;
+      pre = unit.serviceConfig.ExecStartPre;
+      start = unit.serviceConfig.ExecStart;
+      rules = map (r: {
+        inherit (r) users;
+        commands = map (x: x.command) r.commands;
+      }) (lib.filter (r: lib.any (x: lib.hasInfix "--operator=" x.command) r.commands) c.security.sudo.extraRules);
+    };
+    expected = {
+      wanted = ["graphical-session.target"];
+      pre = "-/run/wrappers/bin/sudo -n ${ts} set --operator=%u";
+      start = "${ts} systray";
+      rules = map (u: {
+        users = [u];
+        commands = ["${ts} set --operator=${u}"];
+      }) ["alice" "bob"];
+    };
+  };
+
+  test_clientTrustInterface = {
+    expr = lib.elem "tailscale0" (variant {tailnet.roles.client.machines.laptop.settings.trustInterface = true;}).laptop.config.networking.firewall.trustedInterfaces;
+    expected = true;
   };
 
   test_splitDns = {

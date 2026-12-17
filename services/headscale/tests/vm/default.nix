@@ -7,7 +7,10 @@
 #            `lan`) and 192.168.3.0/24 (vlan 3, group `other`), and
 #            forwards into `lan` only
 #   client   client; accepts routes; systemd-resolved, split DNS
-#            (the instance sets overrideLocalDns = false, D123)
+#            (the instance sets overrideLocalDns = false, D123); two
+#            desktop users and the operator rule (D125); rejoins at the
+#            end with an ephemeral key of a restricted tag (D126)
+# The server runs the nftables firewall (the limits, D124).
 #   lan      a web server behind the router, in the allowed group
 #   other    a web server behind the router, in a group with no pair
 _: let
@@ -42,6 +45,8 @@ in {
             serverUrl = "https://server";
             baseDomain = "tail.test";
             overrideLocalDns = false;
+            restrictedTags."tag:infra-test" = {};
+            ephemeralTimeout = "90s";
             tls = {
               mode = "files";
               certFile = "/etc/headscale-test/cert.pem";
@@ -64,6 +69,7 @@ in {
             client.settings = {
               authKeyFile = keyFile;
               acceptRoutes = true;
+              systray = true;
             };
           };
         };
@@ -88,6 +94,7 @@ in {
   in {
     server = {pkgs, ...}: {
       imports = [trust];
+      networking.nftables.enable = true;
       # the paths the instance's tls settings name
       environment.etc = {
         "headscale-test/cert.pem".source = "${certs pkgs}/cert.pem";
@@ -111,6 +118,10 @@ in {
       # a LAN resolver the client keeps: split DNS must leave it alone
       services.resolved.enable = true;
       networking.nameservers = ["192.0.2.53"];
+      users.users = {
+        alice.isNormalUser = true;
+        bob.isNormalUser = true;
+      };
     };
     lan = web 2;
     other = web 3;
@@ -185,9 +196,9 @@ in {
         lan_kept = "192.0.2.53" in client.succeed("resolvectl dns")
         verdict("HS09 tailscale0 is not the default DNS route and the LAN resolver stays", default_route.endswith("no") and lan_kept, f"{default_route} lan_kept={lan_kept}")
 
-    with subtest("per-source connection limit (D124)"):
-        rules = server.succeed("iptables -S nixos-fw | grep hashlimit").strip()
-        fact("HS10 the iptables firewall carries the per-source limits", "--dport 443" in rules and "--dport 3478" in rules, rules)
+    with subtest("per-source connection limit (D124), nftables"):
+        rules = server.succeed("nft list table inet headscale-tailnet")
+        fact("HS10 the nftables firewall carries the per-source limits in its own table", "tcp dport 443" in rules and "udp dport 3478" in rules and "priority filter - 10" in rules, rules.strip())
         # 90 new connections at once over one family (curl would fall back
         # to the other, a second source): the burst (60) passes, the rest
         # is dropped (a dropped SYN times out)
@@ -197,10 +208,41 @@ in {
         ok = out.split().count("200")
         dropped = sum(1 for w in out.split() if w.endswith("drop"))
         verdict("HS10 a source over the rate is dropped", dropped >= 15 and ok + dropped == 90, f"{ok} ok, {dropped} dropped")
-        code = router.succeed("curl -so /dev/null --max-time 5 -w '%{http_code}' https://server/health").strip()
+        code = router.succeed("curl -6 -so /dev/null --max-time 5 -w '%{http_code}' https://server/health").strip()
         control("HS10 another source still gets through", code == "200", code)
         status = client.succeed("tailscale status --json | jq -r .BackendState").strip()
         fact("HS10 the client's joined session is untouched", status == "Running", status)
+
+    with subtest("the operator follows the session (D125)"):
+        # the store path the sudo rule names (bin/tailscale links to tailscaled)
+        ts = client.succeed("dirname $(readlink -f $(command -v tailscale))").strip() + "/tailscale"
+        client.succeed(f"su - alice -c '/run/wrappers/bin/sudo -n {ts} set --operator=alice'")
+        op = client.succeed("tailscale debug prefs | jq -r .OperatorUser").strip()
+        fact("HS11 a desktop user makes itself the operator through its sudo rule", op == "alice", op)
+        rc, out = client.execute(f"su - alice -c '/run/wrappers/bin/sudo -n {ts} set --operator=bob' 2>&1")
+        verdict("HS11 a user cannot make another user the operator", rc != 0, f"rc={rc} {out.strip()!r}")
+        client.succeed("su - alice -c 'tailscale set --accept-routes=true'")
+        control("HS11 the operator changes a setting without sudo", True, "alice: tailscale set")
+        user_unit = client.succeed("cat /etc/systemd/user/tailscale-systray.service")
+        fact("HS11 the tray unit takes the operator first", "set --operator=%u" in user_unit and "systray" in user_unit, user_unit.strip())
+
+    with subtest("another fleet's machine: a restricted tag, an ephemeral key (D126)"):
+        router_ip = router.succeed("tailscale ip -4").strip()
+        eph = json.loads(server.succeed(f"headscale preauthkeys create --ephemeral --tags tag:infra-test --expiration 1h --user {uid} -o json"))["key"]
+        client.succeed("tailscale logout")
+        old = [n["id"] for n in nodes() if n["given_name"] == "client"]
+        for i in old:
+            server.succeed(f"headscale nodes delete -i {i} --force")
+        login(client, eph)
+        server.wait_until_succeeds("headscale nodes list -o json | jq -e 'any(.[]; (.tags // []) | index(\"tag:infra-test\"))'", timeout=120)
+        client_ip = client.succeed("tailscale ip -4").strip()
+        router.wait_until_succeeds(f"ping -c1 -W2 {client_ip}", timeout=90)
+        control("HS12 the instance's user reaches the restricted node", True, client_ip)
+        rc, out = client.execute(f"ping -c2 -W2 {router_ip}")
+        verdict("HS12 a restricted tag reaches nothing beyond its list", rc != 0, f"rc={rc}")
+        client.succeed("systemctl stop tailscaled.service")
+        server.wait_until_succeeds("! headscale nodes list -o json | jq -e 'any(.[]; (.tags // []) | index(\"tag:infra-test\"))'", timeout=300)
+        fact("HS13 an ephemeral node offline past ephemeralTimeout is deleted", True, "gone")
 
     hostile_finish()
     print("HEADSCALE_OK")

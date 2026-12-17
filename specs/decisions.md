@@ -26,7 +26,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D124 | Repo-wide decisions | §2 below |
+| D1 to D126 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -36,7 +36,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D124
+## 2. Decisions D1 to D126
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -163,7 +163,9 @@ Where each id family lives:
 | D121 | proven | Headscale tags and the CI tag (owner, 2026-12-16). The `headscale` server's generated policy offers `ci.tag` (`tag:ci`, on by default): a node that joins with a key carrying it (a GitHub Actions runner, ephemeral) reaches `ci.reach` (`tag:cache:8080`, the attic port) and nothing else. The full-reach rule names the instance's users and the clients' `tags`, never `*`: a tagged node belongs to no user. Every client tag, the CI tag and the tags in `ci.reach` are owned by the instance's user. Tags come from the pre-auth key only (Headscale 0.29 refuses `--advertise-tags` on a key join). The instance's server joins its own tailnet with a single-use one-hour key it makes at boot, carrying its `tags` (no var, no prompt). | host service | VM suite `attic` (`ATTIC_OK`: AT01 to AT04, AT10); nix-unit `headscale` |
 | D122 | proven | A Nix binary cache is a clan service, `attic` (owner, 2026-12-16): atticd on one server per instance, its port open on `tailscale0` only, reached by clients and CI over the tailnet (D121). Every key is a clan var: the token secret, one signing key per cache imported into attic (clients pin it at evaluation through `getPublicValue`), and the tokens (never deployed) the owner hands to CI and to the clients' shared prompted pull var. Caches `public` and `private`; garbage collection after `retention`. | host service | VM suite `attic` (`ATTIC_OK`: AT05 to AT09); nix-unit `attic` |
 | D123 | proven | Headscale's DNS may be split (owner, 2026-12-16): server `overrideLocalDns = false` sends only `baseDomain` to MagicDNS and leaves every other query with the machine's own resolver, so a PC on a LAN keeps its LAN's DNS. Default stays `true` (every query to `nameservers`). | host service | VM suite `headscale` (`HEADSCALE_OK`: HS09); nix-unit `headscale` |
-| D124 | proven | Headscale limits each source in the firewall (owner, 2026-12-17): `connLimit` (on by default) drops new TCP connections to `port` over 30/min (burst 60) and STUN packets over 20/s (burst 100) per IPv4 address or IPv6 /64, before Headscale sees them; joined clients hold one long-lived connection and are not affected. No reverse proxy: Headscale's own TLS stays (§3). iptables firewall only; under nftables the service warns. | host service | VM suite `headscale` (`HEADSCALE_OK`: HS10); nix-unit `headscale` |
+| D124 | proven | Headscale limits each source in the firewall (owner, 2026-12-17): `connLimit` (on by default) drops new TCP connections to `port` over 30/min (burst 60) and STUN packets over 20/s (burst 100) per IPv4 address or IPv6 /64, before Headscale sees them; joined clients hold one long-lived connection and are not affected. No reverse proxy: Headscale's own TLS stays (§3). Both firewalls (owner, 2026-12-17: every machine moves to nftables): under nftables an own `inet headscale-<instance>` table with dynamic sets, its input chain at priority `filter - 10` so it runs before the NixOS firewall (whose extra input rules come after its port accepts); under iptables `hashlimit` rules at the top of `nixos-fw`. | host service | VM suite `headscale` (`HEADSCALE_OK`: HS10, nftables); nix-unit `headscale` (both renderings); iptables live on euc-hel-0 |
+| D125 | proven | The headscale client is self-contained (owner, 2026-12-17): a fleet that joins needs no other repo. On a graphical desktop (`services.graphical-desktop.enable`, or `systray`) every session runs `tailscale systray`, and its unit first makes the session's user the operator through a sudo rule that allows exactly `tailscale set --operator=<self>` per normal user (tailscaled takes one operator; the last to log in holds it). UDP GRO forwarding on the default-route link for subnet routers (`groForwarding`), at boot and on link up; reverse-path filtering loose; `trustInterface` opt-in; the autoconnect retries. | host service | VM suite `headscale` (`HEADSCALE_OK`: HS11); nix-unit `headscale` |
+| D126 | proven | Machines of other fleets join with restricted tags (owner, 2026-12-17): server `restrictedTags.<tag>.reach` gives a tag (an infra clan's test machines, `tag:infra-test`) its own policy row like the CI tag, never the full reach even on an instance client, and makes the server's user its owner. Their keys are ephemeral (`--ephemeral`): Headscale deletes such a node after `ephemeralTimeout` (default 30m, more than 65s, asserted) offline. | host service | VM suite `headscale` (`HEADSCALE_OK`: HS12, HS13); nix-unit `headscale` |
 
 ## 3. Owner decisions H1 to H23
 

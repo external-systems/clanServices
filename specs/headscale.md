@@ -43,12 +43,14 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `derp.enable` | `true` | Headscale's own DERP relay and STUN |
 | `derp.stunPort` | `3478` | STUN port (UDP) |
 | `derp.tailscaleRelays` | `false` | Also offer Tailscale's public relays |
-| `connLimit.enable` | `true` | Per-source limits in the iptables firewall (D124) |
+| `connLimit.enable` | `true` | Per-source limits in the firewall, nftables or iptables (D124, §7) |
 | `connLimit.tcpPerMinute`, `tcpBurst` | `30`, `60` | New TCP connections to `port` per source |
 | `connLimit.stunPerSecond`, `stunBurst` | `20`, `100` | STUN packets per source |
 | `ci.enable` | `true` | Offer the CI tag in the generated policy (§5, D121) |
 | `ci.tag` | `"tag:ci"` | The tag of CI nodes (their pre-auth key carries it) |
 | `ci.reach` | `["tag:cache:8080"]` | What CI nodes may reach: the attic port (`specs/attic.md`) |
+| `restrictedTags.<tag>.reach` | `{}` | Tags of other fleets' machines and what each may reach (D126, §5) |
+| `ephemeralTimeout` | `"30m"` | An ephemeral node offline this long is deleted; more than 65s (D126) |
 | `policy` | `null` (§5) | The whole policy (HuJSON as attrs); `null` takes the generated one |
 
 `client`:
@@ -62,6 +64,10 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `forwardTo` | `[]` | Guard groups the routed traffic may enter (§5) |
 | `acceptRoutes` | `false` | Use the subnet routes others advertise |
 | `acceptDns` | `true` | Use MagicDNS |
+| `trustInterface` | `false` | Accept everything arriving on `tailscale0` (the policy still gates) |
+| `systray` | `null` (on a graphical desktop) | `tailscale systray` in every graphical session (D125) |
+| `operatorFollowsSession` | `null` (when the tray runs) | The session's user becomes the operator through a one-command sudo rule (D125) |
+| `groForwarding` | `null` (on a subnet router) | UDP GRO forwarding on the default-route link (D125) |
 
 ## 3. TLS: Headscale serves it, no proxy
 
@@ -109,6 +115,17 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
   --reusable --ephemeral --tags tag:ci --expiration 2160h --user <id>`)
   and kept as the org secret `HEADSCALE_CI_AUTHKEY`. An ephemeral node
   leaves the tailnet when it logs out or goes away (AT10).
+- Machines of another fleet (an infra clan's terranix machines) join
+  with a reusable, ephemeral key of a restricted tag (D126):
+  `headscale preauthkeys create --reusable --ephemeral --tags
+  tag:infra-test --expiration 2160h --user <id>`, kept in that fleet's
+  1Password vault. The fleet's clan runs a client-only instance
+  (`loginServer`) and fills the shared var from there. Headscale deletes
+  such a node after `ephemeralTimeout` offline (HS13); a machine that
+  boots again joins again with the same key.
+- The autoconnect retries every 5 s while the server is unreachable.
+- A client is self-contained (D125): the tray, the operator rule and
+  the GRO tuning come with the role, so a fleet needs this repo only.
 
 ## 5. Routes, policy and the guards
 
@@ -123,8 +140,11 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
     belongs to no user;
   - CI nodes (`ci.tag`) reach `ci.reach` and nothing else: the attic
     port on `tag:cache` nodes (AT02 to AT04);
-  - every client tag, the CI tag and the tags in `ci.reach` are owned by
-    the instance's user (`tagOwners`);
+  - each restricted tag (`restrictedTags`, D126) reaches its `reach`
+    and nothing else, like the CI tag, even when an instance client
+    carries it (HS12);
+  - every client tag, the CI tag, the restricted tags and the tags in
+    their reach are owned by the instance's user (`tagOwners`);
   - routes the instance's clients advertise are approved automatically
     when the advertising node belongs to the instance's user or carries
     a client tag. A node of another user (another clan) may not
@@ -146,6 +166,16 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 ## 7. Firewall
 
 - The server opens `port` (TCP) and, with DERP, `stunPort` (UDP).
+- Per-source limits (`connLimit`, D124) drop a source's new TCP
+  connections and STUN packets over the rate. nftables: an own table
+  `inet headscale-<instance>`, one dynamic set per protocol and family
+  (an IPv6 key is the source's /64), its input chain at priority
+  `filter - 10`, before the NixOS firewall's chain (that chain's extra
+  input rules come after its port accepts, too late to limit). iptables:
+  `hashlimit` rules inserted at the top of `nixos-fw`.
+- A client sets reverse-path filtering to loose (replies from the
+  tailnet arrive by policy routing) and trusts `tailscale0` only with
+  `trustInterface`.
 - A client opens Tailscale's UDP port for direct paths.
 - Public DNS records and provider firewalls are the consumer's (an
   infra clan's terranix).
@@ -165,6 +195,16 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | HS07 | Without the guard pair the router forwards nothing (control: HS06) |
 | HS08 | MagicDNS answers an extra record |
 
+Clauses D123 to D126:
+
+| Id | Proves |
+| --- | --- |
+| HS09 | Split DNS: only `baseDomain` goes to MagicDNS, the LAN resolver stays (D123) |
+| HS10 | Under nftables, a source over the connection rate is dropped; another source and a joined session are not (D124) |
+| HS11 | A desktop user makes itself the operator through its sudo rule, not another user; the operator changes settings without sudo (D125) |
+| HS12 | A restricted tag reaches nothing beyond its list; the instance's user reaches it (D126) |
+| HS13 | An ephemeral node offline past `ephemeralTimeout` is deleted (D126) |
+
 The CI tag and the server's own join (D121) are proven by the `attic`
 suite (`specs/attic.md` §7: AT01 to AT04, AT10).
 
@@ -175,6 +215,11 @@ real networks.
 ## 9. Gaps
 
 - Pre-auth keys are made by hand once per key lifetime (§4).
+- An ephemeral node deleted while its machine keeps running (offline
+  longer than `ephemeralTimeout`, then back) stays out until the next
+  boot: the autoconnect runs at boot.
+- The tray itself needs a graphical session; the suites prove its unit
+  and the operator rule, not the icon.
 - No OIDC: the keys are the only gate.
-- Exit nodes and Tailscale SSH are not offered. Tags: the CI tag and
-  client tags only (D121).
+- Exit nodes and Tailscale SSH are not offered. Tags: the CI tag,
+  client tags and restricted tags (D121, D126).

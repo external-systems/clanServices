@@ -15,8 +15,12 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `advertiseRoutes` | list of string | `[ ]` | Prefixes this machine routes into: a subnet router. The generated policy approves them for nodes of the instance's user. |
 | `authKeyFile` | null or string | `null` | File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once). |
 | `forwardTo` | list of string | `[ ]` | Guard groups (lib/guards) the routed traffic may enter: one forward pair tailscale -> group each. Nothing else is forwarded. |
+| `groForwarding` | null or boolean | `null` | UDP GRO forwarding on the default-route link (Tailscale's throughput tuning for forwarding nodes), set at boot and again whenever a link comes up. null: on a subnet router (`advertiseRoutes`). Leave it off on a Cilium device (host-tuning refuses it there). |
 | `loginServer` | null or string | `null` | URL to log in to. null: the instance's server's serverUrl; required in a client-only instance. |
+| `operatorFollowsSession` | null or boolean | `null` | Whoever starts a graphical session becomes the Tailscale operator, so the tray connects and switches without sudo. tailscaled takes one operator: the last desktop user to log in holds it. Each normal user may run exactly `tailscale set --operator=<self>` through sudo without a password, nothing else. null: when the tray runs. |
+| `systray` | null or boolean | `null` | Run `tailscale systray` in every graphical session. null: when the machine has a graphical desktop (`services.graphical-desktop.enable`). |
 | `tags` | `list of string matching the pattern tag:[a-z0-9-]+` | `[ ]` | Tags the node carries. Headscale takes a node's tags from its pre-auth key only (it refuses `--advertise-tags` with a key): on the instance's server the key it makes carries them; elsewhere make the key with `--tags`. A tagged node belongs to no user; the generated policy lets the tags of the instance's clients reach every node. |
+| `trustInterface` | boolean | `false` | Open the firewall for everything arriving on tailscale0 (the policy still decides who reaches the node). false: only the ports a service opens on tailscale0. |
 
 ## Role `server` { #role-server }
 
@@ -26,7 +30,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `ci.enable` | boolean | `true` | Offer a CI tag in the generated policy: nodes that join with a key tagged `ci.tag` (GitHub Actions runners) reach `ci.reach` and nothing else. |
 | `ci.reach` | `list of string matching the pattern tag:[a-z0-9-]+:([0-9]+\|\*)` | `[ "tag:cache:8080" ]` | Policy destinations (`tag:<name>:<port>`) CI nodes may reach. Default: the attic service's port on nodes tagged `tag:cache`. |
 | `ci.tag` | `string matching the pattern tag:[a-z0-9-]+` | `"tag:ci"` | The tag of CI nodes. Their pre-auth key carries it (`headscale preauthkeys create --tags`). |
-| `connLimit.enable` | boolean | `true` | Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. iptables firewall only (a warning under nftables). |
+| `connLimit.enable` | boolean | `true` | Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. Both firewalls: under nftables an own table whose input chain runs before the NixOS firewall's; under iptables rules at the top of nixos-fw. |
 | `connLimit.stunBurst` | `positive integer, meaning >0` | `100` | STUN packets a source may send at once before the rate applies. |
 | `connLimit.stunPerSecond` | `positive integer, meaning >0` | `20` | STUN packets per second per source. |
 | `connLimit.tcpBurst` | `positive integer, meaning >0` | `60` | New TCP connections a source may open at once before the rate applies. |
@@ -34,6 +38,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `derp.enable` | boolean | `true` | Run Headscale's own DERP relay and STUN. |
 | `derp.stunPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `3478` | STUN port (UDP). |
 | `derp.tailscaleRelays` | boolean | `false` | Also offer Tailscale's public DERP relays (fetched from controlplane.tailscale.com). |
+| `ephemeralTimeout` | `string matching the pattern [0-9]+[smh]` | `"30m"` | An ephemeral node (joined with an `--ephemeral` key) is deleted after this long offline. More than 65s. |
 | `extraRecords` | list of (submodule) | `[ ]` | MagicDNS records beside the nodes (a fabric-only service's address). |
 | `extraRecords.*.name` | string | **required** | Fully qualified name. |
 | `extraRecords.*.type` | one of "A", "AAAA" | **required** | Record type. |
@@ -42,6 +47,8 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `overrideLocalDns` | boolean | `true` | true: clients send every query to `nameservers`. false: split DNS, only `baseDomain` goes to MagicDNS and the rest stays with the machine's own resolver (a LAN's DNS keeps working; D123). |
 | `policy` | null or (attribute set of anything) | `null` | The whole Headscale policy (HuJSON as attrs). null: the generated one (specs/headscale.md §5): the instance's users and tagged clients reach every node, CI nodes reach `ci.reach` only, and routes the instance's clients advertise are approved for them. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | Port Headscale itself listens on (TLS, both families). |
+| `restrictedTags` | attribute set of (submodule) | `{ }` | Tags for machines of other fleets (an infra clan's test machines): their nodes reach `reach` and nothing else, like the CI tag. The key carries the tag (`headscale preauthkeys create --tags`); an ephemeral key (`--ephemeral`) makes the node leave after `ephemeralTimeout` offline. |
+| `restrictedTags.<name>.reach` | `list of string matching the pattern tag:[a-z0-9-]+:([0-9]+\|\*)` | `[ ]` | Policy destinations (`tag:<name>:<port>`) the tag's nodes may reach. The instance's users reach them either way. |
 | `serverUrl` | `string matching the pattern https://[^/:]+(:[0-9]+)?` | **required** | The URL clients log in to. Its host is the Let's Encrypt hostname in `letsencrypt` mode. |
 | `tls.certFile` | null or string | `null` | files: the certificate chain (PEM). |
 | `tls.keyFile` | null or string | `null` | files: the private key (PEM). |
