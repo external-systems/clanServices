@@ -152,8 +152,10 @@ symmetric same-fabric `mesh.peers`, same-fabric CIDR overlap, a node in
 two clusters across rke2 and k3s, mixed `maxConnectedClusters`, mesh VIP
 collisions) are computed from exports by the shared library's
 fleet-checks module. Wire it into a consumer clan with
-`clan.imports = [ <kube-cluster fleetChecksModule> ]` (this flake's own
-clan and the eval-test clans already do). No secrets ever appear in
+`clan.imports = [inputs.clanServices.lib.fleetChecksModule]` (this
+flake's own clan and the eval-test clans already do). A consumer clan
+also declares the services' export interfaces, in one line:
+`clan.exportInterfaces = inputs.clanServices.lib.exportInterfaces`. No secrets ever appear in
 exports. Each owning service also publishes per-node
 `clan.networkFacts` (D57), which consumer-owned diagram tooling reads;
 see [Network diagrams](network-diagrams.md).
