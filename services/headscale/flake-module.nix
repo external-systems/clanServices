@@ -17,8 +17,15 @@ in {
   # D102 on real machines (specs/headscale.md §8): Headscale serving its
   # own TLS, the join, the tailnet, a subnet router behind the guards,
   # MagicDNS.
-  clanTests.headscale = {
-    imports = [./tests/vm/default.nix];
-    clan.modules.headscale = module;
+  clanTests = {
+    headscale = {
+      imports = [./tests/vm/default.nix];
+      clan.modules.headscale = module;
+    };
+    # D128: Headscale behind the machine's nginx, another site beside it
+    headscale-nginx = {
+      imports = [./tests/vm/nginx.nix];
+      clan.modules.headscale = module;
+    };
   };
 }

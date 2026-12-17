@@ -92,6 +92,72 @@ in {
     };
   };
 
+  # nginx mode (D128): Headscale on loopback, nginx serves the host on
+  # 80 and 443 with an ACME certificate, the limit stays on 443
+  test_nginxMode = {
+    expr = let
+      c =
+        (fleetWith (lib.recursiveUpdate machines {
+            hs.security.acme = {
+              acceptTerms = true;
+              defaults.email = "admin@example.org";
+            };
+          }) (lib.recursiveUpdate instances {
+            tailnet.roles.server.machines.hs.settings.tls.mode = "nginx";
+          })).hs.config;
+      s = c.services.headscale.settings;
+      vhost = c.services.nginx.virtualHosts."hs.infra.example.org";
+      root = vhost.locations."/";
+    in {
+      inherit (s) listen_addr trusted_proxies;
+      inherit (vhost) enableACME forceSSL;
+      inherit (root) proxyPass proxyWebsockets recommendedProxySettings;
+      nginx = c.services.nginx.enable;
+      noBuffering = lib.hasInfix "proxy_buffering off;" root.extraConfig;
+      # nixpkgs defaults: no ACME, no certificate (Headscale serves plain HTTP)
+      tls = [s.tls_letsencrypt_hostname s.tls_cert_path];
+      ports = lib.sort (a: b: a < b) c.networking.firewall.allowedTCPPorts;
+      limit443 = lib.hasInfix "iptables -I nixos-fw -p tcp --dport 443 -m conntrack --ctstate NEW -m hashlimit" c.networking.firewall.extraCommands;
+      noCapability = !(lib.elem "CAP_NET_BIND_SERVICE" (c.systemd.services.headscale.serviceConfig.AmbientCapabilities or []));
+      assertions = lib.filter (lib.hasPrefix "headscale/") (failed c);
+    };
+    expected = {
+      listen_addr = "127.0.0.1:8085";
+      trusted_proxies = ["127.0.0.1/32" "::1/128"];
+      enableACME = true;
+      forceSSL = true;
+      proxyPass = "http://127.0.0.1:8085";
+      proxyWebsockets = true;
+      recommendedProxySettings = true;
+      nginx = true;
+      noBuffering = true;
+      tls = ["" null];
+      ports = [80 443];
+      limit443 = true;
+      noCapability = true;
+      assertions = [];
+    };
+  };
+
+  test_refusesNginxWithoutAcmeTerms = {
+    expr = lib.any (lib.hasInfix "set security.acme.acceptTerms = true and security.acme.defaults.email") (failed
+      (variant {
+        tailnet.roles.server.machines.hs.settings.tls.mode = "nginx";
+      }).hs.config);
+    expected = true;
+  };
+
+  test_refusesNginxOffPort443 = {
+    expr = lib.any (lib.hasInfix "serves on 443") (failed
+      (variant {
+        tailnet.roles.server.machines.hs.settings = {
+          tls.mode = "nginx";
+          port = 8443;
+        };
+      }).hs.config);
+    expected = true;
+  };
+
   test_portBelow1024BindsWithCapability = {
     expr = lib.elem "CAP_NET_BIND_SERVICE" (cfg "hs").systemd.services.headscale.serviceConfig.AmbientCapabilities;
     expected = true;

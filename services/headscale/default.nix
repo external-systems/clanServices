@@ -1,6 +1,8 @@
 # The `headscale` clan service (specs/headscale.md, D102): a self-hosted
 # Tailscale control server and its clients. Headscale terminates TLS
-# itself (Let's Encrypt TLS-ALPN-01 or given files), no proxy. A client
+# itself (Let's Encrypt TLS-ALPN-01 or given files), or nginx does it
+# (`tls.mode = "nginx"`, D128): Headscale on loopback, nginx on 80/443
+# beside the machine's other sites. A client
 # may be a subnet router into guard groups it names (the fabric), so an
 # admin reaches fabric-only services without SSH tunnels. A client-only
 # instance logs in to a server of another clan (`loginServer`).
@@ -21,7 +23,7 @@ in {
   _class = "clan.service";
   manifest = {
     name = "headscale";
-    description = "Self-hosted Tailscale: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups";
+    description = "Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups";
     readme = builtins.readFile ./README.md;
     categories = ["Network"];
     constraints.roles.server.maxMachines = 1;
@@ -41,13 +43,18 @@ in {
         port = mkOption {
           type = types.port;
           default = 443;
-          description = "Port Headscale itself listens on (TLS, both families).";
+          description = "Port clients connect to (TLS, both families): Headscale itself, or nginx in `nginx` mode, where it must be 443.";
         };
         tls = {
           mode = mkOption {
-            type = types.enum ["letsencrypt" "files"];
+            type = types.enum ["letsencrypt" "files" "nginx"];
             default = "letsencrypt";
-            description = "letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`.";
+            description = "letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`. nginx: the machine's nginx serves `serverUrl`'s host on 80 and 443 with a certificate from NixOS's ACME client (HTTP-01; the consumer sets `security.acme.acceptTerms` and `defaults.email`) and proxies to Headscale on `127.0.0.1:backendPort`, so other sites share the ports (D128).";
+          };
+          backendPort = mkOption {
+            type = types.port;
+            default = 8085;
+            description = "nginx: the loopback port Headscale listens on (plain HTTP, nginx only). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC).";
           };
           certFile = mkOption {
             type = types.nullOr types.str;
@@ -128,7 +135,7 @@ in {
           enable = mkOption {
             type = types.bool;
             default = true;
-            description = "Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. Both firewalls: under nftables an own table whose input chain runs before the NixOS firewall's; under iptables rules at the top of nixos-fw.";
+            description = "Per-source rate limits in the firewall (D124): new TCP connections to `port`, STUN packets to `derp.stunPort`. A source is one IPv4 address or one IPv6 /64. Traffic over the limit is dropped before Headscale sees it. Both firewalls: under nftables an own table whose input chain runs before the NixOS firewall's; under iptables rules at the top of nixos-fw. In `nginx` mode the TCP limit covers every site nginx serves on 443, not only Headscale (D128).";
           };
           tcpPerMinute = mkOption {
             type = types.ints.positive;
@@ -248,6 +255,11 @@ in {
               autoApprovers.routes = lib.genAttrs routes (_: ["${instanceName}@"] ++ clientTags);
             };
         policyFile = "/etc/headscale/${instanceName}-policy.json";
+        viaNginx = settings.tls.mode == "nginx";
+        listenPort =
+          if viaNginx
+          then settings.tls.backendPort
+          else settings.port;
         lim = settings.connLimit;
         # One limit per protocol and family. A source is one IPv4 address
         # or one IPv6 /64.
@@ -339,6 +351,18 @@ in {
             message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"files\" needs tls.certFile and tls.keyFile";
           }
           {
+            assertion = !viaNginx || settings.port == 443;
+            message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"nginx\" serves on 443; leave `port` at 443 (Headscale itself listens on tls.backendPort)";
+          }
+          {
+            assertion = !viaNginx || (config.security.acme.acceptTerms && config.security.acme.defaults.email != null);
+            message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"nginx\" gets its certificate from Let's Encrypt: set security.acme.acceptTerms = true and security.acme.defaults.email on this machine";
+          }
+          {
+            assertion = !viaNginx || !(lib.elem settings.tls.backendPort [9090 50443]);
+            message = "headscale/${instanceName}: machine '${machine.name}': tls.backendPort ${toString settings.tls.backendPort} is Headscale's own metrics or gRPC port; pick another";
+          }
+          {
             assertion = host != settings.baseDomain && !(lib.hasSuffix ".${settings.baseDomain}" host);
             message = "headscale/${instanceName}: baseDomain '${settings.baseDomain}' must not be the server's host '${host}' or a parent of it (Headscale refuses to start)";
           }
@@ -346,12 +370,17 @@ in {
 
         services.headscale = {
           enable = true;
-          inherit (settings) port;
+          port = listenPort;
           settings = lib.mkMerge [
             {
               server_url = settings.serverUrl;
               # Both families: "[::]" is a dual-stack socket on Linux.
-              listen_addr = lib.mkForce "[::]:${toString settings.port}";
+              # Behind nginx: loopback only.
+              listen_addr = lib.mkForce (
+                if viaNginx
+                then "127.0.0.1:${toString listenPort}"
+                else "[::]:${toString listenPort}"
+              );
               metrics_listen_addr = "127.0.0.1:9090";
               grpc_listen_addr = "127.0.0.1:50443";
               prefixes = defaultPrefixes;
@@ -386,7 +415,38 @@ in {
               tls_cert_path = settings.tls.certFile;
               tls_key_path = settings.tls.keyFile;
             })
+            # nginx terminates TLS; Headscale believes X-Forwarded-For
+            # from it only (read from the right, so a client's own entry
+            # never wins)
+            (lib.mkIf viaNginx {
+              trusted_proxies = ["127.0.0.1/32" "::1/128"];
+            })
           ];
+        };
+
+        # nginx mode (D128): one virtual host for serverUrl's host on the
+        # machine's nginx, which other modules share. The control
+        # protocol upgrades a POST to a websocket (Upgrade:
+        # tailscale-control-protocol) and the DERP relay (/derp) is a
+        # long-lived upgraded connection too: no buffering, an hour of
+        # quiet allowed. Plain HTTP only redirects (and answers ACME's
+        # HTTP-01), as Headscale's own TLS has no port 80 at all.
+        services.nginx = lib.mkIf viaNginx {
+          enable = true;
+          virtualHosts.${host} = {
+            enableACME = true;
+            forceSSL = true;
+            locations."/" = {
+              proxyPass = "http://127.0.0.1:${toString listenPort}";
+              proxyWebsockets = true;
+              recommendedProxySettings = true;
+              extraConfig = ''
+                proxy_buffering off;
+                proxy_read_timeout 3600s;
+                proxy_send_timeout 3600s;
+              '';
+            };
+          };
         };
 
         # The instance's users exist before anyone logs in.
@@ -421,7 +481,7 @@ in {
 
         networking = {
           firewall = {
-            allowedTCPPorts = [settings.port];
+            allowedTCPPorts = [settings.port] ++ lib.optional viaNginx 80;
             allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
             extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) iptCommands;
           };

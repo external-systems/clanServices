@@ -18,7 +18,7 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 50 suites are registered (§4; `vm-test --list` prints them, and
+- 51 suites are registered (§4; `vm-test --list` prints them, and
   this is the one place that counts them). Suites that share a shape
   share one boot (D93).
 - Test vars are generated during evaluation. There is no update-vars
@@ -180,6 +180,7 @@ and the suite end (one small machine; every dishonest shape must fail).
 | `floating-ip` | The decider with the mock provider: lock, health, hysteresis, outages (DP-K22) |
 | `attic` | The server joins its own tailnet tagged; a CI-tagged node reaches the cache port and nothing else; the port is closed off the tailnet; a pull token cannot push; the private cache needs a token; a client substitutes what CI pushed, signed with the var's key; an ephemeral CI node leaves (D121, D122); dev machines push their builds to the dev cache by themselves, CI cannot read it, upstream paths are not re-pushed (D127) |
 | `headscale` | Headscale serves its own TLS; a wrong key stays out; the tailnet in both families; a subnet router's routes approved by the policy and forwarded only into the guard group it names; MagicDNS (D102); split DNS keeps the machine's own resolver (D123); a source over the connection rate is dropped while others and joined sessions are not, under nftables (D124); a desktop user makes itself the operator and nobody else (D125); a restricted tag reaches nothing beyond its list and an ephemeral node offline past the timeout is deleted (D126) |
+| `headscale-nginx` | Headscale behind the machine's nginx: nginx on 80/443 and Headscale on loopback only, a join and the tailnet through nginx, the DERP relay, a second site on 443, the per-source limit before nginx (D128) |
 | `monitoring` | Scrape allowances and pushes from pods (DP-K20, DP-K24); tiers A and B: every exporter, the nodes' Cilium, Hubble and etcd ports, the kubelet and API metrics with a certificate that lists nothing, no Alertmanager gossip (D97) |
 | `remote-builder` | Trust modes, own sshd per instance, hardening, the slice (DP-B1 to DP-B4) |
 | `suite-kernel` | DP-T2, DP-T7: zero verdicts, a verdict without a control, a dead control, a gap, a failed fact, a wrong pending list, an empty `soft_checks` block and each kind of daemon abort fail a suite, also an abort read before a machine stopped; a partial run forgives only what a skipped phase holds |

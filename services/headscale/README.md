@@ -1,7 +1,7 @@
 # headscale
 
-Self-hosted Tailscale: Headscale serving its own TLS (no proxy), and
-Tailscale clients. A client may be a subnet router into guard groups it
+Self-hosted Tailscale: Headscale serving its own TLS (or behind the
+machine's nginx, `tls.mode = "nginx"`), and Tailscale clients. A client may be a subnet router into guard groups it
 names (the fabric), so an admin reaches fabric-only services (Grafana,
 the kube API) from anywhere without SSH tunnels. Contract:
 `specs/headscale.md` (D102).
@@ -36,11 +36,30 @@ inventory.instances.tailnet = {
 
 | Role | Runs |
 |---|---|
-| `server` | Headscale on `port` (443) with TLS from Let's Encrypt (TLS-ALPN-01) or files, its DERP relay and STUN (3478/udp), MagicDNS, the generated policy; creates the instance's users |
+| `server` | Headscale on `port` (443) with TLS from Let's Encrypt (TLS-ALPN-01) or files, or on loopback behind the machine's nginx (`nginx` mode), its DERP relay and STUN (3478/udp), MagicDNS, the generated policy; creates the instance's users |
 | `client` | tailscaled, logged in with the instance's pre-auth key (`headscale-<instance>-authkey`, a shared clan var with a prompt); optionally a subnet router |
 
 At most one server per instance; one server and one client instance per
 machine.
+
+## Sharing 443 with other sites (`nginx` mode)
+
+Headscale's own TLS takes 443 on every address. To serve other sites
+on the same machine, let nginx terminate TLS:
+
+```nix
+roles.server.machines.s0.settings.tls.mode = "nginx";
+# on the machine: Let's Encrypt for nginx's certificates (HTTP-01 on 80)
+security.acme = {
+  acceptTerms = true;
+  defaults.email = "admin@example.org";
+};
+```
+
+Headscale then listens on `127.0.0.1:8085` (`tls.backendPort`), nginx
+serves `serverUrl`'s host on 80 and 443 and any other virtual host the
+machine adds. STUN stays on 3478/udp, served by Headscale. The
+per-source limit on 443 (`connLimit`) then covers every site there.
 
 ## Keys
 
