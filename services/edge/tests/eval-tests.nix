@@ -135,7 +135,7 @@ in {
   # not evaluate.
   test_borderIsNatGateway = {
     expr = let
-      sysctl =
+      border =
         (with' {
           instances = {
             underlay = {
@@ -156,14 +156,24 @@ in {
               roles.gateway.machines.b1.settings.pool6 = "2001:db8:1:0:64::/96";
             };
           };
-        }).b1.boot.kernel.sysctl;
+        }).b1;
+      inherit (border.boot.kernel) sysctl;
+      forwardRules = border.networking.firewall.extraForwardRules;
     in {
       ipv4 = sysctl."net.ipv4.conf.all.forwarding";
       ipv6 = sysctl."net.ipv6.conf.all.forwarding";
+      # the gateway filters forwarding (NixOS chain, policy drop): the
+      # border's entry must pass it, both ways
+      inherit (border.networking.firewall) filterForward;
+      entryIn = has ''iifname "uplink" oifname { "eo-'' forwardRules;
+      entryOut = has ''oifname "uplink" accept comment "edge: entry out"'' forwardRules;
     };
     expected = {
       ipv4 = 1;
       ipv6 = 1;
+      filterForward = true;
+      entryIn = true;
+      entryOut = true;
     };
   };
 

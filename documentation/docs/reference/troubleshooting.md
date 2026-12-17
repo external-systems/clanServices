@@ -212,6 +212,17 @@ writes them before the distro starts. Check it:
 `systemctl status <distro>-<instance>-static-policies`. On a machine
 with network modes, the cluster's units run only in its modes.
 
+## First deploy onto a running machine
+
+Two things a `switch` cannot do on a machine that booted another
+system (a cloud image, then `clan machines update`). Both are fixed by
+one reboot after the first deploy. Seen on Hetzner Cloud, 2026-12-17.
+
+| Sign | Cause | Next |
+| --- | --- | --- |
+| `clat.service` restarts: `modprobe: FATAL: Module jool_siit not found in directory /run/booted-system/...` | Jool is a kernel module of the new system; the booted system has none | Reboot |
+| `netif-apply: declared physical links missing after IfState apply: <link>`, then `unverified.`; the NIC is down and has no address | A link with `match.path` gets its name from udev at boot. Until then the NIC has its old name, the new configuration does not find it, and the old addresses are gone | Reach the machine by another link (a private network) and reboot. Deploy a machine's only link this way only when you have that second way in |
+
 ## netif rolled back
 
 `journalctl -u ifstate -o cat`, a line that starts with `netif-apply:`:
