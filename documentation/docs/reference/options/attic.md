@@ -11,16 +11,19 @@ Roles: `client`, `server`. The service's own page: [attic](../../services/attic.
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `caches` | null or (list of string) | `null` | Caches to pull from. null: every cache of the server. |
-| `tokenFile` | null or string | `null` | File holding a pull token for the private caches. null: the instance's shared clan var attic-<instance>-pull (prompted once; fill it from the server's attic-<instance>-tokens/pull-private). Unused when every chosen cache is public. |
+| `push` | null or string | `null` | A cache this machine pushes every new store path to (`attic watch-store`, D127): what it builds, and on a remote builder what it builds for others. Its token also pulls (it replaces `tokenFile`). Never a cache CI reads: CI would trust whatever a dev machine put there. |
+| `pushTokenFile` | null or string | `null` | File holding a token that pushes to `push` and pulls every private cache the machine reads. null: on the server, a token it mints itself (clan var attic-<instance>-self-token); elsewhere the instance's shared clan var attic-<instance>-push (prompted once; fill it from a server token such as attic-<instance>-tokens/dev). |
+| `tokenFile` | null or string | `null` | File holding a pull token for the private caches. null: the instance's shared clan var attic-<instance>-pull (prompted once; fill it from the server's attic-<instance>-tokens/pull-private). Unused when every chosen cache is public, or with `push`. |
 
 ## Role `server` { #role-server }
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `caches` | attribute set of (submodule) | `{ private = { public = false; }; public = { public = true; }; }` | The caches. `public`: builds of public repositories. `private`: builds of private ones. |
+| `caches` | attribute set of (submodule) | `{ private = { public = false; }; public = { public = true; }; }` | The caches. `public`: builds of public repositories. `private`: builds of private ones. A `dev` cache (D127): what dev machines build, pushed by their `attic watch-store`; no CI token reads it. |
+| `caches.<name>.everyClient` | boolean | `true` | Clients that leave `caches` unset pull it. false: only clients that name it or push to it (a `dev` cache that CI never reads). |
 | `caches.<name>.priority` | signed integer | `41` | Substituter priority (lower wins; cache.nixos.org is 40). |
 | `caches.<name>.public` | boolean | **required** | Pull without a token. Only the tailnet reaches the server either way. |
-| `caches.<name>.upstreamKeyNames` | list of string | `[ "cache.nixos.org-1" ]` | Paths signed by these keys are not pushed: they come from upstream. |
+| `caches.<name>.upstreamKeyNames` | list of string | `[ "cache.nixos.org-1" ]` | Paths signed by these keys are not pushed: they come from upstream. A cache's key is named `<instance>-<cache>-1`. |
 | `interface` | string | `"tailscale0"` | The only link the port opens on. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `8080` | Port atticd listens on. The headscale service's CI tag reaches 8080 by default. |
 | `retention` | string | `"30 days"` | Garbage collection: an object nobody pushed or pulled for this long is deleted. |

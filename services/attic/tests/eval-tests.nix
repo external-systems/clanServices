@@ -142,6 +142,63 @@ in {
     };
   };
 
+  # a dev cache (D127): only the machines that push to it read it; the
+  # server's own client mints its token, the others share a prompted var
+  test_devCachePushers = let
+    dev = variant {
+      cache.roles = {
+        server.machines.builder.settings.caches = {
+          public.public = true;
+          private.public = false;
+          dev = {
+            public = false;
+            everyClient = false;
+          };
+        };
+        client.machines = {
+          builder.settings.push = "dev";
+          pc.settings.push = "dev";
+        };
+      };
+    };
+    b = dev.builder.config;
+    p = dev.pc.config;
+  in {
+    expr = {
+      pcSubs = p.nix.settings.substituters;
+      laptopSubs = dev.laptop.config.nix.settings.substituters;
+      pcVar = p.clan.core.vars.generators.attic-cache-push.share;
+      pcNoPull = !(p.clan.core.vars.generators ? attic-cache-pull);
+      # the netrc and watch-store read the push var (no secrets backend
+      # here: every secret path is /no-such-path)
+      pcNetrc = p.systemd.services.attic-cache-netrc.unitConfig.ConditionPathExists == p.systemd.services.attic-cache-watch-store.unitConfig.ConditionPathExists;
+      pcWatch = lib.hasInfix "watch-store cache:dev" p.systemd.services.attic-cache-watch-store.script;
+      builderSelf = b.clan.core.vars.generators.attic-cache-self-token.dependencies;
+      builderNoPrompt = !(b.clan.core.vars.generators ? attic-cache-push);
+      builderScopes = lib.hasInfix "--pull private --pull public --pull dev --push dev" b.clan.core.vars.generators.attic-cache-self-token.script;
+      noTokenOnArgv = !(lib.hasInfix "attic login" p.systemd.services.attic-cache-watch-store.script);
+    };
+    expected = {
+      pcSubs = ["http://builder.tail.example.org:8080/private" "http://builder.tail.example.org:8080/public" "http://builder.tail.example.org:8080/dev" "https://cache.nixos.org/"];
+      laptopSubs = ["http://builder.tail.example.org:8080/public" "https://cache.nixos.org/"];
+      pcVar = true;
+      pcNoPull = true;
+      pcNetrc = true;
+      pcWatch = true;
+      builderSelf = ["attic-cache-server"];
+      builderNoPrompt = true;
+      builderScopes = true;
+      noTokenOnArgv = true;
+    };
+  };
+
+  test_refusesPushToEveryClientCache = {
+    expr =
+      lib.any (lib.hasInfix "a cache every client reads") (failed
+        (variant {cache.roles.client.machines.pc.settings.push = "public";}).pc.config);
+    expected = true;
+  };
+
   test_refusesUnknownCache = {
     expr =
       lib.any (lib.hasInfix "names a cache the server does not have") (failed
