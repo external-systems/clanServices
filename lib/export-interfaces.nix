@@ -1,0 +1,18 @@
+# The export interfaces of the clan services here, by name. A clan that
+# runs the services declares them all:
+#   clan.exportInterfaces = inputs.clanServices.lib.exportInterfaces;
+# (`inputs.clanServices.clan.exportInterfaces` is the evaluated option,
+# not a value a consumer can set.) A new interface gets its line here:
+# `checks.nix-unit-export-interfaces` compares this list with what the
+# services register.
+{
+  edge = ../services/edge/edge-interface.nix;
+  fabric_origin = ../services/routed-fabric/fabric-origin-interface.nix;
+  floating_ip = ../services/floating-ip/floating-ip-interface.nix;
+  host_service = ./host-service-interface.nix;
+  kube_cluster = ./kube-cluster/kube-cluster-interface.nix;
+  nat_gateway = ../services/nat-gateway/nat-gateway-interface.nix;
+  netif = ../services/netif/netif-interface.nix;
+  node_transport = ./node-transport-interface.nix;
+  router = ../services/router/router-interface.nix;
+}
