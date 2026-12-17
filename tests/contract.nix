@@ -98,6 +98,8 @@
       "D102" = ["HS01" "HS02" "HS03" "HS04" "HS05" "HS06" "HS07" "HS08"];
       "D123" = ["HS09"];
       "D124" = ["HS10"];
+      "D125" = ["HS11"];
+      "D126" = ["HS12" "HS13"];
     };
     "services/monitoring/tests/vm/default.nix" = {
       "DP-K20" = ["M01" "M13"];
