@@ -2,7 +2,10 @@
 
 Autoscaled nodes that join the fabric and a cluster with a token.
 
-- Status: **proposal, unproven.** Nothing here is built. No VM ran any
+- Status: **proposal, unproven, and replaced for Hetzner Cloud** by
+  `specs/native-sites.md` (D129 to D139, 2026-12-18): a node there needs
+  no fabric link. Kept for its facts and open questions. Nothing here
+  is built. No VM ran any
   part of it. No clause of `specs/data-plane-contract.md` changes until
   a VM proves the part it needs.
 - Date: 2026-12-15 (owner), with the owner's decisions of 2026-12-16
