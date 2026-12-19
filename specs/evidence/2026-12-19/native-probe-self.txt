@@ -1,0 +1,30 @@
+# vm-test native-probe-self --remote, run 7, 2026-12-19; passed 203 
+FINDING Q1 node server: spec.podCIDRs from Kubernetes = []
+FINDING Q1 node agent: spec.podCIDRs from Kubernetes = []
+FINDING Q2 the server's kubelet identity wrote spec.podCIDRs on its own Node: ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']
+FINDING Q2 a second write of spec.podCIDRs on the own Node: exit 1: The Node "server" is invalid: spec.podCIDRs: Forbidden: node updates may not change podCIDR except from "" to valid
+FINDING Q2 the agent's kubelet identity on the server's Node: exit 1: Error from server (Forbidden): nodes "server" is forbidden: User "system:node:agent" cannot get resource "nodes" in API group "" at the cluster scope: node 'agent' cannot read 'server', only its own Node object
+FINDING Q1 the Cilium agent is ready on the server (blocks written before it started)
+FINDING Q2 without its blocks the agent on `agent` is ready after 60 s: False
+FINDING Q2 agent log: [pod/cilium-c49jq/cilium-agent] time=2026-12-19T23:34:45.876946225Z level=info msg="  --agent-health-require-k8s-connectivity='true'"
+FINDING Q2 with its blocks the agent on `agent` became ready
+FINDING Q1 CiliumNode server: podCIDRs = ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']; Node spec.podCIDRs = ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']
+FINDING Q1 CiliumNode agent: podCIDRs = ['10.42.2.0/24', 'fd00:a2:0:0:1::/80']; Node spec.podCIDRs = ['10.42.2.0/24', 'fd00:a2:0:0:1::/80']
+FINDING Q5 server to agent: 10.42.2.0/24 via 10.0.1.2 dev eth1 proto kernel | fd00:a2:0:0:1::/80 via fd00:1::2 dev eth1 proto kernel metric 1024 pref medium
+FINDING Q5 agent to server: 10.42.1.0/24 via 10.0.1.1 dev eth1 proto kernel | fd00:a1:0:0:1::/80 via fd00:1::1 dev eth1 proto kernel metric 1024 pref medium
+FINDING Q1 pod on agent: podIPs = ['10.42.2.81', 'fd00:a2::1:0:0:8279']
+FINDING Q1 pod on server: podIPs = ['10.42.1.241', 'fd00:a1::1:0:0:f7c4']
+FINDING Q5 the pod on `agent` saw the source 10.42.1.241: True
+FINDING Q5 the pod on `agent` saw the source fd00:a1::1:0:0:f7c4: True
+FINDING Q1 Service web: clusterIPs = ['10.43.76.183', 'fd00:43::8470']
+FINDING Q6 pod to mon, ipv4, mon has no route to the pod blocks: exit 1 'wget: download timed out\ncommand terminated with exit code 1'
+FINDING Q6 pod to mon, ipv6, mon has no route to the pod blocks: exit 1 'wget: download timed out\ncommand terminated with exit code 1'
+FINDING Q6 pod to mon, ipv4, with routes on mon: mon saw '::ffff:10.42.2.81'; the pod's address 10.42.2.81 kept: True
+FINDING Q6 pod to mon, ipv6, with routes on mon: mon saw 'fd00:a2::1:0:0:8279'; the pod's address fd00:a2::1:0:0:8279 kept: True
+FINDING Q6 mon reached the pod address 10.42.2.81 with no policy
+FINDING Q6 mon reached the pod address fd00:a2::1:0:0:8279 with no policy
+FINDING Q6 with the gate policy mon no longer reaches 10.42.2.81
+FINDING Q6 with the gate policy mon no longer reaches fd00:a2::1:0:0:8279
+FINDING Q6 with the gate policy a pod and a node still reach the pod
+FINDING Q6 with the gate policy the pod still reaches mon
+NATIVE_PROBE_SELF_OK
