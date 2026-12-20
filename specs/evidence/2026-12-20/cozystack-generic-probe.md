@@ -139,3 +139,45 @@ reached through the other nodes only.
 Not proven: an upstream on another network (next hop rewritten to the
 border), two borders with ECMP between them, BFD, IPv6, the WireGuard
 fabric beside it.
+
+## 4. Node addresses for Services: Node IPAM, node-subnet pools, NAT64 (lab, runs 3 to 5)
+
+File `cozy-lab-nodeipam-nat64.txt`. `isp-full-generic`, Cilium chained
+behind Kube-OVN, tested from the router that is no node.
+
+- The platform renders the `cozystack.networking` Package. A value
+  patched into it (`cilium.nodeIPAM.enabled: true`) stayed, and Cilium
+  rolled out with it.
+- Node IPAM (`loadBalancerClass: io.cilium/node`): with policy
+  `Cluster` the Service's status holds every node's address, with
+  `Local` only the address of the node with a pod. TCP and UDP answer
+  on them.
+- A MetalLB pool carved from a subnet that is routed to one node, with
+  no advertisement: two Services pinned to that node, one address each,
+  both on port 80, both answer; UDP too.
+- A Service that asks for IPv6 is refused by the API ("IPv6: not
+  configured on this cluster"). Cilium runs with `enable-ipv6=false`.
+- Traffic that enters a node from a device Cilium does not list, with a
+  source address Cilium does not know, reaches LoadBalancer addresses,
+  Node IPAM addresses and pod addresses. It does not reach ClusterIPs
+  (`bpf-lb-external-clusterip=false`).
+- NAT64 with tayga 0.9.6 on a node: a /96 of a /64 routed to that node,
+  Services with addresses from a private pool. From the router over
+  IPv6: TCP and UDP to `<the /96>::<Service IPv4>` answer, for a
+  `Local` Service on the translating node and for a `Cluster` Service
+  with its pod on the other node. The pod on the translating node sees
+  an address of tayga's pool (one per client); the pod on the other
+  node sees the translating node's address.
+- NAT64 with Jool 4.1.15 (kernel module from Nix) in the node's main
+  network namespace: nothing answers. The translated packet is routed
+  by the node's table (to the default route) and never passes Cilium's
+  load balancing.
+- Jool in its own network namespace behind a veth pair, a route for the
+  /96 into it: TCP and UDP answer, `Local` and `Cluster`. Every client
+  appears to the pod as the namespace's one IPv4 address.
+- ICMP echo to a Service address is not answered, over IPv4 or
+  through the translator.
+
+Not proven: BGP for a /96 that no node owns, a translator on every
+node, DNS records for the translated addresses, PROXY protocol in
+front, throughput, the home-lab case of a delegated prefix.

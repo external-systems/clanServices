@@ -119,3 +119,53 @@ icmp6 -> 10.200.0.17: 1 packets transmitted, 0 received, 100% packet loss, time 
 tcp v6, closed port: 000 Connection timed out after 3001 milliseconds
 game1 saw:       1 192.168.255.233 
 far saw:       1 10.0.1.2 
+#### run 3: NAT64 with Jool 4.1.15 on the agent
+ipaddresspool.metallb.io/private created deployment.apps/game1 created deployment.apps/far created service/game1 created service/far created 
+service/far     LoadBalancer   10.43.170.32   10.200.0.18   80:30934/TCP                  35s   app=far
+service/game1   LoadBalancer   10.43.160.12   10.200.0.17   80:30168/TCP,9090:31348/UDP   35s   app=game1
+pod/far-7bccc94f6-gx5ct      1/1   Running   0     35s   10.42.0.41   server   <none>   <none>
+pod/game1-7d74c95f87-5mjg4   2/2   Running   0     35s   10.42.0.40   agent    <none>   <none>
+#### Jool form A: in the node's main namespace
+jool module loaded: 4.1.15.0
+|          Namespace |            Name | Framework |
++--------------------+-----------------+-----------+
+|           a21b3600 |              j0 | netfilter |
++--------------------+-----------------+-----------+
+tcp v6 -> 10.200.0.17 (Local, pod on this node): 000
+udp v6 -> 10.200.0.17: 
+tcp v6 -> 10.200.0.18 (Cluster, pod on the other node): 000
+8 more requests sent
+game1 saw: 
+far saw: 
+10.200.0.17 via 10.0.2.2 dev eth0 src 10.0.2.15 uid 0 
+
+
+#### Jool form B: in its own namespace behind a veth pair
++--------------------+-----------------+-----------+
+|           37fa1340 |              j1 | netfilter |
++--------------------+-----------------+-----------+
++------------+-------+--------------------+-----------------+-------------+
+|       Mark | Proto |     Max iterations |         Address |       Ports |
++------------+-------+--------------------+-----------------+-------------+
++------------+-------+--------------------+-----------------+-------------+
+tcp v6 -> 10.200.0.17 (Local, pod on this node): 200
+udp v6 -> 10.200.0.17: udp-game1
+
+tcp v6 -> 10.200.0.18 (Cluster, pod on the other node): 200
+8 more requests sent
+game1 saw:       9 192.168.254.2 
+far saw:       1 10.0.1.2 
+---- the commands, form A
+systemctl stop tayga; modprobe jool && echo "jool module loaded: $(cat /sys/module/jool/version 2>/dev/null)"
+jool instance add j0 --netfilter --pool6 2001:db8:a2:0:0:65::/96 && jool instance display | tail -4
+---- the commands, form B
+jool instance remove j0
+ip netns add jool
+ip link add j-host type veth peer name j-ns netns jool
+ip addr add 192.168.254.1/24 dev j-host; ip -6 addr add fd00:64::1/64 dev j-host nodad; ip link set j-host up
+ip -n jool addr add 192.168.254.2/24 dev j-ns; ip -n jool -6 addr add fd00:64::2/64 dev j-ns nodad; ip -n jool link set j-ns up; ip -n jool link set lo up
+ip -n jool route add default via 192.168.254.1; ip -n jool -6 route add default via fd00:64::1
+ip netns exec jool sysctl -q -w net.ipv4.conf.all.forwarding=1 net.ipv6.conf.all.forwarding=1
+ip -6 route add 2001:db8:a2:0:0:66::/96 via fd00:64::2 dev j-host
+ip netns exec jool jool instance add j1 --netfilter --pool6 2001:db8:a2:0:0:66::/96 && ip netns exec jool jool instance display | tail -3
+ip netns exec jool jool -i j1 pool4 display | tail -5
