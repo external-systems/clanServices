@@ -181,3 +181,47 @@ behind Kube-OVN, tested from the router that is no node.
 Not proven: BGP for a /96 that no node owns, a translator on every
 node, DNS records for the translated addresses, PROXY protocol in
 front, throughput, the home-lab case of a delegated prefix.
+
+## 5. One IPv6 prefix over BGP in front of an IPv4-only cluster (lab, run 6)
+
+File `cozy-lab-floating-v6.txt`. `isp-full-generic`; the router `mon`
+plays a provider's edge. A prefix that no node owns, `2001:db8:f00::/56`;
+both nodes run Jool in its own namespace for the same /96 of it; one
+Service with the private address 10.200.0.17 and a pod on each node.
+
+- An `FRRConfiguration` with `prefixes` and `toAdvertise`, over an IPv6
+  session with hold time 9 s: both nodes announce the /56, the router
+  holds two equal paths and installs a multipath route.
+- 40 of 40 TCP connections answered, UDP too. Both translators carried
+  traffic (about half each); both pods served.
+- Creating the translator's namespace with `ip netns add` on a running
+  node stopped pod creation: Multus and then Kube-OVN's node agent
+  failed with `unknown FS magic on /var/run/netns/...`. Restarting both
+  DaemonSets' pods cured it. The first `ip netns add` remounts
+  `/run/netns`; the namespace must exist before the cluster starts.
+- A node off the LAN: its path left the router after the hold time;
+  connections then failed only while the Service still listed the pod
+  on the lost node.
+- A node whose translator is dead but whose BGP is up: the router kept
+  both paths and half of the connections were lost. FRR-K8s runs with
+  `no bgp network import-check`, so a prefix in an `FRRConfiguration`
+  is announced whether a route for it exists or not.
+- The host FRR (import check on by default) with `network <the /96>`:
+  the router lost the /96 within 6 s of the translator's link going
+  down and got it back when the route returned.
+- An IPv6 address on a link is flushed when the link goes down; the
+  route into the translator needs it back before it can be re-added.
+- A test artefact, not a finding about the design: rounds that reused
+  the same client ports within seconds lost connections; with fresh
+  ports the same setup answered 40 of 40.
+
+Meaning: the path works, with ECMP at the provider's edge. Two rules
+for a build: the translator's namespace is made at boot, before k3s;
+and the prefix is announced by something that follows the translator's
+route (a host FRR, or a watchdog that removes a per-node
+`FRRConfiguration`).
+
+Not proven: throughput, a provider's real edge and its peer limits,
+long-lived connections across a path change, ICMP errors and path MTU
+through the translator, a stateless mapping that keeps one address per
+client.
