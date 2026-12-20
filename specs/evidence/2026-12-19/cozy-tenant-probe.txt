@@ -1,0 +1,45 @@
+# vm-test cozy-tenant-probe --remote, 2026-12-19; passed 345 s
+FINDING Q1 node server: spec.podCIDRs from Kubernetes = []
+FINDING Q1 node agent: spec.podCIDRs from Kubernetes = []
+FINDING Q2 the server's kubelet identity wrote spec.podCIDRs on its own Node: ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']
+FINDING Q2 a second write of spec.podCIDRs on the own Node: exit 1: The Node "server" is invalid: spec.podCIDRs: Forbidden: node updates may not change podCIDR except from "" to valid
+FINDING Q2 the agent's kubelet identity on the server's Node: exit 1: Error from server (Forbidden): nodes "server" is forbidden: User "system:node:agent" cannot get resource "nodes" in API group "" at the cluster scope: node 'agent' cannot read 'server', only its own Node object
+FINDING Q1 the Cilium agent is ready on the server (blocks written before it started)
+FINDING Q2 without its blocks the agent on `agent` is ready after 60 s: False
+FINDING Q2 agent log: [pod/cilium-q4r76/cilium-agent] time=2026-12-20T00:30:05.516006775Z level=info msg="  --hubble-drop-events-reasons='auth_required,policy_denied'"
+FINDING Q2 with its blocks the agent on `agent` became ready
+FINDING Q1 CiliumNode server: podCIDRs = ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']; Node spec.podCIDRs = ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']
+FINDING Q1 CiliumNode agent: podCIDRs = ['10.42.2.0/24', 'fd00:a2:0:0:1::/80']; Node spec.podCIDRs = ['10.42.2.0/24', 'fd00:a2:0:0:1::/80']
+FINDING Q5 server to agent: 10.42.2.0/24 via 10.0.1.2 dev eth1 proto kernel | fd00:a2:0:0:1::/80 via fd00:1::2 dev eth1 proto kernel metric 1024 pref medium
+FINDING Q5 agent to server: 10.42.1.0/24 via 10.0.1.1 dev eth1 proto kernel | fd00:a1:0:0:1::/80 via fd00:1::1 dev eth1 proto kernel metric 1024 pref medium
+FINDING T0 applied: 48 CiliumNetworkPolicy, 8 CiliumClusterwideNetworkPolicy
+FINDING T0 endpoint: 246 Enabled Enabled 59938 k8s:app=web fd00:a1::1:0:0:5ce6 10.42.1.111 ready
+FINDING T0 endpoint: 585 Enabled Enabled 34152 k8s:app=web fd00:a1::1:0:0:8541 10.42.1.212 ready
+FINDING T0 endpoint: 2415 Enabled Enabled 46625 k8s:app=web fd00:a1::1:0:0:6553 10.42.1.123 ready
+FINDING T0 endpoint: 3148 Disabled Disabled 52621 k8s:app=web fd00:a1::1:0:0:70fe 10.42.1.207 ready
+FINDING T1 tenant-a to tenant-a (other node): v4=yes v6=yes
+FINDING T1 tenant-a to tenant-b: v4=no v6=no
+FINDING T1 tenant-b to tenant-a: v4=no v6=no
+FINDING T2 tenant-a to tenant-a-x: v4=yes v6=yes
+FINDING T2 tenant-a-x to tenant-a: v4=no v6=no
+FINDING T2 tenant-b to tenant-a-x: v4=no v6=no
+FINDING T2 tenant-root to tenant-a: v4=yes v6=yes
+FINDING T2 tenant-a to tenant-root: v4=no v6=no
+FINDING T2 default to tenant-a: v4=yes v6=yes
+FINDING T2 tenant-a to default: v4=no v6=no
+FINDING T2 tenant-a to the Service of tenant-a at 10.43.215.189: yes
+FINDING T2 tenant-b to the Service of tenant-a at 10.43.215.189: no
+FINDING T2 tenant-a to the Service of tenant-a at fd00:43::3ac4: yes
+FINDING T2 tenant-b to the Service of tenant-a at fd00:43::3ac4: no
+FINDING T2 the node `server` to the tenant-a pod on `agent` at 10.42.2.109: yes
+FINDING T2 the node `server` to the tenant-a pod on `agent` at fd00:a2::1:0:0:f2ac: yes
+FINDING T3 tenant-a pod to mon, ipv4: exit 0, mon saw '::ffff:10.42.2.109'
+FINDING T3 tenant-a pod to mon, ipv6: exit 0, mon saw 'fd00:a2::1:0:0:f2ac'
+FINDING T3 mon to a tenant-a pod address, tenant policies only: v4=yes v6=yes
+FINDING T3 mon to a default pod address, tenant policies only: v4=yes v6=yes
+FINDING T3 mon to a tenant-a pod address, with the gate (allow from cluster): v4=yes v6=yes
+FINDING T3 mon to a default pod address, with the gate: v4=no v6=no
+FINDING T3 mon to a tenant-a pod address, with a deny of world: v4=no v6=no
+FINDING T3 with the deny of world, tenant-a to tenant-a: v4=yes v6=yes
+FINDING T3 with the deny of world, the tenant-a pod still reaches mon: yes
+COZY_TENANT_PROBE_OK
