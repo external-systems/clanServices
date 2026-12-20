@@ -1,8 +1,8 @@
 diff --git a/lib/kube-cluster/flake-module.nix b/lib/kube-cluster/flake-module.nix
-index 0a02734..14f2e1d 100644
+index 0a02734..d0d07dd 100644
 --- a/lib/kube-cluster/flake-module.nix
 +++ b/lib/kube-cluster/flake-module.nix
-@@ -20,4 +20,36 @@ in {
+@@ -20,4 +20,42 @@ in {
        inherit lib inputs pkgs;
      };
    };
@@ -29,6 +29,12 @@ index 0a02734..14f2e1d 100644
 +      variant = "self";
 +      cozy = true;
 +    };
++    cozy-airgap-probe = import ./tests/vm/native-probe.nix {
++      inherit lib inputs;
++      variant = "self";
++      cozy = true;
++      airgap = true;
++    };
 +    cozy-lab-full = import ./tests/vm/cozy-lab.nix {
 +      inherit lib;
 +      variant = "isp-full-generic";
@@ -39,6 +45,181 @@ index 0a02734..14f2e1d 100644
 +    };
 +  };
  }
+diff --git a/lib/kube-cluster/tests/vm/cozy-airgap/fetch.nix b/lib/kube-cluster/tests/vm/cozy-airgap/fetch.nix
+new file mode 100644
+index 0000000..0bbd165
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-airgap/fetch.nix
+@@ -0,0 +1,26 @@
++# One OCI object (an image or an artifact, every platform of an index) as
++# a fixed-output directory in skopeo's `dir:` form. Digests are kept, so
++# a registry seeded from it answers the same digests as the origin.
++{
++  lib,
++  pkgs,
++}: {
++  repo,
++  digest,
++  hash,
++  ...
++}:
++pkgs.runCommand "oci-${lib.last (lib.splitString "/" repo)}" {
++  nativeBuildInputs = [pkgs.skopeo];
++  outputHashMode = "recursive";
++  outputHashAlgo = "sha256";
++  outputHash =
++    if hash == ""
++    then lib.fakeHash
++    else hash;
++  SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
++  impureEnvVars = lib.fetchers.proxyImpureEnvVars;
++} ''
++  skopeo --insecure-policy --tmpdir "$TMPDIR" copy --all --preserve-digests \
++    docker://${repo}@${digest} dir:$out
++''
+diff --git a/lib/kube-cluster/tests/vm/cozy-airgap/images.nix b/lib/kube-cluster/tests/vm/cozy-airgap/images.nix
+new file mode 100644
+index 0000000..207b97f
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-airgap/images.nix
+@@ -0,0 +1,137 @@
++# What an air-gapped `isp-hosted-slim` v1.8.0 pulls beside k3s and Cilium:
++# its images and the `cozystack-packages` artifact, each pinned by digest.
++# `hash` is of the `dir:` copy that skopeo makes with `--all`.
++[
++  {
++    repo = "ghcr.io/cozystack/cozystack/cozystack-api";
++    tag = null;
++    digest = "sha256:f170b65db9d3afb0abc84a06109bc46908b36f9c5f8242ad5aa72eaa7f5ecc15";
++    hash = "sha256-nsEZe3WctBjKfZw5dr3LydRRWkEoEVpR8O7yAOr5vow=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/cozystack-controller";
++    tag = null;
++    digest = "sha256:0bdad618c59ab31b91dca7cced9529b6543c07578b70c24e3d7dff4659903930";
++    hash = "sha256-eqj5mP38iUGprSoGUaEJwNCOhnWpn9rq0uR0yaHUMXc=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/cozystack-operator";
++    tag = null;
++    digest = "sha256:9cd065d158b8c12f43b3ae63f2c235c4304da115edcc2ab215603952b22e0f27";
++    hash = "sha256-0I1lhWIFXCk1BeVzeFvwIcjQjp1WcF9sc8mMfQpF4Bw=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/cozystack-ui";
++    tag = null;
++    digest = "sha256:466d96176171ddb27da1613c409ba1cb4582217ab47743c837ff4d0f106b9678";
++    hash = "sha256-BMQy7l4MnKKZKtFe2oTIxfYOaa/Ghfn8B7VPgBdFzg0=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/flux-plunger";
++    tag = null;
++    digest = "sha256:d81a3f1f4652cb43f859d5fa8bd711dd3fe4cbe6ef1e95dca1d17a3c171244e7";
++    hash = "sha256-v73Praa5ogLAOqTOtWVnRN5HwhTLiagjyA/rIk40IyY=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/flux-shard-operator";
++    tag = null;
++    digest = "sha256:9c0000685ae2539ddcf304f69b1de98907470f6f00016e2c7fcd7d8d925ec94d";
++    hash = "sha256-gn/gKV1oHbrhvAtXn5U9ftZUJrk8Pj2TMJRx0HjfuGM=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/lineage-controller-webhook";
++    tag = null;
++    digest = "sha256:ef04756952a476d32e6b7ed3c34688cf491b752e81c4d0435696e789537cd621";
++    hash = "sha256-WgrzNcy8ZtQ36EbpBVUxzawWMkMjcp+EateiDkRPfG8=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/objectstorage-controller";
++    tag = null;
++    digest = "sha256:acabeb36fd7c42f34f5eb847fb20057fefda68a29b4f2b6034f290af165aabb6";
++    hash = "sha256-3FKQRA20XAgo/qomR5dGghtEkQRMgSZo/a9vvzFAE6o=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/token-proxy";
++    tag = null;
++    digest = "sha256:8898f8ea659062a52e198a8e84935b6b25f82d17ecd7b3c4e157f1ac7e28c902";
++    hash = "sha256-WBDOEYJsnWjzq9oiyh5YlA7AiI1AhHGPGFkOT+ZY8JE=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/cozystack-scheduler";
++    tag = "v0.4.0";
++    digest = "sha256:7b4ba25bc8b3adbcbe780f6ab064f813f3e01a0f5829cfd4a2a33fb06822731a";
++    hash = "sha256-sedPtTarOvrTz19quxMFf3AxXWCZ+jSg1RHPwVqPeaM=";
++  }
++  {
++    repo = "ghcr.io/cozystack/cozystack/cozystack-packages";
++    tag = null;
++    digest = "sha256:1b02bdfac46f7ef993aacd1df7a05a6059a32b3998b5695a25c41739b740818d";
++    hash = "sha256-e9bKKN1GkycahiJ1MP7Y+ATQJTw5gta+qtYC6AtbejA=";
++  }
++  {
++    repo = "ghcr.io/fluxcd/helm-controller";
++    tag = "v1.5.0";
++    digest = "sha256:02621c382a3ce48775893e92a311d45b1c0cb03e65677515e9c4a074acf1e957";
++    hash = "sha256-/ss0vVk/FVyTgAlQ16oTIgZ3uv2vxPclNUmGfRASnI4=";
++  }
++  {
++    repo = "ghcr.io/fluxcd/kustomize-controller";
++    tag = "v1.8.0";
++    digest = "sha256:015fe21c0a788d39fed98664c3f4f7ee6dfc113dabc99748ee9c2d8bdf65bd89";
++    hash = "sha256-OFjbbz3JmPSWYLAvva9/8jS6V+nAkGeDtMzXsKSikE8=";
++  }
++  {
++    repo = "ghcr.io/fluxcd/notification-controller";
++    tag = "v1.8.0";
++    digest = "sha256:f5f7e8023c01617f11e2533d3effb3c82ff73fb57d711b0e27ef9f15edca6cc3";
++    hash = "sha256-3dhPmB/F+YQj3gi3KQmd7gB/WTvWff9Nt1/2NT1pL0Q=";
++  }
++  {
++    repo = "ghcr.io/fluxcd/source-controller";
++    tag = "v1.8.0";
++    digest = "sha256:c87d5a6ef18a449f2cbb7108fef0e8e9664cf405938674487e7b8aaef86b12b8";
++    hash = "sha256-BFSJThbGeP8RNQp7wL3ROVHOsFikVdZH3RRQYAGR+D8=";
++  }
++  {
++    repo = "ghcr.io/fluxcd/source-watcher";
++    tag = "v2.1.0";
++    digest = "sha256:7b67c651c20ec838c832b2165fa65efbc109ee7db3306441fba6e8963f6f7bc5";
++    hash = "sha256-n+wMA9Us4A5EJOS49up9uoDtee0KGba6RzA4FmnGHP8=";
++  }
++  {
++    repo = "quay.io/jetstack/cert-manager-cainjector";
++    tag = "v1.20.2";
++    digest = "sha256:6f5a644135887b2aa7d5cc145072fa56421560e3586ff1f184358022d490f4e1";
++    hash = "sha256-G3PcpzIvh5GFp7IGMRDO0bgB2E2uvIGZdTVqcEkyU4E=";
++  }
++  {
++    repo = "quay.io/jetstack/cert-manager-controller";
++    tag = "v1.20.2";
++    digest = "sha256:fe0623d7d04a382c888f03343a3a2da716e0d96ad3d5d790c0ebcbcb2a4329a5";
++    hash = "sha256-ODlfsrZdUoMsLx56H+DlmqEdPlmdq6h3bmGit1PA8Lo=";
++  }
++  {
++    repo = "quay.io/jetstack/cert-manager-startupapicheck";
++    tag = "v1.20.2";
++    digest = "sha256:4e2a69b4a0cc9627905bbeecf720f95d5153ca39cacdab923d2748e73556792b";
++    hash = "sha256-ehyPI2g8Ge0dDiwei9ZZsVOjdQO5zWgUau/cZO4u32A=";
++  }
++  {
++    repo = "quay.io/jetstack/cert-manager-webhook";
++    tag = "v1.20.2";
++    digest = "sha256:baf651128b9f05c426cbd5e60e2036bf382c99ca270f49d0757d6f7d2452f4e5";
++    hash = "sha256-HOimu3IkY8v6v2cYqS42ulphG7hKxXNmnXOKQkOC75c=";
++  }
++  {
++    repo = "docker.io/victoriametrics/operator";
++    tag = "v0.68.4";
++    digest = "sha256:f49a9e9da8f54dd2ef17492aaa0bce28e47ed9fcf52cde06871e837aba9838c3";
++    hash = "sha256-HvK2Osc/ts9g0ldzIGC06lrQKHscekwdiUmyFJTT87o=";
++  }
++  {
++    repo = "docker.io/clastix/kubectl";
++    tag = "v1.32";
++    digest = "sha256:b9ef7d8dbe65bcc81a46c09b8dc7543103055021c4f43287bf59e92a8f4fe05c";
++    hash = "sha256-ttgZYu3jr2TZ9HzrLfPrjZP8z8jqrKcakT3sP4Zyi0A=";
++  }
++]
 diff --git a/lib/kube-cluster/tests/vm/cozy-lab.nix b/lib/kube-cluster/tests/vm/cozy-lab.nix
 new file mode 100644
 index 0000000..a6c65b4
@@ -2066,10 +2247,10 @@ index 0000000..6fe7e1d
 +  endpointSelector: {}
 diff --git a/lib/kube-cluster/tests/vm/native-probe.nix b/lib/kube-cluster/tests/vm/native-probe.nix
 new file mode 100644
-index 0000000..c01cc32
+index 0000000..b037ed4
 --- /dev/null
 +++ b/lib/kube-cluster/tests/vm/native-probe.nix
-@@ -0,0 +1,813 @@
+@@ -0,0 +1,932 @@
 +# native-probe: a PROBE, not a contract suite (specs/native-sites.md §9
 +# step 2). It prints `FINDING` lines and asserts only what the later
 +# phases stand on. Nothing here runs the services' code: k3s is the
@@ -2106,7 +2287,14 @@ index 0000000..c01cc32
 +  tenants ? false,
 +  # a real cozystack install from the internet: only with `vm-test --driver`
 +  cozy ? false,
++  # the same install with no internet: a registry on the server holds the
++  # packages artifact and the images, the nodes use it as a mirror
++  airgap ? false,
 +}: let
++  registry = "10.0.1.1:5000";
++  airgapImages = import ./cozy-airgap/images.nix;
++  # the registry path of a repository: its name without the origin's host
++  registryPath = repo: lib.concatStringsSep "/" (lib.tail (lib.splitString "/" repo));
 +  self = variant == "self";
 +  ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
 +  release = inputs.org-pkgs.lib.cilium.release ciliumVersions.default;
@@ -2450,19 +2638,43 @@ index 0000000..c01cc32
 +        finding(f"T3 with the deny of world, the tenant-a pod still reaches mon: {'yes' if status == 0 else 'no'}")
 +  '';
 +
++  # a test CA and the registry's certificate, for the node address
++  registryCerts = pkgs:
++    pkgs.runCommand "probe-registry-certs" {nativeBuildInputs = [pkgs.openssl];} ''
++      mkdir $out
++      openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=probe-ca" \
++        -keyout $out/ca.key -out $out/ca.crt
++      openssl req -newkey rsa:2048 -nodes -subj "/CN=probe-registry" \
++        -keyout $out/server.key -out server.csr
++      printf 'subjectAltName=IP:10.0.1.1,IP:127.0.0.1\n' > san.cnf
++      openssl x509 -req -in server.csr -CA $out/ca.crt -CAkey $out/ca.key -CAcreateserial \
++        -days 3650 -extfile san.cnf -out $out/server.crt
++      chmod 0444 $out/*
++    '';
++
 +  cozyScript = ''
-+    with subtest("C0: the internet from a node"):
++    with subtest("C0: the internet from a node, or the registry"):
 +        status, out = server.execute("curl -s -m 15 -o /dev/null -w '%{http_code}' https://ghcr.io/v2/")
 +        finding(f"C0 ghcr.io from the server: exit {status}, http {out.strip()}")
-+        if out.strip() not in ("200", "401"):
++        if AIRGAP:
++            assert out.strip() not in ("200", "401"), "this suite must not reach the internet"
++            server.wait_for_unit("registry-seed.service", timeout=1800)
++            _, text = server.execute("curl -s --cacert /etc/probe/registry-ca.crt https://${registry}/v2/_catalog?n=200; du -sh /var/lib/docker-registry | cut -f1")
++            finding(f"C0 the registry on the server holds: {' '.join(text.split())[:1500]}")
++        elif out.strip() not in ("200", "401"):
 +            _, text = server.execute("ip -4 route; cat /etc/resolv.conf")
 +            finding(f"C0 state: {text!r}")
 +            raise Exception("no internet: this probe runs with vm-test --driver only")
++        _, text = server.execute("free -m | sed -n 2p")
++        finding(f"C0 server memory before cozystack (k3s, Cilium, CoreDNS, 6 test pods): {' '.join(text.split())}")
++        finding(f"C0 memory by namespace before cozystack, MiB: {memory_by_namespace()}")
 +        server.wait_until_succeeds(f"{K} -n kube-system rollout status deployment/coredns --timeout=10s", timeout=300)
 +
 +    with subtest("C1: the operator and the platform Package"):
 +        server.succeed(f"{K} apply --server-side -f /etc/probe/cozy/cozystack-crds.yaml")
-+        server.succeed(f"{K} apply -f /etc/probe/cozy/cozystack-operator-hosted.yaml")
++        server.succeed(f"{K} apply -f /etc/probe/operator.yaml")
++        if AIRGAP:
++            server.succeed(f"{K} -n cozy-system create secret generic registry-ca --from-file=ca.crt=/etc/probe/registry-ca.crt")
 +        server.wait_until_succeeds(f"{K} -n cozy-system rollout status deployment/cozystack-operator --timeout=10s", timeout=900)
 +        server.wait_until_succeeds(f"{K} get packagesource cozystack.cozystack-platform", timeout=900)
 +        finding("C1 the operator runs and made the platform PackageSource")
@@ -2523,6 +2735,11 @@ index 0000000..c01cc32
 +                finding(f"C9 image on {machine.name}: {line}")
 +        _, text = server.execute("free -m | sed -n 2p; df -h / | sed -n 2p")
 +        finding(f"C9 server memory and disk: {' '.join(text.split())}")
++        finding(f"C9 memory by namespace with cozystack, MiB: {memory_by_namespace()}")
++        if AIRGAP:
++            _, text = server.execute("journalctl -u docker-registry --no-pager | grep -E 'status=404|manifest unknown|name unknown' | grep -o -E '/v2/[^ ]*' | sort -u | head -60")
++            for line in text.splitlines():
++                finding(f"C9 asked of the registry and not there: {line}")
 +
 +  '';
 +
@@ -2566,7 +2783,9 @@ index 0000000..c01cc32
 +            then 4096
 +            else 3072;
 +          diskSize =
-+            if cozy
++            if airgap
++            then 51200
++            else if cozy
 +            then 30720
 +            else 8192;
 +        };
@@ -2603,6 +2822,17 @@ index 0000000..c01cc32
 +            # cozystack v1.8.0: the release's CRDs and hosted operator
 +            # (telemetry off), the platform Package and three tenants
 +            "probe/cozy".source = ./cozy-release;
++            "probe/operator.yaml".source =
++              if airgap
++              then
++                pkgs.runCommand "cozystack-operator-airgap.yaml" {} ''
++                  sed -e 's|oci://ghcr.io/cozystack/cozystack/cozystack-packages|oci://${registry}/cozystack/cozystack/cozystack-packages|' \
++                    -e 's/^\( *\)- --install-crds=true/&\n\1- --platform-source-cert-secret=registry-ca/' \
++                    ${./cozy-release/cozystack-operator-hosted.yaml} > $out
++                  grep -F 'oci://${registry}/' $out >/dev/null
++                  grep -F -- '--platform-source-cert-secret=registry-ca' $out >/dev/null
++                ''
++              else ./cozy-release/cozystack-operator-hosted.yaml;
 +            "probe/deny-world.yaml".text = ''
 +              apiVersion: cilium.io/v2
 +              kind: CiliumClusterwideNetworkPolicy
@@ -2686,6 +2916,52 @@ index 0000000..c01cc32
 +            );
 +        };
 +      }
++      (lib.mkIf airgap {
++        # every origin registry is answered by the registry on the server
++        environment.etc = {
++          "probe/registry-ca.crt".source = "${registryCerts pkgs}/ca.crt";
++          "rancher/k3s/registries.yaml".text = builtins.toJSON {
++            mirrors = lib.genAttrs ["ghcr.io" "quay.io" "docker.io" "registry.k8s.io"] (_: {endpoint = ["https://${registry}"];});
++            configs.${registry}.tls.ca_file = "/etc/probe/registry-ca.crt";
++          };
++        };
++      })
++      (lib.mkIf (airgap && isServer) {
++        services.dockerRegistry = {
++          enable = true;
++          listenAddress = "0.0.0.0";
++          port = 5000;
++          extraConfig.http.tls = {
++            certificate = "${registryCerts pkgs}/server.crt";
++            key = "${registryCerts pkgs}/server.key";
++          };
++        };
++        systemd.services.registry-seed = {
++          description = "Push the pinned images and the packages artifact into the registry";
++          after = ["docker-registry.service"];
++          wantedBy = ["multi-user.target"];
++          path = [pkgs.skopeo pkgs.curl];
++          serviceConfig = {
++            Type = "oneshot";
++            RemainAfterExit = true;
++            TimeoutStartSec = 1800;
++          };
++          script =
++            ''
++              until curl -s -k -o /dev/null https://127.0.0.1:5000/v2/; do sleep 1; done
++            ''
++            + lib.concatMapStrings (image: ''
++              skopeo --insecure-policy copy --all --preserve-digests --dest-tls-verify=false \
++                dir:${import ./cozy-airgap/fetch.nix {inherit lib pkgs;} image} \
++                docker://127.0.0.1:5000/${registryPath image.repo}${
++                if image.tag != null
++                then ":${image.tag}"
++                else "@${image.digest}"
++              }
++            '')
++            airgapImages;
++        };
++      })
 +      (kube.mkImageDigestAliases {
 +        inherit pkgs;
 +        instanceName = "probe";
@@ -2695,7 +2971,9 @@ index 0000000..c01cc32
 +    ];
 +in {
 +  name =
-+    if cozy
++    if airgap
++    then "cozy-airgap-probe"
++    else if cozy
 +    then "cozy-hosted-probe"
 +    else if tenants
 +    then "cozy-tenant-probe"
@@ -2767,6 +3045,28 @@ index 0000000..c01cc32
 +      def web_pods() -> dict:
 +          items = json.loads(server.succeed(f"{K} get pods -l app=web -o json"))["items"]
 +          return {item["spec"]["nodeName"]: item for item in items}
++
++
++      AIRGAP = ${
++        if airgap
++        then "True"
++        else "False"
++      }
++
++
++      def memory_by_namespace() -> dict:
++          totals: dict = {}
++          for machine in [server, agent]:
++              _, text = machine.execute("k3s crictl stats -o json 2>/dev/null")
++              try:
++                  stats = json.loads(text).get("stats", [])
++              except ValueError:
++                  continue
++              for entry in stats:
++                  namespace = entry.get("attributes", {}).get("labels", {}).get("io.kubernetes.pod.namespace", "?")
++                  used = int(entry.get("memory", {}).get("workingSetBytes", {}).get("value", 0))
++                  totals[namespace] = totals.get(namespace, 0) + used
++          return {name: round(value / 1048576) for name, value in sorted(totals.items())}
 +
 +
 +      def url(address: str) -> str:
