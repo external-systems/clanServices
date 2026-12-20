@@ -1,0 +1,89 @@
+# Cozystack v1.8.0 on NixOS: air-gapped install and the full generic variant
+
+Date: 2026-12-20. Tree: `main` at 733c942 plus `cozy-lab.patch` (the
+probes; not in the tree). Builder: euc-hel-0. Files beside this one:
+
+- `cozy-airgap-probe.txt`: findings of the hermetic run.
+- `cozy-lab-full.txt`, `cozy-lab-full-state.txt`,
+  `cozy-lab-full-round3.txt`: findings and state of the lab.
+- `cozy-lab.patch`: both probes, the pinned image list
+  (`cozy-airgap/images.nix`), the fetcher and the lab suite.
+- `lab.sh`: runs a command on a machine of a running lab.
+
+## 1. `isp-hosted-slim`, air-gapped, in a hermetic VM test
+
+Suite `cozy-airgap-probe`, `vm-test --remote`, passed in 815 s. No
+internet in the VM (the suite asserts it).
+
+- 22 OCI objects are Nix fixed-output fetches (`skopeo copy --all
+  --preserve-digests` into the `dir:` form): 21 images and the
+  `cozystack-packages` artifact, each pinned by digest.
+- A `docker-registry` on the server, with a test CA, is seeded from them
+  at boot. The nodes use it as a mirror of `ghcr.io`, `quay.io` and
+  `docker.io` (`registries.yaml`).
+- The operator runs with `--platform-source-url=oci://<registry>/…` and
+  `--platform-source-cert-secret`. Nothing else changes.
+- Result: 22 of 22 HelmReleases ready, tenants through the API, the
+  same isolation matrix as with the internet (2026-12-19).
+- Memory, two nodes: cozystack's pods use about 650 MiB (Flux 343,
+  `cozy-system` 190, cert-manager 74, the rest under 50). The server's
+  used memory rose from 1591 MB to 2922 MB.
+
+## 2. `isp-full-generic` on NixOS and k3s (lab, with the internet)
+
+Suite `cozy-lab-full`, run by its driver on the builder's KVM. Two
+nodes (16 GB and 12 GB), one router that is no node. k3s 1.36 with no
+CNI, no kube-proxy, cluster domain `cozy.local`.
+
+Converged: 98 of 98 HelmReleases, every Package ready, both nodes Ready
+about 13 minutes after boot. Kube-OVN 1.17.4 (Geneve), Cilium 1.20.2
+chained (`generic-veth`, kube-proxy replacement), Multus, MetalLB with
+FRR-K8s, LINSTOR, KubeVirt. The server used 9.1 GB of memory, 19 GB of
+disk; 106 distinct images.
+
+What NixOS had to add beside cozystack's documented requirements:
+
+| Need | Why | Found by |
+|---|---|---|
+| modules `openvswitch`, `geneve`, `vport_geneve`, `br_netfilter` loaded by NixOS | cozystack turns Kube-OVN's module handling off | set up front |
+| `/lib/modules` as a link to the system's modules | charts mount it | set up front |
+| DRBD 9 from Nix (`kernelPackages.drbd`, 9.3.4), loaded with `usermode_helper=disabled` | LINSTOR's loader cannot build here, and refuses a host-loaded DRBD without the parameter | run 2: satellite in `CrashLoopBackOff` |
+| a directory `/usr/src` | the satellite mounts it as an existing directory | run 2: `FailedMount` |
+| containerd `device_ownership_from_security_context = true` (a drop-in in k3s' `config-v3.toml.d`) | KubeVirt's importer opens a block device as a non-root user | run 2: `Permission denied` |
+| iSCSI, multipath, NFS client, LVM thin, the sysctls of the docs | documented | set up front |
+| the test driver's state on real disk (`XDG_RUNTIME_DIR`) | VM disks filled a 13 GB tmpfs | run 1: I/O errors |
+
+The last three NixOS lines were set by hand in the lab, then written
+into the suite; the suite was built (lint) but not run again.
+
+Nothing needed a change in cozystack. `/opt/cni/bin` and `/etc/cni/net.d`
+are created by the charts; k3s without flannel reads them.
+
+Proven in the lab, through cozystack's API unless stated:
+
+- Tenants `a` and `b`: 12 CiliumNetworkPolicy objects each and two
+  clusterwide ones. a to a across nodes: yes. a to b, b to a: no.
+- `Postgres` with two replicas on the `replicated` class: running,
+  volumes on DRBD, UpToDate on both nodes.
+- `VMDisk` from an HTTP image, `VMInstance`: the VM runs (nested KVM),
+  answers ping from its tenant, not from another tenant.
+- Live migration of that VM from `server` to `agent`: succeeded, same
+  address.
+- `VirtualPrivateCloud` with one subnet: Kube-OVN made a VPC and a
+  subnet; a second VM got an interface in it (172.16.0.2) beside its
+  default one.
+- MetalLB in BGP mode to the router (FRR, AS 64999): two sessions, each
+  LoadBalancer address with two equal-cost paths. TCP and UDP from the
+  router reached the backends on both nodes, with
+  `externalTrafficPolicy` `Cluster` and `Local`.
+- ICMP echo to a LoadBalancer address: no answer.
+- The router has no route to a pod address: pods are reached through
+  Services only.
+- Pod MTU 1400 on a 1500 link.
+- FRR-K8s runs `bgpd` and `zebra` in the host network on every node (no
+  listener on port 179; vty on 127.0.0.1:2601 and 2605).
+
+Not proven: an air-gapped full variant (the 106 image references are in
+`cozy-lab-full-state.txt`), ZFS pools, a managed Kubernetes cluster,
+throughput, IPv6, Kube-OVN's VLAN underlay, more than two nodes, a
+reboot of a node, upgrades.

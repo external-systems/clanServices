@@ -222,10 +222,10 @@ index 0000000..207b97f
 +]
 diff --git a/lib/kube-cluster/tests/vm/cozy-lab.nix b/lib/kube-cluster/tests/vm/cozy-lab.nix
 new file mode 100644
-index 0000000..a6c65b4
+index 0000000..9a4bf72
 --- /dev/null
 +++ b/lib/kube-cluster/tests/vm/cozy-lab.nix
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,349 @@
 +# cozy-lab: a PROBE, not a contract suite. Cozystack's generic variants
 +# (`isp-full-generic`, `isp-slim-generic`) on plain NixOS and k3s, where
 +# cozystack owns the CNI. Nothing here runs the services' code.
@@ -328,6 +328,9 @@ index 0000000..a6c65b4
 +          "kvm_intel"
 +        ];
 +      extraModulePackages = lib.optionals full [config.boot.kernelPackages.drbd];
++      # NixOS: LINSTOR's module loader accepts a DRBD the host loaded only
++      # with this parameter (found by run 2)
++      extraModprobeConfig = lib.optionalString full "options drbd usermode_helper=disabled";
 +      supportedFilesystems = ["nfs"];
 +      kernel.sysctl = {
 +        "fs.inotify.max_user_watches" = 524288;
@@ -385,8 +388,23 @@ index 0000000..a6c65b4
 +          ];
 +      };
 +    };
-+    # NixOS: charts mount the host's /lib/modules
-+    systemd.tmpfiles.rules = ["L+ /lib/modules - - - - /run/current-system/kernel-modules/lib/modules"];
++    systemd.tmpfiles.rules =
++      [
++        # NixOS: charts mount the host's /lib/modules
++        "L+ /lib/modules - - - - /run/current-system/kernel-modules/lib/modules"
++      ]
++      ++ lib.optionals full [
++        # NixOS: LINSTOR's satellite mounts /usr/src as an existing
++        # directory (found by run 2: FailedMount without it)
++        "d /usr/src 0755 root root -"
++        # KubeVirt's disk importer opens a block device as a non-root
++        # user (found by run 2: "Permission denied" without it)
++        "d /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d 0755 root root -"
++        "L+ /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/device-ownership.toml - - - - ${pkgs.writeText "device-ownership.toml" ''
++          [plugins.'io.containerd.cri.v1.runtime']
++            device_ownership_from_security_context = true
++        ''}"
++      ];
 +    environment = {
 +      systemPackages = [pkgs.kubectl pkgs.iproute2 pkgs.curl pkgs.jq pkgs.lvm2 pkgs.ethtool pkgs.tcpdump pkgs.iperf3];
 +      etc = lib.mkIf isServer {

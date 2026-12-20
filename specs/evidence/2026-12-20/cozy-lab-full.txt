@@ -1,0 +1,25 @@
+FINDING L0 ghcr.io from the server: exit 0, http 401
+FINDING L0 server: modules and devices: br_netfilter drbd drbd_transport_tcp geneve kvm_intel openvswitch vhost_net vport_geneve /dev/kvm version: 9.3.4 (api:2/proto:118-125)
+FINDING L0 agent: modules and devices: br_netfilter drbd drbd_transport_tcp geneve kvm_intel openvswitch vhost_net vport_geneve /dev/kvm version: 9.3.4 (api:2/proto:118-125)
+FINDING L0 node: agent NotReady <none> 1s v1.36.6+k3s1 10.0.1.2 <none> NixOS 27.05 (Axolotl) 6.18.66 (amd64) containerd://2.3.7-k3s1.36
+FINDING L0 node: server NotReady control-plane 9s v1.36.6+k3s1 10.0.1.1 <none> NixOS 27.05 (Axolotl) 6.18.66 (amd64) containerd://2.3.7-k3s1.36
+FINDING L1 operator pod: cozystack-operator-6484bb9467-xkn2b 1/1 Running 0 11s 10.0.1.1 server <none> <none>
+FINDING L1 the operator runs and made the platform PackageSource
+FINDING L2 round 0: 0 of 1 HelmReleases ready; nodes: agent NotReady <none> 43s v1.36.6+k3s1 server NotReady control-plane 51s v1.36.6+k3s1
+FINDING L2 round 4: 5 of 93 HelmReleases ready; nodes: agent Ready <none> 2m45s v1.36.6+k3s1 server Ready control-plane 2m53s v1.36.6+k3s1
+FINDING L2 round 8: 18 of 93 HelmReleases ready; nodes: agent Ready <none> 4m47s v1.36.6+k3s1 server Ready control-plane 4m55s v1.36.6+k3s1
+FINDING L2 round 12: 30 of 93 HelmReleases ready; nodes: agent Ready <none> 6m49s v1.36.6+k3s1 server Ready control-plane 6m57s v1.36.6+k3s1
+FINDING L2 round 16: 53 of 94 HelmReleases ready; nodes: agent Ready <none> 8m51s v1.36.6+k3s1 server Ready control-plane 8m59s v1.36.6+k3s1
+FINDING L2 round 20: 91 of 96 HelmReleases ready; nodes: agent Ready <none> 10m v1.36.6+k3s1 server Ready control-plane 11m v1.36.6+k3s1
+FINDING L2 round 24: 98 of 98 HelmReleases ready; nodes: agent Ready <none> 12m v1.36.6+k3s1 server Ready control-plane 13m v1.36.6+k3s1
+FINDING L2 pod not running: cozy-linstor linstor-csi-nfs-server-wdn28 0/1 Init:0/1 0 4m10s 10.42.0.80 server <none> <none>
+FINDING L2 pod not running: cozy-linstor linstor-csi-nfs-server-xjhcl 0/1 Init:0/1 0 4m10s 10.42.0.81 agent <none> <none>
+FINDING L2 pod not running: cozy-linstor linstor-csi-node-5jl4v 0/3 Init:0/1 0 4m11s 10.0.1.1 server <none> <none>
+FINDING L2 pod not running: cozy-linstor linstor-csi-node-fk77g 0/3 Init:0/1 0 4m11s 10.0.1.2 agent <none> <none>
+FINDING L2 pod not running: cozy-linstor linstor-satellite.agent-w92vm 0/4 Init:0/3 0 4m5s 10.0.1.2 agent <none> <none>
+FINDING L2 pod not running: cozy-linstor linstor-satellite.server-gsb4n 0/4 Init:0/3 0 4m6s 10.0.1.1 server <none> <none>
+FINDING L2 node: agent Ready <none> 12m v1.36.6+k3s1 10.0.1.2 <none> NixOS 27.05 (Axolotl) 6.18.66 (amd64) containerd://2.3.7-k3s1.36
+FINDING L2 node: server Ready control-plane 13m v1.36.6+k3s1 10.0.1.1 <none> NixOS 27.05 (Axolotl) 6.18.66 (amd64) containerd://2.3.7-k3s1.36
+FINDING L2 server: memory, disk, CNI files: Mem: 15989 8797 735 27 6831 7192 /dev/vda 49G 17G 30G 36% / bandwidth bridge cilium-cni firewall host-device host-local ipvlan kube-ovn loopback macvlan multus-shim passthru portmap ptp sbr static tuning vlan vrf 00-multus.conf 05-cilium.conflist 10-kube-ovn.conflist
+FINDING L2 agent: memory, disk, CNI files: Mem: 11958 3466 191 24 8655 8491 /dev/vda 49G 16G 32G 33% / bandwidth bridge cilium-cni firewall host-device host-local ipvlan kube-ovn loopback macvlan multus-shim passthru portmap ptp sbr static tuning vlan vrf 00-multus.conf 05-cilium.conflist 10-kube-ovn.conflist
+FINDING L9 the lab serves commands from /var/tmp/cozy-lab/cmd for 14400 s
