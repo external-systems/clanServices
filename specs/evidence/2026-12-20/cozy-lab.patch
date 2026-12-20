@@ -222,10 +222,10 @@ index 0000000..207b97f
 +]
 diff --git a/lib/kube-cluster/tests/vm/cozy-lab.nix b/lib/kube-cluster/tests/vm/cozy-lab.nix
 new file mode 100644
-index 0000000..c291da2
+index 0000000..2a25923
 --- /dev/null
 +++ b/lib/kube-cluster/tests/vm/cozy-lab.nix
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,427 @@
 +# cozy-lab: a PROBE, not a contract suite. Cozystack's generic variants
 +# (`isp-full-generic`, `isp-slim-generic`) on plain NixOS and k3s, where
 +# cozystack owns the CNI. Nothing here runs the services' code.
@@ -243,6 +243,13 @@ index 0000000..c291da2
 +  variant,
 +}: let
 +  full = variant == "isp-full-generic";
++  # IPv6 on the LAN, and a /64 that is routed to the agent alone: the
++  # stand-in for "the /64 a provider routes to a server"
++  lan6 = {
++    server = "2001:db8:1::11";
++    agent = "2001:db8:1::12";
++    mon = "2001:db8:1::19";
++  };
 +  lan = {
 +    server = "10.0.1.1";
 +    agent = "10.0.1.2";
@@ -327,7 +334,7 @@ index 0000000..c291da2
 +          "kvm_amd"
 +          "kvm_intel"
 +        ];
-+      extraModulePackages = lib.optionals full [config.boot.kernelPackages.drbd];
++      extraModulePackages = lib.optionals full [config.boot.kernelPackages.drbd config.boot.kernelPackages.jool];
 +      # NixOS: LINSTOR's module loader accepts a DRBD the host loaded only
 +      # with this parameter (found by run 2)
 +      extraModprobeConfig = lib.optionalString full "options drbd usermode_helper=disabled";
@@ -340,6 +347,7 @@ index 0000000..c291da2
 +        "fs.aio-max-nr" = 1048576;
 +        "net.ipv4.ip_forward" = 1;
 +        "net.ipv4.conf.all.forwarding" = 1;
++        "net.ipv6.conf.all.forwarding" = 1;
 +        "net.bridge.bridge-nf-call-iptables" = 1;
 +        "net.bridge.bridge-nf-call-ip6tables" = 1;
 +        "vm.swappiness" = 1;
@@ -347,14 +355,42 @@ index 0000000..c291da2
 +    };
 +    networking = {
 +      firewall.enable = false;
-+      interfaces.eth1.ipv4.addresses = [
-+        {
-+          address = lan.${name};
-+          prefixLength = 24;
-+        }
-+      ];
++      interfaces.eth1 = {
++        ipv4.addresses = [
++          {
++            address = lan.${name};
++            prefixLength = 24;
++          }
++        ];
++        ipv6.addresses = [
++          {
++            address = lan6.${name};
++            prefixLength = 64;
++          }
++        ];
++      };
 +    };
 +    services = {
++      # NAT64 on the agent: a /96 of the agent's own /64 maps onto IPv4,
++      # so `2001:db8:a2::64:<IPv4>` reaches that IPv4 Service address.
++      tayga = lib.mkIf (!isServer) {
++        enable = true;
++        ipv4 = {
++          address = "192.168.255.1";
++          router.address = "192.168.255.254";
++          pool = {
++            address = "192.168.255.0";
++            prefixLength = 24;
++          };
++        };
++        ipv6 = {
++          router.address = "2001:db8:a2::1";
++          pool = {
++            address = "2001:db8:a2:0:0:64::";
++            prefixLength = 96;
++          };
++        };
++      };
 +      # The edge case: a host FRR on a node (the server), beside the FRR
 +      # that MetalLB's FRR-K8s runs in the host network of every node.
 +      frr = lib.mkIf isServer {
@@ -426,7 +462,7 @@ index 0000000..c291da2
 +        ''}"
 +      ];
 +    environment = {
-+      systemPackages = [pkgs.kubectl pkgs.iproute2 pkgs.curl pkgs.jq pkgs.lvm2 pkgs.ethtool pkgs.tcpdump pkgs.iperf3];
++      systemPackages = [pkgs.jool-cli pkgs.kubectl pkgs.iproute2 pkgs.curl pkgs.jq pkgs.lvm2 pkgs.ethtool pkgs.tcpdump pkgs.iperf3];
 +      etc = lib.mkIf isServer {
 +        "lab/cozystack-crds.yaml".source = ./cozy-release/cozystack-crds.yaml;
 +        "lab/operator.yaml".source = operator pkgs;
@@ -465,12 +501,29 @@ index 0000000..c291da2
 +      };
 +      networking = {
 +        firewall.enable = false;
-+        interfaces.eth1.ipv4.addresses = [
-+          {
-+            address = lan.mon;
-+            prefixLength = 24;
-+          }
-+        ];
++        interfaces.eth1 = {
++          ipv4.addresses = [
++            {
++              address = lan.mon;
++              prefixLength = 24;
++            }
++          ];
++          ipv6 = {
++            addresses = [
++              {
++                address = lan6.mon;
++                prefixLength = 64;
++              }
++            ];
++            routes = [
++              {
++                address = "2001:db8:a2::";
++                prefixLength = 64;
++                via = lan6.agent;
++              }
++            ];
++          };
++        };
 +      };
 +      environment.systemPackages = [pkgs.curl pkgs.iproute2 pkgs.jq pkgs.tcpdump pkgs.iperf3 pkgs.netcat-openbsd];
 +      services.frr = {
