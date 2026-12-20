@@ -1,0 +1,2885 @@
+diff --git a/lib/kube-cluster/flake-module.nix b/lib/kube-cluster/flake-module.nix
+index 0a02734..14f2e1d 100644
+--- a/lib/kube-cluster/flake-module.nix
++++ b/lib/kube-cluster/flake-module.nix
+@@ -20,4 +20,36 @@ in {
+       inherit lib inputs pkgs;
+     };
+   };
++
++  # A probe for specs/native-sites.md §9 step 2 (no contract suite): k3s
++  # and the shipped Cilium manifest by hand, Kubernetes IPAM, the IPv6
++  # annotation, direct node routes, a machine that is no node.
++  clanTests = {
++    native-probe-allocator = import ./tests/vm/native-probe.nix {
++      inherit lib inputs;
++      variant = "allocator";
++    };
++    native-probe-self = import ./tests/vm/native-probe.nix {
++      inherit lib inputs;
++      variant = "self";
++    };
++    cozy-tenant-probe = import ./tests/vm/native-probe.nix {
++      inherit lib inputs;
++      variant = "self";
++      tenants = true;
++    };
++    cozy-hosted-probe = import ./tests/vm/native-probe.nix {
++      inherit lib inputs;
++      variant = "self";
++      cozy = true;
++    };
++    cozy-lab-full = import ./tests/vm/cozy-lab.nix {
++      inherit lib;
++      variant = "isp-full-generic";
++    };
++    cozy-lab-slim = import ./tests/vm/cozy-lab.nix {
++      inherit lib;
++      variant = "isp-slim-generic";
++    };
++  };
+ }
+diff --git a/lib/kube-cluster/tests/vm/cozy-lab.nix b/lib/kube-cluster/tests/vm/cozy-lab.nix
+new file mode 100644
+index 0000000..a6c65b4
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-lab.nix
+@@ -0,0 +1,331 @@
++# cozy-lab: a PROBE, not a contract suite. Cozystack's generic variants
++# (`isp-full-generic`, `isp-slim-generic`) on plain NixOS and k3s, where
++# cozystack owns the CNI. Nothing here runs the services' code.
++#
++# It installs from the internet, so it runs with `vm-test --driver` only
++# (or the driver by hand on the builder's KVM). After the install it
++# serves a command loop: a file `<n>-<machine>.cmd` in the lab directory
++# on the host is run on that machine and answered in `<n>-<machine>.out`.
++# The loop ends on a file `stop` or after `COZY_LAB_SECONDS`.
++#
++# What NixOS adds beside cozystack's documented host requirements is
++# marked "NixOS:" below; each is a candidate line of a future module.
++{
++  lib,
++  variant,
++}: let
++  full = variant == "isp-full-generic";
++  lan = {
++    server = "10.0.1.1";
++    agent = "10.0.1.2";
++    mon = "10.0.1.9";
++  };
++
++  platform = pkgs:
++    pkgs.writeText "platform.yaml" (builtins.toJSON {
++      apiVersion = "cozystack.io/v1alpha1";
++      kind = "Package";
++      metadata.name = "cozystack.cozystack-platform";
++      spec = {
++        inherit variant;
++        components.platform.values = {
++          telemetry.disabled = true;
++          publishing = {
++            host = "example.org";
++            apiServerEndpoint = "https://${lan.server}:6443";
++          };
++          networking = {
++            podCIDR = "10.42.0.0/16";
++            podGateway = "10.42.0.1";
++            serviceCIDR = "10.43.0.0/16";
++            joinCIDR = "100.64.0.0/16";
++            kubeovn.MASTER_NODES = lan.server;
++          };
++        };
++      };
++    });
++
++  # v1.8.0's generic operator: the API server address filled in and
++  # telemetry off
++  operator = pkgs:
++    pkgs.runCommand "cozystack-operator-generic.yaml" {} ''
++      sed -e 's/REPLACE_ME/${lan.server}/' \
++        -e 's/^\( *\)- --install-crds=true/&\n\1- --disable-telemetry=true/' \
++        ${./cozy-release/cozystack-operator-generic.yaml} > $out
++      grep -F -- '--disable-telemetry=true' $out >/dev/null
++    '';
++
++  node = name: {
++    config,
++    pkgs,
++    ...
++  }: let
++    isServer = name == "server";
++    token = pkgs.writeText "cozy-lab-token" "cozy-lab-token";
++  in {
++    virtualisation = {
++      cores =
++        if isServer
++        then 8
++        else 6;
++      memorySize =
++        if isServer
++        then 16384
++        else 12288;
++      diskSize = 51200;
++      # one empty disk per node for the storage layer
++      emptyDiskImages = lib.optionals full [20480];
++      # KubeVirt needs KVM inside the node
++      qemu.options = ["-cpu host"];
++    };
++    boot = {
++      kernelModules =
++        ["br_netfilter"]
++        ++ lib.optionals full [
++          # NixOS: cozystack tells Kube-OVN not to load modules itself
++          "openvswitch"
++          "geneve"
++          "vport_geneve"
++          "ip_tables"
++          "iptable_nat"
++          "iptable_filter"
++          # NixOS: DRBD 9 from Nix, LINSTOR cannot build it here
++          "drbd"
++          "drbd_transport_tcp"
++          "dm_thin_pool"
++          "dm_snapshot"
++          "vhost_net"
++          "tun"
++          "kvm_amd"
++          "kvm_intel"
++        ];
++      extraModulePackages = lib.optionals full [config.boot.kernelPackages.drbd];
++      supportedFilesystems = ["nfs"];
++      kernel.sysctl = {
++        "fs.inotify.max_user_watches" = 524288;
++        "fs.inotify.max_user_instances" = 8192;
++        "fs.inotify.max_queued_events" = 65536;
++        "fs.file-max" = 2097152;
++        "fs.aio-max-nr" = 1048576;
++        "net.ipv4.ip_forward" = 1;
++        "net.ipv4.conf.all.forwarding" = 1;
++        "net.bridge.bridge-nf-call-iptables" = 1;
++        "net.bridge.bridge-nf-call-ip6tables" = 1;
++        "vm.swappiness" = 1;
++      };
++    };
++    networking = {
++      firewall.enable = false;
++      interfaces.eth1.ipv4.addresses = [
++        {
++          address = lan.${name};
++          prefixLength = 24;
++        }
++      ];
++    };
++    services = {
++      openiscsi = {
++        enable = true;
++        name = "iqn.2026-12.test.lab:${name}";
++      };
++      multipath = {
++        enable = full;
++        pathGroups = [];
++      };
++      lvm.boot.thin.enable = true;
++      k3s = {
++        enable = true;
++        role =
++          if isServer
++          then "server"
++          else "agent";
++        tokenFile = token;
++        serverAddr = lib.mkIf (!isServer) "https://${lan.server}:6443";
++        images = [config.services.k3s.package."airgap-images-amd64-tar-zst"];
++        extraFlags =
++          [
++            "--node-ip=${lan.${name}}"
++            "--kubelet-arg=max-pods=220"
++          ]
++          ++ lib.optionals isServer [
++            "--disable=traefik,servicelb,local-storage,metrics-server"
++            "--disable-network-policy"
++            "--disable-kube-proxy"
++            "--flannel-backend=none"
++            "--cluster-domain=cozy.local"
++            "--tls-san=${lan.server}"
++          ];
++      };
++    };
++    # NixOS: charts mount the host's /lib/modules
++    systemd.tmpfiles.rules = ["L+ /lib/modules - - - - /run/current-system/kernel-modules/lib/modules"];
++    environment = {
++      systemPackages = [pkgs.kubectl pkgs.iproute2 pkgs.curl pkgs.jq pkgs.lvm2 pkgs.ethtool pkgs.tcpdump pkgs.iperf3];
++      etc = lib.mkIf isServer {
++        "lab/cozystack-crds.yaml".source = ./cozy-release/cozystack-crds.yaml;
++        "lab/operator.yaml".source = operator pkgs;
++        "lab/platform.yaml".source = platform pkgs;
++      };
++    };
++  };
++in {
++  name = "cozy-lab-${
++    if full
++    then "full"
++    else "slim"
++  }";
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory = {
++      meta.domain = "test.clan";
++      machines = {
++        server = {};
++        agent = {};
++        mon = {};
++      };
++    };
++  };
++
++  nodes = {
++    server = node "server";
++    agent = node "agent";
++    # on the LAN, no node: the outside client and a BGP router to peer with
++    mon = {pkgs, ...}: {
++      boot.kernel.sysctl = {
++        "net.ipv4.ip_forward" = 1;
++        "net.ipv4.fib_multipath_hash_policy" = 1;
++      };
++      networking = {
++        firewall.enable = false;
++        interfaces.eth1.ipv4.addresses = [
++          {
++            address = lan.mon;
++            prefixLength = 24;
++          }
++        ];
++      };
++      environment.systemPackages = [pkgs.curl pkgs.iproute2 pkgs.jq pkgs.tcpdump pkgs.iperf3 pkgs.netcat-openbsd];
++      services.frr = {
++        bgpd.enable = true;
++        bfdd.enable = true;
++        config = ''
++          router bgp 64999
++           bgp router-id ${lan.mon}
++           no bgp ebgp-requires-policy
++           bgp bestpath as-path multipath-relax
++           neighbor KUBE peer-group
++           neighbor KUBE remote-as external
++           bgp listen range 10.0.1.0/24 peer-group KUBE
++           address-family ipv4 unicast
++            maximum-paths 8
++           exit-address-family
++        '';
++      };
++    };
++  };
++
++  testScript = ''
++    import os
++    import shlex
++    import time
++
++    K = "k3s kubectl"
++    LAB = os.environ.get("COZY_LAB_DIR", "/var/tmp/cozy-lab")
++    SECONDS = int(os.environ.get("COZY_LAB_SECONDS", "0"))
++    MACHINES = {"server": server, "agent": agent, "mon": mon}
++
++
++    def finding(text: str) -> None:
++        print(f"FINDING {text}")
++
++
++    def dump(label: str, command: str) -> None:
++        _, text = server.execute(command)
++        for line in text.splitlines():
++            finding(f"{label}: {' '.join(line.split())[:240]}")
++
++
++    start_all()
++
++    with subtest("L0: the cluster without a CNI, and the internet"):
++        server.wait_for_unit("k3s.service")
++        server.wait_until_succeeds(f"{K} get node server", timeout=300)
++        agent.wait_for_unit("k3s.service")
++        server.wait_until_succeeds(f"{K} get node agent", timeout=300)
++        status, out = server.execute("curl -s -m 15 -o /dev/null -w '%{http_code}' https://ghcr.io/v2/")
++        finding(f"L0 ghcr.io from the server: exit {status}, http {out.strip()}")
++        if out.strip() not in ("200", "401"):
++            raise Exception("no internet: this probe runs with the driver outside the sandbox only")
++        for machine in [server, agent]:
++            _, text = machine.execute("lsmod | awk '{print $1}' | grep -E '^(openvswitch|geneve|vport_geneve|drbd|drbd_transport_tcp|kvm_amd|kvm_intel|vhost_net|br_netfilter)$' | sort | tr '\n' ' '; ls /dev/kvm 2>&1; cat /proc/drbd 2>&1 | head -1")
++            finding(f"L0 {machine.name}: modules and devices: {' '.join(text.split())}")
++        dump("L0 node", f"{K} get nodes -o wide --no-headers")
++
++    with subtest("L1: the operator and the platform Package"):
++        server.succeed(f"{K} apply --server-side -f /etc/lab/cozystack-crds.yaml")
++        server.succeed(f"{K} apply -f /etc/lab/operator.yaml")
++        status, _ = server.execute(f"timeout 900 sh -c 'until {K} get packagesource cozystack.cozystack-platform >/dev/null 2>&1; do sleep 5; done'")
++        dump("L1 operator pod", f"{K} -n cozy-system get pods -o wide --no-headers 2>&1")
++        if status != 0:
++            dump("L1 operator log", f"{K} -n cozy-system logs deployment/cozystack-operator --tail=30 2>&1")
++            dump("L1 events", f"{K} get events -A --sort-by=.lastTimestamp 2>&1 | tail -30")
++        else:
++            finding("L1 the operator runs and made the platform PackageSource")
++            server.succeed(f"{K} apply -f /etc/lab/platform.yaml")
++
++    with subtest("L2: the platform converges"):
++        calm = 0
++        for round_number in range(80):
++            server.sleep(30)
++            _, text = server.execute(f"{K} get helmreleases -A --no-headers 2>&1")
++            lines = [line.split() for line in text.splitlines() if line.strip() and "No resources" not in line]
++            ready = [line for line in lines if len(line) > 3 and line[3] == "True"]
++            _, nodes = server.execute(f"{K} get nodes --no-headers 2>&1")
++            if round_number % 4 == 0:
++                finding(f"L2 round {round_number}: {len(ready)} of {len(lines)} HelmReleases ready; nodes: {' '.join(nodes.split())[:160]}")
++            if lines and len(ready) == len(lines):
++                calm += 1
++                if calm >= 3:
++                    break
++            else:
++                calm = 0
++        dump("L2 HelmRelease", f"{K} get helmreleases -A --no-headers 2>&1")
++        dump("L2 Package", f"{K} get packages --no-headers 2>&1")
++        dump("L2 pod not running", f"{K} get pods -A --no-headers -o wide 2>&1 | grep -v -E 'Running|Completed' || true")
++        dump("L2 node", f"{K} get nodes -o wide --no-headers")
++        for machine in [server, agent]:
++            _, text = machine.execute("free -m | sed -n 2p; df -h / | sed -n 2p; ls /opt/cni/bin 2>&1 | tr '\n' ' '; ls /etc/cni/net.d 2>&1 | tr '\n' ' '")
++            finding(f"L2 {machine.name}: memory, disk, CNI files: {' '.join(text.split())}")
++
++    with subtest("L9: the command loop"):
++        if SECONDS > 0 and os.path.isdir(LAB):
++            finding(f"L9 the lab serves commands from {LAB} for {SECONDS} s")
++            deadline = time.time() + SECONDS
++            while time.time() < deadline and not os.path.exists(os.path.join(LAB, "stop")):
++                for entry in sorted(os.listdir(LAB)):
++                    if not entry.endswith(".cmd"):
++                        continue
++                    stem = entry[: -len(".cmd")]
++                    target = MACHINES.get(stem.split("-", 1)[-1])
++                    path = os.path.join(LAB, entry)
++                    with open(path) as handle:
++                        command = handle.read()
++                    os.remove(path)
++                    if target is None:
++                        answer = "exit 127\nno such machine\n"
++                    else:
++                        status, text = target.execute(f"timeout 900 sh -c {shlex.quote(command)} 2>&1")
++                        answer = f"exit {status}\n{text}"
++                    with open(os.path.join(LAB, stem + ".tmp"), "w") as handle:
++                        handle.write(answer)
++                    os.rename(os.path.join(LAB, stem + ".tmp"), os.path.join(LAB, stem + ".out"))
++                time.sleep(2)
++            finding("L9 the lab ended")
++        else:
++            finding("L9 no lab directory or no time given: skipped")
++
++    print("COZY_LAB_OK")
++  '';
++}
+diff --git a/lib/kube-cluster/tests/vm/cozy-release/cozystack-crds.yaml b/lib/kube-cluster/tests/vm/cozy-release/cozystack-crds.yaml
+new file mode 100644
+index 0000000..354819a
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-release/cozystack-crds.yaml
+@@ -0,0 +1,503 @@
++---
++apiVersion: apiextensions.k8s.io/v1
++kind: CustomResourceDefinition
++metadata:
++  annotations:
++    controller-gen.kubebuilder.io/version: v0.16.4
++  name: packages.cozystack.io
++spec:
++  group: cozystack.io
++  names:
++    kind: Package
++    listKind: PackageList
++    plural: packages
++    shortNames:
++    - pkg
++    - pkgs
++    singular: package
++  scope: Cluster
++  versions:
++  - additionalPrinterColumns:
++    - description: Selected variant
++      jsonPath: .spec.variant
++      name: Variant
++      type: string
++    - description: Ready status
++      jsonPath: .status.conditions[?(@.type=='Ready')].status
++      name: Ready
++      type: string
++    - description: Ready message
++      jsonPath: .status.conditions[?(@.type=='Ready')].message
++      name: Status
++      type: string
++    name: v1alpha1
++    schema:
++      openAPIV3Schema:
++        description: Package is the Schema for the packages API
++        properties:
++          apiVersion:
++            description: |-
++              APIVersion defines the versioned schema of this representation of an object.
++              Servers should convert recognized schemas to the latest internal value, and
++              may reject unrecognized values.
++              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
++            type: string
++          kind:
++            description: |-
++              Kind is a string value representing the REST resource this object represents.
++              Servers may infer this from the endpoint the client submits requests to.
++              Cannot be updated.
++              In CamelCase.
++              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
++            type: string
++          metadata:
++            type: object
++          spec:
++            description: PackageSpec defines the desired state of Package
++            properties:
++              components:
++                additionalProperties:
++                  description: PackageComponent defines overrides for a specific component
++                  properties:
++                    enabled:
++                      description: |-
++                        Enabled indicates whether this component should be installed
++                        If false, the component will be disabled even if it's defined in the PackageSource
++                      type: boolean
++                    values:
++                      description: |-
++                        Values contains Helm chart values as a JSON object
++                        These values will be merged with the default values from the PackageSource
++                      x-kubernetes-preserve-unknown-fields: true
++                  type: object
++                description: |-
++                  Components is a map of release name to component overrides
++                  Allows overriding values and enabling/disabling specific components from the PackageSource
++                type: object
++              ignoreDependencies:
++                description: |-
++                  IgnoreDependencies is a list of package source dependencies to ignore
++                  Dependencies listed here will not be installed even if they are specified in the PackageSource
++                items:
++                  type: string
++                type: array
++              variant:
++                description: |-
++                  Variant is the name of the variant to use from the PackageSource
++                  If not specified, defaults to "default"
++                type: string
++            type: object
++          status:
++            description: PackageStatus defines the observed state of Package
++            properties:
++              conditions:
++                description: Conditions represents the latest available observations
++                  of a Package's state
++                items:
++                  description: Condition contains details for one aspect of the current
++                    state of this API Resource.
++                  properties:
++                    lastTransitionTime:
++                      description: |-
++                        lastTransitionTime is the last time the condition transitioned from one status to another.
++                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
++                      format: date-time
++                      type: string
++                    message:
++                      description: |-
++                        message is a human readable message indicating details about the transition.
++                        This may be an empty string.
++                      maxLength: 32768
++                      type: string
++                    observedGeneration:
++                      description: |-
++                        observedGeneration represents the .metadata.generation that the condition was set based upon.
++                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
++                        with respect to the current state of the instance.
++                      format: int64
++                      minimum: 0
++                      type: integer
++                    reason:
++                      description: |-
++                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
++                        Producers of specific condition types may define expected values and meanings for this field,
++                        and whether the values are considered a guaranteed API.
++                        The value should be a CamelCase string.
++                        This field may not be empty.
++                      maxLength: 1024
++                      minLength: 1
++                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
++                      type: string
++                    status:
++                      description: status of the condition, one of True, False, Unknown.
++                      enum:
++                      - "True"
++                      - "False"
++                      - Unknown
++                      type: string
++                    type:
++                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
++                      maxLength: 316
++                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
++                      type: string
++                  required:
++                  - lastTransitionTime
++                  - message
++                  - reason
++                  - status
++                  - type
++                  type: object
++                type: array
++              dependencies:
++                additionalProperties:
++                  description: DependencyStatus represents the readiness status of
++                    a dependency
++                  properties:
++                    ready:
++                      description: Ready indicates whether the dependency is ready
++                      type: boolean
++                  required:
++                  - ready
++                  type: object
++                description: |-
++                  Dependencies tracks the readiness status of each dependency
++                  Key is the dependency package name, value indicates if the dependency is ready
++                type: object
++            type: object
++        type: object
++    served: true
++    storage: true
++    subresources:
++      status: {}
++---
++apiVersion: apiextensions.k8s.io/v1
++kind: CustomResourceDefinition
++metadata:
++  annotations:
++    controller-gen.kubebuilder.io/version: v0.16.4
++  name: packagesources.cozystack.io
++spec:
++  group: cozystack.io
++  names:
++    kind: PackageSource
++    listKind: PackageSourceList
++    plural: packagesources
++    shortNames:
++    - pks
++    singular: packagesource
++  scope: Cluster
++  versions:
++  - additionalPrinterColumns:
++    - description: Package variants (comma-separated)
++      jsonPath: .status.variants
++      name: Variants
++      type: string
++    - description: Ready status
++      jsonPath: .status.conditions[?(@.type=='Ready')].status
++      name: Ready
++      type: string
++    - description: Ready message
++      jsonPath: .status.conditions[?(@.type=='Ready')].message
++      name: Status
++      type: string
++    name: v1alpha1
++    schema:
++      openAPIV3Schema:
++        description: PackageSource is the Schema for the packagesources API
++        properties:
++          apiVersion:
++            description: |-
++              APIVersion defines the versioned schema of this representation of an object.
++              Servers should convert recognized schemas to the latest internal value, and
++              may reject unrecognized values.
++              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
++            type: string
++          kind:
++            description: |-
++              Kind is a string value representing the REST resource this object represents.
++              Servers may infer this from the endpoint the client submits requests to.
++              Cannot be updated.
++              In CamelCase.
++              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
++            type: string
++          metadata:
++            type: object
++          spec:
++            description: PackageSourceSpec defines the desired state of PackageSource
++            properties:
++              sourceRef:
++                description: SourceRef is the source reference for the package source
++                  charts
++                properties:
++                  kind:
++                    description: Kind of the source reference
++                    enum:
++                    - GitRepository
++                    - OCIRepository
++                    type: string
++                  name:
++                    description: Name of the source reference
++                    type: string
++                  namespace:
++                    description: Namespace of the source reference
++                    type: string
++                  path:
++                    description: |-
++                      Path is the base path where packages are located in the source.
++                      For GitRepository, defaults to "packages" if not specified.
++                      For OCIRepository, defaults to empty string (root) if not specified.
++                    type: string
++                required:
++                - kind
++                - name
++                - namespace
++                type: object
++              variants:
++                description: |-
++                  Variants is a list of package source variants
++                  Each variant defines components, applications, dependencies, and libraries for a specific configuration
++                items:
++                  description: Variant defines a single variant configuration
++                  properties:
++                    components:
++                      description: Components is a list of Helm releases to be installed
++                        as part of this variant
++                      items:
++                        description: Component defines a single Helm release component
++                          within a package source
++                        properties:
++                          install:
++                            description: Install defines installation parameters for
++                              this component
++                            properties:
++                              dependsOn:
++                                description: DependsOn is a list of component names
++                                  that must be installed before this component
++                                items:
++                                  type: string
++                                type: array
++                              healthCheckExprs:
++                                description: |-
++                                  HealthCheckExprs maps to HelmReleaseSpec.HealthCheckExprs — CEL health
++                                  expressions for the custom resource(s) this component renders, so the
++                                  HelmRelease reports Ready only when the CR is actually healthy. OpenAPI
++                                  validates only the struct shape, so mistakes surface in helm-controller,
++                                  and they do not all fail the same way:
++                                    - An expression that does not parse, an empty current expression, or
++                                      two entries for the same group and kind stall the HelmRelease with
++                                      reason InvalidCELExpression before any Helm action runs.
++                                    - An expression that errors on the object, such as a read of a
++                                      misspelled field or a non-boolean result, does not end the wait: the
++                                      CR reads as Unknown on every poll, and the Helm action waits out its
++                                      timeout with the CEL error in the message. Reading a status field
++                                      errors this way, even inside has(), until the CR's controller writes
++                                      a status; the wait goes on and can still succeed once it does.
++                                    - A current expression that evaluates cleanly but never becomes true,
++                                      such as a comparison against the wrong value, leaves the CR
++                                      InProgress, and the Helm action waits out its timeout with no CEL
++                                      error to point at the expression.
++                                    - A group or kind that does not match the CR the chart renders leaves
++                                      the expressions unused, and that CR is judged by the built-in
++                                      kstatus rules instead.
++                                  A CR whose CRD is not installed fails the Helm action before any wait,
++                                  whatever these expressions say.
++                                items:
++                                  description: CustomHealthCheck defines the health
++                                    check for custom resources.
++                                  properties:
++                                    apiVersion:
++                                      description: APIVersion of the custom resource
++                                        under evaluation.
++                                      type: string
++                                    current:
++                                      description: |-
++                                        Current is the CEL expression that determines if the status
++                                        of the custom resource has reached the desired state.
++                                      type: string
++                                    failed:
++                                      description: |-
++                                        Failed is the CEL expression that determines if the status
++                                        of the custom resource has failed to reach the desired state.
++                                      type: string
++                                    inProgress:
++                                      description: |-
++                                        InProgress is the CEL expression that determines if the status
++                                        of the custom resource has not yet reached the desired state.
++                                      type: string
++                                    kind:
++                                      description: Kind of the custom resource under
++                                        evaluation.
++                                      type: string
++                                  required:
++                                  - apiVersion
++                                  - current
++                                  - kind
++                                  type: object
++                                type: array
++                              namespace:
++                                description: Namespace is the Kubernetes namespace
++                                  where the release will be installed
++                                type: string
++                              privileged:
++                                description: Privileged indicates whether this release
++                                  requires privileged access
++                                type: boolean
++                              releaseName:
++                                description: |-
++                                  ReleaseName is the name of the HelmRelease resource that will be created
++                                  If not specified, defaults to the component Name field
++                                type: string
++                              upgradeCRDs:
++                                description: |-
++                                  UpgradeCRDs controls how CRDs from the chart's crds/ directory are
++                                  handled on HelmRelease upgrades. Maps to HelmRelease.Spec.Upgrade.CRDs.
++                                  Empty string (default) preserves the helm-controller default (Skip).
++                                  Use "CreateReplace" for operators that evolve their CRD set between
++                                  versions. Warning: CreateReplace overwrites CRDs and may cause data
++                                  loss if upstream drops fields from a CRD with live objects.
++                                enum:
++                                - Skip
++                                - Create
++                                - CreateReplace
++                                type: string
++                              waitStrategy:
++                                description: |-
++                                  WaitStrategy maps to HelmReleaseSpec.WaitStrategy.Name — a deliberate
++                                  scalar simplification of the upstream {name} object. One of poller|legacy.
++                                  When healthCheckExprs is set and this is empty, the generated HelmRelease
++                                  defaults to poller, because healthCheckExprs are only evaluated under the
++                                  poller wait strategy.
++                                enum:
++                                - poller
++                                - legacy
++                                type: string
++                            type: object
++                          libraries:
++                            description: |-
++                              Libraries is a list of library names that this component depends on
++                              These libraries must be defined at the variant level
++                            items:
++                              type: string
++                            type: array
++                          name:
++                            description: Name is the unique identifier for this component
++                              within the package source
++                            type: string
++                          path:
++                            description: Path is the path to the Helm chart directory
++                            type: string
++                          valuesFiles:
++                            description: ValuesFiles is a list of values file names
++                              to use
++                            items:
++                              type: string
++                            type: array
++                        required:
++                        - name
++                        - path
++                        type: object
++                      type: array
++                    dependsOn:
++                      description: |-
++                        DependsOn is a list of package source dependencies
++                        For example: "cozystack.networking"
++                      items:
++                        type: string
++                      type: array
++                    libraries:
++                      description: Libraries is a list of Helm library charts used
++                        by components in this variant
++                      items:
++                        description: Library defines a Helm library chart
++                        properties:
++                          name:
++                            description: Name is the optional name for library placed
++                              in charts
++                            type: string
++                          path:
++                            description: Path is the path to the library chart directory
++                            type: string
++                        required:
++                        - path
++                        type: object
++                      type: array
++                    name:
++                      description: Name is the unique identifier for this variant
++                      type: string
++                  required:
++                  - name
++                  type: object
++                type: array
++            type: object
++          status:
++            description: PackageSourceStatus defines the observed state of PackageSource
++            properties:
++              conditions:
++                description: Conditions represents the latest available observations
++                  of a PackageSource's state
++                items:
++                  description: Condition contains details for one aspect of the current
++                    state of this API Resource.
++                  properties:
++                    lastTransitionTime:
++                      description: |-
++                        lastTransitionTime is the last time the condition transitioned from one status to another.
++                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
++                      format: date-time
++                      type: string
++                    message:
++                      description: |-
++                        message is a human readable message indicating details about the transition.
++                        This may be an empty string.
++                      maxLength: 32768
++                      type: string
++                    observedGeneration:
++                      description: |-
++                        observedGeneration represents the .metadata.generation that the condition was set based upon.
++                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
++                        with respect to the current state of the instance.
++                      format: int64
++                      minimum: 0
++                      type: integer
++                    reason:
++                      description: |-
++                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
++                        Producers of specific condition types may define expected values and meanings for this field,
++                        and whether the values are considered a guaranteed API.
++                        The value should be a CamelCase string.
++                        This field may not be empty.
++                      maxLength: 1024
++                      minLength: 1
++                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
++                      type: string
++                    status:
++                      description: status of the condition, one of True, False, Unknown.
++                      enum:
++                      - "True"
++                      - "False"
++                      - Unknown
++                      type: string
++                    type:
++                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
++                      maxLength: 316
++                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
++                      type: string
++                  required:
++                  - lastTransitionTime
++                  - message
++                  - reason
++                  - status
++                  - type
++                  type: object
++                type: array
++              variants:
++                description: |-
++                  Variants is a comma-separated list of package variant names
++                  This field is populated by the controller based on spec.variants keys
++                type: string
++            type: object
++        type: object
++    served: true
++    storage: true
++    subresources:
++      status: {}
+diff --git a/lib/kube-cluster/tests/vm/cozy-release/cozystack-operator-generic.yaml b/lib/kube-cluster/tests/vm/cozy-release/cozystack-operator-generic.yaml
+new file mode 100644
+index 0000000..dc515d7
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-release/cozystack-operator-generic.yaml
+@@ -0,0 +1,122 @@
++---
++# Source: cozy-installer/templates/cozy-system-namespace.yaml
++apiVersion: v1
++kind: Namespace
++metadata:
++  name: cozy-system
++  labels:
++    cozystack.io/system: "true"
++    platform.cozystack.io/no-delete: "true"
++    pod-security.kubernetes.io/enforce: privileged
++  annotations:
++    helm.sh/resource-policy: keep
++---
++# Source: cozy-installer/templates/cozystack-operator.yaml
++apiVersion: v1
++kind: ServiceAccount
++metadata:
++  name: cozystack
++  namespace: cozy-system
++---
++# Source: cozy-installer/templates/cozystack-operator.yaml
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRoleBinding
++metadata:
++  name: cozystack
++subjects:
++- kind: ServiceAccount
++  name: cozystack
++  namespace: cozy-system
++roleRef:
++  kind: ClusterRole
++  name: cluster-admin
++  apiGroup: rbac.authorization.k8s.io
++---
++# Source: cozy-installer/templates/cozystack-operator.yaml
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: cozystack-operator
++  namespace: cozy-system
++spec:
++  replicas: 1
++  selector:
++    matchLabels:
++      app: cozystack-operator
++  strategy:
++    type: RollingUpdate
++    rollingUpdate:
++      # This pair is what Kubernetes itself would pick here: the default
++      # 25% / 25% resolves at replicas: 1 to maxSurge 1 and maxUnavailable 0,
++      # because the surge rounds up and the unavailability rounds down. Spelling
++      # it out is not tuning, it is declining to override the default.
++      # maxUnavailable must stay 0. At replicas: 1 anything higher makes the
++      # minimum available replica count replicas - maxUnavailable = 0, and the
++      # Available condition then reports True with no running pod at all, which
++      # hides a dead operator from every consumer of that status.
++      # Kubernetes rejects maxUnavailable: 0 together with maxSurge: 0, so the
++      # surge cannot go the other way either. The surge pod shares the node
++      # network namespace (hostNetwork below), so nothing in this pod may need
++      # a port, and the two ways of needing one fail differently. Declaring a
++      # containerPort makes the surge pod unschedulable on a single-node
++      # cluster: it never runs, so maxUnavailable: 0 keeps the outgoing pod
++      # serving and the rollout simply wedges. Binding a port at runtime, by
++      # pointing --metrics-bind-address or --health-probe-bind-address at a
++      # real address, is worse, because this pod has no readiness probe and
++      # counts as available the moment its container starts. The outgoing pod
++      # is retired at that point, and the incoming one dies with EADDRINUSE
++      # afterwards, leaving no operator at all rather than the old one. Do not
++      # read maxUnavailable: 0 as protection against that second class; what
++      # catches it is whatever waits on the resources the operator is supposed
++      # to create.
++      # This also rules out an httpGet probe of any kind on this Deployment: the
++      # port it would target is one of the two disabled above. Only an exec
++      # probe can ever work here.
++      maxSurge: 1
++      maxUnavailable: 0
++  template:
++    metadata:
++      labels:
++        app: cozystack-operator
++    spec:
++      serviceAccountName: cozystack
++      containers:
++      - name: cozystack-operator
++        image: "ghcr.io/cozystack/cozystack/cozystack-operator:v1.8.0@sha256:9cd065d158b8c12f43b3ae63f2c235c4304da115edcc2ab215603952b22e0f27"
++        args:
++        # Must stay on. maxSurge: 1 above means a second manager pod exists on
++        # every upgrade, and the lease is what keeps the incoming one's
++        # reconcile loops off the cluster until the outgoing one is gone.
++        # Turning it off lets two managers reconcile the same cluster at once.
++        - --leader-elect=true
++        - --install-flux=true
++        # The operator applies embedded CRDs via server-side apply on every
++        # startup, ensuring they stay up to date.
++        # To fully remove CRDs, delete them manually after helm uninstall.
++        - --install-crds=true
++        - --metrics-bind-address=0
++        - --health-probe-bind-address=0
++        - --platform-source-name=cozystack-platform
++        - --platform-source-url=oci://ghcr.io/cozystack/cozystack/cozystack-packages
++        - --platform-source-ref=digest=sha256:1b02bdfac46f7ef993aacd1df7a05a6059a32b3998b5695a25c41739b740818d
++        env:
++        # Platform version reported by the operator (telemetry). Deploy-time data,
++        # not baked into the image — lets a release-candidate image be promoted to
++        # stable by retagging alone. Overrides the build-time value in pkg/version.
++        - name: COZYSTACK_VERSION
++          value: "v1.8.0"
++        # Generic Kubernetes: API server endpoint
++        - name: KUBERNETES_SERVICE_HOST
++          value: "REPLACE_ME"
++        - name: KUBERNETES_SERVICE_PORT
++          value: "6443"
++      hostNetwork: true
++      tolerations:
++      - key: "node.kubernetes.io/not-ready"
++        operator: "Exists"
++      - key: "node.kubernetes.io/unreachable"
++        operator: "Exists"
++      - key: "node.cilium.io/agent-not-ready"
++        operator: "Exists"
++      - key: "node.cloudprovider.kubernetes.io/uninitialized"
++        operator: "Exists"
+diff --git a/lib/kube-cluster/tests/vm/cozy-release/cozystack-operator-hosted.yaml b/lib/kube-cluster/tests/vm/cozy-release/cozystack-operator-hosted.yaml
+new file mode 100644
+index 0000000..2862b60
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-release/cozystack-operator-hosted.yaml
+@@ -0,0 +1,119 @@
++---
++# Source: cozy-installer/templates/cozy-system-namespace.yaml
++apiVersion: v1
++kind: Namespace
++metadata:
++  name: cozy-system
++  labels:
++    cozystack.io/system: "true"
++    platform.cozystack.io/no-delete: "true"
++    pod-security.kubernetes.io/enforce: privileged
++  annotations:
++    helm.sh/resource-policy: keep
++---
++# Source: cozy-installer/templates/cozystack-operator.yaml
++apiVersion: v1
++kind: ServiceAccount
++metadata:
++  name: cozystack
++  namespace: cozy-system
++---
++# Source: cozy-installer/templates/cozystack-operator.yaml
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRoleBinding
++metadata:
++  name: cozystack
++subjects:
++- kind: ServiceAccount
++  name: cozystack
++  namespace: cozy-system
++roleRef:
++  kind: ClusterRole
++  name: cluster-admin
++  apiGroup: rbac.authorization.k8s.io
++---
++# Source: cozy-installer/templates/cozystack-operator.yaml
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: cozystack-operator
++  namespace: cozy-system
++spec:
++  replicas: 1
++  selector:
++    matchLabels:
++      app: cozystack-operator
++  strategy:
++    type: RollingUpdate
++    rollingUpdate:
++      # This pair is what Kubernetes itself would pick here: the default
++      # 25% / 25% resolves at replicas: 1 to maxSurge 1 and maxUnavailable 0,
++      # because the surge rounds up and the unavailability rounds down. Spelling
++      # it out is not tuning, it is declining to override the default.
++      # maxUnavailable must stay 0. At replicas: 1 anything higher makes the
++      # minimum available replica count replicas - maxUnavailable = 0, and the
++      # Available condition then reports True with no running pod at all, which
++      # hides a dead operator from every consumer of that status.
++      # Kubernetes rejects maxUnavailable: 0 together with maxSurge: 0, so the
++      # surge cannot go the other way either. The surge pod shares the node
++      # network namespace (hostNetwork below), so nothing in this pod may need
++      # a port, and the two ways of needing one fail differently. Declaring a
++      # containerPort makes the surge pod unschedulable on a single-node
++      # cluster: it never runs, so maxUnavailable: 0 keeps the outgoing pod
++      # serving and the rollout simply wedges. Binding a port at runtime, by
++      # pointing --metrics-bind-address or --health-probe-bind-address at a
++      # real address, is worse, because this pod has no readiness probe and
++      # counts as available the moment its container starts. The outgoing pod
++      # is retired at that point, and the incoming one dies with EADDRINUSE
++      # afterwards, leaving no operator at all rather than the old one. Do not
++      # read maxUnavailable: 0 as protection against that second class; what
++      # catches it is whatever waits on the resources the operator is supposed
++      # to create.
++      # This also rules out an httpGet probe of any kind on this Deployment: the
++      # port it would target is one of the two disabled above. Only an exec
++      # probe can ever work here.
++      maxSurge: 1
++      maxUnavailable: 0
++  template:
++    metadata:
++      labels:
++        app: cozystack-operator
++    spec:
++      serviceAccountName: cozystack
++      containers:
++      - name: cozystack-operator
++        image: "ghcr.io/cozystack/cozystack/cozystack-operator:v1.8.0@sha256:9cd065d158b8c12f43b3ae63f2c235c4304da115edcc2ab215603952b22e0f27"
++        args:
++        # Must stay on. maxSurge: 1 above means a second manager pod exists on
++        # every upgrade, and the lease is what keeps the incoming one's
++        # reconcile loops off the cluster until the outgoing one is gone.
++        # Turning it off lets two managers reconcile the same cluster at once.
++        - --leader-elect=true
++        - --install-flux=true
++        - --disable-telemetry=true
++        # The operator applies embedded CRDs via server-side apply on every
++        # startup, ensuring they stay up to date.
++        # To fully remove CRDs, delete them manually after helm uninstall.
++        - --install-crds=true
++        - --metrics-bind-address=0
++        - --health-probe-bind-address=0
++        - --platform-source-name=cozystack-platform
++        - --platform-source-url=oci://ghcr.io/cozystack/cozystack/cozystack-packages
++        - --platform-source-ref=digest=sha256:1b02bdfac46f7ef993aacd1df7a05a6059a32b3998b5695a25c41739b740818d
++        env:
++        # Platform version reported by the operator (telemetry). Deploy-time data,
++        # not baked into the image — lets a release-candidate image be promoted to
++        # stable by retagging alone. Overrides the build-time value in pkg/version.
++        - name: COZYSTACK_VERSION
++          value: "v1.8.0"
++        # Hosted: use in-cluster service account, no endpoint env override needed
++      hostNetwork: true
++      tolerations:
++      - key: "node.kubernetes.io/not-ready"
++        operator: "Exists"
++      - key: "node.kubernetes.io/unreachable"
++        operator: "Exists"
++      - key: "node.cilium.io/agent-not-ready"
++        operator: "Exists"
++      - key: "node.cloudprovider.kubernetes.io/uninitialized"
++        operator: "Exists"
+diff --git a/lib/kube-cluster/tests/vm/cozy-release/platform.yaml b/lib/kube-cluster/tests/vm/cozy-release/platform.yaml
+new file mode 100644
+index 0000000..fcc5c16
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-release/platform.yaml
+@@ -0,0 +1,17 @@
++apiVersion: cozystack.io/v1alpha1
++kind: Package
++metadata:
++  name: cozystack.cozystack-platform
++spec:
++  variant: isp-hosted-slim
++  components:
++    platform:
++      values:
++        telemetry:
++          disabled: true
++        publishing:
++          host: "example.org"
++          apiServerEndpoint: "https://10.0.1.1:6443"
++          exposedServices:
++            - api
++            - dashboard
+diff --git a/lib/kube-cluster/tests/vm/cozy-release/tenant-x.yaml b/lib/kube-cluster/tests/vm/cozy-release/tenant-x.yaml
+new file mode 100644
+index 0000000..86c5e32
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-release/tenant-x.yaml
+@@ -0,0 +1,6 @@
++apiVersion: apps.cozystack.io/v1alpha1
++kind: Tenant
++metadata:
++  name: x
++  namespace: tenant-a
++spec: {}
+diff --git a/lib/kube-cluster/tests/vm/cozy-release/tenants.yaml b/lib/kube-cluster/tests/vm/cozy-release/tenants.yaml
+new file mode 100644
+index 0000000..7c1ee4b
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-release/tenants.yaml
+@@ -0,0 +1,13 @@
++apiVersion: apps.cozystack.io/v1alpha1
++kind: Tenant
++metadata:
++  name: a
++  namespace: tenant-root
++spec: {}
++---
++apiVersion: apps.cozystack.io/v1alpha1
++kind: Tenant
++metadata:
++  name: b
++  namespace: tenant-root
++spec: {}
+diff --git a/lib/kube-cluster/tests/vm/cozy-tenants/tenant-a-in-tenant-root.net.yaml b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-a-in-tenant-root.net.yaml
+new file mode 100644
+index 0000000..3636eb8
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-a-in-tenant-root.net.yaml
+@@ -0,0 +1,217 @@
++apiVersion: v1
++kind: Namespace
++metadata:
++  labels:
++    alpha.kubevirt.io/auto-memory-limits-ratio: '1.0'
++    namespace.cozystack.io/etcd: ''
++    namespace.cozystack.io/gateway: ''
++    namespace.cozystack.io/host: ''
++    namespace.cozystack.io/ingress: ''
++    namespace.cozystack.io/monitoring: ''
++    namespace.cozystack.io/seaweedfs: ''
++    namespace.cozystack.io/vgpu: 'false'
++    tenant.cozystack.io/tenant-a: ''
++    tenant.cozystack.io/tenant-root: ''
++  name: tenant-a
++---
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-a-egress
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-a: ''
++  - toEndpoints:
++    - matchLabels:
++        k8s:app.kubernetes.io/instance: etcd
++        k8s:io.kubernetes.pod.namespace: tenant-root
++  - toEndpoints:
++    - matchLabels:
++        cozystack.io/service: ingress
++        k8s:io.kubernetes.pod.namespace: tenant-root
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-a
++---
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-a-ingress
++spec:
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-a
++  ingress:
++  - fromEntities:
++    - kube-apiserver
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.cozystack.io/system: 'true'
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: kube-system
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: tenant-root
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-internal-communication
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - {}
++  endpointSelector: {}
++  ingress:
++  - fromEndpoints:
++    - {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-external-communication
++  namespace: tenant-a
++spec:
++  egress:
++  - toEntities:
++    - world
++  endpointSelector: {}
++  ingress:
++  - fromEntities:
++    - world
++    - cluster
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-apiserver
++  namespace: tenant-a
++spec:
++  egress:
++  - toEntities:
++    - kube-apiserver
++  - toPorts:
++    - ports:
++      - port: '6443'
++        protocol: TCP
++  endpointSelector:
++    matchLabels:
++      policy.cozystack.io/allow-to-apiserver: 'true'
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dns
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s-app: kube-dns
++        k8s:io.kubernetes.pod.namespace: kube-system
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dashboard
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-dashboard
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-linstor-gui
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-linstor
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-keycloak
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-keycloak
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-grafana-dashboards
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-grafana-operator
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-cdi-upload-proxy
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt-cdi
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-vm-exportproxy
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt
++        kubevirt.io: virt-exportproxy
++    toPorts:
++    - ports:
++      - port: '8443'
++        protocol: TCP
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-observability-proxy
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-observability-proxy
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-ingress
++  namespace: tenant-a
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        cozystack.io/service: ingress
++  endpointSelector: {}
+diff --git a/lib/kube-cluster/tests/vm/cozy-tenants/tenant-b-in-tenant-root.net.yaml b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-b-in-tenant-root.net.yaml
+new file mode 100644
+index 0000000..aab9915
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-b-in-tenant-root.net.yaml
+@@ -0,0 +1,217 @@
++apiVersion: v1
++kind: Namespace
++metadata:
++  labels:
++    alpha.kubevirt.io/auto-memory-limits-ratio: '1.0'
++    namespace.cozystack.io/etcd: ''
++    namespace.cozystack.io/gateway: ''
++    namespace.cozystack.io/host: ''
++    namespace.cozystack.io/ingress: ''
++    namespace.cozystack.io/monitoring: ''
++    namespace.cozystack.io/seaweedfs: ''
++    namespace.cozystack.io/vgpu: 'false'
++    tenant.cozystack.io/tenant-b: ''
++    tenant.cozystack.io/tenant-root: ''
++  name: tenant-b
++---
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-b-egress
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-b: ''
++  - toEndpoints:
++    - matchLabels:
++        k8s:app.kubernetes.io/instance: etcd
++        k8s:io.kubernetes.pod.namespace: tenant-root
++  - toEndpoints:
++    - matchLabels:
++        cozystack.io/service: ingress
++        k8s:io.kubernetes.pod.namespace: tenant-root
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-b
++---
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-b-ingress
++spec:
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-b
++  ingress:
++  - fromEntities:
++    - kube-apiserver
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.cozystack.io/system: 'true'
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: kube-system
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: tenant-root
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-internal-communication
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - {}
++  endpointSelector: {}
++  ingress:
++  - fromEndpoints:
++    - {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-external-communication
++  namespace: tenant-b
++spec:
++  egress:
++  - toEntities:
++    - world
++  endpointSelector: {}
++  ingress:
++  - fromEntities:
++    - world
++    - cluster
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-apiserver
++  namespace: tenant-b
++spec:
++  egress:
++  - toEntities:
++    - kube-apiserver
++  - toPorts:
++    - ports:
++      - port: '6443'
++        protocol: TCP
++  endpointSelector:
++    matchLabels:
++      policy.cozystack.io/allow-to-apiserver: 'true'
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dns
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s-app: kube-dns
++        k8s:io.kubernetes.pod.namespace: kube-system
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dashboard
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-dashboard
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-linstor-gui
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-linstor
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-keycloak
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-keycloak
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-grafana-dashboards
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-grafana-operator
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-cdi-upload-proxy
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt-cdi
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-vm-exportproxy
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt
++        kubevirt.io: virt-exportproxy
++    toPorts:
++    - ports:
++      - port: '8443'
++        protocol: TCP
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-observability-proxy
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-observability-proxy
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-ingress
++  namespace: tenant-b
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        cozystack.io/service: ingress
++  endpointSelector: {}
+diff --git a/lib/kube-cluster/tests/vm/cozy-tenants/tenant-root-in-tenant-root.net.yaml b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-root-in-tenant-root.net.yaml
+new file mode 100644
+index 0000000..b0db61b
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-root-in-tenant-root.net.yaml
+@@ -0,0 +1,190 @@
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-root-egress
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-root: ''
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-root
++---
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-root-ingress
++spec:
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-root
++  ingress:
++  - fromEntities:
++    - kube-apiserver
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.cozystack.io/system: 'true'
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: kube-system
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-internal-communication
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - {}
++  endpointSelector: {}
++  ingress:
++  - fromEndpoints:
++    - {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-external-communication
++  namespace: tenant-root
++spec:
++  egress:
++  - toEntities:
++    - world
++  endpointSelector: {}
++  ingress:
++  - fromEntities:
++    - world
++    - cluster
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-apiserver
++  namespace: tenant-root
++spec:
++  egress:
++  - toEntities:
++    - kube-apiserver
++  - toPorts:
++    - ports:
++      - port: '6443'
++        protocol: TCP
++  endpointSelector:
++    matchLabels:
++      policy.cozystack.io/allow-to-apiserver: 'true'
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dns
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s-app: kube-dns
++        k8s:io.kubernetes.pod.namespace: kube-system
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dashboard
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-dashboard
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-linstor-gui
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-linstor
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-keycloak
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-keycloak
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-grafana-dashboards
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-grafana-operator
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-cdi-upload-proxy
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt-cdi
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-vm-exportproxy
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt
++        kubevirt.io: virt-exportproxy
++    toPorts:
++    - ports:
++      - port: '8443'
++        protocol: TCP
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-observability-proxy
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-observability-proxy
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-ingress
++  namespace: tenant-root
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        cozystack.io/service: ingress
++  endpointSelector: {}
+diff --git a/lib/kube-cluster/tests/vm/cozy-tenants/tenant-x-in-tenant-a.net.yaml b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-x-in-tenant-a.net.yaml
+new file mode 100644
+index 0000000..6fe7e1d
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/cozy-tenants/tenant-x-in-tenant-a.net.yaml
+@@ -0,0 +1,224 @@
++apiVersion: v1
++kind: Namespace
++metadata:
++  labels:
++    alpha.kubevirt.io/auto-memory-limits-ratio: '1.0'
++    namespace.cozystack.io/etcd: ''
++    namespace.cozystack.io/gateway: ''
++    namespace.cozystack.io/host: ''
++    namespace.cozystack.io/ingress: ''
++    namespace.cozystack.io/monitoring: ''
++    namespace.cozystack.io/seaweedfs: ''
++    namespace.cozystack.io/vgpu: 'false'
++    tenant.cozystack.io/tenant-a: ''
++    tenant.cozystack.io/tenant-a-x: ''
++    tenant.cozystack.io/tenant-root: ''
++  name: tenant-a-x
++---
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-a-x-egress
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.tenant.cozystack.io/tenant-a-x: ''
++  - toEndpoints:
++    - matchLabels:
++        k8s:app.kubernetes.io/instance: etcd
++        k8s:io.kubernetes.pod.namespace: tenant-root
++    - matchLabels:
++        k8s:app.kubernetes.io/instance: etcd
++        k8s:io.kubernetes.pod.namespace: tenant-a
++  - toEndpoints:
++    - matchLabels:
++        cozystack.io/service: ingress
++        k8s:io.kubernetes.pod.namespace: tenant-root
++    - matchLabels:
++        cozystack.io/service: ingress
++        k8s:io.kubernetes.pod.namespace: tenant-a
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-a-x
++---
++apiVersion: cilium.io/v2
++kind: CiliumClusterwideNetworkPolicy
++metadata:
++  name: tenant-a-x-ingress
++spec:
++  endpointSelector:
++    matchLabels:
++      k8s:io.kubernetes.pod.namespace: tenant-a-x
++  ingress:
++  - fromEntities:
++    - kube-apiserver
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.cilium.k8s.namespace.labels.cozystack.io/system: 'true'
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: kube-system
++  - fromEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: tenant-a
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-internal-communication
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - {}
++  endpointSelector: {}
++  ingress:
++  - fromEndpoints:
++    - {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-external-communication
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEntities:
++    - world
++  endpointSelector: {}
++  ingress:
++  - fromEntities:
++    - world
++    - cluster
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-apiserver
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEntities:
++    - kube-apiserver
++  - toPorts:
++    - ports:
++      - port: '6443'
++        protocol: TCP
++  endpointSelector:
++    matchLabels:
++      policy.cozystack.io/allow-to-apiserver: 'true'
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dns
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s-app: kube-dns
++        k8s:io.kubernetes.pod.namespace: kube-system
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-dashboard
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-dashboard
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-linstor-gui
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-linstor
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-keycloak
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-keycloak
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-grafana-dashboards
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-grafana-operator
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-cdi-upload-proxy
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt-cdi
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-vm-exportproxy
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-kubevirt
++        kubevirt.io: virt-exportproxy
++    toPorts:
++    - ports:
++      - port: '8443'
++        protocol: TCP
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-observability-proxy
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        k8s:io.kubernetes.pod.namespace: cozy-observability-proxy
++  endpointSelector: {}
++---
++apiVersion: cilium.io/v2
++kind: CiliumNetworkPolicy
++metadata:
++  name: allow-to-ingress
++  namespace: tenant-a-x
++spec:
++  egress:
++  - toEndpoints:
++    - matchLabels:
++        cozystack.io/service: ingress
++  endpointSelector: {}
+diff --git a/lib/kube-cluster/tests/vm/native-probe.nix b/lib/kube-cluster/tests/vm/native-probe.nix
+new file mode 100644
+index 0000000..c01cc32
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/native-probe.nix
+@@ -0,0 +1,813 @@
++# native-probe: a PROBE, not a contract suite (specs/native-sites.md §9
++# step 2). It prints `FINDING` lines and asserts only what the later
++# phases stand on. Nothing here runs the services' code: k3s is the
++# nixpkgs module and Cilium is the shipped manifest with a patched
++# `cilium-config`.
++#
++# The questions (specs/native-sites.md §3.2, §4, and the owner's question
++# of 2026-12-19 about machines that are no node):
++#   Q1  Does Cilium in Kubernetes IPAM mode take a node's IPv4 block from
++#       Kubernetes' allocator and its IPv6 block from the annotation
++#       `network.cilium.io/ipv6-pod-cidr`, with a cluster range that is
++#       IPv4 only?
++#   Q2  May a kubelet identity write that annotation on its own Node, and
++#       on no other? Does the agent wait for it?
++#   Q5  Do Cilium's direct node routes carry pods between two nodes of
++#       one LAN, both families, with the pod's address kept?
++#   Q6  A machine on the LAN that is no node (`mon`): what does it need to
++#       be reached by a pod with the pod's own address, and to reach a
++#       pod? Does one clusterwide policy keep it out?
++#
++# Two variants, one suite each, because runs 1 to 4 found that the form
++# of specs/native-sites.md §3.2 as written cannot exist:
++#   - k3s refuses an IPv4-only cluster range beside dual-stack Services;
++#   - with a dual-stack range the allocator's IPv6 block is in
++#     `spec.podCIDRs`, and Cilium then ignores the annotation.
++#   `allocator`  k3s gets a dual-stack range, the controller manager is
++#                told the IPv4 range only; IPv6 comes from the annotation.
++#   `self`       the controller manager allocates nothing; the node writes
++#                both blocks into `spec.podCIDRs` of its own Node.
++{
++  lib,
++  inputs,
++  variant,
++  tenants ? false,
++  # a real cozystack install from the internet: only with `vm-test --driver`
++  cozy ? false,
++}: let
++  self = variant == "self";
++  ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
++  release = inputs.org-pkgs.lib.cilium.release ciliumVersions.default;
++  wanted = ["agent" "operator"];
++  pinned = lib.filter (image: lib.elem image.name wanted) ciliumVersions.releases.${ciliumVersions.default}.images;
++  suffix = builtins.replaceStrings ["."] ["_"] ciliumVersions.default;
++  kube = import ../../default.nix {inherit lib;};
++
++  lan = {
++    server = {
++      ipv4 = "10.0.1.1";
++      ipv6 = "fd00:1::1";
++      # the stand-in for "a block of the node's own /64"
++      block4 = "10.42.1.0/24";
++      block6 = "fd00:a1:0:0:1::/80";
++    };
++    agent = {
++      ipv4 = "10.0.1.2";
++      ipv6 = "fd00:1::2";
++      block4 = "10.42.2.0/24";
++      block6 = "fd00:a2:0:0:1::/80";
++    };
++    mon = {
++      ipv4 = "10.0.1.9";
++      ipv6 = "fd00:1::9";
++    };
++  };
++  kubeletConfig = "/var/lib/rancher/k3s/agent/kubelet.kubeconfig";
++  annotation = "network.cilium.io/ipv6-pod-cidr";
++  # k3s wants both families in its cluster range; nothing is taken from
++  # the IPv6 half
++  unused6 = "fd00:42::/56";
++
++  ciliumConfig = {
++    cluster-name = "probe";
++    cluster-id = "1";
++    ipam = "kubernetes";
++    k8s-require-ipv4-pod-cidr = "true";
++    k8s-require-ipv6-pod-cidr = "true";
++    auto-direct-node-routes = "true";
++    ipv4-native-routing-cidr = "10.0.0.0/8";
++    ipv6-native-routing-cidr = "fd00::/16";
++    devices = "eth1";
++    direct-routing-device = "eth1";
++    enable-ip-masq-agent = "false";
++    enable-hubble = "false";
++    enable-l7-proxy = "false";
++  };
++
++  patch = pkgs:
++    pkgs.writeText "native-probe-patch.py" ''
++      import json
++      import sys
++
++      import yaml
++
++      drop = {
++          ("Deployment", "clustermesh-apiserver"),
++          ("Deployment", "hubble-relay"),
++          ("Deployment", "hubble-ui"),
++          ("DaemonSet", "cilium-envoy"),
++      }
++      config = json.loads(sys.argv[2])
++      env = [
++          {"name": "KUBERNETES_SERVICE_HOST", "value": "${lan.server.ipv4}"},
++          {"name": "KUBERNETES_SERVICE_PORT", "value": "6443"},
++      ]
++      names = {entry["name"] for entry in env}
++      out = []
++      for doc in yaml.safe_load_all(open(sys.argv[1])):
++          if not doc:
++              continue
++          key = (doc["kind"], doc["metadata"]["name"])
++          if key in drop:
++              continue
++          if key == ("ConfigMap", "cilium-config"):
++              doc["data"].update(config)
++          if doc["kind"] == "ConfigMap":
++              # an unquoted true or number in the source must stay a string
++              for name, value in doc.get("data", {}).items():
++                  if isinstance(value, bool):
++                      doc["data"][name] = str(value).lower()
++                  elif not isinstance(value, str):
++                      doc["data"][name] = str(value)
++          if key in {("DaemonSet", "cilium"), ("Deployment", "cilium-operator")}:
++              spec = doc["spec"]["template"]["spec"]
++              for container in spec.get("initContainers", []) + spec["containers"]:
++                  kept = [entry for entry in container.get("env", []) if entry["name"] not in names]
++                  container["env"] = kept + env
++          out.append(doc)
++      yaml.safe_dump_all(out, sys.stdout)
++    '';
++
++  workload = pkgs:
++    pkgs.writeText "native-probe-workload.yaml" ''
++      apiVersion: apps/v1
++      kind: DaemonSet
++      metadata:
++        name: web
++        namespace: default
++      spec:
++        selector:
++          matchLabels:
++            app: web
++        template:
++          metadata:
++            labels:
++              app: web
++          spec:
++            tolerations:
++              - operator: Exists
++            terminationGracePeriodSeconds: 1
++            containers:
++              - name: web
++                image: busybox:1.36.1
++                imagePullPolicy: Never
++                command:
++                  - sh
++                  - -c
++                  - echo ok > /tmp/index.html; exec httpd -f -vv -p 8080 -h /tmp
++      ---
++      apiVersion: v1
++      kind: Service
++      metadata:
++        name: web
++        namespace: default
++      spec:
++        selector:
++          app: web
++        ipFamilyPolicy: RequireDualStack
++        ports:
++          - port: 8080
++    '';
++
++  gate = pkgs:
++    pkgs.writeText "native-probe-gate.yaml" ''
++      apiVersion: cilium.io/v2
++      kind: CiliumClusterwideNetworkPolicy
++      metadata:
++        name: gate
++      spec:
++        endpointSelector: {}
++        ingress:
++          - fromEntities:
++              - cluster
++    '';
++
++  okName =
++    if cozy
++    then "COZY_HOSTED_PROBE"
++    else if tenants
++    then "COZY_TENANT_PROBE"
++    else if self
++    then "NATIVE_PROBE_SELF"
++    else "NATIVE_PROBE_ALLOCATOR";
++
++  nativeScript = ''
++    with subtest("Q5: pods between nodes keep their address, both families"):
++        server.succeed(f"{K} apply -f /etc/probe/workload.yaml")
++        server.wait_until_succeeds(f"{K} rollout status daemonset/web --timeout=300s", timeout=320)
++        pods = web_pods()
++        ips = {name: [entry["ip"] for entry in pod["status"]["podIPs"]] for name, pod in pods.items()}
++        for name, addresses in ips.items():
++            finding(f"Q1 pod on {name}: podIPs = {addresses}")
++            assert len(addresses) == 2, f"the pod on {name} has not two addresses"
++        source = pods["server"]["metadata"]["name"]
++        target = pods["agent"]["metadata"]["name"]
++        for address in ips["agent"]:
++            server.wait_until_succeeds(f"{K} exec {source} -- wget -q -T 3 -O - '{url(address)}'", timeout=120)
++        text = server.succeed(f"{K} logs {target}")
++        for address in ips["server"]:
++            seen = address in text
++            finding(f"Q5 the pod on `agent` saw the source {address}: {seen}")
++            assert seen, f"the pod's address {address} was not kept: {text}"
++
++    with subtest("Q1: a dual-stack Service reaches pods on both families"):
++        service = json.loads(server.succeed(f"{K} get service web -o json"))
++        cluster_ips = service["spec"]["clusterIPs"]
++        finding(f"Q1 Service web: clusterIPs = {cluster_ips}")
++        assert len(cluster_ips) == 2
++        for address in cluster_ips:
++            server.wait_until_succeeds(f"{K} exec {source} -- wget -q -T 3 -O - '{url(address)}'", timeout=120)
++
++    with subtest("Q6: a pod reaches a machine that is no node"):
++        for family in ["ipv4", "ipv6"]:
++            status, out = server.execute(f"{K} exec {target} -- wget -q -T 3 -O - '{url(LAN['mon'][family])}' 2>&1")
++            finding(f"Q6 pod to mon, {family}, mon has no route to the pod blocks: exit {status} {out.strip()!r}")
++        # what the clan would render on a static machine of a `lan` site
++        for name in ["server", "agent"]:
++            v4 = [block for block in blocks[name] if ":" not in block][0]
++            mon.succeed(f"ip route add {v4} via {LAN[name]['ipv4']}")
++            mon.succeed(f"ip -6 route add {LAN[name]['block6']} via {LAN[name]['ipv6']}")
++        for index, family in enumerate(["ipv4", "ipv6"]):
++            out = server.wait_until_succeeds(f"{K} exec {target} -- wget -q -T 3 -O - '{url(LAN['mon'][family])}'", timeout=60)
++            mine = [address for address in ips["agent"] if (":" in address) == (family == "ipv6")][0]
++            kept = mine in out
++            finding(f"Q6 pod to mon, {family}, with routes on mon: mon saw {out.strip()!r}; the pod's address {mine} kept: {kept}")
++            assert kept, "the pod was hidden behind its node"
++
++    with subtest("Q6: the machine reaches a pod, until one policy closes it"):
++        for address in ips["agent"]:
++            mon.wait_until_succeeds(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null", timeout=60)
++            finding(f"Q6 mon reached the pod address {address} with no policy")
++        server.succeed(f"{K} apply -f /etc/probe/gate.yaml")
++        for address in ips["agent"]:
++            mon.wait_until_fails(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null", timeout=120)
++            finding(f"Q6 with the gate policy mon no longer reaches {address}")
++        # positive controls: the cluster still reaches the pod
++        for address in ips["agent"]:
++            server.succeed(f"{K} exec {source} -- wget -q -T 3 -O - '{url(address)}'")
++            server.succeed(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null")
++        finding("Q6 with the gate policy a pod and a node still reach the pod")
++        # and the pod still reaches mon
++        for family in ["ipv4", "ipv6"]:
++            server.succeed(f"{K} exec {target} -- wget -q -T 3 -O - '{url(LAN['mon'][family])}'")
++        finding("Q6 with the gate policy the pod still reaches mon")
++
++  '';
++
++  tenantDefs = ''
++    NAMESPACES = ["default", "tenant-root", "tenant-a", "tenant-b", "tenant-a-x"]
++
++
++    def tenant_pods() -> dict:
++        items = json.loads(server.succeed(f"{K} get pods -A -l app=web -o json"))["items"]
++        found = {}
++        for item in items:
++            entry = found.setdefault(item["metadata"]["namespace"], {})
++            entry[item["spec"]["nodeName"]] = {
++                "name": item["metadata"]["name"],
++                "ips": [address["ip"] for address in item["status"].get("podIPs", [])],
++            }
++        return found
++
++
++    def reach(source: str, target: str, tries: int = 2) -> str:
++        """server-side pod of `source` to agent-side pod of `target`, per family"""
++        pod = PODS[source]["server"]["name"]
++        result = []
++        for address in PODS[target]["agent"]["ips"]:
++            ok = False
++            for _ in range(tries):
++                status, _out = server.execute(f"{K} -n {source} exec {pod} -- wget -q -T 3 -O - '{url(address)}' 2>&1")
++                if status == 0:
++                    ok = True
++                    break
++            result.append(("v6" if ":" in address else "v4") + ("=yes" if ok else "=no"))
++        return " ".join(result)
++
++
++    def from_mon(target: str) -> str:
++        result = []
++        for address in PODS[target]["agent"]["ips"]:
++            status, _out = mon.execute(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null")
++            result.append(("v6" if ":" in address else "v4") + ("=yes" if status == 0 else "=no"))
++        return " ".join(result)
++
++
++  '';
++
++  tenantScript = ''
++    with subtest("T0: cozystack's tenant objects apply on a native Cilium"):
++        # the platform makes tenant-root's namespace; the chart makes the others
++        server.succeed(f"{K} create namespace tenant-root")
++        server.succeed(f"{K} label namespace tenant-root tenant.cozystack.io/tenant-root=")
++        for name in ["tenant-root-in-tenant-root", "tenant-a-in-tenant-root", "tenant-b-in-tenant-root", "tenant-x-in-tenant-a"]:
++            server.succeed(f"{K} apply -f /etc/probe/tenants/{name}.net.yaml")
++        local = server.succeed(f"{K} get ciliumnetworkpolicies -A --no-headers | wc -l").strip()
++        wide = server.succeed(f"{K} get ciliumclusterwidenetworkpolicies --no-headers | wc -l").strip()
++        finding(f"T0 applied: {local} CiliumNetworkPolicy, {wide} CiliumClusterwideNetworkPolicy")
++  '';
++
++  tenantChecks = ''
++    with subtest("T0: one workload per namespace, on both nodes"):
++        for namespace in NAMESPACES:
++            server.succeed(f"sed 's/namespace: default/namespace: {namespace}/' /etc/probe/workload.yaml | {K} apply -f -")
++        for namespace in NAMESPACES:
++            server.wait_until_succeeds(f"{K} -n {namespace} rollout status daemonset/web --timeout=300s", timeout=320)
++        PODS = tenant_pods()
++        for namespace in NAMESPACES:
++            assert len(PODS[namespace]["agent"]["ips"]) == 2, f"{namespace}: not two addresses"
++        text = server.succeed(f"{K} -n kube-system exec ds/cilium -- cilium-dbg endpoint list 2>&1 | head -40 || true")
++        for line in text.splitlines():
++            if "Enabled" in line or "Disabled" in line:
++                finding(f"T0 endpoint: {' '.join(line.split())[:160]}")
++        server.sleep(20)
++
++    with subtest("T1: inside a tenant, and between two tenants"):
++        same = reach("tenant-a", "tenant-a", tries=10)
++        finding(f"T1 tenant-a to tenant-a (other node): {same}")
++        assert "no" not in same, "a tenant cannot reach itself"
++        for source, target in [("tenant-a", "tenant-b"), ("tenant-b", "tenant-a")]:
++            got = reach(source, target)
++            finding(f"T1 {source} to {target}: {got}")
++            assert "yes" not in got, f"{source} reached {target}"
++
++    with subtest("T2: parents, children, the root and pods outside any tenant"):
++        for source, target in [
++            ("tenant-a", "tenant-a-x"),
++            ("tenant-a-x", "tenant-a"),
++            ("tenant-b", "tenant-a-x"),
++            ("tenant-root", "tenant-a"),
++            ("tenant-a", "tenant-root"),
++            ("default", "tenant-a"),
++            ("tenant-a", "default"),
++        ]:
++            finding(f"T2 {source} to {target}: {reach(source, target)}")
++        for address in json.loads(server.succeed(f"{K} -n tenant-a get service web -o json"))["spec"]["clusterIPs"]:
++            for source in ["tenant-a", "tenant-b"]:
++                pod = PODS[source]["server"]["name"]
++                status, _out = server.execute(f"{K} -n {source} exec {pod} -- wget -q -T 3 -O - '{url(address)}' 2>&1")
++                finding(f"T2 {source} to the Service of tenant-a at {address}: {'yes' if status == 0 else 'no'}")
++        for address in PODS["tenant-a"]["agent"]["ips"]:
++            status, _out = server.execute(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null")
++            finding(f"T2 the node `server` to the tenant-a pod on `agent` at {address}: {'yes' if status == 0 else 'no'}")
++
++    with subtest("T3: a tenant pod and a machine that is no node"):
++        for name in ["server", "agent"]:
++            v4 = [block for block in blocks[name] if ":" not in block][0]
++            mon.succeed(f"ip route add {v4} via {LAN[name]['ipv4']}")
++            mon.succeed(f"ip -6 route add {LAN[name]['block6']} via {LAN[name]['ipv6']}")
++        pod = PODS["tenant-a"]["agent"]["name"]
++        for family in ["ipv4", "ipv6"]:
++            status, out = server.execute(f"{K} -n tenant-a exec {pod} -- wget -q -T 3 -O - '{url(LAN['mon'][family])}' 2>&1")
++            finding(f"T3 tenant-a pod to mon, {family}: exit {status}, mon saw {out.strip()!r}")
++        finding(f"T3 mon to a tenant-a pod address, tenant policies only: {from_mon('tenant-a')}")
++        finding(f"T3 mon to a default pod address, tenant policies only: {from_mon('default')}")
++        server.succeed(f"{K} apply -f /etc/probe/gate.yaml")
++        server.sleep(20)
++        finding(f"T3 mon to a tenant-a pod address, with the gate (allow from cluster): {from_mon('tenant-a')}")
++        finding(f"T3 mon to a default pod address, with the gate: {from_mon('default')}")
++        server.succeed(f"{K} apply -f /etc/probe/deny-world.yaml")
++        server.sleep(20)
++        got = from_mon("tenant-a")
++        finding(f"T3 mon to a tenant-a pod address, with a deny of world: {got}")
++        assert "yes" not in got, "a deny of world did not close the tenant pod"
++        same = reach("tenant-a", "tenant-a", tries=5)
++        finding(f"T3 with the deny of world, tenant-a to tenant-a: {same}")
++        assert "no" not in same
++        status, _out = server.execute(f"{K} -n tenant-a exec {pod} -- wget -q -T 3 -O - '{url(LAN['mon']['ipv4'])}' 2>&1")
++        finding(f"T3 with the deny of world, the tenant-a pod still reaches mon: {'yes' if status == 0 else 'no'}")
++  '';
++
++  cozyScript = ''
++    with subtest("C0: the internet from a node"):
++        status, out = server.execute("curl -s -m 15 -o /dev/null -w '%{http_code}' https://ghcr.io/v2/")
++        finding(f"C0 ghcr.io from the server: exit {status}, http {out.strip()}")
++        if out.strip() not in ("200", "401"):
++            _, text = server.execute("ip -4 route; cat /etc/resolv.conf")
++            finding(f"C0 state: {text!r}")
++            raise Exception("no internet: this probe runs with vm-test --driver only")
++        server.wait_until_succeeds(f"{K} -n kube-system rollout status deployment/coredns --timeout=10s", timeout=300)
++
++    with subtest("C1: the operator and the platform Package"):
++        server.succeed(f"{K} apply --server-side -f /etc/probe/cozy/cozystack-crds.yaml")
++        server.succeed(f"{K} apply -f /etc/probe/cozy/cozystack-operator-hosted.yaml")
++        server.wait_until_succeeds(f"{K} -n cozy-system rollout status deployment/cozystack-operator --timeout=10s", timeout=900)
++        server.wait_until_succeeds(f"{K} get packagesource cozystack.cozystack-platform", timeout=900)
++        finding("C1 the operator runs and made the platform PackageSource")
++        server.succeed(f"{K} apply -f /etc/probe/cozy/platform.yaml")
++
++    with subtest("C2: the platform converges"):
++        calm = 0
++        for round_number in range(50):
++            server.sleep(30)
++            _, text = server.execute(f"{K} get helmreleases -A --no-headers 2>&1")
++            lines = [line.split() for line in text.splitlines() if line.strip() and "No resources" not in line]
++            ready = [line for line in lines if len(line) > 3 and line[3] == "True"]
++            _, root = server.execute(f"{K} get namespace tenant-root --no-headers 2>&1")
++            if round_number % 4 == 0:
++                finding(f"C2 round {round_number}: {len(ready)} of {len(lines)} HelmReleases ready; tenant-root: {'yes' if 'Active' in root else 'no'}")
++            if lines and len(ready) == len(lines) and "Active" in root:
++                calm += 1
++                if calm >= 3:
++                    break
++            else:
++                calm = 0
++        _, text = server.execute(f"{K} get helmreleases -A --no-headers 2>&1")
++        for line in text.splitlines():
++            finding(f"C2 HelmRelease: {' '.join(line.split())[:220]}")
++        _, text = server.execute(f"{K} get packages --no-headers 2>&1")
++        for line in text.splitlines():
++            finding(f"C2 Package: {' '.join(line.split())[:220]}")
++        _, text = server.execute(f"{K} get pods -A --no-headers 2>&1 | grep -v -E 'Running|Completed' || true")
++        for line in text.splitlines():
++            finding(f"C2 pod not running: {' '.join(line.split())[:200]}")
++        server.succeed(f"{K} get namespace tenant-root")
++
++    with subtest("C3: tenants through cozystack's API"):
++        server.wait_until_succeeds(f"{K} apply -f /etc/probe/cozy/tenants.yaml", timeout=600)
++        for namespace in ["tenant-a", "tenant-b"]:
++            server.wait_until_succeeds(f"{K} get namespace {namespace}", timeout=900)
++        server.wait_until_succeeds(f"{K} apply -f /etc/probe/cozy/tenant-x.yaml", timeout=600)
++        server.wait_until_succeeds(f"{K} get namespace tenant-a-x", timeout=900)
++        server.sleep(30)
++        _, text = server.execute(f"{K} get tenants -A --no-headers 2>&1")
++        for line in text.splitlines():
++            finding(f"C3 Tenant: {' '.join(line.split())[:200]}")
++        for namespace in ["tenant-root", "tenant-a", "tenant-b", "tenant-a-x"]:
++            _, text = server.execute(f"{K} -n {namespace} get ciliumnetworkpolicies --no-headers -o custom-columns=N:.metadata.name 2>&1")
++            finding(f"C3 {namespace}: CiliumNetworkPolicy = {text.split()}")
++            _, text = server.execute(f"{K} get namespace {namespace} -o jsonpath='{{.metadata.labels}}'")
++            finding(f"C3 {namespace}: labels = {text[:400]}")
++        _, text = server.execute(f"{K} get ciliumclusterwidenetworkpolicies --no-headers -o custom-columns=N:.metadata.name 2>&1")
++        finding(f"C3 CiliumClusterwideNetworkPolicy = {text.split()}")
++
++  '';
++
++  cozyImages = ''
++    with subtest("C9: what an air-gapped install must carry"):
++        for machine in [server, agent]:
++            _, text = machine.execute("k3s crictl images --no-trunc 2>/dev/null | awk 'NR>1 {print $1\":\"$2\"@\"$3}' | sort")
++            for line in text.splitlines():
++                finding(f"C9 image on {machine.name}: {line}")
++        _, text = server.execute("free -m | sed -n 2p; df -h / | sed -n 2p")
++        finding(f"C9 server memory and disk: {' '.join(text.split())}")
++
++  '';
++
++  node = name: {
++    config,
++    pkgs,
++    ...
++  }: let
++    isServer = name == "server";
++    busybox = pkgs.dockerTools.pullImage {
++      imageName = "busybox";
++      imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
++      hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
++      finalImageTag = "1.36.1";
++    };
++    artifacts = inputs.org-pkgs.packages.${pkgs.stdenv.hostPlatform.system};
++    manifest =
++      pkgs.runCommand "cilium-native-probe.yaml" {
++        nativeBuildInputs = [(pkgs.python3.withPackages (python: [python.pyyaml]))];
++      } ''
++        python3 ${patch pkgs} ${release.manifest} ${lib.escapeShellArg (builtins.toJSON ciliumConfig)} > $out
++      '';
++    token = pkgs.writeText "native-probe-token" "native-probe-token";
++  in
++    lib.mkMerge [
++      {
++        virtualisation = {
++          cores =
++            if cozy
++            then 4
++            else 2;
++          memorySize =
++            if cozy
++            then
++              (
++                if isServer
++                then 8192
++                else 4096
++              )
++            else if isServer
++            then 4096
++            else 3072;
++          diskSize =
++            if cozy
++            then 30720
++            else 8192;
++        };
++        # a probe: no host firewall, so a drop is the data plane's
++        networking = {
++          firewall.enable = false;
++          interfaces.eth1 = {
++            ipv4.addresses = [
++              {
++                address = lan.${name}.ipv4;
++                prefixLength = 24;
++              }
++            ];
++            ipv6.addresses = [
++              {
++                address = lan.${name}.ipv6;
++                prefixLength = 64;
++              }
++            ];
++          };
++        };
++        # the shipped manifest loads policy files from this directory
++        systemd.tmpfiles.rules = ["d ${inputs.org-pkgs.lib.cilium.staticPolicyPath} 0755 root root -"];
++        environment = {
++          systemPackages = [pkgs.kubectl pkgs.iproute2 pkgs.curl];
++          etc = lib.mkIf isServer {
++            "probe/cilium.yaml".source = manifest;
++            "probe/workload.yaml".source = workload pkgs;
++            "probe/gate.yaml".source = gate pkgs;
++            # cozystack's tenant chart (apps/tenant at 32af68e), rendered
++            # for `isp-hosted` with the Cilium kinds present; only its
++            # Namespace and Cilium policy objects
++            "probe/tenants".source = ./cozy-tenants;
++            # cozystack v1.8.0: the release's CRDs and hosted operator
++            # (telemetry off), the platform Package and three tenants
++            "probe/cozy".source = ./cozy-release;
++            "probe/deny-world.yaml".text = ''
++              apiVersion: cilium.io/v2
++              kind: CiliumClusterwideNetworkPolicy
++              metadata:
++                name: deny-world
++              spec:
++                endpointSelector: {}
++                ingressDeny:
++                  - fromEntities:
++                      - world
++            '';
++          };
++        };
++        services.k3s = {
++          enable = true;
++          role =
++            if isServer
++            then "server"
++            else "agent";
++          tokenFile = token;
++          serverAddr = lib.mkIf (!isServer) "https://${lan.server.ipv4}:6443";
++          images = [
++            config.services.k3s.package."airgap-images-amd64-tar-zst"
++            artifacts."image-cilium-agent-${suffix}"
++            artifacts."image-cilium-operator-${suffix}"
++            busybox
++          ];
++          extraFlags =
++            ["--node-ip=${lan.${name}.ipv4},${lan.${name}.ipv6}"]
++            ++ lib.optionals isServer [
++              "--flannel-backend=none"
++              "--disable-network-policy"
++              "--disable-kube-proxy"
++              "--disable-helm-controller"
++              (
++                if cozy
++                then "--disable=servicelb,traefik,metrics-server"
++                else "--disable=servicelb,traefik,local-storage,metrics-server,coredns"
++              )
++              "--cluster-cidr=10.42.0.0/16,${unused6}"
++              "--service-cidr=10.43.0.0/16,fd00:43::/112"
++              (
++                if self
++                then "--kube-controller-manager-arg=allocate-node-cidrs=false"
++                else "--kube-controller-manager-arg=cluster-cidr=10.42.0.0/16"
++              )
++              "--tls-san=${lan.server.ipv4}"
++            ]
++            ++ lib.optionals (isServer && cozy) [
++              # cozystack's charts assume this cluster domain
++              "--cluster-domain=cozy.local"
++            ];
++        };
++        # Q2: the node writes its IPv6 block on its own Node object, with
++        # its kubelet identity. Started by the suite, so the order is seen.
++        systemd.services.native-pod-cidr = {
++          description = "Write this node's IPv6 pod block on its Node object";
++          path = [config.services.k3s.package];
++          serviceConfig = {
++            Type = "oneshot";
++            RemainAfterExit = true;
++          };
++          script =
++            ''
++              export KUBECONFIG=${kubeletConfig}
++              until k3s kubectl get node ${name} >/dev/null 2>&1; do sleep 1; done
++            ''
++            + (
++              if self
++              then ''
++                k3s kubectl patch node ${name} --type=merge -p ${lib.escapeShellArg (builtins.toJSON {
++                  spec = {
++                    podCIDR = lan.${name}.block4;
++                    podCIDRs = [lan.${name}.block4 lan.${name}.block6];
++                  };
++                })}
++              ''
++              else ''
++                k3s kubectl annotate --overwrite node ${name} ${annotation}=${lan.${name}.block6}
++              ''
++            );
++        };
++      }
++      (kube.mkImageDigestAliases {
++        inherit pkgs;
++        instanceName = "probe";
++        runtimeUnit = "k3s.service";
++        images = map (image: {inherit (image) repo tag digest;}) pinned;
++      })
++    ];
++in {
++  name =
++    if cozy
++    then "cozy-hosted-probe"
++    else if tenants
++    then "cozy-tenant-probe"
++    else "native-probe-${variant}";
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory = {
++      meta.domain = "test.clan";
++      machines = {
++        server = {};
++        agent = {};
++        mon = {};
++      };
++    };
++  };
++
++  nodes = {
++    server = node "server";
++    agent = node "agent";
++    # Q6: on the LAN, no node, no route to any pod block at first
++    mon = {pkgs, ...}: {
++      networking = {
++        firewall = {
++          allowedTCPPorts = [8080];
++          checkReversePath = false;
++        };
++        interfaces.eth1 = {
++          ipv4.addresses = [
++            {
++              address = lan.mon.ipv4;
++              prefixLength = 24;
++            }
++          ];
++          ipv6.addresses = [
++            {
++              address = lan.mon.ipv6;
++              prefixLength = 64;
++            }
++          ];
++        };
++      };
++      environment.systemPackages = [pkgs.curl pkgs.iproute2];
++      systemd.services.echo = {
++        wantedBy = ["multi-user.target"];
++        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${import ../../../gateway/tests/vm/echo.nix pkgs [8080]}";
++      };
++    };
++  };
++
++  testScript =
++    ''
++      import json
++
++      K = "k3s kubectl"
++      KUBELET = "KUBECONFIG=${kubeletConfig} k3s kubectl"
++      LAN = ${builtins.toJSON lan}
++
++
++      def finding(text: str) -> None:
++          print(f"FINDING {text}")
++
++
++      def nodes_json() -> dict:
++          return {item["metadata"]["name"]: item for item in json.loads(server.succeed(f"{K} get nodes -o json"))["items"]}
++
++
++      def web_pods() -> dict:
++          items = json.loads(server.succeed(f"{K} get pods -l app=web -o json"))["items"]
++          return {item["spec"]["nodeName"]: item for item in items}
++
++
++      def url(address: str) -> str:
++          return f"http://[{address}]:8080/" if ":" in address else f"http://{address}:8080/"
++
++
++      start_all()
++
++      def ready_command(node: str) -> str:
++          return (
++              "test \"$("
++              + f"{K} -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName={node} "
++              + "-o jsonpath='{.items[*].status.containerStatuses[*].ready}')\" = true"
++          )
++
++
++      def cilium_blocks() -> dict:
++          items = json.loads(server.succeed(f"{K} get ciliumnodes -o json"))["items"]
++          return {item["metadata"]["name"]: item["spec"]["ipam"].get("podCIDRs", []) for item in items}
++
++
++      SELF = ${
++        if self
++        then "True"
++        else "False"
++      }
++
++
++      def spec_blocks(name: str) -> list:
++          return nodes_json()[name]["spec"].get("podCIDRs", [])
++
++
++      with subtest("Q1: what Kubernetes hands out"):
++          server.wait_for_unit("k3s.service")
++          server.wait_until_succeeds(f"{K} get node server", timeout=300)
++          agent.wait_for_unit("k3s.service")
++          server.wait_until_succeeds(f"{K} get node agent", timeout=300)
++          if not SELF:
++              for name in ["server", "agent"]:
++                  server.wait_until_succeeds(f"{K} get node {name} -o jsonpath='{{.spec.podCIDR}}' | grep / >/dev/null", timeout=120)
++          server.sleep(20)
++          for name in ["server", "agent"]:
++              got = spec_blocks(name)
++              finding(f"Q1 node {name}: spec.podCIDRs from Kubernetes = {got}")
++              assert len(got) == (0 if SELF else 1), f"unexpected blocks from the allocator: {got}"
++
++      with subtest("Q2: a kubelet identity writes its blocks on its own Node only"):
++          server.succeed("systemctl start native-pod-cidr.service")
++          if SELF:
++              got = spec_blocks("server")
++              assert got == [LAN["server"]["block4"], LAN["server"]["block6"]], got
++              finding(f"Q2 the server's kubelet identity wrote spec.podCIDRs on its own Node: {got}")
++              status, out = server.execute(f"{KUBELET} patch node server --type=merge -p '{{\"spec\":{{\"podCIDR\":\"10.42.9.0/24\",\"podCIDRs\":[\"10.42.9.0/24\"]}}}}' 2>&1")
++              finding(f"Q2 a second write of spec.podCIDRs on the own Node: exit {status}: {out.strip()}")
++          else:
++              got = json.loads(server.succeed(f"{K} get node server -o json"))["metadata"]["annotations"]["${annotation}"]
++              assert got == LAN["server"]["block6"]
++              finding("Q2 the server's kubelet identity wrote the annotation on its own Node")
++          status, out = agent.execute(f"{KUBELET} annotate --overwrite node server ${annotation}=fd00:bad::/80 2>&1")
++          finding(f"Q2 the agent's kubelet identity on the server's Node: exit {status}: {out.strip()}")
++          assert status != 0, "a kubelet identity wrote another Node"
++
++      with subtest("Q2: the agent waits for its blocks"):
++          server.succeed(f"{K} apply --server-side -f /etc/probe/cilium.yaml")
++          status, _ = server.execute(f"timeout 240 sh -c 'until {ready_command('server')}; do sleep 3; done'")
++          if status != 0:
++              finding("Q1 the Cilium agent on the server is NOT ready after 240 s")
++              _, text = server.execute(f"{K} -n kube-system get pods -o wide 2>&1; {K} -n kube-system logs -l k8s-app=cilium --all-containers --tail=40 2>&1 | grep -E 'level=(warn|error|fatal)' | tail -15")
++              for line in text.splitlines():
++                  finding(f"Q1 state: {line[:400]}")
++              raise Exception("the Cilium agent on the server did not become ready")
++          finding("Q1 the Cilium agent is ready on the server (blocks written before it started)")
++          server.sleep(60)
++          status, _ = server.execute(ready_command("agent"))
++          text = server.succeed(
++              f"{K} -n kube-system logs -l k8s-app=cilium --tail=-1 --all-containers --prefix 2>&1 | grep -i -E 'pod.?cidr|require' | tail -5 || true"
++          )
++          finding(f"Q2 without its blocks the agent on `agent` is ready after 60 s: {status == 0}")
++          finding(f"Q2 agent log: {text.strip()}")
++          agent.succeed("systemctl start native-pod-cidr.service")
++          server.wait_until_succeeds(ready_command("agent"), timeout=600)
++          finding("Q2 with its blocks the agent on `agent` became ready")
++          assert status != 0, "the agent did not wait for its blocks"
++
++      with subtest("Q1: the blocks Cilium uses"):
++          server.wait_until_succeeds(f"{K} -n kube-system rollout status deployment/cilium-operator --timeout=300s", timeout=320)
++          blocks = cilium_blocks()
++          for name in ["server", "agent"]:
++              finding(f"Q1 CiliumNode {name}: podCIDRs = {blocks[name]}; Node spec.podCIDRs = {spec_blocks(name)}")
++              v4 = LAN[name]["block4"] if SELF else spec_blocks(name)[0]
++              assert v4 in blocks[name], f"{name}: the IPv4 block is not the expected one"
++              assert LAN[name]["block6"] in blocks[name], f"{name}: the IPv6 block is not the node's own"
++
++      with subtest("Q5: direct node routes, both families"):
++          for here, there, other in [(server, "agent", agent), (agent, "server", server)]:
++              v4 = [block for block in blocks[there] if ":" not in block][0]
++              v6 = LAN[there]["block6"]
++              here.wait_until_succeeds(f"ip -4 route show {v4} | grep via >/dev/null", timeout=120)
++              here.wait_until_succeeds(f"ip -6 route show {v6} | grep via >/dev/null", timeout=120)
++              route4 = here.succeed(f"ip -4 route show {v4}").strip()
++              route6 = here.succeed(f"ip -6 route show {v6}").strip()
++              finding(f"Q5 {here.name} to {there}: {route4} | {route6}")
++              assert LAN[there]["ipv4"] in route4, f"no IPv4 route to {there}'s block"
++              assert LAN[there]["ipv6"] in route6, f"no IPv6 route to {there}'s block"
++    ''
++    + (
++      if cozy
++      then tenantDefs + cozyScript + tenantChecks + cozyImages
++      else if tenants
++      then tenantDefs + tenantScript + tenantChecks
++      else nativeScript
++    )
++    + ''
++      print("${okName}_OK")
++    '';
++}
