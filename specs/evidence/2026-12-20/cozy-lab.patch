@@ -222,10 +222,10 @@ index 0000000..207b97f
 +]
 diff --git a/lib/kube-cluster/tests/vm/cozy-lab.nix b/lib/kube-cluster/tests/vm/cozy-lab.nix
 new file mode 100644
-index 0000000..9a4bf72
+index 0000000..c291da2
 --- /dev/null
 +++ b/lib/kube-cluster/tests/vm/cozy-lab.nix
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,374 @@
 +# cozy-lab: a PROBE, not a contract suite. Cozystack's generic variants
 +# (`isp-full-generic`, `isp-slim-generic`) on plain NixOS and k3s, where
 +# cozystack owns the CNI. Nothing here runs the services' code.
@@ -355,6 +355,26 @@ index 0000000..9a4bf72
 +      ];
 +    };
 +    services = {
++      # The edge case: a host FRR on a node (the server), beside the FRR
++      # that MetalLB's FRR-K8s runs in the host network of every node.
++      frr = lib.mkIf isServer {
++        bgpd.enable = true;
++        config = ''
++          router bgp 65000
++           bgp router-id ${lan.server}
++           no bgp ebgp-requires-policy
++           bgp bestpath as-path multipath-relax
++           neighbor UP peer-group
++           neighbor UP remote-as 64999
++           neighbor ${lan.mon} peer-group UP
++           neighbor KUBE peer-group
++           neighbor KUBE remote-as 64512
++           bgp listen range 10.0.1.0/24 peer-group KUBE
++           address-family ipv4 unicast
++            maximum-paths 8
++           exit-address-family
++        '';
++      };
 +      openiscsi = {
 +        enable = true;
 +        name = "iqn.2026-12.test.lab:${name}";
@@ -479,6 +499,7 @@ index 0000000..9a4bf72
 +
 +    K = "k3s kubectl"
 +    LAB = os.environ.get("COZY_LAB_DIR", "/var/tmp/cozy-lab")
++    EARLY = os.environ.get("COZY_LAB_EARLY", "")
 +    SECONDS = int(os.environ.get("COZY_LAB_SECONDS", "0"))
 +    MACHINES = {"server": server, "agent": agent, "mon": mon}
 +
@@ -531,6 +552,10 @@ index 0000000..9a4bf72
 +            _, nodes = server.execute(f"{K} get nodes --no-headers 2>&1")
 +            if round_number % 4 == 0:
 +                finding(f"L2 round {round_number}: {len(ready)} of {len(lines)} HelmReleases ready; nodes: {' '.join(nodes.split())[:160]}")
++            early = [line for line in ready if EARLY and EARLY in line[1]]
++            if early and nodes.count(" Ready") == 2:
++                finding(f"L2 round {round_number}: {EARLY} is ready and both nodes are Ready: the lab starts early")
++                break
 +            if lines and len(ready) == len(lines):
 +                calm += 1
 +                if calm >= 3:

@@ -87,3 +87,55 @@ Not proven: an air-gapped full variant (the 106 image references are in
 `cozy-lab-full-state.txt`), ZFS pools, a managed Kubernetes cluster,
 throughput, IPv6, Kube-OVN's VLAN underlay, more than two nodes, a
 reboot of a node, upgrades.
+
+## 3. A node as the edge router (lab, second run)
+
+File `cozy-lab-edge.txt`. Same lab; the node `server` also runs a host
+FRR (NixOS `services.frr`, AS 65000), the router `mon` is the upstream
+(AS 64999), MetalLB speaks as AS 64512.
+
+How cozystack uses FRR: only through MetalLB. Its MetalLB chart turns
+FRR-K8s on: a DaemonSet in the host network of every node with its own
+`zebra` and `bgpd` (`bgpd -p 0`: it never listens, it only dials out).
+MetalLB writes one `FRRConfiguration` object per node from the
+`BGPPeer` and `BGPAdvertisement` objects. Cozystack creates no pool, no
+peer and no advertisement itself. Cilium's BGP is off; Kube-OVN's BGP
+speaker is not installed.
+
+Findings:
+
+- A host FRR and FRR-K8s run side by side on one node. The host `bgpd`
+  owns port 179; both write routes into the same kernel table.
+- One peer cannot hold two sessions with one node address. While the
+  host FRR had a session to the upstream, MetalLB's session from the
+  same node to the same upstream stayed `Active`; it came up when the
+  host FRR's session was removed.
+- Case A, MetalLB on the edge node alone speaks upstream (`BGPPeer` with
+  a node selector): TCP and UDP reach pods on both nodes through the
+  edge node. A pod on the edge node sees the client's address; a pod on
+  another node sees the edge node's address. A Service with
+  `externalTrafficPolicy: Local` whose pods are only on other nodes is
+  not announced and not reachable.
+- Case B, MetalLB on every node peers with the host FRR on the edge
+  node, and the host FRR speaks upstream: both sessions come up, also
+  the one inside the edge node. The host FRR takes the other node's
+  routes (3 prefixes) and none from its own node's MetalLB (0 prefixes:
+  the next hop is its own address). All three addresses answer, also
+  the `Local` Service on the other node, with the client's address
+  kept. On one LAN the upstream gets the other node as next hop and
+  sends there directly.
+- Case C, a hand-written `FRRConfiguration` with `toReceive`: the
+  selected node learned exactly the allowed prefix from the upstream
+  into its kernel table, beside MetalLB's own configuration.
+- ICMP echo to a LoadBalancer address: no answer, in every case.
+
+Meaning for a design: BGP peering is declarative already. A service
+renders `BGPPeer`, `BGPAdvertisement`, `IPAddressPool` and, for routes
+a node must learn, `FRRConfiguration`. A node that is border and
+Kubernetes node at once needs one rule: per upstream peer, exactly one
+of its two BGP daemons speaks. With case B the border's own pods are
+reached through the other nodes only.
+
+Not proven: an upstream on another network (next hop rewritten to the
+border), two borders with ECMP between them, BFD, IPv6, the WireGuard
+fabric beside it.
