@@ -130,8 +130,9 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `sync-locks`, `docs-build`, `docs`, `slides`, `vm-test`). `flake.lock`
   and `devenv.lock` must pin the same nixpkgs (`checks.lock-sync`). After
   `nix flake update org-pkgs`, run `sync-locks` in the same commit.
-- `.github/` — the org `ci.yml` (calls pkgs `org-ci.yml`; required check
-  `ci / flake-check`; `shards: 3` runs the check as three `flake-shard` jobs) and the branch ruleset. Never add steps or jobs here;
+- `.github/` — the org `ci.yml` (calls pkgs `org-ci.yml` on pushes to `main` only: docs deploy and
+  release) and the branch ruleset (required status `local / flake-check`,
+  posted by `push`). Never add steps or jobs here;
   CI changes are pkgs PRs.
 - `SPEC.md` (repo root) — the index. It says which file to read.
 - `specs/data-plane-contract.md` — THE contract: every promise about
@@ -195,6 +196,10 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
   `nix run .#suite-snapshot -- AFTER --pin BASE` and
   `nix run .#suite-compare -- BASE AFTER` (every node derivation and
   normalized test script equal; `reference/testing.md`).
+
+- Push with `push`, never bare `git push`: the check is local (the
+  `pre-push` hook runs `check`; GitHub Actions checks nothing) and
+  `push` posts the status `local / flake-check` a merge needs.
 
 ## Current phase: best design first
 

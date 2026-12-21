@@ -49,10 +49,7 @@ After `clan vars generate <server>`, hand the tokens out:
 
 ```sh
 clan vars get <server> attic-cache-tokens/pull-private | clan vars set <client> attic-cache-pull/token
-clan vars get <server> attic-cache-tokens/ci-public   # each public repo's cache-push environment: ATTIC_PUSH_TOKEN
-clan vars get <server> attic-cache-tokens/ci-private  # each private repo's cache-push environment: ATTIC_PUSH_TOKEN
-clan vars get <server> attic-cache-tokens/pull-private  # org secret ATTIC_PULL_TOKEN (private repos)
 ```
 
-The CI side (org variables, secrets, the `cache-push` environment) is
-external-systems/pkgs `documentation/docs/ci.md`.
+GitHub Actions no longer uses the cache (external-systems/pkgs
+`documentation/docs/ci.md`): the `ci-*` tokens have no reader there.
