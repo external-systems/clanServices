@@ -44,9 +44,6 @@ inventory.instances = {
 
 ```sh
 clan vars get <server> attic-<instance>-tokens/pull-private | clan vars set <client> attic-<instance>-pull/token
-clan vars get <server> attic-<instance>-tokens/ci-public    # public repos: cache-push environment, ATTIC_PUSH_TOKEN
-clan vars get <server> attic-<instance>-tokens/ci-private   # private repos: cache-push environment, ATTIC_PUSH_TOKEN
-clan vars get <server> attic-<instance>-tokens/pull-private # org secret ATTIC_PULL_TOKEN
 ```
 
 ## Proof
