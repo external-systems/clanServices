@@ -1,7 +1,7 @@
 # headscale: the current contract
 
 The contract of the `headscale` service, as built in
-`services/headscale/default.nix`. Decisions D102, D121 and D123 to D128 (`specs/decisions.md`).
+`services/headscale/default.nix`. Decisions D102, D121, D123 to D128 and D129 (`specs/decisions.md`).
 Use case UC6 (`specs/use-cases.md`): Headscale is a systemd service on a
 machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
@@ -69,6 +69,10 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `systray` | `null` (on a graphical desktop) | `tailscale systray` in every graphical session (D125) |
 | `operatorFollowsSession` | `null` (when the tray runs) | The session's user becomes the operator through a one-command sudo rule (D125) |
 | `groForwarding` | `null` (on a subnet router) | UDP GRO forwarding on the default-route link (D125) |
+| `clanNetwork.enable` | `true` | Export the machine as a peer of the instance's clan network (§9, D129) |
+| `clanNetwork.domain` | `null` (the server's `baseDomain`) | The MagicDNS domain; a client-only instance must name it to export a peer |
+| `clanNetwork.user` | `null` (root) | SSH user of the clan CLI over the tailnet |
+| `clanNetwork.port` | `22` | SSH port of the clan CLI over the tailnet |
 
 ## 3. TLS: Headscale serves it, or the machine's nginx
 
@@ -240,7 +244,35 @@ Not provable in VMs (field checks of the consumer): Let's Encrypt
 issuance (`TLS-ALPN-01` and nginx's `HTTP-01` need the internet), NAT traversal, DERP across
 real networks.
 
-## 9. Gaps
+## 9. The clan network (D129)
+
+Status: `built`; the exports are proven by nix-unit
+(`test_clanNetworkExports`, `test_clanNetworkPeerNeedsADomain`). No
+suite boots a deploy over the tailnet.
+
+- Every instance exports `networking.priority = 2500` at instance scope,
+  with clan-core's default module (`clan_lib.network.direct`: the kernel
+  routes the tailnet, no proxy). 2500 is above clan-core's `internet`
+  (2000) and `wireguard` (1000).
+- Every client exports a `peer`: host `<machine>.<domain>` (its MagicDNS
+  name), `clanNetwork.port`, `clanNetwork.user`. The domain is the
+  server's `baseDomain`; a client-only instance has no server, so it
+  exports a peer only when `clanNetwork.domain` names the domain.
+- The clan CLI (`clan ssh`, `clan machines update`) walks the networks by
+  priority and takes the first whose peer answers on SSH. It never gets
+  that far for a machine with `inventory.machines.<m>.deploy.targetHost`:
+  that address wins over every network. A consumer that wants the
+  tailnet first leaves it unset and keeps the underlay address in
+  `clan.core.networking.targetHost`, which the CLI tries last.
+- The underlay stays the fallback (AGENTS.md rule 11): a deploy that
+  breaks the tailnet is repaired over `targetHost`.
+- The CLI reads `hosts`, `port` and `user` of a peer only. SSH options
+  (a key file, a jump host) come from the operator's SSH configuration.
+- The operator's machine must be on the tailnet and resolve MagicDNS
+  names. Off the tailnet the peer does not answer and the next network
+  or `targetHost` is used.
+
+## 10. Gaps
 
 - Pre-auth keys are made by hand once per key lifetime (§4).
 - An ephemeral node deleted while its machine keeps running (offline
