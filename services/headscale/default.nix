@@ -6,7 +6,14 @@
 # may be a subnet router into guard groups it names (the fabric), so an
 # admin reaches fabric-only services without SSH tunnels. A client-only
 # instance logs in to a server of another clan (`loginServer`).
-_: let
+# The tailnet is also a clan network (D129): the clan CLI reaches a
+# machine at its MagicDNS name before any other address.
+{
+  clanLib,
+  config,
+  lib,
+  ...
+}: let
   # Tailscale's address ranges (N11): netif refuses declared ranges that
   # overlap them.
   defaultPrefixes = {
@@ -27,7 +34,23 @@ in {
     readme = builtins.readFile ./README.md;
     categories = ["Network"];
     constraints.roles.server.maxMachines = 1;
+    exports.out = ["networking" "peer"];
   };
+
+  # D129: every instance is a clan network. The clan CLI (`clan ssh`,
+  # `clan machines update`) tries networks by priority, highest first,
+  # and takes the first whose peer answers on SSH: above clan-core's
+  # `internet` (2000), so the tailnet wins wherever the operator is on
+  # it. The module stays "direct": the kernel routes the tailnet.
+  exports =
+    lib.mapAttrs' (instanceName: _: {
+      name = clanLib.buildScopeKey {
+        inherit instanceName;
+        serviceName = config.manifest.name;
+      };
+      value.networking.priority = 2500;
+    })
+    config.instances;
 
   roles.server = {
     description = "Runs Headscale (and its DERP relay) for the instance";
@@ -559,6 +582,29 @@ in {
           default = null;
           description = "UDP GRO forwarding on the default-route link (Tailscale's throughput tuning for forwarding nodes), set at boot and again whenever a link comes up. null: on a subnet router (`advertiseRoutes`). Leave it off on a Cilium device (host-tuning refuses it there).";
         };
+        clanNetwork = {
+          enable = mkOption {
+            type = types.bool;
+            default = true;
+            description = "Export this machine as a peer of the instance's clan network (D129): the clan CLI reaches it at its MagicDNS name, `<machine>.<domain>`, before any lower network and before `clan.core.networking.targetHost`.";
+          };
+          domain = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "tail.infra.example.org";
+            description = "The MagicDNS domain of the tailnet. null: the instance's server's `baseDomain`; in a client-only instance, no peer is exported.";
+          };
+          user = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "SSH user the clan CLI connects as over the tailnet. null: root.";
+          };
+          port = mkOption {
+            type = types.port;
+            default = 22;
+            description = "SSH port the clan CLI connects to over the tailnet.";
+          };
+        };
       };
     };
 
@@ -566,9 +612,27 @@ in {
       instanceName,
       settings,
       machine,
+      mkExports,
       roles,
       ...
-    }: {
+    }: let
+      # D129: the machine's MagicDNS name is its address on the clan
+      # network. Known from the instance's server; a client-only instance
+      # names the domain itself or exports no peer.
+      peerServers = lib.attrValues (roles.server.machines or {});
+      peerDomain =
+        if settings.clanNetwork.domain != null
+        then settings.clanNetwork.domain
+        else if peerServers != []
+        then (lib.head peerServers).settings.baseDomain
+        else null;
+    in {
+      exports = mkExports (lib.optionalAttrs (settings.clanNetwork.enable && peerDomain != null) {
+        peer = {
+          hosts = [{plain = "${machine.name}.${peerDomain}";}];
+          inherit (settings.clanNetwork) port user;
+        };
+      });
       nixosModule = {
         config,
         lib,

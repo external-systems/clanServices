@@ -14,7 +14,7 @@ declarations themselves, so they always match the code.
 | [edge](edge.md) | [`backend`](edge.md#role-backend) | 1 | Edge ECMP: public entry addresses spread over every node with a ready backend, the client address kept |
 | [edge](edge.md) | [`border`](edge.md#role-border) | 15 | Edge ECMP: public entry addresses spread over every node with a ready backend, the client address kept |
 | [floating-ip](floating-ip.md) | [`candidate`](floating-ip.md#role-candidate) | 18 | Moves a provider's floating address to a healthy edge border: a Lease lock, health, fail static, a pluggable provider |
-| [headscale](headscale.md) | [`client`](headscale.md#role-client) | 11 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups |
+| [headscale](headscale.md) | [`client`](headscale.md#role-client) | 15 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups |
 | [headscale](headscale.md) | [`server`](headscale.md#role-server) | 29 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups |
 | [host-tuning](host-tuning.md) | [`default`](host-tuning.md#role-default) | 18 | Host networking tuning per machine: congestion control, buffers, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath |
 | [k3s](k3s.md) | [`agent`](k3s.md#role-agent) | 51 | Thin k3s Kubernetes cluster on lib/kube-cluster |
