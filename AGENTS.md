@@ -8,172 +8,25 @@ external-systems org standard (D66): one `org-pkgs` input, whose
 runner; a devenv shell; the org CI. external-systems/home consumes it
 (`remote-builder` today).
 
-## Layout
-
-- `services/<name>/` — public clanServices (`rke2`, `k3s`, `netif`,
-  `modes` (network modes per machine, `specs/netif.md` N24; mechanism in
-  `lib/modes.nix`), `routed-fabric`, `remote-builder` (D65),
-  `nat-gateway` and `router` (`specs/gateway.md`; mechanism in
-  `lib/gateway/`), `edge` (edge ECMP, `specs/edge-ecmp.md` §10: roles
-  `border` and `backend`; the kube services read its export for
-  Cilium's `devices`; a public pool is no fabric space)).
-  `headscale` (`specs/headscale.md`: roles `server` and `client`, the
-  CI tag `tag:ci`, D121) and `attic` (`specs/attic.md`, D122: a Nix
-  binary cache on the tailnet only; roles `server` and `client`).
-  `floating-ip` (`specs/floating-ip.md` §9: role `candidate`, the
-  decider and providers in `floating_ip/*.py`; the kube bundle holds its
-  Lease and the candidate nodes' right to it).
-  `monitoring` (`specs/host-services.md` §9: roles `server` and
-  `target`; it exports `host_service`, `lib/host-service-interface.nix`,
-  which the kube services and the fabric render:
-  `lib/kube-cluster/host-services.nix`, §12).
-  `remote-builder` has an own sshd per instance and is untrusted by
-  default (`specs/remote-builder.md`).
-  `host-tuning` (`specs/host-tuning.md`, D101, DP-H4): sysctls,
-  preemption, IRQs, governor and per-link RPS, GRO, rings and CAKE per
-  machine; it refuses a qdisc or UDP GRO forwarding on a Cilium device.
-  netif's network step is one transaction, `services/netif/apply.py`
-  (`ifstate.service`, N51); `checks.netif-guard-logic` runs its
-  decision-table test (beside `checks.clat-follow`).
-  floating-ip's decider rules run in `checks.floating-ip-decider`
-  (beside `checks.floating-ip-contract`); `lib/slots.nix` takes
-  `pinned` slots. A router publishes
-  its `fabric = true` zones as `fabric_origin`, which routed-fabric
-  carries (D77) and kube admits as Service sources (D79).
-  `routed-fabric` is the only transport: `wireguard-mesh` and Cilium
-  tunnel mode were removed (D72; the last commit with them is
-  tag `tunnel-mode-final`). The obsolete `fleet-routing`,
-  `lib/import-flake/`, `lib/inputs-module.nix`, BIRD helpers, and
-  BIRD-specific VM fixtures were deleted in the round-17 cleanup;
-  their former ghost failures no longer block eval gates. No archives.
-  Auto-discovered via `flake-module.nix`; no central registration list.
-- `lib/gateway/` — the private implementation of `nat-gateway` and
-  `router` (`specs/gateway.md` G1): NixOS modules under
-  `clanServices.gateway.*` (`nat64.nix`, `clat.nix`, `router.nix`; the
-  namespace guard `guard.nix` and the private ranges `private.nix`,
-  G26–G27), their
-  Python helpers (health check, CLAT follower, prefix hook) and the
-  fixed names (`names.nix`). One translator, one CLAT and one router per
-  machine; the services assert it. It also holds suites
-  (`tests/vm/*.nix`, registered in its `flake-module.nix`): the WAN
-  link on fixtures; `netif-v6only`, `<distro>-clat`,
-  `nat-gateway-kube` and `router-kube` on the services' code (the
-  provider of `netif-v6only` is the service's translator, its machines
-  run the service CLAT in `provider` mode). No suite keeps a fixture
-  CLAT. Our own DNS64 is removed (`specs/gateway.md` G4). A new design
-  question starts as a probe (a throwaway suite that prints `FINDING`
-  lines) and ends as assertions in a real suite. `checks.clat-follow`
-  simulates the CLAT follower's move rule under loss (round G11).
-- `lib/guards/` — the shared guards, one NixOS module
-  (`clanServices.guards`, `specs/guards.md`): the forward table
-  (`inet clan-forward`, declared link pairs only), the tcx source filter
-  (`source-filter.bpf.c`, loader `clan-source-filter`) and the guard
-  verifier with its lockdown table. A service with a boundary turns it
-  on, registers its guard tables and declares its link groups and pairs;
-  it never writes a forward table or binds a unit to nftables.service
-  itself. It is also the one writer of the forwarding sysctls
-  (`clanServices.guards.forwarding.ipv4`/`.ipv6`): a service never sets
-  `net.*.conf.all.forwarding` itself, because two services on one
-  machine would then not evaluate. Suite: `guards`.
-- `lib/kube-cluster/` — PRIVATE shared implementation for rke2+k3s
-  (interfaces, renderers, vars, assertions, the cluster firewall
-  rules in `firewall.nix`). Not a clan service. Renamed
-  from `lib/rancher-cluster/` in delivery phase 1 (D45).
-  `service.nix` is the ONE implementation of both clan services
-  (round 59, K13): `services/{k3s,rke2}/default.nix` only pass it a
-  distro record (name, units, add-ons, config keys, the runtime and
-  PKI pieces). A fix to either service goes in `service.nix` unless
-  it is one of those distro fields.
-- `flake-parts/` — root flake-parts modules, auto-imported (import-tree):
-  - `clan-tests.nix`: the `clanTests` option and the org `vmTests` settings
-    (limits, `parallel` budget, timeout, `flakeChecks`);
-  - `nix-unit.nix`: `nix-unit.tests`, `tests.systems` and `checks.nix-unit-<suite>` (one derivation per suite, so Nix runs them in parallel);
-  - `coverage.nix`: every `clan.modules` entry needs a nix-unit suite
-    that runs tests (the leaves are counted);
-  - `contract.nix`: `checks.contract` (the contract, the suite files and
-    `tests/contract.nix` agree; a new verdict needs a clause and a
-    control);
-  - `docs.nix`: the site nav and deck settings;
-  - `overlays.nix`: re-exports the org-pkgs overlays.
-  - `spec-checks.nix`: `checks.spec-headings` (section numbers of
-    `SPEC.md` and `specs/*.md` ascend), `checks.jool-available` and
-    `checks.version-gate` (the versions table of `upstream-facts.md`
-    equals the pins: after a bump, read the component's facts again);
-  - `options-docs.nix`: the option reference of every clan service
-    (`documentation/docs/reference/options/`, a table per role, from the
-    option declarations): `nix run .#options-docs` writes it,
-    `checks.options-docs` fails when it is stale. An option without a
-    description fails the build.
-  - `frr-checks.nix`: `checks.frr-conf`, the self-test of the
-    build-time `vtysh --dryrun` check (`lib/frr-check.nix`) that every
-    `routed-fabric` machine runs on its rendered `frr.conf`.
-- `tests/` — fixtures shared by VM suites: `ifstate-vm.nix` (the
-  IfState node), `ifstate-noop.nix` (the "a reapply changes nothing"
-  helper), `headscale-vm.nix` (an offline Headscale), `wifi-ap.nix`
-  (simulated access points), `suite-lib.nix` (the test-script helpers
-  and the verdict kernel: `verdict`, `control`, `fact`,
-  `hostile_finish`, the suite end; `clan-tests.nix` puts it at the top
-  of every suite, never import it), `contract.nix` (every verdict id's
-  clause and the controls still owed; `checks.contract` reads it),
-  `config-clean.nix` (`test_configClean` of each service),
-  `coverage-lib.nix`, `suite-kernel.nix` (the kernel's self-test).
-  Each service, and `lib/gateway`, registers its suites in its
-  `flake-module.nix` (`vm-test --list` lists them; `specs/testing.md` counts them)
-  under the top-level `clanTests.<suite>`. They land in
-  `legacyPackages.<system>.vmTests`, never `checks`. k3s and rke2 suites
-  that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`
-  (`single`, `join` (run by `<distro>-v6only`; rke2 under CIS, k3s with `frr-failure.nix` last), `ha`, `data-plane`,
-  `hostile` (with the host-service phases),
-  `selective`, `edge`); `services/{k3s,rke2}/tests/vm/` hold thin
-  wrappers, and the body branches on `distro` explicitly.
-- `devenv.yaml`/`devenv.nix` — the org dev shell (`fmt`, `check`,
-  `sync-locks`, `docs-build`, `docs`, `slides`, `vm-test`). `flake.lock`
-  and `devenv.lock` must pin the same nixpkgs (`checks.lock-sync`). After
-  `nix flake update org-pkgs`, run `sync-locks` in the same commit.
-- `.github/` — the org `ci.yml` (calls pkgs `org-ci.yml` on pushes to `main` only: docs deploy and
-  release) and the branch ruleset (required status `local / flake-check`,
-  posted by `push`). Never add steps or jobs here;
-  CI changes are pkgs PRs.
-- `SPEC.md` (repo root) — the index. It says which file to read.
-- `specs/data-plane-contract.md` — THE contract: every promise about
-  packets, guards and network changes is one clause (`DP-…`) with its
-  owner, mechanism, status today (`planned`, `built`, `proven`,
-  `broken`) and proof. It states the target and is ahead of the code.
-  A change to a safety behaviour starts here. `specs/review-2026-11-29.md`
-  holds the VM facts it was written from.
-- `specs/{kube,routed-fabric,netif,gateway,remote-builder,host-tuning}.md` — the
-  current design of one area: model, options, one decisions table
-  (N.. in netif, G.. in gateway), invariants, suites, known gaps. No
-  history. `specs/gateway.md` §11 and the first table of `specs/kube.md`
-  map the old section numbers that code comments still cite.
-  Standing rules: a router judges its own links only and the NixOS
-  firewall stays on (G25): never set `networking.firewall.enable = false`
-  in a service.
-- `specs/elastic-leaves.md` — the direction of 2026-12-15 (D105–D120):
-  sites, one cluster per site, edge nodes, and the proposal for
-  autoscaled leaves. A proposal: no clause, no code, nothing proven.
-- `specs/decisions.md` — one row per repo-wide decision (D1–D129, H, K,
-  R): the current rule and its status. Read the row before changing a
-  decision.
-- `specs/testing.md` — the testing contract: seams, rules, hostile
-  suites and controls, what each suite proves.
-- `specs/use-cases.md` — the owner's six use cases, the fleet shape and
-  the shared words. Every clause of the contract serves one of them.
-- `specs/evidence/<date>/` — probe reports, raw result lines and
-  prototype patches. Facts only, never the contract. `specs/part2-plan.md`
-  is the build plan of the contract (slices, decisions P1 to P10, the
-  gate); `specs/review-2026-12-08.md` holds the last review (its findings R1 to R38 wait for one PR).
-- There is no history folder. Old text lives in git (commit `07b4427`
-  holds the old `SPEC.md` and the round-61 design files).
-- The specs are living: bootstrap + data plane only. Ingress,
-  certificates, Flux, storage and the like are day-2 GitOps patterns,
-  never clan-rendered (D39–D45).
-- `documentation/` — the human record: `docs/*.md` (the MkDocs site) and
-  `slides/slides.md` (the deck, plus `custom.css` for its own blocks).
-  org-pkgs `flakeModules.docs` builds them (`docs-build`); there is no
-  `mkdocs.yml` or deck `index.html`. **Edit the specs and
-  `documentation/` together.** The old `services/rancher-cluster-spec.*`
-  pair is retired.
+## Where things are
+- `SPEC.md` (repo root): the index. It says which file to read; start there.
+- `specs/data-plane-contract.md`: THE contract. Every promise about packets, guards and network changes is one clause (`DP-…`) with its owner, mechanism, status today (`planned`, `built`, `proven`, `broken`) and proof. It states the target and is ahead of the code. A change to a safety behaviour starts here.
+- `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`nat-gateway`, `router`), `edge-ecmp.md` (`edge`), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
+- `specs/decisions.md`: one row per repo-wide decision (D.., H, K, R) with the current rule and its status. Read the row before changing a decision.
+- `specs/testing.md`: the testing contract (seams, rules, hostile suites and controls, what each suite proves). `specs/use-cases.md`: the owner's six use cases, the fleet shape and the shared words.
+- Not the contract: `specs/elastic-leaves.md` (a proposal: no clause, no code, nothing proven), `specs/part2-plan.md` (the build plan), `specs/review-*.md` (review findings), `specs/evidence/<date>/` (probe reports and raw results: facts only). Old text lives in git; there is no history folder.
+- A service: `services/<name>/`, found through its own `flake-module.nix`; there is no central list.
+- Shared implementations in `lib/`, private and not clan services:
+  - `lib/kube-cluster/`: `service.nix` is the ONE implementation of `k3s` and `rke2`; `services/{k3s,rke2}/default.nix` only pass it a distro record. A fix to either service goes in `service.nix` unless it is one of those distro fields.
+  - `lib/gateway/`: `nat-gateway` and `router` (`clanServices.gateway.*`). One translator, one CLAT and one router per machine; the services assert it.
+  - `lib/guards/`: one NixOS module (`clanServices.guards`): the forward table, the tcx source filter and the guard verifier. A service with a boundary turns it on and declares its link groups and pairs; it never writes a forward table, binds a unit to nftables.service or sets `net.*.conf.all.forwarding` itself (`clanServices.guards.forwarding.*` is the one writer, or two services on one machine do not evaluate).
+- Suites: each service, and `lib/gateway`, registers its suites in its `flake-module.nix` under `clanTests.<suite>` (`vm-test --list`). k3s and rke2 suites that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`; `services/{k3s,rke2}/tests/vm/` hold thin wrappers, and the body branches on `distro` explicitly.
+- `tests/`: fixtures the suites share. `suite-lib.nix` (the test-script helpers and the verdict kernel) is put at the top of every suite by `flake-parts/clan-tests.nix`: never import it. `contract.nix` holds every verdict id's clause and the controls still owed; `checks.contract` reads it, and a new verdict needs a clause and a control.
+- Static checks: `flake-parts/`, one file per family (`nix-unit.nix`, `coverage.nix`, `contract.nix`, `spec-checks.nix`, `options-docs.nix`, `frr-checks.nix`). `checks.options-docs` fails when the option reference is stale: `nix run .#options-docs` rewrites it. `checks.version-gate` fails after a version bump until the component's section of `upstream-facts.md` is read again and its versions table updated.
+- A new design question starts as a probe (a throwaway suite that prints `FINDING` lines) and ends as assertions in a real suite.
+- `documentation/`: the human record (the site and the deck). **Edit the specs and `documentation/` together.**
+- The specs cover bootstrap and the data plane only. Ingress, certificates, Flux, storage and the like are day-2 GitOps patterns, never clan-rendered (D39–D45).
+- The standard files (`flake.nix`, `devenv.*`, `documentation/`, `.github/`, `.vscode/`) are the same in every org repo: `references/flake-standard.md` in the external-systems skill. CI changes are pkgs PRs, never made here.
 
 ## Tool loop
 
@@ -295,6 +148,8 @@ frozen (planned for the 0.1.x release).
     are owner-approved for euc-hel-0, because RKE2 nodes need at least
     4 GiB and 2 vCPUs and planned topologies are larger. Raising them needs
     the owner's yes.
+13. A router judges its own links only and the NixOS firewall stays on
+    (G25): never set `networking.firewall.enable = false` in a service.
 
 ## Verified upstream facts
 
