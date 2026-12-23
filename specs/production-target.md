@@ -3,10 +3,10 @@
 What the owner wants the services to be before the first production
 cluster, what that changes, and what is still open.
 
-- Status: **review, with open questions.** No decision row is written
-  from this file yet and no clause of `specs/data-plane-contract.md`
-  changes. §8 holds the questions; the owner's answers become decision
-  rows, then spec changes, then code.
+- Status: **round 1 answered, round 2 open.** The owner said yes to Q1
+  to Q14 on 2026-12-23: they are D148 to D161 in `specs/decisions.md`,
+  all `planned`. No clause of `specs/data-plane-contract.md` changes
+  until a suite proves the part it needs. §8 holds round 2.
 - Date: 2026-12-23 (owner's statement; review of the same day).
 - It builds on `specs/native-sites.md` (D129 to D139) and on the draft
   PR #95 (D140 to D146, the VM probe of 2026-12-19).
@@ -139,10 +139,10 @@ Not decided. It is what §8 asks about, in one picture.
 
 ## 7. Cleanup this target allows
 
-Nothing below is done by this file's PR. Each line waits for its
-question in §8.
+Nothing below is done by this file's PR. The owner approved each line
+(the question named); each is a PR of its own.
 
-| What goes | Size | Waits for |
+| What goes | Size | Approved by |
 | --- | --- | --- |
 | `services/nat-gateway`, `lib/gateway/{nat64,clat,clat-follow,nat64-health,beacon}*`, the suites `nat-gateway*` (6), `netif-v6only`, `<distro>-clat`, the v6-only half of `<distro>-v6only` (its join, CIS and FRR-failure phases move), `checks.jool-available`, `checks.clat-follow`, the `Nat64Withdrawn` alert, the router's `pref64` | about 7,500 lines | Q2 |
 | `specs/gateway.md` NAT64 and CLAT parts, D67, D69, D71, the Jool facts of `upstream-facts.md`, `documentation/docs/gateway/nat-gateway.md` | about 1,100 lines | Q2 |
@@ -159,26 +159,27 @@ different id ranges.
 
 ## 8. Open questions
 
-Round 1: each can be answered now. The recommendation is the review's.
+Round 1, answered: the owner said yes to every recommendation
+(2026-12-23). The decision each became is in the last column.
 
-| # | Question | Recommendation |
-| --- | --- | --- |
-| Q1 | Pod blocks in an `hcloud` site: form A (the node writes both blocks; IPv6 pods are a slice of its public /64; the cloud firewall lets IPv6 in)? | Yes. Form B cannot run there (R1). Prove the cloud controller beside an IPv6 entry in `spec.podCIDRs` in a field cycle first (B8) |
-| Q2 | Remove NAT64, CLAT and Jool everywhere: the `nat-gateway` service, the v6-only suites, D67, and D133's IPv4 exit through a holder; every node, elastic ones too, has a public IPv4? | Yes. `router` stays (zones, NAT44, prefix delegation) |
-| Q3 | In the first production cluster the three managers are servers, borders and backends, with no edge nodes; elastic nodes are backends at most, never borders? | Yes, after a VM suite proves a border that is a node of a native site (R4). The fallback is two small edge nodes |
-| Q4 | The node gate: keep the nftables matrix and the guards as the gate that always holds, and add Cilium's host firewall with policies rendered from the same matrix, in audit mode first? | Yes (R9). One source for both, so they cannot disagree |
-| Q5 | Between clusters only IPv4 crosses, in the gateways' WireGuard links; the gate policy admits a mesh peer on IPv4 only, and a global Service is IPv4? | Yes: S5 says encrypted, and Robot and on-prem pods are ULA, so direct IPv6 would only ever join two cloud sites. The price is a tunnel's speed between clusters (R5) |
-| Q6 | A Robot machine is a border for the cloud cluster with `routed` subnets first; a Robot failover address later? | Yes (R7) |
-| Q7 | The cloud controller runs in full form with the kubelet in external mode: node, lifecycle and routes controllers on, the Service controller off (no provider load balancer from a Service)? | Yes. A provider load balancer hides the client's address and costs money. This rewrites D115 and DP-K16 |
-| Q8 | Nix owns what touches the host or holds a provider token: the cloud controller, the provider's CSI driver, TopoLVM with `lvmd` on the host. Each is off unless the cluster names it. Everything else stays day-2? | Yes. This rewrites D39 and D88 for these three. The autoscaler's controller stays day-2 (D118); its node image and user data are ours |
-| Q9 | Elastic nodes: build the node side once (image, user data, own pod blocks) so both autoscalers can use it, and run Cluster Autoscaler first; Karpenter follows when one provider is stable? | Yes (B12). The owner prefers Karpenter; no provider is ready to depend on |
-| Q10 | TopoLVM is for Robot and on-prem, where disko makes the volume group; the cloud cluster uses Hetzner's CSI driver and gets TopoLVM only on an attached volume, later? | Yes (R10) |
-| Q11 | Accepted limits: under 100 nodes per cloud cluster (R6); project-wide tokens in the cluster, one token per component so each can be revoked alone (R12); an entry at a tunnel's speed (R3)? | Yes, stated as limits in the contract |
-| Q12 | Order: prove native sites on k3s first, rke2 follows before the design is called stable; the first real cluster is the test stack of external-systems/infrastructure in the shape of the production cluster, then the production cluster alone, then the Robot cluster with the mesh and its borders, then on-prem and home? | Yes |
-| Q13 | Every cluster is a native site, so nodes as fabric leaves are removed once the native suites prove the same behaviour; `routed-fabric` keeps the site gateway and the roaming leaf? | Yes (R15). One model instead of two. It is the largest deletion and the largest risk: the home router as a node (UC2) and a laptop cluster (UC5) become one-node sites |
-| Q14 | Delete the finished history of §7 from the tree (git keeps it), with the open items moved into the files that own them? | Yes |
+| # | Question | Recommendation, accepted | Decision |
+| --- | --- | --- | --- |
+| Q1 | Pod blocks in an `hcloud` site: form A (the node writes both blocks; IPv6 pods are a slice of its public /64; the cloud firewall lets IPv6 in)? | Yes. Form B cannot run there (R1). Prove the cloud controller beside an IPv6 entry in `spec.podCIDRs` in a field cycle first (B8) | D148 |
+| Q2 | Remove NAT64, CLAT and Jool everywhere: the `nat-gateway` service, the v6-only suites, D67, and D133's IPv4 exit through a holder; every node, elastic ones too, has a public IPv4? | Yes. `router` stays (zones, NAT44, prefix delegation) | D149 |
+| Q3 | In the first production cluster the three managers are servers, borders and backends, with no edge nodes; elastic nodes are backends at most, never borders? | Yes, after a VM suite proves a border that is a node of a native site (R4). The fallback is two small edge nodes | D150 |
+| Q4 | The node gate: keep the nftables matrix and the guards as the gate that always holds, and add Cilium's host firewall with policies rendered from the same matrix, in audit mode first? | Yes (R9). One source for both, so they cannot disagree | D151 |
+| Q5 | Between clusters only IPv4 crosses, in the gateways' WireGuard links; the gate policy admits a mesh peer on IPv4 only, and a global Service is IPv4? | Yes: S5 says encrypted, and Robot and on-prem pods are ULA, so direct IPv6 would only ever join two cloud sites. The price is a tunnel's speed between clusters (R5) | D152 |
+| Q6 | A Robot machine is a border for the cloud cluster with `routed` subnets first; a Robot failover address later? | Yes (R7) | D153 |
+| Q7 | The cloud controller runs in full form with the kubelet in external mode: node, lifecycle and routes controllers on, the Service controller off (no provider load balancer from a Service)? | Yes. A provider load balancer hides the client's address and costs money. This rewrites D115 and DP-K16 | D154 |
+| Q8 | Nix owns what touches the host or holds a provider token: the cloud controller, the provider's CSI driver, TopoLVM with `lvmd` on the host. Each is off unless the cluster names it. Everything else stays day-2? | Yes. This rewrites D39 and D88 for these three. The autoscaler's controller stays day-2 (D118); its node image and user data are ours | D155 |
+| Q9 | Elastic nodes: build the node side once (image, user data, own pod blocks) so both autoscalers can use it, and run Cluster Autoscaler first; Karpenter follows when one provider is stable? | Yes (B12). The owner prefers Karpenter; no provider is ready to depend on | D156 |
+| Q10 | TopoLVM is for Robot and on-prem, where disko makes the volume group; the cloud cluster uses Hetzner's CSI driver and gets TopoLVM only on an attached volume, later? | Yes (R10) | D157 |
+| Q11 | Accepted limits: under 100 nodes per cloud cluster (R6); project-wide tokens in the cluster, one token per component so each can be revoked alone (R12); an entry at a tunnel's speed (R3)? | Yes, stated as limits in the contract | D158 |
+| Q12 | Order: prove native sites on k3s first, rke2 follows before the design is called stable; the first real cluster is the test stack of external-systems/infrastructure in the shape of the production cluster, then the production cluster alone, then the Robot cluster with the mesh and its borders, then on-prem and home? | Yes | D159 |
+| Q13 | Every cluster is a native site, so nodes as fabric leaves are removed once the native suites prove the same behaviour; `routed-fabric` keeps the site gateway and the roaming leaf? | Yes (R15). One model instead of two. It is the largest deletion and the largest risk: the home router as a node (UC2) and a laptop cluster (UC5) become one-node sites | D160 |
+| Q14 | Delete the finished history of §7 from the tree (git keeps it), with the open items moved into the files that own them? | Yes | D161 |
 
-Round 2, after round 1 (they depend on its answers):
+Round 2, open (they depended on round 1):
 
 - Who holds the site gateway and with which lock (after Q3): a manager
   with the Kubernetes Lease, so D136's `peers` mode is not needed in
@@ -199,7 +200,7 @@ Round 2, after round 1 (they depend on its answers):
   a boot.
 - What external-systems/pkgs and the infra repos must build (§9).
 
-## 9. What each repo owes, whatever the answers
+## 9. What each repo owes
 
 | Repo | Work |
 | --- | --- |
