@@ -3,10 +3,10 @@
 What the owner wants the services to be before the first production
 cluster, what that changes, and what is still open.
 
-- Status: **round 1 answered, round 2 open.** The owner said yes to Q1
-  to Q14 on 2026-12-23: they are D148 to D161 in `specs/decisions.md`,
-  all `planned`. No clause of `specs/data-plane-contract.md` changes
-  until a suite proves the part it needs. §8 holds round 2.
+- Status: **rounds 1 and 2 answered.** The owner said yes to Q1 to Q24
+  on 2026-12-23: they are D148 to D169 in `specs/decisions.md`, all
+  `planned`. No clause of `specs/data-plane-contract.md` changes
+  until a suite proves the part it needs.
 - Date: 2026-12-23 (owner's statement; review of the same day).
 - It builds on `specs/native-sites.md` (D129 to D139) and on the draft
   PR #95 (D140 to D146, the VM probe of 2026-12-19).
@@ -179,26 +179,23 @@ Round 1, answered: the owner said yes to every recommendation
 | Q13 | Every cluster is a native site, so nodes as fabric leaves are removed once the native suites prove the same behaviour; `routed-fabric` keeps the site gateway and the roaming leaf? | Yes (R15). One model instead of two. It is the largest deletion and the largest risk: the home router as a node (UC2) and a laptop cluster (UC5) become one-node sites | D160 |
 | Q14 | Delete the finished history of §7 from the tree (git keeps it), with the open items moved into the files that own them? | Yes | D161 |
 
-Round 2, open (they depended on round 1):
+Round 2, answered: the owner said yes to each (2026-12-23).
 
-- Who holds the site gateway and with which lock (after Q3): a manager
-  with the Kubernetes Lease, so D136's `peers` mode is not needed in
-  the first production cluster.
-- An admin's path (after Q5, Q13): a roaming leaf to the gateway,
-  IPv4 for pods and ClusterIPs; or the `headscale` subnet router.
-- A local entry mode (after Q3, Q11): the floating address served by
-  the holder's own backends only, with no tunnel and no spread, for a
-  Service that needs bandwidth more than spread.
-- The private pool and the mesh API of a native site (R8, D143).
-- The site option's name and values, and how `node_transport` gets its
-  second provider (R13).
-- How a token reaches the cluster as a Secret (R12).
-- The pool bound for a public /64 (R17); one declaration for entry,
-  pool and mover (R16).
-- `netif` on a cloud server: static addresses from the facts, the
-  DHCPv4 gateway route that `netif-drift` reports, the first deploy as
-  a boot.
-- What external-systems/pkgs and the infra repos must build (§9).
+| # | Question | Decision |
+| --- | --- | --- |
+| Q15 | A clan service `site` (kinds `hcloud`, `lan`) is the second provider of `node_transport` and owns the gateway, the ranges of other sites and the private pool's route? | D162 |
+| Q16 | A server holds the site gateway; `floating-ip` picks it with the Kubernetes Lease and moves entry, cross-site routes and private pool route together? | D163 |
+| Q17 | An admin is a roaming leaf to the site gateway: pods and ClusterIPs on IPv4, LoadBalancer addresses on both families? | D164 |
+| Q18 | An entry may be local: the holder's own backends only, no tunnel, no spread, if the probe shows it works? | D165 |
+| Q19 | A cluster names its mesh group; the mesh API is a private pool address, on IPv4? | D166 |
+| Q20 | A provider token is a clan var per component, written as a Secret by a oneshot on the servers? | D167 |
+| Q21 | The public pool is derived from the edge entry; the 1024 bound is for private pools? | D168 |
+| Q22 | Static addresses from the facts on a static cloud server, no DHCP; the first deploy is a boot? | D169 |
+| Q23 | PR #95 merges once it names D148 as the decision of its open form; the test bed's old draft is closed after its field checks and decisions move to a fresh PR? | no row: repo work |
+| Q24 | This session the review may merge its own PRs in clanServices, pkgs and infrastructure once `check` is green and the touched suites passed? | no row: a session grant |
+
+Round 3 opens with the results of the probe of 2026-12-23 and of the
+first native suites.
 
 ## 9. What each repo owes
 

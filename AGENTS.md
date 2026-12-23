@@ -102,7 +102,7 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1 to D161) before implementing a
+7. Read `specs/decisions.md` (D1 to D169) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +

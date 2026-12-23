@@ -26,7 +26,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D161 | Repo-wide decisions | §2 below |
+| D1 to D169 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -36,7 +36,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D161
+## 2. Decisions D1 to D169
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -193,6 +193,14 @@ Where each id family lives:
 | D159 | planned | Order (owner, 2026-12-23): native sites on k3s first, rke2 before the design is called stable. Real clusters: the test stack in the production shape, the production cluster alone, the Robot cluster with the mesh and its borders, then on-prem and home. | all | none |
 | D160 | planned | Every cluster is a native site (owner, 2026-12-23; supersedes D105, completes D137). Nodes as fabric leaves are removed once the native suites prove the same behaviour. `routed-fabric` keeps the site gateway and the roaming leaf. A home router that is a node and a laptop cluster are one-node sites. | kube, routed-fabric | none yet; `specs/production-target.md` Q13 |
 | D161 | planned | Finished history leaves the tree (owner, 2026-12-23): `specs/elastic-leaves.md`, `specs/part2-plan.md` and the `specs/review-*.md` files go; their open items move into the files that own them. Git keeps the text. | specs | none |
+| D162 | planned | A site is a clan service, `site`, with the kinds `hcloud` and `lan` (owner, 2026-12-23). It gives each node its transport facts (addresses, links, MTU) as the second provider of `node_transport`; the kube services keep reading that one export (D58). The site also owns the gateway, the ranges of other sites and the route of the private pool. | site, kube | none yet; `specs/production-target.md` Q15 |
+| D163 | planned | The site gateway of a cloud cluster is held by a server (owner, 2026-12-23; changes D136 for such a cluster). `floating-ip` picks the holder with the Kubernetes Lease and moves the entry, the routes to other sites and the private pool's route together. While the API does not answer, everything stays where it is. The `peers` lock is only needed for a Robot failover address (D153). | floating-ip, site | none yet; `specs/production-target.md` Q16 |
+| D164 | planned | An admin machine is a roaming leaf of `routed-fabric` to the site gateway (owner, 2026-12-23; D13 and T19 stand). It reaches pods and ClusterIPs on IPv4 and LoadBalancer addresses on both families. Stated limit: no IPv6 pod address of a cloud site. Headscale stays for SSH and deploys. | routed-fabric, kube | none yet; `specs/production-target.md` Q17 |
+| D165 | planned | An entry may be local (owner, 2026-12-23): only the holder's own backends serve it, with no tunnel and no spread. Edge ECMP stays the default. Built only if the probe of 2026-12-23 shows it works. | edge | none yet; the probe of 2026-12-23 |
+| D166 | planned | A cluster names its mesh group itself (owner, 2026-12-23; changes D54, D84). Peers reach the mesh API on a private pool address: routed to one node inside a site (D143), through the gateways between sites, on IPv4 (D152). | kube | none yet; `specs/production-target.md` Q19 |
+| D167 | planned | A provider token is one clan var per component, prompted once (owner, 2026-12-23). A oneshot on the servers writes it as a Secret, as the Hubble certificates are applied. Never in the store. One provider project per cluster stays (D158). | kube | none yet; `specs/production-target.md` Q20 |
+| D168 | planned | A public address is declared once (owner, 2026-12-23; closes R16 of the review of 2026-12-08): the cluster's public pool is derived from the edge entry. The bound of 1024 addresses per family (DP-F5) is for private pools; a public pool may be a whole /64. | edge, kube | none yet; `specs/production-target.md` Q21 |
+| D169 | planned | `netif` on a static cloud server: static addresses from the infra facts on both cards, no DHCP (owner, 2026-12-23). The first deploy is a boot. Only an elastic node reads the metadata service. | netif | none yet; `specs/production-target.md` Q22 |
 
 ## 3. Owner decisions H1 to H23
 
