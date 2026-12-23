@@ -2,12 +2,15 @@
 
 The design of the `site` clan service (D162).
 
-- Status: `planned`. No code. Decisions D129 to D146 and D148 to D169
+- Status: `planned`. No code. Decisions D129 to D146 and D148 to D170
   (`specs/decisions.md`); the reasons are in `specs/native-sites.md`
   and `specs/production-target.md`.
-- A line marked *(proposed)* is this file's choice and not yet the
-  owner's. A line marked *(to prove)* names the suite or field check it
-  waits for.
+- The owner accepted this file's proposals on 2026-12-23 (D170). A
+  line marked *(to prove)* names the suite or field check it waits for.
+- Nothing here is fixed (owner, 2026-12-23): when a probe or a suite
+  shows that a rule cannot work, or that two rules cannot hold
+  together, the rule is replaced by one that works, in a new decision
+  row that names the evidence.
 - Words: `specs/native-sites.md` §2.
 
 ## 1. Model
@@ -23,8 +26,7 @@ The design of the `site` clan service (D162).
 - `site` is the second provider of the `node_transport` export (D58).
   The kube services read that export and nothing else of a site.
 - A machine is a member of at most one site, and of a site or of a
-  fabric as a node's transport, never both *(proposed; until D160
-  removes nodes as fabric leaves)*.
+  fabric as a node's transport, never both.
 
 | | `routed-fabric` (until D160) | `site` |
 | --- | --- | --- |
@@ -43,7 +45,7 @@ The design of the `site` clan service (D162).
 | Node IPv6 | the public address of its routed /64 | the LAN address (ULA or global) |
 | IPv4 pods | a block per node; one network route per node, made by the cloud controller (D154) | a block per node; direct node routes |
 | IPv6 pods | a slice of the node's public /64 (D148) | a block of the cluster's ULA range; hidden behind the node on the way out (D134) |
-| Who gives a node its blocks | the node itself (D148) | the allocator *(proposed)* |
+| Who gives a node its blocks | the node itself (D148) | the allocator |
 | Elastic nodes | yes (D139) | no |
 | MTU | the private link's (1450) for both families | the LAN's |
 | Size | fewer than 100 nodes (D158) | no limit of ours |
@@ -52,8 +54,6 @@ The design of the `site` clan service (D162).
   one node (D160). It needs no route to another node.
 
 ## 3. Roles and settings
-
-*(Proposed, all of §3.)*
 
 | Role | A machine that | Exports |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
 
 ### 4.1 The export
 
-`node_transport`, schema version 2 *(proposed: one new field, `site`)*.
+`node_transport`, schema version 2.
 
 | Field | `hcloud` | `lan` |
 | --- | --- | --- |
@@ -108,19 +108,15 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
   Node, with the kubelet's identity. A second write is refused by the
   API, so the unit only ever sets an empty field.
   - IPv4: block number N of the cluster's range, where N is the host
-    part of the node's address in the node subnet *(proposed;
-    `specs/native-sites.md` §3.2)*. Two nodes of one subnet cannot get
+    part of the node's address in the node subnet. Two nodes of one subnet cannot get
     one block. The node subnet is a /24 at most (eval).
-  - IPv6: one /80 of `site.prefix6` *(proposed: the /80 numbered 1; the
-    /80 numbered 0 holds the node's own address)*.
+  - IPv6: one /80 of `site.prefix6`.
   - A static node takes both from the evaluation. An elastic node
     reads its address and its /64 from the metadata service (D169).
 - The provider id and the kubelet's external mode come with the
   cluster's provider (D154), not with the site.
 
 ## 5. The gateway
-
-*(Proposed in its mechanism; D135, D152, D163 fix the behaviour.)*
 
 - Between sites only IPv4 crosses, through one WireGuard link per pair
   of sites, with eBGP and BFD: `routed-fabric`, whose members are the
@@ -223,11 +219,12 @@ Only a field cycle proves: the cloud controller beside an IPv6 entry in
 
 ## 11. Open
 
+- A second gateway on a `lan` site: one gateway is a stated limit for
+  now (D170). The cluster runs on without it; only traffic to other
+  sites stops.
+
 - The node subnet rule of §4.2 holds 254 nodes per /24. An elastic
   group in a subnet of its own needs a second rule.
-- Whether a `lan` node writes its own blocks too, so both kinds share
-  one mechanism, or keeps the allocator.
-- A second gateway on a `lan` site.
 - How a roaming leaf's address is routed inside a `lan` site whose
   nodes use the ISP's router as their default gateway.
 - Whether `host` needs to be a role, or whether a machine that only
