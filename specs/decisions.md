@@ -26,7 +26,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D169 | Repo-wide decisions | §2 below |
+| D1 to D170 | Repo-wide decisions | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -36,7 +36,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D169
+## 2. Decisions D1 to D170
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -208,6 +208,7 @@ Where each id family lives:
 | D167 | planned | A provider token is one clan var per component, prompted once (owner, 2026-12-23). A oneshot on the servers writes it as a Secret, as the Hubble certificates are applied. Never in the store. One provider project per cluster stays (D158). | kube | none yet; `specs/production-target.md` Q20 |
 | D168 | planned | A public address is declared once (owner, 2026-12-23; closes R16 of the review of 2026-12-08): the cluster's public pool is derived from the edge entry. The bound of 1024 addresses per family (DP-F5) is for private pools; a public pool may be a whole /64. | edge, kube | none yet; `specs/production-target.md` Q21 |
 | D169 | planned | `netif` on a static cloud server: static addresses from the infra facts on both cards, no DHCP (owner, 2026-12-23). The first deploy is a boot. Only an elastic node reads the metadata service. | netif | none yet; `specs/production-target.md` Q22 |
+| D170 | planned | The design of `site` (owner, 2026-12-23; `specs/site.md`). Roles `node`, `host`, `gateway`. An instance sets its kind, its node link, its public link and the network's IPv4 range (the last two for `hcloud`); nothing per machine. A cloud node's IPv4 pod block is the block of the cluster's range numbered by the host part of its private address; its IPv6 block is the /80 numbered 1 of its own /64. A `lan` node's blocks come from the allocator. Routes to other sites: network routes written by `floating-ip` in a cloud site, static routes by IfState on a LAN. Stated limits: one gateway per `lan` site; a cluster on a shared LAN sits on its own VLAN. A cluster names a site or a fabric, never both. The order of build is §10 of that file. Nothing of it is fixed: a rule that a probe or a suite disproves is replaced. | site, kube | none yet; `specs/site.md` §9 |
 
 ## 3. Owner decisions H1 to H23
 
