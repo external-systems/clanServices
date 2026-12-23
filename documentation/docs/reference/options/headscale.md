@@ -15,7 +15,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `advertiseRoutes` | list of string | `[ ]` | Prefixes this machine routes into: a subnet router. The generated policy approves them for nodes of the instance's user. |
 | `authKeyFile` | null or string | `null` | File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once). |
 | `clanNetwork.domain` | null or string | `null` | The MagicDNS domain of the tailnet. null: the instance's server's `baseDomain`; in a client-only instance, no peer is exported. |
-| `clanNetwork.enable` | boolean | `true` | Export this machine as a peer of the instance's clan network (D129): the clan CLI reaches it at its MagicDNS name, `<machine>.<domain>`, before any lower network and before `clan.core.networking.targetHost`. |
+| `clanNetwork.enable` | boolean | `true` | Export this machine as a peer of the instance's clan network (D147): the clan CLI reaches it at its MagicDNS name, `<machine>.<domain>`, before any lower network and before `clan.core.networking.targetHost`. |
 | `clanNetwork.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `22` | SSH port the clan CLI connects to over the tailnet. |
 | `clanNetwork.user` | null or string | `null` | SSH user the clan CLI connects as over the tailnet. null: root. |
 | `forwardTo` | list of string | `[ ]` | Guard groups (lib/guards) the routed traffic may enter: one forward pair tailscale -> group each. Nothing else is forwarded. |
