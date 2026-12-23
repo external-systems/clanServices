@@ -20,6 +20,7 @@ The index. Start here, then read the one file your change touches.
 | `headscale`: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups, the CI tag | `specs/headscale.md` |
 | `attic`: a Nix binary cache behind the tailnet for CI and the fleet | `specs/attic.md` |
 | The production target: what the owner wants before the first production cluster, what it changes, the open questions (a review, 2026-12-23) | `specs/production-target.md` |
+| `site`: the machines that reach each other without a tunnel, the second provider of `node_transport`, the gateway (planned, D162) | `specs/site.md` |
 | Native sites: pods routed without a tunnel inside a site, sites joined at their edge nodes (a proposal; D129 to D139, with field evidence) | `specs/native-sites.md` |
 | Elastic leaves: autoscaled nodes that join the fabric with a token (a proposal, unproven; D105 to D120; replaced for Hetzner Cloud by native sites) | `specs/elastic-leaves.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
