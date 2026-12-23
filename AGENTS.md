@@ -11,14 +11,14 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 ## Where things are
 - `SPEC.md` (repo root): the index. It says which file to read; start there.
 - `specs/data-plane-contract.md`: THE contract. Every promise about packets, guards and network changes is one clause (`DP-…`) with its owner, mechanism, status today (`planned`, `built`, `proven`, `broken`) and proof. It states the target and is ahead of the code. A change to a safety behaviour starts here.
-- `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`nat-gateway`, `router`), `edge-ecmp.md` (`edge`), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
+- `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`router`), `edge-ecmp.md` (`edge`), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
 - `specs/decisions.md`: one row per repo-wide decision (D.., H, K, R) with the current rule and its status. Read the row before changing a decision.
 - `specs/testing.md`: the testing contract (seams, rules, hostile suites and controls, what each suite proves). `specs/use-cases.md`: the owner's six use cases, the fleet shape and the shared words.
 - Not the contract: `specs/elastic-leaves.md` (a proposal: no clause, no code, nothing proven), `specs/part2-plan.md` (the build plan), `specs/review-*.md` (review findings), `specs/evidence/<date>/` (probe reports and raw results: facts only). Old text lives in git; there is no history folder.
 - A service: `services/<name>/`, found through its own `flake-module.nix`; there is no central list.
 - Shared implementations in `lib/`, private and not clan services:
   - `lib/kube-cluster/`: `service.nix` is the ONE implementation of `k3s` and `rke2`; `services/{k3s,rke2}/default.nix` only pass it a distro record. A fix to either service goes in `service.nix` unless it is one of those distro fields.
-  - `lib/gateway/`: `nat-gateway` and `router` (`clanServices.gateway.*`). One translator, one CLAT and one router per machine; the services assert it.
+  - `lib/gateway/`: `router` (`clanServices.gateway.router`). One router per machine; the service asserts it.
   - `lib/guards/`: one NixOS module (`clanServices.guards`): the forward table, the tcx source filter and the guard verifier. A service with a boundary turns it on and declares its link groups and pairs; it never writes a forward table, binds a unit to nftables.service or sets `net.*.conf.all.forwarding` itself (`clanServices.guards.forwarding.*` is the one writer, or two services on one machine do not evaluate).
 - Suites: each service, and `lib/gateway`, registers its suites in its `flake-module.nix` under `clanTests.<suite>` (`vm-test --list`). k3s and rke2 suites that test one contract share a body in `lib/kube-cluster/tests/vm/<suite>.nix`; `services/{k3s,rke2}/tests/vm/` hold thin wrappers, and the body branches on `distro` explicitly.
 - `tests/`: fixtures the suites share. `suite-lib.nix` (the test-script helpers and the verdict kernel) is put at the top of every suite by `flake-parts/clan-tests.nix`: never import it. `contract.nix` holds every verdict id's clause and the controls still owed; `checks.contract` reads it, and a new verdict needs a clause and a control.
@@ -154,7 +154,7 @@ frozen (planned for the 0.1.x release).
 ## Verified upstream facts
 
 Upstream behaviour the specs depend on, each verified by a probe or a
-suite (IfState, Cilium, FRR, dhcpcd, Jool, server-side apply):
+suite (IfState, Cilium, FRR, dhcpcd, server-side apply):
 `documentation/docs/reference/upstream-facts.md`. Read the section of a
 component before changing code that touches it; add a fact there when a
 suite or probe proves one.

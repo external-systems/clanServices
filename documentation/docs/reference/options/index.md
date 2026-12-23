@@ -22,8 +22,6 @@ declarations themselves, so they always match the code.
 | [modes](modes.md) | [`default`](modes.md#role-default) | 2 | Network modes per machine: one network manager per mode, every mode but 'default' a boot-menu specialisation |
 | [monitoring](monitoring.md) | [`server`](monitoring.md#role-server) | 15 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [monitoring](monitoring.md) | [`target`](monitoring.md#role-target) | 0 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
-| [nat-gateway](nat-gateway.md) | [`client`](nat-gateway.md#role-client) | 12 | IPv4 reach for IPv6-only clan machines: Jool NAT64 gateways and a CLAT on every client |
-| [nat-gateway](nat-gateway.md) | [`gateway`](nat-gateway.md#role-gateway) | 16 | IPv4 reach for IPv6-only clan machines: Jool NAT64 gateways and a CLAT on every client |
 | [netif](netif.md) | [`default`](netif.md#role-default) | 57 | Inventory-owned core host networking: multi-link, multi-instance segments rendered with IfState |
 | [remote-builder](remote-builder.md) | [`client`](remote-builder.md#role-client) | 0 | nixbuild.net-style remote nix builders over ssh-ng: an own sshd per instance, per-machine client keys, named trust |
 | [remote-builder](remote-builder.md) | [`server`](remote-builder.md#role-server) | 13 | nixbuild.net-style remote nix builders over ssh-ng: an own sshd per instance, per-machine client keys, named trust |
@@ -31,4 +29,4 @@ declarations themselves, so they always match the code.
 | [rke2](rke2.md) | [`server`](rke2.md#role-server) | 52 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
 | [routed-fabric](routed-fabric.md) | [`leaf`](routed-fabric.md#role-leaf) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
 | [routed-fabric](routed-fabric.md) | [`spine`](routed-fabric.md#role-spine) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
-| [router](router.md) | [`router`](router.md#role-router) | 23 | The edge of a LAN: zones with default deny, NAT44, DHCPv4, router advertisements from the delegated prefix, a resolver per zone |
+| [router](router.md) | [`router`](router.md#role-router) | 22 | The edge of a LAN: zones with default deny, NAT44, DHCPv4, router advertisements from the delegated prefix, a resolver per zone |

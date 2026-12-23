@@ -18,7 +18,6 @@ that names an older version was verified on that version.
 | dhcpcd | 10.5.3 |
 | FRR | 10.7.1 |
 | nftables | 1.1.7 |
-| Jool | 4.1.15 |
 | Cilium | 1.20.5 |
 | k3s | 1.36.7+k3s1 |
 | rke2 | 1.36.7+rke2r1 |
@@ -100,7 +99,7 @@ that names an older version was verified on that version.
   logs "Reloaded FRRouting" and `switch-to-configuration` exits 0. FRR
   keeps the running config, bgpd and every session. A broken FRR config
   deploys green; only the journal shows it. nixpkgs has no build-time
-  check (`k3s-v6only` (its FRR failure phases), `FRR_BAD_RELOAD_OK`); this repo adds one
+  check (`k3s-join` (its FRR failure phases), `FRR_BAD_RELOAD_OK`); this repo adds one
   (`lib/frr-check.nix`).
 - FRR 10.7.1: `vtysh --config_dir DIR --dryrun --inputfile FILE` runs
   in the Nix sandbox and exits non-zero on a line it rejects (2 for an
@@ -111,7 +110,7 @@ that names an older version was verified on that version.
   ConnectRetry timer expires while its DelayOpen timer runs. With
   `timers connect 5` beside `timers delayopen 5` both end together:
   seen in suite logs since 2026-11-18 (`rke2-clustermesh`,
-  `netif-modes`, `k3s-clat`), about one boot in some dozens. watchfrr
+  `netif-modes`), about one boot in some dozens. watchfrr
   starts bgpd again, so most suites passed. This repo renders
   `timers connect 10` on every neighbor with DelayOpen. That guard is
   refuted: 9 aborts in 13 link cuts of 11 to 25 s, 0 without
@@ -122,7 +121,7 @@ that names an older version was verified on that version.
   report, not filed: `specs/upstream-reports/frr-bgpd-delayopen-abort.md`.
 - FRR 10.7.1 graceful restart: with `bgp graceful-restart` on both
   ends, a peer keeps the routes of a bgpd that was killed
-  (`k3s-v6only` (its FRR failure phases)); with `neighbor … bfd
+  (`k3s-join` (its FRR failure phases)); with `neighbor … bfd
   check-control-plane-failure` a peer whose machine died is dropped
   when BFD fails, not after the restart time (`FRR_DEAD_NODE_OK`).
 - FRR 10.7.1 graceful restart is reliable for bgpd alone. `systemctl
@@ -131,12 +130,12 @@ that names an older version was verified on that version.
   one run the leaf dropped the node's routes at once (0.0 s), as for a
   dead node; in the next it kept them stale for over 60 s. Every
   session and route comes back after the restart either way
-  (`k3s-v6only` (its FRR failure phases), `FRR_FULL_RESTART_OK`). A
+  (`k3s-join` (its FRR failure phases), `FRR_FULL_RESTART_OK`). A
   switch to a generation with a changed valid `frr.conf` reloads FRR
   (nixpkgs `reloadIfChanged`): the bgpd PID and every session stay
   (`FRR_DEPLOY_RELOADS_OK`).
 - FRR 10.7.1: watchfrr restarts a bgpd killed by SIGKILL; every
-  session comes back without action (`k3s-v6only` (its FRR failure phases),
+  session comes back without action (`k3s-join` (its FRR failure phases),
   `FRR_BGPD_CRASH_OK`).
 - The bundle (D40, D43): `kubectl apply --server-side` with one field
   manager avoids CSA→SSA field-ownership friction, and an apply of an
@@ -175,8 +174,8 @@ that names an older version was verified on that version.
 - IfState 2.5.1 `ifstatecli apply` runs `mount` for a configuration
   with a network namespace (`FileNotFoundError: 'mount'` without it);
   the NixOS unit puts `/run/wrappers` on its path, and netif's guard
-  carries util-linux for its rollback (`netif-v6only`,
-  `NETIF_V6ONLY_GUARD_OK`).
+  carries util-linux for its rollback (a suite removed by D149;
+  git keeps it).
 - IfState 2.5.1 ignores routes of `proto dhcp` (16) and `proto ra` (9)
   and dynamic addresses by default. `ifstatecli check` prints `ok`,
   `= <value>` or `orphan` for unchanged objects and exits 0 either
@@ -188,14 +187,7 @@ that names an older version was verified on that version.
   `conflicting intervals specified`; with `auto-merge` they load as one
   interval, and an anonymous set merges them by itself. A dynamic set
   takes `ip6 saddr & ffff:ffff:ffff:ffff::` as its key in `update`
-  and in a lookup (`nft -c` in a user namespace, 2026-11-26;
-  `nat-gateway` loads the rules, specs/gateway.md §17).
-- Jool 4.1.15: `jool pool4 display --csv --no-headers` prints
-  `Mark,Protocol,Address,Min port,Max port,Iterations,Iterations fixed`,
-  one line per range; `jool bib display --csv --no-headers` one line per
-  held transport address, so its line count is the ports in use; `jool
-  stats display --all --csv` has `JSTAT_BIB_ENTRIES` and
-  `JSTAT_SESSIONS` (`nat-gateway`, `NAT_GATEWAY_POOL4_OK`).
+  and in a lookup (`nft -c` in a user namespace, 2026-11-26).
 - k3s and RKE2 embedded etcd: by default the metrics port 2381 listens
   on loopback only; a peer that dials a server's node address on 2381
   gets "connection refused" while the server runs. clanServices binds it
@@ -661,11 +653,6 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - Pods of a ClusterMesh peer carry cluster identities, not `world`: a
   policy that denies `world` leaves the mesh working
   (`k3s-clustermesh-nodeport`, removed by D83; git keeps it).
-- On a node with eBPF host routing, an nft input rule `iifname "clat0"
-  ct state established,related accept` followed by a drop of IPv4 keeps
-  the node's own IPv4 through the CLAT and pod egress working; a few
-  packets (8 per node) arrive on `clat0` for no host flow and are
-  dropped without harm (`k3s-clat`, `FINDING O7`).
 
 ### Kubernetes, k3s and rke2 1.37.1
 
@@ -765,92 +752,14 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - `peerUptimeEstablishedEpoch` is "now minus uptime" and moves by one
   second between reads. Compare session epochs with a tolerance.
 
-### Jool 4.1.15
-
-- In netfilter mode Jool translates with
-  `net.ipv4.conf.all.forwarding=0` and
-  `net.ipv6.conf.all.forwarding=0` in its namespace, NAT64 and SIIT
-  (`nat-gateway`, `nat-gateway-hostile`).
-- In Jool's namespace a netfilter base chain at prerouting priority 0
-  sees only packets Jool did not translate; a chain at postrouting sees
-  every translated packet. With both at `policy drop` and accepts for
-  the translator's own sources no legitimate packet is dropped
-  (`nat-gateway`: `guard-leftover` and `guard-leaving` are 0 after every
-  traffic shape).
-- With no instance in a namespace Jool hands every packet back to the
-  kernel (`nat-gateway-hostile` N10, C06).
-- On a full pool4 Jool drops a new flow in silence:
-  `JSTAT_BIB6_NOT_FOUND` counts it, no ICMPv6 error is sent, the packet
-  is not handed back (`nat-gateway-hostile` N16).
-- `jool -i <instance> global update` takes `udp-timeout 0:05:00`,
-  `icmp-timeout 0:01:00`, `address-dependent-filtering true`,
-  `drop-externally-initiated-tcp true`, and can be run at every start.
-- Jool SIIT translates an IPv4 packet whose source has no EAM entry
-  with `pool6` as the prefix of both addresses
-  (`pool6::<source>` to `pool6::<destination>`); the CLAT guard's
-  `leaving` chain stops it (`k3s-clat`, round 65).
-- `ct state != established,related` matches an `established` packet:
-  `!=` with a flag list means "not every flag set". Write the states to
-  match (`ct state new,invalid,untracked`) (`k3s-clat`, round 65).
-- `nft log` inside a network namespace writes to the kernel log only
-  with `net.netfilter.nf_log_all_netns=1` (`k3s-clat`, round 65).
-- On a gateway that is a k3s node (Cilium 1.20.3, eBPF host routing,
-  the uplink and the fabric links Cilium devices), an nft `dnat` at
-  prerouting `dstnat` turns a query to an address inside `pool6`
-  (routed into Jool's namespace) into one for a local listener: UDP and
-  TCP, from another node's host and from its pod; the answer carries
-  the `pool6` address (conntrack undoes the DNAT), and a stopped
-  listener gives "connection refused" at once (probe P4,
-  `nat-gateway-kube`, round 72; now the phase "G33").
-- In every traffic shape of `nat-gateway` (TCP, UDP, ICMP, fragments, a
-  1400 byte hop) Jool sent no ICMPv6 error of its own
-  (`nat64-jool-error` 0). Path MTU discovery works because the path's
-  ICMP errors are translated packets, with a source in `pool6` or pool4.
-- A Jool SIIT instance translates in a namespace that has no IPv4
-  default route; the on-link route to the host's end of the veth is
-  enough (`nat-gateway` CLAT phases, `k3s-clat`).
-- Jool SIIT translates an ICMPv6 admin-prohibited error whose source is
-  outside `pool6` into an IPv4 ICMP error; a pod behind the CLAT gets
-  "No route to host" at once (`k3s-clat`, `CLAT_PRIVATE_REFUSED_OK`).
-- A `pool6` destination that embeds an address of the gateway host
-  itself is translated and delivered to the host's INPUT chain on the
-  veth, not forwarded; an input rule on `jool0` must refuse it
-  (`nat-gateway`, `nat64-host`).
-- In the host namespace Jool takes a packet in PREROUTING (priority
-  -75) and emits the translated one in POSTROUTING: the input, forward
-  and output chains never see it, and a forward policy of drop relays
-  an undeclared source. In a namespace of its own the host's forward
-  chain and conntrack see both sides (`nat-gateway`, the two "G2
-  negative proof" phases).
-- Jool does not translate packets the host itself generates: a CLAT
-  host routes its IPv4 into a namespace (`nat-gateway`, CLAT phases).
-- Jool refuses a `pool4` port range that overlaps the namespace's
-  ephemeral ports (`ip_local_port_range`). `jool instance add` fails
-  when the instance exists. A NAT64 instance's `pool6` cannot be
-  updated, only replaced; a SIIT instance takes
-  `jool_siit global update pool6` live (`nat-gateway`,
-  `NAT_GATEWAY_RECONCILE_OK`).
-- Jool SIIT drops fragmented ICMP (RFC 7915): an echo over 1232 bytes
-  of payload through a CLAT gets no answer, because the gateway
-  fragments the reply at `lowest-ipv6-mtu` 1280. TCP and UDP fragments
-  pass (`nat-gateway`, the traffic shapes phase).
-- A NAT64 gateway that returns after a reboot has no state: Jool drops
-  the packets of an old flow without a reset, so the flow stalls
-  (`nat-gateway-failover`).
-- The nixpkgs module `networking.jool` creates instances in the host
-  namespace only.
-
 ### nftables
 
-- `ip6 daddr & ::ffff:ffff @set` (bitwise AND, then a lookup in an
-  interval set of `ipv6_addr`) loads and matches the embedded IPv4
-  address of an RFC 6052 /96 (`nat-gateway-hostile` N05, C01).
 - Rulesets are per network namespace: a restart of `nftables.service`
-  leaves a namespace's tables byte-equal (`nat-gateway`,
-  `NAT_GATEWAY_GUARD_RESTARTS_OK`).
+  leaves a namespace's tables byte-equal (a suite removed by D149; git
+  keeps it).
 - A veth end in a quiet namespace receives multicast link chatter after
   boot (13 to 19 packets). `meta pkttype != host` matches it
-  (`nat-gateway`).
+  (a suite removed by D149; git keeps it).
 - In one flood all echo requests are one conntrack flow: a rate limit
   behind `ct state established accept` never applies (`router`
   R20).
@@ -872,16 +781,12 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
   underlay.
 - A forward chain at priority -10 in an `inet` table judges a fragmented
   IPv6 datagram as one reassembled packet when conntrack is loaded: 3000
-  bytes in fragments move a counter by one (`nat-gateway-hostile` N15).
-- Unsolicited IPv4 to a masqueraded address is not forwarded towards the
-  masqueraded link: conntrack has no flow for it, so it never reaches a
-  forward rule for `jool0` (`nat-gateway-hostile` N14;
-  `nat64-unsolicited4` stays 0).
+  bytes in fragments move a counter by one (a suite removed by D149; git
+  keeps it).
 - The NixOS firewall's `forward-allow` chain accepts every ICMPv6 type
   before a rule in `extraForwardRules`: an allowlist there lets an
-  undeclared source ping through a translator. It belongs in a table
-  of its own, ahead of the firewall (`nat-gateway`, "G2 negative
-  proof").
+  undeclared source ping through. It belongs in a table of its own,
+  ahead of the firewall (a suite removed by D149; git keeps it).
 - nftables 1.1.7: `dnat ip6 prefix to ip6 daddr map { <a>/64 : <b>/64 }`
   rewrites a prefix and keeps the host part, statefully. A named map in
   that statement is a syntax error, so the rule is replaced as a whole
@@ -895,14 +800,12 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - The built-in default `clear_tc: true` applies to declared interfaces
   too: a reapply sets the root qdisc of a declared link without a `tc`
   block back to the kernel's. With Cilium's bandwidth manager on, a
-  fabric link's `fq` became `noqueue` (`nat-gateway-kube`, full run of
-  2026-12-05). The first matching `parameters.defaults` entry wins, so a
+  fabric link's `fq` became `noqueue` (full run of 2026-12-05). The first matching `parameters.defaults` entry wins, so a
   default with `clear_tc: false` for those links keeps it (netif N6).
 
 - Routes with `type = "unreachable"` apply in the main table and in
   `namespaces.<ns>.routing.routes`; the metric key is `preference`; a
-  reapply is a no-op (`nat-gateway`, `NAT_GATEWAY_IFSTATE_OK`;
-  `k3s-data-plane`).
+  reapply is a no-op (`k3s-data-plane`).
 - A per-interface `sysctl.ipv4` takes `accept_redirects`,
   `secure_redirects`, `send_redirects`, `accept_source_route`,
   `arp_ignore`, `arp_announce`; `sysctl.ipv6` takes `accept_redirects`,
@@ -941,8 +844,8 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 
 ### Linux 6.18, systemd, udev
 
-- With `net.ipv6.conf.all.forwarding=1` (a CLAT) a host forwards IPv6
-  between all its links (`nat-gateway-hostile` C08, negative proof).
+- With `net.ipv6.conf.all.forwarding=1` a host forwards IPv6 between
+  all its links (a suite removed by D149; git keeps it).
 - With `arp_ignore = 0` a host answers ARP on its LAN NIC for an address
   of a dummy link; `arp_ignore = 1` stops that and keeps the NIC's own
   address answering (`hostile-fabric` F20).
@@ -1079,8 +982,8 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 ### CoreRAD 1.4.0, CoreDNS 1.14.7, kea 3.2.1
 
 - CoreRAD with `prefix = "::/64"` advertises every /64 on the link, also
-  one that arrives after it started. RDNSS, DNSSL and PREF64 reach the
-  client (`router`, `ROUTER_RA_OK`).
+  one that arrives after it started. RDNSS and DNSSL reach the client
+  (`router`, `ROUTER_RA_OK`).
 - CoreRAD exits at start when its DNS server address is the wildcard
   `::` and the link's address is still tentative: name the address.
 - Stopping CoreRAD sends a final advertisement with a zero lifetime:
@@ -1093,9 +996,7 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - Six restarts of CoreRAD in 10 s hit systemd's start limit and leave
   it down: the unit needs `StartLimitIntervalSec=0` (`router`).
 - CoreDNS `hosts` keeps the records of a file that was deleted. A
-  listener that must stop answering is stopped as a unit: the beacon
-  is `BindsTo` its health check (first seen on the removed
-  `gateway-nat64` fixture).
+  listener that must stop answering is stopped as a unit.
 - kea DHCPv6, on a renew after its pool changed, sends the old prefix
   with both lifetimes 0 (`router`, the renew phase).
 
@@ -1245,31 +1146,3 @@ fabric and the IfState base existed. Each one is still relied on.
   to imminent node shutdown") until the pod garbage collector takes it.
   `cilium status` reports the old operator pod as an error until then
   (suite `k3s-modes`, the full run of part 2).
-
-## Read in the sources for review 2026-12-08 (no suite yet)
-
-Facts the G43 design (`specs/gateway.md`) rests on, read in the pinned
-sources. `nat-gateway-hostile` N21 and `nat-gateway` (the pool4 phase)
-are the suites that will prove them.
-
-- Jool 4.1.15 (`src/common/constants.h`): `tcp-est-timeout` defaults to
-  2 h, `tcp-trans-timeout` to 4 min, `udp-timeout` to 5 min,
-  `icmp-timeout` to 1 min. When an established session times out Jool
-  probes it and moves it to the transitory timer
-  (`src/mod/common/db/bib/db.c`, `handle_probe`): an idle TCP mapping
-  lives established + transitory.
-- Jool 4.1.15: `JSTAT_BIB_ENTRIES` and `JSTAT_SESSIONS` are counters of
-  the whole instance, every protocol together, kept up to date on every
-  insert and removal (`db.c`). `jool stats display --all --csv
-  --no-headers` prints them as `NAME,value`.
-- nftables 1.1.7 (`src/rule.c`): a `ct timeout` object has a policy for
-  TCP and UDP only. ICMP and ICMPv6 entries keep the sysctls
-  `nf_conntrack_icmp_timeout` and `nf_conntrack_icmpv6_timeout`.
-- nftables 1.1.7 accepts `ct state new add @set { ip6 saddr &
-  ffff:ffff:ffff:ffff:: ct count over N } counter drop` on a set with
-  `flags dynamic` and no timeout, and `ct timeout set "<name>"` in a
-  forward chain (checked with `nft -c` in a user namespace).
-- The `net.netfilter.nf_conntrack_*` sysctl keys exist only once
-  `nf_conntrack` is loaded; `systemd-sysctl.service` runs after
-  `systemd-modules-load.service`, so a module in `boot.kernelModules`
-  gets its keys set at boot.

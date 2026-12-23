@@ -36,10 +36,9 @@
           ];
         }
         {
-          "Router and NAT gateway" = [
+          Router = [
             {Overview = "gateway/index.md";}
             {"Home and on-prem router" = "gateway/router.md";}
-            {"Cloud NAT gateway" = "gateway/nat-gateway.md";}
             {"Exposing services" = "gateway/exposure.md";}
           ];
         }

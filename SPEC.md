@@ -11,7 +11,7 @@ The index. Start here, then read the one file your change touches.
 | k3s and rke2: options, Cilium, pools, ClusterMesh, PKI, the bundle and its writer, the guards | `specs/kube.md` |
 | The routed spine/leaf WireGuard fabric, FRR, BFD, the fabric guard | `specs/routed-fabric.md` |
 | Host links, addresses, routes, DNS, modes, the network transaction | `specs/netif.md` |
-| `router` and `nat-gateway`: zones, NAT44, NAT64, CLAT | `specs/gateway.md` |
+| `router`: zones, one WAN, NAT44, DHCPv4, router advertisements, prefix delegation | `specs/gateway.md` |
 | `edge`: public entry addresses by edge ECMP, borders and backends | `specs/edge-ecmp.md` |
 | `floating-ip`: the decider and the providers of a floating address | `specs/floating-ip.md` |
 | `monitoring` and the host services kube and the fabric render | `specs/host-services.md` |
@@ -67,7 +67,7 @@ whose bootstrap and data plane are a contract that can be checked.
 Requirements that pull on each other:
 
 - several clusters with coherent identities and CIDRs;
-- dual-stack inside, whatever the underlay has;
+- dual-stack inside, on a dual-stack underlay (D149);
 - encrypted flat layer-3 reach across the Internet and NAT;
 - bare-metal load balancing, which is three things: allocation,
   delivery, datapath;
@@ -93,7 +93,7 @@ no cloud. What a cloud adds is off unless a cluster names its provider
 | `modes` | Network modes per machine | `specs/netif.md` |
 | `routed-fabric` | The flat layer-3 fabric: one WireGuard link per adjacency, FRR, BFD, the fabric guard | `specs/routed-fabric.md` |
 | `k3s`, `rke2` | Distro bootstrap and the Cilium data plane; one implementation in `lib/kube-cluster/` | `specs/kube.md` |
-| `router`, `nat-gateway` | The edge of a LAN; IPv4 reach for IPv6-only machines | `specs/gateway.md` |
+| `router` | The edge of a LAN | `specs/gateway.md` |
 | `edge` | Public entry addresses: borders spread them by ECMP over a cluster's backends | `specs/edge-ecmp.md` |
 | `floating-ip` | Moves a provider's floating address to a healthy border | `specs/floating-ip.md` |
 | `monitoring` | Metrics server and targets; the `host_service` export | `specs/host-services.md` |
@@ -139,9 +139,9 @@ they differ from the contract, the contract wins.
 ### 3.1 Bootstrap contract: the cluster exists and is reachable
 
 - Distro install and join for rke2 and k3s; mixed distros in one
-  fleet; one cluster per node (D16). [proven: `<distro>-v6only`, `<distro>-ha`]
+  fleet; one cluster per node (D16). [proven: `<distro>-join`, `<distro>-ha`]
 - Cluster PKI in clan vars: CAs, join tokens with the CA pin, the admin
-  kubeconfig. [proven: `<distro>-v6only`, `<distro>-hostile`]
+  kubeconfig. [proven: `<distro>-join`, `<distro>-hostile`]
 - HAProxy on every node in front of the API servers; the join URL
   points at it. [proven: `<distro>-ha`]
 - The bootstrap bundle: Cilium, the clan CoreDNS (D46), pools,
@@ -161,7 +161,7 @@ they differ from the contract, the contract wins.
 - The admin kubeconfig is a revocable user bound to `cluster-admin`,
   never `system:masters` (B12). [built]
 - `planned`: RKE2 CIS by default (D25; opt-in today, booted by
-  `rke2-v6only`); mirror Services and a read-only credential (D30,
+  `rke2-join`); mirror Services and a read-only credential (D30,
   D38); the upstream `kubernetes` distro (D23). Out of scope: the
   control domain (D43) and a `cloudController` option.
 
@@ -190,8 +190,8 @@ they differ from the contract, the contract wins.
   inside; a pod refuses the outside unless labelled
   `clan.lol/outside=allow`; a Service front answers its source ranges
   only. [proven: `<distro>-hostile`]
-- IPv6-only underlays work; clusters stay dual-stack inside (D67).
-  [proven: `<distro>-v6only`, `<distro>-clat`]
+- Every machine is dual-stack: an IPv4 and an IPv6 address on its
+  underlay; no NAT64, no CLAT (D149). [proven: `<distro>-join`]
 - Public entry addresses spread by ECMP over borders to every backend
   (`edge`, `specs/edge-ecmp.md`). [built; suite `<distro>-edge`]
 - No Gateway, no Ingress, no proxy in the contract. Member-facing DNS
@@ -263,7 +263,7 @@ brackets. Area files hold the detail.
     [admin: built; read-only: planned]
 16. CNCF posture for clan-rendered in-cluster parts (D24). RKE2 CIS by
     default (D25). [posture: built; CIS default: planned, opt-in today,
-    booted by `rke2-v6only`]
+    booted by `rke2-join`]
 17. Every static link, address and route is inventory-owned through
     `netif`. Every fabric ACL and BGP filter comes from one route
     policy. No default route or unapproved prefix leaks (D47, D51,
@@ -280,7 +280,7 @@ brackets. Area files hold the detail.
 21. WireGuard MTU is the underlay MTU minus 80 with a 1280 floor (one
     budget for both families, R28);
     netif's `pathMtu` wins over the link `mtu` (N17). The pod MTU is 16
-    under the smallest link. [proven: `<distro>-v6only`; nix-unit
+    under the smallest link. [proven: `<distro>-join`; nix-unit
     `test_netifPathMtuPreferred`]
 22. `clan.networkFacts` is versioned (1), non-secret, deep-evaluable
     and equal in meaning to the rendered configuration (D57). [built]
@@ -325,7 +325,8 @@ Not supported in the network design:
 - iBGP, route reflectors, route servers.
 - More than one routed-fabric membership per machine.
 - Legacy iptables or kube-proxy rules (D55); servicelb in any mode (D42).
-- Single-stack internals.
+- Single-stack internals; NAT64, CLAT and machines without an IPv4
+  address (D149).
 - mycelium, yggdrasil or the official wireguard service as dependencies
   or underlays.
 - Pod or ClusterIP routes to non-Kubernetes hosts by default

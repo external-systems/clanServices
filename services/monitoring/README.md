@@ -151,8 +151,7 @@ Pods never reach Prometheus. They write to the push port, 9201:
 
 `defaultRules` (on) loads a minimal rule set: a target down, a BGP
 session down, a guard lockdown, a source filter missing, Cilium drift
-(`CILIUM DRIFT` in a node's journal), a NAT64 gateway that withdrew
-its beacon, and a stale probe. Every target runs the clan state probe
+(`CILIUM DRIFT` in a node's journal) and a stale probe. Every target runs the clan state probe
 every 30 s; the node exporter serves what it saw (`clan_*` series).
 
 One receiver, a webhook:

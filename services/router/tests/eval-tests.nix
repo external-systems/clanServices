@@ -334,12 +334,6 @@ in {
       home = ["enp2s0"];
     };
   };
-  # O7 (specs/gateway.md): the router's links are forward
-  # links, judged by its own table, on a router that is a CLAT host too
-  test_forwardLinks = {
-    expr = lib.sort lib.lessThan base.clan.networkFacts.forwardLinks;
-    expected = ["enp1s0" "enp2s0" "enp3s0" "enp4s0"];
-  };
   # G32: no zone with `fabric = true`: no flow between a zone and the
   # unzoned links in either direction, no translation, nothing inside
   test_fabricDefaultOff = {

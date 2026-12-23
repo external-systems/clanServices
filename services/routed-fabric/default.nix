@@ -1893,10 +1893,6 @@
           _networkFacts = {
             schemaVersion = 1;
             forwarding = lib.mkIf forwarding true;
-            # O7: forwarding over the fabric's links
-            # is judged by the guard table `inet routed-fabric-<instance>`;
-            # a CLAT host leaves these links to it
-            forwardLinks = linkNames;
             node.name = machine.name;
             allocationPools."routed-fabric/${instanceName}" = allocationPools;
             fabric.${instanceName} = {
@@ -1975,7 +1971,7 @@
             groups = {
               fabric = interfaceNames;
               # links whose owner declared them inside the fabric (a
-              # router's fabric zone, a translator's link): their hosts
+              # router's fabric zone): their hosts
               # cross the fabric through this member
               inside = declaredInside;
             };
@@ -2046,7 +2042,7 @@
               '')
               interfaceNames;
             # rendered only when another service filters forwarding (a
-            # NAT64 gateway on a spine): transit between fabric links
+            # router on a spine): transit between fabric links
             extraForwardRules = lib.optionalString (forwarding && interfaceNames != []) ''
               iifname ${quoted interfaceNames} oifname ${quoted interfaceNames} accept comment "routed-fabric transit"
             '';

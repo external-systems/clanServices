@@ -97,8 +97,7 @@ design is frozen for the 0.1.x release.
   on the lines after its `with`. The kernel does not fail a partial run
   on what a skipped phase holds (no verdict, a verdict whose control is
   in a skipped phase); a gap, a failed fact or a dead control still
-  fails. The gateway suites' `phases` argument (`nat-gateway`,
-  `-failover`, `-hostile`) is a different thing: it picks the suite.
+  fails.
 - **Soft checks.** Checks that do not depend on each other collect their
   failures and fail once at the end, so one run shows every broken
   check: `with soft_checks("label") as check:` then
@@ -208,16 +207,16 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 
 - **Every suite is native** (D72): every cluster suite runs on
   `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
-  `v6only` the join cluster (a spine and a leaf) on an IPv6-only netif
-  underlay with two machine classes (the former `join` and `join-netif`
-  folded in), `ha` and `decider` two spines and a leaf (`ha`: the
+  `join` the join cluster (a spine and a leaf) on a dual-stack netif
+  underlay with two machine classes (the former `join-netif` folded
+  in), `ha` and `decider` two spines and a leaf (`ha`: the
   dead manager is a spine, then the writer is lost and another server
   restores deleted guards; `decider`: the state beacon, the init decider
   and a real rejoin). `data-plane` also runs on a netif underlay (the
-  former `data-plane-netif`). `rke2-v6only` runs `profile = "cis"`
-  and its CIS phases (`RKE2_CIS_OK`; the former `rke2-v6only` (CIS profile)).
-- **FRR failure** (the last phases of `k3s-v6only`,
-  `K3S_FRR_FAILURE_OK`; the former `k3s-v6only` (its FRR phases)): on the join
+  former `data-plane-netif`). `rke2-join` runs `profile = "cis"`
+  and its CIS phases (`RKE2_CIS_OK`; the former `rke2-cis`).
+- **FRR failure** (the last phases of `k3s-join`,
+  `K3S_FRR_FAILURE_OK`; the former `k3s-frr-failure`): on the join
   cluster, the spine's bgpd gets SIGKILL; watchfrr restarts
   it, every BGP session (fabric and Cilium) comes back, the leaf's
   routes to the spine's pod /24 and /64 return, and pod pings recover
@@ -336,7 +335,7 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   exports and functional renders, and dynamic-state labeling (nix-unit).
   Planned: a consumer-owned nix-topology wrapper build producing SVGs
   without a nix-topology dependency in clanServices.
-- RKE2 CIS (`rke2-v6only`) and the PKI sync (`rke2-single`).
+- RKE2 CIS (`rke2-join`) and the PKI sync (`rke2-single`).
 - Planned, no suite yet: PKI rotation, a fake CCM, the GitOps SSA no-op
   handoff, control-domain and read-only credential
   behaviour, MCS-API and the upstream `kubernetes` distro.

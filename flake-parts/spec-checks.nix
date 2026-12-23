@@ -20,7 +20,6 @@
         "dhcpcd" = orgPkgs.dhcpcd_latest.version;
         "FRR" = orgPkgs.frr.version;
         "nftables" = orgPkgs.nftables.version;
-        "Jool" = orgPkgs.linuxPackages.jool.version;
         "Cilium" = inputs.org-pkgs.lib.cilium.default;
         # the minor the services run by default (R10)
         "k3s" = orgPkgs."k3s_${minor}".version;
@@ -84,30 +83,5 @@
         done
         touch $out
       '';
-
-    # Jool is an out-of-tree kernel module and the only translator of
-    # the NAT64 gateways and the CLATs (specs/gateway.md G2, G23). This
-    # fails at evaluation when nixpkgs marks it broken or unavailable
-    # for a kernel the fleet may run; the `nat-gateway` suite proves it
-    # loads and translates.
-    checks.jool-available = let
-      kernels = {
-        default = pkgs.linuxPackages;
-        latest = pkgs.linuxPackages_latest;
-      };
-      unusable = lib.filterAttrs (_: kernel: kernel.jool.meta.broken || !(lib.meta.availableOn pkgs.stdenv.hostPlatform kernel.jool)) kernels;
-    in
-      if unusable != {}
-      then throw "Jool is broken or unavailable for the kernel packages: ${lib.concatStringsSep ", " (builtins.attrNames unusable)}"
-      else
-        pkgs.runCommand "jool-available" {
-          # Build inputs, so the module really builds (or is in a cache)
-          # for every kernel, not only "is not marked broken" (DP-T6).
-          modules = lib.mapAttrsToList (_: kernel: kernel.jool) kernels;
-          versions = lib.concatStringsSep "\n" (lib.mapAttrsToList (name: kernel: "${name}: kernel ${kernel.kernel.version}, jool ${kernel.jool.version}") kernels);
-        } ''
-          echo "$versions"
-          touch $out
-        '';
   };
 }

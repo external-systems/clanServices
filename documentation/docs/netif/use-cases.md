@@ -18,8 +18,6 @@ machine. No real machine runs netif yet.
 | U10 | **One machine, several roles** | modes that differ in kind: a server in one, a gamescope box in another | proven in VMs |
 | U11 | **VM tests in other repos** | a fixture other repos can import | planned |
 | U12 | **Gaming desktop** | default boot: KDE with NetworkManager on a static wired LAN, no Wi-Fi. `developer` mode: IfState, the same link, Tailscale, a fabric leaf | proven in VMs |
-| U13 | **IPv6-only cloud machine** | one public IPv6 link, no IPv4 on any NIC; reaches IPv4 through the [NAT gateway](../gateway/nat-gateway.md) | proven in VMs (netif's part) |
-| U14 | **Cloud gateway** | as U6, with a public IPv4; carries the NAT gateway role | proven in VMs |
 | U17 | **A public address for a Kubernetes Service at home** | one subnet of the ISP's block kept free of links. See [Exposing services](../gateway/exposure.md) | the router keeps that subnet itself; netif's own option is planned |
 | U19 | **Mixed Hetzner cluster** | Robot bare-metal machines and Cloud VMs in one Kubernetes cluster. No cloud controller; the Hetzner CSI driver runs on the Cloud VMs only | planned |
 | U20 | **Mixed on-prem cluster** | bare-metal machines and Proxmox VMs in one Kubernetes cluster, no cloud controller | planned: the parts are proven, the mix has no suite |
@@ -46,7 +44,6 @@ machine. No real machine runs netif yet.
 | | the ISP gateway's MAC on the WAN, a VLAN 0 WAN | `gateway-wan` | |
 | | NAT, DHCP server, advertisements | `router` (the [router service](../gateway/router.md)) | |
 | **Cloud VMs** | DHCP and static addresses, two NICs, NICs by slot, a `/32` lease | `netif-dhcp`, `netif`, `netif-transaction` | a run on a real cloud |
-| **IPv6-only machine** | boot, apply, reboot, the guard over IPv6 | `netif-v6only` | |
 | **Any machine** | a hostile host on the LAN gains nothing | `netif-hostile` | the same in a NetworkManager mode |
 
 kamrui-h1's `developer` and `kubernetes` modes use IfState, not
@@ -91,4 +88,4 @@ a disk is added.
 
 **Machines behind a gateway.** For netif this is one static default
 gateway, often on-link (`gateway.onLink = true`). The machine doing the
-NAT runs the [NAT gateway](../gateway/nat-gateway.md) service.
+NAT runs the [router](../gateway/router.md) service.

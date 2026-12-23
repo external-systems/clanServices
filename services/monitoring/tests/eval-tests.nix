@@ -189,7 +189,7 @@ in {
     };
   };
 
-  # Both families: pods of an IPv6-only cluster push over IPv6.
+  # Both families: the listeners answer on the IPv6 fabric address too.
   test_listenersV6 = {
     expr = {
       prometheus = lib.elem "--web.listen-address=[fd00:77::3]:9090" base.mon.services.prometheus.extraFlags;

@@ -41,7 +41,7 @@ kube = import ../../lib/kube-cluster { inherit lib; };
 | `bgp.mkBgpResources` | The Cilium BGP v2 resources: one cluster config and one `::1` peer per node, the advertisements (D13 opt-ins). |
 | `transport.resolve` | Validates one member's `node_transport` export and derives the Cilium facts (interfaces, MTU, direct-routing device). |
 | `mesh` | ClusterMesh placement, the internal VIP, peers, cert SANs and the secrets (D60, D83). |
-| `devices` | The CLAT and IPv6-only underlay links in Cilium `devices` (D71). |
+| `devices` | The default-route link and a router's WAN in Cilium `devices` (D71). |
 | `hostServices` | The `host_service` exports of one cluster (`specs/host-services.md`). |
 | `render.mkCiliumValues` / `render.resolveCidrs` | The Cilium profile tree; the resolved dual-stack CIDRs and the cluster DNS address. |
 | `render.mkBundle` | The kubenix bootstrap bundle (D26, D40): the committed Cilium manifest (parsed by `yaml.nix`, no IFD), the pod and LB pools, the BGP resources, the clan CoreDNS (its Corefile imports nothing; `coredns.rewrites` folds into it), the guard policies; post-merge invariants are checked. |

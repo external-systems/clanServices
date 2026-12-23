@@ -13,7 +13,7 @@ comes from the private library.
   is opt-in (`null` or `"cis"`, cluster-level); it maps to the nixpkgs
   `cisHardening`: protect-kernel-defaults, etcd user/group, CIS sysctls,
   the profile's default NetworkPolicies. Pod Security stays the clan
-  file (`baseline`). The suite `rke2-v6only` runs it.
+  file (`baseline`). The suite `rke2-join` runs it.
 - **Distro-layer exception to the CNCF posture (D24).** rke2 is
   SUSE/Rancher-owned; k3s and the upstream `kubernetes` distro are the
   fully-CNCF paths.
@@ -51,9 +51,9 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 ## Status
 
-Proven by the suites `rke2-single`, `-v6only`, `-ha`, `-decider`,
-`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade`, `-clat` and
-`-clustermesh-selective`, with the CIS profile in `rke2-v6only`: bootstrap, `leaf`/`spine`
+Proven by the suites `rke2-single`, `-join`, `-ha`, `-decider`,
+`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade` and
+`-clustermesh-selective`, with the CIS profile in `rke2-join`: bootstrap, `leaf`/`spine`
 transport, the generic `node_transport` profile, full and selective
 ClusterMesh, placement and the internal VIP. `vm-test --list` prints
 every suite. Built: read-only `clan.networkFacts` (schemaVersion 1).

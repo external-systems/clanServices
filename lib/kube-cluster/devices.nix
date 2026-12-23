@@ -1,4 +1,4 @@
-# SPEC.md D71 (specs/gateway.md §14.2): the Cilium `devices` beyond the
+# SPEC.md D71: the Cilium `devices` beyond the
 # transport's links, rendered from facts, never hand-set.
 #
 # Per member machine:
@@ -8,23 +8,16 @@
 #     packets leave with the pod's address, and the answers come back
 #     another way or not at all (specs/gateway.md §16.4, `router-kube`).
 #     Never a VPN zone's link;
-#   - the CLAT link, when the machine is a `nat-gateway` client (G5);
-#   - the underlay links of that client's uplink zone that carry no
-#     IPv4 (no static IPv4 address, no DHCPv4): pod IPv6 leaves only
-#     through a `devices` link (§13.2 point 10);
-#   - every link of a `nat-gateway` gateway's uplink zone: its public
-#     IPv4 is there, and pod IPv4 is masqueraded only on a `devices`
-#     link (specs/gateway.md §14.5 point 5);
 #   - the WAN link of a `router`: the same reason, for a router that is
 #     a node (specs/gateway.md G25).
-# Names come from the machines' netif and nat_gateway exports, whatever
+# Names come from the machines' netif and router exports, whatever
 # the kernel calls a link. `devices` is one cluster-wide Helm value: it
 # is the union over the members, as the transport's links already are.
 # Cilium skips a named link that a node lacks (proven by the transport
-# links, which differ per node, and by `<distro>-clat`).
+# links, which differ per node).
 #
 # Never a VPN link: a netif link in a zone named in `vpnZones`, or a
-# name that starts with a known VPN prefix, is refused (§14.2).
+# name that starts with a known VPN prefix, is refused.
 {lib}: let
   cidr = import ./cidr.nix {inherit lib;};
   vpnPrefixes = ["tailscale" "wt" "nb-" "zt" "tun"];
@@ -35,15 +28,8 @@
       clanLib.selectExports (scope: scope.serviceName == service && scope.machineName == machineName) exports
     );
 
-  hasIpv4 = link:
-    (link.dhcp4 or false) || lib.any (address: !(lib.hasInfix ":" address)) (link.addresses or []);
-
   # One member's extra devices, with where each came from.
   memberDevices = clanLib: exports: machineName: let
-    natGateway = exportsOf clanLib exports "nat-gateway" machineName;
-    clients = builtins.filter (value: (value.nat_gateway.clat.interface or null) != null) natGateway;
-    # a gateway exports its uplink zone and no CLAT
-    gateways = builtins.filter (value: (value.nat_gateway.clat.interface or null) == null && (value.nat_gateway.uplinkZone or null) != null) natGateway;
     routers = builtins.filter (value: (value.router.wanZone or null) != null) (exportsOf clanLib exports "router" machineName);
     netifLinks = lib.concatMap (value: builtins.attrValues (value.netif.links or {})) (
       exportsOf clanLib exports "netif" machineName
@@ -59,21 +45,6 @@
     lib.concatMap (value: value.edge.ciliumLinks or []) edges
     ++ lib.subtractLists edgeUplinks (
       defaults
-      ++ lib.concatMap (
-        client: let
-          zone = client.nat_gateway.uplinkZone or null;
-          underlay = builtins.filter (link: zone != null && (link.zone or null) == zone && !(hasIpv4 link) && (link.interface or null) != null) netifLinks;
-        in
-          [client.nat_gateway.clat.interface] ++ map (link: link.interface) underlay
-      )
-      clients
-      ++ lib.concatMap (
-        gateway: let
-          zone = gateway.nat_gateway.uplinkZone or null;
-        in
-          map (link: link.interface) (builtins.filter (link: zone != null && (link.zone or null) == zone && (link.interface or null) != null) netifLinks)
-      )
-      gateways
       # the WAN, and the links of the zones with `fabric = true`
       # (DP-K23): Cilium serves a LoadBalancer address only for traffic
       # that enters on one of its devices, so without them a guest of

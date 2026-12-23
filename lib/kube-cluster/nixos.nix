@@ -33,7 +33,7 @@
   #                agent stayed schedulable for the pods that tolerate
   #                `not-ready` (Cilium's operator, which must, for the
   #                bootstrap): the kubelet refused each one and about 78
-  #                Failed pods stayed behind per reboot (rke2-v6only,
+  #                Failed pods stayed behind per reboot (rke2-join,
   #                VM runs 2026-12-09).
   # A restart of FRR alone moves traffic by `fabric-drain` and touches
   # none of this.

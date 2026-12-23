@@ -160,8 +160,7 @@ at the registry. Nothing here writes them.
 ## Metrics
 
 Planned. Today CoreDNS and corerad on a router answer on localhost only
-(`[::1]:9153`, `[::1]:9430`), and a gateway's health check writes its
-state to `/run/nat64-gateway/health.json`. The plan:
+(`[::1]:9153`, `[::1]:9430`). The plan:
 
 Each service can expose Prometheus metrics. Prometheus and Grafana run
 in a cluster and are managed by your GitOps repo.
@@ -179,7 +178,7 @@ in a cluster and are managed by your GitOps repo.
 | CoreDNS, corerad | built in |
 | kea, FRR | existing exporters |
 | links, connection tracking | node exporter |
-| firewall counters, Jool | a small collector |
+| firewall counters | a small collector |
 
 Flow records, firewall drop logs and packet capture are logs, not
 metrics. They are a later step: logs first, an intrusion detector on

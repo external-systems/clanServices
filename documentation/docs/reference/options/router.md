@@ -16,7 +16,6 @@ Roles: `router`.
 | `dns.tlsServerName` | string | `"cloudflare-dns.com"` | The TLS name of the `tls://` upstreams. |
 | `dns.upstream` | list of string | `[ "tls://1.1.1.1" "tls://1.0.0.1" "tls://2606:4700:4700::1111" ]` | Upstream resolvers. `tls://` ones are reached over TLS (G14). |
 | `domain` | null or string | `null` | The search domain: DHCPv4 option 119 and DNSSL. |
-| `pref64` | null or string | `null` | A NAT64 prefix to advertise (PREF64). Only the advertisement: IPv6-mostly is frozen (G9). |
 | `servicePrefix.expose` | list of (submodule) | `[ ]` | Pinholes from the WAN into the service /64 (invariant 7). Empty: none. |
 | `servicePrefix.expose.*.address` | string | **required** | A stable address of the service /64. |
 | `servicePrefix.expose.*.ports` | list of 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `[ ]` | The ports of `address` the WAN may reach. |

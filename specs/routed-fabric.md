@@ -236,7 +236,7 @@ Status: `proven` by `hostile-fabric`. Decisions D73, D75.
 
 ## 6. Routing
 
-Status: `proven` by `routed-fabric`, `k3s-v6only` (its FRR phases),
+Status: `proven` by `routed-fabric`, `k3s-join` (its FRR phases),
 `<distro>-data-plane`; build-time check `checks.frr-conf`.
 
 - Every member runs FRR 10.7+: bgpd, bfdd, Zebra. One integrated
@@ -437,8 +437,7 @@ Three facts are contracts between services. A setter writes
 
 | Fact | Set by | Read by |
 | --- | --- | --- |
-| `fabricInside` | the CLAT and NAT64 links; a router zone with `fabric = true` | the fabric guard (§5.2), the kube guard |
-| `forwardLinks` | k3s and rke2, routed-fabric, the router | the CLAT host's table `inet clat` |
+| `fabricInside` | a router zone with `fabric = true` | the fabric guard (§5.2), the kube guard |
 | `forwarding` | spines, edge borders, a Docker daemon with IPv6 | netif (`accept_ra = 2` on RA links) |
 
 ## 11. Eval assertions
@@ -481,7 +480,7 @@ Status: `built` (nix-unit). Eval refuses:
 8. No default route and no unapproved prefix leaks into the fabric. [proven: `hostile-fabric`]
 9. Outside traffic never enters the fabric: no upstream session, no owned prefix, no transit tunnel; it enters by `edge`. [built: D82; `<distro>-edge`]
 10. BGP and BFD answer the link's peer only. The fabric is no trust zone. [proven: `hostile-fabric`]
-11. Link MTU is underlay minus 80, floor 1280; the pod MTU is 16 under the smallest link. [proven: `<distro>-v6only`]
+11. Link MTU is underlay minus 80, floor 1280; the pod MTU is 16 under the smallest link. [proven: `<distro>-join`]
 12. Facts and exports are version 1, non-secret, and equal in meaning to the rendered configuration. [built]
 13. A separate instance is a hard boundary: no routes, no mesh. [built]
 
@@ -496,5 +495,5 @@ Status: `built` (nix-unit). Eval refuses:
 ## 14. Suites
 
 Details: `specs/testing.md` §4. Fabric suites: `routed-fabric`,
-`hostile-fabric` (with fail closed), `k3s-v6only` (its FRR phases). The kube suites
+`hostile-fabric` (with fail closed), `k3s-join` (its FRR phases). The kube suites
 all ride the fabric.

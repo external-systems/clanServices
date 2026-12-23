@@ -46,7 +46,7 @@ No real machine runs netif yet. There are no consumers outside this repo.
 | Thing | Owner |
 |---|---|
 | Wi-Fi association, its DHCP and roaming | iwd (N5) |
-| NAT, NAT64, port forwarding, firewall rules beyond trust | `services/router`, `services/nat-gateway` (`specs/gateway.md`) |
+| NAT, port forwarding, firewall rules beyond trust | `services/router` (`specs/gateway.md`) |
 | DHCP server, RAs sent to others, DNS server | `services/router` |
 | WireGuard tunnels, BGP, fabric addresses | `routed-fabric` |
 | Pod and Service networking, node addresses | `k3s`, `rke2`, Cilium |
@@ -84,8 +84,8 @@ Status is about this repo's VM suites. No use case is live on hardware.
 | U10 | One machine, several roles: modes that differ in kind. | N3, N4, N24 | proven: `netif-modes`. |
 | U11 | VM tests in other repos. | N28 | planned. |
 | U12 | Gaming desktop, no Wi-Fi: NetworkManager with a static link; `developer` on IfState. | N2, N3, N4, N24 | proven: `netif-desktop`. |
-| U13 | IPv6-only cloud machine. Reaches IPv4 through `nat-gateway`. | N45 | proven for netif's part: `netif-v6only`. |
-| U14 | Cloud gateway: a dual-stack machine with the `nat-gateway` role. | U6's list | proven: as U6. |
+| U13 | Superseded by D149: every machine is dual-stack. | none | none |
+| U14 | Superseded by D149: no machine translates for another. | none | none |
 | U17 | A public address for a Kubernetes Service at home. | N16 | netif's part (`prefixDelegation.reserve`) is planned. The router keeps the service prefix itself (`specs/gateway.md` G20). |
 | U19 | Mixed Hetzner cluster: Robot bare-metal machines and Cloud VMs in one cluster. No cloud controller; the Hetzner CSI driver (day-2) on the Cloud VMs only. | U5, U6; kube: `specs/data-plane-contract.md` §6.1 | planned. |
 | U20 | Mixed on-prem cluster: bare-metal machines and Proxmox VMs in one cluster, no cloud controller. | U7, U8; kube: DP-K19 | planned as a named case: the parts are proven, no suite runs the mix. |
@@ -142,7 +142,7 @@ One row per id. Later revisions are folded in. The full original text of each is
 | N42 | proven | `netif-preview [system]` prints what an apply would change and changes nothing. Exit 0 nothing, 2 changes, 1 the dry run failed. Every eval error names instance, link, machine and the fix. | `netif` `NETIF_TOOLS_OK` |
 | N43 | proven | `mac` on a physical link replaces the NIC's MAC on the wire; `match.mac` still finds the NIC. A bond or bridge member may not set it. | `gateway-wan` `GATEWAY_WAN_OK`; nix-unit `test_macOnPhysical`, `test_macOnMemberRejected` |
 | N44 | proven | A priority-tagged WAN is a VLAN link with `vlan.id = 0`; it needs `mac` too. The 802.1p priority bits are not probed. | `gateway-wan` `GATEWAY_WAN_OK` |
-| N45 | proven | An IPv6-only machine is first-class: no IPv4 anywhere, an on-link link-local gateway, static nameservers, the guard and "online" over IPv6 alone. | `netif-v6only` `NETIF_V6ONLY_OK`, `NETIF_V6ONLY_GUARD_OK` |
+| N45 | superseded by D149 | An IPv6-only machine. Every machine is dual-stack. | none |
 | N46 | built | The threat model (T1–T8) and the invariants (I1–I13, S1–S5) are part of this contract: §8. Every hostile verdict group has a positive control. | `netif-hostile` `NETIF_HOSTILE_OK` |
 | N47 | proven | One sysctl baseline for every link in every mode: no ICMP redirect taken or sent, no source route (`lib/sysctl-baseline.nix`). `boot.kernel.sysctl` writes `all`, `default` and the glob `*` (`mkDefault`); IfState writes the same keys per declared link and restores them on every apply. | `netif-hostile` (H05–H08, H20); nix-unit `test_sysctlBaseline` |
 | N48 | proven | A link takes router advertisements only with `ra = true` (default false): prefixes and SLAAC always; a default router only when the link may own the IPv6 default and has no static IPv6 gateway; never a route-information route, an MTU or a hop limit below 64. `default` scope has RAs off. Hot-plug links turn them on. `use_tempaddr = 0` on declared links. Eval: E3, E4, E5. | `netif-hostile` (H02–H04, H15, H16a–d, H23); nix-unit `test_ra*`, `test_dhcp6NeedsRouter` |
@@ -414,7 +414,7 @@ The `netif` export (`services/netif/netif-interface.nix`), `schemaVersion` 1. Ev
 | `links.<logical>.gatewayInMain` | the link owns a main-table default of either family |
 | `links.<logical>.zone` | the label (N10) |
 
-Consumers: `routed-fabric` (tunnel MTU, a member's DHCP and static addresses), `k3s` and `rke2` (Cilium devices: IPv6-only underlay links, the uplink zone; node addresses). The exports stay in every mode, also for an instance that is not active (N4).
+Consumers: `routed-fabric` (tunnel MTU, a member's DHCP and static addresses), `k3s` and `rke2` (Cilium devices: the link of the default route; node addresses). The exports stay in every mode, also for an instance that is not active (N4).
 
 ### 7.2 NixOS facts on the machine
 
@@ -510,7 +510,6 @@ Each suite's final marker is `<SUITE>_OK`. Suites live under `legacyPackages.<sy
 | `netif-owners` | Every foreign owner beside IfState in one boot. `host`: IfState before `network-online.target`; Tailscale, iwd, Docker and rootful Podman on one machine (bridges, user networks, published ports across reapplies and churn); two applies leave every owner alone; without the registry IfState would remove them (control); the uplink stays untrusted. `vmhost`: bridge MAC from its member; explicit MAC; a bridge over a VLAN; guest ports survive; a plain bridge loses an unknown port; the list shrinks; a lost guest port fails the unit. Docker and the VM bridges are on two machines (Docker's FORWARD policy drops bridged frames once `br_netfilter` loads). |
 | `netif-modes` | NetworkManager in the default mode and nothing of IfState; a switch into another mode is refused both ways; a reboot into an IfState mode with a scoped VLAN and a fabric leaf; back again. Wi-Fi in both modes: iwd as NetworkManager's backend and alone; ad hoc joins; wired wins in both families; roaming; fallback to Wi-Fi; known networks shared between modes. |
 | `netif-desktop` | KDE on NetworkManager with a static dual-stack profile; an unknown wired network behind the declared link; Tailscale; the same link on IfState after a reboot. |
-| `netif-v6only` (in `lib/gateway`) | An IPv6-only machine: boot, apply, reboot, path MTU discovery, the guard over IPv6. |
 | `gateway-wan` (in `lib/gateway`) | `mac` on a physical WAN link and a VLAN 0 child. |
 
 ### 9.2 Checks

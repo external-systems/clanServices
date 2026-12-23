@@ -36,9 +36,18 @@ in rec {
       imports = [./tests/vm/single.nix];
       inherit clan;
     };
-    # The join cluster (a server and an agent) runs as k3s-v6only on an
-    # IPv6-only netif underlay (lib/gateway/flake-module.nix), with the
-    # FRR failure phases last (D72; the former k3s-frr-failure).
+    # The join cluster (a server and an agent of two machine classes)
+    # on a dual-stack netif underlay, with the FRR failure phases last
+    # (D72; the former k3s-frr-failure).
+    k3s-join = {
+      imports = [(import ./tests/vm/join.nix {inherit lib inputs;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
     # Hostile actors against the cluster: an outsider on the node LAN
     # and on a Cilium device LAN, fabric leaves outside the cluster
     # (client, member, admin), a pod, a local user, a cluster admin;

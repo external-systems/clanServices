@@ -27,12 +27,11 @@
     clanLib.clan {
       self = {};
       directory = ./fixtures;
-      # D71 reads the members' netif and nat_gateway exports
+      # D71 reads the members' netif and router exports
       exportInterfaces =
         exportInterfaces
         // {
           netif = ../../netif/netif-interface.nix;
-          nat_gateway = ../../nat-gateway/nat-gateway-interface.nix;
           router = ../../router/router-interface.nix;
           # the README quick start rides a routed-fabric instance
           # a router exports its fabric zones (SPEC.md D77, D79)
@@ -46,7 +45,7 @@
         rke2 = rke2Module;
         modes = ../../modes/default.nix;
         k3s = k3sModule;
-        inherit (self.clan.modules) netif nat-gateway router routed-fabric;
+        inherit (self.clan.modules) netif router routed-fabric;
       };
       machines = machineConfigs;
       inherit inventory;
@@ -466,9 +465,9 @@
   fakeApiserverSvc = fakeFindObj "Service" "clustermesh-apiserver";
   fakeClustermeshSecret = fakeFindObj "Secret" "cilium-clustermesh";
 
-  # SPEC.md D71: alpha and beta are nat-gateway clients with IPv6-only
-  # underlays of different names; beta also has a tailnet link. gamma is
-  # the gateway (it is in another cluster).
+  # SPEC.md D71: alpha and beta have default-route links of different
+  # names; beta also has a tailnet link. gamma and delta are in another
+  # cluster.
   d71Inventory = lib.recursiveUpdate fakeInventory {
     instances = {
       links = {
@@ -478,6 +477,7 @@
           alpha.settings.links.wan = {
             interface = "eno1";
             zone = "wan";
+            dhcp.ipv4 = true;
             static.ipv6 = ["2001:db8:c::1/64"];
             ra = false;
           };
@@ -485,6 +485,7 @@
             wan = {
               interface = "wlp2s0";
               zone = "wan";
+              dhcp.ipv4 = true;
               ra = false;
             };
             tailnet = {
@@ -496,33 +497,16 @@
           gamma.settings.links.wan = {
             interface = "eth0";
             zone = "wan";
-            static.ipv4 = ["198.51.100.1/24"];
+            dhcp.ipv4 = true;
             static.ipv6 = ["2001:db8:c::3/64"];
             ra = false;
           };
-          # a plain dual-stack member (no nat-gateway role, no router):
           # the link of its default route
           delta.settings.links.lan = {
             interface = "enp7s0";
             zone = "lan";
             dhcp.ipv4 = true;
             ra = false;
-          };
-        };
-      };
-      nat64 = {
-        module.name = "nat-gateway";
-        module.input = "self";
-        roles = {
-          gateway.machines.gamma.settings = {
-            pool6 = "2001:db8:a1:0:64::/96";
-          };
-          client.machines = {
-            alpha.settings.clat.address = "2001:db8:c::c1a7";
-            beta.settings = {
-              clat.address = "2001:db8:c::c1a8";
-              sources = ["2001:db8:c::2"];
-            };
           };
         };
       };
@@ -534,7 +518,7 @@
     objs = builtins.fromJSON d71Alpha.clan.kubeClusters.rke2-a.bundleJson;
   in
     (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null objs).data.devices;
-  # gamma is a gateway in cluster rke2-b: its uplink joins devices
+  # gamma is in cluster rke2-b: its default-route link joins devices
   d71GatewayDevices = let
     objs = builtins.fromJSON d71Evaled.config.nixosConfigurations.gamma.config.clan.kubeClusters.rke2-b.bundleJson;
   in
@@ -564,7 +548,7 @@
     instances.links.roles.default.machines.alpha.settings.links.wan.static.ipv4 = ["10.20.0.5/24"];
   });
   d71Vpn = mkEvaled (lib.recursiveUpdate d71Inventory {
-    instances.rke2-a.roles.server.settings.cilium.helmValues.devices = "fk-alpha-1 fk-alpha-2 fk-beta-1 fk-beta-2 clat0 eno1 wlp2s0 tailscale0";
+    instances.rke2-a.roles.server.settings.cilium.helmValues.devices = "fk-alpha-1 fk-alpha-2 fk-beta-1 fk-beta-2 eno1 wlp2s0 tailscale0";
   });
 
   fakeExportOf = instanceName:
@@ -1223,7 +1207,7 @@ in {
   };
 
   # D78: `profile` is null or "cis" (the one hardening mode a suite runs,
-  # rke2-v6only); "cis" maps to the module's cisHardening.
+  # rke2-join); "cis" maps to the module's cisHardening.
   test_profileEnum = let
     withProfile = profile:
       (mkEvaled (lib.recursiveUpdate transportInventory {
@@ -1771,12 +1755,6 @@ in {
     expr = alphaPair.clan.networkFacts.forwarding;
     expected = true;
   };
-  # O7 (specs/gateway.md): pods are forwarded; a CLAT host
-  # leaves the pod links to Cilium
-  test_forwardLinksFact = {
-    expr = lib.all (link: lib.elem link alphaPair.clan.networkFacts.forwardLinks) ["cilium*" "lxc*"];
-    expected = true;
-  };
 
   # D69: NodePorts answer on the members' node addresses only, as host
   # prefixes, never on another address of a `devices` link.
@@ -1865,8 +1843,8 @@ in {
     expr = failedAssertion modesVoter "is an etcd voter of a cluster with other machines and must be active in every mode, but 'modes' leaves out maintenance";
     expected = true;
   };
-  # SPEC.md D71: devices are rendered from facts. The CLAT link and the
-  # IPv6-only underlay links of every member join the transport's links;
+  # SPEC.md D71: devices are rendered from facts. The default-route
+  # link of every member joins the transport's links;
   # names come from netif, whatever each machine calls its link; a VPN
   # link never joins.
   test_d71RenderedDevices = {
@@ -1876,22 +1854,9 @@ in {
       "fk-alpha-2"
       "fk-beta-1"
       "fk-beta-2"
-      "clat0"
       "eno1"
       "wlp2s0"
     ];
-  };
-  # specs/gateway.md §14.5 point 5: a gateway that is a node gets its
-  # uplink (its public IPv4) into devices, and no CLAT.
-  test_d71GatewayUplink = {
-    expr = {
-      uplink = lib.elem "eth0" (lib.splitString " " d71GatewayDevices);
-      clat = lib.elem "clat0" (lib.splitString " " d71GatewayDevices);
-    };
-    expected = {
-      uplink = true;
-      clat = false;
-    };
   };
   # A member's default-route link joins devices whatever its role: its
   # pods leave there, and Cilium masquerades on a devices link only
@@ -1955,20 +1920,6 @@ in {
   test_d71NoVpnByDefault = {
     expr = lib.any (item: !item.assertion && lib.hasInfix "VPN link" item.message) d71Alpha.assertions;
     expected = false;
-  };
-  # specs/gateway.md §14.1 point 4: a gateway trusts the members of a
-  # kube cluster by default.
-  test_clusterMembersTrusted = {
-    expr = d71Evaled.config.nixosConfigurations.gamma.config.clanServices.gateway.nat64.allow;
-    expected = {
-      default = [];
-      trusted = [
-        "2001:db8:c::c1a7"
-        "2001:db8:c::1"
-        "2001:db8:c::c1a8"
-        "2001:db8:c::2"
-      ];
-    };
   };
 
   # --- Round G11 kube hardening -------------------------------------------

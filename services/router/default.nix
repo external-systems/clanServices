@@ -8,8 +8,7 @@
 # and the subnet id netif assigns from the delegated prefix (N16), so no
 # fact is written twice. The mechanism is lib/gateway/router.nix.
 #
-# Frozen (G9), not built: IPv6-mostly (G9; `pref64` is only
-# the advertisement), a second WAN (G16), several routers (G17), flow
+# Frozen, not built: a second WAN (G16), several routers (G17), flow
 # records (G19).
 {clanLib, ...}: {lib, ...}: let
   c = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
@@ -156,11 +155,6 @@ in {
           type = lib.types.nullOr lib.types.str;
           default = null;
           description = "The search domain: DHCPv4 option 119 and DNSSL.";
-        };
-        pref64 = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = "A NAT64 prefix to advertise (PREF64). Only the advertisement: IPv6-mostly is frozen (G9).";
         };
         dns = {
           upstream = lib.mkOption {
@@ -425,7 +419,7 @@ in {
           wanRa = netif.links.${wan}.ra or false;
           # missing == [] here, so every zone resolved
           zones = resolved;
-          inherit (settings) domain pref64 servicePrefix wanPorts;
+          inherit (settings) domain servicePrefix wanPorts;
           dns = {
             inherit (settings.dns) blocklist records upstream;
             forwardOptions = lib.optional tls "tls_servername ${settings.dns.tlsServerName}";

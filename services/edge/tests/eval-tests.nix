@@ -1,7 +1,5 @@
 {
   module,
-  netif,
-  nat-gateway,
   exportInterfaces,
   clanLib,
   lib,
@@ -99,7 +97,6 @@
       machines = machineConfigs;
       modules = {
         edge = module;
-        inherit netif nat-gateway;
         fake-transport = fakeTransport;
         fake-origin = fakeOrigin;
       };
@@ -129,49 +126,24 @@
   table = config: config.networking.nftables.tables.edge.content;
   exported = name: builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "edge" && scope.machineName == name) (mkEvaled baseInventory).config.exports));
 in {
-  # A border that is also a NAT64 gateway (the edge nodes of a cloud
-  # site): both need forwarding, and one writer sets it
-  # (`clanServices.guards.forwarding`). Two writers of one sysctl key do
-  # not evaluate.
-  test_borderIsNatGateway = {
+  # A border forwards both families through the one writer
+  # (`clanServices.guards.forwarding`; two writers of one sysctl key do
+  # not evaluate), and its entry passes the NixOS forward chain both
+  # ways when another service on the machine filters forwarding there.
+  test_borderForwards = {
     expr = let
-      border =
-        (with' {
-          instances = {
-            underlay = {
-              module.name = "netif";
-              module.input = "self";
-              roles.default.machines.b1.settings.links.uplink = {
-                match.mac = "52:54:00:12:01:02";
-                zone = "wan";
-                static = {
-                  ipv4 = ["203.0.113.10/24"];
-                  ipv6 = ["2001:db8:1::10/64"];
-                };
-              };
-            };
-            nat64 = {
-              module.name = "nat-gateway";
-              module.input = "self";
-              roles.gateway.machines.b1.settings.pool6 = "2001:db8:1:0:64::/96";
-            };
-          };
-        }).b1;
+      border = base.b1;
       inherit (border.boot.kernel) sysctl;
       forwardRules = border.networking.firewall.extraForwardRules;
     in {
       ipv4 = sysctl."net.ipv4.conf.all.forwarding";
       ipv6 = sysctl."net.ipv6.conf.all.forwarding";
-      # the gateway filters forwarding (NixOS chain, policy drop): the
-      # border's entry must pass it, both ways
-      inherit (border.networking.firewall) filterForward;
       entryIn = has ''iifname "uplink" oifname { "eo-'' forwardRules;
       entryOut = has ''oifname "uplink" accept comment "edge: entry out"'' forwardRules;
     };
     expected = {
       ipv4 = 1;
       ipv6 = 1;
-      filterForward = true;
       entryIn = true;
       entryOut = true;
     };

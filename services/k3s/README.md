@@ -383,7 +383,7 @@ bodies are shared with RKE2 in `lib/kube-cluster/tests/vm/`; the files in
 
 ```bash
 vm-test k3s-single --remote --quiet
-vm-test k3s-v6only --remote --quiet
+vm-test k3s-join --remote --quiet
 vm-test k3s-hostile --remote --quiet
 vm-test k3s-ha --remote --quiet
 vm-test k3s-decider --remote --quiet
@@ -391,15 +391,15 @@ vm-test k3s-data-plane --remote --quiet
 ```
 
 `vm-test --list` prints every suite; the k3s ones beyond these are
-`k3s-edge`, `k3s-cilium-upgrade`, `k3s-clat`, `k3s-modes` and
+`k3s-edge`, `k3s-cilium-upgrade`, `k3s-modes` and
 `k3s-clustermesh-selective`.
 
 - `k3s-single` — one server: initial PKI seed, haproxy LB, admin kubeconfig
   through the LB, certificate lifetimes and random serials, a changed bundle
   re-applied and pruned without a server restart, Cilium health, ClusterIP round-trip, CoreDNS (default +
   rewrite), a workload pod, and an etcd write/read smoke.
-- `k3s-v6only` — one server + one agent on an IPv6-only netif underlay
-  (the former `k3s-join`), with two machine classes. The agent joins
+- `k3s-join` — one server + one agent on a dual-stack netif underlay,
+  with two machine classes. The agent joins
   through its LOCAL haproxy (loopback fronts), both nodes Ready with mesh
   InternalIPs, Cilium healthy on both; the agent holds no server token;
   netif renders the underlay, pods reach each other across the fabric

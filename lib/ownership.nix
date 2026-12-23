@@ -398,7 +398,7 @@ in {
     # of every link, declared ones included, on each reapply. These
     # links get the same default with tc kept: Cilium's bandwidth
     # manager puts fq on its devices, and a reapply took it off
-    # (nat-gateway-kube, full run of 2026-12-05). The first matching
+    # (full run of 2026-12-05). The first matching
     # default wins; the built-in one stays last for every other link.
     networking.ifstate.settings.parameters.defaults = lib.mkIf (ownedQdiscs != []) [
       {

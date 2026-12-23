@@ -108,7 +108,7 @@ def main():
             expanded = [name.replace("<distro>", distro) for distro in ("k3s", "rke2")] if "<distro>" in name else [name]
             if all(one in suites for one in expanded):
                 exists = True
-            elif "<distro>" in name or re.match(r"^(k3s|rke2|netif|router|hostile|nat-gateway|routed-fabric|remote-builder|floating-ip|monitoring)[a-z0-9-]*$", name):
+            elif "<distro>" in name or re.match(r"^(k3s|rke2|netif|router|hostile|routed-fabric|remote-builder|floating-ip|monitoring)[a-z0-9-]*$", name):
                 missing = [one for one in expanded if one not in suites]
                 problems.append(f"{clause}: `proven` by suite {name}, which is not registered: {missing}")
         if not exists and not re.search(r"nix-unit|checks\.|`check", proof) and not re.search(r"\bCI\b|self-test", proof):

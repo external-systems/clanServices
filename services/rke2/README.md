@@ -304,7 +304,7 @@ the `packages.*` airgap escape hatches. The rke2 service adds:
 - `profile` — `null` (the default) or `"cis"`: the nixpkgs `cisHardening`
   (`--profile=cis`, etcd as its own user, the kernel parameters the kubelet
   then requires, the profile's own default NetworkPolicies in `default`,
-  `kube-public` and `kube-system`). Cluster-level. The suite `rke2-v6only`
+  `kube-public` and `kube-system`). Cluster-level. The suite `rke2-join`
   proves it with one server and one agent. The profile's NetworkPolicy in
   `kube-system` admits that namespace's pods only; the bundle's
   CiliumNetworkPolicy `clan-clustermesh-apiserver` (on both distros, B8)
@@ -390,7 +390,7 @@ bodies are shared with k3s in `lib/kube-cluster/tests/vm/`; the files in
 
 ```bash
 vm-test rke2-single --remote --quiet
-vm-test rke2-v6only --remote --quiet
+vm-test rke2-join --remote --quiet
 vm-test rke2-hostile --remote --quiet
 vm-test rke2-ha --remote --quiet
 vm-test rke2-decider --remote --quiet
@@ -398,7 +398,7 @@ vm-test rke2-data-plane --remote --quiet
 ```
 
 `vm-test --list` prints every suite; the rke2 ones beyond these are
-`rke2-edge`, `rke2-cilium-upgrade`, `rke2-clat` and
+`rke2-edge`, `rke2-cilium-upgrade` and
 `rke2-clustermesh-selective`.
 
 - `rke2-single` — one server: PKI sync, haproxy LB, admin kubeconfig through
@@ -407,8 +407,8 @@ vm-test rke2-data-plane --remote --quiet
   while the server restarts on its live CAs, Cilium health, ClusterIP round-trip, clan CoreDNS (default
   cluster.local lookup + rewrite via direct pod-IP queries + a negative),
   a workload pod, and an etcd write/read smoke.
-- `rke2-v6only` — one server + one agent on an IPv6-only netif underlay
-  (the former `rke2-join`), with two machine classes. The agent joins
+- `rke2-join` — one server + one agent on a dual-stack netif underlay,
+  with two machine classes. The agent joins
   through its LOCAL haproxy (loopback fronts), both nodes Ready with mesh
   InternalIPs, Cilium healthy on both; the agent holds no server token;
   netif renders the underlay, pods reach each other across the fabric

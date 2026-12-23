@@ -18,15 +18,14 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 51 suites are registered (§4; `vm-test --list` prints them, and
+- 42 suites are registered (§4; `vm-test --list` prints them, and
   this is the one place that counts them). Suites that share a shape
   share one boot (D93).
 - Test vars are generated during evaluation. There is no update-vars
   step and nothing to commit.
 - k3s and rke2 suites that test one contract share a body in
-  `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join` (run by
-  `<distro>-v6only`, with the FRR failure phases of `frr-failure.nix`
-  on k3s), `ha`, `data-plane`, `hostile`, `selective` (run by
+  `lib/kube-cluster/tests/vm/<suite>.nix` (`single`, `join` (with
+  the FRR failure phases of `frr-failure.nix` on k3s), `ha`, `data-plane`, `hostile`, `selective` (run by
   `<distro>-clustermesh-selective`), `edge`). The files in
   `services/{k3s,rke2}/tests/vm/` are thin wrappers. A distro
   difference is an explicit `distro` branch.
@@ -98,7 +97,7 @@ Mechanics:
 ## 3. Hostile suites and positive controls
 
 Status: `proven` for the kernel (`suite-kernel`, `checks.contract`);
-the suites below are registered. 14 controls are still owed
+the suites below are registered. 9 controls are still owed
 (`tests/contract.nix` `pendingControls`).
 
 The verdict kernel (`tests/suite-lib.nix`, DP-T2). One implementation
@@ -150,7 +149,6 @@ for every suite:
 | `k3s-hostile`, `rke2-hostile` | An outsider on the node LAN and on a Cilium device LAN (forged sources), `member` and `client` leaves, a scraper, a pod, a privileged pod that forges Cilium's proxy mark, a local user; the `admin` leaf is the control | `specs/kube.md` §11, `specs/host-services.md` |
 | `netif-hostile` | Hostile neighbours: rogue RA, rogue DHCP, redirects, spoofed sources; no LLMNR (H25) | `specs/netif.md` N46 to N50, N55 |
 | `router` (hostile phases) | The ISP side, a LAN host | `specs/gateway.md` §8.3 |
-| `nat-gateway-hostile` | A client of the translator | `specs/gateway.md` G26 to G28 |
 
 ## 4. The suites
 
@@ -169,6 +167,7 @@ Source of this list: the `clanTests` registrations. A suite name is a
 | `<distro>-clustermesh-selective` | Three clusters (the former `<distro>-clustermesh-selective` folded in): A and C name B, B names both and has two nodes. The full-peering default is no longer booted (it cannot sit beside selective peers in one mesh group); nix-unit covers it. KVStoreMesh and global Services follow the edges; pods reach peered pods by address; for A and C a capture on the far node sees no ICMP or UDP packet (a peer's packets are the control); the apiserver placement (two replicas on B), the internal VIP at offset 79 over mTLS from every node, ETP Local withdraws and restores a node's next hop, a peer that is gone is seen not ready, each Relay lists the nodes of its cluster and its peers (D96) |
 | `<distro>-cilium-upgrade` | A Cilium patch upgrade under load, from the release just below the org-pkgs default to the default: images staged first, the manifest last, 0 failed requests (D80) |
 | `<distro>-edge` | Edge ECMP: entries over every node with a ready backend, the client address kept, replies by the holder, the border guard, the uplink opens nothing to a tunnel address, no state on the border, the MSS clamp, BFD loss (`specs/edge-ecmp.md` §10) |
+| `<distro>-join` | A server and an agent on dual-stack netif underlay links (D149): join through the local HAProxy, secrets by role, the link MTU, two machine classes (DP-K19), a reapply under a live cluster, the agent's reboot. rke2 runs `profile = "cis"` with its phases (Pod Security, DNS, the audit log; the former `rke2-cis`). k3s ends with the FRR failure phases: a killed bgpd recovers, a rejected FRR config is refused at reload, a deploy reloads, a full restart, the spine dies (D72; the former `k3s-frr-failure`) |
 | `k3s-modes` | A cluster that exists in one netif mode only (N4) |
 
 Beside the areas: `suite-kernel`, the self-test of the verdict kernel
@@ -209,22 +208,15 @@ Authority: `specs/netif.md`.
 | `netif-modes` | NetworkManager mode and IfState mode on one machine; iwd owns Wi-Fi in both modes |
 | `netif-desktop` | A desktop specialisation |
 
-### 4.4 Gateway (`services/nat-gateway`, `services/router`, `lib/gateway`)
+### 4.4 Router (`services/router`, `lib/gateway`)
 
 Authority: `specs/gateway.md` §5.
 
 | Suite | Proves |
 | --- | --- |
-| `nat-gateway` | The translator on two gateways and two clients |
-| `nat-gateway-failover`, `-withdraw`, `-loss` | What it does when a gateway fails, withdraws, or loses packets |
-| `nat-gateway-hostile` | What an attacker cannot make it do |
 | `router` | The router service: zones, WAN, prefix delegation; then hostile actors against it on the same boot |
 | `gateway-wan` | The WAN link: MAC override, VLAN 0 |
-| `netif-v6only` | A host with IPv6 only behind a provider's NAT64 |
-| `k3s-v6only`, `rke2-v6only` | A server and an agent on netif underlay links, IPv6 only: join through the local HAProxy, secrets by role, the link MTU, two machine classes (D67). rke2 runs `profile = "cis"` with its phases (Pod Security, DNS, the audit log; the former `rke2-v6only` (CIS profile)). k3s ends with the FRR failure phases: a killed bgpd recovers, a rejected FRR config is refused at reload, a deploy reloads, a full restart, the spine dies (D72; the former `k3s-v6only` (its FRR phases)) |
-| `k3s-clat`, `rke2-clat` | Pod IPv4 egress by CLAT; NodePorts on node addresses only (D69, D71) |
-| `nat-gateway-kube` | A gateway that is a kube node |
-| `router-kube` | A router that is a kube node; a fabric zone's host is `world` (H21, D79) |
+| `router-kube` | A router that is a kube node; a fabric zone's host is `world` (H21, D79); pod egress leaves masqueraded; no NodePort on the WAN address (D69, D71) |
 
 ## 5. Static checks
 
@@ -239,10 +231,9 @@ All in `checks`, all without a VM.
 | `checks.version-gate` | The versions table of `upstream-facts.md` equals the pins (DP-T6) |
 | `checks.lock-sync` | `flake.lock` and `devenv.lock` pin one nixpkgs |
 | `checks.spec-headings` | Section numbers of `SPEC.md` and `specs/*.md` ascend |
-| `checks.jool-available` | Jool builds for the default and the latest kernel (the modules are build inputs) |
+| `checks.router-prefix` | The router's prefix hook renders its tables from a sample configuration |
 | `checks.frr-conf` | The build-time `vtysh --dryrun` check rejects a bad `frr.conf` |
 | `checks.netif-guard-logic` | The decision table of netif's guard |
-| `checks.clat-follow` | The CLAT follower's move rule under loss |
 | `checks.floating-ip-contract`, `checks.floating-ip-decider` | The provider contract against the mock; the decider's rules (clock, anchor, failed move, provider output) with controls |
 | docs and deck builds | The site and the slides build |
 

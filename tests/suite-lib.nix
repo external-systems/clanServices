@@ -77,7 +77,6 @@
       "kernel": "uname -r",
       "ifstate": "ifstatecli --version",
       "dhcpcd": "dhcpcd --version | head -n1",
-      "jool": "modinfo -F version jool",
       "frr": "vtysh -c 'show version' | head -n1",
       "cilium": "kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg version | head -n1",
       "wireguard": "wg --version",

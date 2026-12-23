@@ -72,7 +72,7 @@ outbound pair (§3).
 - Every rule has a counter and a stable comment (`pair <from>-<to>`).
 - Fact (probe C6): on a Cilium node with BPF host routing, pod and
   fabric-to-pod traffic never passes the forward hook. The table judges
-  host-routed traffic there: zones, a translator, a transit link.
+  host-routed traffic there: zones, a transit link.
 
 Who declares what:
 
@@ -81,8 +81,6 @@ Who declares what:
 | k3s, rke2 | `pods` (`cilium*`, `lxc*`), `fabric`, `outside` (the Cilium devices that are no fabric link) | pods to pods, pods to fabric, fabric to pods, pods to outside |
 | routed-fabric | `fabric` | fabric to fabric on a spine only. A leaf declares none: it gives no transit (DP-F2) |
 | router | `zones`, `wan`, `fabricZones` | zones to zones, zones to wan, wan to zones; a `fabric = true` zone to and from any link |
-| nat-gateway | `translator`, `uplinks` | any link to the translator, the translator to the uplinks |
-| CLAT | `clat` | any link to the CLAT link and back |
 
 So a kube node never routes between two outside links, and a spine that
 is also a router forwards a zone to the WAN and the fabric to the
@@ -151,7 +149,7 @@ fabric, but not the WAN to the fabric.
   crash never blocks a later replacement, and no link is left without a
   filter on the way.
 - A kube node filters every Cilium device that is no fabric link of any
-  member: underlay and uplink links, a CLAT link, an edge tunnel. Its
+  member: underlay and uplink links, an edge tunnel. Its
   deny set: the transport's `insideRanges` (the fabric's address pools,
   a new field of `node_transport`), every member's node address, the pod
   CIDRs, the fabric origins.
@@ -231,5 +229,5 @@ fabric, but not the WAN to the fabric.
 | --- | --- |
 | `guards` | The module alone on one forwarding machine: declared pairs only, every peer listening (G01 to G04), no own address of gate as an outside source, counted (G07), no forged inside source on an outside link, both families (G10 to G13), a link's own sources on that link only (G15, G16), a detached filter back after the verifier starts (G14), a plain detach refused (G29), a removed pin back within 2 s and a forced-off link within 5 s with the verifier running (G19, G26), a filter that cannot be attached keeps the lockdown, sampled for 10 s, and the lockdown lifts once it attaches (G17), two `apply` runs at once (G18), stop, flush and delete with the port closed, SSH open and sshd never restarted (G20 to G24), a table flushed or changed in place locked down and refilled, a table left alone never reloaded (G25, G27) |
 
-The services: `<distro>-hostile`, `hostile-fabric`, `router` (hostile phases),
-`nat-gateway-hostile` (`specs/testing.md` §3).
+The services: `<distro>-hostile`, `hostile-fabric`, `router` (hostile phases)
+(`specs/testing.md` §3).

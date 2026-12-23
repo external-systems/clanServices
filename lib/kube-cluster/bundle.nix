@@ -670,8 +670,7 @@ in rec {
   #     labelled;
   #   - clan-pods-off-limits (DP-K7, DP-K17): no pod sends to a cloud's
   #     metadata address, nor to a range another service marks as off
-  #     limits (a NAT64 translator's /96, a router's zones that are no
-  #     part of the fabric). A pod with the host's network is the host,
+  #     limits (a router's zones that are no part of the fabric). A pod with the host's network is the host,
   #     not a pod: it is not selected.
   #   - clan-host-service-<name> (DP-K24): no pod reaches a host
   #     service unless its NAMESPACE is labelled `clan.lol/to-<name>=allow`

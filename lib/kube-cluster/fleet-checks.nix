@@ -91,7 +91,6 @@ in rec {
       node_transport = 1;
       netif = 1;
       router = 1;
-      nat_gateway = 1;
       fabric_origin = 1;
       edge = 1;
       floating_ip = 1;
