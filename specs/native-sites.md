@@ -13,6 +13,10 @@ edge nodes.
   node needs no fabric link. It changes D72, D76 and D105 for native
   sites, and D51 for cluster nodes.
 - A sentence marked *(unverified)* is a claim nobody checked.
+- Later decisions change parts of this file (D148 to D169,
+  `specs/production-target.md`): every node has a public IPv4 (§3.4
+  goes), servers are the borders and hold the gateway (§2, §5.3), and
+  only IPv4 crosses between clusters (§5.2).
 
 ## 1. Why
 
@@ -76,21 +80,22 @@ Proven in a VM (k3s 1.36, Cilium 1.20.5;
 - Cilium waits until the blocks are there, then uses exactly them.
 
 So the first form of this section (allocator for IPv4, annotation for
-IPv6) does not work. Two forms are left. **The owner decides.**
+IPv6) does not work. **Decided (owner, 2026-12-23, D148): the node
+writes both blocks**, the allocator is off.
 
-| | Form A: the node writes both blocks | Form B: the allocator gives both |
-|---|---|---|
-| Allocator | off | on, dual-stack |
-| IPv4 block | static node: inventory facts. Elastic node: derived from its private address | any free block |
-| IPv6 block | a slice of the node's own public /64 | a block of one cluster ULA range |
-| IPv6 pods to the internet | with their own address | hidden behind the node's address |
-| IPv6 pods between two `hcloud` sites | routed by the provider, no link | through the holders |
-| Elastic node at boot | reads its /64 and its address, writes its blocks | nothing |
-| Risk | two nodes must never derive the same IPv4 block; a block is fixed for the life of the Node object | none known |
-| Proven | VM: yes. Cloud controller with an IPv6 entry in `spec.podCIDRs`: **not yet** | VM: block assignment only |
+| | The node writes both blocks |
+|---|---|
+| IPv4 block | static node: inventory facts. Elastic node: derived from its private address |
+| IPv6 block | a slice of the node's own public /64 |
+| IPv6 pods to the internet | with their own address |
+| Elastic node at boot | reads its /64 and its address, writes its blocks |
+| Risk | two nodes must never derive the same IPv4 block; a block is fixed for the life of the Node object |
+| Proven | VM: yes. Cloud controller with an IPv6 entry in `spec.podCIDRs`: **not yet** |
 
-- This file is written for form A: §3.1, §3.5 and §5 need public IPv6
-  pods.
+- Dropped: a dual-stack allocator with one cluster ULA range. It cannot
+  run in an `hcloud` site: the private network carries no IPv6 and the
+  public side drops a ULA source, so ULA pods have no path between
+  nodes without a tunnel.
 - Form A, IPv4 block of an elastic node: the node subnet is a /24, the
   block is `<cluster range>.<last octet of the node's address>.0/24`.
   A cluster range of /16 then holds one site of at most 254 nodes.

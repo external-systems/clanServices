@@ -61,6 +61,23 @@
       modules.headscale = module;
       inventory.instances = inventoryInstances;
     }).config.nixosConfigurations;
+  # the clan's exports (D147), by machine
+  exportsOf = inventoryInstances:
+    (clanLib.clan {
+      self = {};
+      directory = ./.;
+      inherit machines;
+      modules.headscale = module;
+      inventory.instances = inventoryInstances;
+    }).config.exports;
+  peerOf = exports: instance: machine:
+    lib.attrValues (lib.mapAttrs (_: value: value.peer or null) (clanLib.selectExports
+      (scope: scope.serviceName == "headscale" && scope.instanceName == instance && scope.machineName == machine)
+      exports));
+  networkOf = exports: instance:
+    lib.attrValues (lib.mapAttrs (_: value: value.networking or null) (clanLib.selectExports
+      (scope: scope.serviceName == "headscale" && scope.instanceName == instance && scope.machineName == "")
+      exports));
   fleetOf = fleetWith machines;
   fleet = fleetOf instances;
   cfg = name: fleet.${name}.config;
@@ -495,6 +512,53 @@ in {
         away.roles.client.machines.outside.settings.loginServer = null;
       }).outside.config);
     expected = true;
+  };
+
+  # D147: the tailnet is a clan network above `internet` (2000), and a
+  # machine's peer address is its MagicDNS name
+  test_clanNetworkExports = {
+    expr = let
+      exports = exportsOf instances;
+      peer = builtins.head (peerOf exports "tailnet" "laptop");
+    in {
+      inherit ((builtins.head (networkOf exports "tailnet"))) priority;
+      inherit ((builtins.head (networkOf exports "tailnet"))) module;
+      inherit (peer) hosts port user;
+      server = (builtins.head (peerOf exports "tailnet" "hs")).hosts;
+    };
+    expected = {
+      priority = 2500;
+      module = "clan_lib.network.direct";
+      hosts = [{plain = "laptop.tail.infra.example.org";}];
+      port = 22;
+      user = null;
+      server = [{plain = "hs.tail.infra.example.org";}];
+    };
+  };
+
+  # a client-only instance knows no MagicDNS domain: no peer, unless the
+  # client names it; a client may also stay out of the network
+  test_clanNetworkPeerNeedsADomain = {
+    expr = let
+      peers = exports: instance: machine: map (p: p.hosts) (lib.filter (p: p != null) (peerOf exports instance machine));
+    in {
+      clientOnly = peers (exportsOf instances) "away" "outside";
+      named = peers (exportsOf (lib.recursiveUpdate instances {
+        away.roles.client.machines.outside.settings.clanNetwork = {
+          domain = "tail.elsewhere.example.org";
+          user = "deploy";
+          port = 2222;
+        };
+      })) "away" "outside";
+      optedOut = peers (exportsOf (lib.recursiveUpdate instances {
+        tailnet.roles.client.machines.laptop.settings.clanNetwork.enable = false;
+      })) "tailnet" "laptop";
+    };
+    expected = {
+      clientOnly = [];
+      named = [[{plain = "outside.tail.elsewhere.example.org";}]];
+      optedOut = [];
+    };
   };
 
   test_refusesFilesWithoutCert = {

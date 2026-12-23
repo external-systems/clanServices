@@ -3,7 +3,7 @@ result-*
 .devenv*
 .direnv
 devenv.local.nix
-# Pages builds happen in CI only; never commit them.
+# The docs site is built and deployed by CI on main; never commit it.
 _site/
 site/
 # vm-test logs and driver output.

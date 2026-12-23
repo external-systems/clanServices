@@ -8,9 +8,10 @@ words: `planned`, `built`, `proven` (`specs/decisions.md` §1).
 ## 1. Model
 
 - A Nix binary cache ([attic](https://github.com/zhaofengli/attic)) for
-  CI and the fleet. It cuts GitHub Actions time: CI pulls what it built
-  before, and only the merge queue pushes (external-systems/pkgs
-  `documentation/docs/ci.md`).
+  the fleet. Since 2026-12-21 GitHub Actions runs no check and uses no
+  cache (external-systems/pkgs `documentation/docs/ci.md`): the `dev`
+  cache carries the local checks, and the `ci-*` tokens and the
+  `public`/`private` caches have no CI writer any more.
 - Two roles: `server` (atticd, at most one per instance and one per
   machine) and `client` (nix pulls from the caches; one per machine,
   because nix has one netrc file).

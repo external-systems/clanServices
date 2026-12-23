@@ -73,6 +73,22 @@ headscale preauthkeys create --reusable --expiration 8760h --user <id>
 Then fill the shared var from 1Password on a branch:
 `op read 'op://<vault>/<item>/credential' | clan vars set <client> headscale-<instance>-authkey/authkey`.
 
+## The clan network
+
+The tailnet is also a clan network (D147): `clan ssh` and `clan machines
+update` reach a client at its MagicDNS name (`<machine>.<baseDomain>`)
+before clan-core's `internet` service and before
+`clan.core.networking.targetHost`.
+
+- Leave `inventory.machines.<m>.deploy.targetHost` unset: the clan CLI
+  uses it before any network.
+- Keep the underlay address in `clan.core.networking.targetHost`: the
+  CLI falls back to it when the tailnet does not answer.
+- `clanNetwork.user` and `clanNetwork.port` set the SSH user and port;
+  `clanNetwork.enable = false` keeps a machine out of the network.
+- A client-only instance has no server to take the domain from: set
+  `clanNetwork.domain`.
+
 ## Policy
 
 Default: every node reaches every node (the keys are the gate), and the

@@ -234,22 +234,23 @@
         "pyproject-build-systems": "pyproject-build-systems",
         "pyproject-nix": "pyproject-nix",
         "reveal-js": "reveal-js",
+        "terranix": "terranix",
         "treefmt-nix": "treefmt-nix",
         "uv2nix": "uv2nix",
         "zen-browser": "zen-browser"
       },
       "locked": {
-        "lastModified": 1796764606,
-        "narHash": "sha256-5skEFp1UTHHWsw8S1DLNZo+jIMBkPwG/wQMuZLAKtBM=",
+        "lastModified": 1797950569,
+        "narHash": "sha256-MRMyx76hZ2hgesK4v6kIAhIC3nG3qWhSdokibrfuCQM=",
         "owner": "external-systems",
         "repo": "pkgs",
-        "rev": "66978f1ba4bed076105b8996dbade089946d86b9",
+        "rev": "39ded7912b6968e0944272a43f3ea6c7635faccb",
         "type": "github"
       },
       "original": {
         "owner": "external-systems",
         "repo": "pkgs",
-        "rev": "66978f1ba4bed076105b8996dbade089946d86b9",
+        "rev": "39ded7912b6968e0944272a43f3ea6c7635faccb",
         "type": "github"
       }
     },
@@ -346,6 +347,51 @@
       "original": {
         "owner": "nix-systems",
         "repo": "default",
+        "type": "github"
+      }
+    },
+    "systems_2": {
+      "locked": {
+        "lastModified": 1791244623,
+        "narHash": "sha256-uuanbkFk8a313Zfrxdcz8Us/yQtaxNnKJtX8v0ZPpd8=",
+        "owner": "nix-systems",
+        "repo": "default",
+        "rev": "d36eeed142f88b5a636f2e3856a53c61654cf29b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-systems",
+        "repo": "default",
+        "type": "github"
+      }
+    },
+    "terranix": {
+      "inputs": {
+        "flake-parts": [
+          "org-pkgs",
+          "flake-parts"
+        ],
+        "import-tree": [
+          "org-pkgs",
+          "import-tree"
+        ],
+        "nixpkgs": [
+          "org-pkgs",
+          "nixpkgs"
+        ],
+        "systems": "systems_2"
+      },
+      "locked": {
+        "lastModified": 1794690605,
+        "narHash": "sha256-EGpG3et0sMZEVYBV5fsH3zHp40mjPm6xxsTUOhxJKbc=",
+        "owner": "terranix",
+        "repo": "terranix",
+        "rev": "163b78792792fcdf24571856028997d0dd5b2e9a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "terranix",
+        "repo": "terranix",
         "type": "github"
       }
     },

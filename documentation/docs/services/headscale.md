@@ -62,6 +62,13 @@ inventory.instances.tailnet = {
   `tag:ci` reaches `ci.reach` (`tag:cache:8080`) and nothing else. Users
   and tagged clients reach every node.
 
+- **The clan network (D147):** the tailnet is a clan network with
+  priority 2500. `clan ssh` and `clan machines update` reach a client at
+  `<machine>.<baseDomain>` before clan-core's `internet` service and
+  before `clan.core.networking.targetHost`, which stays the underlay
+  fallback. A machine with `inventory.machines.<m>.deploy.targetHost`
+  never uses it: leave that unset.
+
 ## Proof
 
 VM suite `headscale` (`vm-test headscale --remote`): TLS served by
