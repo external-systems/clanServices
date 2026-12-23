@@ -13,6 +13,10 @@ edge nodes.
   node needs no fabric link. It changes D72, D76 and D105 for native
   sites, and D51 for cluster nodes.
 - A sentence marked *(unverified)* is a claim nobody checked.
+- Later decisions change parts of this file (D148 to D169,
+  `specs/production-target.md`): every node has a public IPv4 (§3.4
+  goes), servers are the borders and hold the gateway (§2, §5.3), and
+  only IPv4 crosses between clusters (§5.2).
 
 ## 1. Why
 
@@ -49,26 +53,56 @@ Measured on Hetzner Cloud (evidence §2, §3):
 
 - A node's addresses are its private IPv4 and its public IPv6. They
   come from the provider, not from a fabric loopback.
-- IPv4 pods: one cluster range, one block per node, given out by
-  Kubernetes' allocator. Hetzner's cloud controller makes one network
-  route per node for it.
+- IPv4 pods: one cluster range, one block per node. Hetzner's cloud
+  controller makes one network route per node for it. Who gives the
+  block out is open (§3.2).
 - IPv6 pods: a block of the node's own public /64. Hetzner routes the
   /64 to the server and lets the server send from it.
 - The cluster is dual-stack. No NAT between pods.
 
-### 3.2 The IPv6 block of a node
+### 3.2 The pod blocks of a node
 
-- Cilium runs in Kubernetes IPAM mode. Multi-pool is not used for pods
-  in a native site. LoadBalancer pools are another feature and stay.
-- The node sets the annotation `network.cilium.io/ipv6-pod-cidr` on its
-  own Node object, with its kubelet identity, before Cilium starts.
-- A static node takes the block from its inventory facts. An elastic
-  node reads its /64 from the provider's metadata service.
+Proven in a VM (k3s 1.36, Cilium 1.20.5;
+`specs/evidence/2026-12-19/native-probe.md`):
+
+- Cilium in Kubernetes IPAM mode takes both blocks from the Node's
+  `spec.podCIDRs` and from nowhere else. The annotation
+  `network.cilium.io/ipv6-pod-cidr` is not used: with an IPv4 block
+  from the allocator and the annotation set, the agent waits for ever
+  ("required IPv6 PodCIDR not available"). With a dual-stack allocator
+  it uses the allocator's IPv6 block.
+- Kubernetes refuses an IPv4-only cluster range beside dual-stack
+  Services. The allocator gives both families or none.
+- A node may write `spec.podCIDRs` on its own Node with its kubelet
+  identity, both families, when the allocator is off. It may write them
+  once: a second write is refused. It cannot read or write another
+  Node.
+- Cilium waits until the blocks are there, then uses exactly them.
+
+So the first form of this section (allocator for IPv4, annotation for
+IPv6) does not work. **Decided (owner, 2026-12-23, D148): the node
+writes both blocks**, the allocator is off.
+
+| | The node writes both blocks |
+|---|---|
+| IPv4 block | static node: inventory facts. Elastic node: derived from its private address |
+| IPv6 block | a slice of the node's own public /64 |
+| IPv6 pods to the internet | with their own address |
+| Elastic node at boot | reads its /64 and its address, writes its blocks |
+| Risk | two nodes must never derive the same IPv4 block; a block is fixed for the life of the Node object |
+| Proven | VM: yes. Cloud controller with an IPv6 entry in `spec.podCIDRs`: **not yet** |
+
+- Dropped: a dual-stack allocator with one cluster ULA range. It cannot
+  run in an `hcloud` site: the private network carries no IPv6 and the
+  public side drops a ULA source, so ULA pods have no path between
+  nodes without a tunnel.
+- Form A, IPv4 block of an elastic node: the node subnet is a /24, the
+  block is `<cluster range>.<last octet of the node's address>.0/24`.
+  A cluster range of /16 then holds one site of at most 254 nodes.
+  *(Proposed, not decided.)*
+- Multi-pool is not used for pods in a native site. LoadBalancer pools
+  are another feature and stay.
 - No controller holds a provider token for this.
-
-*(Unverified: the annotation beside an IPv4 block from the allocator;
-that a kubelet identity may write the annotation. Both in a VM suite
-first.)*
 
 ### 3.3 The cloud controller
 
@@ -108,8 +142,8 @@ first.)*
 
 - One NixOS image per node class. No clan vars.
 - User data holds the join token and the cluster's CA.
-- At boot: read the provider id and the /64, write the annotation,
-  start the agent.
+- At boot: read the provider id, the private address and the /64,
+  write the node's blocks (§3.2, form A), start the agent.
 - Nothing on any other node changes.
 - The ingress tier stays on static nodes at first (D109).
 
@@ -119,8 +153,10 @@ first.)*
 - A node's addresses are its LAN addresses.
 - Pods are routed between nodes by Cilium's direct node routes: every
   node installs a route to each other node's block by itself. No FRR on
-  a node, no relay, no tunnel. *(Unverified in this setup; a VM suite
-  first. BGP on the LAN is the fallback for a site with two subnets.)*
+  a node, no relay, no tunnel. Proven in a VM for both families: a pod
+  on another node sees the pod's own address
+  (`specs/evidence/2026-12-19/native-probe.md`). BGP on the LAN is the
+  fallback for a site with two subnets.
 - IPv4 pods: a private range, hidden behind the node on the way out.
 - IPv6 pods: a ULA range of the cluster, hidden behind the node's
   address on the way out. Not a slice of an ISP's prefix: that prefix
@@ -215,9 +251,101 @@ first.)*
 ## 9. Order of work
 
 1. This file and its decisions.
-2. VM suites: the annotation with Kubernetes IPAM (§3.2); direct node
-   routes on one LAN (§4). A provider's routes cannot run in a VM: a
+2. VM suites: the node's blocks with Kubernetes IPAM (§3.2, done:
+   the annotation form fails); direct node routes on one LAN (§4,
+   done); L2 announcements and the routed private pool (§10, open). A provider's routes cannot run in a VM: a
    static stand-in routes the blocks.
 3. The contract's clauses for native sites.
 4. Code, service by service, each with its suite.
 5. A field cycle with the real services on Hetzner Cloud.
+
+## 10. Machines that are no node
+
+Owner, 2026-12-19 (D140 to D146). Two cases: a clan machine that serves
+the cluster and is no node (the monitoring server, UC6), and a machine
+on the site's network that runs none of this repo's services (D113).
+
+### 10.1 What changes
+
+- On the fabric, "inside" was "holds a fabric link". A machine without
+  a fabric role had no path to a node.
+- In a native site, "inside" is "on the site's network". The provider's
+  network or the LAN routes. Such a machine needs no FRR and no
+  WireGuard.
+- The guards decide as before. A machine that is no node is `world` to
+  Cilium: it reaches no pod until a policy names it.
+
+### 10.2 A site of kind `hcloud`
+
+| Path | How |
+| --- | --- |
+| The machine scrapes a node's port | Private IPv4 to private IPv4; one host firewall row on the node, by source |
+| A pod reaches the machine | The pod keeps its address: the network lets it out because a route points at its node, and the answer returns by that route |
+| The machine reaches a Service | A private LoadBalancer pool whose source ranges name the machine (§10.4) |
+| The machine reaches another site | The route to the holder covers it |
+
+- The pod range lies inside the network's range, so the route a server
+  gets for the network covers the pods.
+- The edge node is such a machine, and field cycles 5 and 6 used it so
+  (evidence §4): pod sources kept toward it, and from it to pods.
+- Accepted limit (D140): host services inside an `hcloud` site are
+  IPv4, on the private network. The network carries no IPv6. IPv6
+  between a pod and such a machine goes by public addresses, and a
+  firewall row for it would name every node's /64, a list that changes
+  with every elastic node. A service that carries its own credential
+  may still use it.
+- The provider checks sources (evidence §1), so a row by source address
+  holds against another server of the network.
+
+### 10.3 A site of kind `lan`
+
+| Path | How |
+| --- | --- |
+| A pod reaches a LAN machine | The pod is hidden behind its node's LAN address. No config on the machine |
+| A LAN machine reaches a Service | A LoadBalancer address of the LAN's subnet, answered by Cilium's L2 announcements (D142). No config on the machine *(unverified; a VM probe next)* |
+| A clan machine that pods push to with their own address | Static routes to the node blocks on that machine, rendered from the inventory: nodes are static |
+| A machine that is no clan machine reaches a pod address | Never (D141) |
+
+- A LAN has no source check: any machine can forge a source. A row by
+  source is not enough on a shared LAN. A `lan` cluster sits on its own
+  VLAN when the LAN is shared (D142), or the service uses a credential
+  (the metrics certificate of D97 does).
+
+### 10.4 A private Service for such a machine, `hcloud`
+
+- Default (D143): one network route for the pool's range to one cluster
+  node. Every machine of the network then reaches the pool with no
+  config. Cilium on that node answers and hands the packet to a
+  backend on any node. The client's address is kept.
+- That node carries the pool's traffic both ways. When it dies, the
+  route moves to another node: a delete and a create, about 8 s
+  (evidence §1), after the failure is seen.
+- The mover is `floating-ip` with its kube lock among cluster nodes: a
+  second instance beside the edge nodes' one, because this gateway must
+  be a node.
+- Allowed per Service and not preferred: a provider's load balancer on
+  the private network, made by the cloud controller. It survives a
+  node without a gap, costs money, and hides the client's address.
+- Possible and slow: through the holder and the edge tunnels (a
+  tunnel's speed, §1).
+
+### 10.5 What changes in the services
+
+| Service | Change |
+| --- | --- |
+| `monitoring` | The server and its targets need no `routed-fabric` role in a native site. It follows `node_transport`, whose second provider gives the node's provider or LAN address. |
+| `host_service` rows | The destination is the node's provider or LAN address, not a fabric loopback. |
+| The infra fleet | A machine that is no clan machine is declared as a host (D113); it gets nothing by default. |
+
+### 10.6 Scrape and push
+
+- D97 stays: what Nix deploys is scraped, what GitOps deploys pushes.
+- Scrape: the server reaches a node's ports on its provider or LAN
+  address. Another site's nodes are reached through the holders.
+- Static nodes are targets from the inventory. Elastic nodes are found
+  through the cluster's API with the metrics certificate, which gets
+  the right to list Nodes (D145).
+- Push: a pod writes to the push front with its own address. The
+  front's firewall row is one IPv4 range per cluster, whatever the node
+  count, and the front sets the cluster label from it as today.
+- Logs: pushed to Loki, a second endpoint, designed later (D146).
