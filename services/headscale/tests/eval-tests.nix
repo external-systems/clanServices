@@ -61,7 +61,7 @@
       modules.headscale = module;
       inventory.instances = inventoryInstances;
     }).config.nixosConfigurations;
-  # the clan's exports (D129), by machine
+  # the clan's exports (D147), by machine
   exportsOf = inventoryInstances:
     (clanLib.clan {
       self = {};
@@ -514,7 +514,7 @@ in {
     expected = true;
   };
 
-  # D129: the tailnet is a clan network above `internet` (2000), and a
+  # D147: the tailnet is a clan network above `internet` (2000), and a
   # machine's peer address is its MagicDNS name
   test_clanNetworkExports = {
     expr = let

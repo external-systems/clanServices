@@ -6,7 +6,7 @@
 # may be a subnet router into guard groups it names (the fabric), so an
 # admin reaches fabric-only services without SSH tunnels. A client-only
 # instance logs in to a server of another clan (`loginServer`).
-# The tailnet is also a clan network (D129): the clan CLI reaches a
+# The tailnet is also a clan network (D147): the clan CLI reaches a
 # machine at its MagicDNS name before any other address.
 {
   clanLib,
@@ -37,7 +37,7 @@ in {
     exports.out = ["networking" "peer"];
   };
 
-  # D129: every instance is a clan network. The clan CLI (`clan ssh`,
+  # D147: every instance is a clan network. The clan CLI (`clan ssh`,
   # `clan machines update`) tries networks by priority, highest first,
   # and takes the first whose peer answers on SSH: above clan-core's
   # `internet` (2000), so the tailnet wins wherever the operator is on
@@ -586,7 +586,7 @@ in {
           enable = mkOption {
             type = types.bool;
             default = true;
-            description = "Export this machine as a peer of the instance's clan network (D129): the clan CLI reaches it at its MagicDNS name, `<machine>.<domain>`, before any lower network and before `clan.core.networking.targetHost`.";
+            description = "Export this machine as a peer of the instance's clan network (D147): the clan CLI reaches it at its MagicDNS name, `<machine>.<domain>`, before any lower network and before `clan.core.networking.targetHost`.";
           };
           domain = mkOption {
             type = types.nullOr types.str;
@@ -616,7 +616,7 @@ in {
       roles,
       ...
     }: let
-      # D129: the machine's MagicDNS name is its address on the clan
+      # D147: the machine's MagicDNS name is its address on the clan
       # network. Known from the instance's server; a client-only instance
       # names the domain itself or exports no peer.
       peerServers = lib.attrValues (roles.server.machines or {});

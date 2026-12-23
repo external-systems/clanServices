@@ -75,7 +75,7 @@ Then fill the shared var from 1Password on a branch:
 
 ## The clan network
 
-The tailnet is also a clan network (D129): `clan ssh` and `clan machines
+The tailnet is also a clan network (D147): `clan ssh` and `clan machines
 update` reach a client at its MagicDNS name (`<machine>.<baseDomain>`)
 before clan-core's `internet` service and before
 `clan.core.networking.targetHost`.

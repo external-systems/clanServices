@@ -1,7 +1,7 @@
 # headscale: the current contract
 
 The contract of the `headscale` service, as built in
-`services/headscale/default.nix`. Decisions D102, D121, D123 to D128 and D129 (`specs/decisions.md`).
+`services/headscale/default.nix`. Decisions D102, D121, D123 to D128 and D147 (`specs/decisions.md`).
 Use case UC6 (`specs/use-cases.md`): Headscale is a systemd service on a
 machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
@@ -69,7 +69,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `systray` | `null` (on a graphical desktop) | `tailscale systray` in every graphical session (D125) |
 | `operatorFollowsSession` | `null` (when the tray runs) | The session's user becomes the operator through a one-command sudo rule (D125) |
 | `groForwarding` | `null` (on a subnet router) | UDP GRO forwarding on the default-route link (D125) |
-| `clanNetwork.enable` | `true` | Export the machine as a peer of the instance's clan network (§9, D129) |
+| `clanNetwork.enable` | `true` | Export the machine as a peer of the instance's clan network (§9, D147) |
 | `clanNetwork.domain` | `null` (the server's `baseDomain`) | The MagicDNS domain; a client-only instance must name it to export a peer |
 | `clanNetwork.user` | `null` (root) | SSH user of the clan CLI over the tailnet |
 | `clanNetwork.port` | `22` | SSH port of the clan CLI over the tailnet |
@@ -244,7 +244,7 @@ Not provable in VMs (field checks of the consumer): Let's Encrypt
 issuance (`TLS-ALPN-01` and nginx's `HTTP-01` need the internet), NAT traversal, DERP across
 real networks.
 
-## 9. The clan network (D129)
+## 9. The clan network (D147)
 
 Status: `built`; the exports are proven by nix-unit
 (`test_clanNetworkExports`, `test_clanNetworkPeerNeedsADomain`). No
