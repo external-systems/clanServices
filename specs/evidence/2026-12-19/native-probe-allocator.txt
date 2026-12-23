@@ -1,0 +1,13 @@
+# vm-test native-probe-allocator --remote, run 7, 2026-12-19; failed 334 
+FINDING Q1 node server: spec.podCIDRs from Kubernetes = ['10.42.0.0/24']
+FINDING Q1 node agent: spec.podCIDRs from Kubernetes = ['10.42.1.0/24']
+FINDING Q2 the server's kubelet identity wrote the annotation on its own Node
+FINDING Q2 the agent's kubelet identity on the server's Node: exit 1: Error from server (Forbidden): nodes "server" is forbidden: User "system:node:agent" cannot get resource "nodes" in API group "" at the cluster scope: node 'agent' cannot read 'server', only its own Node object
+FINDING Q1 the Cilium agent on the server is NOT ready after 240 s
+FINDING Q1 state: NAME                               READY   STATUS    RESTARTS   AGE   IP         NODE     NOMINATED NODE   READINESS GATES
+FINDING Q1 state: cilium-6x9lf                       0/1     Running   0          4m    10.0.1.2   agent    <none>           <none>
+FINDING Q1 state: cilium-9cjmr                       0/1     Running   0          4m    10.0.1.1   server   <none>           <none>
+FINDING Q1 state: cilium-operator-6774788946-zjgrk   1/1     Running   0          4m    10.0.1.1   server   <none>           <none>
+FINDING Q1 state: time=2026-12-19T23:35:04.775809626Z level=warn msg="Waiting for k8s node information" module=agent.controlplane.local-node-sync error="required IPv6 PodCIDR not available"
+FINDING Q1 state: time=2026-12-19T23:35:05.042969279Z level=warn msg="Waiting for k8s node information" module=agent.controlplane.local-node-sync error="required IPv6 PodCIDR not available"
+[298.90s] !!! Test "Q2: the agent waits for its blocks" failed with error: "the Cilium agent on the server did not become ready"

@@ -1,0 +1,570 @@
+diff --git a/lib/kube-cluster/flake-module.nix b/lib/kube-cluster/flake-module.nix
+index 0a02734..1580307 100644
+--- a/lib/kube-cluster/flake-module.nix
++++ b/lib/kube-cluster/flake-module.nix
+@@ -20,4 +20,18 @@ in {
+       inherit lib inputs pkgs;
+     };
+   };
++
++  # A probe for specs/native-sites.md §9 step 2 (no contract suite): k3s
++  # and the shipped Cilium manifest by hand, Kubernetes IPAM, the IPv6
++  # annotation, direct node routes, a machine that is no node.
++  clanTests = {
++    native-probe-allocator = import ./tests/vm/native-probe.nix {
++      inherit lib inputs;
++      variant = "allocator";
++    };
++    native-probe-self = import ./tests/vm/native-probe.nix {
++      inherit lib inputs;
++      variant = "self";
++    };
++  };
+ }
+diff --git a/lib/kube-cluster/tests/vm/native-probe.nix b/lib/kube-cluster/tests/vm/native-probe.nix
+new file mode 100644
+index 0000000..9eb8501
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/native-probe.nix
+@@ -0,0 +1,541 @@
++# native-probe: a PROBE, not a contract suite (specs/native-sites.md §9
++# step 2). It prints `FINDING` lines and asserts only what the later
++# phases stand on. Nothing here runs the services' code: k3s is the
++# nixpkgs module and Cilium is the shipped manifest with a patched
++# `cilium-config`.
++#
++# The questions (specs/native-sites.md §3.2, §4, and the owner's question
++# of 2026-12-19 about machines that are no node):
++#   Q1  Does Cilium in Kubernetes IPAM mode take a node's IPv4 block from
++#       Kubernetes' allocator and its IPv6 block from the annotation
++#       `network.cilium.io/ipv6-pod-cidr`, with a cluster range that is
++#       IPv4 only?
++#   Q2  May a kubelet identity write that annotation on its own Node, and
++#       on no other? Does the agent wait for it?
++#   Q5  Do Cilium's direct node routes carry pods between two nodes of
++#       one LAN, both families, with the pod's address kept?
++#   Q6  A machine on the LAN that is no node (`mon`): what does it need to
++#       be reached by a pod with the pod's own address, and to reach a
++#       pod? Does one clusterwide policy keep it out?
++#
++# Two variants, one suite each, because runs 1 to 4 found that the form
++# of specs/native-sites.md §3.2 as written cannot exist:
++#   - k3s refuses an IPv4-only cluster range beside dual-stack Services;
++#   - with a dual-stack range the allocator's IPv6 block is in
++#     `spec.podCIDRs`, and Cilium then ignores the annotation.
++#   `allocator`  k3s gets a dual-stack range, the controller manager is
++#                told the IPv4 range only; IPv6 comes from the annotation.
++#   `self`       the controller manager allocates nothing; the node writes
++#                both blocks into `spec.podCIDRs` of its own Node.
++{
++  lib,
++  inputs,
++  variant,
++}: let
++  self = variant == "self";
++  ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
++  release = inputs.org-pkgs.lib.cilium.release ciliumVersions.default;
++  wanted = ["agent" "operator"];
++  pinned = lib.filter (image: lib.elem image.name wanted) ciliumVersions.releases.${ciliumVersions.default}.images;
++  suffix = builtins.replaceStrings ["."] ["_"] ciliumVersions.default;
++  kube = import ../../default.nix {inherit lib;};
++
++  lan = {
++    server = {
++      ipv4 = "10.0.1.1";
++      ipv6 = "fd00:1::1";
++      # the stand-in for "a block of the node's own /64"
++      block4 = "10.42.1.0/24";
++      block6 = "fd00:a1:0:0:1::/80";
++    };
++    agent = {
++      ipv4 = "10.0.1.2";
++      ipv6 = "fd00:1::2";
++      block4 = "10.42.2.0/24";
++      block6 = "fd00:a2:0:0:1::/80";
++    };
++    mon = {
++      ipv4 = "10.0.1.9";
++      ipv6 = "fd00:1::9";
++    };
++  };
++  kubeletConfig = "/var/lib/rancher/k3s/agent/kubelet.kubeconfig";
++  annotation = "network.cilium.io/ipv6-pod-cidr";
++  # k3s wants both families in its cluster range; nothing is taken from
++  # the IPv6 half
++  unused6 = "fd00:42::/56";
++
++  ciliumConfig = {
++    cluster-name = "probe";
++    cluster-id = "1";
++    ipam = "kubernetes";
++    k8s-require-ipv4-pod-cidr = "true";
++    k8s-require-ipv6-pod-cidr = "true";
++    auto-direct-node-routes = "true";
++    ipv4-native-routing-cidr = "10.0.0.0/8";
++    ipv6-native-routing-cidr = "fd00::/16";
++    devices = "eth1";
++    direct-routing-device = "eth1";
++    enable-ip-masq-agent = "false";
++    enable-hubble = "false";
++    enable-l7-proxy = "false";
++  };
++
++  patch = pkgs:
++    pkgs.writeText "native-probe-patch.py" ''
++      import json
++      import sys
++
++      import yaml
++
++      drop = {
++          ("Deployment", "clustermesh-apiserver"),
++          ("Deployment", "hubble-relay"),
++          ("Deployment", "hubble-ui"),
++          ("DaemonSet", "cilium-envoy"),
++      }
++      config = json.loads(sys.argv[2])
++      env = [
++          {"name": "KUBERNETES_SERVICE_HOST", "value": "${lan.server.ipv4}"},
++          {"name": "KUBERNETES_SERVICE_PORT", "value": "6443"},
++      ]
++      names = {entry["name"] for entry in env}
++      out = []
++      for doc in yaml.safe_load_all(open(sys.argv[1])):
++          if not doc:
++              continue
++          key = (doc["kind"], doc["metadata"]["name"])
++          if key in drop:
++              continue
++          if key == ("ConfigMap", "cilium-config"):
++              doc["data"].update(config)
++          if doc["kind"] == "ConfigMap":
++              # an unquoted true or number in the source must stay a string
++              for name, value in doc.get("data", {}).items():
++                  if isinstance(value, bool):
++                      doc["data"][name] = str(value).lower()
++                  elif not isinstance(value, str):
++                      doc["data"][name] = str(value)
++          if key in {("DaemonSet", "cilium"), ("Deployment", "cilium-operator")}:
++              spec = doc["spec"]["template"]["spec"]
++              for container in spec.get("initContainers", []) + spec["containers"]:
++                  kept = [entry for entry in container.get("env", []) if entry["name"] not in names]
++                  container["env"] = kept + env
++          out.append(doc)
++      yaml.safe_dump_all(out, sys.stdout)
++    '';
++
++  workload = pkgs:
++    pkgs.writeText "native-probe-workload.yaml" ''
++      apiVersion: apps/v1
++      kind: DaemonSet
++      metadata:
++        name: web
++        namespace: default
++      spec:
++        selector:
++          matchLabels:
++            app: web
++        template:
++          metadata:
++            labels:
++              app: web
++          spec:
++            tolerations:
++              - operator: Exists
++            terminationGracePeriodSeconds: 1
++            containers:
++              - name: web
++                image: busybox:1.36.1
++                imagePullPolicy: Never
++                command:
++                  - sh
++                  - -c
++                  - echo ok > /tmp/index.html; exec httpd -f -vv -p 8080 -h /tmp
++      ---
++      apiVersion: v1
++      kind: Service
++      metadata:
++        name: web
++        namespace: default
++      spec:
++        selector:
++          app: web
++        ipFamilyPolicy: RequireDualStack
++        ports:
++          - port: 8080
++    '';
++
++  gate = pkgs:
++    pkgs.writeText "native-probe-gate.yaml" ''
++      apiVersion: cilium.io/v2
++      kind: CiliumClusterwideNetworkPolicy
++      metadata:
++        name: gate
++      spec:
++        endpointSelector: {}
++        ingress:
++          - fromEntities:
++              - cluster
++    '';
++
++  node = name: {
++    config,
++    pkgs,
++    ...
++  }: let
++    isServer = name == "server";
++    busybox = pkgs.dockerTools.pullImage {
++      imageName = "busybox";
++      imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
++      hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
++      finalImageTag = "1.36.1";
++    };
++    artifacts = inputs.org-pkgs.packages.${pkgs.stdenv.hostPlatform.system};
++    manifest =
++      pkgs.runCommand "cilium-native-probe.yaml" {
++        nativeBuildInputs = [(pkgs.python3.withPackages (python: [python.pyyaml]))];
++      } ''
++        python3 ${patch pkgs} ${release.manifest} ${lib.escapeShellArg (builtins.toJSON ciliumConfig)} > $out
++      '';
++    token = pkgs.writeText "native-probe-token" "native-probe-token";
++  in
++    lib.mkMerge [
++      {
++        virtualisation = {
++          cores = 2;
++          memorySize =
++            if isServer
++            then 4096
++            else 3072;
++          diskSize = 8192;
++        };
++        # a probe: no host firewall, so a drop is the data plane's
++        networking = {
++          firewall.enable = false;
++          interfaces.eth1 = {
++            ipv4.addresses = [
++              {
++                address = lan.${name}.ipv4;
++                prefixLength = 24;
++              }
++            ];
++            ipv6.addresses = [
++              {
++                address = lan.${name}.ipv6;
++                prefixLength = 64;
++              }
++            ];
++          };
++        };
++        # the shipped manifest loads policy files from this directory
++        systemd.tmpfiles.rules = ["d ${inputs.org-pkgs.lib.cilium.staticPolicyPath} 0755 root root -"];
++        environment = {
++          systemPackages = [pkgs.kubectl pkgs.iproute2 pkgs.curl];
++          etc = lib.mkIf isServer {
++            "probe/cilium.yaml".source = manifest;
++            "probe/workload.yaml".source = workload pkgs;
++            "probe/gate.yaml".source = gate pkgs;
++          };
++        };
++        services.k3s = {
++          enable = true;
++          role =
++            if isServer
++            then "server"
++            else "agent";
++          tokenFile = token;
++          serverAddr = lib.mkIf (!isServer) "https://${lan.server.ipv4}:6443";
++          images = [
++            config.services.k3s.package."airgap-images-amd64-tar-zst"
++            artifacts."image-cilium-agent-${suffix}"
++            artifacts."image-cilium-operator-${suffix}"
++            busybox
++          ];
++          extraFlags =
++            ["--node-ip=${lan.${name}.ipv4},${lan.${name}.ipv6}"]
++            ++ lib.optionals isServer [
++              "--flannel-backend=none"
++              "--disable-network-policy"
++              "--disable-kube-proxy"
++              "--disable-helm-controller"
++              "--disable=servicelb,traefik,local-storage,metrics-server,coredns"
++              "--cluster-cidr=10.42.0.0/16,${unused6}"
++              "--service-cidr=10.43.0.0/16,fd00:43::/112"
++              (
++                if self
++                then "--kube-controller-manager-arg=allocate-node-cidrs=false"
++                else "--kube-controller-manager-arg=cluster-cidr=10.42.0.0/16"
++              )
++              "--tls-san=${lan.server.ipv4}"
++            ];
++        };
++        # Q2: the node writes its IPv6 block on its own Node object, with
++        # its kubelet identity. Started by the suite, so the order is seen.
++        systemd.services.native-pod-cidr = {
++          description = "Write this node's IPv6 pod block on its Node object";
++          path = [config.services.k3s.package];
++          serviceConfig = {
++            Type = "oneshot";
++            RemainAfterExit = true;
++          };
++          script =
++            ''
++              export KUBECONFIG=${kubeletConfig}
++              until k3s kubectl get node ${name} >/dev/null 2>&1; do sleep 1; done
++            ''
++            + (
++              if self
++              then ''
++                k3s kubectl patch node ${name} --type=merge -p ${lib.escapeShellArg (builtins.toJSON {
++                  spec = {
++                    podCIDR = lan.${name}.block4;
++                    podCIDRs = [lan.${name}.block4 lan.${name}.block6];
++                  };
++                })}
++              ''
++              else ''
++                k3s kubectl annotate --overwrite node ${name} ${annotation}=${lan.${name}.block6}
++              ''
++            );
++        };
++      }
++      (kube.mkImageDigestAliases {
++        inherit pkgs;
++        instanceName = "probe";
++        runtimeUnit = "k3s.service";
++        images = map (image: {inherit (image) repo tag digest;}) pinned;
++      })
++    ];
++in {
++  name = "native-probe-${variant}";
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory = {
++      meta.domain = "test.clan";
++      machines = {
++        server = {};
++        agent = {};
++        mon = {};
++      };
++    };
++  };
++
++  nodes = {
++    server = node "server";
++    agent = node "agent";
++    # Q6: on the LAN, no node, no route to any pod block at first
++    mon = {pkgs, ...}: {
++      networking = {
++        firewall = {
++          allowedTCPPorts = [8080];
++          checkReversePath = false;
++        };
++        interfaces.eth1 = {
++          ipv4.addresses = [
++            {
++              address = lan.mon.ipv4;
++              prefixLength = 24;
++            }
++          ];
++          ipv6.addresses = [
++            {
++              address = lan.mon.ipv6;
++              prefixLength = 64;
++            }
++          ];
++        };
++      };
++      environment.systemPackages = [pkgs.curl pkgs.iproute2];
++      systemd.services.echo = {
++        wantedBy = ["multi-user.target"];
++        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${import ../../../gateway/tests/vm/echo.nix pkgs [8080]}";
++      };
++    };
++  };
++
++  testScript = ''
++    import json
++
++    K = "k3s kubectl"
++    KUBELET = "KUBECONFIG=${kubeletConfig} k3s kubectl"
++    LAN = ${builtins.toJSON lan}
++
++
++    def finding(text: str) -> None:
++        print(f"FINDING {text}")
++
++
++    def nodes_json() -> dict:
++        return {item["metadata"]["name"]: item for item in json.loads(server.succeed(f"{K} get nodes -o json"))["items"]}
++
++
++    def web_pods() -> dict:
++        items = json.loads(server.succeed(f"{K} get pods -l app=web -o json"))["items"]
++        return {item["spec"]["nodeName"]: item for item in items}
++
++
++    def url(address: str) -> str:
++        return f"http://[{address}]:8080/" if ":" in address else f"http://{address}:8080/"
++
++
++    start_all()
++
++    def ready_command(node: str) -> str:
++        return (
++            "test \"$("
++            + f"{K} -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName={node} "
++            + "-o jsonpath='{.items[*].status.containerStatuses[*].ready}')\" = true"
++        )
++
++
++    def cilium_blocks() -> dict:
++        items = json.loads(server.succeed(f"{K} get ciliumnodes -o json"))["items"]
++        return {item["metadata"]["name"]: item["spec"]["ipam"].get("podCIDRs", []) for item in items}
++
++
++    SELF = ${if self then "True" else "False"}
++
++
++    def spec_blocks(name: str) -> list:
++        return nodes_json()[name]["spec"].get("podCIDRs", [])
++
++
++    with subtest("Q1: what Kubernetes hands out"):
++        server.wait_for_unit("k3s.service")
++        server.wait_until_succeeds(f"{K} get node server", timeout=300)
++        agent.wait_for_unit("k3s.service")
++        server.wait_until_succeeds(f"{K} get node agent", timeout=300)
++        if not SELF:
++            for name in ["server", "agent"]:
++                server.wait_until_succeeds(f"{K} get node {name} -o jsonpath='{{.spec.podCIDR}}' | grep / >/dev/null", timeout=120)
++        server.sleep(20)
++        for name in ["server", "agent"]:
++            got = spec_blocks(name)
++            finding(f"Q1 node {name}: spec.podCIDRs from Kubernetes = {got}")
++            assert len(got) == (0 if SELF else 1), f"unexpected blocks from the allocator: {got}"
++
++    with subtest("Q2: a kubelet identity writes its blocks on its own Node only"):
++        server.succeed("systemctl start native-pod-cidr.service")
++        if SELF:
++            got = spec_blocks("server")
++            assert got == [LAN["server"]["block4"], LAN["server"]["block6"]], got
++            finding(f"Q2 the server's kubelet identity wrote spec.podCIDRs on its own Node: {got}")
++            status, out = server.execute(f"{KUBELET} patch node server --type=merge -p '{{\"spec\":{{\"podCIDR\":\"10.42.9.0/24\",\"podCIDRs\":[\"10.42.9.0/24\"]}}}}' 2>&1")
++            finding(f"Q2 a second write of spec.podCIDRs on the own Node: exit {status}: {out.strip()}")
++        else:
++            got = json.loads(server.succeed(f"{K} get node server -o json"))["metadata"]["annotations"]["${annotation}"]
++            assert got == LAN["server"]["block6"]
++            finding("Q2 the server's kubelet identity wrote the annotation on its own Node")
++        status, out = agent.execute(f"{KUBELET} annotate --overwrite node server ${annotation}=fd00:bad::/80 2>&1")
++        finding(f"Q2 the agent's kubelet identity on the server's Node: exit {status}: {out.strip()}")
++        assert status != 0, "a kubelet identity wrote another Node"
++
++    with subtest("Q2: the agent waits for its blocks"):
++        server.succeed(f"{K} apply --server-side -f /etc/probe/cilium.yaml")
++        status, _ = server.execute(f"timeout 240 sh -c 'until {ready_command('server')}; do sleep 3; done'")
++        if status != 0:
++            finding("Q1 the Cilium agent on the server is NOT ready after 240 s")
++            _, text = server.execute(f"{K} -n kube-system get pods -o wide 2>&1; {K} -n kube-system logs -l k8s-app=cilium --all-containers --tail=40 2>&1 | grep -E 'level=(warn|error|fatal)' | tail -15")
++            for line in text.splitlines():
++                finding(f"Q1 state: {line[:400]}")
++            raise Exception("the Cilium agent on the server did not become ready")
++        finding("Q1 the Cilium agent is ready on the server (blocks written before it started)")
++        server.sleep(60)
++        status, _ = server.execute(ready_command("agent"))
++        text = server.succeed(
++            f"{K} -n kube-system logs -l k8s-app=cilium --tail=-1 --all-containers --prefix 2>&1 | grep -i -E 'pod.?cidr|require' | tail -5 || true"
++        )
++        finding(f"Q2 without its blocks the agent on `agent` is ready after 60 s: {status == 0}")
++        finding(f"Q2 agent log: {text.strip()}")
++        agent.succeed("systemctl start native-pod-cidr.service")
++        server.wait_until_succeeds(ready_command("agent"), timeout=600)
++        finding("Q2 with its blocks the agent on `agent` became ready")
++        assert status != 0, "the agent did not wait for its blocks"
++
++    with subtest("Q1: the blocks Cilium uses"):
++        server.wait_until_succeeds(f"{K} -n kube-system rollout status deployment/cilium-operator --timeout=300s", timeout=320)
++        blocks = cilium_blocks()
++        for name in ["server", "agent"]:
++            finding(f"Q1 CiliumNode {name}: podCIDRs = {blocks[name]}; Node spec.podCIDRs = {spec_blocks(name)}")
++            v4 = LAN[name]["block4"] if SELF else spec_blocks(name)[0]
++            assert v4 in blocks[name], f"{name}: the IPv4 block is not the expected one"
++            assert LAN[name]["block6"] in blocks[name], f"{name}: the IPv6 block is not the node's own"
++
++    with subtest("Q5: direct node routes, both families"):
++        for here, there, other in [(server, "agent", agent), (agent, "server", server)]:
++            v4 = [block for block in blocks[there] if ":" not in block][0]
++            v6 = LAN[there]["block6"]
++            here.wait_until_succeeds(f"ip -4 route show {v4} | grep via >/dev/null", timeout=120)
++            here.wait_until_succeeds(f"ip -6 route show {v6} | grep via >/dev/null", timeout=120)
++            route4 = here.succeed(f"ip -4 route show {v4}").strip()
++            route6 = here.succeed(f"ip -6 route show {v6}").strip()
++            finding(f"Q5 {here.name} to {there}: {route4} | {route6}")
++            assert LAN[there]["ipv4"] in route4, f"no IPv4 route to {there}'s block"
++            assert LAN[there]["ipv6"] in route6, f"no IPv6 route to {there}'s block"
++
++    with subtest("Q5: pods between nodes keep their address, both families"):
++        server.succeed(f"{K} apply -f /etc/probe/workload.yaml")
++        server.wait_until_succeeds(f"{K} rollout status daemonset/web --timeout=300s", timeout=320)
++        pods = web_pods()
++        ips = {name: [entry["ip"] for entry in pod["status"]["podIPs"]] for name, pod in pods.items()}
++        for name, addresses in ips.items():
++            finding(f"Q1 pod on {name}: podIPs = {addresses}")
++            assert len(addresses) == 2, f"the pod on {name} has not two addresses"
++        source = pods["server"]["metadata"]["name"]
++        target = pods["agent"]["metadata"]["name"]
++        for address in ips["agent"]:
++            server.wait_until_succeeds(f"{K} exec {source} -- wget -q -T 3 -O - '{url(address)}'", timeout=120)
++        text = server.succeed(f"{K} logs {target}")
++        for address in ips["server"]:
++            seen = address in text
++            finding(f"Q5 the pod on `agent` saw the source {address}: {seen}")
++            assert seen, f"the pod's address {address} was not kept: {text}"
++
++    with subtest("Q1: a dual-stack Service reaches pods on both families"):
++        service = json.loads(server.succeed(f"{K} get service web -o json"))
++        cluster_ips = service["spec"]["clusterIPs"]
++        finding(f"Q1 Service web: clusterIPs = {cluster_ips}")
++        assert len(cluster_ips) == 2
++        for address in cluster_ips:
++            server.wait_until_succeeds(f"{K} exec {source} -- wget -q -T 3 -O - '{url(address)}'", timeout=120)
++
++    with subtest("Q6: a pod reaches a machine that is no node"):
++        for family in ["ipv4", "ipv6"]:
++            status, out = server.execute(f"{K} exec {target} -- wget -q -T 3 -O - '{url(LAN['mon'][family])}' 2>&1")
++            finding(f"Q6 pod to mon, {family}, mon has no route to the pod blocks: exit {status} {out.strip()!r}")
++        # what the clan would render on a static machine of a `lan` site
++        for name in ["server", "agent"]:
++            v4 = [block for block in blocks[name] if ":" not in block][0]
++            mon.succeed(f"ip route add {v4} via {LAN[name]['ipv4']}")
++            mon.succeed(f"ip -6 route add {LAN[name]['block6']} via {LAN[name]['ipv6']}")
++        for index, family in enumerate(["ipv4", "ipv6"]):
++            out = server.wait_until_succeeds(f"{K} exec {target} -- wget -q -T 3 -O - '{url(LAN['mon'][family])}'", timeout=60)
++            mine = [address for address in ips["agent"] if (":" in address) == (family == "ipv6")][0]
++            kept = mine in out
++            finding(f"Q6 pod to mon, {family}, with routes on mon: mon saw {out.strip()!r}; the pod's address {mine} kept: {kept}")
++            assert kept, "the pod was hidden behind its node"
++
++    with subtest("Q6: the machine reaches a pod, until one policy closes it"):
++        for address in ips["agent"]:
++            mon.wait_until_succeeds(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null", timeout=60)
++            finding(f"Q6 mon reached the pod address {address} with no policy")
++        server.succeed(f"{K} apply -f /etc/probe/gate.yaml")
++        for address in ips["agent"]:
++            mon.wait_until_fails(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null", timeout=120)
++            finding(f"Q6 with the gate policy mon no longer reaches {address}")
++        # positive controls: the cluster still reaches the pod
++        for address in ips["agent"]:
++            server.succeed(f"{K} exec {source} -- wget -q -T 3 -O - '{url(address)}'")
++            server.succeed(f"curl -s -m 3 '{url(address)}' | grep -x ok >/dev/null")
++        finding("Q6 with the gate policy a pod and a node still reach the pod")
++        # and the pod still reaches mon
++        for family in ["ipv4", "ipv6"]:
++            server.succeed(f"{K} exec {target} -- wget -q -T 3 -O - '{url(LAN['mon'][family])}'")
++        finding("Q6 with the gate policy the pod still reaches mon")
++
++    print("NATIVE_PROBE_${if self then "SELF" else "ALLOCATOR"}_OK")
++  '';
++}
