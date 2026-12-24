@@ -1224,7 +1224,7 @@
               allowedUDPPorts = ports;
               extraInputRules = sessionRules;
               # Rendered only when another service filters forwarding (a
-              # NAT64 gateway on a border): the NixOS forward chain has a
+              # router on a border): the NixOS forward chain has a
               # policy of drop, so it accepts what the shared forward
               # table let pass between the uplink and the edge tunnels.
               # It is not the allowlist.

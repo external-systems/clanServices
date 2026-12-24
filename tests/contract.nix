@@ -122,15 +122,6 @@
       "DP-F29" = ["E60" "E61" "E62"];
       "DP-K29" = ["E80" "E81"];
     };
-    "services/nat-gateway/tests/vm/default.nix" = {
-      "G4" = ["N01" "N02" "N03"];
-      "G27" = ["N04" "N05" "N07" "N08" "N09" "N13" "N14" "N15" "C01" "C02"];
-      "G26" = ["N06" "N10" "N11" "N12" "N17" "C06"];
-      "DP-G1" = ["N18" "N19"];
-      "DP-G2" = ["N16" "N20" "N21"];
-      "G23" = ["C04"];
-      "G28" = ["C08"];
-    };
     "services/netif/tests/vm/guard.nix" = {
       "DP-N1" = ["H21" "H22"];
       "DP-N2" = ["D02"];
@@ -179,7 +170,6 @@
   };
 
   pendingControls = {
-    "services/nat-gateway/tests/vm/default.nix" = ["C04" "N01" "N03" "N04" "N17"];
     "services/netif/tests/vm/hostile.nix" = ["H13"];
     "services/routed-fabric/tests/vm/hostile.nix" = ["C01" "C02" "C03" "C04" "F04" "F27" "Z1" "Z3"];
   };

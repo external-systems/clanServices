@@ -36,8 +36,18 @@ in rec {
       imports = [./tests/vm/single.nix];
       inherit clan;
     };
-    # The join cluster (a server and an agent) runs as rke2-v6only on an
-    # IPv6-only netif underlay (lib/gateway/flake-module.nix).
+    # The join cluster (a server and an agent of two machine classes)
+    # on a dual-stack netif underlay, under the CIS profile (D78; the
+    # former rke2-cis).
+    rke2-join = {
+      imports = [(import ./tests/vm/join.nix {inherit lib inputs;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
     # Hostile actors against the cluster: an outsider on the node LAN
     # and on a Cilium device LAN, fabric leaves outside the cluster
     # (client, member, admin), a pod, a local user, a cluster admin;
@@ -76,8 +86,6 @@ in rec {
     };
     # The state beacon and the init decider (D78): the same three
     # servers as rke2-ha; a wiped init server refuses, then rejoins.
-    # The hardening profile (D78) runs in rke2-v6only: the join cluster
-    # with profile = "cis" (lib/gateway/flake-module.nix).
     rke2-decider = {
       imports = [./tests/vm/decider.nix];
       inherit clan;

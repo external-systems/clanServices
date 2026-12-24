@@ -9,7 +9,7 @@ The full record is in the repository, not on this site.
 | --- | --- | --- |
 | D1 to D171 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
-| G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` and `nat-gateway` services |
+| G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` service |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
 | old text | git commit `07b4427` | The old `SPEC.md`, rounds and superseded designs. Not in the tree. |
 
@@ -69,7 +69,7 @@ Rules:
 | D95 | pkgs sets every static Cilium value. clanServices sets only per-cluster facts; `cilium.helmValues` may name only those keys. |
 | D96 | Hubble, Relay and UI are always on, mesh-wide, with TLS from clan vars (one CA per mesh group). Relay serves mutual TLS: a client needs a certificate of that CA. The UI stays a ClusterIP Service. |
 | D97 | Monitoring has one server. Nix-deployed parts are scraped (tier A: exporters, Cilium, Hubble, etcd; tier B: kubelet and API with a metrics-only certificate). GitOps-deployed parts push. |
-| D98 | The ClusterMesh runs on fabric IPv4; the underlay may be IPv6-only. |
+| D98 | The ClusterMesh runs on fabric IPv4. |
 | D99 | No Cilium XDP acceleration: it would translate a Service address ahead of the source filter, and WireGuard links take no driver XDP. |
 | D100 | Cilium's CT clock and per-CPU CT and NAT pools are chosen at cluster creation. Change them only with a new cluster. |
 
@@ -89,7 +89,7 @@ VM must prove first
 | --- | --- |
 | D105 | The host WireGuard fabric stays the only transport. Cilium's encryption and XDP stay off. Cilium's own WireGuard was probed and rejected. |
 | D106 | A site is one provider plus one network zone or region. One cluster per site; the ClusterMesh joins them. A Service is local unless it asks to be global. |
-| D107, D108 | Inside a site the fabric runs over the provider's private network; between sites over public IPv6. Every node has a public IPv6, closed inbound. A few small edge nodes hold the public IPv4 and are the spines, borders and NAT64 gateways. Managers are private leaves. |
+| D107, D108 | Inside a site the fabric runs over the provider's private network; between sites over public IPv6. Every node has a public IPv6, closed inbound, and a public IPv4 (D149). A few small edge nodes are the spines and borders. Managers are private leaves. |
 | D109 to D111 | Static nodes are clan machines. Elastic nodes are anonymous leaves from one image, replaced and never updated. They join with the cluster's agent token, which is their trust anchor. |
 | D112 | Karpenter is the autoscaling target on Hetzner and AWS. Cluster Autoscaler is the fallback. |
 | D114 | Order: live cycles, then one cluster per site, then elastic leaves in VMs, then Karpenter. |
@@ -112,4 +112,4 @@ VM must prove first
 - [Architecture overview](../architecture/overview.md)
 - [Data plane contract](../architecture/data-plane-contract.md)
 - [Host networking (netif)](../netif/index.md)
-- [Router and NAT gateway](../gateway/index.md)
+- [Router](../gateway/index.md)

@@ -233,8 +233,8 @@
       )
       allTransportExports;
 
-    # SPEC.md D71: the CLAT link and the IPv6-only underlay links of every
-    # member, from the netif and nat_gateway exports (lib/kube-cluster/devices.nix).
+    # SPEC.md D71: the default-route link and a router's WAN of every
+    # member, from the netif and router exports (lib/kube-cluster/devices.nix).
     extraDevices = kube.devices.extra {
       inherit clanLib exports members;
     };
@@ -536,7 +536,7 @@
       # DP-S1: the Cilium devices that are no fabric link of any member
       # (`devices` is one cluster-wide list; Cilium and the source
       # filter skip a named link a node lacks): underlay and uplink
-      # links, a CLAT link, an edge tunnel. They carry outside senders.
+      # links, an edge tunnel. They carry outside senders.
       outsideDevices = let
         fabricOfAll = lib.concatMap (facts: lib.optionals (facts != null) facts.interfaces) (lib.attrValues allTransportFacts);
       in
@@ -641,12 +641,12 @@
 
       manifestLabels = kube.render.mkManifestLabels {inherit instanceName;};
 
-      # DP-K7: what other services mark as off limits for pods (a NAT64
-      # translator's /96, a router's zones that are no part of the
-      # fabric), on any machine of the clan
+      # DP-K7: what other services mark as off limits for pods (a
+      # router's zones that are no part of the fabric), on any machine
+      # of the clan
       offLimits = lib.unique (
-        lib.concatMap (value: (value.nat_gateway.offLimits or []) ++ (value.router.offLimits or [])) (
-          lib.attrValues (clanLib.selectExports (scope: lib.elem scope.serviceName ["nat-gateway" "router"]) exports)
+        lib.concatMap (value: value.router.offLimits or []) (
+          lib.attrValues (clanLib.selectExports (scope: scope.serviceName == "router") exports)
         )
       );
       # The guard policies: a file on every node and an API object
@@ -1113,10 +1113,6 @@
           clan = {
             _networkFacts = {
               forwarding = true;
-              # O7: pods are forwarded. A CLAT host, which refuses other
-              # IPv6 forwarding, leaves these links to Cilium and the
-              # cluster's own rules
-              forwardLinks = ["cilium*" "lxc*"];
               # The cluster's ranges, for the overlap checks of
               # lib/ownership.nix (containers, the tailnet).
               clusters.${instanceName} = {
@@ -1460,8 +1456,8 @@
               # L1 (specs/kube.md): the cluster's pods and
               # Services are reached over the fabric's links, the pod
               # links, or a link whose owner declared it inside
-              # (`clan.networkFacts.fabricInside`: a translator's link, a
-              # router zone with `fabric = true`). A host on any other
+              # (`clan.networkFacts.fabricInside`: a router zone with
+              # `fabric = true`). A host on any other
               # link (the underlay LAN) that routes a pod or Service
               # address to this node is dropped and counted. Limit: a
               # packet that a Cilium device hands straight to a local pod
@@ -1873,9 +1869,8 @@ in {
       # schemaVersion 1 export only — never provider-specific exports.
       inputs = [
         "node_transport"
-        # D71: the CLAT link and the IPv6-only underlay of each member
+        # D71: the default-route link of each member
         "netif"
-        "nat_gateway"
         # D71: the WAN of a member that is a router
         "router"
         # edge ECMP: a backend's edge tunnels, a border's uplink

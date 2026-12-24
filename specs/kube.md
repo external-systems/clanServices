@@ -178,9 +178,8 @@ a line says otherwise.
 - `devices`, `directRoutingDevice` and MTU come from `node_transport`
   and netif facts (D58, D71). The direct routing device is the fabric
   loopback, equal on every node. Cilium MTU is the smallest interface MTU.
-- `devices` per node: the fabric links, the CLAT link where one runs,
-  IPv6-only underlay links, a gateway's uplink links, a router's WAN
-  link, the link of the default route. A VPN link is an eval error.
+- `devices` per node: the fabric links, a router's WAN link, the link
+  of the default route. A VPN link is an eval error.
 - `nodePort.addresses` is every member's node addresses as host
   prefixes (D69). `cilium.helmValues` cannot change it (D78).
 - `bpf-lb-source-range-all-types = true`. `cilium.helmValues` cannot
@@ -204,8 +203,7 @@ a line says otherwise.
   derived one. Every promise of this section is checked on the rendered
   ConfigMap at eval (`validateBundle`), so a pkgs change that breaks one
   fails the build.
-- IPv6-only underlay: proven by `<distro>-v6only` and `<distro>-clat`
-  (D67).
+- The underlay is dual-stack (D149): proven by `<distro>-join`.
 
 ## 5. Pools, LoadBalancers, BGP
 
@@ -265,7 +263,7 @@ Status: `proven` by `<distro>-clustermesh-selective` and
 - Known limit: a spine carries the union its leaves consume. Route
   isolation between non-peered clusters holds on leaves only.
 - The clusters of one fabric share `maxConnectedClusters`.
-- The mesh runs on fabric IPv4; the underlay may be IPv6-only (D98).
+- The mesh runs on fabric IPv4 (D98).
   clustermesh-apiserver's etcd listens on IPv4 only upstream, and
   inside the fabric every member is dual-stack.
 - Peers are rendered from exports. No CLI step.
@@ -295,7 +293,7 @@ Status: `proven` by `<distro>-clustermesh-selective` and
 
 ## 7. HAProxy and the kube API
 
-Status: `proven` by `<distro>-v6only`, `<distro>-ha`, `<distro>-hostile`.
+Status: `proven` by `<distro>-join`, `<distro>-ha`, `<distro>-hostile`.
 
 - Every node runs a clan-rendered HAProxy in front of the cluster's
   servers.
@@ -323,7 +321,7 @@ Status: `proven` by `<distro>-v6only`, `<distro>-ha`, `<distro>-hostile`.
 
 ## 8. Secrets and PKI
 
-Status: `built`; token and placement rules `proven` by `<distro>-v6only`
+Status: `built`; token and placement rules `proven` by `<distro>-join`
 and `<distro>-hostile`.
 
 - Clan vars hold the bootstrap plane only (D35): cluster CAs, tokens,
@@ -626,8 +624,8 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
   CIDRs (DP-F21).
   - `clan-pods-off-limits`: no pod sends to a cloud's metadata address
     (`169.254.169.254`, `fd00:ec2::254`) or to a range another service
-    exports as `offLimits` (a NAT64 translator's /96, a router's zones
-    that are no part of the fabric). A pod with the host's network is
+    exports as `offLimits` (a router's zones that are no part of the
+    fabric). A pod with the host's network is
     the host and is not selected.
 - **Admission policies** (CEL in the API server), bound in every
   namespace, `kube-system` included, no exemption:
@@ -715,8 +713,8 @@ Status: `built`. Every schema is version 1 (H9).
   `bgp.ciliumAsn`, the native-routing CIDRs, the fabric blocks.
 - No control-domain field until D43 is built (§14).
 - No secret is in an export. Every leaf has a default.
-- Facts: the services set `clan.networkFacts` cluster facts,
-  `forwarding`, and `forwardLinks = ["cilium*" "lxc*"]`.
+- Facts: the services set `clan.networkFacts` cluster facts and
+  `forwarding`.
 
 ## 13. Out of the contract (day-2)
 
@@ -734,7 +732,7 @@ Multus, provider CCMs, member-facing DNS
 | Read-only credential | D38 | Nothing |
 | `gitops-hub` identities, hub secret sync | D43 | Out of scope (D43) |
 | No cloud controller: assertions and the metadata-reach proof | contract §6.1 (DP-K16 to DP-K19) | The behaviour, unasserted. In part 2 |
-| RKE2 CIS by default | D25 | `profile = "cis"` opt-in, `rke2-v6only` (CIS profile) |
+| RKE2 CIS by default | D25 | `profile = "cis"` opt-in, `rke2-join` (CIS profile) |
 | Upstream `kubernetes` distro | D23 | Nothing |
 | PKI rotation proof | none | No suite |
 | ClusterMesh between rke2 clusters under CIS | D79 | Rendered, never booted |

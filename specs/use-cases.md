@@ -41,7 +41,7 @@ It is not a raw throughput number.
 | Zone | A segment behind a router (trusted, IoT, guest). Default deny between zones. |
 | Entry address | A public address that reaches a cluster by edge ECMP (`specs/edge-ecmp.md`). `routed`: the provider routes it to one border, which is its only way in. `floating`: a mover moves it between borders. `translated`: the home ISP prefix rewritten to a ULA pool. |
 | Floating address | A public address a provider can move between machines by an API call. The `floating-ip` service does that. |
-| IPv6-mostly | The owner's meaning: avoid public IPv4 in a cloud wherever possible. Machines have a public IPv6 subnet; IPv4 only where nothing else works. |
+| Dual-stack | Every machine has an IPv4 and an IPv6 address, the home network too (D149). |
 | Sender truth | A packet's source address proves which class of machine sent it. |
 | Efficient | See §1. |
 
@@ -49,7 +49,7 @@ It is not a raw throughput number.
 
 | Id | Use case | Machine classes (`specs/netif.md` §2) | Evidence today | Open |
 | --- | --- | --- | --- | --- |
-| UC1 | A Hetzner RKE2 cluster of hcloud VMs and hrobot machines, IPv6-mostly. Public ingress by edge ECMP: entry addresses (a routed block, a Hetzner failover IP or subnet, a floating IPv6 subnet) spread over the nodes with a ready backend. | U4, U5, U6, U13, U14, U19 | `rke2-v6only`, `rke2-clat`, `rke2-data-plane`, `rke2-hostile`, `nat-gateway-kube` | Part 2 builds it: `<distro>-edge`, `<distro>-v6only` with two machine classes, the `floating-ip` suite. |
+| UC1 | A Hetzner RKE2 cluster of hcloud VMs and hrobot machines, dual-stack (D149). Public ingress by edge ECMP: entry addresses (a routed block, a Hetzner failover IP or subnet, a floating IPv6 subnet) spread over the nodes with a ready backend. | U4, U5, U6, U19 | `rke2-join`, `rke2-data-plane`, `rke2-hostile` | Part 2 builds it: `<distro>-edge`, `<distro>-join` with two machine classes, the `floating-ip` suite. |
 | UC2 | A home router that replaces the ISP box (AT&T fiber, ONT SFP+ stick), is a Kubernetes node, serves segmented zones over VLANs to switches and access points, and announces Service addresses into the fabric with ECMP to the home clusters. | U3, U8, U9, U17, U20 | `router`, `router-kube` (k3s), `gateway-wan` (MAC override, VLAN 0), `netif-dhcp` (prefix delegation) | The router as an rke2 node. A public address for a Service at home (U17). The forward table on a router. AT&T's prefix delegation on real hardware. |
 | UC3 | Personal devices that are fabric clients (`client` or `admin`), switchable by mode, on networks never seen before. | U1, U2, U12 | `routed-fabric`, `hostile-fabric` (access levels), `netif-modes` (a fabric leaf in one mode, Wi-Fi), `netif-hotplug` | A leaf behind NAT on an unknown network, and roaming. Reaching another cluster's pods and Services from that leaf in one test. |
 | UC4 | A Steam Deck: default mode gamescope (Jovian, NetworkManager); `developer` mode with the normal kernel and a fabric client. | U1 | `netif-modes` (Wi-Fi too), `netif-desktop` | Jovian and gamescope cannot run in a VM. |
@@ -87,9 +87,9 @@ It is not a raw throughput number.
 | --- | --- | --- |
 | T1 | Spines | The hrobot machine and the home router. Machines at home attach the home router, so home traffic stays at home. |
 | T2 | Two leaves of one cluster talk through a spine | Accepted. |
-| T3 | Roaming entry | Spines have a public IPv4. No hcloud VM needs one. |
+| T3 | Roaming entry | Spines have a public IPv4. Changed by D149: every machine has one. |
 | T4 | IPv4-only visitors | Mostly Cloudflare tunnels and Cloudflare's proxy (day-2). The spines' IPv4 exists for the rest. |
-| T5 | IPv4 egress for IPv6-only nodes and pods | `nat-gateway` on the hrobot machine. |
+| T5 | IPv4 egress of nodes and pods | Superseded by D149: every machine has its own IPv4 address. |
 | T6 | Floating mover | ~~Later~~ Replaced by T24: designed now as its own clanService, `floating-ip` (`specs/floating-ip.md`). |
 | T7 | Home IPv4 ingress | IPv6 and Cloudflare first. No port forwards. |
 | T8 | The fabric border (upstream BGP peers, owned prefixes, transit tunnel) | Deleted. Part 2 removes the code and DP-F6 to DP-F8. |

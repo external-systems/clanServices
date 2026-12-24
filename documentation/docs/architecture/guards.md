@@ -1,7 +1,7 @@
 # The shared guards
 
 Three small guards protect every machine that has a boundary: a
-cluster node, a fabric spine, a router, a NAT64 gateway. They live in
+cluster node, a fabric spine, a router. They live in
 one place (`lib/guards`), and every service adds its part.
 
 ## The forward table
@@ -13,7 +13,6 @@ declared. Everything else is dropped and counted.
   by an outside link. It never routes between two outside links.
 - A fabric spine relays between fabric links. A leaf relays nothing.
 - A router forwards between its zones and its WAN.
-- A NAT64 gateway forwards into its translator and out by its uplinks.
 
 Each service's own firewall table still decides every flow. The forward
 table is one more "yes" a packet needs.

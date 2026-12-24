@@ -495,7 +495,7 @@ in {
         description = ''
           Whether the machine forwards IPv4. Every service that needs it
           says so here: NixOS takes one definition of a sysctl key, so two
-          services on one machine (a NAT64 gateway that is an edge border)
+          services on one machine (a router that is an edge border)
           cannot each write the key. It holds without `enable`.
         '';
       };

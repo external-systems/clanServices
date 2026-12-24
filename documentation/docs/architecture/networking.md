@@ -275,7 +275,7 @@ The default private `<instance>-fabric` pool is shared-bgp and carries the
 pinned clustermesh-apiserver internal IPv4 VIP — **host offset `0x79` is
 ONLY that apiserver VIP** (D60); control-plane exposure is IPv4-only:
 clustermesh-apiserver's etcd listens on IPv4 only. The mesh runs on
-fabric IPv4, which every member has; the underlay may be IPv6-only
+fabric IPv4, which every member has
 (D98). Kube-api mirror-Service VIP allocation
 (D30) is separate and planned; it cannot share the ClusterMesh VIP. The
 pool never carries a member-facing DNS VIP: member DNS is day-2 entirely

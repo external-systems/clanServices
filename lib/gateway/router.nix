@@ -196,7 +196,7 @@
     };
     inherit lans;
     inherit wan;
-    inherit (cfg) domain pref64;
+    inherit (cfg) domain;
     # a delegation never overlaps what the router holds statically (G30)
     own = ownPrefixes "ipv6";
     # G44: the zones' static global prefixes reach the WAN beside the
@@ -382,11 +382,6 @@ in {
       default = null;
       description = "The DNS search domain advertised (DNSSL).";
     };
-    pref64 = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "A NAT64 prefix advertised (PREF64). Part of IPv6-mostly (G9, frozen): off by default.";
-    };
     dns = {
       upstream = mkOption {type = types.listOf types.str;};
       forwardOptions = mkOption {
@@ -468,9 +463,6 @@ in {
       # through this machine only when the owner says so; routed-fabric's
       # guard reads the fact
       fabricInside = zonesOf fabricZones;
-      # O7: the router's own table judges forwarding on its links (a
-      # router that is also a CLAT host)
-      forwardLinks = lanLinks ++ [cfg.wan];
     };
     # The shared guards (lib/guards). The forward table (DP-H1): the
     # router forwards between its zones and its WAN, and between a

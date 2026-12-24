@@ -129,7 +129,7 @@ in {
   # The generic node_transport consumer (D58) and the ClusterMesh
   # placement/exposure resolution (D60).
   inherit transport mesh;
-  # SPEC.md D71: the CLAT and IPv6-only underlay links in Cilium devices.
+  # SPEC.md D71: the Cilium devices beyond the transport, rendered from facts.
   inherit devices;
   # specs/host-services.md: the `host_service` exports of one cluster.
   inherit hostServices;

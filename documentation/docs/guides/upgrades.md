@@ -113,7 +113,7 @@ reboots) moves the work away first and leaves nothing behind (DP-F22):
    (`<distro>-<instance>-shutdown-leftovers`, log line
    `SHUTDOWN LEFTOVERS DELETED`). A bare pod's record stays.
 
-Proof: `<distro>-v6only`, phase "the agent's reboot leaves the cluster as it
+Proof: `<distro>-join`, phase "the agent's reboot leaves the cluster as it
 was" (`REBOOT_CLEAN_OK`). Before the agent's own cordon, one reboot left
 about 78 refused `cilium-operator` pods: the operator tolerates
 `not-ready` nodes (it must, to bootstrap), so it kept landing on the node

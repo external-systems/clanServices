@@ -13,7 +13,7 @@
 #           alert rule set ships with it (§9.7); one webhook receiver.
 #   target  the node, FRR, WireGuard and systemd exporters, on the
 #           machine's fabric loopback, and the clan state probe (guards,
-#           Cilium drift, the NAT64 health); on a router its CoreDNS and
+#           Cilium drift); on a router its CoreDNS and
 #           CoreRAD metrics move to the fabric loopback.
 #
 # The push front (specs/host-services.md §9.6, review 2026-12-08 R13):
@@ -181,7 +181,7 @@ in {
         defaultRules = mkOption {
           type = types.bool;
           default = true;
-          description = "Load the minimal alert rules (specs/host-services.md §9.7): a target down, a BGP session down, a guard lockdown, a source filter missing, Cilium drift, a NAT64 gateway withdrawn.";
+          description = "Load the minimal alert rules (specs/host-services.md §9.7): a target down, a BGP session down, a guard lockdown, a source filter missing, Cilium drift.";
         };
         ruleFiles = mkOption {
           type = types.listOf types.path;
@@ -306,13 +306,6 @@ in {
                   expr = "clan_cilium_drift_reports > 0";
                   labels.severity = "warning";
                   annotations.summary = "{{ $labels.instance }} reported CILIUM DRIFT: a Cilium safety key differs from the cluster's copy";
-                }
-                {
-                  alert = "Nat64Withdrawn";
-                  expr = "clan_nat64_up == 0";
-                  "for" = "5m";
-                  labels.severity = "warning";
-                  annotations.summary = "NAT64 gateway {{ $labels.instance }} has withdrawn its beacon";
                 }
                 {
                   alert = "ClanProbeStale";
@@ -670,13 +663,13 @@ in {
         filterConfig = pkgs.writeText "monitoring-source-filter.json" (builtins.toJSON (guards.rendered.filter or {}));
         # §9.7: the clan state the alert rules read, as node exporter
         # text. Each value is an observation of the machine, never a
-        # change: the lockdown table, the source filter's own check, the
-        # `CILIUM DRIFT` lines the kube guards unit writes to the journal,
-        # and the NAT64 health check's state file.
+        # change: the lockdown table, the source filter's own check and
+        # the `CILIUM DRIFT` lines the kube guards unit writes to the
+        # journal.
         probe = pkgs.writeShellApplication {
           name = "monitoring-clan-probe";
           # bpftool: the source filter's own check reads the tcx order
-          runtimeInputs = [pkgs.nftables pkgs.jq pkgs.coreutils pkgs.gnugrep config.systemd.package] ++ lib.optional filterOn pkgs.bpftools;
+          runtimeInputs = [pkgs.nftables pkgs.coreutils pkgs.gnugrep config.systemd.package] ++ lib.optional filterOn pkgs.bpftools;
           text = ''
             out=${textfiles}/clan.prom
             {
@@ -702,24 +695,6 @@ in {
               echo "# HELP clan_cilium_drift_reports CILIUM DRIFT lines in the journal of the last 15 minutes."
               echo "# TYPE clan_cilium_drift_reports gauge"
               echo "clan_cilium_drift_reports $(journalctl --since=-15min -o cat --no-pager -q | grep -cF 'CILIUM DRIFT' || true)"
-              health=/run/nat64-gateway/health.json
-              if [ -s "$health" ]; then
-                echo "# HELP clan_nat64_up 1 while the NAT64 gateway's beacon is up (specs/gateway.md §3.5)."
-                echo "# TYPE clan_nat64_up gauge"
-                echo "# HELP clan_nat64_guard 1 while the translator namespace's guard is loaded."
-                echo "# TYPE clan_nat64_guard gauge"
-                echo "# HELP clan_nat64_pool4_held Ports pool4 holds, every protocol (Jool's BIB entries)."
-                echo "# TYPE clan_nat64_pool4_held gauge"
-                echo "# HELP clan_nat64_pool4_percent Ports held against the smallest protocol's ports: an upper bound for each protocol."
-                echo "# TYPE clan_nat64_pool4_percent gauge"
-                echo "# HELP clan_nat64_sessions Jool's sessions."
-                echo "# TYPE clan_nat64_sessions gauge"
-                jq -r '"clan_nat64_up \(if .state == "up" then 1 else 0 end)",
-                  "clan_nat64_guard \(if .guard then 1 else 0 end)",
-                  (.pool4 // {} | select(.held != null) | "clan_nat64_pool4_held \(.held)"),
-                  (.pool4 // {} | select(.percent != null) | "clan_nat64_pool4_percent \(.percent)"),
-                  (.pool4 // {} | select(.sessions != null) | "clan_nat64_sessions \(.sessions)")' "$health" || true
-              fi
             } > "$out.tmp"
             mv "$out.tmp" "$out"
           '';

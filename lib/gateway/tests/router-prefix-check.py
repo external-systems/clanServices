@@ -20,7 +20,6 @@ CONFIG = {
     "lans": '{ "eth2", "eth3", "eth4" }',
     "wan": '"eth1"',
     "domain": None,
-    "pref64": None,
     "own": ["2001:db8:77::/64", "fd00:10:1::/64"],
     # G44: eth4's zone has a static global prefix and takes no delegation
     "static": ["2001:db8:77::/64"],

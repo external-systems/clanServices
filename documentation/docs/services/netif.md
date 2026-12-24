@@ -191,5 +191,5 @@ instead of `gateway.ipv4`.
 ## Tests
 
 `netif`, `netif-dhcp`, `netif-transaction`, `netif-guard`, `netif-hostile`,
-`netif-hotplug`, `netif-owners`, `netif-modes`, `netif-desktop`,
-`netif-v6only`. What each proves: `specs/netif.md` §9.
+`netif-hotplug`, `netif-owners`, `netif-modes`, `netif-desktop`.
+What each proves: `specs/netif.md` §9.

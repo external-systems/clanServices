@@ -1,7 +1,6 @@
-# The systemd sandbox of lib/gateway's long-running helpers (the health
-# check, the CLAT follower; specs/gateway.md §5.2). They stay root:
-# `systemctl` and `ip netns exec` need it. Each unit adds the
-# capabilities it uses as `CapabilityBoundingSet`.
+# The systemd sandbox of lib/gateway's helpers (the prefix hook;
+# specs/gateway.md G30). They stay root: `systemctl` and nft need it.
+# Each unit adds the capabilities it uses as `CapabilityBoundingSet`.
 {
   NoNewPrivileges = true;
   ProtectSystem = "strict";

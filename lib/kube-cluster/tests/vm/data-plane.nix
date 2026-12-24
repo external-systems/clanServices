@@ -31,9 +31,7 @@
   # member: the fabric's view of the cluster's VIPs (shared-bgp ECMP,
   # node-bgp owner-only, ETP Local withdrawal). Public addresses enter
   # by the `edge` service, never by an upstream session of the fabric
-  # (the fabric border is gone). The gateway suites that build on this
-  # body keep it a plain host on their IPv6-only underlay.
-  routerOnFabric ? true,
+  # (the fabric border is gone).
 }: {
   lib,
   nodes,
@@ -125,16 +123,15 @@
     ipv4 = "192.168.77.3";
     ipv6 = "fd77::3";
   };
-  # alpha's address on its link to the router (none when the router is
-  # off the fabric: the gateway suites replace this script)
-  alphaOnRouterLink = lib.optionalString routerOnFabric nodes.alpha.clan.networkFacts.fabric.mesh.adjacencies.router.ipv4;
+  # alpha's address on its link to the router
+  alphaOnRouterLink = nodes.alpha.clan.networkFacts.fabric.mesh.adjacencies.router.ipv4;
   routerSources =
     [
       "192.168.1.3/32"
       "2001:db8:1::3/128"
     ]
     # its fabric addresses: what it sends from into the fabric
-    ++ lib.optionals routerOnFabric [
+    ++ [
       "${routerFabric.ipv4}/32"
       "${routerFabric.ipv6}/128"
     ];
@@ -399,7 +396,7 @@ in {
       machines = {
         alpha = {};
         beta = {};
-        # a fabric spine that is no cluster member (routerOnFabric)
+        # a fabric spine that is no cluster member
         router = {};
       };
 
@@ -432,7 +429,7 @@ in {
           module.name = "routed-fabric";
           module.input = "self";
           # alpha is a spine and a server, beta a leaf and an agent;
-          # the router (routerOnFabric) a second spine outside the cluster.
+          # the router a second spine outside the cluster.
           roles = {
             # one LAN: the fast timers (the default between sites is `wan`)
             spine.settings.site = "lab";
@@ -443,7 +440,7 @@ in {
             leaf.settings.loopback6Pool = "fd77::/64";
             leaf.settings.site = "lab";
             spine.machines = {
-              router = lib.mkIf routerOnFabric {
+              router = {
                 settings =
                   routerFabric
                   // {
@@ -540,8 +537,7 @@ in {
       systemd.tmpfiles.rules = rke2ImageLinks;
     };
 
-    # The router: a fabric spine that is no cluster member
-    # (routerOnFabric), or a plain host on the LAN.
+    # The router: a fabric spine that is no cluster member.
     router = {pkgs, ...}: {
       imports = [
         (import ../../../../tests/ifstate-vm.nix {
@@ -551,7 +547,7 @@ in {
             "2001:db8:1::3/64"
           ];
           # routed-fabric brings the IfState base
-          withBase = !routerOnFabric;
+          withBase = false;
         })
       ];
       virtualisation = {
@@ -565,9 +561,6 @@ in {
         # the fake metadata server (DP-K17)
         pkgs.python3
       ];
-      # as a plain host it curls only; as a spine routed-fabric runs its
-      # firewall and guards
-      networking.firewall.enable = lib.mkIf (!routerOnFabric) false;
       # the fake metadata server answers on the LAN (DP-K17)
       networking.firewall.interfaces.eth1.allowedTCPPorts = [80];
     };

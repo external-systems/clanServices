@@ -231,8 +231,8 @@ counted and has a comment that names it.
 The fabric's addresses are the loopback and transfer pools, the ULA /48
 and `loopback6Pool` when it is set. A pinned loopback lies in its pool,
 so no member's own address is listed. A link is **inside** when the service
-that owns it says so in `clan.networkFacts.fabricInside`: the CLAT and
-NAT64 host links always, a router zone only with `fabric = true`.
+that owns it says so in `clan.networkFacts.fabricInside`: a router zone with
+`fabric = true`.
 `access` is enforced on the spine this way: a client leaf reaches only
 what it is sent routes for. A packet for a pod on a Kubernetes node
 enters Cilium before nftables, so pods are guarded by the cluster, not
@@ -262,8 +262,8 @@ lean on it. Every member sets `arp_ignore = 1` and `arp_announce = 2`
 (`mkDefault`; netif's baseline sets the same values): without them Linux
 answers ARP for the fabric loopback on the underlay NIC.
 
-When another service turns on the NixOS forward filter on a spine (a
-NAT64 gateway), routed-fabric accepts transit between its links there.
+When another service turns on the NixOS forward filter on a spine,
+routed-fabric accepts transit between its links there.
 
 ### No border (D82)
 

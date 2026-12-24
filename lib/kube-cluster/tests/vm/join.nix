@@ -1,4 +1,4 @@
-# <distro>-v6only: the join cluster, one server + one agent on the routed
+# <distro>-join: the join cluster, one server + one agent on the routed
 # fabric (routed-fabric, FRR, per-pair WireGuard, Cilium native routing):
 # the server is a spine, the agent a leaf.
 # The agent joins through its LOCAL haproxy: the kubeapi FQDN resolves to
@@ -11,23 +11,24 @@
 #   URL) to the server's real supervisor (9345) with TLS /readyz
 #   healthchecks. A server's supervisor front is 8443 (7442 + cilium.id
 #   1 + 1000): its own supervisor owns 9345.
-# Shared by the k3s and rke2 suites (lib/gateway/tests/vm/v6only-join.nix);
+# Shared by the k3s and rke2 suites (services/<distro>/tests/vm/join.nix);
 # every distro difference is a `k3s` branch below.
 #
 # The nodes' underlay is declared through the netif service, as on a
 # real machine (specs/netif.md N14: netif proven under Cilium Kubernetes,
-# here with native routing over the routed fabric), and the NIC holds an
-# IPv6 address only (D67); the node addresses stay the dual-stack fabric
-# addresses. The two machines are of two classes (DP-K19). The netif
+# here with native routing over the routed fabric), and the NIC is
+# dual-stack, as every machine is (D149); the node addresses are the
+# dual-stack fabric addresses. The two machines are of two classes (DP-K19). The netif
 # phases pin: the fabric derives its adjacency MTU from the netif link
 # (N17); pods reach each other across nodes in both families over the
 # adjacency; `ifstatecli check` proposes nothing and a reapply changes
 # nothing; the ownership registry keeps Cilium's links and the CNI's
 # namespaces, and IfState keeps the fabric links, through an apply (N6);
-# the agent comes back after a reboot; no NIC has an IPv4 address.
+# the agent comes back after a reboot; the underlay carries both
+# families.
 #
 # Folded in (one boot each; review 2026-12-05 item 18, review 2026-12-08
-# owner's answer 7): the former <distro>-join and <distro>-join-netif;
+# owner's answer 7): the former <distro>-join-netif;
 # on rke2 the former rke2-cis: the cluster runs `profile = "cis"` (D78)
 # and the CIS phases run after the netif ones; on k3s the former
 # k3s-frr-failure: its FRR failure phases run last (frr-failure.nix; the
@@ -112,13 +113,20 @@
     ''
     + "\n"
   );
-  # D67: the last check of the IPv6-only shape (the old v6only wrapper)
-  v6onlyPhase =
+  # D149: every machine is dual-stack
+  underlayPhase =
     indent "    " ''
-      with subtest("no NIC has an IPv4 address; the fabric runs over IPv6 endpoints (D67)"):
+      with subtest("the NIC holds both families and the nodes reach each other on the underlay in both (D149)"):
+          underlay = ${builtins.toJSON underlayAddresses}
           for node in [alpha, beta]:
-              ipv4 = node.succeed("ip -4 -o addr show dev eth1").strip()
-              assert ipv4 == "", f"{node.name}: the NIC has an IPv4 address: {ipv4}"
+              for address in underlay[node.name]:
+                  node.succeed(f"ip -o addr show dev eth1 | grep -F ' {address} ' >/dev/null")
+          for source, target in [(alpha, "beta"), (beta, "alpha")]:
+              for address in underlay[target]:
+                  host = address.split("/")[0]
+                  flag = "-6" if ":" in host else "-4"
+                  source.succeed(f"ping {flag} -c 2 -W 2 {host}")
+          for node in [alpha, beta]:
               endpoints = [line.split()[-1] for line in node.succeed("wg show all endpoints").strip().splitlines()]
               assert endpoints and all(endpoint.startswith("[2001:db8:1::") for endpoint in endpoints), f"{node.name}: {endpoints}"
     ''
@@ -147,6 +155,11 @@
     alpha = "2001:db8:1::1/64";
     beta = "2001:db8:1::2/64";
   };
+  nodeAddress4 = {
+    alpha = "192.168.1.1/24";
+    beta = "192.168.1.2/24";
+  };
+  underlayAddresses = lib.mapAttrs (name: address: [nodeAddress4.${name} address]) nodeAddress;
   # the underlay endpoints: IP literals (a hostname endpoint is an eval
   # error, routed-fabric R4)
   underlayHost = lib.mapAttrs (_: address: lib.head (lib.splitString "/" address)) nodeAddress;
@@ -393,7 +406,7 @@
     else "9345";
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
 in {
-  name = "${distro}-v6only";
+  name = "${distro}-join";
 
   clan = {
     directory = ./.;
@@ -445,15 +458,18 @@ in {
           };
         };
 
-        # the underlay: one netif link per node, IPv6 only
+        # the underlay: one netif link per node, dual-stack (D149)
         lan = {
           module.name = "netif";
           module.input = "self";
           roles.default.machines =
-            lib.mapAttrs (_: address: {
+            lib.mapAttrs (name: address: {
               settings.links.uplink = {
                 interface = "eth1";
-                static.ipv6 = [address];
+                static = {
+                  ipv4 = [nodeAddress4.${name}];
+                  ipv6 = [address];
+                };
                 ra = false;
                 inherit pathMtu;
               };
@@ -650,8 +666,8 @@ in {
                 "KUBECONFIG=${kubeconfig} kubectl wait -n kube-system --for=condition=Ready pod -l k8s-app=cilium --timeout=120s",
                 timeout=180,
             )
-    ${netifPhase}    print("${upper}_JOIN_OK")
-    ${v6onlyPhase}${cisPhase}${frrPhase}    print("${upper}_V6ONLY_OK")
+    ${netifPhase}    print("${upper}_JOIN_NETIF_OK")
+    ${underlayPhase}${cisPhase}${frrPhase}    print("${upper}_JOIN_OK")
     except Exception:
         fail_dump(alpha)
         fail_dump(beta)

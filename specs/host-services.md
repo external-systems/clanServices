@@ -398,7 +398,7 @@ endpoint is now a write-only front on its own port.
 - `defaultRules` (on): a minimal rule set. `TargetDown` (`up == 0`,
   5 min), `BgpSessionDown` (`frr_bgp_peer_state == 0`, 2 min; 2 is a
   drained member), `GuardLockdown`, `SourceFilterMissing` (1 min),
-  `CiliumDrift`, `Nat64Withdrawn` (5 min), `ClanProbeStale`.
+  `CiliumDrift`, `ClanProbeStale`.
 - One receiver: a webhook (`alertmanager.webhook.url`, or `urlFile`
   for a URL that carries a secret). Neither: the alerts stay in
   Alertmanager. The owner may replace the whole configuration.
@@ -408,9 +408,7 @@ endpoint is now a write-only front on its own port.
   lockdown table is loaded), `clan_source_filter_attached` (the
   filter's own `check`), `clan_cilium_drift_reports` (`CILIUM DRIFT`
   lines of the last 15 min in the journal; the kube guards unit writes
-  them, R23), the NAT64 health state (`clan_nat64_up`, `_guard`,
-  `_pool4_held`, `_pool4_percent`, `_sessions`, from
-  `/run/nat64-gateway/health.json`), `clan_probe_timestamp_seconds`.
+  them, R23), `clan_probe_timestamp_seconds`.
 - On a router the target role moves CoreDNS (9153) and CoreRAD (9430)
   metrics to the fabric loopback
   (`clanServices.gateway.router.metricsAddress`); the server scrapes

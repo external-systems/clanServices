@@ -220,7 +220,6 @@ one reboot after the first deploy. Seen on Hetzner Cloud, 2026-12-17.
 
 | Sign | Cause | Next |
 | --- | --- | --- |
-| `clat.service` restarts: `modprobe: FATAL: Module jool_siit not found in directory /run/booted-system/...` | Jool is a kernel module of the new system; the booted system has none | Reboot |
 | `netif-apply: declared physical links missing after IfState apply: <link>`, then `unverified.`; the NIC is down and has no address | A link with `match.path` gets its name from udev at boot. Until then the NIC has its old name, the new configuration does not find it, and the old addresses are gone | Reach the machine by another link (a private network) and reboot. Deploy a machine's only link this way only when you have that second way in |
 
 ## netif rolled back

@@ -42,9 +42,9 @@ machine (D40) — nothing is written to the k3s manifests dir.
 
 ## Status
 
-Proven by the suites `k3s-single`, `-v6only`, `-ha`, `-decider`,
-`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade`, `-clat` and
-`-clustermesh-selective`, with `k3s-modes` and the FRR failure phases in `k3s-v6only`: bootstrap, `leaf`/`spine`
+Proven by the suites `k3s-single`, `-join`, `-ha`, `-decider`,
+`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade` and
+`-clustermesh-selective`, with `k3s-modes` and the FRR failure phases in `k3s-join`: bootstrap, `leaf`/`spine`
 transport, the generic `node_transport` profile, full and selective
 ClusterMesh, placement and the internal VIP. `vm-test --list` prints
 every suite. Built: read-only `clan.networkFacts` (schemaVersion 1).

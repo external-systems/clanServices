@@ -1,8 +1,8 @@
-# The FRR failure phases of k3s-v6only (D72; the former k3s-frr-failure,
+# The FRR failure phases of k3s-join (D72; the former k3s-frr-failure,
 # folded in by the review of 2026-12-08). FRR is on every node, and
 # there is no second data plane to fall back on: these phases are the
 # answer D72 gives for that cost. They run LAST in the join body
-# (join.nix, `frrFailure = true`), after the netif, reboot and IPv6-only
+# (join.nix, `frrFailure = true`), after the netif, reboot and underlay
 # phases, on the join cluster (alpha a spine and the server, beta a leaf
 # and the agent; Cilium native routing over routed-fabric):
 #

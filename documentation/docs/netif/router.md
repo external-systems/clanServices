@@ -19,7 +19,7 @@ router has no radio.
 | CoreDNS | DNS for the house | the `router` service |
 
 The `router` service is in this repo. Its design is on
-[Router and NAT gateway](../gateway/index.md).
+[Router](../gateway/index.md).
 
 Two rules follow:
 

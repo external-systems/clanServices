@@ -26,7 +26,7 @@ of decision N20 in the contract.
 | Thing | Who does |
 |---|---|
 | Joining Wi-Fi, and DHCP and roaming on Wi-Fi | iwd |
-| NAT, port forwarding, firewall rules beyond "trusted or not" | the `router` and `nat-gateway` services, built on netif's zones ([design](../gateway/index.md)) |
+| NAT, port forwarding, firewall rules beyond "trusted or not" | the `router` service, built on netif's zones ([design](../gateway/index.md)) |
 | DHCP server, router advertisements for others, DNS server | the `router` service |
 | WireGuard tunnels, BGP, fabric addresses | `routed-fabric` |
 | Pod and Service networking, node addresses | `k3s`, `rke2`, Cilium |
@@ -45,7 +45,7 @@ of decision N20 in the contract.
    rules or namespaces registers an owner, so IfState leaves them alone.
    See [Ownership and VPNs](ownership.md).
 3. **netif renders no NAT and gives a zone no meaning.** A zone is a
-   label that the `router` or `nat-gateway` service reads.
+   label that the `router` service reads.
 
 ## Where a change goes
 
@@ -53,7 +53,7 @@ of decision N20 in the contract.
 |---|---|
 | add a NIC, VLAN, bond or bridge to a machine | the machine's netif instance in the inventory |
 | give a second NIC a lease but no default route | `links.<name>.defaultRoute.ipv4 = false` |
-| add NAT or a port forward | the `router` or `nat-gateway` service, never netif |
+| add NAT or a port forward | the `router` service, never netif |
 | run a new VPN client | a registry owner; a preset once a test proves it |
 | run VMs with their own public addresses | a netif bridge with `bridge.guestPorts = true`; the guest's address is set in the guest |
 | add a mode to a machine | the `modes` service |

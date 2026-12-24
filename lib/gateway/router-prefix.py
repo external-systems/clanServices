@@ -68,7 +68,6 @@ STABLE = CONFIG["service"]["stable"]
 LANS = CONFIG["lans"]
 WAN = CONFIG["wan"]
 DOMAIN = CONFIG["domain"]
-PREF64 = CONFIG["pref64"]
 TABLES = ["inet router_svc", "netdev router_src"]
 RULE_PRIORITY = 80
 RETIRED_FOR = 7200
@@ -170,8 +169,6 @@ def corerad(state):
             out += ["  [[interfaces.rdnss]]", f'  servers = ["{dns}"]']
         if DOMAIN:
             out += ["  [[interfaces.dnssl]]", f'  domain_names = ["{DOMAIN}"]']
-        if PREF64:
-            out += ["  [[interfaces.pref64]]", f'  prefix = "{PREF64}"']
         out += [""]
     return "\n".join(out)
 

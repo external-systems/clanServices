@@ -601,7 +601,7 @@ marker that suite prints.
 <li>k3s and rke2: single, join, HA, native data planes</li>
 <li>ClusterMesh: full and selective, on the private VIP</li>
 <li>edge ECMP, floating addresses, monitoring</li>
-<li>router and NAT gateway, IPv6-only machines</li>
+<li>router: zones, NAT44, prefix delegation</li>
 <li>host tuning: BBR, CAKE, RPS, kept off Cilium devices</li>
 <li>hostile suites: an attacker beside every area</li>
 </ul>

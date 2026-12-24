@@ -23,7 +23,7 @@ how to read it.
 | S | Sender truth | A packet from outside the fabric cannot claim a fabric or pod address. |
 | F | Fabric | A fabric address never leaves by a link outside the fabric. |
 | K | Kubernetes | A pod refuses the outside unless it is labelled. The guards come back when deleted. |
-| G | Routers and translators | Only declared clients use the NAT64 translator. |
+| G | Routers | A router forwards only what its zones declare. |
 | N | Host networking | A change that breaks the deploy link is rolled back. |
 | H | Forwarding hosts | A machine whose guard is gone closes within seconds. |
 | B | Remote builder | One client cannot change what another client receives. A key speaks the store protocol and nothing else. |
@@ -35,7 +35,7 @@ how to read it.
 The contract was written from a review of the whole repository on
 2026-11-29, with six rounds of probes on virtual machines. Part 2
 (`specs/part2-plan.md`) built it: the shared guards, the fabric and
-netif fixes, the router and translator fixes, the Kubernetes guards and
+netif fixes, the router fixes, the Kubernetes guards and
 admission rules, and five things that did not exist before:
 
 | New | What it is | Page |

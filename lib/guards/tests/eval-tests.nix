@@ -109,23 +109,23 @@ in {
       forward = {
         groups = {
           any = ["*"];
-          translator = ["jool0"];
+          zone = ["lan0"];
         };
         allow = [
           {
             from = "any";
-            to = "translator";
+            to = "zone";
           }
           {
-            from = "translator";
+            from = "zone";
             to = "any";
           }
         ];
       };
     }));
     expected = [
-      ''oifname { "jool0" } counter accept comment "pair any-translator"''
-      ''iifname { "jool0" } counter accept comment "pair translator-any"''
+      ''oifname { "lan0" } counter accept comment "pair any-zone"''
+      ''iifname { "lan0" } counter accept comment "pair zone-any"''
     ];
   };
 

@@ -118,10 +118,8 @@ writes both blocks**, the allocator is off.
 
 ### 3.4 IPv4 to the outside
 
-- A node without a public IPv4 leaves through the holder: a network
-  route `0.0.0.0/0` to it and a masquerade there.
-- This replaces NAT64 and CLAT in a site of kind `hcloud`. `nat-gateway`
-  stays for a site that has no such route.
+- Every node has a public IPv4 address and leaves with it (D149). The
+  route through the holder (D133) is revoked.
 
 ### 3.5 Who may reach a pod
 
@@ -230,7 +228,6 @@ writes both blocks**, the allocator is off.
 | `rke2`, `k3s` | A site kind per cluster. Native sites: node addresses from the provider or the LAN, Kubernetes IPAM, the annotation unit, the gate policy, the host firewall by source on the node's addresses. The transport seam (`node_transport`) gets a second provider. |
 | `edge` | Backends without a fabric membership. |
 | `floating-ip` | The `peers` lock; route moves beside the address move. |
-| `nat-gateway` | Unused in an `hcloud` site; a plain IPv4 gateway role on the holder. |
 | `netif` | Expects the route to the provider's DHCPv4 gateway. |
 | New | The cloud controller as a rendered part of the bootstrap bundle; an image for a node class. |
 

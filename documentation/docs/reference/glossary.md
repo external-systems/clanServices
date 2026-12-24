@@ -21,7 +21,7 @@ One term per concept. The decisions (D..) are in `specs/decisions.md`.
   `routed`, `floating`, `translated`.
 - **Floating address** — a public address a provider can move between
   machines. The `floating-ip` service moves it.
-- **IPv6-mostly** — avoid public IPv4 in a cloud wherever possible.
+- **Dual-stack** — every machine has an IPv4 and an IPv6 address (D149).
 - **Sender truth** — a packet's source address proves which class of
   machine sent it.
 - **Efficient** — the meaning of "performant" here: shortest path, no

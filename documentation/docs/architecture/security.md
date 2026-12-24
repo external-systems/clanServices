@@ -8,7 +8,7 @@ otherwise, and warns and audits `restricted` (owner decision O4, D78);
 `Metadata` level on every server. RKE2's `profile = "cis"` is opt-in
 (default `null`): `--profile=cis`, etcd as its own user, the kernel
 parameters the kubelet then requires, the profile's default
-NetworkPolicies. The suite `rke2-v6only` boots it with one server and
+NetworkPolicies. The suite `rke2-join` boots it with one server and
 one agent. Both distros encrypt Secrets at rest in etcd (rke2 by default, k3s
 with `secrets-encryption: true`).
 
@@ -70,7 +70,7 @@ data refuses a server token var that changed since its last start.
 
 A machine holds only the secrets its role reads: an agent has the agent
 token and the HAProxy health-check certificate, never the server token or
-the ClusterMesh keys (`<distro>-v6only`).
+the ClusterMesh keys (`<distro>-join`).
 
 ## Secrets planes (D35)
 

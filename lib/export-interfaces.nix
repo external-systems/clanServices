@@ -11,7 +11,6 @@
   floating_ip = ../services/floating-ip/floating-ip-interface.nix;
   host_service = ./host-service-interface.nix;
   kube_cluster = ./kube-cluster/kube-cluster-interface.nix;
-  nat_gateway = ../services/nat-gateway/nat-gateway-interface.nix;
   netif = ../services/netif/netif-interface.nix;
   node_transport = ./node-transport-interface.nix;
   router = ../services/router/router-interface.nix;

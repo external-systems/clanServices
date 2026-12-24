@@ -457,7 +457,7 @@ in {
             probe = {name: len(query(name)) for name in ("clan_guard_lockdown", "clan_cilium_drift_reports", "clan_probe_timestamp_seconds")}
             got = wait_for(lambda: all(len(query(name)) >= 3 for name in probe), limit=120, interval=5)
             probe = {name: len(query(name)) for name in probe}
-            fact("M24 the minimal alert rules are loaded and every target's clan state probe arrives", {"TargetDown", "BgpSessionDown", "GuardLockdown", "SourceFilterMissing", "CiliumDrift", "Nat64Withdrawn"} <= set(names) and got is not None, f"rules {names}; probe series after {got} s: {probe}")
+            fact("M24 the minimal alert rules are loaded and every target's clan state probe arrives", {"TargetDown", "BgpSessionDown", "GuardLockdown", "SourceFilterMissing", "CiliumDrift"} <= set(names) and got is not None, f"rules {names}; probe series after {got} s: {probe}")
             locked = query("clan_guard_lockdown == 1")
             fact("M24 no target is in a guard lockdown and no alert fires for it", locked == [], f"{locked}")
             # both families: Grafana and the WireGuard exporter answer on

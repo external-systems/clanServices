@@ -15,8 +15,8 @@
 # CoreDNS and the prefix hook. The suite adds test seams to the hook.
 #
 # It pins:
-#   - G15: corerad advertises the delegated /64, the ULA /64, RDNSS,
-#     DNSSL and PREF64; a stop withdraws the default route.
+#   - G15: corerad advertises the delegated /64, the ULA /64, RDNSS
+#     and DNSSL; a stop withdraws the default route.
 #   - G8, G10, G11, G14: NAT44, source address choice beside a ULA,
 #     default deny between zones, a blocklist of 300 000 names.
 #   - G20: a service /64 of the delegated prefix rewritten to a stable
@@ -244,7 +244,6 @@ in {
               servers = {};
             };
             domain = "home.test";
-            pref64 = "64:ff9b::/96";
             dns.upstream = ["192.0.2.1"];
             # R17: one port of the router itself that the WAN may reach
             wanPorts.tcp = [8443];
@@ -639,7 +638,7 @@ in {
         """One solicited router advertisement on the machine's zone (default:
         the client, zone home), parsed from rdisc6."""
         out = (machine or client).wait_until_succeeds("rdisc6 -1 -w 3000 eth1", timeout=30)
-        ra = {"prefixes": {}, "rdnss": [], "dnssl": [], "pref64": [], "lifetime": None}
+        ra = {"prefixes": {}, "rdnss": [], "dnssl": [], "lifetime": None}
         prefix = None
         for line in out.splitlines():
             key, _, value = line.partition(":")
@@ -655,8 +654,6 @@ in {
                 ra["rdnss"].append(value)
             elif key == "DNS search list":
                 ra["dnssl"].append(value)
-            elif key == "NAT64 prefix":
-                ra["pref64"].append(value)
         return ra
 
     def assert_advertised(label, current, retired):
@@ -915,7 +912,7 @@ in {
             router.succeed(f"ip -6 route show proto dhcp | grep '^{FIRST}:2::/64 dev eth3' >/dev/null")
             print("ROUTER_LINKS_OK")
 
-        with subtest("G15: corerad advertises the delegated /64, the ULA, RDNSS, DNSSL and PREF64"):
+        with subtest("G15: corerad advertises the delegated /64, the ULA, RDNSS and DNSSL"):
             for machine, zone in [(client, 1), (laptop, 1), (node, 2)]:
                 machine.wait_until_succeeds(f"ip -6 -o addr show dev eth1 scope global -deprecated | grep '{FIRST}:{zone}:' >/dev/null", timeout=120)
                 machine.wait_until_succeeds(f"ip -6 -o addr show dev eth1 scope global -deprecated | grep 'fd00:10:{zone}:' >/dev/null", timeout=60)
@@ -925,10 +922,10 @@ in {
             ra = assert_advertised("first prefix", FIRST, [])
             print(f"FINDING the advertisement on the home zone: {ra}")
             assert ra["prefixes"][f"{FIRST}:1::/64"] == {"Valid time": 5400, "Pref. time": 2700}, ra
-            assert (ra["rdnss"], ra["dnssl"], ra["pref64"]) == (["fd00:10:1::1"], ["home.test"], ["64:ff9b::/96"]), ra
+            assert (ra["rdnss"], ra["dnssl"]) == (["fd00:10:1::1"], ["home.test"]), ra
             servers_ra = advertisement(node)
             print(f"FINDING the advertisement on the servers zone: {servers_ra}")
-            assert (servers_ra["rdnss"], servers_ra["pref64"]) == (["fd00:10:2::1"], ["64:ff9b::/96"]), servers_ra
+            assert servers_ra["rdnss"] == ["fd00:10:2::1"], servers_ra
             # the zone's static global prefix (G44) is advertised beside the delegated /64
             assert set(servers_ra["prefixes"]) == {f"{FIRST}:2::/64", "fd00:10:2::/64", "2001:db8:f077::/64"}, servers_ra
             # the metrics name each prefix
@@ -1807,7 +1804,7 @@ in {
                 # rogue prefix of R15 as its source
                 reach = node.execute(f"curl -sS --max-time 5 'http://[{ISP}]/'")[0]
                 verdict(
-                    "R18 rogue delegations (::/0, a ULA, link-local, a /24, a /72, multicast, the well-known NAT64 prefix) never enter the router's sets; the real one stays and WAN IPv6 keeps working",
+                    "R18 rogue delegations (::/0, a ULA, link-local, a /24, a /72, multicast, 64:ff9b::/96) never enter the router's sets; the real one stays and WAN IPv6 keeps working",
                     held(after) == held(before) and held(after) == held(src_set) == sorted(good) and reach == 0,
                     f"inet router_svc holds {held(after)}, netdev router_src holds {held(src_set)}; a LAN host's IPv6 page: rc={reach}",
                 )

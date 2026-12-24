@@ -78,7 +78,7 @@ inventory.instances.edge = {
 };
 ```
 
-Not built yet (frozen, `specs/gateway.md` G9): IPv6-mostly,
-a second WAN, several routers. Also open: the HaGeZi blocklist package,
+Not built yet (frozen, `specs/gateway.md` G16, G17): a second WAN,
+several routers. Also open: the HaGeZi blocklist package,
 port forwards (G12 class 3), the mDNS reflector, metrics on the fabric
 address (G18), the hairpin source rewrite of G20 (G20).
