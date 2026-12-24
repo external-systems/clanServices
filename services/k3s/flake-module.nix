@@ -96,7 +96,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     k3s-topolvm-extender = {
@@ -105,7 +110,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # The guards of a cluster on a site under attack (specs/site.md §6,
