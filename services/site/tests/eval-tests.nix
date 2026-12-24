@@ -31,7 +31,7 @@
       modules = {
         site = module;
         fake-transport = ../../../tests/fake-transport.nix;
-        inherit (self.clan.modules) netif k3s;
+        inherit (self.clan.modules) netif k3s edge;
       };
       machines = machineConfigs;
       inherit inventory;
@@ -322,7 +322,280 @@
   cloudKinds = lib.unique (map (o: o.kind) cloudObjects);
   podBlocksUnit = config: config.systemd.services.k3s-k3s-pod-blocks or null;
   cloudAlphaPlain = configOf cloudPlain "alpha";
+
+  # --- `edge` on an `hcloud` site (§10 step 5) -------------------------
+  # Both nodes are border and backend; the uplink is the public card.
+  # The entry is a floating IPv4 address and a part of a floating /64.
+  entry4 = "203.0.113.16/28";
+  entry6 = "2001:db8:f::100/120";
+  edgeInstance = {
+    borders ? ["alpha" "beta"],
+    backends ? ["alpha" "beta"],
+    settings ? {},
+    backendSettings ? {},
+  }: {
+    module.name = "edge";
+    module.input = "self";
+    roles =
+      {
+        border = {
+          settings =
+            {
+              uplink = "eth1";
+              gateway4 = "198.51.100.1";
+              gateway6 = "fe80::1";
+              entries.web = {
+                kind = "floating";
+                addresses = [entry4 entry6];
+              };
+            }
+            // settings;
+          machines = lib.genAttrs borders (_: {});
+        };
+      }
+      // lib.optionalAttrs (backends != []) {
+        backend = {
+          settings = backendSettings;
+          machines = lib.genAttrs backends (_: {});
+        };
+      };
+  };
+  cloudEdgeWith = edgeArgs:
+    mkEvaled {
+      instances = {
+        net = cloudNetOf ["alpha" "beta" "mon"];
+        home = site {
+          nodes = ["alpha" "beta"];
+          hosts = ["mon"];
+          settings = cloudSettings;
+        };
+        k3s = cluster {
+          network.site = "home";
+          extra.pools.public = {
+            blocks = [entry4 entry6];
+            delivery = "shared-bgp";
+            public = true;
+          };
+        };
+        edge = edgeInstance edgeArgs;
+      };
+    };
+  cloudEdge = cloudEdgeWith {};
+  edgeAlpha = configOf cloudEdge "alpha";
+  edgeObjects = builtins.fromJSON edgeAlpha.clan.kubeClusters.k3s.bundleJson;
+  edgeCilium = (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null edgeObjects).data;
+  edgeExport = name:
+    (clanLib.getExport {
+        serviceName = "edge";
+        instanceName = "edge";
+        roleName = "border";
+        machineName = name;
+      }
+      cloudEdge.config.exports).edge;
+  edgeLinks = edgeAlpha.networking.ifstate.settings.interfaces;
+  edgeTunnel = lib.findFirst (name: lib.hasPrefix "ei-" name && name != "ei-self") null (builtins.attrNames edgeLinks);
+  cloudLocal = cloudEdgeWith {
+    backends = [];
+    settings.entryKind = "local";
+  };
+  localAlpha = configOf cloudLocal "alpha";
+  localObjects = builtins.fromJSON localAlpha.clan.kubeClusters.k3s.bundleJson;
+  localCilium = (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null localObjects).data;
 in {
+  # --- §10 step 5: `edge` on an `hcloud` site, the entry kind `ecmp` ---
+
+  test_hcloudEdgeConfigClean = (import ../../../tests/config-clean.nix {inherit lib;}) [edgeAlpha (configOf cloudEdge "beta")];
+
+  # The public card is the border's uplink: no Cilium device (D173). The
+  # private card and the edge tunnels are.
+  test_hcloudEdgeDevices = {
+    expr = {
+      devices = lib.partition (lib.hasPrefix "ei-") (lib.splitString " " edgeCilium.devices);
+      inherit (edgeCilium) direct-routing-device;
+    };
+    expected = {
+      devices = {
+        right = lib.sort builtins.lessThan (builtins.filter (lib.hasPrefix "ei-") (lib.unique (lib.concatMap (name: (edgeExport name).ciliumLinks) ["alpha" "beta"])));
+        wrong = ["eth2"];
+      };
+      direct-routing-device = "eth2";
+    };
+  };
+
+  # No fabric: the backend's BGP instance is the service's, with an AS
+  # number of its own; the node's Cilium dials it and announces the
+  # public pool, and no pod pool (there is none).
+  test_hcloudEdgeBgp = {
+    expr = let
+      asn = (edgeExport "alpha").backendAsn;
+      frrConfig = edgeAlpha.services.frr.config;
+      node = lib.findFirst (o: o.kind == "CiliumBGPClusterConfig" && o.metadata.name == "k3s-alpha") null edgeObjects;
+      advertisements = map (o: o.metadata.name) (builtins.filter (o: o.kind == "CiliumBGPAdvertisement") edgeObjects);
+    in {
+      derived = asn >= 4210000000 && asn < 4290000000;
+      differ = asn != (edgeExport "beta").backendAsn;
+      instance = lib.hasInfix "router bgp ${toString asn}\n" frrConfig;
+      cilium = lib.hasInfix "neighbor ::1 remote-as" frrConfig;
+      noFib = lib.hasInfix "ip prefix-list rf_nofib4 seq 5 permit ${entry4} le 32" frrConfig;
+      borderSession = lib.hasInfix "route-map EDGEB-OUT4 out" frrConfig;
+      zebra = edgeAlpha.services.frr.zebra.extraOptions;
+      bfdd = edgeAlpha.services.frr.bfdd.enable;
+      peer = (builtins.head (builtins.head node.spec.bgpInstances).peers).peerASN == asn;
+      podPools = builtins.filter (lib.hasInfix "pod-pools") advertisements;
+      vips = builtins.filter (lib.hasInfix "service-vips") advertisements != [];
+    };
+    expected = {
+      derived = true;
+      differ = true;
+      instance = true;
+      cilium = true;
+      noFib = true;
+      borderSession = true;
+      zebra = ["-r" "-K120"];
+      bfdd = true;
+      peer = true;
+      podPools = [];
+      vips = true;
+    };
+  };
+
+  # The tunnels run on the private card: the peer's node address, the
+  # card's MTU minus 80 (D179).
+  test_hcloudEdgeTunnels = {
+    expr = {
+      inherit (edgeLinks.${edgeTunnel}.link) mtu;
+      endpoint = lib.hasPrefix "10.0.0.12:" ((builtins.head (builtins.attrValues edgeLinks.${edgeTunnel}.wireguard.peers)).endpoint or "");
+    };
+    expected = {
+      mtu = 1370;
+      endpoint = true;
+    };
+  };
+
+  # D174: the node's own pods leave by the self link with the sources
+  # they have here (the cluster's IPv4 range, the node's own /80), and
+  # only IPv4 is hidden behind the node at the uplink.
+  test_hcloudEdgeOwnPods = {
+    expr = let
+      rules = builtins.filter (rule: (rule.priority or 0) == 951) edgeAlpha.networking.ifstate.settings.routing.rules;
+      table = edgeAlpha.networking.nftables.tables.edge.content;
+      ownPods = lib.last (lib.splitString "chain own-pods" table);
+    in {
+      from = lib.sort builtins.lessThan (map (rule: rule.from) rules);
+      masquerade4 = lib.hasInfix "ip saddr" ownPods && lib.hasInfix "masquerade" ownPods;
+      masquerade6 = lib.hasInfix "ip6 saddr" ownPods;
+      reversePath = lib.hasInfix ''iifname { "eo-self", "edge" } ip6 saddr 2001:db8:11:0:1::/80 accept'' edgeAlpha.networking.firewall.extraReversePathFilterRules;
+      localRule = lib.hasInfix "rule add pref 100 lookup local protocol kernel" edgeAlpha.systemd.services.edge-l3mdev.script;
+      owned = lib.elem 100 edgeAlpha.clanServices.networking.owners.edge.rulePriorities;
+    };
+    expected = {
+      from = ["10.1.0.0/16" "2001:db8:11:0:1::/80"];
+      masquerade4 = true;
+      masquerade6 = false;
+      reversePath = true;
+      localRule = true;
+      owned = true;
+    };
+  };
+
+  # The border end of a tunnel is at home on it, although it lies in the
+  # provider's network (10.0.0.0/8), a source the filter denies; and the
+  # host policy names it for BGP and BFD (D173).
+  test_hcloudEdgeSessions = {
+    expr = let
+      inherit (edgeAlpha.clanServices.guards) sourceFilter;
+      policy = edgeAlpha.clan.kubeClusters.k3s.hostPolicy;
+      rulesFor = port: builtins.filter (rule: lib.any (to: lib.any (p: p.port == port) to.ports) (rule.toPorts or [])) policy.spec.ingress;
+      sources = (edgeExport "alpha").sessionSources;
+    in {
+      denied = lib.elem "10.0.0.0/8" sourceFilter.deny;
+      atHome = lib.any (address: lib.elem address sources) (sourceFilter.allow.${edgeTunnel} or []);
+      sources = builtins.length sources;
+      bgp = lib.sort builtins.lessThan (lib.concatMap (rule: rule.fromCIDR or []) (rulesFor "179")) == lib.sort builtins.lessThan sources;
+      bfd = lib.any (rule: lib.any (to: lib.any (p: p.protocol == "UDP") to.ports) rule.toPorts) (rulesFor "3784");
+    };
+    expected = {
+      denied = true;
+      atHome = true;
+      # one per border: the tunnel from beta and alpha's own self link
+      sources = 2;
+      bgp = true;
+      bfd = true;
+    };
+  };
+
+  # --- §7: the checks of `edge` on a site ------------------------------
+
+  test_hcloudEdgeChecks = {
+    expr = {
+      # beta is a node whose public card has the name of alpha's uplink
+      # and is no border: it would lose the card as a Cilium device
+      notEveryNode = failed (configOf (cloudEdgeWith {borders = ["alpha"];}) "beta") "which is no edge border, and the uplink of an edge border of the cluster";
+      nodeLink = failed (configOf (cloudEdgeWith {settings.uplink = "eth2";}) "alpha") "is its site's node link";
+      # mon is a host of the site: it runs no pod
+      host = failed (configOf (cloudEdgeWith {backends = ["alpha" "beta" "mon"];}) "alpha") "are no member of exactly one cluster";
+      ciliumAsn = failed (configOf (cloudEdgeWith {backendSettings.asn = (builtins.head (lib.findFirst (o: o.kind == "CiliumBGPClusterConfig") null edgeObjects).spec.bgpInstances).localASN;}) "alpha") "have the AS number of their cluster's Cilium";
+      clean = builtins.filter (item: !item.assertion && lib.any (needle: lib.hasInfix needle item.message) ["edge/" "kube-cluster" "clanServices"]) edgeAlpha.assertions;
+    };
+    expected = {
+      notEveryNode = true;
+      nodeLink = true;
+      host = true;
+      ciliumAsn = true;
+      clean = [];
+    };
+  };
+
+  # --- the entry kind `local` (D172) -----------------------------------
+
+  test_hcloudLocalConfigClean = (import ../../../tests/config-clean.nix {inherit lib;}) [localAlpha];
+
+  # Nothing is built on the host: the uplink stays a Cilium device, no
+  # FRR, no tunnel, no VRF and no BGP object; the entry is still a
+  # declared one (the public pool and `floating-ip` read it).
+  test_hcloudLocal = {
+    expr = let
+      export =
+        (clanLib.getExport {
+            serviceName = "edge";
+            instanceName = "edge";
+            roleName = "border";
+            machineName = "alpha";
+          }
+          cloudLocal.config.exports).edge;
+    in {
+      inherit (localCilium) devices;
+      bgp = builtins.filter (lib.hasPrefix "CiliumBGP") (lib.unique (map (o: o.kind) localObjects));
+      frr = localAlpha.services.frr.bgpd.enable or false;
+      links = builtins.filter (name: lib.hasPrefix "eo-" name || lib.hasPrefix "ei-" name || name == "edge") (builtins.attrNames (localAlpha.networking.ifstate.settings.interfaces or {}));
+      table = localAlpha.networking.nftables.tables ? edge;
+      inherit (export) kind border uplink ciliumLinks backendAsn sessionSources;
+      entry = {inherit (export.entries.web) kind addresses anchors;};
+      tool = lib.any (package: (package.name or "") == "edge-entry") localAlpha.environment.systemPackages;
+      clean = builtins.filter (item: !item.assertion && lib.any (needle: lib.hasInfix needle item.message) ["edge/" "kube-cluster" "clanServices"]) localAlpha.assertions;
+    };
+    expected = {
+      devices = "eth1 eth2";
+      bgp = [];
+      frr = false;
+      links = [];
+      table = false;
+      kind = "local";
+      border = true;
+      uplink = "eth1";
+      ciliumLinks = [];
+      backendAsn = null;
+      sessionSources = [];
+      entry = {
+        kind = "floating";
+        addresses = [entry4 entry6];
+        anchors = [];
+      };
+      tool = true;
+      clean = [];
+    };
+  };
+
   # --- §4.1: the export of a `lan` site -------------------------------
 
   test_exportNode = {

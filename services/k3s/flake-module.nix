@@ -98,6 +98,40 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
+    # The `edge` service on an `hcloud` site, without a fabric
+    # (specs/site.md §10 step 5): three servers that are border and
+    # backend at once, the floating addresses moved by `floating-ip`
+    # against the mock provider. One suite per entry kind (D172).
+    k3s-native-edge = {
+      imports = [(import ./tests/vm/native-edge.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site edge floating-ip;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              edge = ../edge/edge-interface.nix;
+              floating_ip = ../floating-ip/floating-ip-interface.nix;
+            };
+        };
+    };
+    k3s-native-edge-local = {
+      imports = [(import ./tests/vm/native-edge-local.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site edge floating-ip;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              edge = ../edge/edge-interface.nix;
+              floating_ip = ../floating-ip/floating-ip-interface.nix;
+            };
+        };
+    };
     # Hostile actors against the cluster: an outsider on the node LAN
     # and on a Cilium device LAN, fabric leaves outside the cluster
     # (client, member, admin), a pod, a local user, a cluster admin;

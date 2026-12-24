@@ -227,6 +227,19 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   mode, in enforce mode and across an agent restart. Both assert the
   stated limits as they are, so a change that closes one fails the
   suite and asks for new text.
+- **The entry of a cluster on a site** (`specs/edge-ecmp.md` §11, §12):
+  `k3s-native-edge` (`K3S_NATIVE_EDGE_OK`): three servers of an
+  `hcloud` site that are each k3s server, edge border and edge
+  backend, against the stand-in provider. The entry spread over all
+  three on both families with the client's own address, pod egress,
+  the node ports closed on the public link, the gate policy, the host
+  policy in audit and enforce mode with BGP and BFD up, and three
+  failures with the loss measured: a drain, a backend's death, the
+  holder's death.
+  `k3s-native-edge-local` (`K3S_NATIVE_EDGE_LOCAL_OK`): the same
+  servers with the entry kind `local`. Only the holder of the floating
+  address answers, with its own pods and the client's own address;
+  without a ready pod it refuses; when it dies the next holder serves.
 - **Every other suite is native on a fabric** (D72): every other
   cluster suite runs on `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
   `join` the join cluster (a spine and a leaf) on a dual-stack netif

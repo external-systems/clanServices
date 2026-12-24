@@ -9,10 +9,13 @@ The design of the `site` clan service (D162).
   The guards of a site under attack are `proven` for both kinds on k3s
   (step 4; the suites `k3s-native-hostile-lan` and
   `k3s-native-hostile-hcloud`), with the limits §6 states.
+  The entry of an `hcloud` site is `proven` on k3s against the
+  stand-in (step 5; the suites `k3s-native-edge` and
+  `k3s-native-edge-local`); the entry of a `lan` site has no suite.
   Everything else is `planned`: the role `gateway`, the cloud
   controller, elastic nodes, the rke2 twins. The service refuses what is not built at evaluation.
   §12 lists what is built, line by line.
-- Decisions D129 to D146, D148 to D170, D172 to D174 and D176 to D178
+- Decisions D129 to D146, D148 to D170, D172 to D174 and D176 to D179
   (`specs/decisions.md`); the reasons are in `specs/native-sites.md`
   and `specs/production-target.md`.
 - The owner accepted this file's proposals on 2026-12-23 (D170). A
@@ -149,7 +152,12 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
 - A cluster names its site in `network.site`, or its fabric in
   `network.fabric`: exactly one.
 - No pod pool object and no BGP object are rendered: the blocks are
-  the Nodes' `spec.podCIDRs`, and no FRR runs on a node.
+  the Nodes' `spec.podCIDRs`, and no FRR runs on a node. The one
+  exception is a node that is an `edge` backend of a cluster with a
+  public pool: `edge` runs FRR there, and Cilium announces the public
+  pools to it, nothing else (D179; `specs/edge-ecmp.md` §12).
+- An `edge` border's uplink is no Cilium device on any member (entry
+  kind `ecmp`); with the kind `local` it stays one (D172).
 - The pod blocks of a node in a `lan` site: Kubernetes' allocator
   gives one IPv4 /24 and one IPv6 /64 of the cluster's ranges (D170).
   The distro already passes both ranges as its cluster range.
@@ -244,7 +252,8 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
   with the entry kind `ecmp` the public link is no Cilium device:
   Cilium's host firewall does not guard it, the nftables matrix does
   (D173; a client reached the kubelet and API ports there in the probe
-  of 2026-12-23).
+  of 2026-12-23, and finds them closed on both families in
+  `k3s-native-edge`).
 - On a `lan` site the source filter cannot tell a node from a forger.
   A credential (the kubelet's client certificate, the metrics
   certificate, a mesh's mTLS) covers what needs more than the VLAN.
@@ -351,7 +360,7 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
 | The source filter detached is back within seconds (DP-S5) | The same code (the verifier); the `lan` suite sees it come back in its control. Not timed again |
 | A pod reaches the API and nothing else of a node; no data without a credential | The same matrix and the same code; the site suites prove the allowed half (a pod at the API, at Hubble's port) and not the refused half again |
 | Admission refuses a Service that answers every source, a NodePort, a host port | The same policies; a NodePort Service is proven refused on a `lan` site |
-| A leaf of the fabric (`admin`, `member`, `client`), a scraper, BGP hijacks, a forced route through a spine, BGP on loopback | Not applicable: a site has no fabric member, no access level and no FRR on a node |
+| A leaf of the fabric (`admin`, `member`, `client`), a scraper, BGP hijacks, a forced route through a spine, BGP on loopback | Not applicable: a site has no fabric member, no access level and no FRR on a node that is no `edge` backend. BGP on an edge backend of a site under attack: no suite |
 | A private LoadBalancer address answers no outsider (DP-K29) | Not proven on a site: nothing announces a pool address there (D142, planned) |
 | Host services, the L7 proxy mark, Hubble Relay, Pod Security, secrets of a local user, the state beacon by sender, tokens, drift and repair of the guards | The same code on a site; no site suite runs them. The state beacon's row is in the scanned ports |
 | A node whose agent is gone stops announcing the Service ranges (R19) | Not applicable: a node of a site announces nothing |
@@ -399,6 +408,8 @@ the `site_gateway` of other instances.
 | `k3s-native-hcloud` | `proven`. Three servers against a stand-in provider (a routed private network without IPv6 and with MTU 1450, a source check by sender, a routed /64 per node, a client on the internet): every node Ready on its private IPv4 and public IPv6 address with exactly the two blocks the rule gives, written by itself; no tunnel link, no FRR, no route between nodes; pods across nodes on IPv4 through the provider's route (dropped and counted without it) and on IPv6 with their public address; a dual-stack Service; a pod behind its node's public IPv4 address and with its own IPv6 address toward the internet; a pod's public address closed to the internet unless the pod is opened; forged sources dropped by the provider on both cards; the MTU; an IfState reapply; a node's reboot. Each with a control. Not in it: a late node, the guards under attack (step 4) | the probe of 2026-12-23 |
 | `k3s-native-hostile-lan` | `proven`. A server, an agent and a machine of the same LAN that is no member and forges addresses: the source filter first on the node link and the host policy in audit mode on every node, with no audit verdict for the cluster's own flows; no port of a node open to that machine on either family (a port opened on purpose is found) and an audit verdict for what nftables drops; with a route to them no pod and no ClusterIP (an opened pod answers; the destination guard counts); a NodePort Service refused; a frame with a node's own address dropped and counted (it reaches the pod without the filter). The limits of §6.1 are asserted as they are | `k3s-native-lan`, `k3s-hostile` |
 | `k3s-native-hostile-hcloud` | `proven` against the stand-in provider. Three servers, a client on the internet and a server of the private network that is no node: the rendered guards; no port of the matrix open on a public address, IPv4 or IPv6; the host policy in `audit` (a wrong policy logs audit verdicts and drops nothing), in `enforce` (the cluster's flows work; a port open in nftables is dropped by Cilium) and across an agent restart; the pod gate at the pods' public addresses, default closed; forged sources on the public card dropped and counted by the filter, by entry; the machine of the private network kept off node ports and pods. The limit of §6.1 is asserted as it is | `k3s-native-hcloud`, `k3s-hostile` |
+| `k3s-native-edge` | `proven` against the stand-in provider. Three servers that are each k3s server, edge border and edge backend (D150), a floating address per family moved by `floating-ip`, a client on the internet. The entry spread over the three servers on both families with the client's own address; the entry follows the ready pods; pod egress; the D173 port closure on the public link; the gate policy; the host policy in `audit` and `enforce` with BGP and BFD up; a drain move, a backend's death and the holder's death with the loss measured (`specs/edge-ecmp.md` §12). Each with a control | `k3s-native-hcloud`, `k3s-edge`, `floating-ip` |
+| `k3s-native-edge-local` | `proven` against the stand-in provider. The same three servers with the entry kind `local`: the public card is a Cilium device, no edge link, no VRF, no FRR, no BGP object; every connection answered by the holder's own pod with the client's own address, both families; the holder without a ready pod refuses and no other server answers; pod egress; the node ports and the gate policy; the holder's death, after which the new holder serves. The limit of `specs/edge-ecmp.md` §11 is asserted as it is | `k3s-native-edge` |
 | `site-gateway` | two sites, one link: a node reaches the other site's nodes and pods on IPv4 only; a standby announces nothing usable | `routed-fabric` |
 
 rke2 twins follow the k3s suites (D159).
@@ -424,6 +435,8 @@ provider's own MTU handling; a route move.
    borders (D150); the entry kind per site, `ecmp` or `local` (D172);
    the `local` rule and the IPv4-only masquerade (D174).
    Probe: `specs/evidence/2026-12-23/native-border-probe.md`.
+   Done for kind `hcloud` on k3s (§12, D179; `specs/edge-ecmp.md` §11
+   and §12). Left: the entry of a `lan` site, the rke2 twins.
 6. The gateway; `site-gateway`; the mesh group (D166).
 7. The cloud controller, the CSI driver, tokens (D154, D155, D167).
 8. Elastic nodes (D156). TopoLVM for `lan` sites (D157).
@@ -452,11 +465,10 @@ provider's own MTU handling; a route move.
 Not proven by the probe of 2026-12-23
 (`specs/evidence/2026-12-23/native-border-probe.md`):
 
-- BGP and BFD on the edge tunnels while a host policy is enforced
-  *(to prove: the first suite with the real `edge` service on a native
-  site)*.
 - The border guard, `notrack` and the MSS clamp of `specs/edge-ecmp.md`
-  §4 items 11 to 13 on a border of a native site.
+  §4 items 11 to 13 on a border of a native site: rendered there, and
+  the entry works through them (`k3s-native-edge`), but no suite
+  attacks them on a site.
 - All of it on a real provider *(to prove: a field cycle)*.
 
 ## 12. What is built
@@ -484,7 +496,13 @@ Not proven by the probe of 2026-12-23
 | Cilium's host policy from the matrix, `audit` and `enforce` (§6.2, D151) | `proven` (k3s) | `k3s-native-hostile-hcloud` (`NATIVE_HOSTILE_HCLOUD_AUDIT_OK`, `NATIVE_HOSTILE_HCLOUD_ENFORCE_OK`); `k3s-native-hostile-lan` (`NATIVE_HOSTILE_LAN_RENDERED_OK`); `test_hostPolicyFromMatrix`, `test_hostPolicyMode` |
 | The audit mode of a host endpoint across an agent restart (D173) | `proven` (k3s, Cilium 1.20.5) | `k3s-native-hostile-hcloud` (`NATIVE_HOSTILE_HCLOUD_AGENT_RESTART_OK`) |
 | A provider that drops a forged sender on its private network (§6) | `proven` for the stand-in's check only | `k3s-native-hostile-hcloud` (`NATIVE_HOSTILE_HCLOUD_STRANGER_OK`); a real provider: a field cycle |
-| The host firewall on an `ecmp` border; BGP and BFD on edge tunnels under an enforced host policy (D173) | `planned` | none (step 5) |
+| `edge` on a site of kind `hcloud`, entry kind `ecmp`: every server border, backend and server (D138, D150, D179) | `proven` (k3s) against the stand-in | `k3s-native-edge` (`K3S_NATIVE_EDGE_OK`: `NATIVE_EDGE_ENTRY_OK`, `NATIVE_EDGE_PODS_OK`, `NATIVE_EDGE_MOVE_OK`, `NATIVE_EDGE_BACKEND_DEATH_OK`, `NATIVE_EDGE_HOLDER_DEATH_OK`); `test_hcloudEdgeConfigClean`, `test_hcloudEdgeDevices`, `test_hcloudEdgeBgp`, `test_hcloudEdgeTunnels`, `test_hcloudEdgeSessions`, `test_hcloudEdgeChecks` |
+| Pod egress on a border: IPv4 behind the node's public address, IPv6 with the pod's own (D174) | `proven` (k3s) against the stand-in | `k3s-native-edge` (`NATIVE_EDGE_EGRESS_OK`); `test_hcloudEdgeOwnPods` |
+| The public link of an `ecmp` border: no Cilium device, guarded by the nftables matrix (D173) | `proven` (k3s) for a client on the internet, both families | `k3s-native-edge` (`NATIVE_EDGE_PORTS_OK`) |
+| The gate policy at a gated Service of the entry | `proven` (k3s): a client on the internet gets no answer, a pod of the cluster does | `k3s-native-edge` (`NATIVE_EDGE_GATE_OK`) |
+| BGP and BFD on edge tunnels under the host policy, `audit` and `enforce` (D173, D179) | `proven` (k3s) | `k3s-native-edge` (`NATIVE_EDGE_AUDIT_OK`, `NATIVE_EDGE_ENFORCE_OK`) |
+| The entry kind `local` on a site of kind `hcloud` (D165, D172) | `proven` (k3s) against the stand-in, with the limit of `specs/edge-ecmp.md` §11 (the open Service's NodePort answers on a public IPv6 address) | `k3s-native-edge-local` (`K3S_NATIVE_EDGE_LOCAL_OK`); `test_hcloudLocalConfigClean`, `test_hcloudLocal` |
+| The entry of a `lan` site, either kind | not built as a claim: the same code, no suite | none |
 | A LoadBalancer address announced to the LAN (D142) | `planned` | none |
 | rke2 on a site of either kind | `built` (the same code; no suite booted it) | none; the twins are step 9 |
 

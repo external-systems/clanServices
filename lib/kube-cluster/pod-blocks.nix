@@ -22,6 +22,13 @@ in rec {
   # The /64 an address with its prefix length lies in, canonical.
   prefix6Of = address: "${cidr.v6Canonical (cidr.parse "${builtins.head (lib.splitString "/" address)}/64").start}/64";
 
+  # The IPv6 pod block of a node: the /80 numbered 1 of its routed /64.
+  block6 = prefix6: "${cidr.v6Canonical (lib.imap0 (i: g:
+    if i == 4
+    then 1
+    else g)
+  (cidr.parse prefix6).start)}/80";
+
   ofNode = {
     # the cluster's IPv4 pod range
     podRange4,
@@ -33,16 +40,11 @@ in rec {
     range = cidr.parse podRange4;
     n = number ipv4;
     start = range.start + n * size;
-    groups = (cidr.parse prefix6).start;
   in {
     number = n;
     # the range holds block N whole
     fits = cidr.prefixOf podRange4 <= podMask.ipv4 && start + size - 1 <= range.end;
     ipv4 = "${cidr.v4ToString start}/${toString podMask.ipv4}";
-    ipv6 = "${cidr.v6Canonical (lib.imap0 (i: g:
-      if i == 4
-      then 1
-      else g)
-    groups)}/80";
+    ipv6 = block6 prefix6;
   };
 }

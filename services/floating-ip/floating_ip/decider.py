@@ -5,7 +5,7 @@
 config.json:
   {"instance": "web", "node": "beta", "target": "102", "target_url": null,
    "addresses": ["203.0.113.10"],
-   "entry": "web", "entry_prefixes": ["203.0.113.10/32"],
+   "entry": "web", "entry_kind": "ecmp", "entry_prefixes": ["203.0.113.10/32"],
    "anchors": ["10.251.3.7", "fd00:251::3:7"],
    "uplink": "up0", "gateways": ["203.0.113.1"],
    "provider": {"command": ["/nix/store/...-floating-ip-hcloud/bin/floating-ip-hcloud"],
@@ -44,6 +44,10 @@ Rules:
 - Health: the node is Ready, FRR is not drained (`bgp graceful-shutdown`
   in its running config), the provider's gateway on the uplink has a
   neighbour entry, and the entry has a path in the border's edge table.
+  With `entry_kind` "local" (the holder serves the entry with its own
+  pods, no FRR runs for it) FRR is not asked: the node is Ready and the
+  gateway answers. Whether a pod of the entry's Service is ready on the
+  node is not part of it.
 - The provider is the truth: read `holder` at takeover, then every
   verify_every seconds; `move` only when it differs from our target.
   One extra read at provider timeout + RECHECK_MARGIN after acquiring
@@ -270,13 +274,14 @@ class System:
         ready, why = self.node_ready()
         if not ready:
             return False, f"node not Ready ({why})"
-        if self.drained():
+        ecmp = self.cfg["entry_kind"] != "local"
+        if ecmp and self.drained():
             return False, "drained (bgp graceful-shutdown)"
         for gateway in self.cfg["gateways"]:
             states = self.gateway_state(gateway)
             if not GATEWAY_GOOD.intersection(states):
                 return False, f"the gateway {gateway} on {self.cfg['uplink']} does not answer ({','.join(states) or 'no neighbour'})"
-        if self.entry_paths() == 0:
+        if ecmp and self.entry_paths() == 0:
             return False, "no backend announces the entry to this border"
         return True, "ok"
 

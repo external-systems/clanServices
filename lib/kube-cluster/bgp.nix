@@ -122,6 +122,10 @@ in rec {
     sharedBgpPoolNames,
     # owners of the cluster's node-bgp pools (D8)
     nodeBgpPoolOwners ? {},
+    # false on a site: no CiliumPodIPPool exists there (Kubernetes
+    # IPAM), and the only peer is an edge backend's FRR, which takes
+    # the entry addresses and nothing else
+    podPools ? true,
     manifestLabels,
   }: let
     nodeAdvertLabel = m: {"clan.lol/bgp-advertisement-node" = m;};
@@ -130,7 +134,7 @@ in rec {
         m: let
           labels = manifestLabels // nodeAdvertLabel m;
         in
-          {
+          lib.optionalAttrs podPools {
             # Native routing requires every node's local pool allocations.
             "${instanceName}-${m}-pod-pools" = {
               metadata.labels = labels;

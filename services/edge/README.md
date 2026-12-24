@@ -17,6 +17,48 @@ Contract: `specs/edge-ecmp.md`, clauses DP-F23 to DP-F29 and DP-S6 of
 A border that is a kube node holds both roles. Its own pods join its
 ECMP set over a self link.
 
+## Without a fabric: a site
+
+A backend is a `routed-fabric` member or a node of a `site`
+(`specs/site.md`). On a site no fabric runs an FRR, so `edge` runs the
+backend's BGP instance itself:
+
+- Its AS number is `asn` on the backend role, or a private one derived
+  from the machine's name. It differs from every border's and from the
+  cluster's Cilium AS number.
+- The node's Cilium dials it and announces the addresses of the
+  cluster's public pools, nothing else. No pod range is announced.
+- The edge tunnels run on the site's node link: the peer's node
+  address, the link's MTU minus 80. `endpoint` names another address.
+- In a cloud cluster every server is `border` and `backend` at once.
+  The uplink is the public link. Every node whose public link has that
+  name must be a border, or the evaluation stops.
+- The public link is then no Cilium device: the nftables firewall
+  guards it, Cilium's host firewall does not.
+- To drain a server before maintenance:
+  `vtysh -c 'configure terminal' -c 'router bgp <asn>' -c 'bgp graceful-shutdown'`.
+  `floating-ip` moves the entry away, and the other borders stop
+  sending to the server. `no bgp graceful-shutdown` undoes it.
+
+## Entry kinds
+
+`entryKind` on the border role, one per instance:
+
+| | `ecmp` (the default) | `local` |
+|---|---|---|
+| The uplink | no Cilium device, steered into the VRF | a Cilium device |
+| Who serves an entry | every backend with a ready pod | the holder, with its own pods |
+| Role `backend`, tunnels, VRF, BGP | yes | none (a `backend` is an eval error) |
+| No ready pod on the holder | the other backends serve | refused at once |
+| A `floating` entry moves | `floating-ip`, then the anchor | `floating-ip` only |
+| A LoadBalancer Service's NodePort on a server's public address | closed | answers on the public IPv6 address in the VM suite (Cilium serves it on the uplink ahead of nftables) |
+| A drain (`bgp graceful-shutdown`) moves the entry | yes | no: there is no FRR |
+
+With `local` the service builds nothing on the host. It declares the
+entry (the cluster's public pool and `floating-ip` read it) and
+installs an `edge-entry` that changes nothing. `allow` and the kind
+`translated` are not built for it.
+
 ## Entries
 
 An entry is a set of prefixes the provider routes to a border.
@@ -63,7 +105,10 @@ one of its addresses (DP-K29).
 
 - A border's uplink is never a Cilium device. Give it a name no other
   cluster member uses for a default-route link (netif `match.mac`).
-- A backend is a `routed-fabric` member.
+- A backend is a `routed-fabric` member or a node of a `site` that is
+  a member of exactly one cluster.
+- `edge` puts the `local` routing rule at preference 100, behind the
+  VRF's rule, on every border.
 - One edge instance per machine.
 - An instance with a border has at least one backend.
 - A border's AS number differs from every backend's and every cluster's

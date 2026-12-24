@@ -183,8 +183,11 @@ What it means for a cluster:
 - The cluster's IPv6 pod range (`network.podCIDRv6`) holds no pod in
   such a site: it only completes the distribution's dual-stack flags.
 - Nodes are static machines with static addresses on both cards.
-  Elastic nodes, the cloud controller, the storage driver and the
-  entry are later steps (`specs/site.md` §10).
+  Elastic nodes, the cloud controller and the storage driver are
+  later steps (`specs/site.md` §10).
+- The entry is the `edge` service's: the servers are its borders and
+  backends, and the borders choose the entry kind, `ecmp` or `local`
+  (the `edge` README, "Without a fabric: a site").
 
 ## The guards of a cluster on a site
 

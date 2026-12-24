@@ -257,6 +257,10 @@
     extraDevices = kube.devices.extra {
       inherit clanLib exports members;
     };
+    # the uplinks of the members that are edge borders (entry kind `ecmp`)
+    edgeUplinks = kube.devices.edgeUplinks {
+      inherit clanLib exports members;
+    };
 
     # D79: the networks the cluster's fabric carries for a service on
     # one of its machines (`fabric_origin`, D77: a router's zones with
@@ -412,13 +416,19 @@
     # The node ASN each member's Cilium dials at `::1`: the fabric's
     # allocation (node_transport `asn`). A member without an export is
     # asserted elsewhere.
-    hostAsns = lib.filterAttrs (_: asn: asn != null) (
-      lib.mapAttrs (_: facts:
-        if facts == null
-        then null
-        else facts.asn)
-      allTransportFacts
-    );
+    # On a site no fabric runs an FRR. A member that is an edge backend
+    # there has the BGP instance the `edge` service renders, and its
+    # Cilium dials that one (specs/edge-ecmp.md §10; the `edge` export).
+    edgeAsns = lib.optionalAttrs onSite (kube.devices.edgeAsns {inherit clanLib exports members;});
+    hostAsns =
+      lib.filterAttrs (_: asn: asn != null) (
+        lib.mapAttrs (_: facts:
+          if facts == null
+          then null
+          else facts.asn)
+        allTransportFacts
+      )
+      // edgeAsns;
 
     dp = kube.resolveDataPlane {
       inherit instanceName hostAsns;
@@ -426,6 +436,24 @@
       ciliumId = resolvedCiliumId;
       members = poolMembers;
     };
+
+    # What Cilium announces over BGP. On a fabric: the pod pools and
+    # every BGP-delivered pool, from every member. On a site: only the
+    # public pools (the entries of the edge instance), and only from the
+    # members that are edge backends; no pod pool exists there.
+    publicBgpPools = lib.filter (pool: dp.effectivePools.${pool}.public or false) dp.bgpBundle.sharedBgpPoolNames;
+    bgpBundle =
+      if onSite
+      then
+        dp.bgpBundle
+        // {
+          # nothing to announce without a public pool
+          members = lib.optionals (publicBgpPools != []) (lib.filter (member: edgeAsns ? ${member}) dp.bgpBundle.members);
+          sharedBgpPoolNames = publicBgpPools;
+          nodeBgpPoolOwners = {};
+          podPools = false;
+        }
+      else dp.bgpBundle;
 
     resolvedPools = kube.render.resolvePools {
       inherit settings;
@@ -748,6 +776,10 @@
           then "${address}/128"
           else "${address}/32";
         nodes = [{fromEntities = ["host" "remote-node"];}];
+        edgeSessions = kube.devices.edgeSessionSources {
+          inherit clanLib exports;
+          machineName = machine.name;
+        };
         ownPods = [
           {
             fromEndpoints = [
@@ -770,13 +802,38 @@
         kube.render.hostPolicy {
           name = "clan-host-firewall";
           labels = manifestLabels;
-          rows = firewallRows;
+          rows =
+            firewallRows
+            # D173: an edge backend's borders speak BGP and BFD to it on
+            # its edge tunnels, which are Cilium devices. The `edge`
+            # service opens the two ports in nftables by source, so they
+            # are no row of the matrix: without these two an enforced
+            # policy drops the sessions and every entry with them.
+            ++ lib.optionals (edgeSessions != []) [
+              {
+                name = "edge-bgp";
+                ports = [179];
+                from = ["edgeBorders"];
+              }
+              {
+                name = "edge-bfd";
+                ports = [3784];
+                protocol = "udp";
+                from = ["edgeBorders"];
+              }
+            ];
           selectors =
             lib.mapAttrs (_: source: cidrs (source.v4 ++ source.v6)) firewallSources
             // {
               members = nodes;
               servers = nodes;
               pods = ownPods;
+              # The border end of a tunnel is an address of another
+              # machine's VRF, or of this machine's own (the self
+              # link): no node address Cilium knows, so it is named by
+              # address. `host` covers a Cilium that takes the self
+              # link's border end for the node itself.
+              edgeBorders = cidrs edgeSessions ++ [{fromEntities = ["host"];}];
               meshPods = ownPods ++ cidrs (lib.subtractLists (podSources.v4 ++ podSources.v6) (firewallSources.meshPods.v4 ++ firewallSources.meshPods.v6));
             };
           # what this machine's NixOS firewall opens to every sender (the
@@ -861,8 +918,12 @@
           # (one cilium-config serves all nodes, §6.4/D51); the MTU is
           # the cluster-wide minimum (transportProfile). null only
           # without an export (asserted).
+          # Not a border's uplink (the entry kind `ecmp`): on a site
+          # it is a transport link (the public one of an `hcloud`
+          # node), and it is steered into the edge VRF instead
+          # (specs/edge-ecmp.md §4 item 1, D173).
           interfaces = lib.unique (
-            lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts))
+            lib.subtractLists edgeUplinks (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
             ++ extraDevices
           );
           directRoutingDevice =
@@ -932,7 +993,7 @@
         memberCount = builtins.length (lib.attrNames allMembers);
         k8sServiceHost = kubeapiAddr;
         k8sServicePort = haproxyKubeapiPort;
-        bgp = dp.bgpBundle;
+        bgp = bgpBundle;
         mesh = meshResolved;
         inherit guardPolicies;
         inherit (ciliumLib) staticPolicyPath;
@@ -1468,6 +1529,7 @@
               ++ kube.devices.edgeViolations {
                 inherit clanLib exports members;
                 devices = lib.splitString " " (ciliumProfile.devices or "");
+                transportLinks = lib.mapAttrs (_: facts: facts.interfaces) (lib.filterAttrs (_: facts: facts != null) allTransportFacts);
               }
               ++ kube.devices.underlayViolations {
                 inherit clanLib exports members;

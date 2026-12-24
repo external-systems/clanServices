@@ -699,7 +699,11 @@ in {
   # The eval errors.
   test_assertions = {
     expr = {
-      noAsn = failedAssertion (with' {instances.fabric.roles.node.machines.n3.settings.asn = null;}).n3 "no routed-fabric member";
+      noAsn = failedAssertion (with' {instances.fabric.roles.node.machines.n3.settings.asn = null;}).n3 "neither a routed-fabric member nor a machine of a site";
+      # a fabric member's BGP instance is the fabric's
+      asnOnFabric = failedAssertion (with' {instances.edge.roles.backend.machines.n3.settings.asn = 4200000099;}).n3 "their BGP instance and its AS number are the fabric's";
+      mixedKinds = failedAssertion (with' {instances.edge.roles.border.machines.b2.settings.entryKind = "local";}).b1 "'entryKind' differs between the borders";
+      localWithBackends = failedAssertion (with' {instances.edge.roles.border.settings.entryKind = "local";}).b1 "the entry kind 'local' has no role 'backend'";
       routedTwice = failedAssertion (with' {instances.edge.roles.border.settings.entries.web.kind = "routed";}).b1 "belongs to one border";
       translated = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.home.public6 = null;}).b1 "'translated' entry has 'public6'";
       inside = failedAssertion (with' {instances.edge.roles.border.machines.b1.settings.entries.fixed.addresses = ["10.250.7.0/24"];}).b1 "lies inside";
@@ -738,6 +742,9 @@ in {
       emptyAllow = true;
       portsOnIcmp = true;
       noAsn = true;
+      asnOnFabric = true;
+      mixedKinds = true;
+      localWithBackends = true;
       routedTwice = true;
       translated = true;
       inside = true;

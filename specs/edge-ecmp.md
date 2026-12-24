@@ -67,13 +67,17 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
    address and only on a border with a self link. The uplink opens no
    connection to a tunnel address: `iifname <uplink> daddr <tunnel
    range> ct state new drop` in the forward hook (DP-F26). `l3mdev` at
-   pref 1, ahead of `local` at pref 100. Today the service relies on
-   Cilium to move `local` there (the fabric profile does, through its
-   L7 proxy); with `local` at 0 the self session goes over `lo` and the
-   fabric guard rejects it. `planned` (D174): `edge` moves the rule
-   itself. The native profile leaves it at 0, and the VRF then drops
-   the self link's ARP answer and the masqueraded packets of the
-   border's own pods (`specs/evidence/2026-12-23/native-border-probe.md`, run 6).
+   pref 1, ahead of `local` at pref 100. `edge` moves `local` there
+   itself, on every border (D174; the unit `edge-l3mdev`). Cilium's
+   profiles move it too once the L7 proxy is on (seen on a fabric and,
+   in `k3s-native-edge-local`, on a site where `edge` installs
+   nothing); the probe's native cluster left it at 0, and the VRF then
+   dropped the self link's ARP answer and the masqueraded packets of
+   the border's own pods
+   (`specs/evidence/2026-12-23/native-border-probe.md`, run 6). `edge`
+   does not depend on which it is. With
+   `local` at 0 on a fabric the self session goes over `lo` and the
+   fabric guard rejects it.
 5. The edge table: `default via <uplink gateway> dev <uplink> onlink`;
    `unreachable <entry>` at a high metric (an unused entry address is
    refused at once instead of looping, run E9).
@@ -83,10 +87,10 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
 7. The border masquerades its own pods' internet traffic (it leaves
    through the self link and the VRF): `oifname <uplink> saddr <self
    link backend end> masquerade`. No other backend can use the border
-   as a NAT exit. `planned` (D174): on a border of a native site the
-   masquerade is IPv4 only. IPv6 pods there have public addresses and
-   leave through the self link and the VRF with their own address
-   (probe findings 4 and 13).
+   as a NAT exit. On a border of a site whose pods have public IPv6
+   addresses (kind `hcloud`) the masquerade is IPv4 only (D174): IPv6
+   pods leave through the self link and the VRF with their own address
+   (probe findings 4 and 13; `k3s-native-edge`).
 8. MSS clamp on the edge tunnels (D77); WireGuard edge tunnel ends need
    an IPv6 link-local address (FRR resets v6 sessions without one,
    run E6).
@@ -357,12 +361,12 @@ Open after slice 8:
 | One public address declared once (R16, D168) | `planned`: the public pool is derived from the entry. Today a fleet check compares the two declarations (first row of the table above) |
 | One BGP session per tunnel over the link-local address, RFC 8950 (R30) | open: a probe decides whether Cilium's second lookup holds for an IPv4 default via an IPv6 gateway (the BGP row above). One session per tunnel on its IPv4 addresses is built |
 | Resilient next-hop groups through a mirror table (limit L9; review 2026-12-08, C6) | not designed: zebra may still interfere (§7). A probe of its own |
-| The `local` rule at preference 100, set by `edge` (§4 item 4, D174) | `planned` |
-| Masquerade of the border's own pods for IPv4 only in a native site (§4 item 7, D174) | `planned` |
-| A backend whose facts come from a site, not from the fabric (D138, D162) | `planned`. Today a backend must be a `routed-fabric` member: its announcement, AS number and tunnel MTU come from the fabric's export, so the probe of 2026-12-23 could not use the service |
-| The entry kind `local` (§11, D172) | `planned` |
+| The `local` rule at preference 100, set by `edge` (§4 item 4, D174) | built, on every border: `edge-l3mdev` adds `lookup local` at 100 and removes the rule at 0, both families. The rule is at 100 behind `l3mdev` on a site (`k3s-native-edge`, `NATIVE_EDGE_RENDERED_OK`) and on a fabric (`k3s-edge` runs with the unit). Not separated: Cilium moves the rule too in these suites, so no suite shows the unit alone doing it |
+| Masquerade of the border's own pods for IPv4 only in a native site (§4 item 7, D174) | `proven` against the stand-in provider (`k3s-native-edge`, `NATIVE_EDGE_EGRESS_OK`) |
+| A backend whose facts come from a site, not from the fabric (D138, D162) | `proven` for kind `hcloud` on k3s (§12; `k3s-native-edge`). Kind `lan`: the same code, no suite, not claimed |
+| The entry kind `local` (§11, D172) | §11 |
 
-## 11. The entry kind `local` (`planned`, D172)
+## 11. The entry kind `local` (D165, D172)
 
 A site chooses one entry kind. Never both on one node: one uplink is
 either steered into the VRF or handled by Cilium.
@@ -378,13 +382,95 @@ either steered into the VRF or handled by Cilium.
 | Cilium's host firewall on the public link | does not guard it; the nftables matrix does (D173) | guards it |
 | Speed | a tunnel's (D158) | the network's |
 
-- Proof so far: VM probe `specs/evidence/2026-12-23/native-border-probe.md` (findings 5 to
-  7: 12 of 12 requests per family before and after a move). No suite.
+Status: `proven` on k3s for a site of kind `hcloud` against a stand-in
+provider (`k3s-native-edge-local`). Kind `lan`, rke2: no suite.
+
+- The kind is the border setting `entryKind`, one value for all
+  borders of an instance (D179). With `local` the service builds no
+  link, rule, table, nftables chain or FRR; it only exports the entry
+  (for `floating-ip` and the pool check). Backends, an allowlist and
+  the `translated` kind are evaluation errors there.
+- `floating-ip` asks no FRR for health: the node is Ready and the
+  gateway answers. There is no drain by `bgp graceful-shutdown`, and a
+  holder without a ready pod keeps the address and refuses.
+- Measured (one run, 2026-12-24): 45 of 45 connections per family by
+  the holder's own pod with the client's address; the holder without a
+  pod refuses within about a second and no other server answers; the
+  holder dies and the next one serves after 25.3 s (15 of 317 requests
+  failed on IPv4, 19 of 310 on IPv6; the longest gap 19.2 s and 22.1 s).
+- A limit, asserted in the suite as it was found: a full scan of a
+  server's public addresses finds the NodePort of the open
+  LoadBalancer Service on its public IPv6 address (not on IPv4, not
+  the gated Service's). The public card is a Cilium device and Cilium
+  answers a NodePort there ahead of nftables. The Service is open to
+  the internet anyway, so nothing closed is opened; the port is one
+  more address of it. Why IPv4 differs was not found. A Service
+  without NodePorts (`allocateLoadBalancerNodePorts: false`) should
+  have none; not tested.
+  With the kind `ecmp` the same scan finds nothing.
+- Before the build: VM probe `specs/evidence/2026-12-23/native-border-probe.md` (findings 5 to
+  7).
 - Not possible beside `ecmp` on one node with a rule or an nftables
   hook: Cilium's program on the uplink answers before any route
   lookup (findings 8, 9). A program ahead of Cilium worked (finding
   10) and is not chosen (D172).
-- Not proven: BGP and BFD on the edge tunnels with the host firewall
-  enforced; the border guard, `notrack` and the MSS clamp (§4 items 11
-  to 13) on a border of a native site; a real provider.
+- Not proven: the host policy in `enforce` with this kind (the suite
+  runs it in `audit`); a drain; a real provider.
 
+## 12. A backend and a border on a site (D138, D150, D179)
+
+Status: `proven` on k3s for a site of kind `hcloud` against a stand-in
+provider (`k3s-native-edge`; nix-unit `site`, `edge`). Kind `lan`: the
+same code, no suite, not claimed. rke2: no suite.
+
+A machine of the instance takes its facts from one transport: a
+routed fabric (§10, unchanged) or a site (`node_transport` version 2).
+A machine with neither is an evaluation error.
+
+| What the fabric gave | On a site |
+|---|---|
+| The backend's AS number | Its own: the role setting `asn`, or a private one derived from instance and machine name (4210000000 and up). Setting `asn` on a fabric member is an error. Equal to a border's or to the cluster's Cilium number is an error |
+| FRR on the backend | `edge` runs it: one instance in the default VRF with no neighbour but the edge sessions and Cilium's (D179 part 1). A site still has no FRR on a node that is no edge backend |
+| What is announced | Cilium peers with the local FRR on a site only when the node is an edge backend and the cluster has a public pool, and announces only public pools: no pod range, no private pool (D179 part 2). FRR keeps the entry out of the kernel (`noFib`) |
+| The tunnel's outer address | The node's address on the node link, not `endpoint`: the tunnels run on the provider's private network |
+| The tunnel MTU | The node link's MTU less 80 (1370 on a private network of 1450) |
+| The inside ranges of the border guard | The site's ranges and the cluster's |
+
+What a border that is a server of the cluster gets (D150):
+
+- The uplink is the site's public link. Its name is kept out of
+  Cilium's `devices` on every member, so every member that has a link
+  of that name must be a border of the instance (error otherwise), and
+  the node link can be no uplink.
+- The source filter of the site admits the edge tunnels' border ends
+  on the backend (D178's filter would drop them as outside senders).
+- The reverse-path exemption for the border's own IPv6 pods on the
+  self link and the VRF.
+- Cilium's host policy gets two rows from the tunnels' addresses: BGP
+  (179/TCP) and BFD (3784/UDP) from the border ends and from the host
+  itself. Without them an enforced host policy drops the sessions: the
+  suite's control denies BFD on one node and exactly that peer goes
+  down.
+- Every server is border, backend and k3s server: three tunnels and a
+  self link per machine, seven BGP sessions and six BFD peers.
+
+What `k3s-native-edge` measured (one run, 2026-12-24, three servers,
+a stand-in provider, about 3.5 requests a second per family):
+
+| Event | IPv4 | IPv6 |
+|---|---|---|
+| 45 connections | spread over the three servers, none failed | the same |
+| A drain of the holder (`bgp graceful-shutdown`); the entry moved after 24.7 s | 5 of 262 failed, the longest gap 4.0 s | 5 of 262, 2.8 s |
+| A server that is no holder dies | 1 of 147 failed, 1.5 s | 0 of 151 |
+| The holder dies; the next holder after 25.3 s (the Lease) | 14 of 322 failed, the longest gap 18.0 s | 16 of 315, 20.6 s |
+
+During the drain the stand-in refused 21 packets with the entry as
+source from a server that no longer held it: between the provider's
+move and the anchor's, replies still leave by the old holder. The run
+does not tell which failed request falls in that window.
+
+Not proven: a real provider; kind `lan`; rke2; the border guard,
+`notrack` and the MSS clamp (§4 items 11 to 13) under attack on a
+border of a site (they are rendered, no suite attacks them); the allowlist, the
+`translated` kind and a `routed` entry on a site; a border that is no
+member of the cluster on a site; an elastic backend (D150).

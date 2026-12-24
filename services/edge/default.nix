@@ -18,9 +18,17 @@
 # Cilium device).
 #
 # The service owns its tunnels, sessions, tables and rules. It needs
-# FRR on every machine: a backend is a `routed-fabric` member (its BGP
-# instance announces the entry addresses its own Cilium announced).
+# FRR on every machine. A backend is a `routed-fabric` member (the
+# fabric's BGP instance announces the entry addresses its own Cilium
+# announced) or a node of a `site` (specs/site.md): there no fabric
+# runs an FRR, so the service renders the backend's BGP instance itself,
+# with an AS number of its own (D179).
 # One instance per machine (asserted): the link names are fixed.
+#
+# The entry kind (`entryKind`, D172) is the instance's: `ecmp` is all of
+# the above. `local` builds no tunnel, VRF, session or table: the uplink
+# stays a Cilium device and the holder of a floating address serves it
+# with its own pods (specs/edge-ecmp.md §11).
 {ifstateOverlay}: {
   clanLib,
   lib,
@@ -30,6 +38,8 @@
   ip = import ../../lib/ip.nix {inherit lib;};
   wireguard = import ../../lib/wireguard.nix;
   slots = import ../../lib/slots.nix {inherit lib;};
+  frr = import ../../lib/kube-cluster/frr.nix {inherit lib;};
+  podBlocks = import ../../lib/kube-cluster/pod-blocks.nix {inherit lib;};
   inherit (lib) mkOption types;
 
   isV6 = lib.hasInfix ":";
@@ -200,7 +210,7 @@
     endpoint = mkOption {
       type = types.nullOr ip.types.address;
       default = null;
-      description = "The underlay address the other end of an edge tunnel dials. Null takes the machine's routed-fabric endpoint.";
+      description = "The underlay address the other end of an edge tunnel dials. Null takes the machine's routed-fabric endpoint, or on a site its node address (the IPv4 address on the site's node link: a tunnel between two machines of a site stays on the site's own network).";
     };
   };
 
@@ -232,10 +242,35 @@
           default = null;
           description = "The AS number of the border's edge BGP instance. Null derives a private one from the machine's name. It differs from every backend's.";
         };
+        entryKind = mkOption {
+          type = types.enum ["ecmp" "local"];
+          default = "ecmp";
+          description = ''
+            How an entry is served (specs/edge-ecmp.md §11, D172). The
+            same on every border of the instance, and a machine is in
+            one instance: a node never has both kinds.
+            `ecmp`: the uplink is no Cilium device; it is steered into
+            the VRF `edge` and every connection is spread over the
+            backends' edge tunnels.
+            `local`: the uplink stays a Cilium device and the border
+            that holds an entry serves it with its own pods
+            (`externalTrafficPolicy: Local`). No tunnel, no VRF, no BGP
+            and no role `backend`; with no ready pod on the holder a
+            connection is refused at once.
+          '';
+        };
       };
   };
 
-  backendInterface.options = sharedOptions;
+  backendInterface.options =
+    sharedOptions
+    // {
+      asn = mkOption {
+        type = types.nullOr (types.ints.between 1 4294967295);
+        default = null;
+        description = "The AS number of the backend's own BGP instance, on a node of a site: no fabric runs an FRR there, so `edge` renders the instance that takes the entry addresses from the node's Cilium and announces them to the borders. Null derives a private one from the machine's name. It differs from every border's and from the cluster's Cilium AS number. A routed-fabric member's instance is the fabric's: setting this there is an eval error.";
+      };
+    };
 
   mk = {
     instanceName,
@@ -251,17 +286,34 @@
     backendSettings = name: roles.backend.machines.${name}.settings;
     isBorder = lib.elem machine.name borders;
     isBackend = lib.elem machine.name backends;
+    # D172: the instance's entry kind (asserted equal on every border)
+    entryKind =
+      if borders == []
+      then "ecmp"
+      else (borderSettings (builtins.head borders)).entryKind;
+    local = entryKind == "local";
     # A machine with both roles renders the parts both need once, in
     # its border module.
     primary = role == "border" || !isBorder;
 
     exportsOf = name: builtins.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports);
-    transportOf = name: let
-      found = builtins.filter (value: (value.node_transport or null) != null && (value.node_transport.asn or null) != null) (exportsOf name);
-    in
-      if found == []
+    transportsOf = name: map (value: value.node_transport) (builtins.filter (value: (value.node_transport or null) != null) (exportsOf name));
+    firstOrNull = list:
+      if list == []
       then null
-      else (builtins.head found).node_transport;
+      else builtins.head list;
+    # a routed-fabric member's transport (D58, schema version 1): it has
+    # the AS number of the member's fabric BGP instance
+    fabricOf = name: firstOrNull (builtins.filter (transport: (transport.asn or null) != null) (transportsOf name));
+    # a site machine's transport (specs/site.md §4.1, schema version 2)
+    siteOf = name: firstOrNull (builtins.filter (transport: (transport.asn or null) == null && (transport.site or null) != null) (transportsOf name));
+    transportOf = name:
+      if fabricOf name != null
+      then fabricOf name
+      else siteOf name;
+    # A backend on a site: the service runs its BGP instance (no fabric
+    # does), and the node's own pods have the sources the site gives.
+    ownsFrr = name: lib.elem name backends && fabricOf name == null;
     clusters = lib.unique (
       map (value: {
         inherit (value.kube_cluster) name;
@@ -282,20 +334,41 @@
     in
       if own != null
       then own
-      else if transport != null
-      then transport.endpoint or null
-      else null;
-    # A backend is a routed-fabric member: its BGP instance is the
-    # fabric's (asserted).
-    fabricAsnOf = name: (transportOf name).asn or null;
-    # The MTU of a machine's edge tunnels: its underlay MTU minus 80,
-    # which is the MTU of its fabric loopback (node_transport).
+      else if transport == null
+      then null
+      # a site: the node address on the node link, never the public one
+      # (`endpoint`): a tunnel between two machines of a site stays on
+      # the site's own network (D179)
+      else if fabricOf name == null
+      then transport.ipv4 or null
+      else transport.endpoint or null;
+    # The AS number of a backend's BGP instance: the fabric's on a
+    # routed-fabric member, the service's own on a node of a site.
+    derivedBackendAsn = name: 4210000000 + hashInt "${instanceName}:${name}:backend-asn" 80000000;
+    backendAsnOf = name: let
+      fabric = fabricOf name;
+      own = (backendSettings name).asn;
+    in
+      if fabric != null
+      then fabric.asn
+      else if siteOf name == null
+      then null
+      else if own != null
+      then own
+      else derivedBackendAsn name;
+    # The MTU of a machine's edge tunnels: its underlay MTU minus 80. A
+    # fabric member: the MTU of its fabric loopback (node_transport),
+    # which is that already. A site machine: the node link's MTU minus
+    # 80 (the tunnels run on the node link).
     mtuOf = name: let
       transport = transportOf name;
+      linkMtu = (transport.interfaces.${transport.directRoutingDevice or ""} or {}).mtu or null;
     in
-      if transport == null
+      if transport == null || linkMtu == null
       then defaultMtu
-      else (transport.interfaces.${transport.directRoutingDevice or ""} or {}).mtu or defaultMtu;
+      else if fabricOf name == null
+      then linkMtu - 80
+      else linkMtu;
     borderAsnOf = name:
       if (borderSettings name).asn != null
       then (borderSettings name).asn
@@ -340,7 +413,7 @@
         else portBase + portSlots.${key};
       mtu = lib.min (mtuOf border) (mtuOf backend);
       borderAsn = borderAsnOf border;
-      backendAsn = fabricAsnOf backend;
+      backendAsn = backendAsnOf backend;
       pskGenerator = "edge-${instanceName}-psk-${short}";
     };
     # the pairs this machine is the border end of, and the backend end of
@@ -439,6 +512,25 @@
       ++ tunnelRanges
       ++ anchorRanges
     );
+
+    # The sources this machine's own pods have. On a site whose IPv6 pods
+    # are public (kind `hcloud`, D148) that is the /80 numbered 1 of the
+    # node's own /64, never the cluster's IPv6 range (it holds no pod
+    # there, D177).
+    ownSite = siteOf machine.name;
+    publicPods6 =
+      if ownSite != null && fabricOf machine.name == null && (ownSite.site.prefix6 or null) != null
+      then podBlocks.block6 ownSite.site.prefix6
+      else null;
+    ownPodSources = lib.unique (lib.concatMap (cluster:
+      builtins.filter (value: value != null) [
+        cluster.podCIDRv4
+        (
+          if publicPods6 != null
+          then publicPods6
+          else cluster.podCIDRv6
+        )
+      ]) (clustersOf machine.name));
 
     vrf = "edge";
     holdLink = "eo-hold";
@@ -552,7 +644,7 @@
     # A backend announces an entry address only when its own Cilium
     # announced it (a ready local backend, `externalTrafficPolicy:
     # Local`): the AS path of the local Cilium session.
-    ownAsn = fabricAsnOf machine.name;
+    ownAsn = backendAsnOf machine.name;
     localPaths = let
       asns = lib.unique (builtins.filter (asn: asn != null) (map (cluster: cluster.ciliumAsn) (clustersOf machine.name)));
     in
@@ -565,6 +657,31 @@
         then [ownAsn]
         else asns
       );
+    # A backend on a site: the whole BGP instance is the service's (on a
+    # fabric routed-fabric renders it). The same config a fabric member
+    # runs, without a fabric adjacency: the node's Cilium dials `::1`
+    # and may announce the entry addresses and nothing else, and zebra
+    # keeps them out of the kernel (DP-K29).
+    ownCluster = firstOrNull (builtins.filter (cluster: cluster.ciliumAsn != null) (clustersOf machine.name));
+    siteFrr = let
+      sourceAddresses = {inherit (ownSite) ipv4 ipv6;};
+    in
+      frr.mkConfig {
+        routerId = ownSite.ipv4;
+        inherit sourceAddresses;
+        localAsn = ownAsn;
+        adjacencies = [];
+        noFib = entryRanges;
+        extraConfig = frr.mkCilium {
+          localAsn = ownAsn;
+          inherit sourceAddresses;
+          cluster = {
+            inherit (ownCluster) name;
+            bgp.ciliumAsn = ownCluster.ciliumAsn;
+          };
+          routes = frr.emptyRoutes // {vips = entryRanges;};
+        };
+      };
     backendFrr = let
       activate = address: which: ''
         neighbor ${address} activate
@@ -710,43 +827,11 @@
         chain own-pods {
           type nat hook postrouting priority srcnat; policy accept;
           oifname "${settings.uplink}" ip saddr ${selfPair.backend4} counter masquerade comment "the border's own pods"
-          oifname "${settings.uplink}" ip6 saddr ${selfPair.backend6} counter masquerade comment "the border's own pods"
+          ${lib.optionalString (publicPods6 == null) ''oifname "${settings.uplink}" ip6 saddr ${selfPair.backend6} counter masquerade comment "the border's own pods"''}
         }
       ''}
     '';
-  in {
-    exports = mkExports {
-      edge = {
-        schemaVersion = 1;
-        border = isBorder;
-        uplink =
-          if isBorder
-          then (borderSettings machine.name).uplink
-          else null;
-        # the provider's gateways on the uplink: floating-ip judges a
-        # border unhealthy when its gateway's neighbour fails
-        gateway4 =
-          if isBorder
-          then (borderSettings machine.name).gateway4
-          else null;
-        gateway6 =
-          if isBorder
-          then (borderSettings machine.name).gateway6
-          else null;
-        # the links Cilium serves entries on
-        ciliumLinks = lib.optionals isBackend (map (p: p.ei) backendPairs);
-        entries = lib.listToAttrs (map (entry: {
-            inherit (entry) name;
-            value = {
-              inherit (entry) addresses kind candidates;
-              anchors = lib.optional (entry.v4 != []) entry.anchor4 ++ lib.optional (entry.v6 != []) entry.anchor6;
-            };
-          })
-          entries);
-      };
-    };
-
-    nixosModule = {
+    ecmpModule = {
       config,
       pkgs,
       ...
@@ -932,12 +1017,12 @@
         })
         selfSources
         ++ lib.optionals (selfPair != null) (
-          lib.concatMap (cluster:
-            map (range: {
-              priority = 951;
-              from = range;
-              table = selfTable;
-            }) (builtins.filter (value: value != null) [cluster.podCIDRv4 cluster.podCIDRv6])) (clustersOf machine.name)
+          map (range: {
+            priority = 951;
+            from = range;
+            table = selfTable;
+          })
+          ownPodSources
         );
       # DP-F24: a reply from an entry address leaves by the entry's
       # holder. Traffic to an inside address stays on the main table.
@@ -1085,15 +1170,32 @@
       # an equal AS number turns an edge session into iBGP
       thisBorderAsn = borderAsnOf machine.name;
       asnClashes = lib.unique (
-        builtins.filter (name: fabricAsnOf name == thisBorderAsn) backends
+        builtins.filter (name: backendAsnOf name == thisBorderAsn) backends
         ++ map (cluster: "cluster ${cluster.name}") (builtins.filter (cluster: cluster.ciliumAsn == thisBorderAsn) clusters)
       );
+      # the backends that are neither a fabric member nor a site machine
+      homeless = builtins.filter (name: backendAsnOf name == null) backends;
+      # a backend whose BGP instance is the service's needs the one
+      # cluster whose Cilium dials it
+      clusterless = builtins.filter (name: ownsFrr name && siteOf name != null && builtins.length (builtins.filter (cluster: cluster.ciliumAsn != null) (clustersOf name)) != 1) backends;
+      misplacedAsn = builtins.filter (name: fabricOf name != null && (backendSettings name).asn != null) backends;
+      # the session to `::1` would become iBGP, and the as-path list
+      # that tells the local Cilium's routes apart would match nothing
+      ciliumClashes = builtins.filter (name: ownsFrr name && lib.any (cluster: cluster.ciliumAsn == backendAsnOf name) (clustersOf name)) backends;
+      # A site's node link carries the cluster: it stays a Cilium
+      # device and can be no border's uplink.
+      nodeLinkUplinks = builtins.filter (name: siteOf name != null && fabricOf name == null && (siteOf name).directRoutingDevice or null == (borderSettings name).uplink) borders;
+      inPools = address: address != null && !(isV6 address) && lib.any (pool: cidr.contains pool "${address}/32") [tunnelPool4 anchorPool4];
+      shadowed = builtins.filter (name: inPools (underlayOf name) || inPools ((transportOf name).ipv4 or null)) (lib.unique (borders ++ backends));
+      mixedKinds = builtins.filter (name: (borderSettings name).entryKind != entryKind) borders;
       # DP-F28: a clamp above the tunnel would need path MTU discovery,
       # which an IPv4 pod does not get (specs/edge-ecmp.md §7)
       tunnelMtu = lib.foldl' lib.min 65535 (map (p: p.mtu) tunnelsOut);
       mssTooBig = builtins.filter (entry: entry.mss4 > tunnelMtu - 40 || entry.mss6 > tunnelMtu - 60) ownEntries;
       pinList = builtins.attrValues entryPins;
       portless = ["icmp" "icmpv6" "esp" "gre"];
+      # this machine's BGP instance is rendered here (a node of a site)
+      siteBackend = ownsFrr machine.name && ownSite != null && ownCluster != null && homeless == [];
     in {
       imports = [
         (import ../../lib/ifstate.nix {inherit ifstateOverlay;})
@@ -1133,8 +1235,32 @@
               message = "edge/${instanceName}: an 'allow' rule names ports for a protocol without ports (${lib.concatStringsSep ", " portless})";
             }
             {
-              assertion = lib.all (name: fabricAsnOf name != null) backends;
-              message = "edge/${instanceName}: these backends are no routed-fabric member: ${lib.concatStringsSep ", " (builtins.filter (name: fabricAsnOf name == null) backends)}. A backend announces its entry addresses from its fabric BGP instance";
+              assertion = homeless == [];
+              message = "edge/${instanceName}: these backends are neither a routed-fabric member nor a machine of a site: ${lib.concatStringsSep ", " homeless}. A backend announces its entry addresses from a BGP instance: the fabric's, or on a site the one this service renders, and both read the machine's node_transport export";
+            }
+            {
+              assertion = clusterless == [];
+              message = "edge/${instanceName}: these backends on a site are no member of exactly one cluster: ${lib.concatStringsSep ", " clusterless}. A backend serves an entry with its cluster's pods, and its Cilium announces the entry addresses to the BGP instance this service renders (the role 'host' of a site runs no pod)";
+            }
+            {
+              assertion = misplacedAsn == [];
+              message = "edge/${instanceName}: 'asn' is set on the backend(s) ${lib.concatStringsSep ", " misplacedAsn}, routed-fabric members: their BGP instance and its AS number are the fabric's. Remove 'asn' (it names the instance this service renders on a node of a site)";
+            }
+            {
+              assertion = ciliumClashes == [];
+              message = "edge/${instanceName}: the backend(s) ${lib.concatStringsSep ", " ciliumClashes} have the AS number of their cluster's Cilium. The session between the two would become iBGP: set another 'asn' on the backend, or another 'bgp.ciliumASN' on the cluster";
+            }
+            {
+              assertion = nodeLinkUplinks == [];
+              message = "edge/${instanceName}: the uplink of ${lib.concatStringsSep ", " nodeLinkUplinks} is its site's node link. That link carries the cluster's own traffic and stays a Cilium device; an entry arrives on another link (the public one of an 'hcloud' site)";
+            }
+            {
+              assertion = shadowed == [];
+              message = "edge/${instanceName}: the underlay or node address of ${lib.concatStringsSep ", " shadowed} lies inside ${tunnelPool4} or ${anchorPool4}, the fixed ranges of the edge tunnels and anchors: the tunnel routes would shadow it. Use another address for the machine";
+            }
+            {
+              assertion = mixedKinds == [];
+              message = "edge/${instanceName}: 'entryKind' differs between the borders (${lib.concatStringsSep ", " mixedKinds} against '${entryKind}' on ${builtins.head borders}). One instance has one entry kind (D172): set it on the role";
             }
             {
               assertion = duplicates (map (p: p.border4) allPairs) == [] && duplicates (map (p: p.border6) allPairs) == [];
@@ -1193,7 +1319,10 @@
           services.frr = {
             bgpd.enable = true;
             bfdd.enable = true;
-            config = lib.mkAfter (lib.optionalString isBorder borderFrr + lib.optionalString isBackend backendFrr);
+            # as a fabric member's (specs/gateway.md §16.3): zebra leaves
+            # its routes in the kernel when it stops
+            zebra.extraOptions = lib.mkIf siteBackend ["-r" "-K120"];
+            config = lib.mkAfter (lib.optionalString siteBackend siteFrr + lib.optionalString isBorder borderFrr + lib.optionalString isBackend backendFrr);
           };
 
           # The static routes of the reply tables are FRR's (zebra);
@@ -1201,7 +1330,7 @@
           # anchor comes and goes with `edge-entry`.
           clanServices.networking.owners.edge = {
             routes = map (table: {inherit table;}) (lib.optionals isBackend tableList);
-            rulePriorities = lib.optionals isBorder [1 1000];
+            rulePriorities = lib.optionals isBorder [1 100 1000];
             addresses = lib.optionals isBorder (
               lib.concatMap (entry: lib.optional (entry.v4 != []) "${entry.anchor4}/32" ++ lib.optional (entry.v6 != []) "${entry.anchor6}/128") (builtins.filter (entry: !entry.static) ownEntries)
             );
@@ -1246,6 +1375,12 @@
                   iifname "${settings.uplink}" ip6 daddr ${setOf (v6Of (ownRanges ++ publicRanges))} accept
                   iifname ${quoted eoNames} ip6 saddr ${setOf (v6Of ownRanges)} accept
                 ''
+                # The border's own IPv6 pods leave through the self link
+                # with their public address (no masquerade, D174): the
+                # VRF's table has no route back to them, the main one has.
+                + lib.optionalString (isBorder && selfPair != null && publicPods6 != null) ''
+                  iifname ${quoted ["eo-self" vrf]} ip6 saddr ${publicPods6} accept
+                ''
                 + lib.optionalString (isBackend && v4Of entryRanges != []) ''
                   iifname ${quoted eiNames} ip daddr ${setOf (v4Of entryRanges)} accept
                 ''
@@ -1273,6 +1408,11 @@
             # the self link joins two ends inside this host: its border
             # end's addresses are own addresses that are at home there
             (lib.mkIf (selfPair != null) {sourceFilter.allow.${selfPair.ei} = ["${selfPair.border4}/32" "${selfPair.border6}/128"];})
+            # The border end of an edge tunnel is at home on that tunnel
+            # (BGP and BFD come from it), also where a site's own range
+            # holds the tunnel pool and is a source no outside link may
+            # carry (an `hcloud` network of 10.0.0.0/8).
+            (lib.mkIf (siteBackend && tunnelsIn != []) {sourceFilter.allow = lib.listToAttrs (map (p: lib.nameValuePair p.ei ["${p.border4}/32" "${p.border6}/128"]) tunnelsIn);})
             (lib.mkIf isBorder {
               enable = true;
               tables = ["inet edge"];
@@ -1301,32 +1441,180 @@
 
           environment.systemPackages = lib.optional isBorder entryTool;
 
-          systemd.services = lib.mkIf isBorder {
-            # The VRF's `l3mdev` rule ahead of the `local` rule (Cilium
-            # moves that one to 100): the self link's session and its
-            # traffic are looked up in the VRF's table, not delivered
-            # over `lo` (specs/edge-ecmp.md §4 item 4). IfState's rule
-            # schema has no `l3mdev` key.
-            edge-l3mdev = {
-              description = "edge: the VRF rule ahead of the local table";
-              wantedBy = ["multi-user.target"];
-              after = ["ifstate.service"];
-              before = ["frr.service"];
-              path = [pkgs.iproute2 pkgs.gnugrep];
-              serviceConfig = {
-                Type = "oneshot";
-                RemainAfterExit = true;
+          systemd.services = lib.mkMerge [
+            (lib.mkIf siteBackend {
+              frr = {
+                after = ["ifstate.service"];
+                # DP-F18: FRR is always retried
+                startLimitIntervalSec = lib.mkForce 0;
               };
-              script = ''
-                for family in -4 -6; do
-                  ip "$family" rule show pref 1 | grep l3mdev >/dev/null || ip "$family" rule add pref 1 l3mdev
-                done
-              '';
-            };
-          };
+            })
+            (lib.mkIf isBorder {
+              # The VRF's `l3mdev` rule ahead of the `local` rule, and the
+              # `local` rule at 100 (D174): the self link's session and
+              # its traffic are looked up in the VRF's table, not
+              # delivered over `lo` (specs/edge-ecmp.md §4 item 4). A
+              # Cilium profile with the L7 proxy moves `local` to 100
+              # itself; the native one leaves it at 0, and the VRF then
+              # drops the self link's ARP answer and the masqueraded
+              # packets of the border's own pods. The rule is added as the
+              # kernel's own (protocol `kernel`): IfState leaves those
+              # alone. IfState's rule schema has no `l3mdev` key.
+              edge-l3mdev = {
+                description = "edge: the VRF rule ahead of the local table, the local rule at 100";
+                wantedBy = ["multi-user.target"];
+                after = ["ifstate.service"];
+                before = ["frr.service"];
+                path = [pkgs.iproute2 pkgs.gnugrep];
+                serviceConfig = {
+                  Type = "oneshot";
+                  RemainAfterExit = true;
+                };
+                script = ''
+                  for family in -4 -6; do
+                    ip "$family" rule show pref 1 | grep l3mdev >/dev/null || ip "$family" rule add pref 1 l3mdev
+                    ip "$family" rule show pref 100 | grep 'lookup local' >/dev/null || ip "$family" rule add pref 100 lookup local protocol kernel
+                    ip "$family" rule del pref 0 lookup local 2>/dev/null || true
+                  done
+                '';
+              };
+            })
+          ];
         })
       ];
     };
+    # --- the entry kind `local` (specs/edge-ecmp.md §11, D172) ---
+    # Nothing is built on the host: the uplink is a Cilium device, and
+    # Cilium serves an entry address there for the pods of the node the
+    # provider routes it to (`externalTrafficPolicy: Local`); the reply
+    # leaves by the same link (the main table's default route). What
+    # stays: the declaration of the entries (the export: the cluster's
+    # public pool and `floating-ip` read it), the checks, and
+    # `edge-entry`, which `floating-ip` calls and which has nothing to
+    # announce here.
+    localModule = {pkgs, ...}: let
+      mixedKinds = builtins.filter (name: (borderSettings name).entryKind != entryKind) borders;
+      noCluster = builtins.filter (name: clustersOf name == []) borders;
+      unbuilt = builtins.filter (entry: entry.kind == "translated" || entry.allow != null) entries;
+      entryTool = pkgs.writeShellApplication {
+        name = "edge-entry";
+        text = ''
+          # hold | stage | release | status <entry>: with the entry kind
+          # `local` a border announces nothing. Who serves an entry is
+          # the provider's routing alone, so every action succeeds and
+          # changes nothing (`floating-ip` calls them as on an `ecmp`
+          # border).
+          action=''${1:-status}
+          entry=''${2:-}
+          case "$entry" in
+            ${lib.concatMapStringsSep " | " (entry: entry.name) ownEntries}) ;;
+            "")
+              ${lib.concatMapStringsSep "\n    " (entry: ''"$0" status ${entry.name}'') ownEntries}
+              exit 0
+              ;;
+            *)
+              echo "edge-entry: '$entry' is no entry of this border" >&2
+              exit 2
+              ;;
+          esac
+          case "$action" in
+            status) echo "$entry local" ;;
+            hold) echo "$entry held" ;;
+            stage) echo "$entry staged" ;;
+            release) echo "$entry released" ;;
+            *)
+              echo "usage: edge-entry status|hold|stage|release <entry>" >&2
+              exit 2
+              ;;
+          esac
+        '';
+      };
+    in {
+      config = lib.mkIf primary {
+        assertions = [
+          {
+            assertion = backends == [];
+            message = "edge/${instanceName}: the entry kind 'local' has no role 'backend' (${lib.concatStringsSep ", " backends}): the border that holds an entry serves it with its own pods, and no tunnel is built (D172). Use the entry kind 'ecmp' to spread an entry over backends";
+          }
+          {
+            assertion = mixedKinds == [];
+            message = "edge/${instanceName}: 'entryKind' differs between the borders (${lib.concatStringsSep ", " mixedKinds} against '${entryKind}' on ${builtins.head borders}). One instance has one entry kind (D172): set it on the role";
+          }
+          {
+            assertion = noCluster == [];
+            message = "edge/${instanceName}: with the entry kind 'local' these borders are no member of a cluster: ${lib.concatStringsSep ", " noCluster}. Only the holder's own pods serve an entry";
+          }
+          {
+            assertion = unbuilt == [];
+            message = "edge/${instanceName}: the entry kind 'local' has no border table: 'allow' and the kind 'translated' are not built for it (${lib.concatMapStringsSep ", " (entry: entry.name) unbuilt})";
+          }
+          {
+            assertion = lib.all (entry: entry.kind == "floating" || builtins.length entry.candidates == 1) entries;
+            message = "edge/${instanceName}: a 'routed' entry belongs to one border (${lib.concatMapStringsSep ", " (entry: entry.name) (builtins.filter (entry: entry.kind != "floating" && builtins.length entry.candidates > 1) entries)}). Only a 'floating' entry moves";
+          }
+          {
+            assertion = lib.all (entry: lib.all (border: (borderSettings border).entries.${entry.name} == (borderSettings (builtins.head entry.candidates)).entries.${entry.name}) entry.candidates) entries;
+            message = "edge/${instanceName}: an entry is declared differently on two borders. Declare a shared entry on the role";
+          }
+          {
+            # DP-K21: one owner per entry address
+            assertion = cidr.anyOverlap entryRanges == [];
+            message = "edge/${instanceName}: two entries overlap";
+          }
+          {
+            assertion = lib.all (range: lib.all (inside: !(cidr.overlap range inside)) (lib.subtractLists (tunnelRanges ++ anchorRanges) insideRanges)) entryRanges;
+            message = "edge/${instanceName}: an entry address lies inside a fabric, site, pod or Service range";
+          }
+        ];
+        environment.systemPackages = lib.optional isBorder entryTool;
+      };
+    };
+  in {
+    exports = mkExports {
+      edge = {
+        schemaVersion = 1;
+        border = isBorder;
+        kind = entryKind;
+        # the AS number Cilium dials at `::1` on a backend whose BGP
+        # instance is the service's (a node of a site)
+        backendAsn =
+          if !local && ownsFrr machine.name
+          then backendAsnOf machine.name
+          else null;
+        # who speaks BGP and BFD to this backend on its edge tunnels:
+        # the border ends (a host policy names them, D173)
+        sessionSources = lib.optionals (!local) (map (p: "${p.border4}/32") backendPairs);
+        uplink =
+          if isBorder
+          then (borderSettings machine.name).uplink
+          else null;
+        # the provider's gateways on the uplink: floating-ip judges a
+        # border unhealthy when its gateway's neighbour fails
+        gateway4 =
+          if isBorder
+          then (borderSettings machine.name).gateway4
+          else null;
+        gateway6 =
+          if isBorder
+          then (borderSettings machine.name).gateway6
+          else null;
+        # the links Cilium serves entries on
+        ciliumLinks = lib.optionals (isBackend && !local) (map (p: p.ei) backendPairs);
+        entries = lib.listToAttrs (map (entry: {
+            inherit (entry) name;
+            value = {
+              inherit (entry) addresses kind candidates;
+              anchors = lib.optionals (!local) (lib.optional (entry.v4 != []) entry.anchor4 ++ lib.optional (entry.v6 != []) entry.anchor6);
+            };
+          })
+          entries);
+      };
+    };
+
+    nixosModule =
+      if local
+      then localModule
+      else ecmpModule;
   };
 
   perInstanceFor = role: {
