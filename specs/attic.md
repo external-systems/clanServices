@@ -78,7 +78,9 @@ All clan vars; nothing secret enters the Nix store.
   key, and sets the key and settings again at every start (attic's API
   takes a client keypair, `KeypairConfig::Keypair`). A client pins the
   keys at evaluation (`clanLib.getPublicValue`), so a lost database
-  never changes a key (AT08).
+  never changes a key (AT08). A failed run (uploads at boot can hold the
+  SQLite database locked) is retried every 10 s, at most 20 times in
+  30 min; then the unit is `failed` (AT15).
 - Tokens: `ci-public` (pull and push `public`), `ci-private` (pull both,
   push `private`), `pull-private` (pull both). The owner reads them with
   `clan vars get` and hands them out: CI (external-systems/pkgs
@@ -145,6 +147,7 @@ All clan vars; nothing secret enters the Nix store.
 | AT12 | A PC's build reaches the dev cache and another dev machine substitutes it (D127) |
 | AT13 | A CI token cannot pull the dev cache (control: the dev token reads it; D127) |
 | AT14 | A path signed by the public cache is not pushed to dev (control: the PC's own build is there; D127) |
+| AT15 | The caches unit retries while attic's database is locked, and recovers by itself (D122) |
 
 Not provable in VMs: GitHub Actions itself (the runner, the
 `cache-push` environment); that is external-systems/pkgs CI.
