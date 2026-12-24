@@ -648,6 +648,183 @@
         )
         serverMembers;
 
+      # The node firewall matrix of this machine (D76,
+      # lib/kube-cluster/firewall.nix): its rows, and the addresses of
+      # each source class. Two gates read them (D151): the nftables
+      # input rules and, on a site, Cilium's host policy.
+      firewallRows = let
+        nonNull = lib.filter (x: x != null);
+      in
+        kube.render.firewallMatrix {
+          inherit isServer kubeapiPort supervisorPort beaconPort;
+          inherit (distro) supervisor;
+          inherit (settings.firewall) kubeletFromPods;
+          # DP-K20: a scraper reads the declared node ports;
+          # DP-K24: pods reach a host service of THIS node
+          hostServiceRows =
+            # D97: tier B adds the kubelet on every node and
+            # the API server on a server
+            map (scraper: {
+              name = "scrape-${scraper.machine}";
+              ports = lib.unique (scraper.hostPorts ++ lib.optionals scraper.kubeMetrics ([10250] ++ lib.optional isServer kubeapiPort));
+              from = ["scraper-${scraper.machine}"];
+            }) (builtins.filter (scraper: scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
+            ++ map (endpoint: {
+              name = "host-service-${endpoint.name}";
+              ports = [endpoint.port];
+              inherit (endpoint) protocol;
+              from = ["pods"];
+              # the fabric address only: the Cilium policy
+              # judges the namespace on a node address, and an
+              # underlay address is no Cilium device (K20)
+              to = {
+                v4 = nonNull [endpoint.address.ipv4];
+                v6 = nonNull [endpoint.address.ipv6];
+              };
+            }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints);
+        };
+      firewallSources = let
+        nonNull = lib.filter (x: x != null);
+        addrs = ms: let
+          all = map (m: memberAddr m.machineName) ms;
+        in {
+          v4 = nonNull (map (a: a.ipv4) all);
+          v6 = nonNull (map (a: a.ipv6) all);
+        };
+      in
+        {
+          members = addrs roleMembers;
+          servers = addrs serverMembers;
+          pods = podSources;
+          # D96: Hubble Relay dials every node of the mesh
+          # group from its pod, which keeps its own address
+          # toward the native ranges
+          meshPods = {
+            v4 = lib.unique (nonNull ([resolvedCidrs.podCIDRv4] ++ map (peer: peer.network.podCIDRv4 or null) (builtins.attrValues peerClusters)));
+            v6 = lib.unique (nonNull (podSources.v6 ++ map (peer: peer.network.podCIDRv6 or null) (builtins.attrValues peerClusters)));
+          };
+        }
+        // lib.listToAttrs (map (scraper: {
+          name = "scraper-${scraper.machine}";
+          value = {
+            v4 = [scraper.address.ipv4];
+            v6 = [scraper.address.ipv6];
+          };
+        }) (builtins.filter (scraper: scraper.address != null) hostServices.scrapers));
+      # specs/site.md §6: in an `hcloud` site a family's true senders
+      # arrive on one card only. IPv4 members and pods are true on the
+      # node link (the provider's source check), IPv6 ones on the public
+      # link; the private network carries no IPv6. A member's or a
+      # pod's IPv4 source on the public card is no member. null: every
+      # transport link for both families (a fabric, a `lan` site).
+      nodeLink =
+        if ownTransport != null
+        then ownTransport.directRoutingDevice
+        else null;
+      publicLinks = lib.optionals (nodeWritesBlocks && nodeLink != null) (lib.subtractLists [nodeLink] transportInterfaces);
+      matrixLinks =
+        if nodeWritesBlocks && nodeLink != null
+        then {
+          v4 = [nodeLink];
+          v6 = publicLinks;
+        }
+        else null;
+      # D151: Cilium's host policy, the second gate of a node on a site,
+      # from the rows above. A class is an identity there, never an
+      # address: Cilium names a node `remote-node` whatever its role, so
+      # `servers` is every node of the cluster for this gate (the
+      # nftables rows keep the servers' addresses). A class that is
+      # neither a node nor a pod (a scraper, a mesh peer's pods) keeps
+      # its addresses.
+      hostPolicyMode =
+        if onSite
+        then settings.firewall.hostPolicy
+        else "off";
+      hostPolicy = let
+        hostCidr = address:
+          if lib.hasInfix "/" address
+          then address
+          else if lib.hasInfix ":" address
+          then "${address}/128"
+          else "${address}/32";
+        nodes = [{fromEntities = ["host" "remote-node"];}];
+        ownPods = [
+          {
+            fromEndpoints = [
+              {
+                matchLabels."io.cilium.k8s.policy.cluster" = instanceName;
+                matchExpressions = [
+                  {
+                    key = "io.kubernetes.pod.namespace";
+                    operator = "Exists";
+                  }
+                ];
+              }
+            ];
+          }
+        ];
+        cidrs = list: lib.optional (list != []) {fromCIDR = map hostCidr list;};
+        fw = config.networking.firewall;
+        perLink = lib.attrValues fw.interfaces;
+      in
+        kube.render.hostPolicy {
+          name = "clan-host-firewall";
+          labels = manifestLabels;
+          rows = firewallRows;
+          selectors =
+            lib.mapAttrs (_: source: cidrs (source.v4 ++ source.v6)) firewallSources
+            // {
+              members = nodes;
+              servers = nodes;
+              pods = ownPods;
+              meshPods = ownPods ++ cidrs (lib.subtractLists (podSources.v4 ++ podSources.v6) (firewallSources.meshPods.v4 ++ firewallSources.meshPods.v6));
+            };
+          # what this machine's NixOS firewall opens to every sender (the
+          # sshd ports are among them)
+          open = {
+            tcp = fw.allowedTCPPorts ++ fw.allowedTCPPortRanges ++ lib.concatMap (link: link.allowedTCPPorts ++ link.allowedTCPPortRanges) perLink;
+            udp = fw.allowedUDPPorts ++ fw.allowedUDPPortRanges ++ lib.concatMap (link: link.allowedUDPPorts ++ link.allowedUDPPortRanges) perLink;
+          };
+        };
+      # specs/site.md §6: the source filter on a site's own links. A
+      # site has no link whose senders are all true, so the filter
+      # cannot tell another node from a forger. What it still knows:
+      # nothing arrives from outside with one of this node's own
+      # addresses (lib/guards' own-address rule: Cilium would name the
+      # sender `host`), and on an `hcloud` site nothing arrives on the
+      # public card with a source of the private network, of an IPv4
+      # pod, or of this node's own /64.
+      #   - `lan`: the node link. The other members' addresses and the
+      #     pod ranges are at home there and pass (a forged one is the
+      #     stated limit, D170).
+      #   - `hcloud`: the public link. The other nodes' /64 (their
+      #     address and their pods) are at home there. The node link is
+      #     the provider's to check.
+      siteFilter = let
+        others = lib.filter (m: m.machineName != machine.name) roleMembers;
+        otherFacts = lib.filter (facts: facts != null) (map (m: allTransportFacts.${m.machineName}) others);
+      in
+        if !onSite || nodeLink == null
+        then {
+          links = [];
+          deny = [];
+          allow = {};
+        }
+        else if nodeWritesBlocks
+        then {
+          links = publicLinks;
+          deny = lib.optional ((ownTransport.site.prefix6 or null) != null) ownTransport.site.prefix6;
+          allow = lib.genAttrs publicLinks (_: lib.filter (prefix: prefix != null) (map (facts: facts.site.prefix6 or null) otherFacts));
+        }
+        else {
+          links = [nodeLink];
+          deny = [];
+          allow.${nodeLink} =
+            lib.concatMap (facts: lib.optional (facts.ipv4 != null) "${facts.ipv4}/32" ++ lib.optional (facts.ipv6 != null) "${facts.ipv6}/128") otherFacts
+            ++ podSources.v4
+            ++ podSources.v6;
+        };
+
       isInit = initMember != null && machine.name == initMember.machineName;
       # DP-K27: the one packet the node firewall lets pass for Cilium's L7
       # proxy (probe 1206 P9, P10)
@@ -1171,6 +1348,13 @@
                 internal = true;
                 default = null;
               };
+              # D151: this node's host policy as the agent loads it;
+              # null on a fabric and with `firewall.hostPolicy = "off"`
+              hostPolicy = lib.mkOption {
+                type = lib.types.nullOr lib.types.attrs;
+                internal = true;
+                default = null;
+              };
               # Per-machine seam of cilium.version: the release whose
               # images this machine preloads and, on the clusterInit
               # server, whose manifest it applies. Set from the instance
@@ -1213,6 +1397,7 @@
             kubeClusters.${instanceName} = {
               renderedDistroConfig = cleanConfig;
               bundleJson = lib.mkIf isInit bundle.json;
+              hostPolicy = lib.mkIf (hostPolicyMode != "off") hostPolicy;
             };
           };
 
@@ -1554,8 +1739,9 @@
               ];
             };
             sourceFilter = {
-              links = outsideDevices;
-              deny = insideSources;
+              links = outsideDevices ++ siteFilter.links;
+              deny = insideSources ++ siteFilter.deny;
+              inherit (siteFilter) allow;
               # DP-K1, DP-F21: the Service CIDRs take only the `admin`
               # leaves, judged ahead of Cilium on every Cilium link: on
               # the fabric links (inside: no source deny there) and the
@@ -1622,15 +1808,7 @@
               # (lib/kube-cluster/firewall.nix). A pod's API traffic
               # (ClusterIP translated to a server's 6443) arrives with its
               # pod source. The HAProxy fronts bind loopback: no row.
-              extraInputRules = let
-                nonNull = lib.filter (x: x != null);
-                addrs = ms: let
-                  all = map (m: memberAddr m.machineName) ms;
-                in {
-                  v4 = nonNull (map (a: a.ipv4) all);
-                  v6 = nonNull (map (a: a.ipv6) all);
-                };
-              in
+              extraInputRules =
                 # DP-K27: the same redirected packet reaches the proxy's
                 # socket through the input hook with the pod's
                 # destination port; without this rule the drop policy
@@ -1639,54 +1817,9 @@
                 + "\n"
                 + kube.render.renderFirewallMatrix {
                   guardInterfaces = transportInterfaces;
-                  rows = kube.render.firewallMatrix {
-                    inherit isServer kubeapiPort supervisorPort beaconPort;
-                    inherit (distro) supervisor;
-                    inherit (settings.firewall) kubeletFromPods;
-                    # DP-K20: a scraper reads the declared node ports;
-                    # DP-K24: pods reach a host service of THIS node
-                    hostServiceRows =
-                      # D97: tier B adds the kubelet on every node and
-                      # the API server on a server
-                      map (scraper: {
-                        name = "scrape-${scraper.machine}";
-                        ports = lib.unique (scraper.hostPorts ++ lib.optionals scraper.kubeMetrics ([10250] ++ lib.optional isServer kubeapiPort));
-                        from = ["scraper-${scraper.machine}"];
-                      }) (builtins.filter (scraper: scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
-                      ++ map (endpoint: {
-                        name = "host-service-${endpoint.name}";
-                        ports = [endpoint.port];
-                        inherit (endpoint) protocol;
-                        from = ["pods"];
-                        # the fabric address only: the Cilium policy
-                        # judges the namespace on a node address, and an
-                        # underlay address is no Cilium device (K20)
-                        to = {
-                          v4 = nonNull [endpoint.address.ipv4];
-                          v6 = nonNull [endpoint.address.ipv6];
-                        };
-                      }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints);
-                  };
-                  sources =
-                    {
-                      members = addrs roleMembers;
-                      servers = addrs serverMembers;
-                      pods = podSources;
-                      # D96: Hubble Relay dials every node of the mesh
-                      # group from its pod, which keeps its own address
-                      # toward the native ranges
-                      meshPods = {
-                        v4 = lib.unique (nonNull ([resolvedCidrs.podCIDRv4] ++ map (peer: peer.network.podCIDRv4 or null) (builtins.attrValues peerClusters)));
-                        v6 = lib.unique (nonNull (podSources.v6 ++ map (peer: peer.network.podCIDRv6 or null) (builtins.attrValues peerClusters)));
-                      };
-                    }
-                    // lib.listToAttrs (map (scraper: {
-                      name = "scraper-${scraper.machine}";
-                      value = {
-                        v4 = [scraper.address.ipv4];
-                        v6 = [scraper.address.ipv6];
-                      };
-                    }) (builtins.filter (scraper: scraper.address != null) hostServices.scrapers));
+                  guardInterfacesByFamily = matrixLinks;
+                  rows = firewallRows;
+                  sources = firewallSources;
                 };
               extraForwardRules = ''
                 iifname { "cilium*", "lxc*" } accept
@@ -1844,7 +1977,26 @@
                 inherit (policy) name;
                 object = kube.render.guardPolicyObject policy;
               })
-              guardPolicies;
+              guardPolicies
+              # D151: this node's host policy, from its own matrix
+              ++ lib.optional (hostPolicyMode != "off") {
+                inherit (hostPolicy.metadata) name;
+                object = hostPolicy;
+              };
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+          }
+        ))
+
+        # D173: the host policy's audit mode, kept on this node's host
+        # endpoint
+        (lib.mkIf (modeActive && hostPolicyMode != "off") (
+          kube.nixos.mkHostPolicyMode {
+            inherit pkgs;
+            namePrefix = "${name}-${instanceName}";
+            mode = hostPolicyMode;
             runtimeUnit =
               if isServer
               then distro.serverUnit

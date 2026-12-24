@@ -381,6 +381,26 @@ in {
           that runs in a pod (metrics-server).
         '';
       };
+      hostPolicy = lib.mkOption {
+        type = lib.types.enum ["off" "audit" "enforce"];
+        default = "audit";
+        description = ''
+          Cilium's host policy on a cluster that names a site
+          (`network.site`): the second gate of a node, rendered from the
+          same matrix as the nftables input rules (D151). It does
+          nothing on a cluster that names a fabric: Cilium's host
+          firewall is off there.
+
+          `off`: no host policy. `audit` (the default): every node
+          loads the policy, and a unit keeps its host endpoint in audit
+          mode, so Cilium logs what the policy would drop and drops
+          nothing; the nftables rules stay the gate. `enforce`: Cilium
+          drops what the policy does not name. Read the audit verdicts
+          (`cilium-dbg monitor -t policy-verdict`) before choosing it:
+          what another service of the machine opens with an nftables
+          rule of its own is not in the policy.
+        '';
+      };
     };
 
     coredns = {

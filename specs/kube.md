@@ -38,8 +38,10 @@ Code comments cite old `SPEC.md` sections. The map:
 - This file describes a cluster on a fabric. What differs on a site
   (the `native` Cilium profile, Kubernetes IPAM, no BGP object, no
   FRR; on an `hcloud` site no allocator: every node writes its own
-  pod blocks) is `specs/site.md` §4.2; the kinds `lan` and `hcloud`
-  are built.
+  pod blocks) is `specs/site.md` §4.2, and the gates of a node of a
+  site (the matrix per link and family, the source filter on the
+  site's links, Cilium's host policy) are its §6; the kinds `lan` and
+  `hcloud` are built.
 - Cilium is the only CNI and is networking only (D1).
 - The services render no FRR text. `routed-fabric` owns FRR (D19).
 - IfState owns static host networking (`specs/netif.md`). Cilium owns
@@ -80,6 +82,7 @@ error.
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
+| `firewall.hostPolicy` | `audit` | On a site only: Cilium's host policy from the firewall matrix, `off`, `audit` or `enforce` (`specs/site.md` §6.2, D151, D178). Nothing on a fabric |
 | `coredns.rewrites` | `[]` | Extra Corefile rewrite lines |
 | `packages.k3s` (k3s), `packages.rke2` (rke2) | `null` (nixpkgs' package) | The distro package, type package; each distro has only its own |
 | `registries.mirrors.<host>.{endpoints,rewrite}` | `{}` | The distro's `registries.yaml` mirrors |
@@ -569,6 +572,9 @@ Status: `proven` by `<distro>-hostile`. Source:
 
 - Every rule also needs a fabric link or a local pod link (`lxc*`,
   `cilium*`).
+  On a site the node link stands for the fabric link; on an `hcloud`
+  site an IPv4 rule names the node link and an IPv6 rule the public
+  link (`specs/site.md` §6.1, D178).
 - No link is trusted. A pod is a source like any other. The NixOS
   firewall stays on.
 - The HAProxy fronts are on loopback: no row. etcd's metrics (2381)

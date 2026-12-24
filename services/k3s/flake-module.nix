@@ -74,6 +74,30 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
+    # The guards of a cluster on a site under attack (specs/site.md §6,
+    # §9): a machine of the same LAN that is no member, forging
+    # addresses (`lan`); the internet at the nodes' public addresses and
+    # at the pods' public IPv6 addresses, a server of the private
+    # network that is no node, and the host policy in audit and enforce
+    # mode (`hcloud`).
+    k3s-native-hostile-lan = {
+      imports = [(import ./tests/vm/native-hostile-lan.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
+    k3s-native-hostile-hcloud = {
+      imports = [(import ./tests/vm/native-hostile-hcloud.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
     # Hostile actors against the cluster: an outsider on the node LAN
     # and on a Cilium device LAN, fabric leaves outside the cluster
     # (client, member, admin), a pod, a local user, a cluster admin;

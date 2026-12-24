@@ -159,6 +159,7 @@ in {
     inherit (haproxy) mkHaproxyConfig;
     firewallMatrix = firewall.matrix;
     renderFirewallMatrix = firewall.renderMatrix;
+    inherit (firewall) hostPolicy;
     inherit mkManifestLabels resolvePools;
   };
 

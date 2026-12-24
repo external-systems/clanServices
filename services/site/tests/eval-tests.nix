@@ -91,11 +91,15 @@
     server ? "alpha",
     agents ? ["beta"],
     id ? 1,
+    # more settings of the cluster
+    extra ? {},
   }: let
-    settings = {
-      inherit network;
-      cilium.id = id;
-    };
+    settings =
+      {
+        inherit network;
+        cilium.id = id;
+      }
+      // extra;
   in {
     module.name = "k3s";
     module.input = "self";
@@ -293,6 +297,8 @@
     links ? lib.genAttrs ["alpha" "beta" "mon"] cloudLinks,
     network ? {},
     settings ? cloudSettings,
+    # more settings of the cluster
+    extra ? {},
   }:
     mkEvaled {
       instances = {
@@ -302,7 +308,10 @@
           hosts = ["mon"];
           inherit settings;
         };
-        k3s = cluster {network = {site = "home";} // network;};
+        k3s = cluster {
+          network = {site = "home";} // network;
+          inherit extra;
+        };
       };
     };
   onCloud = cloudKube {};
@@ -781,6 +790,153 @@ in {
     expected = {
       api = true;
       placeholder = false;
+    };
+  };
+
+  # --- §6: the guards of a site (step 4) ------------------------------
+
+  # In an `hcloud` site a family's true senders arrive on one card: the
+  # IPv4 rows name the node link, the IPv6 rows the public link. On a
+  # `lan` site (the control) both families name the node link.
+  test_hcloudMatrixLinks = {
+    expr = let
+      rows = config: family: lib.filter (line: lib.hasInfix "${family} saddr" line && lib.hasInfix "accept" line) (lib.splitString "\n" config.networking.firewall.extraInputRules);
+      onLinks = links: line: lib.hasPrefix ''iifname { ${lib.concatMapStringsSep ", " (name: ''"${name}"'') (links ++ ["lxc*" "cilium*"])} }'' line;
+    in {
+      v4 = lib.all (onLinks ["eth2"]) (rows cloudAlpha "ip");
+      v6 = lib.all (onLinks ["eth1"]) (rows cloudAlpha "ip6");
+      rows = rows cloudAlpha "ip" != [] && rows cloudAlpha "ip6" != [];
+      lan = lib.all (onLinks ["eth1"]) (rows alpha "ip" ++ rows alpha "ip6");
+    };
+    expected = {
+      v4 = true;
+      v6 = true;
+      rows = true;
+      lan = true;
+    };
+  };
+
+  # The source filter on a site's own links. `hcloud`: the public link;
+  # no sender there is the private network, an IPv4 pod or this node's
+  # own /64, and the other nodes' /64 are at home there. `lan`: the node
+  # link; the other members and the pods are at home there, this node's
+  # own address is not. A fabric (the control) filters no fabric link.
+  test_siteSourceFilter = {
+    expr = let
+      filter = config: {
+        inherit (config.clanServices.guards.sourceFilter) links allow;
+        deny = lib.sort builtins.lessThan config.clanServices.guards.sourceFilter.deny;
+      };
+    in {
+      cloud = filter cloudAlpha;
+      lan = filter alpha;
+      fabric = {inherit (filter (configOf onFabric "alpha")) links allow;};
+    };
+    expected = {
+      cloud = {
+        links = ["eth1"];
+        allow.eth1 = ["2001:db8:12::/64"];
+        deny = ["10.0.0.0/8" "10.0.0.11/32" "10.0.0.12/32" "10.1.0.0/16" "2001:db8:11:0:1::/80" "2001:db8:11::/64" "2001:db8:11::1/128" "2001:db8:12:0:1::/80" "2001:db8:12::1/128"];
+      };
+      lan = {
+        links = ["eth1"];
+        allow.eth1 = ["192.168.10.12/32" "fd00:10::12/128" "10.1.0.0/16" "fd10:1::/56"];
+        deny = ["10.1.0.0/16" "192.168.10.11/32" "192.168.10.12/32" "fd00:10::11/128" "fd00:10::12/128" "fd10:1::/56"];
+      };
+      fabric = {
+        links = [];
+        allow = {};
+      };
+    };
+  };
+
+  # D151: the host policy of a node on a site, from the same rows as
+  # its nftables input rules. A server's holds the API, etcd and the
+  # kubelet; an agent's holds no server port.
+  test_hostPolicyFromMatrix = {
+    expr = let
+      policy = config: config.clan.kubeClusters.k3s.hostPolicy;
+      # the rules of the rows: every rule but the ones for every sender
+      # (what the machine's own NixOS firewall opens, and ICMP echo)
+      ports = config: lib.sort builtins.lessThan (lib.unique (lib.concatMap (rule: lib.concatMap (entry: map (port: port.port) entry.ports) (rule.toPorts or [])) (lib.filter (rule: (rule.fromEntities or []) != ["all"]) (policy config).spec.ingress)));
+      open = config: lib.filter (rule: (rule.fromEntities or []) == ["all"]) (policy config).spec.ingress;
+      heads = config: port: lib.concatMap (rule: lib.optionals (lib.any (entry: lib.any (item: item.port == port) entry.ports) (rule.toPorts or [])) (rule.fromEntities or (map (_: "pods") (rule.fromEndpoints or [])))) (policy config).spec.ingress;
+      inNft = config: port: lib.hasInfix port config.networking.firewall.extraInputRules;
+    in {
+      inherit ((policy cloudAlpha)) kind;
+      inherit ((policy cloudAlpha).metadata) name;
+      inherit ((policy cloudAlpha).spec) nodeSelector;
+      server = ports cloudAlpha;
+      agent = ports cloudBeta;
+      # every port of the policy is a port of the nftables rows
+      same = lib.all (inNft cloudAlpha) (ports cloudAlpha) && lib.all (inNft cloudBeta) (ports cloudBeta);
+      api = heads cloudAlpha "6443";
+      etcd = heads cloudAlpha "2379";
+      hubble = heads cloudAlpha "4244";
+      # ICMP echo of both families passes from every sender
+      echo = map (field: field.type) (lib.concatMap (rule: lib.concatMap (entry: entry.fields) (rule.icmps or [])) (open cloudAlpha));
+      lan = (policy alpha).metadata.name;
+      fabric = policy (configOf onFabric "alpha");
+    };
+    expected = {
+      kind = "CiliumClusterwideNetworkPolicy";
+      name = "clan-host-firewall";
+      nodeSelector = {};
+      server = ["10250" "2379" "2380" "4240" "4244" "6443" "9443"];
+      agent = ["10250" "4240" "4244" "9443"];
+      same = true;
+      echo = [8 128];
+      api = ["host" "remote-node" "pods"];
+      etcd = ["host" "remote-node"];
+      hubble = ["pods"];
+      lan = "clan-host-firewall";
+      fabric = null;
+    };
+  };
+
+  # D173: the mode. `audit` (the default) and `enforce` load the policy
+  # file and keep the host endpoint's audit option; `off` renders
+  # neither. A cluster on a fabric has none of it.
+  test_hostPolicyMode = {
+    expr = let
+      of = config: {
+        unit = let
+          unit = config.systemd.services.k3s-k3s-host-policy-mode or null;
+        in
+          if unit == null
+          then null
+          else lib.last (lib.splitString " " unit.serviceConfig.ExecStart);
+        file = lib.hasInfix "clan-host-firewall.yaml" config.systemd.services.k3s-k3s-static-policies.script;
+        policy = config.clan.kubeClusters.k3s.hostPolicy != null;
+      };
+      withMode = mode: of (configOf (cloudKube {extra.firewall.hostPolicy = mode;}) "alpha");
+    in {
+      default = of cloudAlpha;
+      enforce = withMode "enforce";
+      off = withMode "off";
+      fabric = of (configOf onFabric "alpha");
+    };
+    expected = {
+      default = {
+        unit = "audit";
+        file = true;
+        policy = true;
+      };
+      enforce = {
+        unit = "enforce";
+        file = true;
+        policy = true;
+      };
+      off = {
+        unit = null;
+        file = false;
+        policy = false;
+      };
+      fabric = {
+        unit = null;
+        file = false;
+        policy = false;
+      };
     };
   };
 

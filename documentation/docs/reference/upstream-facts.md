@@ -1171,3 +1171,38 @@ with `ipam=kubernetes` and `auto-direct-node-routes=false`.
   in the pod ("message too long"), and nothing is cut on the way.
 - With `enable-ipv6-masquerade=false` a pod reaches the internet with
   its own address, and the answer returns through the routed /64.
+
+## Cilium 1.20.5: the host firewall in audit mode
+
+All from the suites `k3s-native-hostile-hcloud` and
+`k3s-native-hostile-lan` (2026-12-24), and the datapath source (`bpf/lib`).
+
+- The agent's static policy directory (`static-cnp-path`) loads a
+  clusterwide policy with a `nodeSelector`: a host policy needs no API
+  object.
+- Audit mode per endpoint is the endpoint option `PolicyAuditMode`,
+  read and written on the agent's socket
+  (`/v1/endpoint/<id>/config`). The host endpoint is the one whose
+  security-relevant labels hold `reserved:host`.
+- In audit mode a packet the policy would drop passes and is logged
+  with the verdict `audit`; a rule of `ingressDeny` is audited too, and
+  no verdict is `deny`.
+- A verdict is logged for a new connection, and for a TCP packet of a
+  connection the agent holds no state of (one opened before the agent
+  ran). In enforce mode such a connection is dropped until its client
+  opens it again.
+- After an agent restart the host endpoint's audit option reads
+  `Disabled`, as upstream documents, and has to be written again. While
+  the agent restores its endpoints it can answer the write with an
+  error. With a writer that retries every half second no packet to an
+  audited port was dropped in that time (requests every 0.2 s, two
+  runs).
+- ICMPv6 neighbour discovery passes a host policy that does not name
+  it (`bpf/lib/icmp6.h`: it skips the host firewall).
+- A host policy that names `remote-node` and `host` for a port lets
+  every node of the cluster in: a selector by node role would need
+  node labels in the node identity (`node-labels`), which this repo
+  does not set.
+- The policy verdicts are read with
+  `cilium-dbg monitor -t policy-verdict` in the agent's pod. The
+  monitor's own `timeout` must end it with SIGINT.
