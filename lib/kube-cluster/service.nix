@@ -997,6 +997,28 @@
         mesh = meshResolved;
         inherit guardPolicies;
         inherit (ciliumLib) staticPolicyPath;
+        # specs/topolvm.md §4.2: TopoLVM's objects, Nix-owned like
+        # Cilium's (D43, D155)
+        extraObjects = lib.optionals topolvmCfg.enable (kube.topolvm.objects {
+          orgLib = inputs.org-pkgs.lib;
+          inherit settings;
+          inherit (kube.render) normalizeDoc;
+          nodeNames = builtins.attrNames topolvmNodes;
+          labels = kube.render.mkManifestLabels {
+            inherit instanceName;
+            component = "topolvm";
+          };
+          snapshotController = topolvmSnapshotController;
+          webhookSecretName = topolvmSecretName;
+          # the webhook's CA is public: read from the shared var at
+          # evaluation, never the key
+          caBundle = lib.trim (clanLib.getPublicValue {
+            generator = topolvmGenerator;
+            file = "ca-bundle";
+            flake = directory;
+            default = "";
+          });
+        });
         # B12: the admin kubeconfig's user, read from the shared public
         # var; before the var exists no binding renders (the distro's
         # own kubeconfig still works on every server)
@@ -1116,6 +1138,39 @@
 
       coreDNSImages = [artifactPackages.image-coredns];
 
+      # specs/topolvm.md: TopoLVM, off unless the cluster names it
+      # (D155). The artifacts are org-pkgs': the manifest variants, the
+      # images, `pkgs.lvmd`, the snapshot controller.
+      topolvmCfg = settings.storage.topolvm;
+      topolvmLib = inputs.org-pkgs.lib.topolvm;
+      snapshotControllerLib = inputs.org-pkgs.lib.snapshot-controller;
+      topolvmPins = import (inputs.org-pkgs + "/pkgs/topolvm/versions.nix");
+      snapshotControllerPins = import (inputs.org-pkgs + "/pkgs/snapshot-controller/versions.nix");
+      # what the distro record says of TopoLVM; null: not built there
+      topolvmSupport = distro.topolvm or null;
+      # machine name -> its device classes
+      topolvmNodes = kube.topolvm.nodesOf roleMembers;
+      topolvmClasses = lib.optionals topolvmCfg.enable (topolvmNodes.${machine.name} or []);
+      topolvmExtender = topolvmCfg.enable && topolvmCfg.scoring == "extender";
+      # the distro ships no snapshot controller: the bundle brings it
+      topolvmSnapshotController = topolvmCfg.enable && topolvmCfg.snapshots && (topolvmSupport.snapshotController or false);
+      topolvmSecretName = topolvmLib.renderDefaults.webhookSecretName;
+      topolvmGenerator = "kube-topolvm-webhook-${instanceName}";
+      lvmdUnit = "lvmd-${instanceName}";
+      # D175: one way to score a node by free space per cluster
+      topolvmSchedulerArgs = lib.optionals topolvmCfg.enable (kube.topolvm.schedulerArgs {
+        inherit settings;
+        minor = packageMinor;
+        gate = topolvmLib.storageCapacityScoringGate;
+        configFile = pkgs.writeText "${name}-${instanceName}-kube-scheduler.yaml" (builtins.toJSON (kube.topolvm.schedulerConfig {
+          inherit (topolvmLib.scheduler) extender;
+          kubeconfig = topolvmSupport.schedulerKubeconfig;
+        }));
+      });
+      topolvmImages =
+        lib.optionals topolvmCfg.enable (map (name: artifactPackages.${name}) topolvmLib.imagePackageNames)
+        ++ lib.optionals topolvmSnapshotController (map (name: artifactPackages.${name}) snapshotControllerLib.imagePackageNames);
+
       defaultImages =
         [
           (distro.imagesPackage {
@@ -1124,7 +1179,8 @@
           })
         ]
         ++ ciliumImages
-        ++ coreDNSImages;
+        ++ coreDNSImages
+        ++ topolvmImages;
 
       # The pinned repo/tag/digest triples behind the preloaded
       # tarballs — the bundle references images digest-pinned
@@ -1134,7 +1190,9 @@
         map (img: {inherit (img) repo tag digest;}) ciliumPins.images
         ++ [
           {inherit (corednsVersions) repo tag digest;}
-        ];
+        ]
+        ++ lib.optionals topolvmCfg.enable (map (img: {inherit (img) repo tag digest;}) topolvmPins.images)
+        ++ lib.optionals topolvmSnapshotController (map (img: {inherit (img) repo tag digest;}) snapshotControllerPins.images);
 
       effectiveImages =
         if settings.packages.images != []
@@ -1294,6 +1352,11 @@
         # once.
         // lib.optionalAttrs nodeWritesBlocks {
           kube-controller-manager-arg = ["allocate-node-cidrs=false"];
+        }
+        # specs/topolvm.md §4.2: the gate, or the file that names the
+        # TopoLVM extender
+        // lib.optionalAttrs (topolvmSchedulerArgs != []) {
+          kube-scheduler-arg = topolvmSchedulerArgs;
         }
         // lib.optionalAttrs (isInit && distro.clusterInitKey) {
           cluster-init = true;
@@ -1603,6 +1666,13 @@
                 roles
               );
             })
+            ++ (kube.topolvm.assertions {
+              prefix = "${name}/${instanceName}";
+              inherit settings roleMembers;
+              support = topolvmSupport;
+              minor = packageMinor;
+              minorSupported = k8sVersions.supports "topolvm" packageMinor;
+            })
             ++ (kube.assertions.mkPoolAssertions {
               inherit instanceName;
               inherit settings;
@@ -1681,6 +1751,12 @@
                 group = meshGroup;
               })
             ]
+            # specs/topolvm.md §4.2: the pod webhook's CA and serving
+            # certificate (scoring `extender`), read by its secrets unit
+            ++ lib.optional (isInit && topolvmExtender) (kube.vars.mkTopolvmWebhookGenerator {
+              inherit pkgs instanceName;
+              inherit (topolvmLib.webhook) dnsNames;
+            })
             ++ lib.optionals isServer [
               (kube.vars.mkServerTokenGenerator {inherit pkgs instanceName;})
               (kube.vars.mkAdminKubeconfigGenerator {
@@ -2125,6 +2201,7 @@
             nodeName = machine.name;
             inherit (distro) serverUnit;
             bundle = bundle.path;
+            crdOfKind = kube.topolvm.crdOfKind settings;
           }
         ))
 
@@ -2192,6 +2269,102 @@
             files = config.clan.core.vars.generators."kube-hubble-${instanceName}".files;
           }
         ))
+
+        # The TopoLVM webhook certificate from clan vars (D167, D171) on
+        # the clusterInit node, before the bundle creates the controller.
+        (lib.mkIf (modeActive && isInit && topolvmExtender) (
+          kube.mkTopolvmSecretsApply {
+            inherit pkgs instanceName kubeconfigPath;
+            namePrefix = name;
+            inherit (distro) serverUnit;
+            inherit (topolvmLib) namespace;
+            secretName = topolvmSecretName;
+            bootstrapUnit = "${name}-${instanceName}-bootstrap-apply.service";
+            files = config.clan.core.vars.generators.${topolvmGenerator}.files;
+          }
+        ))
+
+        # specs/topolvm.md §4.2: `lvmd` on the host, on a machine with a
+        # device class. It runs LVM for the node plugin, which reaches it
+        # on its socket; it never creates, extends, removes or wipes a
+        # volume group or a thin pool (disko, in the machine's config,
+        # owns them). A missing one stops `lvmd` with the reason, never
+        # the node: nothing requires this unit.
+        (lib.mkIf (modeActive && topolvmClasses != []) (let
+          lvm = lib.getExe' config.services.lvm.package "lvm";
+          classes = map (class: settings.storage.topolvm.deviceClasses.${class} // {name = class;}) topolvmClasses;
+          thin = lib.any (class: class.type == "thin") classes;
+          lvmdConfig = pkgs.writeText "lvmd-${instanceName}.yaml" (builtins.toJSON (kube.topolvm.lvmdConfig {
+            inherit settings lvm;
+            names = topolvmClasses;
+            socket = topolvmLib.lvmdSocket;
+          }));
+          socketDir = dirOf topolvmLib.lvmdSocket;
+          # udev activates a volume group when its disks appear, with no
+          # unit to order after: wait a little for it, then say what is
+          # missing
+          check = pkgs.writeShellScript "${lvmdUnit}-check" ''
+            set -u
+            missing() {
+              ${lib.concatMapStrings (class: ''
+                if ! ${lvm} vgs --noheadings -o vg_name ${lib.escapeShellArg class.volumeGroup} >/dev/null 2>&1; then
+                  printf ' volume group %s (device class %s);' ${lib.escapeShellArg class.volumeGroup} ${lib.escapeShellArg class.name}
+                ${lib.optionalString (class.type == "thin") ''
+                  elif [ "$(${lvm} lvs --noheadings -o lv_attr ${lib.escapeShellArg "${class.volumeGroup}/${class.thinPool}"} 2>/dev/null | ${pkgs.coreutils}/bin/tr -d ' ' | ${pkgs.coreutils}/bin/cut -c1)" != t ]; then
+                    printf ' thin pool %s (device class %s);' ${lib.escapeShellArg "${class.volumeGroup}/${class.thinPool}"} ${lib.escapeShellArg class.name}
+                ''}
+                fi
+              '')
+              classes}
+            }
+            deadline=$((SECONDS + 30))
+            while :; do
+              lacking=$(missing)
+              [ -z "$lacking" ] && exit 0
+              [ "$SECONDS" -ge "$deadline" ] && break
+              ${pkgs.coreutils}/bin/sleep 2
+            done
+            echo "${lvmdUnit}: LVMD NOT STARTED: missing on this machine:$lacking TopoLVM provisions nothing here until it exists. The service never creates a volume group or a thin pool: declare it with disko in the machine's config (specs/topolvm.md)" >&2
+            exit 1
+          '';
+        in {
+          services.lvm = {
+            enable = true;
+            # thin_check in lvm.conf: without it LVM activates no thin pool
+            boot.thin.enable = lib.mkIf thin true;
+          };
+          # The node plugin mounts this directory from the host: it must
+          # outlive an lvmd restart, or the pod keeps the old, empty one.
+          # Root only: a pod reaches lvmd through the node plugin alone.
+          systemd = {
+            tmpfiles.rules = ["d ${socketDir} 0700 root root -"];
+            services.${lvmdUnit} = {
+              description = "TopoLVM lvmd of ${instanceName}: LVM volumes for the node plugin";
+              wantedBy = ["multi-user.target"];
+              after = ["local-fs.target" "lvm2-monitor.service" "systemd-tmpfiles-setup.service"];
+              # the kubelet finds the socket when the node plugin starts
+              before = [
+                (
+                  if isServer
+                  then distro.serverUnit
+                  else distro.agentUnit
+                )
+              ];
+              restartTriggers = [lvmdConfig];
+              unitConfig.StartLimitIntervalSec = 0;
+              serviceConfig = {
+                Type = "simple";
+                UMask = "0077";
+                ExecStartPre = check;
+                # no metrics listener on the host (lvmd's default is :8080)
+                ExecStart = "${pkgs.lvmd}/bin/lvmd --config=${lvmdConfig} --metrics-bind-address=";
+                Restart = "on-failure";
+                RestartSec = 15;
+                RestartForceExitStatus = "SIGPIPE";
+              };
+            };
+          };
+        }))
 
         # Offline resolution of the bundle's digest-pinned image
         # references (D26/D40 airgap): tag each preloaded image with

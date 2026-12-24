@@ -141,6 +141,11 @@ in {
     nodeName,
     # the repair interval and the Lease's duration (three intervals)
     repairInterval ? 300,
+    # Kinds that are custom resources although their group ends in
+    # `k8s.io` (VolumeSnapshotClass), each with the CRD to wait for:
+    # kind -> CRD name. The rule below cannot see them, nor spell their
+    # plural.
+    crdOfKind ? {},
   }: let
     unitName = "${namePrefix}-${instanceName}-bootstrap-apply";
     repairName = "${namePrefix}-${instanceName}-bootstrap-repair";
@@ -158,7 +163,12 @@ in {
     groupOf = ''(.apiVersion | split("/") | if length == 1 then "" else .[0] end)'';
     # jq: a custom resource is a document of a non-builtin group (dotted,
     # not *.k8s.io); its CRD must be Established before it applies
-    isCr = ''(${groupOf} | contains(".") and (endswith("k8s.io") | not))'';
+    isNamedCr = ''(.kind | IN(${lib.concatMapStringsSep ", " builtins.toJSON (builtins.attrNames crdOfKind)}))'';
+    isDottedCr = ''(${groupOf} | contains(".") and (endswith("k8s.io") | not))'';
+    isCr =
+      if crdOfKind == {}
+      then isDottedCr
+      else "(${isNamedCr} or ${isDottedCr})";
     # jq: group, kind, namespace and name of an object, joined by "|"
     # (never tabs: `read` collapses empty tab fields such as the core
     # group's "", and no Kubernetes name holds a "|")
@@ -259,9 +269,9 @@ in {
 
         # 2. The Cilium operator creates its CRDs at runtime (the chart
         # ships no crds/ dir): wait until each CR's CRD is Established.
-        crds=$(${jq} -r '[.items[] | ((.kind | ascii_downcase | if endswith("y") then .[:-1] + "ies" else . + "s" end) + "." + ${groupOf})] | unique | .[]' "$work/crs.json")
+        crds=$(${jq} -r '[.items[]${lib.optionalString (crdOfKind != {}) " | select(${isNamedCr} | not)"} | ((.kind | ascii_downcase | if endswith("y") then .[:-1] + "ies" else . + "s" end) + "." + ${groupOf})] | unique | .[]' "$work/crs.json")
         deadline=$((SECONDS + 900))
-        for crd in $crds; do
+        for crd in $crds${lib.concatMapStrings (crd: " ${crd}") (lib.unique (builtins.attrValues crdOfKind))}; do
           until ${kubectl} wait --for=condition=Established --timeout=10s "crd/$crd" >/dev/null 2>&1; do
             if [ "$SECONDS" -ge "$deadline" ]; then
               echo "${name}: CRD $crd is not Established after 15 minutes" >&2
@@ -884,6 +894,71 @@ in {
             ${secret "hubble-ui-client-certs" "ui"}
           } | ${jq} -s '{apiVersion:"v1",kind:"List",items:.}' \
             | ${kubectl} apply --server-side --field-manager=clan-hubble -f -
+        '';
+      };
+    };
+  };
+
+  # The TopoLVM pod webhook's serving certificate (specs/topolvm.md §4.2,
+  # D167, D171), from clan vars on the clusterInit node, as the Hubble
+  # certificates above: a Secret of type kubernetes.io/tls in TopoLVM's
+  # namespace, written before the bundle creates the controller that
+  # mounts it. The unit creates the namespace when it is not there yet
+  # (the bundle sets its labels). The key never enters the bundle or the
+  # Nix store. No cert-manager.
+  mkTopolvmSecretsApply = {
+    pkgs,
+    instanceName,
+    namePrefix,
+    bootstrapUnit,
+    serverUnit,
+    kubeconfigPath,
+    namespace,
+    secretName,
+    # the kube-topolvm-webhook-<instance> generator's files attrset
+    files,
+  }: let
+    unitName = "${namePrefix}-${instanceName}-topolvm-secrets";
+    kubectl = "${pkgs.kubectl}/bin/kubectl";
+    jq = "${pkgs.jq}/bin/jq";
+  in {
+    clan.core.vars.generators."kube-topolvm-webhook-${instanceName}".files."tls.key".restartUnits = ["${unitName}.service"];
+
+    systemd.services."${unitName}" = {
+      description = "Apply the ${instanceName} TopoLVM webhook certificate (clan vars material, idempotent)";
+      wantedBy = ["multi-user.target"];
+      after = [serverUnit];
+      before = [bootstrapUnit];
+      requires = [serverUnit];
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        Restart = "on-failure";
+        RestartSec = 10;
+        ExecStart = pkgs.writeShellScript unitName ''
+          set -euo pipefail
+          export KUBECONFIG="${kubeconfigPath}"
+          i=0
+          while [ "$i" -lt 120 ]; do
+            if ${kubectl} get --raw=/readyz >/dev/null 2>&1; then
+              break
+            fi
+            i=$((i + 1))
+            ${pkgs.coreutils}/bin/sleep 5
+          done
+          ${kubectl} get --raw=/readyz >/dev/null
+          test -s ${files."tls.crt".path}
+          test -s ${files."tls.key".path}
+          # K8: jq reads the files itself, so no key reaches a command line
+          ${jq} -n \
+            --rawfile crt ${files."tls.crt".path} \
+            --rawfile key ${files."tls.key".path} \
+            '{apiVersion:"v1",kind:"List",items:[
+              {apiVersion:"v1",kind:"Namespace",metadata:{name:"${namespace}"}},
+              {apiVersion:"v1",kind:"Secret",metadata:{name:"${secretName}",namespace:"${namespace}"},type:"kubernetes.io/tls",data:{"tls.crt":($crt|@base64),"tls.key":($key|@base64)}}
+            ]}' \
+            | ${kubectl} apply --server-side --field-manager=clan-topolvm -f -
         '';
       };
     };

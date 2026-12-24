@@ -31,6 +31,7 @@
   firewall = import ./firewall.nix {inherit lib;};
   nixos = import ./nixos.nix {inherit lib;};
   podBlocks = import ./pod-blocks.nix {inherit lib;};
+  topolvm = import ./topolvm.nix {inherit lib;};
   vars = import ./vars.nix {inherit lib;};
   fleetChecks = import ./fleet-checks.nix {inherit lib;};
 
@@ -133,6 +134,8 @@ in {
   # specs/site.md §4.2: the pod blocks a node of an `hcloud` site writes
   # itself (D148).
   inherit podBlocks;
+  # specs/topolvm.md: TopoLVM's options, lvmd config, checks and objects.
+  inherit topolvm;
   # SPEC.md D71: the Cilium devices beyond the transport, rendered from facts.
   inherit devices;
   # specs/host-services.md: the `host_service` exports of one cluster.
@@ -174,7 +177,7 @@ in {
   # guards keeper (DP-K10, every server) + the ClusterMesh secrets-apply
   # oneshot (D60) + the image digest-alias oneshot (offline digest-pinned
   # references, D26/D40 airgap).
-  inherit (bootstrap) mkBootstrapApply mkGuardsKeeper mkHubblePeers mkShutdownLeftovers mkClustermeshSecretsApply mkHubbleSecretsApply mkImageDigestAliases;
+  inherit (bootstrap) mkBootstrapApply mkGuardsKeeper mkHubblePeers mkShutdownLeftovers mkClustermeshSecretsApply mkHubbleSecretsApply mkTopolvmSecretsApply mkImageDigestAliases;
 
   # Vars generators (bare generator attrsets — the distro service merges
   # them into clan.core.vars.generators, gated by role as documented in

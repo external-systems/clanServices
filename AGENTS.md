@@ -25,7 +25,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 - Static checks: `flake-parts/`, one file per family (`nix-unit.nix`, `coverage.nix`, `contract.nix`, `spec-checks.nix`, `options-docs.nix`, `frr-checks.nix`). `checks.options-docs` fails when the option reference is stale: `nix run .#options-docs` rewrites it. `checks.version-gate` fails after a version bump until the component's section of `upstream-facts.md` is read again and its versions table updated.
 - A new design question starts as a probe (a throwaway suite that prints `FINDING` lines) and ends as assertions in a real suite.
 - `documentation/`: the human record (the site and the deck). **Edit the specs and `documentation/` together.**
-- The specs cover bootstrap and the data plane only. Ingress, certificates, Flux, storage and the like are day-2 GitOps patterns, never clan-rendered (D39–D45).
+- The specs cover bootstrap and the data plane only. Ingress, certificates, Flux, storage and the like are day-2 GitOps patterns, never clan-rendered (D39–D45). The exception is what touches the host or holds a provider token (D155): TopoLVM with `lvmd` on the host is rendered here, off by default (`specs/topolvm.md`, `lib/kube-cluster/topolvm.nix`).
 - The standard files (`flake.nix`, `devenv.*`, `documentation/`, `.github/`, `.vscode/`) are the same in every org repo: `references/flake-standard.md` in the external-systems skill. CI changes are pkgs PRs, never made here.
 
 ## Tool loop
@@ -102,7 +102,7 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1 to D178) before implementing a
+7. Read `specs/decisions.md` (D1 to D181) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +

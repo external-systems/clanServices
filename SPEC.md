@@ -20,10 +20,10 @@ The index. Start here, then read the one file your change touches.
 | `attic`: a Nix binary cache behind the tailnet for CI and the fleet | `specs/attic.md` |
 | The production target: what the owner wants before the first production cluster, what it changes, the open questions (a review, 2026-12-23) | `specs/production-target.md` |
 | `site`: the machines that reach each other without a tunnel, the second provider of `node_transport` (the kinds `lan` and `hcloud` proven with k3s, D162, D176, D177; its guards under attack, D178); the gateway (planned) | `specs/site.md` |
-| TopoLVM: node-local volumes with `lvmd` on the host, every feature, the suite (planned, D171) | `specs/topolvm.md` |
+| TopoLVM: node-local volumes with `lvmd` on the host, every feature, two scoring kinds (proven with k3s, D171, D175, D181; rke2 planned) | `specs/topolvm.md` |
 | Native sites: pods routed without a tunnel inside a site, sites joined at their edge nodes (a proposal; D129 to D139, with field evidence) | `specs/native-sites.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
-| A repo-wide decision by id (D1 to D178, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| A repo-wide decision by id (D1 to D181, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, what each suite proves, how many there are | `specs/testing.md` (`vm-test --list` prints them) |
 | The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
 | Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |

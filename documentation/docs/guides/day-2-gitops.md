@@ -89,6 +89,10 @@ yourself. Karpenter will be a recipe here; the user data of its nodes
 will come from the service. A cluster that names no provider, the
 default, runs nothing of this.
 
+Volumes on a node's own disk are not day-2: the kube services render
+TopoLVM, with `lvmd` on the host, when a cluster turns it on (D155):
+[TopoLVM volumes](topolvm.md).
+
 What you usually want from a cloud is its volumes. Deploy the provider's
 CSI driver from your GitOps repo. The Hetzner, AWS, GCP and Azure drivers
 read the machine's id and zone from the metadata service and call the

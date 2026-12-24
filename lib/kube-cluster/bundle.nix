@@ -1632,6 +1632,11 @@ in rec {
     # F7: the node directory the agents load the guard policy files from
     # (org-pkgs lib.cilium.staticPolicyPath)
     staticPolicyPath ? "/var/lib/clan-cnp",
+    # Objects of another Nix-owned component (TopoLVM, D155), as plain
+    # attrsets in apply order. They are no part of Cilium's manifest:
+    # they pass neither the typed tree nor Cilium's validation, and are
+    # hashed, labelled, applied and pruned with the rest.
+    extraObjects ? [],
   }: let
     unsupported = unsupportedHelmValues settings.cilium.helmValues;
 
@@ -1989,8 +1994,10 @@ in rec {
         ;
     };
 
+    allObjects = objects ++ extraObjects;
+
     withHash = let
-      json = builtins.toJSON objects;
+      json = builtins.toJSON allObjects;
       configHash = builtins.hashString "sha256" json;
       # Kubernetes label values cap at 63 bytes — a full sha256 hex (64
       # chars) is rejected by the apiserver. A 128-bit prefix is plenty
@@ -2015,7 +2022,7 @@ in rec {
                 };
             }
         )
-        objects;
+        allObjects;
     };
 
     # Item 3 (owner 2026-12-05): the guard copy. The writer (the

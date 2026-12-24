@@ -299,6 +299,32 @@ back on: ingress, storage, metrics and the Gateway API are day-2, and
 whoever installs them brings their own CRDs. LoadBalancer addresses come
 from Cilium LB-IPAM pools.
 
+## TopoLVM
+
+Node-local volumes on an LVM volume group are rendered by the service
+when the cluster turns them on (`storage.topolvm`, D155, D171): `lvmd`
+as a systemd unit on each machine that names a device class
+(`nodeDeviceClasses`), the controller, the node plugin and one
+StorageClass per device class in the bootstrap bundle. The volume group
+and the thin pool are the machine's own (disko): the service never
+creates or wipes one. A node is scored by free space by the scheduler's
+`StorageCapacityScoring` gate (the default) or by the TopoLVM scheduler
+(`scoring = "extender"`, with the pod webhook; its certificate is a clan
+var, there is no cert-manager). Design: `specs/topolvm.md`; suites
+`k3s-topolvm` and `k3s-topolvm-extender`.
+
+```nix
+settings.storage.topolvm = {
+  enable = true;
+  deviceClasses.ssd = {
+    volumeGroup = "k8s";
+    default = true;
+  };
+};
+# per machine
+machines.alpha.settings.nodeDeviceClasses = ["ssd"];
+```
+
 ## Options
 
 Most cluster-wide settings live in `lib/kube-cluster` (`cluster-interface.nix`
