@@ -37,7 +37,7 @@ account data, take it from the fleet's private values.
 | Rule | Meaning |
 |---|---|
 | Lock | Only the holder of the lock `floating-ip-<instance>` moves the address. Two holders cannot exist. The lock is a ConfigMap with a Lease's fields: a node's own identity may not write a Lease |
-| Health | The node is Ready, it is not drained, the provider's gateway on the uplink answers, and a backend announces the entry to this border. A drain moves the address before the maintenance |
+| Health | The node is Ready, it is not drained, the provider's gateway on the uplink answers, and a backend announces the entry to this border. A drain moves the address before the maintenance. On borders with the entry kind `local` (`edge`) no FRR runs for the entry: health is the node being Ready and the gateway answering, a drain (`bgp graceful-shutdown`) does not exist there, and whether the holder has a ready pod of the Service is not checked |
 | Debounce | A holder gives up after `releaseAfter` (10 s) of bad health; a candidate takes over after `healthyFor` (4 s) of good health |
 | Fail static | The provider or the cluster does not answer: the address stays |
 | The provider is the truth | The holder reads where the address points and moves it only when that differs |

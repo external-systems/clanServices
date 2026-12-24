@@ -1918,9 +1918,11 @@ in rec {
           ]
           # D9: the BGP v2 resource set (the enable-bgp-control-plane
           # flag consistency is validated post-merge in validateBundle).
-          # Not on a site: no FRR runs on its nodes, so there is nothing
-          # to dial (D134).
-          ++ lib.optional (native == null) (bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))
+          # On a site no FRR runs on a node (D134), so there is nothing
+          # to dial, but for the members that are edge backends: the
+          # `edge` service runs their BGP instance, and Cilium announces
+          # the public pools to it (specs/edge-ecmp.md §10).
+          ++ lib.optional (native == null || (bgp.members or []) != []) (bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))
         );
       };
     };

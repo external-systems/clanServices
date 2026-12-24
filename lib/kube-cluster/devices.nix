@@ -28,6 +28,12 @@
       clanLib.selectExports (scope: scope.serviceName == service && scope.machineName == machineName) exports
     );
 
+  # The uplinks of a member that is an edge border with the entry kind
+  # `ecmp` (specs/edge-ecmp.md §4 item 1): never a Cilium device. With
+  # the kind `local` the uplink is one (D172).
+  edgeUplinksOf = clanLib: exports: machineName:
+    lib.concatMap (value: lib.optional ((value.edge.uplink or null) != null && (value.edge.kind or "ecmp") == "ecmp") value.edge.uplink) (exportsOf clanLib exports "edge" machineName);
+
   # One member's extra devices, with where each came from.
   memberDevices = clanLib: exports: machineName: let
     routers = builtins.filter (value: (value.router.wanZone or null) != null) (exportsOf clanLib exports "router" machineName);
@@ -40,7 +46,7 @@
     # Edge ECMP (specs/edge-ecmp.md §4): a backend's edge tunnels and a
     # border's self link are devices; a border's uplink never is.
     edges = exportsOf clanLib exports "edge" machineName;
-    edgeUplinks = lib.concatMap (value: lib.optional ((value.edge.uplink or null) != null) value.edge.uplink) edges;
+    edgeUplinks = edgeUplinksOf clanLib exports machineName;
   in
     lib.concatMap (value: value.edge.ciliumLinks or []) edges
     ++ lib.subtractLists edgeUplinks (
@@ -140,14 +146,61 @@ in {
     exports,
     members,
     devices,
+    # { <member> = [ <transport link> ]; }: on a site a transport link
+    # (the public one of an `hcloud` node) is a border's uplink, and
+    # `edgeUplinks` takes its name out of `devices` for every member
+    transportLinks ? {},
   }:
     lib.concatMap (
       member:
         map (name: "'${name}' is the uplink of the edge border '${member}' and also a Cilium device (another member's default-route link has that name). Give the border's uplink a name of its own (netif 'match.mac')") (
-          builtins.filter (name: lib.elem name devices) (lib.concatMap (value: lib.optional ((value.edge.uplink or null) != null) value.edge.uplink) (exportsOf clanLib exports "edge" member))
+          builtins.filter (name: lib.elem name devices) (edgeUplinksOf clanLib exports member)
+        )
+    )
+    members
+    ++ lib.concatMap (
+      member: let
+        uplinks = lib.unique (lib.concatMap (edgeUplinksOf clanLib exports) members);
+      in
+        map (name: "'${name}' is a transport link of '${member}', which is no edge border, and the uplink of an edge border of the cluster: it is no Cilium device on any member, so '${member}' would lose it. Make '${member}' a border too, or give the borders' uplink a name of its own (netif 'match.mac')") (
+          builtins.filter (name: lib.elem name uplinks && !(lib.elem name (edgeUplinksOf clanLib exports member))) (transportLinks.${member} or [])
         )
     )
     members;
+
+  # The uplinks of the members that are edge borders with the entry
+  # kind `ecmp`: a sorted, unique list of names. On a site they are
+  # transport links, and the cluster takes them out of `devices`.
+  edgeUplinks = {
+    clanLib,
+    exports,
+    members,
+  }:
+    lib.sort builtins.lessThan (lib.unique (lib.concatMap (edgeUplinksOf clanLib exports) members));
+
+  # Edge backends whose BGP instance is the `edge` service's (a node of
+  # a site): { <member> = <AS number>; }. The member's Cilium dials it.
+  edgeAsns = {
+    clanLib,
+    exports,
+    members,
+  }:
+    lib.listToAttrs (lib.concatMap (
+        member:
+          map (value: lib.nameValuePair member value.edge.backendAsn) (
+            lib.take 1 (builtins.filter (value: (value.edge.backendAsn or null) != null) (exportsOf clanLib exports "edge" member))
+          )
+      )
+      members);
+
+  # Who speaks BGP and BFD to a member on its edge tunnels: a list of
+  # addresses.
+  edgeSessionSources = {
+    clanLib,
+    exports,
+    machineName,
+  }:
+    lib.unique (lib.concatMap (value: value.edge.sessionSources or []) (exportsOf clanLib exports "edge" machineName));
 
   # The extra devices of the cluster: a sorted, unique list of names.
   extra = {

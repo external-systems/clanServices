@@ -18,7 +18,7 @@ in rec {
     nix-unit.tests.site = import ./tests/eval-tests.nix {
       inherit module lib self;
       clanLib = inputs.clan-core.lib;
-      inherit (clan) exportInterfaces;
+      exportInterfaces = clan.exportInterfaces // {edge = ../edge/edge-interface.nix;};
     };
   };
 

@@ -19,7 +19,7 @@ FAILED = []
 CFG = {
     "instance": "web", "node": "me", "target": "102", "target_url": None,
     "addresses": ["203.0.113.10", "2001:db8:f00::1"],
-    "entry": "web", "entry_prefixes": ["203.0.113.10/32"], "anchors": [],
+    "entry": "web", "entry_kind": "ecmp", "entry_prefixes": ["203.0.113.10/32"], "anchors": [],
     "uplink": "up0", "gateways": ["203.0.113.1"],
     "provider": {"command": ["fake"], "timeout": 30, "reads_per_hour": 100000, "moves_per_hour": 100000},
     "hold": ["hold"], "stage": ["stage"], "release": ["release"],
@@ -377,8 +377,8 @@ def case_recheck_control():
 class Probes(decider.System):
     """The real health judgement over fake probes."""
 
-    def __init__(self, drained=False, gateway=("REACHABLE",), paths=2):
-        super().__init__(CFG)
+    def __init__(self, drained=False, gateway=("REACHABLE",), paths=2, kind="ecmp"):
+        super().__init__(dict(CFG, entry_kind=kind))
         self.fake = {"drained": drained, "gateway": list(gateway), "paths": paths}
 
     def node_ready(self):
@@ -411,6 +411,15 @@ def case_health_control():
     stale = Probes(gateway=["STALE"]).healthy()
     nopath = Probes(paths=0).healthy()
     result("control-serving-border-is-healthy", good[0] and stale[0] and not nopath[0], f"{good}; stale {stale}; no path {nopath}")
+
+
+def case_health_local():
+    """D172: with the entry kind `local` no FRR runs for the entry. The
+    holder is healthy without a path and whatever FRR's drain says; a
+    dead gateway still makes it unhealthy (the control)."""
+    nopath = Probes(paths=0, drained=True, kind="local").healthy()
+    failed = Probes(gateway=["FAILED"], kind="local").healthy()
+    result("local-entry-asks-no-frr", nopath[0] and not failed[0], f"no path, drained {nopath}; dead gateway {failed}")
 
 
 def fenced_reads(hours):
@@ -574,6 +583,7 @@ def main():
         case_recheck_control,
         case_health,
         case_health_control,
+        case_health_local,
         case_fenced_backoff,
         case_fenced_backoff_control,
         case_budget,

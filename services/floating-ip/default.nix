@@ -277,6 +277,12 @@ in {
           node = machine.name;
           inherit addresses gateways;
           inherit (settings) target entry;
+          # `local`: the holder serves with its own pods and no FRR runs
+          # for the entry, so the decider does not ask it
+          entry_kind =
+            if ownEdge == []
+            then "ecmp"
+            else (builtins.head ownEdge).kind;
           # asked when `target` is null (hcloud only, asserted below)
           target_url =
             if settings.target == null
@@ -409,8 +415,9 @@ in {
             Restart = "always";
             RestartSec = 5;
             DynamicUser = true;
-            # vtysh: FRR's health and drain
-            SupplementaryGroups = ["frrvty"];
+            # vtysh: FRR's health and drain (no FRR runs for an entry
+            # of the kind `local`)
+            SupplementaryGroups = lib.optional (ownEdge == [] || (builtins.head ownEdge).kind != "local") "frrvty";
             RuntimeDirectory = unitName;
             AmbientCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_NET_RAW"];

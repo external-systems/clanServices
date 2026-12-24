@@ -16,10 +16,25 @@ in {
       default = false;
       description = "The machine holds entry addresses.";
     };
+    kind = mkOption {
+      type = types.str;
+      default = "ecmp";
+      description = "The instance's entry kind (D172): `ecmp` (the uplink is steered into the edge VRF and an entry is spread over the backends) or `local` (the uplink is a Cilium device and the holder serves with its own pods).";
+    };
     uplink = mkOption {
       type = types.nullOr types.str;
       default = null;
-      description = "A border's uplink: the link the provider delivers the entries on. Never a Cilium device.";
+      description = "A border's uplink: the link the provider delivers the entries on. With the kind `ecmp` never a Cilium device; with `local` always one.";
+    };
+    backendAsn = mkOption {
+      type = types.nullOr types.int;
+      default = null;
+      description = "On a backend that is a node of a site: the AS number of the BGP instance `edge` runs there. The node's Cilium dials it at `::1` and announces the entry addresses of its ready pods. Null on a routed-fabric member (the fabric's instance, `node_transport.asn`).";
+    };
+    sessionSources = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "On a backend: the addresses its borders speak BGP (TCP 179) and BFD (UDP 3784) from, on its edge tunnels. A host policy of the node names them (D173).";
     };
     gateway4 = mkOption {
       type = types.nullOr types.str;

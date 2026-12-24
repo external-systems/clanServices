@@ -165,7 +165,9 @@ in rec {
           scope: value: let
             s = clanLib.parseScope scope;
           in
-            lib.optional ((value.edge.ciliumLinks or []) != []) {
+            # the entry kind `local` has no backend role: the border
+            # that holds an entry serves it with its own pods (D172)
+            lib.optional ((value.edge.ciliumLinks or []) != [] || ((value.edge.kind or "ecmp") == "local" && (value.edge.border or false))) {
               instance = s.instanceName;
               machine = s.machineName;
             }

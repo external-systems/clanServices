@@ -10,14 +10,15 @@ Roles: `backend`, `border`. The service's own page: [edge](../../services/edge.m
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `endpoint` | null or IPv4 or IPv6 address | `null` | The underlay address the other end of an edge tunnel dials. Null takes the machine's routed-fabric endpoint. |
+| `asn` | null or integer between 1 and 4294967295 (both inclusive) | `null` | The AS number of the backend's own BGP instance, on a node of a site: no fabric runs an FRR there, so `edge` renders the instance that takes the entry addresses from the node's Cilium and announces them to the borders. Null derives a private one from the machine's name. It differs from every border's and from the cluster's Cilium AS number. A routed-fabric member's instance is the fabric's: setting this there is an eval error. |
+| `endpoint` | null or IPv4 or IPv6 address | `null` | The underlay address the other end of an edge tunnel dials. Null takes the machine's routed-fabric endpoint, or on a site its node address (the IPv4 address on the site's node link: a tunnel between two machines of a site stays on the site's own network). |
 
 ## Role `border` { #role-border }
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `asn` | null or integer between 1 and 4294967295 (both inclusive) | `null` | The AS number of the border's edge BGP instance. Null derives a private one from the machine's name. It differs from every backend's. |
-| `endpoint` | null or IPv4 or IPv6 address | `null` | The underlay address the other end of an edge tunnel dials. Null takes the machine's routed-fabric endpoint. |
+| `endpoint` | null or IPv4 or IPv6 address | `null` | The underlay address the other end of an edge tunnel dials. Null takes the machine's routed-fabric endpoint, or on a site its node address (the IPv4 address on the site's node link: a tunnel between two machines of a site stays on the site's own network). |
 | `entries` | attribute set of (submodule) | `{ }` | The entries this border may hold, by name. An entry on several borders is declared the same on each (set it on the role). |
 | `entries.<name>.addresses` | list of IPv4 or IPv6 prefix | `[ ]` | The entry's addresses: prefixes the provider routes to the border. A Kubernetes LB-IPAM pool with `public = true` holds the same blocks. |
 | `entries.<name>.allow` | null or (list of (submodule)) | `null` | What the border lets through to this entry from the uplink, without state (DP-F27): every other packet is dropped on the border before it enters a tunnel. ICMP errors (unreachable, too big, time exceeded, parameter problem) always pass: path MTU discovery needs them. Null: everything passes (the backends' Cilium and guards still judge it). |
@@ -28,6 +29,7 @@ Roles: `backend`, `border`. The service's own page: [edge](../../services/edge.m
 | `entries.<name>.mss6` | integer between 1220 and 1440 (both inclusive) | `1220` | The largest TCP segment of an IPv6 connection to this entry (DP-F28). |
 | `entries.<name>.public6` | null or IPv6 address with prefix length | `null` | For `translated`: the public IPv6 prefix that is rewritten to the entry's one IPv6 prefix. |
 | `entries.<name>.slot` | null or integer between 0 and 65023 (both inclusive) | `null` | Pins the entry's anchor (`10.251.0.0/16`, `fd00:251::/64`) and reply table to this slot, so adding or removing other entries never moves them. Null: a slot hashed from the name (it may move when a colliding entry is added or removed). |
+| `entryKind` | one of "ecmp", "local" | `"ecmp"` | How an entry is served (specs/edge-ecmp.md §11, D172). The same on every border of the instance, and a machine is in one instance: a node never has both kinds. `ecmp`: the uplink is no Cilium device; it is steered into the VRF `edge` and every connection is spread over the backends' edge tunnels. `local`: the uplink stays a Cilium device and the border that holds an entry serves it with its own pods (`externalTrafficPolicy: Local`). No tunnel, no VRF, no BGP and no role `backend`; with no ready pod on the holder a connection is refused at once. |
 | `gateway4` | null or IPv4 address | `null` | The provider's IPv4 gateway on the uplink: replies of IPv4 entries leave there. |
 | `gateway6` | null or IPv6 address | `null` | The provider's IPv6 gateway on the uplink. |
 | `uplink` | `string matching the pattern [^[:space:]/:\|]{1,15}` | **required** | The link the provider delivers the entries on. It is never a Cilium device, so no other member of a cluster may have a default-route link of the same name. |
