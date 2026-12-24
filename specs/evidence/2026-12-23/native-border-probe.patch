@@ -1,0 +1,1387 @@
+diff --git a/lib/kube-cluster/flake-module.nix b/lib/kube-cluster/flake-module.nix
+index 0a02734..c5a67e0 100644
+--- a/lib/kube-cluster/flake-module.nix
++++ b/lib/kube-cluster/flake-module.nix
+@@ -20,4 +20,17 @@ in {
+       inherit lib inputs pkgs;
+     };
+   };
++
++  # A probe (no contract suite): a native site whose three servers are
++  # border and backend at once, and Cilium's host firewall on them.
++  clanTests = {
++    native-border-e = import ./tests/vm/native-border-probe.nix {
++      inherit lib inputs;
++      variant = "e";
++    };
++    native-border-u = import ./tests/vm/native-border-probe.nix {
++      inherit lib inputs;
++      variant = "u";
++    };
++  };
+ }
+diff --git a/lib/kube-cluster/tests/vm/native-border-probe.nix b/lib/kube-cluster/tests/vm/native-border-probe.nix
+new file mode 100644
+index 0000000..f7bb65a
+--- /dev/null
++++ b/lib/kube-cluster/tests/vm/native-border-probe.nix
+@@ -0,0 +1,1359 @@
++# native-border-probe: a PROBE, not a contract suite. It prints `FINDING`
++# lines and asserts only the bring-up. Nothing here runs the services'
++# code: k3s is the nixpkgs module, Cilium is the shipped manifest with a
++# patched `cilium-config`, and the entry (VRF, self link, edge tunnels,
++# reply tables) is built by hand with static routes where the `edge`
++# service uses BGP.
++#
++# The owner's question (2026-12-23): three k3s servers on a native site
++# (specs/native-sites.md) are each server, edge border and edge backend.
++# Which entry design works there, and what does Cilium's host firewall
++# guard?
++#   `u`  the uplink IS a Cilium device
++#   `e`  today's edge design (specs/edge-ecmp.md §4, §5): the uplink is no
++#        Cilium device, pods leave through the self link and the VRF
++#
++# `provider` stands in for Hetzner Cloud: it routes each node's public
++# IPv4 address and IPv6 /64, the IPv4 pod block of each node on the
++# private segment, and the floating address and /64 to the holder; it
++# drops every source a sender does not own (by MAC).
++{
++  lib,
++  inputs,
++  variant,
++}: let
++  isE = variant == "e";
++  ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
++  release = inputs.org-pkgs.lib.cilium.release ciliumVersions.default;
++  wanted = ["agent" "operator"];
++  pinned = lib.filter (image: lib.elem image.name wanted) ciliumVersions.releases.${ciliumVersions.default}.images;
++  suffix = builtins.replaceStrings ["."] ["_"] ciliumVersions.default;
++  kube = import ../../default.nix {inherit lib;};
++
++  indices = ["1" "2" "3"];
++  nodeOf = i: {
++    index = i;
++    name = "n${i}";
++    pub4 = "198.51.100.1${i}";
++    pub6 = "2001:db8:a${i}::1";
++    net6 = "2001:db8:a${i}::/64";
++    ll = "fe80::1${i}";
++    priv4 = "10.0.0.1${i}";
++    block4 = "10.42.${i}.0/24";
++    block6 = "2001:db8:a${i}:0:1::/80";
++  };
++  site = {
++    nodes = lib.listToAttrs (map (i: lib.nameValuePair "n${i}" (nodeOf i)) indices);
++    gateway4 = "198.51.100.1";
++    gateway6 = "fe80::1";
++    private4 = "10.0.0.1";
++    client4 = "192.0.2.10";
++    client6 = "2001:db8:c::10";
++    floating4 = "203.0.113.10";
++    floating6 = "2001:db8:f::/64";
++    vip6 = "2001:db8:f::10";
++  };
++  kubeletConfig = "/var/lib/rancher/k3s/agent/kubelet.kubeconfig";
++
++  ciliumConfig = {
++    cluster-name = "probe";
++    cluster-id = "1";
++    ipam = "kubernetes";
++    k8s-require-ipv4-pod-cidr = "true";
++    k8s-require-ipv6-pod-cidr = "true";
++    auto-direct-node-routes = "false";
++    ipv4-native-routing-cidr = "10.42.0.0/16";
++    ipv6-native-routing-cidr = "2001:db8::/32";
++    enable-ipv6-masquerade = "false";
++    enable-ip-masq-agent = "false";
++    enable-hubble = "false";
++    enable-l7-proxy = "false";
++    enable-host-firewall = "true";
++    mtu = "1450";
++    devices =
++      if isE
++      then "eth2 ei-+"
++      else "eth1 eth2 ei-+";
++    direct-routing-device =
++      if isE
++      then "eth2"
++      else "eth1";
++  };
++
++  patch = pkgs:
++    pkgs.writeText "native-border-patch.py" ''
++      import json
++      import sys
++
++      import yaml
++
++      drop = {
++          ("Deployment", "clustermesh-apiserver"),
++          ("Deployment", "hubble-relay"),
++          ("Deployment", "hubble-ui"),
++          ("DaemonSet", "cilium-envoy"),
++      }
++      config = json.loads(sys.argv[2])
++      env = [
++          {"name": "KUBERNETES_SERVICE_HOST", "value": "127.0.0.1"},
++          {"name": "KUBERNETES_SERVICE_PORT", "value": "6443"},
++      ]
++      names = {entry["name"] for entry in env}
++      out = []
++      for doc in yaml.safe_load_all(open(sys.argv[1])):
++          if not doc:
++              continue
++          key = (doc["kind"], doc["metadata"]["name"])
++          if key in drop:
++              continue
++          if key == ("ConfigMap", "cilium-config"):
++              doc["data"].update(config)
++          if doc["kind"] == "ConfigMap":
++              for name, value in doc.get("data", {}).items():
++                  if isinstance(value, bool):
++                      doc["data"][name] = str(value).lower()
++                  elif not isinstance(value, str):
++                      doc["data"][name] = str(value)
++          if key in {("DaemonSet", "cilium"), ("Deployment", "cilium-operator")}:
++              spec = doc["spec"]["template"]["spec"]
++              for container in spec.get("initContainers", []) + spec["containers"]:
++                  kept = [entry for entry in container.get("env", []) if entry["name"] not in names]
++                  container["env"] = kept + env
++          out.append(doc)
++      yaml.safe_dump_all(out, sys.stdout)
++    '';
++
++  # busybox httpd with one CGI: it answers "<node> <client address>".
++  # JSON, so no YAML indentation is built from Nix strings.
++  daemonSet = name: nodeSelector: {
++    apiVersion = "apps/v1";
++    kind = "DaemonSet";
++    metadata = {
++      inherit name;
++      namespace = "default";
++    };
++    spec = {
++      selector.matchLabels.app = name;
++      template = {
++        metadata.labels.app = name;
++        spec = {
++          inherit nodeSelector;
++          tolerations = [{operator = "Exists";}];
++          terminationGracePeriodSeconds = 1;
++          containers = [
++            {
++              name = "web";
++              image = "busybox:1.36.1";
++              imagePullPolicy = "Never";
++              env = [
++                {
++                  name = "NODE";
++                  valueFrom.fieldRef.fieldPath = "spec.nodeName";
++                }
++              ];
++              command = [
++                "sh"
++                "-c"
++                ''
++                  mkdir -p /www/cgi-bin
++                  cat > /www/cgi-bin/who <<'EOF'
++                  #!/bin/sh
++                  echo "Content-type: text/plain"
++                  echo
++                  echo "$NODE $REMOTE_ADDR"
++                  EOF
++                  chmod +x /www/cgi-bin/who
++                  exec httpd -f -p 8080 -h /www
++                ''
++              ];
++            }
++          ];
++        };
++      };
++    };
++  };
++
++  list = items: {
++    apiVersion = "v1";
++    kind = "List";
++    inherit items;
++  };
++
++  workload = pkgs:
++    pkgs.writeText "native-border-workload.json" (builtins.toJSON (list [
++      (daemonSet "priv" {})
++      (daemonSet "web" {"probe/web" = "yes";})
++      {
++        apiVersion = "cilium.io/v2";
++        kind = "CiliumLoadBalancerIPPool";
++        metadata.name = "floating";
++        spec.blocks = [
++          {cidr = "${site.floating4}/32";}
++          {cidr = "2001:db8:f::/112";}
++        ];
++      }
++      {
++        apiVersion = "v1";
++        kind = "Service";
++        metadata = {
++          name = "web";
++          namespace = "default";
++          annotations."lbipam.cilium.io/ips" = "${site.floating4},${site.vip6}";
++        };
++        spec = {
++          type = "LoadBalancer";
++          loadBalancerClass = "io.cilium/bgp-control-plane";
++          externalTrafficPolicy = "Local";
++          ipFamilyPolicy = "RequireDualStack";
++          selector.app = "web";
++          ports = [
++            {
++              port = 80;
++              targetPort = 8080;
++            }
++          ];
++        };
++      }
++    ]));
++
++  clusterwide = name: spec: {
++    apiVersion = "cilium.io/v2";
++    kind = "CiliumClusterwideNetworkPolicy";
++    metadata = {inherit name;};
++    inherit spec;
++  };
++
++  # specs/native-sites.md §3.5: the cluster only; `web` is opened for the
++  # outside by a second policy, as a labelled pod is today
++  gate = pkgs:
++    pkgs.writeText "native-border-gate.json" (builtins.toJSON (list [
++      (clusterwide "gate" {
++        endpointSelector = {};
++        ingress = [{fromEntities = ["cluster"];}];
++      })
++      (clusterwide "web-outside" {
++        endpointSelector.matchLabels.app = "web";
++        ingress = [
++          {
++            fromEntities = ["world"];
++            toPorts = [
++              {
++                ports = [
++                  {
++                    port = "8080";
++                    protocol = "TCP";
++                  }
++                ];
++              }
++            ];
++          }
++        ];
++      })
++    ]));
++
++  # A wrong host policy (it forgets the cluster) and the intended one
++  hostPolicy = pkgs: name: withCluster:
++    pkgs.writeText "native-border-host-${name}.json" (builtins.toJSON (clusterwide "host" {
++      nodeSelector = {};
++      ingress =
++        [
++          {
++            fromCIDR = ["${site.client4}/32" "${site.client6}/128"];
++            toPorts = [
++              {
++                ports = [
++                  {
++                    port = "22";
++                    protocol = "TCP";
++                  }
++                ];
++              }
++            ];
++          }
++        ]
++        ++ lib.optional withCluster {fromEntities = ["cluster"];};
++    }));
++
++  # XDP ahead of Cilium's tcx program on the uplink: a packet for the
++  # floating address or /64 is handed to a veth whose other end is in the
++  # VRF `edge`. Everything else passes to Cilium.
++  steerSource = pkgs:
++    pkgs.writeText "steer.c" ''
++      #include <linux/bpf.h>
++      #include <linux/if_ether.h>
++      #include <linux/ip.h>
++      #include <linux/ipv6.h>
++      #include <bpf/bpf_helpers.h>
++      #include <bpf/bpf_endian.h>
++
++      struct {
++        __uint(type, BPF_MAP_TYPE_ARRAY);
++        __uint(max_entries, 1);
++        __type(key, __u32);
++        __type(value, __u32);
++      } steer_if SEC(".maps");
++
++      SEC("xdp")
++      int steer(struct xdp_md *ctx) {
++        void *data = (void *)(long)ctx->data;
++        void *end = (void *)(long)ctx->data_end;
++        struct ethhdr *eth = data;
++        int hit = 0;
++        if ((void *)(eth + 1) > end)
++          return XDP_PASS;
++        if (eth->h_proto == bpf_htons(ETH_P_IP)) {
++          struct iphdr *ip = (void *)(eth + 1);
++          if ((void *)(ip + 1) > end)
++            return XDP_PASS;
++          /* 203.0.113.10 */
++          if (ip->daddr == bpf_htonl(0xCB00710A))
++            hit = 1;
++        } else if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
++          struct ipv6hdr *ip6 = (void *)(eth + 1);
++          if ((void *)(ip6 + 1) > end)
++            return XDP_PASS;
++          /* 2001:db8:f::/64 */
++          if (ip6->daddr.s6_addr32[0] == bpf_htonl(0x20010db8) && ip6->daddr.s6_addr32[1] == bpf_htonl(0x000f0000))
++            hit = 1;
++        }
++        if (!hit)
++          return XDP_PASS;
++        __u32 key = 0;
++        __u32 *link = bpf_map_lookup_elem(&steer_if, &key);
++        if (!link || !*link)
++          return XDP_PASS;
++        /* the VRF end of the veth */
++        eth->h_dest[0] = 0x02;
++        eth->h_dest[1] = 0x00;
++        eth->h_dest[2] = 0x00;
++        eth->h_dest[3] = 0x00;
++        eth->h_dest[4] = 0x00;
++        eth->h_dest[5] = 0xfe;
++        return bpf_redirect(*link, 0);
++      }
++
++      char _license[] SEC("license") = "GPL";
++    '';
++
++  node = i: {
++    config,
++    pkgs,
++    ...
++  }: let
++    me = nodeOf i;
++    others = lib.filter (k: k != i) indices;
++    busybox = pkgs.dockerTools.pullImage {
++      imageName = "busybox";
++      imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
++      hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
++      finalImageTag = "1.36.1";
++    };
++    artifacts = inputs.org-pkgs.packages.${pkgs.stdenv.hostPlatform.system};
++    manifest =
++      pkgs.runCommand "cilium-native-border.yaml" {
++        nativeBuildInputs = [(pkgs.python3.withPackages (python: [python.pyyaml]))];
++      } ''
++        python3 ${patch pkgs} ${release.manifest} ${lib.escapeShellArg (builtins.toJSON ciliumConfig)} > $out
++      '';
++    token = pkgs.writeText "native-border-token" "native-border-token";
++    # test key material, in the store on purpose
++    keys = pkgs.runCommand "native-border-keys" {nativeBuildInputs = [pkgs.wireguard-tools];} ''
++      mkdir $out
++      for n in 1 2 3; do
++        wg genkey > $out/n$n.key
++        wg pubkey < $out/n$n.key > $out/n$n.pub
++      done
++    '';
++    steer = pkgs.runCommand "steer.o" {nativeBuildInputs = [pkgs.llvmPackages.clang-unwrapped];} ''
++      clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include -c ${steerSource pkgs} -o $out
++    '';
++    # The VRF, the self link, the edge tunnels (this node as border toward
++    # each other node, and as backend of each other node) and the edge
++    # table. No steering rule: the variant adds it.
++    edgeUp = pkgs.writeShellScript "edge-up" ''
++      set -eu
++      ip link add edge type vrf table 4300
++      ip link set edge up
++      ip rule add pref 1 l3mdev
++      ip -6 rule add pref 1 l3mdev
++      sysctl -qw net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1
++      ip link add eo-self type veth peer name ei-self
++      ip link set eo-self master edge
++      ip addr add 10.250.${i}.0/31 dev eo-self
++      ip addr add 10.250.${i}.1/31 dev ei-self
++      ip -6 addr add fd00:250:${i}::1/126 dev eo-self nodad
++      ip -6 addr add fd00:250:${i}::2/126 dev ei-self nodad
++      ip link set eo-self up
++      ip link set ei-self up
++      ${lib.concatMapStrings (k: ''
++          ip link add eo-n${k} type wireguard
++          wg set eo-n${k} private-key ${keys}/n${i}.key listen-port 520${i}${k} peer "$(cat ${keys}/n${k}.pub)" endpoint 10.0.0.1${k}:521${i}${k} allowed-ips 0.0.0.0/0,::/0 persistent-keepalive 15
++          ip link set eo-n${k} master edge mtu 1370
++          ip addr add 10.250.${i}${k}.0/31 dev eo-n${k}
++          ip -6 addr add fd00:250:${i}${k}::1/126 dev eo-n${k} nodad
++          ip link set eo-n${k} up
++          ip link add ei-n${k} type wireguard
++          wg set ei-n${k} private-key ${keys}/n${i}.key listen-port 521${k}${i} peer "$(cat ${keys}/n${k}.pub)" endpoint 10.0.0.1${k}:520${k}${i} allowed-ips 0.0.0.0/0,::/0 persistent-keepalive 15
++          ip link set ei-n${k} mtu 1370
++          ip addr add 10.250.${k}${i}.1/31 dev ei-n${k}
++          ip -6 addr add fd00:250:${k}${i}::2/126 dev ei-n${k} nodad
++          ip link set ei-n${k} up
++        '')
++        others}
++      ip route add default via ${site.gateway4} dev eth1 onlink vrf edge
++      ip -6 route add default via ${site.gateway6} dev eth1 vrf edge
++      ip route add unreachable ${site.floating4}/32 metric 4000 vrf edge
++      ip -6 route add unreachable ${site.floating6} metric 4000 vrf edge
++    '';
++    # specs/edge-ecmp.md §4 item 4: entry traffic leaves the main tables
++    edgeSteer = pkgs.writeShellScript "edge-steer" ''
++      set -eu
++      ip rule add pref 900 iif eth1 to ${site.floating4}/32 lookup 4300
++      ip -6 rule add pref 900 iif eth1 to ${site.floating6} lookup 4300
++    '';
++    # specs/edge-ecmp.md §5 item 2: Cilium's second lookup of a reply, by
++    # the entry address. Table 5100 is filled by the suite (the holder).
++    edgeReply = pkgs.writeShellScript "edge-reply" ''
++      set -eu
++      ip rule add pref 940 to 10.0.0.0/8 lookup main
++      ip -6 rule add pref 940 to fd00::/8 lookup main
++      ip rule add pref 950 from ${site.floating4}/32 lookup 5100
++      ip -6 rule add pref 950 from ${site.floating6} lookup 5100
++    '';
++    # specs/edge-ecmp.md §4 item 7, §5 item 3: the border's own pods leave
++    # through the self link and the VRF. IPv4 is masqueraded at the uplink;
++    # IPv6 keeps the pod's public address (the native site's change).
++    edgePods = pkgs.writeShellScript "edge-pods" ''
++      set -eu
++      ip route add default via 10.250.${i}.0 dev ei-self table 5000
++      ip -6 route add default via fd00:250:${i}::1 dev ei-self table 5000
++      ip rule add pref 951 from ${me.block4} lookup 5000
++      ip -6 rule add pref 951 from ${me.block6} lookup 5000
++      ip rule add pref 50 iif eth1 to 10.250.${i}.1/32 lookup 4300
++      # The masqueraded address is the self link's own: with `local` at
++      # pref 0 the VRF sees a local source and drops it as a martian. The
++      # fabric's Cilium profile moves `local` to pref 100 (its L7 proxy);
++      # this profile has no proxy, so the probe moves it.
++      ip rule add pref 100 lookup local
++      ip rule del pref 0 lookup local
++      nft -f - <<'EOF'
++      table inet edgemasq {
++        chain post {
++          type nat hook postrouting priority srcnat; policy accept;
++          oifname "eth1" ip saddr 10.250.${i}.1 masquerade
++        }
++      }
++      EOF
++    '';
++  in
++    lib.mkMerge [
++      {
++        virtualisation = {
++          vlans = [1 2];
++          cores = 4;
++          memorySize = 4096;
++          diskSize = 8192;
++        };
++        boot.kernel.sysctl = {
++          "net.ipv4.ip_forward" = 1;
++          "net.ipv6.conf.all.forwarding" = 1;
++          "net.ipv4.conf.all.rp_filter" = 0;
++          "net.ipv4.conf.default.rp_filter" = 0;
++          "net.ipv4.conf.all.accept_redirects" = 0;
++          "net.ipv6.conf.all.accept_redirects" = 0;
++          "net.ipv6.conf.all.accept_ra" = 0;
++          "net.ipv6.conf.default.accept_ra" = 0;
++        };
++        # a probe: no NixOS firewall, so a drop is the data plane's or
++        # Cilium's host firewall's
++        networking.firewall.enable = false;
++        services.openssh.enable = true;
++        systemd.tmpfiles.rules = ["d ${inputs.org-pkgs.lib.cilium.staticPolicyPath} 0755 root root -"];
++        environment = {
++          systemPackages = [pkgs.kubectl pkgs.iproute2 pkgs.curl pkgs.jq pkgs.wireguard-tools pkgs.nftables pkgs.bpftools pkgs.tcpdump];
++          etc = {
++            "probe/cilium.yaml".source = manifest;
++            "probe/workload.json".source = workload pkgs;
++            "probe/gate.json".source = gate pkgs;
++            "probe/host-wrong.json".source = hostPolicy pkgs "wrong" false;
++            "probe/host-right.json".source = hostPolicy pkgs "right" true;
++            "probe/steer.o".source = steer;
++            "probe/edge-steer".source = edgeSteer;
++            "probe/edge-reply".source = edgeReply;
++            "probe/edge-pods".source = edgePods;
++          };
++        };
++        systemd.services = {
++          # The provider's addressing: a /32 and an on-link gateway on each
++          # card, the /64 on the public card, MTU 1450 on the private one.
++          probe-net = {
++            description = "Provider-style addresses and routes";
++            wantedBy = ["multi-user.target"];
++            after = ["network.target" "network-online.target"];
++            wants = ["network-online.target"];
++            before = ["k3s.service"];
++            requiredBy = ["k3s.service"];
++            path = [pkgs.iproute2 pkgs.wireguard-tools pkgs.nftables pkgs.procps];
++            serviceConfig = {
++              Type = "oneshot";
++              RemainAfterExit = true;
++            };
++            script = ''
++              # the driver's management card must not offer a second default route
++              echo 0 > /proc/sys/net/ipv6/conf/eth0/accept_ra
++              ip -6 route flush dev eth0 || true
++              ip route flush dev eth0 || true
++              ip addr flush dev eth1
++              ip -4 addr flush dev eth2
++              ip -6 addr flush dev eth2 scope global
++              ip link set eth2 mtu 1450
++              ip addr add ${me.pub4}/32 dev eth1
++              ip -6 addr add ${me.ll}/64 dev eth1 nodad
++              ip -6 addr add ${me.pub6}/64 dev eth1 nodad
++              ip addr add ${me.priv4}/32 dev eth2
++              ip route replace ${site.gateway4} dev eth1
++              ip route replace default via ${site.gateway4} dev eth1 onlink
++              ip -6 route replace default via ${site.gateway6} dev eth1 metric 10
++              ip route replace ${site.private4} dev eth2
++              ip route replace 10.0.0.0/16 via ${site.private4} dev eth2 onlink
++              ip route replace 10.42.0.0/16 via ${site.private4} dev eth2 onlink
++              ${edgeUp}
++              ${lib.optionalString isE ''
++                ${edgeSteer}
++                ${edgeReply}
++                ${edgePods}
++              ''}
++            '';
++          };
++          # form A: the node writes both blocks on its own Node object
++          native-pod-cidr = {
++            description = "Write this node's pod blocks on its Node object";
++            wantedBy = ["multi-user.target"];
++            after = ["k3s.service"];
++            path = [config.services.k3s.package];
++            serviceConfig = {
++              Type = "oneshot";
++              RemainAfterExit = true;
++              Restart = "on-failure";
++              RestartSec = 5;
++            };
++            script = ''
++              export KUBECONFIG=${kubeletConfig}
++              for _ in $(seq 1 120); do
++                k3s kubectl get node ${me.name} >/dev/null 2>&1 && break
++                sleep 2
++              done
++              k3s kubectl get node ${me.name} -o jsonpath='{.spec.podCIDRs}' | grep / >/dev/null && exit 0
++              k3s kubectl patch node ${me.name} --type=merge -p ${lib.escapeShellArg (builtins.toJSON {
++                spec = {
++                  podCIDR = me.block4;
++                  podCIDRs = [me.block4 me.block6];
++                };
++              })}
++            '';
++          };
++        };
++        services.k3s = {
++          enable = true;
++          role = "server";
++          tokenFile = token;
++          clusterInit = i == "1";
++          serverAddr = lib.mkIf (i != "1") "https://${(nodeOf "1").priv4}:6443";
++          images = [
++            config.services.k3s.package."airgap-images-amd64-tar-zst"
++            artifacts."image-cilium-agent-${suffix}"
++            artifacts."image-cilium-operator-${suffix}"
++            busybox
++          ];
++          extraFlags = [
++            "--node-ip=${me.priv4},${me.pub6}"
++            "--flannel-backend=none"
++            "--disable-network-policy"
++            "--disable-kube-proxy"
++            "--disable-helm-controller"
++            "--disable=servicelb,traefik,local-storage,metrics-server,coredns"
++            "--cluster-cidr=10.42.0.0/16,2001:db8:42::/56"
++            "--service-cidr=10.43.0.0/16,fd00:43::/112"
++            "--kube-controller-manager-arg=allocate-node-cidrs=false"
++            "--tls-san=${me.priv4}"
++          ];
++        };
++      }
++      (kube.mkImageDigestAliases {
++        inherit pkgs;
++        instanceName = "probe";
++        runtimeUnit = "k3s.service";
++        images = map (image: {inherit (image) repo tag digest;}) pinned;
++      })
++    ];
++in {
++  name = "native-border-${variant}";
++
++  clan = {
++    directory = ./.;
++    test.useContainers = false;
++    inventory = {
++      meta.domain = "test.clan";
++      machines = {
++        n1 = {};
++        n2 = {};
++        n3 = {};
++        provider = {};
++        client = {};
++      };
++    };
++  };
++
++  nodes = {
++    n1 = node "1";
++    n2 = node "2";
++    n3 = node "3";
++
++    provider = {pkgs, ...}: {
++      virtualisation.vlans = [1 2 3];
++      boot.kernel.sysctl = {
++        "net.ipv4.ip_forward" = 1;
++        "net.ipv6.conf.all.forwarding" = 1;
++        "net.ipv4.conf.all.rp_filter" = 0;
++        "net.ipv4.conf.default.rp_filter" = 0;
++        "net.ipv4.conf.all.send_redirects" = 0;
++        "net.ipv4.conf.default.send_redirects" = 0;
++      };
++      networking.firewall.enable = false;
++      environment.systemPackages = [pkgs.iproute2 pkgs.nftables pkgs.curl pkgs.tcpdump];
++      systemd.services.probe-net = {
++        description = "The provider's routes and its source filter";
++        wantedBy = ["multi-user.target"];
++        after = ["network.target" "network-online.target"];
++        wants = ["network-online.target"];
++        path = [pkgs.iproute2 pkgs.nftables pkgs.procps];
++        serviceConfig = {
++          Type = "oneshot";
++          RemainAfterExit = true;
++        };
++        script = ''
++          # the driver's management card must not offer a second default route
++          echo 0 > /proc/sys/net/ipv6/conf/eth0/accept_ra
++          ip -6 route flush dev eth0 || true
++          ip route flush dev eth0 || true
++          for dev in eth1 eth2 eth3; do ip addr flush dev $dev; done
++          ip link set eth2 mtu 1450
++          sysctl -qw net.ipv4.conf.eth1.send_redirects=0 net.ipv4.conf.eth2.send_redirects=0
++          ip addr add ${site.gateway4}/32 dev eth1
++          ip -6 addr add ${site.gateway6}/64 dev eth1 nodad
++          ip addr add ${site.private4}/32 dev eth2
++          ip addr add 192.0.2.1/24 dev eth3
++          ip -6 addr add fe80::c1/64 dev eth3 nodad
++          ip -6 addr add 2001:db8:c::1/64 dev eth3 nodad
++          ${lib.concatMapStrings (i: let
++              n = nodeOf i;
++            in ''
++              ip route replace ${n.pub4} dev eth1
++              ip -6 route replace ${n.net6} via ${n.ll} dev eth1
++              ip route replace ${n.priv4} dev eth2
++              ip route replace ${n.block4} via ${n.priv4} dev eth2 onlink
++            '')
++            indices}
++          nft -f - <<'EOF'
++          table inet provider {
++            set pub4 { type ether_addr . ipv4_addr; flags interval; }
++            set pub6 { type ether_addr . ipv6_addr; flags interval; }
++            set priv4 { type ether_addr . ipv4_addr; flags interval; }
++            set hold4 { type ether_addr . ipv4_addr; flags interval; }
++            set hold6 { type ether_addr . ipv6_addr; flags interval; }
++            set dropped4 { type ipv4_addr; flags dynamic; size 4096; }
++            set dropped6 { type ipv6_addr; flags dynamic; size 4096; }
++            counter spoof_pub { }
++            counter spoof_priv { }
++            chain pre {
++              type filter hook prerouting priority -300; policy accept;
++              iifname "eth3" accept
++              ip6 saddr { ::, fe80::/10 } accept
++              iifname "eth1" ether saddr . ip saddr @pub4 accept
++              iifname "eth1" ether saddr . ip6 saddr @pub6 accept
++              iifname "eth1" ether saddr . ip saddr @hold4 accept
++              iifname "eth1" ether saddr . ip6 saddr @hold6 accept
++              iifname "eth2" ether saddr . ip saddr @priv4 accept
++              iifname "eth2" meta nfproto ipv6 counter name spoof_priv drop
++              meta nfproto ipv4 update @dropped4 { ip saddr }
++              meta nfproto ipv6 update @dropped6 { ip6 saddr }
++              iifname "eth1" counter name spoof_pub drop
++              iifname "eth2" counter name spoof_priv drop
++            }
++          }
++          EOF
++        '';
++      };
++    };
++
++    client = {pkgs, ...}: {
++      virtualisation.vlans = [3];
++      networking.firewall.enable = false;
++      environment.systemPackages = [pkgs.curl pkgs.iproute2];
++      systemd.services = {
++        probe-net = {
++          description = "The client's address behind the provider";
++          wantedBy = ["multi-user.target"];
++          after = ["network.target" "network-online.target"];
++          wants = ["network-online.target"];
++          path = [pkgs.iproute2];
++          serviceConfig = {
++            Type = "oneshot";
++            RemainAfterExit = true;
++          };
++          script = ''
++            # the driver's management card must not offer a second default route
++            echo 0 > /proc/sys/net/ipv6/conf/eth0/accept_ra
++            ip -6 route flush dev eth0 || true
++            ip route flush dev eth0 || true
++            ip addr flush dev eth1
++            ip addr add ${site.client4}/24 dev eth1
++            ip -6 addr add fe80::c10/64 dev eth1 nodad
++            ip -6 addr add ${site.client6}/64 dev eth1 nodad
++            ip route replace default via 192.0.2.1 dev eth1
++            ip -6 route replace default via 2001:db8:c::1 dev eth1 metric 10
++          '';
++        };
++        echo = {
++          wantedBy = ["multi-user.target"];
++          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${import ../../../gateway/tests/vm/echo.nix pkgs [8080]}";
++        };
++      };
++    };
++  };
++
++  testScript = ''
++    import contextlib
++    import json
++    import shlex
++
++    K = "k3s kubectl"
++    SITE = ${builtins.toJSON site}
++    NODES = SITE["nodes"]
++    M = {"n1": n1, "n2": n2, "n3": n3}
++    IS_E = ${
++      if isE
++      then "True"
++      else "False"
++    }
++    V = "E" if IS_E else "U"
++    F4 = SITE["floating4"]
++    F6 = SITE["floating6"]
++    VIP6 = SITE["vip6"]
++    C4 = SITE["client4"]
++    C6 = SITE["client6"]
++    STATE = {"holder": "n1", "backends": []}
++    DROPS: dict = {}
++
++
++    def finding(text: str) -> None:
++        for line in str(text).splitlines() or [""]:
++            print(f"FINDING {V} {line[:900]}")
++
++
++    def sh(machine, command: str, limit: int = 20) -> str:
++        _, out = machine.execute(f"timeout {limit} sh -c {shlex.quote(command)} 2>&1")
++        return out.strip()
++
++
++    @contextlib.contextmanager
++    def phase(name: str):
++        with subtest(name):
++            try:
++                yield
++            except Exception as error:  # a probe: record and go on
++                finding(f"{name}: ABORTED: {str(error)[:700]}")
++
++
++    def url(address: str, port: int = 8080, path: str = "/cgi-bin/who") -> str:
++        host = f"[{address}]" if ":" in address else address
++        return f"http://{host}:{port}{path}"
++
++
++    def pods(app: str) -> dict:
++        items = json.loads(n1.succeed(f"{K} get pods -l app={app} -o json"))["items"]
++        return {
++            item["spec"]["nodeName"]: {
++                "name": item["metadata"]["name"],
++                "ips": [entry["ip"] for entry in item["status"].get("podIPs", [])],
++            }
++            for item in items
++            if item["metadata"].get("deletionTimestamp") is None
++        }
++
++
++    def fam(addresses: list, six: bool) -> str:
++        return [address for address in addresses if (":" in address) == six][0]
++
++
++    def agent(node: str) -> str:
++        return n1.succeed(
++            f"{K} -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName={node} -o jsonpath='{{.items[0].metadata.name}}'"
++        ).strip()
++
++
++    def cil(node: str, command: str, limit: int = 30) -> str:
++        return sh(n1, f"{K} -n kube-system exec {agent(node)} -c cilium-agent -- {command}", limit)
++
++
++    def spoof() -> str:
++        return sh(
++            provider,
++            "nft list counters table inet provider | grep -E 'counter|packets' | tr -s ' \n\t' ' '; "
++            "nft list set inet provider dropped4 | grep elements | tr -s ' \t' ' '; "
++            "nft list set inet provider dropped6 | grep elements | tr -s ' \t' ' '",
++        )
++
++
++    def spoof_reset() -> None:
++        provider.succeed(
++            "nft reset counters table inet provider >/dev/null; nft flush set inet provider dropped4; nft flush set inet provider dropped6"
++        )
++
++
++    def trace(tag: str, address: str, machines: list, fire=None) -> None:
++        """Where a packet goes: the links it is seen on and Cilium's drops, per node."""
++        peer = C6 if ":" in address else C4
++        for machine in machines:
++            machine.execute(
++                f"rm -f /tmp/trace.txt /tmp/drops.txt; (timeout 7 tcpdump -ni any -c 60 'host {peer} and (tcp or icmp or icmp6)' > /tmp/trace.txt 2>/dev/null &) ; "
++                + (f"({K} -n kube-system exec {agent(machine.name)} -c cilium-agent -- timeout 7 cilium-dbg monitor > /tmp/drops.txt 2>&1 &) ; " if machine.name in NODES else "")
++                + "true"
++            )
++        client.sleep(2)
++        if fire is None:
++            out = sh(client, f"curl -sS -m 3 -o /dev/null -w '%{{http_code}} exit %{{exitcode}}' '{url(address, 80)}'", 8)
++        else:
++            out = fire()
++        finding(f"{tag} trace to {address}: {out!r}")
++        client.sleep(6)
++        for machine in machines:
++            text = sh(machine, "cut -d' ' -f2- /tmp/trace.txt | sed -E 's/, (options|win|length|ack|seq) [^,]*//g; s/ Flags / /' | awk '{print $1, $2, $3, $4, $5, $6, $7, $8}' | uniq -c | head -16 | tr '\n' ';'")
++            finding(f"{tag} trace on {machine.name}: {text}")
++            if machine.name not in NODES:
++                continue
++            text = sh(machine, f"grep -E 'xx drop|{peer}' /tmp/drops.txt | sed -E 's/ flow 0x[0-9a-f]+//; s/^(xx|->|<-) *//' | cut -c1-230 | uniq -c | head -14 | tr '\n' ';'")
++            finding(f"{tag} Cilium events on {machine.name}: {text}")
++            text = cil(machine.name, f"sh -c 'cilium-dbg bpf nat list | grep -F {peer} | head -4; cilium-dbg bpf ct list global | grep -F {peer} | head -4'").replace("\n", ";")
++            finding(f"{tag} Cilium NAT and CT entries on {machine.name}: {text}")
++            before = DROPS.get(machine.name, {})
++            after = drop_reasons(machine.name)
++            DROPS[machine.name] = after
++            finding(f"{tag} Cilium drop counters on {machine.name} since the last trace: {drop_diff(before, after)}")
++
++
++    def v6_diag(tag: str) -> None:
++        """Probe diagnostics for IPv6 between the client and a node's own address."""
++        one = NODES["n1"]
++        finding(f"{tag} client ping n1: " + sh(client, f"ping -6 -c 2 -W 1 {one['pub6']} | grep -E 'From|from|transmitted' | tr '\n' ';'"))
++        finding(f"{tag} client: " + sh(client, f"ip -6 route get {one['pub6']} | tr '\n' ';'; ip -6 neigh | tr '\n' ';'"))
++        finding(f"{tag} provider: " + sh(provider, f"ip -6 route get {one['pub6']} | tr '\n' ';'; ip -6 route get {VIP6} | tr '\n' ';'; ip -6 neigh | tr '\n' ';'"))
++        finding(f"{tag} n1: " + sh(n1, f"ip -6 route get {C6} from {one['pub6']} | tr '\n' ';'; ip -6 neigh show dev eth1 | tr '\n' ';'; ip -6 addr show dev eth1 | grep inet6 | tr -s ' ' | tr '\n' ';'"))
++        trace(tag, one["pub6"], [provider, n1], lambda: sh(client, f"ping -6 -c 1 -W 1 {one['pub6']} | grep -E 'From|from|transmitted' | tr '\n' ';'"))
++
++
++    def entry(count: int = 12) -> dict:
++        """Requests from the client to the floating addresses: who answered, and the address it saw."""
++        result = {}
++        for label, address, me in [("v4", F4, C4), ("v6", VIP6, C6)]:
++            out = sh(
++                client,
++                f"for i in $(seq {count}); do curl -s -m 2 '{url(address, 80)}' || echo FAIL; done",
++                count * 3 + 10,
++            )
++            lines = [line for line in out.splitlines() if line.strip()]
++            served = sorted({line.split()[0] for line in lines if line != "FAIL"})
++            ok = len([line for line in lines if line != "FAIL"])
++            kept = len([line for line in lines if line != "FAIL" and me in line])
++            result[label] = {"ok": ok, "kept": kept, "served": served}
++        return result
++
++
++    def entry_text(result: dict) -> str:
++        return "; ".join(
++            f"{label}: {value['ok']} answered, client address kept in {value['kept']}, served by {value['served']}"
++            for label, value in result.items()
++        )
++
++
++    def set_backends(names: list) -> None:
++        """Which nodes run a `web` backend (the node label the DaemonSet selects)."""
++        for name in NODES:
++            if name in names:
++                n1.succeed(f"{K} label node {name} probe/web=yes --overwrite")
++            else:
++                n1.succeed(f"{K} label node {name} probe/web- 2>/dev/null || true")
++        n1.wait_until_succeeds(
++            f"test \"$({K} get pods -l app=web --field-selector status.phase=Running -o name | wc -l)\" = {len(names)}", timeout=180
++        )
++        n1.succeed(f"{K} rollout status daemonset/web --timeout=120s")
++        STATE["backends"] = names
++        n1.sleep(5)
++
++
++    def ecmp(holder: str) -> None:
++        """The static stand-in for BGP over the edge tunnels: one next hop per node with a backend."""
++        h = NODES[holder]["index"]
++        hops4, hops6 = [], []
++        for name in STATE["backends"]:
++            k = NODES[name]["index"]
++            if name == holder:
++                hops4.append(f"nexthop via 10.250.{h}.1 dev eo-self")
++                hops6.append(f"nexthop via fd00:250:{h}::2 dev eo-self")
++            else:
++                hops4.append(f"nexthop via 10.250.{h}{k}.1 dev eo-n{k}")
++                hops6.append(f"nexthop via fd00:250:{h}{k}::2 dev eo-n{k}")
++        machine = M[holder]
++        machine.execute(f"ip route del {F4}/32 metric 0 vrf edge; ip -6 route del {F6} metric 1024 vrf edge")
++        if hops4:
++            machine.succeed(f"ip route add {F4}/32 vrf edge {' '.join(hops4)}")
++            machine.succeed(f"ip -6 route add {F6} vrf edge {' '.join(hops6)}")
++
++
++    def reply_tables(holder: str) -> None:
++        """The static stand-in for the entry's anchor: every node's reply table points at the holder."""
++        h = NODES[holder]["index"]
++        for name, machine in M.items():
++            k = NODES[name]["index"]
++            if name != holder:
++                machine.succeed(
++                    f"ip route replace default via 10.250.{h}{k}.0 dev ei-n{h} table 5100 && "
++                    f"ip -6 route replace default via fd00:250:{h}{k}::1 dev ei-n{h} table 5100"
++                )
++            elif IS_E:
++                machine.succeed(
++                    f"ip route replace default via 10.250.{h}.0 dev ei-self table 5100 && "
++                    f"ip -6 route replace default via fd00:250:{h}::1 dev ei-self table 5100"
++                )
++            else:
++                machine.succeed(
++                    f"ip route replace default via {SITE['gateway4']} dev eth1 onlink table 5100 && "
++                    f"ip -6 route replace default via {SITE['gateway6']} dev eth1 table 5100"
++                )
++
++
++    def provider_holder(holder: str) -> None:
++        """The provider routes the floating address and /64 to one node and accepts them from it only."""
++        node = NODES[holder]
++        mac = MAC[holder]["eth1"]
++        provider.succeed(
++            f"ip route replace {F4}/32 via {node['pub4']} dev eth1 onlink && "
++            f"ip -6 route replace {F6} via {node['ll']} dev eth1 && "
++            "nft flush set inet provider hold4 && nft flush set inet provider hold6 && "
++            f"nft add element inet provider hold4 '{{ {mac} . {F4}/32 }}' && "
++            f"nft add element inet provider hold6 '{{ {mac} . {F6} }}'"
++        )
++        STATE["holder"] = holder
++
++
++    def metrics_raw(node: str) -> str:
++        return cil(node, "cilium-dbg metrics list -o json", 30)
++
++
++    def drop_reasons(node: str) -> dict:
++        try:
++            data = json.loads(metrics_raw(node))
++        except Exception:
++            return {}
++        out = {}
++        for item in data:
++            if item.get("name") == "cilium_drop_count_total":
++                labels = item.get("labels", {})
++                key = f"{labels.get('reason')}/{labels.get('direction')}"
++                out[key] = out.get(key, 0) + int(float(item.get("value", 0)))
++        return out
++
++
++    def drop_diff(before: dict, after: dict) -> dict:
++        return {key: after[key] - before.get(key, 0) for key in after if after[key] - before.get(key, 0) > 0}
++
++
++    def tcp(machine, address: str, port: int) -> str:
++        status, _ = machine.execute(f"timeout 3 bash -c '</dev/tcp/{address}/{port}' 2>/dev/null")
++        return "open" if status == 0 else "closed"
++
++
++    def host_matrix() -> str:
++        one = NODES["n1"]
++        rows = [
++            ("client to n1 public IPv4 :22", tcp(client, one["pub4"], 22)),
++            ("client to n1 public IPv4 :10250", tcp(client, one["pub4"], 10250)),
++            ("client to n1 public IPv4 :6443", tcp(client, one["pub4"], 6443)),
++            ("client to n1 public IPv6 :22", tcp(client, one["pub6"], 22)),
++            ("client to n1 public IPv6 :10250", tcp(client, one["pub6"], 10250)),
++            ("provider (no node) to n1 private IPv4 :22", tcp(provider, one["priv4"], 22)),
++            ("provider (no node) to n1 private IPv4 :10250", tcp(provider, one["priv4"], 10250)),
++            ("n2 to n1 private IPv4 :10250", tcp(n2, one["priv4"], 10250)),
++            ("n2 to n1 public IPv6 :10250", tcp(n2, one["pub6"], 10250)),
++        ]
++        return "; ".join(f"{name}={state}" for name, state in rows)
++
++
++    def cluster_health() -> str:
++        ready = sh(n2, f"{K} get nodes --no-headers | tr -s ' ' | cut -d' ' -f1,2 | tr '\n' ';'", 30)
++        etcd = sh(n3, f"{K} get --raw='/readyz?verbose' | grep -E 'etcd|readyz check' | tr '\n' ';'", 30)
++        wg = sh(n1, "now=$(date +%s); wg show all latest-handshakes | while read dev peer at; do echo \"$dev=$((now - at))s\"; done | tr '\n' ' '")
++        return f"nodes: {ready} | readyz: {etcd} | n1 handshake ages: {wg}"
++
++
++    def pod_paths(tag: str) -> None:
++        """Pod to pod across nodes and pod to the internet, both families."""
++        mine = pods("priv")
++        source = mine["n1"]
++        for target_node in ["n2", "n3"]:
++            target = mine[target_node]
++            for six in [False, True]:
++                address = fam(target["ips"], six)
++                own = fam(source["ips"], six)
++                out = sh(n1, f"{K} exec {source['name']} -- wget -q -T 3 -O - '{url(address)}'", 15)
++                family = "IPv6" if six else "IPv4"
++                finding(f"{tag} pod n1 to pod {target_node} {family} ({own} to {address}): answer {out!r}; source kept: {own in out}")
++        for six, target in [(False, C4), (True, C6)]:
++            own = fam(source["ips"], six)
++            out = sh(n1, f"{K} exec {source['name']} -- wget -q -T 3 -O - '{url(target, 8080, '/')}'", 15)
++            family = "IPv6" if six else "IPv4"
++            node_address = NODES["n1"]["pub6" if six else "pub4"]
++            finding(
++                f"{tag} pod n1 to the internet {family}: the client saw {out!r}; "
++                f"the pod's own address: {own in out}; the node's public address: {out.strip().replace('::ffff:', "") == node_address}"
++            )
++
++
++    start_all()
++
++    with subtest("bring-up: the provider, three servers, Cilium"):
++        provider.wait_for_unit("probe-net.service")
++        client.wait_for_unit("probe-net.service")
++        for machine in M.values():
++            machine.wait_for_unit("probe-net.service", timeout=300)
++        MAC = {name: {dev: machine.succeed(f"cat /sys/class/net/{dev}/address").strip() for dev in ["eth1", "eth2"]} for name, machine in M.items()}
++        for name, node in NODES.items():
++            provider.succeed(
++                f"nft add element inet provider pub4 '{{ {MAC[name]['eth1']} . {node['pub4']}/32 }}' && "
++                f"nft add element inet provider pub6 '{{ {MAC[name]['eth1']} . {node['net6']} }}' && "
++                f"nft add element inet provider priv4 '{{ {MAC[name]['eth2']} . {node['priv4']}/32 }}' && "
++                f"nft add element inet provider priv4 '{{ {MAC[name]['eth2']} . {node['block4']} }}'"
++            )
++        provider_holder("n1")
++        n1.wait_for_unit("k3s.service", timeout=600)
++        n1.wait_until_succeeds(f"{K} get node n1", timeout=300)
++        for name in ["n2", "n3"]:
++            M[name].wait_for_unit("k3s.service", timeout=900)
++            n1.wait_until_succeeds(f"{K} get node {name}", timeout=300)
++        for name, node in NODES.items():
++            n1.wait_until_succeeds(f"{K} get node {name} -o jsonpath='{{.spec.podCIDRs}}' | grep {node['block6']} >/dev/null", timeout=300)
++        n1.succeed(f"{K} apply --server-side -f /etc/probe/cilium.yaml")
++        for name in NODES:
++            status, _ = n1.execute(
++                "timeout 420 sh -c 'until test \"$("
++                + f"{K} -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName={name} "
++                + "-o jsonpath=\"{.items[*].status.containerStatuses[*].ready}\")\" = true; do sleep 3; done'"
++            )
++            if status != 0:
++                finding(f"bring-up: the Cilium agent on {name} is NOT ready after 420 s")
++                finding(sh(n1, f"{K} -n kube-system get pods -o wide; {K} -n kube-system logs -l k8s-app=cilium --all-containers --tail=300 | grep -E 'level=(warn|error|fatal)' | tail -25", 60))
++                raise Exception(f"the Cilium agent on {name} did not become ready")
++        n1.wait_until_succeeds(f"{K} -n kube-system rollout status deployment/cilium-operator --timeout=300s", timeout=320)
++        n1.wait_until_succeeds(f"{K} get crd ciliumloadbalancerippools.cilium.io", timeout=120)
++        n1.succeed(f"{K} apply -f /etc/probe/workload.json")
++        n1.wait_until_succeeds(f"{K} rollout status daemonset/priv --timeout=300s", timeout=320)
++        n1.wait_until_succeeds(f"test \"$({K} get pods -l app=priv --field-selector status.phase=Running -o name | wc -l)\" = 3", timeout=180)
++        devices = sh(n1, K + " -n kube-system get cm cilium-config -o jsonpath='{.data.devices}'")
++        finding(f"bring-up: devices={devices!r}")
++        for line in cil("n1", "cilium-dbg status --verbose", 40).splitlines():
++            if any(word in line for word in ["Host firewall", "Routing:", "Masquerading", "KubeProxyReplacement:", "Devices", "Direct Routing", "Attach Mode", "Host Routing"]):
++                finding(f"bring-up n1 status: {line.strip()}")
++        finding("bring-up n1 warnings: " + sh(n1, f"{K} -n kube-system logs {agent('n1')} -c cilium-agent | grep -E 'level=(warn|error)' | cut -c1-260 | tail -8", 40))
++        finding("bring-up nodes: " + sh(n1, f"{K} get nodes -o wide --no-headers | tr -s ' ' | cut -d' ' -f1,2,6,7 | tr '\n' ';'"))
++
++    with phase("Q1: the native site without an entry"):
++        spoof_reset()
++        n1.sleep(10)
++        pod_paths("Q1")
++        finding(f"Q1 the provider's source filter after the pod paths: {spoof()}")
++        v6_diag("Q1 diag")
++        mine = pods("priv")
++        for six, target in [(False, C4), (True, C6)]:
++            trace("Q1 pod to the internet", target, [n1, provider], lambda: sh(n1, f"{K} exec {mine['n1']['name']} -- wget -q -T 3 -O - '{url(target, 8080, '/')}'", 15))
++        finding("Q1 n1 routes: " + sh(n1, "ip route | tr '\n' ';'; ip -6 route | grep -v fe80 | tr '\n' ';'"))
++        finding("Q1 n1 rules: " + sh(n1, "ip rule | tr -s ' \t' ' ' | tr '\n' ';'; ip -6 rule | tr -s ' \t' ' ' | tr '\n' ';'"))
++
++    if not IS_E:
++        with phase("Q2a: variant U, a backend on the holder"):
++            set_backends(["n1"])
++            spoof_reset()
++            result = entry()
++            finding(f"Q2a holder n1, backend on n1 only, uplink a Cilium device, no steering: {entry_text(result)}")
++            finding(f"Q2a the provider's source filter: {spoof()}")
++            # D165, a local entry: only the holder's own backends, no tunnel
++            set_backends(["n1", "n2"])
++            result = entry()
++            finding(f"Q2a (local entry) holder n1, backends on n1 and n2: {entry_text(result)}")
++            provider_holder("n2")
++            result = entry()
++            finding(f"Q2a (local entry) the provider moved the addresses to n2, nothing else changed: {entry_text(result)}")
++            finding(f"Q2a (local entry) the provider's source filter: {spoof()}")
++            provider_holder("n1")
++
++        with phase("Q2b: variant U, backends on other nodes only"):
++            set_backends(["n2", "n3"])
++            before = drop_reasons("n1")
++            result = entry(6)
++            after = drop_reasons("n1")
++            finding(f"Q2b holder n1, backends on n2 and n3 only, no steering: {entry_text(result)}")
++            finding(f"Q2b Cilium drop reasons on the holder during the requests: {drop_diff(before, after)}")
++            trace("Q2b", F4, [n1])
++            trace("Q2b", VIP6, [n1])
++
++        with phase("Q2c1: variant U, policy routing behind Cilium's hook"):
++            for machine in M.values():
++                machine.succeed("/etc/probe/edge-steer && /etc/probe/edge-reply")
++            reply_tables("n1")
++            ecmp("n1")
++            finding("Q2c1 n1 edge table: " + sh(n1, "ip route show vrf edge | tr '\n' ';'; ip -6 route show vrf edge | grep -v fe80 | tr '\n' ';'"))
++            before = drop_reasons("n1")
++            result = entry(6)
++            after = drop_reasons("n1")
++            finding(f"Q2c1 rule 'iif eth1 to <floating> lookup <edge table>', ECMP to n2 and n3, backends on n2 and n3: {entry_text(result)}")
++            finding(f"Q2c1 Cilium drop reasons on the holder: {drop_diff(before, after)}")
++            finding("Q2c1 n1 tunnel counters: " + sh(n1, "wg show all transfer | grep eo- | tr '\t\n' ' ;'"))
++
++        with phase("Q2c2: variant U, an nftables netdev ingress hook on the uplink"):
++            for machine in M.values():
++                machine.succeed(
++                    "ip link add ux-in type veth peer name ux-vrf && ip link set ux-vrf address 02:00:00:00:00:fe master edge && "
++                    "ip link set ux-vrf up && ip link set ux-in up"
++                )
++            n1.succeed(
++                "nft -f - <<'EOF'\n"
++                "table netdev steer {\n"
++                " chain in {\n"
++                "  type filter hook ingress device eth1 priority -500; policy accept;\n"
++                f"  ip daddr {F4} counter ether daddr set 02:00:00:00:00:fe fwd to ux-in\n"
++                f"  ip6 daddr {F6} counter ether daddr set 02:00:00:00:00:fe fwd to ux-in\n"
++                " }\n"
++                "}\n"
++                "EOF"
++            )
++            before = drop_reasons("n1")
++            result = entry(6)
++            after = drop_reasons("n1")
++            finding(f"Q2c2 nftables ingress hook 'fwd to' a veth into the VRF, backends on n2 and n3: {entry_text(result)}")
++            finding("Q2c2 the hook's counters: " + sh(n1, "nft list table netdev steer | grep counter | tr -s ' \t' ' ' | tr '\n' ';'"))
++            finding(f"Q2c2 Cilium drop reasons on the holder: {drop_diff(before, after)}")
++            n1.succeed("nft delete table netdev steer")
++
++        with phase("Q2c3: variant U, an XDP program ahead of Cilium on the uplink"):
++            for name, machine in M.items():
++                index = int(machine.succeed("cat /sys/class/net/ux-in/ifindex").strip())
++                value = " ".join(str((index >> shift) & 255) for shift in [0, 8, 16, 24])
++                machine.succeed(
++                    "bpftool prog load /etc/probe/steer.o /sys/fs/bpf/probe-steer type xdp && "
++                    f"bpftool map update name steer_if key 0 0 0 0 value {value} && "
++                    "bpftool net attach xdpgeneric pinned /sys/fs/bpf/probe-steer dev eth1"
++                )
++            finding("Q2c3 n1 programs on the uplink: " + sh(n1, "bpftool net show dev eth1 | tr '\n' ';'"))
++            spoof_reset()
++            before = drop_reasons("n1")
++            result = entry()
++            after = drop_reasons("n1")
++            finding(f"Q2c3 XDP redirect of the floating addresses to a veth into the VRF, ECMP to n2 and n3: {entry_text(result)}")
++            for label, address in [("v4", F4), ("v6", VIP6)]:
++                if result[label]["ok"] < 12:
++                    trace("Q2c3", address, [n1, n2])
++            finding(f"Q2c3 Cilium drop reasons on the holder: {drop_diff(before, after)}")
++            finding(f"Q2c3 the provider's source filter: {spoof()}")
++            finding("Q2c3 n1 tunnel counters: " + sh(n1, "wg show all transfer | grep eo- | tr '\t\n' ' ;'"))
++            set_backends(["n1", "n2", "n3"])
++            ecmp("n1")
++            result = entry(18)
++            finding(f"Q2c3 the same with a backend on every node (the holder through its self link): {entry_text(result)}")
++            finding(f"Q2c3 the provider's source filter: {spoof()}")
++            finding("Q2c3 is the XDP program still attached after the agent ran on: " + sh(n1, "bpftool net show dev eth1 | grep -c xdp"))
++            pod_paths("Q2c3 (pods beside the entry)")
++    else:
++        with phase("Q3: variant E, the entry with the uplink outside Cilium"):
++            set_backends(["n1", "n2", "n3"])
++            reply_tables("n1")
++            ecmp("n1")
++            finding("Q3 n1 edge table: " + sh(n1, "ip route show vrf edge | tr '\n' ';'; ip -6 route show vrf edge | grep -v fe80 | tr '\n' ';'"))
++            spoof_reset()
++            result = entry(18)
++            finding(f"Q3 holder n1, a backend on every node: {entry_text(result)}")
++            for label, address in [("v4", F4), ("v6", VIP6)]:
++                if result[label]["ok"] < 18:
++                    trace("Q3", address, [n1, n2, provider])
++                    finding("Q3 n2: the reply's route by the entry address: " + sh(n2, f"ip route get {C4} from {F4} iif ei-self 2>&1 | head -1; ip route show table 5100; ip -4 rule | tr -s ' \t' ' ' | tr '\n' ';'"))
++            finding(f"Q3 the provider's source filter: {spoof()}")
++            set_backends(["n2", "n3"])
++            ecmp("n1")
++            result = entry()
++            finding(f"Q3 holder n1, backends on n2 and n3 only: {entry_text(result)}")
++            set_backends(["n1", "n2", "n3"])
++            ecmp("n1")
++            spoof_reset()
++            pod_paths("Q3 (pods on a border)")
++            finding(f"Q3 the provider's source filter after the pod paths: {spoof()}")
++            finding("Q3 n1 conntrack of the IPv4 masquerade: " + sh(n1, f"nft list table inet edgemasq | grep -c masquerade; ip route get {C4} from 10.250.1.1 iif ei-self 2>&1 | head -1"))
++
++    with phase("IPv4 through an edge tunnel: two host settings"):
++        def links(machine) -> str:
++            return sh(
++                machine,
++                "ip -4 neigh show dev ei-self | tr '\n' ';'; "
++                "for l in all default eth1 ei-self eo-self eo-n2 eo-n3 ei-n1 ux-vrf edge; do "
++                "test -e /proc/sys/net/ipv4/conf/$l/rp_filter && echo -n \"$l=$(cat /proc/sys/net/ipv4/conf/$l/rp_filter)/fwd$(cat /proc/sys/net/ipv4/conf/$l/forwarding) \"; done",
++            )
++
++        def neighbours() -> None:
++            for name, machine in M.items():
++                i = NODES[name]["index"]
++                machine.succeed(
++                    f"ip neigh replace 10.250.{i}.0 lladdr $(cat /sys/class/net/eo-self/address) dev ei-self nud permanent && "
++                    f"ip -6 neigh replace fd00:250:{i}::1 lladdr $(cat /sys/class/net/eo-self/address) dev ei-self nud permanent && "
++                    f"ip neigh replace 10.250.{i}.1 lladdr $(cat /sys/class/net/ei-self/address) dev eo-self nud permanent && "
++                    f"ip -6 neigh replace fd00:250:{i}::2 lladdr $(cat /sys/class/net/ei-self/address) dev eo-self nud permanent"
++                )
++
++        def reverse_path() -> None:
++            for machine in M.values():
++                machine.succeed("for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done")
++
++        provider_holder("n1")
++        set_backends(["n1", "n2", "n3"])
++        reply_tables("n1")
++        ecmp("n1")
++        for name, machine in M.items():
++            finding(f"fix: {name} before: self link neighbours and rp_filter: {links(machine)}")
++        finding(f"fix: before, holder n1, a backend on every node: {entry_text(entry(18))}")
++        steps = [("permanent neighbour entries on the self link", neighbours), ("rp_filter 0 on every link", reverse_path)]
++        if not IS_E:
++            steps.reverse()
++            steps.insert(0, ("forwarding 1 on the XDP veth", lambda: [machine.succeed("echo 1 > /proc/sys/net/ipv4/conf/ux-vrf/forwarding") for machine in M.values()]))
++        for label, step in steps:
++            step()
++            n1.sleep(3)
++            result = entry(18)
++            finding(f"fix: after {label}: {entry_text(result)}")
++        if result["v4"]["ok"] < 18:
++            trace("fix", F4, [n1, n2, n3])
++        pod_paths("fix (after both)")
++        mine = pods("priv")
++        trace("fix: pod to the internet", C4, [n1], lambda: sh(n1, f"{K} exec {mine['n1']['name']} -- wget -q -T 3 -O - '{url(C4, 8080, '/')}'", 15))
++        finding("fix: n1 route of a pod's packet: " + sh(n1, f"ip route get {C4} from {fam(mine['n1']['ips'], False)} iif cilium_host 2>&1 | head -1; ip route get {C4} from 10.250.1.1 2>&1 | head -1; nft list table inet edgemasq 2>&1 | grep -E 'masq|packets' | tr -s ' \t' ' '"))
++
++    with phase("Q3/gate: inbound to a pod's public IPv6 address, and one policy"):
++        mine = pods("priv")
++        for name in ["n1", "n2"]:
++            address = fam(mine[name]["ips"], True)
++            out = sh(client, f"curl -s -m 3 '{url(address)}'", 10)
++            finding(f"gate: no policy, client to the pod on {name} at its public IPv6 address {address}: {out!r}")
++        n1.succeed(f"{K} apply -f /etc/probe/gate.json")
++        n1.sleep(15)
++        for name in ["n1", "n2"]:
++            address = fam(mine[name]["ips"], True)
++            out = sh(client, f"curl -s -m 3 -o /dev/null -w '%{{http_code}}' '{url(address)}'", 10)
++            finding(f"gate: with 'ingress from the cluster only', client to the pod on {name} ({address}): http {out!r} (000 = blocked)")
++        pod_paths("gate (with the policy)")
++        out = sh(n2, f"curl -s -m 3 '{url(fam(mine['n1']['ips'], True))}'", 10)
++        finding(f"gate: a node (n2) to the pod on n1, IPv6: {out!r}")
++        out = sh(n2, f"curl -s -m 3 '{url(fam(mine['n1']['ips'], False))}'", 10)
++        finding(f"gate: a node (n2) to the pod on n1, IPv4: {out!r}")
++        result = entry()
++        finding(f"gate: the entry with the policy and 'web' opened for the outside: {entry_text(result)}")
++        finding("gate: policy verdict drops on n1: " + str({key: value for key, value in drop_reasons("n1").items() if "olicy" in key}))
++
++    with phase("Q5: the holder moves from n1 to n2"):
++        provider_holder("n1")
++        set_backends(["n1", "n2", "n3"])
++        reply_tables("n1")
++        ecmp("n1")
++        ecmp("n2")
++        result = entry()
++        finding(f"Q5 before the move, holder n1: {entry_text(result)}")
++        if result["v4"]["ok"] == 0:
++            trace("Q5 before", F4, [n1, n2])
++        if result["v6"]["ok"] == 0:
++            trace("Q5 before", VIP6, [n1, n2, provider])
++            v6_diag("Q5 diag")
++        for label, address in [("v4", F4), ("v6", VIP6)]:
++            client.succeed(
++                f"rm -f /tmp/move-{label}.txt; "
++                f"(timeout 90 sh -c \"for i in \\$(seq 60); do curl -s -m 1 -o /dev/null -w '%{{http_code}}\\n' '{url(address, 80)}'; sleep 0.1; done\" > /tmp/move-{label}.txt 2>/dev/null </dev/null &) ; true"
++            )
++        client.sleep(3)
++        provider_holder("n2")
++        reply_tables("n2")
++        client.sleep(95)
++        for label in ["v4", "v6"]:
++            lines = client.succeed(f"cat /tmp/move-{label}.txt").splitlines()
++            failed = [index for index, line in enumerate(lines) if not line.startswith("200")]
++            finding(f"Q5 {label}: {len(lines)} requests while the provider and the reply tables moved to n2: {len(failed)} failed (request numbers {failed[:20]})")
++        result = entry()
++        finding(f"Q5 after the move, holder n2: {entry_text(result)}")
++        finding(f"Q5 the provider's source filter: {spoof()}")
++        spoof_reset()
++        # control: the provider moved, the reply tables did not follow
++        provider_holder("n1")
++        result = entry(6)
++        finding(f"Q5 control, the provider routes to n1 while the reply tables still point at n2: {entry_text(result)}")
++        finding(f"Q5 control, the provider's source filter: {spoof()}")
++        reply_tables("n1")
++        ecmp("n1")
++        result = entry(6)
++        finding(f"Q5 back on n1: {entry_text(result)}")
++
++    with phase("Q4: Cilium's host firewall"):
++        for line in cil("n1", "cilium-dbg status --verbose", 40).splitlines():
++            if "Host firewall" in line:
++                finding(f"Q4 n1: {line.strip()}")
++        provider_holder("n1")
++        set_backends(["n1", "n2", "n3"])
++        reply_tables("n1")
++        ecmp("n1")
++        finding(f"Q4 no host policy, the entry: {entry_text(entry())}")
++        finding(f"Q4 no host policy: {host_matrix()}")
++        finding(f"Q4 no host policy: {cluster_health()}")
++        host_ids = {}
++        for name in NODES:
++            out = cil(name, "cilium-dbg endpoint list -o json", 40)
++            ids = [item["id"] for item in json.loads(out) if "reserved:host" in item["status"]["labels"]["security-relevant"]]
++            host_ids[name] = ids[0]
++            finding(f"Q4 {name}: audit mode on the host endpoint {ids[0]}: " + cil(name, f"cilium-dbg endpoint config {ids[0]} PolicyAuditMode=Enabled"))
++        n1.succeed(f"{K} apply -f /etc/probe/host-wrong.json")
++        n1.sleep(45)
++        finding("Q4 audit, a WRONG host policy (SSH from the client only): host endpoint on n1: " + sh(n1, f"{K} -n kube-system exec {agent('n1')} -c cilium-agent -- cilium-dbg endpoint list | grep -E 'reserved:host|ENFORCEMENT' | tr -s ' ' | tr '\n' ';'", 30))
++        finding(f"Q4 audit, wrong policy: {host_matrix()}")
++        finding(f"Q4 audit, wrong policy: {cluster_health()}")
++        verdicts = sh(n1, f"{K} -n kube-system exec {agent('n1')} -c cilium-agent -- timeout 8 cilium-dbg monitor -t policy-verdict 2>/dev/null | grep -E 'action (audit|deny|allow)' | sed -E 's/.*action ([a-z]+).*/\\1/' | sort | uniq -c | tr '\n' ';'", 30)
++        finding(f"Q4 audit, wrong policy: policy verdicts on n1 in 8 s: {verdicts}")
++        sample = sh(n1, f"{K} -n kube-system exec {agent('n1')} -c cilium-agent -- timeout 5 cilium-dbg monitor -t policy-verdict 2>/dev/null | grep 'action audit' | head -3", 30)
++        finding(f"Q4 audit, sample verdicts: {sample}")
++        n1.succeed(f"{K} apply -f /etc/probe/host-right.json")
++        n1.sleep(15)
++        verdicts = sh(n1, f"{K} -n kube-system exec {agent('n1')} -c cilium-agent -- timeout 8 cilium-dbg monitor -t policy-verdict 2>/dev/null | grep -E 'action (audit|deny|allow)' | sed -E 's/.*action ([a-z]+).*/\\1/' | sort | uniq -c | tr '\n' ';'", 30)
++        finding(f"Q4 audit, the intended policy (SSH from the client, the cluster): policy verdicts on n1 in 8 s: {verdicts}")
++        sample = sh(n1, f"{K} -n kube-system exec {agent('n1')} -c cilium-agent -- timeout 5 cilium-dbg monitor -t policy-verdict 2>/dev/null | grep 'action audit' | head -4", 30)
++        finding(f"Q4 audit, the intended policy: what would still be dropped: {sample}")
++        for name in NODES:
++            cil(name, f"cilium-dbg endpoint config {host_ids[name]} PolicyAuditMode=Disabled")
++        n1.sleep(75)
++        finding("Q4 enforced: host endpoint on n1: " + sh(n1, f"{K} -n kube-system exec {agent('n1')} -c cilium-agent -- cilium-dbg endpoint list | grep -E 'reserved:host' | tr -s ' ' | tr '\n' ';'", 30))
++        finding(f"Q4 enforced, the intended policy: {host_matrix()}")
++        finding(f"Q4 enforced, the intended policy: {cluster_health()}")
++        result = entry()
++        finding(f"Q4 enforced, the entry: {entry_text(result)}")
++        for label, address in [("v4", F4), ("v6", VIP6)]:
++            if result[label]["ok"] == 0:
++                trace("Q4 enforced", address, [n1, n2])
++        pod_paths("Q4 (enforced)")
++        finding("Q4 enforced: drop reasons on n1 (totals): " + str({key: value for key, value in drop_reasons("n1").items() if "olicy" in key}))
++        finding("Q4 enforced: ping from the client to n1: " + sh(client, f"ping -c 2 -W 1 {NODES['n1']['pub4']} | tail -2 | tr '\n' ';'; ping -6 -c 2 -W 1 {NODES['n1']['pub6']} | tail -2 | tr '\n' ';'"))
++
++    print("NATIVE_BORDER_${
++      if isE
++      then "E"
++      else "U"
++    }_OK")
++  '';
++}

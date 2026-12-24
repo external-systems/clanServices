@@ -1,0 +1,139 @@
+FINDING E bring-up: devices='eth2 ei-+'
+FINDING E bring-up n1 status: KubeProxyReplacement:   True      [eth2   10.0.0.11 fe80::5054:ff:fe12:202 (Direct Routing), ei-self    10.250.1.1 fd00:250:1::2 fe80::b4a8:47ff:fec7:97f5, ei-n2   10.250.21.1 fd00:250:21::2, ei-n3   10.250.31.1 fd00:250:31::2]
+FINDING E bring-up n1 status: Host firewall:          Enabled   [eth2, ei-self, ei-n2, ei-n3]
+FINDING E bring-up n1 status: Routing:                Network: Native   Host: BPF
+FINDING E bring-up n1 status: Attach Mode:            TCX
+FINDING E bring-up n1 status: Masquerading:           BPF       [eth2, ei-self, ei-n2, ei-n3]   10.42.0.0/16 2001:db8::/32 [IPv4: Enabled, IPv6: Disabled]
+FINDING E bring-up n1 status: Devices:              eth2   10.0.0.11 fe80::5054:ff:fe12:202 (Direct Routing), ei-self    10.250.1.1 fd00:250:1::2 fe80::b4a8:47ff:fec7:97f5, ei-n2   10.250.21.1 fd00:250:21::2, ei-n3   10.250.31.1 fd00:250:31::2
+FINDING E bring-up n1 warnings: time=2026-12-24T01:13:34.905349274Z level=warn msg="Initial TLS configuration load failed, certificate files might not yet be available, waiting on fswatcher update to become ready" module=agent.controlplane.hubble config=certloader-server-tls reloadKeypairErr
+FINDING E bring-up nodes: n1 Ready 10.0.0.11 <none>;n2 Ready 10.0.0.12 <none>;n3 Ready 10.0.0.13 <none>;
+[104.14s] (finished: subtest: bring-up: the provider, three servers, Cilium, in 102.76 seconds)
+FINDING E Q1 pod n1 to pod n2 IPv4 (10.42.1.186 to 10.42.2.84): answer 'n2 [::ffff:10.42.1.186]'; source kept: True
+FINDING E Q1 pod n1 to pod n2 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a2:0:1::a3b): answer 'n2 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E Q1 pod n1 to pod n3 IPv4 (10.42.1.186 to 10.42.3.110): answer 'n3 [::ffff:10.42.1.186]'; source kept: True
+FINDING E Q1 pod n1 to pod n3 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a3:0:1::2d15): answer 'n3 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E Q1 pod n1 to the internet IPv4: the client saw 'wget: download timed out\ncommand terminated with exit code 1'; the pod's own address: False; the node's public address: False
+FINDING E Q1 pod n1 to the internet IPv6: the client saw '2001:db8:a1:0:1::4dd1'; the pod's own address: True; the node's public address: False
+FINDING E Q1 the provider's source filter after the pod paths: counter spoof_pub { packets 0 bytes 0 counter spoof_priv { packets 0 bytes 0
+FINDING E Q1 diag client ping n1: 64 bytes from 2001:db8:a1::1: icmp_seq=1 ttl=63 time=0.814 ms;64 bytes from 2001:db8:a1::1: icmp_seq=2 ttl=63 time=1.22 ms;2 packets transmitted, 2 received, 0% packet loss, time 1007ms;
+FINDING E Q1 diag client: 2001:db8:a1::1 from :: via 2001:db8:c::1 dev eth1 src 2001:db8:c::10 metric 10 pref medium;2001:db8:c::1 dev eth1 lladdr 52:54:00:12:03:05 router REACHABLE ;fe80::c1 dev eth1 lladdr 52:54:00:12:03:05 DELAY ;fe80::2 dev eth0 lladdr 52:56:00:00:00:02 router STALE ;fec0::2 dev eth0 lladdr 52:56:00:00:00:02 router STALE ;
+FINDING E Q1 diag provider: 2001:db8:a1::1 from :: via fe80::11 dev eth1 src 2001:db8:c::1 metric 1024 pref medium;2001:db8:f::10 from :: via fe80::11 dev eth1 src 2001:db8:c::1 metric 1024 pref medium;fec0::2 dev eth0 lladdr 52:56:00:00:00:02 router STALE ;fe80::11 dev eth1 lladdr 52:54:00:12:01:02 router REACHABLE ;fe80::12 dev eth1 lladdr 52:54:00:12:01:03 router REACHABLE ;fe80::13 dev eth1 lladdr 52:54:00:12:01:04 router REACHABLE ;2001:db8:c::10 dev eth3 lladdr 52:54:00:12:03:01 REACHABLE ;fe80::c10 dev eth3 lladdr 52:54:00:12:03:01 DELAY ;fe80::2 dev eth0 lladdr 52:56:00:00:00:02 router STALE ;fe80::5054:ff:fe12:202 dev eth2 lladdr 52:54:00:12:02:02 STALE ;fe80::5054:ff:fe12:203 dev eth2 lladdr 52:54:00:12:02:03 STALE ;fe80::5054:ff:fe12:204 dev eth2 lladdr 52:54:00:12:02:04 STALE ;
+FINDING E Q1 diag n1: 2001:db8:c::10 from 2001:db8:a1::1 via fe80::1 dev eth1 src 2001:db8:a1::1 metric 10 pref medium;fe80::12 lladdr 52:54:00:12:01:03 STALE ;fe80::13 lladdr 52:54:00:12:01:04 STALE ;fe80::1 lladdr 52:54:00:12:01:05 router REACHABLE ; inet6 2001:db8:a1::1/64 scope global nodad ; inet6 fe80::11/64 scope link nodad ;
+FINDING E Q1 diag trace to 2001:db8:a1::1: '64 bytes from 2001:db8:a1::1: icmp_seq=1 ttl=63 time=0.985 ms;1 packets transmitted, 1 received, 0% packet loss, time 0ms;'
+FINDING E Q1 diag trace on provider: 1 eth3 In IP6 2001:db8:c::10 > 2001:db8:a1::1: ICMP6, echo;      1 eth1 Out IP6 2001:db8:c::10 > 2001:db8:a1::1: ICMP6, echo;      1 eth1 In IP6 2001:db8:a1::1 > 2001:db8:c::10: ICMP6, echo;      1 eth3 Out IP6 2001:db8:a1::1 > 2001:db8:c::10: ICMP6, echo;      1        ;
+FINDING E Q1 diag trace on n1: 1 eth1 In IP6 2001:db8:c::10 > 2001:db8:a1::1: ICMP6, echo;      1 eth1 Out IP6 2001:db8:a1::1 > 2001:db8:c::10: ICMP6, echo;      1        ;
+FINDING E Q1 diag Cilium events on n1:
+FINDING E Q1 diag Cilium drop counters on n1 since the last trace: {'Stale or unroutable IP/INGRESS': 2}
+FINDING E Q1 pod to the internet trace to 192.0.2.10: 'wget: download timed out\ncommand terminated with exit code 1'
+FINDING E Q1 pod to the internet trace on n1: 1        ;
+FINDING E Q1 pod to the internet Cilium events on n1: 1 network , identity 37424->world-ipv4 state new ifindex ei-self orig-ip 0.0.0.0: 10.42.1.186:34600 -> 192.0.2.10:8080 tcp SYN;
+FINDING E Q1 pod to the internet Cilium drop counters on n1 since the last trace: {}
+FINDING E Q1 pod to the internet trace on provider: 1        ;
+FINDING E Q1 pod to the internet trace to 2001:db8:c::10: '2001:db8:a1:0:1::4dd1'
+FINDING E Q1 pod to the internet trace on n1: 1 ei-self Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [S],sackOK,TS val;      1 eo-self In IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [S],sackOK,TS val;      1 eth1 Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [S],sackOK,TS val;      1 eth1 In IP6 2001:db8:c::10.8080 > 2001:db8:a1:0:1::4dd1.37854: [S.],sackOK,TS val;      1 lxc26a226ab466e Out IP6 2001:db8:c::10.8080 > 2001:db8:a1:0:1::4dd1.37854: [S.],sackOK,TS val;      1 ei-self Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [.],nop,TS val;      1 eo-self In IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [.],nop,TS val;      1 eth1 Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [.],nop,TS val;      1 ei-self Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [P.],nop,TS val;      1 eo-self In IP6 2001:db8:a1:0:1::4dd1.3
+FINDING E Q1 pod to the internet Cilium events on n1: 1 network , identity 37424->world-ipv6 state new ifindex ei-self orig-ip ::: [2001:db8:a1:0:1::4dd1]:37854 -> [2001:db8:c::10]:8080 tcp SYN;      1 endpoint 1070 , identity world-ipv6->37424 state reply ifindex lxc26a226ab466e orig-ip 2001:db8:c::10: [2001:db8:c::10]:8080 -> [2001:db8:a1:0:1::4dd1]:37854 tcp SYN, ACK;      2 network , identity 37424->world-ipv6 state established ifindex ei-self orig-ip ::: [2001:db8:a1:0:1::4dd1]:37854 -> [2001:db8:c::10]:8080 tcp ACK;      1 endpoint 1070 , identity world-ipv6->37424 state reply ifindex lxc26a226ab466e orig-ip 2001:db8:c::10: [2001:db8:c::10]:8080 -> [2001:db8:a1:0:1::4dd1]:37854 tcp ACK;      1 endpoint 1070 , identity world-ipv6->37424 state reply ifindex lxc26a226ab466e orig-ip 2001:db8:c::10: [2001:db8:c::10]:8080 -> [2001:db8:a1:0:1::4dd1]:37854 tcp ACK, FIN;      1 network , identity 374
+FINDING E Q1 pod to the internet Cilium drop counters on n1 since the last trace: {}
+FINDING E Q1 pod to the internet trace on provider: 1 eth1 In IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [S],sackOK,TS val;      1 eth3 Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [S],sackOK,TS val;      1 eth3 In IP6 2001:db8:c::10.8080 > 2001:db8:a1:0:1::4dd1.37854: [S.],sackOK,TS val;      1 eth1 Out IP6 2001:db8:c::10.8080 > 2001:db8:a1:0:1::4dd1.37854: [S.],sackOK,TS val;      1 eth1 In IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [.],nop,TS val;      1 eth3 Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [.],nop,TS val;      1 eth1 In IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [P.],nop,TS val;      1 eth3 Out IP6 2001:db8:a1:0:1::4dd1.37854 > 2001:db8:c::10.8080: [P.],nop,TS val;      1 eth3 In IP6 2001:db8:c::10.8080 > 2001:db8:a1:0:1::4dd1.37854: [.],nop,TS val;      1 eth1 Out IP6 2001:db8:c::10.8080 > 2001:db8:a1:0:1::4dd1.37854
+FINDING E Q1 n1 routes: default via 198.51.100.1 dev eth1 onlink ;10.0.0.0/16 via 10.0.0.1 dev eth2 onlink ;10.0.0.1 dev eth2 scope link ;10.42.0.0/16 via 10.0.0.1 dev eth2 onlink ;10.42.1.0/24 via 10.42.1.106 dev cilium_host proto kernel src 10.42.1.106 ;10.42.1.106 dev cilium_host proto kernel scope link ;10.250.1.0/31 dev ei-self proto kernel scope link src 10.250.1.1 ;10.250.21.0/31 dev ei-n2 proto kernel scope link src 10.250.21.1 ;10.250.31.0/31 dev ei-n3 proto kernel scope link src 10.250.31.1 ;198.51.100.1 dev eth1 scope link ;2001:db8:a1:0:1::5d45 dev cilium_host proto kernel metric 256 pref medium;2001:db8:a1:0:1::/80 dev cilium_host proto kernel src 2001:db8:a1:0:1::5d45 metric 1024 pref medium;2001:db8:a1::/64 dev eth1 proto kernel metric 256 pref medium;fd00:250:1::/126 dev ei-self proto kernel metric 256 pref medium;fd00:250:21::/126 dev ei-n2 proto kernel metric 256 pref medium;fd00
+FINDING E Q1 n1 rules: 0: from all lookup local;1: from all lookup [l3mdev-table];50: from all to 10.250.1.1 iif eth1 lookup 4300;900: from all to 203.0.113.10 iif eth1 lookup 4300;940: from all to 10.0.0.0/8 lookup main;950: from 203.0.113.10 lookup 5100;951: from 10.42.1.0/24 lookup 5000;1000: from all lookup [l3mdev-table];32766: from all lookup main;32767: from all lookup default;0: from all lookup local;1: from all lookup [l3mdev-table];900: from all to 2001:db8:f::/64 iif eth1 lookup 4300;940: from all to fd00::/8 lookup main;950: from 2001:db8:f::/64 lookup 5100;951: from 2001:db8:a1:0:1::/80 lookup 5000;1000: from all lookup [l3mdev-table];32766: from all lookup main;
+[153.84s] (finished: subtest: Q1: the native site without an entry, in 49.71 seconds)
+FINDING E Q3 n1 edge table: default via 198.51.100.1 dev eth1 onlink ;10.250.1.0/31 dev eo-self proto kernel scope link src 10.250.1.0 ;10.250.12.0/31 dev eo-n2 proto kernel scope link src 10.250.12.0 ;10.250.13.0/31 dev eo-n3 proto kernel scope link src 10.250.13.0 ;203.0.113.10 ; nexthop via 10.250.1.1 dev eo-self weight 1 ;   nexthop via 10.250.12.1 dev eo-n2 weight 1 ;    nexthop via 10.250.13.1 dev eo-n3 weight 1 ;2001:db8:f::/64 metric 1024 pref medium;    nexthop via fd00:250:1::2 dev eo-self weight 1 ;        nexthop via fd00:250:12::2 dev eo-n2 weight 1 ; nexthop via fd00:250:13::2 dev eo-n3 weight 1 ;unreachable 2001:db8:f::/64 dev lo metric 4000 pref medium;anycast fd00:250:1:: dev eo-self proto kernel metric 0 pref medium;fd00:250:1::/126 dev eo-self proto kernel metric 256 pref medium;anycast fd00:250:12:: dev eo-n2 proto kernel metric 0 pref medium;fd00:250:12::/126 dev eo-n2 proto kernel metric 25
+FINDING E Q3 holder n1, a backend on every node: v4: 1 answered, client address kept in 1, served by ['n1']; v6: 18 answered, client address kept in 18, served by ['n1', 'n2', 'n3']
+FINDING E Q3 trace to 203.0.113.10: 'curl: (28) Connection timed out after 3001 milliseconds\n000 exit 28'
+FINDING E Q3 trace on n1: 1 eth1 In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eo-self Out IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 ei-self In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eth1 In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eo-self Out IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 ei-self In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eth1 In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eo-self Out IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 ei-self In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1        ;
+FINDING E Q3 Cilium events on n1: 1 endpoint 622 , identity world-ipv4->57614 state new ifindex lxcfad6766fa350 orig-ip 192.0.2.10: 192.0.2.10:48676 -> 10.42.1.3:8080 tcp SYN;      1 network , identity 57614->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.42.1.3:8080 -> 192.0.2.10:48676 tcp SYN, ACK;
+FINDING E Q3 Cilium drop counters on n1 since the last trace: {'Invalid source ip/EGRESS': 1}
+FINDING E Q3 trace on n2: 1        ;
+FINDING E Q3 Cilium events on n2: 1 network , identity 57614->world-ipv4 state reply ifindex ei-self orig-ip 0.0.0.0: 10.42.2.48:8080 -> 192.0.2.10:49690 tcp SYN, ACK;
+FINDING E Q3 Cilium drop counters on n2 since the last trace: {'Invalid source ip/EGRESS': 1, 'Stale or unroutable IP/INGRESS': 2}
+FINDING E Q3 trace on provider: 1 eth3 In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eth1 Out IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eth3 In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eth1 Out IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eth3 In IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1 eth1 Out IP 192.0.2.10.48676 > 203.0.113.10.80: [S],sackOK,TS val;      1        ;
+FINDING E Q3 n2: the reply's route by the entry address: 192.0.2.10 from 203.0.113.10 via 10.250.12.0 dev ei-n1 table 5100
+FINDING E default via 10.250.12.0 dev ei-n1
+FINDING E 0: from all lookup local;1: from all lookup [l3mdev-table];50: from all to 10.250.2.1 iif eth1 lookup 4300;900: from all to 203.0.113.10 iif eth1 lookup 4300;940: from all to 10.0.0.0/8 lookup main;950: from 203.0.113.10 lookup 5100;951: from 10.42.2.0/24 lookup 5000;1000: from all lookup [l3mdev-table];32766: from all lookup main;32767: from all lookup default;
+FINDING E Q3 the provider's source filter: counter spoof_pub { packets 0 bytes 0 counter spoof_priv { packets 0 bytes 0
+FINDING E Q3 holder n1, backends on n2 and n3 only: v4: 0 answered, client address kept in 0, served by []; v6: 12 answered, client address kept in 12, served by ['n2', 'n3']
+FINDING E Q3 (pods on a border) pod n1 to pod n2 IPv4 (10.42.1.186 to 10.42.2.84): answer 'n2 [::ffff:10.42.1.186]'; source kept: True
+FINDING E Q3 (pods on a border) pod n1 to pod n2 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a2:0:1::a3b): answer 'n2 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E Q3 (pods on a border) pod n1 to pod n3 IPv4 (10.42.1.186 to 10.42.3.110): answer 'n3 [::ffff:10.42.1.186]'; source kept: True
+FINDING E Q3 (pods on a border) pod n1 to pod n3 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a3:0:1::2d15): answer 'n3 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E Q3 (pods on a border) pod n1 to the internet IPv4: the client saw 'wget: download timed out\ncommand terminated with exit code 1'; the pod's own address: False; the node's public address: False
+FINDING E Q3 (pods on a border) pod n1 to the internet IPv6: the client saw '2001:db8:a1:0:1::4dd1'; the pod's own address: True; the node's public address: False
+FINDING E Q3 the provider's source filter after the pod paths: counter spoof_pub { packets 0 bytes 0 counter spoof_priv { packets 0 bytes 0
+FINDING E Q3 n1 conntrack of the IPv4 masquerade: 1
+FINDING E RTNETLINK answers: Invalid argument
+[255.47s] (finished: subtest: Q3: variant E, the entry with the uplink outside Cilium, in 101.63 seconds)
+FINDING E fix: n1 before: self link neighbours and rp_filter: 10.250.1.0 FAILED ;all=0/fwd1 default=0/fwd1 eth1=2/fwd1 ei-self=2/fwd1 eo-self=2/fwd1 eo-n2=2/fwd1 eo-n3=2/fwd1 edge=2/fwd1
+FINDING E fix: n2 before: self link neighbours and rp_filter: 10.250.2.0 FAILED ;all=0/fwd1 default=0/fwd1 eth1=2/fwd1 ei-self=2/fwd1 eo-self=2/fwd1 eo-n3=2/fwd1 ei-n1=2/fwd1 edge=2/fwd1
+FINDING E fix: n3 before: self link neighbours and rp_filter: 10.250.3.0 FAILED ;all=0/fwd1 default=0/fwd1 eth1=2/fwd1 ei-self=2/fwd1 eo-self=2/fwd1 eo-n2=2/fwd1 ei-n1=2/fwd1 edge=2/fwd1
+FINDING E fix: before, holder n1, a backend on every node: v4: 0 answered, client address kept in 0, served by []; v6: 18 answered, client address kept in 18, served by ['n1', 'n2', 'n3']
+FINDING E fix: after permanent neighbour entries on the self link: v4: 18 answered, client address kept in 18, served by ['n1', 'n2', 'n3']; v6: 18 answered, client address kept in 18, served by ['n1', 'n2', 'n3']
+FINDING E fix: after rp_filter 0 on every link: v4: 18 answered, client address kept in 18, served by ['n1', 'n2', 'n3']; v6: 18 answered, client address kept in 18, served by ['n1', 'n2', 'n3']
+FINDING E fix (after both) pod n1 to pod n2 IPv4 (10.42.1.186 to 10.42.2.84): answer 'n2 [::ffff:10.42.1.186]'; source kept: True
+FINDING E fix (after both) pod n1 to pod n2 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a2:0:1::a3b): answer 'n2 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E fix (after both) pod n1 to pod n3 IPv4 (10.42.1.186 to 10.42.3.110): answer 'n3 [::ffff:10.42.1.186]'; source kept: True
+FINDING E fix (after both) pod n1 to pod n3 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a3:0:1::2d15): answer 'n3 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E fix (after both) pod n1 to the internet IPv4: the client saw 'wget: download timed out\ncommand terminated with exit code 1'; the pod's own address: False; the node's public address: False
+FINDING E fix (after both) pod n1 to the internet IPv6: the client saw '2001:db8:a1:0:1::4dd1'; the pod's own address: True; the node's public address: False
+FINDING E fix: pod to the internet trace to 192.0.2.10: 'wget: download timed out\ncommand terminated with exit code 1'
+FINDING E fix: pod to the internet trace on n1: 1 ei-self Out IP 10.250.1.1.52794 > 192.0.2.10.8080: [S],sackOK,TS val;      1 eo-self In IP 10.250.1.1.52794 > 192.0.2.10.8080: [S],sackOK,TS val;      1 ei-self Out IP 10.250.1.1.52794 > 192.0.2.10.8080: [S],sackOK,TS val;      1 eo-self In IP 10.250.1.1.52794 > 192.0.2.10.8080: [S],sackOK,TS val;      1 ei-self Out IP 10.250.1.1.52794 > 192.0.2.10.8080: [S],sackOK,TS val;      1 eo-self In IP 10.250.1.1.52794 > 192.0.2.10.8080: [S],sackOK,TS val;      1        ;
+FINDING E fix: pod to the internet Cilium events on n1: 1 network , identity 37424->world-ipv4 state new ifindex ei-self orig-ip 0.0.0.0: 10.42.1.186:52794 -> 192.0.2.10:8080 tcp SYN;
+FINDING E fix: pod to the internet Cilium drop counters on n1 since the last trace: {'Invalid source ip/EGRESS': 1}
+FINDING E fix: n1 route of a pod's packet: 192.0.2.10 from 10.42.1.186 via 10.250.1.0 dev ei-self table 5000
+FINDING E 192.0.2.10 from 10.250.1.1 via 198.51.100.1 dev eth1 uid 0
+FINDING E table inet edgemasq {
+FINDING E  oifname "eth1" ip saddr 10.250.1.1 masquerade
+[326.07s] (finished: subtest: IPv4 through an edge tunnel: two host settings, in 70.59 seconds)
+FINDING E gate: no policy, client to the pod on n1 at its public IPv6 address 2001:db8:a1:0:1::4dd1: 'n1 [2001:db8:c::10]'
+FINDING E gate: no policy, client to the pod on n2 at its public IPv6 address 2001:db8:a2:0:1::a3b: 'n2 [2001:db8:c::10]'
+FINDING E gate: with 'ingress from the cluster only', client to the pod on n1 (2001:db8:a1:0:1::4dd1): http '000' (000 = blocked)
+FINDING E gate: with 'ingress from the cluster only', client to the pod on n2 (2001:db8:a2:0:1::a3b): http '000' (000 = blocked)
+FINDING E gate (with the policy) pod n1 to pod n2 IPv4 (10.42.1.186 to 10.42.2.84): answer 'n2 [::ffff:10.42.1.186]'; source kept: True
+FINDING E gate (with the policy) pod n1 to pod n2 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a2:0:1::a3b): answer 'n2 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E gate (with the policy) pod n1 to pod n3 IPv4 (10.42.1.186 to 10.42.3.110): answer 'n3 [::ffff:10.42.1.186]'; source kept: True
+FINDING E gate (with the policy) pod n1 to pod n3 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a3:0:1::2d15): answer 'n3 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E gate (with the policy) pod n1 to the internet IPv4: the client saw 'wget: download timed out\ncommand terminated with exit code 1'; the pod's own address: False; the node's public address: False
+FINDING E gate (with the policy) pod n1 to the internet IPv6: the client saw '2001:db8:a1:0:1::4dd1'; the pod's own address: True; the node's public address: False
+FINDING E gate: a node (n2) to the pod on n1, IPv6: 'n1 [2001:db8:a2::1]'
+FINDING E gate: a node (n2) to the pod on n1, IPv4: 'n1 [::ffff:10.0.0.12]'
+FINDING E gate: the entry with the policy and 'web' opened for the outside: v4: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']; v6: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']
+FINDING E gate: policy verdict drops on n1: {'Policy denied/INGRESS': 3}
+[354.56s] (finished: subtest: Q3/gate: inbound to a pod's public IPv6 address, and one policy, in 28.50 seconds)
+FINDING E Q5 before the move, holder n1: v4: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']; v6: 12 answered, client address kept in 12, served by ['n1', 'n3']
+FINDING E Q5 v4: 60 requests while the provider and the reply tables moved to n2: 1 failed (request numbers [20])
+FINDING E Q5 v6: 60 requests while the provider and the reply tables moved to n2: 0 failed (request numbers [])
+FINDING E Q5 after the move, holder n2: v4: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']; v6: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']
+FINDING E Q5 the provider's source filter: counter spoof_pub { packets 1 bytes 60 counter spoof_priv { packets 0 bytes 0  elements = { 203.0.113.10 }
+FINDING E Q5 control, the provider routes to n1 while the reply tables still point at n2: v4: 0 answered, client address kept in 0, served by []; v6: 0 answered, client address kept in 0, served by []
+FINDING E Q5 control, the provider's source filter: counter spoof_pub { packets 60 bytes 4120 counter spoof_priv { packets 0 bytes 0  elements = { 203.0.113.10 }
+FINDING E  elements = { 2001:db8:f::10 }
+FINDING E Q5 back on n1: v4: 6 answered, client address kept in 6, served by ['n1', 'n2']; v6: 6 answered, client address kept in 6, served by ['n2', 'n3']
+[486.02s] (finished: subtest: Q5: the holder moves from n1 to n2, in 131.45 seconds)
+FINDING E Q4 n1: Host firewall:          Enabled   [eth2, ei-self, ei-n2, ei-n3]
+FINDING E Q4 no host policy, the entry: v4: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']; v6: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']
+FINDING E Q4 no host policy: client to n1 public IPv4 :22=open; client to n1 public IPv4 :10250=open; client to n1 public IPv4 :6443=open; client to n1 public IPv6 :22=open; client to n1 public IPv6 :10250=open; provider (no node) to n1 private IPv4 :22=open; provider (no node) to n1 private IPv4 :10250=open; n2 to n1 private IPv4 :10250=open; n2 to n1 public IPv6 :10250=open
+FINDING E Q4 no host policy: nodes: n1 Ready;n2 Ready;n3 Ready; | readyz: [+]etcd ok;[+]etcd-readiness ok;readyz check passed; | n1 handshake ages: eo-n2=105s ei-n2=97s eo-n3=105s ei-n3=116s
+FINDING E Q4 n1: audit mode on the host endpoint 3099: Endpoint 3099 configuration updated successfully
+FINDING E Q4 n2: audit mode on the host endpoint 751: Endpoint 751 configuration updated successfully
+FINDING E Q4 n3: audit mode on the host endpoint 2003: Endpoint 2003 configuration updated successfully
+FINDING E Q4 audit, a WRONG host policy (SSH from the client only): host endpoint on n1: ENFORCEMENT ENFORCEMENT ; reserved:host ;
+FINDING E Q4 audit, wrong policy: client to n1 public IPv4 :22=open; client to n1 public IPv4 :10250=open; client to n1 public IPv4 :6443=open; client to n1 public IPv6 :22=open; client to n1 public IPv6 :10250=open; provider (no node) to n1 private IPv4 :22=open; provider (no node) to n1 private IPv4 :10250=open; n2 to n1 private IPv4 :10250=open; n2 to n1 public IPv6 :10250=open
+FINDING E Q4 audit, wrong policy: nodes: n1 Ready;n2 Ready;n3 Ready; | readyz: [+]etcd ok;[+]etcd-readiness ok;readyz check passed; | n1 handshake ages: eo-n2=27s ei-n2=26s eo-n3=24s ei-n3=47s
+FINDING E Q4 audit, wrong policy: policy verdicts on n1 in 8 s: 4 audit;
+FINDING E Q4 audit, sample verdicts: Policy verdict log: flow 0x0 local EP ID 3099, remote ID kube-apiserver, proto 6, ingress, action audit, auth: disabled, match none, 10.0.0.13:59204 -> 10.0.0.11:2380 tcp SYN
+FINDING E Policy verdict log: flow 0x0 local EP ID 3099, remote ID kube-apiserver, proto 6, ingress, action audit, auth: disabled, match none, 10.0.0.12:33690 -> 10.0.0.11:2380 tcp SYN
+FINDING E Q4 audit, the intended policy (SSH from the client, the cluster): policy verdicts on n1 in 8 s: 4 allow;
+FINDING E Q4 audit, the intended policy: what would still be dropped:
+FINDING E Q4 enforced: host endpoint on n1: reserved:host ;
+FINDING E Q4 enforced, the intended policy: client to n1 public IPv4 :22=open; client to n1 public IPv4 :10250=open; client to n1 public IPv4 :6443=open; client to n1 public IPv6 :22=open; client to n1 public IPv6 :10250=open; provider (no node) to n1 private IPv4 :22=closed; provider (no node) to n1 private IPv4 :10250=closed; n2 to n1 private IPv4 :10250=open; n2 to n1 public IPv6 :10250=open
+FINDING E Q4 enforced, the intended policy: nodes: n1 Ready;n2 Ready;n3 Ready; | readyz: [+]etcd ok;[+]etcd-readiness ok;readyz check passed; | n1 handshake ages: eo-n2=34s ei-n2=33s eo-n3=31s ei-n3=54s
+FINDING E Q4 enforced, the entry: v4: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']; v6: 12 answered, client address kept in 12, served by ['n1', 'n2', 'n3']
+FINDING E Q4 (enforced) pod n1 to pod n2 IPv4 (10.42.1.186 to 10.42.2.84): answer 'n2 [::ffff:10.42.1.186]'; source kept: True
+FINDING E Q4 (enforced) pod n1 to pod n2 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a2:0:1::a3b): answer 'n2 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E Q4 (enforced) pod n1 to pod n3 IPv4 (10.42.1.186 to 10.42.3.110): answer 'n3 [::ffff:10.42.1.186]'; source kept: True
+FINDING E Q4 (enforced) pod n1 to pod n3 IPv6 (2001:db8:a1:0:1::4dd1 to 2001:db8:a3:0:1::2d15): answer 'n3 [2001:db8:a1:0:1::4dd1]'; source kept: True
+FINDING E Q4 (enforced) pod n1 to the internet IPv4: the client saw 'wget: download timed out\ncommand terminated with exit code 1'; the pod's own address: False; the node's public address: False
+FINDING E Q4 (enforced) pod n1 to the internet IPv6: the client saw '2001:db8:a1:0:1::4dd1'; the pod's own address: True; the node's public address: False
+FINDING E Q4 enforced: drop reasons on n1 (totals): {'Policy denied/INGRESS': 9}
+FINDING E Q4 enforced: ping from the client to n1: 2 packets transmitted, 2 received, 0% packet loss, time 1001ms;rtt min/avg/max/mdev = 1.100/1.171/1.243/0.071 ms;2 packets transmitted, 2 received, 0% packet loss, time 1001ms;rtt min/avg/max/mdev = 1.029/1.158/1.288/0.129 ms;
+[686.68s] (finished: subtest: Q4: Cilium's host firewall, in 200.66 seconds)
+NATIVE_BORDER_E_OK
