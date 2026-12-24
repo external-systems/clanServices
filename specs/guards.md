@@ -80,6 +80,7 @@ Who declares what:
 | --- | --- | --- |
 | k3s, rke2 | `pods` (`cilium*`, `lxc*`), `fabric`, `outside` (the Cilium devices that are no fabric link) | pods to pods, pods to fabric, fabric to pods, pods to outside |
 | routed-fabric | `fabric` | fabric to fabric on a spine only. A leaf declares none: it gives no transit (DP-F2) |
+| site, on a gateway (`specs/site.md` §5) | `site-node` (the node link), `site-links` (the links to other sites) | the node link to the links and back. Its own table `inet site-<instance>` then admits only this site's machines and pods toward the linked sites', and the reverse |
 | router | `zones`, `wan`, `fabricZones` | zones to zones, zones to wan, wan to zones; a `fabric = true` zone to and from any link |
 
 So a kube node never routes between two outside links, and a spine that

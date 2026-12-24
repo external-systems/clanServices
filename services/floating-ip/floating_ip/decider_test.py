@@ -422,6 +422,28 @@ def case_health_local():
     result("local-entry-asks-no-frr", nopath[0] and not failed[0], f"no path, drained {nopath}; dead gateway {failed}")
 
 
+def case_health_gateway_only():
+    """specs/site.md §5: an instance that moves only a site's gateway has
+    no entry (`entry_kind` "none"): no FRR is asked, a Ready node is
+    healthy. The control: the same probes with an entry are unhealthy."""
+    none = Probes(paths=0, drained=True, kind="none").healthy()
+    ecmp = Probes(paths=0, drained=True, kind="ecmp").healthy()
+    result("gateway-only-instance-asks-no-frr", none[0] and not ecmp[0], f"none {none}; ecmp {ecmp}")
+
+
+def case_action_lists():
+    """An action is one command or a list of commands (the entry's anchor
+    and a site's links): each runs in order, and the first failure is
+    the answer. The control: one command, as before."""
+    system = decider.System(dict(CFG, hold=[["true"], ["true"]], stage=[["true"], ["false"], ["true"]], release=["true"]))
+    both = system.anchor("hold")
+    failed = system.anchor("stage")
+    single = system.anchor("release")
+    empty = decider.System(dict(CFG, hold=[])).anchor("hold")
+    ok = both[0] == 0 and failed[0] != 0 and single[0] == 0 and empty[0] == 0
+    result("actions-run-every-command-and-stop-at-a-failure", ok, f"both {both}; one fails {failed}; single {single}; none {empty}")
+
+
 def fenced_reads(hours):
     """A holder that loses the cluster: its provider reads per hour."""
     world, d = make({"addresses": ["203.0.113.10"]})
@@ -584,6 +606,8 @@ def main():
         case_health,
         case_health_control,
         case_health_local,
+        case_health_gateway_only,
+        case_action_lists,
         case_fenced_backoff,
         case_fenced_backoff_control,
         case_budget,

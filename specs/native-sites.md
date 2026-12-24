@@ -169,6 +169,11 @@ writes both blocks**, the allocator is off.
 
 ### 5.1 The gateway
 
+As built (`specs/site.md` §5, D180): the link is the `site` service's
+own, without eBGP, BFD or `routed-fabric`; the holder is the gateway
+that routes into the link, a standby is silent. The proposal below is
+kept as it was accepted.
+
 - WireGuard links run between the edge nodes of different sites, one
   link per pair, over public IPv6. eBGP and BFD run on each link.
 - Only the holder announces its site's ranges. A standby announces with

@@ -82,6 +82,40 @@ of their own.
 `edge-entry-public-pool` keeps the entry and the cluster's public pool
 equal.
 
+## The gateway of a cloud site
+
+An instance may also move the gateway of a `site` of kind `hcloud`
+(`gateway = "<site instance>"`), with an entry or alone. Its candidates
+are the site's gateways. The holder of the Lease holds the site's links
+to other sites, and the provider's routes for those sites' ranges point
+at it:
+
+```nix
+gw = {
+  module = { name = "floating-ip"; input = "clanServices"; };
+  roles.candidate = {
+    settings = {
+      gateway = "cloud";
+      provider.command = ["/run/current-system/sw/bin/my-provider"];
+    };
+    machines = {
+      alpha.settings.target = "alpha";
+      beta.settings.target = "beta";
+    };
+  };
+};
+```
+
+- The ranges are moved like addresses: the provider program is asked
+  `holder <range>` and `move <range> <target>`, where a range is a
+  CIDR and the move is a route of the site's private network to that
+  server. The service reads the ranges from the site; none is written
+  here.
+- Only a `provider.command` knows routes today. With `hcloud` or
+  `hrobot` and a `gateway` the evaluation stops with a message.
+- Without an `entry` the holder's health is its node being Ready.
+- The design is `specs/site.md` §5.
+
 ## Not provable in VMs
 
 The real API calls. Run `floating-ip-hcloud check` and one move on real

@@ -67,10 +67,13 @@
       )
       exports
     );
+    # a machine may hold two roles of its transport (a site's `node`
+    # and `gateway`): one of them exports the transport
+    withTransport = builtins.filter (value: (value.node_transport or null) != null) matches;
   in
-    if matches == [] || (builtins.head matches).node_transport or null == null
+    if withTransport == []
     then null
-    else builtins.head matches;
+    else builtins.head withTransport;
 
   # Reduce a machine's node_transport export to the validated generic
   # profile. No provider-specific export is consulted (D58).
@@ -405,6 +408,16 @@
     # The ranges of the site whose senders the provider vouches for
     # (`network4` of an `hcloud` site): a node address inside them is
     # reached by a pod with the pod's own address, on purpose.
+    # specs/site.md §5: what the site's gateway links the cluster to.
+    # The machines and the IPv4 pod ranges of the linked sites (a pod
+    # keeps its own address toward both; the pods are the mesh peers of
+    # D132), and the links themselves, by member.
+    siteFactsOf = field: lib.unique (lib.concatMap (facts: lib.optionals (facts != null && facts.site != null) (field facts.site)) (lib.attrValues allTransportFacts));
+    siteRemote = {
+      nodes = siteFactsOf (site: site.remote.nodes or []);
+      pods = siteFactsOf (site: site.remote.pods or []);
+    };
+    siteGatewayLinks = siteFactsOf (site: site.gatewayLinks or []);
     siteInsideRanges = lib.optionals nodeWritesBlocks (
       lib.unique (lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts))
     );
@@ -568,6 +581,7 @@
         mesh = {
           inherit
             (settings.mesh)
+            group
             peers
             maxConnectedClusters
             ;
@@ -749,7 +763,13 @@
         if ownTransport != null
         then ownTransport.directRoutingDevice
         else null;
-      publicLinks = lib.optionals (nodeWritesBlocks && nodeLink != null) (lib.subtractLists [nodeLink] transportInterfaces);
+      # this machine's links to other sites (a gateway): no public link
+      ownGatewayLinks =
+        if ownTransport != null && ownTransport.site != null
+        then ownTransport.site.gatewayLinks or []
+        else [];
+      remoteSources = siteRemote.nodes ++ siteRemote.pods;
+      publicLinks = lib.optionals (nodeWritesBlocks && nodeLink != null) (lib.subtractLists ([nodeLink] ++ ownGatewayLinks) transportInterfaces);
       matrixLinks =
         if nodeWritesBlocks && nodeLink != null
         then {
@@ -867,19 +887,26 @@
           deny = [];
           allow = {};
         }
+        # A sender of a linked site (specs/site.md §5) is true only
+        # where the gateway hands it on: never on the public card of a
+        # cloud node, and on a LAN's node link only for a machine that
+        # is not the gateway itself (the gateway takes them from its
+        # link). On a LAN the filter cannot tell the gateway from a
+        # forger: the stated limit of §6.1.
         else if nodeWritesBlocks
         then {
           links = publicLinks;
-          deny = lib.optional ((ownTransport.site.prefix6 or null) != null) ownTransport.site.prefix6;
+          deny = lib.optional ((ownTransport.site.prefix6 or null) != null) ownTransport.site.prefix6 ++ remoteSources;
           allow = lib.genAttrs publicLinks (_: lib.filter (prefix: prefix != null) (map (facts: facts.site.prefix6 or null) otherFacts));
         }
         else {
           links = [nodeLink];
-          deny = [];
+          deny = remoteSources;
           allow.${nodeLink} =
             lib.concatMap (facts: lib.optional (facts.ipv4 != null) "${facts.ipv4}/32" ++ lib.optional (facts.ipv6 != null) "${facts.ipv6}/128") otherFacts
             ++ podSources.v4
-            ++ podSources.v6;
+            ++ podSources.v6
+            ++ lib.optionals (ownGatewayLinks == []) remoteSources;
         };
 
       isInit = initMember != null && machine.name == initMember.machineName;
@@ -922,8 +949,11 @@
           # it is a transport link (the public one of an `hcloud`
           # node), and it is steered into the edge VRF instead
           # (specs/edge-ecmp.md §4 item 1, D173).
+          # Not a gateway's link to another site either: the kernel
+          # forwards there, judged by the site's own table
+          # (specs/site.md §5). Its MTU still counts (`mtu` below).
           interfaces = lib.unique (
-            lib.subtractLists edgeUplinks (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
+            lib.subtractLists (edgeUplinks ++ siteGatewayLinks) (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
             ++ extraDevices
           );
           directRoutingDevice =
@@ -969,7 +999,10 @@
         members = builtins.attrNames allMembers;
       };
       guardPolicies = kube.render.mkGuardPolicies {
-        inherit manifestLabels offLimits adminSources;
+        inherit manifestLabels offLimits;
+        # D132: the pods of the linked sites' clusters (the mesh peers)
+        # reach a pod as the cluster's own do; their machines do not
+        adminSources = adminSources ++ siteRemote.pods;
         hostEndpoints = builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints;
       };
 
@@ -1072,6 +1105,9 @@
             ciliumProfile.ipv6NativeRoutingCIDR
           ]
           ++ lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts)
+          # D152: a pod crosses to a linked site with its own address
+          ++ siteRemote.nodes
+          ++ siteRemote.pods
           ++ map (vip: "${vip}/32") meshResolved.peerVips
         );
         inherit (ciliumLib) ipMasqConfigMap;
@@ -1545,6 +1581,14 @@
               {
                 assertion = (settings.network.site != null) != (settings.network.fabric != null);
                 message = "${name}/${instanceName}: a cluster names a site or a fabric, exactly one (specs/site.md §7): network.site is ${builtins.toJSON settings.network.site}, network.fabric is ${builtins.toJSON settings.network.fabric}";
+              }
+            ]
+            # D166: the mesh group is a site cluster's; a fabric is its
+            # own group (D54)
+            ++ [
+              {
+                assertion = settings.mesh.group == null || settings.network.site != null;
+                message = "${name}/${instanceName}: mesh.group '${toString settings.mesh.group}' is set on a cluster of a fabric: there the mesh group is the fabric itself (network.fabric, D54). Only a cluster on a site names its group (specs/site.md §5, D166)";
               }
             ]
             # specs/site.md §4.2, §7: the blocks the nodes of an `hcloud`

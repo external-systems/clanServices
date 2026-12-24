@@ -239,6 +239,24 @@ in {
     # D60 normalized ClusterMesh settings (replaces the old flat meshPeers
     # knob — breaking, no migration shims).
     mesh = {
+      # D166: a cluster on a site names its mesh group itself.
+      group = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[a-z0-9]([-a-z0-9]*[a-z0-9])?");
+        default = null;
+        example = "prod";
+        description = ''
+          The mesh group of a cluster on a site (`network.site`, D166):
+          the sites whose clusters name the same group are linked by
+          their gateways, IPv4 only (specs/site.md §5). Each such site
+          needs a machine with the site's role `gateway`. The pods of
+          the group's other clusters reach this cluster's pods as its
+          own do, and its machines and pods keep their own addresses
+          toward them. null: the cluster is linked to no other site.
+          On a fabric the group is the fabric (`network.fabric`, D54):
+          setting this there is an evaluation error. Cilium ClusterMesh
+          between the clusters of a group on sites is not built.
+        '';
+      };
       # D54: full peering within one fabric instance is the default (null);
       # an explicit list names selective peers (symmetric, non-transitive;
       # fleet-asserted).

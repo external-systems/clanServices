@@ -103,6 +103,7 @@ in rec {
       fabric_origin = 1;
       edge = 1;
       floating_ip = 1;
+      site_gateway = 1;
       host_service = 1;
     };
     wrongVersions = lib.concatLists (

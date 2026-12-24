@@ -26,12 +26,13 @@
           kube_cluster = ../../../lib/kube-cluster/kube-cluster-interface.nix;
           router = ../../router/router-interface.nix;
           fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
+          floating_ip = ../../floating-ip/floating-ip-interface.nix;
         };
       imports = [kube.fleetChecksModule];
       modules = {
         site = module;
         fake-transport = ../../../tests/fake-transport.nix;
-        inherit (self.clan.modules) netif k3s edge;
+        inherit (self.clan.modules) netif k3s edge floating-ip;
       };
       machines = machineConfigs;
       inherit inventory;
@@ -401,6 +402,123 @@
   localAlpha = configOf cloudLocal "alpha";
   localObjects = builtins.fromJSON localAlpha.clan.kubeClusters.k3s.bundleJson;
   localCilium = (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null localObjects).data;
+
+  # --- §5: two sites, linked by their gateways -------------------------
+  # `home`: a LAN with alpha (node and gateway), the cluster `k3s`
+  # (cilium.id 2: pods 10.3.0.0/16, Services 10.4.0.0/16).
+  # `cloud`: beta and gamma on a provider's network 10.0.0.0/15, both
+  # gateways, the cluster `kube` (cilium.id 1: pods 10.1.0.0/16,
+  # Services 10.2.0.0/16). The `floating-ip` instance `gw` names the
+  # cloud site's holder.
+  homeEndpoint = "2001:db8:c::20";
+  linkTo = peer: "sg-${builtins.substring 0 8 (builtins.hashString "sha256" peer)}";
+  linked = {
+    group ? "lab",
+    homeGroup ? group,
+    homeGateway ? {endpoint = homeEndpoint;},
+    homeGateways ? ["alpha"],
+    homeHosts ? [],
+    cloudNetwork4 ? "10.0.0.0/15",
+    # the site `home` as a second cloud site, on a network of its own
+    homeIsCloud ? false,
+    cloudGateway ? {},
+    cloudGateways ? ["beta" "gamma"],
+    mover ? {
+      gateway = "cloud";
+      provider.command = ["/run/current-system/sw/bin/provider-routes"];
+    },
+  }: let
+    linkedCloudSettings = cloudSettings // {network4 = cloudNetwork4;};
+    homeSettings =
+      if homeIsCloud
+      then cloudSettings // {network4 = "10.2.0.0/15";}
+      else siteSettings;
+  in
+    mkEvaled {
+      instances =
+        {
+          lan = lanOf (lib.optional (!homeIsCloud) "alpha" ++ homeHosts);
+          net = cloudNetOf (["beta" "gamma"] ++ lib.optional homeIsCloud "alpha");
+          home = {
+            module.name = "site";
+            module.input = "self";
+            roles =
+              {
+                node = {
+                  settings = homeSettings;
+                  machines.alpha = {};
+                };
+                gateway = {
+                  settings = homeSettings // homeGateway;
+                  machines = lib.genAttrs homeGateways (_: {});
+                };
+              }
+              // lib.optionalAttrs (homeHosts != []) {
+                host = {
+                  settings = siteSettings;
+                  machines = lib.genAttrs homeHosts (_: {});
+                };
+              };
+          };
+          cloud = {
+            module.name = "site";
+            module.input = "self";
+            roles = {
+              node = {
+                settings = linkedCloudSettings;
+                machines = lib.genAttrs ["beta" "gamma"] (_: {});
+              };
+              gateway = {
+                settings = linkedCloudSettings // cloudGateway;
+                machines = lib.genAttrs cloudGateways (_: {});
+              };
+            };
+          };
+          k3s = cluster {
+            network.site = "home";
+            agents = [];
+            id = 2;
+            extra.mesh.group = homeGroup;
+          };
+          kube = cluster {
+            network.site = "cloud";
+            server = "beta";
+            agents = ["gamma"];
+            extra.mesh.group = group;
+          };
+        }
+        // lib.optionalAttrs (mover != null) {
+          gw = {
+            module.name = "floating-ip";
+            module.input = "self";
+            roles.candidate = {
+              settings = mover;
+              machines = lib.genAttrs cloudGateways (name: {settings.target = name;});
+            };
+          };
+        };
+    };
+  twoSites = linked {};
+  gatewayOf = evaled: instanceName: machineName:
+    (clanLib.getExport {
+        serviceName = "site";
+        inherit instanceName machineName;
+        roleName = "gateway";
+      }
+      evaled.config.exports).site_gateway;
+  siteTransport = evaled: instanceName: machineName:
+    (clanLib.getExport {
+        serviceName = "site";
+        inherit instanceName machineName;
+        roleName = "node";
+      }
+      evaled.config.exports).node_transport;
+  linkedAlpha = configOf twoSites "alpha";
+  linkedBeta = configOf twoSites "beta";
+  # a fixture key: what the other site's gateways hold in public
+  keyOf = name: lib.trim (builtins.readFile (../../k3s/tests/fixtures/vars/shared + "/site-gateway-${name}-key/publickey/value"));
+  bundleOf = config: instance: builtins.fromJSON config.clan.kubeClusters.${instance}.bundleJson;
+  dataOf = objects: name: (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == name) null objects).data;
 in {
   # --- §10 step 5: `edge` on an `hcloud` site, the entry kind `ecmp` ---
 
@@ -614,6 +732,12 @@ in {
         kind = "lan";
         role = "node";
         prefix6 = null;
+        # no gateway, no linked site (§5)
+        gatewayLinks = [];
+        remote = {
+          nodes = [];
+          pods = [];
+        };
       };
     };
   };
@@ -709,17 +833,427 @@ in {
     expected = true;
   };
 
-  # --- what is not built yet stops the evaluation ---------------------
+  # --- §5, §8: the gateway and its export ------------------------------
 
-  test_gatewayNotBuilt = {
-    expr = failed (configOf (mkEvaled {
-        instances = {
-          lan = lanOf ["alpha"];
-          home = lib.recursiveUpdate (site {nodes = ["alpha"];}) {roles.gateway.machines.alpha.settings = siteSettings;};
+  # what a gateway tells the other site: where it is dialled, what its
+  # site owns, IPv4 only
+  test_gatewayExports = {
+    expr = {
+      home = gatewayOf twoSites "home" "alpha";
+      cloud = gatewayOf twoSites "cloud" "beta";
+    };
+    expected = {
+      home = {
+        schemaVersion = 1;
+        kind = "lan";
+        group = "lab";
+        address = "192.168.10.11";
+        endpoint = homeEndpoint;
+        ports.cloud = 51820;
+        linkMtu = 1420;
+        routes = ["192.168.10.0/24" "10.3.0.0/16"];
+        nodes = ["192.168.10.11/32"];
+        pods = ["10.3.0.0/16"];
+        services = ["10.4.0.0/16"];
+      };
+      cloud = {
+        schemaVersion = 1;
+        kind = "hcloud";
+        group = "lab";
+        address = "10.0.0.12";
+        # no 'endpoint' set: the machine's public IPv6 address
+        endpoint = "2001:db8:12::1";
+        ports.home = 51820;
+        linkMtu = 1420;
+        # the pod range lies inside the network
+        routes = ["10.0.0.0/15"];
+        nodes = ["10.0.0.12/32" "10.0.0.13/32"];
+        pods = ["10.1.0.0/16"];
+        services = ["10.2.0.0/16"];
+      };
+    };
+  };
+
+  # the link is a datapath interface of the gateway with its own MTU,
+  # named as a gateway link; every machine of the site learns the other
+  # site's machines and pods
+  test_gatewayTransport = {
+    expr = let
+      alpha = siteTransport twoSites "home" "alpha";
+      beta = siteTransport twoSites "cloud" "beta";
+    in {
+      alpha = {
+        inherit (alpha) interfaces;
+        inherit (alpha.site) gatewayLinks remote;
+      };
+      beta = {
+        inherit (beta) interfaces;
+        inherit (beta.site) gatewayLinks remote;
+      };
+    };
+    expected = {
+      alpha = {
+        interfaces = {
+          eth1.mtu = 1500;
+          ${linkTo "cloud"}.mtu = 1420;
+        };
+        gatewayLinks = [(linkTo "cloud")];
+        remote = {
+          nodes = ["10.0.0.12/32" "10.0.0.13/32"];
+          pods = ["10.1.0.0/16"];
+        };
+      };
+      beta = {
+        interfaces = {
+          eth1.mtu = 1500;
+          eth2.mtu = 1450;
+          ${linkTo "home"}.mtu = 1420;
+        };
+        gatewayLinks = [(linkTo "home")];
+        remote = {
+          nodes = ["192.168.10.11/32"];
+          pods = ["10.3.0.0/16"];
+        };
+      };
+    };
+  };
+
+  # the WireGuard link: the other site is the one peer, its machines and
+  # pods are the allowed addresses and nothing of IPv6 is; the one
+  # gateway of a LAN waits for the cloud site's holder, which dials it
+  test_gatewayLinks = {
+    expr = let
+      home = linkedAlpha.networking.ifstate.settings.interfaces.${linkTo "cloud"};
+      cloud = linkedBeta.networking.ifstate.settings.interfaces.${linkTo "home"};
+      peerOf = link: key: removeAttrs link.wireguard.peers.${key} ["preshared_key"];
+    in {
+      home = {
+        inherit (home) link;
+        port = home.wireguard.listen_port;
+        peers = builtins.attrNames home.wireguard.peers;
+        peer = peerOf home (keyOf "cloud");
+      };
+      cloud = {
+        inherit (cloud) link;
+        port = cloud.wireguard.listen_port;
+        peers = builtins.attrNames cloud.wireguard.peers;
+        peer = peerOf cloud (keyOf "home");
+      };
+      open = {
+        home = lib.elem 51820 linkedAlpha.networking.firewall.allowedUDPPorts;
+        cloud = lib.elem 51820 linkedBeta.networking.firewall.allowedUDPPorts;
+      };
+      # one key per site, shared by its gateways
+      generators = builtins.filter (lib.hasPrefix "site-gateway") (builtins.attrNames linkedBeta.clan.core.vars.generators);
+      shared = linkedBeta.clan.core.vars.generators.site-gateway-cloud-key.share;
+      forwards = {
+        home = linkedAlpha.clanServices.guards.forwarding.ipv4;
+        cloud = linkedBeta.clanServices.guards.forwarding.ipv4;
+      };
+    };
+    expected = {
+      home = {
+        link = {
+          kind = "wireguard";
+          state = "up";
+          mtu = 1420;
+        };
+        port = 51820;
+        peers = [(keyOf "cloud")];
+        peer.allowedips = ["10.0.0.12/32" "10.0.0.13/32" "10.1.0.0/16"];
+      };
+      cloud = {
+        link = {
+          kind = "wireguard";
+          state = "up";
+          mtu = 1420;
+        };
+        port = 51820;
+        peers = [(keyOf "home")];
+        peer = {
+          allowedips = ["192.168.10.11/32" "10.3.0.0/16"];
+          endpoint = "[${homeEndpoint}]:51820";
+        };
+      };
+      open = {
+        home = true;
+        cloud = true;
+      };
+      generators = ["site-gateway-cloud-key" "site-gateway-psk-cloud-home"];
+      shared = true;
+      forwards = {
+        home = true;
+        cloud = true;
+      };
+    };
+  };
+
+  # the routes to the other site (D170): a LAN gateway routes into its
+  # link for good; every cloud machine sends them to the provider's
+  # gateway, and the holder's own routes are the decider's
+  test_gatewayRoutes = {
+    expr = let
+      remoteOf = config: ranges: builtins.filter (route: lib.elem route.to ranges) config.networking.ifstate.settings.routing.routes;
+    in {
+      home = remoteOf linkedAlpha ["10.0.0.0/15"];
+      cloud = remoteOf linkedBeta ["192.168.10.0/24" "10.3.0.0/16"];
+      hook = {
+        inherit (linkedBeta.clanServices.siteGateway.cloud) routes;
+        ignored = linkedBeta.clanServices.networking.owners.site-gateway.routes;
+      };
+      # a LAN gateway has nothing a decider moves
+      homeHook = linkedAlpha.clanServices.siteGateway;
+      lease =
+        (clanLib.getExport {
+            serviceName = "floating-ip";
+            instanceName = "gw";
+            roleName = "candidate";
+            machineName = "beta";
+          }
+          twoSites.config.exports).floating_ip;
+    };
+    expected = {
+      home = [
+        {
+          to = "10.0.0.0/15";
+          dev = linkTo "cloud";
+          src = "192.168.10.11";
+        }
+      ];
+      cloud = [
+        {
+          to = "192.168.10.0/24";
+          via = "10.0.0.1";
+          dev = "eth2";
+          onlink = true;
+          preference = 100;
+        }
+        {
+          to = "10.3.0.0/16";
+          via = "10.0.0.1";
+          dev = "eth2";
+          onlink = true;
+          preference = 100;
+        }
+      ];
+      hook = {
+        routes = ["192.168.10.0/24" "10.3.0.0/16"];
+        ignored = [{proto = 201;}];
+      };
+      homeHook = {};
+      lease = {
+        schemaVersion = 1;
+        lease = "floating-ip-gw";
+        candidates = ["beta" "gamma"];
+        gateway = "cloud";
+      };
+    };
+  };
+
+  # the cluster's side: the link is no Cilium device and its MTU counts;
+  # a pod keeps its address toward the other site; the other cluster's
+  # pods reach a pod, its machines do not; the other site's senders are
+  # true only where the gateway hands them on
+  test_gatewayCluster = {
+    expr = let
+      home = dataOf (bundleOf linkedAlpha "k3s") "cilium-config";
+      cloud = dataOf (bundleOf linkedBeta "kube") "cilium-config";
+      masq = config: instance: (builtins.fromJSON (dataOf (bundleOf config instance) "ip-masq-agent").config).nonMasqueradeCIDRs;
+      guard = lib.findFirst (o: o.kind == "CiliumClusterwideNetworkPolicy" && o.metadata.name == "clan-outside-to-pods") null (bundleOf linkedAlpha "k3s");
+    in {
+      devices = {
+        home = home.devices;
+        cloud = cloud.devices;
+      };
+      mtu = {
+        home = home.mtu;
+        cloud = cloud.mtu;
+      };
+      masquerade = {
+        home = lib.all (range: lib.elem range (masq linkedAlpha "k3s")) ["10.0.0.12/32" "10.0.0.13/32" "10.1.0.0/16"];
+        cloud = lib.all (range: lib.elem range (masq linkedBeta "kube")) ["192.168.10.11/32" "10.3.0.0/16"];
+      };
+      podGuard = {
+        pods = lib.hasInfix "10.1.0.0/16" (builtins.toJSON guard);
+        machines = lib.hasInfix "10.0.0.12/32" (builtins.toJSON guard);
+      };
+      filter = {
+        # the LAN gateway takes the other site from its link only
+        home = {
+          denied = lib.all (range: lib.elem range linkedAlpha.clanServices.guards.sourceFilter.deny) ["10.0.0.12/32" "10.1.0.0/16"];
+          allowed = lib.elem "10.1.0.0/16" (linkedAlpha.clanServices.guards.sourceFilter.allow.eth1 or []);
+        };
+        # never on a cloud node's public card
+        cloud = {
+          inherit (linkedBeta.clanServices.guards.sourceFilter) links;
+          denied = lib.all (range: lib.elem range linkedBeta.clanServices.guards.sourceFilter.deny) ["192.168.10.11/32" "10.3.0.0/16"];
+        };
+      };
+      tables = {
+        home = lib.elem "inet site-home" linkedAlpha.clanServices.guards.tables;
+        cloud = lib.elem "inet site-cloud" linkedBeta.clanServices.guards.tables;
+      };
+    };
+    expected = {
+      devices = {
+        home = "eth1";
+        cloud = "eth1 eth2";
+      };
+      # 16 under the link's 1420
+      mtu = {
+        home = "1404";
+        cloud = "1404";
+      };
+      masquerade = {
+        home = true;
+        cloud = true;
+      };
+      podGuard = {
+        pods = true;
+        machines = false;
+      };
+      filter = {
+        home = {
+          denied = true;
+          allowed = false;
+        };
+        cloud = {
+          links = ["eth1"];
+          denied = true;
+        };
+      };
+      tables = {
+        home = true;
+        cloud = true;
+      };
+    };
+  };
+
+  # the clean pair raises nothing
+  test_gatewayClean = (import ../../../tests/config-clean.nix {inherit lib;}) (map (configOf twoSites) ["alpha" "beta" "gamma"]);
+
+  # clusters that name no mesh group are linked to nobody: a gateway
+  # then holds no link, and nothing is asked of it
+  test_gatewayWithoutGroup = {
+    expr = let
+      evaled = linked {
+        group = null;
+        mover = null;
+      };
+    in {
+      links = (siteTransport evaled "cloud" "beta").site.gatewayLinks;
+      clean = ((import ../../../tests/config-clean.nix {inherit lib;}) [(configOf evaled "alpha") (configOf evaled "beta")]).expr;
+      wireguard = builtins.filter (lib.hasPrefix "sg-") (builtins.attrNames ((configOf evaled "alpha").networking.ifstate.settings.interfaces or {}));
+    };
+    expected = {
+      links = [];
+      clean = [];
+      wireguard = [];
+    };
+  };
+
+  # --- §7: what stops the evaluation of linked sites -------------------
+
+  test_gatewayMissing = {
+    expr = failed (configOf (linked {homeGateways = [];}) "alpha") "no machine of this site holds the role `gateway`";
+    expected = true;
+  };
+
+  test_gatewayTwoOnLan = {
+    expr = failed (configOf (linked {
+        homeGateways = ["alpha" "mon"];
+        homeHosts = ["mon"];
+      })
+      "alpha") "a `lan` site has one gateway";
+    expected = true;
+  };
+
+  # the cloud site's holder dials: the LAN gateway needs an address
+  test_gatewayNoEndpoint = {
+    expr = let
+      evaled = linked {homeGateway = {};};
+    in {
+      home = failed (configOf evaled "alpha") "this `lan` site's gateway has no 'endpoint'";
+      cloud = failed (configOf evaled "beta") "has no 'endpoint': the holder of this cloud site dials it";
+    };
+    expected = {
+      home = true;
+      cloud = true;
+    };
+  };
+
+  test_gatewayEndpointIsAName = {
+    expr = failed (configOf (linked {homeGateway.endpoint = "gateway.example.org";}) "alpha") "is no IP literal";
+    expected = true;
+  };
+
+  # D163: the holder of a cloud site is the one a Lease names
+  test_gatewayCloudWithoutLease = {
+    expr = failed (configOf (linked {mover = null;}) "beta") "no `floating-ip` instance names it in 'gateway'";
+    expected = true;
+  };
+
+  # each holder of two cloud sites moves, and neither knows where the
+  # other is: not built
+  test_gatewayTwoCloudSites = {
+    expr = failed (configOf (linked {
+        homeIsCloud = true;
+        homeGateway = {};
+      })
+      "beta") "are both of kind `hcloud`";
+    expected = true;
+  };
+
+  # a built-in provider moves addresses, no routes (step 7)
+  test_gatewayBuiltInProvider = {
+    expr = failed (configOf (linked {mover = {gateway = "cloud";};}) "beta") "moves addresses and no routes yet";
+    expected = true;
+  };
+
+  # a candidate that is no gateway of the site it names
+  test_gatewayCandidateIsNoGateway = {
+    expr = failed (configOf (linked {
+        mover = {
+          gateway = "elsewhere";
+          provider.command = ["/run/current-system/sw/bin/provider-routes"];
         };
       })
-      "alpha") "the role `gateway`, which is not built yet";
+      "beta") "is no gateway of a `site` instance of that name";
     expected = true;
+  };
+
+  # the cloud site's network holds the other cluster's pod range: a
+  # packet would have two homes
+  test_gatewayRangesOverlap = {
+    expr = failed (configOf (linked {cloudNetwork4 = "10.0.0.0/14";}) "alpha") "ranges of linked sites overlap";
+    expected = true;
+  };
+
+  # a gateway is a machine of the site
+  test_gatewayIsNoMember = {
+    expr = failed (configOf (linked {
+        homeGateways = ["alpha" "mon"];
+      })
+      "mon") "neither `node` nor `host`";
+    expected = true;
+  };
+
+  # the other site does not name the group: no link, and the site that
+  # does has nobody to link to
+  test_gatewayOneSidedGroup = {
+    expr = let
+      evaled = linked {
+        homeGroup = null;
+        mover = null;
+      };
+    in {
+      home = (siteTransport evaled "home" "alpha").site.gatewayLinks;
+      cloud = (siteTransport evaled "cloud" "beta").site.gatewayLinks;
+    };
+    expected = {
+      home = [];
+      cloud = [];
+    };
   };
 
   # --- §4.1: the export of an `hcloud` site ----------------------------
@@ -746,6 +1280,12 @@ in {
         kind = "hcloud";
         role = "node";
         prefix6 = "2001:db8:11::/64";
+        # no gateway, no linked site (§5)
+        gatewayLinks = [];
+        remote = {
+          nodes = [];
+          pods = [];
+        };
       };
     };
   };
