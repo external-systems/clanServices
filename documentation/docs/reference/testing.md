@@ -205,6 +205,19 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 
 ## Current suites
 
+- **TopoLVM** (`specs/topolvm.md`, [TopoLVM volumes](../guides/topolvm.md)):
+  two suites of one body, one per scoring kind (D175), each on four
+  nodes: the server without a device class, two with a volume group
+  and a thin pool, one whose volume group is missing.
+  `k3s-topolvm` (`K3S_TOPOLVM_OK`, scoring `capacity`): `lvmd` as a host
+  unit, a thick volume on its node, placement and refusal by capacity,
+  scoring by the scheduler's `StorageCapacityScoring` gate, online
+  expansion, thin over-provisioning up to the ratio, a snapshot
+  restored and a clone, an `lvmd` restart and a node reboot, deletion.
+  `k3s-topolvm-extender` (`K3S_TOPOLVM_EXTENDER_OK`, scoring
+  `extender`): the TopoLVM scheduler, the pod webhook and its
+  certificate from the clan vars CA; no cert-manager.
+
 - **A cluster on a site** (`specs/site.md`, [site](../services/site.md)):
   the two cluster suites without a fabric.
   `k3s-native-lan` (`K3S_NATIVE_LAN_OK`): three nodes and a machine

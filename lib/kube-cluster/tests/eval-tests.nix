@@ -4027,4 +4027,402 @@ in {
       words = [true true true];
     };
   };
+
+  # specs/topolvm.md §5: the evaluation checks, one row each, and the
+  # clean cluster that fires none.
+  test_topolvmChecks = let
+    classes = {
+      ssd = {
+        volumeGroup = "vg0";
+        default = true;
+      };
+      thin = {
+        volumeGroup = "vg0";
+        type = "thin";
+        thinPool = "pool0";
+        overprovisionRatio = 2;
+      };
+    };
+    settingsOf = topolvm: evalSettings {storage.topolvm = {enable = true;} // topolvm;};
+    member = machineName: nodeDeviceClasses: {
+      inherit machineName;
+      role = "server";
+      settings = {inherit nodeDeviceClasses;};
+    };
+    members = [(member "alpha" ["ssd" "thin"]) (member "beta" [])];
+    failed = args:
+      map (item: item.message) (builtins.filter (item: !item.assertion) (kube.topolvm.assertions ({
+          prefix = "k3s/test";
+          settings = settingsOf {deviceClasses = classes;};
+          roleMembers = members;
+          support = {
+            schedulerKubeconfig = "/scheduler.kubeconfig";
+            snapshotController = true;
+          };
+          minor = "1.36";
+          minorSupported = true;
+        }
+        // args)));
+    fires = needle: args: let
+      messages = failed args;
+    in
+      builtins.length messages == 1 && lib.hasInfix needle (builtins.head messages);
+    withClasses = change: {settings = settingsOf {deviceClasses = lib.recursiveUpdate classes change;};};
+  in {
+    expr = {
+      clean = failed {};
+      extenderClean = failed {
+        settings = settingsOf {
+          deviceClasses = classes;
+          scoring = "extender";
+          snapshots = true;
+        };
+      };
+      off = failed {
+        settings = evalSettings {};
+        roleMembers = [(member "alpha" [])];
+      };
+      unknownClass = fires "names a device class the cluster does not declare" {roleMembers = [(member "alpha" ["ssd" "nvme"])];};
+      noDefault = fires "exactly one device class is the default" (withClasses {ssd.default = false;});
+      twoDefaults = fires "exactly one device class is the default" (withClasses {thin.default = true;});
+      thinWithoutPool = fires "names its thin pool" (withClasses {
+        thin = {
+          volumeGroup = "vg1";
+          thinPool = null;
+        };
+      });
+      ratioBelowOne = fires "overprovisionRatio of 1 or more" (withClasses {thin.overprovisionRatio = 0.5;});
+      extenderWithoutConfig = fires "needs a scheduler configuration file" {
+        settings = settingsOf {
+          deviceClasses = classes;
+          scoring = "extender";
+        };
+        support = {
+          schedulerKubeconfig = null;
+          snapshotController = true;
+        };
+      };
+      noNode = fires "no machine has a device class" {roleMembers = [(member "alpha" [])];};
+      minor = fires "not a minor org-pkgs lists for TopoLVM" {
+        minor = "1.37";
+        minorSupported = false;
+      };
+      # more than §5 names
+      distroNotBuilt = fires "built and proven on k3s only" {support = null;};
+      snapshotsNeedThin = fires "snapshots needs a thin device class" {
+        settings = settingsOf {
+          deviceClasses = {inherit (classes) ssd;};
+          snapshots = true;
+        };
+        roleMembers = [(member "alpha" ["ssd"])];
+      };
+      twoDefaultStorageClasses = fires "at most one StorageClass is the cluster's default" (withClasses {
+        ssd.storageClass.default = true;
+        thin.storageClass.default = true;
+      });
+      sharedPool = fires "cannot share one volume group and thin pool" (withClasses {
+        other = {
+          volumeGroup = "vg0";
+          type = "thin";
+          thinPool = "pool0";
+          overprovisionRatio = 1;
+        };
+      });
+      classWithoutTopolvm = fires "storage.topolvm.enable is false" {
+        settings = evalSettings {};
+        roleMembers = [(member "alpha" ["ssd"])];
+      };
+      # the pkgs matrix itself: the default minor is listed, 1.37 is not
+      pkgsListsDefault = inputs.org-pkgs.lib.versions.supports "topolvm" inputs.org-pkgs.lib.versions.defaultMinor;
+      pkgsRefuses137 = inputs.org-pkgs.lib.versions.supports "topolvm" "1.37";
+    };
+    expected = {
+      clean = [];
+      extenderClean = [];
+      off = [];
+      unknownClass = true;
+      noDefault = true;
+      twoDefaults = true;
+      thinWithoutPool = true;
+      ratioBelowOne = true;
+      extenderWithoutConfig = true;
+      noNode = true;
+      minor = true;
+      distroNotBuilt = true;
+      snapshotsNeedThin = true;
+      twoDefaultStorageClasses = true;
+      sharedPool = true;
+      classWithoutTopolvm = true;
+      pkgsListsDefault = true;
+      pkgsRefuses137 = false;
+    };
+  };
+
+  # specs/topolvm.md §4.2: the host's lvmd.yaml and the scheduler's flags.
+  test_topolvmHost = let
+    settings = evalSettings {
+      storage.topolvm = {
+        enable = true;
+        deviceClasses = {
+          ssd = {
+            volumeGroup = "vg0";
+            default = true;
+            spareGb = 2;
+          };
+          thin = {
+            volumeGroup = "vg1";
+            type = "thin";
+            thinPool = "pool0";
+            overprovisionRatio = 3;
+          };
+        };
+      };
+    };
+    lvmd = names:
+      kube.topolvm.lvmdConfig {
+        inherit settings names;
+        socket = "/run/topolvm/lvmd.sock";
+        lvm = "/bin/lvm";
+      };
+    args = scoring: minor:
+      kube.topolvm.schedulerArgs {
+        settings = lib.recursiveUpdate settings {storage.topolvm = {inherit scoring;};};
+        inherit minor;
+        gate = inputs.org-pkgs.lib.topolvm.storageCapacityScoringGate;
+        configFile = "/scheduler.yaml";
+      };
+    config = kube.topolvm.schedulerConfig {
+      inherit (inputs.org-pkgs.lib.topolvm.scheduler) extender;
+      kubeconfig = "/scheduler.kubeconfig";
+    };
+  in {
+    expr = {
+      both = lvmd ["ssd" "thin"];
+      # a machine without the cluster's default class has no default
+      thinOnly = map (class: class ? default) (lvmd ["thin"]).device-classes;
+      gate = args "capacity" "1.36";
+      gateIsDefault = args "capacity" "1.37";
+      extender = args "extender" "1.36";
+      schedulerConfig = {
+        inherit (config) apiVersion kind clientConnection;
+        extenders = map (extender: {inherit (extender) urlPrefix filterVerb prioritizeVerb;}) config.extenders;
+      };
+    };
+    expected = {
+      both = {
+        socket-name = "/run/topolvm/lvmd.sock";
+        lvm-command-prefix = ["/bin/lvm"];
+        device-classes = [
+          {
+            name = "ssd";
+            volume-group = "vg0";
+            default = true;
+            spare-gb = 2;
+          }
+          {
+            name = "thin";
+            volume-group = "vg1";
+            type = "thin";
+            thin-pool = {
+              name = "pool0";
+              overprovision-ratio = 3;
+            };
+          }
+        ];
+      };
+      thinOnly = [false];
+      gate = ["feature-gates=StorageCapacityScoring=true"];
+      gateIsDefault = [];
+      extender = ["config=/scheduler.yaml"];
+      schedulerConfig = {
+        apiVersion = "kubescheduler.config.k8s.io/v1";
+        kind = "KubeSchedulerConfiguration";
+        clientConnection.kubeconfig = "/scheduler.kubeconfig";
+        extenders = [
+          {
+            urlPrefix = "http://127.0.0.1:9251";
+            filterVerb = "predicate";
+            prioritizeVerb = "prioritize";
+          }
+        ];
+      };
+    };
+  };
+
+  # specs/topolvm.md §4.2: what the bundle takes, per choice.
+  test_topolvmObjects = let
+    settingsOf = topolvm:
+      evalSettings {
+        storage.topolvm =
+          {
+            enable = true;
+            deviceClasses = {
+              ssd = {
+                volumeGroup = "vg0";
+                default = true;
+                storageClass.default = true;
+              };
+              thin = {
+                volumeGroup = "vg0";
+                type = "thin";
+                thinPool = "pool0";
+                overprovisionRatio = 2;
+                storageClass = {
+                  fsType = "ext4";
+                  reclaimPolicy = "Retain";
+                };
+              };
+            };
+          }
+          // topolvm;
+      };
+    labels = kube.render.mkManifestLabels {
+      instanceName = "test";
+      component = "topolvm";
+    };
+    objectsOf = topolvm: extra:
+      kube.topolvm.objects ({
+          orgLib = inputs.org-pkgs.lib;
+          settings = settingsOf topolvm;
+          nodeNames = ["alpha" "beta"];
+          inherit labels;
+          snapshotController = true;
+          webhookSecretName = "topolvm-mutatingwebhook";
+          inherit (kube.render) normalizeDoc;
+        }
+        // extra);
+    plain = objectsOf {} {};
+    extender = objectsOf {scoring = "extender";} {caBundle = "Q0E=";};
+    snapshots = objectsOf {snapshots = true;} {};
+    snapshotsOwnController = objectsOf {snapshots = true;} {snapshotController = false;};
+    find = objects: kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objects;
+    has = objects: kind: name: find objects kind name != null;
+    kinds = objects: lib.unique (map (o: o.kind) objects);
+    containers = objects: kind: name: map (c: c.name) (find objects kind name).spec.template.spec.containers;
+    classes = lib.listToAttrs (map (o: lib.nameValuePair o.metadata.name o) (builtins.filter (o: o.kind == "StorageClass") plain));
+  in {
+    expr = {
+      first = (builtins.head plain).kind;
+      namespace = (find plain "Namespace" "topolvm-system").metadata.labels."pod-security.kubernetes.io/enforce";
+      storageClasses = builtins.attrNames classes;
+      ssd = {
+        inherit (classes.topolvm-ssd) provisioner parameters volumeBindingMode reclaimPolicy allowVolumeExpansion;
+        default = classes.topolvm-ssd.metadata.annotations."storageclass.kubernetes.io/is-default-class";
+      };
+      thin = {
+        inherit (classes.topolvm-thin) parameters reclaimPolicy;
+        default = classes.topolvm-thin.metadata ? annotations;
+      };
+      nodePlugin = (find plain "DaemonSet" "topolvm-node").spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms;
+      lvmdSocket = lib.elem "--lvmd-socket=${inputs.org-pkgs.lib.topolvm.lvmdSocket}" (builtins.head (find plain "DaemonSet" "topolvm-node").spec.template.spec.containers).command;
+      # no lvmd in the cluster, no Secret and nothing of cert-manager in any variant
+      noLvmd = lib.all (objects: !(lib.any (o: lib.hasInfix "lvmd" o.metadata.name) objects)) [plain extender snapshots];
+      noSecret = lib.all (objects: !(lib.elem "Secret" (kinds objects))) [plain extender snapshots];
+      noCertManager = lib.all (objects: !(lib.any (o: lib.hasInfix "cert-manager" o.apiVersion) objects)) [plain extender snapshots];
+      # every object but a CRD carries the cluster's labels: the writer
+      # prunes by them, and a pruned CRD would take its objects along
+      labelled = lib.all (o: (o.kind == "CustomResourceDefinition") != ((o.metadata.labels."clan.lol/cluster" or null) == "test")) (extender ++ snapshots);
+      crds = map (o: o.metadata.name) (builtins.filter (o: o.kind == "CustomResourceDefinition") plain);
+      # helm's `1e+06` reaches the API as an integer
+      priority = (find plain "PriorityClass" "topolvm").value;
+      capacity = {
+        scheduler = has plain "DaemonSet" "topolvm-scheduler";
+        webhook = has plain "MutatingWebhookConfiguration" "topolvm-hook";
+        snapshotClass = lib.elem "VolumeSnapshotClass" (kinds plain);
+        snapshotter = lib.elem "csi-snapshotter" (containers plain "Deployment" "topolvm-controller");
+        crdOfKind = kube.topolvm.crdOfKind (settingsOf {});
+      };
+      extender = {
+        scheduler = has extender "DaemonSet" "topolvm-scheduler";
+        caBundle = (builtins.head (find extender "MutatingWebhookConfiguration" "topolvm-hook").webhooks).clientConfig.caBundle;
+        secretMounted = lib.any (volume: (volume.secret.secretName or null) == "topolvm-mutatingwebhook") (find extender "Deployment" "topolvm-controller").spec.template.spec.volumes;
+        # no CA yet (before `clan vars generate`): an error, never a webhook with a made-up CA
+        withoutCa = (builtins.tryEval (builtins.deepSeq (objectsOf {scoring = "extender";} {caBundle = "";}) true)).success;
+      };
+      snapshots = {
+        snapshotClass = {inherit (find snapshots "VolumeSnapshotClass" "topolvm") driver deletionPolicy;};
+        snapshotter = lib.elem "csi-snapshotter" (containers snapshots "Deployment" "topolvm-controller");
+        controller = has snapshots "Deployment" "snapshot-controller";
+        crds = lib.all (crd: has snapshots "CustomResourceDefinition" crd) inputs.org-pkgs.lib.snapshot-controller.crds;
+        # the class is applied after its CRD is Established
+        classAfterCrds = (lib.last snapshots).kind;
+        crdOfKind = kube.topolvm.crdOfKind (settingsOf {snapshots = true;});
+        # a distro with its own snapshot controller gets the class only
+        ownController = {
+          controller = has snapshotsOwnController "Deployment" "snapshot-controller";
+          snapshotClass = has snapshotsOwnController "VolumeSnapshotClass" "topolvm";
+        };
+      };
+    };
+    expected = {
+      first = "Namespace";
+      namespace = "privileged";
+      storageClasses = ["topolvm-ssd" "topolvm-thin"];
+      ssd = {
+        provisioner = "topolvm.io";
+        parameters = {
+          "csi.storage.k8s.io/fstype" = "xfs";
+          "topolvm.io/device-class" = "ssd";
+        };
+        volumeBindingMode = "WaitForFirstConsumer";
+        reclaimPolicy = "Delete";
+        allowVolumeExpansion = true;
+        default = "true";
+      };
+      thin = {
+        parameters = {
+          "csi.storage.k8s.io/fstype" = "ext4";
+          "topolvm.io/device-class" = "thin";
+        };
+        reclaimPolicy = "Retain";
+        default = false;
+      };
+      nodePlugin = [
+        {
+          matchExpressions = [
+            {
+              key = "kubernetes.io/hostname";
+              operator = "In";
+              values = ["alpha" "beta"];
+            }
+          ];
+        }
+      ];
+      lvmdSocket = true;
+      noLvmd = true;
+      noSecret = true;
+      noCertManager = true;
+      labelled = true;
+      crds = ["logicalvolumes.topolvm.io"];
+      priority = 1000000;
+      capacity = {
+        scheduler = false;
+        webhook = false;
+        snapshotClass = false;
+        snapshotter = false;
+        crdOfKind = {};
+      };
+      extender = {
+        scheduler = true;
+        caBundle = "Q0E=";
+        secretMounted = true;
+        withoutCa = false;
+      };
+      snapshots = {
+        snapshotClass = {
+          driver = "topolvm.io";
+          deletionPolicy = "Delete";
+        };
+        snapshotter = true;
+        controller = true;
+        crds = true;
+        classAfterCrds = "VolumeSnapshotClass";
+        crdOfKind.VolumeSnapshotClass = "volumesnapshotclasses.snapshot.storage.k8s.io";
+        ownController = {
+          controller = false;
+          snapshotClass = true;
+        };
+      };
+    };
+  };
 }

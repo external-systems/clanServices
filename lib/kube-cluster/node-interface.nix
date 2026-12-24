@@ -74,6 +74,21 @@
       '';
     };
 
+    # specs/topolvm.md §3: per machine, so it has a name of its own (a
+    # role's settings and a machine's share one interface, D181)
+    nodeDeviceClasses = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[a-z0-9]([-a-z0-9]*[a-z0-9])?");
+      default = [];
+      example = ["ssd" "thin"];
+      description = ''
+        The TopoLVM device classes this machine has, by their names in
+        `storage.topolvm.deviceClasses`. The machine then runs `lvmd` as
+        a systemd service and the TopoLVM node plugin; its volume group
+        (and thin pool) must exist, made by the machine's own disko
+        config. A machine that names none runs neither.
+      '';
+    };
+
     # Topology labels (invariant 7): rendered as
     # topology.kubernetes.io/region|zone node labels. null (default) =
     # the cluster's instance name; a per-machine string overrides; the

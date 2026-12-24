@@ -2493,4 +2493,147 @@ in {
       agent = false;
     };
   };
+
+  # specs/topolvm.md: TopoLVM through the whole service. alpha (the
+  # server) and gamma (an agent) have a device class; beta has none.
+  test_topolvmService = let
+    withTopolvm = topolvm:
+      (mkEvaled (lib.recursiveUpdate transportInventory {
+        instances.k3s.roles = let
+          settings.storage.topolvm =
+            {
+              enable = true;
+              deviceClasses = {
+                ssd = {
+                  volumeGroup = "vg0";
+                  default = true;
+                };
+                thin = {
+                  volumeGroup = "vg0";
+                  type = "thin";
+                  thinPool = "pool0";
+                  overprovisionRatio = 2;
+                };
+              };
+            }
+            // topolvm;
+        in {
+          server = {
+            inherit settings;
+            machines.alpha.settings.nodeDeviceClasses = ["ssd" "thin"];
+          };
+          agent = {
+            inherit settings;
+            machines.gamma.settings.nodeDeviceClasses = ["ssd"];
+          };
+        };
+      })).config.nixosConfigurations;
+    capacity = withTopolvm {snapshots = true;};
+    extender = withTopolvm {scoring = "extender";};
+    alpha = capacity.alpha.config;
+    beta = capacity.beta.config;
+    gamma = capacity.gamma.config;
+    objects = builtins.fromJSON alpha.clan.kubeClusters.k3s.bundleJson;
+    has = kind: name: lib.any (o: o.kind == kind && o.metadata.name == name) objects;
+    aliasesOf = cfg: map (a: a.alias) cfg.systemd.services.kube-cluster-k3s-image-digest-aliases.serviceConfig.ExecStart.passthru.aliases;
+    lvmd = alpha.systemd.services.lvmd-k3s;
+    plain = builtins.fromJSON alphaTransport.clan.kubeClusters.k3s.bundleJson;
+    writer = cfg: cfg.systemd.services.k3s-k3s-bootstrap-apply.serviceConfig.ExecStart;
+  in {
+    expr = {
+      clean = map (cfg: failedAssertion cfg.config "k3s/k3s") [capacity.alpha capacity.beta capacity.gamma extender.alpha];
+      # scoring `capacity`: the gate, on the servers
+      gate = map (cfg: cfg.clan.kubeClusters.k3s.renderedDistroConfig.kube-scheduler-arg or null) [alpha beta gamma];
+      # lvmd: a host unit on the machines with a device class, ordered
+      # before the distro, required by nothing
+      lvmd = {
+        units = map (cfg: cfg.systemd.services ? lvmd-k3s) [alpha beta gamma];
+        inherit (lvmd) before wantedBy;
+        requiredByDistro = lib.elem "lvmd-k3s.service" (alpha.systemd.services.k3s.requires ++ alpha.systemd.services.k3s.bindsTo);
+        thinTools = map (cfg: cfg.services.lvm.boot.thin.enable) [alpha beta gamma];
+        socketDirectory = lib.elem "d /run/topolvm 0700 root root -" alpha.systemd.tmpfiles.rules;
+        noMetricsPort = lib.hasSuffix "--metrics-bind-address=" lvmd.serviceConfig.ExecStart;
+      };
+      bundle = {
+        namespace = has "Namespace" "topolvm-system";
+        controller = has "Deployment" "topolvm-controller";
+        storageClasses = map (o: o.metadata.name) (builtins.filter (o: o.kind == "StorageClass") objects);
+        snapshotController = has "Deployment" "snapshot-controller";
+        nodes = (builtins.head (builtins.head (lib.findFirst (o: o.kind == "DaemonSet" && o.metadata.name == "topolvm-node") null objects).spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms).matchExpressions).values;
+        # Cilium's objects are the same with and without TopoLVM
+        ciliumUntouched = let
+          strip = map (o: removeAttrs o ["metadata"] // {inherit (o.metadata) name;});
+          own = o: o.kind != "ConfigMap" || o.metadata.name != "clan-guards";
+        in
+          lib.all (o: lib.elem o (strip objects)) (strip (builtins.filter own plain));
+      };
+      # every node preloads the images, and resolves their digests
+      images = map (cfg: lib.any (lib.hasPrefix "ghcr.io/topolvm/topolvm-with-sidecar@sha256:") (aliasesOf cfg)) [alpha beta gamma];
+      snapshotImage = lib.any (lib.hasInfix "snapshot-controller@sha256:") (aliasesOf beta);
+      # the writer waits for the VolumeSnapshotClass CRD by its name
+      writerWaits = lib.hasInfix "volumesnapshotclasses.snapshot.storage.k8s.io" (writer alpha).text;
+      extender = {
+        arg = map (lib.hasPrefix "config=/nix/store/") extender.alpha.config.clan.kubeClusters.k3s.renderedDistroConfig.kube-scheduler-arg;
+        generator = map (cfg: cfg.config.clan.core.vars.generators ? kube-topolvm-webhook-k3s) [extender.alpha extender.beta extender.gamma];
+        keyNeverDeployed = extender.alpha.config.clan.core.vars.generators.kube-topolvm-webhook-k3s.files."ca.key".deploy;
+        secretsUnit = {
+          inherit (extender.alpha.config.systemd.services.k3s-k3s-topolvm-secrets) before;
+          onOthers = map (cfg: cfg.config.systemd.services ? k3s-k3s-topolvm-secrets) [extender.beta extender.gamma];
+        };
+        # the fixture has no generated CA: the bundle is refused, never
+        # rendered with a webhook nobody can verify
+        bundleWithoutCa = (builtins.tryEval (builtins.deepSeq extender.alpha.config.clan.kubeClusters.k3s.bundleJson true)).success;
+      };
+      # off by default (D155): nothing of TopoLVM on a cluster that does
+      # not name it
+      off = {
+        arg = alphaRenderedConfig ? kube-scheduler-arg;
+        lvmd = alphaTransport.systemd.services ? lvmd-k3s;
+        objects = lib.any (o: lib.hasInfix "topolvm" (builtins.toJSON o)) plain;
+        generator = alphaTransport.clan.core.vars.generators ? kube-topolvm-webhook-k3s;
+        images = lib.any (lib.hasInfix "topolvm") (aliasesOf alphaTransport);
+      };
+    };
+    expected = {
+      clean = [false false false false];
+      gate = [["feature-gates=StorageCapacityScoring=true"] ["feature-gates=StorageCapacityScoring=true"] null];
+      lvmd = {
+        units = [true false true];
+        before = ["k3s.service"];
+        wantedBy = ["multi-user.target"];
+        requiredByDistro = false;
+        thinTools = [true false false];
+        socketDirectory = true;
+        noMetricsPort = true;
+      };
+      bundle = {
+        namespace = true;
+        controller = true;
+        storageClasses = ["topolvm-ssd" "topolvm-thin"];
+        snapshotController = true;
+        nodes = ["alpha" "gamma"];
+        ciliumUntouched = true;
+      };
+      images = [true true true];
+      snapshotImage = true;
+      writerWaits = true;
+      extender = {
+        arg = [true];
+        generator = [true false false];
+        keyNeverDeployed = false;
+        secretsUnit = {
+          before = ["k3s-k3s-bootstrap-apply.service"];
+          onOthers = [false false];
+        };
+        bundleWithoutCa = false;
+      };
+      off = {
+        arg = false;
+        lvmd = false;
+        objects = false;
+        generator = false;
+        images = false;
+      };
+    };
+  };
 }

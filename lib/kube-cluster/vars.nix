@@ -525,6 +525,64 @@ in {
     };
   };
 
+  # The TopoLVM pod webhook's TLS (specs/topolvm.md §4.2, D171): a CA of
+  # its own and a serving certificate for the webhook Service's names.
+  # No cert-manager. `ca-bundle` is the CA as the webhook configuration
+  # takes it (one line of base64): public, read at evaluation. The CA key
+  # is never deployed; the serving key reaches the clusterInit server
+  # only, whose oneshot writes the Secret.
+  mkTopolvmWebhookGenerator = {
+    pkgs,
+    instanceName,
+    # what the certificate must cover (org-pkgs lib.topolvm.webhook.dnsNames)
+    dnsNames,
+  }: {
+    "kube-topolvm-webhook-${instanceName}" = {
+      share = true;
+      files = {
+        "ca.crt".secret = false;
+        "ca-bundle".secret = false;
+        "ca.key" = {
+          secret = true;
+          deploy = false;
+        };
+        "tls.crt".secret = false;
+        "tls.key".secret = true;
+      };
+      runtimeInputs = with pkgs; [
+        openssl
+        coreutils
+      ];
+      script = ''
+        set -euo pipefail
+        WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        openssl ecparam -name prime256v1 -genkey -noout -out "$out/ca.key"
+        openssl req -x509 -new -nodes -sha256 -days 3650 \
+          -set_serial "0x$(openssl rand -hex 16)" \
+          -subj "/CN=topolvm-webhook-${instanceName}-ca" \
+          -key "$out/ca.key" \
+          -out "$out/ca.crt" \
+          -addext "basicConstraints=critical,CA:true" \
+          -addext "keyUsage=critical,keyCertSign,cRLSign"
+        base64 -w0 "$out/ca.crt" > "$out/ca-bundle"
+        openssl ecparam -name prime256v1 -genkey -noout -out "$out/tls.key"
+        openssl req -new \
+          -key "$out/tls.key" \
+          -subj "/CN=${builtins.head dnsNames}" \
+          -out "$WORK_DIR/tls.csr"
+        printf 'basicConstraints=CA:false\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${lib.concatMapStringsSep "," (name: "DNS:${name}") dnsNames}\n' > "$WORK_DIR/tls.ext"
+        openssl x509 -req -sha256 -days 3650 \
+          -in "$WORK_DIR/tls.csr" \
+          -CA "$out/ca.crt" \
+          -CAkey "$out/ca.key" \
+          -set_serial "0x$(openssl rand -hex 16)" \
+          -extfile "$WORK_DIR/tls.ext" \
+          -out "$out/tls.crt"
+      '';
+    };
+  };
+
   # Admin kubeconfig: an operator client cert (CN clan-admin-<random>,
   # bound to cluster-admin by the bundle's ClusterRoleBinding, B12)
   # signed by the vars client CA, with `server` as the
