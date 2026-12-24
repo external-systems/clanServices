@@ -269,3 +269,21 @@ webhook certificate reaching a running controller.
       conflicts with D42 as written, or the pkgs component is rendered
       on RKE2 too, as on k3s. The second keeps D42 and one code path;
       a suite decides.
+
+## 10. Left
+
+Everything TopoLVM still owes, in one place (2026-12-24). Nothing here
+is built or proven.
+
+| Item | What it is | Where it waits |
+| --- | --- | --- |
+| rke2 | TopoLVM on an rke2 cluster. Enabling it is an evaluation error today | §9 item 6: the scheduler's configuration in the static pod, and the snapshot controller against D42 |
+| The `spareGb` warning | `spareGb` is the space of a volume group that a thick class never hands out (lvmd's `spare-gb`, 10 GiB when unset): lvmd subtracts it from the free space it reports, so room stays for the host's own volumes. A value at or above the volume group's size leaves nothing to provision, and no error says so: every claim stays pending. The warning would compare it at evaluation with the size of the volume group the machine's disko config declares, where that can be read | §5; it needs a reader of a machine's disko config |
+| `reclaimPolicy = "Retain"` | A deleted claim keeps its logical volume | No phase in a suite |
+| Filesystems other than the default | `fsType` of a StorageClass (xfs, btrfs) | No phase in a suite |
+| A default StorageClass | A claim without a class name gets the class marked default | nix-unit only; no phase in a suite |
+| The webhook while the controller is down | Whether a pod with a TopoLVM claim can still be created, or waits (`extender` scoring only) | No phase in a suite |
+| A volume group made by disko at install | The suites make theirs with LVM commands in a unit | A field check on a real machine |
+| A thin pool filling with data | The suites prove the ratio refuses a claim, not what happens when written data fills the pool | A suite phase or a field check |
+| Scoring among more than two nodes with volumes | The suites choose between two | A larger suite |
+| A real disk failure | TopoLVM does not replicate: the node's volumes are lost | Not provable in a VM (§6) |
