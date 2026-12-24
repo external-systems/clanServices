@@ -1,0 +1,171 @@
+#### run 1: Node IPAM and a pool from a node's routed subnet
+== the networking Package as the platform renders it
+{"components":{"cilium":{"values":{"cilium":{"cgroup":{"autoMount":{"enabled":true}},"gatewayAPI":{"enableAlpn":true},"ipam":{"operator":{"clusterPoolIPv4PodCIDRList":["10.42.248.0/21"]}},"k8sServiceHost":"10.0.1.1","k8sServicePort":"6443"}}},"kubeovn":{"values":{"kube-ovn":{"MASTER_NODES":"10.0.1.1","MASTER_NODES_LABEL":"node-role.kubernetes.io/control-plane=true","ipv4":{"JOIN_CIDR":"100.64.0.0/16","POD_CIDR":"10.42.0.0/16","POD_GATEWAY":"10.42.0.1","SVC_CIDR":"10.43.0.0/16"},"networking":{"EXCLUDE_IPS":"10.42.248.0..10.42.255.255"}}}}},"variant":"kubeovn-cilium-generic"}
+== cilium-config
+bpf-lb-acceleration=disabled
+bpf-lb-algorithm-annotation=true
+bpf-lb-algorithm=maglev
+bpf-lb-external-clusterip=false
+bpf-lb-map-max=65536
+bpf-lb-mode-annotation=false
+bpf-lb-sock=false
+bpf-lb-sock-hostns-only=true
+bpf-lb-source-range-all-types=false
+cluster-pool-ipv4-cidr=10.42.248.0/21
+cluster-pool-ipv4-mask-size=29
+default-lb-service-ipam=lbipam
+devices=ovn0 genev_sys_6081
+enable-ipv4-big-tcp=false
+enable-ipv4-masquerade=false
+enable-ipv4=true
+enable-ipv6-big-tcp=false
+enable-ipv6=false
+enable-ipv6-masquerade=false
+enable-l2-neigh-discovery=false
+enable-lb-ipam=true
+ipam-cilium-node-update-rate=15s
+ipam=cluster-pool
+k8s-require-ipv4-pod-cidr=false
+k8s-require-ipv6-pod-cidr=false
+kube-proxy-replacement-healthz-bind-address=
+kube-proxy-replacement=true
+routing-mode=native
+== node addresses
+agent InternalIP=10.0.1.2 Hostname=agent
+server InternalIP=10.0.1.1 Hostname=server
+eth1             UP             2001:db8:1::3/64 fe80::5054:ff:fe12:103/64 
+== enable Node IPAM through the Package
+package.cozystack.io/cozystack.networking patched
+enable-node-ipam=true
+deployment "cilium-operator" successfully rolled out
+daemon set "cilium" successfully rolled out
+{"enabled":true}
+daemonset.apps/echo created deployment.apps/game1 created deployment.apps/game2 created service/nodeipam-cluster created service/nodeipam-local created ipaddresspool.metallb.io/agent-own created service/game1 created service/game2 created The Service "v6only" is invalid: spec.ipFamilies[0]: Invalid value: "IPv6": not configured on this cluster 
+game1              LoadBalancer   10.43.63.7     198.51.100.17       80:31620/TCP,9090:32361/UDP     40s   app=game1
+game2              LoadBalancer   10.43.71.47    198.51.100.18       80:30110/TCP                    40s   app=game2
+nodeipam-cluster   LoadBalancer   10.43.90.113   10.0.1.1,10.0.1.2   8081:32119/TCP,9091:30118/UDP   40s   app=echo
+nodeipam-local     LoadBalancer   10.43.112.81   10.0.1.2            8082:32609/TCP                  40s   app=game1
+nodeipam-cluster status=10.0.1.1,10.0.1.2
+nodeipam-local status=10.0.1.2
+echo-d6cd9               2/2   Running   0     41s   10.42.0.50   server   <none>   <none>
+echo-vnxcx               2/2   Running   0     41s   10.42.0.51   agent    <none>   <none>
+game1-849774cc6-qc9w9    2/2   Running   0     41s   10.42.0.52   agent    <none>   <none>
+game2-755f9869f7-r246f   1/1   Running   0     41s   10.42.0.49   agent    <none>   <none>
+tcp 10.0.1.1:8081: <!DOCTYPE html> <html> <head> <title>Wel
+tcp 10.0.1.2:8081: <!DOCTYPE html> <html> <head> <title>Wel
+tcp 10.0.1.1:8082: 
+tcp 10.0.1.2:8082: game1 
+tcp 198.51.100.17:80: game1 
+tcp 198.51.100.18:80: game2 
+udp 10.0.1.1 9091: udp-echo-d6cd9
+
+udp 10.0.1.2 9091: udp-echo-d6cd9
+
+udp 198.51.100.17 9090: udp-game1
+
+icmp 198.51.100.17: 1 packets transmitted, 0 received, 100% packet loss, time 0ms
+E1220 22:12:04.779426   21416 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.781548   21416 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.783301   21416 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.785217   21416 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.786757   21416 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+The connection to the server localhost:8080 was refused - did you specify the right host or port?
+E1220 22:12:04.912730   21483 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.914678   21483 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.917080   21483 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.919473   21483 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+E1220 22:12:04.921467   21483 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"http://localhost:8080/api?timeout=32s\": dial tcp [::1]:8080: connect: connection refused"
+The connection to the server localhost:8080 was refused - did you specify the right host or port?
+-- device not known to Cilium
+lbip -> 198.51.100.17: 
+clusterip -> : 
+pod -> : 
+nodeipam -> 10.0.1.2:8082: 
+-- with masquerade to the node
+sh: line 10: nft: command not found
+sh: line 10: nft: command not found
+sh: line 10: nft: command not found
+lbip -> 198.51.100.17: 
+clusterip -> : 
+pod -> : 
+nodeipam -> 10.0.1.2:8082: game1 
+Error from server (NotFound): services "v6only" not found
+The Service "v6only" is invalid: spec.ipFamilies[0]: Invalid value: "IPv6": not configured on this cluster
+-- extra device, source 192.168.255.2 kept
+lbip -> 198.51.100.17: game1 
+clusterip -> 10.43.63.7: 
+pod -> 10.42.0.52: game1 
+nodeipam -> 10.0.1.2:8082: game1 
+lbip -> 198.51.100.17: game1 
+clusterip -> 10.43.63.7: 
+pod -> 10.42.0.52: game1 
+nodeipam -> 10.0.1.2:8082: game1 
+-- with the source rewritten to the node (iptables masquerade)
+sh: line 6: iptables: command not found
+lbip -> 198.51.100.17: game1 
+clusterip -> 10.43.63.7: 
+pod -> 10.42.0.52: game1 
+nodeipam -> 10.0.1.2:8082: game1 
+-- udp to the lb address
+udp-game1
+2 1 #### run 2: NAT64 (tayga) on the agent
+#### NAT64 with tayga on the agent; 10.200.0.17 is 2001:db8:a2::64:ac8:11
+2001:db8:a2::64:ac8:11 from :: via 2001:db8:1::12 dev eth1 proto static src 2001:db8:1::2 
+tcp v6 -> 10.200.0.17 (Local, pod on the translating node): 200
+udp v6 -> 10.200.0.17: udp-game1
+
+tcp v6 -> 10.200.0.18 (Cluster, pod on the other node): 200
+icmp6 -> 10.200.0.17: 1 packets transmitted, 0 received, 100% packet loss, time 0ms
+tcp v6, closed port: 000 Connection timed out after 3001 milliseconds
+game1 saw:       1 192.168.255.233 
+far saw:       1 10.0.1.2 
+#### run 3: NAT64 with Jool 4.1.15 on the agent
+ipaddresspool.metallb.io/private created deployment.apps/game1 created deployment.apps/far created service/game1 created service/far created 
+service/far     LoadBalancer   10.43.170.32   10.200.0.18   80:30934/TCP                  35s   app=far
+service/game1   LoadBalancer   10.43.160.12   10.200.0.17   80:30168/TCP,9090:31348/UDP   35s   app=game1
+pod/far-7bccc94f6-gx5ct      1/1   Running   0     35s   10.42.0.41   server   <none>   <none>
+pod/game1-7d74c95f87-5mjg4   2/2   Running   0     35s   10.42.0.40   agent    <none>   <none>
+#### Jool form A: in the node's main namespace
+jool module loaded: 4.1.15.0
+|          Namespace |            Name | Framework |
++--------------------+-----------------+-----------+
+|           a21b3600 |              j0 | netfilter |
++--------------------+-----------------+-----------+
+tcp v6 -> 10.200.0.17 (Local, pod on this node): 000
+udp v6 -> 10.200.0.17: 
+tcp v6 -> 10.200.0.18 (Cluster, pod on the other node): 000
+8 more requests sent
+game1 saw: 
+far saw: 
+10.200.0.17 via 10.0.2.2 dev eth0 src 10.0.2.15 uid 0 
+
+
+#### Jool form B: in its own namespace behind a veth pair
++--------------------+-----------------+-----------+
+|           37fa1340 |              j1 | netfilter |
++--------------------+-----------------+-----------+
++------------+-------+--------------------+-----------------+-------------+
+|       Mark | Proto |     Max iterations |         Address |       Ports |
++------------+-------+--------------------+-----------------+-------------+
++------------+-------+--------------------+-----------------+-------------+
+tcp v6 -> 10.200.0.17 (Local, pod on this node): 200
+udp v6 -> 10.200.0.17: udp-game1
+
+tcp v6 -> 10.200.0.18 (Cluster, pod on the other node): 200
+8 more requests sent
+game1 saw:       9 192.168.254.2 
+far saw:       1 10.0.1.2 
+---- the commands, form A
+systemctl stop tayga; modprobe jool && echo "jool module loaded: $(cat /sys/module/jool/version 2>/dev/null)"
+jool instance add j0 --netfilter --pool6 2001:db8:a2:0:0:65::/96 && jool instance display | tail -4
+---- the commands, form B
+jool instance remove j0
+ip netns add jool
+ip link add j-host type veth peer name j-ns netns jool
+ip addr add 192.168.254.1/24 dev j-host; ip -6 addr add fd00:64::1/64 dev j-host nodad; ip link set j-host up
+ip -n jool addr add 192.168.254.2/24 dev j-ns; ip -n jool -6 addr add fd00:64::2/64 dev j-ns nodad; ip -n jool link set j-ns up; ip -n jool link set lo up
+ip -n jool route add default via 192.168.254.1; ip -n jool -6 route add default via fd00:64::1
+ip netns exec jool sysctl -q -w net.ipv4.conf.all.forwarding=1 net.ipv6.conf.all.forwarding=1
+ip -6 route add 2001:db8:a2:0:0:66::/96 via fd00:64::2 dev j-host
+ip netns exec jool jool instance add j1 --netfilter --pool6 2001:db8:a2:0:0:66::/96 && ip netns exec jool jool instance display | tail -3
+ip netns exec jool jool -i j1 pool4 display | tail -5

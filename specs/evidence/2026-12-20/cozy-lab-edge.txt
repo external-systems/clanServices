@@ -1,0 +1,108 @@
+== host FRR and FRR-K8s on the server
+active
+0.0.0.0:179 users:(("bgpd",pid=671,fd=27))
+127.0.0.1:2601 users:(("zebra",pid=664,fd=32))
+127.0.0.1:2605 users:(("bgpd",pid=671,fd=23))
+[::]:179 users:(("bgpd",pid=671,fd=28))
+metallb-frr-k8s-grfdq                            5/5   Running   0     79s   10.0.1.2     agent    <none>   <none>
+metallb-frr-k8s-mmqxx                            5/5   Running   0     79s   10.0.1.1     server   <none>   <none>
+metallb-frr-k8s-statuscleaner-5c95dc7f4c-h58mc   1/1   Running   0     79s   10.0.1.2     agent    <none>   <none>
+2026/12/20 21:09:10.188 BGP: [VTVCM-Y2NW3] Configuration Read in Took: 00:00:00
+2026/12/20 21:09:10.188 MGMTD: [VTVCM-Y2NW3] Configuration Read in Took: 00:00:00
+2026/12/20 21:09:10.192 STATIC: [VTVCM-Y2NW3] Configuration Read in Took: 00:00:00
+2026/12/20 21:09:10.192 BFD: [VTVCM-Y2NW3] Configuration Read in Took: 00:00:00
+2026/12/20 21:09:10 WATCHFRR: [VTVCM-Y2NW3] Configuration Read in Took: 00:00:00
+2026/12/20 21:09:10 WATCHFRR: [WFP93-1D146] configuration write completed with exit code 0
+    641 /nix/store/zklhm69134wz8hkpb9aanb8831khl04j-frr-10.7.1/libexec/frr/watchfrr -d mgmtd zebra bgpd staticd
+    664 /nix/store/zklhm69134wz8hkpb9aanb8831khl04j-frr-10.7.1/libexec/frr/zebra -d -F traditional -A 127.0.0.1 -s 90000000
+    671 /nix/store/zklhm69134wz8hkpb9aanb8831khl04j-frr-10.7.1/libexec/frr/bgpd -d -F traditional -A 127.0.0.1
+  10809 /usr/lib/frr/watchfrr zebra mgmtd bgpd staticd bfdd
+  10836 /usr/lib/frr/zebra -d -F traditional -A 127.0.0.1 -K 120 -s 90000000 --limit-fds 100000
+  10872 /usr/lib/frr/bgpd -d -F traditional -A 127.0.0.1 -p 0 --limit-fds 100000
+namespace/lab created
+ipaddresspool.metallb.io/lab created bgpadvertisement.metallb.io/lab created daemonset.apps/echo created deployment.apps/one created service/echo-cluster created service/echo-local created service/one-local created 
+#### case A: only the edge node announces, MetalLB straight to the upstream router
+bgppeer.metallb.io/upstream created 
+pod/echo-8snz6             2/2   Running   0     51s   10.42.0.32   server   <none>   <none>
+pod/echo-svjsk             2/2   Running   0     51s   10.42.0.34   agent    <none>   <none>
+pod/one-6675b8897f-bt94v   1/1   Running   0     51s   10.42.0.33   agent    <none>   <none>
+service/echo-cluster   LoadBalancer   10.43.128.101   198.51.100.1   80:32516/TCP,9090:30840/UDP   51s   app=echo
+service/echo-local     LoadBalancer   10.43.172.68    198.51.100.2   80:32171/TCP                  51s   app=echo
+service/one-local      LoadBalancer   10.43.161.18    198.51.100.3   80:32493/TCP                  51s   app=one
+server-jtqvz   server   10.0.1.9         Active   N/A
+metallb-server   38s
+*10.0.1.1 AS 65000 state/pfx 0
+1 AS neighbor(s), state/pfx 
+tcp 198.51.100.1: 000 000 000 000 000 000 000 000 000 000 
+tcp 198.51.100.2: 000 000 000 000 000 000 000 000 000 000 
+tcp 198.51.100.3: 000 000 000 000 000 000 000 000 000 000 
+udp 198.51.100.1: 
+icmp 198.51.100.1: 2 packets transmitted, 0 received, 100% packet loss, time 1008ms
+pod/echo-8snz6 on server saw: 
+pod/echo-svjsk on agent saw: 
+pod/one-6675b8897f-bt94v on agent saw: 
+#### why: mon's log
+Dec 20 21:04:46 mon bgpd[508]: [M59KS-A3ZXZ] bgp_update_receive_eor: rcvd End-of-RIB for IPv4 Unicast from 10.0.1.1 in vrf default
+BGP neighbor is *10.0.1.1, remote AS 65000, local AS 64999, external link
+  BGP state = Established, up for 00:08:27
+  Last reset never
+#### case A again, with the host FRR's own upstream session removed
+server-jtqvz   server   10.0.1.9         Active   N/A
+*10.0.1.1 AS 64512 state/pfx 2
+1 AS neighbor(s), state/pfx 
+ *>  198.51.100.1/32  10.0.1.1                 0             0 64512 i
+ *>  198.51.100.2/32  10.0.1.1                 0             0 64512 i
+198.51.100.1 nhid 17 via 10.0.1.1 dev eth1 proto bgp metric 20 
+198.51.100.2 nhid 17 via 10.0.1.1 dev eth1 proto bgp metric 20 
+tcp 198.51.100.1: 200 200 200 200 200 200 200 200 200 200 
+tcp 198.51.100.2: 200 200 200 200 200 200 200 200 200 200 
+tcp 198.51.100.3: 000 000 000 000 000 000 000 000 000 000 
+udp 198.51.100.1:       5 udp-echo-8snz6       1 udp-echo-svjsk 
+icmp 198.51.100.1: 2 packets transmitted, 0 received, 100% packet loss, time 1048ms
+pod/echo-8snz6 on server saw:      15 10.0.1.9 
+pod/echo-svjsk on agent saw:       5 10.0.1.1 
+pod/one-6675b8897f-bt94v on agent saw: 
+#### case B: every node's MetalLB peers with the host FRR on the edge node; the host FRR speaks upstream
+bgppeer.metallb.io/edge created
+agent-v9l9z    agent    10.0.1.1         Established   N/A
+server-d6nst   server   10.0.1.1         Established   N/A
+-- host FRR on the server
+*10.0.1.1 AS 64512 state/pfx 0
+*10.0.1.2 AS 64512 state/pfx 3
+10.0.1.9 AS 64999 state/pfx 0
+2 AS neighbor(s), state/pfx 
+ *>  198.51.100.1/32  10.0.1.2                 0             0 64512 i
+ *>  198.51.100.2/32  10.0.1.2                 0             0 64512 i
+ *>  198.51.100.3/32  10.0.1.2                 0             0 64512 i
+-- kernel routes on the server
+198.51.100.1 nhid 153 via 10.0.1.2 dev eth1 proto bgp metric 20 
+198.51.100.2 nhid 153 via 10.0.1.2 dev eth1 proto bgp metric 20 
+198.51.100.3 nhid 153 via 10.0.1.2 dev eth1 proto bgp metric 20 
+*10.0.1.1 AS 65000 state/pfx 3
+1 AS neighbor(s), state/pfx 
+ *>  198.51.100.1/32  10.0.1.2                               0 65000 64512 i
+ *>  198.51.100.2/32  10.0.1.2                               0 65000 64512 i
+ *>  198.51.100.3/32  10.0.1.2                               0 65000 64512 i
+198.51.100.1 nhid 19 via 10.0.1.2 dev eth1 proto bgp metric 20 
+198.51.100.2 nhid 19 via 10.0.1.2 dev eth1 proto bgp metric 20 
+198.51.100.3 nhid 19 via 10.0.1.2 dev eth1 proto bgp metric 20 
+tcp 198.51.100.1: 200 200 200 200 200 200 200 200 200 200 
+tcp 198.51.100.2: 200 200 200 200 200 200 200 200 200 200 
+tcp 198.51.100.3: 200 200 200 200 200 200 200 200 200 200 
+udp 198.51.100.1:       5 udp-echo-8snz6       1 udp-echo-svjsk 
+icmp 198.51.100.1: 2 packets transmitted, 0 received, 100% packet loss, time 1033ms
+pod/echo-8snz6 on server saw:       5 10.0.1.2      15 10.0.1.9 
+pod/echo-svjsk on agent saw:       5 10.0.1.1      15 10.0.1.9 
+pod/one-6675b8897f-bt94v on agent saw:      10 10.0.1.9 
+#### case C: a hand-written FRRConfiguration: the node 'agent' learns a route from the upstream router
+set
+frrconfiguration.frrk8s.metallb.io/from-upstream created
+from-upstream    45s
+metallb-agent    2m22s
+metallb-server   7m16s
+agent-v9l9z    agent    10.0.1.1         Established   N/A
+agent-wlgdw    agent    10.0.1.9         Established   N/A
+server-d6nst   server   10.0.1.1         Established   N/A
+203.0.113.0/24 nhid 144 via 10.0.1.9 dev eth1 proto bgp metric 20 
+(203.0.114.0/24 is offered too and must be absent)
+1
