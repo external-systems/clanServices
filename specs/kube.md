@@ -37,7 +37,9 @@ Code comments cite old `SPEC.md` sections. The map:
   `node_transport` export (D58).
 - This file describes a cluster on a fabric. What differs on a site
   (the `native` Cilium profile, Kubernetes IPAM, no BGP object, no
-  FRR) is `specs/site.md` §4.2; kind `lan` is built.
+  FRR; on an `hcloud` site no allocator: every node writes its own
+  pod blocks) is `specs/site.md` §4.2; the kinds `lan` and `hcloud`
+  are built.
 - Cilium is the only CNI and is networking only (D1).
 - The services render no FRR text. `routed-fabric` owns FRR (D19).
 - IfState owns static host networking (`specs/netif.md`). Cilium owns

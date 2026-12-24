@@ -102,14 +102,15 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1 to D176) before implementing a
+7. Read `specs/decisions.md` (D1 to D177) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +
    per-pair WireGuard + native routing is the only data plane (D72:
    tunnel mode and `wireguard-mesh` were removed), beside a cluster on a
    `site`, which routes pods on the site's own network without FRR
-   (`specs/site.md`; kind `lan` is built, D176); Cilium is
+   (`specs/site.md`; the kinds `lan` and `hcloud` are built, D176,
+   D177); Cilium is
    networking-only (D1) and multi-pool; every LoadBalancer address comes from an
    LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `node-bgp` is owner-only, `shared-bgp` uses ECMP (D8);
    servicelb stays disabled (D42); the control domain is GitOps-neutral

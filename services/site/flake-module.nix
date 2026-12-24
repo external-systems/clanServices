@@ -22,6 +22,7 @@ in rec {
     };
   };
 
-  # The site's VM suite is the cluster that runs on it: `k3s-native-lan`
+  # The site's VM suites are the clusters that run on it: `k3s-native-lan`
+  # and `k3s-native-hcloud`
   # (services/k3s/flake-module.nix; specs/site.md §9).
 }

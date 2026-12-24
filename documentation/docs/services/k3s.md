@@ -71,7 +71,7 @@ cluster holding the routed-fabric `spine` topology role with
 - **A fabric or a site, exactly one (D76, D162).** `network.fabric`
   names the routed fabric this page describes; `network.site` names a
   [site](site.md) instead (pods routed natively on its network, no
-  FRR on a node; kind `lan` is built). There are no
+  FRR on a node; the kinds `lan` and `hcloud` are built). There are no
   manual addresses. The README quick start is a one-machine fabric, and
   a test evaluates it.
 - **Pods and Services only over the fabric (D74).** The table

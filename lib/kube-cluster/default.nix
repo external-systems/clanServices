@@ -30,6 +30,7 @@
   haproxy = import ./haproxy.nix {inherit lib;};
   firewall = import ./firewall.nix {inherit lib;};
   nixos = import ./nixos.nix {inherit lib;};
+  podBlocks = import ./pod-blocks.nix {inherit lib;};
   vars = import ./vars.nix {inherit lib;};
   fleetChecks = import ./fleet-checks.nix {inherit lib;};
 
@@ -129,6 +130,9 @@ in {
   # The generic node_transport consumer (D58) and the ClusterMesh
   # placement/exposure resolution (D60).
   inherit transport mesh;
+  # specs/site.md §4.2: the pod blocks a node of an `hcloud` site writes
+  # itself (D148).
+  inherit podBlocks;
   # SPEC.md D71: the Cilium devices beyond the transport, rendered from facts.
   inherit devices;
   # specs/host-services.md: the `host_service` exports of one cluster.

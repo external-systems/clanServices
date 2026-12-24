@@ -2,7 +2,7 @@
 
 # site
 
-The machines that reach each other without a tunnel: a node's transport facts from its netif link, for a cluster with natively routed pods
+The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods
 
 Roles: `gateway`, `host`, `node`. The service's own page: [site](../../services/site.md).
 
@@ -10,25 +10,25 @@ Roles: `gateway`, `host`, `node`. The service's own page: [site](../../services/
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `kind` | one of "hcloud", "lan" | **required** | What the site is (specs/site.md §2). `lan`: one switch or VLAN (on-prem, a home LAN, dedicated servers on a private switch, one machine alone); pods are routed between the nodes by Cilium's direct node routes. `hcloud`: one cloud network; not built yet, an evaluation error. |
-| `links.node` | string | **required** | The netif link, by its logical name, that carries node traffic and pods: the LAN card. Every machine of the site declares a link of this name in a netif instance, with one static address per family. The interface, the addresses and the MTU are read from netif's export and never set here. |
-| `links.public` | null or string | `null` | Kind `hcloud` only: the netif link with the routed /64. A `lan` site has no public link: setting it is an evaluation error. |
-| `network4` | null or string | `null` | Kind `hcloud` only: the network's IPv4 range, inside which the provider checks sources. On a `lan` site nothing is true by the link alone (specs/site.md §6): setting it is an evaluation error. |
+| `kind` | one of "hcloud", "lan" | **required** | What the site is (specs/site.md §2). `lan`: one switch or VLAN (on-prem, a home LAN, dedicated servers on a private switch, one machine alone); pods are routed between the nodes by Cilium's direct node routes. `hcloud`: one cloud provider's private network, routed by the provider and IPv4 only, beside a public card with a routed /64 per machine; the provider routes each node's IPv4 pod block, IPv6 pods take public addresses of their node's /64, and every node writes its own pod blocks. |
+| `links.node` | string | **required** | The netif link, by its logical name, that carries node traffic and IPv4 pods: the LAN card, or the private card of an `hcloud` site. Every machine of the site declares a link of this name in a netif instance, with static addresses: one per family on a `lan` site, an IPv4 address inside `network4` on an `hcloud` site. The interface, the addresses and the MTU are read from netif's export and never set here. |
+| `links.public` | null or string | `null` | Kind `hcloud` only, and required there: the netif link with the machine's routed /64, by its logical name. Its first static IPv6 address that is not link-local, with the prefix length 64, is the node's IPv6 address; IPv6 pods take the /80 numbered 1 of that /64. A `lan` site has no public link: setting it is an evaluation error. |
+| `network4` | null or string | `null` | Kind `hcloud` only, and required there: the network's IPv4 range, inside which the provider checks sources. Every node address on `links.node` lies inside it, and so does the IPv4 pod range of the site's cluster. On a `lan` site nothing is true by the link alone (specs/site.md §6): setting it is an evaluation error. |
 
 ## Role `host` { #role-host }
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `kind` | one of "hcloud", "lan" | **required** | What the site is (specs/site.md §2). `lan`: one switch or VLAN (on-prem, a home LAN, dedicated servers on a private switch, one machine alone); pods are routed between the nodes by Cilium's direct node routes. `hcloud`: one cloud network; not built yet, an evaluation error. |
-| `links.node` | string | **required** | The netif link, by its logical name, that carries node traffic and pods: the LAN card. Every machine of the site declares a link of this name in a netif instance, with one static address per family. The interface, the addresses and the MTU are read from netif's export and never set here. |
-| `links.public` | null or string | `null` | Kind `hcloud` only: the netif link with the routed /64. A `lan` site has no public link: setting it is an evaluation error. |
-| `network4` | null or string | `null` | Kind `hcloud` only: the network's IPv4 range, inside which the provider checks sources. On a `lan` site nothing is true by the link alone (specs/site.md §6): setting it is an evaluation error. |
+| `kind` | one of "hcloud", "lan" | **required** | What the site is (specs/site.md §2). `lan`: one switch or VLAN (on-prem, a home LAN, dedicated servers on a private switch, one machine alone); pods are routed between the nodes by Cilium's direct node routes. `hcloud`: one cloud provider's private network, routed by the provider and IPv4 only, beside a public card with a routed /64 per machine; the provider routes each node's IPv4 pod block, IPv6 pods take public addresses of their node's /64, and every node writes its own pod blocks. |
+| `links.node` | string | **required** | The netif link, by its logical name, that carries node traffic and IPv4 pods: the LAN card, or the private card of an `hcloud` site. Every machine of the site declares a link of this name in a netif instance, with static addresses: one per family on a `lan` site, an IPv4 address inside `network4` on an `hcloud` site. The interface, the addresses and the MTU are read from netif's export and never set here. |
+| `links.public` | null or string | `null` | Kind `hcloud` only, and required there: the netif link with the machine's routed /64, by its logical name. Its first static IPv6 address that is not link-local, with the prefix length 64, is the node's IPv6 address; IPv6 pods take the /80 numbered 1 of that /64. A `lan` site has no public link: setting it is an evaluation error. |
+| `network4` | null or string | `null` | Kind `hcloud` only, and required there: the network's IPv4 range, inside which the provider checks sources. Every node address on `links.node` lies inside it, and so does the IPv4 pod range of the site's cluster. On a `lan` site nothing is true by the link alone (specs/site.md §6): setting it is an evaluation error. |
 
 ## Role `node` { #role-node }
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `kind` | one of "hcloud", "lan" | **required** | What the site is (specs/site.md §2). `lan`: one switch or VLAN (on-prem, a home LAN, dedicated servers on a private switch, one machine alone); pods are routed between the nodes by Cilium's direct node routes. `hcloud`: one cloud network; not built yet, an evaluation error. |
-| `links.node` | string | **required** | The netif link, by its logical name, that carries node traffic and pods: the LAN card. Every machine of the site declares a link of this name in a netif instance, with one static address per family. The interface, the addresses and the MTU are read from netif's export and never set here. |
-| `links.public` | null or string | `null` | Kind `hcloud` only: the netif link with the routed /64. A `lan` site has no public link: setting it is an evaluation error. |
-| `network4` | null or string | `null` | Kind `hcloud` only: the network's IPv4 range, inside which the provider checks sources. On a `lan` site nothing is true by the link alone (specs/site.md §6): setting it is an evaluation error. |
+| `kind` | one of "hcloud", "lan" | **required** | What the site is (specs/site.md §2). `lan`: one switch or VLAN (on-prem, a home LAN, dedicated servers on a private switch, one machine alone); pods are routed between the nodes by Cilium's direct node routes. `hcloud`: one cloud provider's private network, routed by the provider and IPv4 only, beside a public card with a routed /64 per machine; the provider routes each node's IPv4 pod block, IPv6 pods take public addresses of their node's /64, and every node writes its own pod blocks. |
+| `links.node` | string | **required** | The netif link, by its logical name, that carries node traffic and IPv4 pods: the LAN card, or the private card of an `hcloud` site. Every machine of the site declares a link of this name in a netif instance, with static addresses: one per family on a `lan` site, an IPv4 address inside `network4` on an `hcloud` site. The interface, the addresses and the MTU are read from netif's export and never set here. |
+| `links.public` | null or string | `null` | Kind `hcloud` only, and required there: the netif link with the machine's routed /64, by its logical name. Its first static IPv6 address that is not link-local, with the prefix length 64, is the node's IPv6 address; IPv6 pods take the /80 numbered 1 of that /64. A `lan` site has no public link: setting it is an evaluation error. |
+| `network4` | null or string | `null` | Kind `hcloud` only, and required there: the network's IPv4 range, inside which the provider checks sources. Every node address on `links.node` lies inside it, and so does the IPv4 pod range of the site's cluster. On a `lan` site nothing is true by the link alone (specs/site.md §6): setting it is an evaluation error. |

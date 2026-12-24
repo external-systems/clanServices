@@ -6,16 +6,17 @@
 # version 2, D58). The kube services read that export and nothing else
 # of a site.
 #
-# Built: kind `lan` (specs/site.md §10 step 2). Kind `hcloud` and the
-# role `gateway` are declared and refused at evaluation until their
-# steps are built.
+# Built: the kinds `lan` and `hcloud` (specs/site.md §10 steps 2 and 3).
+# The role `gateway` is declared and refused at evaluation until its
+# step is built.
 {
   clanLib,
   lib,
   ...
 }: let
   kinds = ["hcloud" "lan"];
-  built = ["lan"];
+  cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
+  podBlocks = import ../../lib/kube-cluster/pod-blocks.nix {inherit lib;};
 
   # An address of a netif link, without its prefix length.
   plain = address: builtins.head (lib.splitString "/" address);
@@ -37,8 +38,12 @@
           What the site is (specs/site.md §2). `lan`: one switch or
           VLAN (on-prem, a home LAN, dedicated servers on a private
           switch, one machine alone); pods are routed between the nodes
-          by Cilium's direct node routes. `hcloud`: one cloud network;
-          not built yet, an evaluation error.
+          by Cilium's direct node routes. `hcloud`: one cloud provider's
+          private network, routed by the provider and IPv4 only, beside
+          a public card with a routed /64 per machine; the provider
+          routes each node's IPv4 pod block, IPv6 pods take public
+          addresses of their node's /64, and every node writes its own
+          pod blocks.
         '';
       };
       links = {
@@ -47,19 +52,24 @@
           example = "lan";
           description = ''
             The netif link, by its logical name, that carries node
-            traffic and pods: the LAN card. Every machine of the site
-            declares a link of this name in a netif instance, with one
-            static address per family. The interface, the addresses and
-            the MTU are read from netif's export and never set here.
+            traffic and IPv4 pods: the LAN card, or the private card of
+            an `hcloud` site. Every machine of the site declares a link
+            of this name in a netif instance, with static addresses: one
+            per family on a `lan` site, an IPv4 address inside
+            `network4` on an `hcloud` site. The interface, the addresses
+            and the MTU are read from netif's export and never set here.
           '';
         };
         public = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
           description = ''
-            Kind `hcloud` only: the netif link with the routed /64. A
-            `lan` site has no public link: setting it is an evaluation
-            error.
+            Kind `hcloud` only, and required there: the netif link
+            with the machine's routed /64, by its logical name. Its
+            first static IPv6 address that is not link-local, with the
+            prefix length 64, is the node's IPv6 address; IPv6 pods take
+            the /80 numbered 1 of that /64. A `lan` site has no public
+            link: setting it is an evaluation error.
           '';
         };
       };
@@ -68,9 +78,11 @@
         default = null;
         example = "10.0.0.0/16";
         description = ''
-          Kind `hcloud` only: the network's IPv4 range, inside which
-          the provider checks sources. On a `lan` site nothing is true
-          by the link alone (specs/site.md §6): setting it is an
+          Kind `hcloud` only, and required there: the network's IPv4
+          range, inside which the provider checks sources. Every node
+          address on `links.node` lies inside it, and so does the IPv4
+          pod range of the site's cluster. On a `lan` site nothing is
+          true by the link alone (specs/site.md §6): setting it is an
           evaluation error.
         '';
       };
@@ -92,19 +104,26 @@
       if found == []
       then null
       else builtins.head found;
-    addresses = map plain (link.addresses or []);
+    addresses = link.addresses or [];
     v4 = builtins.filter (address: !isV6 address) addresses;
     v6 = builtins.filter (address: isV6 address && !linkLocal address) addresses;
     first = list:
       if list == []
       then null
       else builtins.head list;
+    orNull = f: value:
+      if value == null
+      then null
+      else f value;
   in {
     inherit link;
     count = builtins.length found;
     interface = link.interface or null;
-    ipv4 = first v4;
-    ipv6 = first v6;
+    ipv4 = orNull plain (first v4);
+    ipv6 = orNull plain (first v6);
+    # the prefix lengths the two addresses are declared with
+    length4 = orNull cidr.prefixOf (first v4);
+    length6 = orNull cidr.prefixOf (first v6);
     dhcp = (link.dhcp4 or false) || (link.dhcp6 or false);
     # The path MTU when netif declares one, else the link's MTU, else
     # Ethernet's (the kernel's default on a link netif sets no MTU on;
@@ -117,22 +136,72 @@
       else 1500;
   };
 
-  # specs/site.md §7, "Static addresses", and what a `lan` site takes:
-  # a list of messages, empty when the machine's facts are usable.
-  problems = {
-    settings,
+  validRange4 = range: let
+    parsed = builtins.tryEval ((cidr.parse range).family == 4);
+  in
+    parsed.success && parsed.value;
+
+  # What a link of the site must be, whatever it carries: declared once,
+  # resolved, static. `setting` names the option for the message.
+  linkProblems = {
+    setting,
+    logical,
     facts,
   }:
-    lib.optional (!lib.elem settings.kind built) "kind `${settings.kind}` is not built yet: only `lan` is (specs/site.md §10). The site exports nothing for this machine"
-    ++ lib.optional (settings.kind == "lan" && settings.links.public != null) "a `lan` site has no public link: links.public is for kind `hcloud` (specs/site.md §3)"
-    ++ lib.optional (settings.kind == "lan" && settings.network4 != null) "a `lan` site sets no network4: nothing is true by the link alone there (specs/site.md §6)"
-    ++ lib.optional (facts.count == 0) "no netif instance of this machine declares a link named '${settings.links.node}' (links.node). Declare it in netif: the site builds no link"
-    ++ lib.optional (facts.count > 1) "${toString facts.count} netif instances of this machine declare a link named '${settings.links.node}': links.node must name one link"
+    lib.optional (facts.count == 0) "no netif instance of this machine declares a link named '${logical}' (${setting}). Declare it in netif: the site builds no link"
+    ++ lib.optional (facts.count > 1) "${toString facts.count} netif instances of this machine declare a link named '${logical}': ${setting} must name one link"
     ++ lib.optionals (facts.count == 1) (
-      lib.optional (facts.interface == null) "the netif link '${settings.links.node}' has no resolved interface name"
-      ++ lib.optional facts.dhcp "the netif link '${settings.links.node}' takes its addresses by DHCP: a machine of a site has static addresses (specs/site.md §7, D169)"
-      ++ lib.optional (facts.ipv4 == null) "the netif link '${settings.links.node}' has no static IPv4 address: a node address needs both families (D149)"
-      ++ lib.optional (facts.ipv6 == null) "the netif link '${settings.links.node}' has no static IPv6 address that is not link-local: a node address needs both families (D149)"
+      lib.optional (facts.interface == null) "the netif link '${logical}' has no resolved interface name"
+      ++ lib.optional facts.dhcp "the netif link '${logical}' takes its addresses by DHCP: a machine of a site has static addresses (specs/site.md §7, D169)"
+    );
+
+  # specs/site.md §7: a list of messages, empty when the machine's
+  # facts are usable. `node` and `public` are the facts of the two links
+  # (`public` is null when the site names none).
+  problems = {
+    settings,
+    node,
+    public,
+  }: let
+    logical = settings.links.node;
+    usable = facts: facts != null && facts.count == 1;
+  in
+    linkProblems {
+      setting = "links.node";
+      inherit logical;
+      facts = node;
+    }
+    ++ lib.optional (usable node && node.ipv4 == null) "the netif link '${logical}' has no static IPv4 address: a node address needs both families (D149)"
+    ++ (
+      if settings.kind == "lan"
+      then
+        lib.optional (settings.links.public != null) "a `lan` site has no public link: links.public is for kind `hcloud` (specs/site.md §3)"
+        ++ lib.optional (settings.network4 != null) "a `lan` site sets no network4: nothing is true by the link alone there (specs/site.md §6)"
+        ++ lib.optional (usable node && node.ipv6 == null) "the netif link '${logical}' has no static IPv6 address that is not link-local: a node address needs both families (D149)"
+      else
+        # kind `hcloud` (specs/site.md §7, "`hcloud` links", "`hcloud` size")
+        lib.optional (settings.links.public == null) "an `hcloud` site names its public link: set links.public to the netif link with the machine's routed /64 (specs/site.md §3)"
+        ++ lib.optional (settings.links.public == logical) "links.public and links.node name one link ('${logical}'): the private network of an `hcloud` site carries no IPv6, the routed /64 is on another card"
+        ++ lib.optional (settings.network4 == null) "an `hcloud` site names its network: set network4 to the network's IPv4 range (specs/site.md §3)"
+        ++ lib.optional (settings.network4 != null && !validRange4 settings.network4) "network4 '${settings.network4}' is no IPv4 range"
+        ++ lib.optional (
+          usable node && node.ipv4 != null && settings.network4 != null && validRange4 settings.network4 && !(cidr.contains settings.network4 "${node.ipv4}/32")
+        ) "the node address ${node.ipv4} on '${logical}' lies outside network4 ${settings.network4}: the provider checks sources inside the network's range only (specs/site.md §6)"
+        # D170: the IPv4 pod block is numbered by the host part of the
+        # address in a node subnet of a /24 at most
+        ++ lib.optional (
+          usable node && node.length4 != null && node.length4 < 24
+        ) "the node address ${node.ipv4}/${toString node.length4} on '${logical}' is in a subnet wider than a /24: a node's IPv4 pod block is numbered by the host part of its address, which then no longer names one node (specs/site.md §4.2, §7)"
+        ++ lib.optionals (settings.links.public != null && settings.links.public != logical) (
+          linkProblems {
+            setting = "links.public";
+            logical = settings.links.public;
+            facts = public;
+          }
+          ++ lib.optional (
+            usable public && (public.ipv6 == null || public.length6 != 64)
+          ) "the netif link '${settings.links.public}' (links.public) has no static /64: a node of an `hcloud` site takes its IPv6 address and its IPv6 pod block from its own routed /64 (specs/site.md §7)"
+        )
     );
 
   mkPerInstance = role: {
@@ -144,12 +213,34 @@
     mkExports,
     ...
   }: let
-    facts = linkFacts {
-      inherit exports;
-      machineName = machine.name;
-      logical = settings.links.node;
+    factsOf = machineName: logical:
+      linkFacts {inherit exports machineName logical;};
+    facts = factsOf machine.name settings.links.node;
+    hcloud = settings.kind == "hcloud";
+    public =
+      if hcloud && settings.links.public != null
+      then factsOf machine.name settings.links.public
+      else null;
+    bad = problems {
+      inherit settings public;
+      node = facts;
     };
-    bad = problems {inherit settings facts;};
+
+    # D170: two nodes of an `hcloud` site with one host part would write
+    # one IPv4 pod block. Every `node` of the site is compared, also the
+    # ones in another /24 of the network: the number is the last octet.
+    hostParts = lib.groupBy (entry: toString entry.number) (
+      lib.concatMap (
+        machineName: let
+          address = (factsOf machineName settings.links.node).ipv4;
+        in
+          lib.optional (address != null) {
+            inherit machineName address;
+            number = podBlocks.number address;
+          }
+      ) (builtins.attrNames (roles.node.machines or {}))
+    );
+    sharedHostParts = lib.optionalAttrs hcloud (lib.filterAttrs (_: entries: builtins.length entries > 1) hostParts);
 
     # One site, one kind and one node link: every machine of every role
     # sets the same instance settings.
@@ -172,24 +263,49 @@
     # names the machine as one without a transport, and this machine's
     # own assertions say why.
     exports = mkExports (lib.optionalAttrs (bad == []) {
-      node_transport = {
-        schemaVersion = 2;
-        inherit (facts) ipv4 ipv6;
-        # no routing daemon on a machine of a site (D134)
-        asn = null;
-        # the LAN address (specs/site.md §4.1)
-        endpoint = facts.ipv4;
-        interfaces.${facts.interface} = {inherit (facts) mtu;};
-        directRoutingDevice = facts.interface;
-        # `lan`: nothing is true by the link alone (specs/site.md §6)
-        insideRanges = [];
-        access = "member";
-        site = {
-          inherit (settings) kind;
-          inherit role;
-          prefix6 = null;
-        };
-      };
+      node_transport =
+        {
+          schemaVersion = 2;
+          # no routing daemon on a machine of a site (D134)
+          asn = null;
+          access = "member";
+          directRoutingDevice = facts.interface;
+        }
+        // (
+          if hcloud
+          then {
+            # the address on the private card, and the public one of the
+            # machine's routed /64 (specs/site.md §4.1)
+            inherit (facts) ipv4;
+            inherit (public) ipv6;
+            endpoint = public.ipv6;
+            interfaces = {
+              ${facts.interface} = {inherit (facts) mtu;};
+              ${public.interface} = {inherit (public) mtu;};
+            };
+            # the provider drops a source of its network that the sender
+            # does not own (specs/site.md §6)
+            insideRanges = [settings.network4];
+            site = {
+              inherit (settings) kind;
+              inherit role;
+              prefix6 = podBlocks.prefix6Of public.ipv6;
+            };
+          }
+          else {
+            inherit (facts) ipv4 ipv6;
+            # the LAN address (specs/site.md §4.1)
+            endpoint = facts.ipv4;
+            interfaces.${facts.interface} = {inherit (facts) mtu;};
+            # `lan`: nothing is true by the link alone (specs/site.md §6)
+            insideRanges = [];
+            site = {
+              inherit (settings) kind;
+              inherit role;
+              prefix6 = null;
+            };
+          }
+        );
     });
 
     nixosModule = {
@@ -205,6 +321,14 @@
             message = "site/${instanceName}: kind, links and network4 are the site's and must be the same on every machine of every role; these differ from ${(builtins.head allSettings).who}: ${lib.concatStringsSep ", " drift}";
           }
           {
+            assertion = sharedHostParts == {};
+            message = "site/${instanceName}: nodes of an `hcloud` site share the host part of their address on '${settings.links.node}', so they would write one IPv4 pod block (specs/site.md §4.2, D170): ${
+              lib.concatStringsSep "; " (
+                lib.mapAttrsToList (number: entries: "host part ${number}: ${lib.concatMapStringsSep ", " (entry: "${entry.machineName} (${entry.address})") entries}") sharedHostParts
+              )
+            }. Give every node of the site its own last octet";
+          }
+          {
             # a node already exports its transport; `host` is for a
             # machine that is no node (specs/site.md §3)
             assertion = !(isNode && isHost);
@@ -217,7 +341,7 @@ in {
   _class = "clan.service";
   manifest = {
     name = "site";
-    description = "The machines that reach each other without a tunnel: a node's transport facts from its netif link, for a cluster with natively routed pods";
+    description = "The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods";
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {

@@ -61,6 +61,19 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
+    # A cluster on an `hcloud` site (specs/site.md §9): three servers on
+    # a stand-in for a cloud provider's networks (a routed private
+    # network with a source check, a public /64 per node), every node
+    # with the pod blocks it wrote itself.
+    k3s-native-hcloud = {
+      imports = [(import ./tests/vm/native-hcloud.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
     # Hostile actors against the cluster: an outsider on the node LAN
     # and on a Cilium device LAN, fabric leaves outside the cluster
     # (client, member, admin), a pod, a local user, a cluster admin;

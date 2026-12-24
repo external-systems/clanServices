@@ -87,10 +87,16 @@ in {
     members,
     # [ "<v4 cidr>" "<v6 cidr>" ]
     nativeRoutingCidrs,
+    # The ranges of an `hcloud` site whose senders the provider vouches
+    # for (specs/site.md §6): a pod reaches an address inside them with
+    # its own address on purpose, and the provider's route per node
+    # brings the answer back. Empty on a fabric and on a `lan` site.
+    insideRanges ? [],
   }: let
     isV6 = lib.hasInfix ":";
+    vouched = address: lib.any (range: isV6 range == isV6 address && cidr.contains range address) insideRanges;
     inside = address:
-      builtins.filter (range: isV6 range == isV6 address && cidr.overlap range address) nativeRoutingCidrs;
+      lib.optionals (!vouched address) (builtins.filter (range: isV6 range == isV6 address && cidr.overlap range address) nativeRoutingCidrs);
   in
     lib.concatMap (
       member:
