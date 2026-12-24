@@ -172,6 +172,80 @@
     };
   };
 
+  # specs/site.md §4.2 (D148, D170): a node of an `hcloud` site writes
+  # its two pod blocks into `spec.podCIDRs` of its own Node, with the
+  # kubelet's identity. No allocator runs in such a cluster, and Cilium
+  # (Kubernetes IPAM, both blocks required) starts no pod before the
+  # blocks are there. The API takes the field once: the unit only ever
+  # sets an empty field. A Node that holds other blocks than the ones
+  # this node computes (its address changed under a Node that lived on)
+  # is refused and reported: the provider routes the computed block,
+  # not the stored one. Deleting the Node object is the way to renumber.
+  mkPodBlocks = {
+    pkgs,
+    namePrefix,
+    nodeName,
+    dataDir,
+    # the distro unit of this node
+    runtimeUnit,
+    # [ "<IPv4 block>" "<IPv6 block>" ]
+    blocks,
+  }: let
+    unitName = "${namePrefix}-pod-blocks";
+    write = pkgs.writeShellApplication {
+      name = unitName;
+      runtimeInputs = [pkgs.kubectl pkgs.coreutils pkgs.jq];
+      text = ''
+        export KUBECONFIG=${dataDir}/agent/kubelet.kubeconfig
+        kubectl() { command kubectl --request-timeout=10s "$@"; }
+        node=${lib.escapeShellArg nodeName}
+        # the unit's environment: [ "<IPv4 block>", "<IPv6 block>" ]
+        wanted=$(jq -c . <<<"$POD_BLOCKS")
+        held=
+        for _ in $(seq 1 150); do
+          if held=$(kubectl get node "$node" -o json 2>/dev/null | jq -ce '.spec.podCIDRs // []'); then
+            break
+          fi
+          held=
+          sleep 2
+        done
+        if [ -z "$held" ]; then
+          echo "the Node object $node does not answer yet" >&2
+          exit 1
+        fi
+        if [ "$held" = "$wanted" ]; then
+          echo "the Node holds its blocks: $held"
+          exit 0
+        fi
+        if [ "$held" != "[]" ]; then
+          echo "REFUSED: the Node $node holds the pod blocks $held, and this node computes $wanted from its addresses. A Node's blocks are written once; the provider routes the computed ones. Delete the Node object to give the node its blocks again." >&2
+          exit 3
+        fi
+        kubectl patch node "$node" --type=merge -p "$(jq -cn --argjson blocks "$wanted" '{spec: {podCIDR: $blocks[0], podCIDRs: $blocks}}')" >/dev/null
+        echo "wrote the pod blocks $wanted"
+      '';
+    };
+  in {
+    systemd.services.${unitName} = {
+      description = "Write this node's pod blocks on its own Node object (D148)";
+      wantedBy = ["multi-user.target"];
+      after = [runtimeUnit];
+      # a restart of the distro unit may have met a new Node object
+      partOf = [runtimeUnit];
+      environment.POD_BLOCKS = builtins.toJSON blocks;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = lib.getExe write;
+        TimeoutStartSec = 420;
+        Restart = "on-failure";
+        RestartSec = 15;
+        # other blocks on the Node: a retry cannot help
+        RestartPreventExitStatus = 3;
+      };
+    };
+  };
+
   # DP-K1, DP-K10: the guard policies as files in Cilium's static policy
   # directory, on every node. The agent mounts the directory read-only
   # (type Directory: without it the agent does not start, so a node

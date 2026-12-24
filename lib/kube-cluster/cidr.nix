@@ -172,6 +172,41 @@ in rec {
   # compression — always valid, and parse-normalized by consumers).
   v6ToString = groups: lib.concatStringsSep ":" (map (g: lib.toLower (lib.toHexString g)) groups);
 
+  # Render an 8×16-bit group list in the canonical form of RFC 5952: the
+  # longest run of two or more zero groups (the first, when two are as
+  # long) becomes `::`. Kubernetes stores a pod block as the string it
+  # was written with, so a node writes the form every reader expects.
+  v6Canonical = groups: let
+    hex = g: lib.toLower (lib.toHexString g);
+    # the zero run that starts at each index
+    runAt = i:
+      if i >= 8 || elemAt groups i != 0
+      then 0
+      else 1 + runAt (i + 1);
+    best =
+      foldl' (
+        acc: i: let
+          run = runAt i;
+        in
+          if run > acc.length
+          then {
+            start = i;
+            length = run;
+          }
+          else acc
+      ) {
+        start = 0;
+        length = 0;
+      } (genList (i: i) 8);
+    join = lib.concatMapStringsSep ":" hex;
+  in
+    if best.length < 2
+    then join groups
+    else "${join (lib.sublist 0 best.start groups)}::${join (lib.sublist (best.start + best.length) 8 groups)}";
+
+  # The prefix length of a CIDR.
+  prefixOf = cidr: builtins.fromJSON (lib.last (lib.splitString "/" cidr));
+
   # The address at `offset` inside an IPv6 CIDR (group-wise carry; offset
   # must be small — used for well-known addresses inside derived blocks).
   addressAtV6 = cidr: offset: let

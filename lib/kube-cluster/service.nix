@@ -357,8 +357,8 @@
       then instanceName
       else transportInstance;
 
-    # The site's kind (`lan`; `hcloud` is not built), from the members'
-    # exports: null on a fabric. One site, one kind.
+    # The site's kind (`lan` or `hcloud`), from the members' exports:
+    # null on a fabric. One site, one kind.
     siteKind = let
       kinds = lib.unique (map (facts: facts.site.kind) (lib.filter (facts: facts != null && facts.site != null) (lib.attrValues allTransportFacts)));
     in
@@ -371,6 +371,39 @@
       if onSite
       then {kind = siteKind;}
       else null;
+
+    # specs/site.md §4.2 (D148): in an `hcloud` site every node writes
+    # its own two pod blocks, and no allocator runs. { <member> =
+    # { number; fits; ipv4; ipv6; }; }, empty everywhere else.
+    nodeWritesBlocks = onSite && siteKind == "hcloud";
+    podBlocks = lib.optionalAttrs nodeWritesBlocks (
+      lib.mapAttrs (
+        _: facts:
+          kube.podBlocks.ofNode {
+            podRange4 = resolvedCidrs.podCIDRv4;
+            inherit (facts) ipv4;
+            inherit (facts.site) prefix6;
+          }
+      ) (lib.filterAttrs (_: facts: facts != null && facts.ipv4 != null && (facts.site.prefix6 or null) != null) allTransportFacts)
+    );
+    # The sources a pod of this cluster has. IPv6 pods of an `hcloud`
+    # site take their address from their node's own /64: the cluster's
+    # IPv6 pod range is then only what the distro's flags need (a
+    # dual-stack Service range needs a dual-stack cluster range) and
+    # holds no pod.
+    podSources = {
+      v4 = lib.filter (c: c != null) [resolvedCidrs.podCIDRv4];
+      v6 =
+        if nodeWritesBlocks
+        then lib.sort builtins.lessThan (map (blocks: blocks.ipv6) (lib.attrValues podBlocks))
+        else lib.filter (c: c != null) [resolvedCidrs.podCIDRv6];
+    };
+    # The ranges of the site whose senders the provider vouches for
+    # (`network4` of an `hcloud` site): a node address inside them is
+    # reached by a pod with the pod's own address, on purpose.
+    siteInsideRanges = lib.optionals nodeWritesBlocks (
+      lib.unique (lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts))
+    );
 
     # --- Data plane (D9/D10/D19/D49/D55): the Cilium-side BGP v2
     # resources and the fabric pool — one resolution seam shared by the
@@ -593,10 +626,8 @@
             lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
         )
         roleMembers
-        ++ lib.filter (c: c != null) [
-          resolvedCidrs.podCIDRv4
-          resolvedCidrs.podCIDRv6
-        ]
+        ++ podSources.v4
+        ++ podSources.v6
         ++ fabricOrigins
       );
 
@@ -781,10 +812,7 @@
                 lib.optional (addr.ipv4 != null) "${addr.ipv4}/32" ++ lib.optional (addr.ipv6 != null) "${addr.ipv6}/128"
             )
             roleMembers;
-          defaults = lib.filter (c: c != null) [
-            resolvedCidrs.podCIDRv4
-            resolvedCidrs.podCIDRv6
-          ];
+          defaults = podSources.v4 ++ podSources.v6;
         in {
           inherit defaults;
           allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.serviceSources.allowed);
@@ -1022,6 +1050,13 @@
           ];
         }
         // nodeTaintConfig
+        # D148: the nodes of an `hcloud` site write their own pod
+        # blocks. Kubernetes' allocator would give each Node a block of
+        # the cluster's ranges first, and a Node's blocks are written
+        # once.
+        // lib.optionalAttrs nodeWritesBlocks {
+          kube-controller-manager-arg = ["allocate-node-cidrs=false"];
+        }
         // lib.optionalAttrs (isInit && distro.clusterInitKey) {
           cluster-init = true;
         }
@@ -1251,6 +1286,7 @@
               }
               ++ kube.devices.underlayViolations {
                 inherit clanLib exports members;
+                insideRanges = siteInsideRanges;
                 nativeRoutingCidrs = [
                   settings.network.nativeRoutingCIDRv4
                   settings.network.nativeRoutingCIDRv6
@@ -1263,11 +1299,37 @@
                 assertion = (settings.network.site != null) != (settings.network.fabric != null);
                 message = "${name}/${instanceName}: a cluster names a site or a fabric, exactly one (specs/site.md §7): network.site is ${builtins.toJSON settings.network.site}, network.fabric is ${builtins.toJSON settings.network.fabric}";
               }
-              {
-                assertion = !onSite || siteKind == null || siteKind == "lan";
-                message = "${name}/${instanceName}: the site '${toString settings.network.site}' is of kind '${toString siteKind}', which the kube services do not run yet: only `lan` is built (specs/site.md §10)";
-              }
             ]
+            # specs/site.md §4.2, §7: the blocks the nodes of an `hcloud`
+            # site write themselves
+            ++ lib.optionals nodeWritesBlocks (
+              lib.mapAttrsToList (member: blocks: {
+                assertion = blocks.fits;
+                message = "${name}/${instanceName}: member '${member}' (address ${toString allTransportFacts.${member}.ipv4}) takes block number ${toString blocks.number} of the IPv4 pod range ${toString resolvedCidrs.podCIDRv4}, and the range does not hold it: a node's block is the /24 numbered by the host part of its address (specs/site.md §4.2, D170). Use a pod range of a /16, or a node address with a smaller host part";
+              })
+              podBlocks
+              ++ [
+                (let
+                  byBlock = lib.groupBy (member: podBlocks.${member}.ipv4) (builtins.attrNames podBlocks);
+                  shared = lib.filterAttrs (_: names: builtins.length names > 1) byBlock;
+                in {
+                  assertion = shared == {};
+                  message = "${name}/${instanceName}: two members compute one IPv4 pod block: ${
+                    lib.concatStringsSep "; " (lib.mapAttrsToList (block: names: "${block} for ${lib.concatStringsSep ", " names}") shared)
+                  }. A node's block is numbered by the host part of its address in a node subnet of a /24 at most (specs/site.md §4.2)";
+                })
+                (let
+                  v4Inside = builtins.filter (range: !(lib.hasInfix ":" range)) siteInsideRanges;
+                  outside = builtins.filter (range: !(kube.podBlocks.contains range resolvedCidrs.podCIDRv4)) v4Inside;
+                in {
+                  # the provider drops a source outside its network, and
+                  # the route a server gets for the network must cover
+                  # the pods (specs/native-sites.md §10.2)
+                  assertion = outside == [];
+                  message = "${name}/${instanceName}: the IPv4 pod range ${toString resolvedCidrs.podCIDRv4} lies outside the site's network (${lib.concatStringsSep ", " outside}): the provider routes and checks sources inside `network4` only. Set network.podCIDRv4 inside it, or widen the site's network4";
+                })
+              ]
+            )
             ++ (kube.assertions.mkClusterAssertions {
               inherit
                 instanceName
@@ -1609,16 +1671,13 @@
                     {
                       members = addrs roleMembers;
                       servers = addrs serverMembers;
-                      pods = {
-                        v4 = nonNull [resolvedCidrs.podCIDRv4];
-                        v6 = nonNull [resolvedCidrs.podCIDRv6];
-                      };
+                      pods = podSources;
                       # D96: Hubble Relay dials every node of the mesh
                       # group from its pod, which keeps its own address
                       # toward the native ranges
                       meshPods = {
                         v4 = lib.unique (nonNull ([resolvedCidrs.podCIDRv4] ++ map (peer: peer.network.podCIDRv4 or null) (builtins.attrValues peerClusters)));
-                        v6 = lib.unique (nonNull ([resolvedCidrs.podCIDRv6] ++ map (peer: peer.network.podCIDRv6 or null) (builtins.attrValues peerClusters)));
+                        v6 = lib.unique (nonNull (podSources.v6 ++ map (peer: peer.network.podCIDRv6 or null) (builtins.attrValues peerClusters)));
                       };
                     }
                     // lib.listToAttrs (map (scraper: {
@@ -1736,6 +1795,28 @@
             etcdDir = "${dataDir}/server/db/etcd";
             tokenFile = serverTokenPath;
             stampFile = "${dataDir}/server/token-stamp-${instanceName}";
+          }
+        ))
+
+        # D148: a node of an `hcloud` site writes its own pod blocks
+        (lib.mkIf (modeActive && podBlocks ? ${machine.name}) (
+          kube.nixos.mkPodBlocks {
+            inherit pkgs dataDir;
+            namePrefix = "${name}-${instanceName}";
+            nodeName = machine.name;
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+            blocks = let
+              own =
+                podBlocks.${
+                  machine.name
+                } or {
+                  ipv4 = "";
+                  ipv6 = "";
+                };
+            in [own.ipv4 own.ipv6];
           }
         ))
 

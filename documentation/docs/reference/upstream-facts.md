@@ -1146,3 +1146,28 @@ fabric and the IfState base existed. Each one is still relied on.
   to imminent node shutdown") until the pod garbage collector takes it.
   `cilium status` reports the old operator pod as an error until then
   (suite `k3s-modes`, the full run of part 2).
+- A node's own identity may write `spec.podCIDR` and `spec.podCIDRs`
+  on its own Node once, while they are empty. A second write is
+  refused by validation ("node updates may not change podCIDR except
+  from \"\" to valid"), and another Node is refused by the node
+  authorizer ("node 'gamma' cannot read 'alpha', only its own Node
+  object"). With `allocate-node-cidrs=false` nothing else writes them,
+  and they outlive a reboot (suite `k3s-native-hcloud`, k3s 1.36.7,
+  2026-12-23).
+
+## Cilium 1.20.5 on a routed provider network
+
+All from the suite `k3s-native-hcloud` (2026-12-23), native routing
+with `ipam=kubernetes` and `auto-direct-node-routes=false`.
+
+- The agent uses exactly the blocks of its Node's `spec.podCIDRs`: an
+  IPv4 /24 and an IPv6 /80 that lies outside the cluster's IPv6 range.
+- Two devices (a public card with the default routes, a private card
+  as the direct routing device) work: IPv4 between pods leaves by the
+  private card toward the provider's gateway, IPv6 by the public card,
+  each by the node's own routing table.
+- The pod's card keeps MTU 1500. The configured MTU (1434) is on the
+  pod's routes of both families: a packet one byte larger is refused
+  in the pod ("message too long"), and nothing is cut on the way.
+- With `enable-ipv6-masquerade=false` a pod reaches the internet with
+  its own address, and the answer returns through the routed /64.

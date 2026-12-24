@@ -15,7 +15,7 @@ IfState 2.5.x is the exclusive static networking renderer.
 | [netif](netif.md) | host links and static routes | proven: live apply, DHCP and RA, the transaction and its rollback (`netif`, `netif-dhcp`, `netif-guard`, `netif-transaction`, `netif-hostile`) |
 | [modes](../netif/modes.md) | network modes per machine | proven (`netif-modes`) |
 | [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard (`routed-fabric`, `hostile-fabric`) |
-| [site](site.md) | a site: machines that reach each other without a tunnel; a cluster's transport without a fabric | kind `lan` proven with k3s (`k3s-native-lan`); kind `hcloud` and the gateway planned |
+| [site](site.md) | a site: machines that reach each other without a tunnel; a cluster's transport without a fabric | the kinds `lan` and `hcloud` proven with k3s (`k3s-native-lan`, `k3s-native-hcloud`: a stand-in provider); the gateway planned |
 | [router](../gateway/router.md) | home and on-prem router | proven (`router`, `router-kube`) |
 | [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |
 | [floating-ip](floating-ip.md) | moves a provider's floating address to a healthy edge border | built (part 2, slice 9); suite `floating-ip`, `checks.floating-ip-contract` |
