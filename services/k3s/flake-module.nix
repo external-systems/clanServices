@@ -58,7 +58,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # A cluster on an `hcloud` site (specs/site.md §9): three servers on
@@ -71,7 +76,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # The guards of a cluster on a site under attack (specs/site.md §6,
@@ -86,7 +96,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     k3s-native-hostile-hcloud = {
@@ -95,7 +110,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # The `edge` service on an `hcloud` site, without a fabric
@@ -114,6 +134,7 @@ in rec {
               netif = ../netif/netif-interface.nix;
               edge = ../edge/edge-interface.nix;
               floating_ip = ../floating-ip/floating-ip-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
             };
         };
     };
@@ -147,6 +168,7 @@ in rec {
               netif = ../netif/netif-interface.nix;
               edge = ../edge/edge-interface.nix;
               floating_ip = ../floating-ip/floating-ip-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
             };
         };
     };
