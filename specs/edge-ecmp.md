@@ -67,8 +67,13 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
    address and only on a border with a self link. The uplink opens no
    connection to a tunnel address: `iifname <uplink> daddr <tunnel
    range> ct state new drop` in the forward hook (DP-F26). `l3mdev` at
-   pref 1 (Cilium already moves `local` to pref 100; without it the
-   self session goes over `lo` and the fabric guard rejects it).
+   pref 1, ahead of `local` at pref 100. Today the service relies on
+   Cilium to move `local` there (the fabric profile does, through its
+   L7 proxy); with `local` at 0 the self session goes over `lo` and the
+   fabric guard rejects it. `planned` (D174): `edge` moves the rule
+   itself. The native profile leaves it at 0, and the VRF then drops
+   the self link's ARP answer and the masqueraded packets of the
+   border's own pods (`specs/evidence/2026-12-23/native-border-probe.md`, run 6).
 5. The edge table: `default via <uplink gateway> dev <uplink> onlink`;
    `unreachable <entry>` at a high metric (an unused entry address is
    refused at once instead of looping, run E9).
@@ -78,7 +83,10 @@ ECMP; home: a ULA pool translated from the ISP prefix (G20
 7. The border masquerades its own pods' internet traffic (it leaves
    through the self link and the VRF): `oifname <uplink> saddr <self
    link backend end> masquerade`. No other backend can use the border
-   as a NAT exit.
+   as a NAT exit. `planned` (D174): on a border of a native site the
+   masquerade is IPv4 only. IPv6 pods there have public addresses and
+   leave through the self link and the VRF with their own address
+   (probe findings 4 and 13).
 8. MSS clamp on the edge tunnels (D77); WireGuard edge tunnel ends need
    an IPv6 link-local address (FRR resets v6 sessions without one,
    run E6).
@@ -184,10 +192,14 @@ provider does not route the entry to (90 to 110 s on Robot; review
   graceful-shutdown loses none.
 - Not provable in VMs (field checks): a Hetzner failover IP or subnet
   routed without the address on an interface, and Hetzner's source
-  filtering (doc checks C1, C2: unclear); a real ISP's prefix change
-  with the G22 hook.
+  filtering (doc checks C1, C2: unclear); whether a Hetzner Cloud
+  floating IP is routed or on-link; a real ISP's prefix change with the
+  G22 hook.
 - Edge tunnels grow with borders × backend nodes; `edge.backends`
   keeps it small.
+- ECMP weighs nodes, not pods: Cilium announces an address once per
+  node, so a node with three backends gets the share of a node with
+  one (review 2026-12-08, C11).
 
 Added by round 5:
 
@@ -221,8 +233,7 @@ Added by round 5:
 ## 8. Round 4 probes
 
 Round 5 (2026-12-01, the review before part 2) added runs G and H:
-`specs/evidence/2026-12-01/run-g.md`, `run-h.md`,
-`specs/review-2026-12-01.md`.
+`specs/evidence/2026-12-01/run-g.md`, `run-h.md`.
 
 Topology (VM suite, k3s, then one run on rke2): `router` (the provider:
 routes entry addresses, anti-spoofing, the client, the mock floating
@@ -319,7 +330,7 @@ holds both roles.
 | The cluster side | The cluster declares the same blocks as an LB-IPAM pool with `public = true` (the fleet check above). Cilium announces its addresses to the local FRR. FRR carries them in BGP to the edge sessions only, and the zebra route map (`rf_source4`/`rf_source6`, a `deny` entry on the public blocks) keeps them out of the kernel: before it, every backend's main table held them via its own loopback (`<distro>-edge` E80, VM run 2026-12-08). The fabric carries no route to a public pool and its guard does not count it as fabric space (found by the first boot: the guard dropped entry traffic on the uplink). DP-K29: no fabric member's main table holds a public pool, and a Service of a fabric pool that asks for a public address is refused (`<distro>-edge` E80, E81) |
 | Edge tunnels | `eo-<hash>` on the border (in the VRF), `ei-<hash>` on the backend; the hash is of instance, border and backend. WireGuard: one key pair per machine and instance, one preshared key per tunnel (clan vars). The border accepts the backend's tunnel address and entry sources; the backend accepts any source, to an entry address or its own tunnel addresses only (the source filter's admit list, ahead of Cilium, DP-F26) |
 | Addresses, ports, tables, MTU | Fixed ranges, derived from the names by a hash (none is an option): a /31 and a /126 per tunnel from 10.250.0.0/16 and fd00:250::/64, an anchor per entry from 10.251.0.0/16 (10.251.0.1 to 10.251.254.0) and fd00:251::/64, a UDP port from 52000 to 55999, a reply table among 2^20 ids from 2^28 (far above the VRF table 4300, the self link's 5000 and every reserved table). Each value takes its hashed slot, or the next free one when that slot is taken (on either end of the tunnel, for a port); the values are placed in the order of their hashed slot, then name, so the result depends only on the set of names. Stability: a value keeps its slot while no other value of its probed run changes. Adding a name moves the values of the run it lands in that come after it, one slot each; removing a name lets the values behind it slide back. The large pools keep runs short (20 entries in 65,024 anchor slots: a collision in about 0.3 % of sets). An entry's `slot` pins its anchors and reply table for good. A collision is never an eval error; only a full range is. A tunnel's MTU is the smaller of its two ends' underlay MTU minus 80: a fabric member's loopback MTU (`node_transport`), else 1420 |
-| The uplink is no Cilium device (§4 item 1) | The border's uplink has a name no other member uses for a default-route link (netif `match.mac`); the kube services keep it out of `devices` and refuse a clash at evaluation. No per-node Cilium config |
+| The uplink is no Cilium device (§4 item 1; entry kind `ecmp`, D172) | The border's uplink has a name no other member uses for a default-route link (netif `match.mac`); the kube services keep it out of `devices` and refuse a clash at evaluation. No per-node Cilium config |
 | VRF, self link (§4 item 2) | IfState: `edge` (`vrf_table`), `eo-self` ↔ `ei-self` (veth), `eo-hold` (a dummy that holds the anchors), `eo-stage` (a dummy for staged anchors) |
 | BGP (§4 items 3, 14) | A VRF instance on the border (its own private AS number, derived or set; equal to a backend's fabric ASN or a cluster's Cilium ASN is an eval error), one session per edge tunnel on its IPv4 addresses, active in both families, with one BFD session and `maximum-prefix` per family (the number of entry addresses). An IPv6 route over it carries the tunnel's IPv6 address and the link-local one as next hops, as a session of its own did, so no installed route changed (R30: half the sessions and BFD sessions). Not RFC 8950 over the link-local address: an IPv4 anchor learned with an IPv6 next hop would put an IPv4 default via an IPv6 gateway into every backend's reply table, and Cilium's second FIB lookup of the reply (§5) is not proven for that route; a probe decides it. A WireGuard tunnel carries both families or neither, so one BFD session judges both. Its router id is the border's own: a slot in 10.251.255.0/24, probed over the borders' names, so a backend that comes or goes never resets the sessions (a new border whose hash collides may move the ids of its probed run). A border needs at least one backend (eval error). The backend's fabric instance (a backend is a `routed-fabric` member: its ASN is the fabric's, an eval error otherwise) announces only entry addresses with the AS path of its own Cilium session; at most 16 paths per entry address |
 | Who holds an entry | The holder has the entry's anchor on `eo-hold`; `redistribute connected route-map EDGE-ANCHOR4/6` announces it. `routed` and `translated`: IfState, for good. `floating`: `edge-entry hold`, `stage` and `release <name>` (the `floating-ip` service calls them, `hold` or `stage` every tick). `stage` puts the anchor on `eo-stage`, whose addresses the route-map announces with the border's ASN prepended three times (`match interface eo-stage`): a backend prefers the holder's plain announcement and never mixes the two in its multipath (DP-F24). `hold` and `stage` add the anchor on one link before they take it off the other, so the entry stays announced. IfState leaves those addresses alone (ownership registry). `hold` and `stage` are idempotent and remove every anchor-pool address on `eo-hold` and `eo-stage` that is no current entry's (a deploy moved or removed it). The export names each entry's anchors, the uplink and its gateways |
@@ -342,4 +353,38 @@ Open after slice 8:
 | The `bgp` entry kind | later, as before |
 | The old `border` option of `routed-fabric` (owned prefixes, upstream peers, transit tunnels) | removed (D82); `<distro>-data-plane` sees the VIPs from a fabric spine outside the cluster, `routed-fabric-transit` is gone |
 | Health for `floating-ip` (§4 item 10) | built with the `floating-ip` service (`specs/floating-ip.md` §9) |
+| Backends that are no kube node (§9, DP-F30) | decided, not built: its own round |
+| One public address declared once (R16, D168) | `planned`: the public pool is derived from the entry. Today a fleet check compares the two declarations (first row of the table above) |
+| One BGP session per tunnel over the link-local address, RFC 8950 (R30) | open: a probe decides whether Cilium's second lookup holds for an IPv4 default via an IPv6 gateway (the BGP row above). One session per tunnel on its IPv4 addresses is built |
+| Resilient next-hop groups through a mirror table (limit L9; review 2026-12-08, C6) | not designed: zebra may still interfere (§7). A probe of its own |
+| The `local` rule at preference 100, set by `edge` (§4 item 4, D174) | `planned` |
+| Masquerade of the border's own pods for IPv4 only in a native site (§4 item 7, D174) | `planned` |
+| A backend whose facts come from a site, not from the fabric (D138, D162) | `planned`. Today a backend must be a `routed-fabric` member: its announcement, AS number and tunnel MTU come from the fabric's export, so the probe of 2026-12-23 could not use the service |
+| The entry kind `local` (§11, D172) | `planned` |
+
+## 11. The entry kind `local` (`planned`, D172)
+
+A site chooses one entry kind. Never both on one node: one uplink is
+either steered into the VRF or handled by Cilium.
+
+| | `ecmp` (§1 to §10) | `local` |
+|---|---|---|
+| The uplink | no Cilium device; steered into the VRF | a Cilium device |
+| Who serves | every node with a ready backend | the holder of the floating address, with its own backends (`externalTrafficPolicy: Local`) |
+| Tunnels, VRF, reply tables | yes | none |
+| The client's address | kept | kept |
+| A move of the address | `floating-ip`, then the anchor (§5) | `floating-ip` only: the new holder serves if it has a backend |
+| No backend on the holder | other nodes serve | refused at once: Cilium answers with ICMP unreachable |
+| Cilium's host firewall on the public link | does not guard it; the nftables matrix does (D173) | guards it |
+| Speed | a tunnel's (D158) | the network's |
+
+- Proof so far: VM probe `specs/evidence/2026-12-23/native-border-probe.md` (findings 5 to
+  7: 12 of 12 requests per family before and after a move). No suite.
+- Not possible beside `ecmp` on one node with a rule or an nftables
+  hook: Cilium's program on the uplink answers before any route
+  lookup (findings 8, 9). A program ahead of Cilium worked (finding
+  10) and is not chosen (D172).
+- Not proven: BGP and BFD on the edge tunnels with the host firewall
+  enforced; the border guard, `notrack` and the MSS clamp (§4 items 11
+  to 13) on a border of a native site; a real provider.
 

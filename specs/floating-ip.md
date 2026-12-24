@@ -195,7 +195,8 @@ server (by the caller's address) with its id.
 The real API calls, and the real metadata service (its answer and
 that a candidate reaches it by its uplink). The owner runs
 `floating-ip-hcloud check` and one move on real machines after part 2
-(field check, `specs/part2-plan.md` §9).
+(field check, owed). Also owed on real machines: the real time of one
+Robot switch.
 
 Times: the decider's part of a failover is 14 to 18 s (crash, backend
 loss; run Q). The provider's switch comes on top: Hetzner Robot takes

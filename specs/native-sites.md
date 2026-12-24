@@ -9,7 +9,7 @@ edge nodes.
   changes until a suite proves the part it needs.
 - Date: 2026-12-18 (owner). Decisions: `specs/decisions.md` D129 to
   D139. Evidence: `specs/evidence/2026-12-17/field-hetzner.md`.
-- It replaces `specs/elastic-leaves.md` for Hetzner Cloud: an elastic
+- It replaces the elastic leaves proposal (removed, D161) for Hetzner Cloud: an elastic
   node needs no fabric link. It changes D72, D76 and D105 for native
   sites, and D51 for cluster nodes.
 - A sentence marked *(unverified)* is a claim nobody checked.
@@ -242,6 +242,11 @@ writes both blocks**, the allocator is off.
   provider's card.
 - The source of an elastic node's node class and labels.
 - Robot's failover address as an entry beside a cloud site.
+- Elastic nodes (from the elastic leaves proposal, D161): the proof
+  that a pod on an elastic node does not reach the metadata service,
+  which serves the join token, also on an IPv6 metadata address
+  (DP-K17, D111); what a node may log about its user data; how a
+  running elastic node survives a rotation of the join token.
 - How a running cluster moves from the fabric to native routing. The
   first native cluster is a new cluster.
 

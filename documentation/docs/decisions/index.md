@@ -7,7 +7,7 @@ The full record is in the repository, not on this site.
 
 | Ids | File | What it holds |
 | --- | --- | --- |
-| D1 to D171 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
+| D1 to D175 | [`specs/decisions.md`](https://github.com/external-systems/clanServices/blob/main/specs/decisions.md) | One row per repo-wide decision, with its status |
 | N… | [`specs/netif.md`](https://github.com/external-systems/clanServices/blob/main/specs/netif.md) | Host networking: netif, the IfState base, modes |
 | G… | [`specs/gateway.md`](https://github.com/external-systems/clanServices/blob/main/specs/gateway.md) | The `router` service |
 | all | [`specs/data-plane-contract.md`](https://github.com/external-systems/clanServices/blob/main/specs/data-plane-contract.md) | The one contract the decisions add up to |
@@ -81,9 +81,10 @@ Rules:
 
 ### The direction (planned, 2026-12-15)
 
-Decided by the owner, not built. The elastic part is a proposal that a
-VM must prove first
-([`specs/elastic-leaves.md`](https://github.com/external-systems/clanServices/blob/main/specs/elastic-leaves.md)).
+Decided by the owner, not built. The elastic part was a proposal; for
+Hetzner Cloud native sites replaced it
+([`specs/native-sites.md`](https://github.com/external-systems/clanServices/blob/main/specs/native-sites.md)).
+Its text is in git (D161).
 
 | Id | In plain words |
 | --- | --- |

@@ -5,9 +5,8 @@ The index. Start here, then read the one file your change touches.
 | You want | Read |
 | --- | --- |
 | What the services promise about packets, guards and network changes | `specs/data-plane-contract.md` (the contract: clause ids `DP-…`, status today, proof) |
-| The facts behind the contract (review and VM probes of 2026-11-29) | `specs/review-2026-11-29.md`; the reports, raw lines and prototype patches: `specs/evidence/` |
-| The last review (2026-12-08: score, findings R1 to R38, the probe) | `specs/review-2026-12-08.md`; evidence in `specs/evidence/2026-12-08/`. Earlier: `specs/review-2026-12-01.md` |
-| The build plan of the contract: slices, the owner's decisions P1 to P10, the gate | `specs/part2-plan.md` |
+| The facts behind the contract (probe and review reports, raw lines, prototype patches) | `specs/evidence/<date>/`. The last review's findings by area: `specs/evidence/2026-12-08/` |
+| The reviews of 2026-11-29, 2026-12-01 and 2026-12-08, the build plan of part 2 (P1 to P10), elastic leaves | removed (D161); git keeps them. Their open items live in the area files |
 | k3s and rke2: options, Cilium, pools, ClusterMesh, PKI, the bundle and its writer, the guards | `specs/kube.md` |
 | The routed spine/leaf WireGuard fabric, FRR, BFD, the fabric guard | `specs/routed-fabric.md` |
 | Host links, addresses, routes, DNS, modes, the network transaction | `specs/netif.md` |
@@ -23,9 +22,8 @@ The index. Start here, then read the one file your change touches.
 | `site`: the machines that reach each other without a tunnel, the second provider of `node_transport`, the gateway (planned, D162) | `specs/site.md` |
 | TopoLVM: node-local volumes with `lvmd` on the host, every feature, the suite (planned, D171) | `specs/topolvm.md` |
 | Native sites: pods routed without a tunnel inside a site, sites joined at their edge nodes (a proposal; D129 to D139, with field evidence) | `specs/native-sites.md` |
-| Elastic leaves: autoscaled nodes that join the fabric with a token (a proposal, unproven; D105 to D120; replaced for Hetzner Cloud by native sites) | `specs/elastic-leaves.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
-| A repo-wide decision by id (D1 to D171, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| A repo-wide decision by id (D1 to D175, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, what each suite proves, how many there are | `specs/testing.md` (`vm-test --list` prints them) |
 | The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
 | Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |

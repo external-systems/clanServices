@@ -2,9 +2,9 @@
 
 The design of the `site` clan service (D162).
 
-- Status: `planned`. No code. Decisions D129 to D146 and D148 to D170
-  (`specs/decisions.md`); the reasons are in `specs/native-sites.md`
-  and `specs/production-target.md`.
+- Status: `planned`. No code. Decisions D129 to D146, D148 to D170 and
+  D172 to D174 (`specs/decisions.md`); the reasons are in
+  `specs/native-sites.md` and `specs/production-target.md`.
 - The owner accepted this file's proposals on 2026-12-23 (D170). A
   line marked *(to prove)* names the suite or field check it waits for.
 - Nothing here is fixed (owner, 2026-12-23): when a probe or a suite
@@ -34,7 +34,7 @@ The design of the `site` clan service (D162).
 | Path between two nodes | WireGuard links, a spine | the network itself |
 | Pod routes | BGP to the node's FRR | `hcloud`: the provider's routes. `lan`: Cilium's direct node routes |
 | Sender truth | the link contract | `hcloud`: the provider's source check. `lan`: none (§6) |
-| FRR on a node | always | only on an edge backend, for the entry (`specs/edge-ecmp.md`) |
+| FRR on a node | always | only on an edge backend, for the entry (`specs/edge-ecmp.md`), and only with the entry kind `ecmp` (D172) |
 
 ## 2. Kinds
 
@@ -153,7 +153,11 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
 
 - IPv6 pods of an `hcloud` site arrive on `links.public`, beside the
   whole internet. The gate there is one clusterwide policy (D132) and
-  the host firewall (D151), not a link. *(To prove: the guards of
+  the host firewall (D151), not a link. On a border with the entry
+  kind `ecmp` the public link is no Cilium device: Cilium's host
+  firewall does not guard it, the nftables matrix does (D173; a client
+  reached the kubelet and API ports there in the probe of 2026-12-23).
+  *(To prove: the guards of
   `specs/guards.md` on a node whose pods arrive on a provider's card.)*
 - On a `lan` site the source filter cannot tell a node from a forger.
   A credential (the metrics certificate, a mesh's mTLS) covers what
@@ -211,7 +215,9 @@ Only a field cycle proves: the cloud controller beside an IPv6 entry in
    `k3s-native-hcloud`.
 4. The guards and the gate policy; `<distro>-native-hostile`.
 5. `edge` with backends that are no fabric member (D138); servers as
-   borders (D150), in the form the probe of 2026-12-23 finds.
+   borders (D150); the entry kind per site, `ecmp` or `local` (D172);
+   the `local` rule and the IPv4-only masquerade (D174).
+   Probe: `specs/evidence/2026-12-23/native-border-probe.md`.
 6. The gateway; `site-gateway`; the mesh group (D166).
 7. The cloud controller, the CSI driver, tokens (D154, D155, D167).
 8. Elastic nodes (D156). TopoLVM for `lan` sites (D157).
@@ -222,10 +228,21 @@ Only a field cycle proves: the cloud controller beside an IPv6 entry in
 - A second gateway on a `lan` site: one gateway is a stated limit for
   now (D170). The cluster runs on without it; only traffic to other
   sites stops.
-
 - The node subnet rule of §4.2 holds 254 nodes per /24. An elastic
   group in a subnet of its own needs a second rule.
 - How a roaming leaf's address is routed inside a `lan` site whose
   nodes use the ISP's router as their default gateway.
 - Whether `host` needs to be a role, or whether a machine that only
   reads the site's ranges can do so from the export.
+
+Not proven by the probe of 2026-12-23
+(`specs/evidence/2026-12-23/native-border-probe.md`):
+
+- BGP and BFD on the edge tunnels while a host policy is enforced
+  *(to prove: the first suite with the real `edge` service on a native
+  site)*.
+- The audit setting of a host endpoint across an agent restart (D173)
+  *(to prove: the same suite; upstream says it is lost)*.
+- The border guard, `notrack` and the MSS clamp of `specs/edge-ecmp.md`
+  §4 items 11 to 13 on a border of a native site.
+- All of it on a real provider *(to prove: a field cycle)*.

@@ -6,11 +6,11 @@ promised.
 
 - Date: 2026-12-05 (the round after review 2026-12-05). This file is ahead of the
   code: it states the TARGET, and says for each clause what is true today.
-  Part 2 (`specs/part2-plan.md`) builds it; a slice that lands a clause
-  changes its status here in the same commit.
+  Part 2 built it (its plan is in git, D161); a change that lands a
+  clause changes its status here in the same commit.
 - It is a living document. The owner changes it when a better design or
   a use case needs it. The safety behaviour itself never drops.
-- Evidence of the review that wrote it: `specs/review-2026-11-29.md`
+- Evidence of the review that wrote it: `specs/evidence/2026-11-29/`
   (the facts of two probe rounds on VMs).
 
 ## 1. How to read a clause
@@ -317,9 +317,9 @@ Decided by the owner (2026-11-29):
 | Modes | Reboot only. |
 | Deleted | The fabric border's upstream BGP peers and owned prefixes (DP-F6 to DP-F8 and DP-S3 are `withdrawn`; its tunnel stays as the edge tunnel), the owned address block, `external-class`, ClusterMesh through a cloud load balancer, the history folder. Dual WAN is later, not deleted. |
 
-Decided after round 5 (owner, 2026-12-02 and 2026-12-03). The reviews
-are `specs/review-2026-12-01.md` (O1 to O5) and `specs/part2-plan.md`
-§4 (P1 to P10). No row of this file waits for a decision.
+Decided after round 5 (owner, 2026-12-02 and 2026-12-03). The questions
+were O1 to O5 of the review of 2026-12-01 and P1 to P10 of the part 2
+plan (both removed, D161; git keeps them). No row of this file waits for a decision.
 
 | Topic | Decision |
 | --- | --- |
@@ -333,8 +333,8 @@ are `specs/review-2026-12-01.md` (O1 to O5) and `specs/part2-plan.md`
 | remote-builder (P6) | Untrusted by default, the CI key off, an own sshd. No old behaviour is kept. |
 | The helm controller (P7) | Used in no cluster (DP-K15). |
 
-Direction of 2026-12-15 (owner; `specs/decisions.md` D105 to D117,
-`specs/elastic-leaves.md`). Every promise above stays; mechanisms change
+Direction of 2026-12-15 (owner; `specs/decisions.md` D105 to D117;
+the elastic leaves proposal is removed, D161). Every promise above stays; mechanisms change
 for elastic leaves; no clause changes until a VM proves the proposal.
 
 | Topic | Decision |
