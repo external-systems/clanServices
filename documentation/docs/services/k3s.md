@@ -27,6 +27,13 @@ semantics are distro-specific here.
   private member-facing CoreDNS is rendered — member DNS is day-2
   (D22 amended).
 
+- **TopoLVM, when the cluster names it (D155, D171).** Node-local
+  volumes on an LVM volume group, with `lvmd` as a systemd unit on the
+  host, thick and thin classes, expansion, snapshots and clones, and a
+  choice of how a node is scored by free space. Off by default; proven
+  on k3s only (`k3s-topolvm`, `k3s-topolvm-extender`). See
+  [TopoLVM volumes](../guides/topolvm.md).
+
 ## What is shared
 
 Transport, the Cilium base, LB-IPAM pools/BGP/FRR,

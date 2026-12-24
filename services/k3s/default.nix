@@ -87,6 +87,15 @@ in
         inherit (nodeAddressFlag nodeIPv4 nodeIPv6) kubelet-arg;
       };
 
+      # specs/topolvm.md: TopoLVM is built and proven on k3s. The
+      # scheduler runs inside the k3s server process, on the host: it
+      # reads a configuration file at any path, and this is the
+      # kubeconfig k3s gives it. k3s ships no snapshot controller.
+      topolvm = {
+        schedulerKubeconfig = "/var/lib/rancher/k3s/server/cred/scheduler.kubeconfig";
+        snapshotController = true;
+      };
+
       # k3s seeds the CA tree once, on the init server.
       pkiGeneratorOn = "init";
 

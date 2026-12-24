@@ -84,6 +84,30 @@ in rec {
             };
         };
     };
+    # TopoLVM (specs/topolvm.md §8): `lvmd` on the host, thick and thin
+    # device classes, capacity, expansion, snapshots and clones, on
+    # three nodes of a `lan` site. A cluster scores nodes by free space
+    # in one way (D175), so there are two suites of one body: the
+    # scheduler's `StorageCapacityScoring` gate, and the TopoLVM
+    # scheduler with the pod webhook and its clan vars certificate.
+    k3s-topolvm = {
+      imports = [./tests/vm/topolvm.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
+    k3s-topolvm-extender = {
+      imports = [./tests/vm/topolvm-extender.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
     # The guards of a cluster on a site under attack (specs/site.md §6,
     # §9): a machine of the same LAN that is no member, forging
     # addresses (`lan`); the internet at the nodes' public addresses and

@@ -136,6 +136,7 @@ in {
         "serviceSources"
         "podSecurity"
         "audit"
+        "storage"
       ]
       rs
       // lib.getAttrs (lib.filter (n: rs ? ${n}) extraClusterLevel) rs

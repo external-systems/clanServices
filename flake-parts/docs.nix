@@ -67,6 +67,7 @@
             {"Day-2 GitOps" = "guides/day-2-gitops.md";}
             {"Airgap operation" = "guides/airgap.md";}
             {Upgrades = "guides/upgrades.md";}
+            {"TopoLVM volumes" = "guides/topolvm.md";}
             {Secrets = "guides/secrets.md";}
           ];
         }

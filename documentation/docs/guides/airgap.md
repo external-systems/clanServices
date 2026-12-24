@@ -17,6 +17,9 @@ limited to the two contracts (D44):
 - **CoreDNS and IfState** — the uniform DNS image and host-networking package
   overlay. Cilium and CoreDNS images have matching amd64/arm64 outputs for
   x86_64-linux and aarch64-linux (D62).
+- **TopoLVM**, for a cluster that turns it on — the committed manifest
+  variants, its one image, the `lvmd` package for the host, and the
+  snapshot controller with its image (k3s).
 - **Test fixtures** — go-httpbin, pinned and airgap-carried.
 
 Consumers read committed files and published per-system outputs, so

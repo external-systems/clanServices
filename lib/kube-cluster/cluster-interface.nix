@@ -514,6 +514,133 @@ in {
       };
     };
 
+    # specs/topolvm.md (D155, D157, D171, D175, D181)
+    storage.topolvm = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Render TopoLVM for this cluster: node-local volumes carved out
+          of an LVM volume group on each node (specs/topolvm.md). `lvmd`
+          runs on the host as a systemd service; the controller, the node
+          plugin and the StorageClasses come with the bootstrap bundle. A
+          machine takes part when it names a device class
+          (`nodeDeviceClasses`). The volume group and the thin pool are
+          the machine's own (disko): the service never creates, extends,
+          removes or wipes one. Cluster-level.
+        '';
+      };
+      scoring = lib.mkOption {
+        type = lib.types.enum ["capacity" "extender"];
+        default = "capacity";
+        description = ''
+          How a node is chosen by free space (D175), one per cluster.
+          `capacity`: Kubernetes' storage capacity tracking, with the
+          scheduler's `StorageCapacityScoring` feature gate turned on
+          where it is not the default (before Kubernetes 1.37).
+          `extender`: the TopoLVM scheduler on every server, the pod
+          webhook it needs and a scheduler configuration that names it.
+          The webhook's CA and certificate are clan vars; there is no
+          cert-manager. While the webhook is down no pod is created
+          outside `kube-system` and TopoLVM's namespace.
+        '';
+      };
+      snapshots = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Snapshots, restores and clones of thin volumes: the snapshot
+          sidecar and the VolumeSnapshotClass `topolvm`, and on k3s the
+          VolumeSnapshot CRDs and the snapshot controller. Needs a thin
+          device class. A restored or cloned volume lands on the node of
+          its source.
+        '';
+      };
+      deviceClasses = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              volumeGroup = lib.mkOption {
+                type = lib.types.strMatching "[A-Za-z0-9_+.][A-Za-z0-9_+.-]*";
+                example = "k8s";
+                description = "The LVM volume group of the class. It must exist on every machine that names the class before `lvmd` starts.";
+              };
+              default = lib.mkOption {
+                type = lib.types.bool;
+                default = false;
+                description = "The class a StorageClass without a device class uses (`lvmd`'s default). Exactly one class of the cluster.";
+              };
+              type = lib.mkOption {
+                type = lib.types.enum ["thick" "thin"];
+                default = "thick";
+                description = "`thick`: a volume is a logical volume of the group. `thin`: a volume is a thin volume of `thinPool`; snapshots and clones need it.";
+              };
+              spareGb = lib.mkOption {
+                type = lib.types.ints.unsigned;
+                default = 10;
+                description = "GiB of the volume group that a thick class never hands out (`spare-gb`).";
+              };
+              thinPool = lib.mkOption {
+                type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9_+.][A-Za-z0-9_+.-]*");
+                default = null;
+                example = "pool0";
+                description = "The thin pool of a thin class, inside `volumeGroup`. It must exist: TopoLVM never creates one.";
+              };
+              overprovisionRatio = lib.mkOption {
+                type = lib.types.nullOr lib.types.number;
+                default = null;
+                example = 2;
+                description = "How many times its size a thin pool may promise (1 or more): the class offers ratio times the pool's size, less what its volumes were promised.";
+              };
+              storageClass = {
+                fsType = lib.mkOption {
+                  type = lib.types.enum ["xfs" "ext4" "btrfs"];
+                  default = "xfs";
+                  description = "The filesystem of a volume of the class's StorageClass.";
+                };
+                reclaimPolicy = lib.mkOption {
+                  type = lib.types.enum ["Delete" "Retain"];
+                  default = "Delete";
+                  description = "What happens to a volume when its claim is deleted.";
+                };
+                allowVolumeExpansion = lib.mkOption {
+                  type = lib.types.bool;
+                  default = true;
+                  description = "Let a claim of the class grow.";
+                };
+                default = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "Make the StorageClass the cluster's default. At most one.";
+                };
+              };
+            };
+          }
+        );
+        default = {};
+        example = {
+          ssd = {
+            volumeGroup = "k8s";
+            default = true;
+          };
+          thin = {
+            volumeGroup = "k8s";
+            type = "thin";
+            thinPool = "pool0";
+            overprovisionRatio = 2;
+          };
+        };
+        description = ''
+          The device classes of the cluster, by name (lower-case letters,
+          digits and `-`). Each becomes a StorageClass `topolvm-<name>`
+          that provisions on the machines naming the class. A
+          StorageClass's filesystem, reclaim policy and binding mode
+          cannot change once applied (Kubernetes refuses it): delete the
+          StorageClass first.
+        '';
+      };
+    };
+
     packages = {
       images = lib.mkOption {
         type = lib.types.listOf lib.types.anything;
