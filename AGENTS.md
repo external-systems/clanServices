@@ -14,7 +14,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 - `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`router`), `edge-ecmp.md` (`edge`), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
 - `specs/decisions.md`: one row per repo-wide decision (D.., H, K, R) with the current rule and its status. Read the row before changing a decision.
 - `specs/testing.md`: the testing contract (seams, rules, hostile suites and controls, what each suite proves). `specs/use-cases.md`: the owner's six use cases, the fleet shape and the shared words.
-- Not the contract: `specs/elastic-leaves.md` (a proposal: no clause, no code, nothing proven), `specs/part2-plan.md` (the build plan), `specs/review-*.md` (review findings), `specs/evidence/<date>/` (probe reports and raw results: facts only). Old text lives in git; there is no history folder.
+- Not the contract: `specs/evidence/<date>/` (probe and review reports and raw results: facts only, kept as written). Old text lives in git; there is no history folder: finished plans, proposals and reviews are removed once their open items have a home (D161).
 - A service: `services/<name>/`, found through its own `flake-module.nix`; there is no central list.
 - Shared implementations in `lib/`, private and not clan services:
   - `lib/kube-cluster/`: `service.nix` is the ONE implementation of `k3s` and `rke2`; `services/{k3s,rke2}/default.nix` only pass it a distro record. A fix to either service goes in `service.nix` unless it is one of those distro fields.
@@ -102,7 +102,7 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1 to D171) before implementing a
+7. Read `specs/decisions.md` (D1 to D175) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
    network units; D61); one owner each for Cilium and FRR objects; FRR +

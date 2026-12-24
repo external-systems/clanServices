@@ -265,6 +265,7 @@ without proof.
 | ClusterMesh between rke2 clusters under CIS | D79 | built, never booted |
 | ClusterMesh placement `workers` and `labels` on booted clusters | D60 | nix-unit only (`all` and `voters` are booted) |
 | Upstream `kubernetes` distro, MCS-API | D23 | not built |
+| A pod that forges namespace labels (review 2026-12-08, B9) | none | read only: Cilium sanitises `io.cilium.k8s.namespace.labels`; no probe, no fact on the facts page |
 
 ## 7. How to run
 

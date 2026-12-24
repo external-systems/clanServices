@@ -144,15 +144,16 @@ three corrections. Evidence: `specs/evidence/2026-11-30/run-q.md` to
 
 ### 5.4 Round 5 (2026-12-01)
 
-The final review before part 2: `specs/review-2026-12-01.md`. The
+The final review before part 2 (removed, D161; git keeps it). The
 owner decided its questions O1 to O5 on 2026-12-02 and the plan's P1 to
-P10 on 2026-12-03 (`specs/part2-plan.md` §4): the MSS clamp, host and
+P10 on 2026-12-03: the MSS clamp, host and
 container backends in a later round, no DelayOpen, one PR, host
 services, an `edge` service, `monitoring` and `floating-ip` built here.
 
 ### 5.5 Review 2026-12-08
 
-The owner's answers to `specs/review-2026-12-08.md` §5, as they touch
+The owner's answers to the review of 2026-12-08 (removed, D161; its
+findings by area: `specs/evidence/2026-12-08/`), as they touch
 the use cases:
 
 - Cilium, its BGP and LB-IPAM objects and the guards are always

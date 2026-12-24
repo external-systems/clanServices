@@ -491,6 +491,7 @@ Status: `built` (nix-unit). Eval refuses:
 | Two NAT sites talk through spines; keepalive 25 s | built |
 | A consumer diagram build from the facts | planned |
 | Long WAN flap behaviour (soak) | planned |
+| Jumbo frames on a real underlay (field check, from the part 2 plan, D161) | planned |
 
 ## 14. Suites
 

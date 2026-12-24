@@ -34,7 +34,7 @@ how to read it.
 
 The contract was written from a review of the whole repository on
 2026-11-29, with six rounds of probes on virtual machines. Part 2
-(`specs/part2-plan.md`) built it: the shared guards, the fabric and
+(its plan is in git, D161) built it: the shared guards, the fabric and
 netif fixes, the router fixes, the Kubernetes guards and
 admission rules, and five things that did not exist before:
 

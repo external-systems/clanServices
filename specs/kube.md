@@ -311,7 +311,7 @@ Status: `proven` by `<distro>-join`, `<distro>-ha`, `<distro>-hostile`.
   verifies the server's certificate and name. The shared certificate
   goes away once a suite proves it on both distros, RKE2's CIS profile
   included. Fallback: no credentials, `401` counts as alive. Why: an
-  elastic node has no clan vars (`specs/elastic-leaves.md` §4).
+  elastic node has no clan vars (D109).
 - Ports: `7442 + cilium.id` for the API; `+1000` for the rke2
   supervisor front on a server; 9345 for the supervisor front on an
   rke2 agent.

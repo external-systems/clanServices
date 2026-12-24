@@ -316,6 +316,9 @@ main clone. "Proven" here means a VM probe showed the gap.
 | X-2 | Closed (G39). Was: the router opened port 22 whatever sshd listened on, and nothing checked the deploy link | `router` `ROUTER_DEPLOY_PATH_OK`; nix-unit `test_deployPath` |
 | X-5 | A `fabric = true` zone is trusted by link, not by source: a zone host that forges a pod address reaches an unlabelled pod on another node | proven on a VM |
 
+Field check owed (from the part 2 plan, D161): prefix delegation on
+the real AT&T line of UC2.
+
 Also open: G31 and G32 have no suite run recorded in the specs; two
 nodes with different underlay names in one cluster are eval-tested only
 (D71).
