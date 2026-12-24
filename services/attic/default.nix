@@ -234,7 +234,11 @@ in {
           settings.caches;
 
         # The caches as declared, each with its var's signing key: created
-        # when missing, configured again at every start.
+        # when missing, configured again at every start. At boot the
+        # watch-store uploads can hold attic's SQLite database until its
+        # 5 s lock timeout ("database is locked"): every step can run
+        # again, so systemd retries. 20 tries fit the interval even when
+        # each waits a minute for atticd: a lasting error ends as failed.
         systemd.services.${cachesUnit} = {
           description = "attic ${instanceName}: the declared caches and their keys";
           wantedBy = ["multi-user.target"];
@@ -242,9 +246,13 @@ in {
           requires = ["atticd.service"];
           path = [pkgs.curl pkgs.jq];
           restartTriggers = [(builtins.toJSON settings.caches)];
+          startLimitIntervalSec = 1800;
+          startLimitBurst = 20;
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
+            Restart = "on-failure";
+            RestartSec = "10s";
             EnvironmentFile = generators.${serverGen instanceName}.files.env.path;
           };
           script = ''

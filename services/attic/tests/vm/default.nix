@@ -106,12 +106,16 @@ in {
   in {
     server = {pkgs, ...}: {
       imports = [common];
-      environment.etc = {
-        "headscale-test/cert.pem".source = "${certs pkgs}/cert.pem";
-        "headscale-test/key.pem" = {
-          source = "${certs pkgs}/key.pem";
-          user = "headscale";
-          mode = "0400";
+      environment = {
+        # holds a lock on attic's database (AT15)
+        systemPackages = [pkgs.sqlite];
+        etc = {
+          "headscale-test/cert.pem".source = "${certs pkgs}/cert.pem";
+          "headscale-test/key.pem" = {
+            source = "${certs pkgs}/key.pem";
+            user = "headscale";
+            mode = "0400";
+          };
         };
       };
       # a port that is not the cache's: CI must not reach it
@@ -241,6 +245,18 @@ in {
         # the watcher has seen both
         verdict("AT14 a path signed by the public cache is not pushed to dev", not in_dev(ci, path), path)
         control("AT14 the pc's own build is there", in_dev(ci, ppath), ppath)
+
+    with subtest("the caches unit retries while the database is locked"):
+        db = "/var/lib/atticd/server.db"
+        server.succeed(f"test -e {db}")
+        server.succeed(f"systemd-run --unit=db-lock --collect -E PATH=\"$PATH\" sh -c \"(echo '.timeout 20000'; echo 'BEGIN EXCLUSIVE;'; sleep 600) | sqlite3 {db}\"")
+        server.wait_until_fails(f"sqlite3 {db} 'BEGIN IMMEDIATE; ROLLBACK;'", timeout=60)
+        server.succeed("systemctl restart --no-block attic-cache-caches.service")
+        server.wait_until_succeeds("test \"$(systemctl show -P NRestarts attic-cache-caches.service)\" -ge 1", timeout=120)
+        server.fail("systemctl is-active attic-cache-caches.service")
+        server.succeed("systemctl stop db-lock.service")
+        server.wait_until_succeeds("systemctl is-active attic-cache-caches.service", timeout=120)
+        fact("AT15 the caches unit fails on a locked database and recovers by itself", True, server.succeed("systemctl show -P NRestarts attic-cache-caches.service").strip())
 
     with subtest("an ephemeral CI node leaves when it logs out"):
         ci.succeed("tailscale logout")
