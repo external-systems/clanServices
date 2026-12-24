@@ -57,9 +57,12 @@ set it; joining servers and agents use `server` through their local haproxy.
 
 ## Node addressing
 
-`settings.network.fabric` is required: the `routed-fabric` instance (or any
-transport that implements the neutral `node_transport` schemaVersion 1,
-D58) whose export gives every member its node addresses. The service never
+A cluster names its transport, exactly one: `settings.network.fabric`,
+the `routed-fabric` instance (or any transport that implements the
+neutral `node_transport` schemaVersion 1, D58), or
+`settings.network.site`, a `site` instance (schemaVersion 2; pods are
+then routed natively on the site's own network, without a fabric: see
+the `site` service). Its export gives every member its node addresses. The service never
 branches on provider service names (SPEC.md D58). Every member must be in
 that instance; a member without an export is an eval error. There are no
 per-machine address options: manual addresses were removed in round 67
@@ -194,7 +197,8 @@ CA (`kube-hubble-ca-<group>`); the UI has its own client certificate.
 ## Exports
 
 The service consumes the `node_transport` export of the routed-fabric
-instance named in `network.fabric` (schemaVersion 1, D58) and publishes
+instance named in `network.fabric` (schemaVersion 1, D58), or of the
+site named in `network.site` (schemaVersion 2), and publishes
 `kube_cluster` on every member machine. It carries only what a consumer
 reads (D84): name, resolved cilium id, pod and Service CIDRs, the fabric
 instance, selective peers and `maxConnectedClusters`, the internal mesh

@@ -19,11 +19,11 @@ The index. Start here, then read the one file your change touches.
 | `headscale`: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups, the CI tag | `specs/headscale.md` |
 | `attic`: a Nix binary cache behind the tailnet for CI and the fleet | `specs/attic.md` |
 | The production target: what the owner wants before the first production cluster, what it changes, the open questions (a review, 2026-12-23) | `specs/production-target.md` |
-| `site`: the machines that reach each other without a tunnel, the second provider of `node_transport`, the gateway (planned, D162) | `specs/site.md` |
+| `site`: the machines that reach each other without a tunnel, the second provider of `node_transport` (kind `lan` proven, D162, D176); the gateway and kind `hcloud` (planned) | `specs/site.md` |
 | TopoLVM: node-local volumes with `lvmd` on the host, every feature, the suite (planned, D171) | `specs/topolvm.md` |
 | Native sites: pods routed without a tunnel inside a site, sites joined at their edge nodes (a proposal; D129 to D139, with field evidence) | `specs/native-sites.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
-| A repo-wide decision by id (D1 to D175, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| A repo-wide decision by id (D1 to D176, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, what each suite proves, how many there are | `specs/testing.md` (`vm-test --list` prints them) |
 | The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
 | Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |
@@ -92,6 +92,7 @@ no cloud. What a cloud adds is off unless a cluster names its provider
 | `netif` | Inventory-declared links, addresses, routes, DNS, underlay policy routing; the IfState base | `specs/netif.md` |
 | `modes` | Network modes per machine | `specs/netif.md` |
 | `routed-fabric` | The flat layer-3 fabric: one WireGuard link per adjacency, FRR, BFD, the fabric guard | `specs/routed-fabric.md` |
+| `site` | A site: machines that reach each other without a tunnel. A node's transport facts from its netif link; kind `lan` built | `specs/site.md` |
 | `k3s`, `rke2` | Distro bootstrap and the Cilium data plane; one implementation in `lib/kube-cluster/` | `specs/kube.md` |
 | `router` | The edge of a LAN | `specs/gateway.md` |
 | `edge` | Public entry addresses: borders spread them by ECMP over a cluster's backends | `specs/edge-ecmp.md` |
@@ -108,16 +109,25 @@ How the parts meet:
 - IfState 2.5.x renders all static host networking. No
   systemd-networkd, no netdevs, no scripted network units (D61,
   `specs/netif.md`).
-- `routed-fabric` is the only transport (D72). The graph is a derived
-  spine/leaf: spines relay with next-hop-self, leaves never relay.
-- routed-fabric publishes the `node_transport` export. A cluster names the
-  instance in `network.fabric` and reads only that export (D58, D84).
+- A cluster's nodes ride one of two transports, never both: the
+  routed fabric (D72), or a site (`specs/site.md`, D162: pods routed
+  natively on the site's own network; kind `lan` is built). The
+  fabric's graph is a derived spine/leaf: spines relay with
+  next-hop-self, leaves never relay.
+- Both publish the `node_transport` export. A cluster names the
+  instance in `network.fabric` or in `network.site` and reads only that
+  export (D58, D84).
 - Cilium: CNI, kube-proxy replacement, native routing only, multi-pool
   pod IPAM, LB-IPAM pools, BGP, ClusterMesh. Networking only
   (D1). kube-proxy is off.
-- The local Cilium agent advertises pod pools and VIPs to its
-  node-local FRR over one session. FRR carries filtered routes across
-  the fabric and programs the kernel.
+- On a fabric the local Cilium agent advertises pod pools and VIPs to
+  its node-local FRR over one session. FRR carries filtered routes
+  across the fabric and programs the kernel.
+- On a site Cilium runs the `native` profile of org-pkgs: Kubernetes
+  IPAM (a node's pod blocks are its Node's `spec.podCIDRs`), and on a
+  `lan` site each node routes the other nodes' blocks to their LAN
+  addresses by itself. No FRR on a node, no BGP object
+  (`specs/site.md` §4.2).
 - HAProxy on every node, on loopback, fronts the cluster's API servers
   (D76).
 - The day-1 in-cluster surface is one kubenix-rendered bootstrap

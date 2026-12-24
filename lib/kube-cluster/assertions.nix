@@ -141,6 +141,7 @@ in {
       // lib.getAttrs (lib.filter (n: rs ? ${n}) extraClusterLevel) rs
       // {
         networkFabric = rs.network.fabric or null;
+        networkSite = rs.network.site or null;
         nativeRouting = [(rs.network.nativeRoutingCIDRv4 or null) (rs.network.nativeRoutingCIDRv6 or null)];
       };
     roleDrift =
@@ -217,7 +218,11 @@ in {
       }
       {
         assertion = membersMissingFacts == [];
-        message = "kube-cluster/${instanceName}: these members have no node_transport export from network.fabric (add them to that routed-fabric instance): ${
+        message = "kube-cluster/${instanceName}: these members have no node_transport export from ${
+          if (settings.network.site or null) != null
+          then "network.site (give them the role `node` of that site instance)"
+          else "network.fabric (add them to that routed-fabric instance)"
+        }: ${
           lib.concatMapStringsSep ", " (m: m.machineName) membersMissingFacts
         }";
       }
@@ -270,7 +275,7 @@ in {
         assertion = roleDrift == [];
         message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
           lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/serviceSources/podSecurity/audit/network.fabric/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/serviceSources/podSecurity/audit/network.fabric/network.site/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
       }
     ];
 

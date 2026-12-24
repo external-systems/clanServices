@@ -205,8 +205,13 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
 
 ## Current suites
 
-- **Every suite is native** (D72): every cluster suite runs on
-  `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
+- **A cluster on a site** (`k3s-native-lan`, `K3S_NATIVE_LAN_OK`):
+  the one cluster suite without a fabric. Three nodes and a machine
+  that is no node on one dual-stack LAN; pods are routed between the
+  nodes by Cilium's direct node routes (`specs/site.md`,
+  [site](../services/site.md)).
+- **Every other suite is native on a fabric** (D72): every other
+  cluster suite runs on `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
   `join` the join cluster (a spine and a leaf) on a dual-stack netif
   underlay with two machine classes (the former `join-netif` folded
   in), `ha` and `decider` two spines and a leaf (`ha`: the

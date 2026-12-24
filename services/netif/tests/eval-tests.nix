@@ -1799,6 +1799,10 @@ in {
             interface = "enp4s0";
             addresses = [];
             dhcp4 = true;
+            # the link's own MTU facts and DHCPv6 mode (D176)
+            dhcp6 = false;
+            mtu = 1500;
+            pathMtu = null;
             gatewayInMain = true; # DHCP lease default
             zone = null;
           };
@@ -1809,6 +1813,10 @@ in {
               "2001:db8:10::10/64"
             ];
             dhcp4 = false;
+            # the link's own MTU facts and DHCPv6 mode (D176)
+            dhcp6 = false;
+            mtu = 1500;
+            pathMtu = null;
             gatewayInMain = false;
             zone = null;
           };

@@ -1,0 +1,27 @@
+{
+  self,
+  inputs,
+  lib,
+  ...
+}: let
+  module = ./default.nix;
+in rec {
+  clan = {
+    modules.site = module;
+    exportInterfaces = {
+      node_transport = ../../lib/node-transport-interface.nix;
+      netif = ../netif/netif-interface.nix;
+    };
+  };
+
+  perSystem = _: {
+    nix-unit.tests.site = import ./tests/eval-tests.nix {
+      inherit module lib self;
+      clanLib = inputs.clan-core.lib;
+      inherit (clan) exportInterfaces;
+    };
+  };
+
+  # The site's VM suite is the cluster that runs on it: `k3s-native-lan`
+  # (services/k3s/flake-module.nix; specs/site.md §9).
+}

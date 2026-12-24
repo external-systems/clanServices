@@ -142,6 +142,7 @@ in rec {
     profile,
     k8sServiceHost,
     k8sServicePort,
+    native ? null,
   }: let
     # Only the per-cluster keys (cilium.nix perClusterPaths): every
     # static key is the pkgs profile's, in the base manifest (D95).
@@ -162,6 +163,14 @@ in rec {
       # keeps Cilium's default: the first address of every device.
       // lib.optionalAttrs ((profile.nodePort.addresses or []) != []) {
         "nodeport-addresses" = lib.concatStringsSep "," profile.nodePort.addresses;
+      }
+      # specs/site.md §4.2: the per-site keys of the `native` profile
+      # (org-pkgs documentation/docs/cilium.md). On one L2 (`lan`) every
+      # node installs a route to each other node's pod block by itself;
+      # the IPv6 pods are a private range and leave behind the node.
+      // lib.optionalAttrs (native != null) {
+        "auto-direct-node-routes" = boolStr (native.kind == "lan");
+        "enable-ipv6-masquerade" = boolStr (native.kind == "lan");
       }
     );
     # KPR's API endpoint is passed to the agent and operator as env, not
@@ -235,6 +244,9 @@ in rec {
     objects,
     baseObjects,
     staticPolicyPath,
+    # null: the `fabric` profile. { kind }: the `native` profile of a
+    # site of that kind (specs/site.md §4.2)
+    native ? null,
   }: let
     cm = lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == "cilium-config") null objects;
     cmData =
@@ -377,10 +389,26 @@ in rec {
         ok = cmData ? "ipv4-native-routing-cidr" && cmData ? "ipv6-native-routing-cidr";
         msg = "native-routing CIDRs must render (D49)";
       }
-      {
-        ok = off "auto-direct-node-routes";
-        msg = "auto-direct-node-routes=false is invariant (remote pod routes ride the transport, §6.4/D58)";
-      }
+      (
+        if native == null
+        then {
+          ok = off "auto-direct-node-routes";
+          msg = "auto-direct-node-routes=false is invariant (remote pod routes ride the transport, §6.4/D58)";
+        }
+        else {
+          # a LAN's nodes are neighbours; a provider's routes carry the
+          # blocks elsewhere
+          ok =
+            if native.kind == "lan"
+            then on "auto-direct-node-routes" && on "enable-ipv6-masquerade"
+            else off "auto-direct-node-routes" && off "enable-ipv6-masquerade";
+          msg = "a site of kind ${native.kind}: auto-direct-node-routes and enable-ipv6-masquerade are ${
+            if native.kind == "lan"
+            then "on (direct node routes on one L2; ULA pods leave behind the node, D134)"
+            else "off (the provider routes the blocks; public IPv6 pods leave unchanged, D148)"
+          }";
+        }
+      )
       {
         ok = on "install-iptables-rules";
         msg = "install-iptables-rules=true is required by Cilium KPR/BPF masquerade and the L7 proxy's TPROXY rules (iptables-nft, D55)";
@@ -427,10 +455,28 @@ in rec {
         ok = (cmData."cni-chaining-mode" or "none") == "none" && on "cni-exclusive";
         msg = "cni.chainingMode=none + exclusive";
       }
-      {
-        ok = cmData."ipam" == "multi-pool";
-        msg = "ipam must be multi-pool (D41)";
-      }
+      (
+        if native == null
+        then {
+          ok = cmData."ipam" == "multi-pool";
+          msg = "ipam must be multi-pool (D41)";
+        }
+        else {
+          # D131: the agent takes both blocks from its Node's
+          # `spec.podCIDRs` and waits for them; no agent-wide audit mode
+          # (it would stop the pod guards too, D173)
+          ok =
+            cmData."ipam"
+            == "kubernetes"
+            && on "k8s-require-ipv4-pod-cidr"
+            && on "k8s-require-ipv6-pod-cidr"
+            && off "policy-audit-mode"
+            && on "enable-ipv4-masquerade"
+            && on "enable-bpf-masquerade"
+            && on "enable-ip-masq-agent";
+          msg = "a cluster on a site runs the native profile: ipam=kubernetes with both pod blocks required, no agent-wide policy audit mode, BPF masquerade with the ip-masq-agent (D131, D173)";
+        }
+      )
       {
         ok = off "enable-gateway-api" && off "enable-ingress-controller" && off "enable-envoy-config";
         msg = "Gateway API, the ingress controller and CiliumEnvoyConfig stay off: north-south L7 is never Cilium's (D1)";
@@ -1547,6 +1593,12 @@ in rec {
     # The guard policies (mkGuardPolicies): the same list every node
     # holds as files
     guardPolicies ? [],
+    # specs/site.md §4.2: null on a fabric. { kind }: a cluster on a
+    # site of that kind. The base manifest is then the `native`
+    # profile's; no pod pool and no BGP object is rendered (Kubernetes'
+    # allocator gives the pod blocks on a `lan` site, D170; no FRR runs
+    # on a node, D134).
+    native ? null,
     # D78: who may reach a Service front, { defaults; allowed; }: the
     # defaults are the pod CIDRs; the allowed set adds the members, the
     # fabric's leaves and origins, the mesh peers and
@@ -1674,7 +1726,7 @@ in rec {
         resources = lib.mkMerge (
           [baseResources]
           ++ [
-            (profilePatches {inherit profile k8sServiceHost k8sServicePort;})
+            (profilePatches {inherit profile k8sServiceHost k8sServicePort native;})
             # D96: the chart writes the cluster name into the Relay's own
             # config too. The Relay checks each agent's certificate for
             # `*.<cluster>.hubble-grpc.cilium.io`: with the chart's
@@ -1702,10 +1754,6 @@ in rec {
                 };
                 data."users.yaml" = meshLib.remoteUsersYaml mesh.peerConfigs;
               };
-              ciliumPodIPPools.default = mkPodIPPoolResource {
-                clusterCidr = podIPCidr;
-                inherit manifestLabels;
-              };
               ciliumLoadBalancerIPPools =
                 lib.mapAttrs (
                   _name: pool:
@@ -1717,6 +1765,14 @@ in rec {
                 pools;
             }
           ]
+          # multi-pool IPAM only: with Kubernetes IPAM (a site) a node's
+          # blocks are its Node's `spec.podCIDRs`
+          ++ lib.optional (native == null) {
+            ciliumPodIPPools.default = mkPodIPPoolResource {
+              clusterCidr = podIPCidr;
+              inherit manifestLabels;
+            };
+          }
           # D46: the uniform clan-rendered CoreDNS owns cluster.local; the
           # rewrites are folded into its Corefile.
           ++ [
@@ -1862,7 +1918,9 @@ in rec {
           ]
           # D9: the BGP v2 resource set (the enable-bgp-control-plane
           # flag consistency is validated post-merge in validateBundle).
-          ++ [(bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))]
+          # Not on a site: no FRR runs on its nodes, so there is nothing
+          # to dial (D134).
+          ++ lib.optional (native == null) (bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))
         );
       };
     };
@@ -1925,6 +1983,7 @@ in rec {
         objects
         baseObjects
         staticPolicyPath
+        native
         ;
     };
 

@@ -5,7 +5,7 @@ in {
     schemaVersion = lib.mkOption {
       type = t.ints.positive;
       default = 1;
-      description = "Schema version of this export. Reset to 1 for the first frozen design (round 73, H9); bumped on a breaking change.";
+      description = "Schema version of this export. Reset to 1 for the first frozen design (round 73, H9); bumped on a breaking change. 1: a routed-fabric member. 2: a machine of a site (`site` is set, specs/site.md §4.1).";
     };
     ipv4 = lib.mkOption {
       type = t.nullOr t.str;
@@ -55,6 +55,30 @@ in {
       type = t.listOf t.str;
       default = [];
       description = "Source ranges only this transport's links may carry (CIDRs, both families): its address pools. A consumer drops them on every other link (DP-S1).";
+    };
+    site = lib.mkOption {
+      type = t.nullOr (
+        t.submodule {
+          options = {
+            kind = lib.mkOption {
+              type = t.enum ["hcloud" "lan"];
+              description = "The kind of the site (specs/site.md §2): how pod blocks are routed between its nodes.";
+            };
+            role = lib.mkOption {
+              type = t.enum ["node" "host"];
+              default = "node";
+              description = "`node`: the machine is, or may become, a node of the site's cluster. `host`: it is on the site's network and is no node.";
+            };
+            prefix6 = lib.mkOption {
+              type = t.nullOr t.str;
+              default = null;
+              description = "Kind `hcloud`: the node's routed /64. null on a `lan` site.";
+            };
+          };
+        }
+      );
+      default = null;
+      description = "Schema version 2 only: the site this machine is in (specs/site.md). null for a routed-fabric member.";
     };
     directRoutingDevice = lib.mkOption {
       type = t.str;

@@ -18,7 +18,7 @@ What the tests must prove and how to run them. The human page is
 - VM suites never enter `checks` or CI (D62, D66).
 - Each service registers its suites in its `flake-module.nix`.
   `flake-parts/clan-tests.nix` wraps each in clan-core's `clanTest`.
-- 42 suites are registered (§4; `vm-test --list` prints them, and
+- 43 suites are registered (§4; `vm-test --list` prints them, and
   this is the one place that counts them). Suites that share a shape
   share one boot (D93).
 - Test vars are generated during evaluation. There is no update-vars
@@ -169,6 +169,7 @@ Source of this list: the `clanTests` registrations. A suite name is a
 | `<distro>-edge` | Edge ECMP: entries over every node with a ready backend, the client address kept, replies by the holder, the border guard, the uplink opens nothing to a tunnel address, no state on the border, the MSS clamp, BFD loss (`specs/edge-ecmp.md` §10) |
 | `<distro>-join` | A server and an agent on dual-stack netif underlay links (D149): join through the local HAProxy, secrets by role, the link MTU, two machine classes (DP-K19), a reapply under a live cluster, the agent's reboot. rke2 runs `profile = "cis"` with its phases (Pod Security, DNS, the audit log; the former `rke2-cis`). k3s ends with the FRR failure phases: a killed bgpd recovers, a rejected FRR config is refused at reload, a deploy reloads, a full restart, the spine dies (D72; the former `k3s-frr-failure`) |
 | `k3s-modes` | A cluster that exists in one netif mode only (N4) |
+| `k3s-native-lan` | A cluster on a site of kind `lan` (`specs/site.md` §9, D134, D162, D170, D176): three nodes and a machine that is no node on one dual-stack netif LAN. No tunnel link, no FRR, Cilium's native routing with Kubernetes IPAM; one pod block per family per node and direct node routes; pods across nodes on both families with their own address, seen on the LAN unencapsulated; a dual-stack Service through backends on other nodes; pod egress behind the node on both families (the proof "pod IPv4 egress masquerade"); the machine that is no node reaches no pod and no Kubernetes port; an IfState reapply keeps the pod routes; a node's reboot keeps its blocks. Every claim has a control in the suite. Body: `lib/kube-cluster/tests/vm/native-lan.nix`; no rke2 twin yet |
 
 Beside the areas: `suite-kernel`, the self-test of the verdict kernel
 and the suite end (one small machine; every dishonest shape must fail).

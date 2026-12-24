@@ -15,6 +15,7 @@ IfState 2.5.x is the exclusive static networking renderer.
 | [netif](netif.md) | host links and static routes | proven: live apply, DHCP and RA, the transaction and its rollback (`netif`, `netif-dhcp`, `netif-guard`, `netif-transaction`, `netif-hostile`) |
 | [modes](../netif/modes.md) | network modes per machine | proven (`netif-modes`) |
 | [routed-fabric](routed-fabric.md) | flat-L3 WireGuard and FRR fabric | proven: transport, spine HA, the guard (`routed-fabric`, `hostile-fabric`) |
+| [site](site.md) | a site: machines that reach each other without a tunnel; a cluster's transport without a fabric | kind `lan` proven with k3s (`k3s-native-lan`); kind `hcloud` and the gateway planned |
 | [router](../gateway/router.md) | home and on-prem router | proven (`router`, `router-kube`) |
 | [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |
 | [floating-ip](floating-ip.md) | moves a provider's floating address to a healthy edge border | built (part 2, slice 9); suite `floating-ip`, `checks.floating-ip-contract` |
@@ -28,8 +29,9 @@ Every setting of every role, as a table per service: [Options](../reference/opti
 The tables are generated from the option declarations (`nix run .#options-docs`)
 and `checks.options-docs` keeps them current.
 
-Native routing on `routed-fabric` is the only data plane (D72). There
-is no `wireguard-mesh` service and no Cilium tunnel mode.
+Native routing is the only data plane (D72): on `routed-fabric`, or
+on a `site`, where pods are routed on the site's own network (D162).
+There is no `wireguard-mesh` service and no Cilium tunnel mode.
 
 ## How the cluster services share code
 

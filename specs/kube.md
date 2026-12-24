@@ -30,9 +30,14 @@ Code comments cite old `SPEC.md` sections. The map:
   names, supervisor port, add-ons, config keys, how the CA tree is
   seeded. A fix goes in `service.nix` unless it is a distro field.
 - `lib/kube-cluster/` is private, not a clan service.
-- A cluster always rides a fabric (D76). `network.fabric` is required.
-  It names the routed-fabric instance (D84). The services read only
-  that instance's `node_transport` export (D58).
+- A cluster's nodes ride one transport: a fabric (D76) or a site
+  (D162, D176). Exactly one of `network.fabric` (the routed-fabric
+  instance, D84) and `network.site` (the `site` instance) is set; an
+  evaluation error otherwise. The services read only that instance's
+  `node_transport` export (D58).
+- This file describes a cluster on a fabric. What differs on a site
+  (the `native` Cilium profile, Kubernetes IPAM, no BGP object, no
+  FRR) is `specs/site.md` §4.2; kind `lan` is built.
 - Cilium is the only CNI and is networking only (D1).
 - The services render no FRR text. `routed-fabric` owns FRR (D19).
 - IfState owns static host networking (`specs/netif.md`). Cilium owns
@@ -52,7 +57,8 @@ error.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `domain` | `null` | Domain for names; matches `[a-z0-9]([-a-z0-9.]*[a-z0-9])?` |
-| `network.fabric` | required | The routed-fabric instance the nodes are members of (D76, D84). It is also the mesh group (D54) |
+| `network.fabric` | `null` | The routed-fabric instance the nodes are members of (D76, D84). It is also the mesh group (D54). Exactly one of this and `network.site` |
+| `network.site` | `null` | The `site` instance the nodes hold the role `node` of (`specs/site.md`, D162). The cluster is then a mesh group of its own (D176) |
 | `network.podCIDRv4`, `podCIDRv6` | `null` (derived from `cilium.id`) | Set both or neither |
 | `network.serviceCIDRv4`, `serviceCIDRv6` | `null` (derived) | Set both or neither |
 | `network.nativeRoutingCIDRv4`, `nativeRoutingCIDRv6` | `10.0.0.0/8`, `fd10::/16` | Cilium's native-routing CIDRs (D49). The pod and Service CIDRs lie inside them (eval error otherwise); equal on one fabric (fleet check). Change them when an underlay uses 10/8, and set the CIDRs inside |

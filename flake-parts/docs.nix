@@ -51,6 +51,7 @@
             {"kubernetes (upstream, reserved)" = "services/kubernetes.md";}
             {netif = "services/netif.md";}
             {routed-fabric = "services/routed-fabric.md";}
+            {site = "services/site.md";}
             {edge = "services/edge.md";}
             {floating-ip = "services/floating-ip.md";}
             {monitoring = "services/monitoring.md";}

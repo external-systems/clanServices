@@ -55,6 +55,21 @@ in {
               default = false;
               description = "DHCPv4 addressing mode.";
             };
+            dhcp6 = mkOption {
+              type = types.bool;
+              default = false;
+              description = "DHCPv6 addressing mode.";
+            };
+            mtu = mkOption {
+              type = types.nullOr types.int;
+              default = null;
+              description = "The link's resolved MTU (its own, else the segment default); null when neither is set and the kernel's default holds.";
+            };
+            pathMtu = mkOption {
+              type = types.nullOr types.int;
+              default = null;
+              description = "The link's declared path MTU (N17); null when none is declared.";
+            };
             gatewayInMain = mkOption {
               type = types.bool;
               default = false;

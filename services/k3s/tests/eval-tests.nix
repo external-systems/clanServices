@@ -1433,22 +1433,24 @@ in {
     expected = true;
   };
 
-  # D76: network.fabric is required (manual addresses are gone), and a
+  # D76, D162: a transport is required (manual addresses are gone), and a
   # member outside the fabric instance is named by an assertion.
   test_fabricRequired = {
+    # a cluster names a fabric or a site (specs/site.md §7): with
+    # neither, an assertion says so
     expr =
-      (builtins.tryEval
-        (mkEvaled {
-          instances = {
-            mesh = mkMesh ["alpha"];
-            k3s = {
-              module.name = "k3s";
-              module.input = "self";
-              roles.server.machines.alpha.settings.clusterInit = true;
-            };
+      failedAssertion
+      (mkEvaled {
+        instances = {
+          mesh = mkMesh ["alpha"];
+          k3s = {
+            module.name = "k3s";
+            module.input = "self";
+            roles.server.machines.alpha.settings.clusterInit = true;
           };
-        }).config.nixosConfigurations.alpha.config.services.haproxy.config).success;
-    expected = false;
+        };
+      }).config.nixosConfigurations.alpha.config "a cluster names a site or a fabric, exactly one";
+    expected = true;
   };
 
   # K-A7: addresses and the domain are typed; a prefix length in a
@@ -1544,6 +1546,8 @@ in {
         serviceCIDRv4 = "10.2.0.0/16";
         serviceCIDRv6 = "fd10:2::/112";
         fabric = "mesh";
+        # null on a fabric (specs/site.md)
+        site = null;
         # D49: the native-routing CIDRs, equal on one fabric
         nativeRoutingCIDRv4 = "10.0.0.0/8";
         nativeRoutingCIDRv6 = "fd10::/16";

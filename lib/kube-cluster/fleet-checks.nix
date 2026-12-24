@@ -68,7 +68,16 @@
 
   # D54: the mesh group of a cluster is the fabric instance it consumes:
   # the clusters of one fabric mesh (fully, or by selective peers).
-  fabricOf = c: c.cluster.network.fabric or "";
+  # A cluster on a site (specs/site.md) is a group of its own: a site
+  # holds one cluster, and nothing meshes two sites yet.
+  fabricOf = c: let
+    network = c.cluster.network or {};
+  in
+    if (network.fabric or null) != null
+    then network.fabric
+    else if (network.site or null) != null
+    then "site:${network.site}"
+    else "";
 
   # The peering edge view used by the symmetry check: an explicit peer
   # list names edges; null = full peering with every cluster of the
@@ -101,8 +110,15 @@ in rec {
         scope: value:
           lib.concatLists (
             lib.mapAttrsToList (
-              kind: wanted: let
+              kind: fabricVersion: let
                 found = (value.${kind} or {}).schemaVersion or null;
+                # a machine of a site exports version 2, with `site`
+                # set; a routed-fabric member version 1, without
+                # (specs/site.md §4.1)
+                wanted =
+                  if kind == "node_transport" && ((value.${kind} or {}).site or null) != null
+                  then 2
+                  else fabricVersion;
               in
                 # R27: an export without a version is wrong too
                 lib.optional (builtins.isAttrs (value.${kind} or null) && found != wanted) "${scope}: ${kind} has schema version ${
@@ -180,6 +196,10 @@ in rec {
           )
       )
       clusters;
+
+    # specs/site.md §7, "One cluster per site" (D106)
+    bySite = lib.groupBy (c: c.cluster.network.site) (builtins.filter (c: (c.cluster.network.site or null) != null) clusters);
+    crowdedSites = lib.filterAttrs (_: cs: builtins.length cs > 1) bySite;
 
     # 1. Duplicate cluster names across instances/services (the cluster
     # name = instance name must be fleet-unique, §6.2).
@@ -356,6 +376,18 @@ in rec {
             name: cs: "'${name}' claimed by ${lib.concatMapStringsSep ", " (c: "${c.serviceName}/${c.instanceName}") cs}"
           )
           duplicateNames
+        )
+      }";
+    };
+
+    kube-cluster-one-cluster-per-site = {
+      assertion = crowdedSites == {};
+      message = "kube-cluster fleet check: a site holds one cluster (specs/site.md §7, D106): ${
+        lib.concatStringsSep "; " (
+          lib.mapAttrsToList (
+            site: cs: "site '${site}' is named by ${lib.concatMapStringsSep ", " (c: "${c.serviceName}/${c.instanceName}") cs}"
+          )
+          crowdedSites
         )
       }";
     };
