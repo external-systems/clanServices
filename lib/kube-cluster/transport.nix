@@ -1,13 +1,16 @@
 # The generic node_transport consumer (SPEC.md D58). k3s/rke2 (and this
-# shared lib) consume ONLY the neutral schemaVersion 1 `node_transport`
-# export — never provider service names or provider-specific exports.
-# This module validates the transport profile and derives the
-# Cilium-facing facts. Every transport is native routing through the
-# node's local FRR (D72): Cilium routing-mode native, MTU = 16 bytes
-# under the minimum interface MTU (DP-F16).
+# shared lib) consume ONLY the neutral `node_transport` export — never
+# provider service names or provider-specific exports. This module
+# validates the transport profile and derives the Cilium-facing facts.
+# Routing is always native: through the node's local FRR on a fabric
+# (D72, schemaVersion 1), or over the site's own network (specs/site.md,
+# schemaVersion 2, `site` set). MTU = 16 bytes under the minimum
+# interface MTU (DP-F16).
 #
 # Unsupported profiles (empty interface set, directRoutingDevice not
-# naming an exported interface, schemaVersion != 1) throw at eval.
+# naming an exported interface, a schemaVersion that does not fit the
+# transport the cluster names, a site machine that is no `node`) throw
+# at eval.
 {lib}: let
   inherit (builtins) attrNames;
   fabric = import ./fabric.nix {inherit lib;};
@@ -22,6 +25,9 @@ in {
     instanceName,
     machineName,
     transport,
+    # "fabric": the cluster names `network.fabric`; "site":
+    # `network.site`
+    expect ? "fabric",
   }:
     if transport == null
     then null
@@ -36,10 +42,17 @@ in {
       directRoutingDevice = transport.directRoutingDevice or "";
       minMtu = minOf mtus;
 
+      site = transport.site or null;
       problems = lib.concatStringsSep "; " (
         lib.optional (
-          version != 1
-        ) "unsupported node_transport schemaVersion ${toString version} (only 1 is consumable, D58)"
+          expect == "fabric" && (version != 1 || site != null)
+        ) "unsupported node_transport schemaVersion ${toString version}${lib.optionalString (site != null) " of a site"} (network.fabric reads version 1, a routed-fabric member's, D58; a cluster on a site names it in network.site)"
+        ++ lib.optional (
+          expect == "site" && (version != 2 || site == null)
+        ) "unsupported node_transport schemaVersion ${toString version} (network.site reads version 2 with `site` set, specs/site.md §4.1; a cluster on a fabric names it in network.fabric)"
+        ++ lib.optional (
+          expect == "site" && site != null && (site.role or "node") != "node"
+        ) "the machine holds the role `${site.role}` of the site, not `node`: every member of a cluster is a node of the site it names (specs/site.md §7)"
         ++ lib.optional (ifaceNames == []) "no datapath interfaces exported"
         ++ lib.optional (
           mtus == [] || lib.any (m: !(m > 0)) mtus
@@ -65,5 +78,7 @@ in {
         insideRanges = transport.insideRanges or [];
         asn = transport.asn or null;
         inherit (transport) ipv4 ipv6;
+        # null on a fabric; { kind; role; prefix6; } on a site
+        inherit site;
       };
 }

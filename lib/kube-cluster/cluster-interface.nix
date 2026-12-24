@@ -16,15 +16,29 @@ in {
 
     network = {
       fabric = lib.mkOption {
-        type = lib.types.str;
+        type = lib.types.nullOr lib.types.str;
+        default = null;
         example = "fabric";
         description = ''
-          Required. The routed-fabric instance this cluster's nodes are
-          members of: every member's node addresses, links, MTU and ASN
-          come from that instance's node_transport export (D58).
-          routed-fabric is the only transport (D72); a one-machine
-          cluster is a one-machine fabric (SPEC.md D76). The clusters of
-          one fabric form one mesh group (D54).
+          The routed-fabric instance this cluster's nodes are members of:
+          every member's node addresses, links, MTU and ASN come from
+          that instance's node_transport export (D58). A cluster names
+          a fabric or a site (`network.site`), never both and never
+          neither. The clusters of one fabric form one mesh group (D54).
+        '';
+      };
+      site = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "home";
+        description = ''
+          The site instance this cluster's nodes are nodes of
+          (specs/site.md): every member's node addresses, link and MTU
+          come from that instance's node_transport export, and pods are
+          routed between the nodes without a tunnel and without a fabric
+          (Cilium's `native` profile, Kubernetes IPAM). A cluster names
+          a site or a fabric (`network.fabric`), never both and never
+          neither. A site holds one cluster.
         '';
       };
       podCIDRv4 = lib.mkOption {

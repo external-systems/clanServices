@@ -5,7 +5,7 @@ result-*
 devenv.local.nix
 # The docs site is built and deployed by CI on main; never commit it.
 _site/
-site/
+/site/
 # vm-test logs and driver output.
 .vm-tests/
 # Agent hand-off notes (baton-pass skill); never committed.

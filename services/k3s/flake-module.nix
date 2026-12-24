@@ -48,6 +48,19 @@ in rec {
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
         };
     };
+    # A cluster on a `lan` site (specs/site.md §9): three nodes on one
+    # dual-stack LAN, pods routed natively between them with no tunnel,
+    # no fabric and no routing daemon; a machine of the LAN that is no
+    # node.
+    k3s-native-lan = {
+      imports = [(import ./tests/vm/native-lan.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site;};
+          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
     # Hostile actors against the cluster: an outsider on the node LAN
     # and on a Cilium device LAN, fabric leaves outside the cluster
     # (client, member, admin), a pod, a local user, a cluster admin;

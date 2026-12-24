@@ -259,7 +259,7 @@ recipe (D118). How a cloud promise is proven: D120.
 | Id | Promise | Owner | Today | Proof |
 | --- | --- | --- | --- | --- |
 | DP-E1 | A fleet whose machines disagree (names, ids, CIDRs, schema versions, mesh groups) does not evaluate. For every consumer, not only this repo's test clan. | kube, all exporters | `built`: `lib.fleetChecksModule` is a flake output a fleet imports into its clan. It refuses duplicate cluster names and ids, overlapping CIDRs on one fabric (the mesh group, D84), duplicate Cilium ASNs, a node in two clusters, mixed schema versions, an entry address with two owners | nix-unit `test_fleetCheck*`. |
-| DP-E2 | Every export and fact has one schema version, and every reader checks it. | all | `built`: version 1 everywhere; the fleet check `fleet-schema-versions` reads every export kind of this flake. A reader on its own does not check | nix-unit `test_fleetCheckSchemaAndEntries`. |
+| DP-E2 | Every export and fact has one schema version, and every reader checks it. | all | `built`: version 1 everywhere, but `node_transport`: 1 from a routed-fabric member, 2 from a machine of a site (told apart by its field `site`, D176). The fleet check `fleet-schema-versions` reads every export kind of this flake. A cluster checks the version of the transport it names; no other reader checks on its own | nix-unit `test_fleetCheckSchemaAndEntries`; `site` `test_transportKindIsChecked`. |
 | DP-E3 | The deploy target is an underlay address that no fabric, origin, VIP or zone change can capture. | netif, routed-fabric, router | `built` in part (DP-F9, DP-G7) | nix-unit. |
 
 ## 11. Stated limits

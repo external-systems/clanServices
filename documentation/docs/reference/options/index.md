@@ -17,16 +17,19 @@ declarations themselves, so they always match the code.
 | [headscale](headscale.md) | [`client`](headscale.md#role-client) | 15 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups |
 | [headscale](headscale.md) | [`server`](headscale.md#role-server) | 29 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups |
 | [host-tuning](host-tuning.md) | [`default`](host-tuning.md#role-default) | 18 | Host networking tuning per machine: congestion control, buffers, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath |
-| [k3s](k3s.md) | [`agent`](k3s.md#role-agent) | 51 | Thin k3s Kubernetes cluster on lib/kube-cluster |
-| [k3s](k3s.md) | [`server`](k3s.md#role-server) | 51 | Thin k3s Kubernetes cluster on lib/kube-cluster |
+| [k3s](k3s.md) | [`agent`](k3s.md#role-agent) | 52 | Thin k3s Kubernetes cluster on lib/kube-cluster |
+| [k3s](k3s.md) | [`server`](k3s.md#role-server) | 52 | Thin k3s Kubernetes cluster on lib/kube-cluster |
 | [modes](modes.md) | [`default`](modes.md#role-default) | 2 | Network modes per machine: one network manager per mode, every mode but 'default' a boot-menu specialisation |
 | [monitoring](monitoring.md) | [`server`](monitoring.md#role-server) | 15 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [monitoring](monitoring.md) | [`target`](monitoring.md#role-target) | 0 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [netif](netif.md) | [`default`](netif.md#role-default) | 57 | Inventory-owned core host networking: multi-link, multi-instance segments rendered with IfState |
 | [remote-builder](remote-builder.md) | [`client`](remote-builder.md#role-client) | 0 | nixbuild.net-style remote nix builders over ssh-ng: an own sshd per instance, per-machine client keys, named trust |
 | [remote-builder](remote-builder.md) | [`server`](remote-builder.md#role-server) | 13 | nixbuild.net-style remote nix builders over ssh-ng: an own sshd per instance, per-machine client keys, named trust |
-| [rke2](rke2.md) | [`agent`](rke2.md#role-agent) | 52 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
-| [rke2](rke2.md) | [`server`](rke2.md#role-server) | 52 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
+| [rke2](rke2.md) | [`agent`](rke2.md#role-agent) | 53 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
+| [rke2](rke2.md) | [`server`](rke2.md#role-server) | 53 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
 | [routed-fabric](routed-fabric.md) | [`leaf`](routed-fabric.md#role-leaf) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
 | [routed-fabric](routed-fabric.md) | [`spine`](routed-fabric.md#role-spine) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
 | [router](router.md) | [`router`](router.md#role-router) | 22 | The edge of a LAN: zones with default deny, NAT44, DHCPv4, router advertisements from the delegated prefix, a resolver per zone |
+| [site](site.md) | [`gateway`](site.md#role-gateway) | 4 | The machines that reach each other without a tunnel: a node's transport facts from its netif link, for a cluster with natively routed pods |
+| [site](site.md) | [`host`](site.md#role-host) | 4 | The machines that reach each other without a tunnel: a node's transport facts from its netif link, for a cluster with natively routed pods |
+| [site](site.md) | [`node`](site.md#role-node) | 4 | The machines that reach each other without a tunnel: a node's transport facts from its netif link, for a cluster with natively routed pods |

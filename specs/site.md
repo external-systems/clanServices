@@ -2,9 +2,14 @@
 
 The design of the `site` clan service (D162).
 
-- Status: `planned`. No code. Decisions D129 to D146, D148 to D170 and
-  D172 to D174 (`specs/decisions.md`); the reasons are in
-  `specs/native-sites.md` and `specs/production-target.md`.
+- Status: kind `lan` is `proven` (step 2 of §10; the suite
+  `k3s-native-lan`, nix-unit `site`). Everything else is `planned`:
+  kind `hcloud`, the role `gateway`, the guards of a native site, the
+  rke2 twin. The service refuses what is not built at evaluation. §12
+  lists what is built, line by line.
+- Decisions D129 to D146, D148 to D170, D172 to D174 and D176
+  (`specs/decisions.md`); the reasons are in `specs/native-sites.md`
+  and `specs/production-target.md`.
 - The owner accepted this file's proposals on 2026-12-23 (D170). A
   line marked *(to prove)* names the suite or field check it waits for.
 - Nothing here is fixed (owner, 2026-12-23): when a probe or a suite
@@ -58,7 +63,7 @@ The design of the `site` clan service (D162).
 | Role | A machine that | Exports |
 | --- | --- | --- |
 | `node` | is, or may become, a node of the site's cluster | `node_transport` |
-| `host` | is on the site's network and is no node: the monitoring server, a clan machine that pods push to | `node_transport` with `access = "member"` |
+| `host` | is on the site's network and is no node: the monitoring server, a clan machine that pods push to | `node_transport` with `access = "member"` and `site.role = "host"` |
 | `gateway` | may hold the site's links to other sites (§5). On top of `node` or `host` | `site_gateway` |
 
 Instance settings:
@@ -73,6 +78,21 @@ Instance settings:
 Per machine: nothing. A machine's addresses are read from its netif
 export: static addresses on both cards (D169). A link with DHCP
 addressing on a static node is an evaluation error.
+
+- The settings are the site's: every machine of every role sets the
+  same ones (an evaluation error otherwise).
+- `links.node` is the logical name of a netif link. Exactly one netif
+  instance of the machine declares it.
+- The node addresses are the link's first static IPv4 address and its
+  first static IPv6 address that is not link-local.
+- The MTU is the link's path MTU when netif declares one, else the
+  link's MTU, else 1500 (the order `routed-fabric` reads them in, N17).
+  netif's export carries both per link (D176).
+- A `lan` site sets neither `links.public` nor `network4` (an
+  evaluation error).
+- A machine whose facts are incomplete exports nothing. Its own
+  assertions say why; a cluster names it as a member without a
+  transport.
 
 There is no option for an address, an MTU, an AS number or a pod range.
 Addresses and MTU are netif's; pod ranges are the cluster's.
@@ -94,7 +114,16 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
 | `insideRanges` | `network4` | empty (§6) |
 | `access` | `member` | `member` |
 | `site.kind` | `hcloud` | `lan` |
+| `site.role` | `node` or `host` | the same |
 | `site.prefix6` | the node's routed /64 | null |
+
+- Schema version 2 is a site's; version 1 stays a routed-fabric
+  member's. `site` is set in version 2 only. The fleet check reads the
+  version by that field, and a cluster refuses a version that does not
+  fit the transport it names (D176).
+- `site.role` is how a cluster knows that a member is a `node` of the
+  site and not a `host` (D176): the kube services read the export and
+  never a role name of the `site` service (D58).
 
 ### 4.2 What the kube services do with it
 
@@ -102,7 +131,29 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
   matrix: from `ipv4` and `ipv6`, as today.
 - Cilium: the `native` profile of external-systems/pkgs; `devices` and
   the MTU from `interfaces`; direct node routes on for `lan`, off for
-  `hcloud`.
+  `hcloud`; IPv6 masquerade on for `lan`, off for `hcloud`.
+- A cluster names its site in `network.site`, or its fabric in
+  `network.fabric`: exactly one.
+- No pod pool object and no BGP object are rendered: the blocks are
+  the Nodes' `spec.podCIDRs`, and no FRR runs on a node.
+- The pod blocks of a node in a `lan` site: Kubernetes' allocator
+  gives one IPv4 /24 and one IPv6 /64 of the cluster's ranges (D170).
+  The distro already passes both ranges as its cluster range.
+- A pod keeps its own address toward the cluster's native-routing
+  ranges (`network.nativeRoutingCIDRv4/v6`) and leaves behind its
+  node's address toward everything else, both families. The node
+  addresses lie outside those ranges (an evaluation error otherwise):
+  the LAN's other machines have no route to a pod.
+- The guards (`specs/guards.md`) as on a fabric, with the node link in
+  the place of the fabric links: the forward table (pods and the node
+  link), the kube table, the firewall matrix by member address, the
+  destination guard for the Service ranges on the node link. No source
+  filter: a `lan` site has no link whose senders are true (§6).
+- LoadBalancer pools are handed out by LB-IPAM and reached from nodes
+  and pods. Nothing announces them to the LAN (D142, planned). The
+  cluster's private pool still holds the ClusterMesh API's address.
+- A cluster on a site is a mesh group of its own (its vars are named
+  by the site). Meshing two sites is step 6.
 - The pod blocks of a node in an `hcloud` site (D148). A unit that runs
   before the agent writes both blocks into `spec.podCIDRs` of its own
   Node, with the kubelet's identity. A second write is refused by the
@@ -165,18 +216,22 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
 
 ## 7. Evaluation checks
 
-| Check | Error when |
-| --- | --- |
-| One site per machine | a machine has a role in two instances |
-| One cluster per site | two kube instances name one site |
-| Whole cluster in one site | a member of a cluster is no `node` of the site it names |
-| Static addresses | a static node's site link has DHCP addressing, or no address of a needed family |
-| `hcloud` links | `links.public` is unset, or a node's public link has no /64 |
-| `hcloud` size | the node subnet is wider than a /24; static nodes plus routes to other sites and pools exceed the network's route limit |
-| Ranges differ | the node, pod, Service or pool ranges of two sites that may meet overlap |
-| Routes survive | a remote range or a pool lies inside the cloud controller's cluster range |
-| A gateway exists | a cluster with mesh peers in another site has no `gateway` |
-| Not both transports | a cluster names a site and a fabric |
+| Check | Error when | Status |
+| --- | --- | --- |
+| One site per machine | a machine has a role in two instances | `built` (nix-unit `test_oneSitePerMachine`) |
+| One cluster per site | two kube instances name one site | `built` (a fleet check; `test_oneClusterPerSite`) |
+| Whole cluster in one site | a member of a cluster is no `node` of the site it names | `built` (`test_memberOutsideTheSite`, `test_memberIsHostOfTheSite`) |
+| Static addresses | a static node's site link has DHCP addressing, or no address of a needed family | `built` (`test_dhcpRefused`, `test_missingFamilyRefused`, `test_missingLinkRefused`) |
+| `hcloud` links | `links.public` is unset, or a node's public link has no /64 | `planned` |
+| `hcloud` size | the node subnet is wider than a /24; static nodes plus routes to other sites and pools exceed the network's route limit | `planned` |
+| Ranges differ | the node, pod, Service or pool ranges of two sites that may meet overlap | inside one site `built`: a node address inside the cluster's native-routing ranges (`test_nodeAddressInsideNativeRange`), a pool over a node address (kube). Between two sites `planned` (step 6) |
+| Routes survive | a remote range or a pool lies inside the cloud controller's cluster range | `planned` |
+| A gateway exists | a cluster with mesh peers in another site has no `gateway` | `planned` |
+| Not both transports | a cluster names a site and a fabric, or neither | `built` (`test_notBothTransports`, `test_transportKindIsChecked`) |
+
+Also errors today: kind `hcloud` and the role `gateway` (not built);
+`links.public` or `network4` on a `lan` site; settings that differ
+between machines of one site; a machine that is `node` and `host`.
 
 A warning, not an error: an `hcloud` site whose static nodes come close
 to the limit (80 of 100).
@@ -195,8 +250,8 @@ the `site_gateway` of other instances.
 
 | Suite | Proves | Stands on |
 | --- | --- | --- |
-| `site` (nix-unit) | the export per kind, every check of §7 | nothing |
-| `k3s-native-lan` | a `lan` site: pods across nodes on both families with their own address, a dual-stack Service, a machine that is no node kept off pods | the probe of 2026-12-19 (`specs/evidence/2026-12-19/native-probe.md`) |
+| `site` (nix-unit) | the export of kind `lan`, the checks of §7 that are `built`, a cluster's rendered bundle on a site. `built`; `hcloud` is `planned` | nothing |
+| `k3s-native-lan` | `proven`. Three nodes and a machine that is no node on one dual-stack LAN: every node Ready on its LAN addresses; no tunnel link, no FRR, native routing; one block per family per node from the allocator and direct node routes to them; pods across nodes on both families with their own address, the packet on the LAN with the pod addresses in its outer header; a dual-stack Service through backends on other nodes; a pod behind its node toward a machine that is no node, both families; that machine kept off pods and off the nodes' Kubernetes ports; an IfState reapply keeps the pod routes; a node's reboot keeps its blocks. Each with a control | the probe of 2026-12-19 (`specs/evidence/2026-12-19/native-probe.md`) |
 | `k3s-native-hcloud` | an `hcloud` site against a stand-in provider (routes per node, the source check, a routed /64, no IPv6 on the private side): the node's own blocks, public IPv6 pods, the gate policy, a late node that changes nothing on the others | the probe of 2026-12-23 |
 | `<distro>-native-hostile` | the guards of §6: a forged pod source on the public card, a machine of the network that is no node, the internet at a pod's public address | `<distro>-hostile` |
 | `site-gateway` | two sites, one link: a node reaches the other site's nodes and pods on IPv4 only; a standby announces nothing usable | `routed-fabric` |
@@ -208,9 +263,9 @@ Only a field cycle proves: the cloud controller beside an IPv6 entry in
 
 ## 10. Order of build
 
-1. external-systems/pkgs: the `native` Cilium profile.
+1. external-systems/pkgs: the `native` Cilium profile. Done.
 2. `site` with kind `lan`, the export, nix-unit; the kube services take
-   a site instead of a fabric; `k3s-native-lan`.
+   a site instead of a fabric; `k3s-native-lan`. Done (§12).
 3. Kind `hcloud` with the stand-in provider; the node's own blocks;
    `k3s-native-hcloud`.
 4. The guards and the gate policy; `<distro>-native-hostile`.
@@ -246,3 +301,19 @@ Not proven by the probe of 2026-12-23
 - The border guard, `notrack` and the MSS clamp of `specs/edge-ecmp.md`
   §4 items 11 to 13 on a border of a native site.
 - All of it on a real provider *(to prove: a field cycle)*.
+
+## 12. What is built
+
+| Part | Status | Proof |
+| --- | --- | --- |
+| The service `site`, kind `lan`, the roles `node` and `host` | `proven` | `k3s-native-lan` (`K3S_NATIVE_LAN_OK`); nix-unit `site` |
+| The export `node_transport` version 2 from netif's facts | `proven` | the same suite (the nodes' addresses, the node link as Cilium's device); `test_exportNode`, `test_exportHost`, `test_mtuFromNetif` |
+| A cluster on a site: `network.site`, the `native` profile, Kubernetes IPAM, direct node routes, no BGP object | `proven` (k3s) | `k3s-native-lan`; `test_kubeCiliumNative`, `test_kubeNoPodPoolNoBgp` |
+| Pods hidden behind the node toward the LAN, both families (D134) | `proven` | `k3s-native-lan` (`NATIVE_LAN_EGRESS_OK`) |
+| A machine of the LAN that is no node reaches no pod (D141) and no Kubernetes port of a node | `proven` | `k3s-native-lan` (`NATIVE_LAN_OUTSIDE_OK`) |
+| The checks of §7 marked `built` | `built` | nix-unit `site` |
+| Kind `hcloud`, the role `gateway`, `site_gateway` | `planned` | an evaluation error today (`test_hcloudNotBuilt`, `test_gatewayNotBuilt`) |
+| A forged source on a `lan` site, the guards of §6 under attack | `planned` | `<distro>-native-hostile` (step 4) |
+| A LoadBalancer address announced to the LAN (D142) | `planned` | none |
+| rke2 on a site | `built` (the same code; no suite booted it) | none; the twin is step 9 |
+

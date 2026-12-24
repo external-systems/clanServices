@@ -410,11 +410,12 @@ The `netif` export (`services/netif/netif-interface.nix`), `schemaVersion` 1. Ev
 | `mtu`, `pathMtu` | the smallest link `mtu` and the smallest link `pathMtu`, or null |
 | `links.<logical>.interface` | resolved kernel name |
 | `links.<logical>.addresses` | static addresses with prefix length |
-| `links.<logical>.dhcp4` | DHCPv4 addressing |
+| `links.<logical>.dhcp4`, `dhcp6` | DHCPv4 addressing; DHCPv6 addressing |
+| `links.<logical>.mtu`, `pathMtu` | the link's own `mtu` and `pathMtu`, or null (D176) |
 | `links.<logical>.gatewayInMain` | the link owns a main-table default of either family |
 | `links.<logical>.zone` | the label (N10) |
 
-Consumers: `routed-fabric` (tunnel MTU, a member's DHCP and static addresses), `k3s` and `rke2` (Cilium devices: the link of the default route; node addresses). The exports stay in every mode, also for an instance that is not active (N4).
+Consumers: `routed-fabric` (tunnel MTU, a member's DHCP and static addresses), `site` (the node link: its interface, static addresses, DHCP modes and MTU), `k3s` and `rke2` (Cilium devices: the link of the default route; node addresses). The exports stay in every mode, also for an instance that is not active (N4).
 
 ### 7.2 NixOS facts on the machine
 

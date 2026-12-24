@@ -79,7 +79,10 @@ behavior remain unchanged.
   An agent's supervisor front has port 9345, the supervisor's own:
   the agent's tunnel (`kubectl logs`, `exec`) dials the servers on the
   port of its join URL.
-- **A fabric always (D76).** `network.fabric` is required; there are no
+- **A fabric or a site, exactly one (D76, D162).** `network.fabric`
+  names the routed fabric this page describes; `network.site` names a
+  [site](site.md) instead (pods routed natively on its network, no
+  FRR on a node; kind `lan` is built). There are no
   manual addresses. The README quick start is a one-machine fabric, and
   a test evaluates it.
 - **Pods and Services only over the fabric (D74).** The table

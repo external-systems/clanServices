@@ -216,8 +216,9 @@ BFD. `access` says what a leaf is sent: `member` (fabric addresses),
 (`ipv4`, `ipv6`) so a Service can name it as a source.
 
 **k3s (`lib/kube-cluster/cluster-interface.nix`, `node-interface.nix`).**
-`network.fabric` is required: the cluster takes its node addresses from
-the fabric. Cluster-level settings go on both roles. Two pools besides
+`network.fabric` is set here: the cluster takes its node addresses from
+the fabric. (A cluster on one LAN names a [site](../services/site.md)
+in `network.site` instead.) Cluster-level settings go on both roles. Two pools besides
 the fabric pool (`kube-fabric`, derived, always there):
 
 - `internal` is private: its addresses are announced over the fabric to

@@ -42,7 +42,12 @@ in {
       fabric = lib.mkOption {
         type = t.nullOr t.str;
         default = null;
-        description = "The routed-fabric instance the cluster's nodes are members of.";
+        description = "The routed-fabric instance the cluster's nodes are members of; null when the cluster names a site.";
+      };
+      site = lib.mkOption {
+        type = t.nullOr t.str;
+        default = null;
+        description = "The site instance the cluster's nodes are nodes of (specs/site.md); null when the cluster names a fabric.";
       };
       podCIDRv4 = lib.mkOption {
         type = t.nullOr t.str;

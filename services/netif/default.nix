@@ -1264,6 +1264,9 @@ in {
                 (r)
                 interface
                 dhcp4
+                dhcp6
+                mtu
+                pathMtu
                 zone
                 ;
               addresses = r.static4 ++ r.static6;

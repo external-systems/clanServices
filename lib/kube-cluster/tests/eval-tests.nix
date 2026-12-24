@@ -2357,6 +2357,7 @@ in {
       kube-cluster-mesh-peers = true;
       kube-cluster-mesh-vip-collisions = true;
       kube-cluster-node-in-two-clusters = true;
+      kube-cluster-one-cluster-per-site = true;
       kube-cluster-unique-bgp-asns = true;
       kube-cluster-unique-cilium-ids = true;
       kube-cluster-unique-names = true;

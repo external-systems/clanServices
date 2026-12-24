@@ -78,12 +78,13 @@
     instanceName,
     machineName,
     exportValue,
+    expect,
   }:
     if exportValue == null
     then null
     else
       kube.transport.resolve {
-        inherit instanceName machineName;
+        inherit instanceName machineName expect;
         transport = exportValue.node_transport or null;
       };
 
@@ -95,7 +96,7 @@
   # The static Cilium profile (D95): the values the committed manifests
   # are rendered from. The datapath check and the kernel assertions read
   # it; bundle.nix validateBundle reads the rendered ConfigMap.
-  ciliumStatic = import (inputs.org-pkgs + "/pkgs/cilium/values.nix");
+  ciliumFabricStatic = import (inputs.org-pkgs + "/pkgs/cilium/values.nix");
 
   # Artifact-flake CoreDNS pin (D46): the uniform clan-rendered
   # cluster.local DNS image. Pure: committed source file.
@@ -208,14 +209,28 @@
 
     members = map (m: m.machineName) roleMembers;
     serverMembers = lib.filter (m: m.role == "server") roleMembers;
+    # the static values of the profile this cluster runs
+    ciliumStatic =
+      if settings.network.site != null
+      then ciliumLib.profiles.native.values
+      else ciliumFabricStatic;
+
+    # The cluster's transport: a site (specs/site.md) or a fabric,
+    # exactly one (asserted). Both give `node_transport`; the instance's
+    # name is the only thing read of either (D58).
+    onSite = settings.network.site != null;
+    transportInstance =
+      if onSite
+      then settings.network.site
+      else settings.network.fabric;
 
     # D76: every member's node addresses, links and MTU come from the
-    # fabric (network.fabric is required; manual addresses are gone).
+    # transport (manual addresses are gone).
     allTransportExports = lib.genAttrs members (
       name:
         transportExportFor {
           inherit exports;
-          fabric = settings.network.fabric;
+          fabric = transportInstance;
           machineName = name;
         }
     );
@@ -229,6 +244,10 @@
             inherit instanceName;
             machineName = name;
             inherit exportValue;
+            expect =
+              if onSite
+              then "site"
+              else "fabric";
           }
       )
       allTransportExports;
@@ -248,7 +267,7 @@
     onFabric = name:
       transportExportFor {
         inherit exports;
-        fabric = settings.network.fabric;
+        fabric = transportInstance;
         machineName = name;
       }
       != null;
@@ -329,7 +348,29 @@
     # D54: the mesh group is the fabric instance: the clusters of one
     # fabric mesh (fully, or by selective peers). It names the shared
     # ClusterMesh CA.
-    meshGroup = settings.network.fabric;
+    # A cluster on a site is a group of its own: the site holds one
+    # cluster, and nothing meshes two sites yet (specs/site.md §5).
+    # (no transport named: asserted; the name only keeps the vars
+    # generators evaluable until the assertion is read)
+    meshGroup =
+      if transportInstance == null
+      then instanceName
+      else transportInstance;
+
+    # The site's kind (`lan`; `hcloud` is not built), from the members'
+    # exports: null on a fabric. One site, one kind.
+    siteKind = let
+      kinds = lib.unique (map (facts: facts.site.kind) (lib.filter (facts: facts != null && facts.site != null) (lib.attrValues allTransportFacts)));
+    in
+      if kinds == []
+      then null
+      else builtins.head kinds;
+    # What the bundle renders for a native site: no pod pool, no BGP
+    # objects, Kubernetes IPAM (specs/site.md §4.2).
+    native =
+      if onSite
+      then {kind = siteKind;}
+      else null;
 
     # --- Data plane (D9/D10/D19/D49/D55): the Cilium-side BGP v2
     # resources and the fabric pool — one resolution seam shared by the
@@ -378,7 +419,7 @@
     # same-group membership and group uniformity (D54/D60).
     peerClusters = let
       all = kube.clustersOf clanLib exports;
-      sameGroup = lib.filter (c: (c.cluster.network.fabric or null) == meshGroup && c.cluster.name != instanceName) (
+      sameGroup = lib.filter (c: !onSite && (c.cluster.network.fabric or null) == meshGroup && c.cluster.name != instanceName) (
         builtins.attrValues all
       );
     in
@@ -459,7 +500,7 @@
             serviceCIDRv4
             serviceCIDRv6
             ;
-          inherit (settings.network) fabric nativeRoutingCIDRv4 nativeRoutingCIDRv6;
+          inherit (settings.network) fabric site nativeRoutingCIDRv4 nativeRoutingCIDRv6;
         };
         # D54: null = full peering among the clusters of the fabric; an
         # explicit list names selective peers (symmetric, non-transitive).
@@ -674,6 +715,7 @@
         inherit settings;
         kubenixSrc = inputs.kubenix;
         baseManifest = ciliumRelease.manifest;
+        inherit native;
         profile = ciliumProfile;
         pools = resolvedPools;
         podIPCidr = resolvedCidrs.clusterCidr;
@@ -786,7 +828,13 @@
       # clan.kubeClusters.<instance>.ciliumVersion (an upgrade test sets
       # the seam in a specialisation).
       ciliumVersion = config.clan.kubeClusters.${instanceName}.ciliumVersion;
-      ciliumRelease = ciliumLib.release ciliumVersion;
+      # A cluster on a site runs the `native` profile of org-pkgs
+      # (Kubernetes IPAM, no pool announced to an FRR); a cluster on a
+      # fabric the default one. One image set serves both.
+      ciliumRelease =
+        if onSite
+        then ciliumLib.profiles.native.release ciliumVersion
+        else ciliumLib.release ciliumVersion;
       ciliumPins = ciliumVersions.releases.${ciliumVersion};
 
       imageArchSuffix =
@@ -1209,6 +1257,17 @@
                 ];
               }
             )
+            # specs/site.md §7, "Not both transports"
+            ++ [
+              {
+                assertion = (settings.network.site != null) != (settings.network.fabric != null);
+                message = "${name}/${instanceName}: a cluster names a site or a fabric, exactly one (specs/site.md §7): network.site is ${builtins.toJSON settings.network.site}, network.fabric is ${builtins.toJSON settings.network.fabric}";
+              }
+              {
+                assertion = !onSite || siteKind == null || siteKind == "lan";
+                message = "${name}/${instanceName}: the site '${toString settings.network.site}' is of kind '${toString siteKind}', which the kube services do not run yet: only `lan` is built (specs/site.md §10)";
+              }
+            ]
             ++ (kube.assertions.mkClusterAssertions {
               inherit
                 instanceName
@@ -1275,7 +1334,7 @@
             ++ (kube.assertions.mkBgpAsnAssertions {
               inherit instanceName hostAsns;
               ciliumAsn = dp.asns.cilium;
-              inherit (settings.network) fabric;
+              fabric = toString settings.network.fabric;
             });
 
           warnings = kube.assertions.mkClusterWarnings {inherit instanceName roleMembers;};
