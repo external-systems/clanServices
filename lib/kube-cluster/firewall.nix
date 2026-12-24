@@ -102,10 +102,21 @@ in {
     # this machine's fabric links; never empty (D76: a member always has
     # a fabric)
     guardInterfaces,
+    # The links by family, where a family's true senders arrive on one
+    # link only (specs/site.md §6): in an `hcloud` site IPv4 members and
+    # pods are true on the node link, IPv6 ones on the public link.
+    # { v4 = [..]; v6 = [..]; }; null: every link for both families.
+    guardInterfacesByFamily ? null,
   }:
     assert lib.assertMsg (guardInterfaces != []) "kube-cluster firewall: a member without fabric links has no guarded rule (D76)"; let
-      guard = "iifname ${setOf (quoted (guardInterfaces ++ ["lxc*" "cilium*"]))} ";
+      guardOf = key: let
+        links =
+          if guardInterfacesByFamily == null
+          then guardInterfaces
+          else guardInterfacesByFamily.${key};
+      in "iifname ${setOf (quoted (links ++ ["lxc*" "cilium*"]))} ";
       line = family: key: row: let
+        guard = guardOf key;
         from = lib.unique (lib.concatMap (class: sources.${class}.${key}) row.from);
         # a row with `to` opens its ports on those addresses only: a
         # host service is offered on the fabric address, never on the
@@ -120,4 +131,89 @@ in {
         lib.filter (l: l != "") (lib.concatMap (row: [(line "ip" "v4" row) (line "ip6" "v6" row)]) rows)
       )
       + "\n";
+
+  # D151: the same rows as a Cilium host policy, the second gate of a
+  # node on a site (the native profile runs Cilium's host firewall on
+  # every `devices` link). One object per node, selected by nothing but
+  # the node that loads it (a file in the agent's static policy
+  # directory). Ingress only: a node's own connections are not judged.
+  #
+  # A class is no address list here: Cilium names a sender by identity,
+  # and a CIDR selects no node and no pod. `selectors.<class>` is a list
+  # of rule heads ({ fromEntities = [..]; }, { fromEndpoints = [..]; },
+  # { fromCIDR = [..]; }). A row's `to` has no counterpart (a host policy
+  # names no destination address): the nftables row keeps it.
+  #
+  # Beside the rows: what the node's own NixOS firewall opens to every
+  # sender (`open`: the sshd ports, the deploy path), and ICMP echo. ND
+  # is never judged by the host firewall.
+  hostPolicy = {
+    name,
+    labels ? {},
+    rows,
+    selectors,
+    # { tcp = [ <port> | { from; to; } ]; udp = [..]; }
+    open ? {
+      tcp = [];
+      udp = [];
+    },
+  }: let
+    portOf = protocol: port:
+      if builtins.isAttrs port
+      then
+        {
+          port = toString port.from;
+          protocol = lib.toUpper protocol;
+        }
+        // lib.optionalAttrs (port.to != port.from) {endPort = port.to;}
+      else {
+        port = toString port;
+        protocol = lib.toUpper protocol;
+      };
+    # Cilium takes at most 40 ports in one rule
+    chunks = ports:
+      if ports == []
+      then []
+      else [(lib.take 40 ports)] ++ chunks (lib.drop 40 ports);
+    rowRules = row:
+      lib.concatMap (
+        class:
+          map (head: head // {toPorts = [{ports = map (portOf (row.protocol or "tcp")) row.ports;}];}) (selectors.${class} or [])
+      )
+      row.from;
+    openPorts = map (portOf "tcp") (lib.unique open.tcp) ++ map (portOf "udp") (lib.unique open.udp);
+  in {
+    apiVersion = "cilium.io/v2";
+    kind = "CiliumClusterwideNetworkPolicy";
+    metadata = {inherit name labels;};
+    spec = {
+      description = "Who reaches this node's own ports: the rows of the node firewall matrix (D151).";
+      nodeSelector = {};
+      ingress =
+        lib.concatMap rowRules rows
+        ++ map (ports: {
+          fromEntities = ["all"];
+          toPorts = [{inherit ports;}];
+        }) (chunks openPorts)
+        ++ [
+          {
+            fromEntities = ["all"];
+            icmps = [
+              {
+                fields = [
+                  {
+                    type = 8;
+                    family = "IPv4";
+                  }
+                  {
+                    type = 128;
+                    family = "IPv6";
+                  }
+                ];
+              }
+            ];
+          }
+        ];
+    };
+  };
 }

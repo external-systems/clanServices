@@ -74,6 +74,15 @@ cluster holding the routed-fabric `spine` topology role with
   FRR on a node; the kinds `lan` and `hcloud` are built). There are no
   manual addresses. The README quick start is a one-machine fabric, and
   a test evaluates it.
+- **On a site: the same gates on the site's links, and Cilium's host
+  firewall in audit mode (D151, D178).** The matrix above holds on the
+  node link (on an `hcloud` site: IPv4 on the private card, IPv6 on the
+  public card), a filter drops forged senders on the link they can
+  arrive on, and every node loads one Cilium host policy made from the
+  same matrix. `firewall.hostPolicy` is `audit` (default: Cilium logs,
+  nftables is the gate), `enforce` or `off`. The limits are on the
+  [site](site.md) page. `k3s-native-hostile-lan` and
+  `k3s-native-hostile-hcloud` prove it.
 - **Pods and Services only over the fabric (D74).** The table
   `inet kube-<instance>` drops and counts a packet for the cluster's
   pod or Service CIDRs that arrives on any link but a fabric link, a

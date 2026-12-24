@@ -216,6 +216,17 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   internet). Every node writes its own pod blocks; the provider routes
   the IPv4 blocks, and the suite writes those routes as the cloud
   controller will; IPv6 pods are public.
+- **A cluster on a site under attack** (`specs/site.md` §6):
+  `k3s-native-hostile-lan` (`K3S_NATIVE_HOSTILE_LAN_OK`): a machine of
+  the same LAN that is no member scans the nodes, makes itself routes
+  to the pods and Services and forges addresses.
+  `k3s-native-hostile-hcloud` (`K3S_NATIVE_HOSTILE_HCLOUD_OK`): the
+  internet at the nodes' public addresses and the pods' public IPv6
+  addresses, forged sources on the public card, a server of the
+  private network that is no node, and Cilium's host policy in audit
+  mode, in enforce mode and across an agent restart. Both assert the
+  stated limits as they are, so a change that closes one fails the
+  suite and asks for new text.
 - **Every other suite is native on a fabric** (D72): every other
   cluster suite runs on `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
   `join` the join cluster (a spine and a leaf) on a dual-stack netif

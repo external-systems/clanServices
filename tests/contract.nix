@@ -52,6 +52,12 @@
       "DP-K29" = ["K106"];
       "DP-K30" = ["K108" "K109" "K110"];
     };
+    "lib/kube-cluster/tests/vm/native-hostile-lan.nix" = {
+      "D178" = ["NS01" "NS02" "NS03" "NS04" "NS05" "NS06" "NS07" "NS08" "NS09" "NS10"];
+    };
+    "lib/kube-cluster/tests/vm/native-hostile-hcloud.nix" = {
+      "D178" = ["NH01" "NH02" "NH03" "NH04" "NH05" "NH06" "NH07" "NH08" "NH09" "NH10" "NH11" "NH12" "NH13" "NH14" "NH15"];
+    };
     "lib/kube-cluster/tests/vm/data-plane.nix" = {
       "DP-K28" = ["K100" "K101" "K102" "K103"];
       "DP-F5" = ["K104"];

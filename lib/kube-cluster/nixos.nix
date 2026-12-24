@@ -246,6 +246,87 @@
     };
   };
 
+  # D151, D173: the mode of the host policy on this node. Cilium has no
+  # audit switch on a policy object, and the agent-wide switch would
+  # stop the pod guards too. Audit mode is an option of one endpoint,
+  # the node's host (`PolicyAuditMode`), set through the agent's own API
+  # socket, and upstream documents that an agent restart forgets it. So
+  # a loop on the node keeps the option at what the cluster's mode says:
+  # `audit` keeps it Enabled (the policy drops nothing and its verdicts
+  # are logged), `enforce` keeps it Disabled (a node that was in audit
+  # mode enforces without an agent restart). It asks the agent twice a
+  # second and writes only when the option differs.
+  mkHostPolicyMode = {
+    pkgs,
+    namePrefix,
+    # "audit" or "enforce"
+    mode,
+    # the distro unit of this node
+    runtimeUnit,
+  }: let
+    unitName = "${namePrefix}-host-policy-mode";
+    keep = pkgs.writeShellApplication {
+      name = unitName;
+      runtimeInputs = [pkgs.curl pkgs.jq pkgs.coreutils];
+      text = ''
+        case "''${1:-}" in
+          audit) wanted=Enabled ;;
+          enforce) wanted=Disabled ;;
+          *)
+            echo "usage: ${unitName} audit|enforce" >&2
+            exit 2
+            ;;
+        esac
+        socket=/var/run/cilium/cilium.sock
+        api() { curl -sf --max-time 5 --unix-socket "$socket" "$@"; }
+        said=
+        id=
+        # One request a round while the host endpoint keeps its id: the
+        # id is looked up again when its config stops answering (a new
+        # agent numbers its endpoints again).
+        while :; do
+          if [ -S "$socket" ]; then
+            if [ -z "$id" ]; then
+              id=$(api http://localhost/v1/endpoint | jq -er '[.[] | select((.status.labels["security-relevant"] // []) | index("reserved:host")) | .id][0] // empty') || id=
+            fi
+            if [ -n "$id" ] && have=$(api "http://localhost/v1/endpoint/$id/config" | jq -er '[.. | objects | .PolicyAuditMode? // empty][0] // empty'); then
+              if [ "$have" != "$wanted" ]; then
+                # (the agent answers a write with an error while it still
+                # restores its endpoints; the next round reads what holds)
+                code=$(curl -s --max-time 5 --unix-socket "$socket" -o /dev/null -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' -d "{\"options\":{\"PolicyAuditMode\":\"$wanted\"}}" "http://localhost/v1/endpoint/$id/config") || code=000
+                case "$code" in
+                  2*) echo "host endpoint $id: PolicyAuditMode $have -> $wanted ($1)" ;;
+                  *) echo "host endpoint $id: PolicyAuditMode is $have; the agent answered $code to the write of $wanted ($1)" >&2 ;;
+                esac
+                said=
+              elif [ -z "$said" ]; then
+                echo "host endpoint $id: PolicyAuditMode is $wanted ($1)"
+                said=1
+              fi
+            else
+              id=
+            fi
+          else
+            id=
+          fi
+          sleep 0.5
+        done
+      '';
+    };
+  in {
+    systemd.services.${unitName} = {
+      description = "Keep the audit mode of Cilium's host policy on this node (D173)";
+      wantedBy = ["multi-user.target"];
+      after = [runtimeUnit];
+      serviceConfig = {
+        ExecStart = "${lib.getExe keep} ${mode}";
+        Restart = "always";
+        RestartSec = 2;
+      };
+      unitConfig.StartLimitIntervalSec = 0;
+    };
+  };
+
   # DP-K1, DP-K10: the guard policies as files in Cilium's static policy
   # directory, on every node. The agent mounts the directory read-only
   # (type Directory: without it the agent does not start, so a node

@@ -153,6 +153,13 @@ fabric, but not the WAN to the fabric.
   deny set: the transport's `insideRanges` (the fabric's address pools,
   a new field of `node_transport`), every member's node address, the pod
   CIDRs, the fabric origins.
+- A kube node of a site (`specs/site.md` §6.1, D178) has no fabric
+  link and filters the link where a forged sender arrives. `hcloud`:
+  the public link; deny as above plus the node's own /64, and the
+  other nodes' /64 in the link's allow set. `lan`: the node link, with
+  the other members' addresses and the pod ranges in its allow set, so
+  what is left there is the own-address rule: no link of a LAN has
+  true senders.
 - Limit: a link that appears is filtered within about a second (a
   round sees its missing pin, the background `apply` makes its link).
 
@@ -229,5 +236,6 @@ fabric, but not the WAN to the fabric.
 | --- | --- |
 | `guards` | The module alone on one forwarding machine: declared pairs only, every peer listening (G01 to G04), no own address of gate as an outside source, counted (G07), no forged inside source on an outside link, both families (G10 to G13), a link's own sources on that link only (G15, G16), a detached filter back after the verifier starts (G14), a plain detach refused (G29), a removed pin back within 2 s and a forced-off link within 5 s with the verifier running (G19, G26), a filter that cannot be attached keeps the lockdown, sampled for 10 s, and the lockdown lifts once it attaches (G17), two `apply` runs at once (G18), stop, flush and delete with the port closed, SSH open and sshd never restarted (G20 to G24), a table flushed or changed in place locked down and refilled, a table left alone never reloaded (G25, G27) |
 
-The services: `<distro>-hostile`, `hostile-fabric`, `router` (hostile phases)
+The services: `<distro>-hostile`, `hostile-fabric`, `router` (hostile phases),
+`k3s-native-hostile-lan` and `k3s-native-hostile-hcloud` (a cluster on a site)
 (`specs/testing.md` §3).

@@ -183,8 +183,66 @@ What it means for a cluster:
 - The cluster's IPv6 pod range (`network.podCIDRv6`) holds no pod in
   such a site: it only completes the distribution's dual-stack flags.
 - Nodes are static machines with static addresses on both cards.
-  Elastic nodes, the cloud controller, the storage driver, the entry
-  and the guards under attack are later steps (`specs/site.md` §10).
+  Elastic nodes, the cloud controller, the storage driver and the
+  entry are later steps (`specs/site.md` §10).
+
+## The guards of a cluster on a site
+
+A node of a site has no fabric link, so its gates sit on the site's
+own links. Nothing is set for them; `firewall.hostPolicy` of the
+cluster is the one switch.
+
+- **Node ports by sender.** The cluster's ports (API, etcd, kubelet,
+  Cilium's health and Hubble ports) answer the cluster's members and
+  pods only, as on a fabric. On an `hcloud` site an IPv4 rule holds on
+  the private card only and an IPv6 rule on the public card only: a
+  private address that shows up on the public card opens nothing.
+- **Forged senders.** A filter runs first on the link where a forged
+  sender can arrive. On an `hcloud` site that is the public card: it
+  drops every sender that claims the private network, an IPv4 pod
+  address, the node's own /64 or one of the node's own addresses. On a
+  `lan` site it is the LAN card, and it drops a sender that claims one
+  of the node's own addresses.
+- **Pods.** A pod answers the cluster only, also on its public IPv6
+  address, unless it or its namespace carries
+  `clan.lol/outside: allow`.
+- **Services.** A NodePort Service is refused. A ClusterIP is dropped
+  when it arrives from outside the cluster.
+- **Cilium's host firewall, in audit mode.** Every node also loads one
+  Cilium host policy made from the same list of ports and senders.
+
+`firewall.hostPolicy` of the cluster:
+
+| Value | Meaning |
+| --- | --- |
+| `audit` (default) | Cilium logs what the policy would drop and drops nothing. The nftables rules above stay the gate |
+| `enforce` | Cilium drops it too |
+| `off` | no host policy |
+
+The unit `<distro>-<instance>-host-policy-mode` keeps the chosen mode:
+Cilium forgets it when its agent restarts. Read the audit verdicts
+before you choose `enforce`: `cilium-dbg monitor -t policy-verdict` in
+the agent's pod, or Hubble. A verdict `audit` for a sender that must
+reach the node names a port the policy lacks: a port another service
+of the machine opens by source with its own nftables rule is not in
+it.
+
+What these gates cannot do:
+
+- **A shared LAN.** A LAN has no sender check. A machine of the LAN
+  that sends with another node's address or a pod's address gets a
+  packet through to a pod that is closed, and a node's ports see it as
+  that node. Answers go to the true owner, and the kubelet and the API
+  still ask for a certificate or a token. Put a cluster on a VLAN of
+  its own when the LAN is shared.
+- **The public card of an `hcloud` node.** A sender on the internet
+  that forges another node's public address, or a pod address of
+  another node, gets a packet through to a pod that is closed. No
+  answer returns to it. Whether a provider drops such a packet on its
+  public network is a field check.
+- Cilium cannot tell a server from an agent: in the host policy the
+  etcd port is open to every node. The nftables rule keeps it to the
+  servers.
 
 ## Evaluation errors
 
@@ -231,6 +289,22 @@ behind its node's public IPv4 address and with its own IPv6 address
 toward the internet; a pod's public address closed to the internet
 unless the pod is opened; forged sources dropped by the provider; the
 MTU; a reapply of the host network and a node's reboot.
+
+The VM suites `k3s-native-hostile-lan` and `k3s-native-hostile-hcloud`
+attack such a cluster, each claim with a control that can fail. A
+machine of the same LAN that is no member finds no port of a node,
+reaches no pod and no Service with routes it makes itself, and a frame
+it forges with a node's own address is dropped. A client on the
+internet finds no port of the cluster on a node's public addresses
+(IPv4 and IPv6), reaches no pod at its public IPv6 address unless the
+pod is opened, and its forged private, pod and own-prefix sources are
+dropped and counted. A server of the provider's private network that is
+no node gets no port and no pod. Cilium's host policy logs and drops
+nothing in audit mode, also with a deliberately wrong policy; in
+enforce mode the cluster works and Cilium drops a port that the
+nftables rules leave open; after a restart of Cilium's agent the audit
+mode is there again and nothing was dropped in between. The two limits
+above are asserted as they are.
 
 What no VM proves: a real provider's source check and routes, and the
 provider's cloud controller beside these Node objects. That is a field
