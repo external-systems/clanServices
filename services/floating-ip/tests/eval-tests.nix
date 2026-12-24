@@ -164,7 +164,8 @@ in {
       uplink = "uplink";
       # the entry is IPv4 only
       gateways = ["203.0.113.1"];
-      stage = ["edge-entry" "stage" "web"];
+      # an action is a list of commands (the entry's, then a site's hook)
+      stage = [["edge-entry" "stage" "web"]];
       # a target that is set is used as it is
       target = {
         target = "101";
