@@ -2,7 +2,9 @@
 
 The design of the `ingress` clan service (D182 to D212).
 
-- Status: `planned`. No code, no suite. Parts were tried by hand on a
+- Status: step 2 of the build plan (§15) is `built`: the exports, the
+  options without a cluster and their evaluation errors (nix-unit
+  `ingress`). The rest is `planned`: nothing runs, no suite. Parts were tried by hand on a
   real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
@@ -269,7 +271,7 @@ which a machine may override.
 | `clientAuth.ca` | `null` | The CA certificates clients are verified against (PEM text: public, no secret) |
 | `acme` | `null` | `{ email; challenge = "tls-alpn"; dnsProvider = null; server; }`: Traefik's own ACME client on each entry machine (§6.4). `challenge = "dns"` needs a provider and a token |
 | `certificates.default` | `"acme"` | The source of a host backend's certificate: `"acme"`, `"var"` or `"cluster"` (§6.4) |
-| `certificates.names.<hostname>` | `{}` | `{ source; var; }` for one hostname or one wildcard, instead of the default |
+| `certificates.names.<hostname>` | `{}` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard |
 | `crowdsec.enable` | `true` | The machine runs CrowdSec and its bouncer (§9). False on one instance of a machine and true on another is an evaluation error |
 | `crowdsec.localApi` | `null` | The machine that runs the shared Local API (D195). `null`: every machine its own, bans are not shared |
 | `crowdsec.remediation` | `"firewall"` | `"plugin"` for a CDN instance: bans act in Traefik (§9). An instance with `trustedProxies` and `"firewall"` is an evaluation error |
@@ -763,7 +765,7 @@ ingress_backend.endpoints.control = {
   readTimeout = null;           # seconds a request may take to arrive
   instance = null;              # an instance's name, or
   tag = "public";               # a tag an instance carries
-  extraPorts = [];              # [{ port; protocol; entryPoint; }]
+  entryPoint = null;            # tcp and udp: the entry point it takes
 };
 ```
 
@@ -778,7 +780,10 @@ ingress_backend.endpoints.control = {
 | `healthPath` | `null` | An HTTP path Traefik checks; an unhealthy server takes no request |
 | `readTimeout` | `null` | Seconds a whole request may take to arrive (a large upload). Traefik has this limit per entry point, 60 s by default, not per site: so it is compared with `limits.timeouts.read`, and a longer one is an evaluation error that names the option. The operator widens it for every site of the instance, or gives the backend an instance of its own |
 | `instance`, `tag` | `null` | Which instance fronts it: exactly one of the two |
-| `extraPorts` | `[]` | More layer-4 ports, each on a declared entry point of the instance |
+| `entryPoint` | `null` | With `tcp` or `udp`: the declared entry point of the instance it takes, alone. A service with a second port declares a second endpoint |
+
+An endpoint with one name on several machines is one backend with
+several servers. Two names on one hostname and path are an error.
 
 From each endpoint `ingress` writes one file of Traefik's file
 provider on every entry machine of the instance: a router per
@@ -1426,7 +1431,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | # | Step | Suite | Only a real provider proves |
 | --- | --- | --- | --- |
 | 1 | external-systems/pkgs: Traefik, the Traefik bouncer plugin's source and the CDN's ranges pinned; the Gateway API and Traefik CRDs as artifacts. CrowdSec and its firewall bouncer are nixpkgs' own. **Done** (pkgs #101) | none (pkgs checks) | |
-| 2 | The export interfaces `ingress` (with `dns`) and `ingress_backend`; the address entries; the evaluation errors of §4.3 | nix-unit `ingress` | An infra clan's records made from the export |
+| 2 | The export interfaces `ingress` (with `dns`) and `ingress_backend`; the address entries `node` and a written address; the evaluation errors of §4.3 for an instance without a cluster. **Built.** An option comes with the step that gives it an effect: `floating:<name>` with step 12, the cluster's with step 8 | nix-unit `ingress` | An infra clan's records made from the export |
 | 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
 | 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection | `ingress-headscale` | NAT traversal with the STUN port left on the backend |
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. Then the module leaves external-systems/modules | `mdmesh` | |
@@ -1440,6 +1445,11 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 13 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |
 | 14 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |
 | 15 | rke2 twins; the kind `lan` | `rke2-ingress-entry` and on | |
+
+The backends in every suite, for a systemd service, a container and a
+pod, are Traefik's `whoami` (which server answered, the headers it got)
+and `go-httpbin` (slow, large and odd requests), both from nixpkgs
+(owner, 2026-12-25).
 
 The order is the owner's (D208): without Kubernetes first, then
 Headscale, MDMesh, CrowdSec and layer 4, and clusters last. D199 still

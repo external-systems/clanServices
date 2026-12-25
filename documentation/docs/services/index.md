@@ -19,7 +19,7 @@ IfState 2.5.x is the exclusive static networking renderer.
 | [router](../gateway/router.md) | home and on-prem router | proven (`router`, `router-kube`) |
 | [edge](edge.md) | edge ECMP: public entry addresses spread over the backends | built (part 2, slice 8); suites `k3s-edge`, `rke2-edge` |
 | [floating-ip](floating-ip.md) | moves a provider's floating address to a healthy edge border | built (part 2, slice 9); suite `floating-ip`, `checks.floating-ip-contract` |
-| ingress | the public front door on entry machines: Traefik and CrowdSec as host services, with or without Kubernetes | planned (D182 to D212): a spec only, [`specs/ingress.md`](https://github.com/external-systems/clanServices/blob/main/specs/ingress.md) |
+| ingress | the public front door on entry machines: Traefik and CrowdSec as host services, with or without Kubernetes | in development (D182 to D212): options and exports only, nothing runs yet; [`specs/ingress.md`](https://github.com/external-systems/clanServices/blob/main/specs/ingress.md) |
 | [monitoring](monitoring.md) | Prometheus, Alertmanager and Grafana on a fabric member; node exporters; pods push | built (part 2, slice 11); suite `monitoring` |
 | [host-tuning](host-tuning.md) | fleet utility (host networking tuning) | sysctls, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath (DP-H4); VM suite `host-tuning` |
 | [headscale](headscale.md) | host service (self-hosted Tailscale) | Headscale with its own TLS, clients, subnet routers into guard groups; VM suite `headscale` (D102); the CI tag (D121) |
