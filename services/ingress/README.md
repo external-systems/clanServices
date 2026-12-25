@@ -189,6 +189,8 @@ spec:
 - The token reads those namespaces, their Secrets included, and writes
   nothing but the status of routes. So never name a namespace with
   Secrets the entry machine must not see.
+- A route leads to Services of its cluster only: never to Traefik's own
+  API or to a service of the entry machine.
 - With the API server away everything is served as it was. Host sites
   need nothing of the cluster, also after a restart.
 - Taking an instance away leaves the namespaces and the CRDs: deleting

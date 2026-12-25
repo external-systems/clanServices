@@ -1022,6 +1022,10 @@ in {
                         certAuthFilePath = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
                         inherit (settings.scope) namespaces;
                         gatewayClass = identity.class instanceName;
+                        # Traefik's default lets a route of any namespace name
+                        # `api@internal`, past the dashboard's login, and the
+                        # entry machine's own services.
+                        crossProviderNamespaces = [];
                       }
                       else null;
                   })}";

@@ -962,6 +962,11 @@ middleware and several places to define it. The rule (D213):
   only name a `Middleware` object of its own namespace (`ExtensionRef`,
   which needs the CRD provider): there, a small `chain` object that
   lists `<name>@file` *(to prove: `ingress-entry`)*.
+- A route may name a *service* of another provider too, and Traefik's
+  default lets every namespace do it: `api@internal` answers without
+  the dashboard's login, `backend-<name>@file` is the entry machine's
+  own. The Gateway provider gets an empty `crossProviderNamespaces`,
+  which allows none (`ingress-entry`, IE18 and IE19: open without it).
 - `providers.crd.crossProviderNamespaces` limits which namespaces may
   name an `@file` middleware. Traefik's default is all of them. A
   shared middleware can hold a login's hashes, but naming it gives a
