@@ -101,6 +101,22 @@ in {
     };
   };
 
+  # A locked database at boot is retried, a lasting error still ends failed.
+  test_cachesUnitRetries = {
+    expr = let
+      u = (cfg "builder").systemd.services.attic-cache-caches;
+    in {
+      inherit (u.serviceConfig) Restart RestartSec;
+      inherit (u) startLimitBurst startLimitIntervalSec;
+    };
+    expected = {
+      Restart = "on-failure";
+      RestartSec = "10s";
+      startLimitBurst = 20;
+      startLimitIntervalSec = 1800;
+    };
+  };
+
   test_clientPullsEveryCacheWithToken = {
     expr = {
       inherit ((cfg "pc").nix.settings) substituters netrc-file fallback;

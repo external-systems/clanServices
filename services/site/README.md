@@ -301,7 +301,9 @@ cluster is the one switch.
 | `off` | no host policy |
 
 The unit `<distro>-<instance>-host-policy-mode` keeps the chosen mode:
-Cilium forgets it when its agent restarts. Read the audit verdicts
+Cilium forgets it when its agent restarts, and for some seconds after
+such a restart a node in `audit` may enforce the policy (it then drops
+what the policy lacks). Read the audit verdicts
 before you choose `enforce`: `cilium-dbg monitor -t policy-verdict` in
 the agent's pod, or Hubble. A verdict `audit` for a sender that must
 reach the node names a port the policy lacks: a port another service

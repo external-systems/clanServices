@@ -185,7 +185,15 @@
       text = ''
         api() { curl -sf --max-time 5 --unix-socket /var/run/cilium/cilium.sock "$@"; }
         id=$(api http://localhost/v1/endpoint | jq -er '[.[] | select((.status.labels["security-relevant"] // []) | index("reserved:host")) | .id][0] // empty')
-        api "http://localhost/v1/endpoint/$id/config" | jq -er '[.. | objects | .PolicyAuditMode? // empty][0] // empty'
+        # `host-audit loaded`: the option of the programs the agent last
+        # loaded for the endpoint, once it has none left to build. The
+        # config above is what the agent was asked for: it reads Enabled
+        # as soon as the write is taken, before any program follows it.
+        if [ "''${1:-}" = loaded ]; then
+          api "http://localhost/v1/endpoint/$id" | jq -er 'select(.status.state == "ready") | .status.realized.options.PolicyAuditMode // empty'
+        else
+          api "http://localhost/v1/endpoint/$id/config" | jq -er '[.. | objects | .PolicyAuditMode? // empty][0] // empty'
+        fi
       '';
     };
 
@@ -1149,19 +1157,31 @@ in {
                 timeout=600,
             )
             back = seconds_until(alpha, 'test "$(host-audit)" = Enabled', limit=90, interval=1)
-            time.sleep(20)
+            # The option reads Enabled once the agent took the write; the
+            # host endpoint's programs follow with its next build. Until
+            # the first build of the new agent ends the old agent's
+            # programs judge (audit); that build may have started ahead
+            # of the write, and then the node enforces until the build
+            # after it. So the probe runs until the agent has no build
+            # left for the host endpoint and its loaded programs audit.
+            loaded = seconds_until(alpha, 'test "$(host-audit loaded)" = Enabled', limit=240, interval=1)
+            answers = seconds_until(client, f"curl -s -m 2 -o /dev/null {hole(pub6['alpha'])}", limit=60, interval=1)
+            time.sleep(10)
             client.succeed("systemctl stop probe")
             probes = [line.split() for line in client.succeed("cat /tmp/probe").splitlines() if line.strip()]
             refused = [float(stamp) for stamp, result in probes if result == "refused"]
             window = max(refused) - min(refused) if refused else 0.0
             journal = alpha.succeed(f"journalctl -u {MODE_UNIT} --no-pager -o cat | tail -n +{before + 1}")
             lost = "is Disabled" in journal or "Disabled -> Enabled" in journal
-            print(f"FINDING agent restart on alpha: the audit option {'read Disabled after the restart and was set again' if lost else 'was kept'}; {len(refused)} of {len(probes)} probes of the audited port were refused, over {window:.1f} s; the unit said: {journal.strip()[-300:]}")
+            print(f"FINDING agent restart on alpha: the audit option {'read Disabled after the restart and was set again' if lost else 'was kept'} (read Enabled after {back} s, loaded after {loaded} s more); {len(refused)} of {len(probes)} probes of the audited port were refused, over {window:.1f} s; the unit said: {journal.strip()[-300:]}")
             with soft_checks("agent restart") as check:
                 check(len(probes) > 40 and probes[0][1] == "ok", "control: the probe of the audited port ran and answered before the restart", f"{len(probes)} probes")
-                check(fact("NH08 after the agent's restart the host endpoint is in audit mode", back is not None and alpha.succeed("host-audit").strip() == "Enabled", f"after {back} s"), "after the agent's restart the host endpoint is in audit mode", f"after {back} s")
-                check(probes[-1][1] == "ok" and [result for _, result in probes[-10:]] == ["ok"] * 10, "the audited port answers the client again after the restart", f"{probes[-10:]}")
-                check(len(refused) <= 2 and window <= 2, "around the restart the node refused the audited port for at most two probes within 2 s", f"{len(refused)} probes over {window:.1f} s")
+                check(fact("NH08 after the agent's restart the host endpoint is in audit mode, and so are the programs the agent loaded for it", back is not None and loaded is not None and alpha.succeed("host-audit").strip() == "Enabled" and alpha.succeed("host-audit loaded").strip() == "Enabled", f"read after {back} s, loaded after {loaded} s more"), "after the agent's restart the host endpoint is in audit mode, and so are the programs the agent loaded for it", f"read after {back} s, loaded after {loaded} s more")
+                check(answers is not None and probes[-1][1] == "ok" and [result for _, result in probes[-10:]] == ["ok"] * 10, "the audited port answers the client again after the restart", f"{probes[-10:]}")
+                # Stated limit, bounded (specs/site.md §6.2): a node in
+                # audit mode may enforce its host policy for one build of
+                # the host endpoint after an agent restart.
+                check(fact("NH08b LIMIT: around the agent's restart the node refuses the audited port for at most 60 s", window <= 60, f"{len(refused)} probes over {window:.1f} s"), "LIMIT: around the agent's restart the node refuses the audited port for at most 60 s", f"{len(refused)} probes over {window:.1f} s")
                 alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta node/gamma --timeout=60s", timeout=300)
             # the new agent's endpoints
             web = wait_for_pods("web")

@@ -1194,9 +1194,16 @@ All from the suites `k3s-native-hostile-hcloud` and
 - After an agent restart the host endpoint's audit option reads
   `Disabled`, as upstream documents, and has to be written again. While
   the agent restores its endpoints it can answer the write with an
-  error. With a writer that retries every half second no packet to an
-  audited port was dropped in that time (requests every 0.2 s, two
-  runs).
+  error. The option is the endpoint's wanted state
+  (`/v1/endpoint/<id>/config`); its programs follow with the next
+  build (`status.realized.options` of `/v1/endpoint/<id>` once
+  `status.state` is `ready`). A write that lands while the new agent's
+  first build of the host endpoint runs is queued behind it
+  ("Skipped duplicate endpoint regeneration trigger"), and that first
+  build loads programs without audit mode: the node then enforces
+  until the next build ends. Measured with a writer that retries every
+  half second: an audited port was refused for 5 to 12 s in 5 of 14
+  runs, and for no time in the other 9 (requests every 0.2 s).
 - ICMPv6 neighbour discovery passes a host policy that does not name
   it (`bpf/lib/icmp6.h`: it skips the host firewall).
 - A host policy that names `remote-node` and `host` for a port lets

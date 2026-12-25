@@ -98,7 +98,7 @@
     };
     "services/attic/tests/vm/default.nix" = {
       "D121" = ["AT01" "AT02" "AT03" "AT04" "AT10"];
-      "D122" = ["AT05" "AT06" "AT07" "AT08" "AT09"];
+      "D122" = ["AT05" "AT06" "AT07" "AT08" "AT09" "AT15"];
       "D127" = ["AT11" "AT12" "AT13" "AT14"];
     };
     "services/headscale/tests/vm/default.nix" = {
