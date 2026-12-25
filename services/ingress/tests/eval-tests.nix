@@ -1,0 +1,442 @@
+# nix-unit suite `ingress` (specs/ingress.md §15 step 2). Every
+# evaluation error has a case that fires and the clean fixture as its
+# control: `problems` returns the messages, so a wrong one is seen too.
+{
+  module,
+  netifModule,
+  exportInterfaces,
+  clanLib,
+  lib,
+  ...
+}: let
+  # An app service with an export of its own, as Headscale will have.
+  app = {
+    _class = "clan.service";
+    manifest = {
+      name = "app";
+      description = "Eval fixture: a service that asks to be fronted";
+      categories = ["System"];
+      readme = "Eval fixture only.";
+      exports.out = ["ingress_backend"];
+    };
+    roles.server = {
+      description = "The fixture's server.";
+      interface = {lib, ...}: {
+        options.endpoint = lib.mkOption {
+          type = lib.types.attrsOf lib.types.raw;
+          default = {};
+        };
+      };
+      perInstance = {
+        settings,
+        mkExports,
+        ...
+      }: {
+        exports = mkExports {
+          ingress_backend.endpoints.app =
+            {
+              hostnames = ["app.example.com"];
+              port = 8085;
+              tag = "public";
+            }
+            // settings.endpoint;
+        };
+      };
+    };
+  };
+
+  mkEvaled = instances:
+    clanLib.clan {
+      self = {};
+      directory = ./.;
+      inherit exportInterfaces;
+      inventory.instances =
+        lib.mapAttrs (_: i: {
+          module = {
+            name = i.service;
+            input = "self";
+          };
+          inherit (i) roles;
+        })
+        instances;
+      machines = lib.genAttrs ["gate" "gate2" "back"] (_: {
+        nixpkgs.hostPlatform = "x86_64-linux";
+      });
+      modules = {
+        inherit app;
+        ingress = module;
+        netif = netifModule;
+      };
+    };
+
+  net = {
+    service = "netif";
+    roles.default.machines = lib.genAttrs ["gate" "gate2"] (name: {
+      settings.links.wan = {
+        interface = "eth1";
+        static.ipv4 = [
+          "192.0.2.${
+            if name == "gate"
+            then "10"
+            else "11"
+          }/24"
+        ];
+        gateway.ipv4 = "192.0.2.1";
+        ra = false;
+      };
+    });
+  };
+  front = settings: machines: {
+    service = "ingress";
+    roles.entry = {
+      settings =
+        {
+          tags = ["public"];
+          acme.email = "admin@example.com";
+        }
+        // settings;
+      machines = lib.genAttrs machines (_: {});
+    };
+  };
+  server = machine: endpoint: {
+    service = "app";
+    roles.server.machines.${machine}.settings = {inherit endpoint;};
+  };
+  # an instance's own endpoints, by the role `backend`
+  withEndpoints = endpoints: instance:
+    instance // {roles = instance.roles // {backend.machines.gate.settings = {inherit endpoints;};};};
+
+  messages = instances: machine:
+    map (a: a.message) (builtins.filter (a: !a.assertion && lib.hasPrefix "ingress" a.message)
+      (mkEvaled instances).config.nixosConfigurations.${machine}.config.assertions);
+  # the one message, or all of them when it is not one
+  fires = needle: instances: let
+    found = messages instances "gate";
+  in {
+    expr =
+      if builtins.length found == 1 && lib.hasInfix needle (builtins.head found)
+      then "fired"
+      else found;
+    expected = "fired";
+  };
+  clean = instances: {
+    expr = messages instances "gate";
+    expected = [];
+  };
+
+  base = {
+    front = front {} ["gate"];
+    app = server "gate" {};
+  };
+  evaled = mkEvaled base;
+  exported = interface: evaluated: machine:
+    lib.concatMap (value: lib.optional ((value.${interface} or null) != null) value.${interface})
+    (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "ingress" && scope.machineName == machine) evaluated.config.exports));
+in {
+  test_configClean = (import ../../../tests/config-clean.nix {inherit lib;}) [evaled.config.nixosConfigurations.gate.config];
+
+  # An entry and an app on one machine: no netif, no site, no cluster
+  # (D208).
+  test_oneMachineIsWhole = clean base;
+
+  # Nothing runs yet, and the service says so.
+  test_saysItIsInDevelopment = {
+    expr = lib.any (lib.hasInfix "runs nothing yet") evaled.config.nixosConfigurations.gate.config.warnings;
+    expected = true;
+  };
+
+  # The clan CLI reads every leaf of every export.
+  test_exportsDeepEvaluate = {
+    expr = builtins.deepSeq (builtins.attrValues evaled.config.exports) true;
+    expected = true;
+  };
+
+  test_exportsNamesAndTargets = {
+    expr = let
+      instances =
+        base
+        // {
+          inherit net;
+          front =
+            withEndpoints {
+              site = {
+                hostnames = ["www.example.com"];
+                port = 80;
+              };
+            } (front {
+              addresses = {
+                ipv4 = ["node"];
+                ipv6 = ["2001:db8::a"];
+              };
+              dns.zones."example.com".proxied = true;
+            } ["gate"]);
+        };
+    in
+      map (e: {inherit (e) instance hostnames dns;})
+      (builtins.filter (e: e.instance != "") (exported "ingress" (mkEvaled instances) "gate"));
+    expected = [
+      {
+        instance = "front";
+        hostnames = ["app.example.com" "www.example.com"];
+        dns = {
+          zones."example.com" = {
+            names = ["*" "@"];
+            proxied = true;
+          };
+          targets = {
+            ipv4 = [
+              {
+                kind = "node";
+                address = "192.0.2.10";
+              }
+            ];
+            ipv6 = [
+              {
+                kind = "address";
+                address = "2001:db8::a";
+              }
+            ];
+          };
+        };
+      }
+    ];
+  };
+
+  # --- addresses
+  test_nodeWithoutNetif = fires "no static address of that family" (base // {front = front {addresses.ipv4 = ["node"];} ["gate"];});
+  test_nodeWithNetif = clean (base
+    // {
+      inherit net;
+      front = front {addresses.ipv4 = ["node"];} ["gate"];
+    });
+  test_badAddress4 = fires "no IPv4 address" (base // {front = front {addresses.ipv4 = ["2001:db8::a"];} ["gate"];});
+  test_badAddress6 = fires "no IPv6 address" (base // {front = front {addresses.ipv6 = ["2001:db8::/64"];} ["gate"];});
+
+  # --- several instances on one machine
+  test_twoInstancesOneAddress = fires "two instances have the address" (base
+    // {
+      # one address, two spellings
+      front = front {addresses.ipv6 = ["2001:db8::a"];} ["gate"];
+      second = front {
+        tags = [];
+        addresses.ipv6 = ["2001:db8:0:0::A"];
+      } ["gate"];
+    });
+  test_twoInstancesOneWide = fires "listens on every address" (base
+    // {
+      second = front {
+        tags = [];
+        addresses.ipv6 = ["2001:db8::b"];
+      } ["gate"];
+    });
+  test_twoInstancesTwoAddresses = clean (base
+    // {
+      front = front {addresses.ipv6 = ["2001:db8::a"];} ["gate"];
+      second = front {
+        tags = [];
+        addresses.ipv6 = ["2001:db8::b"];
+      } ["gate"];
+    });
+
+  # --- layer 4: one port number on two addresses (D209)
+  test_onePortTwoAddresses = clean (base
+    // {
+      front = front {
+        addresses.ipv6 = ["2001:db8::a" "2001:db8::b"];
+        entryPoints = {
+          a = {
+            port = 5432;
+            addresses = ["2001:db8::a"];
+          };
+          b = {
+            port = 5432;
+            addresses = ["2001:db8::b"];
+          };
+        };
+      } ["gate"];
+    });
+  test_onePortOneAddress = fires "two entry points listen on tcp 5432" (base
+    // {
+      front = front {
+        addresses.ipv6 = ["2001:db8::a" "2001:db8::b"];
+        entryPoints = {
+          a = {
+            port = 5432;
+            addresses = ["2001:db8::a"];
+          };
+          b = {
+            port = 5432;
+            addresses = ["2001:db8::a"];
+          };
+        };
+      } ["gate"];
+    });
+  test_tcpAndUdpShareAPort = clean (base
+    // {
+      front = front {
+        entryPoints = {
+          a.port = 53;
+          b = {
+            port = 53;
+            protocol = "udp";
+          };
+        };
+      } ["gate"];
+    });
+  test_entryPointForeignAddress = fires "not in the instance's `addresses`" (base
+    // {
+      front = front {
+        addresses.ipv6 = ["2001:db8::a"];
+        entryPoints.a = {
+          port = 5432;
+          addresses = ["2001:db8::c"];
+        };
+      } ["gate"];
+    });
+  test_entryPointTakes443 = fires "two entry points listen on tcp 443" (base // {front = front {entryPoints.a.port = 443;} ["gate"];});
+  test_entryPointBuiltInName = fires "name of a built-in one" (base // {front = front {entryPoints.web.port = 8080;} ["gate"];});
+
+  # --- certificates (D211)
+  test_noCertificateSource = fires "no certificate for 'app.example.com'" (base // {front = front {acme = null;} ["gate"];});
+  test_certificateFromVar = clean (base
+    // {
+      front = front {
+        acme = null;
+        certificates.names."*.example.com" = "var";
+      } ["gate"];
+    });
+  test_wildcardOverPort443 = fires "no wildcard certificate" (base // {front = front {certificates.names."*.example.com" = "acme";} ["gate"];});
+  test_wildcardByDns = clean (base
+    // {
+      front = front {
+        acme = {
+          email = "admin@example.com";
+          challenge = "dns";
+          dnsProvider = "cloudflare";
+        };
+        certificates.names."*.example.com" = "acme";
+      } ["gate"];
+    });
+  test_dnsWithoutProvider = fires "needs `acme.dnsProvider`" (base
+    // {
+      front = front {
+        acme = {
+          email = "admin@example.com";
+          challenge = "dns";
+        };
+      } ["gate"];
+    });
+  test_twoMachinesOverPort443 = fires "may reach one that did not order" {
+    inherit net;
+    front = front {addresses.ipv4 = ["node"];} ["gate" "gate2"];
+    app = server "back" {address = "192.0.2.20";};
+  };
+  test_twoMachinesByDns = clean {
+    inherit net;
+    front = front {
+      addresses.ipv4 = ["node"];
+      acme = {
+        email = "admin@example.com";
+        challenge = "dns";
+        dnsProvider = "cloudflare";
+      };
+    } ["gate" "gate2"];
+    app = server "back" {address = "192.0.2.20";};
+  };
+
+  # --- backends
+  test_noPort = fires "has no port" (base // {app = server "gate" {port = 0;};});
+  test_noHostname = fires "has no hostname" (base // {app = server "gate" {hostnames = [];};});
+  test_unknownTag = fires "names the tag 'inside'" (base // {app = server "gate" {tag = "inside";};});
+  test_unknownInstance = fires "names the instance 'other'" (base
+    // {
+      app = server "gate" {
+        tag = null;
+        instance = "other";
+      };
+    });
+  test_nobodyNamed = fires "names no `instance` and no `tag`" (base // {app = server "gate" {tag = null;};});
+  test_instanceAndTag = fires "names an instance and a tag" (base // {app = server "gate" {instance = "front";};});
+  test_unreachable = fires "no address this one can dial" (base // {app = server "back" {};});
+  test_reachableByAddress = clean (base // {app = server "back" {address = "192.0.2.20";};});
+  test_slowUpload = fires "raise `limits.timeouts.read`" (base // {app = server "gate" {readTimeout = 1800;};});
+  test_slowUploadAllowed = clean (base
+    // {
+      front = front {limits.timeouts.read = 1800;} ["gate"];
+      app = server "gate" {readTimeout = 1800;};
+    });
+  test_twoBackendsOnePlace = fires "two backends want app.example.com/" (base
+    // {
+      front = withEndpoints {
+        other = {
+          hostnames = ["app.example.com"];
+          port = 81;
+        };
+      } (front {} ["gate"]);
+    });
+  test_twoBackendsTwoPaths = clean (base
+    // {
+      front = withEndpoints {
+        files = {
+          hostnames = ["app.example.com"];
+          path = "/files/";
+          port = 81;
+        };
+      } (front {} ["gate"]);
+    });
+  # one endpoint on two machines is one backend with two servers
+  test_oneBackendTwoServers = clean (base
+    // {
+      app = {
+        service = "app";
+        roles.server.machines = {
+          gate = {};
+          back.settings.endpoint.address = "192.0.2.20";
+        };
+      };
+    });
+  test_passthroughBesideTerminated = fires "passed through by one backend and terminated for another" (base
+    // {
+      front = withEndpoints {
+        other = {
+          hostnames = ["app.example.com"];
+          path = "/files/";
+          port = 81;
+        };
+      } (front {} ["gate"]);
+      app = server "gate" {tls = "passthrough";};
+    });
+  test_layer4WithoutEntryPoint = fires "names no `entryPoint`" (base
+    // {
+      app = server "gate" {
+        protocol = "tcp";
+        hostnames = [];
+      };
+    });
+  test_layer4UnknownEntryPoint = fires "which the instance does not declare" (base
+    // {
+      app = server "gate" {
+        protocol = "tcp";
+        hostnames = [];
+        entryPoint = "db";
+      };
+    });
+  test_layer4 = clean (base
+    // {
+      front = front {entryPoints.db.port = 5432;} ["gate"];
+      app = server "gate" {
+        protocol = "tcp";
+        hostnames = [];
+        entryPoint = "db";
+      };
+    });
+  test_layer4WrongProtocol = fires "is tcp" (base
+    // {
+      front = front {entryPoints.db.port = 5432;} ["gate"];
+      app = server "gate" {
+        protocol = "udp";
+        hostnames = [];
+        entryPoint = "db";
+      };
+    });
+}
