@@ -37,6 +37,8 @@ Roles: `backend`, `entry`.
 | `acme.server` | string | `"https://acme-v02.api.letsencrypt.org/directory"` | The issuer's directory. |
 | `addresses.ipv4` | list of string | `[ ]` | Public IPv4 addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it. |
 | `addresses.ipv6` | list of string | `[ ]` | Public IPv6 addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it. |
+| `behind.hostnames` | list of string | `[ ]` | Hostnames handed on beside those of the listeners, the host sites and the dashboard: names only an IngressRoute, an Ingress or a Gateway of your own has. |
+| `behind.instance` | null or string | `null` | Another instance on the same machines that hands this one's hostnames on, for clusters that share one public address: it passes TLS through by hostname, with the client's address, and this instance ends TLS. With it both families of `addresses` may be empty. Ports 80 and 443 only, no HTTP/3. |
 | `certificates.default` | one of "acme", "var" | `"acme"` | Where a hostname's certificate comes from: `acme`, or `var`, a clan var. |
 | `certificates.names` | attribute set of (one of "acme", "var") | `{ }` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard. |
 | `clientAuth.ca` | null or string | `null` | The CA certificates clients are checked against (PEM text, no secret). For a CDN: the CA of your zone's own client certificate. The CDN's shared one lets every customer of the CDN in (D205). |

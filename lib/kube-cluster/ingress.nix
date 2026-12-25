@@ -25,6 +25,19 @@ in rec {
     addressesOf = machine:
       lib.concatMap (value: builtins.filter (a: a != null) [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
       (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machine) exports));
+    # What a packet of the machine toward a pod may have as its sender. A
+    # machine with several IPv6 addresses sends from any of them, not
+    # from the one the site knows: netif's, and those of its instances.
+    sendersOf = machine: let
+      values = builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machine) exports);
+      plain = address: builtins.head (lib.splitString "/" address);
+      own =
+        lib.concatMap (value:
+          lib.concatMap (link: link.addresses) (builtins.attrValues (value.netif.links or {}))
+          ++ map (target: target.address) (value.ingress.dns.targets.ipv6 or []))
+        values;
+    in
+      lib.unique (addressesOf machine ++ builtins.filter (a: lib.hasInfix ":" a && !lib.hasPrefix "fe80:" (lib.toLower a)) (map plain own));
     family = v6: list: lib.unique (builtins.filter (a: lib.hasInfix ":" a == v6) list);
   in
     lib.mapAttrsToList (name: found: let
@@ -49,7 +62,7 @@ in rec {
         v4 = family false addresses;
         v6 = family true addresses;
       };
-      byMachine = lib.genAttrs machines addressesOf;
+      senders = lib.genAttrs machines sendersOf;
     })
     (lib.groupBy (e: e.ingress.instance) mine);
 
@@ -66,7 +79,7 @@ in rec {
         on = builtins.filter (i: lib.elem machine i.machines) instances;
       in {
         inherit machine;
-        cidrs = lib.unique (map cidr (builtins.head on).byMachine.${machine});
+        cidrs = lib.unique (map cidr (builtins.head on).senders.${machine});
         labels = map (i: identity.label i.name) on;
       })
       machines);

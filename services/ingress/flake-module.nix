@@ -55,6 +55,7 @@ in {
     # Step 10: as behind a CDN
     ingress-mtls = suite ./tests/vm/mtls.nix;
     ingress-cdn = suite ./tests/vm/cdn.nix;
+    ingress-clusters = suite ./tests/vm/clusters.nix;
     # Step 9: cert-manager in that cluster
     ingress-certs = suite (import ./tests/vm/certs.nix {
       certManager = inputs.org-pkgs.lib.cert-manager.manifest;

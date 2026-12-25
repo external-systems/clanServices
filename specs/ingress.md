@@ -230,13 +230,36 @@ instances read (§13, Traefik 3.8):
 | The clusters' sites use | How |
 | --- | --- |
 | different public addresses | One instance per cluster, each with its own addresses. Nothing is shared but the machine |
-| one public IPv4 address | A front instance holds the address and port 443. It passes TLS through by hostname to the instance of each cluster, which terminates it. The names of each cluster are declared on the front instance *(to prove: `ingress-clusters`)* |
+| one public IPv4 address | A front instance holds the address and port 443. It passes TLS through by hostname to the instance of each cluster (`behind.instance`), which ends it (D215) |
 
-- IPv6 never needs the second row: each instance takes its own address
-  of the prefix.
-- The second row costs the client's address, unless the inner instance
-  believes the PROXY protocol from the front one *(to prove, same
-  suite)*.
+**Built** (`ingress-clusters`, IK01 to IK16):
+
+- The instance of a cluster names its front, not the other way round.
+  The front learns the hostnames by export: those of the listeners, the
+  host sites, the dashboard, and `behind.hostnames` for names only an
+  IngressRoute or an Ingress has. An exact name goes before another
+  cluster's wildcard (IK06).
+- The front dials the instance's own HTTPS port on loopback, with the
+  PROXY protocol: access log, bans and pods have the client's address
+  (IK07, IK12). The instance believes that header from loopback only
+  (IK09). Any program on the entry machine could write it.
+- IPv6 never needs a front: each instance takes its own address of the
+  prefix, beside the front (IK01, IK08).
+- `sources` of an instance would be avoided through a front that lets
+  others in: an evaluation error. So are a front behind a CDN whose
+  `trustedProxies` the instance does not have, a front with
+  `clientAuth`, and a front behind another front.
+- Only HTTPS is handed on. No HTTP/3 (the instance would offer it at
+  the front's address), no other entry point, no certificate check of an
+  issuer over port 443: evaluation errors.
+- The front is one process: when it is down, the shared address is down
+  for every cluster (IK15). A cluster that is away takes no other with
+  it (IK13).
+
+A site has one cluster and a machine is in one site. So two clusters on
+one provider network are two `site` instances with the same `network4`,
+and the entry machine is a `host` of one of them. The other cluster
+admits it by its addresses.
 
 ## 4. Options (sketch)
 
@@ -1268,7 +1291,7 @@ cluster, as the `floating_ip` export is read today
 | The GatewayClass and the Gateway | One of each per instance, in the bundle; the Gateway unless `gateway.enable` is false (§6.5). Routes are never rendered |
 | Two kinds of Secret | Only when asked (§6.5) |
 | A firewall row | The API port on the servers for the entry machines that are no member, by address (`specs/kube.md` §11.1) |
-| The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone, on an `hcloud` site to the internet at its public IPv6 address. **Built**: one deny per entry machine, whose pods are those without a label of any instance on it; the rule for everybody outside leaves the machine out (`ingress-entry`, IE06 and IE07) |
+| The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone, on an `hcloud` site to the internet at its public IPv6 address. **Built**: one deny per entry machine, whose pods are those without a label of any instance on it; the rule for everybody outside leaves the machine out (`ingress-entry`, IE06 and IE07). A machine with several IPv6 addresses sends from any of them, so the gate knows all of netif's and of its instances' (`ingress-clusters`, IK16) |
 | Admission | A Gateway or an IngressRoute of an instance's class only in the instance's namespaces. A Gateway of an instance with `clientAuth.mode = "require"` only with `spec.tls.frontend` (D198, Q10) |
 
 This changes `SPEC.md` §3.2 and §5 for a host proxy and its CRDs
@@ -1648,8 +1671,8 @@ Raised by D208 to D212:
     the cluster (IE26 to IE28).
 23. What Traefik's ACME client does on an entry machine that does not
     hold the floating address (§6.4).
-24. Whether two clusters can share one IPv4 address through a front
-    instance (§3.3).
+24. Settled: two clusters share one IPv4 address through a front
+    instance (§3.3, D215).
 25. Whether Traefik leaves an upgraded connection alone that is quiet
     for an hour (§7.5, §7.6).
 26. What lock `floating-ip` uses where no cluster exists (§5.3).
@@ -1673,7 +1696,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` **Built** but for `scope.kind = "cluster"`, a token rotation, several API servers and Gateway listeners for TCP and UDP | The provider's pod routes to a machine that is no node |
 | 9 | **Built.** Certificates of the cluster: cert-manager's Secrets by ACME over DNS and from a private CA, both made anew, the annotation, the issuers' Secrets out of the token's reach (`ingress-certs`); the two Secrets from clan vars (`ingress-entry`) | `ingress-certs` | A public ACME issuer with the DNS provider's own solver |
 | 10 | **Built.** Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a Gateway without `spec.tls.frontend` refused; the pinned range sets (`ingress-mtls`). `trustedProxies`, forged headers, bans in Traefik (`ingress-cdn`) | `ingress-mtls`, `ingress-cdn` | The CDN's real certificate and ranges; an IPv6-only origin |
-| 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
+| 11 | **Built.** Several clusters: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
 | 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
 | 13 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |
 | 14 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |

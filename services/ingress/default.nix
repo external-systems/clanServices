@@ -89,6 +89,13 @@
       lib.concatMap (value: [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
       (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports))
     );
+  # The IPv6 addresses a machine may send from beside those: with several,
+  # Linux picks one.
+  otherSenders = exports: machineName:
+    builtins.filter (a: isV6 a && !lib.hasPrefix "fe80:" (lib.toLower a)) (map plain (
+      lib.concatMap (value: lib.concatMap (link: link.addresses) (builtins.attrValues (value.netif.links or {})))
+      (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports))
+    ));
   transportAddress = exports: machineName: lib.findFirst (_: true) null (transportAddresses exports machineName);
 in {
   _class = "clan.service";
@@ -152,6 +159,20 @@ in {
         default = null;
         example = "prod";
         description = "The kube service instance whose Gateway API objects this instance serves. Null: host backends only. One instance reads one cluster, never two (D208).";
+      };
+      behind = {
+        instance = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "front";
+          description = "Another instance on the same machines that hands this one's hostnames on, for clusters that share one public address: it passes TLS through by hostname, with the client's address, and this instance ends TLS. With it both families of `addresses` may be empty. Ports 80 and 443 only, no HTTP/3.";
+        };
+        hostnames = mkOption {
+          type = types.listOf types.str;
+          default = [];
+          example = ["*.apps.example.com"];
+          description = "Hostnames handed on beside those of the listeners, the host sites and the dashboard: names only an IngressRoute, an Ingress or a Gateway of your own has.";
+        };
       };
       scope.namespaces = mkOption {
         type = types.listOf types.str;
@@ -511,7 +532,9 @@ in {
         ipv6 = map (resolve true) settings.addresses.ipv6;
       };
       written = settings.addresses.ipv4 ++ settings.addresses.ipv6;
-      wide = written == [];
+      # behind another instance it needs no address of its own
+      inner = settings.behind.instance != null;
+      wide = written == [] && !inner;
 
       # --- who may come in
       restricted = settings.sources != [];
@@ -532,7 +555,26 @@ in {
       mutual = settings.clientAuth.mode == "require";
       clientCa = toString settings.clientAuth.ca;
 
-      mine = builtins.filter (e: e.instance == instanceName || (e.tag != null && lib.elem e.tag settings.tags)) (allEndpoints exports);
+      # What this machine's instances behind this one serve: each is a
+      # backend whose TLS is passed through (D215). One level only.
+      onMachine = map (value: value.ingress) (builtins.filter (value: (value.ingress.instance or "") != "") (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "ingress" && scope.machineName == machine.name) exports)));
+      handedOn = lib.optionals (!inner) (map (i: {
+        inherit (i.behind) hostnames port;
+        name = "instance-${i.instance}";
+        machine = machine.name;
+        instance = instanceName;
+        address = "127.0.0.1";
+        path = "/";
+        protocol = "https";
+        tls = "passthrough";
+        proxyProtocol = 2;
+        middlewares = [];
+        healthPath = null;
+        readTimeout = null;
+        tag = null;
+        entryPoint = null;
+      }) (builtins.filter (i: i.behind.instance == instanceName) onMachine));
+      mine = builtins.filter (e: e.instance == instanceName || (e.tag != null && lib.elem e.tag settings.tags)) (allEndpoints exports) ++ handedOn;
       where = e: "endpoint '${e.name}' of machine '${e.machine}'";
       inherit (settings) dashboard;
       dashboardNames = lib.optional (dashboard.enable && dashboard.hostname != null) dashboard.hostname;
@@ -695,6 +737,14 @@ in {
         ++ lib.optionals mutual (
           map (h: "'${h}' is passed through, where Traefik cannot ask for a client certificate (`clientAuth`)") (hostPassthrough ++ passthroughNames)
         )
+        # --- behind another instance
+        ++ lib.optional (!inner && settings.behind.hostnames != []) "`behind.hostnames` is set without `behind.instance`"
+        ++ lib.optionals inner (
+          lib.optional (hostnames == [] && settings.behind.hostnames == []) "'${settings.behind.instance}' has no hostname to hand on: name them in `behind.hostnames`"
+          ++ lib.optional settings.http3.enable "'${settings.behind.instance}' passes TCP on, and this instance would offer HTTP/3 at that one's address: set `http3.enable = false`"
+          ++ lib.optional (settings.acme != null && settings.acme.challenge == "tls-alpn" && ordered != []) "the issuer's check over port 443 may end at '${settings.behind.instance}': use `acme.challenge = \"dns\"`, or the source \"var\""
+          ++ lib.optional (written == [] && settings.entryPoints != {}) "`entryPoints` need an address of the instance's own: '${settings.behind.instance}' hands on HTTPS only"
+        )
         # --- the cluster
         ++ lib.optionals (!hasCluster) (
           lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
@@ -707,7 +757,7 @@ in {
           lib.optional (clusterFacts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
           ++ lib.optional (clusterFacts != null && apiServers == []) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
           ++ lib.optional (clusterFacts != null && clusterFacts.members ? ${machine.name}) "it is a node of the cluster '${settings.cluster}': an entry machine on a cluster node is a later step (specs/ingress.md §11, hole 9)"
-          ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of the cluster's `site`"
+          ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of a `site` on the cluster's network"
           ++ lib.optional (settings.scope.namespaces == []) "`scope.namespaces` is empty: the instance would read nothing of the cluster '${settings.cluster}'"
           ++ map (n: "`scope.namespaces` holds '${n}', which is the cluster's own: its Secrets are the cluster's keys") (builtins.filter (n: lib.hasPrefix "kube-" n) settings.scope.namespaces)
           ++ lib.optional (settings.scope.namespaces != [] && !lib.elem gatewayNamespace settings.scope.namespaces) "`gateway.namespace` '${gatewayNamespace}' is not in `scope.namespaces`"
@@ -952,14 +1002,23 @@ in {
             inherit freeEntryPoints;
           };
           hostnames = lib.sort builtins.lessThan hostnames;
+          behind = {
+            inherit (settings.behind) instance;
+            hostnames = lib.optionals inner (lib.unique (hostnames ++ settings.behind.hostnames));
+            port = ownPorts.websecure;
+          };
           dns = {
             inherit (settings.dns) zones;
             targets =
-              lib.mapAttrs (_: list:
-                map (r: {
-                  inherit (r) kind;
-                  address = plain r.address;
-                }) (builtins.filter (r: r.address != null) list))
+              lib.mapAttrs (family: list:
+                # a family it has no address in arrives at the front's
+                if inner && list == []
+                then lib.concatMap (i: i.dns.targets.${family}) (builtins.filter (i: i.instance == settings.behind.instance && i.behind.instance == null) onMachine)
+                else
+                  map (r: {
+                    inherit (r) kind;
+                    address = plain r.address;
+                  }) (builtins.filter (r: r.address != null) list))
               resolved;
           };
         };
@@ -991,7 +1050,7 @@ in {
             ++ lib.optional (!config.networking.nftables.enable) "needs `networking.nftables.enable`: its public ports are redirects in nftables"
             ++ lib.optional (hasCluster && clusterFacts != null && clusterCa == "") "the CA of the cluster '${settings.cluster}' is not generated yet: run `clan vars generate` for its servers first"
             ++ lib.optional (builtins.stringLength unit > 31) "the instance's name is longer than 23 characters, and it is part of a user's name");
-        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services, and Gateway API objects of one cluster"];
+        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services, and Gateway API objects of one cluster per instance"];
 
         clan.core.vars.generators =
           lib.optionalAttrs hasCluster (identity.generator {
@@ -1221,6 +1280,7 @@ in {
                     http3 = settings.http3.enable;
                     configDir = "/etc/ingress/${instanceName}";
                     first = atEntryPoint;
+                    handedOver = inner;
                     inherit proxies;
                     plugin =
                       if plugin
@@ -1352,7 +1412,7 @@ in {
       others = builtins.filter (name: name != machine.name) (builtins.attrNames entries);
       mine = builtins.filter (e: e.machine == machine.name && e.port != 0 && (e.instance == instanceName || (e.tag != null && lib.elem e.tag tags))) (allEndpoints exports);
       opened = lib.optionals (others != []) mine;
-      sources = lib.unique (settings.sources ++ lib.concatMap (transportAddresses exports) others);
+      sources = lib.unique (settings.sources ++ lib.concatMap (transportAddresses exports) others ++ lib.optionals (lib.any (name: transportAddresses exports name != []) others) (lib.concatMap (otherSenders exports) others));
       rows = lib.concatMap (family: let
         list = builtins.filter (a: isV6 a == (family == "ip6")) sources;
       in
@@ -1435,7 +1495,27 @@ in {
             then a
             else c)
           found);
-      wideOnes = builtins.attrNames (lib.filterAttrs (_: i: addressesOf i == []) entries);
+      behindOf = i: (settingsOf i).behind.instance;
+      wideOnes = builtins.attrNames (lib.filterAttrs (_: i: addressesOf i == [] && behindOf i == null) entries);
+      # An instance behind another one, and what only both together show:
+      # the front's packets pass none of the inner one's own rules.
+      behindProblems = lib.concatLists (lib.mapAttrsToList (name: i: let
+          front = behindOf i;
+          inner = settingsOf i;
+          outer = settingsOf entries.${front};
+          known = ranges inner.trustedProxies;
+        in
+          if front == null
+          then []
+          else if front == name
+          then ["`behind.instance` of '${name}' is '${name}' itself"]
+          else if !(entries ? ${front})
+          then ["'${name}' is behind '${front}', which is no instance on this machine"]
+          else
+            lib.optional (outer.behind.instance != null) "'${name}' is behind '${front}', which is itself behind '${outer.behind.instance}': name that one"
+            ++ lib.optional (inner.sources != [] && (outer.sources == [] || lib.subtractLists (ranges inner.sources) (ranges outer.sources) != [])) "'${name}' has `sources`, and '${front}' in front of it lets others in: give '${front}' the same `sources`"
+            ++ lib.optional (lib.subtractLists known (ranges outer.trustedProxies) != []) "'${front}' is behind a proxy, and '${name}' behind it would take the proxy for the client: give '${name}' the same `trustedProxies`")
+        entries);
       shared = duplicates (lib.concatMap addressesOf (builtins.attrValues entries));
       ownPortsOf = i: let
         s = settingsOf i;
@@ -1538,6 +1618,11 @@ in {
             message = "ingress: machine '${machine.name}': two instances have Traefik listen on port ${quoted samePorts}: give one another `portBase`";
           }
         ]
+        ++ map (problem: {
+          assertion = false;
+          message = "ingress: machine '${machine.name}': ${problem}";
+        })
+        behindProblems
         ++ map (e: {
           assertion = orphan e == null;
           message = "ingress: endpoint '${e.name}' of machine '${e.machine}' ${toString (orphan e)}";

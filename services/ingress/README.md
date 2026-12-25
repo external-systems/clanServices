@@ -253,6 +253,34 @@ spec:
 - Taking an instance away leaves the namespaces and the CRDs: deleting
   them would delete what is inside.
 
+### Several clusters
+
+One instance reads one cluster. Give each cluster its own instance, with
+its own `portBase` and its own IPv6 address. For one shared IPv4 address,
+put them behind a front instance:
+
+```nix
+front.roles.entry.settings.addresses.ipv4 = ["node"];
+shop.roles.entry.settings = {
+  cluster = "prod";
+  scope.namespaces = ["web"];
+  portBase = 28000;
+  addresses.ipv6 = ["2001:db8::2"]; # its own; may be empty
+  behind.instance = "front"; # IPv4 comes through it
+  http3.enable = false;
+};
+```
+
+- The front passes TLS on by hostname. The certificate, the token and the
+  middlewares stay with the cluster's instance, and it sees the client's
+  address.
+- The names come from the listeners and host sites. Name others in
+  `behind.hostnames`.
+- `sources` must be on the front too: an evaluation error says so.
+- HTTPS only: a TCP or UDP entry point needs an address of the instance's
+  own.
+- While the front is down, so is the shared address, for all of them.
+
 ## CrowdSec
 
 On by default: it reads the access logs of the machine's instances and

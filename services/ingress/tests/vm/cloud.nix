@@ -6,7 +6,19 @@
   # name -> host part, for the nodes and for the entry machines
   nodes,
   entries,
+  # a node's cluster, when it is not the first: its `site` instance and
+  # its `cilium.id`. Entry machines are in the first site
+  others ? {},
+  # entry machine -> more IPv6 addresses of its own /64
+  more6 ? {},
 }: let
+  clusterOf = name:
+    others.${
+      name
+    } or {
+      site = "cloud";
+      id = 1;
+    };
   number = nodes // entries;
   names = builtins.attrNames number;
   nodeNames = builtins.attrNames nodes;
@@ -14,8 +26,9 @@
   public4 = lib.mapAttrs (_: n: "198.51.100.${toString n}") number;
   public6 = lib.mapAttrs (_: n: "2001:db8:${toString n}::1") number;
   linkLocal = lib.mapAttrs (_: n: "fe80::${toString n}") number;
-  # cilium.id 1, and block N for the node whose host part is N (D170)
-  podBlock4 = lib.genAttrs nodeNames (name: "10.1.${toString number.${name}}.0/24");
+  # block N of the cluster's range (10.1 for the id 1, 10.3 for 2: the
+  # Services have the one between) for the node whose host part is N (D170)
+  podBlock4 = lib.genAttrs nodeNames (name: "10.${toString (2 * (clusterOf name).id - 1)}.${toString number.${name}}.0/24");
   privateGateway = "10.0.0.1";
   publicGateway4 = "198.51.100.1";
   publicGateway6 = "fe80::1";
@@ -46,43 +59,9 @@
 in {
   inherit private4 public4 public6 client4 client6 names;
 
-  # inventory instances: `net` and the site `cloud`
-  instances = {
-    net = {
-      module.name = "netif";
-      module.input = "self";
-      roles.default.machines = lib.genAttrs names (name: {
-        settings.links = {
-          public = {
-            interface = "eth1";
-            static = {
-              ipv4 = ["${public4.${name}}/32"];
-              ipv6 = ["${public6.${name}}/64" "${linkLocal.${name}}/64"];
-            };
-            gateway = {
-              ipv4 = publicGateway4;
-              ipv6 = publicGateway6;
-              onLink = true;
-            };
-            ra = false;
-          };
-          private = {
-            interface = "eth2";
-            static.ipv4 = ["${private4.${name}}/32"];
-            inherit mtu;
-            routes = [
-              {
-                destination = "10.0.0.0/8";
-                gateway = privateGateway;
-                onLink = true;
-              }
-            ];
-            ra = false;
-          };
-        };
-      });
-    };
-    cloud = {
+  # inventory instances: `net`, the site `cloud`, and those of `others`
+  instances = let
+    site = siteName: hosts: {
       module.name = "site";
       module.input = "self";
       roles = let
@@ -97,15 +76,53 @@ in {
       in {
         node = {
           inherit settings;
-          machines = lib.genAttrs nodeNames (_: {});
+          machines = lib.genAttrs (builtins.filter (name: (clusterOf name).site == siteName) nodeNames) (_: {});
         };
         host = {
           inherit settings;
-          machines = lib.genAttrs (builtins.attrNames entries) (_: {});
+          machines = lib.genAttrs hosts (_: {});
         };
       };
     };
-  };
+  in
+    {
+      net = {
+        module.name = "netif";
+        module.input = "self";
+        roles.default.machines = lib.genAttrs names (name: {
+          settings.links = {
+            public = {
+              interface = "eth1";
+              static = {
+                ipv4 = ["${public4.${name}}/32"];
+                ipv6 = ["${public6.${name}}/64" "${linkLocal.${name}}/64"] ++ map (a: "${a}/64") (more6.${name} or []);
+              };
+              gateway = {
+                ipv4 = publicGateway4;
+                ipv6 = publicGateway6;
+                onLink = true;
+              };
+              ra = false;
+            };
+            private = {
+              interface = "eth2";
+              static.ipv4 = ["${private4.${name}}/32"];
+              inherit mtu;
+              routes = [
+                {
+                  destination = "10.0.0.0/8";
+                  gateway = privateGateway;
+                  onLink = true;
+                }
+              ];
+              ra = false;
+            };
+          };
+        });
+      };
+      cloud = site "cloud" (builtins.attrNames entries);
+    }
+    // lib.genAttrs (lib.unique (map (o: o.site) (builtins.attrValues others))) (name: site name []);
 
   # the two machines that are no machines of the clan's site
   provider = {pkgs, ...}:
