@@ -28,14 +28,20 @@ in {
 
   # Step 3 (specs/ingress.md §15): one instance, no cluster, on real
   # machines.
-  clanTests.ingress-host = {
-    imports = [./tests/vm/host.nix];
-    clan = {
-      inherit (self.lib) exportInterfaces;
-      modules = {
-        ingress = module;
-        inherit (self.clan.modules) netif site;
+  clanTests = let
+    suite = file: {
+      imports = [file];
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules = {
+          ingress = module;
+          inherit (self.clan.modules) netif site;
+        };
       };
     };
+  in {
+    ingress-host = suite ./tests/vm/host.nix;
+    # Step 6: two instances that share the machine only
+    ingress-instances = suite ./tests/vm/instances.nix;
   };
 }

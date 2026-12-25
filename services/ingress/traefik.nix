@@ -31,6 +31,9 @@
       else 100000
     )
     + builtins.stringLength path;
+  # The client is the packet's source, never a header. One IPv6 client
+  # has a whole /64.
+  perClient.sourceCriterion.ipStrategy.ipv6Subnet = 64;
 in {
   # The instance's own ports.
   ports = {
@@ -41,25 +44,34 @@ in {
       web = base;
       websecure = base + 443;
       ping = base + 90;
+      metrics = base + 91;
     }
     // lib.listToAttrs (lib.imap0 (i: name: lib.nameValuePair name (base + 500 + i)) (lib.sort builtins.lessThan extra));
 
   static = {
     ownPorts,
     entryPoints,
-    readTimeout,
+    timeouts,
+    # null, or whether machines elsewhere scrape
+    metrics,
     acme,
     dashboard,
     stateDir,
     logDir,
     configDir,
-  }:
+  }: let
+    transport.respondingTimeouts = {
+      readTimeout = "${toString timeouts.read}s";
+      writeTimeout = "${toString timeouts.write}s";
+      idleTimeout = "${toString timeouts.idle}s";
+    };
+  in
     {
       entryPoints =
         {
           web = {
+            inherit transport;
             address = ":${toString ownPorts.web}";
-            transport.respondingTimeouts.readTimeout = "${toString readTimeout}s";
             http.redirections.entryPoint = {
               # the public port, not the instance's own
               to = ":443";
@@ -69,11 +81,14 @@ in {
           };
           websecure = {
             address = ":${toString ownPorts.websecure}";
+            inherit transport;
             asDefault = true;
-            transport.respondingTimeouts.readTimeout = "${toString readTimeout}s";
             http3.advertisedPort = 443;
           };
           ping.address = "127.0.0.1:${toString ownPorts.ping}";
+        }
+        // lib.optionalAttrs (metrics != null) {
+          metrics.address = "${lib.optionalString (!metrics.elsewhere) "127.0.0.1"}:${toString ownPorts.metrics}";
         }
         // lib.mapAttrs (name: point: {
           address = ":${toString ownPorts.${name}}/${point.protocol}";
@@ -95,6 +110,14 @@ in {
         format = "json";
       };
       log.level = "INFO";
+    }
+    // lib.optionalAttrs (metrics != null) {
+      metrics.prometheus = {
+        entryPoint = "metrics";
+        addEntryPointsLabels = true;
+        addServicesLabels = true;
+        addRoutersLabels = false;
+      };
     }
     # No `insecure` port: only the router of `dashboard` reaches it.
     // lib.optionalAttrs dashboard {
@@ -125,6 +148,8 @@ in {
     endpoint,
     servers,
     tlsOf,
+    # middlewares of every site, first
+    always ? [],
   }: let
     id = "backend-${name}";
     tcpService.loadBalancer.servers = map (s: {address = hostPort s.address s.port;}) servers;
@@ -137,8 +162,8 @@ in {
               service = id;
               tls = tlsOf hostname;
             }
-            // lib.optionalAttrs (endpoint.middlewares != []) {
-              middlewares = map (m: "${m}@file") endpoint.middlewares;
+            // lib.optionalAttrs (always ++ endpoint.middlewares != []) {
+              middlewares = map (m: "${m}@file") (always ++ endpoint.middlewares);
             }))
         endpoint.hostnames);
       services.${id}.loadBalancer =
@@ -146,7 +171,10 @@ in {
         // lib.optionalAttrs (endpoint.healthPath != null) {
           healthCheck = {
             path = endpoint.healthPath;
-            interval = "10s";
+            # Every change of the configuration, also each try for a
+            # certificate over port 443, starts the checks over with all
+            # servers up. The first check comes after one interval.
+            interval = "2s";
             timeout = "3s";
           };
         }
@@ -204,6 +232,7 @@ in {
     login,
     sources,
     tls,
+    always ? [],
   }: {
     http = {
       routers.dashboard = {
@@ -212,20 +241,25 @@ in {
         entryPoints = ["websecure"];
         service = "api@internal";
         inherit tls;
-        middlewares = lib.optional (sources != []) "dashboard-sources@file" ++ ["dashboard-limit@file" "${login}@file"];
+        middlewares = map (m: "${m}@file") always ++ lib.optional (sources != []) "dashboard-sources@file" ++ ["dashboard-limit@file" "${login}@file"];
       };
       middlewares =
         {
-          dashboard-limit.rateLimit = {
-            average = 10;
-            burst = 50;
-          };
+          dashboard-limit.rateLimit =
+            perClient
+            // {
+              average = 10;
+              burst = 50;
+            };
         }
         // lib.optionalAttrs (sources != []) {
           dashboard-sources.ipAllowList.sourceRange = sources;
         };
     };
   };
+
+  # `limits.rate`: one bucket per client, over every site of the instance.
+  rateLimit = rate: perClient // {inherit (rate) average burst period;};
 
   # Certificates from files, and the rule for every TLS name: a name the
   # instance does not serve gets no certificate and no answer.
