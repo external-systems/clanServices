@@ -125,6 +125,10 @@
     "services/mdmesh/tests/vm/default.nix" = {
       "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12"];
     };
+    "services/ingress/tests/vm/crowdsec.nix" = {
+      "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];
+      "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
+    };
     "services/ingress/tests/vm/instances.nix" = {
       "D203" = ["II01" "II02" "II03" "II04" "II05" "II06" "II07" "II08" "II09" "II10" "II11"];
     };

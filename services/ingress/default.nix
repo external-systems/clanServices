@@ -15,8 +15,9 @@
 #            endpoints that no clan service exports
 {
   clanLib,
-  # system -> the Traefik package (org-pkgs' pin)
+  # system -> the Traefik package, and CrowdSec's rules (org-pkgs' pins)
   traefikFor,
+  rulesFor,
   ...
 }: {lib, ...}: let
   inherit (lib) mkOption types;
@@ -239,6 +240,25 @@ in {
         type = types.ints.between 1024 60000;
         default = 18000;
         description = "Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +91 metrics, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases.";
+      };
+      crowdsec = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "CrowdSec reads the access logs of the machine's instances and bans who scans or breaks in, on every port but sshd's. One engine and one firewall bouncer per machine: the instances of a machine agree on this.";
+        };
+        localApi = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "entry-0";
+          description = "The machine that holds the shared Local API: a ban on one entry machine is a ban on all that name it. Any machine with a role in this instance. Null: each machine its own. While it is away the others keep their bans and learn no new one.";
+        };
+        never = mkOption {
+          type = types.listOf types.str;
+          default = [];
+          example = ["198.51.100.0/24"];
+          description = "Addresses and networks that are never banned. The entry machines' own are always in it.";
+        };
       };
       limits = {
         rate = mkOption {
@@ -628,7 +648,7 @@ in {
           (problems
             ++ lib.optional (!config.networking.nftables.enable) "needs `networking.nftables.enable`: its public ports are redirects in nftables"
             ++ lib.optional (builtins.stringLength unit > 31) "the instance's name is longer than 23 characters, and it is part of a user's name");
-        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services only. CrowdSec and clusters are later steps"];
+        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services only. Clusters are later steps"];
 
         clan.core.vars.generators =
           lib.listToAttrs (map (name:
@@ -885,6 +905,8 @@ in {
                   ProtectKernelLogs = true;
                   ProtectKernelModules = true;
                   ProtectKernelTunables = true;
+                  # the arguments of other processes are not its business
+                  ProtectProc = "invisible";
                   ProtectSystem = "strict";
                   RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK"];
                   RestrictNamespaces = true;
@@ -1035,9 +1057,60 @@ in {
         else if e.instance == null && !lib.elem "tag ${e.tag}" fronts
         then "names the tag '${e.tag}', which no instance carries"
         else null;
+
+      # CrowdSec is the machine's, not an instance's.
+      crowdsecOf = name: map (i: i.roles.entry.machines.${name}.settings.crowdsec) (builtins.filter (i: (i.roles.entry.machines or {}) ? ${name}) (builtins.attrValues instances));
+      choices = lib.unique (map (c: {inherit (c) enable localApi;}) (crowdsecOf machine.name));
+      protected = lib.any (c: c.enable) (crowdsecOf machine.name);
+      apiOf = name: let
+        named = lib.findFirst (a: a != null) null (map (c: c.localApi) (crowdsecOf name));
+      in
+        if named == null
+        then name
+        else named;
+      api = apiOf machine.name;
+      entryMachines = lib.unique (lib.concatMap (i: builtins.attrNames (i.roles.entry.machines or {})) (builtins.attrValues instances));
+      clients = builtins.filter (name: apiOf name == machine.name && lib.any (c: c.enable) (crowdsecOf name)) entryMachines;
+      strangers = builtins.attrNames (lib.filterAttrs (_: i: let
+          named = (settingsOf i).crowdsec.localApi;
+        in
+          named != null && !lib.any (role: (role.machines or {}) ? ${named}) (builtins.attrValues i.roles))
+        entries);
     in {
+      imports = lib.optional (protected || clients != []) (import ./crowdsec.nix {
+        inherit api clients rulesFor;
+        machine = machine.name;
+        apiAddress = transportAddress exports api;
+        clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
+        logs = lib.optionals protected (builtins.attrNames entries);
+        never = lib.unique (map (a:
+          if lib.hasInfix "/" a
+          then a
+          else let
+            c = canonical a;
+          in
+            if c == null
+            then a
+            else c) (
+          lib.concatMap (transportAddresses exports) (lib.unique (entryMachines ++ [api]))
+          ++ lib.concatMap addressesOf (builtins.attrValues entries)
+          ++ lib.concatMap (c: c.never) (lib.concatMap crowdsecOf entryMachines)
+        ));
+      });
       assertions =
         [
+          {
+            assertion = builtins.length choices < 2;
+            message = "ingress: machine '${machine.name}': its instances differ in `crowdsec.enable` or `crowdsec.localApi`, and the machine has one engine: give them the same";
+          }
+          {
+            assertion = strangers == [];
+            message = "ingress: machine '${machine.name}': `crowdsec.localApi` of ${quoted strangers} names a machine with no role in that instance: give it one (`backend` is enough)";
+          }
+          {
+            assertion = !protected || apiOf api == api;
+            message = "ingress: machine '${machine.name}': `crowdsec.localApi` is '${api}', which itself uses the one of '${apiOf api}': name that one";
+          }
           {
             assertion = builtins.length (builtins.attrNames entries) < 2 || wideOnes == [];
             message = "ingress: machine '${machine.name}': ${quoted wideOnes} listens on every address and is not the only instance here: set its `addresses`";

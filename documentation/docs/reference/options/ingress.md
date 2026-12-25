@@ -38,6 +38,9 @@ Roles: `backend`, `entry`.
 | `addresses.ipv6` | list of string | `[ ]` | Public IPv6 addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it. |
 | `certificates.default` | one of "acme", "var" | `"acme"` | Where a hostname's certificate comes from: `acme`, or `var`, a clan var. |
 | `certificates.names` | attribute set of (one of "acme", "var") | `{ }` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard. |
+| `crowdsec.enable` | boolean | `true` | CrowdSec reads the access logs of the machine's instances and bans who scans or breaks in, on every port but sshd's. One engine and one firewall bouncer per machine: the instances of a machine agree on this. |
+| `crowdsec.localApi` | null or string | `null` | The machine that holds the shared Local API: a ban on one entry machine is a ban on all that name it. Any machine with a role in this instance. Null: each machine its own. While it is away the others keep their bans and learn no new one. |
+| `crowdsec.never` | list of string | `[ ]` | Addresses and networks that are never banned. The entry machines' own are always in it. |
 | `dashboard.enable` | boolean | `false` | Whether to enable Traefik's dashboard and API, read-only, on `dashboard.hostname`, behind `dashboard.login`. It shows the instance's whole configuration. |
 | `dashboard.hostname` | null or string | `null` | The dashboard's own hostname. It gets its certificate as every other name does (`certificates`). |
 | `dashboard.login` | string | `"admin"` | The login it is behind, one of `logins`. `admin` exists by itself while the dashboard is on. |
