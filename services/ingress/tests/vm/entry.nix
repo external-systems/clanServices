@@ -41,8 +41,12 @@
       make dash dash.site.test
       make wild '*.k8s.test'
       make free '*.free.test'
+      make pasted '*.pasted.test'
       make own own.pass.test
       cat $out/*.crt > $out/all.pem
+      # nobody trusts this one: a stranger's, for a host site's name.
+      # Traefik takes the last in the order of all names, the CN first
+      make zz z.free.test,DNS:host.site.test
     '';
 
   whoamiImage = pkgs:
@@ -326,6 +330,7 @@
     })
     (service "web" "own")
     (route "web" "own" "TLSRoute" "own" "own.pass.test" "own")
+    (route "web" "pasted" "HTTPRoute" "pasted" "app.pasted.test" "app")
     # Traefik's own objects and an Ingress, with a middleware of the
     # instance (Nix) and one of the app's
     (traefikObject "Middleware" "own-mark" {headers.customRequestHeaders.X-Own = "app";})
@@ -406,6 +411,21 @@ in {
         }) {
         "host.site.test" = "host";
         "dash.site.test" = "dash";
+      };
+    };
+    machines.alpha = {pkgs, ...}: {
+      clan.core.vars.generators = {
+        "ingress-front-certificate-wildcard.pasted.test" = {
+          prompts = lib.mkForce {};
+          script = lib.mkForce ''
+            cp ${certs pkgs}/pasted.crt "$out/certificate"
+            cp ${certs pkgs}/pasted.key "$out/key"
+          '';
+        };
+        "ingress-front-cluster-dns" = {
+          prompts = lib.mkForce {};
+          script = lib.mkForce ''printf not-a-real-token > "$out/token"'';
+        };
       };
     };
     inventory = {
@@ -510,7 +530,12 @@ in {
                 protocol = "tcp";
               };
               middlewares.stamp.headers.customRequestHeaders.X-Stamp = "nix";
+              dnsTokenSecret = {};
               gateway.listeners = {
+                pasted = {
+                  hostname = "*.pasted.test";
+                  certificate = "var";
+                };
                 wild = {
                   hostname = "*.k8s.test";
                   secret = "wild-tls";
@@ -546,6 +571,7 @@ in {
           certs.source = certs pkgs;
           "workload.json".text = workload;
           "greedy.json".text = builtins.toJSON greedy;
+          "bogus.json".text = builtins.toJSON (ingressRoute "bogus" "Host(`z.free.test`)" {} {tls.secretName = "zz-tls";});
           "asked.json".text = builtins.toJSON asked;
         };
       };
@@ -694,7 +720,7 @@ in {
     alpha.wait_for_unit("k3s.service", timeout=600)
     alpha.wait_until_succeeds("systemctl is-active k3s-prod-bootstrap-apply.service", timeout=900)
     alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta --timeout=5s", timeout=900)
-    for secret in ["wild", "own", "free"]:
+    for secret in ["wild", "own", "free", "zz"]:
         alpha.succeed(f"{KUBECTL} create secret tls -n web {secret}-tls --cert /etc/certs/{secret}.crt --key /etc/certs/{secret}.key")
     alpha.succeed(f"{KUBECTL} apply -f /etc/workload.json")
     for namespace, app in [("web", "app"), ("web", "own"), ("other", "app")]:
@@ -722,7 +748,7 @@ in {
         alpha.succeed("systemctl restart k3s-prod-bootstrap-apply.service")
         after = gateway()
         served = [site("app.k8s.test")[0] for _ in range(5)]
-        fact("IE05 a new apply leaves Traefik's status, and the site up", before == after == ("True", {"http": 0, "wild": 4, "own": 1}) and set(served) == {"200"}, f"{before} {after} {served}")
+        fact("IE05 a new apply leaves Traefik's status, and the site up", before == after == ("True", {"http": 0, "wild": 4, "own": 1, "pasted": 1}) and set(served) == {"200"}, f"{before} {after} {served}")
 
     with subtest("the pod gate"):
         labelled, others = addresses("web", "app"), addresses("other", "app")
@@ -815,6 +841,35 @@ in {
         verdict("IE25 a catch-all at the highest priority takes no site of the entry machine", sites == ("host", "401"), str(sites))
         control("IE25 it takes what is nobody's", anyones == "200", anyones)
         alpha.succeed(f"{KUBECTL} delete -f /etc/greedy.json")
+        # until then it answers 421 for names of the Gateway's listeners
+        for _ in range(30):
+            if site("any.free.test")[0] != "200":
+                break
+            client.sleep(1)
+
+    with subtest("Secrets from clan vars"):
+        pasted = site("app.pasted.test")
+        fact("IE26 a listener with the certificate of a clan var", pasted[0] == "200" and field(pasted[1], "Hostname").startswith("app-"), pasted[0])
+        held = alpha.succeed(f"{KUBECTL} get secret -n cert-manager ingress-dns-token -o jsonpath='{{.data.token}}' | base64 -d")
+        reads = api("/api/v1/namespaces/cert-manager/secrets")
+        verdict("IE27 the DNS token stays in the cluster: the entry machine cannot read it", reads == "403", reads)
+        control("IE27 cert-manager's Secret holds it", held == "not-a-real-token", str(len(held)) + " bytes")
+        alpha.succeed(f"{KUBECTL} delete secret -n web ingress-front-pasted")
+        alpha.succeed(f"{KUBECTL} create secret generic -n web left-over && {KUBECTL} label secret -n web left-over clan.lol/ingress-secrets=prod")
+        alpha.succeed("systemctl restart k3s-prod-ingress-secrets.service")
+        names = alpha.succeed(f"{KUBECTL} get secrets -n web -o jsonpath='{{.items[*].metadata.name}}'").split()
+        fact("IE28 the unit brings its Secret back, takes away its own that nobody asks for, and leaves the others", "ingress-front-pasted" in names and "left-over" not in names and {"wild-tls", "own-tls"} <= set(names), str(names))
+
+    with subtest("a stranger's certificate for a host site"):
+        # A limit, not a goal: Traefik has one store of certificates for
+        # all its providers (specs/ingress.md §6.6). When this fails,
+        # Traefik has changed: read it again and update the spec.
+        alpha.succeed(f"{KUBECTL} apply -f /etc/bogus.json")
+        client.sleep(5)
+        shown = client.execute(f"curl -sk --max-time 5 -o /dev/null -w '%{{certs}}' --resolve host.site.test:443:{G4} https://host.site.test/ | grep -m1 '^Subject:'")[1].strip()
+        fact("IE29 KNOWN LIMIT a Secret with a host site's name can displace its certificate", "zz" in shown, shown)
+        alpha.succeed(f"{KUBECTL} delete -f /etc/bogus.json")
+        client.wait_until_succeeds(f"curl -sf --max-time 5 --cacert /etc/certs/all.pem --resolve host.site.test:443:{G4} https://host.site.test/", timeout=60)
 
     with subtest("new pods"):
         old = {p["metadata"]["name"] for p in pods("web", "app")}

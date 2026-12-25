@@ -807,6 +807,7 @@ in {
           wild
           // {
             tls = "terminate";
+            certificate = "cluster";
             ownPort = 18443;
           };
         reservedPorts = [18000 18443];
@@ -895,6 +896,26 @@ in {
       reserved = 3;
     };
   };
+  test_clusterListenerFromVar = {
+    expr = let
+      evaluated = mkEvaled (clustered {
+        gateway.listeners.pasted = {
+          hostname = "*.example.net";
+          certificate = "var";
+        };
+      });
+    in {
+      inherit ((builtins.head (exported "ingress" evaluated "gate")).gateway.listeners.pasted) secret;
+      # its key is no business of the entry machine's units
+      onEntry = evaluated.config.nixosConfigurations.gate.config.clan.core.vars.generators ? "ingress-front-certificate-wildcard.example.net";
+    };
+    expected = {
+      secret = "ingress-front-pasted";
+      onEntry = false;
+    };
+  };
+  test_clusterDnsTokenInScope = fires "a DNS token stays in the cluster" (clustered {dnsTokenSecret.namespace = "web";});
+  test_dnsTokenWithoutCluster = fires "`dnsTokenSecret` is set without a `cluster`" (base // {front = front {dnsTokenSecret = {};} ["gate"];});
   test_clusterIngressWithoutCluster = fires "`providers.ingress.enable` is set without a `cluster`" (base // {front = front {providers.ingress.enable = true;} ["gate"];});
   test_clusterHostUnderPassthrough = fires "which passes TLS through" (clustered {
     gateway.listeners.all = {

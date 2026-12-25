@@ -1806,6 +1806,8 @@
                   instance = i.name;
                 })
               ingresses)
+            # specs/ingress.md §6.5: read by the init server's oneshot only
+            ++ lib.optionals isInit (kube.ingress.secrets.generators ingresses)
             # D60: the mesh group CA (shared across the group) and the
             # per-cluster apiserver leaf set (SANs = the published
             # endpoints), on the clusterInit server only: its secrets
@@ -2093,6 +2095,16 @@
           inherit (distro) serverUnit;
           instances = ingresses;
           tokenPath = instance: config.clan.core.vars.generators.${kube.ingress.identity.generatorName instance}.files.token.path;
+        }))
+
+        # Their Secrets from clan vars (specs/ingress.md §6.5)
+        (lib.mkIf (modeActive && isInit && ingresses != []) (kube.ingress.secrets.mkUnit {
+          inherit pkgs instanceName kubeconfigPath;
+          namePrefix = name;
+          inherit (distro) serverUnit;
+          bootstrapUnit = "${name}-${instanceName}-bootstrap-apply.service";
+          instances = ingresses;
+          pathOf = generator: file: config.clan.core.vars.generators.${generator}.files.${file}.path;
         }))
 
         # The state beacon on every member (D78)

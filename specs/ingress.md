@@ -271,14 +271,15 @@ which a machine may override.
 | `dns.zones.<zone>` | `{}` | `{ names = ["*" "@"]; proxied = false; }`: the records of the instance's addresses in that zone (§5.4). `ingress` only exports this |
 | `gateway.enable` | `true` with a `cluster` | The kube services render the instance's one Gateway (§6.5). `false`: whoever owns the sites writes it |
 | `gateway.namespace` | the first of `scope.namespaces` | Where that Gateway lives |
-| `gateway.listeners.<name>` | `{}` | `{ hostname; tls = "terminate" or "passthrough"; secret; }`: its TLS listeners. The plain HTTP listener is always there |
+| `dnsTokenSecret` | `null` | `{ namespace = "cert-manager"; name = "ingress-dns-token"; key = "token"; }`: the Secret with cert-manager's DNS token, from a clan var (§6.5) |
+| `gateway.listeners.<name>` | `{}` | `{ hostname; tls = "terminate" or "passthrough"; secret; certificate = "cluster" or "var"; }`: its TLS listeners. The plain HTTP listener is always there |
 | `gateway.statusAddress` | `null` | A hostname Traefik writes into every Gateway's status, for external-dns (§5.4) |
 | `sources` | `[]` | CIDRs, or `"set:<name>"` for a range set pinned in external-systems/pkgs, admitted to the instance's addresses, in nftables. Empty: anyone |
 | `trustedProxies` | `[]` | CIDRs or a set, whose `X-Forwarded-*` headers Traefik believes. Empty: nobody's. Must lie inside `sources` when that is set |
 | `clientAuth.mode` | `"off"` | `"require"`: Traefik requires and verifies a client certificate on every TLS entry point |
 | `clientAuth.ca` | `null` | The CA certificates clients are verified against (PEM text: public, no secret) |
 | `acme` | `null` | `{ email; challenge = "tls-alpn"; dnsProvider = null; server; }`: Traefik's own ACME client on each entry machine (§6.4). `challenge = "dns"` needs a provider and a token |
-| `certificates.default` | `"acme"` | The source of a host backend's certificate: `"acme"`, `"var"` or `"cluster"` (§6.4) |
+| `certificates.default` | `"acme"` | The source of a host backend's certificate: `"acme"` or `"var"` (§6.4) |
 | `certificates.names.<hostname>` | `{}` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard |
 | `crowdsec.enable` | `true` | The machine runs CrowdSec and its bouncer (§9). False on one instance of a machine and true on another is an evaluation error |
 | `crowdsec.localApi` | `null` | The machine that runs the shared Local API (D195). `null`: every machine its own, bans are not shared |
@@ -635,9 +636,11 @@ own entry in `certificates.names`.
 | What a new shard costs | one more order for the same name | nothing | nothing |
 | Bound on shards | five (below) | none | none |
 
-A host backend on an instance with a cluster may name `cluster` as its
-source. That is seen once and not explained (below), so it is not
-offered before `ingress-certs` shows it.
+`cluster` is not offered to a host backend. Its certificate would be an
+object of the cluster, and a host site never depends on one (D213): an
+entry machine that starts while the cluster is away would have none.
+One certificate for both sides is a clan var: the listener says
+`certificate = "var"`, the host site's name has the source `var`.
 
 Which ACME challenge, and does the entry machine need a DNS token
 (D211)?
@@ -697,11 +700,10 @@ Which ACME challenge, and does the entry machine need a DNS token
 - A host backend on more than five shards, or one that must not
   depend on the limit, takes a clan var (a private CA, or the CDN's
   origin certificate).
-- Whether a host backend's router can be served a certificate that
-  cert-manager put in a Secret is *(not verified)*. Round 2 saw it once: a host
-  backend answered 200 through the instance with the wildcard
-  certificate. How the certificate reached that router was not
-  recorded, so it is no rule yet (§14.2).
+- Round 2 saw a host backend answer with a certificate from a Secret.
+  Why: Traefik has one store of certificates for all its providers and
+  picks by name (3.8.3's source). It is no source for a host site
+  (above), and it is a limit (§6.6).
 - For cert-manager the DNS challenge is recommended: it needs no
   inbound path, so it works behind a CDN, for a wildcard and before
   the address arrives.
@@ -785,9 +787,15 @@ writes nothing to a cluster.
   everything inside them would go too.
 - Upstream's CRD file is applied as it is, not parsed in Nix.
 - The two Secrets widen D35 (no application secret in a clan var) by
-  two named kinds. Their values are clan vars, on the cluster's
-  servers; they never enter the store. How a server puts them into the
-  cluster is open (§14.2).
+  two named kinds: `gateway.listeners.<name>.certificate = "var"` and
+  `dnsTokenSecret`. Their values are clan vars on the clusterInit server
+  only. A unit there (`<distro>-<cluster>-ingress-secrets`) writes them
+  before the bundle makes the Gateway: never through the store or a
+  command line. It brings a deleted one back when it runs, and takes
+  away its own that nobody asks for any more (`ingress-entry`, IE26 to
+  IE28).
+- The DNS token's namespace may not be one the instance reads: that is
+  an evaluation error, and the entry machine gets 403 (IE27).
 
 ### 6.6 What a cluster's object may not take
 
@@ -816,6 +824,14 @@ of another provider. The entry machine has sites of its own, so (D198):
   ones only. So who may write EndpointSlices in an instance's namespace
   can reach what the entry machine reaches. The same is true of an
   in-cluster proxy.
+- Not kept: a certificate. Traefik has one store for all providers and
+  takes, among those that hold a name, the last in the order of their
+  names. So a Secret in an instance's namespace with a certificate for a
+  host site's name can displace the site's own: clients then refuse the
+  site until the route that names the Secret is gone (IE29). It breaks
+  the site; it reads nothing, because nobody trusts that certificate.
+  No option of Traefik parts the two. Where the namespaces' writers are
+  not trusted that far, the host sites get an instance of their own.
 - Collisions between two namespaces' objects are excluded with
   `safeNaming`.
 
@@ -1550,8 +1566,8 @@ Not known until a probe or a suite says:
    in documentation and source, never run.
 7. ACME through cert-manager, and the CDN's origin issuer with a
    Gateway (§6.4).
-8. Whether a host backend's router can use a certificate from a
-   Secret (§6.4). Seen once in round 2; how is not recorded.
+8. Settled: a host backend's router can use a certificate from a
+   Secret, and the service does not offer it (§6.4, §6.6).
 9. Layer-4 detection: rate limits in nftables and CrowdSec reading
    the firewall's log (hole 4).
 10. How fast a CDN stops using a dead origin address, and that it
@@ -1581,8 +1597,8 @@ Found by round 2, not solved:
 
 Raised by D208 to D212:
 
-22. How a cluster's server puts the two Secrets of §6.5 into the
-    cluster without the value entering the store.
+22. Settled: how a cluster's server puts the two Secrets of §6.5 into
+    the cluster (IE26 to IE28).
 23. What Traefik's ACME client does on an entry machine that does not
     hold the floating address (§6.4).
 24. Whether two clusters can share one IPv4 address through a front
@@ -1608,7 +1624,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection, a ban on every path, the shared Local API over two machines and while it is away, a firewall reload, sshd exempt. **Built.** A ban by the plugin comes with step 10 | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol. **Built** | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` **Built** but for `scope.kind = "cluster"`, a token rotation, several API servers and Gateway listeners for TCP and UDP | The provider's pod routes to a machine that is no node |
-| 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |
+| 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused. The two Secrets from clan vars are **built** (`ingress-entry`) | `ingress-certs` | |
 | 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
 | 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |

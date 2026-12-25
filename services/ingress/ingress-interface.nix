@@ -75,6 +75,11 @@ in {
               default = null;
               description = "The Secret with the certificate, in the Gateway's namespace.";
             };
+            certificate = mkOption {
+              type = types.enum ["cluster" "var"];
+              default = "cluster";
+              description = "Who writes that Secret: somebody in the cluster, or the kube service from a clan var.";
+            };
             ownPort = mkOption {
               type = types.port;
               default = 0;
@@ -90,6 +95,18 @@ in {
         default = [];
         description = "The instance's own ports a TCP or UDP listener may not take: the two of HTTP, and those of host services.";
       };
+    };
+    dnsTokenSecret = mkOption {
+      type = types.nullOr (types.submodule {
+        options = lib.genAttrs ["namespace" "name" "key"] (part:
+          mkOption {
+            type = types.str;
+            default = "";
+            description = "The Secret's ${part}.";
+          });
+      });
+      default = null;
+      description = "The Secret with the DNS token of cert-manager's challenge, which the kube service writes from a clan var. Null: none.";
     };
     providers = lib.genAttrs ["crd" "ingress"] (provider:
       mkOption {

@@ -131,13 +131,14 @@
     };
     "services/ingress/tests/vm/entry.nix" = {
       "D186" = ["IE08" "IE09" "IE10"];
-      "D198" = ["IE24" "IE25"];
+      "D198" = ["IE24" "IE25" "IE29"];
       "D213" = ["IE20" "IE21" "IE22" "IE23"];
       "D214" = ["IE18" "IE19"];
       "D193" = ["IE06" "IE07" "IE12"];
       "D206" = ["IE04"];
       "D208" = ["IE01" "IE02" "IE03" "IE11" "IE13" "IE14" "IE15" "IE16" "IE17"];
-      "D210" = ["IE05"];
+      "D210" = ["IE05" "IE26" "IE28"];
+      "D211" = ["IE27"];
     };
     "services/ingress/tests/vm/l4.nix" = {
       "D206" = ["IL09" "IL10" "IL16"];
