@@ -33,7 +33,7 @@ in rec {
     in {
       inherit name machines;
       # the same on every entry machine: instance settings
-      inherit ((builtins.head found).ingress) namespaces gateway providers dnsTokenSecret;
+      inherit ((builtins.head found).ingress) namespaces gateway providers dnsTokenSecret clientCa;
       # what the entry machines serve themselves, on any of them
       sites = let
         of = pick: map (e: pick e.ingress.sites) found;
@@ -308,6 +308,17 @@ in rec {
         spec.controller = "traefik.io/ingress-controller";
       }
       ++ admission.objects {inherit instance labels;}
+      # In each namespace: a Gateway of its own names it there.
+      ++ lib.optionals (instance.clientCa != "") (map (namespace: {
+          apiVersion = "v1";
+          kind = "ConfigMap";
+          metadata = {
+            name = identity.clientCa instance.name;
+            inherit namespace labels;
+          };
+          data."ca.crt" = instance.clientCa;
+        })
+        instance.namespaces)
       ++ lib.optional instance.gateway.enable {
         apiVersion = "${api}/v1";
         kind = "Gateway";
@@ -318,21 +329,32 @@ in rec {
             inherit labels;
           }
           // lib.optionalAttrs (instance.gateway.annotations != {}) {inherit (instance.gateway) annotations;};
-        spec = {
-          gatewayClassName = class;
-          # A listener names the instance's own port: Traefik finds the
-          # entry point by it, and nftables maps the public one to it.
-          listeners =
-            [
+        spec =
+          # Traefik's default TLS options do not reach a Gateway (§6.4)
+          lib.optionalAttrs (instance.clientCa != "") {
+            tls.frontend.default.validation.caCertificateRefs = [
               {
-                name = "http";
-                port = instance.gateway.httpPort;
-                protocol = "HTTP";
-                allowedRoutes.namespaces = fromScope;
+                group = "";
+                kind = "ConfigMap";
+                name = identity.clientCa instance.name;
               }
-            ]
-            ++ lib.mapAttrsToList (listenerName: listener: tlsListener listenerName listener // {name = listenerName;}) instance.gateway.listeners;
-        };
+            ];
+          }
+          // {
+            gatewayClassName = class;
+            # A listener names the instance's own port: Traefik finds the
+            # entry point by it, and nftables maps the public one to it.
+            listeners =
+              [
+                {
+                  name = "http";
+                  port = instance.gateway.httpPort;
+                  protocol = "HTTP";
+                  allowedRoutes.namespaces = fromScope;
+                }
+              ]
+              ++ lib.mapAttrsToList (listenerName: listener: tlsListener listenerName listener // {name = listenerName;}) instance.gateway.listeners;
+          };
       };
     traefikKinds = ["ingressroutes" "ingressroutetcps" "ingressrouteudps" "middlewares" "middlewaretcps" "serverstransports" "serverstransporttcps" "tlsoptions" "tlsstores" "traefikservices"];
     gatewayKinds = ["gateways" "httproutes" "grpcroutes" "tcproutes" "tlsroutes" "backendtlspolicies" "listenersets"];

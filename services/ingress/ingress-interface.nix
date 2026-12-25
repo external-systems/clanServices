@@ -101,6 +101,11 @@ in {
         description = "The instance's own ports a TCP or UDP listener may not take: the two of HTTP, and those of host services.";
       };
     };
+    clientCa = mkOption {
+      type = types.str;
+      default = "";
+      description = "The CA certificates (PEM) every client of the instance is checked against. Empty: no client certificate is asked for.";
+    };
     dnsTokenSecret = mkOption {
       type = types.nullOr (types.submodule {
         options = lib.genAttrs ["namespace" "name" "key"] (part:

@@ -49,6 +49,17 @@ in rec {
       version = "v1alpha1";
       inherit when rules;
     };
+    # Mutual TLS: what would let a client in without its certificate
+    mutual = instance.clientCa != "";
+    whenMutual = lib.optionals mutual;
+    certain = "This instance asks every client for a certificate (`clientAuth`)";
+    noOptions = must "${path "object.spec" ["tls" "options" "name"] "''"} == ''" "${certain}: `tls.options` would replace that.";
+    validation = "object.spec.tls.frontend.default.validation";
+    asks = "has(object.spec.tls) && has(object.spec.tls.frontend) && has(object.spec.tls.frontend.default) && has(${validation})";
+    gatewayAsks = whenMutual [
+      (must "${asks} && size(${validation}.caCertificateRefs) == 1 && ${validation}.caCertificateRefs.all(r, r.kind == 'ConfigMap' && r.name == ${text (identity.clientCa instance.name)} && (!has(r.namespace) || r.namespace == object.metadata.namespace)) && (!has(${validation}.mode) || ${validation}.mode == 'AllowValidOnly') && size(${path "object.spec" ["tls" "frontend" "perPort"] "[]"}) == 0" "${certain}: `spec.tls.frontend.default.validation` names the ConfigMap `${identity.clientCa instance.name}` and nothing else, without `perPort`.")
+      (must "object.spec.listeners.all(l, l.protocol != 'TLS')" "${certain}: a TLS listener cannot.")
+    ];
     # `match` as Traefik reads it: one exact name in backticks
     sni = "'^HostSNI\\\\(`[a-z0-9]([a-z0-9.-]*[a-z0-9])?`\\\\)$'";
   in
@@ -61,33 +72,50 @@ in rec {
         version = "*";
         when = "object.spec.gatewayClassName == ${text class}";
         rules =
-          if gateway.enable
-          then [(must "object.metadata.name == ${text class} && object.metadata.namespace == ${text gateway.namespace}" "The instance has one Gateway, `${gateway.namespace}/${class}`, and its listeners are in the inventory.")]
-          else [
-            (must "object.spec.listeners.all(l, !has(l.hostname) || ${free "l.hostname"})" taken)
-            (must "object.spec.listeners.all(l, l.protocol != 'TLS' || (has(l.hostname) && ${celList exact}.all(n, !l.hostname.startsWith('*.') || !n.endsWith(l.hostname.substring(1)))))" "A TLS listener needs a hostname that covers no site of the entry machine.")
-            (must "object.spec.listeners.all(l, !(l.protocol in ['TCP', 'UDP']) || !(l.port in [${lib.concatMapStringsSep ", " toString gateway.reservedPorts}]))" "This port is the entry machine's own.")
-          ];
+          gatewayAsks
+          ++ (
+            if gateway.enable
+            then [(must "object.metadata.name == ${text class} && object.metadata.namespace == ${text gateway.namespace}" "The instance has one Gateway, `${gateway.namespace}/${class}`, and its listeners are in the inventory.")]
+            else [
+              (must "object.spec.listeners.all(l, !has(l.hostname) || ${free "l.hostname"})" taken)
+              (must "object.spec.listeners.all(l, l.protocol != 'TLS' || (has(l.hostname) && ${celList exact}.all(n, !l.hostname.startsWith('*.') || !n.endsWith(l.hostname.substring(1)))))" "A TLS listener needs a hostname that covers no site of the entry machine.")
+              (must "object.spec.listeners.all(l, !(l.protocol in ['TCP', 'UDP']) || !(l.port in [${lib.concatMapStringsSep ", " toString gateway.reservedPorts}]))" "This port is the entry machine's own.")
+            ]
+          );
+      };
+    }
+    # Who may write in the namespace could otherwise bring a CA of their
+    # own. The bundle writes the same text, so it passes.
+    // lib.optionalAttrs mutual {
+      configmaps = {
+        group = "";
+        version = "v1";
+        when = "object.metadata.name == ${text (identity.clientCa instance.name)}";
+        rules = [(must "has(object.data) && object.data == {'ca.crt': ${builtins.toJSON instance.clientCa}}" "The CA of the clients is in the inventory (`clientAuth.ca`).")];
       };
     }
     // lib.optionalAttrs providers.crd {
-      ingressroutes = traefik ofClass [
-        (must "${routes}.all(r, !has(r.priority) || r.priority < ${toString hostPriority})" low)
-        # Traefik also reads a double-quoted string, with escapes
-        (must "${routes}.all(r, !r.match.contains('\"'))" "Write names and patterns in a rule in backticks.")
-        (must "${routes}.all(r, ${celList sites.hostnames}.all(n, !r.match.lowerAscii().contains('`' + n + '`')))" taken)
-        (must services foreignService)
-        (must (entryPoints ["web" "websecure"]) "An IngressRoute is for the entry points web and websecure.")
-        noResolver
-      ];
-      ingressroutetcps = traefik ofClass [
-        (must (entryPoints (["websecure"] ++ sites.freeEntryPoints.tcp)) "An IngressRouteTCP is for websecure and for the TCP entry points no host service uses.")
-        # On 443 a TCP route comes before every HTTPS site.
-        (must "(size(${list ["entryPoints"]}) > 0 && !('websecure' in ${list ["entryPoints"]})) || ${routes}.all(r, r.match.matches(${sni}))" "On websecure an IngressRouteTCP names one hostname: HostSNI(`name`), in lower case.")
-        (must "${routes}.all(r, ${celList exact}.all(n, !r.match.lowerAscii().contains('`' + n + '`')) && ${celList wild}.all(s, !r.match.lowerAscii().contains(s + '`')))" taken)
-        (must services foreignService)
-        noResolver
-      ];
+      ingressroutes = traefik ofClass ([
+          (must "${routes}.all(r, !has(r.priority) || r.priority < ${toString hostPriority})" low)
+          # Traefik also reads a double-quoted string, with escapes
+          (must "${routes}.all(r, !r.match.contains('\"'))" "Write names and patterns in a rule in backticks.")
+          (must "${routes}.all(r, ${celList sites.hostnames}.all(n, !r.match.lowerAscii().contains('`' + n + '`')))" taken)
+          (must services foreignService)
+          (must (entryPoints ["web" "websecure"]) "An IngressRoute is for the entry points web and websecure.")
+          noResolver
+        ]
+        ++ whenMutual [noOptions]);
+      ingressroutetcps = traefik ofClass ([
+          (must (entryPoints (["websecure"] ++ sites.freeEntryPoints.tcp)) "An IngressRouteTCP is for websecure and for the TCP entry points no host service uses.")
+          # On 443 a TCP route comes before every HTTPS site.
+          (must "(size(${list ["entryPoints"]}) > 0 && !('websecure' in ${list ["entryPoints"]})) || ${routes}.all(r, r.match.matches(${sni}))" "On websecure an IngressRouteTCP names one hostname: HostSNI(`name`), in lower case.")
+          (must "${routes}.all(r, ${celList exact}.all(n, !r.match.lowerAscii().contains('`' + n + '`')) && ${celList wild}.all(s, !r.match.lowerAscii().contains(s + '`')))" taken)
+          (must services foreignService)
+          noResolver
+        ]
+        ++ whenMutual [
+          (must "(size(${list ["entryPoints"]}) > 0 && !('websecure' in ${list ["entryPoints"]})) || (!${path "object.spec" ["tls" "passthrough"] "false"} && ${path "object.spec" ["tls" "options" "name"] "''"} == '')" "${certain}: on websecure no `tls.passthrough` and no `tls.options`.")
+        ]);
       ingressrouteudps = traefik ofClass [
         (must "size(${list ["entryPoints"]}) > 0 && ${entryPoints sites.freeEntryPoints.udp}" "An IngressRouteUDP names its entry points, and only those no host service uses.")
         (must services foreignService)
@@ -112,11 +140,15 @@ in rec {
         group = "networking.k8s.io";
         version = "v1";
         when = ofClass;
-        rules = [
-          (must "!('traefik.ingress.kubernetes.io/router.priority' in ${annotations}) || int(${annotations}['traefik.ingress.kubernetes.io/router.priority']) < ${toString hostPriority}" low)
-          (must "${list ["rules"]}.all(r, !has(r.host) || ${free "r.host"})" taken)
-          (must "!('traefik.ingress.kubernetes.io/router.tls.certresolver' in ${annotations})" "Certificates come from a Secret: a certificate resolver is the entry machine's account.")
-        ];
+        rules =
+          [
+            (must "!('traefik.ingress.kubernetes.io/router.priority' in ${annotations}) || int(${annotations}['traefik.ingress.kubernetes.io/router.priority']) < ${toString hostPriority}" low)
+            (must "${list ["rules"]}.all(r, !has(r.host) || ${free "r.host"})" taken)
+            (must "!('traefik.ingress.kubernetes.io/router.tls.certresolver' in ${annotations})" "Certificates come from a Secret: a certificate resolver is the entry machine's account.")
+          ]
+          ++ whenMutual [
+            (must "!('traefik.ingress.kubernetes.io/router.tls.options' in ${annotations})" "${certain}: other TLS options would replace that.")
+          ];
       };
     };
 

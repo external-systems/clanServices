@@ -144,6 +144,30 @@ roles.backend.machines.db.settings.endpoints.postgres = {
 - A UDP session ends after `idle` seconds of silence (30). Raise it for
   a protocol with longer pauses.
 
+## Behind a CDN: who may come in
+
+```nix
+roles.entry.machines.gate.settings = {
+  addresses.ipv6 = ["node"];
+  sources = ["set:cloudflare"]; # its published ranges, pinned in pkgs
+  clientAuth = {
+    mode = "require";
+    ca = builtins.readFile ./origin-pull-ca.crt; # of YOUR zone
+  };
+  http3.enable = false; # a CDN does not speak it to an origin
+  acme.challenge = "dns"; # port 443 is closed to the issuer
+};
+```
+
+- `sources` is checked in the firewall, on every port of the instance.
+  A family without an entry is closed.
+- `clientAuth` asks for a certificate on every HTTPS site, the
+  cluster's too. Use the zone's own certificate: with the CDN's shared
+  one every customer of the CDN gets in.
+- Not built yet: the client's own address from the CDN's header. Until
+  then CrowdSec sees the CDN as the client and could ban it: set
+  `crowdsec.enable = false` on such a machine.
+
 ## A cluster
 
 An instance reads one cluster: name the k3s instance and the

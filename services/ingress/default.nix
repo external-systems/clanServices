@@ -18,6 +18,8 @@
   # system -> the Traefik package, and CrowdSec's rules (org-pkgs' pins)
   traefikFor,
   rulesFor,
+  # name -> {ipv4, ipv6}: the range sets org-pkgs pins
+  ipSets,
   ...
 }: {
   directory,
@@ -203,6 +205,29 @@ in {
           };
           description = "The Gateway's TLS listeners on port 443. The plain HTTP one is always there.";
         };
+      };
+      sources = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["set:cloudflare"];
+        description = "Who may reach the instance's public addresses, on every entry point: addresses, networks, or `set:<name>`, a range set pinned in external-systems/pkgs (${lib.concatMapStringsSep ", " (name: "`${name}`") (builtins.attrNames ipSets)}). Checked in the firewall. A family with no entry here is closed. Empty: anyone.";
+      };
+      clientAuth = {
+        mode = mkOption {
+          type = types.enum ["off" "require"];
+          default = "off";
+          description = "`require`: a client without a certificate of `ca` gets no TLS connection, on any HTTPS site of the instance, the cluster's included (mutual TLS). TLS passthrough is then refused. Layer-4 entry points have `sources` only.";
+        };
+        ca = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "The CA certificates clients are checked against (PEM text, no secret). For a CDN: the CA of your zone's own client certificate. The CDN's shared one lets every customer of the CDN in (D205).";
+        };
+      };
+      http3.enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "HTTP/3 on UDP port 443. A CDN does not speak it to an origin.";
       };
       tags = mkOption {
         type = types.listOf types.str;
@@ -460,6 +485,22 @@ in {
       written = settings.addresses.ipv4 ++ settings.addresses.ipv6;
       wide = written == [];
 
+      # --- who may come in
+      restricted = settings.sources != [];
+      setOf = lib.removePrefix "set:";
+      isSet = lib.hasPrefix "set:";
+      isSource = s:
+        if isSet s
+        then ipSets ? ${setOf s}
+        else ip.isLiteral s || ip.isCidr s;
+      ranges = list:
+        lib.unique (lib.concatMap (s:
+          if isSet s
+          then ipSets.${setOf s}.ipv4 ++ ipSets.${setOf s}.ipv6
+          else [s]) (builtins.filter isSource list));
+      mutual = settings.clientAuth.mode == "require";
+      clientCa = toString settings.clientAuth.ca;
+
       mine = builtins.filter (e: e.instance == instanceName || (e.tag != null && lib.elem e.tag settings.tags)) (allEndpoints exports);
       where = e: "endpoint '${e.name}' of machine '${e.machine}'";
       inherit (settings) dashboard;
@@ -608,6 +649,16 @@ in {
             )))
           settings.entryPoints)
         ++ map (l: "two entry points listen on ${l}") (duplicates (lib.concatMap listens (builtins.attrValues publicPorts)))
+        # --- who may come in
+        ++ map (s:
+          if isSet s
+          then "`sources` names the range set '${setOf s}', which external-systems/pkgs does not pin: it has ${quoted (builtins.attrNames ipSets)}"
+          else "`sources`: '${s}' is no address, no network and no `set:<name>`") (builtins.filter (s: !isSource s) settings.sources)
+        ++ lib.optional (mutual && !lib.hasInfix "-----BEGIN CERTIFICATE-----" clientCa) "`clientAuth.mode = \"require\"` needs `clientAuth.ca`, CA certificates as PEM text"
+        ++ lib.optional (!mutual && settings.clientAuth.ca != null) "`clientAuth.ca` has no effect with `clientAuth.mode = \"off\"`"
+        ++ lib.optionals mutual (
+          map (h: "'${h}' is passed through, where Traefik cannot ask for a client certificate (`clientAuth`)") (hostPassthrough ++ passthroughNames)
+        )
         # --- the cluster
         ++ lib.optionals (!hasCluster) (
           lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
@@ -647,7 +698,8 @@ in {
         ++ lib.optionals (settings.acme != null) (
           lib.optional (settings.acme.challenge == "dns" && settings.acme.dnsProvider == null) "`acme.challenge = \"dns\"` needs `acme.dnsProvider`"
           ++ lib.optionals (settings.acme.challenge == "tls-alpn" && ordered != []) (
-            lib.optional (wildcards != []) "an issuer gives no wildcard certificate (${quoted wildcards}) over port 443: use `acme.challenge = \"dns\"`, or the source \"var\""
+            lib.optional restricted "the issuer checks port 443 from addresses it does not publish, and `sources` keeps them out: use `acme.challenge = \"dns\"`, or the source \"var\""
+            ++ lib.optional (wildcards != []) "an issuer gives no wildcard certificate (${quoted wildcards}) over port 443: use `acme.challenge = \"dns\"`, or the source \"var\""
             ++ lib.optional (builtins.length entries > 1 && (wide || lib.elem "node" written)) "DNS lists ${toString (builtins.length entries)} entry machines, and the issuer's check over port 443 may reach one that did not order: use `acme.challenge = \"dns\"`, or the source \"var\""
           )
           ++ lib.optional (ordered != [] && builtins.length entries > 5) "more than five entry machines each order the same certificate, and Let's Encrypt gives five a week: use the source \"var\""
@@ -758,44 +810,72 @@ in {
           };
         }
         // {
-          "tls.yaml" = traefik.tls (map (name: {
-              certFile = "${credentialsDir}/${fileName name}.crt";
-              keyFile = "${credentialsDir}/${fileName name}.key";
-            })
-            varCertificates);
+          "tls.yaml" =
+            traefik.tls (
+              if mutual
+              then clientCa
+              else null
+            ) (map (name: {
+                certFile = "${credentialsDir}/${fileName name}.crt";
+                keyFile = "${credentialsDir}/${fileName name}.key";
+              })
+              varCertificates);
         };
 
       # The public address and port of every entry point, to Traefik's own
       # port. Never loopback: a service there keeps its ports.
-      redirects = lib.concatLists (lib.mapAttrsToList (name: point: let
-          to = "${point.protocol} dport ${toString point.port} counter redirect to :${toString ownPorts.${point.own or name}}";
-          found =
-            if wide
-            then []
-            else
-              lib.concatMap canonicalOf (
-                if point.addresses == null
-                then written
-                else point.addresses
-              );
-          of = family: v6: let
-            list = lib.unique (builtins.filter (a: isV6 a == v6) found);
+      redirectsFrom = who:
+        lib.concatLists (lib.mapAttrsToList (name: point: let
+            to = "${point.protocol} dport ${toString point.port} counter redirect to :${toString ownPorts.${point.own or name}}";
+            found =
+              if wide
+              then []
+              else
+                lib.concatMap canonicalOf (
+                  if point.addresses == null
+                  then written
+                  else point.addresses
+                );
+            of = family: v6: let
+              list = lib.unique (builtins.filter (a: isV6 a == v6) found);
+            in
+              lib.optional (list != []) "${who family}${family} daddr ${set list} ${to}";
           in
-            lib.optional (list != []) "${family} daddr ${set list} ${to}";
-        in
-          if wide
-          then ["fib daddr type local ip daddr != 127.0.0.0/8 ${to}" "fib daddr type local ip6 daddr != ::1 ${to}"]
-          else of "ip" false ++ of "ip6" true)
-        (publicPorts
-          // {
-            # HTTP/3
-            http3 =
-              publicPorts.websecure
-              // {
-                protocol = "udp";
-                own = "websecure";
-              };
-          }));
+            if wide
+            then ["${who "ip"}fib daddr type local ip daddr != 127.0.0.0/8 ${to}" "${who "ip6"}fib daddr type local ip6 daddr != ::1 ${to}"]
+            else of "ip" false ++ of "ip6" true)
+          (publicPorts
+            // lib.optionalAttrs settings.http3.enable {
+              http3 =
+                publicPorts.websecure
+                // {
+                  protocol = "udp";
+                  own = "websecure";
+                };
+            }));
+      redirects = redirectsFrom (family:
+        lib.optionalString restricted "${family} saddr @sources${
+          if family == "ip"
+          then "4"
+          else "6"
+        } ");
+      # Everybody else gets no redirect, and the firewall drops them at
+      # the public port. A named set may hold ranges that overlap.
+      sourceSets = lib.optionals restricted (map ({
+        family,
+        v6,
+      }: let
+        list = builtins.filter (a: isV6 a == v6) (ranges settings.sources);
+      in "set sources${family} { type ipv${family}_addr; flags interval; auto-merge; ${lib.optionalString (list != []) "elements = ${set list}; "}}") [
+        {
+          family = "4";
+          v6 = false;
+        }
+        {
+          family = "6";
+          v6 = true;
+        }
+      ]);
     in {
       exports = mkExports {
         ingress = {
@@ -810,6 +890,10 @@ in {
             listeners = lib.mapAttrs (_: l: l // {ownPort = ownPorts.websecure;}) listeners;
             reservedPorts = map (name: ownPorts.${name}) (["web" "websecure"] ++ lib.unique (builtins.filter (name: settings.entryPoints ? ${name}) hostEntryPoints));
           };
+          clientCa =
+            if hasCluster && mutual
+            then clientCa
+            else "";
           dnsTokenSecret =
             if hasCluster
             then settings.dnsTokenSecret
@@ -954,6 +1038,7 @@ in {
             tables.${unit} = {
               family = "inet";
               content = ''
+                ${lib.concatStringsSep "\n" sourceSets}
                 chain from-outside {
                   type nat hook prerouting priority dstnat - 10; policy accept;
                   ${lib.concatStringsSep "\n  " redirects}
@@ -961,7 +1046,7 @@ in {
                 # the machine's own requests to its public addresses
                 chain from-here {
                   type nat hook output priority -110; policy accept;
-                  ${lib.concatStringsSep "\n  " redirects}
+                  ${lib.concatStringsSep "\n  " (redirectsFrom (_: ""))}
                 }
               '';
             };
@@ -970,7 +1055,7 @@ in {
           firewall.extraInputRules = lib.concatStringsSep "\n" (lib.mapAttrsToList (protocol: list: "ct status dnat ${protocol} dport ${set list} accept") (
               lib.filterAttrs (_: list: list != []) (lib.genAttrs ["tcp" "udp"] (protocol:
                 lib.mapAttrsToList (name: _: ownPorts.${name}) (lib.filterAttrs (_: point: point.protocol == protocol) publicPorts)
-                ++ lib.optional (protocol == "udp") ownPorts.websecure))
+                ++ lib.optional (protocol == "udp" && settings.http3.enable) ownPorts.websecure))
             )
             ++ lib.optionals settings.metrics.enable (lib.concatMap (family: let
               list = builtins.filter (a: isV6 a == (family == "ip6")) settings.metrics.sources;
@@ -1087,6 +1172,7 @@ in {
                       then {elsewhere = settings.metrics.sources != [];}
                       else null;
                     dashboard = dashboard.enable;
+                    http3 = settings.http3.enable;
                     configDir = "/etc/ingress/${instanceName}";
                     first = lib.optionals hasCluster rated;
                     kubernetes = let

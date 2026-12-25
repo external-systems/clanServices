@@ -162,7 +162,7 @@ ingress-cdn.roles.entry = {
     sources = ["set:cloudflare"];              # lock 1
     trustedProxies = ["set:cloudflare"];
     clientAuth = { mode = "require"; ca = "<the CDN's origin-pull CA, PEM>"; };
-    entryPoints.websecure.http3 = false;
+    http3.enable = false;
     crowdsec.remediation = "plugin";
     dns.zones."example.com" = { names = ["*" "@"]; proxied = true; };
   };
@@ -277,7 +277,8 @@ which a machine may override.
 | `gateway.statusAddress` | `null` | A hostname Traefik writes into every Gateway's status, for external-dns (§5.4) |
 | `sources` | `[]` | CIDRs, or `"set:<name>"` for a range set pinned in external-systems/pkgs, admitted to the instance's addresses, in nftables. Empty: anyone |
 | `trustedProxies` | `[]` | CIDRs or a set, whose `X-Forwarded-*` headers Traefik believes. Empty: nobody's. Must lie inside `sources` when that is set |
-| `clientAuth.mode` | `"off"` | `"require"`: Traefik requires and verifies a client certificate on every TLS entry point |
+| `http3.enable` | `true` | HTTP/3 on UDP port 443. A CDN does not speak it to an origin |
+| `clientAuth.mode` | `"off"` | `"require"`: Traefik requires and verifies a client certificate on every HTTPS site; TLS passthrough is then an evaluation error. A layer-4 entry point has `sources` only |
 | `clientAuth.ca` | `null` | The CA certificates clients are verified against (PEM text: public, no secret) |
 | `acme` | `null` | `{ email; challenge = "tls-alpn"; dnsProvider = null; server; }`: Traefik's own ACME client on each entry machine (§6.4). `challenge = "dns"` needs a provider and a token |
 | `certificates.default` | `"acme"` | The source of a host backend's certificate: `"acme"` or `"var"` (§6.4) |
@@ -762,8 +763,24 @@ both closed:
     instance; the certificate is the second;
   - admission refuses a Gateway of an instance with
     `clientAuth.mode = "require"` that has no `spec.tls.frontend`
-    (D198, Q10) *(to prove: `ingress-mtls`; admission was not in
-    round 2)*.
+    (D198, Q10).
+
+**Built** (`ingress-mtls`, IM01 to IM08), on both families and by
+HTTP/1.1, 2 and 3:
+
+- `sources` is in the redirect of the public ports: another address
+  gets nothing on any port, with the right certificate too (IM04). The
+  machine's own requests are exempt (IM08).
+- The host sites, an IngressRoute and an HTTPRoute refuse a client with
+  no certificate and one of another CA of the same name (IM02, IM03).
+- A router without `tls` was served in plain text on port 443, past the
+  client certificate (shown). The entry point now gives every router
+  TLS (IM05). Port 80 only redirects.
+- The kube services write the CA into the ConfigMap
+  `ingress-<instance>-client-ca` of each namespace. Admission takes no
+  other text there, no Gateway without it, no `perPort` exception, no
+  fallback, and no `tls.options` or passthrough on 443 (IM06). With
+  the ConfigMap deleted the Gateway is closed, not open (IM07).
 
 ### 6.5 Who makes which Kubernetes object
 
@@ -1632,7 +1649,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol. **Built** | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` **Built** but for `scope.kind = "cluster"`, a token rotation, several API servers and Gateway listeners for TCP and UDP | The provider's pod routes to a machine that is no node |
 | 9 | **Built.** Certificates of the cluster: cert-manager's Secrets by ACME over DNS and from a private CA, both made anew, the annotation, the issuers' Secrets out of the token's reach (`ingress-certs`); the two Secrets from clan vars (`ingress-entry`) | `ingress-certs` | A public ACME issuer with the DNS provider's own solver |
-| 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
+| 10 | **Built**: mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a Gateway without `spec.tls.frontend` refused; the pinned range sets (`ingress-mtls`). **Left**: `trustedProxies`, a forged header, bans in Traefik | `ingress-mtls`, `ingress-cdn` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
 | 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
 | 13 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |

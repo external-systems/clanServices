@@ -8,6 +8,7 @@
   module = lib.modules.importApply ./default.nix {
     inherit clanLib;
     traefikFor = system: inputs.org-pkgs.packages.${system}.traefik;
+    inherit (inputs.org-pkgs.lib) ipSets;
     rulesFor = system: inputs.org-pkgs.packages.${system}.crowdsec-rules;
   };
 in {
@@ -50,6 +51,8 @@ in {
     ingress-l4 = suite ./tests/vm/l4.nix;
     # Step 8: a cluster, from a machine that is no node of it
     ingress-entry = suite ./tests/vm/entry.nix;
+    # Step 10: as behind a CDN
+    ingress-mtls = suite ./tests/vm/mtls.nix;
     # Step 9: cert-manager in that cluster
     ingress-certs = suite (import ./tests/vm/certs.nix {
       certManager = inputs.org-pkgs.lib.cert-manager.manifest;
