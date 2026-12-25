@@ -13,7 +13,7 @@ The index. Start here, then read the one file your change touches.
 | `router`: zones, one WAN, NAT44, DHCPv4, router advertisements, prefix delegation | `specs/gateway.md` |
 | `edge`: public entry addresses by edge ECMP, borders and backends | `specs/edge-ecmp.md` |
 | `floating-ip`: the decider and the providers of a floating address | `specs/floating-ip.md` |
-| `ingress`: the public front door on entry machines: Traefik as a host service per instance, CrowdSec, the backend export; with or without Kubernetes (D182 to D214; host services with no cluster: built, suite `ingress-host`; the rest planned, parts tried by hand on a real provider) | `specs/ingress.md` |
+| `ingress`: the public front door on entry machines: Traefik as a host service per instance, CrowdSec, the backend export; with or without Kubernetes (D182 to D214; host services with no cluster, several instances and CrowdSec: built, suites `ingress-host`, `ingress-instances`, `ingress-crowdsec`; the rest planned, parts tried by hand on a real provider) | `specs/ingress.md` |
 | `monitoring` and the host services kube and the fabric render | `specs/host-services.md` |
 | `host-tuning`: sysctls, IRQs, governor, per-link tuning | `specs/host-tuning.md` |
 | `remote-builder` | `specs/remote-builder.md` |

@@ -1,0 +1,403 @@
+# CrowdSec on a machine (specs/ingress.md §9; D187, D195): one engine and
+# one firewall bouncer for every instance here, or the shared Local API
+# for other machines, or both.
+#
+# Nothing is fetched at run time: the rules and their data are
+# `crowdsec-rules` of org-pkgs. nixpkgs' module downloads them at every
+# start, so it is not used.
+#
+#   ingress-crowdsec   reads the access logs, raises alerts; on the
+#                      machine `api` it also holds the Local API
+#   ingress-bans       the nftables table with the sets and the rules
+#   ingress-bouncer    fills the sets from the Local API's decisions
+{
+  # this machine, and the one with the Local API
+  machine,
+  api,
+  # where this machine dials the Local API; null: no address is known
+  apiAddress,
+  # the machines whose engines use the Local API here ([] elsewhere), and
+  # the addresses they come from
+  clients,
+  clientAddresses,
+  # the instances with an access log here; none: the Local API only
+  logs,
+  # addresses and networks that are never banned
+  never,
+  rulesFor,
+}: {
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  inherit (config.clan.core.vars) generators;
+  isV6 = lib.hasInfix ":";
+  set = list: "{ ${lib.concatMapStringsSep ", " toString list} }";
+  user = "ingress-crowdsec";
+  port = 17990;
+  metricsPort = 17991;
+  here = api == machine;
+  engine = logs != [];
+  remote = builtins.filter (name: name != machine) clients;
+  state = "/var/lib/${user}";
+  yaml = name: value: pkgs.writeText name (builtins.toJSON value);
+  rules = rulesFor pkgs.stdenv.hostPlatform.system;
+  secrets = name: "ingress-crowdsec-${name}";
+  # The machines whose credentials this one holds: its own, and with the
+  # Local API every client's.
+  known = lib.unique (lib.optional engine machine ++ clients);
+
+  whitelist = yaml "00-never.yaml" {
+    name = "clan/never";
+    description = "Addresses that are never banned";
+    filter = "true";
+    whitelist = {
+      reason = "never banned here";
+      ip = builtins.filter (a: !(lib.hasInfix "/" a)) never;
+      cidr = builtins.filter (lib.hasInfix "/") never;
+    };
+  };
+  # An IPv6 client has a whole /64: it is counted, and banned, as that.
+  # The decision names the network's first address, because the firewall
+  # bouncer cuts the length off a range; `ingress-bans` matches by /64.
+  clientNet = yaml "zz-client-net.yaml" {
+    name = "clan/client-net";
+    description = "An IPv6 client is its /64";
+    filter = "evt.Meta.source_ip not in ['', nil] && IsIPV6(evt.Meta.source_ip)";
+    statics = [
+      {
+        meta = "source_ip";
+        expression = "Split(IpToRange(evt.Meta.source_ip, '64'), '/')[0]";
+      }
+    ];
+  };
+
+  configDir = pkgs.runCommand "ingress-crowdsec-config" {} ''
+    mkdir -p $out/{notifications,plugins,parsers/s02-enrich}
+    cp -r --no-preserve=mode ${rules}/config/. $out/
+    cp ${whitelist} $out/parsers/s02-enrich/00-never.yaml
+    cp ${clientNet} $out/parsers/s02-enrich/zz-client-net.yaml
+  '';
+
+  settings = yaml "ingress-crowdsec.yaml" {
+    common = {
+      log_media = "stdout";
+      log_level = "info";
+    };
+    config_paths = {
+      config_dir = configDir;
+      data_dir = "${state}/data";
+      hub_dir = "${state}/hub";
+      # every rule is a local item: there is no hub
+      index_path = yaml "index.json" {};
+      simulation_path = yaml "simulation.yaml" {simulation = false;};
+      notification_dir = "${configDir}/notifications";
+      plugin_dir = "${configDir}/plugins";
+      pattern_dir = "${pkgs.crowdsec}/share/crowdsec/config/patterns";
+    };
+    crowdsec_service = lib.optionalAttrs engine {
+      acquisition_path = pkgs.writeText "acquisitions.yaml" (lib.concatMapStringsSep "\n---\n" (instance:
+          builtins.toJSON {
+            source = "file";
+            # A pattern: the engine then watches the directory, and takes
+            # the log when it appears.
+            filenames = ["/var/log/ingress/${instance}/access.lo[g]"];
+            force_inotify = true;
+            labels.type = "traefik";
+          })
+        logs);
+    };
+    db_config = {
+      type = "sqlite";
+      db_path = "${state}/crowdsec.db";
+      use_wal = true;
+      flush = {
+        max_items = 5000;
+        max_age = "7d";
+      };
+    };
+    api = {
+      client.credentials_path = "/run/${user}/credentials.yaml";
+      server =
+        {enable = here;}
+        // lib.optionalAttrs here {
+          listen_uri =
+            if remote == []
+            then "127.0.0.1:${toString port}"
+            else "[::]:${toString port}";
+          log_level = "warning";
+          disable_usage_metrics_export = true;
+          console_path = yaml "console.yaml" {};
+          profiles_path = yaml "profiles.yaml" {
+            name = "ban";
+            filters = ["Alert.Remediation == true && Alert.GetScope() == 'Ip'"];
+            decisions = [
+              {
+                type = "ban";
+                duration = "4h";
+              }
+            ];
+            on_success = "break";
+          };
+        };
+    };
+    prometheus = {
+      enabled = true;
+      level = "aggregated";
+      listen_addr = "127.0.0.1";
+      listen_port = metricsPort;
+    };
+  };
+
+  host =
+    if here
+    then "127.0.0.1"
+    else if apiAddress == null
+    then "unknown.invalid"
+    else if isV6 apiAddress
+    then "[${apiAddress}]"
+    else apiAddress;
+  url = "http://${host}:${toString port}/";
+
+  cscli = pkgs.writeShellScriptBin "ingress-cscli" ''
+    exec ${pkgs.util-linux}/bin/runuser -u ${user} -- ${pkgs.crowdsec}/bin/cscli -c ${settings} "$@"
+  '';
+
+  sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
+  bans = pkgs.writeText "ingress-bans.nft" ''
+    table inet ingress-bans {
+      set banned4 { type ipv4_addr; flags timeout; }
+      set banned6 { type ipv6_addr; flags timeout; }
+      chain bans { type filter hook prerouting priority mangle - 10; policy accept; }
+    }
+    flush chain inet ingress-bans bans
+    table inet ingress-bans {
+      chain bans {
+        iifname "lo" accept
+        ${lib.concatMapStringsSep "\n    " ({
+      family,
+      list,
+    }: "${family} saddr ${set list} accept") (builtins.filter (x: x.list != []) [
+      {
+        family = "ip";
+        list = builtins.filter (a: !(isV6 a)) never;
+      }
+      {
+        family = "ip6";
+        list = builtins.filter isV6 never;
+      }
+    ])}
+        ${lib.optionalString (sshPorts != []) "fib daddr type local tcp dport ${set sshPorts} accept"}
+        ip saddr @banned4 counter drop
+        ip6 saddr @banned6 counter drop
+        ip6 saddr & ffff:ffff:ffff:ffff:: @banned6 counter drop
+      }
+    }
+  '';
+  bouncerSettings = yaml "ingress-bouncer.yaml" {
+    mode = "nftables";
+    update_frequency = "5s";
+    log_mode = "stdout";
+    log_level = "info";
+    api_url = url;
+    # from the unit's environment
+    api_key = "\${BOUNCER_KEY}";
+    # the Local API may be away when this machine starts
+    retry_initial_connect = true;
+    blacklists_ipv4 = "banned4";
+    blacklists_ipv6 = "banned6";
+    supported_decisions_types = ["ban"];
+    nftables = lib.genAttrs ["ipv4" "ipv6"] (_: {
+      enabled = true;
+      set-only = true;
+      table = "ingress-bans";
+      chain = "bans";
+    });
+  };
+
+  hardening = {
+    LockPersonality = true;
+    NoNewPrivileges = true;
+    PrivateTmp = true;
+    ProtectClock = true;
+    ProtectControlGroups = true;
+    ProtectHome = true;
+    ProtectHostname = true;
+    ProtectKernelLogs = true;
+    ProtectKernelModules = true;
+    ProtectKernelTunables = true;
+    ProtectProc = "invisible";
+    ProtectSystem = "strict";
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    SystemCallArchitectures = "native";
+  };
+in {
+  assertions = [
+    {
+      assertion = here || apiAddress != null;
+      message = "ingress: machine '${machine}': no address of '${api}', which runs CrowdSec's Local API, is known: put both machines in a `site`";
+    }
+    {
+      assertion = remote == [] || clientAddresses != [];
+      message = "ingress: machine '${machine}': no address of ${lib.concatMapStringsSep ", " (n: "'${n}'") remote}, whose engines use the Local API here, is known: put the machines in a `site`";
+    }
+    {
+      assertion = !engine || !config.networking.nftables.flushRuleset;
+      message = "ingress: machine '${machine}': `networking.nftables.flushRuleset` would drop CrowdSec's bans at every firewall reload: turn it off (`networking.nftables.ruleset` turns it on)";
+    }
+  ];
+
+  # Both machines define the var, so both get it.
+  clan.core.vars.generators = lib.listToAttrs (map (name:
+      lib.nameValuePair (secrets name) {
+        share = true;
+        files = lib.genAttrs ["engine-password" "bouncer-key"] (_: {
+          restartUnits = lib.optional here "ingress-crowdsec.service" ++ lib.optionals (engine && name == machine) ["ingress-crowdsec.service" "ingress-bouncer.service"];
+        });
+        runtimeInputs = [pkgs.openssl];
+        script = ''
+          openssl rand -hex 32 | tr -d '\n' > "$out/engine-password"
+          openssl rand -hex 32 | tr -d '\n' > "$out/bouncer-key"
+        '';
+      })
+    known);
+
+  environment.systemPackages = [cscli];
+
+  users = {
+    groups = {
+      ${user} = {};
+      ingress = {};
+    };
+    users.${user} = {
+      isSystemUser = true;
+      group = user;
+    };
+  };
+
+  networking = {
+    nftables.enable = lib.mkDefault true;
+    firewall.extraInputRules = lib.mkIf (remote != []) (lib.concatStringsSep "\n" (lib.concatMap (family: let
+      list = builtins.filter (a: isV6 a == (family == "ip6")) clientAddresses;
+    in
+      lib.optional (list != []) "${family} saddr ${set list} tcp dport ${toString port} accept") ["ip" "ip6"]));
+  };
+
+  systemd.services = {
+    ingress-crowdsec = {
+      description = "CrowdSec for the ingress instances of this machine";
+      wantedBy = ["multi-user.target"];
+      wants = ["network-online.target"];
+      after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs;
+      path = [pkgs.crowdsec pkgs.jq];
+      preStart =
+        ''
+          umask 077
+          mkdir -p ${state}/data ${state}/hub
+          # the engine writes into this directory too
+          find ${state}/data -maxdepth 1 -type l -delete
+          ln -sfn ${rules}/data/* ${state}/data/
+        ''
+        + lib.optionalString engine ''
+          printf '{"url":"%s","login":"%s","password":"%s"}\n' '${url}' '${machine}' "$(cat "$CREDENTIALS_DIRECTORY/${machine}-engine-password")" > /run/${user}/credentials.yaml
+        ''
+        + lib.optionalString here ''
+          # Who may use this Local API is what the inventory says: a
+          # machine that left it loses its login.
+          cscli() { command cscli -c ${settings} "$@"; }
+          for name in $(cscli machines list -o json | jq -r '.[].machineId'); do
+            case " ${lib.concatStringsSep " " clients} " in
+              *" $name "*) ;;
+              *) cscli machines delete "$name" ;;
+            esac
+          done
+          for name in ${lib.escapeShellArgs clients}; do
+            cscli machines add "$name" --force --password "$(cat "$CREDENTIALS_DIRECTORY/$name-engine-password")" --file /dev/null
+          done
+          # A bouncer keeps its place in the stream of decisions, so it is
+          # made again only when its key is another one.
+          keys=${state}/bouncer-keys
+          sum="$(for name in ${lib.escapeShellArgs clients}; do echo "$name"; sha256sum < "$CREDENTIALS_DIRECTORY/$name-bouncer-key"; done)"
+          if [ "$(cat "$keys" 2>/dev/null || true)" != "$sum" ]; then
+            for name in $(cscli bouncers list -o json | jq -r '.[].name'); do
+              cscli bouncers delete "$name" --ignore-missing
+            done
+            for name in ${lib.escapeShellArgs clients}; do
+              cscli bouncers add "$name" --key "$(cat "$CREDENTIALS_DIRECTORY/$name-bouncer-key")" > /dev/null
+            done
+            echo "$sum" > "$keys"
+          fi
+        '';
+      serviceConfig =
+        hardening
+        // {
+          Type = "notify";
+          User = user;
+          Group = user;
+          # the access logs
+          SupplementaryGroups = ["ingress"];
+          UMask = "0077";
+          ExecStart = "${pkgs.crowdsec}/bin/crowdsec -c ${settings}${lib.optionalString (!engine) " -no-cs"}${lib.optionalString (!here) " -no-api"}";
+          Restart = "always";
+          RestartSec = 5;
+          StateDirectory = user;
+          StateDirectoryMode = "0700";
+          RuntimeDirectory = user;
+          RuntimeDirectoryMode = "0700";
+          CapabilityBoundingSet = "";
+          PrivateDevices = true;
+          RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+          LoadCredential =
+            lib.concatMap (name:
+              map (file: "${name}-${file}:${generators.${secrets name}.files.${file}.path}")
+              ["engine-password" "bouncer-key"])
+            known;
+        };
+    };
+
+    # Not one of `networking.nftables.tables`: a reload of the firewall
+    # makes those anew, and the bans would be gone until the bouncer had
+    # fetched them again. A change of the rules here keeps the sets.
+    ingress-bans = lib.mkIf engine {
+      description = "The firewall table of CrowdSec's bans";
+      wantedBy = ["multi-user.target"];
+      after = ["nftables.service"];
+      before = ["ingress-bouncer.service"];
+      reloadIfChanged = true;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${pkgs.nftables}/bin/nft -f ${bans}";
+        ExecReload = "${pkgs.nftables}/bin/nft -f ${bans}";
+        ExecStop = "${pkgs.nftables}/bin/nft delete table inet ingress-bans";
+      };
+    };
+
+    ingress-bouncer = lib.mkIf engine {
+      description = "CrowdSec's bans in the firewall";
+      wantedBy = ["multi-user.target"];
+      requires = ["ingress-bans.service"];
+      after = ["ingress-bans.service" "ingress-crowdsec.service"];
+      script = ''
+        BOUNCER_KEY="$(cat "$CREDENTIALS_DIRECTORY/bouncer-key")"
+        export BOUNCER_KEY
+        exec ${lib.getExe pkgs.crowdsec-firewall-bouncer} -c ${bouncerSettings}
+      '';
+      serviceConfig =
+        hardening
+        // {
+          DynamicUser = true;
+          Restart = "always";
+          RestartSec = 5;
+          AmbientCapabilities = ["CAP_NET_ADMIN"];
+          CapabilityBoundingSet = ["CAP_NET_ADMIN"];
+          PrivateDevices = true;
+          RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK"];
+          LoadCredential = ["bouncer-key:${generators.${secrets machine}.files.bouncer-key.path}"];
+        };
+    };
+  };
+}

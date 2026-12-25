@@ -2,11 +2,11 @@
 
 The design of the `ingress` clan service (D182 to D214).
 
-- Status: steps 2 to 5 of the build plan (§15) are `built`: Traefik in
+- Status: steps 2 to 6 of the build plan (§15) are `built`: Traefik in
   front of host services with no cluster (nix-unit `ingress`, VM suite
   `ingress-host`), Headscale and MDMesh as its first consumers
-  (`headscale-ingress`, `mdmesh`), and of step 6 all but CrowdSec
-  (`ingress-instances`). The rest is `planned`. Parts were tried by
+  (`headscale-ingress`, `mdmesh`), several instances and CrowdSec
+  (`ingress-instances`, `ingress-crowdsec`). The rest is `planned`. Parts were tried by
   hand on a real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
@@ -282,6 +282,7 @@ which a machine may override.
 | `certificates.names.<hostname>` | `{}` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard |
 | `crowdsec.enable` | `true` | The machine runs CrowdSec and its bouncer (§9). False on one instance of a machine and true on another is an evaluation error |
 | `crowdsec.localApi` | `null` | The machine that runs the shared Local API (D195). `null`: every machine its own, bans are not shared |
+| `crowdsec.never` | `[]` | Addresses and networks that are never banned |
 | `crowdsec.remediation` | `"firewall"` | `"plugin"` for a CDN instance: bans act in Traefik (§9). An instance with `trustedProxies` and `"firewall"` is an evaluation error |
 | `limits.rate` | `null` | `{ average; period; burst; }` per client (an IPv4 address or an IPv6 /64), over all HTTP sites of the instance. `null`: none |
 | `limits.timeouts` | Traefik's | `{ read; write; idle; }` of the instance's entry points: every site on them. A backend that needs more says so (§7.1) |
@@ -1040,18 +1041,22 @@ Built in, on by default (D187). Per machine: one engine and one
 firewall bouncer, shared by every instance on it. Per set of entry
 machines: one Local API, on one machine (D195, Q6).
 
+**Built** (step 6; nix-unit `ingress`, VM suite `ingress-crowdsec`), but
+for a CDN instance (below, step 10).
+
 | Part | Rule |
 | --- | --- |
-| Detection | The engine reads every instance's access log. Installed with it: the Traefik collection and the parser `crowdsecurity/syslog-logs` |
-| Start order | The engine starts after the access logs exist (field test: it found no file otherwise) |
-| Remediation | The nftables bouncer in set-only mode: it fills two sets, the service owns the table, the chains and the rules |
-| Where | Prerouting, ahead of Traefik and of every forwarded packet. sshd's ports are exempt: a ban never locks the deploy path |
-| Sharing | One Local API (`crowdsec.localApi`). Every entry machine's engine sends its alerts there, and every bouncer reads its decisions from there. No second Local API. Shown by hand in round 2 (below) *(to prove in a suite: `ingress-crowdsec`)* |
+| Detection | The engine reads every instance's access log, also after a rotation. Its rules: the hub's Traefik collection, `crowdsecurity/syslog-logs` and `crowdsecurity/dateparse-enrich` |
+| The rules' source | `crowdsec-rules` of external-systems/pkgs, pinned with the lists they read. Nothing is fetched at run time. nixpkgs' module downloads them at every start, so it is not used |
+| Remediation | The nftables bouncer in set-only mode: it fills two sets, the service owns the table, the chains and the rules. A ban lasts four hours |
+| Where | Prerouting, ahead of Traefik and of every forwarded packet. sshd's ports are exempt: a ban never locks the deploy path. `crowdsec.never` and the entry machines' own addresses are exempt too |
+| IPv6 | A client is its /64: counted, banned and matched as that. The firewall bouncer cuts the length off a range and bans the first address only, so the engine names the network's first address and the table matches by /64 |
+| Sharing | One Local API (`crowdsec.localApi`), on any machine with a role in the instance. Every entry machine's engine sends its alerts there, and every bouncer reads its decisions from there. No second Local API |
 
-- The parser rests on the field test alone: without it the engine
-  parsed 0 of 21 JSON lines. The Traefik collection's page does not
-  list it (§13). A suite must show it again before the rule is
-  trusted.
+- The parser `syslog-logs` is needed because its second half names the
+  program of a line that is not syslog, and `traefik-logs` takes lines
+  of the program `traefik` only (read in both rules, 2026-12-25; the
+  field test saw 0 of 21 lines parsed without it).
 - Field test (CrowdSec 1.8.2, bouncer 0.0.38):
   - a manual ban of a client's IPv4 and IPv6 address refused HTTP on
     both families, HTTP/3, Jool TCP and UDP and a Traefik UDP entry
@@ -1068,17 +1073,23 @@ machines: one Local API, on one machine (D195, Q6).
   - a scan of 14 sensitive paths that only A saw raised
     `http-sensitive-files` and `http-crawl-non_statics` at the
     shared API. B's set held the ban within 30 s.
-- A firewall reload empties the bouncer's sets until the bouncer
-  starts again (field test). Decided (§11 item 6): the bouncer is
-  restarted after every load of the table, and the gap is open, not
-  closed. Round 2, with the restart wired to the reload: after
-  `systemctl reload nftables` the ban was missing from the set for
-  about 0.5 s.
+- A firewall reload does not touch the bans. The table is not one of
+  NixOS' `networking.nftables.tables`, which a reload makes anew: a unit
+  of its own loads it and keeps its sets (`ingress-crowdsec`, IC10: not
+  missing once in some 800 looks through a reload and a restart of the
+  firewall). In the field test the table was NixOS', and a ban was gone
+  for about 0.5 s. What still opens a gap: the bouncer empties its sets
+  when it stops, so a deploy that restarts it leaves bans out until it
+  has fetched them, a few seconds.
 - While the Local API's machine is away, every bouncer keeps the bans
-  it has and learns no new one. Accepted (D195). Shown for the Traefik
-  plugin over 55 s (§12.5); for the firewall bouncer *(to prove:
-  `ingress-crowdsec`)*.
-- The Local API takes one listen address (round 2).
+  it has and learns no new one. Accepted (D195), shown (IC13). An alert
+  raised meanwhile is sent when it is back (IC14). A bouncer that
+  starts while it is away has no bans until then (IC16).
+- A ban for an IPv4 range bans its first address only (the bouncer, as
+  above). Left, stated.
+- The Local API takes one listen address (round 2): with clients
+  elsewhere it listens on every address, and the firewall admits those
+  machines only (IC09). It speaks plain HTTP: the site's link is private.
 - An engine that can reach the Local API can ban any address there
   (upstream's own warning, §13). The Local API listens on the site's
   private link only, and its credentials are clan vars per machine.
@@ -1211,7 +1222,7 @@ provider token unless it is a `floating-ip` candidate.
 | 3 | The token on an internet-facing machine | Narrowed: one token per instance, read-only but status; Secrets in named namespaces only; rotation by a var (§6.3). A thief of a `namespaces` token reads those namespaces' Secrets, Services and routes. A thief of a `cluster` token reads every Service, EndpointSlice, ConfigMap and route of the cluster, and Secrets in the instance's named namespaces only (D193). He reaches every pod the entry machine reaches, with or without the token. Round 2 measured the three tokens' reach (§6.2). An IngressRoute may name a Service in another namespace only when `allowCrossNamespace` is on: it stays off |
 | 4 | No detection for layer 4: CrowdSec reads HTTP logs only | Left: bans made elsewhere act there (the sets are ahead of everything). Planned: per-source rate limits in nftables on layer-4 entry points, as `headscale` has (D124) *(not verified)* |
 | 5 | Traefik connections drop when the addresses move | Left, stated. HTTP clients retry; long-lived TCP and UDP sessions break once per move. Planned moves are drained first (`floating-ip`, R15d). |
-| 6 | The bouncer's sets are empty after a firewall reload | Decided: the bouncer restarts after every load of its table and fetches every decision again; the gap fails **open** for bans only (about 0.5 s in round 2; to measure in `ingress-crowdsec`). Failing closed would drop every site at every deploy. `sources` and the guards never fail open: they are static rules under the verifier |
+| 6 | The bouncer's sets are empty after a firewall reload | Closed for a reload: the bans' table is loaded by a unit of its own (§9). When the bouncer itself restarts, the gap of a few seconds fails **open** for bans only. Failing closed would drop every site at every deploy. `sources` and the guards never fail open: they are static rules under the verifier |
 | 7 | Traefik is on the path of everything of its instance: one bad dynamic object or file can break all its sites | Narrowed by instances: a tenant's instance breaks the tenant only. Files are checked at build time. Traefik keeps its last valid configuration when a provider hands it a bad one *(not verified)*. A cluster-scoped instance stays one blast radius: who may write a Gateway of its class is admission's, by namespace (D198) |
 | 8 | IPv4 scarcity: two instances cannot share a port on one IPv4 address | Left, stated: an IPv4 address per instance that needs 443 on IPv4, or the instance is IPv6-only (behind a CDN that speaks IPv4 to clients: §3.1), or the sites share one instance |
 | 9 | An entry machine that is also a cluster node: its public link is a Cilium device there (the entry kind `local`), and Cilium answers LoadBalancer addresses and NodePorts ahead of any socket and of nftables | Narrowed by a rule: an address of an instance is in no LB-IPAM pool of the cluster (an evaluation error), and NodePort Services and pod host ports are refused already (`specs/kube.md` §11.3). With the entry kind `ecmp` the uplink is steered into the edge VRF: `ingress` and `edge` on one uplink is an evaluation error until a suite shows it. *(to prove: `ingress-entry-node`)* |
@@ -1499,8 +1510,7 @@ Not verified in any page read:
 13. That the bouncer loads every active decision at its start.
 14. Moot since D207 (Jool's port clash).
 15. How Headscale's relay map names a STUN address.
-16. That the parser `crowdsecurity/syslog-logs` is needed: the field
-    test alone says so (§9).
+16. Settled: why the parser `crowdsecurity/syslog-logs` is needed (§9).
 
 Found by round 2, not solved:
 
@@ -1539,7 +1549,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; middlewares from Nix (§7.7); logins and the dashboard (§7.8); HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
 | 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection. **Built** | `headscale-ingress` | NAT traversal with the STUN port left on the backend |
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. **Built.** Then the module leaves external-systems/modules | `mdmesh` | |
-| 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. **Built** but CrowdSec. CrowdSec: detection with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin, the reload gap, sshd exempt | `ingress-instances`, `ingress-crowdsec` | |
+| 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection, a ban on every path, the shared Local API over two machines and while it is away, a firewall reload, sshd exempt. **Built.** A ban by the plugin comes with step 10 | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |
 | 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |

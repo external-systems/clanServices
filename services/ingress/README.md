@@ -6,7 +6,7 @@ design: `specs/ingress.md` (D182 to D214).
 
 **In development.** Host services work, with no cluster (step 3 of the
 build plan, `specs/ingress.md` §15), also several instances on one
-machine. CrowdSec, layer 4 beyond plain ports, and clusters are later
+machine, and CrowdSec. Layer 4 beyond plain ports and clusters are later
 steps.
 
 ## Roles
@@ -107,6 +107,27 @@ The password is generated and never deployed; the machine gets its hash:
 clan vars get gate ingress-front-login-admin/password
 ```
 
+## CrowdSec
+
+On by default: it reads the access logs of the machine's instances and
+bans a scanner for four hours, on every port but sshd's. Its rules are
+pinned in external-systems/pkgs; nothing is fetched at run time.
+
+- `crowdsec.localApi = "<machine>"` shares bans between entry machines.
+- `crowdsec.never` lists addresses that are never banned: put your own
+  office or VPN there.
+- An IPv6 client is counted and banned as its /64.
+
+| Task | Command, on any entry machine, as root |
+|---|---|
+| Who is banned | `ingress-cscli decisions list` |
+| Why | `ingress-cscli alerts list` |
+| Lift a ban | `ingress-cscli decisions delete --ip <address>`; for an IPv6 client the network's first address, as listed |
+| Ban by hand | `ingress-cscli decisions add --ip <address> --duration 24h --reason <why>` |
+
+A ban for a range of IPv4 addresses does not work: the firewall bouncer
+takes its first address only.
+
 ## On the machine
 
 | What | Where |
@@ -117,4 +138,5 @@ clan vars get gate ingress-front-login-admin/password
 | ACME's account and keys | `/var/lib/ingress-<instance>/acme.json` |
 | Missing certificates | `systemctl start ingress-<instance>-acme-retry` orders them now |
 | Health | `curl http://127.0.0.1:18090/ping` (`portBase` + 90) |
+| CrowdSec | `ingress-crowdsec.service` (the engine, the Local API), `ingress-bouncer.service`, `ingress-bans.service` (`nft list table inet ingress-bans`) |
 | Metrics | `curl http://127.0.0.1:18091/metrics` (`portBase` + 91); `metrics.sources` opens it to a scraper |

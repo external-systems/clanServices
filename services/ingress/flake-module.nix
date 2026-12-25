@@ -8,6 +8,7 @@
   module = lib.modules.importApply ./default.nix {
     inherit clanLib;
     traefikFor = system: inputs.org-pkgs.packages.${system}.traefik;
+    rulesFor = system: inputs.org-pkgs.packages.${system}.crowdsec-rules;
   };
 in {
   clan = {
@@ -43,5 +44,7 @@ in {
     ingress-host = suite ./tests/vm/host.nix;
     # Step 6: two instances that share the machine only
     ingress-instances = suite ./tests/vm/instances.nix;
+    # and CrowdSec over two entry machines, its Local API on a third
+    ingress-crowdsec = suite ./tests/vm/crowdsec.nix;
   };
 }

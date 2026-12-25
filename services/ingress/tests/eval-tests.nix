@@ -144,7 +144,7 @@ in {
 
   # Not whole yet, and the service says so.
   test_saysItIsInDevelopment = {
-    expr = lib.any (lib.hasInfix "CrowdSec and clusters are later steps") evaled.config.nixosConfigurations.gate.config.warnings;
+    expr = lib.any (lib.hasInfix "Clusters are later steps") evaled.config.nixosConfigurations.gate.config.warnings;
     expected = true;
   };
 
@@ -422,6 +422,51 @@ in {
       };
     };
   };
+  # --- CrowdSec (D187, D195): the machine's, not an instance's
+  test_crowdsecIsOnAndReadsEveryInstance = {
+    expr = let
+      gate =
+        (mkEvaled (base
+          // {
+            front = front {addresses.ipv4 = ["192.0.2.10"];} ["gate"];
+            second = front {
+              tags = [];
+              portBase = 28000;
+              addresses.ipv4 = ["192.0.2.12"];
+            } ["gate"];
+          })).config.nixosConfigurations.gate.config;
+    in {
+      units = lib.all (u: gate.systemd.services ? ${u}) ["ingress-crowdsec" "ingress-bans" "ingress-bouncer"];
+      after = builtins.filter (lib.hasPrefix "ingress-") gate.systemd.services.ingress-crowdsec.after;
+    };
+    expected = {
+      units = true;
+      after = ["ingress-front.service" "ingress-second.service"];
+    };
+  };
+  test_crowdsecOff = {
+    expr = (mkEvaled (base // {front = front {crowdsec.enable = false;} ["gate"];})).config.nixosConfigurations.gate.config.systemd.services ? ingress-bouncer;
+    expected = false;
+  };
+  test_crowdsecDiffers = fires "its instances differ in `crowdsec.enable`" (base
+    // {
+      front = front {addresses.ipv4 = ["192.0.2.10"];} ["gate"];
+      second = front {
+        tags = [];
+        portBase = 28000;
+        addresses.ipv4 = ["192.0.2.12"];
+        crowdsec.enable = false;
+      } ["gate"];
+    });
+  test_localApiHasNoRole = {
+    expr = lib.any (lib.hasInfix "names a machine with no role in that instance") (messages (base // {front = front {crowdsec.localApi = "back";} ["gate"];}) "gate");
+    expected = true;
+  };
+  test_localApiWithNoAddress = {
+    expr = lib.any (lib.hasInfix "no address of 'gate2', which runs CrowdSec's Local API") (messages (base // {front = front {crowdsec.localApi = "gate2";} ["gate" "gate2"];}) "gate");
+    expected = true;
+  };
+
   test_reservedMiddlewareName = fires "is a middleware of the service itself" (base // {front = front {middlewares.instance-rate.headers.stsSeconds = 1;} ["gate"];});
 
   # The password stays with the operator; the machine gets the hash, and
