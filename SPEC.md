@@ -13,6 +13,7 @@ The index. Start here, then read the one file your change touches.
 | `router`: zones, one WAN, NAT44, DHCPv4, router advertisements, prefix delegation | `specs/gateway.md` |
 | `edge`: public entry addresses by edge ECMP, borders and backends | `specs/edge-ecmp.md` |
 | `floating-ip`: the decider and the providers of a floating address | `specs/floating-ip.md` |
+| `ingress`: the public front door on entry machines: Traefik as a host service per instance, CrowdSec, Jool, the backend export (planned, D182 to D204; tried by hand on a real provider) | `specs/ingress.md` |
 | `monitoring` and the host services kube and the fabric render | `specs/host-services.md` |
 | `host-tuning`: sysctls, IRQs, governor, per-link tuning | `specs/host-tuning.md` |
 | `remote-builder` | `specs/remote-builder.md` |
@@ -23,7 +24,7 @@ The index. Start here, then read the one file your change touches.
 | TopoLVM: node-local volumes with `lvmd` on the host, every feature, two scoring kinds (proven with k3s, D171, D175, D181; rke2 planned) | `specs/topolvm.md` |
 | Native sites: pods routed without a tunnel inside a site, sites joined at their edge nodes (a proposal; D129 to D139, with field evidence) | `specs/native-sites.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
-| A repo-wide decision by id (D1 to D181, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| A repo-wide decision by id (D1 to D204, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, what each suite proves, how many there are | `specs/testing.md` (`vm-test --list` prints them) |
 | The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
 | Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |
@@ -97,6 +98,7 @@ no cloud. What a cloud adds is off unless a cluster names its provider
 | `router` | The edge of a LAN | `specs/gateway.md` |
 | `edge` | Public entry addresses: borders spread them by ECMP over a cluster's backends | `specs/edge-ecmp.md` |
 | `floating-ip` | Moves a provider's floating address to a healthy border | `specs/floating-ip.md` |
+| `ingress` (planned) | The public front door of a cloud site: Traefik, CrowdSec and Jool as host services on entry machines; host services fronted by export | `specs/ingress.md` |
 | `monitoring` | Metrics server and targets; the `host_service` export | `specs/host-services.md` |
 | `host-tuning` | Sysctls, preemption, IRQs, governor, per-link tuning | `specs/host-tuning.md` |
 | `remote-builder` | Remote Nix builds | `specs/remote-builder.md` |
@@ -213,7 +215,10 @@ they differ from the contract, the contract wins.
 - Public entry addresses spread by ECMP over borders to every backend
   (`edge`, `specs/edge-ecmp.md`). [built; suite `<distro>-edge`]
 - No Gateway, no Ingress, no proxy in the contract. Member-facing DNS
-  is day-2 (D22).
+  is day-2 (D22). Planned exception (D182, nothing is built): the
+  `ingress` service runs a proxy on the HOST of an entry machine and
+  asks the cluster for an identity, RBAC and CRDs
+  (`specs/ingress.md`).
 
 ### 3.3 Day-2 GitOps: recipes, never clan-rendered
 
@@ -324,7 +329,10 @@ brackets. Area files hold the detail.
 Never clan-rendered (day-2, §3.3):
 
 - Envoy Gateway and all Gateway API rendering; the Ingress API;
-  Traefik.
+  Traefik in the cluster. Planned (D182): Traefik as a host service
+  of the `ingress` service, with the Gateway API and Traefik CRDs in
+  the bundle of a cluster an instance names. A Gateway, a route and
+  a Certificate stay day-2.
 - cert-manager; Flux or Argo installation; external-dns; Sealed
   Secrets, sealing keys included.
 - OpenEBS and any storage provisioner; KubeVirt and CDI; Multus.
@@ -343,8 +351,9 @@ Not supported in the network design:
 - iBGP, route reflectors, route servers.
 - More than one routed-fabric membership per machine.
 - Legacy iptables or kube-proxy rules (D55); servicelb in any mode (D42).
-- Single-stack internals; NAT64, CLAT and machines without an IPv4
-  address (D149).
+- Single-stack internals; NAT64 for a machine's own traffic, CLAT
+  and machines without an IPv4 address (D149). Planned (D188):
+  inbound NAT64 on an entry machine, into one LoadBalancer pool.
 - mycelium, yggdrasil or the official wireguard service as dependencies
   or underlays.
 - Pod or ClusterIP routes to non-Kubernetes hosts by default
