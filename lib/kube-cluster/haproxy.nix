@@ -103,8 +103,9 @@
     '';
   in ''
     global
-        log /dev/log local0
-        log /dev/log local1 notice
+        # stderr is the unit's journal. HAProxy 3.5 moves itself into an
+        # empty chroot, where /dev/log does not exist: every line was lost.
+        log stderr format short daemon
 
     defaults
         log     global

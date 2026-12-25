@@ -222,11 +222,12 @@ in {
       v4Prefixes = builtins.filter (prefix: !(isV6 prefix)) prefixes;
       v6Prefixes = builtins.filter isV6 prefixes;
       net64 = prefix: "${addressOf prefix}/64";
-      onePer64 = lib.foldl' (kept: prefix:
-        if lib.any (other: cidr.overlap (net64 other) prefix) kept
-        then kept
-        else kept ++ [prefix]) []
-      v6Prefixes;
+      onePer64 =
+        lib.foldl' (kept: prefix:
+          if lib.any (other: cidr.overlap (net64 other) prefix) kept
+          then kept
+          else kept ++ [prefix]) []
+        v6Prefixes;
       addresses =
         if settings.addresses != null
         then settings.addresses
@@ -368,11 +369,12 @@ in {
           if settings.provider.credentials != null
           then settings.provider.credentials
           else lib.genAttrs credentialNames (name: config.clan.core.vars.generators.${tokenGenerator}.files.${name}.path);
-        differing = builtins.filter (name: let
-          other = roles.candidate.machines.${name}.settings;
-        in
-          other.provider != settings.provider || other.entry != settings.entry || other.gateway != settings.gateway || other.addresses != settings.addresses || other.lease != settings.lease)
-        candidates;
+        differing =
+          builtins.filter (name: let
+            other = roles.candidate.machines.${name}.settings;
+          in
+            other.provider != settings.provider || other.entry != settings.entry || other.gateway != settings.gateway || other.addresses != settings.addresses || other.lease != settings.lease)
+          candidates;
       in {
         imports = [../../lib/site-gateway-hook.nix];
 

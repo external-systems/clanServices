@@ -405,41 +405,41 @@ in {
                 };
               }
               // lib.optionalAttrs settings.kubeMetrics (lib.listToAttrs (map (cluster:
-                lib.nameValuePair (kubeGenerator cluster) {
-                  # shared: it depends on the cluster's shared PKI, which
-                  # this machine does not define
-                  share = true;
-                  dependencies = ["kube-pki-${cluster}"];
-                  # deployed files Prometheus reads at run time (the
-                  # certificates too: no store path, one owner)
-                  files = lib.genAttrs ["client.crt" "client.key" "server-ca.crt"] (_: {
-                    owner = "prometheus";
-                    restartUnits = ["prometheus.service"];
-                  });
-                  runtimeInputs = with pkgs; [openssl coreutils];
-                  # 365 days: a credential off the cluster's nodes.
-                  # Renew with `clan vars generate --regenerate
-                  # --generator ${kubeGenerator cluster}` and a deploy.
-                  script = ''
-                    set -euo pipefail
-                    WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
-                    trap 'rm -rf "$WORK_DIR"' EXIT
-                    cp "$in/kube-pki-${cluster}/server-ca.crt" "$out/server-ca.crt"
-                    openssl ecparam -name prime256v1 -genkey -noout -out "$out/client.key"
-                    openssl req -new -key "$out/client.key" \
-                      -subj "/O=clan-monitoring/CN=clan-monitoring" \
-                      -out "$WORK_DIR/client.csr"
-                    printf 'keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > "$WORK_DIR/ext.cnf"
-                    openssl x509 -req -sha256 -days 365 \
-                      -in "$WORK_DIR/client.csr" \
-                      -CA "$in/kube-pki-${cluster}/client-ca.crt" \
-                      -CAkey "$in/kube-pki-${cluster}/client-ca.key" \
-                      -set_serial "0x$(openssl rand -hex 16)" \
-                      -extfile "$WORK_DIR/ext.cnf" \
-                      -out "$out/client.crt"
-                  '';
-                })
-              (builtins.attrNames clusterFacts)));
+                  lib.nameValuePair (kubeGenerator cluster) {
+                    # shared: it depends on the cluster's shared PKI, which
+                    # this machine does not define
+                    share = true;
+                    dependencies = ["kube-pki-${cluster}"];
+                    # deployed files Prometheus reads at run time (the
+                    # certificates too: no store path, one owner)
+                    files = lib.genAttrs ["client.crt" "client.key" "server-ca.crt"] (_: {
+                      owner = "prometheus";
+                      restartUnits = ["prometheus.service"];
+                    });
+                    runtimeInputs = with pkgs; [openssl coreutils];
+                    # 365 days: a credential off the cluster's nodes.
+                    # Renew with `clan vars generate --regenerate
+                    # --generator ${kubeGenerator cluster}` and a deploy.
+                    script = ''
+                      set -euo pipefail
+                      WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
+                      trap 'rm -rf "$WORK_DIR"' EXIT
+                      cp "$in/kube-pki-${cluster}/server-ca.crt" "$out/server-ca.crt"
+                      openssl ecparam -name prime256v1 -genkey -noout -out "$out/client.key"
+                      openssl req -new -key "$out/client.key" \
+                        -subj "/O=clan-monitoring/CN=clan-monitoring" \
+                        -out "$WORK_DIR/client.csr"
+                      printf 'keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > "$WORK_DIR/ext.cnf"
+                      openssl x509 -req -sha256 -days 365 \
+                        -in "$WORK_DIR/client.csr" \
+                        -CA "$in/kube-pki-${cluster}/client-ca.crt" \
+                        -CAkey "$in/kube-pki-${cluster}/client-ca.key" \
+                        -set_serial "0x$(openssl rand -hex 16)" \
+                        -extfile "$WORK_DIR/ext.cnf" \
+                        -out "$out/client.crt"
+                    '';
+                  })
+                (builtins.attrNames clusterFacts)));
 
             services.prometheus = {
               enable = true;
@@ -573,36 +573,36 @@ in {
               # pushed one overwritten), the series capped, an outage of
               # Prometheus buffered on disk
               (lib.listToAttrs (map (cluster:
-                lib.nameValuePair "monitoring-push-${cluster.name}" {
-                  description = "The push front's writer for cluster ${cluster.name} (specs/host-services.md §9.6)";
-                  wantedBy = ["multi-user.target"];
-                  after = ["ifstate.service" "prometheus.service"];
-                  serviceConfig = {
-                    ExecStart = lib.concatStringsSep " " [
-                      "${pkgs.victoriametrics}/bin/vmagent"
-                      "-httpListenAddr=127.0.0.1:${toString cluster.port}"
-                      "-remoteWrite.url=http://${url own.ipv4 settings.port}/api/v1/write"
-                      "-remoteWrite.forcePromProto=true"
-                      "-remoteWrite.relabelConfig=${relabel cluster.name}"
-                      "-remoteWrite.maxHourlySeries=${toString settings.push.maxSeries}"
-                      "-remoteWrite.maxDailySeries=${toString settings.push.maxSeries}"
-                      "-remoteWrite.maxDiskUsagePerURL=1GB"
-                      "-remoteWrite.tmpDataPath=/var/lib/monitoring-push-${cluster.name}"
-                      "-loggerLevel=WARN"
-                    ];
-                    DynamicUser = true;
-                    StateDirectory = "monitoring-push-${cluster.name}";
-                    Restart = "always";
-                    RestartSec = 5;
-                    CapabilityBoundingSet = [""];
-                    NoNewPrivileges = true;
-                    ProtectSystem = "strict";
-                    ProtectHome = true;
-                    PrivateTmp = true;
-                    RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
-                  };
-                })
-              pushClusters))
+                  lib.nameValuePair "monitoring-push-${cluster.name}" {
+                    description = "The push front's writer for cluster ${cluster.name} (specs/host-services.md §9.6)";
+                    wantedBy = ["multi-user.target"];
+                    after = ["ifstate.service" "prometheus.service"];
+                    serviceConfig = {
+                      ExecStart = lib.concatStringsSep " " [
+                        "${pkgs.victoriametrics}/bin/vmagent"
+                        "-httpListenAddr=127.0.0.1:${toString cluster.port}"
+                        "-remoteWrite.url=http://${url own.ipv4 settings.port}/api/v1/write"
+                        "-remoteWrite.forcePromProto=true"
+                        "-remoteWrite.relabelConfig=${relabel cluster.name}"
+                        "-remoteWrite.maxHourlySeries=${toString settings.push.maxSeries}"
+                        "-remoteWrite.maxDailySeries=${toString settings.push.maxSeries}"
+                        "-remoteWrite.maxDiskUsagePerURL=1GB"
+                        "-remoteWrite.tmpDataPath=/var/lib/monitoring-push-${cluster.name}"
+                        "-loggerLevel=WARN"
+                      ];
+                      DynamicUser = true;
+                      StateDirectory = "monitoring-push-${cluster.name}";
+                      Restart = "always";
+                      RestartSec = 5;
+                      CapabilityBoundingSet = [""];
+                      NoNewPrivileges = true;
+                      ProtectSystem = "strict";
+                      ProtectHome = true;
+                      PrivateTmp = true;
+                      RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+                    };
+                  })
+                pushClusters))
               (lib.mkIf (settings.grafana.enable && (own.ipv6 or null) != null) {
                 # Grafana binds one address: its IPv6 listener is a
                 # socket proxy on the fabric loopback

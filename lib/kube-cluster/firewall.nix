@@ -108,7 +108,8 @@ in {
     # { v4 = [..]; v6 = [..]; }; null: every link for both families.
     guardInterfacesByFamily ? null,
   }:
-    assert lib.assertMsg (guardInterfaces != []) "kube-cluster firewall: a member without fabric links has no guarded rule (D76)"; let
+    assert lib.assertMsg (guardInterfaces != []) "kube-cluster firewall: a member without fabric links has no guarded rule (D76)";
+    let
       guardOf = key: let
         links =
           if guardInterfacesByFamily == null

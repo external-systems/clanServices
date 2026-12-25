@@ -24,10 +24,10 @@ in rec {
 
   # The IPv6 pod block of a node: the /80 numbered 1 of its routed /64.
   block6 = prefix6: "${cidr.v6Canonical (lib.imap0 (i: g:
-    if i == 4
-    then 1
-    else g)
-  (cidr.parse prefix6).start)}/80";
+      if i == 4
+      then 1
+      else g)
+    (cidr.parse prefix6).start)}/80";
 
   ofNode = {
     # the cluster's IPv4 pod range

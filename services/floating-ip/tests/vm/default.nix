@@ -83,17 +83,18 @@
             };
             spec = {
               tolerations = [{operator = "Exists";}];
-              containers = map (container:
-                container
-                // {
-                  env = [
-                    {
-                      name = "USE_REAL_HOSTNAME";
-                      value = "true";
-                    }
-                  ];
-                })
-              fixtures.httpbinDaemonSet.spec.template.spec.containers;
+              containers =
+                map (container:
+                  container
+                  // {
+                    env = [
+                      {
+                        name = "USE_REAL_HOSTNAME";
+                        value = "true";
+                      }
+                    ];
+                  })
+                fixtures.httpbinDaemonSet.spec.template.spec.containers;
             };
           };
         };
@@ -119,13 +120,14 @@
     token = "test-token";
     robot_user = "unused";
     robot_password = "unused";
-    servers = lib.mapAttrs' (name: id:
-      lib.nameValuePair id {
-        inherit name;
-        ip = underlay.${name};
-        route_via = underlay.${name};
-      })
-    target;
+    servers =
+      lib.mapAttrs' (name: id:
+        lib.nameValuePair id {
+          inherit name;
+          ip = underlay.${name};
+          route_via = underlay.${name};
+        })
+      target;
     floating_ips."1" = {
       name = "web";
       ip = vip4;

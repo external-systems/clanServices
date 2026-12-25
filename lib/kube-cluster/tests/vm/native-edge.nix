@@ -114,13 +114,14 @@
     token = "test-token";
     robot_user = "unused";
     robot_password = "unused";
-    servers = lib.mapAttrs' (name: id:
-      lib.nameValuePair id {
-        inherit name;
-        ip = public4.${name};
-        route_via = public4.${name};
-      })
-    target;
+    servers =
+      lib.mapAttrs' (name: id:
+        lib.nameValuePair id {
+          inherit name;
+          ip = public4.${name};
+          route_via = public4.${name};
+        })
+      target;
     floating_ips = {
       "1" = {
         name = "web4";

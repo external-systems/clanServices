@@ -173,14 +173,14 @@ in {
           # Each client's public key, once `clan vars generate <client>`
           # has created it; clients without one yet are skipped.
           clientKeys = lib.filter (key: key != null) (map (client:
-            clanLib.getPublicValue {
-              flake = config.clan.core.settings.directory;
-              machine = client;
-              generator = "${instanceName}-client";
-              file = "id_ed25519.pub";
-              default = null;
-            })
-          (lib.attrNames (roles.client.machines or {})));
+              clanLib.getPublicValue {
+                flake = config.clan.core.settings.directory;
+                machine = client;
+                generator = "${instanceName}-client";
+                file = "id_ed25519.pub";
+                default = null;
+              })
+            (lib.attrNames (roles.client.machines or {})));
           keys = map lib.trim (
             clientKeys
             ++ lib.optional (settings.ciKey.enabled && ciPub.exists) ciPub.value
@@ -551,11 +551,12 @@ in {
       # right after the handshake
       servedUsers = map userOf served;
       allowedUsers = config.nix.settings.allowed-users or [];
-      leaks = lib.filter (name: let
-        user = userOf name;
-      in
-        lib.any (entry: lib.elem entry trustedUsers) ["*" user "@${user}"])
-      untrusted;
+      leaks =
+        lib.filter (name: let
+          user = userOf name;
+        in
+          lib.any (entry: lib.elem entry trustedUsers) ["*" user "@${user}"])
+        untrusted;
     in {
       # DP-B3: every build of the machine runs in one slice. The bound is
       # the daemon's, so it holds for the machine's own builds too.

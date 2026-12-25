@@ -401,10 +401,11 @@
   }: let
     unitName = "${namePrefix}-registries";
     template = pkgs.writeText "${namePrefix}-registries.json" (builtins.toJSON {
-      mirrors = lib.mapAttrs (_: m:
-        {endpoint = m.endpoints;}
-        // lib.optionalAttrs (m.rewrite != {}) {inherit (m) rewrite;})
-      registries.mirrors;
+      mirrors =
+        lib.mapAttrs (_: m:
+          {endpoint = m.endpoints;}
+          // lib.optionalAttrs (m.rewrite != {}) {inherit (m) rewrite;})
+        registries.mirrors;
       configs =
         lib.mapAttrs (
           _: c:
@@ -933,10 +934,10 @@
           fi
           changed=""
           ${pkgs.lib.concatMapStringsSep "\n" (f: ''
-            if ! ${pkgs.diffutils}/bin/cmp -s "$STAGED_DIR/${f.to}" "$TLS_DIR/${f.to}"; then
-              changed="$changed ${f.to}"
-            fi'')
-          files}
+              if ! ${pkgs.diffutils}/bin/cmp -s "$STAGED_DIR/${f.to}" "$TLS_DIR/${f.to}"; then
+                changed="$changed ${f.to}"
+              fi'')
+            files}
           if [ -z "$changed" ]; then
             ${coreutils}/rm -rf "$STAGED_DIR"
             exit 0

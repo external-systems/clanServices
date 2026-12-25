@@ -1,7 +1,9 @@
 # An offline Headscale for VM suites that prove Tailscale beside netif
 # (specs/netif.md N6, N11). `name` is the control server's node name:
 # clients log in with `tailscale up --login-server https://<name>`.
-{name ? "headscale"}: let
+{
+  name ? "headscale",
+}: let
   certs = pkgs:
     pkgs.runCommand "headscale-test-certs" {nativeBuildInputs = [pkgs.openssl];} ''
       openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \

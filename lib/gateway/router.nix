@@ -85,15 +85,15 @@
   # DNS on a zone link is offered on the zone's own address only
   # (`dnsRules`); every other port by link.
   offeredRules = lib.concatStrings (lib.mapAttrsToList (link: offer: let
-    rule = proto: list: let
-      plain = lib.filter (port: link == cfg.wan || port != 53) list;
+      rule = proto: list: let
+        plain = lib.filter (port: link == cfg.wan || port != 53) list;
+      in
+        lib.optionalString (plain != []) ''
+          iifname "${link}" ${proto} dport ${ports plain} accept comment "offered on ${link}"
+        '';
     in
-      lib.optionalString (plain != []) ''
-        iifname "${link}" ${proto} dport ${ports plain} accept comment "offered on ${link}"
-      '';
-  in
-    rule "tcp" offer.tcp + rule "udp" offer.udp)
-  offered);
+      rule "tcp" offer.tcp + rule "udp" offer.udp)
+    offered);
   # Flows between a fabric zone and the unzoned side (specs/gateway.md
   # G25, G32; `router-kube`). A zone with `fabric = true` exchanges
   # flows with the unzoned links in both directions; every other zone
@@ -216,33 +216,33 @@
     cfg.servicePrefix.expose;
 
   zoneRules = lib.concatStrings (lib.mapAttrsToList (name: zone: let
-    links = quoted zone.interfaces;
-  in
-    lib.optionalString zone.internet ''
-      iifname ${links} oifname ${wan} accept comment "zone ${name}: internet"
-    ''
-    + lib.optionalString (zone.allowTo != []) ''
-      iifname ${links} oifname ${quoted (zonesOf zone.allowTo)} accept comment "zone ${name}: ${lib.concatStringsSep ", " zone.allowTo}"
-    '')
-  lanZones);
+      links = quoted zone.interfaces;
+    in
+      lib.optionalString zone.internet ''
+        iifname ${links} oifname ${wan} accept comment "zone ${name}: internet"
+      ''
+      + lib.optionalString (zone.allowTo != []) ''
+        iifname ${links} oifname ${quoted (zonesOf zone.allowTo)} accept comment "zone ${name}: ${lib.concatStringsSep ", " zone.allowTo}"
+      '')
+    lanZones);
 
   dnsRules = lib.concatStrings (lib.mapAttrsToList (name: zone: let
-    links = quoted zone.interfaces;
-  in
-    lib.optionalString (zone.dns.ipv4 != null) ''
-      iifname ${links} ip daddr ${zone.dns.ipv4} meta l4proto { tcp, udp } th dport 53 accept comment "DNS, zone ${name}"
-    ''
-    + lib.optionalString (zone.dns.ipv6 != null) ''
-      iifname ${links} ip6 daddr ${zone.dns.ipv6} meta l4proto { tcp, udp } th dport 53 accept comment "DNS, zone ${name}"
-    '')
-  lanZones);
+      links = quoted zone.interfaces;
+    in
+      lib.optionalString (zone.dns.ipv4 != null) ''
+        iifname ${links} ip daddr ${zone.dns.ipv4} meta l4proto { tcp, udp } th dport 53 accept comment "DNS, zone ${name}"
+      ''
+      + lib.optionalString (zone.dns.ipv6 != null) ''
+        iifname ${links} ip6 daddr ${zone.dns.ipv6} meta l4proto { tcp, udp } th dport 53 accept comment "DNS, zone ${name}"
+      '')
+    lanZones);
 
   dhcpZones = lib.filterAttrs (_: zone: zone.dhcp4 != null) lanZones;
   outsideStable = map (entry: entry.address) (lib.filter (entry: let
-    inside = builtins.tryEval (c.contains cfg.servicePrefix.stable "${entry.address}/128");
-  in
-    cfg.servicePrefix.stable == null || !(inside.success && inside.value))
-  cfg.servicePrefix.expose);
+      inside = builtins.tryEval (c.contains cfg.servicePrefix.stable "${entry.address}/128");
+    in
+      cfg.servicePrefix.stable == null || !(inside.success && inside.value))
+    cfg.servicePrefix.expose);
   # G10: no address, no resolver
   binds = lib.concatMap (zone: lib.filter (address: address != null) [zone.dns.ipv4 zone.dns.ipv6]) (builtins.attrValues lanZones);
   corefile = lib.concatStringsSep "\n" (
@@ -518,12 +518,12 @@ in {
     # denies every inside source on it. The zone's own networks are an
     # inside source (its fabric origin, D77): at home on their own link.
     clanServices.guards.sourceFilter.allow = lib.listToAttrs (lib.concatMap (name:
-      map (link: {
-        name = link;
-        value = cfg.zones.${name}.prefixes;
-      })
-      cfg.zones.${name}.interfaces)
-    fabricZones);
+        map (link: {
+          name = link;
+          value = cfg.zones.${name}.prefixes;
+        })
+        cfg.zones.${name}.interfaces)
+      fabricZones);
     boot.kernel.sysctl = {
       # CoreDNS binds each zone's address before DAD has finished
       "net.ipv6.ip_nonlocal_bind" = 1;

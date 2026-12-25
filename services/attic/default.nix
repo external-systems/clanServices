@@ -352,14 +352,14 @@ in {
         attic = "${pkgs.attic-client}/bin/attic";
         pushDir = "/run/attic-${instanceName}-push";
         keys = lib.filter (k: k != null) (map (c:
-          clanLib.getPublicValue {
-            flake = config.clan.core.settings.directory;
-            machine = serverName;
-            generator = keyGen instanceName c;
-            file = "key.pub";
-            default = null;
-          })
-        caches);
+            clanLib.getPublicValue {
+              flake = config.clan.core.settings.directory;
+              machine = serverName;
+              generator = keyGen instanceName c;
+              file = "key.pub";
+              default = null;
+            })
+          caches);
         netrc = "/run/attic-${instanceName}/netrc";
       in {
         assertions = [

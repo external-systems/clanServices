@@ -1111,11 +1111,12 @@
           allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.serviceSources.allowed);
         };
         # DP-K21: a requested address lies in the pool the Service names
-        admissionPools = lib.mapAttrs' (poolName: pool:
-          lib.nameValuePair poolName {
-            inherit (pool) blocks public;
-          })
-        resolvedPools;
+        admissionPools =
+          lib.mapAttrs' (poolName: pool:
+            lib.nameValuePair poolName {
+              inherit (pool) blocks public;
+            })
+          resolvedPools;
         refuseHelmCharts = distro.refuseHelmCharts or false;
         # DP-K25: a pod keeps its own address toward a pod, a fabric
         # member and a mesh peer (the native ranges and the fabric's
