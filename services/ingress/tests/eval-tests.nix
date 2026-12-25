@@ -793,7 +793,7 @@ in {
     expr = let
       found = builtins.head (exported "ingress" (mkEvaled (clustered {})) "gate");
     in {
-      inherit (found) cluster namespaces gateway;
+      inherit (found) cluster namespaces gateway providers sites;
       wild = lib.elem "*.k8s.example.com" found.hostnames;
     };
     expected = {
@@ -809,6 +809,19 @@ in {
             tls = "terminate";
             ownPort = 18443;
           };
+        reservedPorts = [18000 18443];
+      };
+      providers = {
+        crd = true;
+        ingress = false;
+      };
+      # what is the machine's own, not the listener's name
+      sites = {
+        hostnames = ["app.example.com"];
+        freeEntryPoints = {
+          tcp = [];
+          udp = [];
+        };
       };
       wild = true;
     };
@@ -840,6 +853,53 @@ in {
         hostname = "own.k8s.example.com";
         tls = "passthrough";
       };
+    };
+  });
+  test_clusterFreeEntryPoints = {
+    expr = let
+      instances = clustered {
+        entryPoints = {
+          git = {
+            port = 22222;
+            protocol = "tcp";
+          };
+          raw = {
+            port = 9000;
+            protocol = "tcp";
+          };
+          game = {
+            port = 9000;
+            protocol = "udp";
+          };
+        };
+      };
+      front =
+        withEndpoints {
+          ssh = {
+            protocol = "tcp";
+            entryPoint = "git";
+            port = 2222;
+          };
+        }
+        instances.front;
+      found = builtins.head (exported "ingress" (mkEvaled (instances // {inherit front;})) "gate");
+    in {
+      inherit (found.sites) freeEntryPoints;
+      reserved = builtins.length found.gateway.reservedPorts;
+    };
+    expected = {
+      freeEntryPoints = {
+        tcp = ["raw"];
+        udp = ["game"];
+      };
+      reserved = 3;
+    };
+  };
+  test_clusterIngressWithoutCluster = fires "`providers.ingress.enable` is set without a `cluster`" (base // {front = front {providers.ingress.enable = true;} ["gate"];});
+  test_clusterHostUnderPassthrough = fires "which passes TLS through" (clustered {
+    gateway.listeners.all = {
+      hostname = "*.example.com";
+      tls = "passthrough";
     };
   });
   test_clusterNameTwice = fires "is a listener's and a host backend's" (clustered {gateway.listeners.wild = wild // {hostname = "app.example.com";};});

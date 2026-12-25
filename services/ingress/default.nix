@@ -140,6 +140,18 @@ in {
         example = ["web"];
         description = "The namespaces the instance reads, Secrets included, and whose pods it reaches. The kube service makes and labels them.";
       };
+      providers = {
+        crd.enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "With a `cluster`: Traefik's own objects of the namespaces, with the instance's class: IngressRoute, IngressRouteTCP, IngressRouteUDP, Middleware, TLSOption. Also what an HTTPRoute needs to use a middleware.";
+        };
+        ingress.enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = "With a `cluster`: Kubernetes Ingress objects with the instance's class. The instance's token may then list the cluster's Nodes, which Traefik asks for together with the classes.";
+        };
+      };
       gateway = {
         enable = mkOption {
           type = types.bool;
@@ -447,6 +459,13 @@ in {
         then settings.gateway.namespace
         else lib.findFirst (_: true) "" settings.scope.namespaces;
       passthroughNames = map (l: l.hostname) (builtins.filter (l: l.tls == "passthrough") (builtins.attrValues listeners));
+      # the entry machine's own names: no object of the cluster takes them
+      hostSites = lib.unique (lib.concatMap (e: e.hostnames) mine ++ dashboardNames);
+      hostPassthrough = lib.concatMap (e: lib.optionals (e.tls == "passthrough") e.hostnames) mine;
+      hostEntryPoints = map (e: e.entryPoint) (builtins.filter isLayer4 mine);
+      freeEntryPoints =
+        lib.genAttrs ["tcp" "udp"] (protocol:
+          builtins.attrNames (lib.filterAttrs (name: point: point.protocol == protocol && !lib.elem name hostEntryPoints) settings.entryPoints));
       terminatedListeners = map (l: l.hostname) (builtins.filter (l: l.tls == "terminate") (builtins.attrValues listeners));
       logins =
         lib.optionalAttrs (dashboard.enable && dashboard.login == "admin") {
@@ -553,6 +572,7 @@ in {
         ++ lib.optionals (!hasCluster) (
           lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
           ++ lib.optional (settings.gateway.listeners != {}) "`gateway.listeners` is set without a `cluster`"
+          ++ lib.optional settings.providers.ingress.enable "`providers.ingress.enable` is set without a `cluster`"
         )
         ++ lib.optionals hasCluster (
           lib.optional (clusterFacts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
@@ -570,7 +590,8 @@ in {
           ++ map (h: "'${h}' is a listener's and a host backend's: one of them would never be asked") (lib.intersectLists (map (l: l.hostname) (builtins.attrValues listeners)) (lib.concatMap (e: e.hostnames) mine ++ dashboardNames))
           # D206: Traefik gives everything under a terminated wildcard to
           # the wildcard
-          ++ map (h: "'${h}' is passed through and lies under the listener '${parentOf h}', which would take it: name that listener's hostnames one by one (D206)") (builtins.filter (h: lib.elem (parentOf h) terminatedListeners) passthroughNames)
+          ++ map (h: "'${h}' is passed through and lies under the listener '${parentOf h}', which would take it: name that listener's hostnames one by one (D206)") (builtins.filter (h: lib.elem (parentOf h) terminatedListeners) (passthroughNames ++ hostPassthrough))
+          ++ map (h: "the site '${h}' of the entry machine lies under the listener '${parentOf h}', which passes TLS through: a TLSRoute could take it") (builtins.filter (h: lib.elem (parentOf h) passthroughNames) hostSites)
         )
         # --- certificates
         ++ lib.optional (ordered != [] && settings.acme == null) "no certificate for ${quoted ordered}: set `acme`, or give the name the source \"var\" in `certificates`"
@@ -737,6 +758,15 @@ in {
             namespace = gatewayNamespace;
             httpPort = ownPorts.web;
             listeners = lib.mapAttrs (_: l: l // {ownPort = ownPorts.websecure;}) listeners;
+            reservedPorts = map (name: ownPorts.${name}) (["web" "websecure"] ++ lib.unique (builtins.filter (name: settings.entryPoints ? ${name}) hostEntryPoints));
+          };
+          providers = {
+            crd = hasCluster && settings.providers.crd.enable;
+            ingress = hasCluster && settings.providers.ingress.enable;
+          };
+          sites = {
+            hostnames = lib.sort builtins.lessThan hostSites;
+            inherit freeEntryPoints;
           };
           hostnames = lib.sort builtins.lessThan hostnames;
           dns = {
@@ -1014,20 +1044,49 @@ in {
                     dashboard = dashboard.enable;
                     configDir = "/etc/ingress/${instanceName}";
                     first = lib.optionals hasCluster rated;
-                    gateway =
-                      if hasCluster
-                      then {
+                    kubernetes = let
+                      access = {
                         endpoint = "https://127.0.0.1:${toString ownPorts.api}";
                         token = "/run/credentials/${unit}.service/cluster-token";
                         certAuthFilePath = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
                         inherit (settings.scope) namespaces;
-                        gatewayClass = identity.class instanceName;
-                        # Traefik's default lets a route of any namespace name
-                        # `api@internal`, past the dashboard's login, and the
-                        # entry machine's own services.
-                        crossProviderNamespaces = [];
+                      };
+                      class = identity.class instanceName;
+                    in
+                      lib.optionalAttrs hasCluster {
+                        kubernetesGateway =
+                          access
+                          // {
+                            gatewayClass = class;
+                            # Traefik's default lets a route of any namespace
+                            # name `api@internal`, past the dashboard's login,
+                            # and the entry machine's own services.
+                            crossProviderNamespaces = [];
+                          };
                       }
-                      else null;
+                      // lib.optionalAttrs (hasCluster && settings.providers.crd.enable) {
+                        kubernetesCRD =
+                          access
+                          // {
+                            ingressClass = class;
+                            # The instance's middlewares, `<name>@file`
+                            # (D213). It opens its services too: those the
+                            # admission rules refuse (§6.6).
+                            crossProviderNamespaces = settings.scope.namespaces;
+                            # no namespace: that name cannot exist
+                            defaultTLSResourcesNamespace = "none.invalid";
+                            disableClusterScopeResources = true;
+                            safeNaming = true;
+                          };
+                      }
+                      // lib.optionalAttrs (hasCluster && settings.providers.ingress.enable) {
+                        kubernetesIngress =
+                          access
+                          // {
+                            ingressClass = class;
+                            crossProviderNamespaces = settings.scope.namespaces;
+                          };
+                      };
                   })}";
                   ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
                   Restart = "always";

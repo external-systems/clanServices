@@ -6,6 +6,7 @@
 # No port here is public: Traefik listens on ports of the instance's own
 # and nftables redirects the public address and port to them (§5.2).
 {lib}: let
+  inherit (import ../../lib/ingress-identity.nix) hostPriority;
   isV6 = lib.hasInfix ":";
   hostPort = address: port:
     if isV6 address
@@ -23,9 +24,11 @@
     then "HostSNIRegexp(`${wildcardPattern name}`)"
     else "HostSNI(`${name}`)";
   # Traefik ranks routers by the length of their rule, which knows
-  # nothing of names: an exact name first, then the longest path.
+  # nothing of names: an exact name first, then the longest path. And a
+  # site of the machine comes before every route of a cluster.
   priority = name: path:
-    (
+    hostPriority
+    + (
       if isWildcard name
       then 1000
       else 100000
@@ -60,8 +63,8 @@ in {
     stateDir,
     logDir,
     configDir,
-    # null, or what the Gateway provider needs (kubernetesGateway)
-    gateway ? null,
+    # the providers of a cluster, by their names in Traefik
+    kubernetes ? {},
     # middlewares of the public entry point, ahead of every router's own
     first ? [],
   }: let
@@ -117,7 +120,7 @@ in {
             watch = false;
           };
         }
-        // lib.optionalAttrs (gateway != null) {kubernetesGateway = gateway;};
+        // kubernetes;
       accessLog = {
         filePath = "${logDir}/access.log";
         format = "json";

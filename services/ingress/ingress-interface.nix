@@ -85,6 +85,28 @@ in {
         default = {};
         description = "The Gateway's TLS listeners.";
       };
+      reservedPorts = mkOption {
+        type = types.listOf types.port;
+        default = [];
+        description = "The instance's own ports a TCP or UDP listener may not take: the two of HTTP, and those of host services.";
+      };
+    };
+    providers = lib.genAttrs ["crd" "ingress"] (provider:
+      mkOption {
+        type = types.bool;
+        default = false;
+        description = "The instance reads ${
+          if provider == "crd"
+          then "Traefik's own objects"
+          else "Kubernetes Ingress objects"
+        } of the cluster.";
+      });
+    sites = {
+      hostnames = strings "The hostnames of the entry machine's own sites: no object of the cluster may take one.";
+      freeEntryPoints = {
+        tcp = strings "The TCP entry points no host service uses.";
+        udp = strings "The UDP entry points no host service uses.";
+      };
     };
     tags = strings "What a backend may name instead of the instance.";
     hostnames = strings "Every hostname the instance serves: its own setting and its host backends', sorted.";

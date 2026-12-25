@@ -2295,7 +2295,7 @@
               then bundle.path
               else
                 pkgs.runCommand "clan-bootstrap-${instanceName}-with-crds.yaml" {} ''
-                  for part in ${lib.escapeShellArgs (kube.ingress.manifests inputs.org-pkgs.lib)} ${bundle.path}; do
+                  for part in ${lib.escapeShellArgs (kube.ingress.manifests inputs.org-pkgs.lib ingresses)} ${bundle.path}; do
                     echo ---
                     cat "$part"
                     echo
