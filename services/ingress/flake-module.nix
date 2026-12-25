@@ -50,5 +50,11 @@ in {
     ingress-l4 = suite ./tests/vm/l4.nix;
     # Step 8: a cluster, from a machine that is no node of it
     ingress-entry = suite ./tests/vm/entry.nix;
+    # Step 9: cert-manager in that cluster
+    ingress-certs = suite (import ./tests/vm/certs.nix {
+      certManager = inputs.org-pkgs.lib.cert-manager.manifest;
+      certManagerPins = (import (inputs.org-pkgs + "/pkgs/cert-manager/versions.nix")).images;
+      certManagerImages = pkgs: inputs.org-pkgs.packages.${pkgs.stdenv.hostPlatform.system}.${inputs.org-pkgs.lib.cert-manager.airgapPackageName};
+    });
   };
 }

@@ -803,6 +803,7 @@ in {
         enable = true;
         namespace = "web";
         httpPort = 18000;
+        annotations = {};
         listeners.wild =
           wild
           // {
@@ -914,6 +915,15 @@ in {
       onEntry = false;
     };
   };
+  test_clusterAnnotationOverVar = fires "makes cert-manager write the same Secret" (clustered {
+    gateway = {
+      annotations."cert-manager.io/cluster-issuer" = "acme";
+      listeners.pasted = {
+        hostname = "*.example.net";
+        certificate = "var";
+      };
+    };
+  });
   test_clusterDnsTokenInScope = fires "a DNS token stays in the cluster" (clustered {dnsTokenSecret.namespace = "web";});
   test_dnsTokenWithoutCluster = fires "`dnsTokenSecret` is set without a `cluster`" (base // {front = front {dnsTokenSecret = {};} ["gate"];});
   test_clusterIngressWithoutCluster = fires "`providers.ingress.enable` is set without a `cluster`" (base // {front = front {providers.ingress.enable = true;} ["gate"];});

@@ -273,6 +273,7 @@ which a machine may override.
 | `gateway.namespace` | the first of `scope.namespaces` | Where that Gateway lives |
 | `dnsTokenSecret` | `null` | `{ namespace = "cert-manager"; name = "ingress-dns-token"; key = "token"; }`: the Secret with cert-manager's DNS token, from a clan var (§6.5) |
 | `gateway.listeners.<name>` | `{}` | `{ hostname; tls = "terminate" or "passthrough"; secret; certificate = "cluster" or "var"; }`: its TLS listeners. The plain HTTP listener is always there |
+| `gateway.annotations` | `{}` | Annotations of that Gateway: cert-manager's makes the certificate of every listener that ends TLS (§6.4) |
 | `gateway.statusAddress` | `null` | A hostname Traefik writes into every Gateway's status, for external-dns (§5.4) |
 | `sources` | `[]` | CIDRs, or `"set:<name>"` for a range set pinned in external-systems/pkgs, admitted to the instance's addresses, in nftables. Empty: anyone |
 | `trustedProxies` | `[]` | CIDRs or a set, whose `X-Forwarded-*` headers Traefik believes. Empty: nobody's. Must lie inside `sources` when that is set |
@@ -715,10 +716,16 @@ Which ACME challenge, and does the entry machine need a DNS token
   tested.
 - Round 2: wildcard certificates from the Gateway annotation, for
   both instances' zones, were `Ready` and served. Still no ACME.
+- **Built** (`ingress-certs`, IR01 to IR07): `gateway.annotations`
+  carries the annotation. A wildcard by ACME over DNS, with the token
+  from the clan var, and a Certificate written by hand for an
+  IngressRoute are served outside the cluster. Both Secrets deleted:
+  cert-manager makes them anew and Traefik serves them with no restart.
 - Traps:
   - With the annotation on a Gateway, cert-manager manages the
     certificate of every listener of it. A hand-made Certificate for
-    the same Secret then conflicts (field test).
+    the same Secret then conflicts (field test). A listener with
+    `certificate = "var"` beside the annotation is an evaluation error.
   - The annotation asks for the listeners' names only. With the exact
     hostnames of D206 it makes no wildcard certificate: that one is a
     Certificate written by hand, for a Secret of its own (§12.5).
@@ -1624,7 +1631,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection, a ban on every path, the shared Local API over two machines and while it is away, a firewall reload, sshd exempt. **Built.** A ban by the plugin comes with step 10 | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol. **Built** | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` **Built** but for `scope.kind = "cluster"`, a token rotation, several API servers and Gateway listeners for TCP and UDP | The provider's pod routes to a machine that is no node |
-| 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused. The two Secrets from clan vars are **built** (`ingress-entry`) | `ingress-certs` | |
+| 9 | **Built.** Certificates of the cluster: cert-manager's Secrets by ACME over DNS and from a private CA, both made anew, the annotation, the issuers' Secrets out of the token's reach (`ingress-certs`); the two Secrets from clan vars (`ingress-entry`) | `ingress-certs` | A public ACME issuer with the DNS provider's own solver |
 | 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
 | 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |

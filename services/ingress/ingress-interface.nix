@@ -57,6 +57,11 @@ in {
         default = 0;
         description = "The instance's own port behind the public port 80.";
       };
+      annotations = mkOption {
+        type = types.attrsOf types.str;
+        default = {};
+        description = "Annotations of the Gateway.";
+      };
       listeners = mkOption {
         type = types.attrsOf (types.submodule {
           options = {

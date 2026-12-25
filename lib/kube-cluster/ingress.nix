@@ -311,11 +311,13 @@ in rec {
       ++ lib.optional instance.gateway.enable {
         apiVersion = "${api}/v1";
         kind = "Gateway";
-        metadata = {
-          name = class;
-          inherit (instance.gateway) namespace;
-          inherit labels;
-        };
+        metadata =
+          {
+            name = class;
+            inherit (instance.gateway) namespace;
+            inherit labels;
+          }
+          // lib.optionalAttrs (instance.gateway.annotations != {}) {inherit (instance.gateway) annotations;};
         spec = {
           gatewayClassName = class;
           # A listener names the instance's own port: Traefik finds the

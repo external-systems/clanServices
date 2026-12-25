@@ -163,6 +163,12 @@ in {
           default = null;
           description = "Where that Gateway and its certificates live. Null: the first of `scope.namespaces`.";
         };
+        annotations = mkOption {
+          type = types.attrsOf types.str;
+          default = {};
+          example = {"cert-manager.io/cluster-issuer" = "letsencrypt";};
+          description = "Annotations of that Gateway, for the controllers of the cluster that read them. With cert-manager's, it makes the certificate of EVERY listener that ends TLS.";
+        };
         listeners = mkOption {
           type = types.attrsOf (types.submodule {
             options = {
@@ -606,6 +612,7 @@ in {
         ++ lib.optionals (!hasCluster) (
           lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
           ++ lib.optional (settings.gateway.listeners != {}) "`gateway.listeners` is set without a `cluster`"
+          ++ lib.optional (settings.gateway.annotations != {}) "`gateway.annotations` is set without a `cluster`"
           ++ lib.optional (settings.dnsTokenSecret != null) "`dnsTokenSecret` is set without a `cluster`"
           ++ lib.optional settings.providers.ingress.enable "`providers.ingress.enable` is set without a `cluster`"
         )
@@ -618,6 +625,10 @@ in {
           ++ map (n: "`scope.namespaces` holds '${n}', which is the cluster's own: its Secrets are the cluster's keys") (builtins.filter (n: lib.hasPrefix "kube-" n) settings.scope.namespaces)
           ++ lib.optional (settings.scope.namespaces != [] && !lib.elem gatewayNamespace settings.scope.namespaces) "`gateway.namespace` '${gatewayNamespace}' is not in `scope.namespaces`"
           ++ lib.optional (!settings.gateway.enable && settings.gateway.listeners != {}) "`gateway.listeners` has no effect with `gateway.enable = false`"
+          ++ lib.optional (!settings.gateway.enable && settings.gateway.annotations != {}) "`gateway.annotations` has no effect with `gateway.enable = false`"
+          ++ lib.optionals (settings.gateway.annotations ? "cert-manager.io/issuer" || settings.gateway.annotations ? "cert-manager.io/cluster-issuer") (
+            map (n: "listener '${n}' has its certificate from a clan var, and the annotation of `gateway.annotations` makes cert-manager write the same Secret: use one of them") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "terminate" && l.certificate == "var") listeners))
+          )
           ++ lib.optional (listeners ? http) "a listener is named `http`, which is the plain one"
           ++ map (n: "listener '${n}' ends TLS and names no `secret`") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "terminate" && l.secret == null) listeners))
           ++ map (n: "listener '${n}' passes TLS through: its `secret` has no effect") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "passthrough" && l.secret != null) listeners))
@@ -795,6 +806,7 @@ in {
             enable = hasCluster && settings.gateway.enable;
             namespace = gatewayNamespace;
             httpPort = ownPorts.web;
+            inherit (settings.gateway) annotations;
             listeners = lib.mapAttrs (_: l: l // {ownPort = ownPorts.websecure;}) listeners;
             reservedPorts = map (name: ownPorts.${name}) (["web" "websecure"] ++ lib.unique (builtins.filter (name: settings.entryPoints ? ${name}) hostEntryPoints));
           };

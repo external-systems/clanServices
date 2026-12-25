@@ -59,6 +59,7 @@ Roles: `backend`, `entry`.
 | `entryPoints.<name>.idle` | `positive integer, meaning >0` | `30` | UDP: seconds without a packet from either side after which a client's session ends. A later packet of the server is lost; one of the client opens a new session, from another port to the server. Traefik's own default is 3. |
 | `entryPoints.<name>.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | **required** | The public port. |
 | `entryPoints.<name>.protocol` | one of "tcp", "udp" | `"tcp"` | The port's protocol. |
+| `gateway.annotations` | attribute set of string | `{ }` | Annotations of that Gateway, for the controllers of the cluster that read them. With cert-manager's, it makes the certificate of EVERY listener that ends TLS. |
 | `gateway.enable` | boolean | `true` | With a `cluster`: the kube service renders the instance's one Gateway, `ingress-<instance>`. False: whoever owns the sites writes it, on the instance's own ports. |
 | `gateway.listeners` | attribute set of (submodule) | `{ }` | The Gateway's TLS listeners on port 443. The plain HTTP one is always there. |
 | `gateway.listeners.<name>.certificate` | one of "cluster", "var" | `"cluster"` | Who writes that Secret. `cluster`: cert-manager, or whoever owns the sites. `var`: the kube service, from a clan var; a host site with the source `var` and the same name uses the same one. |

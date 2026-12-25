@@ -210,6 +210,11 @@ spec:
 - **cert-manager's DNS token from a clan var**: `dnsTokenSecret = {};`
   writes the Secret `cert-manager/ingress-dns-token`, key `token`. Only
   the cluster's first server has the value.
+- **Certificates by cert-manager**: install it by GitOps with
+  `config.gatewayAPI.enabled`, write a ClusterIssuer, and set
+  `gateway.annotations."cert-manager.io/cluster-issuer" = "<issuer>"`.
+  It then makes the certificate of EVERY listener that ends TLS. A new
+  certificate is served without a restart.
 - Who may write in the instance's namespaces can put a site of the entry
   machine out of service, with a certificate for its name. If you do not
   trust them that far, give the host sites an instance of their own.
