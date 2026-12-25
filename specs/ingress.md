@@ -1,13 +1,17 @@
 # ingress: the public front door on entry machines
 
-The design of the `ingress` clan service (D182 to D206).
+The design of the `ingress` clan service (D182 to D212).
 
 - Status: `planned`. No code, no suite. Parts were tried by hand on a
   real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
   2026-12-25 to the fourteen questions this spec asked (Q1 to Q14;
-  §14 keeps their words) and to seven more points.
+  §14 keeps their words) and to seven more points. D207 to D212 are
+  what the owner settled later that day: no Jool and no kube-proxy, a
+  service that is whole without Kubernetes, layer 4 by address, who
+  makes which Kubernetes object, certificates per hostname, and a
+  wider backend export.
 - A line marked *(to prove)* names the suite or field check it waits
   for. A line marked *(not verified)* is a claim nobody checked against
   upstream documentation or a machine.
@@ -26,18 +30,21 @@ The design of the `ingress` clan service (D182 to D206).
 
 ## 1. Goals and non-goals
 
-`ingress` is a companion of the kube services (`k3s`, `rke2`): the
-public front door, run as host services on entry machines.
+`ingress` is the public front door, run as host services on entry
+machines. It works with no Kubernetes at all: it fronts systemd
+services and containers of any clan service that exports a backend
+(§7). A cluster is one more kind of backend (D208). With one, `ingress`
+is a companion of the kube services (`k3s`, `rke2`).
 
 | Goal | How |
 | --- | --- |
 | A public site keeps one stable address | The instance listens on addresses that `floating-ip` or netif makes arrive (§5) |
 | HTTP, HTTP/2, HTTP/3, gRPC, TLS passthrough | One Traefik process per instance (§3) |
-| Any layer-4 Service made at run time gets its own public IPv6 address | Jool, opt-in (§8) |
+| Many layer-4 listeners, also on one port number | One listener per public address and port (§8) |
 | Kubernetes, systemd and Docker backends behind one door | Kubernetes providers, and one export for everything else (§7) |
 | The blast radius is a choice | 0 to n instances, each with its own scope, addresses, token and log (§3) |
 | Bad clients are dropped before any service sees them | CrowdSec: a bouncer on every entry machine, one shared Local API (§9) |
-| Certificates need no state on an entry machine | cert-manager in the cluster issues, Traefik reads (§6) |
+| Certificates with and without a cluster | Each hostname has a source: ACME on the entry machine, a clan var, or cert-manager in the cluster (§6.4) |
 | A site behind a CDN admits the CDN only | Two locks: the CDN's ranges in the firewall and the CDN's client certificate (§3.1) |
 | DNS follows the infrastructure | An export that an infra clan turns into records (§5.4) |
 
@@ -57,12 +64,12 @@ Non-goals:
   any other in-cluster controller stay day-2.
 - No DNS records. They are the infra clans' and, for names made at
   run time, external-dns's on day 2 (§5.4).
-- No application object: a Gateway, a route, a Certificate and an
-  Issuer are written by whoever owns the site (GitOps), never by Nix.
+- No application object: a route, a Certificate and an Issuer are
+  written by whoever owns the site (GitOps), never by Nix. The one
+  Gateway of an instance is Nix's by default (§6.5).
 - No site-to-site traffic. That is the role `gateway` of `site`
   (`specs/site.md` §5). It may share the machine.
-- No machine egress NAT64. D149 stands: every machine is dual-stack
-  (§8 says what Jool is here).
+- No NAT64 and no kube-proxy, in any form (D149, D207).
 
 ## 2. Words
 
@@ -76,8 +83,7 @@ Non-goals:
 | CDN instance | An instance that only a CDN's proxy may reach (§3.1) |
 | Entry point | A Traefik listener: an address, a port, TCP or UDP. Static: a restart to add one |
 | Backend | A host service on any clan machine that asks to be fronted, by export (§7) |
-| The pool | A private LB-IPAM pool of the cluster whose addresses Jool maps into IPv6 (§8) |
-| The lock | The nftables rule that lets only the pool's slice of Jool's /96 through |
+| Host backend | A backend that is no Kubernetes object: a systemd service or a container |
 | Bypass path | A public Service that does not pass an entry machine (§10) |
 
 ## 3. Roles and the instance model
@@ -88,8 +94,15 @@ Non-goals:
 | `backend` | runs host services that an instance fronts. It reads its own machine's `ingress_backend` exports and renders the machine's side (§7.3) | nothing |
 
 - 0 to n instances per clan, per cluster and per machine (D183).
-- An instance reads at most one cluster (`cluster`), or none: an
-  instance with only host backends needs no Kubernetes.
+- An instance reads one cluster (`cluster`), or none. With none it
+  needs nothing of Kubernetes: no token, no API front, no CRD, no
+  export of a kube service (D208).
+- **Known limitation: one instance reads one cluster, never two**
+  (D208). Traefik's static configuration holds one Gateway API
+  provider, one CRD provider and one Ingress provider, each with one
+  API endpoint (§13). So: one instance per cluster, and as many
+  instances on a machine as there are clusters (§3.3).
+- Every instance may front host backends, with or without a cluster.
 - An instance has 1 to n entry machines and is ACTIVE on every one
   (D202): the same configuration, all serving. Who gets a connection
   is decided by where its address arrives (§5), not by `ingress`:
@@ -107,8 +120,7 @@ Non-goals:
   vars, its nftables sets.
 - What is per machine, not per instance (one of each, whatever the
   number of instances): the CrowdSec engine and its firewall bouncer
-  (§9), Jool per cluster (§8), the loopback front of a cluster's API
-  (§6.3).
+  (§9), the loopback front of a cluster's API (§6.3).
 - What every instance has of its own (D203): Prometheus metrics, rate
   limits and timeouts, a health endpoint (§6.1).
 
@@ -208,6 +220,19 @@ instances read (§13, Traefik 3.8):
 - A scoped instance's Ingress provider needs the class annotation on
   the Ingress (round 2: such an Ingress was served).
 
+### 3.3 Several clusters behind one machine
+
+| The clusters' sites use | How |
+| --- | --- |
+| different public addresses | One instance per cluster, each with its own addresses. Nothing is shared but the machine |
+| one public IPv4 address | A front instance holds the address and port 443. It passes TLS through by hostname to the instance of each cluster, which terminates it. The names of each cluster are declared on the front instance *(to prove: `ingress-clusters`)* |
+
+- IPv6 never needs the second row: each instance takes its own address
+  of the prefix.
+- The second row costs the client's address, unless the inner instance
+  believes the PROXY protocol from the front one *(to prove, same
+  suite)*.
+
 ## 4. Options (sketch)
 
 Inventory settings are JSON: strings, numbers, lists, attribute sets.
@@ -224,8 +249,8 @@ which a machine may override.
 | `scope.kind` | `"namespaces"` | `"namespaces"` or `"cluster"` (§6.2) |
 | `scope.namespaces` | `[]` | The namespaces the instance reads. With `"cluster"`: the namespaces whose Secrets it may read, and where its Gateways live (§6.2) |
 | `addresses.ipv4` | `[]` | A list of entries (§5.1): `"node"`, `"floating:<name>"`, or an address |
-| `addresses.ipv6` | `[]` | The same, or one prefix (a routed /64, less Jool's /96) |
-| `entryPoints.<name>` | `web` 80, `websecure` 443 with HTTP/3 | `{ port; protocol = "tcp" or "udp"; http3 = false; }`. The declared list of §3: a deploy and a restart to add one. `port` is the public port; Traefik listens on a port of the instance's own (§5.2) |
+| `addresses.ipv6` | `[]` | The same, or one prefix (a routed /64) |
+| `entryPoints.<name>` | `web` 80, `websecure` 443 with HTTP/3 | `{ port; protocol = "tcp" or "udp"; http3 = false; addresses = null; }`. The declared list of §3: a deploy and a restart to add one. `port` is the public port; Traefik listens on a port of the instance's own (§5.2). `addresses` (`null`: all of the instance's) binds the listener to some of them, so two listeners may have one public port (§8) |
 | `providers.gateway.enable` | `true` | Gateway API: HTTPRoute, GRPCRoute, TLSRoute, TCPRoute |
 | `providers.gateway.gatewayClass` | `"ingress-<instance>"` | The GatewayClass the instance serves |
 | `providers.ingress.enable` | `false` | Kubernetes Ingress |
@@ -234,21 +259,23 @@ which a machine may override.
 | `tags` | `[]` | Names a backend may ask for instead of the instance's name (§7.1) |
 | `hostnames` | `[]` | Names of Kubernetes sites that no wildcard covers, for the DNS export (§5.4). Host backends add their own |
 | `dns.zones.<zone>` | `{}` | `{ names = ["*" "@"]; proxied = false; }`: the records of the instance's addresses in that zone (§5.4). `ingress` only exports this |
+| `gateway.enable` | `true` with a `cluster` | The kube services render the instance's one Gateway (§6.5). `false`: whoever owns the sites writes it |
+| `gateway.namespace` | the first of `scope.namespaces` | Where that Gateway lives |
+| `gateway.listeners.<name>` | `{}` | `{ hostname; tls = "terminate" or "passthrough"; secret; }`: its TLS listeners. The plain HTTP listener is always there |
 | `gateway.statusAddress` | `null` | A hostname Traefik writes into every Gateway's status, for external-dns (§5.4) |
 | `sources` | `[]` | CIDRs, or `"set:<name>"` for a range set pinned in external-systems/pkgs, admitted to the instance's addresses, in nftables. Empty: anyone |
 | `trustedProxies` | `[]` | CIDRs or a set, whose `X-Forwarded-*` headers Traefik believes. Empty: nobody's. Must lie inside `sources` when that is set |
 | `clientAuth.mode` | `"off"` | `"require"`: Traefik requires and verifies a client certificate on every TLS entry point |
 | `clientAuth.ca` | `null` | The CA certificates clients are verified against (PEM text: public, no secret) |
-| `acme` | `null` | For host backends only: `{ email; dnsProvider; }`, the DNS challenge per machine (§6.4). With more than five entry machines: an evaluation error |
+| `acme` | `null` | `{ email; challenge = "tls-alpn"; dnsProvider = null; server; }`: Traefik's own ACME client on each entry machine (§6.4). `challenge = "dns"` needs a provider and a token |
+| `certificates.default` | `"acme"` | The source of a host backend's certificate: `"acme"`, `"var"` or `"cluster"` (§6.4) |
+| `certificates.names.<hostname>` | `{}` | `{ source; var; }` for one hostname or one wildcard, instead of the default |
 | `crowdsec.enable` | `true` | The machine runs CrowdSec and its bouncer (§9). False on one instance of a machine and true on another is an evaluation error |
 | `crowdsec.localApi` | `null` | The machine that runs the shared Local API (D195). `null`: every machine its own, bans are not shared |
 | `crowdsec.remediation` | `"firewall"` | `"plugin"` for a CDN instance: bans act in Traefik (§9). An instance with `trustedProxies` and `"firewall"` is an evaluation error |
 | `limits.rate` | `null` | `{ average; period; burst; }` per client address, on every HTTP router of the instance. `null`: none |
-| `limits.timeouts` | Traefik's | `{ read; write; idle; }` of the instance's entry points |
+| `limits.timeouts` | Traefik's | `{ read; write; idle; }` of the instance's entry points: every site on them. A backend that needs more says so (§7.1) |
 | `metrics.enable` | `true` | Prometheus metrics of this instance, on its internal entry point (§6.1) |
-| `jool.enable` | `false` | Stateful NAT64 into the pool (§8). Needs `cluster` |
-| `jool.prefix6` | `null` | The /96 of `addresses.ipv6` that Jool owns |
-| `jool.pool` | `null` | The name of the cluster's pool. Its IPv4 block sets the size of the lock |
 
 ### 4.2 Role `backend`
 
@@ -263,18 +290,26 @@ which a machine may override.
   or one of them listening on every address.
 - An instance without addresses that is not the only one on its
   machine.
-- `jool.enable` without `cluster`, `prefix6` or `pool`; a `prefix6`
-  outside `addresses.ipv6`; two entry machines of one cluster with
-  different Jool settings.
+- An option of the cluster side (`scope`, `providers.gateway`,
+  `gateway`, `certificates` with `"cluster"`) set on an instance
+  without a `cluster`.
+- Two entry points of an instance with one public port and an address
+  in common; an entry point address the instance does not hold.
 - `clientAuth.mode = "require"` without a CA; `trustedProxies` outside
   `sources`; `trustedProxies` set with `crowdsec.remediation =
   "firewall"`; a range set that the pin does not hold.
 - `"node"` in a family the machine has no own public address in;
   `"floating:<name>"` that no `floating-ip` instance names.
-- `acme` on an instance with more than five entry machines (§6.4).
+- A host backend's hostname with no certificate source: `acme` unset
+  and no entry in `certificates.names`.
+- `acme` with `challenge = "tls-alpn"` and a wildcard name, or
+  `sources` set, or more than one entry machine on `node` addresses
+  (§6.4); `challenge = "dns"` without a provider; `acme` on more than
+  five entry machines.
 - A backend that names an instance or a tag nobody has; a backend no
   entry machine can reach by the rule of §7.2; two backends with one
-  hostname on one instance; an extra port whose entry point the
+  hostname and one path on one instance; a backend whose
+  `readTimeout` is longer than the instance's; an extra port whose entry point the
   instance does not declare; two backends on one UDP entry point, or
   on one TCP entry point without TLS (§7.1).
 - An `ingress_backend` export on a machine without the role `backend`
@@ -339,7 +374,8 @@ An entry of `addresses.ipv4` or `addresses.ipv6` is one string
 - Not recorded: which address a redirected entry point binds, and
   how the per-address UDP rule of §5.1 fits the redirect (§14.2).
 - Listening on every address (`0.0.0.0`, `[::]`) is for the only
-  instance on a machine.
+  instance on a machine. It is what an instance without `addresses`
+  does, so a machine that is not configured by netif can run one.
 - IPv4 is scarce (§11 item 8): two instances that both need port 443
   on IPv4 need two IPv4 addresses. On IPv6 each instance takes its own
   address of the prefix.
@@ -351,22 +387,25 @@ site's gateway routes (`specs/floating-ip.md` §3, §10). For `ingress`
 it moves, as one unit between the entry machines (D189):
 
 1. the floating IPv4 addresses of every instance on the machine set;
-2. the floating IPv6 prefix;
-3. the provider route of the pool (§8.3), while that design stays.
+2. the floating IPv6 prefix.
 
 | Change | Where |
 | --- | --- |
 | A candidate may be an entry machine of `ingress`, not only a border of `edge` | `floating-ip`: the eval assertion of §3 there |
-| The unit to move is read from the `ingress` export (addresses, prefix, pool route) | `floating-ip`, the export `ingress` |
-| Health of a candidate: its Traefik answers on loopback (`ping`), its bouncer runs, and with Jool its instance is up | a hook like the site's (`specs/floating-ip.md` §10), from `ingress` |
+| The unit to move is read from the `ingress` export (addresses, prefix) | `floating-ip`, the export `ingress` |
+| Health of a candidate: its Traefik answers on loopback (`ping`), and its bouncer runs | a hook like the site's (`specs/floating-ip.md` §10), from `ingress` |
 | A candidate that is no cluster node has no kubelet identity for the lock | It gets a lock identity of its own: a static token as in §6.3, allowed that one object. The lock stays in the cluster (D197, Q9) |
-| The built-in providers move addresses and no routes | already owed (`specs/site.md` §10 step 7) |
 
 - Every entry machine serves all the time (D202). A floating
   address reaches one of them: its holder. A `node` address reaches
   its own machine. So an instance on `node` addresses is served by
   all its machines at once, and an instance on floating addresses by
   one at a time, with the others ready.
+- **Without a cluster `floating-ip` cannot move anything yet**: its
+  lock is an object in the cluster (D208). Until it has another lock,
+  an instance with no cluster on several entry machines uses `node`
+  addresses, or its floating address stays where the infra clan's tofu
+  put it (§14.2).
 - `node` addresses are not moved. `floating-ip` has nothing to do for
   an instance that has only those.
 - The health of a candidate is the health endpoint of each instance
@@ -468,14 +507,14 @@ by `LoadCredential`).
 
 | Part | Rule |
 | --- | --- |
-| Static configuration | Rendered by Nix: entry points, providers, the access log. A change restarts the unit |
+| Static configuration | Rendered by Nix: entry points, providers, the access log. A change restarts the unit, in place (`stopIfChanged = false`): a site was dark for 3.1 s, and 11.0 s with NixOS' default of stop, activate, start (§12.5) |
 | Dynamic configuration | The cluster's objects (run time) and one directory of files (§7), watched |
 | Load balancing | Straight to pod addresses (`nativeLBByDefault` false): Traefik balances, no second hop through a Service address |
 | TLS termination | Certificates from Secrets (§6.4) or from files |
-| TLS passthrough | A Gateway API TLSRoute or an IngressRouteTCP with `tls.passthrough`, routed by SNI. On one entry point an HTTPS name wins over a passthrough name, and since Traefik 3.8.0 a wildcard HTTPS listener claims every name under it. So where an instance serves passthrough, its HTTPS listeners name exact hostnames; they may share one wildcard certificate (D206) *(to prove: `ingress-l4`)* |
+| TLS passthrough | A Gateway API TLSRoute or an IngressRouteTCP with `tls.passthrough`, routed by SNI. On one entry point an HTTPS name wins over a passthrough name, and since Traefik 3.8.0 a wildcard HTTPS listener claims every name under it. So where an instance serves passthrough, its HTTPS listeners name exact hostnames; they may share one wildcard certificate (D206). Shown through a Gateway on 3.8.3 (§12.5) *(to prove in a suite: `ingress-l4`)* |
 | Forwarded headers | Believed only from `trustedProxies` (`forwardedHeaders.trustedIPs` on each entry point); never the insecure mode. For a CDN instance: the CDN's pinned ranges (D194). Round 2: a forwarded-for header from the trusted range was kept; a forged one from outside was overwritten |
 | HTTP/3 | Per entry point; it takes the same UDP port. Only routers with TLS. It survives the port redirect (round 2, §5.2) |
-| Layer 4 | TCP and UDP entry points from the declared list. TCP rules know SNI, the client's address and ALPN, never the destination address; UDP has no rule at all. So one UDP entry point, or one TCP entry point without TLS, leads to one backend |
+| Layer 4 | TCP and UDP entry points from the declared list. TCP rules know SNI, the client's address and ALPN, never the destination address; UDP has no rule at all. So one UDP entry point, or one TCP entry point without TLS, leads to one backend service, which may have many servers (§8) |
 | The access log | JSON, one file per instance. Traefik does not rotate it: logrotate, then `USR1` |
 | The internal entry point | One per instance, on a port of its own, never on a public address. It serves the two rows below |
 | Health (D203) | `/ping` on loopback: 200 while the process serves, 503 while it shuts down. The address mover (`floating-ip`) asks it for each instance of a candidate; monitoring may too |
@@ -517,7 +556,6 @@ for the instance" is built from named namespaces:
 | --- | --- | --- |
 | a `namespaces` instance | its namespace's Secrets | another namespace's Secrets, all Secrets, another namespace's Services |
 | a `cluster` instance | all Services | Pods |
-| the pool user (§8.3) | Services | Secrets |
 
 `kubectl auth can-i` agreed: 11 of 11 as expected.
 - The rules Traefik's own manifests ask for are in §13. They include
@@ -556,26 +594,52 @@ for the instance" is built from named namespaces:
 
 ### 6.4 Certificates
 
-Two paths (D200). They differ in who orders and in how many
-certificates there are.
+Each hostname has one source (D211). A site in the cluster always
+takes its Secret; a host backend takes the instance's default or its
+own entry in `certificates.names`.
 
-| | Path A: a site in the cluster | Path B: a host backend |
+| | `acme` | `var` | `cluster` |
+| --- | --- | --- | --- |
+| Who issues | Traefik's own ACME client on the entry machine | Nobody at run time: a clan var, prompted or generated | cert-manager in the cluster (day-2) |
+| For | host backends, no cluster needed | a CDN's origin certificate, a private CA | sites in the cluster |
+| How many | one per entry machine and name | one | ONE per name, in ONE Secret |
+| Where the key lives | the instance's state directory | the entry machines' credentials | the Secret, in the Gateway's namespace |
+| What a new shard costs | one more order for the same name | nothing | nothing |
+| Bound on shards | five (below) | none | none |
+
+A host backend on an instance with a cluster may name `cluster` as its
+source. That is seen once and not explained (below), so it is not
+offered before `ingress-certs` shows it.
+
+Which ACME challenge, and does the entry machine need a DNS token
+(D211)?
+
+| The instance | Challenge | A DNS token on the entry machine |
 | --- | --- | --- |
-| Who issues | cert-manager in the cluster (day-2) | The entry machine's own ACME client (`acme`), or a clan var |
-| How many | ONE certificate per name, in ONE Secret | With `acme`: one per entry machine. As a clan var: one |
-| Where the key lives | The Secret, in the Gateway's namespace | The machine's state directory, or the machines' credentials |
-| How a shard gets it | It reads the Secret through the API, like every other shard | It orders its own, or gets the var |
-| What a new shard costs | Nothing: no order, no state | With `acme`: one more order for the same name |
-| Bound on shards | None | With `acme`: five (below). As a clan var: none |
+| One entry machine, exact hostnames | `tls-alpn`, on port 443 | no |
+| Several, on a floating address | `tls-alpn` | no. Only the holder can order, so a machine that never held the address has no certificate until it does |
+| Several, on `node` addresses | `dns` | yes: the check may reach a machine that did not order |
+| A wildcard name | `dns` | yes, always |
+| Behind a CDN's proxy, or with `sources` | `dns`, or a `var` | with `var`: no |
+
+- The DNS token is a clan var, a credential of that instance's unit
+  only, and may edit the one zone only. A delegated challenge zone
+  narrows it further *(not verified: Traefik's client with a CNAME)*.
+- What Traefik does on a machine that does not hold the floating
+  address (how often it orders and fails, and whether that spends an
+  issuer's limit) is *(not verified; to prove: `ingress-two-entries`)*.
+  Until then such an instance gets an evaluation warning, and `dns` or
+  `var` is the safe choice for it.
+- Where the source is the cluster, the DNS token of cert-manager's
+  challenge is in the cluster and never on an entry machine (§6.5).
 
 - The owner asked whether the rule of Q13 touches cert-manager. It
   does not. Q13 was worded too wide: "one certificate per entry
-  machine" is true for path B with `acme` only. On path A ten shards
+  machine" is true for `acme` only. With cert-manager ten shards
   serve the same one certificate.
 - No ACME store is shared between entry machines (owner,
-  2026-12-24). On path A none is needed. On path B every machine
-  orders alone.
-- The bound of path B is Let's Encrypt's limit on the same set of
+  2026-12-24). Every machine orders alone.
+- The bound of `acme` is Let's Encrypt's limit on the same set of
   names (§13, read 2026-12-25): "Up to 5 certificates can be issued
   per exact same set of identifiers every 7 days", refilled by one
   every 34 hours, counted over all accounts, with no override. Each
@@ -590,14 +654,13 @@ certificates there are.
   depend on the limit, takes a clan var (a private CA, or the CDN's
   origin certificate).
 - Whether a host backend's router can be served a certificate that
-  cert-manager put in a Secret (path A for a host backend) is *(not
-  verified)*. It would make path B rare. Round 2 saw it once: a host
+  cert-manager put in a Secret is *(not verified)*. Round 2 saw it once: a host
   backend answered 200 through the instance with the wildcard
   certificate. How the certificate reached that router was not
   recorded, so it is no rule yet (§14.2).
-- The DNS challenge is recommended everywhere: it needs no inbound
-  path, so it works behind a CDN, for a wildcard and before the
-  address arrives.
+- For cert-manager the DNS challenge is recommended: it needs no
+  inbound path, so it works behind a CDN, for a wildcard and before
+  the address arrives.
 - Field test (cert-manager 1.22, a private CA issuer): a Certificate
   named by a listener, and one made by the Gateway annotation
   `cert-manager.io/cluster-issuer`, were both served by Traefik
@@ -610,6 +673,9 @@ certificates there are.
   - With the annotation on a Gateway, cert-manager manages the
     certificate of every listener of it. A hand-made Certificate for
     the same Secret then conflicts (field test).
+  - The annotation asks for the listeners' names only. With the exact
+    hostnames of D206 it makes no wildcard certificate: that one is a
+    Certificate written by hand, for a Secret of its own (§12.5).
   - cert-manager skips a listener without a hostname, with
     `Passthrough`, or whose Secret is in another namespace (§13).
   - An HTTPS listener needs `certificateRefs` (field test).
@@ -622,8 +688,8 @@ The certificate of a CDN instance:
   hold the wildcard and the apex (§13). It fits an instance that
   nobody else reaches.
 - Two ways to hold it: cert-manager with the CDN's issuer
-  (`cloudflare/origin-ca-issuer`, a CertificateRequest controller;
-  path A), or one clan var. Its page shows the Ingress annotations
+  (`cloudflare/origin-ca-issuer`, a CertificateRequest controller), or
+  one clan var. Its page shows the Ingress annotations
   and no Gateway; a Certificate object named by the listener needs no
   annotation *(to prove: a field check)*.
 - A public certificate by the DNS challenge works there too.
@@ -646,6 +712,35 @@ both closed:
     (D198, Q10) *(to prove: `ingress-mtls`; admission was not in
     round 2)*.
 
+### 6.5 Who makes which Kubernetes object
+
+Only for an instance with a `cluster` (D210). "The kube services"
+render from the `ingress` export into their bundle; `ingress` itself
+writes nothing to a cluster.
+
+| Object | Made by |
+| --- | --- |
+| The Gateway API and Traefik CRDs, the GatewayClass, the RBAC of the token, the namespace labels, the admission rules | the kube services, always |
+| The instance's one Gateway | the kube services by default; `gateway.enable = false` hands it to GitOps |
+| Routes, Certificates, Issuers, cert-manager, external-dns | GitOps, never Nix |
+| The Secret of a cert-manager certificate | cert-manager |
+| A Secret with a certificate from a clan var (a CDN's origin certificate) | the kube services, only when asked |
+| A Secret with the DNS token for cert-manager's challenge | the kube services, only when asked |
+
+- Why the Gateway is Nix's: its listeners must name the instance's own
+  port numbers (§3.2), which only the service knows. And the service
+  then writes `spec.tls.frontend` from `clientAuth` itself (§6.4).
+- The rendered Gateway: one HTTP listener, and one TLS listener per
+  `gateway.listeners` entry. Routes attach from the instance's
+  namespaces only.
+- A Gateway is an object other controllers write to: its status is
+  Traefik's. The bundle must not fight over it *(to prove:
+  `ingress-entry`)*.
+- The two Secrets widen D35 (no application secret in a clan var) by
+  two named kinds. Their values are clan vars, on the cluster's
+  servers; they never enter the store. How a server puts them into the
+  cluster is open (§14.2).
+
 ## 7. Backends that are no Kubernetes object
 
 ### 7.1 The export
@@ -659,10 +754,13 @@ Every leaf has a default: the clan CLI deep-evaluates exports.
 # from the headscale service, on its server machine
 ingress_backend.endpoints.control = {
   hostnames = ["hs.example.com"];
+  path = "/";                    # the part of the site it serves
   port = 8085;
+  address = null;               # null: by the rule of §7.2
   protocol = "http";            # http, https, h2c, tcp, udp
   tls = "terminate";            # terminate, passthrough
   healthPath = "/health";       # null: no active check
+  readTimeout = null;           # seconds a request may take to arrive
   instance = null;              # an instance's name, or
   tag = "public";               # a tag an instance carries
   extraPorts = [];              # [{ port; protocol; entryPoint; }]
@@ -672,10 +770,13 @@ ingress_backend.endpoints.control = {
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `hostnames` | `[]` | The names the instance routes to this backend. Empty with `tcp` or `udp` only |
+| `path` | `"/"` | A path prefix. Several endpoints share one hostname when their paths differ; the longest one wins |
 | `port` | `0` (unset: an evaluation error) | Where the service listens |
+| `address` | `null` | An address to dial instead of the one §7.2 finds: a tailnet address, or a clan without `site` |
 | `protocol` | `"http"` | How Traefik speaks to it |
 | `tls` | `"terminate"` | `"passthrough"`: the service holds its own certificate; routed by SNI |
 | `healthPath` | `null` | An HTTP path Traefik checks; an unhealthy server takes no request |
+| `readTimeout` | `null` | Seconds a whole request may take to arrive (a large upload). Traefik has this limit per entry point, 60 s by default, not per site: so it is compared with `limits.timeouts.read`, and a longer one is an evaluation error that names the option. The operator widens it for every site of the instance, or gives the backend an instance of its own |
 | `instance`, `tag` | `null` | Which instance fronts it: exactly one of the two |
 | `extraPorts` | `[]` | More layer-4 ports, each on a declared entry point of the instance |
 
@@ -699,6 +800,9 @@ these fields, answered 200 through the instance.
 - The entry machines' addresses come from the `ingress` export; the
   backend's from its `node_transport` export (a `site` role `host`, or
   a fabric member).
+- A backend on the entry machine itself needs none of these exports:
+  loopback. So one machine, `ingress` and one app service are a whole
+  setup, with no `site`, no fabric and no cluster (D208).
 - Between an entry machine and a backend on another machine the hop
   is plain HTTP on the site's private network unless the backend
   serves TLS (`protocol = "https"`). On a cloud site the provider
@@ -727,141 +831,101 @@ these fields, answered 200 through the instance.
 - The Docker provider needs the Docker socket. Upstream warns that
   this is access to the host (§13). So it is off by default, and
   Traefik reads a socket proxy that only lists containers, never the
-  socket itself (D201, Q14) *(to prove: `ingress-backend`)*.
+  socket itself (D201, Q14) *(to prove: `ingress-host`)*.
 - Docker and the guards on one machine: `specs/host-services.md` §7.2.
 
-### 7.5 Headscale, the day-one example
+### 7.5 Headscale, the first consumer
 
 | Part | Today (`specs/headscale.md`) | Behind `ingress` |
 | --- | --- | --- |
 | TLS | Headscale itself, or the machine's nginx (D128) | A third mode, `tls.mode = "ingress"`: Headscale on plain HTTP on loopback or the site link, and the export |
-| The certificate | Headscale's ACME, or nginx's | The instance's (§6.4, path B) |
+| The certificate | Headscale's ACME, or nginx's | The instance's (§6.4): `acme` by `tls-alpn`, as Headscale does today, no DNS token |
 | The client's address | Seen directly, or from loopback's header | From the entry machines' header only |
-| The DERP relay (HTTPS, an upgrade) | Served by Headscale | Through Traefik *(to prove: `ingress-backend`; `headscale-nginx` HN04 proved it through nginx)* |
+| The DERP relay (HTTPS, an upgrade) | Served by Headscale | Through Traefik *(to prove: `ingress-headscale`; `headscale-nginx` HN04 proved it through nginx)* |
 | STUN (UDP 3478) | Served by Headscale | **Not through a proxy** (below) |
 | The per-source limit (D124) | nftables on the Headscale machine | CrowdSec and the instance's own limits on the entry machine; the old table would count the entry machine as one source |
 
 - STUN tells a client the address the server sees it from. Behind a
-  UDP proxy, or behind Jool, the server sees the entry machine. The
+  UDP proxy the server sees the entry machine. The
   answer is then wrong for every client and NAT traversal breaks
   without an error. STUN cannot be fronted.
 - Decided (D196, Q7): of Headscale, HTTPS only goes through
   `ingress`. The STUN port stays on a public address of the Headscale
   machine itself. How Headscale's relay map names a separate STUN
   address is *(not verified)*.
-- The second example is the metrics stack (`specs/host-services.md`
-  §9): Grafana behind a hostname, Prometheus and Alertmanager only if
-  the owner asks. The `monitoring` service declares the export.
+- The control protocol upgrades a request and stays open, quiet for up
+  to an hour. That Traefik's timeouts leave such a connection alone is
+  *(to prove: `ingress-headscale`)*.
+- The metrics stack (`specs/host-services.md` §9) comes later: Grafana
+  behind a hostname, Prometheus and Alertmanager only if the owner
+  asks. The `monitoring` service declares the export.
 
-## 8. Jool: a public IPv6 address for every labelled Service
+### 7.6 MDMesh, the second consumer
 
-Opt-in, off by default (D188). One Jool per cluster on an entry
-machine, whatever the number of instances. Round 2 ran one on each of
-two entry machines, each on its own prefix (§8.3).
+MDMesh is an Android device manager made of containers. Its NixOS
+module in external-systems/modules becomes a clan service `mdmesh`
+here (D212). No machine runs the module, so nothing migrates; it is
+removed from there once the service exists. The service keeps the
+module's scope: for tests and demos, with no backup of its data.
 
-### 8.1 What it is and is not
-
-- Stateful NAT64, inbound only: an IPv6 client reaches an IPv4
-  LoadBalancer address of the pool.
-- D149 stands: no machine depends on NAT64 to reach anything, and no
-  machine is IPv6-only. The `nat-gateway` service is not coming back.
-- The mapping needs no state per Service. A /96 of the entry's IPv6
-  prefix is Jool's. The last 32 bits are the IPv4 address:
-
-| | Example |
-| --- | --- |
-| The entry's prefix | `2001:db8:0:1::/64` |
-| Jool's /96 (`jool.prefix6`) | `2001:db8:0:1:64::/96` |
-| The pool (`jool.pool`), a private LB-IPAM pool | `198.51.100.0/24` (a documentation range; in real life a private range) |
-| What the lock admits | `2001:db8:0:1:64::c633:6400/120` |
-| A Service with the pool address `198.51.100.7` | answers at `2001:db8:0:1:64::c633:6407` |
-
-- A Service opts in the way every Service names a pool: the label
-  `clan.lol/pool: <pool>` (`specs/kube.md` §5). Nothing changes on
-  the entry machine when a Service is made.
-- Two Services on the same port get two addresses and two sets of
-  pods. Field test: two Services made at run time on the same UDP
-  port each answered on its own IPv6 address through Jool, from its
-  own pods, over all three nodes (5/5/2 and 4/5/3 of 12).
-- Cilium balances, not Jool. Jool only translates.
-- The rest of the prefix is Traefik's (an evaluation error where the
-  two meet).
-
-### 8.2 The lock
-
-- Jool translates whatever its /96 can name: any IPv4 address at all.
-  Without a gate a client could reach a ClusterIP, a pod, a node or
-  the private network through it.
-- The lock is an nftables rule ahead of Jool: a packet to the /96
-  passes only when its destination is inside the pool's slice. Every
-  other one is dropped and counted.
-- Field test 2026-12-24: a ClusterIP, a pod, node addresses and an
-  unused pool address through the /96 all timed out. Round 2, with
-  kube-proxy on the entry machine (§8.3): the same four kinds timed
-  out, 4 of 4.
-- Jool runs in a network namespace of its own. Upstream advises it:
-  a translated packet skips the `FORWARD` hook, and a Jool attached to
-  Netfilter takes every packet of its namespace (§13). The lock and
-  CrowdSec's sets are in the host's namespace, on the way in.
-- The lock's table is a guard table of the shared verifier
-  (`specs/guards.md` §5): removed or changed in place, the machine
-  closes and the table is put back.
-- Jool's source addresses (pool4) and port range must not meet the
-  ephemeral ports of the namespace (field test, Jool 4.1.15).
-
-### 8.3 The way to the pool, and its single target
-
-| The entry machine is | The pool is reached by | Speed in (field test, 1 and 8 flows) |
+| What it needs | Today, behind nginx | Behind `ingress` |
 | --- | --- | --- |
-| a cluster node | a veth from Jool's namespace that Cilium serves | 7.0 and 9.3 Gbit/s to a pod on the same node; 4.8 and 6.6 to a pod on another node |
-| no cluster node, with kube-proxy (round 2) | kube-proxy as a host service on the entry machine: it balances a pool address over the Service's pods. No provider route | not measured |
-| no cluster node, the fallback | one provider route for the pool, to one cluster node; Cilium serves it there on the private card | 2.0 Gbit/s through the 2-vCPU machine |
+| The site | a proxy to the published loopback port | an endpoint with `path = "/"` |
+| Files it serves beside the app (`/apks/`) | nginx serves a directory | a small static server of the service's own on loopback, and a second endpoint with `path = "/apks/"`: Traefik serves no files |
+| Uploads of up to 500 MB | a body limit of 600 MB, no buffering | `readTimeout` on the endpoint *(to prove: a slow upload longer than 60 s, with a control)* |
+| A socket that is idle up to an hour | read and send timeouts of an hour | as Headscale's (§7.5) *(to prove)* |
+| The client's address | it trusts its own host only | the entry machines' addresses when they are other machines |
 
-- The provider's private network is routed through the provider's
-  gateway: a machine cannot choose another machine as next hop. So
-  ECMP from the entry machine to the nodes needs a tunnel, and a
-  tunnel there runs near 1 Gbit/s (field test: 0.82 to 1.13).
-  The one route is the price of no tunnel.
-- That route is the pool route of D143 and D163: `floating-ip` moves
-  it among cluster nodes, with its own lock (§11 item 1).
-- Decided (D197, Q8): a probe says whether an entry machine that is
-  no node can balance the pool itself, from the EndpointSlices its
-  token already reads, with no provider route. If it can, the route
-  goes. Until then `floating-ip` moves it.
-- The probe's answer (round 2): yes, with kube-proxy 1.37.2 in
-  nftables mode as a host service on the entry machine. The provider
-  route stays as the fallback.
-  - It has no Node object. It logs that it waits for its node, and
-    runs.
-  - From the entry machine, a pool address answered 9 of 9 over three
-    nodes (4/3/2).
-  - Through Jool from outside: 15 of 15 on each machine's address
-    (9/3/3 and 4/8/3).
-  - A Service made at run time answered through the second machine at
-    once. Nothing was touched there.
-  - Its `/healthz` says 503 though it programs 47 Services:
-    unexplained (§14.2).
-- What kube-proxy adds to an entry machine: a third token (the pool
-  user: Services readable, Secrets refused; §6.2, §10.2) and
-  kube-proxy's own nftables tables.
-- In round 2 each machine's /96 was a part of its OWN /64: the
-  provider routes a server's whole /64 to it. So one Service had two
-  public IPv6 addresses, one per entry machine, and nothing of Jool
-  had to move. Jool on a floating /64 with kube-proxy: not tested.
-- A Service of the pool answers on every node. The route's target
-  hands a connection to pods on other nodes, so such a Service needs
-  `externalTrafficPolicy: Cluster`. Today admission sets `Local` on
-  every LoadBalancer (DP-K2, `specs/kube.md` §11.3). The kube
-  services must exempt the pools an `ingress` export names (§10.2).
-  Nothing is lost by it: the client's address is already gone at
-  Jool.
-- Cilium's own NAT46x64 gateway is not usable here (field test): it
-  needs IPv6 on in Cilium, has the fixed prefix `64:ff9b::/96` and
-  selects no Service.
-- Jool's session sync is active/passive only: "Only Active/Passive
-  set-ups are supported" (§13). It cannot serve two entry machines
-  that both translate. Not planned: a move drops the sessions (§11
-  item 5).
+## 8. Layer 4
+
+Jool and kube-proxy are gone (D207). Layer 4 goes through Traefik, or
+past the entry machine (§10.4).
+
+| The service | Path |
+| --- | --- |
+| Normal TCP or UDP | an entry point of an instance |
+| Heavy, or needs the client's address on a protocol without the PROXY protocol | the bypass path |
+
+### 8.1 One port number, many addresses
+
+Traefik has no rule on the destination address, and one entry point
+without TLS leads to one backend. nftables knows the address. So each
+public address and port gets an entry point with a port of its own,
+and nftables redirects to it, as it does for HTTP (§5.2):
+
+| Public | Traefik's own port | Backend |
+| --- | --- | --- |
+| `[2001:db8:0:1::a]:5432` | 15001 | database A |
+| `[2001:db8:0:1::b]:5432` | 15002 | database B |
+
+- One instance is enough. One /64 holds as many addresses as anyone
+  needs. On IPv4 each needs a paid address, or another port.
+- Shown for HTTP on two instances (§12.3). For TCP and UDP listeners of
+  ONE instance it is *(to prove: `ingress-l4`, two listeners on one
+  port number, TCP and UDP, with the reply's source address checked)*.
+- TCP with TLS needs none of this: many names share one address and
+  port by SNI.
+
+### 8.2 Balancing
+
+- Traefik balances over every server of the service: pods on any node
+  by pod address, or the machines that export one endpoint. TCP: one
+  choice per connection. UDP: one per session.
+- In a cluster: TCPRoute or IngressRouteTCP for TCP; IngressRouteUDP
+  for UDP, because Traefik supports no UDPRoute (§13).
+- The backend sees the entry machine as the sender. A TCP backend that
+  speaks the PROXY protocol may be told the client's address
+  *(to prove: `ingress-l4`)*.
+
+### 8.3 When a second instance
+
+An entry point is static: a new one restarts the instance's Traefik,
+about 3 s dark (§12.5). A separate instance for layer 4 keeps that
+away from the websites. It is a choice, not a rule: its cost is one
+more process, and with a cluster one more token.
+
+What is lost against Jool: a new layer-4 Service no longer gets a
+public IPv6 address without a deploy.
 
 ## 9. CrowdSec
 
@@ -874,7 +938,7 @@ machines: one Local API, on one machine (D195, Q6).
 | Detection | The engine reads every instance's access log. Installed with it: the Traefik collection and the parser `crowdsecurity/syslog-logs` |
 | Start order | The engine starts after the access logs exist (field test: it found no file otherwise) |
 | Remediation | The nftables bouncer in set-only mode: it fills two sets, the service owns the table, the chains and the rules |
-| Where | Prerouting, ahead of Traefik, of Jool and of every forwarded packet. sshd's ports are exempt: a ban never locks the deploy path |
+| Where | Prerouting, ahead of Traefik and of every forwarded packet. sshd's ports are exempt: a ban never locks the deploy path |
 | Sharing | One Local API (`crowdsec.localApi`). Every entry machine's engine sends its alerts there, and every bouncer reads its decisions from there. No second Local API. Shown by hand in round 2 (below) *(to prove in a suite: `ingress-crowdsec`)* |
 
 - The parser rests on the field test alone: without it the engine
@@ -904,8 +968,9 @@ machines: one Local API, on one machine (D195, Q6).
   `systemctl reload nftables` the ban was missing from the set for
   about 0.5 s.
 - While the Local API's machine is away, every bouncer keeps the bans
-  it has and learns no new one *(not verified; not tested in round
-  2)*. Accepted (D195).
+  it has and learns no new one. Accepted (D195). Shown for the Traefik
+  plugin over 55 s (§12.5); for the firewall bouncer *(to prove:
+  `ingress-crowdsec`)*.
 - The Local API takes one listen address (round 2).
 - An engine that can reach the Local API can ban any address there
   (upstream's own warning, §13). The Local API listens on the site's
@@ -923,11 +988,14 @@ Behind a CDN the packet's source is the CDN (D194, Q5):
 - The plugin is built from a pinned source in external-systems/pkgs
   and loaded as a local plugin. Traefik downloads nothing at start.
 - Bans are not pushed to the CDN.
-- The plugin was prepared in round 2 and not run. By default it
-  fails closed when the Local API is away (`updateMaxFailure`):
-  every request is refused. A choice to record (§14.2).
+- The plugin ran on two machines (§12.5): a ban for the client a
+  trusted proxy names acted within 3 and 10 s and touched nobody else.
+- By default it fails closed when the Local API is away
+  (`updateMaxFailure`): every request is refused. It ran with `-1`:
+  the ban held and the sites stayed up. Recommended; the owner has not
+  confirmed it (§14.2).
 - The firewall bouncer still runs on the machine: its sets hold the
-  other instances' clients and guard Jool.
+  other instances' clients.
 
 ## 10. What it reads, exports and asks of others
 
@@ -935,13 +1003,15 @@ Behind a CDN the packet's source is the CDN (D194, Q5):
 
 | Export | Scope | Fields |
 | --- | --- | --- |
-| `ingress` (new, version 1) | entry machine in instance | `instance`, `cluster`, `scope`, `tags`, `addresses` (as declared), `private` (the machine's addresses on the site link, for backends' firewalls and trusted proxies), `hostnames`, `dns` (zones, names, the proxied flag and the targets, §5.4), `gatewayClass`, `ingressClass`, `jool` (`prefix6`, `pool`), `floating` (what moves as one unit, §5.3), `health` (each instance's endpoint, for the mover), `metrics` (the scrape target) |
+| `ingress` (new, version 1) | entry machine in instance | `instance`, `cluster`, `scope`, `tags`, `addresses` (as declared), `private` (the machine's addresses on the site link, for backends' firewalls and trusted proxies), `hostnames`, `dns` (zones, names, the proxied flag and the targets, §5.4), `gatewayClass`, `ingressClass`, `gateway` (what §6.5 renders), `floating` (what moves as one unit, §5.3), `health` (each instance's endpoint, for the mover), `metrics` (the scrape target) |
 | `ingress_backend` (new, version 1) | a machine, declared by any service | §7.1 |
 
-`ingress` reads: `kube_cluster` (name, members and which are servers,
-`apiPort`, the pools and their blocks: the Jool pool's size),
+With a `cluster`, `ingress` reads `kube_cluster` (name, members and which are servers,
+`apiPort`),
 `node_transport` (its own and the backends' addresses, the site),
 `netif` (links and addresses), `ingress_backend`, `floating_ip`.
+Each is optional: a missing one is an error only where a setting needs
+it (D208).
 As `edge` does, by export, never by another service's role names
 (D58).
 
@@ -955,13 +1025,13 @@ cluster, as the `floating_ip` export is read today
 
 | Addition | Detail |
 | --- | --- |
-| The identity | One line per instance in the API servers' static token file, from the shared var (§6.3, D192). One more for an entry machine that is no node and is a `floating-ip` candidate: allowed the lock object only (D197, Q9). One more for kube-proxy on an entry machine that runs Jool (the pool user, §8.3): Services readable, Secrets refused |
+| The identity | One line per instance in the API servers' static token file, from the shared var (§6.3, D192). One more for an entry machine that is no node and is a `floating-ip` candidate: allowed the lock object only (D197, Q9). |
 | RBAC | The roles and bindings of §6.2, in the bundle. The named namespaces exist and carry the label |
 | CRDs | Gateway API (standard channel) and Traefik's, pinned artifacts of external-systems/pkgs, in the bundle. Only when an `ingress` instance names the cluster; a cluster without one stays as it is (D199, Q12) |
-| The GatewayClass | One per instance, in the bundle. Gateways and routes are never rendered |
+| The GatewayClass and the Gateway | One of each per instance, in the bundle; the Gateway unless `gateway.enable` is false (§6.5). Routes are never rendered |
+| Two kinds of Secret | Only when asked (§6.5) |
 | A firewall row | The API port on the servers for the entry machines that are no member, by address (`specs/kube.md` §11.1) |
 | The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone, on an `hcloud` site to the internet at its public IPv6 address |
-| The Jool pool | `externalTrafficPolicy: Cluster` allowed for Services of that pool, and the entry machines in its source ranges (§8.3) |
 | Admission | A Gateway or an IngressRoute of an instance's class only in the instance's namespaces. A Gateway of an instance with `clientAuth.mode = "require"` only with `spec.tls.frontend` (D198, Q10) |
 
 This changes `SPEC.md` §3.2 and §5 for a host proxy and its CRDs
@@ -973,10 +1043,11 @@ ingress controller stay off.
 | Service | Change |
 | --- | --- |
 | `floating-ip` | §5.3. It asks each instance's health endpoint (D203) |
-| `site` | An entry machine that is no node is a `host` of the site (`specs/site.md` §3). The pool route is the site's (D162, D163) |
-| `lib/guards` | The entry tables are guard tables: the lock, `sources`, the bouncer's chains. `ingress` forwards nothing but Jool's pair; it sets no forwarding sysctl itself |
+| `site` | An entry machine that is no node is a `host` of the site (`specs/site.md` §3). |
+| `lib/guards` | The entry tables are guard tables: `sources`, the bouncer's chains, the redirect. `ingress` forwards nothing and sets no forwarding sysctl |
+| `mdmesh` (new) | §7.6 |
 | `headscale`, `monitoring` | The export, and a mode without their own TLS (§7.5). `monitoring` scrapes each instance's metrics |
-| external-systems/pkgs | The pins: Traefik, CrowdSec, both bouncers (the firewall one and the Traefik plugin's source), Jool, the CRDs, and the CDN's ranges as named sets (D194) |
+| external-systems/pkgs | The pins: Traefik, CrowdSec, both bouncers (the firewall one and the Traefik plugin's source), the CRDs, and the CDN's ranges as named sets (D194) |
 | `edge` | None. Its §9 (host backends behind an entry) stays as decided; a backend picks one of the two per endpoint |
 
 ### 10.4 The bypass path
@@ -992,7 +1063,7 @@ TURN relay).
 
 HTTP through Traefik:
 
-1. The client's packet arrives on the holder's public link.
+1. The client's packet arrives on an entry machine's public link.
 2. nftables: `sources` of the instance, then CrowdSec's sets.
 3. Traefik terminates TLS (HTTP/3: QUIC on the same UDP port).
 4. Traefik picks a pod address from the route's Service and opens its
@@ -1018,20 +1089,6 @@ Traefik layer 4 (a declared entry point):
 4. One backend per UDP entry point; TCP may split by SNI.
 5. The backend sees the entry machine as the sender.
 
-Jool:
-
-1. An IPv6 client's packet arrives for an address of the /96.
-2. nftables: CrowdSec's sets, then the lock.
-3. Jool, in its namespace, writes an IPv4 packet: the source is its
-   own pool4 address and port, the destination the pool address.
-4. The packet goes to the pool: over the veth on a node, or by the
-   provider's route to one node.
-5. Cilium on that node balances to a pod of the Service, on any node.
-   On an entry machine with kube-proxy (§8.3), kube-proxy does 4 and
-   5 on the machine itself: it picks a pod.
-6. The pod sees a private address. The answer returns to Jool, which
-   translates it back.
-
 ## 11. Security model and the known holes
 
 What an entry machine is: the one machine of a site that the internet
@@ -1042,20 +1099,22 @@ provider token unless it is a `floating-ip` candidate.
 
 | # | Hole | Closed, or left |
 | --- | --- | --- |
-| 1 | The pool route: one provider route to one cluster node. That node dead, every Jool Service is dark until the route moves | Closed where the entry machine runs kube-proxy (round 2, §8.3): it balances the pool itself and no provider route exists. The price: a third token on the machine and kube-proxy's nftables tables. Also absent where the entry machine is a cluster node. Left, bounded, on the fallback: `floating-ip` moves the route among nodes (D143: about 8 s plus the provider). *(to prove: `ingress-jool`; a lost cluster node on the kube-proxy path has no figure yet)* |
-| 2 | All ingress and its replies pass one machine's network limit | Left, stated: Traefik layer 4 ran at 2.4 to 2.5 Gbit/s and Jool at 2.0 through the 2-vCPU machine, 35 % CPU; the server type's network was the limit (field test). Ways out: a larger entry machine, an entry machine that is a node, the bypass path (§10.4) |
+| 1 | Was: the Jool pool's single route | Gone with Jool (D207) |
+| 2 | All ingress and its replies pass one machine's network limit | Left, stated: Traefik layer 4 ran at 2.4 to 2.5 Gbit/s through the 2-vCPU machine, 35 % CPU; the server type's network was the limit (field test). Ways out: a larger entry machine, an entry machine that is a node, the bypass path (§10.4) |
 | 3 | The token on an internet-facing machine | Narrowed: one token per instance, read-only but status; Secrets in named namespaces only; rotation by a var (§6.3). A thief of a `namespaces` token reads those namespaces' Secrets, Services and routes. A thief of a `cluster` token reads every Service, EndpointSlice, ConfigMap and route of the cluster, and Secrets in the instance's named namespaces only (D193). He reaches every pod the entry machine reaches, with or without the token. Round 2 measured the three tokens' reach (§6.2). An IngressRoute may name a Service in another namespace only when `allowCrossNamespace` is on: it stays off |
-| 4 | No detection for layer 4 behind Jool: the app logs a private address | Left, narrowed: bans made elsewhere still act there (the sets are ahead of Jool). Planned: per-source rate limits in nftables on the /96, as `headscale` has (D124), and CrowdSec reading the firewall's log of them *(not verified)*. An app that needs the client's address uses the bypass path |
-| 5 | Jool sessions and Traefik connections drop when the addresses move | Left, stated. HTTP clients retry; long-lived TCP and UDP sessions break once per move. Planned moves are drained first (`floating-ip`, R15d). Jool's session sync is not planned (§8.3) |
-| 6 | The bouncer's sets are empty after a firewall reload | Decided: the bouncer restarts after every load of its table and fetches every decision again; the gap fails **open** for bans only (about 0.5 s in round 2; to measure in `ingress-crowdsec`). Failing closed would drop every site at every deploy. The lock, `sources` and the guards never fail open: they are static rules under the verifier |
+| 4 | No detection for layer 4: CrowdSec reads HTTP logs only | Left: bans made elsewhere act there (the sets are ahead of everything). Planned: per-source rate limits in nftables on layer-4 entry points, as `headscale` has (D124) *(not verified)* |
+| 5 | Traefik connections drop when the addresses move | Left, stated. HTTP clients retry; long-lived TCP and UDP sessions break once per move. Planned moves are drained first (`floating-ip`, R15d). |
+| 6 | The bouncer's sets are empty after a firewall reload | Decided: the bouncer restarts after every load of its table and fetches every decision again; the gap fails **open** for bans only (about 0.5 s in round 2; to measure in `ingress-crowdsec`). Failing closed would drop every site at every deploy. `sources` and the guards never fail open: they are static rules under the verifier |
 | 7 | Traefik is on the path of everything of its instance: one bad dynamic object or file can break all its sites | Narrowed by instances: a tenant's instance breaks the tenant only. Files are checked at build time. Traefik keeps its last valid configuration when a provider hands it a bad one *(not verified)*. A cluster-scoped instance stays one blast radius: who may write a Gateway of its class is admission's, by namespace (D198) |
 | 8 | IPv4 scarcity: two instances cannot share a port on one IPv4 address | Left, stated: an IPv4 address per instance that needs 443 on IPv4, or the instance is IPv6-only (behind a CDN that speaks IPv4 to clients: §3.1), or the sites share one instance |
 | 9 | An entry machine that is also a cluster node: its public link is a Cilium device there (the entry kind `local`), and Cilium answers LoadBalancer addresses and NodePorts ahead of any socket and of nftables | Narrowed by a rule: an address of an instance is in no LB-IPAM pool of the cluster (an evaluation error), and NodePort Services and pod host ports are refused already (`specs/kube.md` §11.3). With the entry kind `ecmp` the uplink is steered into the edge VRF: `ingress` and `edge` on one uplink is an evaluation error until a suite shows it. *(to prove: `ingress-entry-node`)* |
-| 10 | STUN and every protocol that reports the client's address break behind a proxy or NAT64 (§7.5) | Closed by a rule: such a port is not fronted; it stays on the backend's own address or takes the bypass path |
+| 10 | STUN and every protocol that reports the client's address break behind a proxy (§7.5) | Closed by a rule: such a port is not fronted; it stays on the backend's own address or takes the bypass path |
 | 11 | A banned client behind a CDN cannot be dropped in nftables (§9) | Closed by a rule (D194): the ban acts in Traefik, through the pinned plugin. Left: the banned client's requests still reach Traefik and cost a TLS session each *(to prove: `ingress-crowdsec`)* |
-| 12 | Mutual TLS of a Gateway is the Gateway author's to ask for (§6.4) | Narrowed twice: `sources` in nftables always holds, and admission refuses such a Gateway without `spec.tls.frontend` (D198). Round 2 showed both locks by hand, without admission (§12.3) *(to prove: `ingress-mtls`)* |
+| 12 | Mutual TLS of a Gateway is the Gateway author's to ask for (§6.4) | Narrowed twice: `sources` in nftables always holds, and the rendered Gateway always has it (§6.5), and admission refuses another one without it (D198). Round 2 showed both locks by hand, without admission (§12.3) *(to prove: `ingress-mtls`)* |
 | 13 | A CDN's ranges and its shared client certificate prove "from the CDN", not "from my zone": another customer of the CDN can reach the origin through it | Closed by the zone's own client certificate, which tells the account apart (§3.1, D205) *(to prove: a field check with the real CDN)* |
 | 14 | A pinned list of the CDN's ranges goes stale | Left, stated: a new range is refused until the pin is bumped and deployed. It fails closed. The CDN lists a range before it uses it (§13) |
+| 15 | An ACME client's DNS token on an internet-facing machine | Narrowed: none unless §6.4 needs one; then for one zone, for one unit. A thief can write records and get certificates for that zone |
+| 16 | One long `readTimeout` widens slow requests for every site of the instance | Left, the operator's choice: an evaluation error asks for it (§7.1); an instance of its own avoids it |
 
 Also true, and not a hole of this design: the hop from Traefik to a
 pod is plain HTTP on the provider's private network unless the pod
@@ -1068,7 +1127,6 @@ serves TLS.
 | Way | Who serves | The client's address | Protocols | Speed in | When a node dies |
 | --- | --- | --- | --- | --- | --- |
 | `ingress`, Traefik | every node's pods, by pod address | a header (HTTP); lost on layer 4 | HTTP 1.1, 2, 3, gRPC, TLS, declared TCP and UDP ports | 2.4 to 2.5 Gbit/s through the 2-vCPU machine | not measured (with all nodes up: 15 of 15, spread 5/5/5) |
-| `ingress`, Jool | every node's pods, through Cilium | lost | TCP, UDP, ICMP, IPv6 clients only | 2.0 Gbit/s through that machine (the fallback route; with kube-proxy: not measured) | with kube-proxy on the entry machine: no figure yet. On the fallback, the pool route's node: hole 1 |
 | `edge`, kind `ecmp` | every node with a ready pod | kept | any | about 1 Gbit/s to other nodes (the tunnel) | 0 of 270 failed on a pod's loss |
 | `edge`, kind `local` (the bypass path) | the holder's own pods | kept | any | 6.9 and 9.8 Gbit/s | the address moves (`floating-ip`) |
 | A floating IPv4 in a Cilium pool, `Cluster` | all nodes | lost on other nodes | any | not measured | not measured |
@@ -1082,25 +1140,25 @@ one flow and 9.2 to 10.6 with 16; UDP at 100 Mbit/s without loss.
 
 | | `ingress` | `edge` (`ecmp`) |
 | --- | --- | --- |
-| Layer | 7, and 4 through a proxy or NAT64 | 3 |
+| Layer | 7, and 4 through a proxy | 3 |
 | Needs between entry and backends | a routed network | a tunnel per border and backend, BGP, BFD |
 | FRR | none | on borders and backends |
 | The client's address | a header | the packet's own |
 | A new HTTP site | an object in the cluster, no deploy | a Service; the proxy is day-2 |
-| A new layer-4 port | Jool: none. Traefik: a deploy | none |
-| State on the entry machine | connections, Jool sessions | none (`notrack`) |
+| A new layer-4 port | a deploy | none |
+| State on the entry machine | connections | none (`notrack`) |
 | A filter by behaviour | CrowdSec | none |
 | The best home | a cloud site with one routed floating address | bare metal, on-prem, a provider with BGP |
 
-Does Jool balance to several pods? No. Jool maps one IPv6 address to
-one IPv4 address. Cilium balances that address over the Service's
-pods. Does `ingress` use FRR or ECMP? No. On this provider a machine
+Does `ingress` use FRR or ECMP? No. On this provider a machine
 cannot pick a next hop on the private network, so ECMP to backends
-needs a tunnel (§8.3).
+needs a tunnel, and a tunnel there runs near 1 Gbit/s (field test: 0.82
+to 1.13).
 
 ### 12.3 Evidence
 
-"Round 2" in the second column: the second round (§12.4). Everything
+Rows about Jool and kube-proxy are kept as the record of what D207
+dropped. "Round 2" in the second column: the second round (§12.4). Everything
 here was shown by hand, once. No row has a suite yet.
 
 | Claim | Field test (2026-12-24 and 25, by hand) | VM suite | Not proven |
@@ -1126,7 +1184,7 @@ here was shown by hand, once. No row has a suite yet.
 | Wildcard certificates from the Gateway annotation, both zones (round 2) | `Ready` and served; a private CA | none | ACME; the DNS challenge |
 | One shared CrowdSec Local API, an engine and a bouncer per entry machine (round 2) | Lines parsed: 12/12, 51/51, 9/9. A ban made on A was in B's set 4.5 s later; lifted on B, service returned. A scan of 14 paths seen by A only: B's set held the ban within 30 s | none | while the Local API is away |
 | The reload gap (round 2) | The ban was missing from the set for about 0.5 s after `systemctl reload nftables` | none | under load |
-| A ban in Traefik by the plugin | prepared, not run | none | all of it |
+| A ban in Traefik by the plugin | round 2: prepared; later that day: works (§12.5) | none | a real CDN's header |
 | A host backend through the file provider (round 2) | A static web server on a third machine, private address: 200 through the instance, with the wildcard certificate | none | a health check; a deploy that swaps the files |
 | Headscale behind Traefik; the Docker provider | | none | all of it |
 | The entry machine balancing the Jool pool itself, with no provider route (round 2, the probe of D197) | kube-proxy 1.37.2 (nftables mode) as a host service, no Node object: 9 of 9 over three nodes (4/3/2) from the entry machine. Through Jool on a /96 of each machine's own /64, from outside: 15 of 15 on each machine (9/3/3 and 4/8/3). A Service made at run time answered through the second machine at once | none | its `/healthz` 503; speed; a lost node; Jool on the floating /64 |
@@ -1155,7 +1213,7 @@ Its results are rows of §12.3. Found wrong, or not working:
 | --- | --- |
 | TLS passthrough by a TLSRoute on a port shared with a wildcard HTTPS listener | Explained: an upstream regression of 3.8.0 (issue 14484, the fix 14642 open on 2026-12-25). The rule until it ships: exact hostnames on the HTTPS listeners (D206) |
 | HTTP/3 to the mutual-TLS instance timed out | It was not prepared, and a CDN does not use it to an origin (§13). Not offered there |
-| kube-proxy's `/healthz` says 503 while it programs 47 Services | Unexplained. Open (§14.2) |
+| kube-proxy's `/healthz` says 503 while it programs 47 Services | Explained later (§12.5) |
 
 Design facts found while preparing (read in Traefik's source and
 documentation; the run confirmed them where it applies):
@@ -1179,6 +1237,21 @@ Not tested in round 2:
 - a real CDN, ACME, external-dns;
 - more than one cluster node lost.
 
+### 12.5 Round 2, a second session (2026-12-25)
+
+The same machines, by hand, with Traefik 3.8.3.
+
+| Step | Result |
+| --- | --- |
+| TLS passthrough through a Gateway, exact hostname on the HTTPS listener (D206) | Works on both floating addresses, HTTP/2 and 1.1: the passthrough name gets the pod's own certificate, the HTTPS name the wildcard's |
+| The CrowdSec plugin, a ban for the client a trusted proxy names | 403 on one machine after 3 s, on the other after 10 s. Other clients 200. The same header from an untrusted sender 200. Lifted: 200 within 9 s |
+| The Local API away for 55 s | The plugin's ban held, the sites stayed up (`updateMaxFailure = -1`) |
+| A host backend's health check | Service stopped: 502 for 5 s, then 503. Started: 200 within 1 s. The other sites 200 throughout |
+| A deploy that changes Traefik | One site dark for 11.0 s with NixOS' default; 3.1 s with `stopIfChanged = false` |
+| Jool on a floating /64, kube-proxy on the machine | 15 of 15 (8/4/3); a ClusterIP, a pod and an unused pool address timed out |
+| kube-proxy's `/healthz` 503 | `nodeEligible` is false without a Node object; `/livez` says 200. It was one minor newer than the API server, which Kubernetes does not support |
+| Jool and kube-proxy taken off (D207) | Both entry machines and the servers deployed one at a time; every site 200 after it |
+
 ## 13. Upstream facts this design leans on
 
 Read on 2026-12-24; the rows on external-dns, `statusAddress`,
@@ -1192,6 +1265,8 @@ versions, when the first code lands.
 | --- | --- |
 | Traefik's Gateway provider supports Gateway API 1.7.0: HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, ListenerSet, BackendTLSPolicy "from the Standard channel". No UDPRoute is listed | doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-gateway/ |
 | Its options: `endpoint`, `token` (a value or a file), `certAuthFilePath`, `namespaces`, `gatewayClass` ("bind a Traefik instance to a dedicated GatewayClass"; empty: every GatewayClass), `gateways`, `nativeLBByDefault` (default false), `experimentalChannel`. No client certificate option. Outside a cluster `endpoint` is required | the same page |
+| The static configuration's `Providers` has one field per provider kind (`KubernetesGateway`, `KubernetesCRD`, `KubernetesIngress`), each a single object and no list: one cluster per process. A certificate resolver holds one ACME client | github.com/traefik/traefik, tag v3.8.3, `pkg/config/static/static_config.go` |
+| Traefik's ACME client: `tlsChallenge` ("Traefik must be reachable by Let's Encrypt through port 443"), `httpChallenge`, `dnsChallenge` (one DNS provider per process); the store is one file (`acme.storage`) | github.com/traefik/traefik, tag v3.8.3, `docs/content/reference/install-configuration/tls/certificate-resolvers/acme.md` |
 | The controller name is `traefik.io/gateway-controller`. A listener's port must match an entry point's port. `spec.tls.frontend` (a client certificate, CA from one ConfigMap with `ca.crt`) is supported. The `default` TLS options are not applied to a Gateway listener. A Traefik Middleware attaches by `ExtensionRef` when the CRD provider is on. With ListenerSets every certificate is in one store: "treat `allowedListeners` as a trust boundary" | doc.traefik.io/traefik/reference/routing-configuration/kubernetes/gateway-api/ |
 | The CRD provider: `ingressClass`, `labelSelector` (Traefik's own objects only, not Secrets or Services), `namespaces`, `allowCrossNamespace` (default false) | doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-crd/ |
 | The Ingress provider: `ingressClass`, `labelSelector`, `namespaces`, `disableClusterScopeResources` | doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-ingress/ |
@@ -1210,9 +1285,6 @@ versions, when the first code lands.
 | A Traefik plugin bouncer reads the same Local API and takes the client's address from a header of trusted proxies | plugins.traefik.io/plugins/6335346ca4caa9ddeffda116/crowdsec-bouncer-traefik-plugin |
 | cert-manager: Gateway API support is enabled by `config.gatewayAPI.enabled`; the annotations `cert-manager.io/issuer` and `cluster-issuer` on a Gateway make a Certificate per Secret name; a listener needs a hostname, `Terminate` and a Secret in the Gateway's namespace, or it is skipped ("`Passthrough` is not supported"); "the Gateway shim overwrites manual edits to the Certificate it manages" | cert-manager.io/docs/usage/gateway/ |
 | cert-manager's DNS challenge has a Cloudflare solver in tree, and `cnameStrategy: Follow` for a delegated zone | cert-manager.io/docs/configuration/acme/dns01/ |
-| Jool attached to Netfilter takes every packet of its namespace at `PREROUTING`; a translated packet skips `FORWARD`; "you should probably enclose Jool in a network namespace". 4.1.15 lists kernels up to 6.18 | nicmx.github.io/Jool/en/intro-jool.html |
-| Jool's pool4 is the set of IPv4 addresses and ports it sends from | nicmx.github.io/Jool/en/pool4.html |
-| Jool's session sync: a daemon per machine, "Only Active/Passive set-ups are supported", every instance must have the same configuration; without it "users need to re-establish all their lasting connections during a failure" | nicmx.github.io/Jool/en/session-synchronization.html |
 | Authenticated origin pulls: the CDN presents a client certificate; the shared one "only guarantees that a request is coming from the Cloudflare network", a zone's or a hostname's own certificate tells the account apart; "Enabling AOP in Cloudflare alone does not enforce certificate validation at your origin" | developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/ |
 | "A connection from a Cloudflare IP address does not prove that a request passed through your zone"; `CF-Connecting-IP` holds one address | developers.cloudflare.com/fundamentals/reference/http-headers/ |
 | "HTTP/3 connection to the origin is not yet supported" | developers.cloudflare.com/speed/optimization/protocol/http3/ |
@@ -1250,10 +1322,10 @@ The questions keep their numbers; rules in this spec cite them.
 | 5 | Behind a CDN, bans act in Traefik through a bouncer plugin pinned in external-systems/pkgs; not at the CDN | D194 | §9 |
 | 6 | One machine runs the shared CrowdSec Local API; while it is away bans are kept and no new one is shared; no second Local API | D195 | §9 |
 | 7 | Headscale's STUN port is not fronted; only its HTTPS goes through `ingress` | D196 | §7.5 |
-| 8 | A probe decides whether an entry machine that is no node balances the pool itself; until then `floating-ip` moves the route | D197 | §8.3 |
+| 8 | A probe decides whether an entry machine that is no node balances the pool itself; until then `floating-ip` moves the route. Moot since D207 | D197 | §8 |
 | 9 | An entry machine that is no node gets a lock identity of its own for `floating-ip`; the lock stays in the cluster | D197 | §5.3 |
 | 10 | Admission says who may write a Gateway or an IngressRoute of an instance's class, and refuses a Gateway without `spec.tls.frontend` where the instance requires a client certificate | D198 | §10.2 |
-| 11 | The first build: k3s, a site of kind `hcloud`, an entry machine that is no node | D199 | §15 |
+| 11 | The first build: k3s, a site of kind `hcloud`, an entry machine that is no node. Since D208 that is the first build WITH a cluster | D199 | §15 |
 | 12 | The Gateway API and Traefik CRDs are in the bundle only when an instance names the cluster | D199 | §10.2 |
 | 13 | As asked, too wide. Corrected: a certificate per entry machine only for a host backend with `acme`, and only there more than five shards is refused. cert-manager's path has one certificate and no bound | D200 | §6.4 |
 | 14 | The Docker provider reads a socket proxy that only lists containers | D201 | §7.4 |
@@ -1268,6 +1340,17 @@ Also settled that day, with no question number:
 | One shared CrowdSec Local API, a bouncer on each entry machine | D195 | §9 |
 | DNS: infrastructure records by the infra clan's tofu from the export; application records by external-dns, optional | D204 | §5.4 |
 
+And what the owner settled after round 2, the same day:
+
+| Rule | Decision | Where |
+| --- | --- | --- |
+| No Jool, no kube-proxy. Layer 4 through Traefik, or a floating IPv4 on the pod's own node | D207 | §8 |
+| Whole without Kubernetes; that is built first. One instance per cluster, a known limitation | D208 | §3, §15 |
+| Many layer-4 listeners per instance, by address and port; a second instance where restarts matter | D209 | §8 |
+| The kube services render the instance's Gateway by default, with an off switch; two Secrets from clan vars on request | D210 | §6.5 |
+| A certificate source per hostname; a DNS token only for wildcards and several machines | D211 | §6.4 |
+| Paths, timeouts and an address in the backend export; Headscale and MDMesh are its first consumers | D212 | §7 |
+
 ### 14.2 Open
 
 For the owner:
@@ -1277,24 +1360,24 @@ For the owner:
 2. Answered for the owner's infra clan: a DNS stack of its own (§5.4).
    Another clan may choose otherwise.
 3. The CrowdSec Traefik plugin while the Local API is away: it
-   fails closed by default (`updateMaxFailure`, §9). Closed, or open?
-   No recommendation yet: the plugin has not run.
+   fails closed by default (`updateMaxFailure`, §9). Recommended: open
+   (`-1`). It ran so for 55 s: the ban held, the sites stayed up.
 
 Not known until a probe or a suite says:
 
 4. Whether a route attaches from a namespace outside those whose
    Secrets a `cluster` instance reads (§6.2). The instance itself
    worked in round 2.
-5. What a bouncer does while the shared Local API is away (§9).
-   Sharing itself worked in round 2.
+5. What the firewall bouncer does while the shared Local API is away
+   (§9). The plugin keeps its bans (§12.5).
 6. The whole external-dns chain with an external Traefik (§5.4): read
    in documentation and source, never run.
 7. ACME through cert-manager, and the CDN's origin issuer with a
    Gateway (§6.4).
 8. Whether a host backend's router can use a certificate from a
    Secret (§6.4). Seen once in round 2; how is not recorded.
-9. Layer-4 detection behind Jool: rate limits in nftables and
-   CrowdSec reading the firewall's log (hole 4).
+9. Layer-4 detection: rate limits in nftables and CrowdSec reading
+   the firewall's log (hole 4).
 10. How fast a CDN stops using a dead origin address, and that it
     reaches an origin with AAAA records only (§3.1).
 
@@ -1305,25 +1388,33 @@ Not verified in any page read:
 12. That one bad file or object leaves Traefik's last valid
     configuration in place.
 13. That the bouncer loads every active decision at its start.
-14. That Jool documents the ephemeral port clash (the field test
-    found it).
+14. Moot since D207 (Jool's port clash).
 15. How Headscale's relay map names a STUN address.
 16. That the parser `crowdsecurity/syslog-logs` is needed: the field
     test alone says so (§9).
 
 Found by round 2, not solved:
 
-17. TLS passthrough by a TLSRoute: explained, with a rule until
-    upstream's fix ships (D206, §12.4). To prove through a Gateway.
-18. kube-proxy on an entry machine: `/healthz` says 503 while it
-    programs 47 Services and serves (§8.3).
-19. The CrowdSec Traefik plugin: prepared, never run (§9).
+17. Closed: TLS passthrough through a Gateway works with exact
+    hostnames (D206, §12.5).
+18. Closed: kube-proxy's `/healthz` (§12.5); it is gone (D207).
+19. Closed: the CrowdSec Traefik plugin ran (§12.5).
 20. The redirect (§5.2): which address a redirected entry point
     binds, how the per-address UDP rule of §5.1 fits it, and how an
     instance's ports are numbered.
-21. Jool per entry machine (§8.3): how `jool.prefix6` names a /96 of
-    each machine's own /64, and Jool on a floating /64 with
-    kube-proxy.
+21. Moot since D207 (Jool per entry machine).
+
+Raised by D208 to D212:
+
+22. How a cluster's server puts the two Secrets of §6.5 into the
+    cluster without the value entering the store.
+23. What Traefik's ACME client does on an entry machine that does not
+    hold the floating address (§6.4).
+24. Whether two clusters can share one IPv4 address through a front
+    instance (§3.3).
+25. Whether Traefik leaves an upgraded connection alone that is quiet
+    for an hour (§7.5, §7.6).
+26. What lock `floating-ip` uses where no cluster exists (§5.3).
 
 ## 15. Build plan
 
@@ -1334,26 +1425,25 @@ suite. A suite's marker is its name in upper case with `_OK`
 
 | # | Step | Suite | Only a real provider proves |
 | --- | --- | --- | --- |
-| 1 | external-systems/pkgs: Traefik, CrowdSec, the firewall bouncer, the Traefik bouncer plugin's source, Jool and the CDN's ranges pinned; the Gateway API and Traefik CRDs as artifacts; airgap images none (host packages) | none (pkgs checks) | |
-| 2 | The export interfaces `ingress` (with `dns`) and `ingress_backend`; the address entries `node` and `floating:<name>`; the evaluation errors of §4.3 | nix-unit `ingress` | An infra clan's records made from the export |
-| 3 | Role `entry`, one instance, an entry machine that is no node: the token, the RBAC, the loopback API front, the instance's own ports and the nftables redirect of 80 and 443, Gateway API over HTTP/1.1, 2 and 3, pod addresses, the pod gate; a thief's reach measured with the token | `ingress-entry` | HTTP/3 through the provider's network; the provider's pod routes to a machine that is no node |
-| 4 | Certificates: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused | `ingress-certs` (a private CA; an ACME test server for the DNS challenge) | A public ACME issuer |
-| 5 | Several instances on one machine and in one cluster: classes, scopes, `node` and floating addresses side by side, one instance's bad object leaves the other alone; per instance metrics, limits and the health endpoint | `ingress-instances` | |
-| 6 | The export `ingress_backend`, the role `backend`: a systemd service and a declared container, on the entry machine and on another machine of the site; Headscale behind Traefik with its relay; the firewall rows | `ingress-backend` | NAT traversal with the STUN port left on the backend |
-| 7 | CrowdSec: detection from two instances' logs with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin behind a trusted proxy, the reload gap measured, sshd exempt | `ingress-crowdsec` | |
-| 8 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header from outside `trustedProxies`, a Gateway without `spec.tls.frontend` refused by admission; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
-| 9 | Jool: the mapping, the lock under attack with controls, two Services on one port, kube-proxy on the entry machine with its token (first), the pool route and its move (the fallback), the exempted traffic policy | `ingress-jool` | The provider's route to one node and how long a move takes; speed |
-| 10 | Layer 4 and passthrough: IngressRouteTCP, IngressRouteUDP per address, TLS passthrough beside exact HTTPS hostnames (D206), the Ingress provider | `ingress-l4` | |
-| 11 | Two entry machines, both active: an instance on `node` addresses served by both; `floating-ip` moves the IPv4 addresses, the prefix and the pool route as one unit, by the health endpoints; loss measured; a drain | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
-| 12 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |
-| 13 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |
-| 14 | rke2 twins; the kind `lan` | `rke2-ingress-entry` and on | |
+| 1 | external-systems/pkgs: Traefik, the Traefik bouncer plugin's source and the CDN's ranges pinned; the Gateway API and Traefik CRDs as artifacts. CrowdSec and its firewall bouncer are nixpkgs' own. **Done** (pkgs #101) | none (pkgs checks) | |
+| 2 | The export interfaces `ingress` (with `dns`) and `ingress_backend`; the address entries; the evaluation errors of §4.3 | nix-unit `ingress` | An infra clan's records made from the export |
+| 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
+| 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection | `ingress-headscale` | NAT traversal with the STUN port left on the backend |
+| 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. Then the module leaves external-systems/modules | `mdmesh` | |
+| 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin, the reload gap, sshd exempt | `ingress-instances`, `ingress-crowdsec` | |
+| 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol | `ingress-l4` | |
+| 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers; a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |
+| 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |
+| 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
+| 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
+| 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
+| 13 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |
+| 14 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |
+| 15 | rke2 twins; the kind `lan` | `rke2-ingress-entry` and on | |
 
-The first build (D199, Q11): k3s, a site of kind `hcloud`, an entry
-machine that is no node. Steps 12 and 14 follow. Round 2 did not
-change the order. It changed what three steps hold: step 3 (own
-ports and the redirect), step 9 (kube-proxy first, the route as the
-fallback) and step 10 (TLS passthrough, D206).
+The order is the owner's (D208): without Kubernetes first, then
+Headscale, MDMesh, CrowdSec and layer 4, and clusters last. D199 still
+says what the first build with a cluster is.
 
 Field checks stay by hand until D120's scripts exist: throughput, the
 move, ACME, the CDN, external-dns.
