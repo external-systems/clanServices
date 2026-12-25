@@ -1,6 +1,6 @@
 # ingress: the public front door on entry machines
 
-The design of the `ingress` clan service (D182 to D204).
+The design of the `ingress` clan service (D182 to D206).
 
 - Status: `planned`. No code, no suite. Parts were tried by hand on a
   real provider (the field test, two rounds); §12 says which.
@@ -169,7 +169,7 @@ ingress-direct.roles.entry = {
   address does not prove that a request passed through your zone"
   (§13). Lock 2 with the CDN's shared certificate proves only "from
   the CDN's network" too. A certificate of the zone's own tells the
-  account apart: recommended, and the owner's to choose (§14).
+  account apart: that one is used (D205).
 - The CDN's ranges are a pinned list in external-systems/pkgs, named
   as a set (`set:cloudflare`). A new range arrives by a bump of the
   pin and a deploy. Nothing is fetched at run time (D194). The CDN
@@ -472,7 +472,7 @@ by `LoadCredential`).
 | Dynamic configuration | The cluster's objects (run time) and one directory of files (§7), watched |
 | Load balancing | Straight to pod addresses (`nativeLBByDefault` false): Traefik balances, no second hop through a Service address |
 | TLS termination | Certificates from Secrets (§6.4) or from files |
-| TLS passthrough | IngressRouteTCP with `tls.passthrough`, routed by SNI *(not tested)*. By a Gateway API TLSRoute: NOT proven. Round 2: on a `TLS`/`Passthrough` listener that shares its port with an HTTPS listener whose hostname is the wildcard, the route is `Accepted`, but Traefik terminates with the wildcard certificate and answers 404 (§14.2) |
+| TLS passthrough | A Gateway API TLSRoute or an IngressRouteTCP with `tls.passthrough`, routed by SNI. On one entry point an HTTPS name wins over a passthrough name, and since Traefik 3.8.0 a wildcard HTTPS listener claims every name under it. So where an instance serves passthrough, its HTTPS listeners name exact hostnames; they may share one wildcard certificate (D206) *(to prove: `ingress-l4`)* |
 | Forwarded headers | Believed only from `trustedProxies` (`forwardedHeaders.trustedIPs` on each entry point); never the insecure mode. For a CDN instance: the CDN's pinned ranges (D194). Round 2: a forwarded-for header from the trusted range was kept; a forged one from outside was overwritten |
 | HTTP/3 | Per entry point; it takes the same UDP port. Only routers with TLS. It survives the port redirect (round 2, §5.2) |
 | Layer 4 | TCP and UDP entry points from the declared list. TCP rules know SNI, the client's address and ALPN, never the destination address; UDP has no rule at all. So one UDP entry point, or one TCP entry point without TLS, leads to one backend |
@@ -1054,7 +1054,7 @@ provider token unless it is a `floating-ip` candidate.
 | 10 | STUN and every protocol that reports the client's address break behind a proxy or NAT64 (§7.5) | Closed by a rule: such a port is not fronted; it stays on the backend's own address or takes the bypass path |
 | 11 | A banned client behind a CDN cannot be dropped in nftables (§9) | Closed by a rule (D194): the ban acts in Traefik, through the pinned plugin. Left: the banned client's requests still reach Traefik and cost a TLS session each *(to prove: `ingress-crowdsec`)* |
 | 12 | Mutual TLS of a Gateway is the Gateway author's to ask for (§6.4) | Narrowed twice: `sources` in nftables always holds, and admission refuses such a Gateway without `spec.tls.frontend` (D198). Round 2 showed both locks by hand, without admission (§12.3) *(to prove: `ingress-mtls`)* |
-| 13 | A CDN's ranges and its shared client certificate prove "from the CDN", not "from my zone": another customer of the CDN can reach the origin through it | Left, narrowed: a certificate of the zone's own tells the account apart (§3.1). The owner's choice (§14) |
+| 13 | A CDN's ranges and its shared client certificate prove "from the CDN", not "from my zone": another customer of the CDN can reach the origin through it | Closed by the zone's own client certificate, which tells the account apart (§3.1, D205) *(to prove: a field check with the real CDN)* |
 | 14 | A pinned list of the CDN's ranges goes stale | Left, stated: a new range is refused until the pin is bumped and deployed. It fails closed. The CDN lists a range before it uses it (§13) |
 
 Also true, and not a hole of this design: the hop from Traefik to a
@@ -1132,7 +1132,7 @@ here was shown by hand, once. No row has a suite yet.
 | The entry machine balancing the Jool pool itself, with no provider route (round 2, the probe of D197) | kube-proxy 1.37.2 (nftables mode) as a host service, no Node object: 9 of 9 over three nodes (4/3/2) from the entry machine. Through Jool on a /96 of each machine's own /64, from outside: 15 of 15 on each machine (9/3/3 and 4/8/3). A Service made at run time answered through the second machine at once | none | its `/healthz` 503; speed; a lost node; Jool on the floating /64 |
 | The lock, with kube-proxy on the entry machine (round 2) | A ClusterIP, a pod address, a node address and an unused pool address: 4 of 4 timed out | none | under attack, with a control |
 | The Ingress provider (round 2) | An Ingress with the class annotation was served by the scoped instance | none | an IngressClass object; its status |
-| TLS passthrough by a TLSRoute (round 2) | FAILED: the route is `Accepted`, the connection is terminated with the wildcard certificate and answers 404 (the listener shares its port with an HTTPS listener whose hostname is the wildcard) | none | all of it; IngressRouteTCP not tried |
+| TLS passthrough by a TLSRoute (round 2) | FAILED: the route is `Accepted`, the connection is terminated with the wildcard certificate and answers 404 (the listener shares its port with an HTTPS listener whose hostname is the wildcard). The cause, and by hand on Traefik 3.8.3 with the file provider: beside the rule `Host(**.dev.test)` the passthrough name got Traefik's certificate; beside `Host(echo.dev.test)` it got the backend's, with ALPN `h2` and `http/1.1` | none | the exact-hostname form through a Gateway |
 | external-dns with the external Traefik | | none | all of it (read in documentation and source only, §5.4) |
 | Per-instance metrics, limits, the health endpoint as the mover's check | | none | all of it |
 | Jool's session sync | | none | not planned (active/passive only) |
@@ -1153,7 +1153,7 @@ Its results are rows of §12.3. Found wrong, or not working:
 
 | Finding | State |
 | --- | --- |
-| TLS passthrough by a TLSRoute on a port shared with a wildcard HTTPS listener | Not solved. Likely needs a port and entry point of its own, or a hostname that does not overlap *(not verified)*. Open (§14.2) |
+| TLS passthrough by a TLSRoute on a port shared with a wildcard HTTPS listener | Explained: an upstream regression of 3.8.0 (issue 14484, the fix 14642 open on 2026-12-25). The rule until it ships: exact hostnames on the HTTPS listeners (D206) |
 | HTTP/3 to the mutual-TLS instance timed out | It was not prepared, and a CDN does not use it to an origin (§13). Not offered there |
 | kube-proxy's `/healthz` says 503 while it programs 47 Services | Unexplained. Open (§14.2) |
 
@@ -1229,6 +1229,7 @@ versions, when the first code lands.
 | Origin certificates: "These certificates only encrypt traffic between Cloudflare and your origin server"; a name may be a wildcard of one level; the apex and the first-level wildcard are included by default; with proxying off "site visitors may see untrusted certificate errors" | developers.cloudflare.com/ssl/origin-configuration/origin-ca/ |
 | "Customers on all plans can create and proxy wildcard DNS records." "A wildcard record applies only when no exact record exists at the queried name." | developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/ |
 | "Origin CA Issuer is a cert-manager CertificateRequest controller for Cloudflare's Origin CA feature." Its page shows Ingress annotations and no Gateway | github.com/cloudflare/origin-ca-issuer |
+| On one entry point `Router.ServeTCP` takes an HTTPS match on any name but `*` before a TCP-TLS match. Since v3.8.0 the Gateway provider makes a router with the wildcard of each HTTPS listener, so a passthrough name under it is terminated. Open on 2026-12-25 | github.com/traefik/traefik, tag v3.8.3, `pkg/server/router/tcp/router.go`; issue 14484; pull request 14642 |
 | Kubernetes' static token file: `--token-auth-file`; "tokens last indefinitely, and the token list cannot be changed without restarting the API server". Client certificates cannot be revoked | kubernetes.io/docs/reference/access-authn-authz/authentication/ |
 | A RoleBinding grants in one namespace, a ClusterRoleBinding in the cluster | kubernetes.io/docs/reference/access-authn-authz/rbac/ |
 
@@ -1271,10 +1272,10 @@ Also settled that day, with no question number:
 
 For the owner:
 
-1. The CDN's client certificate: the CDN's shared one, or one of the
-   zone's own (recommended: the zone's own; hole 13).
-2. The DNS records in the servers' stack or in a stack of their own
-   (§5.4). It is the infra clan's choice; this repo needs no answer.
+1. Answered (owner, 2026-12-25): the zone's own client certificate
+   (D205).
+2. Answered for the owner's infra clan: a DNS stack of its own (§5.4).
+   Another clan may choose otherwise.
 3. The CrowdSec Traefik plugin while the Local API is away: it
    fails closed by default (`updateMaxFailure`, §9). Closed, or open?
    No recommendation yet: the plugin has not run.
@@ -1312,9 +1313,8 @@ Not verified in any page read:
 
 Found by round 2, not solved:
 
-17. TLS passthrough by a TLSRoute: `Accepted`, then terminated with
-    the wildcard certificate, 404 (§12.4). To try: a port and entry
-    point of its own, or a hostname no HTTPS listener covers.
+17. TLS passthrough by a TLSRoute: explained, with a rule until
+    upstream's fix ships (D206, §12.4). To prove through a Gateway.
 18. kube-proxy on an entry machine: `/healthz` says 503 while it
     programs 47 Services and serves (§8.3).
 19. The CrowdSec Traefik plugin: prepared, never run (§9).
@@ -1343,7 +1343,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 7 | CrowdSec: detection from two instances' logs with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin behind a trusted proxy, the reload gap measured, sshd exempt | `ingress-crowdsec` | |
 | 8 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header from outside `trustedProxies`, a Gateway without `spec.tls.frontend` refused by admission; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 9 | Jool: the mapping, the lock under attack with controls, two Services on one port, kube-proxy on the entry machine with its token (first), the pool route and its move (the fallback), the exempted traffic policy | `ingress-jool` | The provider's route to one node and how long a move takes; speed |
-| 10 | Layer 4 and passthrough: IngressRouteTCP, IngressRouteUDP per address, TLS passthrough (first a probe: §14.2 item 17), the Ingress provider | `ingress-l4` | |
+| 10 | Layer 4 and passthrough: IngressRouteTCP, IngressRouteUDP per address, TLS passthrough beside exact HTTPS hostnames (D206), the Ingress provider | `ingress-l4` | |
 | 11 | Two entry machines, both active: an instance on `node` addresses served by both; `floating-ip` moves the IPv4 addresses, the prefix and the pool route as one unit, by the health endpoints; loss measured; a drain | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
 | 12 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |
 | 13 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |
@@ -1353,7 +1353,7 @@ The first build (D199, Q11): k3s, a site of kind `hcloud`, an entry
 machine that is no node. Steps 12 and 14 follow. Round 2 did not
 change the order. It changed what three steps hold: step 3 (own
 ports and the redirect), step 9 (kube-proxy first, the route as the
-fallback) and step 10 (a probe for TLS passthrough first).
+fallback) and step 10 (TLS passthrough, D206).
 
 Field checks stay by hand until D120's scripts exist: throughput, the
 move, ACME, the CDN, external-dns.
