@@ -2,9 +2,10 @@
 
 The design of the `ingress` clan service (D182 to D214).
 
-- Status: steps 2 and 3 of the build plan (§15) are `built`: Traefik in
+- Status: steps 2 to 4 of the build plan (§15) are `built`: Traefik in
   front of host services with no cluster (nix-unit `ingress`, VM suite
-  `ingress-host`). The rest is `planned`. Parts were tried by hand on a
+  `ingress-host`), Headscale as its first consumer
+  (`headscale-ingress`). The rest is `planned`. Parts were tried by hand on a
   real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
@@ -888,7 +889,7 @@ these fields, answered 200 through the instance.
 | TLS | Headscale itself, or the machine's nginx (D128) | A third mode, `tls.mode = "ingress"`: Headscale on plain HTTP on loopback or the site link, and the export |
 | The certificate | Headscale's ACME, or nginx's | The instance's (§6.4): `acme` by `tls-alpn`, as Headscale does today, no DNS token |
 | The client's address | Seen directly, or from loopback's header | From the entry machines' header only |
-| The DERP relay (HTTPS, an upgrade) | Served by Headscale | Through Traefik *(to prove: `ingress-headscale`; `headscale-nginx` HN04 proved it through nginx)* |
+| The DERP relay (HTTPS, an upgrade) | Served by Headscale | Through Traefik (suite `headscale-ingress`, HI03) |
 | STUN (UDP 3478) | Served by Headscale | **Not through a proxy** (below) |
 | The per-source limit (D124) | nftables on the Headscale machine | CrowdSec and the instance's own limits on the entry machine; the old table would count the entry machine as one source |
 
@@ -898,11 +899,12 @@ these fields, answered 200 through the instance.
   without an error. STUN cannot be fronted.
 - Decided (D196, Q7): of Headscale, HTTPS only goes through
   `ingress`. The STUN port stays on a public address of the Headscale
-  machine itself. How Headscale's relay map names a separate STUN
-  address is *(not verified)*.
+  machine itself. The relay map has a node of its own for it, for STUN
+  only, with that address (HI04: the client learns its own address).
 - The control protocol upgrades a request and stays open, quiet for up
-  to an hour. That Traefik's timeouts leave such a connection alone is
-  *(to prove: `ingress-headscale`)*.
+  to an hour. Traefik's read timeout leaves such a connection alone: it
+  counts until a request has arrived (HI05: 25 s of quiet with a
+  timeout of 5 s; an unfinished request is cut at 5 s).
 - The metrics stack (`specs/host-services.md` §9) comes later: Grafana
   behind a hostname, Prometheus and Alertmanager only if the owner
   asks. The `monitoring` service declares the export.
@@ -1534,7 +1536,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 1 | external-systems/pkgs: Traefik, the Traefik bouncer plugin's source and the CDN's ranges pinned; the Gateway API and Traefik CRDs as artifacts. CrowdSec and its firewall bouncer are nixpkgs' own. **Done** (pkgs #101) | none (pkgs checks) | |
 | 2 | The export interfaces `ingress` (with `dns`) and `ingress_backend`; the address entries `node` and a written address; the evaluation errors of §4.3 for an instance without a cluster. **Built.** An option comes with the step that gives it an effect: `floating:<name>` with step 12, the cluster's with step 8 | nix-unit `ingress` | An infra clan's records made from the export |
 | 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; middlewares from Nix (§7.7); logins and the dashboard (§7.8); HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
-| 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection | `ingress-headscale` | NAT traversal with the STUN port left on the backend |
+| 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection. **Built** | `headscale-ingress` | NAT traversal with the STUN port left on the backend |
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. Then the module leaves external-systems/modules | `mdmesh` | |
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin, the reload gap, sshd exempt | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol | `ingress-l4` | |

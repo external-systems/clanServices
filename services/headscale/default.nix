@@ -264,19 +264,10 @@ in {
     }: let
       viaIngress = settings.tls.mode == "ingress";
       wanted = settings.tls.ingress;
-      # The machines that front this server: those of the instance, or of
-      # every instance with the tag.
-      entryMachines = lib.optionals viaIngress (lib.unique (lib.concatLists (lib.mapAttrsToList (key: value: let
-        e = value.ingress or {};
-      in
-        lib.optional ((wanted.instance != null && (e.instance or "") == wanted.instance) || (wanted.tag != null && lib.elem wanted.tag (e.tags or [])))
-        (clanLib.parseScope key).machineName) (clanLib.selectExports (scope: scope.serviceName == "ingress") exports))));
-      otherEntries = builtins.filter (name: name != machine.name) entryMachines;
-      # where their requests come from
-      proxies = lib.unique (lib.concatMap (name:
-          builtins.filter (address: address != null) (lib.concatMap (value: [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
-            (lib.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports))))
-        otherEntries);
+      # The machines that front this server, and where they dial from.
+      entry = import ../ingress/consumer.nix {inherit clanLib lib;} {inherit exports machine wanted;};
+      otherEntries = lib.optionals viaIngress entry.others;
+      inherit (entry) proxies;
     in {
       exports = mkExports (lib.optionalAttrs viaIngress {
         ingress_backend.endpoints."headscale-${instanceName}" = {
