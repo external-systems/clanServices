@@ -1,7 +1,8 @@
 # headscale
 
 Self-hosted Tailscale: Headscale serving its own TLS (or behind the
-machine's nginx, `tls.mode = "nginx"`), and Tailscale clients. A client may be a subnet router into guard groups it
+machine's nginx, `tls.mode = "nginx"`, or an `ingress` instance,
+`tls.mode = "ingress"`), and Tailscale clients. A client may be a subnet router into guard groups it
 names (the fabric), so an admin reaches fabric-only services (Grafana,
 the kube API) from anywhere without SSH tunnels. Contract:
 `specs/headscale.md` (D102).
@@ -60,6 +61,26 @@ Headscale then listens on `127.0.0.1:8085` (`tls.backendPort`), nginx
 serves `serverUrl`'s host on 80 and 443 and any other virtual host the
 machine adds. STUN stays on 3478/udp, served by Headscale. The
 per-source limit on 443 (`connLimit`) then covers every site there.
+
+## Behind the `ingress` service (`ingress` mode)
+
+An `ingress` instance serves the hostname, on this machine or another:
+
+```nix
+roles.server.machines.s0.settings.tls = {
+  mode = "ingress";
+  ingress = {
+    instance = "front";              # or `tag`
+    # only when the entry is another machine: a proxy cannot carry STUN
+    stun.ipv4 = "203.0.113.10";      # s0's own public address
+  };
+};
+# only when the entry is another machine: opens 8085 for it, and nobody else
+inventory.instances.front.roles.backend.machines.s0 = {};
+```
+
+The hostname's DNS points at the entry machine; 3478/udp must reach
+`s0` itself.
 
 ## Keys
 

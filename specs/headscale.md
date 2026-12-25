@@ -32,9 +32,11 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `serverUrl` | (required) | The URL clients log in to, `https://<name>` |
-| `port` | `443` | Port clients connect to, both families: Headscale itself, or nginx (`nginx` mode, must be 443) |
-| `tls.mode` | `"letsencrypt"` | `letsencrypt` (§3), `files` or `nginx` (§3, D128) |
-| `tls.backendPort` | `8085` | `nginx`: Headscale's loopback port (plain HTTP) |
+| `port` | `443` | Port clients connect to, both families: Headscale itself, or the proxy (`nginx` and `ingress` modes, must be 443) |
+| `tls.mode` | `"letsencrypt"` | `letsencrypt` (§3), `files`, `nginx` (§3, D128) or `ingress` (§3, D212) |
+| `tls.backendPort` | `8085` | `nginx`, `ingress`: Headscale's plain HTTP port, on loopback unless an entry machine is another machine |
+| `tls.ingress.instance`, `tls.ingress.tag` | `null` | `ingress`: which instance fronts it; exactly one of the two |
+| `tls.ingress.stun.ipv4`, `.ipv6` | `null` | `ingress` on another machine: this machine's public address for STUN (D196) |
 | `tls.certFile`, `tls.keyFile` | `null` | `files`: certificate and key paths |
 | `baseDomain` | (required) | MagicDNS domain; must not contain the server's host name |
 | `nameservers` | Cloudflare's four | Resolvers handed to clients (when `overrideLocalDns`) |
@@ -74,7 +76,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `clanNetwork.user` | `null` (root) | SSH user of the clan CLI over the tailnet |
 | `clanNetwork.port` | `22` | SSH port of the clan CLI over the tailnet |
 
-## 3. TLS: Headscale serves it, or the machine's nginx
+## 3. TLS: Headscale serves it, the machine's nginx, or `ingress`
 
 - By default Headscale terminates TLS itself on `port`; no nginx, no Caddy.
 - `letsencrypt`: Headscale's built-in ACME client, challenge
@@ -98,6 +100,20 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
   own virtual hosts to the same nginx. The consumer accepts Let's
   Encrypt's terms and names an email (`security.acme`); both are
   asserted. `port` must stay 443. STUN stays on Headscale's UDP port.
+- `ingress` (D212): an instance of the `ingress` service holds the
+  hostname and its certificate, on this machine or another. The service
+  exports the endpoint `headscale-<instance>` and opens no port for it.
+  - The entry on this machine: Headscale on loopback, as with nginx.
+  - The entry on another machine: Headscale on every address, its port
+    opened for the entry machines only, by the `ingress` role `backend`
+    on this machine. Headscale believes `X-Forwarded-For` from their
+    `site` or fabric addresses; without a known address: an evaluation
+    error.
+  - STUN cannot pass a proxy (D196). With the entry on another machine
+    the relay map has two nodes: the relay on the hostname (through the
+    entry), and a node for STUN only with this machine's own address.
+  - `connLimit` does not count TCP here: every source is the entry
+    machine. The STUN limit stays.
 
 ## 4. Joining
 
@@ -181,7 +197,8 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 
 ## 7. Firewall
 
-- The server opens `port` (TCP), 80 in `nginx` mode, and, with DERP,
+- The server opens `port` (TCP; not in `ingress` mode), 80 in `nginx`
+  mode, and, with DERP,
   `stunPort` (UDP).
 - Per-source limits (`connLimit`, D124) drop a source's new TCP
   connections and STUN packets over the rate. nftables: an own table
@@ -236,6 +253,18 @@ one (no internet); the rest is the service's rendering:
 | HN04 | The embedded DERP relay answers through nginx |
 | HN05 | A second site on the same nginx answers on 443 |
 | HN06 | The per-source limit drops a source over the rate before nginx; another source and the joined session are not affected |
+
+`headscale-ingress` (`services/headscale/tests/vm/ingress.nix`), clauses
+D212 and D196: the entry on another machine than Headscale, with a read
+timeout of 5 s:
+
+| Id | Proves |
+| --- | --- |
+| HI01 | Headscale's plain port is closed to other machines (control: the entry machine) |
+| HI02 | A client joins through the entry machine and reaches the server over the tailnet, both families |
+| HI03 | The relay's traffic passes the entry machine |
+| HI04 | STUN answers with the client's own address |
+| HI05 | The control and relay connections outlive the read timeout; a request that never arrives is cut by it |
 
 The CI tag and the server's own join (D121) are proven by the `attic`
 suite (`specs/attic.md` §8: AT01 to AT04, AT10).

@@ -111,6 +111,10 @@
     "services/headscale/tests/vm/nginx.nix" = {
       "D128" = ["HN01" "HN02" "HN03" "HN04" "HN05" "HN06"];
     };
+    "services/headscale/tests/vm/ingress.nix" = {
+      "D196" = ["HI04"];
+      "D212" = ["HI01" "HI02" "HI03" "HI05"];
+    };
     "services/ingress/tests/vm/host.nix" = {
       "D208" = ["IG05" "IG06" "IG07" "IG08" "IG09" "IG10" "IG14" "IG15" "IG16" "IG17" "IG18" "IG19" "IG20" "IG21" "IG22" "IG23"];
       "D214" = ["IG24" "IG25" "IG26" "IG27" "IG28"];
