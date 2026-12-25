@@ -2,10 +2,10 @@
 
 The design of the `ingress` clan service (D182 to D214).
 
-- Status: steps 2 to 4 of the build plan (§15) are `built`: Traefik in
+- Status: steps 2 to 5 of the build plan (§15) are `built`: Traefik in
   front of host services with no cluster (nix-unit `ingress`, VM suite
-  `ingress-host`), Headscale as its first consumer
-  (`headscale-ingress`). The rest is `planned`. Parts were tried by hand on a
+  `ingress-host`), Headscale and MDMesh as its first consumers
+  (`headscale-ingress`, `mdmesh`). The rest is `planned`. Parts were tried by hand on a
   real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
@@ -911,18 +911,18 @@ these fields, answered 200 through the instance.
 
 ### 7.6 MDMesh, the second consumer
 
-MDMesh is an Android device manager made of containers. Its NixOS
-module in external-systems/modules becomes a clan service `mdmesh`
-here (D212). No machine runs the module, so nothing migrates; it is
-removed from there once the service exists. The service keeps the
-module's scope: for tests and demos, with no backup of its data.
+MDMesh is an Android device manager made of containers. **Built**: the
+clan service `mdmesh` (`specs/mdmesh.md`, D212, VM suite `mdmesh`). It
+replaces the NixOS module in external-systems/modules, which no machine
+ran, and keeps its scope: for tests and demos, with no backup of its
+data.
 
 | What it needs | Today, behind nginx | Behind `ingress` |
 | --- | --- | --- |
 | The site | a proxy to the published loopback port | an endpoint with `path = "/"` |
 | Files it serves beside the app (`/apks/`) | nginx serves a directory | a small static server of the service's own on loopback, and a second endpoint with `path = "/apks/"`: Traefik serves no files |
-| Uploads of up to 500 MB | a body limit of 600 MB, no buffering | `readTimeout` on the endpoint *(to prove: a slow upload longer than 60 s, with a control)* |
-| A socket that is idle up to an hour | read and send timeouts of an hour | as Headscale's (§7.5) *(to prove)* |
+| Uploads of up to 500 MB | a body limit of 600 MB, no buffering | `readTimeout` on the endpoint. Shown: a slow upload of 71 s arrives (`mdmesh`, MD09) |
+| A socket that is idle up to an hour | read and send timeouts of an hour | as Headscale's (§7.5). Shown for a socket quiet over a minute (`mdmesh`, MD10); an hour is not tested |
 | The client's address | it trusts its own host only | the entry machines' addresses when they are other machines |
 
 ### 7.7 Middlewares
@@ -1537,7 +1537,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 2 | The export interfaces `ingress` (with `dns`) and `ingress_backend`; the address entries `node` and a written address; the evaluation errors of §4.3 for an instance without a cluster. **Built.** An option comes with the step that gives it an effect: `floating:<name>` with step 12, the cluster's with step 8 | nix-unit `ingress` | An infra clan's records made from the export |
 | 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; middlewares from Nix (§7.7); logins and the dashboard (§7.8); HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
 | 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection. **Built** | `headscale-ingress` | NAT traversal with the STUN port left on the backend |
-| 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. Then the module leaves external-systems/modules | `mdmesh` | |
+| 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. **Built.** Then the module leaves external-systems/modules | `mdmesh` | |
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin, the reload gap, sshd exempt | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |

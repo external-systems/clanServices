@@ -256,13 +256,15 @@ in {
     with subtest("a restart keeps the data, a reset does not"):
         server.succeed("systemctl restart podman-mdmesh-server.service")
         server.wait_until_succeeds("journalctl -u mdmesh-seed.service | grep 'database already seeded' >/dev/null", timeout=240)
-        devices = sql("SELECT count(*) FROM devices")
-        fact("MD11 a restart keeps the enrolled device and does not seed again", devices == "1", devices)
+        # upstream's seed has an example device: count the enrolled one
+        mine = f"SELECT count(*) FROM devices WHERE number = '{name}'"
+        kept = sql(mine)
+        fact("MD11 a restart keeps the enrolled device and does not seed again", kept == "1", f"{name}: {kept}")
         server.fail("mdmesh-reset")
         server.succeed("mdmesh-reset --yes >&2", timeout=420)
         client.wait_until_succeeds(f"curl -sf --max-time 5 {SITE}/healthz | grep -x ok >/dev/null", timeout=120)
         again = login("admin", PASSWORD, "")
-        fact("MD12 a reset starts over with the same first password", sql("SELECT count(*) FROM devices") == "0" and '"status":"OK"' in again, again[:120])
+        fact("MD12 a reset starts over with the same first password", sql(mine) == "0" and '"status":"OK"' in again, again[:120])
 
     hostile_finish()
     print("MDMESH_OK")
