@@ -90,9 +90,11 @@ in {
         // lib.optionalAttrs (metrics != null) {
           metrics.address = "${lib.optionalString (!metrics.elsewhere) "127.0.0.1"}:${toString ownPorts.metrics}";
         }
-        // lib.mapAttrs (name: point: {
-          address = ":${toString ownPorts.${name}}/${point.protocol}";
-        })
+        // lib.mapAttrs (name: point:
+          {
+            address = ":${toString ownPorts.${name}}/${point.protocol}";
+          }
+          // lib.optionalAttrs (point.protocol == "udp") {udp.timeout = "${toString point.idle}s";})
         entryPoints;
       # No call home.
       global = {
@@ -152,7 +154,30 @@ in {
     always ? [],
   }: let
     id = "backend-${name}";
-    tcpService.loadBalancer.servers = map (s: {address = hostPort s.address s.port;}) servers;
+    service.loadBalancer.servers = map (s: {address = hostPort s.address s.port;}) servers;
+    # Every change of the configuration, also each try for a certificate
+    # over port 443, starts the checks over with all servers up. The
+    # first check comes after one interval.
+    checked = {
+      interval = "2s";
+      timeout = "3s";
+    };
+    # A TCP router with its service.
+    tcp = routers: let
+      proxied = endpoint.proxyProtocol != null;
+    in {
+      tcp =
+        {
+          inherit routers;
+          services.${id}.loadBalancer =
+            service.loadBalancer
+            // lib.optionalAttrs proxied {serversTransport = id;}
+            # With a choice, a dead server gets no connection. The check
+            # connects and says nothing. Alone, a check gains nothing.
+            // lib.optionalAttrs (builtins.length servers > 1) {healthCheck = checked;};
+        }
+        // lib.optionalAttrs proxied {serversTransports.${id}.proxyProtocol.version = endpoint.proxyProtocol;};
+    };
     http = {
       routers = lib.listToAttrs (lib.imap0 (i: hostname:
           lib.nameValuePair "${id}-${toString i}" ({
@@ -171,11 +196,7 @@ in {
         // lib.optionalAttrs (endpoint.healthPath != null) {
           healthCheck = {
             path = endpoint.healthPath;
-            # Every change of the configuration, also each try for a
-            # certificate over port 443, starts the checks over with all
-            # servers up. The first check comes after one interval.
-            interval = "2s";
-            timeout = "3s";
+            inherit (checked) interval timeout;
           };
         }
         # The backend's certificate is checked, for the site's name.
@@ -189,34 +210,28 @@ in {
           entryPoints = [endpoint.entryPoint];
           service = id;
         };
-        services.${id} = tcpService;
+        services.${id} = service;
       };
     }
     else if endpoint.protocol == "tcp"
-    then {
-      tcp = {
-        routers.${id} = {
+    then
+      tcp {
+        ${id} = {
           entryPoints = [endpoint.entryPoint];
           rule = "HostSNI(`*`)";
           service = id;
         };
-        services.${id} = tcpService;
-      };
-    }
+      }
     else if endpoint.tls == "passthrough"
-    then {
-      tcp = {
-        routers = lib.listToAttrs (lib.imap0 (i: hostname:
-            lib.nameValuePair "${id}-${toString i}" {
-              entryPoints = ["websecure"];
-              rule = sniRule hostname;
-              service = id;
-              tls.passthrough = true;
-            })
-          endpoint.hostnames);
-        services.${id} = tcpService;
-      };
-    }
+    then
+      tcp (lib.listToAttrs (lib.imap0 (i: hostname:
+          lib.nameValuePair "${id}-${toString i}" {
+            entryPoints = ["websecure"];
+            rule = sniRule hostname;
+            service = id;
+            tls.passthrough = true;
+          })
+        endpoint.hostnames))
     else {
       http =
         http

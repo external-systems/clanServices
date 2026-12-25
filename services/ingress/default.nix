@@ -109,6 +109,11 @@ in {
               default = null;
               description = "The instance's addresses this entry point listens on, written as in `addresses`. Null: all. Two entry points may have one port on different addresses (specs/ingress.md §8).";
             };
+            idle = mkOption {
+              type = types.ints.positive;
+              default = 30;
+              description = "UDP: seconds without a packet from either side after which a client's session ends. A later packet of the server is lost; one of the client opens a new session, from another port to the server. Traefik's own default is 3.";
+            };
           };
         });
         default = {};
@@ -471,6 +476,7 @@ in {
           ++ lib.optional (!isLayer4 e && e.entryPoint != null) "${where e} speaks ${e.protocol}: `entryPoint` is for tcp and udp"
           ++ lib.optional (isLayer4 e && e.entryPoint != null && !(settings.entryPoints ? ${e.entryPoint})) "${where e} wants the entry point '${e.entryPoint}', which the instance does not declare"
           ++ lib.optional (isLayer4 e && settings.entryPoints ? ${toString e.entryPoint} && settings.entryPoints.${e.entryPoint}.protocol != e.protocol) "${where e} speaks ${e.protocol}, and the entry point '${e.entryPoint}' is ${settings.entryPoints.${e.entryPoint}.protocol}"
+          ++ lib.optional (e.proxyProtocol != null && e.protocol != "tcp" && e.tls != "passthrough") "${where e} sets `proxyProtocol`, which is for `tcp` and TLS passthrough: an HTTP service gets the client's address in a header, and Traefik has no such thing for udp"
           ++ lib.optional (e.tls == "passthrough" && (e.path != "/" || isLayer4 e)) "${where e}: with TLS passthrough Traefik sees the hostname only, so it takes no path and needs an HTTP protocol"
           ++ lib.optional (e.readTimeout != null && settings.limits.timeouts.read != 0 && e.readTimeout > settings.limits.timeouts.read) "${where e} needs ${toString e.readTimeout} s for a request, the instance allows ${toString settings.limits.timeouts.read}: raise `limits.timeouts.read` (for every site of the instance), or give it an instance of its own"
           ++ lib.optional (builtins.match "[A-Za-z0-9_-]+" e.name == null) "${where e}: a name has letters, digits, '-' and '_' only"

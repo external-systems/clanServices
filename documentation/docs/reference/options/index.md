@@ -17,8 +17,8 @@ declarations themselves, so they always match the code.
 | [headscale](headscale.md) | [`client`](headscale.md#role-client) | 15 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
 | [headscale](headscale.md) | [`server`](headscale.md#role-server) | 33 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
 | [host-tuning](host-tuning.md) | [`default`](host-tuning.md#role-default) | 18 | Host networking tuning per machine: congestion control, buffers, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath |
-| [ingress](ingress.md) | [`backend`](ingress.md#role-backend) | 14 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
-| [ingress](ingress.md) | [`entry`](ingress.md#role-entry) | 39 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
+| [ingress](ingress.md) | [`backend`](ingress.md#role-backend) | 15 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
+| [ingress](ingress.md) | [`entry`](ingress.md#role-entry) | 40 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
 | [k3s](k3s.md) | [`agent`](k3s.md#role-agent) | 69 | Thin k3s Kubernetes cluster on lib/kube-cluster |
 | [k3s](k3s.md) | [`server`](k3s.md#role-server) | 69 | Thin k3s Kubernetes cluster on lib/kube-cluster |
 | [mdmesh](mdmesh.md) | [`server`](mdmesh.md#role-server) | 10 | MDMesh, an Android device manager, for tests and demos: upstream's containers behind an `ingress` instance, no backups |

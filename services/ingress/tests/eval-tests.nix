@@ -516,6 +516,7 @@ in {
               protocol = "http";
               tls = "terminate";
               healthPath = null;
+              proxyProtocol = null;
               middlewares = [];
             };
           })
@@ -669,6 +670,35 @@ in {
         protocol = "tcp";
         hostnames = [];
         entryPoint = "db";
+      };
+    });
+  test_proxyProtocolOnHttp = fires "sets `proxyProtocol`" (base
+    // {
+      app = server "gate" {proxyProtocol = 2;};
+    });
+  test_proxyProtocolOnUdp = fires "sets `proxyProtocol`" (base
+    // {
+      front = front {
+        entryPoints.db = {
+          port = 5432;
+          protocol = "udp";
+        };
+      } ["gate"];
+      app = server "gate" {
+        protocol = "udp";
+        hostnames = [];
+        entryPoint = "db";
+        proxyProtocol = 2;
+      };
+    });
+  test_proxyProtocolOnTcp = clean (base
+    // {
+      front = front {entryPoints.db.port = 5432;} ["gate"];
+      app = server "gate" {
+        protocol = "tcp";
+        hostnames = [];
+        entryPoint = "db";
+        proxyProtocol = 2;
       };
     });
   test_layer4WrongProtocol = fires "is tcp" (base

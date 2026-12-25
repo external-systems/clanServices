@@ -46,5 +46,7 @@ in {
     ingress-instances = suite ./tests/vm/instances.nix;
     # and CrowdSec over two entry machines, its Local API on a third
     ingress-crowdsec = suite ./tests/vm/crowdsec.nix;
+    # Step 7: TCP and UDP
+    ingress-l4 = suite ./tests/vm/l4.nix;
   };
 }

@@ -20,6 +20,7 @@ Roles: `backend`, `entry`.
 | `endpoints.<name>.path` | `string matching the pattern /.*` | `"/"` | A path prefix of the site. Endpoints share a hostname when their paths differ; the longest wins. |
 | `endpoints.<name>.port` | integer between 0 and 65535 (both inclusive) | `0` | Where the service listens. 0 is unset: an evaluation error of the instance. |
 | `endpoints.<name>.protocol` | one of "http", "https", "h2c", "tcp", "udp" | `"http"` | How Traefik speaks to the service. |
+| `endpoints.<name>.proxyProtocol` | null or one of 1, 2 | `null` | Tell the service the client's address with the PROXY protocol, in this version. For `tcp` and `tls = "passthrough"`, where the service else sees the entry machine as the sender. The service must expect it, from the entry machines only. |
 | `endpoints.<name>.readTimeout` | `null or (positive integer, meaning >0)` | `null` | Seconds a whole request may take to arrive (a large upload). Longer than the instance's `limits.timeouts.read` is an evaluation error: Traefik has this limit per entry point, not per site. |
 | `endpoints.<name>.tag` | null or string | `null` | A tag an `ingress` instance carries, instead of its name. |
 | `endpoints.<name>.tls` | one of "terminate", "passthrough" | `"terminate"` | `passthrough`: the service holds its own certificate and is found by its hostname in the TLS handshake. |
@@ -50,6 +51,7 @@ Roles: `backend`, `entry`.
 | `dns.zones.<name>.proxied` | boolean | `false` | The records go through the DNS provider's proxy. |
 | `entryPoints` | attribute set of (submodule) | `{ }` | Layer-4 entry points beside HTTP (80) and HTTPS (443), which every instance has. |
 | `entryPoints.<name>.addresses` | null or (list of string) | `null` | The instance's addresses this entry point listens on, written as in `addresses`. Null: all. Two entry points may have one port on different addresses (specs/ingress.md §8). |
+| `entryPoints.<name>.idle` | `positive integer, meaning >0` | `30` | UDP: seconds without a packet from either side after which a client's session ends. A later packet of the server is lost; one of the client opens a new session, from another port to the server. Traefik's own default is 3. |
 | `entryPoints.<name>.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | **required** | The public port. |
 | `entryPoints.<name>.protocol` | one of "tcp", "udp" | `"tcp"` | The port's protocol. |
 | `limits.rate` | null or (submodule) | `null` | What one client may ask of all HTTP sites of the instance together; more is answered with 429. A client is an IPv4 address or an IPv6 /64, the packet's source. Null: no limit. Passthrough and layer 4 are not counted. |
