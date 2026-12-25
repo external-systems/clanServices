@@ -2,11 +2,11 @@
 
 The design of the `ingress` clan service (D182 to D214).
 
-- Status: steps 2 to 6 of the build plan (§15) are `built`: Traefik in
+- Status: steps 2 to 7 of the build plan (§15) are `built`: Traefik in
   front of host services with no cluster (nix-unit `ingress`, VM suite
   `ingress-host`), Headscale and MDMesh as its first consumers
   (`headscale-ingress`, `mdmesh`), several instances and CrowdSec
-  (`ingress-instances`, `ingress-crowdsec`). The rest is `planned`. Parts were tried by
+  (`ingress-instances`, `ingress-crowdsec`), and layer 4 (`ingress-l4`). The rest is `planned`. Parts were tried by
   hand on a real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
@@ -255,7 +255,7 @@ which a machine may override.
 | `scope.namespaces` | `[]` | The namespaces the instance reads. With `"cluster"`: the namespaces whose Secrets it may read, and where its Gateways live (§6.2) |
 | `addresses.ipv4` | `[]` | A list of entries (§5.1): `"node"`, `"floating:<name>"`, or an address |
 | `addresses.ipv6` | `[]` | The same, or one prefix (a routed /64) |
-| `entryPoints.<name>` | `web` 80, `websecure` 443 with HTTP/3 | `{ port; protocol = "tcp" or "udp"; http3 = false; addresses = null; }`. The declared list of §3: a deploy and a restart to add one. `port` is the public port; Traefik listens on a port of the instance's own (§5.2). `addresses` (`null`: all of the instance's) binds the listener to some of them, so two listeners may have one public port (§8) |
+| `entryPoints.<name>` | `web` 80, `websecure` 443 with HTTP/3 | `{ port; protocol = "tcp" or "udp"; http3 = false; addresses = null; idle = 30; }`. The declared list of §3: a deploy and a restart to add one. `port` is the public port; Traefik listens on a port of the instance's own (§5.2). `addresses` (`null`: all of the instance's) binds the listener to some of them, so two listeners may have one public port (§8) |
 | `providers.gateway.enable` | `true` | Gateway API: HTTPRoute, GRPCRoute, TLSRoute, TCPRoute |
 | `providers.gateway.gatewayClass` | `"ingress-<instance>"` | The GatewayClass the instance serves |
 | `providers.ingress.enable` | `false` | Kubernetes Ingress |
@@ -530,7 +530,7 @@ middleware secrets are credentials (`LoadCredential`).
 | Dynamic configuration | The cluster's objects (run time) and one directory of files (§7). A deploy that adds a site or a middleware changes the files and reloads the unit (`SIGHUP`): the same process, no connection drops (suite `ingress-host`, IG22) |
 | Load balancing | Straight to pod addresses (`nativeLBByDefault` false): Traefik balances, no second hop through a Service address |
 | TLS termination | Certificates from Secrets (§6.4) or from files. TLS 1.2 at least, and `sniStrict`: a name the instance does not serve gets no certificate and no answer |
-| TLS passthrough | A Gateway API TLSRoute or an IngressRouteTCP with `tls.passthrough`, routed by SNI. On one entry point an HTTPS name wins over a passthrough name, and since Traefik 3.8.0 a wildcard HTTPS listener claims every name under it. So where an instance serves passthrough, its HTTPS listeners name exact hostnames; they may share one wildcard certificate (D206). Shown through a Gateway on 3.8.3 (§12.5) *(to prove in a suite: `ingress-l4`)* |
+| TLS passthrough | A Gateway API TLSRoute or an IngressRouteTCP with `tls.passthrough`, routed by SNI. On one entry point an HTTPS name wins over a passthrough name, and since Traefik 3.8.0 a wildcard HTTPS listener claims every name under it. So where an instance serves passthrough, its HTTPS listeners name exact hostnames; they may share one wildcard certificate (D206). Shown through a Gateway on 3.8.3 (§12.5). Host sites are free of this: their wildcard is a `HostRegexp`, which claims no name, and a name under it is passed through (`ingress-l4`, IL16) |
 | Forwarded headers | Believed only from `trustedProxies` (`forwardedHeaders.trustedIPs` on each entry point); never the insecure mode. For a CDN instance: the CDN's pinned ranges (D194). Round 2: a forwarded-for header from the trusted range was kept; a forged one from outside was overwritten |
 | HTTP/3 | Per entry point; it takes the same UDP port. Only routers with TLS. It survives the port redirect (round 2, §5.2) |
 | Layer 4 | TCP and UDP entry points from the declared list. TCP rules know SNI, the client's address and ALPN, never the destination address; UDP has no rule at all. So one UDP entry point, or one TCP entry point without TLS, leads to one backend service, which may have many servers (§8) |
@@ -1009,8 +1009,9 @@ and nftables redirects to it, as it does for HTTP (§5.2):
 - One instance is enough. One /64 holds as many addresses as anyone
   needs. On IPv4 each needs a paid address, or another port.
 - Shown for HTTP on two instances (§12.3). For TCP and UDP listeners of
-  ONE instance it is *(to prove: `ingress-l4`, two listeners on one
-  port number, TCP and UDP, with the reply's source address checked)*.
+  ONE instance: four listeners on one port number, TCP and UDP on two
+  addresses of each family, each answered from the address the client
+  asked (`ingress-l4`, IL01 and IL02).
 - TCP with TLS needs none of this: many names share one address and
   port by SNI.
 
@@ -1023,7 +1024,14 @@ and nftables redirects to it, as it does for HTTP (§5.2):
   for UDP, because Traefik supports no UDPRoute (§13).
 - The backend sees the entry machine as the sender. A TCP backend that
   speaks the PROXY protocol may be told the client's address
-  *(to prove: `ingress-l4`)*.
+  (`proxyProtocol`, version 1 or 2; IL06). It must believe the entry
+  machines only: a header the client sends itself is payload (IL08).
+- TCP with more than one server: Traefik connects to each every 2 s,
+  and a dead one gets nothing. Without the check it got half of the
+  connections, and they failed (IL12). Traefik has no check for UDP.
+- A UDP session ends after a time of silence: 30 s here (`idle`), 3 s
+  in Traefik. A server that answers later is not heard (IL03, IL04).
+  The read limit of HTTP does not cut a quiet TCP connection (IL05).
 
 ### 8.3 When a second instance
 
@@ -1550,7 +1558,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection. **Built** | `headscale-ingress` | NAT traversal with the STUN port left on the backend |
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. **Built.** Then the module leaves external-systems/modules | `mdmesh` | |
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection, a ban on every path, the shared Local API over two machines and while it is away, a firewall reload, sshd exempt. **Built.** A ban by the plugin comes with step 10 | `ingress-instances`, `ingress-crowdsec` | |
-| 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol | `ingress-l4` | |
+| 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol. **Built** | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |
 | 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |
 | 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |

@@ -65,6 +65,11 @@ in {
       default = null;
       description = "A tag an `ingress` instance carries, instead of its name.";
     };
+    proxyProtocol = mkOption {
+      type = types.nullOr (types.enum [1 2]);
+      default = null;
+      description = "Tell the service the client's address with the PROXY protocol, in this version. For `tcp` and `tls = \"passthrough\"`, where the service else sees the entry machine as the sender. The service must expect it, from the entry machines only.";
+    };
     entryPoint = mkOption {
       type = types.nullOr types.str;
       default = null;

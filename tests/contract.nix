@@ -129,6 +129,10 @@
       "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];
       "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
     };
+    "services/ingress/tests/vm/l4.nix" = {
+      "D206" = ["IL09" "IL10" "IL16"];
+      "D209" = ["IL01" "IL02" "IL03" "IL04" "IL05" "IL06" "IL07" "IL08" "IL11" "IL12" "IL13" "IL14" "IL15"];
+    };
     "services/ingress/tests/vm/instances.nix" = {
       "D203" = ["II01" "II02" "II03" "II04" "II05" "II06" "II07" "II08" "II09" "II10" "II11"];
     };

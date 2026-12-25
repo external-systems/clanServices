@@ -6,8 +6,7 @@ design: `specs/ingress.md` (D182 to D214).
 
 **In development.** Host services work, with no cluster (step 3 of the
 build plan, `specs/ingress.md` §15), also several instances on one
-machine, and CrowdSec. Layer 4 beyond plain ports and clusters are later
-steps.
+machine, CrowdSec, TCP and UDP. Clusters are later steps.
 
 ## Roles
 
@@ -106,6 +105,42 @@ The password is generated and never deployed; the machine gets its hash:
 ```
 clan vars get gate ingress-front-login-admin/password
 ```
+
+## TCP and UDP
+
+An entry point is a public port of the instance. A backend takes it
+whole:
+
+```nix
+roles.entry.machines.gate.settings.entryPoints = {
+  postgres.port = 5432;
+  game = {
+    port = 27015;
+    protocol = "udp";
+    addresses = ["2001:db8::a"]; # null: every address of the instance
+  };
+};
+roles.backend.machines.db.settings.endpoints.postgres = {
+  port = 5432;
+  protocol = "tcp";
+  entryPoint = "postgres";
+};
+```
+
+- One port number may be several entry points: TCP and UDP, and each on
+  its own address.
+- A new entry point restarts the instance's Traefik, some 3 s dark.
+  Where that matters, give layer 4 an instance of its own.
+- TLS that the service ends itself needs no entry point:
+  `tls = "passthrough"` with its hostnames shares port 443.
+- The service sees the entry machine as the sender. `proxyProtocol = 2`
+  tells it the client's address, if it speaks the PROXY protocol. It
+  must take that from the entry machines only. UDP has no such thing.
+- Several machines with one endpoint share the connections. For TCP a
+  dead one is left out after some 2 s. Traefik has no such check for
+  UDP: its share of new sessions is lost until it is back.
+- A UDP session ends after `idle` seconds of silence (30). Raise it for
+  a protocol with longer pauses.
 
 ## CrowdSec
 
