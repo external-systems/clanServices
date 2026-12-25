@@ -20,6 +20,8 @@
   rulesFor,
   # name -> {ipv4, ipv6}: the range sets org-pkgs pins
   ipSets,
+  # system -> CrowdSec's plugin for Traefik
+  pluginFor,
   ...
 }: {
   directory,
@@ -44,7 +46,22 @@
   identity = import ../../lib/ingress-identity.nix;
   # nftables' anonymous set
   set = list: "{ ${lib.concatMapStringsSep ", " toString list} }";
+  # `set:<name>` beside addresses and networks
+  setOf = lib.removePrefix "set:";
+  isSet = lib.hasPrefix "set:";
+  isSource = s:
+    if isSet s
+    then ipSets ? ${setOf s}
+    else ip.isLiteral s || ip.isCidr s;
+  ranges = list:
+    lib.unique (lib.concatMap (s:
+      if isSet s
+      then ipSets.${setOf s}.ipv4 ++ ipSets.${setOf s}.ipv6
+      else [s]) (builtins.filter isSource list));
   isLayer4 = endpoint: lib.elem endpoint.protocol ["tcp" "udp"];
+
+  # The key of an instance's plugin at the Local API: held by both.
+  pluginGenerator = machineName: instance: "ingress-crowdsec-plugin-${machineName}-${instance}";
 
   # The machine's own address in one family: the one on the link with
   # the default route, as netif exports it. null: none, or by DHCP.
@@ -211,6 +228,12 @@ in {
         default = [];
         example = ["set:cloudflare"];
         description = "Who may reach the instance's public addresses, on every entry point: addresses, networks, or `set:<name>`, a range set pinned in external-systems/pkgs (${lib.concatMapStringsSep ", " (name: "`${name}`") (builtins.attrNames ipSets)}). Checked in the firewall. A family with no entry here is closed. Empty: anyone.";
+      };
+      trustedProxies = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["set:cloudflare"];
+        description = "The proxies in front of the instance, written as in `sources`, whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: the client is the last address in it, for the access log, bans, `limits.rate` and `dashboard.sources`. One proxy in a row, which appends the client's address, as a CDN does. Every other forwarded header is dropped. Empty: nobody's.";
       };
       clientAuth = {
         mode = mkOption {
@@ -389,11 +412,16 @@ in {
           example = "entry-0";
           description = "The machine that holds the shared Local API: a ban on one entry machine is a ban on all that name it. Any machine with a role in this instance. Null: each machine its own. While it is away the others keep their bans and learn no new one.";
         };
+        remediation = mkOption {
+          type = types.enum ["firewall" "plugin"];
+          default = "firewall";
+          description = "Where a ban acts. `firewall`: every packet of the client is dropped. `plugin`: Traefik answers 403 on every HTTPS site of the instance, by the address `trustedProxies` report; needed behind a CDN, whose addresses are all the firewall sees. While the Local API is away the plugin keeps its bans and serves everybody else.";
+        };
         never = mkOption {
           type = types.listOf types.str;
           default = [];
           example = ["198.51.100.0/24"];
-          description = "Addresses and networks that are never banned. The entry machines' own are always in it.";
+          description = "Addresses and networks that are never banned. The entry machines' own and `trustedProxies` are always in it.";
         };
       };
       limits = {
@@ -487,17 +515,20 @@ in {
 
       # --- who may come in
       restricted = settings.sources != [];
-      setOf = lib.removePrefix "set:";
-      isSet = lib.hasPrefix "set:";
-      isSource = s:
-        if isSet s
-        then ipSets ? ${setOf s}
-        else ip.isLiteral s || ip.isCidr s;
-      ranges = list:
-        lib.unique (lib.concatMap (s:
-          if isSet s
-          then ipSets.${setOf s}.ipv4 ++ ipSets.${setOf s}.ipv6
-          else [s]) (builtins.filter isSource list));
+      proxies = ranges settings.trustedProxies;
+      proxied = proxies != [];
+      plugin = settings.crowdsec.enable && settings.crowdsec.remediation == "plugin";
+      lapi =
+        if settings.crowdsec.localApi == null
+        then machine.name
+        else settings.crowdsec.localApi;
+      lapiHost =
+        if lapi == machine.name
+        then "127.0.0.1"
+        else transportAddress exports lapi;
+      pluginKey = pluginGenerator machine.name instanceName;
+      # ahead of every router's own middlewares, whoever wrote the router
+      atEntryPoint = lib.optional plugin "instance-bans" ++ lib.optional proxied "instance-headers" ++ lib.optionals hasCluster rated;
       mutual = settings.clientAuth.mode == "require";
       clientCa = toString settings.clientAuth.ca;
 
@@ -654,6 +685,11 @@ in {
           if isSet s
           then "`sources` names the range set '${setOf s}', which external-systems/pkgs does not pin: it has ${quoted (builtins.attrNames ipSets)}"
           else "`sources`: '${s}' is no address, no network and no `set:<name>`") (builtins.filter (s: !isSource s) settings.sources)
+        ++ map (s: "`trustedProxies`: '${s}' is no address, no network and no pinned `set:<name>`") (builtins.filter (s: !isSource s) settings.trustedProxies)
+        ++ lib.optional (lib.any (lib.hasSuffix "/0") settings.trustedProxies) "`trustedProxies` holds a network of everybody: any client could then name its own address"
+        ++ lib.optional (restricted && lib.subtractLists (ranges settings.sources) proxies != []) "`trustedProxies` holds ${quoted (lib.take 3 (lib.subtractLists (ranges settings.sources) proxies))}, which `sources` does not: it could never connect"
+        ++ lib.optional (proxies != [] && settings.crowdsec.enable && !plugin) "`trustedProxies` with `crowdsec.remediation = \"firewall\"`: the firewall sees the proxy only, and no ban would act: use \"plugin\""
+        ++ lib.optional (plugin && lapiHost == null) "no address of '${lapi}', which runs CrowdSec's Local API, is known: put both machines in a `site`"
         ++ lib.optional (mutual && !lib.hasInfix "-----BEGIN CERTIFICATE-----" clientCa) "`clientAuth.mode = \"require\"` needs `clientAuth.ca`, CA certificates as PEM text"
         ++ lib.optional (!mutual && settings.clientAuth.ca != null) "`clientAuth.ca` has no effect with `clientAuth.mode = \"off\"`"
         ++ lib.optionals mutual (
@@ -728,7 +764,7 @@ in {
           ++ lib.optional (e.machine != machine.name && e.address == null && transportAddress exports e.machine == null) "${where e} is on another machine and has no address this one can dial: set its `address`, or put both machines in a `site`")
         mine
         ++ map (name: "`${name}` is a middleware of the service itself: take another name")
-        (builtins.filter (name: middlewares ? ${name}) ["instance-rate" "dashboard-limit" "dashboard-sources" "acme-retry"])
+        (builtins.filter (name: middlewares ? ${name}) ["instance-rate" "instance-bans" "instance-headers" "dashboard-limit" "dashboard-sources" "acme-retry"])
         ++ map (name: "`${name}` is a middleware and a login: one name is one middleware")
         (lib.intersectLists (builtins.attrNames settings.middlewares) (builtins.attrNames logins))
         ++ lib.optionals dashboard.enable (
@@ -799,13 +835,22 @@ in {
         // lib.optionalAttrs (middlewares != {}) {
           "middlewares.yaml" = {http = {inherit middlewares;};};
         }
-        // lib.optionalAttrs (rated != []) {
-          "instance.yaml" = {http.middlewares.instance-rate.rateLimit = traefik.rateLimit settings.limits.rate;};
+        // lib.optionalAttrs (rated != [] || atEntryPoint != []) {
+          "instance.yaml".http.middlewares =
+            lib.optionalAttrs (rated != []) {instance-rate.rateLimit = traefik.rateLimit proxied settings.limits.rate;}
+            // lib.optionalAttrs proxied {instance-headers = traefik.forwardedOnly;}
+            // lib.optionalAttrs plugin {
+              instance-bans = traefik.bans {
+                inherit proxies;
+                host = lapiHost;
+                keyFile = "${credentialsDir}/crowdsec-key";
+              };
+            };
         }
         // lib.optionalAttrs (dashboardNames != []) {
           "dashboard.yaml" = traefik.dashboard {
             inherit (dashboard) hostname login sources;
-            inherit always;
+            inherit always proxied;
             tls = tlsOf dashboard.hostname;
           };
         }
@@ -933,6 +978,7 @@ in {
         # A middleware nobody uses, different every time.
         writeRetry = ''printf '{"http":{"middlewares":{"acme-retry":{"headers":{"customRequestHeaders":{"X-Unused":"%s"}}}}}}' "$(date +%s%N)" > /run/${unit}/retry.yaml'';
         dnsToken = settings.acme != null && settings.acme.challenge == "dns";
+        pluginPackage = pluginFor pkgs.stdenv.hostPlatform.system;
         # A var that changes is read at the next start only.
         restarted.restartUnits = ["${unit}.service"];
       in {
@@ -1174,7 +1220,12 @@ in {
                     dashboard = dashboard.enable;
                     http3 = settings.http3.enable;
                     configDir = "/etc/ingress/${instanceName}";
-                    first = lib.optionals hasCluster rated;
+                    first = atEntryPoint;
+                    inherit proxies;
+                    plugin =
+                      if plugin
+                      then pluginPackage.moduleName
+                      else null;
                     kubernetes = let
                       access = {
                         endpoint = "https://127.0.0.1:${toString ownPorts.api}";
@@ -1237,6 +1288,7 @@ in {
                     ])
                     varCertificates
                     ++ lib.optional hasCluster "cluster-token:${generators.${identity.generatorName instanceName}.files.token.path}"
+                    ++ lib.optional plugin "crowdsec-key:${generators.${pluginKey}.files.key.path}"
                     ++ map (name: "${name}:${generators."${unit}-middleware-${name}".files.value.path}") settings.middlewareSecrets
                     ++ map (name: "login-${name}:${generators.${loginGenerator name}.files.users.path}") (builtins.attrNames logins);
                   # No capability: every port is above 1024.
@@ -1261,6 +1313,8 @@ in {
                   RestrictSUIDSGID = true;
                   SystemCallArchitectures = "native";
                 }
+                # Traefik reads a local plugin from its working directory.
+                // lib.optionalAttrs plugin {WorkingDirectory = pluginPackage;}
                 // lib.optionalAttrs dnsToken {EnvironmentFile = generators."${unit}-dns".files.environment.path;};
             };
           };
@@ -1418,6 +1472,17 @@ in {
       api = apiOf machine.name;
       entryMachines = lib.unique (lib.concatMap (i: builtins.attrNames (i.roles.entry.machines or {})) (builtins.attrValues instances));
       clients = builtins.filter (name: apiOf name == machine.name && lib.any (c: c.enable) (crowdsecOf name)) entryMachines;
+      # A bouncer's key holds its place in the stream of decisions, so each
+      # Traefik with the plugin has its own.
+      plugins = lib.concatMap (name:
+        map (instance: {
+          machine = name;
+          inherit instance;
+        }) (builtins.attrNames (lib.filterAttrs (_: i: let
+            c = i.roles.entry.machines.${name}.settings.crowdsec;
+          in
+            (i.roles.entry.machines or {}) ? ${name} && c.enable && c.remediation == "plugin")
+          instances)));
       strangers = builtins.attrNames (lib.filterAttrs (_: i: let
           named = (settingsOf i).crowdsec.localApi;
         in
@@ -1425,7 +1490,8 @@ in {
         entries);
     in {
       imports = lib.optional (protected || clients != []) (import ./crowdsec.nix {
-        inherit api clients rulesFor;
+        inherit api clients rulesFor pluginGenerator;
+        plugins = plugins (lib.unique (clients ++ [machine.name]));
         machine = machine.name;
         apiAddress = transportAddress exports api;
         clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
@@ -1441,6 +1507,7 @@ in {
             else c) (
           lib.concatMap (transportAddresses exports) (lib.unique (entryMachines ++ [api]))
           ++ lib.concatMap addressesOf (builtins.attrValues entries)
+          ++ lib.concatMap (i: lib.concatMap (m: ranges m.settings.trustedProxies) (builtins.attrValues (i.roles.entry.machines or {}))) (builtins.attrValues instances)
           ++ lib.concatMap (c: c.never) (lib.concatMap crowdsecOf entryMachines)
         ));
       });

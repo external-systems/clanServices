@@ -34,9 +34,11 @@
       else 100000
     )
     + builtins.stringLength path;
-  # The client is the packet's source, never a header. One IPv6 client
-  # has a whole /64.
-  perClient.sourceCriterion.ipStrategy.ipv6Subnet = 64;
+  # The client is the packet's source, never a header, but behind a
+  # trusted proxy: there it is the address the proxy appended, the last.
+  clientOf = proxied: lib.optionalAttrs proxied {depth = 1;};
+  # One IPv6 client has a whole /64.
+  perClient = proxied: {sourceCriterion.ipStrategy = {ipv6Subnet = 64;} // clientOf proxied;};
 in {
   # The instance's own ports.
   ports = {
@@ -68,7 +70,15 @@ in {
     kubernetes ? {},
     # middlewares of the public entry point, ahead of every router's own
     first ? [],
+    # whose forwarded headers are believed
+    proxies ? [],
+    # the module of CrowdSec's plugin; null: not loaded
+    plugin ? null,
   }: let
+    believed = lib.optionalAttrs (proxies != []) {forwardedHeaders.trustedIPs = proxies;};
+    # To many backends `X_Forwarded_For` and `X-Forwarded-For` are one
+    # variable, and Traefik only guards the second.
+    aliasHeadersStrategy = "delete";
     transport.respondingTimeouts = {
       readTimeout = "${toString timeouts.read}s";
       writeTimeout = "${toString timeouts.write}s";
@@ -78,16 +88,21 @@ in {
     {
       entryPoints =
         {
-          web = {
-            inherit transport;
-            address = ":${toString ownPorts.web}";
-            http.redirections.entryPoint = {
-              # the public port, not the instance's own
-              to = ":443";
-              scheme = "https";
-              permanent = true;
-            };
-          };
+          web =
+            {
+              inherit transport;
+              address = ":${toString ownPorts.web}";
+              http = {
+                inherit aliasHeadersStrategy;
+                redirections.entryPoint = {
+                  # the public port, not the instance's own
+                  to = ":443";
+                  scheme = "https";
+                  permanent = true;
+                };
+              };
+            }
+            // believed;
           websecure =
             {
               address = ":${toString ownPorts.websecure}";
@@ -95,12 +110,14 @@ in {
               asDefault = true;
               http =
                 {
+                  inherit aliasHeadersStrategy;
                   # A router without `tls` would be served in plain text on
                   # port 443, past `clientAuth` too.
                   tls = {};
                 }
                 // lib.optionalAttrs (first != []) {middlewares = map (m: "${m}@file") first;};
             }
+            // believed
             // lib.optionalAttrs http3 {http3.advertisedPort = 443;};
           ping.address = "127.0.0.1:${toString ownPorts.ping}";
         }
@@ -133,6 +150,9 @@ in {
         format = "json";
       };
       log.level = "INFO";
+    }
+    // lib.optionalAttrs (plugin != null) {
+      experimental.localPlugins.crowdsec.moduleName = plugin;
     }
     // lib.optionalAttrs (metrics != null) {
       metrics.prometheus = {
@@ -269,6 +289,7 @@ in {
     sources,
     tls,
     always ? [],
+    proxied ? false,
   }: {
     http = {
       routers.dashboard = {
@@ -282,20 +303,68 @@ in {
       middlewares =
         {
           dashboard-limit.rateLimit =
-            perClient
+            perClient proxied
             // {
               average = 10;
               burst = 50;
             };
         }
         // lib.optionalAttrs (sources != []) {
-          dashboard-sources.ipAllowList.sourceRange = sources;
+          dashboard-sources.ipAllowList =
+            {sourceRange = sources;}
+            // lib.optionalAttrs proxied {ipStrategy = clientOf true;};
         };
     };
   };
 
   # `limits.rate`: one bucket per client, over every site of the instance.
-  rateLimit = rate: perClient // {inherit (rate) average burst period;};
+  rateLimit = proxied: rate: perClient proxied // {inherit (rate) average burst period;};
+
+  # A CDN passes on what its client wrote in the forwarded headers it does
+  # not set itself, and Traefik believes the CDN. An empty value removes
+  # the header; a backend then has `Host`, and the client in
+  # `X-Forwarded-For`.
+  forwardedOnly.headers.customRequestHeaders = lib.genAttrs [
+    "X-Forwarded-Host"
+    "X-Forwarded-Method"
+    "X-Forwarded-Port"
+    "X-Forwarded-Prefix"
+    "X-Forwarded-Scheme"
+    "X-Forwarded-Tls-Client-Cert"
+    "X-Forwarded-Tls-Client-Cert-Info"
+    "X-Forwarded-Uri"
+    "X-Real-Ip"
+    "X-Scheme"
+  ] (_: "");
+
+  # CrowdSec's bans in Traefik, from the Local API's stream of decisions.
+  bans = {
+    host,
+    keyFile,
+    proxies,
+  }: {
+    plugin.crowdsec = {
+      enabled = true;
+      logLevel = "INFO";
+      crowdsecMode = "stream";
+      crowdsecLapiScheme = "http";
+      crowdsecLapiHost = hostPort (toString host) 17990;
+      crowdsecLapiKeyFile = keyFile;
+      updateIntervalSeconds = 5;
+      # The Local API away: keep the bans, and serve everybody else.
+      updateMaxFailure = -1;
+      # The first list comes before the first request, or this many
+      # seconds of waiting for it.
+      streamStartupBlock = true;
+      httpTimeoutSeconds = 3;
+      metricsUpdateIntervalSeconds = 0;
+      # none: a plugin with an empty list believes everybody
+      forwardedHeadersTrustedIps =
+        if proxies == []
+        then ["127.0.0.1/32"]
+        else proxies;
+    };
+  };
 
   # Certificates from files, and the rule for every TLS name: a name the
   # instance does not serve gets no certificate and no answer. With a
