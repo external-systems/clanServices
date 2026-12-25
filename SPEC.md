@@ -19,6 +19,7 @@ The index. Start here, then read the one file your change touches.
 | `remote-builder` | `specs/remote-builder.md` |
 | `headscale`: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups, the CI tag | `specs/headscale.md` |
 | `attic`: a Nix binary cache behind the tailnet for CI and the fleet | `specs/attic.md` |
+| `mdmesh`: an Android device manager for tests and demos, behind `ingress` (D212) | `specs/mdmesh.md` |
 | The production target: what the owner wants before the first production cluster, what it changes, the open questions (a review, 2026-12-23) | `specs/production-target.md` |
 | `site`: the machines that reach each other without a tunnel, the second provider of `node_transport` (the kinds `lan` and `hcloud` proven with k3s, D162, D176, D177; its guards under attack, D178; the gateway, one WireGuard link between the sites of a mesh group, D180) | `specs/site.md` |
 | TopoLVM: node-local volumes with `lvmd` on the host, every feature, two scoring kinds (proven with k3s, D171, D175, D181; rke2 planned) | `specs/topolvm.md` |

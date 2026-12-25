@@ -21,6 +21,7 @@ declarations themselves, so they always match the code.
 | [ingress](ingress.md) | [`entry`](ingress.md#role-entry) | 28 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
 | [k3s](k3s.md) | [`agent`](k3s.md#role-agent) | 69 | Thin k3s Kubernetes cluster on lib/kube-cluster |
 | [k3s](k3s.md) | [`server`](k3s.md#role-server) | 69 | Thin k3s Kubernetes cluster on lib/kube-cluster |
+| [mdmesh](mdmesh.md) | [`server`](mdmesh.md#role-server) | 10 | MDMesh, an Android device manager, for tests and demos: upstream's containers behind an `ingress` instance, no backups |
 | [modes](modes.md) | [`default`](modes.md#role-default) | 2 | Network modes per machine: one network manager per mode, every mode but 'default' a boot-menu specialisation |
 | [monitoring](monitoring.md) | [`server`](monitoring.md#role-server) | 15 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [monitoring](monitoring.md) | [`target`](monitoring.md#role-target) | 0 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
