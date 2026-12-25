@@ -2,7 +2,8 @@
 
 The design of the `ingress` clan service (D182 to D214).
 
-- Status: steps 2 to 7 of the build plan (§15) are `built`: Traefik in
+- Status: steps 2 to 7 of the build plan, and the Gateway API part of
+  step 8 (one cluster), (§15) are `built`: Traefik in
   front of host services with no cluster (nix-unit `ingress`, VM suite
   `ingress-host`), Headscale and MDMesh as its first consumers
   (`headscale-ingress`, `mdmesh`), several instances and CrowdSec
@@ -125,7 +126,7 @@ Non-goals:
   vars, its nftables sets.
 - What is per machine, not per instance (one of each, whatever the
   number of instances): the CrowdSec engine and its firewall bouncer
-  (§9), the loopback front of a cluster's API (§6.3).
+  (§9).
 - What every instance has of its own (D203): Prometheus metrics, rate
   limits and timeouts, a health endpoint (§6.1).
 
@@ -220,8 +221,7 @@ instances read (§13, Traefik 3.8):
   - nftables redirects the public ports (80, 443) of the instance's
     addresses to them (§5.2);
   - a Gateway's listener then names the instance's port, not the
-    public one. This follows from the rule; it is not a recorded
-    result *(to prove: `ingress-entry`)*.
+    public one (`ingress-entry`, IE02).
 - A scoped instance's Ingress provider needs the class annotation on
   the Ingress (round 2: such an Ingress was served).
 
@@ -577,6 +577,13 @@ for the instance" is built from named namespaces:
 | a `cluster` instance | all Services | Pods |
 
 `kubectl auth can-i` agreed: 11 of 11 as expected.
+- **Built** for `namespaces` (`ingress-entry`, IE08 to IE10, IE12): the
+  token reads its namespaces and writes nothing. It may not `get` one
+  Secret, only list them. A namespace `kube-*` is an evaluation error.
+- `scope.kind = "cluster"` is not built. Traefik 3.8.3 lists Secrets
+  in every namespace it watches, and waits for that list; without a
+  namespace it watches all of them (its Gateway provider's source,
+  2026-12-25). So how round 2 synced is to be found first.
 - The rules Traefik's own manifests ask for are in §13. They include
   `update` on the status of Gateways and routes, and nothing else that
   writes.
@@ -605,10 +612,12 @@ for the instance" is built from named namespaces:
 - On an entry machine the token is a unit credential of its
   instance's Traefik only. Never in the store.
 - The way to the API: a loopback HAProxy in front of the cluster's
-  servers, as every node has (D76), one per cluster on the machine.
+  servers, one per instance (`ingress-<instance>-api`, port `portBase`
+  + 92). It asks each server's `/readyz` with the instance's own token,
+  so no client certificate of the cluster is on the entry machine.
   Traefik's `endpoint` is that front; `certAuthFilePath` is the
-  cluster's server CA (a public var) *(to prove: the API certificate
-  is valid for the loopback name)*. Round 2 used it in front of three
+  cluster's server CA (a public var) (the API certificate names
+  127.0.0.1: `ingress-entry`). Round 2 used it in front of three
   API servers. HAProxy 3.4 refuses a backend named like its frontend.
 
 ### 6.4 Certificates
@@ -769,8 +778,12 @@ writes nothing to a cluster.
   `gateway.listeners` entry. Routes attach from the instance's
   namespaces only.
 - A Gateway is an object other controllers write to: its status is
-  Traefik's. The bundle must not fight over it *(to prove:
-  `ingress-entry`)*.
+  Traefik's. The bundle does not fight over it: a new apply leaves the
+  status, and the site up (`ingress-entry`, IE05).
+- The namespaces and the CRDs do not carry the label by which the
+  bundle's writer prunes: when an instance goes they stay, because
+  everything inside them would go too.
+- Upstream's CRD file is applied as it is, not parsed in Nix.
 - The two Secrets widen D35 (no application secret in a clan var) by
   two named kinds. Their values are clan vars, on the cluster's
   servers; they never enter the store. How a server puts them into the
@@ -1157,7 +1170,7 @@ cluster, as the `floating_ip` export is read today
 | The GatewayClass and the Gateway | One of each per instance, in the bundle; the Gateway unless `gateway.enable` is false (§6.5). Routes are never rendered |
 | Two kinds of Secret | Only when asked (§6.5) |
 | A firewall row | The API port on the servers for the entry machines that are no member, by address (`specs/kube.md` §11.1) |
-| The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone, on an `hcloud` site to the internet at its public IPv6 address |
+| The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone, on an `hcloud` site to the internet at its public IPv6 address. **Built**: one deny per entry machine, whose pods are those without a label of any instance on it; the rule for everybody outside leaves the machine out (`ingress-entry`, IE06 and IE07) |
 | Admission | A Gateway or an IngressRoute of an instance's class only in the instance's namespaces. A Gateway of an instance with `clientAuth.mode = "require"` only with `spec.tls.frontend` (D198, Q10) |
 
 This changes `SPEC.md` §3.2 and §5 for a host proxy and its CRDs
@@ -1559,7 +1572,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. **Built.** Then the module leaves external-systems/modules | `mdmesh` | |
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection, a ban on every path, the shared Local API over two machines and while it is away, a firewall reload, sshd exempt. **Built.** A ban by the plugin comes with step 10 | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol. **Built** | `ingress-l4` | |
-| 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |
+| 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` The Gateway API part is **built**; left: the CRD and Ingress providers, `scope.kind = "cluster"`, admission, a rotation, several servers | The provider's pod routes to a machine that is no node |
 | 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |
 | 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |

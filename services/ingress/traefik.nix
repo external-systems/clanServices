@@ -45,6 +45,7 @@ in {
       websecure = base + 443;
       ping = base + 90;
       metrics = base + 91;
+      api = base + 92;
     }
     // lib.listToAttrs (lib.imap0 (i: name: lib.nameValuePair name (base + 500 + i)) (lib.sort builtins.lessThan extra));
 
@@ -59,6 +60,10 @@ in {
     stateDir,
     logDir,
     configDir,
+    # null, or what the Gateway provider needs (kubernetesGateway)
+    gateway ? null,
+    # middlewares of the public entry point, ahead of every router's own
+    first ? [],
   }: let
     transport.respondingTimeouts = {
       readTimeout = "${toString timeouts.read}s";
@@ -79,12 +84,14 @@ in {
               permanent = true;
             };
           };
-          websecure = {
-            address = ":${toString ownPorts.websecure}";
-            inherit transport;
-            asDefault = true;
-            http3.advertisedPort = 443;
-          };
+          websecure =
+            {
+              address = ":${toString ownPorts.websecure}";
+              inherit transport;
+              asDefault = true;
+              http3.advertisedPort = 443;
+            }
+            // lib.optionalAttrs (first != []) {http.middlewares = map (m: "${m}@file") first;};
           ping.address = "127.0.0.1:${toString ownPorts.ping}";
         }
         // lib.optionalAttrs (metrics != null) {
@@ -103,10 +110,14 @@ in {
       };
       ping.entryPoint = "ping";
       # Not watched: a deploy changes the links and sends SIGHUP.
-      providers.file = {
-        directory = configDir;
-        watch = false;
-      };
+      providers =
+        {
+          file = {
+            directory = configDir;
+            watch = false;
+          };
+        }
+        // lib.optionalAttrs (gateway != null) {kubernetesGateway = gateway;};
       accessLog = {
         filePath = "${logDir}/access.log";
         format = "json";

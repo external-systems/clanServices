@@ -36,7 +36,7 @@ in {
         inherit (self.lib) exportInterfaces;
         modules = {
           ingress = module;
-          inherit (self.clan.modules) netif site;
+          inherit (self.clan.modules) k3s netif site;
         };
       };
     };
@@ -48,5 +48,7 @@ in {
     ingress-crowdsec = suite ./tests/vm/crowdsec.nix;
     # Step 7: TCP and UDP
     ingress-l4 = suite ./tests/vm/l4.nix;
+    # Step 8: a cluster, from a machine that is no node of it
+    ingress-entry = suite ./tests/vm/entry.nix;
   };
 }

@@ -295,7 +295,9 @@ CoreDNS, Traefik, local-storage, metrics-server, the Gateway API CRDs
 and the RuntimeClasses. The helm controller is off
 (`disable-helm-controller`) and so is the embedded cloud controller
 (`disable-cloud-controller`, DP-K16). There is no option to turn one
-back on: ingress, storage, metrics and the Gateway API are day-2, and
+back on: ingress, storage, metrics and the Gateway API are day-2 (the
+`ingress` service brings the Gateway API's CRDs when it names the
+cluster), and
 whoever installs them brings their own CRDs. LoadBalancer addresses come
 from Cilium LB-IPAM pools.
 

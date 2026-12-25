@@ -45,6 +45,54 @@
     };
   };
 
+  # A cluster and its site, as their exports only.
+  kubeFixture = {
+    _class = "clan.service";
+    manifest = {
+      name = "kube";
+      description = "Eval fixture: a cluster's exports";
+      categories = ["System"];
+      readme = "Eval fixture only.";
+      exports.out = ["kube_cluster" "node_transport"];
+    };
+    roles.server = {
+      description = "The fixture's server.";
+      interface = {lib, ...}: {
+        options.member = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+        };
+      };
+      perInstance = {
+        settings,
+        machine,
+        roles,
+        mkExports,
+        ...
+      }: let
+        address = name:
+          if name == "back"
+          then "10.0.0.8"
+          else "10.0.0.10";
+      in {
+        exports = mkExports (
+          {node_transport.ipv4 = address machine.name;}
+          // lib.optionalAttrs settings.member {
+            kube_cluster = {
+              name = "prod";
+              members =
+                lib.mapAttrs (name: _: {
+                  ipv4 = address name;
+                  server = true;
+                })
+                roles.server.machines;
+            };
+          }
+        );
+      };
+    };
+  };
+
   mkEvaled = instances:
     clanLib.clan {
       self = {};
@@ -64,6 +112,7 @@
       });
       modules = {
         inherit app;
+        kube = kubeFixture;
         ingress = module;
         netif = netifModule;
       };
@@ -131,6 +180,29 @@
     front = front {} ["gate"];
     app = server "gate" {};
   };
+  kube = machines: member: {
+    service = "kube";
+    roles.server = {
+      settings = {inherit member;};
+      machines = lib.genAttrs machines (_: {});
+    };
+  };
+  wild = {
+    hostname = "*.k8s.example.com";
+    secret = "wild-tls";
+  };
+  clustered = settings:
+    base
+    // {
+      prod = kube ["back"] true;
+      site = kube ["gate"] false;
+      front = front ({
+          cluster = "prod";
+          scope.namespaces = ["web"];
+          gateway.listeners = {inherit wild;};
+        }
+        // settings) ["gate"];
+    };
   evaled = mkEvaled base;
   exported = interface: evaluated: machine:
     lib.concatMap (value: lib.optional ((value.${interface} or null) != null) value.${interface})
@@ -144,7 +216,7 @@ in {
 
   # Not whole yet, and the service says so.
   test_saysItIsInDevelopment = {
-    expr = lib.any (lib.hasInfix "Clusters are later steps") evaled.config.nixosConfigurations.gate.config.warnings;
+    expr = lib.any (lib.hasInfix "in development") evaled.config.nixosConfigurations.gate.config.warnings;
     expected = true;
   };
 
@@ -701,6 +773,78 @@ in {
         proxyProtocol = 2;
       };
     });
+  # --- step 8: one cluster
+  test_cluster = clean (clustered {});
+  test_clusterStatic = let
+    unit = (mkEvaled (clustered {limits.rate.average = 50;})).config.nixosConfigurations.gate.config;
+  in {
+    expr = {
+      credential = lib.any (lib.hasPrefix "cluster-token:") unit.systemd.services.ingress-front.serviceConfig.LoadCredential;
+      front = unit.systemd.services ? ingress-front-api;
+      inherit (unit.clan.core.vars.generators."ingress-front-token") share;
+    };
+    expected = {
+      credential = true;
+      front = true;
+      share = true;
+    };
+  };
+  test_clusterExport = {
+    expr = let
+      found = builtins.head (exported "ingress" (mkEvaled (clustered {})) "gate");
+    in {
+      inherit (found) cluster namespaces gateway;
+      wild = lib.elem "*.k8s.example.com" found.hostnames;
+    };
+    expected = {
+      cluster = "prod";
+      namespaces = ["web"];
+      gateway = {
+        enable = true;
+        namespace = "web";
+        httpPort = 18000;
+        listeners.wild =
+          wild
+          // {
+            tls = "terminate";
+            ownPort = 18443;
+          };
+      };
+      wild = true;
+    };
+  };
+  test_noClusterNoFront = {
+    expr = let
+      unit = evaled.config.nixosConfigurations.gate.config;
+    in [(unit.systemd.services ? ingress-front-api) (unit.clan.core.vars.generators ? ingress-front-token)];
+    expected = [false false];
+  };
+  test_scopeWithoutCluster = fires "`scope.namespaces` is set without a `cluster`" (base // {front = front {scope.namespaces = ["web"];} ["gate"];});
+  test_clusterUnknown = fires "no kube service instance is named 'other'" (clustered {cluster = "other";});
+  test_clusterNoNamespace = fires "`scope.namespaces` is empty" (clustered {
+    scope.namespaces = [];
+    gateway.listeners = {};
+  });
+  test_clusterKubeSystem = fires "which is the cluster's own" (clustered {scope.namespaces = ["web" "kube-system"];});
+  test_clusterGatewayNamespace = fires "is not in `scope.namespaces`" (clustered {
+    gateway = {
+      namespace = "elsewhere";
+      listeners = {inherit wild;};
+    };
+  });
+  test_clusterNoSecret = fires "ends TLS and names no `secret`" (clustered {gateway.listeners.wild.hostname = "*.k8s.example.com";});
+  test_clusterPassthroughUnderWildcard = fires "(D206)" (clustered {
+    gateway.listeners = {
+      inherit wild;
+      own = {
+        hostname = "own.k8s.example.com";
+        tls = "passthrough";
+      };
+    };
+  });
+  test_clusterNameTwice = fires "is a listener's and a host backend's" (clustered {gateway.listeners.wild = wild // {hostname = "app.example.com";};});
+  test_clusterNoSite = fires "knows no address of this machine" (removeAttrs (clustered {}) ["site"]);
+  test_clusterNode = fires "it is a node of the cluster" (removeAttrs (clustered {}) ["site"] // {prod = kube ["back" "gate"] true;});
   test_layer4WrongProtocol = fires "is tcp" (base
     // {
       front = front {entryPoints.db.port = 5432;} ["gate"];

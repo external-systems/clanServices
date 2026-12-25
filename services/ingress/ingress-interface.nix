@@ -35,6 +35,57 @@ in {
       default = "";
       description = "The instance's name.";
     };
+    cluster = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "The kube instance this instance reads. Null: none.";
+    };
+    namespaces = strings "The namespaces of the cluster the instance reads.";
+    gateway = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = "The kube service renders the instance's Gateway.";
+      };
+      namespace = mkOption {
+        type = types.str;
+        default = "";
+        description = "Where that Gateway lives.";
+      };
+      httpPort = mkOption {
+        type = types.port;
+        default = 0;
+        description = "The instance's own port behind the public port 80.";
+      };
+      listeners = mkOption {
+        type = types.attrsOf (types.submodule {
+          options = {
+            hostname = mkOption {
+              type = types.str;
+              default = "";
+              description = "The listener's hostname; a wildcard is allowed.";
+            };
+            tls = mkOption {
+              type = types.enum ["terminate" "passthrough"];
+              default = "terminate";
+              description = "Who ends TLS: Traefik, or the backend.";
+            };
+            secret = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              description = "The Secret with the certificate, in the Gateway's namespace.";
+            };
+            ownPort = mkOption {
+              type = types.port;
+              default = 0;
+              description = "The instance's own port behind the public port 443.";
+            };
+          };
+        });
+        default = {};
+        description = "The Gateway's TLS listeners.";
+      };
+    };
     tags = strings "What a backend may name instead of the instance.";
     hostnames = strings "Every hostname the instance serves: its own setting and its host backends', sorted.";
     dns = {

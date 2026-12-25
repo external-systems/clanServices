@@ -1,12 +1,14 @@
 # ingress
 
 The public front door on entry machines: one Traefik per instance, for
-systemd services, containers and, later, Kubernetes clusters. The
+systemd services, containers and a Kubernetes cluster. The
 design: `specs/ingress.md` (D182 to D214).
 
 **In development.** Host services work, with no cluster (step 3 of the
 build plan, `specs/ingress.md` §15), also several instances on one
-machine, CrowdSec, TCP and UDP. Clusters are later steps.
+machine, CrowdSec, TCP and UDP, and the Gateway API objects of one
+cluster. Traefik's own objects (IngressRoute), Kubernetes Ingress, a
+scope of the whole cluster and rke2 are later steps.
 
 ## Roles
 
@@ -141,6 +143,56 @@ roles.backend.machines.db.settings.endpoints.postgres = {
   UDP: its share of new sessions is lost until it is back.
 - A UDP session ends after `idle` seconds of silence (30). Raise it for
   a protocol with longer pauses.
+
+## A cluster
+
+An instance reads one cluster: name the k3s instance and the
+namespaces. The entry machine is a `host` of the cluster's `site`.
+
+```nix
+roles.entry.machines.gate.settings = {
+  cluster = "prod";
+  scope.namespaces = ["web"];
+  gateway.listeners = {
+    wild = {
+      hostname = "*.example.com";
+      secret = "wildcard-tls"; # in the first namespace; cert-manager's
+    };
+    vault = {
+      hostname = "vault.example.org";
+      tls = "passthrough"; # a TLSRoute to the pod with the certificate
+    };
+  };
+};
+```
+
+The k3s service then makes the namespaces, the CRDs of the Gateway API,
+the GatewayClass and the Gateway `ingress-<instance>`, and the right to
+read. You write routes, in those namespaces:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: app, namespace: web}
+spec:
+  parentRefs: [{name: ingress-front, namespace: web, sectionName: wild}]
+  hostnames: [app.example.com]
+  rules:
+    - backendRefs: [{name: app, port: 8080}]
+```
+
+- **Deploy the cluster's servers first, then the entry machine.** The
+  API server reads the instance's token at its start only.
+- The entry machine reaches every pod of the named namespaces, and no
+  other pod. The label on them, `clan.lol/ingress-<instance>=allow`,
+  does it. The internet still reaches none.
+- The token reads those namespaces, their Secrets included, and writes
+  nothing but the status of routes. So never name a namespace with
+  Secrets the entry machine must not see.
+- With the API server away everything is served as it was. Host sites
+  need nothing of the cluster, also after a restart.
+- Taking an instance away leaves the namespaces and the CRDs: deleting
+  them would delete what is inside.
 
 ## CrowdSec
 
