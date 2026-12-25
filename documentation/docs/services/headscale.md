@@ -1,7 +1,7 @@
 # headscale
 
 Self-hosted Tailscale for a clan (D102): Headscale serving its own TLS
-(or behind the machine's nginx, D128), Tailscale clients, and subnet routers that let an admin reach
+(or behind the machine's nginx, D128, or an `ingress` instance, D212), Tailscale clients, and subnet routers that let an admin reach
 fabric-only services (Grafana, the kube API) from anywhere without SSH
 tunnels. Another clan joins with a client-only instance. The contract is
 `specs/headscale.md`; the code, eval tests and VM suite are in
@@ -76,6 +76,7 @@ Headscale itself, a wrong key stays out, the tailnet in both families,
 routes approved by the policy alone, forwarding only into the named
 group, MagicDNS, split DNS, the per-source limit. Suite
 `headscale-nginx`: the same behind nginx, with a second site on 443.
+`headscale-ingress`: behind an `ingress` instance on another machine.
 Suite `attic`: the server's own join, the CI tag reaches the
 cache port and nothing else, an ephemeral CI node leaves. Let's Encrypt and real NAT traversal are the
 consumer's field checks.

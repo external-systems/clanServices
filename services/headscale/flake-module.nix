@@ -1,5 +1,6 @@
 {
   inputs,
+  self,
   lib,
   ...
 }: let
@@ -10,6 +11,8 @@ in {
   perSystem = _: {
     nix-unit.tests.headscale = import ./tests/eval-tests.nix {
       inherit module lib;
+      inherit (self.lib) exportInterfaces;
+      ingressModule = self.clan.modules.ingress;
       clanLib = inputs.clan-core.lib;
     };
   };
@@ -20,12 +23,29 @@ in {
   clanTests = {
     headscale = {
       imports = [./tests/vm/default.nix];
-      clan.modules.headscale = module;
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules.headscale = module;
+      };
     };
     # D128: Headscale behind the machine's nginx, another site beside it
     headscale-nginx = {
       imports = [./tests/vm/nginx.nix];
-      clan.modules.headscale = module;
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules.headscale = module;
+      };
+    };
+    # D212: Headscale behind an `ingress` instance on another machine
+    headscale-ingress = {
+      imports = [./tests/vm/ingress.nix];
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules = {
+          headscale = module;
+          inherit (self.clan.modules) ingress netif site;
+        };
+      };
     };
   };
 }

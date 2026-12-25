@@ -2,7 +2,7 @@
 
 # headscale
 
-Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups
+Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups
 
 Roles: `client`, `server`. The service's own page: [headscale](../../services/headscale.md).
 
@@ -54,8 +54,12 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `restrictedTags` | attribute set of (submodule) | `{ }` | Tags for machines of other fleets (an infra clan's test machines): their nodes reach `reach` and nothing else, like the CI tag. The key carries the tag (`headscale preauthkeys create --tags`); an ephemeral key (`--ephemeral`) makes the node leave after `ephemeralTimeout` offline. |
 | `restrictedTags.<name>.reach` | `list of string matching the pattern tag:[a-z0-9-]+:([0-9]+\|\*)` | `[ ]` | Policy destinations (`tag:<name>:<port>`) the tag's nodes may reach. The instance's users reach them either way. |
 | `serverUrl` | `string matching the pattern https://[^/:]+(:[0-9]+)?` | **required** | The URL clients log in to. Its host is the Let's Encrypt hostname in `letsencrypt` mode. |
-| `tls.backendPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `8085` | nginx: the loopback port Headscale listens on (plain HTTP, nginx only). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC). |
+| `tls.backendPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `8085` | nginx, ingress: the port Headscale listens on (plain HTTP, for the proxy only; on loopback unless an entry machine is another machine). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC). |
 | `tls.certFile` | null or string | `null` | files: the certificate chain (PEM). |
+| `tls.ingress.instance` | null or string | `null` | ingress: the instance that fronts Headscale. Exactly one of `instance` and `tag`. |
+| `tls.ingress.stun.ipv4` | null or string | `null` | ingress on another machine: this machine's public IPv4 address, for STUN. A proxy cannot carry STUN: it tells a client the address the server sees (D196). |
+| `tls.ingress.stun.ipv6` | null or string | `null` | The same, IPv6. |
+| `tls.ingress.tag` | null or string | `null` | ingress: a tag an instance carries, instead of its name. |
 | `tls.keyFile` | null or string | `null` | files: the private key (PEM). |
-| `tls.mode` | one of "letsencrypt", "files", "nginx" | `"letsencrypt"` | letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`. nginx: the machine's nginx serves `serverUrl`'s host on 80 and 443 with a certificate from NixOS's ACME client (HTTP-01; the consumer sets `security.acme.acceptTerms` and `defaults.email`) and proxies to Headscale on `127.0.0.1:backendPort`, so other sites share the ports (D128). |
+| `tls.mode` | one of "letsencrypt", "files", "nginx", "ingress" | `"letsencrypt"` | letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`. nginx: the machine's nginx serves `serverUrl`'s host on 80 and 443 with a certificate from NixOS's ACME client (HTTP-01; the consumer sets `security.acme.acceptTerms` and `defaults.email`) and proxies to Headscale on `127.0.0.1:backendPort`, so other sites share the ports (D128). ingress: an instance of the `ingress` clan service holds the hostname and its certificate, on this machine or another (`tls.ingress`; D212). |
 | `users` | `list of string matching the pattern [a-z][a-z0-9-]*` | `[ ]` | Headscale users beside the instance's own (named like the instance), e.g. `home` for another clan's clients. |

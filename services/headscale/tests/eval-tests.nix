@@ -4,6 +4,8 @@
   module,
   clanLib,
   lib,
+  exportInterfaces,
+  ingressModule,
   ...
 }: let
   machines =
@@ -57,8 +59,12 @@
     (clanLib.clan {
       self = {};
       directory = ./.;
+      inherit exportInterfaces;
       inherit machines;
-      modules.headscale = module;
+      modules = {
+        headscale = module;
+        ingress = ingressModule;
+      };
       inventory.instances = inventoryInstances;
     }).config.nixosConfigurations;
   # the clan's exports (D147), by machine
@@ -66,8 +72,12 @@
     (clanLib.clan {
       self = {};
       directory = ./.;
+      inherit exportInterfaces;
       inherit machines;
-      modules.headscale = module;
+      modules = {
+        headscale = module;
+        ingress = ingressModule;
+      };
       inventory.instances = inventoryInstances;
     }).config.exports;
   peerOf = exports: instance: machine:
@@ -87,6 +97,25 @@
   failed = config: map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
   # the fleet with one instance's settings patched
   variant = patch: fleetOf (lib.recursiveUpdate instances patch);
+  # Headscale behind an `ingress` instance on `entry`
+  behind = entry: settings:
+    variant {
+      tailnet.roles.server.machines.hs.settings =
+        lib.recursiveUpdate {
+          tls = {
+            mode = "ingress";
+            ingress.instance = "front";
+          };
+        }
+        settings;
+      front = {
+        module = {
+          name = "ingress";
+          input = "self";
+        };
+        roles.entry.machines.${entry}.settings.acme.email = "admin@example.org";
+      };
+    };
   # the fleet with machine configuration patched
   machineVariant = patch: fleetWith (lib.recursiveUpdate machines patch) instances;
 in {
@@ -153,6 +182,68 @@ in {
       limit443 = true;
       noCapability = true;
       assertions = [];
+    };
+  };
+
+  # ingress mode (D212), the entry on Headscale's own machine: loopback,
+  # no port and no limit of its own, and the endpoint the entry serves
+  test_ingressMode = {
+    expr = let
+      c = (behind "hs" {}).hs.config;
+      s = c.services.headscale.settings;
+      route = builtins.fromJSON c.environment.etc."ingress/front/backend-headscale-tailnet.yaml".source.text;
+    in {
+      inherit (s) listen_addr trusted_proxies;
+      tls = [s.tls_letsencrypt_hostname s.tls_cert_path];
+      open = lib.elem 443 c.networking.firewall.allowedTCPPorts;
+      stun = lib.elem 3478 c.networking.firewall.allowedUDPPorts;
+      limit443 = lib.hasInfix "--dport 443" c.networking.firewall.extraCommands;
+      # one address for both: Headscale's own relay region is right
+      ownRegion = s.derp.server.automatically_add_embedded_derp_region or true;
+      servers = lib.concatMap (service: service.loadBalancer.servers) (lib.attrValues route.http.services);
+      assertions = lib.filter (lib.hasPrefix "headscale/") (failed c);
+    };
+    expected = {
+      listen_addr = "127.0.0.1:8085";
+      trusted_proxies = ["127.0.0.1/32" "::1/128"];
+      tls = ["" null];
+      open = false;
+      stun = true;
+      limit443 = false;
+      ownRegion = true;
+      servers = [{url = "http://127.0.0.1:8085";}];
+      assertions = [];
+    };
+  };
+
+  # the entry on another machine: its address must be known, and STUN
+  # needs an address of this one
+  test_ingressApartRefusals = {
+    expr = let
+      messages = failed (behind "outside" {}).hs.config;
+    in {
+      address = lib.any (lib.hasInfix "no address of the entry machines outside is known") messages;
+      stun = lib.any (lib.hasInfix "a proxy cannot carry STUN") messages;
+      withoutRelay = lib.any (lib.hasInfix "a proxy cannot carry STUN") (failed (behind "outside" {derp.enable = false;}).hs.config);
+    };
+    expected = {
+      address = true;
+      stun = true;
+      withoutRelay = false;
+    };
+  };
+  test_ingressRefusals = {
+    expr = let
+      has = text: settings: lib.any (lib.hasInfix text) (failed (behind "hs" settings).hs.config);
+    in {
+      none = has "exactly one of tls.ingress.instance and tls.ingress.tag" {tls.ingress.instance = null;};
+      both = has "exactly one of tls.ingress.instance and tls.ingress.tag" {tls.ingress.tag = "public";};
+      port = has "is served on 443" {port = 8443;};
+    };
+    expected = {
+      none = true;
+      both = true;
+      port = true;
     };
   };
 

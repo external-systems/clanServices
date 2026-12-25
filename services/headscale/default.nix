@@ -2,7 +2,8 @@
 # Tailscale control server and its clients. Headscale terminates TLS
 # itself (Let's Encrypt TLS-ALPN-01 or given files), or nginx does it
 # (`tls.mode = "nginx"`, D128): Headscale on loopback, nginx on 80/443
-# beside the machine's other sites. A client
+# beside the machine's other sites; or an `ingress` instance does, on
+# this machine or another (`tls.mode = "ingress"`, D212). A client
 # may be a subnet router into guard groups it names (the fabric), so an
 # admin reaches fabric-only services without SSH tunnels. A client-only
 # instance logs in to a server of another clan (`loginServer`).
@@ -30,11 +31,14 @@ in {
   _class = "clan.service";
   manifest = {
     name = "headscale";
-    description = "Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx), Tailscale clients, subnet routers into guard groups";
+    description = "Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups";
     readme = builtins.readFile ./README.md;
     categories = ["Network"];
     constraints.roles.server.maxMachines = 1;
-    exports.out = ["networking" "peer"];
+    exports = {
+      inputs = ["ingress" "node_transport"];
+      out = ["networking" "peer" "ingress_backend"];
+    };
   };
 
   # D147: every instance is a clan network. The clan CLI (`clan ssh`,
@@ -70,14 +74,40 @@ in {
         };
         tls = {
           mode = mkOption {
-            type = types.enum ["letsencrypt" "files" "nginx"];
+            type = types.enum ["letsencrypt" "files" "nginx" "ingress"];
             default = "letsencrypt";
-            description = "letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`. nginx: the machine's nginx serves `serverUrl`'s host on 80 and 443 with a certificate from NixOS's ACME client (HTTP-01; the consumer sets `security.acme.acceptTerms` and `defaults.email`) and proxies to Headscale on `127.0.0.1:backendPort`, so other sites share the ports (D128).";
+            description = "letsencrypt: Headscale's own ACME client, challenge TLS-ALPN-01 on `port` (reachable from the internet). files: `certFile` and `keyFile`. nginx: the machine's nginx serves `serverUrl`'s host on 80 and 443 with a certificate from NixOS's ACME client (HTTP-01; the consumer sets `security.acme.acceptTerms` and `defaults.email`) and proxies to Headscale on `127.0.0.1:backendPort`, so other sites share the ports (D128). ingress: an instance of the `ingress` clan service holds the hostname and its certificate, on this machine or another (`tls.ingress`; D212).";
           };
           backendPort = mkOption {
             type = types.port;
             default = 8085;
-            description = "nginx: the loopback port Headscale listens on (plain HTTP, nginx only). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC).";
+            description = "nginx, ingress: the port Headscale listens on (plain HTTP, for the proxy only; on loopback unless an entry machine is another machine). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC).";
+          };
+          ingress = {
+            instance = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "front";
+              description = "ingress: the instance that fronts Headscale. Exactly one of `instance` and `tag`.";
+            };
+            tag = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "public";
+              description = "ingress: a tag an instance carries, instead of its name.";
+            };
+            stun = {
+              ipv4 = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = "ingress on another machine: this machine's public IPv4 address, for STUN. A proxy cannot carry STUN: it tells a client the address the server sees (D196).";
+              };
+              ipv6 = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = "The same, IPv6.";
+              };
+            };
           };
           certFile = mkOption {
             type = types.nullOr types.str;
@@ -228,8 +258,25 @@ in {
       settings,
       machine,
       roles,
+      exports,
+      mkExports,
       ...
-    }: {
+    }: let
+      viaIngress = settings.tls.mode == "ingress";
+      wanted = settings.tls.ingress;
+      # The machines that front this server, and where they dial from.
+      entry = import ../ingress/consumer.nix {inherit clanLib lib;} {inherit exports machine wanted;};
+      otherEntries = lib.optionals viaIngress entry.others;
+      inherit (entry) proxies;
+    in {
+      exports = mkExports (lib.optionalAttrs viaIngress {
+        ingress_backend.endpoints."headscale-${instanceName}" = {
+          hostnames = [(hostOf settings.serverUrl)];
+          port = settings.tls.backendPort;
+          healthPath = "/health";
+          inherit (wanted) instance tag;
+        };
+      });
       nixosModule = {
         config,
         lib,
@@ -279,8 +326,45 @@ in {
             };
         policyFile = "/etc/headscale/${instanceName}-policy.json";
         viaNginx = settings.tls.mode == "nginx";
+        behindProxy = viaNginx || viaIngress;
+        # On another machine than its entry, STUN needs a name of its own
+        # in the relay map: the region is written here, with one node for
+        # the relay (through the proxy) and one for STUN (direct).
+        apart = otherEntries != [] && settings.derp.enable;
+        relayMap = {
+          regions."999" = {
+            regionid = 999;
+            regioncode = instanceName;
+            regionname = "${instanceName} (Headscale)";
+            nodes = [
+              {
+                name = "999-relay";
+                regionid = 999;
+                hostname = host;
+                derpport = 443;
+                stunport = -1;
+              }
+              {
+                name = "999-stun";
+                regionid = 999;
+                hostname = host;
+                stunonly = true;
+                stunport = settings.derp.stunPort;
+                # "none": no lookup of the hostname, which is the proxy's
+                ipv4 =
+                  if wanted.stun.ipv4 != null
+                  then wanted.stun.ipv4
+                  else "none";
+                ipv6 =
+                  if wanted.stun.ipv6 != null
+                  then wanted.stun.ipv6
+                  else "none";
+              }
+            ];
+          };
+        };
         listenPort =
-          if viaNginx
+          if behindProxy
           then settings.tls.backendPort
           else settings.port;
         lim = settings.connLimit;
@@ -288,7 +372,8 @@ in {
         # or one IPv6 /64.
         short = builtins.substring 0 6 (builtins.hashString "sha256" instanceName);
         limits =
-          [
+          # behind `ingress` a source is the entry machine: no limit here
+          lib.optionals (!viaIngress) [
             {
               id = "t";
               proto = "tcp";
@@ -382,8 +467,24 @@ in {
             message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"nginx\" gets its certificate from Let's Encrypt: set security.acme.acceptTerms = true and security.acme.defaults.email on this machine";
           }
           {
-            assertion = !viaNginx || !(lib.elem settings.tls.backendPort [9090 50443]);
+            assertion = !behindProxy || !(lib.elem settings.tls.backendPort [9090 50443]);
             message = "headscale/${instanceName}: machine '${machine.name}': tls.backendPort ${toString settings.tls.backendPort} is Headscale's own metrics or gRPC port; pick another";
+          }
+          {
+            assertion = !viaIngress || settings.port == 443;
+            message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"ingress\" is served on 443; leave `port` at 443 (Headscale itself listens on tls.backendPort)";
+          }
+          {
+            assertion = !viaIngress || (wanted.instance == null) != (wanted.tag == null);
+            message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"ingress\" needs exactly one of tls.ingress.instance and tls.ingress.tag";
+          }
+          {
+            assertion = otherEntries == [] || proxies != [];
+            message = "headscale/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " otherEntries} is known, so their forwarded client addresses cannot be believed: put them in a `site` with this machine";
+          }
+          {
+            assertion = !apart || wanted.stun.ipv4 != null || wanted.stun.ipv6 != null;
+            message = "headscale/${instanceName}: machine '${machine.name}': its entry is another machine, and a proxy cannot carry STUN: set tls.ingress.stun to this machine's public address, or derp.enable = false";
           }
           {
             assertion = host != settings.baseDomain && !(lib.hasSuffix ".${settings.baseDomain}" host);
@@ -398,9 +499,9 @@ in {
             {
               server_url = settings.serverUrl;
               # Both families: "[::]" is a dual-stack socket on Linux.
-              # Behind nginx: loopback only.
+              # Behind a proxy on this machine: loopback only.
               listen_addr = lib.mkForce (
-                if viaNginx
+                if behindProxy && otherEntries == []
                 then "127.0.0.1:${toString listenPort}"
                 else "[::]:${toString listenPort}"
               );
@@ -438,11 +539,30 @@ in {
               tls_cert_path = settings.tls.certFile;
               tls_key_path = settings.tls.keyFile;
             })
-            # nginx terminates TLS; Headscale believes X-Forwarded-For
+            # The proxy terminates TLS; Headscale believes X-Forwarded-For
             # from it only (read from the right, so a client's own entry
             # never wins)
-            (lib.mkIf viaNginx {
-              trusted_proxies = ["127.0.0.1/32" "::1/128"];
+            (lib.mkIf behindProxy {
+              trusted_proxies =
+                ["127.0.0.1/32" "::1/128"]
+                ++ map (address:
+                  if lib.hasInfix ":" address
+                  then "${address}/128"
+                  else "${address}/32")
+                proxies;
+            })
+            (lib.mkIf apart {
+              derp = {
+                server = {
+                  automatically_add_embedded_derp_region = false;
+                  private_key_path = "/var/lib/headscale/derp_server_private.key";
+                };
+                paths = [
+                  (pkgs.writeText "headscale-${instanceName}-derp.yaml"
+                    # Headscale reads the region's key as a number only
+                    (lib.replaceStrings [''"999":''] ["999: "] (builtins.toJSON relayMap)))
+                ];
+              };
             })
           ];
         };
@@ -504,7 +624,8 @@ in {
 
         networking = {
           firewall = {
-            allowedTCPPorts = [settings.port] ++ lib.optional viaNginx 80;
+            # behind `ingress` its role `backend` opens what is needed
+            allowedTCPPorts = lib.optional (!viaIngress) settings.port ++ lib.optional viaNginx 80;
             allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
             extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) iptCommands;
           };
