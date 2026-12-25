@@ -338,9 +338,16 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
   setting reads off after the restart, as upstream documents, and the
   unit sets it again within a round. While the agent restores its
   endpoints it may answer the write with an error; the next round
-  succeeds or finds the setting on. No request to an audited port was
-  refused in between (probes every 0.2 s, two runs; the suite allows
-  two probes within 2 s).
+  succeeds or finds the setting on. Stated limit: the setting is what
+  the agent was asked for, and the host endpoint's programs follow it
+  with the endpoint's next build. When the new agent's first build of
+  the host endpoint began ahead of the write, its programs enforce
+  until the build after it: the node refused an audited port for 5 to
+  12 s in 5 of 14 runs, and for no time in the other 9 (probes every
+  0.2 s). So a node in `audit` may enforce its host policy for some
+  seconds after an agent restart: it drops more for that time, never
+  less. The suite waits until the loaded programs audit and allows
+  60 s (NH08, NH08b).
 - A TCP connection opened before Cilium held state for it (a node's
   connection to the API from before the agent started) gets the
   verdict of a new connection for its later packets: `audit` in audit
