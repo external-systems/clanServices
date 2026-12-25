@@ -193,7 +193,9 @@ in {
     start_all()
     for unit in ["ingress-open", "ingress-strict", "bin"]:
         gate.wait_for_unit(f"{unit}.service")
-    client.wait_until_succeeds("curl -sf --max-time 5 https://open.site.test/get", timeout=90)
+    # each has its own process, so each has to be ready
+    for site in ["open", "strict"]:
+        client.wait_until_succeeds(f"curl -sf --max-time 5 https://{site}.site.test/get", timeout=90)
 
     with subtest("a rate limit is the instance's, and per client"):
         first = many("strict", FIRST)

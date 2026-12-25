@@ -39,6 +39,8 @@ Roles: `backend`, `entry`.
 | `addresses.ipv6` | list of string | `[ ]` | Public IPv6 addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it. |
 | `certificates.default` | one of "acme", "var" | `"acme"` | Where a hostname's certificate comes from: `acme`, or `var`, a clan var. |
 | `certificates.names` | attribute set of (one of "acme", "var") | `{ }` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard. |
+| `clientAuth.ca` | null or string | `null` | The CA certificates clients are checked against (PEM text, no secret). For a CDN: the CA of your zone's own client certificate. The CDN's shared one lets every customer of the CDN in (D205). |
+| `clientAuth.mode` | one of "off", "require" | `"off"` | `require`: a client without a certificate of `ca` gets no TLS connection, on any HTTPS site of the instance, the cluster's included (mutual TLS). TLS passthrough is then refused. Layer-4 entry points have `sources` only. |
 | `cluster` | null or string | `null` | The kube service instance whose Gateway API objects this instance serves. Null: host backends only. One instance reads one cluster, never two (D208). |
 | `crowdsec.enable` | boolean | `true` | CrowdSec reads the access logs of the machine's instances and bans who scans or breaks in, on every port but sshd's. One engine and one firewall bouncer per machine: the instances of a machine agree on this. |
 | `crowdsec.localApi` | null or string | `null` | The machine that holds the shared Local API: a ban on one entry machine is a ban on all that name it. Any machine with a role in this instance. Null: each machine its own. While it is away the others keep their bans and learn no new one. |
@@ -67,6 +69,7 @@ Roles: `backend`, `entry`.
 | `gateway.listeners.<name>.secret` | null or string | `null` | With `terminate`: the Secret that holds the certificate, in the Gateway's namespace. With `certificate = "var"` its default is `ingress-<instance>-<listener>`. |
 | `gateway.listeners.<name>.tls` | one of "terminate", "passthrough" | `"terminate"` | `passthrough`: a TLSRoute hands the connection to the pod that holds the certificate. |
 | `gateway.namespace` | null or string | `null` | Where that Gateway and its certificates live. Null: the first of `scope.namespaces`. |
+| `http3.enable` | boolean | `true` | HTTP/3 on UDP port 443. A CDN does not speak it to an origin. |
 | `limits.rate` | null or (submodule) | `null` | What one client may ask of all HTTP sites of the instance together; more is answered with 429. A client is an IPv4 address or an IPv6 /64, the packet's source. Null: no limit. Passthrough and layer 4 are not counted. |
 | `limits.rate.average` | `positive integer, meaning >0` | **required** | Requests per `period`, over time. |
 | `limits.rate.burst` | `positive integer, meaning >0` | **required** | Requests at once, before the average counts. A page with its files is easily 50. |
@@ -85,4 +88,5 @@ Roles: `backend`, `entry`.
 | `providers.crd.enable` | boolean | `true` | With a `cluster`: Traefik's own objects of the namespaces, with the instance's class: IngressRoute, IngressRouteTCP, IngressRouteUDP, Middleware, TLSOption. Also what an HTTPRoute needs to use a middleware. |
 | `providers.ingress.enable` | boolean | `false` | With a `cluster`: Kubernetes Ingress objects with the instance's class. The instance's token may then list the cluster's Nodes, which Traefik asks for together with the classes. |
 | `scope.namespaces` | list of string | `[ ]` | The namespaces the instance reads, Secrets included, and whose pods it reaches. The kube service makes and labels them. |
+| `sources` | list of string | `[ ]` | Who may reach the instance's public addresses, on every entry point: addresses, networks, or `set:<name>`, a range set pinned in external-systems/pkgs (`cloudflare`). Checked in the firewall. A family with no entry here is closed. Empty: anyone. |
 | `tags` | list of string | `[ ]` | Names a backend may ask for instead of the instance's name. |

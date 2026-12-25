@@ -12,6 +12,9 @@ in rec {
   # what opens a pod, a namespace or a route to an instance
   label = instance: "clan.lol/ingress-${instance}";
   class = instance: "ingress-${instance}";
+  # The CA that clients of an instance with mutual TLS are checked
+  # against, for its Gateway: a ConfigMap with `ca.crt`
+  clientCa = instance: "ingress-${instance}-client-ca";
   # The routers of the entry machine's own sites start here, and no object
   # of a cluster may ask for as much.
   hostPriority = 1000000000;

@@ -60,6 +60,7 @@ in {
     metrics,
     acme,
     dashboard,
+    http3,
     stateDir,
     logDir,
     configDir,
@@ -92,9 +93,15 @@ in {
               address = ":${toString ownPorts.websecure}";
               inherit transport;
               asDefault = true;
-              http3.advertisedPort = 443;
+              http =
+                {
+                  # A router without `tls` would be served in plain text on
+                  # port 443, past `clientAuth` too.
+                  tls = {};
+                }
+                // lib.optionalAttrs (first != []) {middlewares = map (m: "${m}@file") first;};
             }
-            // lib.optionalAttrs (first != []) {http.middlewares = map (m: "${m}@file") first;};
+            // lib.optionalAttrs http3 {http3.advertisedPort = 443;};
           ping.address = "127.0.0.1:${toString ownPorts.ping}";
         }
         // lib.optionalAttrs (metrics != null) {
@@ -291,14 +298,23 @@ in {
   rateLimit = rate: perClient // {inherit (rate) average burst period;};
 
   # Certificates from files, and the rule for every TLS name: a name the
-  # instance does not serve gets no certificate and no answer.
-  tls = certificates: {
+  # instance does not serve gets no certificate and no answer. With a
+  # client CA (PEM text) also a client without a certificate of it.
+  tls = clientCa: certificates: {
     tls =
       {
-        options.default = {
-          minVersion = "VersionTLS12";
-          sniStrict = true;
-        };
+        options.default =
+          {
+            minVersion = "VersionTLS12";
+            sniStrict = true;
+          }
+          // lib.optionalAttrs (clientCa != null) {
+            clientAuth = {
+              # the text itself, so no file can be missing
+              caFiles = [clientCa];
+              clientAuthType = "RequireAndVerifyClientCert";
+            };
+          };
       }
       // lib.optionalAttrs (certificates != []) {inherit certificates;};
   };

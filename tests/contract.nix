@@ -133,6 +133,11 @@
       "D210" = ["IR01" "IR07"];
       "D211" = ["IR02" "IR03" "IR04" "IR05" "IR06"];
     };
+    "services/ingress/tests/vm/mtls.nix" = {
+      "D194" = ["IM01" "IM04" "IM08"];
+      "D198" = ["IM05" "IM06" "IM07"];
+      "D205" = ["IM02" "IM03"];
+    };
     "services/ingress/tests/vm/entry.nix" = {
       "D186" = ["IE08" "IE09" "IE10"];
       "D198" = ["IE24" "IE25" "IE29"];

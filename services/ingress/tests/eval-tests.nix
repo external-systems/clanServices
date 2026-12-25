@@ -187,6 +187,7 @@
       machines = lib.genAttrs machines (_: {});
     };
   };
+  pem = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n";
   wild = {
     hostname = "*.k8s.example.com";
     secret = "wild-tls";
@@ -924,6 +925,70 @@ in {
       };
     };
   });
+  # --- who may come in
+  test_sourcesSet = {
+    expr = let
+      inherit
+        ((mkEvaled (base
+          // {
+            front = front {
+              acme = {
+                email = "admin@example.com";
+                challenge = "dns";
+                dnsProvider = "rfc2136";
+              };
+              sources = ["set:cloudflare" "198.51.100.7"];
+            } ["gate"];
+          })).config.nixosConfigurations.gate.config.networking.nftables.tables.ingress-front)
+        content
+        ;
+    in
+      map (text: lib.hasInfix text content) [
+        "198.51.100.7"
+        "173.245.48.0/20"
+        "2400:cb00::/32"
+        "ip saddr @sources4 fib daddr type local"
+        "ip6 saddr @sources6 fib daddr type local"
+      ];
+    expected = [true true true true true];
+  };
+  test_sourcesNone = {
+    expr = lib.hasInfix "saddr" evaled.config.nixosConfigurations.gate.config.networking.nftables.tables.ingress-front.content;
+    expected = false;
+  };
+  test_sourcesUnknownSet = fires "does not pin" (base // {front = front {sources = ["set:nobody"];} ["gate"];} // {app = server "gate" {tls = "passthrough";};});
+  test_sourcesNoAddress = fires "is no address, no network" (base // {front = front {sources = ["example.com"];} ["gate"];} // {app = server "gate" {tls = "passthrough";};});
+  test_sourcesKeepTheIssuerOut = fires "`sources` keeps them out" (base // {front = front {sources = ["198.51.100.7"];} ["gate"];});
+  test_clientAuthNeedsCa = fires "needs `clientAuth.ca`" (base // {front = front {clientAuth.mode = "require";} ["gate"];});
+  test_clientAuthOffWithCa = fires "has no effect with" (base // {front = front {clientAuth.ca = pem;} ["gate"];});
+  test_clientAuthPassthrough = fires "cannot ask for a client certificate" (base
+    // {
+      front = front {
+        clientAuth = {
+          mode = "require";
+          ca = pem;
+        };
+      } ["gate"];
+      app = server "gate" {tls = "passthrough";};
+    });
+  test_clientAuthListenerPassthrough = fires "'own.example.org' is passed through" (clustered {
+    clientAuth = {
+      mode = "require";
+      ca = pem;
+    };
+    gateway.listeners.own = {
+      hostname = "own.example.org";
+      tls = "passthrough";
+    };
+  });
+  test_http3Off = {
+    expr = lib.hasInfix "udp dport 443" (mkEvaled (base // {front = front {http3.enable = false;} ["gate"];})).config.nixosConfigurations.gate.config.networking.nftables.tables.ingress-front.content;
+    expected = false;
+  };
+  test_http3On = {
+    expr = lib.hasInfix "udp dport 443" evaled.config.nixosConfigurations.gate.config.networking.nftables.tables.ingress-front.content;
+    expected = true;
+  };
   test_clusterDnsTokenInScope = fires "a DNS token stays in the cluster" (clustered {dnsTokenSecret.namespace = "web";});
   test_dnsTokenWithoutCluster = fires "`dnsTokenSecret` is set without a `cluster`" (base // {front = front {dnsTokenSecret = {};} ["gate"];});
   test_clusterIngressWithoutCluster = fires "`providers.ingress.enable` is set without a `cluster`" (base // {front = front {providers.ingress.enable = true;} ["gate"];});
