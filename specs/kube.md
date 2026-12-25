@@ -62,7 +62,7 @@ error.
 | --- | --- | --- |
 | `domain` | `null` | Domain for names; matches `[a-z0-9]([-a-z0-9.]*[a-z0-9])?` |
 | `network.fabric` | `null` | The routed-fabric instance the nodes are members of (D76, D84). It is also the mesh group (D54). Exactly one of this and `network.site` |
-| `network.site` | `null` | The `site` instance the nodes hold the role `node` of (`specs/site.md`, D162). The cluster is then a mesh group of its own (D176) |
+| `network.site` | `null` | The `site` instance the nodes hold the role `node` of (`specs/site.md`, D162). For Cilium ClusterMesh the cluster is then a mesh group of its own (D176); which sites it is linked to is `mesh.group` |
 | `network.podCIDRv4`, `podCIDRv6` | `null` (derived from `cilium.id`) | Set both or neither |
 | `network.serviceCIDRv4`, `serviceCIDRv6` | `null` (derived) | Set both or neither |
 | `network.nativeRoutingCIDRv4`, `nativeRoutingCIDRv6` | `10.0.0.0/8`, `fd10::/16` | Cilium's native-routing CIDRs (D49). The pod and Service CIDRs lie inside them (eval error otherwise); equal on one fabric (fleet check). Change them when an underlay uses 10/8, and set the CIDRs inside |
@@ -72,6 +72,7 @@ error.
 | `pools.<name>.{blocks,public,delivery,owner}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
 | `bgp.ciliumASN` | `null` (hashed from the instance name) | Pin to escape a fleet ASN collision. The node side is always the fabric's node ASN (D64, D84) |
 | `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/120`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
+| `mesh.group` | `null` | A cluster on a site names its mesh group (D166): the sites whose clusters name the same group are linked by their gateways, IPv4 only (`specs/site.md` §5). The cluster then never masquerades toward the other sites' machines and pod ranges, admits their pod ranges at the pod guard as its own, and drops a sender that claims one of them where the gateway does not hand it on. Null: linked to nobody. On a fabric it is an evaluation error: the group is the fabric (D54). ClusterMesh between such clusters is not built |
 | `mesh.peers` | `null` (full peering) | Selective peers, symmetric |
 | `mesh.placement` | `voters` | `voters`, `workers`, `all`, `labels` |
 | `mesh.placementLabels` | `{}` | For `labels` |

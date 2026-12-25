@@ -1453,6 +1453,30 @@ in {
     expected = true;
   };
 
+  # D166: only a cluster on a site names its mesh group; on a fabric the
+  # group is the fabric (D54)
+  test_meshGroupOnFabricRefused = {
+    expr =
+      failedAssertion
+      (mkEvaled {
+        instances = {
+          mesh = mkMesh ["alpha"];
+          k3s = {
+            module.name = "k3s";
+            module.input = "self";
+            roles.server = {
+              settings = {
+                network.fabric = "mesh";
+                mesh.group = "lab";
+              };
+              machines.alpha.settings.clusterInit = true;
+            };
+          };
+        };
+      }).config.nixosConfigurations.alpha.config "is set on a cluster of a fabric";
+    expected = true;
+  };
+
   # K-A7: addresses and the domain are typed; a prefix length in a
   # CIDR's place or a domain with a space fails at evaluation.
   test_typedOptions = let

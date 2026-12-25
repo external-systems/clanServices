@@ -253,6 +253,18 @@ Then run the changed suites (`vm-test --all --remote --rebuild`).
   servers with the entry kind `local`. Only the holder of the floating
   address answers, with its own pods and the client's own address;
   without a ready pod it refuses; when it dies the next holder serves.
+- **Two sites, linked by their gateways** (`specs/site.md` §5):
+  `site-gateway` (`SITE_GATEWAY_OK`): a k3s cluster on an `hcloud`
+  site (three servers, all gateways, against the stand-in provider) and
+  a k3s cluster on a `lan` site (one gateway), with one WireGuard link
+  between the cloud site's holder and the LAN gateway. Pods of each
+  cluster reach the other's on IPv4 with their own address; nodes
+  reach nodes and get no node port; only WireGuard is on the wire
+  between the sites and nothing is tunnelled inside one; IPv6 does not
+  cross; the MTU and the MSS clamp; the guards against a machine that
+  is no member and against forged senders, with the LAN limit
+  measured; the holder's death, with the loss measured, and the LAN
+  gateway's death.
 - **Every other suite is native on a fabric** (D72): every other
   cluster suite runs on `routed-fabric`. Single/join/HA per distro: `single` is a lone spine,
   `join` the join cluster (a spine and a leaf) on a dual-stack netif

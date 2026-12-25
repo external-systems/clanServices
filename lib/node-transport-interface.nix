@@ -74,6 +74,23 @@ in {
               default = null;
               description = "Kind `hcloud`: the node's routed /64. null on a `lan` site.";
             };
+            gatewayLinks = lib.mkOption {
+              type = t.listOf t.str;
+              default = [];
+              description = "The links of this machine to other sites (specs/site.md §5), by their Linux names: each is in `interfaces` with its MTU, is no public link and no Cilium device. Empty on a machine that is no gateway.";
+            };
+            remote = {
+              nodes = lib.mkOption {
+                type = t.listOf t.str;
+                default = [];
+                description = "The IPv4 addresses (/32) of the machines of the sites this site is linked to. A pod keeps its own address toward them; they are true only where the site's gateway hands them on.";
+              };
+              pods = lib.mkOption {
+                type = t.listOf t.str;
+                default = [];
+                description = "The IPv4 pod ranges of the clusters of the linked sites: the cluster's mesh peers (D132).";
+              };
+            };
           };
         }
       );

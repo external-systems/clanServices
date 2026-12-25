@@ -6,10 +6,11 @@
 # version 2, D58). The kube services read that export and nothing else
 # of a site.
 #
-# Built: the kinds `lan` and `hcloud` (specs/site.md §10 steps 2 and 3).
-# The role `gateway` is declared and refused at evaluation until its
-# step is built.
-{
+# Built: the kinds `lan` and `hcloud` (specs/site.md §10 steps 2 and 3)
+# and the role `gateway` (step 6, ./gateway.nix): one WireGuard link per
+# linked site, IPv4 only, between the sites whose clusters name one mesh
+# group.
+{ifstateOverlay}: {
   clanLib,
   lib,
   ...
@@ -17,6 +18,7 @@
   kinds = ["hcloud" "lan"];
   cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   podBlocks = import ../../lib/kube-cluster/pod-blocks.nix {inherit lib;};
+  gateway = import ./gateway.nix {inherit clanLib lib cidr ifstateOverlay;};
 
   # An address of a netif link, without its prefix length.
   plain = address: builtins.head (lib.splitString "/" address);
@@ -84,6 +86,46 @@
           pod range of the site's cluster. On a `lan` site nothing is
           true by the link alone (specs/site.md §6): setting it is an
           evaluation error.
+        '';
+      };
+    };
+  };
+
+  # What a gateway adds to the site's settings (specs/site.md §3, §5).
+  gatewayInterface = {lib, ...}: {
+    imports = [siteInterface];
+    options = {
+      endpoint = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "2001:db8::10";
+        description = ''
+          The address a gateway of another site dials this one at: an IP
+          literal of either family, never a host name. Null: the
+          machine's public IPv6 address on an `hcloud` site; on a `lan`
+          site the gateway then only dials (it may sit behind a NAT),
+          which needs an endpoint on the other end of each link.
+        '';
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 51820;
+        description = ''
+          The first UDP port of the site's links. The link to each
+          linked site listens on its own port, counted from this one in
+          the order of the sites' names. The same on every gateway of
+          the site. Open to every sender: WireGuard answers no packet
+          that carries no key of the link.
+        '';
+      };
+      underlayMtu = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 1360 9000);
+        default = null;
+        description = ''
+          The MTU of the path the links are dialled over. Null: the
+          public link's on an `hcloud` site, the node link's on a `lan`
+          site. A link's MTU is the smaller underlay of its two ends
+          less 80, as on every WireGuard link here (DP-F16).
         '';
       };
     };
@@ -258,6 +300,19 @@
 
     isNode = (roles.node.machines or {}) ? ${machine.name};
     isHost = (roles.host.machines or {}) ? ${machine.name};
+
+    # specs/site.md §5: the sites this one is linked to, what they own
+    # and this machine's links to them (none unless it is a gateway).
+    linked = gateway.view {
+      inherit exports instanceName roles settings factsOf;
+      machineName = machine.name;
+    };
+    siteFacts = {
+      inherit (settings) kind;
+      inherit role;
+      gatewayLinks = map (link: link.name) linked.links;
+      remote = {inherit (linked.remote) nodes pods;};
+    };
   in {
     # Only a machine whose facts are complete exports: a consumer then
     # names the machine as one without a transport, and this machine's
@@ -279,42 +334,46 @@
             inherit (facts) ipv4;
             inherit (public) ipv6;
             endpoint = public.ipv6;
-            interfaces = {
-              ${facts.interface} = {inherit (facts) mtu;};
-              ${public.interface} = {inherit (public) mtu;};
-            };
+            interfaces =
+              {
+                ${facts.interface} = {inherit (facts) mtu;};
+                ${public.interface} = {inherit (public) mtu;};
+              }
+              // linked.interfaces;
             # the provider drops a source of its network that the sender
             # does not own (specs/site.md §6)
             insideRanges = [settings.network4];
-            site = {
-              inherit (settings) kind;
-              inherit role;
-              prefix6 = podBlocks.prefix6Of public.ipv6;
-            };
+            site = siteFacts // {prefix6 = podBlocks.prefix6Of public.ipv6;};
           }
           else {
             inherit (facts) ipv4 ipv6;
             # the LAN address (specs/site.md §4.1)
             endpoint = facts.ipv4;
-            interfaces.${facts.interface} = {inherit (facts) mtu;};
+            interfaces = {${facts.interface} = {inherit (facts) mtu;};} // linked.interfaces;
             # `lan`: nothing is true by the link alone (specs/site.md §6)
             insideRanges = [];
-            site = {
-              inherit (settings) kind;
-              inherit role;
-              prefix6 = null;
-            };
+            site = siteFacts // {prefix6 = null;};
           }
         );
     });
 
     nixosModule = {
+      imports = lib.optional (bad == []) (gateway.nixosModule {
+        inherit instanceName linked;
+        machineName = machine.name;
+        node = facts;
+      });
       assertions =
         map (message: {
           assertion = false;
           message = "site/${instanceName}: machine '${machine.name}' (role ${role}): ${message}";
         })
         bad
+        ++ map (message: {
+          assertion = false;
+          message = "site/${instanceName}: ${message}";
+        })
+        linked.problems
         ++ [
           {
             assertion = drift == [];
@@ -345,8 +404,8 @@ in {
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {
-      inputs = ["netif"];
-      out = ["node_transport"];
+      inputs = ["netif" "kube_cluster" "site_gateway" "floating_ip"];
+      out = ["node_transport" "site_gateway"];
     };
   };
 
@@ -362,19 +421,38 @@ in {
       perInstance = mkPerInstance "host";
     };
     gateway = {
-      description = "A machine that may hold the site's links to other sites, on top of `node` or `host`. Not built yet: an evaluation error.";
-      interface = siteInterface;
+      description = "A machine that may hold the site's links to other sites, on top of `node` or `host`: one WireGuard link per linked site, IPv4 only. It exports `site_gateway`.";
+      interface = gatewayInterface;
       perInstance = {
         instanceName,
+        settings,
         machine,
+        roles,
+        exports,
+        mkExports,
         ...
-      }: {
-        nixosModule.assertions = [
-          {
+      }: let
+        factsOf = machineName: logical:
+          linkFacts {inherit exports machineName logical;};
+        own = gateway.own {
+          inherit exports instanceName roles settings factsOf;
+          machineName = machine.name;
+        };
+        member = ((roles.node.machines or {}) // (roles.host.machines or {})) ? ${machine.name};
+      in {
+        exports = mkExports (lib.optionalAttrs own.usable {site_gateway = own.export;});
+        nixosModule.assertions =
+          [
+            {
+              assertion = member;
+              message = "site/${instanceName}: machine '${machine.name}' holds the role `gateway` and neither `node` nor `host`: a gateway is a machine of the site (specs/site.md §3)";
+            }
+          ]
+          ++ map (message: {
             assertion = false;
-            message = "site/${instanceName}: machine '${machine.name}' holds the role `gateway`, which is not built yet (specs/site.md §10 step 6). Remove the role: a site without a gateway runs its cluster; only traffic to other sites needs one";
-          }
-        ];
+            message = "site/${instanceName}: gateway '${machine.name}': ${message}";
+          })
+          own.problems;
       };
     };
   };

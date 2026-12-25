@@ -4,13 +4,16 @@
   lib,
   ...
 }: let
-  module = ./default.nix;
+  module = lib.modules.importApply ./default.nix {
+    ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
+  };
 in rec {
   clan = {
     modules.site = module;
     exportInterfaces = {
       node_transport = ../../lib/node-transport-interface.nix;
       netif = ../netif/netif-interface.nix;
+      site_gateway = ../../lib/site-gateway-interface.nix;
     };
   };
 

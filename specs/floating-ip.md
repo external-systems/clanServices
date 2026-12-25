@@ -209,7 +209,7 @@ staged anchor (§4 item 8b) treats "returned" as "done".
 
 | Item | How the service does it |
 |---|---|
-| Role and settings (§3) | Role `candidate`. `entry` (the `floating` entry of the machine's `edge` instance), `addresses` (as the provider names them; null derives the first address of each entry prefix, one per IPv6 /64), `target` per candidate (null: the decider reads it from Hetzner Cloud's metadata service, §4 item 11), `provider.kind` (`hcloud`, `hrobot`) or `provider.command` (any program of the contract), `provider.endpoint`, `provider.credentials`, `provider.timeout`, `provider.readsPerHour`, `provider.movesPerHour` (null: per kind, §4 item 7), `lease.*`, `releaseAfter`, `healthyFor`, `takeoverGrace`, `verifyEvery`, `kubeconfig` (null: the kubelet's). Inventory settings are JSON, so a provider is a kind or a command, not a package |
+| Role and settings (§3) | Role `candidate`. `entry` (the `floating` entry of the machine's `edge` instance; null for an instance that moves only a site's gateway, §10), `gateway` (§10), `addresses` (as the provider names them; null derives the first address of each entry prefix, one per IPv6 /64), `target` per candidate (null: the decider reads it from Hetzner Cloud's metadata service, §4 item 11), `provider.kind` (`hcloud`, `hrobot`) or `provider.command` (any program of the contract), `provider.endpoint`, `provider.credentials`, `provider.timeout`, `provider.readsPerHour`, `provider.movesPerHour` (null: per kind, §4 item 7), `lease.*`, `releaseAfter`, `healthyFor`, `takeoverGrace`, `verifyEvery`, `kubeconfig` (null: the kubelet's). Inventory settings are JSON, so a provider is a kind or a command, not a package |
 | Eval assertions | A candidate is a border of an edge instance; the entry is `floating` there and names the candidate; the candidates agree on provider, entry, addresses and lease; `renewDeadline` is below `duration`; every address lies in the entry (IPv4: inside a prefix; IPv6: its /64 overlaps one; R16); `hrobot` has a timeout of at least 130 s; the holder's verify reads fit a candidate's share of `readsPerHour` (R17); a candidate without a `target` has the provider `hcloud` (D103) |
 | The lock | A ConfigMap `floating-ip-<instance>` in `kube-system` whose data holds a Lease's fields (`holderIdentity`, `renewTime`, `leaseDurationSeconds`, `leaseTransitions`, `placedOn`). Written with `replace`, which carries the resource version: of two writers one loses, as with a Lease. **Not a Lease:** the API server's NodeRestriction admission plugin refuses a node identity every Lease outside `kube-node-lease`, whatever RBAC says (found by the first boot of the suite) |
 | The cluster's side | The kube services read the `floating_ip` export and render, in the bundle, that ConfigMap (no data) and a Role and RoleBinding in `kube-system`: the candidate nodes may `get` and `update` exactly that object. Nobody may create one |
@@ -265,3 +265,21 @@ probed), the backends already prefer the new holder's staged anchor
 during the move, so its replies split as before R15a for the switch
 time.
 
+## 10. The gateway of a cloud site (`specs/site.md` §5, D163, D180)
+
+| Item | Rule |
+| --- | --- |
+| The setting | `gateway`: the `site` instance of kind `hcloud` whose links to other sites move with this instance's holder. `entry` is then optional: an instance moves an entry, a gateway, or both together (D163) |
+| What moves | The ranges of the linked sites. The site hands them over on the machine (`clanServices.siteGateway.<site>`, no export: the ranges and a hook's path); the decider appends them to `addresses`. A range is asked and moved as an address is: `holder <range>`, `move <range> <target>`. For the provider it is a route of the site's private network to that server |
+| The holder's action | `hold`, `stage` and `release` are lists of commands: the entry's `edge-entry`, then the site's hook. The first that fails is the answer. The hook's `stage` does nothing: a link that spoke before the provider's routes point here would draw the other site's packets to a machine the provider takes none of them from |
+| Health | Without an entry (`entry_kind` `none`): the node is Ready. No FRR and no gateway probe |
+| Providers | A `provider.command`. The built-in `hcloud` and `hrobot` move addresses and no routes: with `gateway` they are an evaluation error until step 7 of `specs/site.md` §10 |
+| The export | `floating_ip` gains `gateway`: the site reads it and refuses a gateway of a linked cloud site that is no candidate of such an instance |
+| Eval assertions | An instance names an entry or a gateway; the machine is a gateway of the named site; the candidates agree on `gateway` too |
+
+Proofs: `checks.floating-ip-decider` (the cases
+`health_gateway_only` and `action_lists`); nix-unit `site`
+(`test_gatewayRoutes`, `test_gatewayCloudWithoutLease`,
+`test_gatewayBuiltInProvider`, `test_gatewayCandidateIsNoGateway`); the
+suite `site-gateway` (a stand-in provider's route hook: the first
+holder, a holder's death).

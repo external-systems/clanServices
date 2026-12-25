@@ -21,5 +21,10 @@ in {
       default = [];
       description = "The machines that may hold the address.";
     };
+    gateway = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "The `site` instance whose links to other sites move with this instance's holder (specs/site.md §5, D163); null: none.";
+    };
   };
 }

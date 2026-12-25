@@ -12,6 +12,11 @@
 # identity reads and updates exactly that Lease) and a border of the
 # `edge` instance that holds the entry: the decider tells the border
 # when it holds the entry (`edge-entry hold`, `release`).
+#
+# An instance may also, or only, move the gateway of a cloud site
+# (`gateway`, specs/site.md §5, D163): the provider's routes for the
+# linked sites' ranges are moved as the addresses are, and the holder is
+# told to hold the site's links.
 {clanLib, ...}: {lib, ...}: let
   inherit (lib) mkOption types;
   cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
@@ -62,8 +67,24 @@ in {
     interface = {
       options = {
         entry = mkOption {
-          type = types.strMatching "[A-Za-z0-9_-]+";
-          description = "The `floating` entry of the machine's edge instance that this address is.";
+          type = types.nullOr (types.strMatching "[A-Za-z0-9_-]+");
+          default = null;
+          description = "The `floating` entry of the machine's edge instance that this address is. Null: the instance moves no address, only a site's gateway (`gateway`).";
+        };
+        gateway = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "cloud";
+          description = ''
+            The `site` instance of kind `hcloud` whose links to other
+            sites this instance's holder holds (specs/site.md §5, D163).
+            The candidates are the site's gateways. The ranges of the
+            linked sites are moved like addresses: the provider is asked
+            `holder <range>` and `move <range> <target>`, a route of the
+            site's private network to the holder. Only a
+            `provider.command` knows routes today: with a built-in
+            provider it is an evaluation error. Null: no gateway moves.
+          '';
         };
         addresses = mkOption {
           type = types.nullOr (types.listOf types.str);
@@ -176,7 +197,7 @@ in {
             builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "edge" && scope.machineName == name) exports)
           )
         );
-      ownEdge = edgeOf machine.name;
+      ownEdge = lib.optionals (settings.entry != null) (edgeOf machine.name);
       entry =
         if ownEdge == []
         then null
@@ -215,8 +236,6 @@ in {
         then lib.any (prefix: cidr.overlap "${address}/64" prefix) v6Prefixes
         else lib.any (prefix: cidr.contains prefix "${address}/32") v4Prefixes;
       outside = builtins.filter (address: !(inEntry address)) addresses;
-      # the holder's own reads: one per address every `verifyEvery`
-      verifyReads = builtins.length addresses * ((3600 + settings.verifyEvery - 1) / settings.verifyEvery);
       tokenGenerator = "floating-ip-${instanceName}-credentials";
       credentialNames =
         if settings.provider.kind == "hcloud"
@@ -227,6 +246,7 @@ in {
         floating_ip = {
           schemaVersion = 1;
           inherit lease candidates;
+          inherit (settings) gateway;
         };
       };
 
@@ -235,6 +255,19 @@ in {
         pkgs,
         ...
       }: let
+        # specs/site.md §5: what `site` set on this machine for the
+        # gateway this instance moves
+        site =
+          if settings.gateway == null
+          then null
+          else config.clanServices.siteGateway.${settings.gateway} or null;
+        routes = lib.optionals (site != null) site.routes;
+        moved = addresses ++ routes;
+        # the holder's own reads: one per address every `verifyEvery`
+        verifyReads = builtins.length moved * ((3600 + settings.verifyEvery - 1) / settings.verifyEvery);
+        actions = action:
+          lib.optional (settings.entry != null) ["edge-entry" action settings.entry]
+          ++ lib.optional (site != null) [site.hook action];
         program = name: file:
           pkgs.writers.writePython3Bin name {
             flakeIgnore = ["E501" "E731" "W503"];
@@ -275,12 +308,16 @@ in {
         configFile = pkgs.writeText "floating-ip-${instanceName}.json" (builtins.toJSON {
           instance = instanceName;
           node = machine.name;
-          inherit addresses gateways;
+          addresses = moved;
+          inherit gateways;
           inherit (settings) target entry;
           # `local`: the holder serves with its own pods and no FRR runs
-          # for the entry, so the decider does not ask it
+          # for the entry, so the decider does not ask it. `none`: no
+          # entry moves, only a site's gateway.
           entry_kind =
-            if ownEdge == []
+            if settings.entry == null
+            then "none"
+            else if ownEdge == []
             then "ecmp"
             else (builtins.head ownEdge).kind;
           # asked when `target` is null (hcloud only, asserted below)
@@ -311,9 +348,10 @@ in {
             reads_per_hour = share "readsPerHour";
             moves_per_hour = share "movesPerHour";
           };
-          hold = ["edge-entry" "hold" settings.entry];
-          stage = ["edge-entry" "stage" settings.entry];
-          release = ["edge-entry" "release" settings.entry];
+          # each a list of commands: the entry's anchor, the site's links
+          hold = actions "hold";
+          stage = actions "stage";
+          release = actions "release";
           lease = {
             namespace = "kube-system";
             name = lease;
@@ -333,21 +371,36 @@ in {
         differing = builtins.filter (name: let
           other = roles.candidate.machines.${name}.settings;
         in
-          other.provider != settings.provider || other.entry != settings.entry || other.addresses != settings.addresses || other.lease != settings.lease)
+          other.provider != settings.provider || other.entry != settings.entry || other.gateway != settings.gateway || other.addresses != settings.addresses || other.lease != settings.lease)
         candidates;
       in {
+        imports = [../../lib/site-gateway-hook.nix];
+
         assertions = [
           {
-            assertion = ownEdge != [];
+            assertion = settings.entry != null || settings.gateway != null;
+            message = "floating-ip/${instanceName}: '${machine.name}' names neither an 'entry' nor a 'gateway': the instance would move nothing";
+          }
+          {
+            assertion = settings.gateway == null || site != null;
+            message = "floating-ip/${instanceName}: 'gateway' names '${toString settings.gateway}', and '${machine.name}' is no gateway of a `site` instance of that name with kind `hcloud` that is linked to another site (specs/site.md §5): give the machine the site's role `gateway`, or remove 'gateway'";
+          }
+          {
+            # step 7 fills this with the cloud's own route API
+            assertion = settings.gateway == null || settings.provider.command != null;
+            message = "floating-ip/${instanceName}: 'gateway' is set with the built-in provider '${settings.provider.kind}', which moves addresses and no routes yet (specs/site.md §10 step 7). Name a 'provider.command' that answers `holder <range>` and `move <range> <target>` for a route of the site's network";
+          }
+          {
+            assertion = settings.entry == null || ownEdge != [];
             message = "floating-ip/${instanceName}: '${machine.name}' is a candidate and no border of an edge instance. A floating address is an edge entry: the border spreads it (specs/edge-ecmp.md)";
           }
           {
             assertion = ownEdge == [] || (entry != null && entry.kind == "floating" && lib.elem machine.name entry.candidates);
-            message = "floating-ip/${instanceName}: '${settings.entry}' is no 'floating' entry of the edge border '${machine.name}'";
+            message = "floating-ip/${instanceName}: '${toString settings.entry}' is no 'floating' entry of the edge border '${machine.name}'";
           }
           {
             assertion = differing == [];
-            message = "floating-ip/${instanceName}: the candidates ${lib.concatStringsSep ", " differing} differ from '${machine.name}' in 'provider', 'entry', 'addresses' or 'lease'. Set them on the role: one instance has one provider and one address set";
+            message = "floating-ip/${instanceName}: the candidates ${lib.concatStringsSep ", " differing} differ from '${machine.name}' in 'provider', 'entry', 'gateway', 'addresses' or 'lease'. Set them on the role: one instance has one provider and one address set";
           }
           {
             assertion = settings.target != null || targetUrls ? ${kind};
@@ -358,13 +411,13 @@ in {
             message = "floating-ip/${instanceName}: 'lease.renewDeadline' must be below 'lease.duration': a holder must stop acting before another may take over";
           }
           {
-            assertion = addresses != [];
+            assertion = moved != [] || (settings.entry == null && site == null);
             message = "floating-ip/${instanceName}: 'addresses' is empty";
           }
           {
             # R16: the floating address is the entry the border steers
             assertion = entry == null || outside == [];
-            message = "floating-ip/${instanceName}: ${lib.concatStringsSep ", " outside} lies outside the entry '${settings.entry}' (${lib.concatStringsSep ", " prefixes}): the provider would move an address no border steers. An IPv4 address lies in an entry prefix, an IPv6 address's /64 overlaps one";
+            message = "floating-ip/${instanceName}: ${lib.concatStringsSep ", " outside} lies outside the entry '${toString settings.entry}' (${lib.concatStringsSep ", " prefixes}): the provider would move an address no border steers. An IPv4 address lies in an entry prefix, an IPv6 address's /64 overlaps one";
           }
           {
             assertion = kind != "hrobot" || timeout >= robotTimeout;
@@ -372,7 +425,7 @@ in {
           }
           {
             assertion = verifyReads <= share "readsPerHour";
-            message = "floating-ip/${instanceName}: the holder's own reads (${toString verifyReads} an hour: ${toString (builtins.length addresses)} address(es) every ${toString settings.verifyEvery} s) exceed a candidate's share of 'provider.readsPerHour' (${toString (share "readsPerHour")}): raise 'verifyEvery'";
+            message = "floating-ip/${instanceName}: the holder's own reads (${toString verifyReads} an hour: ${toString (builtins.length moved)} address(es) every ${toString settings.verifyEvery} s) exceed a candidate's share of 'provider.readsPerHour' (${toString (share "readsPerHour")}): raise 'verifyEvery'";
           }
         ];
 
@@ -417,7 +470,7 @@ in {
             DynamicUser = true;
             # vtysh: FRR's health and drain (no FRR runs for an entry
             # of the kind `local`)
-            SupplementaryGroups = lib.optional (ownEdge == [] || (builtins.head ownEdge).kind != "local") "frrvty";
+            SupplementaryGroups = lib.optional (settings.entry != null && (ownEdge == [] || (builtins.head ownEdge).kind != "local")) "frrvty";
             RuntimeDirectory = unitName;
             AmbientCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_NET_RAW"];

@@ -95,6 +95,11 @@ in {
     # explicit list names selective (symmetric, non-transitive) peers.
     # D60: the internal VIP peers dial rides the mesh subtree.
     mesh = {
+      group = lib.mkOption {
+        type = t.nullOr t.str;
+        default = null;
+        description = "The mesh group a cluster on a site names (D166): the sites of one group are linked by their gateways. null on a fabric, and for a cluster linked to no other site.";
+      };
       peers = lib.mkOption {
         type = t.nullOr (t.listOf t.str);
         default = null;

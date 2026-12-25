@@ -274,7 +274,9 @@ class System:
         ready, why = self.node_ready()
         if not ready:
             return False, f"node not Ready ({why})"
-        ecmp = self.cfg["entry_kind"] != "local"
+        # `local`: no FRR runs for the entry. `none`: the instance moves
+        # no entry at all, only a site's gateway (specs/site.md §5).
+        ecmp = self.cfg["entry_kind"] not in ("local", "none")
         if ecmp and self.drained():
             return False, "drained (bgp graceful-shutdown)"
         for gateway in self.cfg["gateways"]:
@@ -327,8 +329,17 @@ class System:
         return code, out.strip(), err.strip()[:200]
 
     def anchor(self, action):
-        code, _, err = run(self.cfg[action])
-        return code, err.strip()[:120]
+        """Run what the holder does for `action`: one command, or a list
+        of commands (an edge entry and a site's gateway links move with
+        one instance). The first that fails is the answer."""
+        commands = self.cfg[action]
+        if commands and isinstance(commands[0], str):
+            commands = [commands]
+        for command in commands:
+            code, _, err = run(command)
+            if code != 0:
+                return code, err.strip()[:120]
+        return 0, ""
 
 
 class Anchor:

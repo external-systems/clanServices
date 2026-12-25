@@ -12,9 +12,9 @@ MTU. A `k3s` or `rke2` cluster that names the site in `network.site`
 then runs with pods routed natively between its nodes: no tunnel, no
 fabric, no FRR on a node. The design is `specs/site.md`.
 
-Built today: the kinds `lan` and `hcloud`. The role `gateway` (links
-to other sites) is declared and stops the evaluation with a message
-until it is built.
+Built today: the kinds `lan` and `hcloud`, and the role `gateway`:
+one encrypted link between two sites whose clusters name the same mesh
+group ("Two sites, linked by their gateways" below).
 
 ## Roles
 
@@ -23,7 +23,8 @@ until it is built.
 - `host`: a machine on the site's network that is no node (a monitoring
   server, a machine pods push to). It exports its addresses so a
   cluster can name it.
-- `gateway`: not built yet.
+- `gateway`: a machine that may hold the site's links to other sites,
+  on top of `node` or `host`.
 
 ## Settings
 
@@ -189,6 +190,83 @@ What it means for a cluster:
   backends, and the borders choose the entry kind, `ecmp` or `local`
   (the `edge` README, "Without a fabric: a site").
 
+## Two sites, linked by their gateways
+
+Two clusters on two sites reach each other through one encrypted link
+between the sites' gateways. Only IPv4 crosses. Nothing inside a site
+is tunnelled.
+
+1. Give every cluster the same `mesh.group`.
+2. Give each site a machine with the role `gateway`, on top of `node`
+   or `host`.
+
+```nix
+home = {
+  module = { name = "site"; input = "clanServices"; };
+  roles = {
+    node = { settings = lan; machines = { alpha = {}; beta = {}; }; };
+    # a LAN has one gateway; the address the other site dials
+    gateway = { settings = lan // { endpoint = "2001:db8:c::20"; }; machines.beta = {}; };
+  };
+};
+cloud = {
+  module = { name = "site"; input = "clanServices"; };
+  roles = {
+    node = { settings = net; machines = { gamma = {}; delta = {}; }; };
+    # in a cloud site every server may hold the link
+    gateway = { settings = net; machines = { gamma = {}; delta = {}; }; };
+  };
+};
+# who holds the cloud site's link: a Lease, and the provider's routes follow
+gw = {
+  module = { name = "floating-ip"; input = "clanServices"; };
+  roles.candidate = {
+    settings = { gateway = "cloud"; provider.command = ["/run/current-system/sw/bin/my-provider"]; };
+    machines = { gamma.settings.target = "gamma"; delta.settings.target = "delta"; };
+  };
+};
+east.roles.server.settings = { network.site = "home"; mesh.group = "prod"; };
+west.roles.server.settings = { network.site = "cloud"; mesh.group = "prod"; };
+```
+
+What you get:
+
+- A pod of one cluster reaches a pod of the other with its own IPv4
+  address. A machine reaches the other site's machines (ping), and a
+  pod there only when it is opened for the outside
+  (`clan.lol/outside: allow`). No node port is opened for the other
+  site.
+- One WireGuard link per pair of sites. Every gateway of a site holds
+  the site's key (a clan var); what a link admits are the other site's
+  machines and its cluster's IPv4 pod range.
+- `lan`: the one gateway routes into the link; every other machine has
+  a static route to it. The gateway needs an `endpoint` when the other
+  site is a cloud site.
+- `hcloud`: every machine sends the other site's ranges to the
+  provider's gateway. The holder (the Lease of the `floating-ip`
+  instance) routes them into the link, and the provider's routes for
+  them point at the holder. When the holder dies, another gateway takes
+  the Lease, the routes and the link.
+- The link's MTU is the underlay's less 80 (1420 on 1500), and the
+  pods' MTU of both clusters is 16 under it (1404). A gateway clamps
+  TCP connections through the link.
+
+What it is not:
+
+- No Cilium ClusterMesh between the two clusters: no Service of the
+  other cluster, no policy by the other cluster's labels. A Service
+  range never crosses the link, and neither does IPv6.
+- No link between two cloud sites (an evaluation error), and no
+  second gateway on a LAN.
+- The provider's own route API: `floating-ip` moves the routes with a
+  `provider.command` you name. The built-in providers follow with the
+  cloud controller.
+
+Settings of the role `gateway`, beside the site's own: `endpoint` (the
+address another gateway dials; an `hcloud` gateway uses its public
+IPv6 address), `port` (51820, one port per linked site) and
+`underlayMtu`.
+
 ## The guards of a cluster on a site
 
 A node of a site has no fabric link, so its gates sit on the site's
@@ -263,10 +341,24 @@ What these gates cannot do:
   IPv4 pod range does not hold a node's block or lies outside
   `network4`.
 
+- Linked sites: a site whose cluster names a mesh group with other
+  sites and has no gateway; two gateways on a `lan` site; a link with
+  no end that can be dialled; two `hcloud` sites in one group; a
+  gateway of a cloud site that is no candidate of a `floating-ip`
+  instance naming the site; ranges of two linked sites that overlap; a
+  gateway that is neither `node` nor `host`; `mesh.group` on a cluster
+  of a fabric.
+
 ## Exports
 
 `node_transport`, schema version 2: `ipv4`, `ipv6`, `endpoint`,
 `interfaces` (the site's links and their MTU), `directRoutingDevice`,
 `access = "member"`, `site.kind`, `site.role`, and for kind `hcloud`
 `site.prefix6` (the node's /64) and `insideRanges` (`network4`). No
-`asn`.
+`asn`. For linked sites: `site.gatewayLinks` (a gateway's links, also
+in `interfaces`) and `site.remote` (the other sites' machines and IPv4
+pod ranges).
+
+`site_gateway`, schema version 1, one per gateway: `kind`, `group`,
+`address`, `endpoint`, `ports` (per linked site), `linkMtu`, and what
+the site owns: `routes`, `nodes`, `pods`, `services` (IPv4 ranges).

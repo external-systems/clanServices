@@ -58,7 +58,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # A cluster on an `hcloud` site (specs/site.md §9): three servers on
@@ -71,7 +76,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # TopoLVM (specs/topolvm.md §8): `lvmd` on the host, thick and thin
@@ -86,7 +96,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     k3s-topolvm-extender = {
@@ -95,7 +110,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # The guards of a cluster on a site under attack (specs/site.md §6,
@@ -110,7 +130,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     k3s-native-hostile-hcloud = {
@@ -119,7 +144,12 @@ in rec {
         clan
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
         };
     };
     # The `edge` service on an `hcloud` site, without a fabric
@@ -138,6 +168,25 @@ in rec {
               netif = ../netif/netif-interface.nix;
               edge = ../edge/edge-interface.nix;
               floating_ip = ../floating-ip/floating-ip-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
+        };
+    };
+    # Two clusters on two sites, linked by their gateways (specs/site.md
+    # §5, §9, §10 step 6): an `hcloud` site whose holder is named by a
+    # Lease, a `lan` site with one gateway, one WireGuard link, IPv4.
+    site-gateway = {
+      imports = [(import ./tests/vm/site-gateway.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site floating-ip;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              floating_ip = ../floating-ip/floating-ip-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
             };
         };
     };
@@ -153,6 +202,7 @@ in rec {
               netif = ../netif/netif-interface.nix;
               edge = ../edge/edge-interface.nix;
               floating_ip = ../floating-ip/floating-ip-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
             };
         };
     };

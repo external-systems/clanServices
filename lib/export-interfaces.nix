@@ -14,4 +14,5 @@
   netif = ../services/netif/netif-interface.nix;
   node_transport = ./node-transport-interface.nix;
   router = ../services/router/router-interface.nix;
+  site_gateway = ./site-gateway-interface.nix;
 }
