@@ -6,9 +6,9 @@ design: `specs/ingress.md` (D182 to D214).
 
 **In development.** Host services work, with no cluster (step 3 of the
 build plan, `specs/ingress.md` §15), also several instances on one
-machine, CrowdSec, TCP and UDP, and the Gateway API objects of one
-cluster. Traefik's own objects (IngressRoute), Kubernetes Ingress, a
-scope of the whole cluster and rke2 are later steps.
+machine, CrowdSec, TCP and UDP, and the Gateway API,
+IngressRoute and Ingress objects of one k3s cluster. A scope of the
+whole cluster and rke2 are later steps.
 
 ## Roles
 
@@ -191,6 +191,18 @@ spec:
   Secrets the entry machine must not see.
 - A route leads to Services of its cluster only: never to Traefik's own
   API or to a service of the entry machine.
+- **Traefik's own objects** (IngressRoute, Middleware, ...) work with
+  `spec.ingressClassName: ingress-<instance>`. Turn them off with
+  `providers.crd.enable = false`. Kubernetes Ingress is off until
+  `providers.ingress.enable = true`.
+- **A middleware from Nix** (`middlewares.<name>`, a login too) is
+  `<name>@file` in an IngressRoute. An HTTPRoute takes it through a
+  Middleware object of its namespace with
+  `chain.middlewares: [{name: <name>@file}]`.
+- Admission rules in the cluster refuse what would take something of the
+  entry machine: a hostname of its own sites, its certificate account,
+  its default TLS options, an entry point a host service uses. The
+  message of `kubectl apply` says which.
 - With the API server away everything is served as it was. Host sites
   need nothing of the cluster, also after a restart.
 - Taking an instance away leaves the namespaces and the CRDs: deleting

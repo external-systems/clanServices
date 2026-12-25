@@ -2,8 +2,8 @@
 
 The design of the `ingress` clan service (D182 to D214).
 
-- Status: steps 2 to 7 of the build plan, and the Gateway API part of
-  step 8 (one cluster), (§15) are `built`: Traefik in
+- Status: steps 2 to 7 of the build plan, and most of step 8 (one
+  cluster), (§15) are `built`: Traefik in
   front of host services with no cluster (nix-unit `ingress`, VM suite
   `ingress-host`), Headscale and MDMesh as its first consumers
   (`headscale-ingress`, `mdmesh`), several instances and CrowdSec
@@ -258,7 +258,7 @@ which a machine may override.
 | `entryPoints.<name>` | `web` 80, `websecure` 443 with HTTP/3 | `{ port; protocol = "tcp" or "udp"; http3 = false; addresses = null; idle = 30; }`. The declared list of §3: a deploy and a restart to add one. `port` is the public port; Traefik listens on a port of the instance's own (§5.2). `addresses` (`null`: all of the instance's) binds the listener to some of them, so two listeners may have one public port (§8) |
 | `providers.gateway.enable` | `true` | Gateway API: HTTPRoute, GRPCRoute, TLSRoute, TCPRoute |
 | `providers.gateway.gatewayClass` | `"ingress-<instance>"` | The GatewayClass the instance serves |
-| `providers.ingress.enable` | `false` | Kubernetes Ingress |
+| `providers.ingress.enable` | `false` | Kubernetes Ingress. The token may then list Nodes: Traefik asks for them together with the IngressClasses, or for neither |
 | `providers.crd.enable` | `true` | IngressRoute, IngressRouteTCP, IngressRouteUDP, Middleware, TLSOption |
 | `providers.docker.enable` | `false` | Containers on this machine only, by label (§7.4) |
 | `tags` | `[]` | Names a backend may ask for instead of the instance's name (§7.1) |
@@ -789,6 +789,36 @@ writes nothing to a cluster.
   servers; they never enter the store. How a server puts them into the
   cluster is open (§14.2).
 
+### 6.6 What a cluster's object may not take
+
+Traefik trusts whoever writes its objects: a route may take any
+hostname at any priority, and name services and certificate resolvers
+of another provider. The entry machine has sites of its own, so (D198):
+
+| What | How it is kept |
+| --- | --- |
+| Its sites' hostnames | Their routers start at priority 1000000000, and no object may ask for as much. No object may name one either: on 443 a TCP route comes before every HTTPS site, whatever its priority |
+| Its services and Traefik's API (`<name>@file`, `api@internal`) | The Gateway provider allows no namespace to name one. The CRD provider has one switch for middlewares and services together, and middlewares are wanted (D213): the admission rules refuse the services |
+| Its certificate account | `certResolver` is refused: a cluster's certificate is a Secret |
+| Its default TLS options and certificates | `defaultTLSResourcesNamespace` is a name no namespace can have, and an object called `default` is refused |
+| Its entry points | A TCP or UDP route takes only those no host service uses. On 443 it names one exact hostname |
+| The one Gateway | With `gateway.enable`, a second Gateway of the class is refused |
+
+- One ValidatingAdmissionPolicy per instance and kind, bound to the
+  namespaces labelled for the instance (`ingress-entry`, IE24: 21
+  hostile objects refused, 7 ordinary ones taken). The names in it come
+  from the export, so **a new host site needs a deploy of the cluster's
+  servers too**. Until then its priority protects it, and a TCP route
+  for that name is not refused.
+- The priority holds without the rules (IE25).
+- Not kept: an EndpointSlice written by hand may hold any address, and
+  Traefik connects to it. Kubernetes refuses loopback and link-local
+  ones only. So who may write EndpointSlices in an instance's namespace
+  can reach what the entry machine reaches. The same is true of an
+  in-cluster proxy.
+- Collisions between two namespaces' objects are excluded with
+  `safeNaming`.
+
 ## 7. Backends that are no Kubernetes object
 
 ### 7.1 The export
@@ -961,14 +991,14 @@ middleware and several places to define it. The rule (D213):
 - An `IngressRoute` names a shared one directly. An `HTTPRoute` can
   only name a `Middleware` object of its own namespace (`ExtensionRef`,
   which needs the CRD provider): there, a small `chain` object that
-  lists `<name>@file` *(to prove: `ingress-entry`)*.
+  lists `<name>@file` (`ingress-entry`, IE20 and IE21).
 - A route may name a *service* of another provider too, and Traefik's
   default lets every namespace do it: `api@internal` answers without
   the dashboard's login, `backend-<name>@file` is the entry machine's
   own. The Gateway provider gets an empty `crossProviderNamespaces`,
   which allows none (`ingress-entry`, IE18 and IE19: open without it).
-- `providers.crd.crossProviderNamespaces` limits which namespaces may
-  name an `@file` middleware. Traefik's default is all of them. A
+- `crossProviderNamespaces` of the CRD provider is the instance's
+  namespaces, so each may name an `@file` middleware. A
   shared middleware can hold a login's hashes, but naming it gives a
   namespace its effect, not its content.
 - A secret in a middleware (a password file, a client certificate) is
@@ -1577,7 +1607,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. **Built.** Then the module leaves external-systems/modules | `mdmesh` | |
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection, a ban on every path, the shared Local API over two machines and while it is away, a firewall reload, sshd exempt. **Built.** A ban by the plugin comes with step 10 | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol. **Built** | `ingress-l4` | |
-| 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` The Gateway API part is **built**; left: the CRD and Ingress providers, `scope.kind = "cluster"`, admission, a rotation, several servers | The provider's pod routes to a machine that is no node |
+| 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` **Built** but for `scope.kind = "cluster"`, a token rotation, several API servers and Gateway listeners for TCP and UDP | The provider's pod routes to a machine that is no node |
 | 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |
 | 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |

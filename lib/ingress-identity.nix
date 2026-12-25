@@ -8,6 +8,9 @@
   # what opens a pod, a namespace or a route to an instance
   label = instance: "clan.lol/ingress-${instance}";
   class = instance: "ingress-${instance}";
+  # The routers of the entry machine's own sites start here, and no object
+  # of a cluster may ask for as much.
+  hostPriority = 1000000000;
   generatorName = instance: "ingress-${instance}-token";
   generator = {
     pkgs,

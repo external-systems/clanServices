@@ -356,7 +356,13 @@
     roles.entry = {
       description = "The fixture's entry machine.";
       interface = {lib, ...}: {
-        options.namespace = lib.mkOption {type = lib.types.str;};
+        options = {
+          namespace = lib.mkOption {type = lib.types.str;};
+          ingress = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+          };
+        };
       };
       perInstance = {
         settings,
@@ -369,6 +375,11 @@
             instance = instanceName;
             cluster = "k3s";
             namespaces = [settings.namespace];
+            providers = {
+              crd = true;
+              inherit (settings) ingress;
+            };
+            sites.hostnames = ["*.lab.example.com" "host.example.com"];
             gateway = {
               enable = true;
               inherit (settings) namespace;
@@ -2584,7 +2595,7 @@ in {
       (mkEvaled (lib.recursiveUpdate transportInventory {
         instances = {
           front = entry "web" ["beta" "gamma"];
-          side = entry "tenant" ["gamma"];
+          side = lib.recursiveUpdate (entry "tenant" ["gamma"]) {roles.entry.settings.ingress = true;};
         };
       })).config.nixosConfigurations;
     alpha = evaluated.alpha.config;
@@ -2614,6 +2625,14 @@ in {
         listeners = map (l: [l.name l.port l.protocol]) gateway.spec.listeners;
       };
       bindings = map (o: [o.metadata.namespace (builtins.head o.subjects).name]) (builtins.filter (o: o.kind == "RoleBinding" && lib.hasPrefix "clan-ingress-" o.metadata.name) objects);
+      # Nodes only for the instance that reads Ingress objects
+      readsNodes = map (name: lib.any (r: lib.elem "nodes" r.resources) (find "ClusterRole" name).rules) ["clan-ingress-front" "clan-ingress-side"];
+      ingressClasses = map (o: o.metadata.name) (builtins.filter (o: o.kind == "IngressClass") objects);
+      # every kind an instance reads has its rule, bound to its namespaces
+      admission = {
+        kinds = map (o: lib.removePrefix "clan-ingress-side-" o.metadata.name) (builtins.filter (o: o.kind == "ValidatingAdmissionPolicy" && lib.hasPrefix "clan-ingress-side-" o.metadata.name) objects);
+        bound = lib.unique (map (o: [o.spec.validationActions o.spec.matchResources.namespaceSelector.matchLabels]) (builtins.filter (o: o.kind == "ValidatingAdmissionPolicyBinding" && lib.hasPrefix "clan-ingress-front-" o.metadata.name) objects));
+      };
       tokens = {
         flag = lib.elem "token-auth-file=/run/clan-k3s-tokens/ingress.csv" (args alpha);
         inherit (unit) before requiredBy;
@@ -2635,6 +2654,12 @@ in {
         listeners = [["http" 18000 "HTTP"] ["own" 18443 "TLS"] ["wild" 18443 "HTTPS"]];
       };
       bindings = [["web" "clan-ingress-front"] ["tenant" "clan-ingress-side"]];
+      readsNodes = [false true];
+      ingressClasses = ["ingress-side"];
+      admission = {
+        kinds = ["gateways" "grpcroutes" "httproutes" "ingresses" "ingressroutes" "ingressroutetcps" "ingressrouteudps" "middlewares" "tlsoptions" "tlsroutes" "tlsstores" "traefikservices"];
+        bound = [[["Deny"] {"clan.lol/ingress-front" = "allow";}]];
+      };
       tokens = {
         flag = true;
         before = ["k3s.service"];

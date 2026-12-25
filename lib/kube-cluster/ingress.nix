@@ -4,11 +4,13 @@
 # nothing of this.
 {lib}: let
   identity = import ../ingress-identity.nix;
+  admission = import ./ingress-admission.nix {inherit lib;};
+  anyOf = provider: lib.any (i: i.providers.${provider});
 in rec {
   inherit identity;
 
-  # [{ name; machines; namespaces; gateway; addresses = { v4; v6; }; }],
-  # one per instance, sorted by name.
+  # [{ name; machines; namespaces; gateway; providers; sites;
+  # addresses = { v4; v6; }; }], one per instance, sorted by name.
   resolve = {
     clanLib,
     exports,
@@ -30,7 +32,18 @@ in rec {
     in {
       inherit name machines;
       # the same on every entry machine: instance settings
-      inherit ((builtins.head found).ingress) namespaces gateway;
+      inherit ((builtins.head found).ingress) namespaces gateway providers;
+      # what the entry machines serve themselves, on any of them
+      sites = let
+        of = pick: map (e: pick e.ingress.sites) found;
+        common = pick: lib.foldl' lib.intersectLists (builtins.head (of pick)) (of pick);
+      in {
+        hostnames = lib.sort builtins.lessThan (lib.unique (lib.concatLists (of (s: s.hostnames))));
+        freeEntryPoints = {
+          tcp = common (s: s.freeEntryPoints.tcp);
+          udp = common (s: s.freeEntryPoints.udp);
+        };
+      };
       addresses = {
         v4 = family false addresses;
         v6 = family true addresses;
@@ -101,7 +114,9 @@ in rec {
   # Upstream's CRDs, applied as they are: not parsed in Nix, and without
   # the cluster's label. The writer prunes what carries it, and a pruned
   # CRD would take every route with it.
-  manifests = orgLib: [orgLib.gateway-api.manifest];
+  manifests = orgLib: instances:
+    [orgLib.gateway-api.manifest]
+    ++ lib.optional (anyOf "crd" instances) orgLib.traefik-crds.manifest;
 
   # GatewayClass and Gateway are custom resources although their group
   # ends in `k8s.io`.
@@ -167,6 +182,20 @@ in rec {
         from = "Selector";
         selector.matchLabels.${identity.label instance.name} = "allow";
       };
+      inherit (instance) providers;
+      classes = lib.optionals providers.ingress [
+        {
+          apiGroups = ["networking.k8s.io"];
+          resources = ["ingressclasses"];
+          verbs = watch;
+        }
+        # Traefik looks up IngressClasses and Nodes together or not at all
+        {
+          apiGroups = [""];
+          resources = ["nodes"];
+          verbs = watch;
+        }
+      ];
     in
       # No cluster label on a namespace either: pruned, it would take
       # everything in it.
@@ -180,24 +209,25 @@ in rec {
       })
       instance.namespaces
       ++ [
-        (role name [
-          {
-            apiGroups = [""];
-            resources = ["namespaces"];
-            verbs = watch;
-          }
-          {
-            apiGroups = [api];
-            resources = ["gatewayclasses"];
-            verbs = watch;
-          }
-          {
-            apiGroups = [api];
-            resources = ["gatewayclasses/status"];
-            resourceNames = [class];
-            verbs = ["update"];
-          }
-        ])
+        (role name (classes
+          ++ [
+            {
+              apiGroups = [""];
+              resources = ["namespaces"];
+              verbs = watch;
+            }
+            {
+              apiGroups = [api];
+              resources = ["gatewayclasses"];
+              verbs = watch;
+            }
+            {
+              apiGroups = [api];
+              resources = ["gatewayclasses/status"];
+              resourceNames = [class];
+              verbs = ["update"];
+            }
+          ]))
         {
           apiVersion = "${rbac}/v1";
           kind = "ClusterRoleBinding";
@@ -206,28 +236,45 @@ in rec {
           inherit subjects;
         }
         # bound in the instance's namespaces only
-        (role "${name}-namespace" [
-          {
-            apiGroups = [""];
-            resources = ["services" "secrets" "configmaps"];
+        (role "${name}-namespace" ([
+            {
+              apiGroups = [""];
+              resources = ["services" "secrets" "configmaps"];
+              verbs = watch;
+            }
+            {
+              apiGroups = ["discovery.k8s.io"];
+              resources = ["endpointslices"];
+              verbs = watch;
+            }
+            {
+              apiGroups = [api];
+              resources = gatewayKinds ++ ["referencegrants"];
+              verbs = watch;
+            }
+            {
+              apiGroups = [api];
+              resources = map (kind: "${kind}/status") gatewayKinds;
+              verbs = ["update"];
+            }
+          ]
+          ++ lib.optional providers.crd {
+            apiGroups = ["traefik.io"];
+            resources = traefikKinds;
             verbs = watch;
           }
-          {
-            apiGroups = ["discovery.k8s.io"];
-            resources = ["endpointslices"];
-            verbs = watch;
-          }
-          {
-            apiGroups = [api];
-            resources = gatewayKinds ++ ["referencegrants"];
-            verbs = watch;
-          }
-          {
-            apiGroups = [api];
-            resources = map (kind: "${kind}/status") gatewayKinds;
-            verbs = ["update"];
-          }
-        ])
+          ++ lib.optionals providers.ingress [
+            {
+              apiGroups = ["networking.k8s.io"];
+              resources = ["ingresses"];
+              verbs = watch;
+            }
+            {
+              apiGroups = ["networking.k8s.io"];
+              resources = ["ingresses/status"];
+              verbs = ["update"];
+            }
+          ]))
       ]
       ++ map (namespace: {
         apiVersion = "${rbac}/v1";
@@ -250,6 +297,16 @@ in rec {
           spec.controllerName = "traefik.io/gateway-controller";
         }
       ]
+      ++ lib.optional providers.ingress {
+        apiVersion = "networking.k8s.io/v1";
+        kind = "IngressClass";
+        metadata = {
+          name = class;
+          inherit labels;
+        };
+        spec.controller = "traefik.io/ingress-controller";
+      }
+      ++ admission.objects {inherit instance labels;}
       ++ lib.optional instance.gateway.enable {
         apiVersion = "${api}/v1";
         kind = "Gateway";
@@ -274,6 +331,7 @@ in rec {
             ++ lib.mapAttrsToList (listenerName: listener: tlsListener listenerName listener // {name = listenerName;}) instance.gateway.listeners;
         };
       };
+    traefikKinds = ["ingressroutes" "ingressroutetcps" "ingressrouteudps" "middlewares" "middlewaretcps" "serverstransports" "serverstransporttcps" "tlsoptions" "tlsstores" "traefikservices"];
     gatewayKinds = ["gateways" "httproutes" "grpcroutes" "tcproutes" "tlsroutes" "backendtlspolicies" "listenersets"];
   in
     lib.concatMap of instances;

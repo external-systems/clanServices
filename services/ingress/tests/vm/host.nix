@@ -279,7 +279,8 @@ in {
           http = {
             routers.added = {
               rule = "Host(`var.site.test`) && PathPrefix(`/added`)";
-              priority = 200000;
+              # above the machine's own sites (`hostPriority`)
+              priority = 1000200000;
               entryPoints = ["websecure"];
               service = "backend-private";
               tls = {};

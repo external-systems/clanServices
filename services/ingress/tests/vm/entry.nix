@@ -40,6 +40,7 @@
       make host host.site.test
       make dash dash.site.test
       make wild '*.k8s.test'
+      make free '*.free.test'
       make own own.pass.test
       cat $out/*.crt > $out/all.pem
     '';
@@ -152,6 +153,159 @@
           ];
         };
     };
+  traefikObject = kind: name: spec: {
+    apiVersion = "traefik.io/v1alpha1";
+    inherit kind;
+    metadata = {
+      inherit name;
+      namespace = "web";
+    };
+    spec =
+      lib.optionalAttrs (lib.hasPrefix "IngressRoute" kind) {ingressClassName = "ingress-front";}
+      // spec;
+  };
+  toApp = [
+    {
+      name = "app";
+      port = 8080;
+    }
+  ];
+  ingressRoute = name: match: route: extra:
+    traefikObject "IngressRoute" name ({
+        entryPoints = ["websecure"];
+        routes = [
+          ({
+              kind = "Rule";
+              inherit match;
+              services = toApp;
+            }
+            // route)
+        ];
+        tls.secretName = "wild-tls";
+      }
+      // extra);
+  ingressRouteTcp = name: match: spec:
+    traefikObject "IngressRouteTCP" name ({
+        routes = [
+          {
+            inherit match;
+            services = toApp;
+          }
+        ];
+      }
+      // spec);
+  ingress = name: host: annotations: {
+    apiVersion = "networking.k8s.io/v1";
+    kind = "Ingress";
+    metadata = {
+      inherit name;
+      namespace = "web";
+      annotations = {"traefik.ingress.kubernetes.io/router.tls" = "true";} // annotations;
+    };
+    spec = {
+      ingressClassName = "ingress-front";
+      tls = [{secretName = "wild-tls";}];
+      rules = [
+        {
+          inherit host;
+          http.paths = [
+            {
+              path = "/";
+              pathType = "Prefix";
+              backend.service = {
+                name = "app";
+                port.number = 8080;
+              };
+            }
+          ];
+        }
+      ];
+    };
+  };
+  api = [
+    {
+      kind = "TraefikService";
+      name = "api@internal";
+    }
+  ];
+  passthrough.tls.passthrough = true;
+  # A catch-all at the highest priority a cluster may ask for. Its own
+  # name is under no listener: the Gateway's wildcard keeps its names
+  # from a pattern (D206).
+  greedy = ingressRoute "greedy" "HostRegexp(`.+`)" {priority = 999999999;} {tls.secretName = "free-tls";};
+
+  # What the admission rules refuse, and beside each kind an object they
+  # take: dry runs, by the cluster's admin.
+  asked = {
+    refused = {
+      "a route at the host sites' priority" = ingressRoute "x" "Host(`x.k8s.test`)" {priority = 1000000000;} {};
+      "a route for a host site's name" = ingressRoute "x" "Host(`x.k8s.test`) || Host(`HOST.site.test`)" {} {};
+      "a rule in double quotes" = ingressRoute "x" "Host(\"\\x68ost.site.test\")" {} {};
+      "a route to Traefik's API" = ingressRoute "x" "Host(`x.k8s.test`)" {services = api;} {};
+      "a route on the metrics port" = ingressRoute "x" "Host(`x.k8s.test`)" {} {entryPoints = ["metrics"];};
+      "a certificate from the entry machine's account" = ingressRoute "x" "Host(`x.k8s.test`)" {} {tls.certResolver = "acme";};
+      "a TCP route for a host site's name" = ingressRouteTcp "x" "HostSNI(`host.site.test`)" ({entryPoints = ["websecure"];} // passthrough);
+      "a TCP route for everything on 443" = ingressRouteTcp "x" "HostSNI(`*`)" ({entryPoints = ["websecure"];} // passthrough);
+      "a TCP route for everything, with no entry point" = ingressRouteTcp "x" "HostSNI(`*`)" passthrough;
+      "a TCP route for two names on 443" = ingressRouteTcp "x" "HostSNI(`x.k8s.test`) || HostSNI(`host.site.test`)" passthrough;
+      "a UDP route with no entry point" = traefikObject "IngressRouteUDP" "x" {routes = [{services = toApp;}];};
+      "a TraefikService of Traefik's API" = traefikObject "TraefikService" "x" {weighted.services = api;};
+      "a mirror of Traefik's API" = traefikObject "TraefikService" "x" {
+        mirroring = {
+          name = "app";
+          port = 8080;
+          mirrors = [((builtins.head api) // {percent = 100;})];
+        };
+      };
+      "an error page from Traefik's API" = traefikObject "Middleware" "x" {
+        errors = {
+          status = ["404"];
+          query = "/api/rawdata";
+          service = builtins.head api;
+        };
+      };
+      "the default TLS options" = traefikObject "TLSOption" "default" {minVersion = "VersionTLS10";};
+      "the default certificates" = traefikObject "TLSStore" "default" {defaultCertificate.secretName = "wild-tls";};
+      "an HTTPRoute for a host site's name" = route "web" "x" "HTTPRoute" "wild" "host.site.test" "app";
+      "a TLSRoute for a host site's name" = route "web" "x" "TLSRoute" "own" "host.site.test" "app";
+      "a second Gateway of the class" = {
+        apiVersion = "gateway.networking.k8s.io/v1";
+        kind = "Gateway";
+        metadata = {
+          name = "x";
+          namespace = "web";
+        };
+        spec = {
+          gatewayClassName = "ingress-front";
+          listeners = [
+            {
+              name = "x";
+              port = 18443;
+              protocol = "TLS";
+              tls.mode = "Passthrough";
+            }
+          ];
+        };
+      };
+      "an Ingress for a host site's name" = ingress "x" "host.site.test" {};
+      "an Ingress at the host sites' priority" = ingress "x" "x.k8s.test" {"traefik.ingress.kubernetes.io/router.priority" = "1000000000";};
+    };
+    taken = {
+      "an IngressRoute" = ingressRoute "x" "Host(`x.k8s.test`) && PathPrefix(`/a`)" {priority = 999999999;} {};
+      "a TCP route for one name on 443" = ingressRouteTcp "x" "HostSNI(`x.k8s.test`)" passthrough;
+      "a TraefikService" = traefikObject "TraefikService" "x" {weighted.services = toApp;};
+      "a Middleware" = traefikObject "Middleware" "x" {
+        errors = {
+          status = ["404"];
+          query = "/";
+          service = builtins.head toApp;
+        };
+      };
+      "named TLS options" = traefikObject "TLSOption" "strict" {minVersion = "VersionTLS13";};
+      "an HTTPRoute" = route "web" "x" "HTTPRoute" "wild" "x.k8s.test" "app";
+      "an Ingress" = ingress "x" "x.k8s.test" {"traefik.ingress.kubernetes.io/router.priority" = "5";};
+    };
+  };
   list = items:
     builtins.toJSON {
       apiVersion = "v1";
@@ -172,6 +326,34 @@
     })
     (service "web" "own")
     (route "web" "own" "TLSRoute" "own" "own.pass.test" "own")
+    # Traefik's own objects and an Ingress, with a middleware of the
+    # instance (Nix) and one of the app's
+    (traefikObject "Middleware" "own-mark" {headers.customRequestHeaders.X-Own = "app";})
+    (traefikObject "Middleware" "stamped" {chain.middlewares = [{name = "stamp@file";}];})
+    (ingressRoute "crd" "Host(`crd.k8s.test`)" {middlewares = [{name = "stamp@file";} {name = "own-mark";}];} {})
+    (ingressRouteTcp "raw" "HostSNI(`*`)" {entryPoints = ["raw"];})
+    (ingress "ing" "ing.k8s.test" {})
+    (let
+      base = route "web" "chained" "HTTPRoute" "wild" "chained.k8s.test" "app";
+      rule = builtins.head base.spec.rules;
+    in
+      lib.recursiveUpdate base {
+        spec.rules = [
+          (rule
+            // {
+              filters = [
+                {
+                  type = "ExtensionRef";
+                  extensionRef = {
+                    group = "traefik.io";
+                    kind = "Middleware";
+                    name = "stamped";
+                  };
+                }
+              ];
+            })
+        ];
+      })
     # what a route may not name: Traefik's own API, which the dashboard's
     # login guards, and a service of the entry machine's file
     (foreign "api" "api@internal")
@@ -322,6 +504,12 @@ in {
                 enable = true;
                 hostname = "dash.site.test";
               };
+              providers.ingress.enable = true;
+              entryPoints.raw = {
+                port = 9000;
+                protocol = "tcp";
+              };
+              middlewares.stamp.headers.customRequestHeaders.X-Stamp = "nix";
               gateway.listeners = {
                 wild = {
                   hostname = "*.k8s.test";
@@ -357,6 +545,8 @@ in {
         etc = {
           certs.source = certs pkgs;
           "workload.json".text = workload;
+          "greedy.json".text = builtins.toJSON greedy;
+          "asked.json".text = builtins.toJSON asked;
         };
       };
     };
@@ -504,7 +694,7 @@ in {
     alpha.wait_for_unit("k3s.service", timeout=600)
     alpha.wait_until_succeeds("systemctl is-active k3s-prod-bootstrap-apply.service", timeout=900)
     alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta --timeout=5s", timeout=900)
-    for secret in ["wild", "own"]:
+    for secret in ["wild", "own", "free"]:
         alpha.succeed(f"{KUBECTL} create secret tls -n web {secret}-tls --cert /etc/certs/{secret}.crt --key /etc/certs/{secret}.key")
     alpha.succeed(f"{KUBECTL} apply -f /etc/workload.json")
     for namespace, app in [("web", "app"), ("web", "own"), ("other", "app")]:
@@ -532,7 +722,7 @@ in {
         alpha.succeed("systemctl restart k3s-prod-bootstrap-apply.service")
         after = gateway()
         served = [site("app.k8s.test")[0] for _ in range(5)]
-        fact("IE05 a new apply leaves Traefik's status, and the site up", before == after == ("True", {"http": 0, "wild": 3, "own": 1}) and set(served) == {"200"}, f"{before} {after} {served}")
+        fact("IE05 a new apply leaves Traefik's status, and the site up", before == after == ("True", {"http": 0, "wild": 4, "own": 1}) and set(served) == {"200"}, f"{before} {after} {served}")
 
     with subtest("the pod gate"):
         labelled, others = addresses("web", "app"), addresses("other", "app")
@@ -558,9 +748,9 @@ in {
         fact("IE17 of a hundred requests on each family none is lost", not any(lost.values()), str(lost))
 
     with subtest("what a thief of the token gets"):
-        allowed = {p: api(p) for p in ["/api/v1/namespaces/web/secrets", "/api/v1/namespaces/web/services", "/api/v1/namespaces", "/apis/gateway.networking.k8s.io/v1/namespaces/web/httproutes"]}
+        allowed = {p: api(p) for p in ["/api/v1/namespaces/web/secrets", "/api/v1/namespaces/web/services", "/api/v1/namespaces", "/apis/gateway.networking.k8s.io/v1/namespaces/web/httproutes", "/apis/traefik.io/v1alpha1/namespaces/web/middlewares"]}
         control("IE08 the token reads what the instance needs", set(allowed.values()) == {"200"}, str(allowed))
-        denied = {p: api(p) for p in ["/api/v1/secrets", "/api/v1/namespaces/other/secrets", "/api/v1/namespaces/kube-system/secrets", "/api/v1/namespaces/other/services", "/api/v1/namespaces/web/pods", "/api/v1/nodes", "/api/v1/namespaces/web/secrets/wild-tls", "/apis/gateway.networking.k8s.io/v1/httproutes"]}
+        denied = {p: api(p) for p in ["/api/v1/secrets", "/api/v1/namespaces/other/secrets", "/api/v1/namespaces/kube-system/secrets", "/api/v1/namespaces/other/services", "/api/v1/namespaces/web/pods", "/apis/traefik.io/v1alpha1/ingressroutes", "/apis/networking.k8s.io/v1/namespaces/other/ingresses", "/api/v1/namespaces/web/secrets/wild-tls", "/apis/gateway.networking.k8s.io/v1/httproutes"]}
         verdict("IE08 it reads nothing else", set(denied.values()) == {"403"}, str(denied))
         writes = {
             "a ConfigMap": api("/api/v1/namespaces/web/configmaps", "POST", '{"metadata":{"name":"x"}}'),
@@ -593,6 +783,38 @@ in {
         borrowed = site("borrowed.k8s.test")
         verdict("IE19 no route borrows a service of the entry machine", borrowed[0] in ["404", "500", "503"], borrowed[0])
         control("IE19 that service answers on its own name", site("host.site.test")[0] == "200", "200")
+
+    with subtest("Traefik's own objects, and an Ingress"):
+        crd, chained, ing = site("crd.k8s.test"), site("chained.k8s.test"), site("ing.k8s.test")
+        fact("IE20 an IngressRoute with a middleware from Nix and one of the app's", (crd[0], field(crd[1], "X-Stamp"), field(crd[1], "X-Own")) == ("200", "nix", "app"), crd[0] + " " + field(crd[1], "X-Stamp") + " " + field(crd[1], "X-Own"))
+        fact("IE21 an HTTPRoute with a middleware from Nix, through a chain object", (chained[0], field(chained[1], "X-Stamp")) == ("200", "nix"), chained[0] + " " + field(chained[1], "X-Stamp"))
+        fact("IE22 a Kubernetes Ingress", ing[0] == "200", ing[0])
+        raw = client.execute(f"curl -s --max-time 5 http://{G4}:9000/")[1]
+        fact("IE23 an IngressRouteTCP on an entry point of its own", field(raw, "Hostname").startswith("app-"), field(raw, "Hostname"))
+
+    with subtest("admission"):
+        asked = json.loads(alpha.succeed("cat /etc/asked.json"))
+
+        def ask(document):
+            alpha.succeed(f"cat > /tmp/ask.json <<'EOF'\n{json.dumps(document)}\nEOF")
+            status, out = alpha.execute(f"{KUBECTL} apply --dry-run=server -f /tmp/ask.json 2>&1")
+            return "taken" if status == 0 else "refused by a rule" if "ValidatingAdmissionPolicy 'clan-ingress-front-" in out else out.strip()
+
+        said = {what: ask(document) for what, document in asked["refused"].items()}
+        passed = {what: answer for what, answer in said.items() if answer != "refused by a rule"}
+        verdict("IE24 no object of the cluster takes what is the entry machine's", passed == {} and len(said) == 21, f"{len(said) - len(passed)} of {len(said)} refused; {passed}")
+        said = {what: ask(document) for what, document in asked["taken"].items()}
+        control("IE24 the ordinary ones are taken", set(said.values()) == {"taken"}, str(said))
+        alpha.succeed(f"{KUBECTL} apply -f /etc/greedy.json")
+        for _ in range(30):
+            if site("any.free.test")[0] == "200":
+                break
+            client.sleep(1)
+        anyones = site("any.free.test")[0]
+        sites = field(site("host.site.test")[1], "Name"), site("dash.site.test")[0]
+        verdict("IE25 a catch-all at the highest priority takes no site of the entry machine", sites == ("host", "401"), str(sites))
+        control("IE25 it takes what is nobody's", anyones == "200", anyones)
+        alpha.succeed(f"{KUBECTL} delete -f /etc/greedy.json")
 
     with subtest("new pods"):
         old = {p["metadata"]["name"] for p in pods("web", "app")}
