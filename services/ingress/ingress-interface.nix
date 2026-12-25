@@ -137,6 +137,19 @@ in {
     };
     tags = strings "What a backend may name instead of the instance.";
     hostnames = strings "Every hostname the instance serves: its own setting and its host backends', sorted.";
+    behind = {
+      instance = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The instance on the same machine that hands this one's hostnames on. Null: none.";
+      };
+      hostnames = strings "The hostnames it hands on.";
+      port = mkOption {
+        type = types.port;
+        default = 0;
+        description = "This instance's own HTTPS port, dialled on loopback with the PROXY protocol.";
+      };
+    };
     dns = {
       zones = mkOption {
         type = types.attrsOf (types.submodule {

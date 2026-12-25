@@ -133,6 +133,10 @@
       "D187" = ["IX04" "IX05" "IX07" "IX14" "IX15"];
       "D194" = ["IX01" "IX02" "IX03" "IX06" "IX08" "IX09" "IX10" "IX11" "IX12" "IX13" "IX16" "IX17"];
     };
+    "services/ingress/tests/vm/clusters.nix" = {
+      "D208" = ["IK01" "IK02" "IK03" "IK04" "IK05" "IK13" "IK14" "IK16"];
+      "D215" = ["IK06" "IK07" "IK08" "IK09" "IK10" "IK11" "IK12" "IK15"];
+    };
     "services/ingress/tests/vm/certs.nix" = {
       "D210" = ["IR01" "IR07"];
       "D211" = ["IR02" "IR03" "IR04" "IR05" "IR06"];

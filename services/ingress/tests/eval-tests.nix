@@ -204,6 +204,29 @@
         }
         // settings) ["gate"];
     };
+  # `inner` has no address: `front` hands its names on
+  behind = outer: inner:
+    base
+    // {
+      front = front ({addresses.ipv4 = ["192.0.2.10"];} // outer) ["gate"];
+      inner =
+        withEndpoints {
+          inside = {
+            hostnames = ["in.example.com"];
+            port = 8099;
+          };
+        } (front ({
+            tags = [];
+            portBase = 28000;
+            http3.enable = false;
+            certificates.default = "var";
+            behind = {
+              instance = "front";
+              hostnames = ["*.apps.example.com"];
+            };
+          }
+          // inner) ["gate"]);
+    };
   evaled = mkEvaled base;
   exported = interface: evaluated: machine:
     lib.concatMap (value: lib.optional ((value.${interface} or null) != null) value.${interface})
@@ -981,6 +1004,85 @@ in {
       tls = "passthrough";
     };
   });
+  # --- behind another instance (D215)
+  test_behind = clean (behind {} {});
+  test_behindRoutes = {
+    expr = let
+      gate = (mkEvaled (behind {} {})).config.nixosConfigurations.gate.config;
+      file = instance: name: builtins.fromJSON gate.environment.etc."ingress/${instance}/${name}".source.text;
+      handed = (file "front" "backend-instance-inner.yaml").tcp;
+    in {
+      server = handed.services.backend-instance-inner.loadBalancer.servers;
+      proxy = handed.serversTransports.backend-instance-inner.proxyProtocol.version;
+      rules = lib.sort builtins.lessThan (lib.mapAttrsToList (_: r: r.rule) handed.routers);
+      exactFirst = let
+        of = rule: (builtins.head (builtins.filter (r: lib.hasPrefix rule r.rule) (builtins.attrValues handed.routers))).priority;
+      in
+        of "HostSNI(" > of "HostSNIRegexp(";
+      noRedirect = !lib.hasInfix "redirect to" gate.networking.nftables.tables.ingress-inner.content;
+    };
+    expected = {
+      server = [{address = "127.0.0.1:28443";}];
+      proxy = 2;
+      rules = ["HostSNI(`in.example.com`)" "HostSNIRegexp(`^[^.]+\\.apps\\.example\\.com$`)"];
+      exactFirst = true;
+      noRedirect = true;
+    };
+  };
+  test_behindDnsTargets = {
+    expr = map (e: e.dns.targets.ipv4) (builtins.filter (e: e.instance == "inner") (exported "ingress" (mkEvaled (behind {} {})) "gate"));
+    expected = [
+      [
+        {
+          kind = "address";
+          address = "192.0.2.10";
+        }
+      ]
+    ];
+  };
+  test_behindNobody = fires "which is no instance on this machine" (removeAttrs (behind {} {}) ["front" "app"]);
+  test_behindItself = fires "is 'inner' itself" (behind {} {behind.instance = "inner";});
+  test_behindTwice = {
+    expr = lib.any (lib.hasInfix "name that one") (messages (behind {
+      behind.instance = "inner";
+      http3.enable = false;
+    } {}) "gate");
+    expected = true;
+  };
+  test_behindHttp3 = fires "would offer HTTP/3" (behind {} {http3.enable = true;});
+  test_behindSourcesAvoided = fires "lets others in" (behind {} {sources = ["198.51.100.0/24"];});
+  test_behindSourcesSame = clean (behind {
+    sources = ["198.51.100.0/24"];
+    certificates.default = "var";
+  } {sources = ["198.51.100.0/24"];});
+  test_behindProxied = fires "would take the proxy for the client" (behind {
+    trustedProxies = ["198.51.100.0/24"];
+    crowdsec.enable = false;
+  } {crowdsec.enable = false;});
+  test_behindTlsAlpn = fires "the issuer's check over port 443 may end at" (behind {} {certificates.default = "acme";});
+  test_behindEntryPoint = fires "hands on HTTPS only" (behind {} {entryPoints.raw.port = 7000;});
+  test_behindMutualFront = {
+    expr = lib.any (lib.hasInfix "cannot ask for a client certificate") (messages (behind {
+      clientAuth = {
+        mode = "require";
+        ca = pem;
+      };
+    } {}) "gate");
+    expected = true;
+  };
+  test_behindNameTwice = {
+    expr = let
+      found = messages (behind {} {
+        behind = {
+          instance = "front";
+          hostnames = ["app.example.com"];
+        };
+      }) "gate";
+    in
+      map (needle: lib.any (lib.hasInfix needle) found) ["is passed through by one backend and terminated for another" "two backends want app.example.com/"];
+    expected = [true true];
+  };
+  test_behindNamesAlone = fires "is set without `behind.instance`" (base // {front = front {behind.hostnames = ["x.example.com"];} ["gate"];});
   test_trustedNeedsPlugin = fires "no ban would act" (base // {front = front {trustedProxies = ["198.51.100.0/24"];} ["gate"];});
   test_trustedWithoutCrowdsec = clean (base
     // {

@@ -258,12 +258,12 @@ in {
         one.succeed(
             "rm -f /tmp/gone /tmp/stop; (while [ ! -e /tmp/stop ]; do nft get element inet ingress-bans banned4 '{ "
             + SCANNER
-            + " }' >/dev/null 2>&1 || echo gone >> /tmp/gone; echo look >> /tmp/looks; done) >/dev/null 2>&1 &"
+            + " }' >/dev/null 2>/tmp/said || echo missed $(cat /tmp/said) >> /tmp/gone; echo look >> /tmp/looks; done) >/dev/null 2>&1 &"
         )
         one.succeed("systemctl reload nftables && sleep 1 && systemctl restart nftables && sleep 1 && systemctl reload ingress-bans && sleep 1; touch /tmp/stop")
         looks = int(one.succeed("wc -l < /tmp/looks").strip())
         gone = one.execute("wc -l < /tmp/gone 2>/dev/null || echo 0")[1].strip()
-        verdict("IC10 the ban holds through a reload and a restart of the firewall", gone == "0" and status(SCANNER, ONE) == "000", f"missing in {gone} of {looks} looks")
+        verdict("IC10 the ban holds through a reload and a restart of the firewall", gone == "0" and status(SCANNER, ONE) == "000", f"missing in {gone} of {looks} looks" + (": " + one.execute("sort /tmp/gone | uniq -c")[1].strip() if gone != "0" else ""))
         control("IC10 the look tells a banned address from another", looks > 20 and banned(one, SCANNER) and not banned(one, READER), f"{looks} looks")
 
     with subtest("bans by hand, from any entry machine"):

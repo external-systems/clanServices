@@ -74,6 +74,9 @@ in {
     proxies ? [],
     # the module of CrowdSec's plugin; null: not loaded
     plugin ? null,
+    # another instance here hands connections over, by loopback, and says
+    # whose they are (D215)
+    handedOver ? false,
   }: let
     believed = lib.optionalAttrs (proxies != []) {forwardedHeaders.trustedIPs = proxies;};
     # To many backends `X_Forwarded_For` and `X-Forwarded-For` are one
@@ -118,6 +121,8 @@ in {
                 // lib.optionalAttrs (first != []) {middlewares = map (m: "${m}@file") first;};
             }
             // believed
+            # from anybody else the PROXY header is read and not believed
+            // lib.optionalAttrs handedOver {proxyProtocol.trustedIPs = ["127.0.0.1/32"];}
             // lib.optionalAttrs http3 {http3.advertisedPort = 443;};
           ping.address = "127.0.0.1:${toString ownPorts.ping}";
         }
@@ -269,6 +274,8 @@ in {
           lib.nameValuePair "${id}-${toString i}" {
             entryPoints = ["websecure"];
             rule = sniRule hostname;
+            # by its length alone a pattern would win over an exact name
+            priority = priority hostname "/";
             service = id;
             tls.passthrough = true;
           })
