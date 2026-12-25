@@ -1,15 +1,24 @@
-# The `ingress` clan service (specs/ingress.md; D182 to D212): the public
+# The `ingress` clan service (specs/ingress.md; D182 to D214): the public
 # front door on entry machines, whole without Kubernetes (D208).
 #
-# Step 2 of its build plan: the options, the exports and the evaluation
-# errors of an instance without a cluster. NOTHING RUNS YET: Traefik, the
-# certificates and the firewall are step 3. The options of a later step
-# come with that step, so no option here is without effect by surprise.
+# Step 3 of its build plan: Traefik in front of host services, with no
+# cluster. The options of a later step come with that step, so no option
+# here is without effect by surprise.
 #
 # Roles:
-#   entry    a machine that takes the instance's public traffic
-#   backend  names endpoints of a machine that no clan service exports
-{clanLib, ...}: {lib, ...}: let
+#   entry    a machine that takes the instance's public traffic: one
+#            Traefik process per instance (traefik.nix), and the nftables
+#            table `ingress-<instance>` that redirects the instance's
+#            public addresses and ports to that process's own ports
+#   backend  a machine whose endpoints entry machines elsewhere dial: it
+#            opens their ports for those machines only, and names
+#            endpoints that no clan service exports
+{
+  clanLib,
+  # system -> the Traefik package (org-pkgs' pin)
+  traefikFor,
+  ...
+}: {lib, ...}: let
   inherit (lib) mkOption types;
   ip = import ../../lib/ip.nix {inherit lib;};
   isV6 = lib.hasInfix ":";
@@ -23,6 +32,9 @@
     else null;
   duplicates = list: lib.attrNames (lib.filterAttrs (_: found: builtins.length found > 1) (lib.groupBy (x: x) list));
   quoted = lib.concatMapStringsSep ", " (x: "'${x}'");
+  traefik = import ./traefik.nix {inherit lib;};
+  # nftables' anonymous set
+  set = list: "{ ${lib.concatMapStringsSep ", " toString list} }";
   isLayer4 = endpoint: lib.elem endpoint.protocol ["tcp" "udp"];
 
   # The machine's own address in one family: the one on the link with
@@ -44,18 +56,19 @@
       lib.mapAttrsToList (name: endpoint: endpoint // {inherit name;} // {machine = (clanLib.parseScope key).machineName;})
       (value.ingress_backend.endpoints or {})) (clanLib.selectExports (_: true) exports));
 
-  # The address a machine is dialled at from another one: the site's or
-  # the fabric's.
-  transportAddress = exports: machineName:
-    lib.findFirst (address: address != null) null (
+  # The addresses a machine is dialled at from another one, and dials
+  # from: the site's or the fabric's.
+  transportAddresses = exports: machineName:
+    builtins.filter (address: address != null) (
       lib.concatMap (value: [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
       (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports))
     );
+  transportAddress = exports: machineName: lib.findFirst (_: true) null (transportAddresses exports machineName);
 in {
   _class = "clan.service";
   manifest = {
     name = "ingress";
-    description = "The public front door on entry machines, for host services with or without a cluster. In development: options and exports only, nothing runs yet";
+    description = "The public front door on entry machines, for host services with or without a cluster. In development: host services only";
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {
@@ -168,6 +181,65 @@ in {
           description = "The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard.";
         };
       };
+      middlewares = mkOption {
+        type = types.attrsOf (types.attrsOf types.anything);
+        default = {};
+        example = {
+          security.headers.stsSeconds = 31536000;
+          login.basicAuth.usersFile = "/run/credentials/ingress-public.service/admins";
+        };
+        description = "Traefik middlewares by name, each as Traefik's file provider writes it: https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/overview/. An endpoint names the ones it wants.";
+      };
+      middlewareSecrets = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["admins"];
+        description = "Secret files a middleware reads. Each is a prompted clan var, and the file `/run/credentials/ingress-<instance>.service/<name>`.";
+      };
+      logins = mkOption {
+        type = types.attrsOf (types.submodule {
+          options = {
+            user = mkOption {
+              type = types.strMatching "[A-Za-z0-9._-]+";
+              default = "admin";
+              description = "The user name.";
+            };
+            prompt = mkOption {
+              type = types.bool;
+              default = false;
+              description = "Ask for the password when the var is generated; an empty answer generates one. False: generated.";
+            };
+          };
+        });
+        default = {};
+        example = {admin = {};};
+        description = "Password middlewares, made whole by the service: `logins.admin` is the middleware `admin`. The password is a clan var that is never deployed (`clan vars get <machine> ingress-<instance>-login-<name>/password`); the entry machines get its bcrypt hash only. The backend does not see the password.";
+      };
+      dashboard = {
+        enable = lib.mkEnableOption "Traefik's dashboard and API, read-only, on `dashboard.hostname`, behind `dashboard.login`. It shows the instance's whole configuration";
+        hostname = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "traefik.example.com";
+          description = "The dashboard's own hostname. It gets its certificate as every other name does (`certificates`).";
+        };
+        login = mkOption {
+          type = types.str;
+          default = "admin";
+          description = "The login it is behind, one of `logins`. `admin` exists by itself while the dashboard is on.";
+        };
+        sources = mkOption {
+          type = types.listOf types.str;
+          default = [];
+          example = ["100.64.0.0/10"];
+          description = "Networks that may ask for the dashboard, checked before the password. Empty: anyone who has the password.";
+        };
+      };
+      portBase = mkOption {
+        type = types.ints.between 1024 60000;
+        default = 18000;
+        description = "Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases.";
+      };
       limits.timeouts.read = mkOption {
         type = types.ints.unsigned;
         default = 60;
@@ -205,11 +277,34 @@ in {
 
       mine = builtins.filter (e: e.instance == instanceName || (e.tag != null && lib.elem e.tag settings.tags)) (allEndpoints exports);
       where = e: "endpoint '${e.name}' of machine '${e.machine}'";
-      hostnames = lib.unique (lib.concatMap (e: e.hostnames) mine);
+      inherit (settings) dashboard;
+      dashboardNames = lib.optional (dashboard.enable && dashboard.hostname != null) dashboard.hostname;
+      hostnames = lib.unique (lib.concatMap (e: e.hostnames) mine ++ dashboardNames);
+      logins =
+        lib.optionalAttrs (dashboard.enable && dashboard.login == "admin") {
+          admin = {
+            user = "admin";
+            prompt = false;
+          };
+        }
+        // settings.logins;
+      loginGenerator = name: "ingress-${instanceName}-login-${name}";
+      # every middleware an endpoint may name
+      middlewares =
+        settings.middlewares
+        // lib.mapAttrs (name: _: {
+          basicAuth = {
+            usersFile = "/run/credentials/ingress-${instanceName}.service/login-${name}";
+            realm = name;
+            # the backend never sees the password
+            removeHeader = true;
+          };
+        })
+        logins;
 
       parentOf = name: "*." + lib.concatStringsSep "." (builtins.tail (lib.splitString "." name));
       sourceOf = name: settings.certificates.names.${name} or settings.certificates.names.${parentOf name} or settings.certificates.default;
-      terminated = lib.unique (lib.concatMap (e: lib.optionals (e.tls == "terminate" && !isLayer4 e) e.hostnames) mine);
+      terminated = lib.unique (lib.concatMap (e: lib.optionals (e.tls == "terminate" && !isLayer4 e) e.hostnames) mine ++ dashboardNames);
       # a name in `certificates.names` with the source ACME is ordered as
       # it is written: a wildcard there is a wildcard certificate
       ordered = lib.unique (builtins.filter (name: sourceOf name == "acme") terminated ++ builtins.attrNames (lib.filterAttrs (_: source: source == "acme") settings.certificates.names));
@@ -253,6 +348,17 @@ in {
             ))
         );
 
+      # --- one backend per endpoint name, a server per machine
+      grouped = lib.groupBy (e: e.name) mine;
+      sameEverywhere = e: removeAttrs e ["machine" "address" "port"];
+      dial = e:
+        if e.address != null
+        then e.address
+        else if e.machine == machine.name
+        then "127.0.0.1"
+        else transportAddress exports e.machine;
+      kubernetesName = value: lib.hasInfix "@kubernetes" (builtins.toJSON value);
+
       problems =
         map (_r: "`addresses`: \"node\", but netif gives machine '${machine.name}' no static address of that family on its link with the default route")
         (builtins.filter (r: r.address == null) (resolved.ipv4 ++ resolved.ipv6))
@@ -292,8 +398,28 @@ in {
           ++ lib.optional (isLayer4 e && settings.entryPoints ? ${toString e.entryPoint} && settings.entryPoints.${e.entryPoint}.protocol != e.protocol) "${where e} speaks ${e.protocol}, and the entry point '${e.entryPoint}' is ${settings.entryPoints.${e.entryPoint}.protocol}"
           ++ lib.optional (e.tls == "passthrough" && (e.path != "/" || isLayer4 e)) "${where e}: with TLS passthrough Traefik sees the hostname only, so it takes no path and needs an HTTP protocol"
           ++ lib.optional (e.readTimeout != null && settings.limits.timeouts.read != 0 && e.readTimeout > settings.limits.timeouts.read) "${where e} needs ${toString e.readTimeout} s for a request, the instance allows ${toString settings.limits.timeouts.read}: raise `limits.timeouts.read` (for every site of the instance), or give it an instance of its own"
+          ++ lib.optional (builtins.match "[A-Za-z0-9_-]+" e.name == null) "${where e}: a name has letters, digits, '-' and '_' only"
+          ++ lib.optional (isLayer4 e && e.hostnames != []) "${where e} speaks ${e.protocol}: it takes the whole entry point, and hostnames have no effect"
+          ++ lib.optional (e.middlewares != [] && (isLayer4 e || e.tls == "passthrough")) "${where e} names middlewares, which work on HTTP that Traefik terminates only"
+          ++ map (m:
+            if lib.hasInfix "@" m
+            then "${where e} names the middleware '${m}' of another provider: a host site uses the instance's own `middlewares` only (D213)"
+            else "${where e} names the middleware '${m}', which the instance does not define")
+          (builtins.filter (m: !(middlewares ? ${m})) e.middlewares)
+          ++ lib.optional (e.machine != machine.name && !(roles.backend.machines or {} ? ${e.machine})) "${where e} is on another machine, whose port only the role `backend` opens: give '${e.machine}' that role"
           ++ lib.optional (e.machine != machine.name && e.address == null && transportAddress exports e.machine == null) "${where e} is on another machine and has no address this one can dial: set its `address`, or put both machines in a `site`")
         mine
+        ++ map (name: "`${name}` is a middleware and a login: one name is one middleware")
+        (lib.intersectLists (builtins.attrNames settings.middlewares) (builtins.attrNames logins))
+        ++ lib.optionals dashboard.enable (
+          lib.optional (dashboard.hostname == null) "`dashboard.enable` needs `dashboard.hostname`"
+          ++ lib.optional (!(logins ? ${dashboard.login})) "the dashboard is behind the login '${dashboard.login}', which `logins` does not have"
+          ++ lib.optional (lib.any (e: lib.elem dashboard.hostname e.hostnames) mine) "'${toString dashboard.hostname}' is the dashboard's and a backend's: give the dashboard a hostname of its own"
+        )
+        ++ map (name: "middleware '${name}' names a Kubernetes object: a host site would stop with the cluster (D213)")
+        (builtins.filter (name: kubernetesName settings.middlewares.${name}) (builtins.attrNames settings.middlewares))
+        ++ map (name: "endpoint '${name}' is declared with different settings on ${quoted (map (e: e.machine) grouped.${name})}: one name is one backend")
+        (builtins.filter (name: builtins.length (lib.unique (map sameEverywhere grouped.${name})) > 1) (builtins.attrNames grouped))
         # The same endpoint name on several machines is one backend with
         # several servers; two names on one place are a conflict.
         ++ map (place: "two backends want ${place}") (duplicates (map (claim: claim.place) (lib.unique (lib.concatMap (e:
@@ -307,6 +433,97 @@ in {
             ))
           mine))))
         ++ map (h: "'${h}' is passed through by one backend and terminated for another") (lib.intersectLists terminated (lib.concatMap (e: lib.optionals (e.tls == "passthrough") e.hostnames) mine));
+
+      # --- what runs
+      unit = "ingress-${instanceName}";
+      stateDir = "/var/lib/${unit}";
+      logDir = "/var/log/ingress/${instanceName}";
+      credentialsDir = "/run/credentials/${unit}.service";
+      ownPorts = traefik.ports {
+        base = settings.portBase;
+        extra = builtins.attrNames settings.entryPoints;
+      };
+
+      # The name a certificate is held under: a wildcard of
+      # `certificates.names` covers its hostnames with one.
+      certificateOf = name:
+        if settings.certificates.names ? ${name}
+        then name
+        else if settings.certificates.names ? ${parentOf name}
+        then parentOf name
+        else name;
+      tlsOf = name:
+        if sourceOf name == "acme"
+        then {
+          certResolver = "acme";
+          domains = [{main = certificateOf name;}];
+        }
+        else {};
+      varCertificates = lib.unique (map certificateOf (builtins.filter (name: sourceOf name == "var") terminated));
+      fileName = lib.replaceStrings ["*"] ["wildcard"];
+      certificateGenerator = name: "${unit}-certificate-${fileName name}";
+
+      dynamicFiles =
+        lib.mapAttrs' (name: group:
+          lib.nameValuePair "backend-${name}.yaml" (traefik.backend {
+            inherit name tlsOf;
+            endpoint = builtins.head group;
+            servers =
+              map (e: {
+                address = dial e;
+                inherit (e) port;
+              })
+              group;
+          }))
+        grouped
+        // lib.optionalAttrs (middlewares != {}) {
+          "middlewares.yaml" = {http = {inherit middlewares;};};
+        }
+        // lib.optionalAttrs (dashboardNames != []) {
+          "dashboard.yaml" = traefik.dashboard {
+            inherit (dashboard) hostname login sources;
+            tls = tlsOf dashboard.hostname;
+          };
+        }
+        // {
+          "tls.yaml" = traefik.tls (map (name: {
+              certFile = "${credentialsDir}/${fileName name}.crt";
+              keyFile = "${credentialsDir}/${fileName name}.key";
+            })
+            varCertificates);
+        };
+
+      # The public address and port of every entry point, to Traefik's own
+      # port. Never loopback: a service there keeps its ports.
+      redirects = lib.concatLists (lib.mapAttrsToList (name: point: let
+          to = "${point.protocol} dport ${toString point.port} counter redirect to :${toString ownPorts.${point.own or name}}";
+          found =
+            if wide
+            then []
+            else
+              lib.concatMap canonicalOf (
+                if point.addresses == null
+                then written
+                else point.addresses
+              );
+          of = family: v6: let
+            list = lib.unique (builtins.filter (a: isV6 a == v6) found);
+          in
+            lib.optional (list != []) "${family} daddr ${set list} ${to}";
+        in
+          if wide
+          then ["fib daddr type local ip daddr != 127.0.0.0/8 ${to}" "fib daddr type local ip6 daddr != ::1 ${to}"]
+          else of "ip" false ++ of "ip6" true)
+        (publicPorts
+          // {
+            # HTTP/3
+            http3 =
+              publicPorts.websecure
+              // {
+                protocol = "udp";
+                own = "websecure";
+              };
+          }));
     in {
       exports = mkExports {
         ingress = {
@@ -327,30 +544,332 @@ in {
       };
 
       nixosModule = {
+        config,
+        lib,
+        pkgs,
+        ...
+      }: let
+        # JSON is YAML. Traefik picks the parser by the file's name.
+        yaml = name: value: pkgs.writeText name (builtins.toJSON value);
+        files = lib.mapAttrs yaml dynamicFiles;
+        inherit (config.clan.core.vars) generators;
+        # A middleware nobody uses, different every time.
+        writeRetry = ''printf '{"http":{"middlewares":{"acme-retry":{"headers":{"customRequestHeaders":{"X-Unused":"%s"}}}}}}' "$(date +%s%N)" > /run/${unit}/retry.yaml'';
+        dnsToken = settings.acme != null && settings.acme.challenge == "dns";
+        # A var that changes is read at the next start only.
+        restarted.restartUnits = ["${unit}.service"];
+      in {
         assertions =
           map (problem: {
             assertion = false;
             message = "ingress/${instanceName}: machine '${machine.name}': ${problem}";
           })
-          problems;
-        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): this service checks its settings and exports them, and runs nothing yet"];
+          (problems
+            ++ lib.optional (!config.networking.nftables.enable) "needs `networking.nftables.enable`: its public ports are redirects in nftables"
+            ++ lib.optional (builtins.stringLength unit > 31) "the instance's name is longer than 23 characters, and it is part of a user's name");
+        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services only. CrowdSec, rate limits and clusters are later steps"];
+
+        clan.core.vars.generators =
+          lib.listToAttrs (map (name:
+              lib.nameValuePair (certificateGenerator name) {
+                share = true;
+                prompts = {
+                  certificate = {
+                    description = "ingress ${instanceName}: the certificate of ${name} with its chain (PEM)";
+                    type = "multiline";
+                  };
+                  key = {
+                    description = "ingress ${instanceName}: the private key of ${name} (PEM)";
+                    type = "multiline-hidden";
+                  };
+                };
+                files = {
+                  certificate = restarted;
+                  key = restarted;
+                };
+                script = ''
+                  cp "$prompts/certificate" "$out/certificate"
+                  cp "$prompts/key" "$out/key"
+                '';
+              })
+            varCertificates)
+          // lib.listToAttrs (map (name:
+              lib.nameValuePair "${unit}-middleware-${name}" {
+                share = true;
+                prompts.value = {
+                  description = "ingress ${instanceName}: the file '${name}' of a middleware";
+                  type = "multiline-hidden";
+                };
+                files.value = restarted;
+                script = ''cp "$prompts/value" "$out/value"'';
+              })
+            settings.middlewareSecrets)
+          // lib.mapAttrs' (name: login:
+            lib.nameValuePair (loginGenerator name) {
+              share = true;
+              prompts = lib.optionalAttrs login.prompt {
+                password = {
+                  description = "ingress ${instanceName}: the password of the login '${name}' (empty: generate one)";
+                  type = "hidden";
+                };
+              };
+              files = {
+                # for people: read it with `clan vars get`
+                password.deploy = false;
+                users = restarted;
+              };
+              runtimeInputs = [pkgs.coreutils pkgs.mkpasswd pkgs.xkcdpass];
+              script = ''
+                password=""
+                ${lib.optionalString login.prompt ''password="$(tr -d '\n' < "$prompts/password")"''}
+                if [ -z "$password" ]; then
+                  password="$(xkcdpass --numwords 6 --delimiter - --count 1 | tr -d '\n')"
+                fi
+                printf %s "$password" > "$out/password"
+                # Traefik takes MD5, SHA1 or bcrypt
+                hash="$(mkpasswd --method=bcrypt --rounds=10 --stdin < "$out/password")"
+                printf '%s:%s\n' ${lib.escapeShellArg login.user} "$hash" > "$out/users"
+              '';
+            })
+          logins
+          // lib.optionalAttrs dnsToken {
+            "${unit}-dns" = {
+              share = true;
+              prompts.environment = {
+                description = "ingress ${instanceName}: the variables Traefik's DNS provider '${toString settings.acme.dnsProvider}' reads, one NAME=value per line. A token for the one zone only";
+                type = "multiline-hidden";
+              };
+              files.environment = restarted;
+              script = ''cp "$prompts/environment" "$out/environment"'';
+            };
+          };
+
+        environment.etc =
+          lib.mapAttrs' (name: source: lib.nameValuePair "ingress/${instanceName}/${name}" {inherit source;}) files
+          // lib.optionalAttrs (ordered != []) {
+            # written at run time, by the retry below
+            "ingress/${instanceName}/retry.yaml".source = "/run/${unit}/retry.yaml";
+          };
+
+        users = {
+          groups.ingress = {};
+          users.${unit} = {
+            isSystemUser = true;
+            group = "ingress";
+          };
+        };
+
+        networking = {
+          nftables = {
+            enable = lib.mkDefault true;
+            tables.${unit} = {
+              family = "inet";
+              content = ''
+                chain from-outside {
+                  type nat hook prerouting priority dstnat - 10; policy accept;
+                  ${lib.concatStringsSep "\n  " redirects}
+                }
+                # the machine's own requests to its public addresses
+                chain from-here {
+                  type nat hook output priority -110; policy accept;
+                  ${lib.concatStringsSep "\n  " redirects}
+                }
+              '';
+            };
+          };
+          # Traefik's own ports take redirected packets only.
+          firewall.extraInputRules = lib.concatStringsSep "\n" (lib.mapAttrsToList (protocol: list: "ct status dnat ${protocol} dport ${set list} accept") (
+            lib.filterAttrs (_: list: list != []) (lib.genAttrs ["tcp" "udp"] (protocol:
+              lib.mapAttrsToList (name: _: ownPorts.${name}) (lib.filterAttrs (_: point: point.protocol == protocol) publicPorts)
+              ++ lib.optional (protocol == "udp") ownPorts.websecure))
+          ));
+        };
+
+        services.logrotate.settings.${unit} = {
+          files = "${logDir}/*.log";
+          su = "${unit} ingress";
+          frequency = "daily";
+          maxsize = "500M";
+          rotate = 14;
+          compress = true;
+          delaycompress = true;
+          missingok = true;
+          notifempty = true;
+          # Traefik opens its log again
+          postrotate = "${config.systemd.package}/bin/systemctl kill --signal=USR1 --kill-whom=main ${unit}.service";
+        };
+
+        # Traefik orders a certificate when its configuration changes, and
+        # never again when that order fails: a site deployed before its
+        # DNS points here would stay without one. This changes a file
+        # that means nothing and reloads, while a name is missing. Let's
+        # Encrypt allows 5 failures per name an hour, and 1152 in a row:
+        # four an hour at first, one in two hours after two hours, one a
+        # day after a day.
+        systemd = {
+          timers."${unit}-acme-retry" = lib.mkIf (ordered != []) {
+            wantedBy = ["timers.target"];
+            timerConfig = {
+              OnBootSec = "15min";
+              OnUnitActiveSec = "15min";
+              RandomizedDelaySec = "1min";
+            };
+          };
+          services = {
+            "${unit}-acme-retry" = lib.mkIf (ordered != []) {
+              description = "Order the missing certificates of ingress instance ${instanceName} again";
+              path = [pkgs.jq];
+              serviceConfig = {
+                Type = "oneshot";
+                User = unit;
+                Group = "ingress";
+                ReadWritePaths = [stateDir "-/run/${unit}"];
+                CapabilityBoundingSet = "";
+                NoNewPrivileges = true;
+                PrivateDevices = true;
+                PrivateNetwork = true;
+                PrivateTmp = true;
+                ProtectHome = true;
+                ProtectSystem = "strict";
+              };
+              script = ''
+                    pid="$(systemctl show --property MainPID --value ${unit}.service)"
+                    [ "$pid" != 0 ] || exit 0
+                    have="$(jq -r '.acme.Certificates[]?.domain.main' ${stateDir}/acme.json 2>/dev/null || true)"
+                    missing=()
+                    for name in ${lib.escapeShellArgs (lib.unique (map certificateOf ordered))}; do
+                      grep -Fx -- "$name" <<< "$have" >/dev/null || missing+=("$name")
+                    done
+                    count=${stateDir}/retries
+                    if [ "''${#missing[@]}" = 0 ]; then
+                      rm -f "$count"
+                      exit 0
+                    fi
+                    tries="$(cat "$count" 2>/dev/null || echo 0)"
+                    echo $((tries + 1)) > "$count"
+                    every=1
+                [ "$tries" -lt 8 ] || every=8
+                [ "$tries" -lt 96 ] || every=96
+                if [ $((tries % every)) != 0 ]; then
+                      echo "no certificate yet for: ''${missing[*]} (try $tries, waiting)"
+                      exit 0
+                    fi
+                    echo "no certificate yet for: ''${missing[*]}: ordering again"
+                    ${writeRetry}
+                    kill -HUP "$pid"
+              '';
+            };
+
+            ${unit} = {
+              description = "Traefik, ingress instance ${instanceName}";
+              wantedBy = ["multi-user.target"];
+              wants = ["network-online.target"];
+              after = ["network-online.target" "nftables.service"];
+              # A site, a middleware: Traefik reads its files again, and no
+              # connection drops. Anything else restarts it in place
+              # (NixOS' default stops it for the whole activation).
+              reloadTriggers = builtins.attrValues files;
+              stopIfChanged = false;
+              preStart = lib.mkIf (ordered != []) writeRetry;
+              serviceConfig =
+                {
+                  Type = "notify";
+                  User = unit;
+                  Group = "ingress";
+                  UMask = "0027";
+                  ExecStart = "${lib.getExe (traefikFor pkgs.stdenv.hostPlatform.system)} --configFile=${yaml "${unit}.yaml" (traefik.static {
+                    inherit ownPorts stateDir logDir;
+                    inherit (settings) entryPoints acme;
+                    readTimeout = settings.limits.timeouts.read;
+                    dashboard = dashboard.enable;
+                    configDir = "/etc/ingress/${instanceName}";
+                  })}";
+                  ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+                  Restart = "always";
+                  RestartSec = 2;
+                  LimitNOFILE = 1048576;
+                  StateDirectory = unit;
+                  StateDirectoryMode = "0700";
+                  RuntimeDirectory = unit;
+                  LogsDirectory = "ingress/${instanceName}";
+                  LogsDirectoryMode = "0750";
+                  LoadCredential =
+                    lib.concatMap (name: let
+                      inherit (generators.${certificateGenerator name}) files;
+                    in [
+                      "${fileName name}.crt:${files.certificate.path}"
+                      "${fileName name}.key:${files.key.path}"
+                    ])
+                    varCertificates
+                    ++ map (name: "${name}:${generators."${unit}-middleware-${name}".files.value.path}") settings.middlewareSecrets
+                    ++ map (name: "login-${name}:${generators.${loginGenerator name}.files.users.path}") (builtins.attrNames logins);
+                  # No capability: every port is above 1024.
+                  CapabilityBoundingSet = "";
+                  LockPersonality = true;
+                  NoNewPrivileges = true;
+                  PrivateDevices = true;
+                  PrivateTmp = true;
+                  ProtectClock = true;
+                  ProtectControlGroups = true;
+                  ProtectHome = true;
+                  ProtectHostname = true;
+                  ProtectKernelLogs = true;
+                  ProtectKernelModules = true;
+                  ProtectKernelTunables = true;
+                  ProtectSystem = "strict";
+                  RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK"];
+                  RestrictNamespaces = true;
+                  RestrictRealtime = true;
+                  RestrictSUIDSGID = true;
+                  SystemCallArchitectures = "native";
+                }
+                // lib.optionalAttrs dnsToken {EnvironmentFile = generators."${unit}-dns".files.environment.path;};
+            };
+          };
+        };
       };
     };
   };
 
   roles.backend = {
-    description = "Endpoints of a machine that no clan service exports";
-    interface.options.endpoints = mkOption {
-      type = types.attrsOf (types.submodule (import ./endpoint-options.nix {inherit lib;}));
-      default = {};
-      description = "What this machine asks to have fronted, by name. An endpoint without `instance` and `tag` goes to the instance of this role.";
+    description = "A machine whose endpoints entry machines elsewhere dial: it opens their ports for those machines only, and may name endpoints no clan service exports";
+    interface.options = {
+      endpoints = mkOption {
+        type = types.attrsOf (types.submodule (import ./endpoint-options.nix {inherit lib;}));
+        default = {};
+        description = "What this machine asks to have fronted, by name: a systemd service, a container's published port. An endpoint without `instance` and `tag` goes to the instance of this role.";
+      };
+      sources = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["100.64.0.3"];
+        description = "Addresses the entry machines come from beside those of the `site` or the fabric, as on a tailnet.";
+      };
     };
     perInstance = {
       instanceName,
       settings,
+      machine,
+      roles,
+      exports,
       mkExports,
       ...
-    }: {
+    }: let
+      entries = roles.entry.machines or {};
+      tags = lib.unique (lib.concatMap (m: m.settings.tags) (builtins.attrValues entries));
+      others = builtins.filter (name: name != machine.name) (builtins.attrNames entries);
+      mine = builtins.filter (e: e.machine == machine.name && e.port != 0 && (e.instance == instanceName || (e.tag != null && lib.elem e.tag tags))) (allEndpoints exports);
+      opened = lib.optionals (others != []) mine;
+      sources = lib.unique (settings.sources ++ lib.concatMap (transportAddresses exports) others);
+      rows = lib.concatMap (family: let
+        list = builtins.filter (a: isV6 a == (family == "ip6")) sources;
+      in
+        lib.concatMap (e: lib.optional (list != []) "${family} saddr ${set list} ${transportOf e} dport ${toString e.port} accept") opened) ["ip" "ip6"];
+      transportOf = e:
+        if e.protocol == "udp"
+        then "udp"
+        else "tcp";
+    in {
       exports = mkExports {
         ingress_backend.endpoints =
           lib.mapAttrs (_: endpoint:
@@ -358,7 +877,43 @@ in {
             // lib.optionalAttrs (endpoint.instance == null && endpoint.tag == null) {instance = instanceName;})
           settings.endpoints;
       };
-      nixosModule = {};
+      nixosModule = {
+        config,
+        lib,
+        ...
+      }: {
+        assertions = [
+          {
+            assertion = opened == [] || sources != [];
+            message = "ingress/${instanceName}: machine '${machine.name}': no address of the entry machines ${quoted others} is known: put them in a `site` with this machine, or set the role's `sources`";
+          }
+          {
+            assertion = opened == [] || config.networking.nftables.enable;
+            message = "ingress/${instanceName}: machine '${machine.name}': needs `networking.nftables.enable`";
+          }
+        ];
+        networking = lib.mkIf (rows != []) {
+          firewall.extraInputRules = lib.concatStringsSep "\n" rows;
+          nftables = {
+            enable = lib.mkDefault true;
+            # Before any port mapping: Docker forwards a published port
+            # past the input rules, for everybody.
+            tables."ingress-${instanceName}-backend" = {
+              family = "inet";
+              content = ''
+                chain entries-only {
+                  type filter hook prerouting priority mangle; policy accept;
+                  iifname "lo" accept
+                  ct direction reply accept
+                  fib daddr type != local accept
+                  ${lib.concatStringsSep "\n  " rows}
+                  ${lib.concatMapStringsSep "\n  " (e: "${transportOf e} dport ${toString e.port} counter drop") opened}
+                }
+              '';
+            };
+          };
+        };
+      };
     };
   };
 
@@ -390,6 +945,14 @@ in {
           found);
       wideOnes = builtins.attrNames (lib.filterAttrs (_: i: addressesOf i == []) entries);
       shared = duplicates (lib.concatMap addressesOf (builtins.attrValues entries));
+      ownPortsOf = i: let
+        s = settingsOf i;
+      in
+        map toString (builtins.attrValues (traefik.ports {
+          base = s.portBase;
+          extra = builtins.attrNames s.entryPoints;
+        }));
+      samePorts = duplicates (lib.concatMap ownPortsOf (builtins.attrValues entries));
 
       fronts = lib.concatMap (value: let
         e = value.ingress or {};
@@ -413,6 +976,10 @@ in {
           {
             assertion = shared == [];
             message = "ingress: machine '${machine.name}': two instances have the address ${quoted shared}, and both serve ports 80 and 443 on it";
+          }
+          {
+            assertion = samePorts == [];
+            message = "ingress: machine '${machine.name}': two instances have Traefik listen on port ${quoted samePorts}: give one another `portBase`";
           }
         ]
         ++ map (e: {

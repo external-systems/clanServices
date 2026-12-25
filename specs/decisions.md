@@ -26,7 +26,7 @@ Where each id family lives:
 
 | Family | What it is | Where |
 | --- | --- | --- |
-| D1 to D212 | Repo-wide decisions (D180: the cross-site gateway; D182 to D212: `ingress`) | §2 below |
+| D1 to D214 | Repo-wide decisions (D180: the cross-site gateway; D182 to D214: `ingress`) | §2 below |
 | H1 to H23 | Owner decisions of the target design | §3 below |
 | K1 to K15, R1 to R11 | Findings of the hardening review (round G11) | §4 below |
 | O1 to O11 | The owner's open questions, answered | `specs/target-design.md` (git commit `07b4427`) §4 |
@@ -36,7 +36,7 @@ Where each id family lives:
 | C01 .., R17 .., H01 .. | Verdict ids of `hostile-fabric`, `router` (its hostile phases), `netif-hostile` | each suite's test script |
 | K-A.., R-A.., A1 .., I.., L.., P.., S.., T.. | Assertion, invariant, limit and probe ids of the target design | `specs/design-*.md` (git commit `07b4427`) |
 
-## 2. Decisions D1 to D212
+## 2. Decisions D1 to D214
 
 | Id | Status | Decision (current rule) | Area | Proof or check |
 | --- | --- | --- | --- | --- |
@@ -252,6 +252,8 @@ Where each id family lives:
 | D210 | planned | Who makes which Kubernetes object for `ingress` (owner, 2026-12-25; changes D182, which said Nix renders no Gateway). The kube services render the CRDs, the GatewayClass, the RBAC, the labels and the admission rules always, and the instance's one Gateway by default (`gateway.enable = false` hands it to GitOps), because its listeners must name the instance's own ports. Routes, Certificates, Issuers and cert-manager stay GitOps'. On request only, two kinds of Secret come from clan vars: a certificate (a CDN's origin certificate) and the DNS token of cert-manager's challenge. This widens D35 by those two. | ingress, kube | none yet. Field test: a listener finds its entry point by port alone. Open: how a server puts the two Secrets into the cluster without the store. To prove: `ingress-entry`, `ingress-certs`. `specs/ingress.md` §6.5 |
 | D211 | planned | Each hostname of `ingress` has one certificate source: `acme` (Traefik's own client on the entry machine), `var` (a clan var) or `cluster` (cert-manager's Secret) (owner, 2026-12-25; refines D185 and D200). `acme` checks over port 443 (`tls-alpn`) by default and needs no DNS token. A DNS token is on an entry machine only for a wildcard name, or where DNS lists several machines, or behind a CDN without a `var`; it may edit that one zone only. Where the cluster is the source, the token stays in the cluster. | ingress | none yet. Traefik's documentation of its ACME client; Headscale uses the same challenge today (D102, `specs/headscale.md` §3). Not verified: what the client does on a machine that does not hold the floating address. To prove: `ingress-host`, `ingress-two-entries`. `specs/ingress.md` §6.4 |
 | D212 | planned | The backend export grows, and has two first consumers (owner, 2026-12-25; completes D190). `ingress_backend` gains a path, an address to dial, and the time a request may take to arrive; a time longer than the instance allows is an evaluation error, because Traefik sets it per entry point and not per site. Headscale gets `tls.mode = "ingress"`. MDMesh becomes the clan service `mdmesh` here, with the scope of its module in external-systems/modules (tests and demos, no backup); no machine runs that module, and it is removed there once the service exists. | ingress, headscale, mdmesh | none yet. Read in MDMesh's module: a directory served beside the app, uploads of 500 MB, a socket idle up to an hour. To prove: `ingress-headscale`, `mdmesh`. `specs/ingress.md` §7 |
+| D213 | planned | Where a Traefik middleware of `ingress` is defined (owner, 2026-12-25). Shared middlewares are defined in Nix, on the instance, and are usable from both sides: by host backends through the export, by the cluster's routes as `<name>@file`. An app's own middleware is a `Middleware` object in its namespace. A systemd or container site never depends on a cluster object: naming one is an evaluation error. | ingress | none yet. Read in Traefik 3.8.3's CRD provider: a reference to another provider is allowed from every namespace unless `crossProviderNamespaces` limits it. To prove: an HTTPRoute through a `chain` object (`ingress-entry`) |
+| D214 | built | `ingress` makes password logins and can serve Traefik's dashboard (owner, 2026-12-25). `logins.<name>` is a middleware made whole: the password is a clan var that is not deployed, generated or prompted, and the machine gets its bcrypt hash only. `dashboard.enable` puts the dashboard on a hostname of its own, over HTTPS, behind the login `admin` (made by itself) and optionally a list of source networks. Off by default; never on Traefik's insecure port. | ingress | nix-unit `ingress`; VM suite `ingress-host` (IG24 to IG28) |
 
 ## 3. Owner decisions H1 to H23
 
