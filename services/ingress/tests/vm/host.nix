@@ -74,6 +74,12 @@
         runtimeInputs = [pkgs.openssl];
         script = lib.mkForce ''echo "admin:$(openssl passwd -apr1 right)" > "$out/value"'';
       };
+      # the password the service would generate, known to the test
+      ingress-public-login-admin.runtimeInputs = lib.mkForce [
+        pkgs.coreutils
+        pkgs.mkpasswd
+        (pkgs.writeShellScriptBin "xkcdpass" "echo made-for-the-test")
+      ];
       ingress-wild-dns = {
         prompts = lib.mkForce {};
         script = lib.mkForce ''echo "DNSUPDATE_NAMESERVER=${address.client.v4}:53" > "$out/environment"'';
@@ -468,6 +474,8 @@ in {
         paths = ["/", "/dashboard/", "/api/rawdata", "/api/http/routers"]
         refused = {path: status(f"https://traefik.site.test{path}") for path in paths}
         verdict("IG26 the dashboard and its API refuse without the login", set(refused.values()) == {"401"}, str(refused))
+        panel = [status(f"https://traefik.site.test{path}", "-u admin:made-for-the-test") for path in ["/dashboard/", "/api/rawdata"]]
+        control("IG26 the generated password opens both", panel == ["200", "200"], str(panel))
         gate.succeed("cut -d: -f1 /run/credentials/ingress-public.service/login-admin | grep -x admin >/dev/null")
         kept = gate.execute("grep -rl . /run/secrets /run/secrets.d 2>/dev/null | grep -E 'login-[a-z]+/password'")[1].strip()
         fact("IG27 the machine holds the hash, not the password", kept == "", kept or "none")
@@ -518,16 +526,22 @@ in {
     with subtest("a name whose first order failed"):
         pid = gate.succeed("systemctl show -p MainPID --value ingress-public").strip()
         gate.succeed("journalctl -u ingress-public | grep 'Unable to obtain ACME' | grep late.site.test >/dev/null")
+        # Traefik orders a missing name again whenever its configuration
+        # changes, also by its own challenge: wait until it rests
+        orders = "journalctl -u ingress-public | grep -c 'Obtaining bundled SAN certificate. domains=late.site.test'"
+        gate.wait_until_succeeds(f"a=$({orders}); sleep 10; test $a = $({orders})", timeout=90)
+        rested = gate.succeed(orders).strip()
         client.succeed("printf 'server 127.0.0.1\nupdate delete late.site.test A\nupdate add late.site.test 1 A ${address.gate.v4}\nsend\n' | nsupdate")
         # the control: a reload alone orders nothing, Traefik skips an
         # unchanged configuration
         gate.succeed("systemctl reload ingress-public")
         client.sleep(10)
         alone = status("https://late.site.test/", "-4")
+        reloaded = gate.succeed(orders).strip()
         gate.succeed("systemctl start ingress-public-acme-retry")
         client.wait_until_succeeds("curl -4 -s --max-time 5 -o /dev/null --cacert /tmp/roots.pem https://late.site.test/", timeout=60)
         same = gate.succeed("systemctl show -p MainPID --value ingress-public").strip() == pid
-        fact("IG29 the retry gets it after DNS is right, with no restart; a reload alone does not", alone.startswith("rc=") and same, f"reload alone: {alone}")
+        fact("IG29 the retry gets it after DNS is right, with no restart; a reload alone does not", alone.startswith("rc=") and rested == reloaded and same, f"reload alone: {alone}, orders {rested} {reloaded}")
         gate.succeed("systemctl start ingress-public-acme-retry && ! test -e /var/lib/ingress-public/retries")
         fact("IG29 with every name served the retry rests", True, "no counter")
 

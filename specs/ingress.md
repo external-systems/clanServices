@@ -524,7 +524,7 @@ middleware secrets are credentials (`LoadCredential`).
 | Part | Rule |
 | --- | --- |
 | Static configuration | Rendered by Nix: entry points, providers, the access log. A change restarts the unit, in place (`stopIfChanged = false`): a site was dark for 3.1 s, and 11.0 s with NixOS' default of stop, activate, start (§12.5) |
-| Dynamic configuration | The cluster's objects (run time) and one directory of files (§7). A deploy that adds a site or a middleware changes the files and reloads the unit (`SIGHUP`): the same process, no connection drops *(to prove: `ingress-host`)* |
+| Dynamic configuration | The cluster's objects (run time) and one directory of files (§7). A deploy that adds a site or a middleware changes the files and reloads the unit (`SIGHUP`): the same process, no connection drops (suite `ingress-host`, IG22) |
 | Load balancing | Straight to pod addresses (`nativeLBByDefault` false): Traefik balances, no second hop through a Service address |
 | TLS termination | Certificates from Secrets (§6.4) or from files. TLS 1.2 at least, and `sniStrict`: a name the instance does not serve gets no certificate and no answer |
 | TLS passthrough | A Gateway API TLSRoute or an IngressRouteTCP with `tls.passthrough`, routed by SNI. On one entry point an HTTPS name wins over a passthrough name, and since Traefik 3.8.0 a wildcard HTTPS listener claims every name under it. So where an instance serves passthrough, its HTTPS listeners name exact hostnames; they may share one wildcard certificate (D206). Shown through a Gateway on 3.8.3 (§12.5) *(to prove in a suite: `ingress-l4`)* |
@@ -646,15 +646,22 @@ Which ACME challenge, and does the entry machine need a DNS token
   issuer's limit) is *(not verified; to prove: `ingress-two-entries`)*.
   Until then such an instance gets an evaluation warning, and `dns` or
   `var` is the safe choice for it.
-- **Traefik orders once.** It asks for a certificate when its
-  configuration changes, and a failed order is not tried again; a
-  reload of the same files is skipped as unchanged (read in 3.8.3's
-  source). A site deployed before its DNS points at the machine would
+- **Traefik does not try again by the clock.** It asks for a missing
+  certificate when its configuration changes; a reload of the same
+  files is skipped as unchanged (read in 3.8.3's source). A site deployed before its DNS points at the machine would
   stay without a certificate. So the service has a timer
   (`ingress-<instance>-acme-retry`): while a name is missing it changes
-  a file that means nothing and reloads. Four times an hour, one in two
-  hours after eight tries: Let's Encrypt allows five failures per name
-  an hour and 1,152 in a row (suite `ingress-host`, IG29).
+  a file that means nothing and reloads. Four times an hour for two
+  hours, then one in two hours, after a day once a day: Let's Encrypt
+  allows five failures per name an hour and 1,152 in a row (suite
+  `ingress-host`, IG29).
+- **A wrong name uses up its limit at once.** Every certificate that
+  arrives changes the configuration, and so does the temporary
+  certificate of the port 443 challenge: each time Traefik orders the
+  missing names again. The suite saw eleven orders of one wrong name in
+  30 seconds. The issuer's answer "too many" ends it; other names are
+  not touched. So point DNS at the machine first: a name corrected
+  later can take an hour or more.
 - Where the source is the cluster, the DNS token of cert-manager's
   challenge is in the cluster and never on an entry machine (§6.5).
 
@@ -871,7 +878,7 @@ these fields, answered 200 through the instance.
 - The Docker provider needs the Docker socket. Upstream warns that
   this is access to the host (§13). So it is off by default, and
   Traefik reads a socket proxy that only lists containers, never the
-  socket itself (D201, Q14) *(to prove: `ingress-host`)*.
+  socket itself (D201, Q14) *(planned; to prove: `ingress-docker`)*.
 - Docker and the guards on one machine: `specs/host-services.md` §7.2.
 
 ### 7.5 Headscale, the first consumer
@@ -1498,9 +1505,9 @@ Found by round 2, not solved:
     hostnames (D206, §12.5).
 18. Closed: kube-proxy's `/healthz` (§12.5); it is gone (D207).
 19. Closed: the CrowdSec Traefik plugin ran (§12.5).
-20. The redirect (§5.2): which address a redirected entry point
-    binds, how the per-address UDP rule of §5.1 fits it, and how an
-    instance's ports are numbered.
+20. Closed: the redirect (§5.2). An instance's ports count from
+    `portBase`; the suite `ingress-host` runs two instances on one
+    machine, with HTTP/3 (IG14, IG17, IG18).
 21. Moot since D207 (Jool per entry machine).
 
 Raised by D208 to D212:

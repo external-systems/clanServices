@@ -704,7 +704,8 @@ in {
         # DNS points here would stay without one. This changes a file
         # that means nothing and reloads, while a name is missing. Let's
         # Encrypt allows 5 failures per name an hour, and 1152 in a row:
-        # four an hour at first, one in two hours after eight tries.
+        # four an hour at first, one in two hours after two hours, one a
+        # day after a day.
         systemd = {
           timers."${unit}-acme-retry" = lib.mkIf (ordered != []) {
             wantedBy = ["timers.target"];
@@ -732,27 +733,30 @@ in {
                 ProtectSystem = "strict";
               };
               script = ''
-                pid="$(systemctl show --property MainPID --value ${unit}.service)"
-                [ "$pid" != 0 ] || exit 0
-                have="$(jq -r '.acme.Certificates[]?.domain.main' ${stateDir}/acme.json 2>/dev/null || true)"
-                missing=()
-                for name in ${lib.escapeShellArgs (lib.unique (map certificateOf ordered))}; do
-                  grep -Fx -- "$name" <<< "$have" >/dev/null || missing+=("$name")
-                done
-                count=${stateDir}/retries
-                if [ "''${#missing[@]}" = 0 ]; then
-                  rm -f "$count"
-                  exit 0
-                fi
-                tries="$(cat "$count" 2>/dev/null || echo 0)"
-                echo $((tries + 1)) > "$count"
-                if [ "$tries" -ge 8 ] && [ $((tries % 8)) != 0 ]; then
-                  echo "no certificate yet for: ''${missing[*]} (try $tries, waiting)"
-                  exit 0
-                fi
-                echo "no certificate yet for: ''${missing[*]}: ordering again"
-                ${writeRetry}
-                kill -HUP "$pid"
+                    pid="$(systemctl show --property MainPID --value ${unit}.service)"
+                    [ "$pid" != 0 ] || exit 0
+                    have="$(jq -r '.acme.Certificates[]?.domain.main' ${stateDir}/acme.json 2>/dev/null || true)"
+                    missing=()
+                    for name in ${lib.escapeShellArgs (lib.unique (map certificateOf ordered))}; do
+                      grep -Fx -- "$name" <<< "$have" >/dev/null || missing+=("$name")
+                    done
+                    count=${stateDir}/retries
+                    if [ "''${#missing[@]}" = 0 ]; then
+                      rm -f "$count"
+                      exit 0
+                    fi
+                    tries="$(cat "$count" 2>/dev/null || echo 0)"
+                    echo $((tries + 1)) > "$count"
+                    every=1
+                [ "$tries" -lt 8 ] || every=8
+                [ "$tries" -lt 96 ] || every=96
+                if [ $((tries % every)) != 0 ]; then
+                      echo "no certificate yet for: ''${missing[*]} (try $tries, waiting)"
+                      exit 0
+                    fi
+                    echo "no certificate yet for: ''${missing[*]}: ordering again"
+                    ${writeRetry}
+                    kill -HUP "$pid"
               '';
             };
 

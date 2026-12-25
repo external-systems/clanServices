@@ -57,6 +57,11 @@ fabric gives it.
 
 `certificates.names` sets the source for one hostname or one wildcard.
 
+Point DNS at the machine before you deploy a new name. A name that
+points elsewhere uses up Let's Encrypt's five failures an hour at once.
+The timer `ingress-<instance>-acme-retry` orders missing names again,
+every 15 minutes at first, so a corrected record needs no deploy.
+
 ## The export a service declares
 
 Any clan service asks to be fronted with `ingress_backend`:
@@ -109,4 +114,5 @@ clan vars get gate ingress-front-login-admin/password
 | The rendered routes | `/etc/ingress/<instance>/` |
 | The access log | `/var/log/ingress/<instance>/access.log` (JSON, rotated daily) |
 | ACME's account and keys | `/var/lib/ingress-<instance>/acme.json` |
+| Missing certificates | `systemctl start ingress-<instance>-acme-retry` orders them now |
 | Health | `curl http://127.0.0.1:18090/ping` (`portBase` + 90) |

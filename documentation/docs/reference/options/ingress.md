@@ -2,7 +2,7 @@
 
 # ingress
 
-The public front door on entry machines, for host services with or without a cluster. In development: options and exports only, nothing runs yet
+The public front door on entry machines, for host services with or without a cluster. In development: host services only
 
 Roles: `backend`, `entry`.
 
@@ -10,18 +10,20 @@ Roles: `backend`, `entry`.
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `endpoints` | attribute set of (submodule) | `{ }` | What this machine asks to have fronted, by name. An endpoint without `instance` and `tag` goes to the instance of this role. |
+| `endpoints` | attribute set of (submodule) | `{ }` | What this machine asks to have fronted, by name: a systemd service, a container's published port. An endpoint without `instance` and `tag` goes to the instance of this role. |
 | `endpoints.<name>.address` | null or string | `null` | The address an entry machine dials. Null: loopback on the entry machine itself, else the backend machine's address on the site or the fabric. |
 | `endpoints.<name>.entryPoint` | null or string | `null` | Protocol `tcp` or `udp`: the entry point of the instance it takes, alone. |
 | `endpoints.<name>.healthPath` | null or string | `null` | An HTTP path Traefik asks; an unhealthy server gets no request. Null: no check. |
 | `endpoints.<name>.hostnames` | list of string | `[ ]` | The names routed to this backend. Empty with protocol `tcp` or `udp` only. |
 | `endpoints.<name>.instance` | null or string | `null` | The `ingress` instance that fronts it. Exactly one of `instance` and `tag`. |
+| `endpoints.<name>.middlewares` | list of string | `[ ]` | Middlewares of the instance (`middlewares.<name>`) a request passes, in this order. Never a Kubernetes object (D213). |
 | `endpoints.<name>.path` | `string matching the pattern /.*` | `"/"` | A path prefix of the site. Endpoints share a hostname when their paths differ; the longest wins. |
 | `endpoints.<name>.port` | integer between 0 and 65535 (both inclusive) | `0` | Where the service listens. 0 is unset: an evaluation error of the instance. |
 | `endpoints.<name>.protocol` | one of "http", "https", "h2c", "tcp", "udp" | `"http"` | How Traefik speaks to the service. |
 | `endpoints.<name>.readTimeout` | `null or (positive integer, meaning >0)` | `null` | Seconds a whole request may take to arrive (a large upload). Longer than the instance's `limits.timeouts.read` is an evaluation error: Traefik has this limit per entry point, not per site. |
 | `endpoints.<name>.tag` | null or string | `null` | A tag an `ingress` instance carries, instead of its name. |
 | `endpoints.<name>.tls` | one of "terminate", "passthrough" | `"terminate"` | `passthrough`: the service holds its own certificate and is found by its hostname in the TLS handshake. |
+| `sources` | list of string | `[ ]` | Addresses the entry machines come from beside those of the `site` or the fabric, as on a tailnet. |
 
 ## Role `entry` { #role-entry }
 
@@ -36,6 +38,10 @@ Roles: `backend`, `entry`.
 | `addresses.ipv6` | list of string | `[ ]` | Public IPv6 addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it. |
 | `certificates.default` | one of "acme", "var" | `"acme"` | Where a hostname's certificate comes from: `acme`, or `var`, a clan var. |
 | `certificates.names` | attribute set of (one of "acme", "var") | `{ }` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard. |
+| `dashboard.enable` | boolean | `false` | Whether to enable Traefik's dashboard and API, read-only, on `dashboard.hostname`, behind `dashboard.login`. It shows the instance's whole configuration. |
+| `dashboard.hostname` | null or string | `null` | The dashboard's own hostname. It gets its certificate as every other name does (`certificates`). |
+| `dashboard.login` | string | `"admin"` | The login it is behind, one of `logins`. `admin` exists by itself while the dashboard is on. |
+| `dashboard.sources` | list of string | `[ ]` | Networks that may ask for the dashboard, checked before the password. Empty: anyone who has the password. |
 | `dns.zones` | attribute set of (submodule) | `{ }` | Zones whose records point at the instance. Exported only: an infra clan writes them (D204). |
 | `dns.zones.<name>.names` | list of string | `[ "*" "@" ]` | Record names; `@` is the apex, which a wildcard does not cover. |
 | `dns.zones.<name>.proxied` | boolean | `false` | The records go through the DNS provider's proxy. |
@@ -44,4 +50,10 @@ Roles: `backend`, `entry`.
 | `entryPoints.<name>.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | **required** | The public port. |
 | `entryPoints.<name>.protocol` | one of "tcp", "udp" | `"tcp"` | The port's protocol. |
 | `limits.timeouts.read` | `unsigned integer, meaning >=0` | `60` | Seconds a whole request may take to arrive, for every site of the instance; 0 is no limit. An endpoint with a longer `readTimeout` is an evaluation error. |
+| `logins` | attribute set of (submodule) | `{ }` | Password middlewares, made whole by the service: `logins.admin` is the middleware `admin`. The password is a clan var that is never deployed (`clan vars get <machine> ingress-<instance>-login-<name>/password`); the entry machines get its bcrypt hash only. The backend does not see the password. |
+| `logins.<name>.prompt` | boolean | `false` | Ask for the password when the var is generated; an empty answer generates one. False: generated. |
+| `logins.<name>.user` | `string matching the pattern [A-Za-z0-9._-]+` | `"admin"` | The user name. |
+| `middlewareSecrets` | list of string | `[ ]` | Secret files a middleware reads. Each is a prompted clan var, and the file `/run/credentials/ingress-<instance>.service/<name>`. |
+| `middlewares` | attribute set of attribute set of anything | `{ }` | Traefik middlewares by name, each as Traefik's file provider writes it: https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/overview/. An endpoint names the ones it wants. |
+| `portBase` | integer between 1024 and 60000 (both inclusive) | `18000` | Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases. |
 | `tags` | list of string | `[ ]` | Names a backend may ask for instead of the instance's name. |

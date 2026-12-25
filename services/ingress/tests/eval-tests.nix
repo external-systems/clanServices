@@ -401,7 +401,8 @@ in {
             } ["gate"];
           })).config.nixosConfigurations.gate.config;
       inherit (gate.clan.core.vars.generators.ingress-front-login-admin) files;
-      routes = builtins.fromJSON (builtins.readFile gate.environment.etc."ingress/front/dashboard.yaml".source);
+      # the value it is rendered from: the check cannot build a file
+      routes = builtins.fromJSON gate.environment.etc."ingress/front/dashboard.yaml".source.text;
     in {
       password = files.password.deploy;
       hash = files.users.deploy;
