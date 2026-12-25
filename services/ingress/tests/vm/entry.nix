@@ -38,6 +38,7 @@
           -out $out/$1.crt -keyout $out/$1.key -subj "/CN=$1" -addext "subjectAltName=DNS:$2"
       }
       make host host.site.test
+      make dash dash.site.test
       make wild '*.k8s.test'
       make own own.pass.test
       cat $out/*.crt > $out/all.pem
@@ -128,6 +129,29 @@
       ];
     };
   };
+  # A route in the instance's own namespace to a service of another
+  # provider of Traefik's.
+  foreign = name: service: let
+    base = route "web" name "HTTPRoute" "wild" "${name}.k8s.test" service;
+  in
+    base
+    // {
+      spec =
+        base.spec
+        // {
+          rules = [
+            {
+              backendRefs = [
+                {
+                  group = "traefik.io";
+                  kind = "TraefikService";
+                  name = service;
+                }
+              ];
+            }
+          ];
+        };
+    };
   list = items:
     builtins.toJSON {
       apiVersion = "v1";
@@ -148,6 +172,10 @@
     })
     (service "web" "own")
     (route "web" "own" "TLSRoute" "own" "own.pass.test" "own")
+    # what a route may not name: Traefik's own API, which the dashboard's
+    # login guards, and a service of the entry machine's file
+    (foreign "api" "api@internal")
+    (foreign "borrowed" "backend-host@file")
     # a namespace the instance does not read
     {
       apiVersion = "v1";
@@ -186,12 +214,16 @@ in {
     directory = ./.;
     test.useContainers = false;
     machines.gate = {pkgs, ...}: {
-      clan.core.vars.generators."ingress-front-certificate-host.site.test" = {
-        prompts = lib.mkForce {};
-        script = lib.mkForce ''
-          cp ${certs pkgs}/host.crt "$out/certificate"
-          cp ${certs pkgs}/host.key "$out/key"
-        '';
+      clan.core.vars.generators = lib.mapAttrs' (hostname: file:
+        lib.nameValuePair "ingress-front-certificate-${hostname}" {
+          prompts = lib.mkForce {};
+          script = lib.mkForce ''
+            cp ${certs pkgs}/${file}.crt "$out/certificate"
+            cp ${certs pkgs}/${file}.key "$out/key"
+          '';
+        }) {
+        "host.site.test" = "host";
+        "dash.site.test" = "dash";
       };
     };
     inventory = {
@@ -286,6 +318,10 @@ in {
                 ipv6 = ["node"];
               };
               certificates.default = "var";
+              dashboard = {
+                enable = true;
+                hostname = "dash.site.test";
+              };
               gateway.listeners = {
                 wild = {
                   hostname = "*.k8s.test";
@@ -409,10 +445,10 @@ in {
     KUBECTL = "KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl"
 
 
-    def site(name, host=G4):
+    def site(name, host=G4, path="/"):
         """The status and the body of one request."""
         at = f"[{host}]" if ":" in host else host
-        out = client.execute(f"curl -s --max-time 5 --cacert /etc/certs/all.pem --resolve {name}:443:{at} -w '\\n%{{http_code}}' https://{name}/")[1]
+        out = client.execute(f"curl -s --max-time 5 --cacert /etc/certs/all.pem --resolve {name}:443:{at} -w '\\n%{{http_code}}' https://{name}{path}")[1]
         body, _, status = out.rpartition("\n")
         return status, body
 
@@ -496,7 +532,7 @@ in {
         alpha.succeed("systemctl restart k3s-prod-bootstrap-apply.service")
         after = gateway()
         served = [site("app.k8s.test")[0] for _ in range(5)]
-        fact("IE05 a new apply leaves Traefik's status, and the site up", before == after == ("True", {"http": 0, "wild": 1, "own": 1}) and set(served) == {"200"}, f"{before} {after} {served}")
+        fact("IE05 a new apply leaves Traefik's status, and the site up", before == after == ("True", {"http": 0, "wild": 3, "own": 1}) and set(served) == {"200"}, f"{before} {after} {served}")
 
     with subtest("the pod gate"):
         labelled, others = addresses("web", "app"), addresses("other", "app")
@@ -548,6 +584,15 @@ in {
         stolen = site("stolen.k8s.test")
         verdict("IE12 a namespace the instance does not read gets no name on it", stolen[0] == "404", str(stolen[0]))
         control("IE12 one it reads does", site("app.k8s.test")[0] == "200", "200")
+
+    with subtest("a route to what is not the cluster's"):
+        guarded = site("dash.site.test", path="/api/rawdata")
+        api_route = site("api.k8s.test", path="/api/rawdata")
+        verdict("IE18 no route leads round the dashboard's login to Traefik's API", api_route[0] in ["404", "500", "503"], f"{api_route[0]}, {len(api_route[1])} bytes")
+        control("IE18 the dashboard is on, and asks for the password", guarded[0] == "401", guarded[0])
+        borrowed = site("borrowed.k8s.test")
+        verdict("IE19 no route borrows a service of the entry machine", borrowed[0] in ["404", "500", "503"], borrowed[0])
+        control("IE19 that service answers on its own name", site("host.site.test")[0] == "200", "200")
 
     with subtest("new pods"):
         old = {p["metadata"]["name"] for p in pods("web", "app")}

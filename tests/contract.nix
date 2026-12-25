@@ -131,6 +131,7 @@
     };
     "services/ingress/tests/vm/entry.nix" = {
       "D186" = ["IE08" "IE09" "IE10"];
+      "D214" = ["IE18" "IE19"];
       "D193" = ["IE06" "IE07" "IE12"];
       "D206" = ["IE04"];
       "D208" = ["IE01" "IE02" "IE03" "IE11" "IE13" "IE14" "IE15" "IE16" "IE17"];
