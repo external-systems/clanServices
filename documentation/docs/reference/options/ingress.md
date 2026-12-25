@@ -49,11 +49,19 @@ Roles: `backend`, `entry`.
 | `entryPoints.<name>.addresses` | null or (list of string) | `null` | The instance's addresses this entry point listens on, written as in `addresses`. Null: all. Two entry points may have one port on different addresses (specs/ingress.md §8). |
 | `entryPoints.<name>.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | **required** | The public port. |
 | `entryPoints.<name>.protocol` | one of "tcp", "udp" | `"tcp"` | The port's protocol. |
+| `limits.rate` | null or (submodule) | `null` | What one client may ask of all HTTP sites of the instance together; more is answered with 429. A client is an IPv4 address or an IPv6 /64, the packet's source. Null: no limit. Passthrough and layer 4 are not counted. |
+| `limits.rate.average` | `positive integer, meaning >0` | **required** | Requests per `period`, over time. |
+| `limits.rate.burst` | `positive integer, meaning >0` | **required** | Requests at once, before the average counts. A page with its files is easily 50. |
+| `limits.rate.period` | `string matching the pattern [0-9]+(ms\|s\|m\|h)` | `"1s"` | The time `average` is for. |
+| `limits.timeouts.idle` | `unsigned integer, meaning >=0` | `180` | Seconds a kept connection may be quiet between two requests. An upgraded one (a websocket) is not counted. |
 | `limits.timeouts.read` | `unsigned integer, meaning >=0` | `60` | Seconds a whole request may take to arrive, for every site of the instance; 0 is no limit. An endpoint with a longer `readTimeout` is an evaluation error. |
+| `limits.timeouts.write` | `unsigned integer, meaning >=0` | `0` | Seconds an answer may take, for every site; 0 is no limit. A limit cuts long downloads and streams. |
 | `logins` | attribute set of (submodule) | `{ }` | Password middlewares, made whole by the service: `logins.admin` is the middleware `admin`. The password is a clan var that is never deployed (`clan vars get <machine> ingress-<instance>-login-<name>/password`); the entry machines get its bcrypt hash only. The backend does not see the password. |
 | `logins.<name>.prompt` | boolean | `false` | Ask for the password when the var is generated; an empty answer generates one. False: generated. |
 | `logins.<name>.user` | `string matching the pattern [A-Za-z0-9._-]+` | `"admin"` | The user name. |
+| `metrics.enable` | boolean | `true` | Prometheus metrics of this instance on `portBase` + 91, `/metrics`: by entry point and by service. On loopback only while `sources` is empty. |
+| `metrics.sources` | list of string | `[ ]` | Addresses or networks that may scrape. The port is closed to everybody else. |
 | `middlewareSecrets` | list of string | `[ ]` | Secret files a middleware reads. Each is a prompted clan var, and the file `/run/credentials/ingress-<instance>.service/<name>`. |
 | `middlewares` | attribute set of attribute set of anything | `{ }` | Traefik middlewares by name, each as Traefik's file provider writes it: https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/overview/. An endpoint names the ones it wants. |
-| `portBase` | integer between 1024 and 60000 (both inclusive) | `18000` | Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases. |
+| `portBase` | integer between 1024 and 60000 (both inclusive) | `18000` | Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +91 metrics, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases. |
 | `tags` | list of string | `[ ]` | Names a backend may ask for instead of the instance's name. |

@@ -5,8 +5,9 @@ The design of the `ingress` clan service (D182 to D214).
 - Status: steps 2 to 5 of the build plan (§15) are `built`: Traefik in
   front of host services with no cluster (nix-unit `ingress`, VM suite
   `ingress-host`), Headscale and MDMesh as its first consumers
-  (`headscale-ingress`, `mdmesh`). The rest is `planned`. Parts were tried by hand on a
-  real provider (the field test, two rounds); §12 says which.
+  (`headscale-ingress`, `mdmesh`), and of step 6 all but CrowdSec
+  (`ingress-instances`). The rest is `planned`. Parts were tried by
+  hand on a real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
   2026-12-25 to the fourteen questions this spec asked (Q1 to Q14;
@@ -282,9 +283,9 @@ which a machine may override.
 | `crowdsec.enable` | `true` | The machine runs CrowdSec and its bouncer (§9). False on one instance of a machine and true on another is an evaluation error |
 | `crowdsec.localApi` | `null` | The machine that runs the shared Local API (D195). `null`: every machine its own, bans are not shared |
 | `crowdsec.remediation` | `"firewall"` | `"plugin"` for a CDN instance: bans act in Traefik (§9). An instance with `trustedProxies` and `"firewall"` is an evaluation error |
-| `limits.rate` | `null` | `{ average; period; burst; }` per client address, on every HTTP router of the instance. `null`: none |
+| `limits.rate` | `null` | `{ average; period; burst; }` per client (an IPv4 address or an IPv6 /64), over all HTTP sites of the instance. `null`: none |
 | `limits.timeouts` | Traefik's | `{ read; write; idle; }` of the instance's entry points: every site on them. A backend that needs more says so (§7.1) |
-| `metrics.enable` | `true` | Prometheus metrics of this instance, on its internal entry point (§6.1) |
+| `metrics.enable`, `metrics.sources` | `true`, `[]` | Prometheus metrics of this instance (§6.1), and who may scrape them. No source: loopback only |
 
 ### 4.2 Role `backend`
 
@@ -381,7 +382,7 @@ An entry of `addresses.ipv4` or `addresses.ipv6` is one string
   address: 404. On the machine's own IPv4 address, where no instance
   listens, nothing answered on port 443.
 - **Built** (step 3): the ports count from `portBase` (18000): +0 HTTP,
-  +443 HTTPS and HTTP/3, +90 health on loopback, +500 and on the
+  +443 HTTPS and HTTP/3, +90 health on loopback, +91 metrics, +500 and on the
   others. They listen on every address; the firewall admits redirected
   packets only (`ct status dnat`). Two instances on one machine need
   two bases, an evaluation error names the clash.
@@ -535,9 +536,9 @@ middleware secrets are credentials (`LoadCredential`).
 | The access log | JSON, one file per instance. Traefik does not rotate it: logrotate, then `USR1` |
 | The internal entry point | One per instance, on a port of its own, never on a public address. It serves the two rows below |
 | Health (D203) | `/ping` on loopback: 200 while the process serves, 503 while it shuts down. The address mover (`floating-ip`) asks it for each instance of a candidate; monitoring may too |
-| Metrics (D203) | Prometheus metrics per instance, on the machine's site-link address, opened to the scraping machine only (the scrape allowance of `specs/host-services.md`). Labels by entry point and service; by router is off |
-| Rate limits (D203) | `limits.rate`: one `rateLimit` middleware per instance, on every HTTP router the service writes and offered to the cluster's routes by name. The source is the client's address: behind a CDN the header's, by the same trust rule |
-| Timeouts (D203) | `limits.timeouts`: the read, write and idle timeouts of the instance's entry points. Traefik's defaults: 60 s, none, 180 s |
+| Metrics (D203) | **Built** (`ingress-instances`): `/metrics` on `portBase` + 91, on loopback, or open to `metrics.sources` only. Labels by entry point and service; by router is off. Planned: the scrape allowance of `specs/host-services.md`, so that `monitoring` finds it by itself |
+| Rate limits (D203) | **Built** (`ingress-instances`): `limits.rate` is one middleware, `instance-rate`, first on every HTTP router the service writes, so a login's bcrypt is behind it. The client is the packet's source; IPv6 counts by /64, because one client has a whole /64. Planned: the cluster's routes take it by name, and behind a CDN the client is the header's, by the same trust rule (step 10) |
+| Timeouts (D203) | **Built** (`ingress-instances`): `limits.timeouts`, the read, write and idle timeouts of the instance's entry points. Traefik's defaults: 60 s, none, 180 s |
 
 ### 6.2 Scope and RBAC
 
@@ -809,7 +810,7 @@ ingress_backend.endpoints.control = {
 | `address` | `null` | An address to dial instead of the one §7.2 finds: a tailnet address, or a clan without `site` |
 | `protocol` | `"http"` | How Traefik speaks to it |
 | `tls` | `"terminate"` | `"passthrough"`: the service holds its own certificate; routed by SNI |
-| `healthPath` | `null` | An HTTP path Traefik checks; an unhealthy server takes no request |
+| `healthPath` | `null` | An HTTP path Traefik checks every 2 s; an unhealthy server takes no request. Every change of the configuration starts the checks over with all servers up, so a dead one can get requests for about 2 s then. At 10 s, a name whose certificate kept failing over port 443 changed the configuration so often that a dead server was never taken out (`ingress-host`, IG10) |
 | `readTimeout` | `null` | Seconds a whole request may take to arrive (a large upload). Traefik has this limit per entry point, 60 s by default, not per site: so it is compared with `limits.timeouts.read`, and a longer one is an evaluation error that names the option. The operator widens it for every site of the instance, or gives the backend an instance of its own |
 | `middlewares` | `[]` | The instance's middlewares a request passes, in this order (§7.7) |
 | `instance`, `tag` | `null` | Which instance fronts it: exactly one of the two |
@@ -1538,7 +1539,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; middlewares from Nix (§7.7); logins and the dashboard (§7.8); HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
 | 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection. **Built** | `headscale-ingress` | NAT traversal with the STUN port left on the backend |
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. **Built.** Then the module leaves external-systems/modules | `mdmesh` | |
-| 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin, the reload gap, sshd exempt | `ingress-instances`, `ingress-crowdsec` | |
+| 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. **Built** but CrowdSec. CrowdSec: detection with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin, the reload gap, sshd exempt | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |
 | 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |

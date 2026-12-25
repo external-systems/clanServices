@@ -144,7 +144,7 @@ in {
 
   # Not whole yet, and the service says so.
   test_saysItIsInDevelopment = {
-    expr = lib.any (lib.hasInfix "CrowdSec, rate limits and clusters are later steps") evaled.config.nixosConfigurations.gate.config.warnings;
+    expr = lib.any (lib.hasInfix "CrowdSec and clusters are later steps") evaled.config.nixosConfigurations.gate.config.warnings;
     expected = true;
   };
 
@@ -386,6 +386,44 @@ in {
         middlewares.staff.headers.stsSeconds = 1;
       } ["gate"];
     });
+  # The instance's limit is the first thing a request meets, before a
+  # login: a password costs a bcrypt.
+  test_rateLimitComesFirst = {
+    expr = let
+      gate =
+        (mkEvaled (base
+          // {
+            front = front {
+              limits.rate = {
+                average = 10;
+                burst = 20;
+              };
+              dashboard = {
+                enable = true;
+                hostname = "traefik.example.com";
+              };
+            } ["gate"];
+          })).config.nixosConfigurations.gate.config;
+      read = file: builtins.fromJSON gate.environment.etc."ingress/front/${file}.yaml".source.text;
+      firsts = file: lib.unique (map (r: builtins.head r.middlewares) (builtins.attrValues (read file).http.routers));
+    in {
+      site = firsts "backend-app";
+      dashboard = firsts "dashboard";
+      limit = (read "instance").http.middlewares.instance-rate.rateLimit;
+    };
+    expected = {
+      site = ["instance-rate@file"];
+      dashboard = ["instance-rate@file"];
+      limit = {
+        average = 10;
+        burst = 20;
+        period = "1s";
+        sourceCriterion.ipStrategy.ipv6Subnet = 64;
+      };
+    };
+  };
+  test_reservedMiddlewareName = fires "is a middleware of the service itself" (base // {front = front {middlewares.instance-rate.headers.stsSeconds = 1;} ["gate"];});
+
   # The password stays with the operator; the machine gets the hash, and
   # no router leads to the API without the login.
   test_loginDeploysTheHashOnly = {

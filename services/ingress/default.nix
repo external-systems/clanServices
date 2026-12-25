@@ -238,12 +238,66 @@ in {
       portBase = mkOption {
         type = types.ints.between 1024 60000;
         default = 18000;
-        description = "Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases.";
+        description = "Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +91 metrics, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases.";
       };
-      limits.timeouts.read = mkOption {
-        type = types.ints.unsigned;
-        default = 60;
-        description = "Seconds a whole request may take to arrive, for every site of the instance; 0 is no limit. An endpoint with a longer `readTimeout` is an evaluation error.";
+      limits = {
+        rate = mkOption {
+          type = types.nullOr (types.submodule {
+            options = {
+              average = mkOption {
+                type = types.ints.positive;
+                example = 100;
+                description = "Requests per `period`, over time.";
+              };
+              burst = mkOption {
+                type = types.ints.positive;
+                example = 200;
+                description = "Requests at once, before the average counts. A page with its files is easily 50.";
+              };
+              period = mkOption {
+                type = types.strMatching "[0-9]+(ms|s|m|h)";
+                default = "1s";
+                description = "The time `average` is for.";
+              };
+            };
+          });
+          default = null;
+          example = {
+            average = 100;
+            burst = 200;
+          };
+          description = "What one client may ask of all HTTP sites of the instance together; more is answered with 429. A client is an IPv4 address or an IPv6 /64, the packet's source. Null: no limit. Passthrough and layer 4 are not counted.";
+        };
+        timeouts = {
+          read = mkOption {
+            type = types.ints.unsigned;
+            default = 60;
+            description = "Seconds a whole request may take to arrive, for every site of the instance; 0 is no limit. An endpoint with a longer `readTimeout` is an evaluation error.";
+          };
+          write = mkOption {
+            type = types.ints.unsigned;
+            default = 0;
+            description = "Seconds an answer may take, for every site; 0 is no limit. A limit cuts long downloads and streams.";
+          };
+          idle = mkOption {
+            type = types.ints.unsigned;
+            default = 180;
+            description = "Seconds a kept connection may be quiet between two requests. An upgraded one (a websocket) is not counted.";
+          };
+        };
+      };
+      metrics = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Prometheus metrics of this instance on `portBase` + 91, `/metrics`: by entry point and by service. On loopback only while `sources` is empty.";
+        };
+        sources = mkOption {
+          type = types.listOf types.str;
+          default = [];
+          example = ["10.0.0.5"];
+          description = "Addresses or networks that may scrape. The port is closed to everybody else.";
+        };
       };
     };
 
@@ -289,6 +343,7 @@ in {
         }
         // settings.logins;
       loginGenerator = name: "ingress-${instanceName}-login-${name}";
+      always = lib.optional (settings.limits.rate != null) "instance-rate";
       # every middleware an endpoint may name
       middlewares =
         settings.middlewares
@@ -409,6 +464,8 @@ in {
           ++ lib.optional (e.machine != machine.name && !(roles.backend.machines or {} ? ${e.machine})) "${where e} is on another machine, whose port only the role `backend` opens: give '${e.machine}' that role"
           ++ lib.optional (e.machine != machine.name && e.address == null && transportAddress exports e.machine == null) "${where e} is on another machine and has no address this one can dial: set its `address`, or put both machines in a `site`")
         mine
+        ++ map (name: "`${name}` is a middleware of the service itself: take another name")
+        (builtins.filter (name: middlewares ? ${name}) ["instance-rate" "dashboard-limit" "dashboard-sources" "acme-retry"])
         ++ map (name: "`${name}` is a middleware and a login: one name is one middleware")
         (lib.intersectLists (builtins.attrNames settings.middlewares) (builtins.attrNames logins))
         ++ lib.optionals dashboard.enable (
@@ -466,7 +523,7 @@ in {
       dynamicFiles =
         lib.mapAttrs' (name: group:
           lib.nameValuePair "backend-${name}.yaml" (traefik.backend {
-            inherit name tlsOf;
+            inherit name tlsOf always;
             endpoint = builtins.head group;
             servers =
               map (e: {
@@ -479,9 +536,13 @@ in {
         // lib.optionalAttrs (middlewares != {}) {
           "middlewares.yaml" = {http = {inherit middlewares;};};
         }
+        // lib.optionalAttrs (always != []) {
+          "instance.yaml" = {http.middlewares.instance-rate.rateLimit = traefik.rateLimit settings.limits.rate;};
+        }
         // lib.optionalAttrs (dashboardNames != []) {
           "dashboard.yaml" = traefik.dashboard {
             inherit (dashboard) hostname login sources;
+            inherit always;
             tls = tlsOf dashboard.hostname;
           };
         }
@@ -567,7 +628,7 @@ in {
           (problems
             ++ lib.optional (!config.networking.nftables.enable) "needs `networking.nftables.enable`: its public ports are redirects in nftables"
             ++ lib.optional (builtins.stringLength unit > 31) "the instance's name is longer than 23 characters, and it is part of a user's name");
-        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services only. CrowdSec, rate limits and clusters are later steps"];
+        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services only. CrowdSec and clusters are later steps"];
 
         clan.core.vars.generators =
           lib.listToAttrs (map (name:
@@ -679,10 +740,14 @@ in {
           };
           # Traefik's own ports take redirected packets only.
           firewall.extraInputRules = lib.concatStringsSep "\n" (lib.mapAttrsToList (protocol: list: "ct status dnat ${protocol} dport ${set list} accept") (
-            lib.filterAttrs (_: list: list != []) (lib.genAttrs ["tcp" "udp"] (protocol:
-              lib.mapAttrsToList (name: _: ownPorts.${name}) (lib.filterAttrs (_: point: point.protocol == protocol) publicPorts)
-              ++ lib.optional (protocol == "udp") ownPorts.websecure))
-          ));
+              lib.filterAttrs (_: list: list != []) (lib.genAttrs ["tcp" "udp"] (protocol:
+                lib.mapAttrsToList (name: _: ownPorts.${name}) (lib.filterAttrs (_: point: point.protocol == protocol) publicPorts)
+                ++ lib.optional (protocol == "udp") ownPorts.websecure))
+            )
+            ++ lib.optionals settings.metrics.enable (lib.concatMap (family: let
+              list = builtins.filter (a: isV6 a == (family == "ip6")) settings.metrics.sources;
+            in
+              lib.optional (list != []) "${family} saddr ${set list} tcp dport ${toString ownPorts.metrics} accept") ["ip" "ip6"]));
         };
 
         services.logrotate.settings.${unit} = {
@@ -780,7 +845,11 @@ in {
                   ExecStart = "${lib.getExe (traefikFor pkgs.stdenv.hostPlatform.system)} --configFile=${yaml "${unit}.yaml" (traefik.static {
                     inherit ownPorts stateDir logDir;
                     inherit (settings) entryPoints acme;
-                    readTimeout = settings.limits.timeouts.read;
+                    inherit (settings.limits) timeouts;
+                    metrics =
+                      if settings.metrics.enable
+                      then {elsewhere = settings.metrics.sources != [];}
+                      else null;
                     dashboard = dashboard.enable;
                     configDir = "/etc/ingress/${instanceName}";
                   })}";

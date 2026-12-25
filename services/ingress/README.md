@@ -5,8 +5,9 @@ systemd services, containers and, later, Kubernetes clusters. The
 design: `specs/ingress.md` (D182 to D214).
 
 **In development.** Host services work, with no cluster (step 3 of the
-build plan, `specs/ingress.md` §15). CrowdSec, rate limits, layer 4
-beyond plain ports, and clusters are later steps.
+build plan, `specs/ingress.md` §15), also several instances on one
+machine. CrowdSec, layer 4 beyond plain ports, and clusters are later
+steps.
 
 ## Roles
 
@@ -116,3 +117,4 @@ clan vars get gate ingress-front-login-admin/password
 | ACME's account and keys | `/var/lib/ingress-<instance>/acme.json` |
 | Missing certificates | `systemctl start ingress-<instance>-acme-retry` orders them now |
 | Health | `curl http://127.0.0.1:18090/ping` (`portBase` + 90) |
+| Metrics | `curl http://127.0.0.1:18091/metrics` (`portBase` + 91); `metrics.sources` opens it to a scraper |

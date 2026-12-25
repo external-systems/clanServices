@@ -125,6 +125,9 @@
     "services/mdmesh/tests/vm/default.nix" = {
       "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12"];
     };
+    "services/ingress/tests/vm/instances.nix" = {
+      "D203" = ["II01" "II02" "II03" "II04" "II05" "II06" "II07" "II08" "II09" "II10" "II11"];
+    };
     "services/monitoring/tests/vm/default.nix" = {
       "DP-K20" = ["M01" "M13"];
       "DP-K24" = ["M02" "M03" "M10" "M11" "M12" "M14" "M15" "M16"];
