@@ -41,6 +41,7 @@ It is not a raw throughput number.
 | Zone | A segment behind a router (trusted, IoT, guest). Default deny between zones. |
 | Entry address | A public address that reaches a cluster by edge ECMP (`specs/edge-ecmp.md`). `routed`: the provider routes it to one border, which is its only way in. `floating`: a mover moves it between borders. `translated`: the home ISP prefix rewritten to a ULA pool. |
 | Floating address | A public address a provider can move between machines by an API call. The `floating-ip` service does that. |
+| Entry machine | A machine that takes public traffic for an `ingress` instance: Traefik as a host service, on a cluster node or not (`specs/ingress.md`, planned, D182). |
 | Dual-stack | Every machine has an IPv4 and an IPv6 address, the home network too (D149). |
 | Sender truth | A packet's source address proves which class of machine sent it. |
 | Efficient | See §1. |
@@ -54,7 +55,7 @@ It is not a raw throughput number.
 | UC3 | Personal devices that are fabric clients (`client` or `admin`), switchable by mode, on networks never seen before. | U1, U2, U12 | `routed-fabric`, `hostile-fabric` (access levels), `netif-modes` (a fabric leaf in one mode, Wi-Fi), `netif-hotplug` | A leaf behind NAT on an unknown network, and roaming. Reaching another cluster's pods and Services from that leaf in one test. |
 | UC4 | A Steam Deck: default mode gamescope (Jovian, NetworkManager); `developer` mode with the normal kernel and a fabric client. | U1 | `netif-modes` (Wi-Fi too), `netif-desktop` | Jovian and gamescope cannot run in a VM. |
 | UC5 | Developer machines with KDE: a gaming default mode, a `developer` mode (fabric client), a `kubernetes` mode (single-node cluster with ClusterMesh). | U2, U10, U12 | `netif-modes`, `k3s-modes`, `NETIF_MODES_SWITCH_REFUSED_OK` (a live switch into another mode is refused) | none (a "Kubernetes off" mode for servers is dropped: T9) |
-| UC6 | Clan machines outside Kubernetes that serve it: Prometheus, Grafana, Headscale as systemd services. They scrape node ports (a typed scrape allowance); pods push to them (an exported host service). No host scrapes a pod (owner 2026-12-05). An `admin` leaf reaches every pod and ClusterIP (T19). | U4, U6 | `monitoring`, `<distro>-hostile` (host-service phases), `headscale` | none |
+| UC6 | Clan machines outside Kubernetes that serve it: Prometheus, Grafana, Headscale as systemd services. They scrape node ports (a typed scrape allowance); pods push to them (an exported host service). No host scrapes a pod (owner 2026-12-05). An `admin` leaf reaches every pod and ClusterIP (T19). | U4, U6 | `monitoring`, `<distro>-hostile` (host-service phases), `headscale` | Fronting them on a public name: the `ingress_backend` export (`specs/ingress.md` §7, planned, D190). |
 
 ## 4. Decided by the owner (2026-11-30)
 
