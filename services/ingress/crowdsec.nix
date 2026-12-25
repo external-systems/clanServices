@@ -25,6 +25,10 @@
   # addresses and networks that are never banned
   never,
   rulesFor,
+  # [{machine, instance}]: the Traefiks whose plugin reads the Local API
+  # here, and this machine's own; and the name of a plugin's key
+  plugins,
+  pluginGenerator,
 }: {
   config,
   lib,
@@ -47,6 +51,19 @@
   # The machines whose credentials this one holds: its own, and with the
   # Local API every client's.
   known = lib.unique (lib.optional engine machine ++ clients);
+
+  # What reads decisions at this Local API: a firewall bouncer per
+  # machine, a plugin per instance.
+  bouncers =
+    map (name: {
+      inherit name;
+      credential = "${name}-bouncer-key";
+    })
+    clients
+    ++ map (p: {
+      name = "${p.machine}-traefik-${p.instance}";
+      credential = "${p.machine}-${p.instance}-plugin-key";
+    }) (lib.optionals here (builtins.filter (p: lib.elem p.machine clients) plugins));
 
   whitelist = yaml "00-never.yaml" {
     name = "clan/never";
@@ -167,27 +184,34 @@
   sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
   bans = pkgs.writeText "ingress-bans.nft" ''
     table inet ingress-bans {
+      # sets, so networks may overlap
+      set never4 { type ipv4_addr; flags interval; auto-merge; }
+      set never6 { type ipv6_addr; flags interval; auto-merge; }
       set banned4 { type ipv4_addr; flags timeout; }
       set banned6 { type ipv6_addr; flags timeout; }
       chain bans { type filter hook prerouting priority mangle - 10; policy accept; }
     }
     flush chain inet ingress-bans bans
-    table inet ingress-bans {
-      chain bans {
-        iifname "lo" accept
-        ${lib.concatMapStringsSep "\n    " ({
-      family,
+    flush set inet ingress-bans never4
+    flush set inet ingress-bans never6
+    ${lib.concatMapStringsSep "\n" ({
+      name,
       list,
-    }: "${family} saddr ${set list} accept") (builtins.filter (x: x.list != []) [
+    }: "add element inet ingress-bans ${name} ${set list}") (builtins.filter (x: x.list != []) [
       {
-        family = "ip";
+        name = "never4";
         list = builtins.filter (a: !(isV6 a)) never;
       }
       {
-        family = "ip6";
+        name = "never6";
         list = builtins.filter isV6 never;
       }
     ])}
+    table inet ingress-bans {
+      chain bans {
+        iifname "lo" accept
+        ip saddr @never4 accept
+        ip6 saddr @never6 accept
         ${lib.optionalString (sshPorts != []) "fib daddr type local tcp dport ${set sshPorts} accept"}
         ip saddr @banned4 counter drop
         ip6 saddr @banned6 counter drop
@@ -251,19 +275,28 @@ in {
   ];
 
   # Both machines define the var, so both get it.
-  clan.core.vars.generators = lib.listToAttrs (map (name:
-      lib.nameValuePair (secrets name) {
-        share = true;
-        files = lib.genAttrs ["engine-password" "bouncer-key"] (_: {
-          restartUnits = lib.optional here "ingress-crowdsec.service" ++ lib.optionals (engine && name == machine) ["ingress-crowdsec.service" "ingress-bouncer.service"];
-        });
-        runtimeInputs = [pkgs.openssl];
-        script = ''
-          openssl rand -hex 32 | tr -d '\n' > "$out/engine-password"
-          openssl rand -hex 32 | tr -d '\n' > "$out/bouncer-key"
-        '';
-      })
-    known);
+  clan.core.vars.generators =
+    lib.listToAttrs (map (name:
+        lib.nameValuePair (secrets name) {
+          share = true;
+          files = lib.genAttrs ["engine-password" "bouncer-key"] (_: {
+            restartUnits = lib.optional here "ingress-crowdsec.service" ++ lib.optionals (engine && name == machine) ["ingress-crowdsec.service" "ingress-bouncer.service"];
+          });
+          runtimeInputs = [pkgs.openssl];
+          script = ''
+            openssl rand -hex 32 | tr -d '\n' > "$out/engine-password"
+            openssl rand -hex 32 | tr -d '\n' > "$out/bouncer-key"
+          '';
+        })
+      known)
+    // lib.listToAttrs (map (p:
+        lib.nameValuePair (pluginGenerator p.machine p.instance) {
+          share = true;
+          files.key.restartUnits = lib.optional here "ingress-crowdsec.service" ++ lib.optional (p.machine == machine) "ingress-${p.instance}.service";
+          runtimeInputs = [pkgs.openssl];
+          script = ''openssl rand -hex 32 | tr -d '\n' > "$out/key"'';
+        })
+      plugins);
 
   environment.systemPackages = [cscli];
 
@@ -320,14 +353,12 @@ in {
           # A bouncer keeps its place in the stream of decisions, so it is
           # made again only when its key is another one.
           keys=${state}/bouncer-keys
-          sum="$(for name in ${lib.escapeShellArgs clients}; do echo "$name"; sha256sum < "$CREDENTIALS_DIRECTORY/$name-bouncer-key"; done)"
+          sum="$(for name in ${lib.escapeShellArgs (map (b: b.credential) bouncers)}; do echo "$name"; sha256sum < "$CREDENTIALS_DIRECTORY/$name"; done)"
           if [ "$(cat "$keys" 2>/dev/null || true)" != "$sum" ]; then
             for name in $(cscli bouncers list -o json | jq -r '.[].name'); do
               cscli bouncers delete "$name" --ignore-missing
             done
-            for name in ${lib.escapeShellArgs clients}; do
-              cscli bouncers add "$name" --key "$(cat "$CREDENTIALS_DIRECTORY/$name-bouncer-key")" > /dev/null
-            done
+            ${lib.concatMapStringsSep "\n    " (b: ''cscli bouncers add ${lib.escapeShellArg b.name} --key "$(cat "$CREDENTIALS_DIRECTORY/"${lib.escapeShellArg b.credential})" > /dev/null'') bouncers}
             echo "$sum" > "$keys"
           fi
         '';
@@ -354,7 +385,8 @@ in {
             lib.concatMap (name:
               map (file: "${name}-${file}:${generators.${secrets name}.files.${file}.path}")
               ["engine-password" "bouncer-key"])
-            known;
+            known
+            ++ lib.optionals here (map (p: "${p.machine}-${p.instance}-plugin-key:${generators.${pluginGenerator p.machine p.instance}.files.key.path}") (builtins.filter (p: lib.elem p.machine clients) plugins));
         };
     };
 

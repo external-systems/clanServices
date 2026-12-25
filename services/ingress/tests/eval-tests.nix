@@ -981,6 +981,58 @@ in {
       tls = "passthrough";
     };
   });
+  test_trustedNeedsPlugin = fires "no ban would act" (base // {front = front {trustedProxies = ["198.51.100.0/24"];} ["gate"];});
+  test_trustedWithoutCrowdsec = clean (base
+    // {
+      front = front {
+        trustedProxies = ["198.51.100.0/24"];
+        crowdsec.enable = false;
+      } ["gate"];
+    });
+  test_trustedEverybody = fires "holds a network of everybody" (base
+    // {
+      front = front {
+        trustedProxies = ["0.0.0.0/0"];
+        crowdsec.remediation = "plugin";
+      } ["gate"];
+    });
+  test_trustedOutsideSources = fires "it could never connect" (base
+    // {
+      front = front {
+        sources = ["198.51.100.7"];
+        trustedProxies = ["set:cloudflare"];
+        crowdsec.remediation = "plugin";
+      } ["gate"];
+      app = server "gate" {tls = "passthrough";};
+    });
+  test_trustedUnknownSet = fires "no pinned `set:<name>`" (base
+    // {
+      front = front {
+        trustedProxies = ["set:nobody"];
+        crowdsec.remediation = "plugin";
+      } ["gate"];
+    });
+  test_plugin = let
+    gate =
+      (mkEvaled (base
+        // {
+          front = front {
+            trustedProxies = ["set:cloudflare"];
+            crowdsec.remediation = "plugin";
+          } ["gate"];
+        })).config.nixosConfigurations.gate.config;
+  in {
+    expr = {
+      problems = map (a: a.message) (builtins.filter (a: !a.assertion && lib.hasPrefix "ingress" a.message) gate.assertions);
+      key = gate.clan.core.vars.generators ? ingress-crowdsec-plugin-gate-front;
+      directory = lib.hasInfix "traefik-plugin-crowdsec-bouncer" (toString gate.systemd.services.ingress-front.serviceConfig.WorkingDirectory);
+    };
+    expected = {
+      problems = [];
+      key = true;
+      directory = true;
+    };
+  };
   test_http3Off = {
     expr = lib.hasInfix "udp dport 443" (mkEvaled (base // {front = front {http3.enable = false;} ["gate"];})).config.nixosConfigurations.gate.config.networking.nftables.tables.ingress-front.content;
     expected = false;

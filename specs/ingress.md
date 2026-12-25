@@ -276,7 +276,7 @@ which a machine may override.
 | `gateway.annotations` | `{}` | Annotations of that Gateway: cert-manager's makes the certificate of every listener that ends TLS (§6.4) |
 | `gateway.statusAddress` | `null` | A hostname Traefik writes into every Gateway's status, for external-dns (§5.4) |
 | `sources` | `[]` | CIDRs, or `"set:<name>"` for a range set pinned in external-systems/pkgs, admitted to the instance's addresses, in nftables. Empty: anyone |
-| `trustedProxies` | `[]` | CIDRs or a set, whose `X-Forwarded-*` headers Traefik believes. Empty: nobody's. Must lie inside `sources` when that is set |
+| `trustedProxies` | `[]` | CIDRs or a set, whose `X-Forwarded-For` and `X-Forwarded-Proto` Traefik believes; the client is the last address in it. Empty: nobody's. Must lie inside `sources` when that is set |
 | `http3.enable` | `true` | HTTP/3 on UDP port 443. A CDN does not speak it to an origin |
 | `clientAuth.mode` | `"off"` | `"require"`: Traefik requires and verifies a client certificate on every HTTPS site; TLS passthrough is then an evaluation error. A layer-4 entry point has `sources` only |
 | `clientAuth.ca` | `null` | The CA certificates clients are verified against (PEM text: public, no secret) |
@@ -1137,8 +1137,8 @@ Built in, on by default (D187). Per machine: one engine and one
 firewall bouncer, shared by every instance on it. Per set of entry
 machines: one Local API, on one machine (D195, Q6).
 
-**Built** (step 6; nix-unit `ingress`, VM suite `ingress-crowdsec`), but
-for a CDN instance (below, step 10).
+**Built** (step 6; nix-unit `ingress`, VM suite `ingress-crowdsec`),
+also for a CDN instance (step 10; `ingress-cdn`, below).
 
 | Part | Rule |
 | --- | --- |
@@ -1210,6 +1210,29 @@ Behind a CDN the packet's source is the CDN (D194, Q5):
   confirmed it (§14.2).
 - The firewall bouncer still runs on the machine: its sets hold the
   other instances' clients.
+
+**Built** (`ingress-cdn`, IX01 to IX17; nginx as the CDN):
+
+- The client is the last address of `X-Forwarded-For`, the one the CDN
+  appended: for the log, the ban, `limits.rate` and `dashboard.sources`
+  (IX08, IX12, IX13). What the client wrote in front of it changes
+  nothing. One proxy in a row: with two, the client would be the first
+  proxy.
+- A CDN passes on the forwarded headers it does not set itself
+  (`X-Forwarded-Host`, `X-Real-Ip`, ...), and Traefik would believe
+  them. They are dropped, all but `-For`, `-Proto` and Traefik's own
+  `-Server` (IX02).
+- Every instance deletes headers with other signs than letters, digits
+  and dashes (`aliasHeadersStrategy`): to many backends
+  `X_Forwarded_For` is `X-Forwarded-For`.
+- The plugin is at the entry point: every HTTPS site has it, the
+  cluster's too. Not TLS passthrough, layer 4 or the redirect of port
+  80.
+- Each Traefik with the plugin has a key of its own: a bouncer's key
+  holds its place in the stream of decisions.
+- The plugin compares single addresses. pkgs patches it: a ban of an
+  IPv6 /64 is for all of it (IX11).
+- `trustedProxies` are never banned (IX09).
 
 ## 10. What it reads, exports and asks of others
 
@@ -1649,7 +1672,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol. **Built** | `ingress-l4` | |
 | 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` **Built** but for `scope.kind = "cluster"`, a token rotation, several API servers and Gateway listeners for TCP and UDP | The provider's pod routes to a machine that is no node |
 | 9 | **Built.** Certificates of the cluster: cert-manager's Secrets by ACME over DNS and from a private CA, both made anew, the annotation, the issuers' Secrets out of the token's reach (`ingress-certs`); the two Secrets from clan vars (`ingress-entry`) | `ingress-certs` | A public ACME issuer with the DNS provider's own solver |
-| 10 | **Built**: mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a Gateway without `spec.tls.frontend` refused; the pinned range sets (`ingress-mtls`). **Left**: `trustedProxies`, a forged header, bans in Traefik | `ingress-mtls`, `ingress-cdn` | The CDN's real certificate and ranges; an IPv6-only origin |
+| 10 | **Built.** Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a Gateway without `spec.tls.frontend` refused; the pinned range sets (`ingress-mtls`). `trustedProxies`, forged headers, bans in Traefik (`ingress-cdn`) | `ingress-mtls`, `ingress-cdn` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
 | 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
 | 13 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |

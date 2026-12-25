@@ -44,7 +44,8 @@ Roles: `backend`, `entry`.
 | `cluster` | null or string | `null` | The kube service instance whose Gateway API objects this instance serves. Null: host backends only. One instance reads one cluster, never two (D208). |
 | `crowdsec.enable` | boolean | `true` | CrowdSec reads the access logs of the machine's instances and bans who scans or breaks in, on every port but sshd's. One engine and one firewall bouncer per machine: the instances of a machine agree on this. |
 | `crowdsec.localApi` | null or string | `null` | The machine that holds the shared Local API: a ban on one entry machine is a ban on all that name it. Any machine with a role in this instance. Null: each machine its own. While it is away the others keep their bans and learn no new one. |
-| `crowdsec.never` | list of string | `[ ]` | Addresses and networks that are never banned. The entry machines' own are always in it. |
+| `crowdsec.never` | list of string | `[ ]` | Addresses and networks that are never banned. The entry machines' own and `trustedProxies` are always in it. |
+| `crowdsec.remediation` | one of "firewall", "plugin" | `"firewall"` | Where a ban acts. `firewall`: every packet of the client is dropped. `plugin`: Traefik answers 403 on every HTTPS site of the instance, by the address `trustedProxies` report; needed behind a CDN, whose addresses are all the firewall sees. While the Local API is away the plugin keeps its bans and serves everybody else. |
 | `dashboard.enable` | boolean | `false` | Whether to enable Traefik's dashboard and API, read-only, on `dashboard.hostname`, behind `dashboard.login`. It shows the instance's whole configuration. |
 | `dashboard.hostname` | null or string | `null` | The dashboard's own hostname. It gets its certificate as every other name does (`certificates`). |
 | `dashboard.login` | string | `"admin"` | The login it is behind, one of `logins`. `admin` exists by itself while the dashboard is on. |
@@ -90,3 +91,4 @@ Roles: `backend`, `entry`.
 | `scope.namespaces` | list of string | `[ ]` | The namespaces the instance reads, Secrets included, and whose pods it reaches. The kube service makes and labels them. |
 | `sources` | list of string | `[ ]` | Who may reach the instance's public addresses, on every entry point: addresses, networks, or `set:<name>`, a range set pinned in external-systems/pkgs (`cloudflare`). Checked in the firewall. A family with no entry here is closed. Empty: anyone. |
 | `tags` | list of string | `[ ]` | Names a backend may ask for instead of the instance's name. |
+| `trustedProxies` | list of string | `[ ]` | The proxies in front of the instance, written as in `sources`, whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: the client is the last address in it, for the access log, bans, `limits.rate` and `dashboard.sources`. One proxy in a row, which appends the client's address, as a CDN does. Every other forwarded header is dropped. Empty: nobody's. |

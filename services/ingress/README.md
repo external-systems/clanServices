@@ -154,6 +154,8 @@ roles.entry.machines.gate.settings = {
     mode = "require";
     ca = builtins.readFile ./origin-pull-ca.crt; # of YOUR zone
   };
+  trustedProxies = ["set:cloudflare"]; # the client is in its header
+  crowdsec.remediation = "plugin"; # bans act in Traefik
   http3.enable = false; # a CDN does not speak it to an origin
   acme.challenge = "dns"; # port 443 is closed to the issuer
 };
@@ -164,9 +166,15 @@ roles.entry.machines.gate.settings = {
 - `clientAuth` asks for a certificate on every HTTPS site, the
   cluster's too. Use the zone's own certificate: with the CDN's shared
   one every customer of the CDN gets in.
-- Not built yet: the client's own address from the CDN's header. Until
-  then CrowdSec sees the CDN as the client and could ban it: set
-  `crowdsec.enable = false` on such a machine.
+- `trustedProxies`: the client is the last address in the CDN's
+  `X-Forwarded-For`, for the access log, bans, `limits.rate` and
+  `dashboard.sources`. A middleware of your own needs
+  `ipStrategy.depth = 1`. The other forwarded headers are dropped: a
+  client could have written them.
+- `crowdsec.remediation = "plugin"`: a banned client gets 403 on every
+  HTTPS site. The firewall sees only the CDN, so it cannot ban there.
+  While the Local API is away the bans stay and everybody else is
+  served.
 
 ## A cluster
 
