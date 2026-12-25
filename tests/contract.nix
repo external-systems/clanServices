@@ -129,6 +129,10 @@
       "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];
       "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
     };
+    "services/ingress/tests/vm/certs.nix" = {
+      "D210" = ["IR01" "IR07"];
+      "D211" = ["IR02" "IR03" "IR04" "IR05" "IR06"];
+    };
     "services/ingress/tests/vm/entry.nix" = {
       "D186" = ["IE08" "IE09" "IE10"];
       "D198" = ["IE24" "IE25" "IE29"];

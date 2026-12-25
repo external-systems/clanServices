@@ -10,25 +10,15 @@
 #
 # The gate starts first: it serves its host site with no cluster there.
 {lib, ...}: let
-  number = {
-    alpha = 11;
-    beta = 12;
-    gate = 21;
+  cloud = import ./cloud.nix {
+    inherit lib;
+    nodes = {
+      alpha = 11;
+      beta = 12;
+    };
+    entries.gate = 21;
   };
-  names = builtins.attrNames number;
-  nodeNames = ["alpha" "beta"];
-  private4 = lib.mapAttrs (_: n: "10.0.0.${toString n}") number;
-  public4 = lib.mapAttrs (_: n: "198.51.100.${toString n}") number;
-  public6 = lib.mapAttrs (_: n: "2001:db8:${toString n}::1") number;
-  linkLocal = lib.mapAttrs (_: n: "fe80::${toString n}") number;
-  # cilium.id 1, and block N for the node whose host part is N (D170)
-  podBlock4 = lib.genAttrs nodeNames (name: "10.1.${toString number.${name}}.0/24");
-  privateGateway = "10.0.0.1";
-  publicGateway4 = "198.51.100.1";
-  publicGateway6 = "fe80::1";
-  client4 = "192.0.2.10";
-  client6 = "2001:db8:c::10";
-  mtu = 1450;
+  inherit (cloud) private4 public4 public6 client4 client6 names;
 
   certs = pkgs:
     pkgs.runCommand "ingress-entry-certs" {nativeBuildInputs = [pkgs.openssl];} ''
@@ -373,27 +363,6 @@
     (service "other" "app")
     (route "other" "app" "HTTPRoute" "wild" "stolen.k8s.test" "app")
   ];
-
-  standIn = pkgs: script: {
-    networking.firewall.enable = false;
-    systemd.services.stand-in-net = {
-      description = "The addresses of a stand-in machine";
-      inherit script;
-      wantedBy = ["multi-user.target"];
-      after = ["network-online.target"];
-      wants = ["network-online.target"];
-      path = [pkgs.iproute2 pkgs.nftables pkgs.procps];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-      };
-    };
-  };
-  noManagementRoute = ''
-    echo 0 > /proc/sys/net/ipv6/conf/eth0/accept_ra
-    ip -6 route flush dev eth0 || true
-    ip route flush dev eth0 || true
-  '';
 in {
   name = "ingress-entry";
 
@@ -432,63 +401,7 @@ in {
       meta.domain = "test.clan";
       machines = lib.genAttrs (names ++ ["client" "provider"]) (_: {});
       instances = {
-        net = {
-          module.name = "netif";
-          module.input = "self";
-          roles.default.machines = lib.genAttrs names (name: {
-            settings.links = {
-              public = {
-                interface = "eth1";
-                static = {
-                  ipv4 = ["${public4.${name}}/32"];
-                  ipv6 = ["${public6.${name}}/64" "${linkLocal.${name}}/64"];
-                };
-                gateway = {
-                  ipv4 = publicGateway4;
-                  ipv6 = publicGateway6;
-                  onLink = true;
-                };
-                ra = false;
-              };
-              private = {
-                interface = "eth2";
-                static.ipv4 = ["${private4.${name}}/32"];
-                inherit mtu;
-                routes = [
-                  {
-                    destination = "10.0.0.0/8";
-                    gateway = privateGateway;
-                    onLink = true;
-                  }
-                ];
-                ra = false;
-              };
-            };
-          });
-        };
-        cloud = {
-          module.name = "site";
-          module.input = "self";
-          roles = let
-            settings = {
-              kind = "hcloud";
-              links = {
-                node = "private";
-                public = "public";
-              };
-              network4 = "10.0.0.0/8";
-            };
-          in {
-            node = {
-              inherit settings;
-              machines = lib.genAttrs nodeNames (_: {});
-            };
-            host = {
-              inherit settings;
-              machines.gate = {};
-            };
-          };
-        };
+        inherit (cloud.instances) net cloud;
         prod = {
           module.name = "k3s";
           module.input = "self";
@@ -590,65 +503,11 @@ in {
         };
       };
     };
-    provider = {pkgs, ...}:
-      lib.recursiveUpdate (standIn pkgs ''
-        ${noManagementRoute}
-        for dev in eth1 eth2 eth3; do ip addr flush dev $dev; done
-        ip link set eth2 mtu ${toString mtu}
-        ip addr add ${publicGateway4}/32 dev eth1
-        ip -6 addr add ${publicGateway6}/64 dev eth1 nodad
-        ip addr add ${privateGateway}/32 dev eth2
-        ip addr add 192.0.2.1/24 dev eth3
-        # the flush took the link-local address, which neighbour discovery needs
-        ip -6 addr add fe80::c1/64 dev eth3 nodad
-        ip -6 addr add 2001:db8:c::1/64 dev eth3 nodad
-        ${lib.concatMapStrings (name: ''
-            ip route replace ${public4.${name}} dev eth1
-            ip -6 route replace 2001:db8:${toString number.${name}}::/64 via ${linkLocal.${name}} dev eth1
-            ip route replace ${private4.${name}} dev eth2
-          '')
-          names}
-        ${lib.concatMapStrings (name: ''
-            ip route replace ${podBlock4.${name}} via ${private4.${name}} dev eth2 onlink
-          '')
-          nodeNames}
-        nft -f - <<'EOF'
-        table inet provider {
-          chain forward {
-            type filter hook forward priority 0; policy accept;
-            iifname "eth3" oifname "eth2" drop
-            iifname "eth2" oifname "eth3" drop
-            iifname "eth1" ip saddr 10.0.0.0/8 drop
-          }
-        }
-        EOF
-      '') {
-        virtualisation.vlans = [1 2 3];
-        boot.kernel.sysctl = {
-          "net.ipv4.ip_forward" = 1;
-          "net.ipv6.conf.all.forwarding" = 1;
-          "net.ipv4.conf.all.rp_filter" = 0;
-          "net.ipv4.conf.default.rp_filter" = 0;
-          "net.ipv4.conf.all.send_redirects" = 0;
-          "net.ipv4.conf.default.send_redirects" = 0;
-        };
-      };
-    client = {pkgs, ...}:
-      lib.recursiveUpdate (standIn pkgs ''
-        ${noManagementRoute}
-        ip addr flush dev eth1
-        ip addr add ${client4}/24 dev eth1
-        ip -6 addr add fe80::c10/64 dev eth1 nodad
-        ip -6 addr add ${client6}/64 dev eth1 nodad
-        ip route replace default via 192.0.2.1 dev eth1
-        ip -6 route replace default via 2001:db8:c::1 dev eth1 metric 10
-      '') {
-        virtualisation.vlans = [3];
-        environment = {
-          systemPackages = [pkgs.curl];
-          etc.certs.source = certs pkgs;
-        };
-      };
+    inherit (cloud) provider;
+    client = {pkgs, ...}: {
+      imports = [cloud.client];
+      environment.etc.certs.source = certs pkgs;
+    };
   };
 
   testScript = ''
@@ -881,6 +740,10 @@ in {
         fact("IE13 Traefik follows the pods", {s for s, _ in answers} == {"200"} and len(names) == 2 and not names & old, f"{old} -> {names}")
 
     with subtest("the API server away"):
+        # the pods of the only server outlive its API: Cilium's operator
+        # gives up its lease and starts again
+        expect_daemon_abort(r"Leader election lost, shutting down")
+        expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
         alpha.succeed("systemctl stop k3s.service")
         gate.wait_until_fails("curl -sk --max-time 3 https://127.0.0.1:18092/readyz", timeout=60)
         served = [site(name)[0] for name in ["app.k8s.test", "host.site.test"] for _ in range(4)]
