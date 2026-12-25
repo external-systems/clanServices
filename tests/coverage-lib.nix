@@ -37,7 +37,7 @@
     services
     # a mistyped leaf fails wherever it is, also in a suite of no service
     ++ lib.concatLists (lib.mapAttrsToList (name: suite:
-      lib.optionals (!lib.elem name services && builtins.isAttrs suite)
-      (map (leaf: "${name}: `${leaf}` has expr and expected, and nix-unit skips it: the name must start with `test`") (report suite).mistyped))
-    tests);
+        lib.optionals (!lib.elem name services && builtins.isAttrs suite)
+        (map (leaf: "${name}: `${leaf}` has expr and expected, and nix-unit skips it: the name must start with `test`") (report suite).mistyped))
+      tests);
 }

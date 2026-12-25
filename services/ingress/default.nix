@@ -263,13 +263,13 @@ in {
         ++ map (name: "entry point '${name}' has the name of a built-in one: web (80) and websecure (443) are always there")
         (builtins.filter (name: lib.elem name ["web" "websecure"]) (builtins.attrNames settings.entryPoints))
         ++ lib.concatLists (lib.mapAttrsToList (name: point:
-          map (a: "entry point '${name}' names the address '${a}', which is not in the instance's `addresses`")
-          (builtins.filter (a: !lib.elem a written) (
-            if point.addresses == null
-            then []
-            else point.addresses
-          )))
-        settings.entryPoints)
+            map (a: "entry point '${name}' names the address '${a}', which is not in the instance's `addresses`")
+            (builtins.filter (a: !lib.elem a written) (
+              if point.addresses == null
+              then []
+              else point.addresses
+            )))
+          settings.entryPoints)
         ++ map (l: "two entry points listen on ${l}") (duplicates (lib.concatMap listens (builtins.attrValues publicPorts)))
         # --- certificates
         ++ lib.optional (ordered != [] && settings.acme == null) "no certificate for ${quoted ordered}: set `acme`, or give the name the source \"var\" in `certificates`"
@@ -297,15 +297,15 @@ in {
         # The same endpoint name on several machines is one backend with
         # several servers; two names on one place are a conflict.
         ++ map (place: "two backends want ${place}") (duplicates (map (claim: claim.place) (lib.unique (lib.concatMap (e:
-          map (place: {
-            inherit place;
-            inherit (e) name;
-          }) (
-            if isLayer4 e
-            then lib.optional (e.entryPoint != null) "the entry point '${e.entryPoint}'"
-            else map (h: "${h}${e.path}") e.hostnames
-          ))
-        mine))))
+            map (place: {
+              inherit place;
+              inherit (e) name;
+            }) (
+              if isLayer4 e
+              then lib.optional (e.entryPoint != null) "the entry point '${e.entryPoint}'"
+              else map (h: "${h}${e.path}") e.hostnames
+            ))
+          mine))))
         ++ map (h: "'${h}' is passed through by one backend and terminated for another") (lib.intersectLists terminated (lib.concatMap (e: lib.optionals (e.tls == "passthrough") e.hostnames) mine));
     in {
       exports = mkExports {
@@ -315,12 +315,13 @@ in {
           hostnames = lib.sort builtins.lessThan hostnames;
           dns = {
             inherit (settings.dns) zones;
-            targets = lib.mapAttrs (_: list:
-              map (r: {
-                inherit (r) kind;
-                address = plain r.address;
-              }) (builtins.filter (r: r.address != null) list))
-            resolved;
+            targets =
+              lib.mapAttrs (_: list:
+                map (r: {
+                  inherit (r) kind;
+                  address = plain r.address;
+                }) (builtins.filter (r: r.address != null) list))
+              resolved;
           };
         };
       };
@@ -351,10 +352,11 @@ in {
       ...
     }: {
       exports = mkExports {
-        ingress_backend.endpoints = lib.mapAttrs (_: endpoint:
-          endpoint
-          // lib.optionalAttrs (endpoint.instance == null && endpoint.tag == null) {instance = instanceName;})
-        settings.endpoints;
+        ingress_backend.endpoints =
+          lib.mapAttrs (_: endpoint:
+            endpoint
+            // lib.optionalAttrs (endpoint.instance == null && endpoint.tag == null) {instance = instanceName;})
+          settings.endpoints;
       };
       nixosModule = {};
     };
@@ -380,12 +382,12 @@ in {
         found = builtins.filter (a: a != null) (map (of false) s.addresses.ipv4 ++ map (of true) s.addresses.ipv6);
       in
         lib.unique (map (a: let
-          c = canonical (plain a);
-        in
-          if c == null
-          then a
-          else c)
-        found);
+            c = canonical (plain a);
+          in
+            if c == null
+            then a
+            else c)
+          found);
       wideOnes = builtins.attrNames (lib.filterAttrs (_: i: addressesOf i == []) entries);
       shared = duplicates (lib.concatMap addressesOf (builtins.attrValues entries));
 

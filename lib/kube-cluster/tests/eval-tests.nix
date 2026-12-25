@@ -1773,11 +1773,12 @@ in {
     expr = {
       days = lib.mapAttrs (_: days) scripts;
       # a command line with a fixed serial or a sequential serial file
-      fixedSerial = lib.filterAttrs (_: s:
-        builtins.any (
-          l: builtins.match " *-set_serial [0-9].*" l != null || builtins.match " *-CAcreateserial.*" l != null
-        ) (lib.splitString "\n" s))
-      scripts;
+      fixedSerial =
+        lib.filterAttrs (_: s:
+          builtins.any (
+            l: builtins.match " *-set_serial [0-9].*" l != null || builtins.match " *-CAcreateserial.*" l != null
+          ) (lib.splitString "\n" s))
+        scripts;
       randomSerial = lib.mapAttrs (_: s: lib.hasInfix "-set_serial \"0x$(openssl rand -hex 16)\"" s || lib.hasInfix "rand_serial = yes" s) scripts;
     };
     expected = {

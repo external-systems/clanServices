@@ -103,11 +103,12 @@
       then []
       else lib.sort builtins.lessThan (lib.unique (map (c: c.site) (builtins.filter (c: c.group == group && c.site != null && c.site != instanceName) clusters)));
     own = {
-      nodes = lib.concatMap (name: let
-        address = (factsOf name settings.links.node).ipv4;
-      in
-        lib.optional (address != null) "${address}/32")
-      members;
+      nodes =
+        lib.concatMap (name: let
+          address = (factsOf name settings.links.node).ipv4;
+        in
+          lib.optional (address != null) "${address}/32")
+        members;
       pods = lib.optional (cluster != null && cluster.pods != null) cluster.pods;
       services = lib.optional (cluster != null && cluster.services != null) cluster.services;
     };
@@ -185,12 +186,12 @@
     isGateway = lib.elem machineName ctx.gateways;
     gatewaySettings = name: roles.gateway.machines.${name}.settings;
     ownEndpoints = lib.filter (endpoint: endpoint != null) (map (name:
-      (own {
-        inherit exports instanceName roles factsOf;
-        settings = gatewaySettings name;
-        machineName = name;
-      }).export.endpoint)
-    ctx.gateways);
+        (own {
+          inherit exports instanceName roles factsOf;
+          settings = gatewaySettings name;
+          machineName = name;
+        }).export.endpoint)
+      ctx.gateways);
     ownFacts =
       if isGateway
       then
@@ -259,14 +260,14 @@
 
     ownRanges = [settings.network4 or null] ++ ctx.own.nodes ++ ctx.own.pods ++ ctx.own.services;
     overlaps = lib.concatLists (lib.mapAttrsToList (peer: facts:
-      lib.concatMap (theirs:
-        map (ours: "${ours} of this site and ${theirs} of the site '${peer}'") (builtins.filter (ours: ours != null && cidr.overlap ours theirs) ownRanges)) (facts.routes ++ facts.services))
-    reachable);
+        lib.concatMap (theirs:
+          map (ours: "${ours} of this site and ${theirs} of the site '${peer}'") (builtins.filter (ours: ours != null && cidr.overlap ours theirs) ownRanges)) (facts.routes ++ facts.services))
+      reachable);
     between = lib.concatLists (lib.mapAttrsToList (first: a:
-      lib.concatLists (lib.mapAttrsToList (second: b:
-        lib.optionals (first < second) (lib.concatMap (x: map (y: "${x} of the site '${first}' and ${y} of the site '${second}'") (builtins.filter (y: cidr.overlap x y) b.routes)) a.routes))
-      reachable))
-    reachable);
+        lib.concatLists (lib.mapAttrsToList (second: b:
+            lib.optionals (first < second) (lib.concatMap (x: map (y: "${x} of the site '${first}' and ${y} of the site '${second}'") (builtins.filter (y: cidr.overlap x y) b.routes)) a.routes))
+          reachable))
+      reachable);
   in {
     inherit isGateway remote links;
     inherit (ctx) hcloud peers;
@@ -290,13 +291,13 @@
       "a `lan` site has one gateway, and ${lib.concatStringsSep ", " ctx.gateways} hold the role: a second one needs an address that moves on the LAN, which is not designed (specs/site.md §5, §11)"
       ++ lib.optionals (ctx.gateways != []) (
         lib.concatLists (lib.mapAttrsToList (peer: facts:
-          lib.optional (facts.gateways == []) "the site '${peer}' is in the mesh group '${ctx.group}' and has no usable gateway: give it the role `gateway` on one of its machines"
-          ++ lib.optional (facts.gateways != [] && facts.port == null) "the site '${peer}' does not link to this site: both clusters name the mesh group in 'mesh.group'"
-          ++ lib.optional (ctx.hcloud && facts.kind == "hcloud") "the sites '${instanceName}' and '${peer}' are both of kind `hcloud`: a link between two cloud sites is not built (each holder moves, and neither knows where the other is). Link each to a `lan` site, or leave one out of the mesh group (specs/site.md §11)"
-          ++ lib.optional (ctx.hcloud && facts.kind == "lan" && facts.endpoints == []) "the gateway of the `lan` site '${peer}' has no 'endpoint': the holder of this cloud site dials it, so it needs an address that is reached from outside"
-          ++ lib.optional (!ctx.hcloud && facts.kind == "hcloud" && ownEndpoints == []) "this `lan` site's gateway has no 'endpoint', and the holder of the cloud site '${peer}' dials it: set 'endpoint' to an address that is reached from outside"
-          ++ lib.optional (!ctx.hcloud && facts.kind == "lan" && facts.endpoints == [] && ownEndpoints == []) "neither this site's gateway nor the gateway of the site '${peer}' has an 'endpoint': one end of a link must be reached from outside")
-        peerFacts)
+            lib.optional (facts.gateways == []) "the site '${peer}' is in the mesh group '${ctx.group}' and has no usable gateway: give it the role `gateway` on one of its machines"
+            ++ lib.optional (facts.gateways != [] && facts.port == null) "the site '${peer}' does not link to this site: both clusters name the mesh group in 'mesh.group'"
+            ++ lib.optional (ctx.hcloud && facts.kind == "hcloud") "the sites '${instanceName}' and '${peer}' are both of kind `hcloud`: a link between two cloud sites is not built (each holder moves, and neither knows where the other is). Link each to a `lan` site, or leave one out of the mesh group (specs/site.md §11)"
+            ++ lib.optional (ctx.hcloud && facts.kind == "lan" && facts.endpoints == []) "the gateway of the `lan` site '${peer}' has no 'endpoint': the holder of this cloud site dials it, so it needs an address that is reached from outside"
+            ++ lib.optional (!ctx.hcloud && facts.kind == "hcloud" && ownEndpoints == []) "this `lan` site's gateway has no 'endpoint', and the holder of the cloud site '${peer}' dials it: set 'endpoint' to an address that is reached from outside"
+            ++ lib.optional (!ctx.hcloud && facts.kind == "lan" && facts.endpoints == [] && ownEndpoints == []) "neither this site's gateway nor the gateway of the site '${peer}' has an 'endpoint': one end of a link must be reached from outside")
+          peerFacts)
         ++ lib.optional (overlaps != []) "ranges of linked sites overlap, so a packet would have two homes: ${lib.concatStringsSep "; " (lib.unique overlaps)}. Every site of a mesh group needs its own node, pod and Service ranges (specs/site.md §7)"
         ++ lib.optional (between != []) "two linked sites offer overlapping ranges: ${lib.concatStringsSep "; " (lib.unique between)}"
       );
@@ -475,38 +476,38 @@
         networking = {
           ifstate.settings = {
             interfaces = lib.listToAttrs (map (link:
-              lib.nameValuePair link.name {
-                link = {
-                  kind = "wireguard";
-                  state = "up";
-                  inherit (link) mtu;
-                };
-                sysctl = wireguard.linkSysctl;
-                wireguard = {
-                  private_key = "!include ${vars.${ownKey}.files.privatekey.path}";
-                  listen_port = link.port;
-                  peers.${publicKeyOf link} =
-                    {
-                      allowedips = link.allowed;
-                      preshared_key = "!include ${vars.${link.pskGenerator}.files.psk.path}";
-                    }
-                    // lib.optionalAttrs (link.endpoint != null) {inherit (link) endpoint;}
-                    # the one gateway of a `lan` site keeps its link
-                    # alive itself; a cloud site's holder is told to
-                    // lib.optionalAttrs (!hcloud && link.endpoint != null) {persistent_keepalive_interval = fixedKeepalive;};
-                };
-              })
-            links);
+                lib.nameValuePair link.name {
+                  link = {
+                    kind = "wireguard";
+                    state = "up";
+                    inherit (link) mtu;
+                  };
+                  sysctl = wireguard.linkSysctl;
+                  wireguard = {
+                    private_key = "!include ${vars.${ownKey}.files.privatekey.path}";
+                    listen_port = link.port;
+                    peers.${publicKeyOf link} =
+                      {
+                        allowedips = link.allowed;
+                        preshared_key = "!include ${vars.${link.pskGenerator}.files.psk.path}";
+                      }
+                      // lib.optionalAttrs (link.endpoint != null) {inherit (link) endpoint;}
+                      # the one gateway of a `lan` site keeps its link
+                      # alive itself; a cloud site's holder is told to
+                      // lib.optionalAttrs (!hcloud && link.endpoint != null) {persistent_keepalive_interval = fixedKeepalive;};
+                  };
+                })
+              links);
             # the one gateway of a `lan` site routes into its links for
             # good; a cloud site's holder does while it holds
             routing.routes = lib.optionals (!hcloud) (lib.concatMap (link:
-              map (range: {
-                to = range;
-                dev = link.name;
-                src = node.ipv4;
-              })
-              link.routes)
-            links);
+                map (range: {
+                  to = range;
+                  dev = link.name;
+                  src = node.ipv4;
+                })
+                link.routes)
+              links);
           };
           firewall = {
             allowedUDPPorts = map (link: link.port) links;

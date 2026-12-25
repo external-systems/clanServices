@@ -22,8 +22,8 @@
   # for the machines that declare one
   nodesOf = roleMembers:
     lib.listToAttrs (lib.concatMap (member:
-      lib.optional (member.settings.nodeDeviceClasses != []) (lib.nameValuePair member.machineName member.settings.nodeDeviceClasses))
-    roleMembers);
+        lib.optional (member.settings.nodeDeviceClasses != []) (lib.nameValuePair member.machineName member.settings.nodeDeviceClasses))
+      roleMembers);
 
   # `metadata.labels` with ours on top
   labelled = labels: obj: obj // {metadata = obj.metadata // {labels = (obj.metadata.labels or {}) // labels;};};

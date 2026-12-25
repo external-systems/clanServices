@@ -27,11 +27,12 @@
   parseV6 = addr: let
     halves = lib.splitString "::" addr;
     expand = groups: pad: let
-      parsed = map (g:
-        if g == ""
-        then 0
-        else parseHexGroup g)
-      groups;
+      parsed =
+        map (g:
+          if g == ""
+          then 0
+          else parseHexGroup g)
+        groups;
     in
       parsed ++ genList (_: 0) pad;
     groups =
@@ -219,11 +220,12 @@ in rec {
         carry = off / 65536;
         digit = lib.mod off 65536;
         sum = g + digit;
-        newGroups = lib.imap1 (i: x:
-          if i - 1 == idx
-          then lib.mod sum 65536
-          else x)
-        groups;
+        newGroups =
+          lib.imap1 (i: x:
+            if i - 1 == idx
+            then lib.mod sum 65536
+            else x)
+          groups;
       in
         addCarry newGroups (carry + sum / 65536) (idx - 1);
   in

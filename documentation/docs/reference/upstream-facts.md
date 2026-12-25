@@ -13,7 +13,7 @@ that names an older version was verified on that version.
 
 | Component | Version |
 | --- | --- |
-| Linux | 6.18.66 |
+| Linux | 6.18.68 |
 | IfState | 2.5.4 |
 | dhcpcd | 10.5.3 |
 | FRR | 10.7.1 |
@@ -24,11 +24,11 @@ that names an older version was verified on that version.
 | CoreDNS | 1.15.0 |
 | CoreRAD | 1.4.0 |
 | kea | 3.2.1 |
-| HAProxy | 3.4.9 |
+| HAProxy | 3.5.0 |
 | iwd | 3.12 |
 | NetworkManager | 1.58.1 |
 | Headscale | 0.29.8 |
-| Tailscale | 1.104.7 |
+| Tailscale | 1.106.5 |
 | attic | 0-unstable-2026-07-06 |
 
 ## Facts from the suites
@@ -1011,6 +1011,13 @@ its lines are in `specs/probes/2026-11-27/` (git commit `07b4427`).
 - HAProxy with `source <addr>` on a server line marks the backend `DOWN
   … Network is unreachable` while the address does not exist, and `UP`
   once it does, with no restart (`k3s-probe-net`, P7).
+- HAProxy 3.5 isolates itself in an empty, unnamed chroot when the
+  configuration has no `chroot` line, also as an unprivileged user (a
+  user namespace of its own). `log /dev/log` then fails with one notice
+  at the start ("No such file or directory") and every log line is
+  lost; 3.4.9 wrote them. `log stderr` keeps both the lines and the
+  chroot (measured by hand, 3 connections each, 2026-12-25). A
+  `server` on a UNIX socket would break the same way.
 
 ### iwd 3.12, NetworkManager 1.58, Tailscale, Docker and Podman
 

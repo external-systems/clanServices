@@ -53,8 +53,8 @@ in {
       router bgp ${toString localAsn}
        bgp conditional-advertisement timer ${toString timer}
       ${lib.concatMapStrings (peer:
-        lib.optionalString (four != []) (family "ipv4" "rf_svc4" peer.ipv4)
-        + lib.optionalString (six != []) (family "ipv6" "rf_svc6" peer.ipv6))
-      peers}
+          lib.optionalString (four != []) (family "ipv4" "rf_svc4" peer.ipv4)
+          + lib.optionalString (six != []) (family "ipv6" "rf_svc6" peer.ipv6))
+        peers}
     '';
 }

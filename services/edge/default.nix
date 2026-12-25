@@ -581,11 +581,12 @@
     # its own, so no installed route changes (specs/edge-ecmp.md §10).
     borderFrr = let
       ownAsn' = toString (borderAsnOf machine.name);
-      neighbours = lib.concatMapStringsSep "\n" (p: ''
-        neighbor ${p.backend4} remote-as ${toString p.backendAsn}
-        neighbor ${p.backend4} timers 3 9
-        neighbor ${p.backend4} bfd'')
-      borderPairs;
+      neighbours =
+        lib.concatMapStringsSep "\n" (p: ''
+          neighbor ${p.backend4} remote-as ${toString p.backendAsn}
+          neighbor ${p.backend4} timers 3 9
+          neighbor ${p.backend4} bfd'')
+        borderPairs;
       activate = address: which: limit: ''
         neighbor ${address} activate
          neighbor ${address} route-map EDGE-IN${which} in
@@ -687,11 +688,12 @@
         neighbor ${address} activate
          neighbor ${address} route-map EDGEB-IN${which} in
          neighbor ${address} route-map EDGEB-OUT${which} out'';
-      neighbours = lib.concatMapStringsSep "\n" (p: ''
-        neighbor ${p.border4} remote-as ${toString p.borderAsn}
-        neighbor ${p.border4} timers 3 9
-        neighbor ${p.border4} bfd'')
-      backendPairs;
+      neighbours =
+        lib.concatMapStringsSep "\n" (p: ''
+          neighbor ${p.border4} remote-as ${toString p.borderAsn}
+          neighbor ${p.border4} timers 3 9
+          neighbor ${p.border4} bfd'')
+        backendPairs;
     in ''
       ${lib.optionalString (!isBorder) lists}
       ${lib.concatStringsSep "\n" localPaths}
@@ -720,8 +722,8 @@
       exit
       ${lib.concatMapStringsSep "\n" (
           entry:
-          # DP-F25: with no holder a backend sends nothing. The floor
-          # is FRR's, at distance 250: a kernel route would win.
+            # DP-F25: with no holder a backend sends nothing. The floor
+            # is FRR's, at distance 250: a kernel route would win.
             lib.optionalString (entry.v4 != []) ''
               ip route 0.0.0.0/0 blackhole 250 table ${toString entry.table}
               ip route 0.0.0.0/0 ${entry.anchor4} table ${toString entry.table}
@@ -916,16 +918,16 @@
           };
         }
         // lib.listToAttrs (map (p:
-          tunnel {
-            inherit p;
-            name = p.eo;
-            remote = p.backend;
-            master = vrf;
-            addresses = ["${p.border4}/31" "${p.border6}/126" "fe80::1/64"];
-            # the backend's tunnel address and replies from an entry
-            allowed = ["${p.backend4}/32" "${p.backend6}/128"] ++ entryRanges;
-          })
-        tunnelsOut)
+            tunnel {
+              inherit p;
+              name = p.eo;
+              remote = p.backend;
+              master = vrf;
+              addresses = ["${p.border4}/31" "${p.border6}/126" "fe80::1/64"];
+              # the backend's tunnel address and replies from an entry
+              allowed = ["${p.backend4}/32" "${p.backend6}/128"] ++ entryRanges;
+            })
+          tunnelsOut)
         // lib.optionalAttrs (selfPair != null) {
           "eo-self" = {
             addresses = ["${selfPair.border4}/31" "${selfPair.border6}/126"];
@@ -948,16 +950,16 @@
           };
         };
       backendInterfaces = lib.listToAttrs (map (p:
-        tunnel {
-          inherit p;
-          name = p.ei;
-          remote = p.border;
-          addresses = ["${p.backend4}/31" "${p.backend6}/126" "fe80::2/64"];
-          # any client's address arrives here; Cilium and the source
-          # filter judge it (DP-F26, DP-S1)
-          allowed = ["0.0.0.0/0" "::/0"];
-        })
-      tunnelsIn);
+          tunnel {
+            inherit p;
+            name = p.ei;
+            remote = p.border;
+            addresses = ["${p.backend4}/31" "${p.backend6}/126" "fe80::2/64"];
+            # any client's address arrives here; Cilium and the source
+            # filter judge it (DP-F26, DP-S1)
+            allowed = ["0.0.0.0/0" "::/0"];
+          })
+        tunnelsIn);
 
       borderRoutes =
         lib.optional (settings.gateway4 != null) {

@@ -448,11 +448,12 @@ in {
         then splitDocs (i + 1) [] (acc ++ [cur])
         else splitDocs (i + 1) (cur ++ [l]) acc;
     docs = splitDocs 0 [] [];
-    parsed = map (d:
-      if lib.all isIgnorable d
-      then null
-      else parseDoc d)
-    docs;
+    parsed =
+      map (d:
+        if lib.all isIgnorable d
+        then null
+        else parseDoc d)
+      docs;
   in
     lib.filter (d: d != null) parsed;
 }

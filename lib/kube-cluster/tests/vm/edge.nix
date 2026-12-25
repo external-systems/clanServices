@@ -82,17 +82,18 @@
             };
             spec = {
               tolerations = [{operator = "Exists";}];
-              containers = map (container:
-                container
-                // {
-                  env = [
-                    {
-                      name = "USE_REAL_HOSTNAME";
-                      value = "true";
-                    }
-                  ];
-                })
-              fixtures.httpbinDaemonSet.spec.template.spec.containers;
+              containers =
+                map (container:
+                  container
+                  // {
+                    env = [
+                      {
+                        name = "USE_REAL_HOSTNAME";
+                        value = "true";
+                      }
+                    ];
+                  })
+                fixtures.httpbinDaemonSet.spec.template.spec.containers;
             };
           };
         };
