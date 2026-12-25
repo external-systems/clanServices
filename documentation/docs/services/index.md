@@ -24,6 +24,7 @@ IfState 2.5.x is the exclusive static networking renderer.
 | [host-tuning](host-tuning.md) | fleet utility (host networking tuning) | sysctls, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath (DP-H4); VM suite `host-tuning` |
 | [headscale](headscale.md) | host service (self-hosted Tailscale) | Headscale with its own TLS, clients, subnet routers into guard groups; VM suite `headscale` (D102); the CI tag (D121) |
 | [attic](attic.md) | host service (Nix binary cache) | atticd on the tailnet only, caches `public` and `private` signed with clan-var keys, tokens for CI, clients that pull; VM suite `attic` (D122) |
+| [mdmesh](mdmesh.md) | host service (Android device manager) | MDMesh's containers behind an `ingress` instance, for tests and demos, no backups; VM suite `mdmesh` (D212) |
 | [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | an own sshd per instance, untrusted by default; VM suite `remote-builder`; outside the cluster contracts (D65) |
 
 Every setting of every role, as a table per service: [Options](../reference/options/index.md).

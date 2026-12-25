@@ -57,6 +57,7 @@
             {monitoring = "services/monitoring.md";}
             {headscale = "services/headscale.md";}
             {attic = "services/attic.md";}
+            {mdmesh = "services/mdmesh.md";}
             {remote-builder = "services/remote-builder.md";}
             {host-tuning = "services/host-tuning.md";}
           ];
