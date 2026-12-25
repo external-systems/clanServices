@@ -371,10 +371,10 @@ in {
     client.wait_until_succeeds(f"ask tcp {A4} 5432 hello 3 | grep tcp-a >/dev/null", timeout=60)
 
     with subtest("one port number, four listeners"):
-        for number, kind in [(1, "tcp"), (2, "udp")]:
-            got = {host: ask(kind, host, 5432)[0] for host in [A4, A6, B4, B6]}
-            want = {A4: f"{kind}-a", A6: f"{kind}-a", B4: f"{kind}-b", B6: f"{kind}-b"}
-            fact(f"IL0{number} {kind}: each address leads to its service, and the answer comes from it", got == want, str(got))
+        tcp = {host: ask("tcp", host, 5432)[0] for host in [A4, A6, B4, B6]}
+        fact("IL01 tcp: each address leads to its service, and the answer comes from it", tcp == {A4: "tcp-a", A6: "tcp-a", B4: "tcp-b", B6: "tcp-b"}, str(tcp))
+        udp = {host: ask("udp", host, 5432)[0] for host in [A4, A6, B4, B6]}
+        fact("IL02 udp: each address leads to its service, and the answer comes from it", udp == {A4: "udp-a", A6: "udp-a", B4: "udp-b", B6: "udp-b"}, str(udp))
 
     with subtest("a quiet UDP session"):
         slow = {host: ask("udp", host, 5432, "hold 10", 14)[0] for host in [A4, A6]}
