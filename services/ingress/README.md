@@ -205,6 +205,14 @@ spec:
   message of `kubectl apply` says which.
 - With the API server away everything is served as it was. Host sites
   need nothing of the cluster, also after a restart.
+- **A listener's certificate from a clan var** (a CDN's origin
+  certificate, a private CA): `certificate = "var"` instead of `secret`.
+- **cert-manager's DNS token from a clan var**: `dnsTokenSecret = {};`
+  writes the Secret `cert-manager/ingress-dns-token`, key `token`. Only
+  the cluster's first server has the value.
+- Who may write in the instance's namespaces can put a site of the entry
+  machine out of service, with a certificate for its name. If you do not
+  trust them that far, give the host sites an instance of their own.
 - Taking an instance away leaves the namespaces and the CRDs: deleting
   them would delete what is inside.
 

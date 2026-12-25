@@ -8,6 +8,7 @@
   anyOf = provider: lib.any (i: i.providers.${provider});
 in rec {
   inherit identity;
+  secrets = import ./ingress-secrets.nix {inherit lib;};
 
   # [{ name; machines; namespaces; gateway; providers; sites;
   # addresses = { v4; v6; }; }], one per instance, sorted by name.
@@ -32,7 +33,7 @@ in rec {
     in {
       inherit name machines;
       # the same on every entry machine: instance settings
-      inherit ((builtins.head found).ingress) namespaces gateway providers;
+      inherit ((builtins.head found).ingress) namespaces gateway providers dnsTokenSecret;
       # what the entry machines serve themselves, on any of them
       sites = let
         of = pick: map (e: pick e.ingress.sites) found;

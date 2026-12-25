@@ -379,6 +379,14 @@
               crd = true;
               inherit (settings) ingress;
             };
+            dnsTokenSecret =
+              if settings.ingress
+              then {
+                namespace = "cert-manager";
+                name = "dns";
+                key = "token";
+              }
+              else null;
             sites.hostnames = ["*.lab.example.com" "host.example.com"];
             gateway = {
               enable = true;
@@ -2633,6 +2641,9 @@ in {
         kinds = map (o: lib.removePrefix "clan-ingress-side-" o.metadata.name) (builtins.filter (o: o.kind == "ValidatingAdmissionPolicy" && lib.hasPrefix "clan-ingress-side-" o.metadata.name) objects);
         bound = lib.unique (map (o: [o.spec.validationActions o.spec.matchResources.namespaceSelector.matchLabels]) (builtins.filter (o: o.kind == "ValidatingAdmissionPolicyBinding" && lib.hasPrefix "clan-ingress-front-" o.metadata.name) objects));
       };
+      # their values are on the init server only
+      secretVars = map (cfg: builtins.filter (lib.hasSuffix "-cluster-dns") (builtins.attrNames cfg.clan.core.vars.generators)) [alpha evaluated.beta.config gamma];
+      secretsUnit = map (cfg: cfg.systemd.services ? k3s-k3s-ingress-secrets) [alpha evaluated.beta.config gamma];
       tokens = {
         flag = lib.elem "token-auth-file=/run/clan-k3s-tokens/ingress.csv" (args alpha);
         inherit (unit) before requiredBy;
@@ -2660,6 +2671,8 @@ in {
         kinds = ["gateways" "grpcroutes" "httproutes" "ingresses" "ingressroutes" "ingressroutetcps" "ingressrouteudps" "middlewares" "tlsoptions" "tlsroutes" "tlsstores" "traefikservices"];
         bound = [[["Deny"] {"clan.lol/ingress-front" = "allow";}]];
       };
+      secretVars = [["ingress-side-cluster-dns"] [] []];
+      secretsUnit = [true false false];
       tokens = {
         flag = true;
         before = ["k3s.service"];

@@ -179,7 +179,12 @@ in {
               secret = mkOption {
                 type = types.nullOr types.str;
                 default = null;
-                description = "With `terminate`: the Secret that holds the certificate, in the Gateway's namespace.";
+                description = "With `terminate`: the Secret that holds the certificate, in the Gateway's namespace. With `certificate = \"var\"` its default is `ingress-<instance>-<listener>`.";
+              };
+              certificate = mkOption {
+                type = types.enum ["cluster" "var"];
+                default = "cluster";
+                description = "Who writes that Secret. `cluster`: cert-manager, or whoever owns the sites. `var`: the kube service, from a clan var; a host site with the source `var` and the same name uses the same one.";
               };
             };
           });
@@ -257,6 +262,30 @@ in {
           example = {"*.example.com" = "var";};
           description = "The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard.";
         };
+      };
+      dnsTokenSecret = mkOption {
+        type = types.nullOr (types.submodule {
+          options = {
+            namespace = mkOption {
+              type = types.str;
+              default = "cert-manager";
+              description = "Its namespace. A ClusterIssuer reads Secrets in cert-manager's own.";
+            };
+            name = mkOption {
+              type = types.str;
+              default = "ingress-dns-token";
+              description = "Its name, as the issuer's solver names it.";
+            };
+            key = mkOption {
+              type = types.str;
+              default = "token";
+              description = "The key that holds the token.";
+            };
+          };
+        });
+        default = null;
+        example = {};
+        description = "With a `cluster`: the kube service writes the DNS token of cert-manager's challenge into this Secret, from a prompted clan var that only the cluster's first server gets. Null: whoever installs cert-manager brings it.";
       };
       middlewares = mkOption {
         type = types.attrsOf (types.attrsOf types.anything);
@@ -429,7 +458,12 @@ in {
       where = e: "endpoint '${e.name}' of machine '${e.machine}'";
       inherit (settings) dashboard;
       dashboardNames = lib.optional (dashboard.enable && dashboard.hostname != null) dashboard.hostname;
-      listeners = lib.optionalAttrs (settings.cluster != null && settings.gateway.enable) settings.gateway.listeners;
+      listeners = lib.optionalAttrs (settings.cluster != null && settings.gateway.enable) (lib.mapAttrs (name: l:
+          l
+          // lib.optionalAttrs (l.certificate == "var" && l.secret == null) {
+            secret = "ingress-${instanceName}-${name}";
+          })
+        settings.gateway.listeners);
       hostnames = lib.unique (lib.concatMap (e: e.hostnames) mine ++ dashboardNames ++ map (l: l.hostname) (builtins.attrValues listeners));
 
       # --- the cluster (§6.2, §6.3)
@@ -572,6 +606,7 @@ in {
         ++ lib.optionals (!hasCluster) (
           lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
           ++ lib.optional (settings.gateway.listeners != {}) "`gateway.listeners` is set without a `cluster`"
+          ++ lib.optional (settings.dnsTokenSecret != null) "`dnsTokenSecret` is set without a `cluster`"
           ++ lib.optional settings.providers.ingress.enable "`providers.ingress.enable` is set without a `cluster`"
         )
         ++ lib.optionals hasCluster (
@@ -586,6 +621,9 @@ in {
           ++ lib.optional (listeners ? http) "a listener is named `http`, which is the plain one"
           ++ map (n: "listener '${n}' ends TLS and names no `secret`") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "terminate" && l.secret == null) listeners))
           ++ map (n: "listener '${n}' passes TLS through: its `secret` has no effect") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "passthrough" && l.secret != null) listeners))
+          ++ map (n: "listener '${n}' passes TLS through: its `certificate` has no effect") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "passthrough" && l.certificate == "var") listeners))
+          ++ lib.optional (settings.dnsTokenSecret != null && lib.elem settings.dnsTokenSecret.namespace settings.scope.namespaces) "`dnsTokenSecret.namespace` '${settings.dnsTokenSecret.namespace}' is in `scope.namespaces`, whose Secrets the entry machine reads: a DNS token stays in the cluster (D211)"
+          ++ lib.optional (settings.dnsTokenSecret != null && lib.hasPrefix "kube-" settings.dnsTokenSecret.namespace) "`dnsTokenSecret.namespace` '${settings.dnsTokenSecret.namespace}' is the cluster's own"
           ++ map (h: "two listeners have the hostname '${h}'") (duplicates (map (l: l.hostname) (builtins.attrValues listeners)))
           ++ map (h: "'${h}' is a listener's and a host backend's: one of them would never be asked") (lib.intersectLists (map (l: l.hostname) (builtins.attrValues listeners)) (lib.concatMap (e: e.hostnames) mine ++ dashboardNames))
           # D206: Traefik gives everything under a terminated wildcard to
@@ -679,8 +717,8 @@ in {
         }
         else {};
       varCertificates = lib.unique (map certificateOf (builtins.filter (name: sourceOf name == "var") terminated));
-      fileName = lib.replaceStrings ["*"] ["wildcard"];
-      certificateGenerator = name: "${unit}-certificate-${fileName name}";
+      inherit (identity) fileName;
+      certificateGenerator = identity.certificateGeneratorName instanceName;
 
       dynamicFiles =
         lib.mapAttrs' (name: group:
@@ -760,6 +798,10 @@ in {
             listeners = lib.mapAttrs (_: l: l // {ownPort = ownPorts.websecure;}) listeners;
             reservedPorts = map (name: ownPorts.${name}) (["web" "websecure"] ++ lib.unique (builtins.filter (name: settings.entryPoints ? ${name}) hostEntryPoints));
           };
+          dnsTokenSecret =
+            if hasCluster
+            then settings.dnsTokenSecret
+            else null;
           providers = {
             crd = hasCluster && settings.providers.crd.enable;
             ingress = hasCluster && settings.providers.ingress.enable;
@@ -814,29 +856,20 @@ in {
             inherit pkgs;
             instance = instanceName;
           })
-          // lib.listToAttrs (map (name:
-              lib.nameValuePair (certificateGenerator name) {
-                share = true;
-                prompts = {
-                  certificate = {
-                    description = "ingress ${instanceName}: the certificate of ${name} with its chain (PEM)";
-                    type = "multiline";
-                  };
-                  key = {
-                    description = "ingress ${instanceName}: the private key of ${name} (PEM)";
-                    type = "multiline-hidden";
-                  };
-                };
+          // lib.foldl' (all: name:
+            all
+            // lib.mapAttrs (_: generator:
+              generator
+              // {
                 files = {
                   certificate = restarted;
                   key = restarted;
                 };
-                script = ''
-                  cp "$prompts/certificate" "$out/certificate"
-                  cp "$prompts/key" "$out/key"
-                '';
-              })
-            varCertificates)
+              }) (identity.certificateGenerator {
+              instance = instanceName;
+              hostname = name;
+            })) {}
+          varCertificates
           // lib.listToAttrs (map (name:
               lib.nameValuePair "${unit}-middleware-${name}" {
                 share = true;

@@ -50,6 +50,10 @@ Roles: `backend`, `entry`.
 | `dns.zones` | attribute set of (submodule) | `{ }` | Zones whose records point at the instance. Exported only: an infra clan writes them (D204). |
 | `dns.zones.<name>.names` | list of string | `[ "*" "@" ]` | Record names; `@` is the apex, which a wildcard does not cover. |
 | `dns.zones.<name>.proxied` | boolean | `false` | The records go through the DNS provider's proxy. |
+| `dnsTokenSecret` | null or (submodule) | `null` | With a `cluster`: the kube service writes the DNS token of cert-manager's challenge into this Secret, from a prompted clan var that only the cluster's first server gets. Null: whoever installs cert-manager brings it. |
+| `dnsTokenSecret.key` | string | `"token"` | The key that holds the token. |
+| `dnsTokenSecret.name` | string | `"ingress-dns-token"` | Its name, as the issuer's solver names it. |
+| `dnsTokenSecret.namespace` | string | `"cert-manager"` | Its namespace. A ClusterIssuer reads Secrets in cert-manager's own. |
 | `entryPoints` | attribute set of (submodule) | `{ }` | Layer-4 entry points beside HTTP (80) and HTTPS (443), which every instance has. |
 | `entryPoints.<name>.addresses` | null or (list of string) | `null` | The instance's addresses this entry point listens on, written as in `addresses`. Null: all. Two entry points may have one port on different addresses (specs/ingress.md §8). |
 | `entryPoints.<name>.idle` | `positive integer, meaning >0` | `30` | UDP: seconds without a packet from either side after which a client's session ends. A later packet of the server is lost; one of the client opens a new session, from another port to the server. Traefik's own default is 3. |
@@ -57,8 +61,9 @@ Roles: `backend`, `entry`.
 | `entryPoints.<name>.protocol` | one of "tcp", "udp" | `"tcp"` | The port's protocol. |
 | `gateway.enable` | boolean | `true` | With a `cluster`: the kube service renders the instance's one Gateway, `ingress-<instance>`. False: whoever owns the sites writes it, on the instance's own ports. |
 | `gateway.listeners` | attribute set of (submodule) | `{ }` | The Gateway's TLS listeners on port 443. The plain HTTP one is always there. |
+| `gateway.listeners.<name>.certificate` | one of "cluster", "var" | `"cluster"` | Who writes that Secret. `cluster`: cert-manager, or whoever owns the sites. `var`: the kube service, from a clan var; a host site with the source `var` and the same name uses the same one. |
 | `gateway.listeners.<name>.hostname` | string | **required** | The listener's hostname; a wildcard is allowed. |
-| `gateway.listeners.<name>.secret` | null or string | `null` | With `terminate`: the Secret that holds the certificate, in the Gateway's namespace. |
+| `gateway.listeners.<name>.secret` | null or string | `null` | With `terminate`: the Secret that holds the certificate, in the Gateway's namespace. With `certificate = "var"` its default is `ingress-<instance>-<listener>`. |
 | `gateway.listeners.<name>.tls` | one of "terminate", "passthrough" | `"terminate"` | `passthrough`: a TLSRoute hands the connection to the pod that holds the certificate. |
 | `gateway.namespace` | null or string | `null` | Where that Gateway and its certificates live. Null: the first of `scope.namespaces`. |
 | `limits.rate` | null or (submodule) | `null` | What one client may ask of all HTTP sites of the instance together; more is answered with 429. A client is an IPv4 address or an IPv6 /64, the packet's source. Null: no limit. Passthrough and layer 4 are not counted. |
