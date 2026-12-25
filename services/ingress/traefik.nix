@@ -1,0 +1,242 @@
+# What Traefik reads (specs/ingress.md §6.1, §7): the static
+# configuration and the files of the file provider. Pure functions of one
+# instance on one machine; default.nix does the systemd and nftables
+# side.
+#
+# No port here is public: Traefik listens on ports of the instance's own
+# and nftables redirects the public address and port to them (§5.2).
+{lib}: let
+  isV6 = lib.hasInfix ":";
+  hostPort = address: port:
+    if isV6 address
+    then "[${address}]:${toString port}"
+    else "${address}:${toString port}";
+  # `*.example.com` as the pattern of one label
+  wildcardPattern = name: "^[^.]+\\.${lib.escapeRegex (lib.removePrefix "*." name)}$";
+  isWildcard = lib.hasPrefix "*.";
+  hostRule = name:
+    if isWildcard name
+    then "HostRegexp(`${wildcardPattern name}`)"
+    else "Host(`${name}`)";
+  sniRule = name:
+    if isWildcard name
+    then "HostSNIRegexp(`${wildcardPattern name}`)"
+    else "HostSNI(`${name}`)";
+  # Traefik ranks routers by the length of their rule, which knows
+  # nothing of names: an exact name first, then the longest path.
+  priority = name: path:
+    (
+      if isWildcard name
+      then 1000
+      else 100000
+    )
+    + builtins.stringLength path;
+in {
+  # The instance's own ports.
+  ports = {
+    base,
+    extra ? [],
+  }:
+    {
+      web = base;
+      websecure = base + 443;
+      ping = base + 90;
+    }
+    // lib.listToAttrs (lib.imap0 (i: name: lib.nameValuePair name (base + 500 + i)) (lib.sort builtins.lessThan extra));
+
+  static = {
+    ownPorts,
+    entryPoints,
+    readTimeout,
+    acme,
+    dashboard,
+    stateDir,
+    logDir,
+    configDir,
+  }:
+    {
+      entryPoints =
+        {
+          web = {
+            address = ":${toString ownPorts.web}";
+            transport.respondingTimeouts.readTimeout = "${toString readTimeout}s";
+            http.redirections.entryPoint = {
+              # the public port, not the instance's own
+              to = ":443";
+              scheme = "https";
+              permanent = true;
+            };
+          };
+          websecure = {
+            address = ":${toString ownPorts.websecure}";
+            asDefault = true;
+            transport.respondingTimeouts.readTimeout = "${toString readTimeout}s";
+            http3.advertisedPort = 443;
+          };
+          ping.address = "127.0.0.1:${toString ownPorts.ping}";
+        }
+        // lib.mapAttrs (name: point: {
+          address = ":${toString ownPorts.${name}}/${point.protocol}";
+        })
+        entryPoints;
+      # No call home.
+      global = {
+        checkNewVersion = false;
+        sendAnonymousUsage = false;
+      };
+      ping.entryPoint = "ping";
+      # Not watched: a deploy changes the links and sends SIGHUP.
+      providers.file = {
+        directory = configDir;
+        watch = false;
+      };
+      accessLog = {
+        filePath = "${logDir}/access.log";
+        format = "json";
+      };
+      log.level = "INFO";
+    }
+    # No `insecure` port: only the router of `dashboard` reaches it.
+    // lib.optionalAttrs dashboard {
+      api = {
+        dashboard = true;
+        debug = false;
+        insecure = false;
+      };
+    }
+    // lib.optionalAttrs (acme != null) {
+      certificatesResolvers.acme.acme =
+        {
+          inherit (acme) email;
+          caServer = acme.server;
+          storage = "${stateDir}/acme.json";
+        }
+        // (
+          if acme.challenge == "dns"
+          then {dnsChallenge.provider = acme.dnsProvider;}
+          else {tlsChallenge = {};}
+        );
+    };
+
+  # One backend: an endpoint and the addresses its servers are dialled at.
+  # `tlsOf hostname` is the router's `tls`.
+  backend = {
+    name,
+    endpoint,
+    servers,
+    tlsOf,
+  }: let
+    id = "backend-${name}";
+    tcpService.loadBalancer.servers = map (s: {address = hostPort s.address s.port;}) servers;
+    http = {
+      routers = lib.listToAttrs (lib.imap0 (i: hostname:
+          lib.nameValuePair "${id}-${toString i}" ({
+              rule = hostRule hostname + lib.optionalString (endpoint.path != "/") " && PathPrefix(`${endpoint.path}`)";
+              priority = priority hostname endpoint.path;
+              entryPoints = ["websecure"];
+              service = id;
+              tls = tlsOf hostname;
+            }
+            // lib.optionalAttrs (endpoint.middlewares != []) {
+              middlewares = map (m: "${m}@file") endpoint.middlewares;
+            }))
+        endpoint.hostnames);
+      services.${id}.loadBalancer =
+        {servers = map (s: {url = "${endpoint.protocol}://${hostPort s.address s.port}";}) servers;}
+        // lib.optionalAttrs (endpoint.healthPath != null) {
+          healthCheck = {
+            path = endpoint.healthPath;
+            interval = "10s";
+            timeout = "3s";
+          };
+        }
+        # The backend's certificate is checked, for the site's name.
+        // lib.optionalAttrs (endpoint.protocol == "https") {serversTransport = id;};
+    };
+  in
+    if endpoint.protocol == "udp"
+    then {
+      udp = {
+        routers.${id} = {
+          entryPoints = [endpoint.entryPoint];
+          service = id;
+        };
+        services.${id} = tcpService;
+      };
+    }
+    else if endpoint.protocol == "tcp"
+    then {
+      tcp = {
+        routers.${id} = {
+          entryPoints = [endpoint.entryPoint];
+          rule = "HostSNI(`*`)";
+          service = id;
+        };
+        services.${id} = tcpService;
+      };
+    }
+    else if endpoint.tls == "passthrough"
+    then {
+      tcp = {
+        routers = lib.listToAttrs (lib.imap0 (i: hostname:
+            lib.nameValuePair "${id}-${toString i}" {
+              entryPoints = ["websecure"];
+              rule = sniRule hostname;
+              service = id;
+              tls.passthrough = true;
+            })
+          endpoint.hostnames);
+        services.${id} = tcpService;
+      };
+    }
+    else {
+      http =
+        http
+        // lib.optionalAttrs (endpoint.protocol == "https") {
+          serversTransports.${id}.serverName = builtins.head endpoint.hostnames;
+        };
+    };
+
+  # The dashboard: the sources, then a limit (each password costs a
+  # bcrypt), then the login.
+  dashboard = {
+    hostname,
+    login,
+    sources,
+    tls,
+  }: {
+    http = {
+      routers.dashboard = {
+        rule = hostRule hostname;
+        priority = priority hostname "/";
+        entryPoints = ["websecure"];
+        service = "api@internal";
+        inherit tls;
+        middlewares = lib.optional (sources != []) "dashboard-sources@file" ++ ["dashboard-limit@file" "${login}@file"];
+      };
+      middlewares =
+        {
+          dashboard-limit.rateLimit = {
+            average = 10;
+            burst = 50;
+          };
+        }
+        // lib.optionalAttrs (sources != []) {
+          dashboard-sources.ipAllowList.sourceRange = sources;
+        };
+    };
+  };
+
+  # Certificates from files, and the rule for every TLS name: a name the
+  # instance does not serve gets no certificate and no answer.
+  tls = certificates: {
+    tls =
+      {
+        options.default = {
+          minVersion = "VersionTLS12";
+          sniStrict = true;
+        };
+      }
+      // lib.optionalAttrs (certificates != []) {inherit certificates;};
+  };
+}

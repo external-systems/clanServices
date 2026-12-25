@@ -49,6 +49,12 @@ in {
       example = 1800;
       description = "Seconds a whole request may take to arrive (a large upload). Longer than the instance's `limits.timeouts.read` is an evaluation error: Traefik has this limit per entry point, not per site.";
     };
+    middlewares = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      example = ["login"];
+      description = "Middlewares of the instance (`middlewares.<name>`) a request passes, in this order. Never a Kubernetes object (D213).";
+    };
     instance = mkOption {
       type = types.nullOr types.str;
       default = null;

@@ -1,10 +1,10 @@
 # ingress: the public front door on entry machines
 
-The design of the `ingress` clan service (D182 to D212).
+The design of the `ingress` clan service (D182 to D214).
 
-- Status: step 2 of the build plan (§15) is `built`: the exports, the
-  options without a cluster and their evaluation errors (nix-unit
-  `ingress`). The rest is `planned`: nothing runs, no suite. Parts were tried by hand on a
+- Status: steps 2 and 3 of the build plan (§15) are `built`: Traefik in
+  front of host services with no cluster (nix-unit `ingress`, VM suite
+  `ingress-host`). The rest is `planned`. Parts were tried by hand on a
   real provider (the field test, two rounds); §12 says which.
 - Decisions (`specs/decisions.md`): D182 to D191 are what the owner
   settled on 2026-12-24. D192 to D204 are the owner's answers of
@@ -13,7 +13,8 @@ The design of the `ingress` clan service (D182 to D212).
   what the owner settled later that day: no Jool and no kube-proxy, a
   service that is whole without Kubernetes, layer 4 by address, who
   makes which Kubernetes object, certificates per hostname, and a
-  wider backend export.
+  wider backend export. D213 says where a middleware is defined,
+  D214 how logins and the dashboard work.
 - A line marked *(to prove)* names the suite or field check it waits
   for. A line marked *(not verified)* is a claim nobody checked against
   upstream documentation or a machine.
@@ -259,6 +260,11 @@ which a machine may override.
 | `providers.crd.enable` | `true` | IngressRoute, IngressRouteTCP, IngressRouteUDP, Middleware, TLSOption |
 | `providers.docker.enable` | `false` | Containers on this machine only, by label (§7.4) |
 | `tags` | `[]` | Names a backend may ask for instead of the instance's name (§7.1) |
+| `portBase` | `18000` | Where the instance's own ports count from (§5.2) |
+| `middlewares.<name>` | `{}` | A Traefik middleware as its file provider writes it (§7.7) |
+| `logins.<name>` | `{}` | `{ user = "admin"; prompt = false; }`: a password middleware the service makes whole (§7.8) |
+| `dashboard` | off | `{ enable; hostname; login = "admin"; sources = []; }`: Traefik's dashboard behind a login (§7.8) |
+| `middlewareSecrets` | `[]` | Secret files a middleware reads: prompted clan vars, credentials of the unit (§7.7) |
 | `hostnames` | `[]` | Names of Kubernetes sites that no wildcard covers, for the DNS export (§5.4). Host backends add their own |
 | `dns.zones.<zone>` | `{}` | `{ names = ["*" "@"]; proxied = false; }`: the records of the instance's addresses in that zone (§5.4). `ingress` only exports this |
 | `gateway.enable` | `true` with a `cluster` | The kube services render the instance's one Gateway (§6.5). `false`: whoever owns the sites writes it |
@@ -373,8 +379,14 @@ An entry of `addresses.ipv4` or `addresses.ipv6` is one string
   `X-Forwarded-Port` was 443. The other instance's hostname on that
   address: 404. On the machine's own IPv4 address, where no instance
   listens, nothing answered on port 443.
-- Not recorded: which address a redirected entry point binds, and
-  how the per-address UDP rule of §5.1 fits the redirect (§14.2).
+- **Built** (step 3): the ports count from `portBase` (18000): +0 HTTP,
+  +443 HTTPS and HTTP/3, +90 health on loopback, +500 and on the
+  others. They listen on every address; the firewall admits redirected
+  packets only (`ct status dnat`). Two instances on one machine need
+  two bases, an evaluation error names the clash.
+- The redirect works for the machine's own requests too: a service on
+  the entry machine reaches its own public hostname. Loopback itself is
+  never redirected.
 - Listening on every address (`0.0.0.0`, `[::]`) is for the only
   instance on a machine. It is what an instance without `addresses`
   does, so a machine that is not configured by netif can run one.
@@ -504,15 +516,17 @@ Kind (ii): external-dns with an external Traefik. What was read
 ### 6.1 Traefik
 
 One process per instance, a systemd unit, sandboxed like every host
-service here (`DynamicUser`, `CAP_NET_BIND_SERVICE` only, credentials
-by `LoadCredential`).
+service here. Every port it binds is above 1024, so it holds no
+capability at all. Its user is a fixed one, not a `DynamicUser`: the
+log readers of §9 need a file they can be let into. Certificates and
+middleware secrets are credentials (`LoadCredential`).
 
 | Part | Rule |
 | --- | --- |
 | Static configuration | Rendered by Nix: entry points, providers, the access log. A change restarts the unit, in place (`stopIfChanged = false`): a site was dark for 3.1 s, and 11.0 s with NixOS' default of stop, activate, start (§12.5) |
-| Dynamic configuration | The cluster's objects (run time) and one directory of files (§7), watched |
+| Dynamic configuration | The cluster's objects (run time) and one directory of files (§7). A deploy that adds a site or a middleware changes the files and reloads the unit (`SIGHUP`): the same process, no connection drops *(to prove: `ingress-host`)* |
 | Load balancing | Straight to pod addresses (`nativeLBByDefault` false): Traefik balances, no second hop through a Service address |
-| TLS termination | Certificates from Secrets (§6.4) or from files |
+| TLS termination | Certificates from Secrets (§6.4) or from files. TLS 1.2 at least, and `sniStrict`: a name the instance does not serve gets no certificate and no answer |
 | TLS passthrough | A Gateway API TLSRoute or an IngressRouteTCP with `tls.passthrough`, routed by SNI. On one entry point an HTTPS name wins over a passthrough name, and since Traefik 3.8.0 a wildcard HTTPS listener claims every name under it. So where an instance serves passthrough, its HTTPS listeners name exact hostnames; they may share one wildcard certificate (D206). Shown through a Gateway on 3.8.3 (§12.5) *(to prove in a suite: `ingress-l4`)* |
 | Forwarded headers | Believed only from `trustedProxies` (`forwardedHeaders.trustedIPs` on each entry point); never the insecure mode. For a CDN instance: the CDN's pinned ranges (D194). Round 2: a forwarded-for header from the trusted range was kept; a forged one from outside was overwritten |
 | HTTP/3 | Per entry point; it takes the same UDP port. Only routers with TLS. It survives the port redirect (round 2, §5.2) |
@@ -632,6 +646,15 @@ Which ACME challenge, and does the entry machine need a DNS token
   issuer's limit) is *(not verified; to prove: `ingress-two-entries`)*.
   Until then such an instance gets an evaluation warning, and `dns` or
   `var` is the safe choice for it.
+- **Traefik orders once.** It asks for a certificate when its
+  configuration changes, and a failed order is not tried again; a
+  reload of the same files is skipped as unchanged (read in 3.8.3's
+  source). A site deployed before its DNS points at the machine would
+  stay without a certificate. So the service has a timer
+  (`ingress-<instance>-acme-retry`): while a name is missing it changes
+  a file that means nothing and reloads. Four times an hour, one in two
+  hours after eight tries: Let's Encrypt allows five failures per name
+  an hour and 1,152 in a row (suite `ingress-host`, IG29).
 - Where the source is the cluster, the DNS token of cert-manager's
   challenge is in the cluster and never on an entry machine (§6.5).
 
@@ -763,6 +786,7 @@ ingress_backend.endpoints.control = {
   tls = "terminate";            # terminate, passthrough
   healthPath = "/health";       # null: no active check
   readTimeout = null;           # seconds a request may take to arrive
+  middlewares = [];             # the instance's, in this order (§7.7)
   instance = null;              # an instance's name, or
   tag = "public";               # a tag an instance carries
   entryPoint = null;            # tcp and udp: the entry point it takes
@@ -779,6 +803,7 @@ ingress_backend.endpoints.control = {
 | `tls` | `"terminate"` | `"passthrough"`: the service holds its own certificate; routed by SNI |
 | `healthPath` | `null` | An HTTP path Traefik checks; an unhealthy server takes no request |
 | `readTimeout` | `null` | Seconds a whole request may take to arrive (a large upload). Traefik has this limit per entry point, 60 s by default, not per site: so it is compared with `limits.timeouts.read`, and a longer one is an evaluation error that names the option. The operator widens it for every site of the instance, or gives the backend an instance of its own |
+| `middlewares` | `[]` | The instance's middlewares a request passes, in this order (§7.7) |
 | `instance`, `tag` | `null` | Which instance fronts it: exactly one of the two |
 | `entryPoint` | `null` | With `tcp` or `udp`: the declared entry point of the instance it takes, alone. A service with a second port declares a second endpoint |
 
@@ -788,8 +813,10 @@ several servers. Two names on one hostname and path are an error.
 From each endpoint `ingress` writes one file of Traefik's file
 provider on every entry machine of the instance: a router per
 hostname, a service with one server per backend machine, the health
-check. The files are in the store and the directory is a link:
-a deploy swaps them, Traefik's watch loads them. Round 2: a static
+check. An exact hostname wins over a wildcard, then the longest path:
+the priority is written, because Traefik's own is the length of the
+rule. With `protocol = "https"` the backend's certificate is checked
+for the first hostname, against the machine's trusted issuers. Round 2: a static
 web server on another machine, on its private address, declared with
 these fields, answered 200 through the instance.
 
@@ -817,8 +844,16 @@ these fields, answered 200 through the instance.
 ### 7.3 The role `backend`
 
 - It opens each endpoint's port for the entry machines' addresses
-  only, on the link they arrive by. An app service writes no firewall
-  row for it.
+  only. An app service writes no firewall row for it. An endpoint on a
+  machine without this role is an evaluation error of the entry
+  machines: its port would stay closed.
+- It drops every other sender **before** any port mapping. Docker
+  forwards a published port past the firewall's input rules, so a rule
+  there would leave a container open to the whole network.
+- So nobody else reaches such a port, a metrics scraper neither: what
+  others must reach gets a port of its own.
+- `sources` adds addresses the entry machines come from, for a tailnet
+  or a clan without `site`.
 - It tells the app how to trust the forwarded client address: the
   entry machines' addresses, as a list the app service reads from the
   `ingress` export (Headscale's `trusted_proxies`).
@@ -880,6 +915,63 @@ module's scope: for tests and demos, with no backup of its data.
 | Uploads of up to 500 MB | a body limit of 600 MB, no buffering | `readTimeout` on the endpoint *(to prove: a slow upload longer than 60 s, with a control)* |
 | A socket that is idle up to an hour | read and send timeouts of an hour | as Headscale's (§7.5) *(to prove)* |
 | The client's address | it trusts its own host only | the entry machines' addresses when they are other machines |
+
+### 7.7 Middlewares
+
+A middleware changes or refuses a request before the backend sees it:
+headers, a redirect, a login, a limit. Traefik has one kind of
+middleware and several places to define it. The rule (D213):
+
+| The middleware is | Defined in | Used by |
+| --- | --- | --- |
+| shared, or for a systemd or container site | Nix, on the instance (`middlewares.<name>`), written to the file provider | An endpoint by name (`middlewares = ["<name>"]`), and routes of the cluster as `<name>@file` |
+| one app's own, in the cluster | A `Middleware` object in the app's namespace (GitOps) | That namespace's routes only |
+
+- **A host site never depends on a cluster object.** Traefik would
+  accept `<namespace>-<name>@kubernetescrd` on a host site's router.
+  The service refuses such a name in an evaluation error: the site
+  would break when somebody deletes the object, or when Traefik starts
+  while the cluster is away.
+- A name an endpoint asks for and its instance does not define is an
+  evaluation error, not a router that fails at run time.
+- An `IngressRoute` names a shared one directly. An `HTTPRoute` can
+  only name a `Middleware` object of its own namespace (`ExtensionRef`,
+  which needs the CRD provider): there, a small `chain` object that
+  lists `<name>@file` *(to prove: `ingress-entry`)*.
+- `providers.crd.crossProviderNamespaces` limits which namespaces may
+  name an `@file` middleware. Traefik's default is all of them. A
+  shared middleware can hold a login's hashes, but naming it gives a
+  namespace its effect, not its content.
+- A secret in a middleware (a password file, a client certificate) is
+  a file: `middlewareSecrets = ["admins"]` makes a prompted clan var
+  and the credential `/run/credentials/ingress-<instance>.service/admins`,
+  which the middleware names (`basicAuth.usersFile`). Never a value in
+  Nix: the store is readable by everybody.
+
+### 7.8 Logins and the dashboard
+
+A login is a password middleware the service makes whole (D214):
+`logins.admin = {}` is the middleware `admin`, and an endpoint takes it
+with `middlewares = ["admin"]`.
+
+| Part | Where it is |
+| --- | --- |
+| The password | A clan var with `deploy = false`: generated (six words), or typed with `prompt = true`. It never reaches a machine; the operator reads it with `clan vars get` |
+| Its bcrypt hash | A clan var, a credential of the instance's unit |
+| The request to the backend | Without the password (`removeHeader`) |
+
+The dashboard is off by default. Traefik's documentation advises
+against it in production, because it shows the whole configuration. So:
+
+- `api.insecure` stays off: there is no dashboard port. One router
+  leads to the API, on `dashboard.hostname`, over HTTPS only.
+- A request passes `dashboard.sources` (when set), a rate limit, then
+  the login. The limit is there because every try costs a bcrypt.
+- Recommended: set `sources` to a private network or the tailnet. A
+  password alone on the open internet is the weaker choice.
+- It is read-only. It shows routers, services, hostnames, backend
+  addresses and middlewares, and with a cluster every route the
+  instance reads.
 
 ## 8. Layer 4
 
@@ -1355,6 +1447,8 @@ And what the owner settled after round 2, the same day:
 | The kube services render the instance's Gateway by default, with an off switch; two Secrets from clan vars on request | D210 | §6.5 |
 | A certificate source per hostname; a DNS token only for wildcards and several machines | D211 | §6.4 |
 | Paths, timeouts and an address in the backend export; Headscale and MDMesh are its first consumers | D212 | §7 |
+| Shared middlewares in Nix, usable from both sides; an app's own in the cluster; a host site never depends on a cluster object | D213 | §7.7 |
+| Logins made by the service, the password a clan var that is not deployed; the dashboard on a hostname behind one | D214 | §7.8 |
 
 ### 14.2 Open
 
@@ -1432,12 +1526,12 @@ suite. A suite's marker is its name in upper case with `_OK`
 | --- | --- | --- | --- |
 | 1 | external-systems/pkgs: Traefik, the Traefik bouncer plugin's source and the CDN's ranges pinned; the Gateway API and Traefik CRDs as artifacts. CrowdSec and its firewall bouncer are nixpkgs' own. **Done** (pkgs #101) | none (pkgs checks) | |
 | 2 | The export interfaces `ingress` (with `dns`) and `ingress_backend`; the address entries `node` and a written address; the evaluation errors of §4.3 for an instance without a cluster. **Built.** An option comes with the step that gives it an effect: `floating:<name>` with step 12, the cluster's with step 8 | nix-unit `ingress` | An infra clan's records made from the export |
-| 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
+| 3 | Role `entry` and role `backend`, one instance, **no Kubernetes**: a systemd service and a declared container, on the entry machine and on another; the redirect; paths; middlewares from Nix (§7.7); logins and the dashboard (§7.8); HTTP/1.1, 2 and 3; certificates from a clan var and by `tls-alpn` and `dns` from an ACME test server; the firewall rows; the health check | `ingress-host` | A public ACME issuer; HTTP/3 through the provider's network |
 | 4 | Headscale behind it, `tls.mode = "ingress"`, with its relay and a quiet connection | `ingress-headscale` | NAT traversal with the STUN port left on the backend |
 | 5 | The clan service `mdmesh`: a slow large upload, the idle socket, `/apks/`. Then the module leaves external-systems/modules | `mdmesh` | |
 | 6 | Several instances on one machine: addresses, ports, one instance's bad file leaves the other alone; metrics, limits, health per instance. CrowdSec: detection with and without the parser, a ban on every path, the shared Local API over two machines and while it is away, a ban by the plugin, the reload gap, sshd exempt | `ingress-instances`, `ingress-crowdsec` | |
 | 7 | Layer 4: two listeners on one port number, TCP and UDP; SNI; passthrough beside HTTPS; the PROXY protocol | `ingress-l4` | |
-| 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers; a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |
+| 8 | **One cluster** (k3s, a site of kind `hcloud`, an entry machine that is no node): the token, the RBAC, the loopback API front, the rendered Gateway and its off switch, pod addresses, the pod gate, the Ingress and CRD providers, a middleware from Nix on an IngressRoute and an HTTPRoute (§7.7); a thief's reach measured with the token | `ingress-entry` | The provider's pod routes to a machine that is no node |
 | 9 | Certificates of the cluster: cert-manager's Secrets, a reissue, the annotation trap, a Secret outside the scope refused, a host backend on a Secret; the two Secrets from clan vars | `ingress-certs` | |
 | 10 | Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a forged header, a Gateway without `spec.tls.frontend` refused; the pinned range sets | `ingress-mtls` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Several clusters**: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |

@@ -1,4 +1,4 @@
-# nix-unit suite `ingress` (specs/ingress.md §15 step 2). Every
+# nix-unit suite `ingress` (specs/ingress.md §15 steps 2 and 3). Every
 # evaluation error has a case that fires and the clean fixture as its
 # control: `problems` returns the messages, so a wrong one is seen too.
 {
@@ -106,6 +106,9 @@
   withEndpoints = endpoints: instance:
     instance // {roles = instance.roles // {backend.machines.gate.settings = {inherit endpoints;};};};
 
+  # `back` with the role that opens its ports
+  opening = instance: instance // {roles = instance.roles // {backend.machines.back.settings.sources = ["192.0.2.10"];};};
+
   messages = instances: machine:
     map (a: a.message) (builtins.filter (a: !a.assertion && lib.hasPrefix "ingress" a.message)
       (mkEvaled instances).config.nixosConfigurations.${machine}.config.assertions);
@@ -139,9 +142,9 @@ in {
   # (D208).
   test_oneMachineIsWhole = clean base;
 
-  # Nothing runs yet, and the service says so.
+  # Not whole yet, and the service says so.
   test_saysItIsInDevelopment = {
-    expr = lib.any (lib.hasInfix "runs nothing yet") evaled.config.nixosConfigurations.gate.config.warnings;
+    expr = lib.any (lib.hasInfix "CrowdSec, rate limits and clusters are later steps") evaled.config.nixosConfigurations.gate.config.warnings;
     expected = true;
   };
 
@@ -219,6 +222,7 @@ in {
       front = front {addresses.ipv6 = ["2001:db8::a"];} ["gate"];
       second = front {
         tags = [];
+        portBase = 20000;
         addresses.ipv6 = ["2001:db8:0:0::A"];
       } ["gate"];
     });
@@ -226,6 +230,7 @@ in {
     // {
       second = front {
         tags = [];
+        portBase = 20000;
         addresses.ipv6 = ["2001:db8::b"];
       } ["gate"];
     });
@@ -234,6 +239,7 @@ in {
       front = front {addresses.ipv6 = ["2001:db8::a"];} ["gate"];
       second = front {
         tags = [];
+        portBase = 20000;
         addresses.ipv6 = ["2001:db8::b"];
       } ["gate"];
     });
@@ -296,6 +302,147 @@ in {
   test_entryPointTakes443 = fires "two entry points listen on tcp 443" (base // {front = front {entryPoints.a.port = 443;} ["gate"];});
   test_entryPointBuiltInName = fires "name of a built-in one" (base // {front = front {entryPoints.web.port = 8080;} ["gate"];});
 
+  # Traefik's own ports of two instances
+  test_onePortBaseTwice = fires "give one another `portBase`" (base
+    // {
+      front = front {addresses.ipv6 = ["2001:db8::a"];} ["gate"];
+      second = front {
+        tags = [];
+        addresses.ipv6 = ["2001:db8::b"];
+      } ["gate"];
+    });
+
+  # --- middlewares (D213)
+  test_unknownMiddleware = fires "which the instance does not define" (base // {app = server "gate" {middlewares = ["login"];};});
+  test_middlewareOfNix = clean (base
+    // {
+      front = front {middlewares.login.basicAuth.usersFile = "/run/x";} ["gate"];
+      app = server "gate" {middlewares = ["login"];};
+    });
+  test_endpointNamesClusterObject = fires "of another provider" (base // {app = server "gate" {middlewares = ["apps-login@kubernetescrd"];};});
+  test_chainNamesClusterObject = fires "a host site would stop with the cluster" (base // {front = front {middlewares.all.chain.middlewares = ["apps-login@kubernetescrd"];} ["gate"];});
+  test_middlewareOnPassthrough = fires "HTTP that Traefik terminates only" (base
+    // {
+      front = front {middlewares.login.basicAuth.usersFile = "/run/x";} ["gate"];
+      app = server "gate" {
+        tls = "passthrough";
+        middlewares = ["login"];
+      };
+    });
+  test_oneNameTwoSettings = fires "one name is one backend" (base
+    // {
+      front = opening (front {} ["gate"]);
+      app = {
+        service = "app";
+        roles.server.machines = {
+          gate = {};
+          back.settings.endpoint = {
+            address = "192.0.2.20";
+            healthPath = "/health";
+          };
+        };
+      };
+    });
+
+  # --- logins and the dashboard
+  test_loginIsAMiddleware = clean (base
+    // {
+      front = front {logins.staff = {};} ["gate"];
+      app = server "gate" {middlewares = ["staff"];};
+    });
+  test_dashboard = clean (base
+    // {
+      front = front {
+        dashboard = {
+          enable = true;
+          hostname = "traefik.example.com";
+        };
+      } ["gate"];
+    });
+  test_dashboardWithoutHostname = fires "needs `dashboard.hostname`" (base // {front = front {dashboard.enable = true;} ["gate"];});
+  test_dashboardUnknownLogin = fires "which `logins` does not have" (base
+    // {
+      front = front {
+        dashboard = {
+          enable = true;
+          hostname = "traefik.example.com";
+          login = "staff";
+        };
+      } ["gate"];
+    });
+  test_dashboardTakesASite = fires "a hostname of its own" (base
+    // {
+      front = front {
+        dashboard = {
+          enable = true;
+          hostname = "app.example.com";
+        };
+      } ["gate"];
+    });
+  test_loginAndMiddlewareOneName = fires "one name is one middleware" (base
+    // {
+      front = front {
+        logins.staff = {};
+        middlewares.staff.headers.stsSeconds = 1;
+      } ["gate"];
+    });
+  # The password stays with the operator; the machine gets the hash, and
+  # no router leads to the API without the login.
+  test_loginDeploysTheHashOnly = {
+    expr = let
+      gate =
+        (mkEvaled (base
+          // {
+            front = front {
+              dashboard = {
+                enable = true;
+                hostname = "traefik.example.com";
+              };
+            } ["gate"];
+          })).config.nixosConfigurations.gate.config;
+      inherit (gate.clan.core.vars.generators.ingress-front-login-admin) files;
+      routes = builtins.fromJSON (builtins.readFile gate.environment.etc."ingress/front/dashboard.yaml".source);
+    in {
+      password = files.password.deploy;
+      hash = files.users.deploy;
+      last = lib.last routes.http.routers.dashboard.middlewares;
+    };
+    expected = {
+      password = false;
+      hash = true;
+      last = "admin@file";
+    };
+  };
+
+  # --- what is rendered
+  # An exact name wins over a wildcard and a longer path over a shorter
+  # one, whatever the length of the rules.
+  test_routerPriorities = {
+    expr = let
+      t = import ../traefik.nix {inherit lib;};
+      of = hostname: path:
+        (builtins.head (builtins.attrValues
+          (t.backend {
+            name = "x";
+            servers = [];
+            tlsOf = _: {};
+            endpoint = {
+              inherit path;
+              hostnames = [hostname];
+              protocol = "http";
+              tls = "terminate";
+              healthPath = null;
+              middlewares = [];
+            };
+          })
+          .http
+          .routers))
+        .priority;
+    in
+      of "a.example.com" "/" > of "*.a-very-long-name.example.com" "/files/" && of "a.example.com" "/files/" > of "a.example.com" "/";
+    expected = true;
+  };
+
   # --- certificates (D211)
   test_noCertificateSource = fires "no certificate for 'app.example.com'" (base // {front = front {acme = null;} ["gate"];});
   test_certificateFromVar = clean (base
@@ -328,19 +475,19 @@ in {
     });
   test_twoMachinesOverPort443 = fires "may reach one that did not order" {
     inherit net;
-    front = front {addresses.ipv4 = ["node"];} ["gate" "gate2"];
+    front = opening (front {addresses.ipv4 = ["node"];} ["gate" "gate2"]);
     app = server "back" {address = "192.0.2.20";};
   };
   test_twoMachinesByDns = clean {
     inherit net;
-    front = front {
+    front = opening (front {
       addresses.ipv4 = ["node"];
       acme = {
         email = "admin@example.com";
         challenge = "dns";
         dnsProvider = "cloudflare";
       };
-    } ["gate" "gate2"];
+    } ["gate" "gate2"]);
     app = server "back" {address = "192.0.2.20";};
   };
 
@@ -357,8 +504,17 @@ in {
     });
   test_nobodyNamed = fires "names no `instance` and no `tag`" (base // {app = server "gate" {tag = null;};});
   test_instanceAndTag = fires "names an instance and a tag" (base // {app = server "gate" {instance = "front";};});
-  test_unreachable = fires "no address this one can dial" (base // {app = server "back" {};});
-  test_reachableByAddress = clean (base // {app = server "back" {address = "192.0.2.20";};});
+  test_unreachable = fires "no address this one can dial" (base
+    // {
+      front = opening (front {} ["gate"]);
+      app = server "back" {};
+    });
+  test_reachableByAddress = clean (base
+    // {
+      front = opening (front {} ["gate"]);
+      app = server "back" {address = "192.0.2.20";};
+    });
+  test_portNobodyOpens = fires "only the role `backend` opens" (base // {app = server "back" {address = "192.0.2.20";};});
   test_slowUpload = fires "raise `limits.timeouts.read`" (base // {app = server "gate" {readTimeout = 1800;};});
   test_slowUploadAllowed = clean (base
     // {
@@ -387,6 +543,7 @@ in {
   # one endpoint on two machines is one backend with two servers
   test_oneBackendTwoServers = clean (base
     // {
+      front = opening (front {} ["gate"]);
       app = {
         service = "app";
         roles.server.machines = {

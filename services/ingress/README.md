@@ -2,19 +2,18 @@
 
 The public front door on entry machines: one Traefik per instance, for
 systemd services, containers and, later, Kubernetes clusters. The
-design: `specs/ingress.md` (D182 to D212).
+design: `specs/ingress.md` (D182 to D214).
 
-**In development: nothing runs yet.** The service checks its settings
-and exports them. Traefik, certificates and the firewall come with step
-3 of the build plan (`specs/ingress.md` §15); a cluster behind it with
-step 8.
+**In development.** Host services work, with no cluster (step 3 of the
+build plan, `specs/ingress.md` §15). CrowdSec, rate limits, layer 4
+beyond plain ports, and clusters are later steps.
 
 ## Roles
 
-| Role | Machines | What it does today |
+| Role | Machines | What it does |
 |---|---|---|
-| `entry` | the ones that take public traffic | resolves its addresses, collects its backends, refuses what cannot work |
-| `backend` | any | names endpoints of a machine that no clan service exports |
+| `entry` | the ones that take public traffic | runs Traefik, redirects the instance's public addresses and ports to it, gets its certificates |
+| `backend` | the ones whose services entry machines elsewhere dial | opens those ports for the entry machines only, also a container's published port; names endpoints no clan service exports |
 
 ## Example
 
@@ -24,13 +23,39 @@ inventory.instances.front = {
   roles.entry.machines.gate.settings = {
     tags = ["public"];
     acme.email = "admin@example.com";
+    middlewares.login.basicAuth.usersFile =
+      "/run/credentials/ingress-front.service/admins";
+    middlewareSecrets = ["admins"];
   };
-  roles.backend.machines.gate.settings.endpoints.site = {
-    hostnames = ["www.example.com"];
-    port = 8080;
+  roles.backend.machines.gate.settings.endpoints = {
+    # a systemd service on loopback
+    site = {
+      hostnames = ["www.example.com"];
+      port = 8080;
+    };
+    # a container that publishes 127.0.0.1:8081
+    admin = {
+      hostnames = ["admin.example.com"];
+      port = 8081;
+      middlewares = ["login"];
+    };
   };
 };
 ```
+
+Traefik is not on the containers' network: a container publishes its
+port on loopback, or, on another machine, on the address its `site` or
+fabric gives it.
+
+## Certificates
+
+| Source | When |
+|---|---|
+| `acme` with `tls-alpn` (the default) | one entry machine, exact hostnames. No DNS token |
+| `acme` with `dns` | a wildcard, or several entry machines. The provider's variables are a prompted clan var |
+| `var` | a certificate you hold: a prompted clan var |
+
+`certificates.names` sets the source for one hostname or one wildcard.
 
 ## The export a service declares
 
@@ -48,3 +73,40 @@ exports = mkExports {
 
 An endpoint with the same name on several machines is one backend with
 several servers.
+
+## Middlewares
+
+Shared ones, and all of a host site's, are defined here in Nix, each as
+Traefik's file provider writes it. One app's own in a cluster stays a
+`Middleware` object there. A host site never names a cluster object
+(D213).
+
+## Logins and the dashboard
+
+```nix
+roles.entry.machines.gate.settings = {
+  # the middleware `admin`, for any endpoint
+  logins.admin = {};          # prompt = true: type the password
+  dashboard = {
+    enable = true;
+    hostname = "traefik.example.com";
+    sources = ["100.64.0.0/10"];   # recommended: the tailnet only
+  };
+};
+```
+
+The password is generated and never deployed; the machine gets its hash:
+
+```
+clan vars get gate ingress-front-login-admin/password
+```
+
+## On the machine
+
+| What | Where |
+|---|---|
+| The unit | `ingress-<instance>.service`; a new site reloads it, other changes restart it |
+| The rendered routes | `/etc/ingress/<instance>/` |
+| The access log | `/var/log/ingress/<instance>/access.log` (JSON, rotated daily) |
+| ACME's account and keys | `/var/lib/ingress-<instance>/acme.json` |
+| Health | `curl http://127.0.0.1:18090/ping` (`portBase` + 90) |
