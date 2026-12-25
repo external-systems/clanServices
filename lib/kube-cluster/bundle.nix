@@ -729,13 +729,26 @@ in rec {
     hostEndpoints ? [],
     # DP-K1, DP-F21: the `admin` leaves the pod guard admits
     adminSources ? [],
+    # D193: the entry machines of the `ingress` instances on this
+    # cluster, [{ machine; cidrs; labels; }]
+    ingressEntries ? [],
   }: let
     noDeny = {
       ingress = false;
       egress = false;
     };
   in
-    [({name = "clan-outside-to-pods";} // mkOutsidePolicyResource {inherit manifestLabels adminSources;})]
+    [
+      ({name = "clan-outside-to-pods";}
+        // mkOutsidePolicyResource {
+          inherit manifestLabels;
+          adminSources = adminSources ++ lib.concatMap (entry: entry.cidrs) ingressEntries;
+        })
+    ]
+    ++ (import ./ingress.nix {inherit lib;}).gatePolicies {
+      inherit manifestLabels outsideLabel;
+      entries = ingressEntries;
+    }
     ++ map (endpoint: let
       ports = [
         {

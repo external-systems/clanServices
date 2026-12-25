@@ -105,6 +105,7 @@ in rec {
       floating_ip = 1;
       site_gateway = 1;
       host_service = 1;
+      ingress = 1;
     };
     wrongVersions = lib.concatLists (
       lib.mapAttrsToList (

@@ -39,6 +39,7 @@ Roles: `backend`, `entry`.
 | `addresses.ipv6` | list of string | `[ ]` | Public IPv6 addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it. |
 | `certificates.default` | one of "acme", "var" | `"acme"` | Where a hostname's certificate comes from: `acme`, or `var`, a clan var. |
 | `certificates.names` | attribute set of (one of "acme", "var") | `{ }` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard. |
+| `cluster` | null or string | `null` | The kube service instance whose Gateway API objects this instance serves. Null: host backends only. One instance reads one cluster, never two (D208). |
 | `crowdsec.enable` | boolean | `true` | CrowdSec reads the access logs of the machine's instances and bans who scans or breaks in, on every port but sshd's. One engine and one firewall bouncer per machine: the instances of a machine agree on this. |
 | `crowdsec.localApi` | null or string | `null` | The machine that holds the shared Local API: a ban on one entry machine is a ban on all that name it. Any machine with a role in this instance. Null: each machine its own. While it is away the others keep their bans and learn no new one. |
 | `crowdsec.never` | list of string | `[ ]` | Addresses and networks that are never banned. The entry machines' own are always in it. |
@@ -54,6 +55,12 @@ Roles: `backend`, `entry`.
 | `entryPoints.<name>.idle` | `positive integer, meaning >0` | `30` | UDP: seconds without a packet from either side after which a client's session ends. A later packet of the server is lost; one of the client opens a new session, from another port to the server. Traefik's own default is 3. |
 | `entryPoints.<name>.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | **required** | The public port. |
 | `entryPoints.<name>.protocol` | one of "tcp", "udp" | `"tcp"` | The port's protocol. |
+| `gateway.enable` | boolean | `true` | With a `cluster`: the kube service renders the instance's one Gateway, `ingress-<instance>`. False: whoever owns the sites writes it, on the instance's own ports. |
+| `gateway.listeners` | attribute set of (submodule) | `{ }` | The Gateway's TLS listeners on port 443. The plain HTTP one is always there. |
+| `gateway.listeners.<name>.hostname` | string | **required** | The listener's hostname; a wildcard is allowed. |
+| `gateway.listeners.<name>.secret` | null or string | `null` | With `terminate`: the Secret that holds the certificate, in the Gateway's namespace. |
+| `gateway.listeners.<name>.tls` | one of "terminate", "passthrough" | `"terminate"` | `passthrough`: a TLSRoute hands the connection to the pod that holds the certificate. |
+| `gateway.namespace` | null or string | `null` | Where that Gateway and its certificates live. Null: the first of `scope.namespaces`. |
 | `limits.rate` | null or (submodule) | `null` | What one client may ask of all HTTP sites of the instance together; more is answered with 429. A client is an IPv4 address or an IPv6 /64, the packet's source. Null: no limit. Passthrough and layer 4 are not counted. |
 | `limits.rate.average` | `positive integer, meaning >0` | **required** | Requests per `period`, over time. |
 | `limits.rate.burst` | `positive integer, meaning >0` | **required** | Requests at once, before the average counts. A page with its files is easily 50. |
@@ -68,5 +75,6 @@ Roles: `backend`, `entry`.
 | `metrics.sources` | list of string | `[ ]` | Addresses or networks that may scrape. The port is closed to everybody else. |
 | `middlewareSecrets` | list of string | `[ ]` | Secret files a middleware reads. Each is a prompted clan var, and the file `/run/credentials/ingress-<instance>.service/<name>`. |
 | `middlewares` | attribute set of attribute set of anything | `{ }` | Traefik middlewares by name, each as Traefik's file provider writes it: https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/overview/. An endpoint names the ones it wants. |
-| `portBase` | integer between 1024 and 60000 (both inclusive) | `18000` | Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +91 metrics, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases. |
+| `portBase` | integer between 1024 and 60000 (both inclusive) | `18000` | Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +91 metrics, +92 the way to a cluster's API on loopback, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases. |
+| `scope.namespaces` | list of string | `[ ]` | The namespaces the instance reads, Secrets included, and whose pods it reaches. The kube service makes and labels them. |
 | `tags` | list of string | `[ ]` | Names a backend may ask for instead of the instance's name. |

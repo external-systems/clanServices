@@ -1,8 +1,8 @@
 # The `ingress` clan service (specs/ingress.md; D182 to D214): the public
 # front door on entry machines, whole without Kubernetes (D208).
 #
-# Step 3 of its build plan: Traefik in front of host services, with no
-# cluster. The options of a later step come with that step, so no option
+# Built (its build plan, §15): Traefik in front of host services, and of
+# the Gateway API objects of one cluster. The options of a later step come with that step, so no option
 # here is without effect by surprise.
 #
 # Roles:
@@ -19,7 +19,11 @@
   traefikFor,
   rulesFor,
   ...
-}: {lib, ...}: let
+}: {
+  directory,
+  lib,
+  ...
+}: let
   inherit (lib) mkOption types;
   ip = import ../../lib/ip.nix {inherit lib;};
   isV6 = lib.hasInfix ":";
@@ -34,6 +38,8 @@
   duplicates = list: lib.attrNames (lib.filterAttrs (_: found: builtins.length found > 1) (lib.groupBy (x: x) list));
   quoted = lib.concatMapStringsSep ", " (x: "'${x}'");
   traefik = import ./traefik.nix {inherit lib;};
+  apiFront = import ./api-front.nix {inherit lib;};
+  identity = import ../../lib/ingress-identity.nix;
   # nftables' anonymous set
   set = list: "{ ${lib.concatMapStringsSep ", " toString list} }";
   isLayer4 = endpoint: lib.elem endpoint.protocol ["tcp" "udp"];
@@ -73,7 +79,7 @@ in {
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {
-      inputs = ["netif" "node_transport" "ingress_backend"];
+      inputs = ["netif" "node_transport" "ingress_backend" "kube_cluster"];
       out = ["ingress" "ingress_backend"];
     };
   };
@@ -121,6 +127,59 @@ in {
           postgres.port = 5432;
         };
         description = "Layer-4 entry points beside HTTP (80) and HTTPS (443), which every instance has.";
+      };
+      cluster = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "prod";
+        description = "The kube service instance whose Gateway API objects this instance serves. Null: host backends only. One instance reads one cluster, never two (D208).";
+      };
+      scope.namespaces = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["web"];
+        description = "The namespaces the instance reads, Secrets included, and whose pods it reaches. The kube service makes and labels them.";
+      };
+      gateway = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = "With a `cluster`: the kube service renders the instance's one Gateway, `ingress-<instance>`. False: whoever owns the sites writes it, on the instance's own ports.";
+        };
+        namespace = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Where that Gateway and its certificates live. Null: the first of `scope.namespaces`.";
+        };
+        listeners = mkOption {
+          type = types.attrsOf (types.submodule {
+            options = {
+              hostname = mkOption {
+                type = types.str;
+                example = "*.example.com";
+                description = "The listener's hostname; a wildcard is allowed.";
+              };
+              tls = mkOption {
+                type = types.enum ["terminate" "passthrough"];
+                default = "terminate";
+                description = "`passthrough`: a TLSRoute hands the connection to the pod that holds the certificate.";
+              };
+              secret = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = "With `terminate`: the Secret that holds the certificate, in the Gateway's namespace.";
+              };
+            };
+          });
+          default = {};
+          example = {
+            wild = {
+              hostname = "*.example.com";
+              secret = "wildcard-tls";
+            };
+          };
+          description = "The Gateway's TLS listeners on port 443. The plain HTTP one is always there.";
+        };
       };
       tags = mkOption {
         type = types.listOf types.str;
@@ -244,7 +303,7 @@ in {
       portBase = mkOption {
         type = types.ints.between 1024 60000;
         default = 18000;
-        description = "Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +91 metrics, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases.";
+        description = "Traefik's own ports count from here: +0 HTTP, +443 HTTPS, +90 health on loopback, +91 metrics, +92 the way to a cluster's API on loopback, +500 and on the other entry points. Never public: the firewall admits redirected packets only. Two instances on one machine need two bases.";
       };
       crowdsec = {
         enable = mkOption {
@@ -358,7 +417,37 @@ in {
       where = e: "endpoint '${e.name}' of machine '${e.machine}'";
       inherit (settings) dashboard;
       dashboardNames = lib.optional (dashboard.enable && dashboard.hostname != null) dashboard.hostname;
-      hostnames = lib.unique (lib.concatMap (e: e.hostnames) mine ++ dashboardNames);
+      listeners = lib.optionalAttrs (settings.cluster != null && settings.gateway.enable) settings.gateway.listeners;
+      hostnames = lib.unique (lib.concatMap (e: e.hostnames) mine ++ dashboardNames ++ map (l: l.hostname) (builtins.attrValues listeners));
+
+      # --- the cluster (§6.2, §6.3)
+      hasCluster = settings.cluster != null;
+      clusterFacts =
+        lib.findFirst (_: true) null
+        (map (value: value.kube_cluster) (builtins.filter (value: (value.kube_cluster or null) != null)
+            (builtins.attrValues (clanLib.selectExports (scope: scope.instanceName == settings.cluster) exports))));
+      apiServers =
+        lib.mapAttrsToList (name: member: {
+          inherit name;
+          address = member.ipv4;
+          port = clusterFacts.apiPort;
+        }) (lib.filterAttrs (_: member: member.server && member.ipv4 != null) (
+          if clusterFacts == null
+          then {}
+          else clusterFacts.members
+        ));
+      clusterCa = clanLib.getPublicValue {
+        generator = "kube-haproxy-${toString settings.cluster}";
+        file = "kubeapi-ca.crt";
+        flake = directory;
+        default = "";
+      };
+      gatewayNamespace =
+        if settings.gateway.namespace != null
+        then settings.gateway.namespace
+        else lib.findFirst (_: true) "" settings.scope.namespaces;
+      passthroughNames = map (l: l.hostname) (builtins.filter (l: l.tls == "passthrough") (builtins.attrValues listeners));
+      terminatedListeners = map (l: l.hostname) (builtins.filter (l: l.tls == "terminate") (builtins.attrValues listeners));
       logins =
         lib.optionalAttrs (dashboard.enable && dashboard.login == "admin") {
           admin = {
@@ -368,7 +457,10 @@ in {
         }
         // settings.logins;
       loginGenerator = name: "ingress-${instanceName}-login-${name}";
-      always = lib.optional (settings.limits.rate != null) "instance-rate";
+      # The limit of the instance, ahead of everything. A route of the
+      # cluster is not written here, so with one the entry point has it.
+      rated = lib.optional (settings.limits.rate != null) "instance-rate";
+      always = lib.optionals (!hasCluster) rated;
       # every middleware an endpoint may name
       middlewares =
         settings.middlewares
@@ -457,6 +549,29 @@ in {
             )))
           settings.entryPoints)
         ++ map (l: "two entry points listen on ${l}") (duplicates (lib.concatMap listens (builtins.attrValues publicPorts)))
+        # --- the cluster
+        ++ lib.optionals (!hasCluster) (
+          lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
+          ++ lib.optional (settings.gateway.listeners != {}) "`gateway.listeners` is set without a `cluster`"
+        )
+        ++ lib.optionals hasCluster (
+          lib.optional (clusterFacts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
+          ++ lib.optional (clusterFacts != null && apiServers == []) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
+          ++ lib.optional (clusterFacts != null && clusterFacts.members ? ${machine.name}) "it is a node of the cluster '${settings.cluster}': an entry machine on a cluster node is a later step (specs/ingress.md §11, hole 9)"
+          ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of the cluster's `site`"
+          ++ lib.optional (settings.scope.namespaces == []) "`scope.namespaces` is empty: the instance would read nothing of the cluster '${settings.cluster}'"
+          ++ map (n: "`scope.namespaces` holds '${n}', which is the cluster's own: its Secrets are the cluster's keys") (builtins.filter (n: lib.hasPrefix "kube-" n) settings.scope.namespaces)
+          ++ lib.optional (settings.scope.namespaces != [] && !lib.elem gatewayNamespace settings.scope.namespaces) "`gateway.namespace` '${gatewayNamespace}' is not in `scope.namespaces`"
+          ++ lib.optional (!settings.gateway.enable && settings.gateway.listeners != {}) "`gateway.listeners` has no effect with `gateway.enable = false`"
+          ++ lib.optional (listeners ? http) "a listener is named `http`, which is the plain one"
+          ++ map (n: "listener '${n}' ends TLS and names no `secret`") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "terminate" && l.secret == null) listeners))
+          ++ map (n: "listener '${n}' passes TLS through: its `secret` has no effect") (builtins.attrNames (lib.filterAttrs (_: l: l.tls == "passthrough" && l.secret != null) listeners))
+          ++ map (h: "two listeners have the hostname '${h}'") (duplicates (map (l: l.hostname) (builtins.attrValues listeners)))
+          ++ map (h: "'${h}' is a listener's and a host backend's: one of them would never be asked") (lib.intersectLists (map (l: l.hostname) (builtins.attrValues listeners)) (lib.concatMap (e: e.hostnames) mine ++ dashboardNames))
+          # D206: Traefik gives everything under a terminated wildcard to
+          # the wildcard
+          ++ map (h: "'${h}' is passed through and lies under the listener '${parentOf h}', which would take it: name that listener's hostnames one by one (D206)") (builtins.filter (h: lib.elem (parentOf h) terminatedListeners) passthroughNames)
+        )
         # --- certificates
         ++ lib.optional (ordered != [] && settings.acme == null) "no certificate for ${quoted ordered}: set `acme`, or give the name the source \"var\" in `certificates`"
         ++ lib.optionals (settings.acme != null) (
@@ -562,7 +677,7 @@ in {
         // lib.optionalAttrs (middlewares != {}) {
           "middlewares.yaml" = {http = {inherit middlewares;};};
         }
-        // lib.optionalAttrs (always != []) {
+        // lib.optionalAttrs (rated != []) {
           "instance.yaml" = {http.middlewares.instance-rate.rateLimit = traefik.rateLimit settings.limits.rate;};
         }
         // lib.optionalAttrs (dashboardNames != []) {
@@ -615,7 +730,14 @@ in {
       exports = mkExports {
         ingress = {
           instance = instanceName;
-          inherit (settings) tags;
+          inherit (settings) cluster tags;
+          inherit (settings.scope) namespaces;
+          gateway = {
+            enable = hasCluster && settings.gateway.enable;
+            namespace = gatewayNamespace;
+            httpPort = ownPorts.web;
+            listeners = lib.mapAttrs (_: l: l // {ownPort = ownPorts.websecure;}) listeners;
+          };
           hostnames = lib.sort builtins.lessThan hostnames;
           dns = {
             inherit (settings.dns) zones;
@@ -653,11 +775,16 @@ in {
           })
           (problems
             ++ lib.optional (!config.networking.nftables.enable) "needs `networking.nftables.enable`: its public ports are redirects in nftables"
+            ++ lib.optional (hasCluster && clusterFacts != null && clusterCa == "") "the CA of the cluster '${settings.cluster}' is not generated yet: run `clan vars generate` for its servers first"
             ++ lib.optional (builtins.stringLength unit > 31) "the instance's name is longer than 23 characters, and it is part of a user's name");
-        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services only. Clusters are later steps"];
+        warnings = ["ingress/${instanceName}: in development (specs/ingress.md §15): host services, and Gateway API objects of one cluster"];
 
         clan.core.vars.generators =
-          lib.listToAttrs (map (name:
+          lib.optionalAttrs hasCluster (identity.generator {
+            inherit pkgs;
+            instance = instanceName;
+          })
+          // lib.listToAttrs (map (name:
               lib.nameValuePair (certificateGenerator name) {
                 share = true;
                 prompts = {
@@ -807,6 +934,14 @@ in {
             };
           };
           services = {
+            "${unit}-api" = lib.mkIf hasCluster (apiFront {
+              inherit pkgs unit;
+              servers = apiServers;
+              port = ownPorts.api;
+              ca = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
+              tokenPath = generators.${identity.generatorName instanceName}.files.token.path;
+            });
+
             "${unit}-acme-retry" = lib.mkIf (ordered != []) {
               description = "Order the missing certificates of ingress instance ${instanceName} again";
               path = [pkgs.jq];
@@ -878,6 +1013,17 @@ in {
                       else null;
                     dashboard = dashboard.enable;
                     configDir = "/etc/ingress/${instanceName}";
+                    first = lib.optionals hasCluster rated;
+                    gateway =
+                      if hasCluster
+                      then {
+                        endpoint = "https://127.0.0.1:${toString ownPorts.api}";
+                        token = "/run/credentials/${unit}.service/cluster-token";
+                        certAuthFilePath = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
+                        inherit (settings.scope) namespaces;
+                        gatewayClass = identity.class instanceName;
+                      }
+                      else null;
                   })}";
                   ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
                   Restart = "always";
@@ -896,6 +1042,7 @@ in {
                       "${fileName name}.key:${files.key.path}"
                     ])
                     varCertificates
+                    ++ lib.optional hasCluster "cluster-token:${generators.${identity.generatorName instanceName}.files.token.path}"
                     ++ map (name: "${name}:${generators."${unit}-middleware-${name}".files.value.path}") settings.middlewareSecrets
                     ++ map (name: "login-${name}:${generators.${loginGenerator name}.files.users.path}") (builtins.attrNames logins);
                   # No capability: every port is above 1024.

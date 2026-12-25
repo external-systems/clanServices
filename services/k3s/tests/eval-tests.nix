@@ -31,6 +31,7 @@
         // {
           netif = ../../netif/netif-interface.nix;
           router = ../../router/router-interface.nix;
+          ingress = ../../ingress/ingress-interface.nix;
           # the README quick start rides a routed-fabric instance
           # a router's fabric zones (SPEC.md D77, D79)
           fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
@@ -40,6 +41,7 @@
       imports = [kube.fleetChecksModule];
       modules = {
         fake-transport = fakeTransportModule;
+        fake-ingress = fakeIngressModule;
         k3s = k3sModule;
         modes = ../../modes/default.nix;
         inherit (self.clan.modules) netif router routed-fabric;
@@ -341,6 +343,55 @@
   # The fake transport publishes a NATIVE profile (local-router exchange,
   # per-link MTUs to exercise the
   # minimum-MTU derivation.
+  # An `ingress` instance, as its export only (specs/ingress.md §10.1).
+  fakeIngressModule = {
+    _class = "clan.service";
+    manifest = {
+      name = "fake-ingress";
+      description = "Eval fixture: the export of an ingress instance";
+      categories = ["System"];
+      readme = "Eval fixture only.";
+      exports.out = ["ingress"];
+    };
+    roles.entry = {
+      description = "The fixture's entry machine.";
+      interface = {lib, ...}: {
+        options.namespace = lib.mkOption {type = lib.types.str;};
+      };
+      perInstance = {
+        settings,
+        instanceName,
+        mkExports,
+        ...
+      }: {
+        exports = mkExports {
+          ingress = {
+            instance = instanceName;
+            cluster = "k3s";
+            namespaces = [settings.namespace];
+            gateway = {
+              enable = true;
+              inherit (settings) namespace;
+              httpPort = 18000;
+              listeners = {
+                wild = {
+                  hostname = "*.example.com";
+                  secret = "wild-tls";
+                  ownPort = 18443;
+                };
+                own = {
+                  hostname = "own.example.org";
+                  tls = "passthrough";
+                  ownPort = 18443;
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+  };
+
   fakeTransportModule = {
     _class = "clan.service";
     manifest = {
@@ -2515,6 +2566,82 @@ in {
       init = true;
       joining = true;
       agent = false;
+    };
+  };
+
+  # specs/ingress.md §10.2: two instances read the cluster. `front` is on
+  # beta and gamma, `side` on gamma alone.
+  test_ingressInstances = let
+    entry = namespace: machines: {
+      module.name = "fake-ingress";
+      module.input = "self";
+      roles.entry = {
+        settings = {inherit namespace;};
+        machines = lib.genAttrs machines (_: {});
+      };
+    };
+    evaluated =
+      (mkEvaled (lib.recursiveUpdate transportInventory {
+        instances = {
+          front = entry "web" ["beta" "gamma"];
+          side = entry "tenant" ["gamma"];
+        };
+      })).config.nixosConfigurations;
+    alpha = evaluated.alpha.config;
+    gamma = evaluated.gamma.config;
+    objects = builtins.fromJSON alpha.clan.kubeClusters.k3s.bundleJson;
+    find = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objects;
+    keysOf = name: lib.unique (map (e: lib.removePrefix "io.cilium.k8s.namespace.labels." e.key) (find "CiliumClusterwideNetworkPolicy" name).spec.endpointSelector.matchExpressions);
+    denied = name: (builtins.head (find "CiliumClusterwideNetworkPolicy" name).spec.ingressDeny).fromCIDR;
+    unit = alpha.systemd.services.k3s-ingress-tokens;
+    gateway = find "Gateway" "ingress-front";
+    args = cfg: cfg.clan.kubeClusters.k3s.renderedDistroConfig.kube-apiserver-arg or [];
+  in {
+    expr = {
+      # the entry machine of two instances opens the pods of both
+      gate = {
+        beta = keysOf "clan-ingress-beta";
+        gamma = keysOf "clan-ingress-gamma";
+        gammaAddresses = denied "clan-ingress-gamma";
+        # and the rule for everybody outside leaves them out
+        holes = (builtins.head (builtins.head (find "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods").spec.ingressDeny).fromCIDRSet).except;
+      };
+      # neither is ever pruned: it would take what is inside
+      namespaceLabels = removeAttrs (find "Namespace" "web").metadata.labels ["clan.lol/config-hash"];
+      crdsInTheTree = find "CustomResourceDefinition" "gateways.gateway.networking.k8s.io";
+      gateway = {
+        inherit (gateway.metadata) namespace;
+        listeners = map (l: [l.name l.port l.protocol]) gateway.spec.listeners;
+      };
+      bindings = map (o: [o.metadata.namespace (builtins.head o.subjects).name]) (builtins.filter (o: o.kind == "RoleBinding" && lib.hasPrefix "clan-ingress-" o.metadata.name) objects);
+      tokens = {
+        flag = lib.elem "token-auth-file=/run/clan-k3s-tokens/ingress.csv" (args alpha);
+        inherit (unit) before requiredBy;
+        onAgent = gamma.systemd.services ? k3s-ingress-tokens;
+        agentHasNoToken = !(gamma.clan.core.vars.generators ? ingress-front-token);
+      };
+    };
+    expected = {
+      gate = {
+        beta = ["clan.lol/outside" "clan.lol/ingress-front"];
+        gamma = ["clan.lol/outside" "clan.lol/ingress-front" "clan.lol/ingress-side"];
+        gammaAddresses = ["10.42.0.3/32" "fd10:42::3/128"];
+        holes = ["10.42.0.2/32" "10.42.0.3/32"];
+      };
+      namespaceLabels."clan.lol/ingress-front" = "allow";
+      crdsInTheTree = null;
+      gateway = {
+        namespace = "web";
+        listeners = [["http" 18000 "HTTP"] ["own" 18443 "TLS"] ["wild" 18443 "HTTPS"]];
+      };
+      bindings = [["web" "clan-ingress-front"] ["tenant" "clan-ingress-side"]];
+      tokens = {
+        flag = true;
+        before = ["k3s.service"];
+        requiredBy = ["k3s.service"];
+        onAgent = false;
+        agentHasNoToken = true;
+      };
     };
   };
 

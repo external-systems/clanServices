@@ -129,6 +129,13 @@
       "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];
       "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
     };
+    "services/ingress/tests/vm/entry.nix" = {
+      "D186" = ["IE08" "IE09" "IE10"];
+      "D193" = ["IE06" "IE07" "IE12"];
+      "D206" = ["IE04"];
+      "D208" = ["IE01" "IE02" "IE03" "IE11" "IE13" "IE14" "IE15" "IE16" "IE17"];
+      "D210" = ["IE05"];
+    };
     "services/ingress/tests/vm/l4.nix" = {
       "D206" = ["IL09" "IL10" "IL16"];
       "D209" = ["IL01" "IL02" "IL03" "IL04" "IL05" "IL06" "IL07" "IL08" "IL11" "IL12" "IL13" "IL14" "IL15"];

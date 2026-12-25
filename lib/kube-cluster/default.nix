@@ -33,6 +33,7 @@
   podBlocks = import ./pod-blocks.nix {inherit lib;};
   topolvm = import ./topolvm.nix {inherit lib;};
   vars = import ./vars.nix {inherit lib;};
+  ingress = import ./ingress.nix {inherit lib;};
   fleetChecks = import ./fleet-checks.nix {inherit lib;};
 
   # §6.11 manifest labels: on every clan-rendered object, never in
@@ -134,6 +135,8 @@ in {
   # specs/site.md §4.2: the pod blocks a node of an `hcloud` site writes
   # itself (D148).
   inherit podBlocks;
+  # specs/ingress.md §10.2: what an `ingress` instance on this cluster needs.
+  inherit ingress;
   # specs/topolvm.md: TopoLVM's options, lvmd config, checks and objects.
   inherit topolvm;
   # SPEC.md D71: the Cilium devices beyond the transport, rendered from facts.

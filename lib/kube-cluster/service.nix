@@ -327,6 +327,13 @@
         ipv6 = null;
       };
 
+    # specs/ingress.md §10.2: the `ingress` instances that read this
+    # cluster, by their export
+    ingresses = kube.ingress.resolve {
+      inherit clanLib exports;
+      clusterName = instanceName;
+    };
+
     initMember = lib.findFirst (m: m.settings.clusterInit) null serverMembers;
 
     # Members with known addresses — pool rendering skips null-addressed
@@ -723,7 +730,13 @@
                 v4 = nonNull [endpoint.address.ipv4];
                 v6 = nonNull [endpoint.address.ipv6];
               };
-            }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints);
+            }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints)
+            # specs/ingress.md §10.2: an entry machine reads the API
+            ++ lib.optional (isServer && ingresses != []) {
+              name = "ingress-api";
+              ports = [kubeapiPort];
+              from = ["ingressEntries"];
+            };
         };
       firewallSources = let
         nonNull = lib.filter (x: x != null);
@@ -737,6 +750,10 @@
         {
           members = addrs roleMembers;
           servers = addrs serverMembers;
+          ingressEntries = {
+            v4 = lib.unique (lib.concatMap (i: i.addresses.v4) ingresses);
+            v6 = lib.unique (lib.concatMap (i: i.addresses.v6) ingresses);
+          };
           pods = podSources;
           # D96: Hubble Relay dials every node of the mesh
           # group from its pod, which keeps its own address
@@ -1000,6 +1017,7 @@
       };
       guardPolicies = kube.render.mkGuardPolicies {
         inherit manifestLabels offLimits;
+        ingressEntries = kube.ingress.gateEntries ingresses;
         # D132: the pods of the linked sites' clusters (the mesh peers)
         # reach a pod as the cluster's own do; their machines do not
         adminSources = adminSources ++ siteRemote.pods;
@@ -1032,26 +1050,34 @@
         inherit (ciliumLib) staticPolicyPath;
         # specs/topolvm.md §4.2: TopoLVM's objects, Nix-owned like
         # Cilium's (D43, D155)
-        extraObjects = lib.optionals topolvmCfg.enable (kube.topolvm.objects {
-          orgLib = inputs.org-pkgs.lib;
-          inherit settings;
-          inherit (kube.render) normalizeDoc;
-          nodeNames = builtins.attrNames topolvmNodes;
-          labels = kube.render.mkManifestLabels {
-            inherit instanceName;
-            component = "topolvm";
-          };
-          snapshotController = topolvmSnapshotController;
-          webhookSecretName = topolvmSecretName;
-          # the webhook's CA is public: read from the shared var at
-          # evaluation, never the key
-          caBundle = lib.trim (clanLib.getPublicValue {
-            generator = topolvmGenerator;
-            file = "ca-bundle";
-            flake = directory;
-            default = "";
+        extraObjects =
+          kube.ingress.objects {
+            instances = ingresses;
+            labels = kube.render.mkManifestLabels {
+              inherit instanceName;
+              component = "ingress";
+            };
+          }
+          ++ lib.optionals topolvmCfg.enable (kube.topolvm.objects {
+            orgLib = inputs.org-pkgs.lib;
+            inherit settings;
+            inherit (kube.render) normalizeDoc;
+            nodeNames = builtins.attrNames topolvmNodes;
+            labels = kube.render.mkManifestLabels {
+              inherit instanceName;
+              component = "topolvm";
+            };
+            snapshotController = topolvmSnapshotController;
+            webhookSecretName = topolvmSecretName;
+            # the webhook's CA is public: read from the shared var at
+            # evaluation, never the key
+            caBundle = lib.trim (clanLib.getPublicValue {
+              generator = topolvmGenerator;
+              file = "ca-bundle";
+              flake = directory;
+              default = "";
+            });
           });
-        });
         # B12: the admin kubeconfig's user, read from the shared public
         # var; before the var exists no binding renders (the distro's
         # own kubeconfig still works on every server)
@@ -1429,8 +1455,11 @@
         }
         # the service's API server flags first, then the operator's
         # allowlisted ones (`apiServer.args`)
-        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || settings.apiServer.args != {}) {
-          kube-apiserver-arg = (ownedServerConfig.kube-apiserver-arg or []) ++ flagArgs settings.apiServer.args;
+        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || ingresses != [] || settings.apiServer.args != {}) {
+          kube-apiserver-arg =
+            (ownedServerConfig.kube-apiserver-arg or [])
+            ++ lib.optional (ingresses != []) "token-auth-file=${kube.ingress.tokenFile name}"
+            ++ flagArgs settings.apiServer.args;
         }
         // kubeletArgConfig ownedServerConfig;
 
@@ -1770,6 +1799,13 @@
               (kube.vars.mkAgentTokenGenerator {inherit pkgs instanceName;})
               (kube.vars.mkHaproxyGenerator {inherit pkgs instanceName;})
             ]
+            # K1: an instance's token on the servers, which check it
+            ++ lib.optionals isServer (map (i:
+                kube.ingress.identity.generator {
+                  inherit pkgs;
+                  instance = i.name;
+                })
+              ingresses)
             # D60: the mesh group CA (shared across the group) and the
             # per-cluster apiserver leaf set (SANs = the published
             # endpoints), on the clusterInit server only: its secrets
@@ -2050,6 +2086,15 @@
         # starts, so it adopts the clan CAs (distro.pki).
         (lib.mkIf modeActive (distro.pki ctx))
 
+        # The tokens of the `ingress` instances (specs/ingress.md §6.3)
+        (lib.mkIf (modeActive && isServer && ingresses != []) (kube.ingress.mkTokenUnit {
+          inherit pkgs;
+          distroName = name;
+          inherit (distro) serverUnit;
+          instances = ingresses;
+          tokenPath = instance: config.clan.core.vars.generators.${kube.ingress.identity.generatorName instance}.files.token.path;
+        }))
+
         # The state beacon on every member (D78)
         (lib.mkIf modeActive (
           kube.nixos.mkStateBeacon {
@@ -2245,8 +2290,18 @@
             namePrefix = name;
             nodeName = machine.name;
             inherit (distro) serverUnit;
-            bundle = bundle.path;
-            crdOfKind = kube.topolvm.crdOfKind settings;
+            bundle =
+              if ingresses == []
+              then bundle.path
+              else
+                pkgs.runCommand "clan-bootstrap-${instanceName}-with-crds.yaml" {} ''
+                  for part in ${lib.escapeShellArgs (kube.ingress.manifests inputs.org-pkgs.lib)} ${bundle.path}; do
+                    echo ---
+                    cat "$part"
+                    echo
+                  done > $out
+                '';
+            crdOfKind = kube.topolvm.crdOfKind settings // lib.optionalAttrs (ingresses != []) kube.ingress.crdOfKind;
           }
         ))
 
@@ -2451,6 +2506,8 @@ in {
         "floating_ip"
         # DP-K20, DP-K24: what the fleet's host services ask and offer
         "host_service"
+        # specs/ingress.md §10.2: the instances that read this cluster
+        "ingress"
       ];
       out = ["kube_cluster"];
     };

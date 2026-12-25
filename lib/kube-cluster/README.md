@@ -15,7 +15,7 @@ kube = import ../../lib/kube-cluster { inherit lib; };
 
 ## Scope
 
-- Bootstrap and data plane only. Day-2 software (ingress, cert-manager,
+- Bootstrap and data plane only. Day-2 software (an in-cluster proxy, cert-manager,
   Sealed Secrets, storage, GitOps controllers) is never rendered here.
 - A cluster rides one routed-fabric instance, named in `network.fabric`
   (D76, D84). Every member's node addresses, links, MTU and node ASN come

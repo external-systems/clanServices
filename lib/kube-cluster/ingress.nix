@@ -1,0 +1,315 @@
+# The cluster's side of the `ingress` instances that read it
+# (specs/ingress.md §6.2, §6.5, §10.2): found by their export, as the
+# `floating-ip` instances are. A cluster no instance names renders
+# nothing of this.
+{lib}: let
+  identity = import ../ingress-identity.nix;
+in rec {
+  inherit identity;
+
+  # [{ name; machines; namespaces; gateway; addresses = { v4; v6; }; }],
+  # one per instance, sorted by name.
+  resolve = {
+    clanLib,
+    exports,
+    clusterName,
+  }: let
+    all = lib.mapAttrsToList (key: value: {
+      inherit (clanLib.parseScope key) machineName;
+      ingress = value.ingress or null;
+    }) (clanLib.selectExports (_: true) exports);
+    mine = builtins.filter (e: e.ingress != null && (e.ingress.cluster or null) == clusterName) all;
+    addressesOf = machine:
+      lib.concatMap (value: builtins.filter (a: a != null) [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
+      (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machine) exports));
+    family = v6: list: lib.unique (builtins.filter (a: lib.hasInfix ":" a == v6) list);
+  in
+    lib.mapAttrsToList (name: found: let
+      machines = lib.unique (map (e: e.machineName) found);
+      addresses = lib.concatMap addressesOf machines;
+    in {
+      inherit name machines;
+      # the same on every entry machine: instance settings
+      inherit ((builtins.head found).ingress) namespaces gateway;
+      addresses = {
+        v4 = family false addresses;
+        v6 = family true addresses;
+      };
+      byMachine = lib.genAttrs machines addressesOf;
+    })
+    (lib.groupBy (e: e.ingress.instance) mine);
+
+  # One entry per machine for the pod gate: [{ machine; cidrs; labels; }].
+  # A machine that serves several instances reaches the pods of each.
+  gateEntries = instances: let
+    machines = lib.unique (lib.concatMap (i: i.machines) instances);
+    cidr = address:
+      if lib.hasInfix ":" address
+      then "${address}/128"
+      else "${address}/32";
+  in
+    builtins.filter (e: e.cidrs != []) (map (machine: let
+        on = builtins.filter (i: lib.elem machine i.machines) instances;
+      in {
+        inherit machine;
+        cidrs = lib.unique (map cidr (builtins.head on).byMachine.${machine});
+        labels = map (i: identity.label i.name) on;
+      })
+      machines);
+
+  # The pod gate (D193): a pod takes an entry machine when it, or its
+  # namespace, carries the label of an instance that machine serves (or
+  # the one for everybody outside). `clan-outside-to-pods` leaves these
+  # addresses out, and each machine has a deny of its own instead.
+  gatePolicies = {
+    manifestLabels,
+    outsideLabel,
+    entries,
+  }:
+    map (entry: {
+      name = "clan-ingress-${entry.machine}";
+      metadata.labels = manifestLabels;
+      spec = {
+        description = "No pod takes the entry machine ${entry.machine} unless it, or its namespace, is labelled for an ingress instance of that machine.";
+        endpointSelector.matchExpressions =
+          lib.concatMap (label: [
+            {
+              inherit (label) key;
+              operator = "NotIn";
+              values = [label.value];
+            }
+            {
+              key = "io.cilium.k8s.namespace.labels.${label.key}";
+              operator = "NotIn";
+              values = [label.value];
+            }
+          ]) ([outsideLabel]
+            ++ map (key: {
+              inherit key;
+              value = "allow";
+            })
+            entry.labels);
+        enableDefaultDeny = {
+          ingress = false;
+          egress = false;
+        };
+        ingressDeny = [{fromCIDR = entry.cidrs;}];
+      };
+    })
+    entries;
+
+  # Upstream's CRDs, applied as they are: not parsed in Nix, and without
+  # the cluster's label. The writer prunes what carries it, and a pruned
+  # CRD would take every route with it.
+  manifests = orgLib: [orgLib.gateway-api.manifest];
+
+  # GatewayClass and Gateway are custom resources although their group
+  # ends in `k8s.io`.
+  crdOfKind = {
+    Gateway = "gateways.gateway.networking.k8s.io";
+    GatewayClass = "gatewayclasses.gateway.networking.k8s.io";
+  };
+
+  # The objects of every instance, in apply order.
+  objects = {
+    instances,
+    labels,
+  }: let
+    rbac = "rbac.authorization.k8s.io";
+    api = "gateway.networking.k8s.io";
+    watch = ["list" "watch"];
+    of = instance: let
+      name = "clan-${identity.class instance.name}";
+      class = identity.class instance.name;
+      subjects = [
+        {
+          apiGroup = rbac;
+          kind = "User";
+          name = identity.user instance.name;
+        }
+      ];
+      role = roleName: rules: {
+        apiVersion = "${rbac}/v1";
+        kind = "ClusterRole";
+        metadata = {
+          name = roleName;
+          inherit labels;
+        };
+        inherit rules;
+      };
+      roleRef = roleName: {
+        apiGroup = rbac;
+        kind = "ClusterRole";
+        name = roleName;
+      };
+      tlsListener = _: listener: {
+        port = listener.ownPort;
+        inherit (listener) hostname;
+        allowedRoutes.namespaces = fromScope;
+        protocol =
+          if listener.tls == "passthrough"
+          then "TLS"
+          else "HTTPS";
+        tls =
+          if listener.tls == "passthrough"
+          then {mode = "Passthrough";}
+          else {
+            mode = "Terminate";
+            certificateRefs = [
+              {
+                kind = "Secret";
+                name = listener.secret;
+              }
+            ];
+          };
+      };
+      fromScope = {
+        from = "Selector";
+        selector.matchLabels.${identity.label instance.name} = "allow";
+      };
+    in
+      # No cluster label on a namespace either: pruned, it would take
+      # everything in it.
+      map (namespace: {
+        apiVersion = "v1";
+        kind = "Namespace";
+        metadata = {
+          name = namespace;
+          labels.${identity.label instance.name} = "allow";
+        };
+      })
+      instance.namespaces
+      ++ [
+        (role name [
+          {
+            apiGroups = [""];
+            resources = ["namespaces"];
+            verbs = watch;
+          }
+          {
+            apiGroups = [api];
+            resources = ["gatewayclasses"];
+            verbs = watch;
+          }
+          {
+            apiGroups = [api];
+            resources = ["gatewayclasses/status"];
+            resourceNames = [class];
+            verbs = ["update"];
+          }
+        ])
+        {
+          apiVersion = "${rbac}/v1";
+          kind = "ClusterRoleBinding";
+          metadata = {inherit name labels;};
+          roleRef = roleRef name;
+          inherit subjects;
+        }
+        # bound in the instance's namespaces only
+        (role "${name}-namespace" [
+          {
+            apiGroups = [""];
+            resources = ["services" "secrets" "configmaps"];
+            verbs = watch;
+          }
+          {
+            apiGroups = ["discovery.k8s.io"];
+            resources = ["endpointslices"];
+            verbs = watch;
+          }
+          {
+            apiGroups = [api];
+            resources = gatewayKinds ++ ["referencegrants"];
+            verbs = watch;
+          }
+          {
+            apiGroups = [api];
+            resources = map (kind: "${kind}/status") gatewayKinds;
+            verbs = ["update"];
+          }
+        ])
+      ]
+      ++ map (namespace: {
+        apiVersion = "${rbac}/v1";
+        kind = "RoleBinding";
+        metadata = {
+          inherit name namespace labels;
+        };
+        roleRef = roleRef "${name}-namespace";
+        inherit subjects;
+      })
+      instance.namespaces
+      ++ [
+        {
+          apiVersion = "${api}/v1";
+          kind = "GatewayClass";
+          metadata = {
+            name = class;
+            inherit labels;
+          };
+          spec.controllerName = "traefik.io/gateway-controller";
+        }
+      ]
+      ++ lib.optional instance.gateway.enable {
+        apiVersion = "${api}/v1";
+        kind = "Gateway";
+        metadata = {
+          name = class;
+          inherit (instance.gateway) namespace;
+          inherit labels;
+        };
+        spec = {
+          gatewayClassName = class;
+          # A listener names the instance's own port: Traefik finds the
+          # entry point by it, and nftables maps the public one to it.
+          listeners =
+            [
+              {
+                name = "http";
+                port = instance.gateway.httpPort;
+                protocol = "HTTP";
+                allowedRoutes.namespaces = fromScope;
+              }
+            ]
+            ++ lib.mapAttrsToList (listenerName: listener: tlsListener listenerName listener // {name = listenerName;}) instance.gateway.listeners;
+        };
+      };
+    gatewayKinds = ["gateways" "httproutes" "grpcroutes" "tcproutes" "tlsroutes" "backendtlspolicies" "listenersets"];
+  in
+    lib.concatMap of instances;
+
+  # The static token file of the API servers, made at boot from the vars:
+  # `token,user,uid,"group"` per instance. The API server reads it at its
+  # start only, so a new token needs a restart of each.
+  tokenFile = distroName: "/run/clan-${distroName}-tokens/ingress.csv";
+  mkTokenUnit = {
+    pkgs,
+    distroName,
+    serverUnit,
+    instances,
+    # instance name -> the token's path
+    tokenPath,
+  }: {
+    systemd.services."${distroName}-ingress-tokens" = {
+      description = "The API server's token file: one user per ingress instance";
+      requiredBy = [serverUnit];
+      before = [serverUnit];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        UMask = "0077";
+      };
+      path = [pkgs.coreutils];
+      script = ''
+        set -euo pipefail
+        install -d -m 0700 ${dirOf (tokenFile distroName)}
+        {
+          ${lib.concatMapStringsSep "\n  " (i: ''
+            printf '%s,%s,%s,"%s"\n' "$(cat ${tokenPath i.name})" ${identity.user i.name} ${identity.user i.name} ${identity.group}'')
+          instances}
+        } > ${tokenFile distroName}.new
+        mv ${tokenFile distroName}.new ${tokenFile distroName}
+      '';
+    };
+  };
+}
