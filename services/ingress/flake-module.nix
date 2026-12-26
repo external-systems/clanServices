@@ -54,6 +54,8 @@ in {
     ingress-l4 = suite ./tests/vm/l4.nix;
     # Step 8: a cluster, from a machine that is no node of it
     ingress-entry = suite ./tests/vm/entry.nix;
+    # Domains, namespaces and routes from GitOps (D221, D222)
+    ingress-gitops = suite ./tests/vm/gitops.nix;
     # Step 10: as behind a CDN
     ingress-mtls = suite ./tests/vm/mtls.nix;
     ingress-cdn = suite ./tests/vm/cdn.nix;

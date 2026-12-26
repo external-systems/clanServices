@@ -2668,7 +2668,7 @@ in {
       readsNodes = [false true];
       ingressClasses = ["ingress-side"];
       admission = {
-        kinds = ["gateways" "grpcroutes" "httproutes" "ingresses" "ingressroutes" "ingressroutetcps" "ingressrouteudps" "middlewares" "tlsoptions" "tlsroutes" "tlsstores" "traefikservices"];
+        kinds = ["gateways" "grpcroutes" "httproutes" "ingresses" "ingressroutes" "ingressroutetcps" "ingressrouteudps" "listenersets" "middlewares" "tlsoptions" "tlsroutes" "tlsstores" "traefikservices"];
         bound = [[["Deny"] {"clan.lol/ingress-front" = "allow";}]];
       };
       secretVars = [["ingress-side-cluster-dns"] [] []];

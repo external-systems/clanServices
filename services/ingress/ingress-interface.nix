@@ -40,7 +40,12 @@ in {
       default = null;
       description = "The kube instance this instance reads. Null: none.";
     };
-    namespaces = strings "The namespaces of the cluster the instance reads.";
+    scope = mkOption {
+      type = types.enum ["namespaces" "cluster"];
+      default = "namespaces";
+      description = "What it reads of the cluster: the named namespaces, or every one, with Secrets of the named ones only.";
+    };
+    namespaces = strings "The namespaces of the cluster the instance reads Secrets in; with the scope `namespaces` also everything else.";
     gateway = {
       enable = mkOption {
         type = types.bool;
@@ -56,6 +61,11 @@ in {
         type = types.port;
         default = 0;
         description = "The instance's own port behind the public port 80.";
+      };
+      httpsPort = mkOption {
+        type = types.port;
+        default = 0;
+        description = "The instance's own port behind the public port 443.";
       };
       annotations = mkOption {
         type = types.attrsOf types.str;

@@ -300,6 +300,10 @@
     hostname = "*.k8s.example.com";
     secret = "wild-tls";
   };
+  whole = {
+    kind = "cluster";
+    namespaces = ["web"];
+  };
   clustered = settings:
     base
     // {
@@ -990,16 +994,18 @@ in {
     expr = let
       found = builtins.head (exported "ingress" (mkEvaled (clustered {})) "gate");
     in {
-      inherit (found) cluster namespaces gateway providers sites;
+      inherit (found) cluster scope namespaces gateway providers sites;
       wild = lib.elem "*.k8s.example.com" found.hostnames;
     };
     expected = {
       cluster = "prod";
+      scope = "namespaces";
       namespaces = ["web"];
       gateway = {
         enable = true;
         namespace = "web";
         httpPort = 18000;
+        httpsPort = 18443;
         annotations = {};
         listeners.wild =
           wild
@@ -1032,6 +1038,59 @@ in {
     expected = [false false];
   };
   test_scopeWithoutCluster = fires "`scope.namespaces` is set without a `cluster`" (base // {front = front {scope.namespaces = ["web"];} ["gate"];});
+  test_scopeKindWithoutCluster = fires "`scope.kind` is set without a `cluster`" (base // {front = front {scope.kind = "cluster";} ["gate"];});
+  test_wholeCluster = clean (clustered {scope = whole;});
+  test_wholeClusterNoNamespace = fires "would read no certificate" (clustered {
+    scope = {
+      kind = "cluster";
+      namespaces = [];
+    };
+    gateway.listeners = {};
+  });
+  test_wholeClusterIngress = fires "would need every Secret" (clustered {
+    scope = whole;
+    providers.ingress.enable = true;
+  });
+  # The cluster's side: no right to Secrets outside the named namespaces,
+  # and which admission policies leave a namespace out (§6.6)
+  test_clusterObjects = {
+    expr = let
+      kube = import ../../../lib/kube-cluster/ingress.nix {inherit lib;};
+      of = settings: let
+        objects = kube.objects {
+          instances = kube.resolve {
+            inherit clanLib;
+            inherit ((mkEvaled (clustered settings)).config) exports;
+            clusterName = "prod";
+          };
+          labels = {};
+        };
+        kind = name: builtins.filter (o: o.kind == name) objects;
+        reading = map (o: o.metadata.name) (builtins.filter (o: lib.any (r: lib.elem "secrets" r.resources) o.rules) (kind "ClusterRole"));
+      in {
+        everywhere = builtins.filter (o: lib.elem o.roleRef.name reading) (kind "ClusterRoleBinding");
+        inNamed = map (o: o.metadata.namespace) (builtins.filter (o: lib.elem o.roleRef.name reading) (kind "RoleBinding"));
+        listeners = (builtins.head (kind "Gateway")).spec ? allowedListeners;
+        byLabel = map (o: lib.removePrefix "clan-ingress-front-" o.metadata.name) (builtins.filter (o: o.spec ? matchResources) (kind "ValidatingAdmissionPolicyBinding"));
+      };
+    in {
+      named = removeAttrs (of {}) ["byLabel"];
+      whole = of {scope = whole;};
+    };
+    expected = {
+      named = {
+        everywhere = [];
+        inNamed = ["web"];
+        listeners = false;
+      };
+      whole = {
+        everywhere = [];
+        inNamed = ["web"];
+        listeners = true;
+        byLabel = ["tlsoptions" "tlsstores"];
+      };
+    };
+  };
   test_clusterUnknown = fires "no kube service instance is named 'other'" (clustered {cluster = "other";});
   test_clusterNoNamespace = fires "`scope.namespaces` is empty" (clustered {
     scope.namespaces = [];

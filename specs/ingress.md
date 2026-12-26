@@ -354,9 +354,9 @@ which a machine may override.
 - `addresses` left empty on a machine that may hold a floating address
   (D224).
 - An entry machine that is a cluster node, where §11 item 9 says so.
-- `scope.kind = "cluster"` with an empty `scope.namespaces` is a
-  warning, not an error: the instance then serves no certificate from
-  the cluster.
+- `scope.kind = "cluster"` with an empty `scope.namespaces`: no
+  certificate could be read, and an empty list means every Secret to
+  Traefik. Also with `providers.ingress.enable` (§6.2).
 
 ## 5. Addresses
 
@@ -609,13 +609,28 @@ for the instance" is built from named namespaces:
 - **Built** for `namespaces` (`ingress-entry`, IE08 to IE10, IE12): the
   token reads its namespaces and writes nothing. It may not `get` one
   Secret, only list them. A namespace `kube-*` is an evaluation error.
-- `scope.kind = "cluster"` is not built. Traefik 3.8.3 lists Secrets
-  in every namespace it watches, and waits for that list; without a
-  namespace it watches all of them (its Gateway provider's source,
-  2026-12-25). Round 2 synced because its token could list every Secret
-  (above). So Traefik as it is needs either that right or a fixed list of
-  namespaces. Settled by a patch in external-systems/pkgs, the setting
-  `secretNamespaces` (D222).
+- **Built** for `cluster` (`ingress-gitops`). Traefik 3.8.3 lists
+  Secrets in every namespace it watches and waits for that list, so as
+  it is it needs the right to all of them. The Traefik of
+  external-systems/pkgs has one setting more, `secretNamespaces`
+  (D222): routes from everywhere, Secrets from `scope.namespaces`. The
+  Ingress provider has no such setting: with this scope it is an
+  evaluation error.
+
+**What GitOps does alone with `scope.kind = "cluster"`** (D221), with no
+deploy and in one run of Traefik (IO01 to IO04, IO10, IO12):
+
+| Wanted | Written in the cluster |
+| --- | --- |
+| a namespace joins | its label `clan.lol/ingress-<instance>=allow`. It opens its pods to the entry machines and lets its routes attach. The next request without the label finds neither (IO11) |
+| a new domain | a ListenerSet with the instance's Gateway as its parent, in a namespace that joined. Its listeners name the instance's own ports (`portBase` + 443 for HTTPS), and its routes come from its own namespace or from those with the label |
+| its certificate | a Secret in one of `scope.namespaces`. A ListenerSet of another namespace names it with a ReferenceGrant there. A Secret elsewhere is never read, and harms no other site (IO05) |
+| a route | an HTTPRoute with the ListenerSet as its parent, or an IngressRoute with `tls: {}`, which takes the certificate by its name |
+
+With mutual TLS the listeners of a ListenerSet ask for the client's
+certificate too: it is a setting of the Gateway (Traefik's source; not
+in a VM test).
+
 - The rules Traefik's own manifests ask for are in §13. They include
   `update` on the status of Gateways and routes, and nothing else that
   writes.
@@ -871,6 +886,20 @@ of another provider. The entry machine has sites of its own, so (D198):
   from the export, so **a new host site needs a deploy of the cluster's
   servers too**. Until then its priority protects it, and a TCP route
   for that name is not refused.
+- With `scope.kind = "cluster"` Traefik reads the objects of every
+  namespace, whether it joined or not. So there the policies are bound
+  to all of them, and an object of the instance's class in a namespace
+  without the label is refused (IO09: 12 hostile objects refused, 4
+  ordinary ones taken). Routes of somebody else's Gateway and objects of
+  another class pass. A TraefikService that names Traefik's own API is
+  refused everywhere: written before its namespace joins, it would be
+  there afterwards.
+- A ListenerSet may not name a host site, pass a name through that
+  covers one, use a port of the entry machine's, or take routes from
+  every namespace.
+- Not kept: an IngressRoute stays in Traefik when its namespace loses
+  the label. Its pods are shut, so it answers with an error, and its
+  hostname is taken until the object is gone.
 - The priority holds without the rules (IE25).
 - Not kept: an EndpointSlice written by hand may hold any address, and
   Traefik connects to it. Kubernetes refuses loopback and link-local

@@ -7,8 +7,8 @@ design: `specs/ingress.md` (D182 to D228).
 **In development.** Host services work, with no cluster (step 3 of the
 build plan, `specs/ingress.md` §15), also several instances on one
 machine, CrowdSec, TCP and UDP, and the Gateway API,
-IngressRoute and Ingress objects of one k3s cluster. A scope of the
-whole cluster and rke2 are later steps.
+IngressRoute and Ingress objects of one k3s cluster, by namespace or
+of the whole cluster. rke2 is a later step.
 
 ## Roles
 
@@ -48,6 +48,56 @@ inventory.instances.front = {
 Traefik is not on the containers' network: a container publishes its
 port on loopback, or, on another machine, on the address its `site` or
 fabric gives it.
+
+## New domains from GitOps
+
+With `scope.kind = "cluster"` the cluster's side adds domains,
+namespaces and routes with no deploy:
+
+```nix
+roles.entry.machines.gate.settings = {
+  cluster = "prod";
+  scope = {
+    kind = "cluster";
+    namespaces = ["certs"]; # the only ones whose Secrets are read
+  };
+};
+```
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  labels: {clan.lol/ingress-front: allow} # joins the instance `front`
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata: {name: shop, namespace: certs}
+spec:
+  parentRef: {name: ingress-front, namespace: certs}
+  listeners:
+    - name: tls
+      port: 18443 # `portBase` + 443: the instance's own port behind 443
+      protocol: HTTPS
+      hostname: "*.shop.example.com"
+      tls: {certificateRefs: [{name: shop-tls}]}
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector: {matchLabels: {clan.lol/ingress-front: allow}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: shop, namespace: shop}
+spec:
+  parentRefs: [{kind: ListenerSet, name: shop, namespace: certs}]
+  hostnames: [www.shop.example.com]
+  rules: [{backendRefs: [{name: web, port: 80}]}]
+```
+
+Admission rules refuse what is the entry machine's, and objects of the
+instance in a namespace without the label (`specs/ingress.md` §6.6).
 
 ## The network to a backend
 

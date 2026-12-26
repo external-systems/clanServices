@@ -46,7 +46,7 @@ in rec {
     in {
       inherit name machines;
       # the same on every entry machine: instance settings
-      inherit ((builtins.head found).ingress) namespaces gateway providers dnsTokenSecret clientCa;
+      inherit ((builtins.head found).ingress) scope namespaces gateway providers dnsTokenSecret clientCa;
       # what the entry machines serve themselves, on any of them
       sites = let
         of = pick: map (e: pick e.ingress.sites) found;
@@ -197,6 +197,49 @@ in rec {
         selector.matchLabels.${identity.label instance.name} = "allow";
       };
       inherit (instance) providers;
+      wholeCluster = instance.scope == "cluster";
+      core = resources: {
+        apiGroups = [""];
+        inherit resources;
+        verbs = watch;
+      };
+      # everything it reads beside Secrets, and the status it writes
+      reads =
+        [
+          (core ["services" "configmaps"])
+          {
+            apiGroups = ["discovery.k8s.io"];
+            resources = ["endpointslices"];
+            verbs = watch;
+          }
+          {
+            apiGroups = [api];
+            resources = gatewayKinds ++ ["referencegrants"];
+            verbs = watch;
+          }
+          {
+            apiGroups = [api];
+            resources = map (kind: "${kind}/status") gatewayKinds;
+            verbs = ["update"];
+          }
+        ]
+        ++ lib.optional providers.crd {
+          apiGroups = ["traefik.io"];
+          resources = traefikKinds;
+          verbs = watch;
+        }
+        ++ lib.optionals providers.ingress [
+          {
+            apiGroups = ["networking.k8s.io"];
+            resources = ["ingresses"];
+            verbs = watch;
+          }
+          {
+            apiGroups = ["networking.k8s.io"];
+            resources = ["ingresses/status"];
+            verbs = ["update"];
+          }
+        ];
       classes = lib.optionals providers.ingress [
         {
           apiGroups = ["networking.k8s.io"];
@@ -224,6 +267,7 @@ in rec {
       instance.namespaces
       ++ [
         (role name (classes
+          ++ lib.optionals wholeCluster reads
           ++ [
             {
               apiGroups = [""];
@@ -249,46 +293,9 @@ in rec {
           roleRef = roleRef name;
           inherit subjects;
         }
-        # bound in the instance's namespaces only
-        (role "${name}-namespace" ([
-            {
-              apiGroups = [""];
-              resources = ["services" "secrets" "configmaps"];
-              verbs = watch;
-            }
-            {
-              apiGroups = ["discovery.k8s.io"];
-              resources = ["endpointslices"];
-              verbs = watch;
-            }
-            {
-              apiGroups = [api];
-              resources = gatewayKinds ++ ["referencegrants"];
-              verbs = watch;
-            }
-            {
-              apiGroups = [api];
-              resources = map (kind: "${kind}/status") gatewayKinds;
-              verbs = ["update"];
-            }
-          ]
-          ++ lib.optional providers.crd {
-            apiGroups = ["traefik.io"];
-            resources = traefikKinds;
-            verbs = watch;
-          }
-          ++ lib.optionals providers.ingress [
-            {
-              apiGroups = ["networking.k8s.io"];
-              resources = ["ingresses"];
-              verbs = watch;
-            }
-            {
-              apiGroups = ["networking.k8s.io"];
-              resources = ["ingresses/status"];
-              verbs = ["update"];
-            }
-          ]))
+        # Bound in the instance's namespaces only: Secrets always, with
+        # the scope `namespaces` everything.
+        (role "${name}-namespace" ([(core ["secrets"])] ++ lib.optionals (!wholeCluster) reads))
       ]
       ++ map (namespace: {
         apiVersion = "${rbac}/v1";
@@ -355,6 +362,11 @@ in rec {
           }
           // {
             gatewayClassName = class;
+          }
+          # New domains from GitOps: a ListenerSet of a namespace that
+          # carries the label (D221)
+          // lib.optionalAttrs wholeCluster {allowedListeners.namespaces = fromScope;}
+          // {
             # A listener names the instance's own port: Traefik finds the
             # entry point by it, and nftables maps the public one to it.
             listeners =
