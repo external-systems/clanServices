@@ -592,9 +592,10 @@ for the instance" is built from named namespaces:
     of the table above);
   - a `cluster` instance must be able to list Secrets where its
     Gateways live, or the provider does not sync.
-- Round 2: a `cluster` instance whose Secret reading was bound to
-  named namespaces synced and served. Not recorded: a route attached
-  from a namespace outside them *(to prove: `ingress-entry`)*.
+- Round 2 said that a `cluster` instance whose Secret reading was bound
+  to named namespaces synced. **Wrong, corrected 2026-12-26**: its token
+  also had a cluster-wide binding for Secrets, and `kubectl auth can-i
+  list secrets -A` answers yes for it.
 - Round 2, with the real tokens from an entry machine:
 
 | Token | Allowed (200) | Refused (403) |
@@ -609,7 +610,10 @@ for the instance" is built from named namespaces:
 - `scope.kind = "cluster"` is not built. Traefik 3.8.3 lists Secrets
   in every namespace it watches, and waits for that list; without a
   namespace it watches all of them (its Gateway provider's source,
-  2026-12-25). So how round 2 synced is to be found first.
+  2026-12-25). Round 2 synced because its token could list every Secret
+  (above). So Traefik as it is needs either that right or a fixed list of
+  namespaces. Settled by a patch in external-systems/pkgs, the setting
+  `secretNamespaces` (D222).
 - The rules Traefik's own manifests ask for are in §13. They include
   `update` on the status of Gateways and routes, and nothing else that
   writes.
@@ -1627,9 +1631,9 @@ For the owner:
 
 Not known until a probe or a suite says:
 
-4. Whether a route attaches from a namespace outside those whose
-   Secrets a `cluster` instance reads (§6.2). The instance itself
-   worked in round 2.
+4. Settled: a route attaches from a namespace outside those whose
+   Secrets a `cluster` instance reads, with the patched Traefik (§6.2,
+   D222).
 5. What the firewall bouncer does while the shared Local API is away
    (§9). The plugin keeps its bans (§12.5).
 6. The whole external-dns chain with an external Traefik (§5.4): read
@@ -1675,7 +1679,7 @@ Raised by D208 to D212:
     instance (§3.3, D215).
 25. Whether Traefik leaves an upgraded connection alone that is quiet
     for an hour (§7.5, §7.6).
-26. What lock `floating-ip` uses where no cluster exists (§5.3).
+26. Settled: none; `floating-ip` needs a cluster (D216).
 
 ## 15. Build plan
 
