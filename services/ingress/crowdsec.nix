@@ -22,6 +22,10 @@
   clientAddresses,
   # the instances with an access log here; none: the Local API only
   logs,
+  # the instances here when all of them are cold standbys, else []: the
+  # engine then runs while one of them serves (D217); the bans and the
+  # bouncer always do (D225)
+  restingFor ? [],
   # addresses and networks that are never banned
   never,
   rulesFor,
@@ -49,8 +53,9 @@
   rules = rulesFor pkgs.stdenv.hostPlatform.system;
   secrets = name: "ingress-crowdsec-${name}";
   # The machines whose credentials this one holds: its own, and with the
-  # Local API every client's.
-  known = lib.unique (lib.optional engine machine ++ clients);
+  # Local API every client's. Its own is `ingress-cscli`'s login too, on
+  # a machine that has the Local API and no engine.
+  known = lib.unique ([machine] ++ clients);
 
   # What reads decisions at this Local API: a firewall bouncer per
   # machine, a plugin per instance.
@@ -322,7 +327,8 @@ in {
   systemd.services = {
     ingress-crowdsec = {
       description = "CrowdSec for the ingress instances of this machine";
-      wantedBy = ["multi-user.target"];
+      wantedBy = lib.optional (restingFor == []) "multi-user.target";
+      unitConfig.ConditionPathExists = lib.mkIf (restingFor != []) (map (instance: "|/run/ingress-serve/${instance}") restingFor);
       wants = ["network-online.target"];
       after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs;
       path = [pkgs.crowdsec pkgs.jq];
@@ -334,7 +340,7 @@ in {
           find ${state}/data -maxdepth 1 -type l -delete
           ln -sfn ${rules}/data/* ${state}/data/
         ''
-        + lib.optionalString engine ''
+        + ''
           printf '{"url":"%s","login":"%s","password":"%s"}\n' '${url}' '${machine}' "$(cat "$CREDENTIALS_DIRECTORY/${machine}-engine-password")" > /run/${user}/credentials.yaml
         ''
         + lib.optionalString here ''
@@ -342,12 +348,12 @@ in {
           # machine that left it loses its login.
           cscli() { command cscli -c ${settings} "$@"; }
           for name in $(cscli machines list -o json | jq -r '.[].machineId'); do
-            case " ${lib.concatStringsSep " " clients} " in
+            case " ${lib.concatStringsSep " " known} " in
               *" $name "*) ;;
               *) cscli machines delete "$name" ;;
             esac
           done
-          for name in ${lib.escapeShellArgs clients}; do
+          for name in ${lib.escapeShellArgs known}; do
             cscli machines add "$name" --force --password "$(cat "$CREDENTIALS_DIRECTORY/$name-engine-password")" --file /dev/null
           done
           # A bouncer keeps its place in the stream of decisions, so it is

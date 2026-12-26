@@ -441,7 +441,21 @@ it moves, as one unit between the entry machines (D189):
 | Health of a candidate: its Traefik answers on loopback (`ping`), and its bouncer runs | a hook like the site's (`specs/floating-ip.md` §10), from `ingress` |
 | A candidate that is no cluster node has no kubelet identity for the lock | It gets a lock identity of its own: a static token as in §6.3, allowed that one object. The lock stays in the cluster (D197, Q9) |
 
-- Every entry machine serves all the time (D202). A floating
+- A **cold standby** (`standby = true` on a machine, D217) runs nothing
+  of the instance but the bans, until `ingress-<instance>-serve.service`
+  starts there. That unit takes the written `addresses` on the loopback
+  interface, starts Traefik, the API front and CrowdSec's engine, and
+  loads the redirects once Traefik is ready. Stopped, it undoes all of
+  it. Whatever moves the addresses starts and stops it.
+  - At rest no redirect is loaded: the machine's own requests to the
+    address go to the machine that serves (`ingress-standby`, IS03).
+  - A client's first packets are dropped until Traefik is ready, and it
+    tries again: nobody is refused (IS06). First answer after 1.1 s in
+    the VM suite.
+  - A unit whose secret changed is started by NixOS. At rest its start
+    does nothing (IS02).
+  - A reboot is a rest: the mark is in `/run`.
+- Every other entry machine serves all the time (D202). A floating
   address reaches one of them: its holder. A `node` address reaches
   its own machine. So an instance on `node` addresses is served by
   all its machines at once, and an instance on floating addresses by
@@ -1426,7 +1440,7 @@ provider token unless it is a `floating-ip` candidate.
 | 6 | The bouncer's sets are empty after a firewall reload | Closed for a reload: the bans' table is loaded by a unit of its own (§9). When the bouncer itself restarts, the gap of a few seconds fails **open** for bans only. Failing closed would drop every site at every deploy. `sources` and the guards never fail open: they are static rules under the verifier |
 | 7 | Traefik is on the path of everything of its instance: one bad dynamic object or file can break all its sites | Narrowed by instances: a tenant's instance breaks the tenant only. Files are checked at build time. Traefik keeps its last valid configuration when a provider hands it a bad one *(not verified)*. A cluster-scoped instance stays one blast radius: who may write a Gateway of its class is admission's, by namespace (D198) |
 | 8 | IPv4 scarcity: two instances cannot share a port on one IPv4 address | Left, stated: an IPv4 address per instance that needs 443 on IPv4, or the instance is IPv6-only (behind a CDN that speaks IPv4 to clients: §3.1), or the sites share one instance |
-| 9 | An entry machine that is also a cluster node: its public link is a Cilium device there (the entry kind `local`), and Cilium answers LoadBalancer addresses and NodePorts ahead of any socket and of nftables | Narrowed by a rule: an address of an instance is in no LB-IPAM pool of the cluster (an evaluation error), and NodePort Services and pod host ports are refused already (`specs/kube.md` §11.3). With the entry kind `ecmp` the uplink is steered into the edge VRF: `ingress` and `edge` on one uplink is an evaluation error until a suite shows it. *(to prove: `ingress-entry-node`)* |
+| 9 | An entry machine that is also a cluster node: its public link is a Cilium device there, and Cilium answers LoadBalancer addresses and NodePorts ahead of any socket and of nftables | Closed by a rule: an address of an instance is in no LB-IPAM pool of the cluster (an evaluation error), and NodePort Services and pod host ports are refused already (`specs/kube.md` §11.3). Shown on a k3s server without `edge` (`ingress-standby`, IS07, IS08, IS13). The pod gate does not hold there: a node reaches every pod, with or without an instance. Not tested: `edge` on the same uplink |
 | 10 | STUN and every protocol that reports the client's address break behind a proxy (§7.5) | Closed by a rule: such a port is not fronted; it stays on the backend's own address or takes the bypass path |
 | 11 | A banned client behind a CDN cannot be dropped in nftables (§9) | Closed by a rule (D194): the ban acts in Traefik, through the pinned plugin. Left: the banned client's requests still reach Traefik and cost a TLS session each *(to prove: `ingress-crowdsec`)* |
 | 12 | Mutual TLS of a Gateway is the Gateway author's to ask for (§6.4) | Narrowed twice: `sources` in nftables always holds, and the rendered Gateway always has it (§6.5), and admission refuses another one without it (D198). Round 2 showed both locks by hand, without admission (§12.3) *(to prove: `ingress-mtls`)* |
@@ -1438,6 +1452,22 @@ provider token unless it is a `floating-ip` candidate.
 Also true, and not a hole of this design: the hop from Traefik to a
 pod is plain HTTP on the provider's private network unless the pod
 serves TLS.
+
+### 11.1 The host's own firewall (D228)
+
+On every entry machine and standby, in a table ahead of NixOS's own:
+
+- mDNS (UDP 5353) from outside is dropped, whatever opened it. Outside
+  is every sender that is not on a private network.
+- `hostFirewall.sshSources`: SSH from these and from private networks
+  only. Null leaves SSH to the machine's own firewall.
+- 80 and 443 are open at the instance's `addresses` only (§5.2).
+- `limits.connections` (off): new connections per client and second to
+  the instance's public ports. An IPv6 client is its /64;
+  `trustedProxies` are not counted.
+
+A provider's firewall in front stays worth having: it also holds while
+the machine boots.
 
 ## 12. Comparison and evidence
 
@@ -1757,7 +1787,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 10 | **Built.** Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a Gateway without `spec.tls.frontend` refused; the pinned range sets (`ingress-mtls`). `trustedProxies`, forged headers, bans in Traefik (`ingress-cdn`) | `ingress-mtls`, `ingress-cdn` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Built.** Several clusters: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
 | 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
-| 13 | An entry machine that is a cluster node (hole 9) | `ingress-entry-node` | |
+| 13 | An entry machine that is a cluster node (hole 9), as a cold standby (D217). **Built** | `ingress-standby` | The provider's own routing of the address |
 | 14 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |
 | 15 | rke2 twins; the kind `lan` | `rke2-ingress-entry` and on | |
 

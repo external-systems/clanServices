@@ -124,6 +124,11 @@
       "D226" = ["WM01" "WM02" "WM03" "WM04" "WM05" "WM07"];
       "D227" = ["WM08"];
     };
+    "services/ingress/tests/vm/standby.nix" = {
+      "D217" = ["IS01" "IS02" "IS03" "IS05" "IS06" "IS07" "IS12" "IS13" "IS14"];
+      "D225" = ["IS04"];
+      "D228" = ["IS08" "IS09" "IS10" "IS11"];
+    };
     "services/ingress/tests/vm/networks.nix" = {
       "D218" = ["IW03"];
       "D223" = ["IW01" "IW02" "IW04" "IW05"];

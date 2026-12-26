@@ -30,6 +30,7 @@
 }: let
   inherit (lib) mkOption types;
   ip = import ../../lib/ip.nix {inherit lib;};
+  cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   isV6 = lib.hasInfix ":";
   plain = address: builtins.head (lib.splitString "/" address);
   # one spelling per address, so two spellings compare equal
@@ -124,6 +125,17 @@ in {
             else "IPv6"
           } addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it.";
         });
+      standby = mkOption {
+        type = types.bool;
+        default = false;
+        description = "This machine is a cold standby (D217): nothing of the instance runs here until `ingress-<instance>-serve.service` starts, which also takes the instance's written `addresses`. CrowdSec's bans are kept all the time (D225). `floating-ip` starts and stops it.";
+      };
+      hostFirewall.sshSources = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        example = ["203.0.113.7" "2001:db8:a::/48"];
+        description = "Who may open SSH to this machine beside private networks: addresses and networks. Everybody else is dropped, whatever else opens the port. Null: left to the machine's own firewall. The lists of a machine's instances are added up. A wrong list locks you out.";
+      };
       entryPoints = mkOption {
         type = types.attrsOf (types.submodule {
           options = {
@@ -480,6 +492,26 @@ in {
           };
           description = "What one client may ask of all HTTP sites of the instance together; more is answered with 429. A client is an IPv4 address or an IPv6 /64, the packet's source. Null: no limit. Passthrough and layer 4 are not counted.";
         };
+        connections = mkOption {
+          type = types.nullOr (types.submodule {
+            options = {
+              perSecond = mkOption {
+                type = types.ints.positive;
+                description = "New connections a second, over time.";
+              };
+              burst = mkOption {
+                type = types.ints.positive;
+                description = "New connections at once, before `perSecond` counts.";
+              };
+            };
+          });
+          default = null;
+          example = {
+            perSecond = 50;
+            burst = 200;
+          };
+          description = "How many connections one client may open to the instance's public ports, in the firewall; more are dropped. A client is an IPv4 address or an IPv6 /64; `trustedProxies` are not counted. Null: no limit. Many people can share one IPv4 address.";
+        };
         timeouts = {
           read = mkOption {
             type = types.ints.unsigned;
@@ -539,6 +571,8 @@ in {
         ipv6 = map (resolve true) settings.addresses.ipv6;
       };
       written = settings.addresses.ipv4 ++ settings.addresses.ipv6;
+      cold = settings.standby;
+      standbys = builtins.filter (name: roles.entry.machines.${name}.settings.standby) entries;
       # behind another instance it needs no address of its own
       inner = settings.behind.instance != null;
       wide = written == [] && !inner;
@@ -615,6 +649,12 @@ in {
         flake = directory;
         default = "";
       };
+      onNode = clusterFacts != null && clusterFacts.members ? ${machine.name};
+      poolBlocks = lib.concatMap (pool: pool.blocks) (builtins.attrValues (clusterFacts.pools or {}));
+      hostPrefix = a:
+        if isV6 a
+        then "${a}/128"
+        else "${a}/32";
       wholeCluster = settings.scope.kind == "cluster";
       gatewayNamespace =
         if settings.gateway.namespace != null
@@ -747,6 +787,15 @@ in {
             )))
           settings.entryPoints)
         ++ map (l: "two entry points listen on ${l}") (duplicates (lib.concatMap listens (builtins.attrValues publicPorts)))
+        # --- standbys
+        ++ lib.optionals cold (
+          lib.optional (!lib.any (a: a != "node") written) "`standby` needs written `addresses`: they are what it takes over"
+          ++ lib.optional inner "`standby` is set, and '${settings.behind.instance}' in front of it serves: make that one the standby"
+          ++ lib.optional (settings.crowdsec.enable && lapi == machine.name) "`standby` with CrowdSec's Local API on this machine, which rests with it: name another machine in `crowdsec.localApi`"
+          ++ lib.optional (builtins.length standbys == builtins.length entries) "every entry machine of the instance is a `standby`: none serves"
+        )
+        ++ lib.optional (standbys != [] && ordered != []) "${quoted standbys} are cold standbys and could never renew a certificate from `acme` (${quoted ordered}): use the source \"var\", or cert-manager in the cluster (D220)"
+        ++ map (s: "`hostFirewall.sshSources`: '${s}' is no address and no network") (lib.optionals (settings.hostFirewall.sshSources != null) (builtins.filter (s: isSet s || !isSource s) settings.hostFirewall.sshSources))
         # --- who may come in
         ++ map (s:
           if isSet s
@@ -782,7 +831,8 @@ in {
         ++ lib.optionals hasCluster (
           lib.optional (clusterFacts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
           ++ lib.optional (clusterFacts != null && apiServers == []) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
-          ++ lib.optional (clusterFacts != null && clusterFacts.members ? ${machine.name}) "it is a node of the cluster '${settings.cluster}': an entry machine on a cluster node is a later step (specs/ingress.md §11, hole 9)"
+          # Cilium answers an address of a pool ahead of nftables
+          ++ map (a: "the address '${a}' is in a load balancer pool of the cluster '${settings.cluster}', which this machine is a node of: Cilium would answer it, not Traefik") (lib.optionals onNode (builtins.filter (a: lib.any (block: cidr.overlap (hostPrefix a) block) poolBlocks) (lib.concatMap canonicalOf (lib.unique written))))
           ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of a `site` on the cluster's network"
           ++ lib.optional (settings.scope.namespaces == []) "`scope.namespaces` is empty: the instance would read ${
             if wholeCluster
@@ -819,7 +869,7 @@ in {
           ++ lib.optionals (settings.acme.challenge == "tls-alpn" && ordered != []) (
             lib.optional restricted "the issuer checks port 443 from addresses it does not publish, and `sources` keeps them out: use `acme.challenge = \"dns\"`, or the source \"var\""
             ++ lib.optional (wildcards != []) "an issuer gives no wildcard certificate (${quoted wildcards}) over port 443: use `acme.challenge = \"dns\"`, or the source \"var\""
-            ++ lib.optional (builtins.length entries > 1 && (wide || lib.elem "node" written)) "DNS lists ${toString (builtins.length entries)} entry machines, and the issuer's check over port 443 may reach one that did not order: use `acme.challenge = \"dns\"`, or the source \"var\""
+            ++ lib.optional (builtins.length entries > 1) "the instance has ${toString (builtins.length entries)} entry machines, and the issuer's check over port 443 may reach one that did not order: use `acme.challenge = \"dns\"`, or the source \"var\""
           )
           ++ lib.optional (ordered != [] && builtins.length entries > 5) "more than five entry machines each order the same certificate, and Let's Encrypt gives five a week: use the source \"var\""
         )
@@ -952,6 +1002,16 @@ in {
 
       # The public address and port of every entry point, to Traefik's own
       # port. Never loopback: a service there keeps its ports.
+      publicWithQuic =
+        publicPorts
+        // lib.optionalAttrs settings.http3.enable {
+          http3 =
+            publicPorts.websecure
+            // {
+              protocol = "udp";
+              own = "websecure";
+            };
+        };
       redirectsFrom = who:
         lib.concatLists (lib.mapAttrsToList (name: point: let
             to = "${point.protocol} dport ${toString point.port} counter redirect to :${toString ownPorts.${point.own or name}}";
@@ -972,15 +1032,7 @@ in {
             if wide
             then ["${who "ip"}fib daddr type local ip daddr != 127.0.0.0/8 ${to}" "${who "ip6"}fib daddr type local ip6 daddr != ::1 ${to}"]
             else of "ip" false ++ of "ip6" true)
-          (publicPorts
-            // lib.optionalAttrs settings.http3.enable {
-              http3 =
-                publicPorts.websecure
-                // {
-                  protocol = "udp";
-                  own = "websecure";
-                };
-            }));
+          publicWithQuic);
       redirects = redirectsFrom (family:
         lib.optionalString restricted "${family} saddr @sources${
           if family == "ip"
@@ -1004,6 +1056,39 @@ in {
           v6 = true;
         }
       ]);
+      # New connections of one client (an IPv6 client is its /64), ahead
+      # of the redirects. A set that is full limits nobody.
+      connections = settings.limits.connections;
+      limited = connections != null;
+      limitSets = lib.optionals limited (map (family: "set clients${family} { type ipv${family}_addr; size 65536; flags dynamic,timeout; timeout 1m; }") ["4" "6"]);
+      limitChain = lib.optionalString limited ''
+        chain connections {
+          type filter hook prerouting priority mangle; policy accept;
+          ct state != new accept
+          ${lib.concatMapStringsSep "\n  " (range: "ip${lib.optionalString (isV6 range) "6"} saddr ${range} accept") proxies}
+          ${lib.concatStringsSep "\n  " (lib.concatLists (lib.mapAttrsToList (_: point: let
+            ports = "${point.protocol} dport ${toString point.port}";
+            found = lib.unique (lib.concatMap canonicalOf (
+              if point.addresses == null
+              then written
+              else point.addresses
+            ));
+            to = v6: let
+              list = builtins.filter (a: isV6 a == v6) found;
+              family = "ip${lib.optionalString v6 "6"}";
+            in
+              if wide
+              then "fib daddr type local "
+              else if list == []
+              then null
+              else "${family} daddr ${set list} ";
+            over = "limit rate over ${toString connections.perSecond}/second burst ${toString connections.burst} packets } counter drop";
+          in
+            lib.optional (to false != null) "${to false}${ports} update @clients4 { ip saddr ${over}"
+            ++ lib.optional (to true != null) "${to true}${ports} update @clients6 { ip6 saddr & ffff:ffff:ffff:ffff:: ${over}")
+          publicWithQuic))}
+        }
+      '';
     in {
       exports = mkExports {
         ingress = {
@@ -1075,6 +1160,31 @@ in {
         pluginPackage = pluginFor pkgs.stdenv.hostPlatform.system;
         # A var that changes is read at the next start only.
         restarted.restartUnits = ["${unit}.service"];
+        table = ''
+          ${lib.concatStringsSep "\n" (sourceSets ++ limitSets)}
+          ${limitChain}
+          chain from-outside {
+            type nat hook prerouting priority dstnat - 10; policy accept;
+            ${lib.concatStringsSep "\n  " redirects}
+          }
+          # the machine's own requests to its public addresses
+          chain from-here {
+            type nat hook output priority -110; policy accept;
+            ${lib.concatStringsSep "\n  " (redirectsFrom (_: ""))}
+          }
+          chain to-backends {
+            type filter hook output priority filter; policy accept;
+            ${lib.concatStringsSep "\n  " kept}
+          }
+        '';
+        standby = import ./standby.nix {
+          inherit lib pkgs unit table;
+          instance = instanceName;
+          addresses = lib.unique (lib.concatMap canonicalOf (builtins.filter (a: a != "node") written));
+          extra = lib.optional hasCluster "${unit}-api.service";
+          engine = settings.crowdsec.enable;
+        };
+        whenServing = value: lib.mkMerge ([value] ++ lib.optional cold standby.rests);
       in {
         assertions =
           map (problem: {
@@ -1175,24 +1285,10 @@ in {
         networking = {
           nftables = {
             enable = lib.mkDefault true;
-            tables.${unit} = {
+            # a standby loads it when it serves
+            tables.${unit} = lib.mkIf (!cold) {
               family = "inet";
-              content = ''
-                ${lib.concatStringsSep "\n" sourceSets}
-                chain from-outside {
-                  type nat hook prerouting priority dstnat - 10; policy accept;
-                  ${lib.concatStringsSep "\n  " redirects}
-                }
-                # the machine's own requests to its public addresses
-                chain from-here {
-                  type nat hook output priority -110; policy accept;
-                  ${lib.concatStringsSep "\n  " (redirectsFrom (_: ""))}
-                }
-                chain to-backends {
-                  type filter hook output priority filter; policy accept;
-                  ${lib.concatStringsSep "\n  " kept}
-                }
-              '';
+              content = table;
             };
           };
           # Traefik's own ports take redirected packets only.
@@ -1218,7 +1314,7 @@ in {
           missingok = true;
           notifempty = true;
           # Traefik opens its log again
-          postrotate = "${config.systemd.package}/bin/systemctl kill --signal=USR1 --kill-whom=main ${unit}.service";
+          postrotate = "${config.systemd.package}/bin/systemctl kill --signal=USR1 --kill-whom=main ${unit}.service || true";
         };
 
         # Traefik orders a certificate when its configuration changes, and
@@ -1237,194 +1333,197 @@ in {
               RandomizedDelaySec = "1min";
             };
           };
-          services = {
-            "${unit}-api" = lib.mkIf hasCluster (apiFront {
-              inherit pkgs unit;
-              servers = apiServers;
-              port = ownPorts.api;
-              ca = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
-              tokenPath = generators.${identity.generatorName instanceName}.files.token.path;
-            });
+          services = lib.mkMerge [
+            (lib.mkIf cold standby.services)
+            {
+              "${unit}-api" = lib.mkIf hasCluster (whenServing (apiFront {
+                inherit pkgs unit;
+                servers = apiServers;
+                port = ownPorts.api;
+                ca = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
+                tokenPath = generators.${identity.generatorName instanceName}.files.token.path;
+              }));
 
-            "${unit}-acme-retry" = lib.mkIf (ordered != []) {
-              description = "Order the missing certificates of ingress instance ${instanceName} again";
-              path = [pkgs.jq];
-              serviceConfig = {
-                Type = "oneshot";
-                User = unit;
-                Group = "ingress";
-                ReadWritePaths = [stateDir "-/run/${unit}"];
-                CapabilityBoundingSet = "";
-                NoNewPrivileges = true;
-                PrivateDevices = true;
-                PrivateNetwork = true;
-                PrivateTmp = true;
-                ProtectHome = true;
-                ProtectSystem = "strict";
-              };
-              script = ''
-                    pid="$(systemctl show --property MainPID --value ${unit}.service)"
-                    [ "$pid" != 0 ] || exit 0
-                    have="$(jq -r '.acme.Certificates[]?.domain.main' ${stateDir}/acme.json 2>/dev/null || true)"
-                    missing=()
-                    for name in ${lib.escapeShellArgs (lib.unique (map certificateOf ordered))}; do
-                      grep -Fx -- "$name" <<< "$have" >/dev/null || missing+=("$name")
-                    done
-                    count=${stateDir}/retries
-                    if [ "''${#missing[@]}" = 0 ]; then
-                      rm -f "$count"
-                      exit 0
-                    fi
-                    tries="$(cat "$count" 2>/dev/null || echo 0)"
-                    echo $((tries + 1)) > "$count"
-                    every=1
-                [ "$tries" -lt 8 ] || every=8
-                [ "$tries" -lt 96 ] || every=96
-                if [ $((tries % every)) != 0 ]; then
-                      echo "no certificate yet for: ''${missing[*]} (try $tries, waiting)"
-                      exit 0
-                    fi
-                    echo "no certificate yet for: ''${missing[*]}: ordering again"
-                    ${writeRetry}
-                    kill -HUP "$pid"
-              '';
-            };
-
-            ${unit} = {
-              description = "Traefik, ingress instance ${instanceName}";
-              wantedBy = ["multi-user.target"];
-              wants = ["network-online.target"];
-              after = ["network-online.target" "nftables.service"];
-              # A site, a middleware: Traefik reads its files again, and no
-              # connection drops. Anything else restarts it in place
-              # (NixOS' default stops it for the whole activation).
-              reloadTriggers = builtins.attrValues files;
-              stopIfChanged = false;
-              preStart = lib.mkIf (ordered != []) writeRetry;
-              serviceConfig =
-                {
-                  Type = "notify";
+              "${unit}-acme-retry" = lib.mkIf (ordered != []) {
+                description = "Order the missing certificates of ingress instance ${instanceName} again";
+                path = [pkgs.jq];
+                serviceConfig = {
+                  Type = "oneshot";
                   User = unit;
                   Group = "ingress";
-                  UMask = "0027";
-                  ExecStart = "${lib.getExe (traefikFor pkgs.stdenv.hostPlatform.system)} --configFile=${yaml "${unit}.yaml" (traefik.static {
-                    inherit ownPorts stateDir logDir;
-                    inherit (settings) entryPoints acme;
-                    inherit (settings.limits) timeouts;
-                    metrics =
-                      if settings.metrics.enable
-                      then {elsewhere = settings.metrics.sources != [];}
-                      else null;
-                    dashboard = dashboard.enable;
-                    http3 = settings.http3.enable;
-                    configDir = "/etc/ingress/${instanceName}";
-                    first = atEntryPoint;
-                    handedOver = inner;
-                    inherit proxies;
-                    plugin =
-                      if plugin
-                      then pluginPackage.moduleName
-                      else null;
-                    kubernetes = let
-                      access = {
-                        endpoint = "https://127.0.0.1:${toString ownPorts.api}";
-                        token = "/run/credentials/${unit}.service/cluster-token";
-                        certAuthFilePath = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
-                      };
-                      # what it watches, and where it reads Secrets
-                      scope =
-                        if wholeCluster
-                        then {secretNamespaces = settings.scope.namespaces;}
-                        else {inherit (settings.scope) namespaces;};
-                      class = identity.class instanceName;
-                    in
-                      lib.optionalAttrs hasCluster {
-                        kubernetesGateway =
-                          access
-                          // scope
-                          // {
-                            gatewayClass = class;
-                            # Traefik's default lets a route of any namespace
-                            # name `api@internal`, past the dashboard's login,
-                            # and the entry machine's own services.
-                            crossProviderNamespaces = [];
-                          };
-                      }
-                      // lib.optionalAttrs (hasCluster && settings.providers.crd.enable) {
-                        kubernetesCRD =
-                          access
-                          // scope
-                          // {
-                            ingressClass = class;
-                            # no namespace: that name cannot exist
-                            defaultTLSResourcesNamespace = "none.invalid";
-                            disableClusterScopeResources = true;
-                            safeNaming = true;
-                          }
-                          # The instance's middlewares, `<name>@file`
-                          # (D213). It opens its services too: those the
-                          # admission rules refuse (§6.6). Unset is every
-                          # namespace: which ones join is known at run time.
-                          // lib.optionalAttrs (!wholeCluster) {crossProviderNamespaces = settings.scope.namespaces;};
-                      }
-                      // lib.optionalAttrs (hasCluster && settings.providers.ingress.enable) {
-                        kubernetesIngress =
-                          access
-                          // scope
-                          // {
-                            ingressClass = class;
-                            crossProviderNamespaces = settings.scope.namespaces;
-                          };
-                      };
-                  })}";
-                  ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
-                  Restart = "always";
-                  RestartSec = 2;
-                  LimitNOFILE = 1048576;
-                  StateDirectory = unit;
-                  StateDirectoryMode = "0700";
-                  RuntimeDirectory = unit;
-                  LogsDirectory = "ingress/${instanceName}";
-                  LogsDirectoryMode = "0750";
-                  LoadCredential =
-                    lib.concatMap (name: let
-                      inherit (generators.${certificateGenerator name}) files;
-                    in [
-                      "${fileName name}.crt:${files.certificate.path}"
-                      "${fileName name}.key:${files.key.path}"
-                    ])
-                    varCertificates
-                    ++ lib.optional hasCluster "cluster-token:${generators.${identity.generatorName instanceName}.files.token.path}"
-                    ++ lib.optional plugin "crowdsec-key:${generators.${pluginKey}.files.key.path}"
-                    ++ map (name: "${name}:${generators."${unit}-middleware-${name}".files.value.path}") settings.middlewareSecrets
-                    ++ map (name: "login-${name}:${generators.${loginGenerator name}.files.users.path}") (builtins.attrNames logins);
-                  # No capability: every port is above 1024.
+                  ReadWritePaths = [stateDir "-/run/${unit}"];
                   CapabilityBoundingSet = "";
-                  LockPersonality = true;
                   NoNewPrivileges = true;
                   PrivateDevices = true;
+                  PrivateNetwork = true;
                   PrivateTmp = true;
-                  ProtectClock = true;
-                  ProtectControlGroups = true;
                   ProtectHome = true;
-                  ProtectHostname = true;
-                  ProtectKernelLogs = true;
-                  ProtectKernelModules = true;
-                  ProtectKernelTunables = true;
-                  # the arguments of other processes are not its business
-                  ProtectProc = "invisible";
                   ProtectSystem = "strict";
-                  RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK"];
-                  RestrictNamespaces = true;
-                  RestrictRealtime = true;
-                  RestrictSUIDSGID = true;
-                  SystemCallArchitectures = "native";
-                }
-                # Traefik reads a local plugin from its working directory.
-                // lib.optionalAttrs plugin {WorkingDirectory = pluginPackage;}
-                // lib.optionalAttrs dnsToken {EnvironmentFile = generators."${unit}-dns".files.environment.path;};
-            };
-          };
+                };
+                script = ''
+                      pid="$(systemctl show --property MainPID --value ${unit}.service)"
+                      [ "$pid" != 0 ] || exit 0
+                      have="$(jq -r '.acme.Certificates[]?.domain.main' ${stateDir}/acme.json 2>/dev/null || true)"
+                      missing=()
+                      for name in ${lib.escapeShellArgs (lib.unique (map certificateOf ordered))}; do
+                        grep -Fx -- "$name" <<< "$have" >/dev/null || missing+=("$name")
+                      done
+                      count=${stateDir}/retries
+                      if [ "''${#missing[@]}" = 0 ]; then
+                        rm -f "$count"
+                        exit 0
+                      fi
+                      tries="$(cat "$count" 2>/dev/null || echo 0)"
+                      echo $((tries + 1)) > "$count"
+                      every=1
+                  [ "$tries" -lt 8 ] || every=8
+                  [ "$tries" -lt 96 ] || every=96
+                  if [ $((tries % every)) != 0 ]; then
+                        echo "no certificate yet for: ''${missing[*]} (try $tries, waiting)"
+                        exit 0
+                      fi
+                      echo "no certificate yet for: ''${missing[*]}: ordering again"
+                      ${writeRetry}
+                      kill -HUP "$pid"
+                '';
+              };
+
+              ${unit} = whenServing {
+                description = "Traefik, ingress instance ${instanceName}";
+                wantedBy = ["multi-user.target"];
+                wants = ["network-online.target"];
+                after = ["network-online.target" "nftables.service"];
+                # A site, a middleware: Traefik reads its files again, and no
+                # connection drops. Anything else restarts it in place
+                # (NixOS' default stops it for the whole activation).
+                reloadTriggers = builtins.attrValues files;
+                stopIfChanged = false;
+                preStart = lib.mkIf (ordered != []) writeRetry;
+                serviceConfig =
+                  {
+                    Type = "notify";
+                    User = unit;
+                    Group = "ingress";
+                    UMask = "0027";
+                    ExecStart = "${lib.getExe (traefikFor pkgs.stdenv.hostPlatform.system)} --configFile=${yaml "${unit}.yaml" (traefik.static {
+                      inherit ownPorts stateDir logDir;
+                      inherit (settings) entryPoints acme;
+                      inherit (settings.limits) timeouts;
+                      metrics =
+                        if settings.metrics.enable
+                        then {elsewhere = settings.metrics.sources != [];}
+                        else null;
+                      dashboard = dashboard.enable;
+                      http3 = settings.http3.enable;
+                      configDir = "/etc/ingress/${instanceName}";
+                      first = atEntryPoint;
+                      handedOver = inner;
+                      inherit proxies;
+                      plugin =
+                        if plugin
+                        then pluginPackage.moduleName
+                        else null;
+                      kubernetes = let
+                        access = {
+                          endpoint = "https://127.0.0.1:${toString ownPorts.api}";
+                          token = "/run/credentials/${unit}.service/cluster-token";
+                          certAuthFilePath = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
+                        };
+                        # what it watches, and where it reads Secrets
+                        scope =
+                          if wholeCluster
+                          then {secretNamespaces = settings.scope.namespaces;}
+                          else {inherit (settings.scope) namespaces;};
+                        class = identity.class instanceName;
+                      in
+                        lib.optionalAttrs hasCluster {
+                          kubernetesGateway =
+                            access
+                            // scope
+                            // {
+                              gatewayClass = class;
+                              # Traefik's default lets a route of any namespace
+                              # name `api@internal`, past the dashboard's login,
+                              # and the entry machine's own services.
+                              crossProviderNamespaces = [];
+                            };
+                        }
+                        // lib.optionalAttrs (hasCluster && settings.providers.crd.enable) {
+                          kubernetesCRD =
+                            access
+                            // scope
+                            // {
+                              ingressClass = class;
+                              # no namespace: that name cannot exist
+                              defaultTLSResourcesNamespace = "none.invalid";
+                              disableClusterScopeResources = true;
+                              safeNaming = true;
+                            }
+                            # The instance's middlewares, `<name>@file`
+                            # (D213). It opens its services too: those the
+                            # admission rules refuse (§6.6). Unset is every
+                            # namespace: which ones join is known at run time.
+                            // lib.optionalAttrs (!wholeCluster) {crossProviderNamespaces = settings.scope.namespaces;};
+                        }
+                        // lib.optionalAttrs (hasCluster && settings.providers.ingress.enable) {
+                          kubernetesIngress =
+                            access
+                            // scope
+                            // {
+                              ingressClass = class;
+                              crossProviderNamespaces = settings.scope.namespaces;
+                            };
+                        };
+                    })}";
+                    ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+                    Restart = "always";
+                    RestartSec = 2;
+                    LimitNOFILE = 1048576;
+                    StateDirectory = unit;
+                    StateDirectoryMode = "0700";
+                    RuntimeDirectory = unit;
+                    LogsDirectory = "ingress/${instanceName}";
+                    LogsDirectoryMode = "0750";
+                    LoadCredential =
+                      lib.concatMap (name: let
+                        inherit (generators.${certificateGenerator name}) files;
+                      in [
+                        "${fileName name}.crt:${files.certificate.path}"
+                        "${fileName name}.key:${files.key.path}"
+                      ])
+                      varCertificates
+                      ++ lib.optional hasCluster "cluster-token:${generators.${identity.generatorName instanceName}.files.token.path}"
+                      ++ lib.optional plugin "crowdsec-key:${generators.${pluginKey}.files.key.path}"
+                      ++ map (name: "${name}:${generators."${unit}-middleware-${name}".files.value.path}") settings.middlewareSecrets
+                      ++ map (name: "login-${name}:${generators.${loginGenerator name}.files.users.path}") (builtins.attrNames logins);
+                    # No capability: every port is above 1024.
+                    CapabilityBoundingSet = "";
+                    LockPersonality = true;
+                    NoNewPrivileges = true;
+                    PrivateDevices = true;
+                    PrivateTmp = true;
+                    ProtectClock = true;
+                    ProtectControlGroups = true;
+                    ProtectHome = true;
+                    ProtectHostname = true;
+                    ProtectKernelLogs = true;
+                    ProtectKernelModules = true;
+                    ProtectKernelTunables = true;
+                    # the arguments of other processes are not its business
+                    ProtectProc = "invisible";
+                    ProtectSystem = "strict";
+                    RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK"];
+                    RestrictNamespaces = true;
+                    RestrictRealtime = true;
+                    RestrictSUIDSGID = true;
+                    SystemCallArchitectures = "native";
+                  }
+                  # Traefik reads a local plugin from its working directory.
+                  // lib.optionalAttrs plugin {WorkingDirectory = pluginPackage;}
+                  // lib.optionalAttrs dnsToken {EnvironmentFile = generators."${unit}-dns".files.environment.path;};
+              };
+            }
+          ];
         };
       };
     };
@@ -1585,34 +1684,51 @@ in {
           in
             (i.roles.entry.machines or {}) ? ${name} && c.enable && c.remediation == "plugin")
           instances)));
+      sshLists = builtins.filter (l: l != null) (map (i: (settingsOf i).hostFirewall.sshSources) (builtins.attrValues entries));
       strangers = builtins.attrNames (lib.filterAttrs (_: i: let
           named = (settingsOf i).crowdsec.localApi;
         in
           named != null && !lib.any (role: (role.machines or {}) ? ${named}) (builtins.attrValues i.roles))
         entries);
     in {
-      imports = lib.optional (protected || clients != []) (import ./crowdsec.nix {
-        inherit api clients rulesFor pluginGenerator;
-        plugins = plugins (lib.unique (clients ++ [machine.name]));
-        machine = machine.name;
-        apiAddress = transportAddress exports api;
-        clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
-        logs = lib.optionals protected (builtins.attrNames entries);
-        never = lib.unique (map (a:
-          if lib.hasInfix "/" a
-          then a
-          else let
-            c = canonical a;
-          in
-            if c == null
+      imports =
+        lib.optional (entries != {}) ({config, ...}: {
+          networking.nftables.tables.ingress-host = {
+            family = "inet";
+            content = import ./host-firewall.nix {
+              inherit lib;
+              sshSources =
+                if sshLists == []
+                then null
+                else lib.unique (lib.concatLists sshLists);
+              sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
+            };
+          };
+        })
+        ++ lib.optional (protected || clients != []) (import ./crowdsec.nix {
+          inherit api clients rulesFor pluginGenerator;
+          plugins = plugins (lib.unique (clients ++ [machine.name]));
+          machine = machine.name;
+          apiAddress = transportAddress exports api;
+          clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
+          logs = lib.optionals protected (builtins.attrNames entries);
+          # every instance here is a cold standby: so is the engine
+          restingFor = lib.optionals (lib.all (i: (settingsOf i).standby) (builtins.attrValues entries)) (builtins.attrNames entries);
+          never = lib.unique (map (a:
+            if lib.hasInfix "/" a
             then a
-            else c) (
-          lib.concatMap (transportAddresses exports) (lib.unique (entryMachines ++ [api]))
-          ++ lib.concatMap addressesOf (builtins.attrValues entries)
-          ++ lib.concatMap (i: lib.concatMap (m: ranges m.settings.trustedProxies) (builtins.attrValues (i.roles.entry.machines or {}))) (builtins.attrValues instances)
-          ++ lib.concatMap (c: c.never) (lib.concatMap crowdsecOf entryMachines)
-        ));
-      });
+            else let
+              c = canonical a;
+            in
+              if c == null
+              then a
+              else c) (
+            lib.concatMap (transportAddresses exports) (lib.unique (entryMachines ++ [api]))
+            ++ lib.concatMap addressesOf (builtins.attrValues entries)
+            ++ lib.concatMap (i: lib.concatMap (m: ranges m.settings.trustedProxies) (builtins.attrValues (i.roles.entry.machines or {}))) (builtins.attrValues instances)
+            ++ lib.concatMap (c: c.never) (lib.concatMap crowdsecOf entryMachines)
+          ));
+        });
       assertions =
         [
           {

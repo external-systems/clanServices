@@ -1017,7 +1017,9 @@
       };
       guardPolicies = kube.render.mkGuardPolicies {
         inherit manifestLabels offLimits;
-        ingressEntries = kube.ingress.gateEntries ingresses;
+        # a node is no outsider: Cilium matches it by its identity, never
+        # by an address (specs/ingress.md §11, hole 9)
+        ingressEntries = builtins.filter (entry: !(allMembers ? ${entry.machine})) (kube.ingress.gateEntries ingresses);
         # D132: the pods of the linked sites' clusters (the mesh peers)
         # reach a pod as the cluster's own do; their machines do not
         adminSources = adminSources ++ siteRemote.pods;

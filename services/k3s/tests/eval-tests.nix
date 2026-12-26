@@ -16,6 +16,7 @@
       "beta"
       "gamma"
       "delta"
+      "epsilon"
     ]
     (_: {
       nixpkgs.hostPlatform = "x86_64-linux";
@@ -2589,7 +2590,8 @@ in {
   };
 
   # specs/ingress.md §10.2: two instances read the cluster. `front` is on
-  # beta and gamma, `side` on gamma alone.
+  # delta and epsilon, `side` on epsilon, and on gamma, a node: Cilium
+  # knows a node by its identity, so it gets no rule by address.
   test_ingressInstances = let
     entry = namespace: machines: {
       module.name = "fake-ingress";
@@ -2602,8 +2604,20 @@ in {
     evaluated =
       (mkEvaled (lib.recursiveUpdate transportInventory {
         instances = {
-          front = entry "web" ["beta" "gamma"];
-          side = lib.recursiveUpdate (entry "tenant" ["gamma"]) {roles.entry.settings.ingress = true;};
+          mesh.roles.node.machines = {
+            delta.settings = {
+              ipv4 = "10.42.0.4";
+              ipv6 = "fd10:42::4";
+              asn = 4258224175;
+            };
+            epsilon.settings = {
+              ipv4 = "10.42.0.5";
+              ipv6 = "fd10:42::5";
+              asn = 4258224176;
+            };
+          };
+          front = entry "web" ["delta" "epsilon"];
+          side = lib.recursiveUpdate (entry "tenant" ["epsilon" "gamma"]) {roles.entry.settings.ingress = true;};
         };
       })).config.nixosConfigurations;
     alpha = evaluated.alpha.config;
@@ -2619,9 +2633,10 @@ in {
     expr = {
       # the entry machine of two instances opens the pods of both
       gate = {
-        beta = keysOf "clan-ingress-beta";
-        gamma = keysOf "clan-ingress-gamma";
-        gammaAddresses = denied "clan-ingress-gamma";
+        delta = keysOf "clan-ingress-delta";
+        epsilon = keysOf "clan-ingress-epsilon";
+        epsilonAddresses = denied "clan-ingress-epsilon";
+        node = find "CiliumClusterwideNetworkPolicy" "clan-ingress-gamma";
         # and the rule for everybody outside leaves them out
         holes = (builtins.head (builtins.head (find "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods").spec.ingressDeny).fromCIDRSet).except;
       };
@@ -2653,10 +2668,11 @@ in {
     };
     expected = {
       gate = {
-        beta = ["clan.lol/outside" "clan.lol/ingress-front"];
-        gamma = ["clan.lol/outside" "clan.lol/ingress-front" "clan.lol/ingress-side"];
-        gammaAddresses = ["10.42.0.3/32" "fd10:42::3/128"];
-        holes = ["10.42.0.2/32" "10.42.0.3/32"];
+        delta = ["clan.lol/outside" "clan.lol/ingress-front"];
+        epsilon = ["clan.lol/outside" "clan.lol/ingress-front" "clan.lol/ingress-side"];
+        epsilonAddresses = ["10.42.0.5/32" "fd10:42::5/128"];
+        node = null;
+        holes = ["10.42.0.4/32" "10.42.0.5/32"];
       };
       namespaceLabels."clan.lol/ingress-front" = "allow";
       crdsInTheTree = null;

@@ -49,6 +49,44 @@ Traefik is not on the containers' network: a container publishes its
 port on loopback, or, on another machine, on the address its `site` or
 fabric gives it.
 
+## Cold standbys
+
+A second machine for the same addresses, which runs nothing of the
+instance until it gets them. A cluster server can be one.
+
+```nix
+roles.entry = {
+  settings = {
+    addresses.ipv4 = ["203.0.113.50"];
+    certificates.default = "var";
+    # not on a standby: it rests too
+    crowdsec = { enable = true; localApi = "monitor"; };
+  };
+  machines = {
+    gate = {};
+    server-1.settings.standby = true;
+  };
+};
+```
+
+| Task | Command on the standby |
+|---|---|
+| Serve now | `systemctl start ingress-<instance>-serve` |
+| Rest again | `systemctl stop ingress-<instance>-serve` |
+
+- Moving the address at the provider is not part of it.
+- CrowdSec's bans are kept while it rests.
+- No certificate can come from `acme`: a standby could not renew it. Use
+  a clan var, or cert-manager in the cluster.
+
+## The host's firewall
+
+- mDNS from outside is dropped on every entry machine.
+- `hostFirewall.sshSources` closes SSH to everybody but these and
+  private networks. A wrong list locks you out.
+- `limits.connections` limits new connections per client. Off by
+  default: many people can share one IPv4 address.
+
 ## New domains from GitOps
 
 With `scope.kind = "cluster"` the cluster's side adds domains,
